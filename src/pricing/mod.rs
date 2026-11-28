@@ -22,6 +22,7 @@ use tracing::error;
 // 参照 burncloud `crates/router/src/` 对应文件，在 AIGX 单 crate 内以子模块形式实现。
 // 各模块自包含、可独立测试，由调用方按需集成。
 pub mod exchange_rate;
+pub mod peak;
 pub mod price_sync;
 
 /// 默认兑换倍率：1 元 = 200 额度（可被 `[epay] price` 覆盖）。

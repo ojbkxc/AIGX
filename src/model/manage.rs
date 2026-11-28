@@ -234,6 +234,21 @@ pub struct ManageModel {
     /// 未声明为 null（「不知道」≠「不支持」）。带用户覆盖的生效值。
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub capability_flags: serde_json::Value,
+    /// 思考档位（对齐 A2A 3.6.1 `ManageModel.reasoningLevels`）：这家自己声明的
+    /// 档位 > models.dev effort 列表 > 未声明（空数组）。前端据此渲染只读档位表，
+    /// 映射弹窗据此收窄候选。空数组 = 未声明（不是「一档都没有」，见
+    /// `reasoning_source`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<String>,
+    /// 默认思考档位（与 `reasoning_levels` 同源；None = 未声明）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_default_level: Option<String>,
+    /// 固定思考档位（只有一档时；None = 无固定档）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_fixed_level: Option<String>,
+    /// 思考档位来源三态（`upstream` / `modelsdev` / `undeclared`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_source: Option<String>,
     /// 工具调用模式（A2A beta.2 `catalog/view.rs` 的 `toolCallingMode`）。
     ///
     /// 与 `/v1/models` 条目的 `tool_calling_mode` 同源。管理页据此展示
@@ -256,6 +271,13 @@ pub struct ManageModel {
     pub price: Option<ModelPrice>,
     /// 模型倍率（`ratio_config.model_ratio`，缺省 1.0）
     pub model_ratio: f64,
+    /// 峰谷计价信息（对齐 A2A 3.6.1 `model_pricing::calc` 的 `inPeak` / `peak`）：
+    /// `null` = 这家不受峰谷影响；否则 `{kind, inPeak, factor}`。
+    ///
+    /// 自动识别自定义 DeepSeek（预设键 / baseUrl 含 `api.deepseek.com`）与内置
+    /// `deepseek` / `ollama` 家。管理页据此提示「现在调用会贵一倍」。
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub peak: serde_json::Value,
     /// 该模型的对外别名（`model_custom_map` 里 target == 本模型的行）
     pub aliases: Vec<String>,
     /// 别名明细（含开关状态）。与 `aliases` 同源，前者是纯名字清单
@@ -907,10 +929,15 @@ fn new_row(
         cap_sources,
         capability_flags,
         cap_overrides,
+        reasoning_levels: meta.reasoning_levels,
+        reasoning_default_level: meta.reasoning_default_level,
+        reasoning_fixed_level: meta.reasoning_fixed_level,
+        reasoning_source: meta.reasoning_source,
         tool_calling_mode: meta.tool_calling_mode,
         visibility: meta.visibility,
         price,
         model_ratio,
+        peak: crate::pricing::peak::peak_json(provider, chrono::Utc::now().timestamp_millis()),
         aliases,
         alias_entries,
     }
@@ -1040,10 +1067,15 @@ mod tests {
             cap_sources: Value::Null,
             capability_flags: Value::Null,
             cap_overrides: Vec::new(),
+            reasoning_levels: Vec::new(),
+            reasoning_default_level: None,
+            reasoning_fixed_level: None,
+            reasoning_source: None,
             tool_calling_mode: None,
             visibility: None,
             price: None,
             model_ratio: 1.0,
+            peak: Value::Null,
             aliases: Vec::new(),
             alias_entries: Vec::new(),
         }

@@ -31,9 +31,10 @@ import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
+import ModelDrawer from '../components/ModelDrawer';
 import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
-import { formatPerMillion, parsePerMillionInput, toPerMillion } from '../lib/pricingUnits';
+import { formatPerMillion } from '../lib/pricingUnits';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import {
   applyTableColumns,
@@ -82,8 +83,8 @@ type StateFilter = 'all' | 'on' | 'off' | 'mapped';
 type VisibilityFilter = 'all' | 'visible' | 'hidden' | 'undeclared';
 type PriceFilter = 'all' | 'priced' | 'unpriced';
 type SourceFilter = 'all' | 'channel' | 'account';
-/** 排序档位（对齐 Agent2API MODEL_SORT_OPTIONS） */
-type SortMode = 'default' | 'ratio-asc' | 'ratio-desc';
+/** 排序档位（对齐 Agent2API 3.6.1 `SORT_FILTER_OPTIONS`：默认 / 倍率升降 / 单价升降） */
+type SortMode = 'default' | 'ratio-asc' | 'ratio-desc' | 'price-asc' | 'price-desc';
 
 /** 可显隐的列（check / model / act 锁定不可关，但可拖动排序） */
 type ColKey = 'rate' | 'price' | 'visibility' | 'source' | 'budget' | 'caps' | 'alias';
@@ -309,22 +310,6 @@ function readLS<T>(key: string, fallback: T): T {
 }
 
 // ── 表单类型 ─────────────────────────────────────────────────────────
-
-interface PriceForm {
-  input_price: string;
-  output_price: string;
-  cache_price: string;
-  price_type: string;
-  model_ratio: string;
-}
-
-const EMPTY_PRICE_FORM: PriceForm = {
-  input_price: '',
-  output_price: '',
-  cache_price: '',
-  price_type: 'token',
-  model_ratio: '',
-};
 
 interface AliasForm {
   alias: string;
@@ -617,11 +602,6 @@ export default function ModelManage(): JSX.Element {
   const [searchParams] = useSearchParams();
 
   // 弹窗
-  const [priceTarget, setPriceTarget] = useState<ManagedModel | null>(null);
-  const [priceForm, setPriceForm] = useState<PriceForm>(EMPTY_PRICE_FORM);
-  const [priceError, setPriceError] = useState('');
-  const [savingPrice, setSavingPrice] = useState(false);
-
   const [aliasTarget, setAliasTarget] = useState<ManagedModel | null>(null);
   const [aliasForm, setAliasForm] = useState<AliasForm>({ alias: '', target: '', reasoning_effort: '' });
   const [aliasError, setAliasError] = useState('');
@@ -651,6 +631,17 @@ export default function ModelManage(): JSX.Element {
   const [pendingRow, setPendingRow] = useState<string | null>(null);
 
   const [tab, setTab] = useState<MainTab>('catalog');
+
+  // ── 统一模型详情抽屉（对齐 A2A 3.6.1 models-drawer）──────────────
+  // 行级（provider × model）详情面：映射与等级 / 能力与规格 / 计价与来源。
+  // 替代分散的「能力位弹窗 / 价格弹窗 / 映射弹窗」作为**查看这一行全貌**的入口；
+  // 行内快速操作（开关、单点改价）仍保留，抽屉是聚合视图。
+  const [drawerTarget, setDrawerTarget] = useState<ManagedModel | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'mapping' | 'caps' | 'pricing'>('mapping');
+  const openDrawer = (row: ManagedModel, tab: 'mapping' | 'caps' | 'pricing' = 'mapping') => {
+    setDrawerTab(tab);
+    setDrawerTarget(row);
+  };
 
   // ── 自定义模型（对齐 Agent2API addCustomModel / removeCustomModel）──
   // 「新建自定义模型」与「添加模型」两个弹窗已合并为同一个（provider 可搜下拉 + 模型 ID），
@@ -707,6 +698,18 @@ export default function ModelManage(): JSX.Element {
     if (next) setView(next);
   }, []);
 
+  // 抽屉里写入后视图会刷新：把抽屉显示的这一行同步到最新视图（provider+id 定位），
+  // 避免「抽屉里改了能力/定价，列表刷新了但抽屉仍显示旧值」。
+  useEffect(() => {
+    if (!drawerTarget) return;
+    const latest = (view?.models ?? []).find(
+      (m) => m.provider === drawerTarget.provider && m.id === drawerTarget.id,
+    );
+    if (latest && latest !== drawerTarget) setDrawerTarget(latest);
+    // 仅在视图变化时同步；drawerTarget 不进依赖避免自触发循环
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
   /**
    * 「默认绑定」（id→id 自映射）开关：写入仍走 `POST /api/models/state`（SPEC §2.1）。
    * 这就是 A2A 里模型自身的 `enabled`——行级启用 = 默认绑定开着或任一条别名开着。
@@ -732,64 +735,6 @@ export default function ModelManage(): JSX.Element {
       () => addToast(t('已复制') + `：${text}`),
       () => addToast(t('复制失败'), 'error'),
     );
-  };
-
-  // ── 定价弹窗 ──
-  // 界面口径：元 / 百万 Token；后端存每 1K token。打开时 ×1000 换算，保存时 ÷1000 写回。
-  const openPrice = (row: ManagedModel) => {
-    setPriceTarget(row);
-    setPriceError('');
-    const p = row.price;
-    setPriceForm({
-      input_price: p && p.input_price ? String(toPerMillion(p.input_price)) : '',
-      output_price: p && p.output_price ? String(toPerMillion(p.output_price)) : '',
-      cache_price: p && p.cache_price != null ? String(toPerMillion(p.cache_price)) : '',
-      price_type: p?.price_type || 'token',
-      model_ratio: row.model_ratio !== 1 ? String(row.model_ratio) : '',
-    });
-  };
-
-  const savePrice = async () => {
-    if (!priceTarget) return;
-    setPriceError('');
-    const free = priceForm.price_type === 'free';
-    // 免费：价格与倍率都不参与计费（后端 cost_with_name 对 free 直接返回 0），
-    // 统一提交 0/null，避免残留旧价格让列表误显示成「$x/1k tokens」。
-    const input = free ? 0 : parsePerMillionInput(priceForm.input_price);
-    const output = free ? 0 : parsePerMillionInput(priceForm.output_price);
-    const cache = free || priceForm.cache_price.trim() === '' ? null : parsePerMillionInput(priceForm.cache_price);
-    if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
-      setPriceError(t('价格必须是非负数字'));
-      return;
-    }
-    if (cache != null && (!Number.isFinite(cache) || cache < 0)) {
-      setPriceError(t('缓存价格必须是非负数字'));
-      return;
-    }
-    const ratioText = free ? '' : priceForm.model_ratio.trim();
-    const ratio = ratioText === '' ? undefined : Number(ratioText);
-    if (ratio !== undefined && (!Number.isFinite(ratio) || ratio < 0)) {
-      setPriceError(t('模型倍率必须是非负数字'));
-      return;
-    }
-    setSavingPrice(true);
-    try {
-      const res = await api.upsertModelPrice({
-        model: priceTarget.id,
-        input_price: input,
-        output_price: output,
-        cache_price: cache,
-        price_type: priceForm.price_type,
-        model_ratio: ratio,
-      });
-      acceptView(res?.data);
-      addToast(t('价格已保存'));
-      setPriceTarget(null);
-    } catch (err) {
-      setPriceError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingPrice(false);
-    }
   };
 
   const removePrice = (row: ManagedModel) => {
@@ -897,27 +842,6 @@ export default function ModelManage(): JSX.Element {
       reasoningLevels: (o.reasoning_levels ?? []).join(', '),
       ...capsToForm(o.capabilities ?? []),
       visibilityMode: metaFormVisibilityMode(o.visibility),
-    });
-    setMetaError('');
-    setMetaModal(true);
-  };
-
-  /** 目录行点「能力 / 上下文」单元格 → 打开覆盖弹窗并预填当前推断值
-   *  （对齐 Agent2API 能力弹窗的「继承 / 覆盖」语义：留空 = 继承内置推断）。 */
-  const openMetaForRow = (row: ManagedModel) => {
-    const o = overrides[row.id];
-    setMetaForm({
-      model: row.id,
-      owned_by: o?.owned_by ?? row.owned_by ?? '',
-      context_length:
-        o?.context_length != null
-          ? String(o.context_length)
-          : row.context_length != null
-            ? String(row.context_length)
-            : '',
-      reasoningLevels: (o?.reasoning_levels ?? []).join(', '),
-      ...capsToForm(o?.capabilities ?? row.capabilities ?? []),
-      visibilityMode: metaFormVisibilityMode(o?.visibility ?? row.visibility),
     });
     setMetaError('');
     setMetaModal(true);
@@ -1405,11 +1329,22 @@ export default function ModelManage(): JSX.Element {
         .toLowerCase();
       return hay.includes(q);
     });
-    // 排序：默认保持后端序（provider_label → id）；倍率档在同启用态内排
+    // 排序：默认保持后端序（provider_label → id）；倍率/单价档在同启用态内排。
+    // 单价档用「输入单价」比较（对齐 A2A `price-asc/desc`），未定价排末尾。
     if (sortMode !== 'default') {
-      const dir = sortMode === 'ratio-asc' ? 1 : -1;
+      const dir = sortMode === 'ratio-asc' || sortMode === 'price-asc' ? 1 : -1;
+      const isPrice = sortMode === 'price-asc' || sortMode === 'price-desc';
       out.sort((a, b) => {
         if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+        if (isPrice) {
+          // 未定价（price 为空）恒排末尾（不随方向翻转）
+          const ap = a.price?.input_price;
+          const bp = b.price?.input_price;
+          if (ap == null && bp == null) return a.id.localeCompare(b.id);
+          if (ap == null) return 1;
+          if (bp == null) return -1;
+          return (ap - bp) * dir || a.id.localeCompare(b.id);
+        }
         return (a.model_ratio - b.model_ratio) * dir || a.id.localeCompare(b.id);
       });
     }
@@ -1670,12 +1605,12 @@ export default function ModelManage(): JSX.Element {
           <td key={col} className={`mm-c-model ta-${colAlign.model}`}>
             <span
               className="mm-mid"
-              title={t('点击复制模型 ID')}
-              onClick={() => copyText(row.id)}
+              title={t('点击打开模型详情；复制 ID 请用右键或详情抽屉')}
+              onClick={() => setDrawerTarget(row)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') copyText(row.id);
+                if (e.key === 'Enter') setDrawerTarget(row);
               }}
             >
               {row.id}
@@ -1760,11 +1695,11 @@ export default function ModelManage(): JSX.Element {
                   + `${t('换算成每百万')}：${fmtPerMillion(row.price.input_price)} / ${fmtPerMillion(row.price.output_price)} ${t('元 / 百万 Token')}`
                 : `${t('点击编辑定价')} · ${t('列内为后端存储口径：每 1K token 的输入/输出价；编辑弹窗按「元 / 百万 Token」填写，×1000 换算后写回。')}`
             }
-            onClick={() => openPrice(row)}
+            onClick={() => openDrawer(row, 'pricing')}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                openPrice(row);
+                openDrawer(row, 'pricing');
               }
             }}
           >
@@ -1793,6 +1728,19 @@ export default function ModelManage(): JSX.Element {
               )
             ) : (
               <span className="mm-price-empty">{t('未定价')}</span>
+            )}
+            {/* 峰谷计价标记（DeepSeek / Ollama）：这家受分时计价影响时提示 */}
+            {row.peak && (
+              <span
+                className={`mm-peak-chip${row.peak.inPeak ? ' in-peak' : ''}`}
+                title={
+                  row.peak.kind === 'deepseek'
+                    ? t('DeepSeek 峰谷计价：工作日高峰 ×{{factor}}，夜间与周末低谷', { factor: row.peak.factor })
+                    : t('Ollama 峰谷计价：12–18 点 ×{{factor}}', { factor: row.peak.factor })
+                }
+              >
+                {row.peak.inPeak ? t('高峰') : t('低谷')}
+              </span>
             )}
           </td>
         );
@@ -1851,7 +1799,7 @@ export default function ModelManage(): JSX.Element {
                   type="button"
                   className="mm-caps-btn"
                   title={hint}
-                  onClick={() => openMetaForRow(row)}
+                  onClick={() => openDrawer(row, 'caps')}
                 >
                   <span className={`mm-cap-ctx${inTok == null ? '' : ' filled'}${ctxSrc === 'modelsdev' ? ' from-modelsdev' : ''}${ctxSrc === 'plugin' ? ' from-plugin' : ''}`}>
                     {inTok != null ? fmtCompact(inTok) : '—'}
@@ -1872,7 +1820,7 @@ export default function ModelManage(): JSX.Element {
               type="button"
               className="mm-caps-btn"
               title={t('目录级元信息覆盖：按模型 ID，覆盖该模型在所有来源的默认展示（归属 / 上下文 / 能力）')}
-              onClick={() => openMetaForRow(row)}
+              onClick={() => openDrawer(row, 'caps')}
             >
               {CAP_DOTS.map((c) => {
                 const state = capDotState(row.capabilities, c.match);
@@ -1909,7 +1857,7 @@ export default function ModelManage(): JSX.Element {
               type="button"
               className="mm-cap-edit"
               title={t('按当前提供商（{{p}}）编辑能力位：只作用于这条链，继承 / 是 / 否 三态', { p: row.provider_label })}
-              onClick={() => setCapTarget(row)}
+              onClick={() => openDrawer(row, 'caps')}
               aria-label={t('按当前提供商编辑能力位')}
             >
               <SlidersHorizontal size={11} />
@@ -2027,7 +1975,7 @@ export default function ModelManage(): JSX.Element {
               <button
                 type="button"
                 className="mm-act-btn"
-                onClick={() => openPrice(row)}
+                onClick={() => openDrawer(row, 'pricing')}
                 title={t('编辑定价')}
               >
                 <Tag size={11} /> {t('定价')}
@@ -2477,6 +2425,8 @@ export default function ModelManage(): JSX.Element {
                     ['default', '默认'],
                     ['ratio-asc', '倍率升序'],
                     ['ratio-desc', '倍率降序'],
+                    ['price-asc', '单价升序'],
+                    ['price-desc', '单价降序'],
                   ] as Array<[SortMode, string]>
                 ).map(([v, label]) => (
                   <button
@@ -2984,112 +2934,6 @@ export default function ModelManage(): JSX.Element {
         </div>
       )}
 
-      {/* ── 定价弹窗 ── */}
-      {priceTarget && (
-        <div className="modal-overlay" onClick={() => setPriceTarget(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('编辑定价')}</h3>
-              <button className="modal-close" onClick={() => setPriceTarget(null)}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
-              {priceError && <div className="error-message">{priceError}</div>}
-              <div className="form-group">
-                <label>{t('模型')}</label>
-                <input className="form-input" value={priceTarget.id} disabled />
-              </div>
-              <div className="form-group">
-                <label>{t('计价方式')}</label>
-                <select
-                  className="form-input"
-                  value={priceForm.price_type}
-                  onChange={(e) => setPriceForm({ ...priceForm, price_type: e.target.value })}
-                  disabled={savingPrice}
-                >
-                  <option value="token">{t('按 token 计价')}</option>
-                  <option value="count">{t('按次计价')}</option>
-                  <option value="free">{t('免费')}</option>
-                </select>
-              </div>
-              {priceForm.price_type === 'free' ? (
-                <div className="form-group">
-                  <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-                    {t('价格已配置为 0，调用不计费')}
-                  </p>
-                  <p style={{ margin: '6px 0 0', color: 'var(--text-muted)' }}>
-                    {t('免费模型仍有定价条目，因此保留在客户端模型清单里；未定价模型则不会出现在清单中。')}
-                  </p>
-                </div>
-              ) : (
-                <>
-              <div className="form-group">
-                <label>
-                  {priceForm.price_type === 'count' ? t('每次价格') : t('输入价格（元 / 百万 Token）')}
-                </label>
-                <input
-                  className="form-input"
-                  value={priceForm.input_price}
-                  onChange={(e) => setPriceForm({ ...priceForm, input_price: e.target.value })}
-                  placeholder="0.3"
-                  disabled={savingPrice}
-                />
-              </div>
-              {priceForm.price_type !== 'count' && (
-                <>
-                  <div className="form-group">
-                    <label>{t('输出价格（元 / 百万 Token）')}</label>
-                    <input
-                      className="form-input"
-                      value={priceForm.output_price}
-                      onChange={(e) => setPriceForm({ ...priceForm, output_price: e.target.value })}
-                      placeholder="0.6"
-                      disabled={savingPrice}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>{t('缓存价格（元 / 百万 Token，可选）')}</label>
-                    <input
-                      className="form-input"
-                      value={priceForm.cache_price}
-                      onChange={(e) => setPriceForm({ ...priceForm, cache_price: e.target.value })}
-                      placeholder="0.0025"
-                      disabled={savingPrice}
-                    />
-                  </div>
-                </>
-              )}
-              <div className="form-group">
-                <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12 }}>
-                  {t('单位是元 / 百万 Token：填 0.3 即「每百万 0.3 元」。后端仍按每 1K token 存储与计费，界面值已自动 ×1000 换算，写回时再 ÷1000，历史价格不变。')}
-                </p>
-              </div>
-              <div className="form-group">
-                <label>{t('模型倍率（可选，默认 1.0）')}</label>
-                <input
-                  className="form-input"
-                  value={priceForm.model_ratio}
-                  onChange={(e) => setPriceForm({ ...priceForm, model_ratio: e.target.value })}
-                  placeholder="1.0"
-                  disabled={savingPrice}
-                />
-              </div>
-                </>
-              )}
-            </div>
-            <div className="modal-footer">
-              <Button variant="outline" onClick={() => setPriceTarget(null)} disabled={savingPrice}>
-                {t('取消')}
-              </Button>
-              <Button variant="primary" onClick={() => void savePrice()} disabled={savingPrice}>
-                {savingPrice ? t('保存中...') : t('保存')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── 别名弹窗 ── */}
       {aliasTarget && (
         <div className="modal-overlay" onClick={() => setAliasTarget(null)}>
@@ -3587,6 +3431,29 @@ export default function ModelManage(): JSX.Element {
           model={capTarget}
           onClose={() => setCapTarget(null)}
           onSaved={() => void load()}
+        />
+      )}
+
+      {/* ── 统一模型详情抽屉（映射与等级 / 能力与规格 / 计价与来源）── */}
+      {drawerTarget && (
+        <ModelDrawer
+          model={drawerTarget}
+          shownModels={filtered}
+          initialTab={drawerTab}
+          onNavigate={(next) => setDrawerTarget(next)}
+          onClose={() => setDrawerTarget(null)}
+          onChanged={(next) => {
+            if (next) acceptView(next);
+            else void load();
+          }}
+          onOpenTest={(target) => {
+            setDrawerTarget(null);
+            setTestTarget(target.model);
+          }}
+          onRemoveCustom={(row) => {
+            setDrawerTarget(null);
+            deleteCustom(row);
+          }}
         />
       )}
 

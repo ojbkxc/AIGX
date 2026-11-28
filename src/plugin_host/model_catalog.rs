@@ -90,6 +90,17 @@ struct Entry {
     /// `/api/models/manage` 会遍历几百个模型，逐个去 models 数组里线性找
     /// 字段是 O(模型数 × 目录条数)，且每次都要 `Value` 反序列化取值。
     budget: Arc<HashMap<String, ModelBudget>>,
+    /// 思考档位索引：模型 id（小写）→ 这家上游声明的命名档位。
+    ///
+    /// 与 `budget` 同一构造时机。上游 3.6.1 把「漏认插件思考档位字段」列为
+    /// 修复项（`core/model_meta/fill.rs` 的 `LEVEL_KEYS` 由 3 项扩为 4 项），
+    /// 这里按同一批键名建索引，供元信息层补 `reasoningLevels`。
+    levels: Arc<HashMap<String, Vec<String>>>,
+    /// 思考开关索引：模型 id（小写）→ 这家上游声明的 `supportsReasoning`。
+    ///
+    /// `Some(false)` = 上游**明确**说不支持思考 —— 元信息层据此**不**从
+    /// models.dev 补档位（对齐 `fill.rs` 的 `no_reasoning` 判定）。
+    reasoning: Arc<HashMap<String, bool>>,
 }
 
 impl Entry {
@@ -154,6 +165,22 @@ const CONTEXT_KEYS: &[&str] = &[
 /// 目录条目里的输出上限键。
 const OUTPUT_KEYS: &[&str] = &["maxOutputTokens", "max_output_tokens"];
 
+/// 目录条目里「本模型认识哪些思考档位」的键名（按优先级）。
+///
+/// 逐字对齐 Agent2API `core/model_meta/fill.rs` 的 `LEVEL_KEYS`（3.6.1 由 3 项
+/// 扩为 4 项，新增 `reasoningEffortLevels`）—— 修的就是「漏认插件思考档位
+/// 字段」：插件按自己的惯用键申报（`reasoningEfforts` / `efforts`），不认就
+/// 会当成「未声明」回落通用表。
+const LEVEL_KEYS: [&str; 4] = [
+    "reasoningLevels",
+    "reasoningEffortLevels",
+    "reasoningEfforts",
+    "efforts",
+];
+
+/// 目录条目里的思考开关键（`Some(false)` = 上游明确说不支持）。
+const REASONING_KEYS: [&str; 3] = ["supportsReasoning", "supports_reasoning", "reasoning"];
+
 /// 从目录条目对象里取一个正整数上限（0 / 超 u32 一律当未申报）。
 fn pick_limit(model: &Value, keys: &[&str]) -> Option<u32> {
     keys.iter().find_map(|key| {
@@ -163,6 +190,31 @@ fn pick_limit(model: &Value, keys: &[&str]) -> Option<u32> {
             .filter(|n| *n > 0 && *n <= u32::MAX as u64)
             .map(|n| n as u32)
     })
+}
+
+/// 从目录条目对象里读出档位表（`LEVEL_KEYS` 首个非空数组命中；其余丢弃）。
+///
+/// 返回 `Some(vec)` 表示上游**明确声明**了档位（空数组也是「声明为空」）；
+/// `None` = 一个键都没有 = 未声明（调用方据此回落 models.dev / 通用表）。
+fn pick_levels(model: &Value) -> Option<Vec<String>> {
+    LEVEL_KEYS.iter().find_map(|key| {
+        let list = model.get(*key)?.as_array()?;
+        Some(
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|level| !level.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<String>>(),
+        )
+    })
+}
+
+/// 从目录条目对象里读思考开关（`Some(false)` = 明确不支持）。
+fn pick_reasoning(model: &Value) -> Option<bool> {
+    REASONING_KEYS
+        .iter()
+        .find_map(|key| model.get(*key).and_then(Value::as_bool))
 }
 
 /// 目录数组 → 预算索引（模型 id 小写 → 上限）。
@@ -183,6 +235,53 @@ fn budget_index(models: &[Value]) -> Arc<HashMap<String, ModelBudget>> {
             .entry(id.trim().to_ascii_lowercase())
             .and_modify(|slot| slot.absorb(budget))
             .or_insert(budget);
+    }
+    Arc::new(table)
+}
+
+/// 目录数组 → 思考档位索引（模型 id 小写 → 档位表）。
+///
+/// 只收**明确声明**了档位的条目（空数组也收，表达「上游说不支持任何档位」）；
+/// 多账号并集时后到的档位并入前者（去重保序），与 [`budget_index`] 的取大
+/// 语义一致：同一模型不同账号申报不同档位时并起来。
+fn levels_index(models: &[Value]) -> Arc<HashMap<String, Vec<String>>> {
+    let mut table: HashMap<String, Vec<String>> = HashMap::new();
+    for model in models {
+        let Some(id) = model["id"].as_str() else {
+            continue;
+        };
+        let Some(levels) = pick_levels(model) else {
+            continue;
+        };
+        let key = id.trim().to_ascii_lowercase();
+        let slot = table.entry(key).or_default();
+        for level in levels {
+            if !slot.iter().any(|known| known.eq_ignore_ascii_case(&level)) {
+                slot.push(level);
+            }
+        }
+    }
+    Arc::new(table)
+}
+
+/// 目录数组 → 思考开关索引（模型 id 小写 → `supportsReasoning`）。
+///
+/// 只收**明确声明**了开关的条目；多账号并集时 `false` 不压 `true`（一家说不
+/// 支持、另一家说支持时按「能支持」算 —— 与能力位并集的 `true` 取或同口径）。
+fn reasoning_index(models: &[Value]) -> Arc<HashMap<String, bool>> {
+    let mut table: HashMap<String, bool> = HashMap::new();
+    for model in models {
+        let Some(id) = model["id"].as_str() else {
+            continue;
+        };
+        let Some(flag) = pick_reasoning(model) else {
+            continue;
+        };
+        let key = id.trim().to_ascii_lowercase();
+        table
+            .entry(key)
+            .and_modify(|slot| *slot = *slot || flag)
+            .or_insert(flag);
     }
     Arc::new(table)
 }
@@ -363,6 +462,8 @@ fn entry_at(models: Vec<Value>, refreshed_at: i64, default_now: bool) -> Option<
         return None;
     }
     let budget = budget_index(&models);
+    let levels = levels_index(&models);
+    let reasoning = reasoning_index(&models);
     let refreshed_at = if refreshed_at > 0 {
         refreshed_at
     } else if default_now {
@@ -374,6 +475,8 @@ fn entry_at(models: Vec<Value>, refreshed_at: i64, default_now: bool) -> Option<
         models,
         refreshed_at,
         budget,
+        levels,
+        reasoning,
     }))
 }
 
@@ -522,6 +625,62 @@ pub fn budget_any(model: &str) -> Option<ModelBudget> {
         }
     }
     merged
+}
+
+/// 某 provider 对某模型声明的思考档位（精确匹配；未命中返回 `None`）。
+///
+/// 语义与 [`budget_for`] 同构：
+/// - `Some(vec)` = 上游**明确声明**了档位（空数组 = 明确说不支持任何档位）；
+/// - `None` = 这家没申报过（调用方回落 models.dev / 通用表）。
+///
+/// 两份目录（插件 / 账号）都命中时按「先插件、后账号」合并去重保序 ——
+/// 插件那份是上游对插件账号的直接申报，优先。
+pub fn levels_for(provider: &str, model: &str) -> Option<Vec<String>> {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    hydrate(provider);
+    let plugin =
+        cached_in(catalog_table(), provider).and_then(|entry| entry.levels.get(&key).cloned());
+    let account =
+        cached_in(account_table(), provider).and_then(|entry| entry.levels.get(&key).cloned());
+    match (plugin, account) {
+        (Some(mut plugin), Some(account)) => {
+            for level in account {
+                if !plugin
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&level))
+                {
+                    plugin.push(level);
+                }
+            }
+            Some(plugin)
+        }
+        (Some(plugin), None) => Some(plugin),
+        (None, account) => account,
+    }
+}
+
+/// 某 provider 对某模型声明的思考开关（精确匹配；未命中返回 `None`）。
+///
+/// `Some(false)` = 上游**明确**说不支持思考（元信息层据此不补档位）；
+/// `None` = 没申报过。两份目录合并按「任一说 true 即 true」。
+pub fn reasoning_for(provider: &str, model: &str) -> Option<bool> {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    hydrate(provider);
+    let plugin =
+        cached_in(catalog_table(), provider).and_then(|entry| entry.reasoning.get(&key).copied());
+    let account =
+        cached_in(account_table(), provider).and_then(|entry| entry.reasoning.get(&key).copied());
+    match (plugin, account) {
+        (Some(plugin), Some(account)) => Some(plugin || account),
+        (Some(plugin), None) => Some(plugin),
+        (None, account) => account,
+    }
 }
 
 /// 完整快照 `{models, meta}`（未命中返回 `null`；= 上游 `rpc_cache::snapshot`）。

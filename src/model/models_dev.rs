@@ -62,6 +62,14 @@ pub struct DevEntry {
     pub context: Option<u64>,
     /// 最大输出（token）
     pub output: Option<u64>,
+    /// 该模型**认识的命名档位**（由弱到强，models.dev
+    /// `reasoning_options[type=effort].values` 的原始顺序）。
+    ///
+    /// 空 = 这份数据没给出命名档位（只声明了开关 / 没声明）—— 调用方据此
+    /// 回落通用档位表。对齐 Agent2API `core/model_meta/snapshot.rs::Record.levels`
+    /// 与 `fill.rs` 的「declared → models.dev levels → 未声明」回落链。
+    #[serde(default)]
+    pub levels: Vec<String>,
 }
 
 /// 目录：索引键（规范化模型名）→ 能力声明。
@@ -212,7 +220,53 @@ fn reduce_entry(entry: &Value) -> Option<DevEntry> {
         video: inputs.contains(&"video"),
         context,
         output,
+        levels: levels_of(object),
     })
+}
+
+/// 从一条 models.dev 条目里读**命名档位**（由弱到强）。
+///
+/// 两处来源（对齐 Agent2API `scripts/sync-modelsdev.mjs::levelsOf`）：
+/// 1. `reasoning_options` 里 `type == "effort"` 那一项的 `values`
+///    （官方 `api.json` 的形态；`toggle` / 空数组 = 只有开关，不记档位）；
+/// 2. 精简快照里直接落的 `levels` 数组（同步脚本压缩后的形态）。
+///
+/// 空数组 = 这份数据没给出命名档位（只声明开关 / 没声明）—— 调用方据此
+/// 回落通用档位表，而不是把「未声明」当成「一档都没有」。
+fn levels_of(object: &serde_json::Map<String, Value>) -> Vec<String> {
+    // 精简快照形态：`levels: ["high", ...]`
+    if let Some(list) = object.get("levels").and_then(Value::as_array) {
+        let levels: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|level| !level.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !levels.is_empty() {
+            return levels;
+        }
+    }
+    // 官方 api.json 形态：`reasoning_options: [{type:"effort", values:[...]}]`
+    let Some(options) = object.get("reasoning_options").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let effort = options
+        .iter()
+        .find(|option| option.get("type").and_then(Value::as_str) == Some("effort"));
+    effort
+        .and_then(|option| option.get("values"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|level| !level.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 联网拉取 models.dev 并重建索引 + 落 KV。
@@ -341,6 +395,33 @@ mod tests {
         assert_eq!(entry.context, Some(131072));
         assert!(entry.reasoning);
         assert!(entry.tool_call);
+        // 内嵌快照里 aion20 声明了 `levels: ["high"]`
+        assert_eq!(entry.levels, vec!["high".to_string()]);
+    }
+
+    /// `levels_of`：精简快照形态（`levels` 数组）与官方 api.json 形态
+    /// （`reasoning_options[type=effort].values`）都认；`toggle` / 缺失 = 空。
+    #[test]
+    fn levels_of_reads_both_shapes() {
+        let compact = serde_json::json!({ "levels": ["low", "high"] });
+        assert_eq!(
+            levels_of(compact.as_object().unwrap()),
+            vec!["low".to_string(), "high".to_string()]
+        );
+        let official = serde_json::json!({
+            "reasoning_options": [
+                { "type": "toggle" },
+                { "type": "effort", "values": ["low", "medium", "high"] }
+            ]
+        });
+        assert_eq!(
+            levels_of(official.as_object().unwrap()),
+            vec!["low".to_string(), "medium".to_string(), "high".to_string()]
+        );
+        // 只有 toggle / 缺失 → 空（回落通用档位表）
+        let toggle_only = serde_json::json!({ "reasoning_options": [{ "type": "toggle" }] });
+        assert!(levels_of(toggle_only.as_object().unwrap()).is_empty());
+        assert!(levels_of(serde_json::json!({}).as_object().unwrap()).is_empty());
     }
 
     #[test]
