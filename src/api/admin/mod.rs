@@ -64,6 +64,8 @@ pub mod sidebar_layout; // 侧边栏布局权威副本（GET/PUT /api/sidebar-la
 pub mod subscriptions;
 pub mod sync;
 pub mod system_info; // 系统信息（对照 Agent2API GET /api/system-info；版本/环境/路径/开关/计数）
+pub mod task_jobs; // 定时任务实例管理（对齐 A2A api/task_jobs.rs；/api/task-jobs*，待接线）
+pub mod task_plugins; // 定时任务类插件管理（对齐 A2A api/task_plugins.rs；/api/task-plugins*，待接线）
 pub mod tickets;
 pub mod tokens;
 // 工具服务管理面（对齐 A2A api/tools.rs、api/tool_image_admin.rs；T7 填充）

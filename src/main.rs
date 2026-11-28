@@ -104,6 +104,7 @@ mod server_planes;
 mod sse;
 mod storage;
 mod sync;
+mod task_plugins;
 mod ticket;
 mod token_estimate;
 mod tool_services;
