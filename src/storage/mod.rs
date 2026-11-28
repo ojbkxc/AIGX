@@ -629,6 +629,21 @@ impl FileStore {
         }
     }
 
+    /// 在 SQLite 后端上以专用表执行闭包（`None` = 非 SQLite 后端，调用方自行降级）。
+    ///
+    /// 仅供需要专用表（而非单表 KV）的模块使用：`key_usage` 的
+    /// `api_key_usage_events` 台账吃 `(key_id, ts)` 索引做窗口聚合，落在 KV
+    /// 单表上无法命中该索引。PostgreSQL / JSON 后端返回 `None`，调用方降级到
+    /// KV 台账（语义一致）。闭包在持连接锁期间执行，只允许做 SQL。
+    #[cfg(feature = "sqlite-kv")]
+    pub fn with_sqlite<R>(&self, f: impl FnOnce(&rusqlite::Connection) -> R) -> Option<R> {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => Some(s.with_conn(f)),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => None,
+        }
+    }
+
     /// 原子插入（key 已存在返回 false）——check-then-put 竞态的 CAS 原语。
     pub fn put_if_absent<T: Serialize>(&self, key: &str, value: &T) -> anyhow::Result<bool> {
         match &self.inner {

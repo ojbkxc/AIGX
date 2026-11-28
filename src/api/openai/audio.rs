@@ -55,7 +55,7 @@ pub(crate) async fn handle_audio_transcriptions(
     let (audio_data, model, filename) = parse_multipart_audio(&bytes, &boundary)?;
 
     // 完整鉴权（问题 1）
-    let api_key = verify_api_key_full(&state, &headers, &model)?;
+    let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, &model)?;
 
     // 网络层闸门：管理员关闭网络层时拒绝转发
     let _nl_cfg = crate::api::admin::network::load_network_config(&state);
@@ -215,7 +215,7 @@ pub(crate) async fn handle_audio_translations(
     let (audio_data, model, filename) = parse_multipart_audio(&bytes, &boundary)?;
 
     // 完整鉴权（问题 1）
-    let api_key = verify_api_key_full(&state, &headers, &model)?;
+    let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, &model)?;
 
     // 网络层闸门：管理员关闭网络层时拒绝转发
     let _nl_cfg = crate::api::admin::network::load_network_config(&state);
@@ -347,7 +347,7 @@ pub(crate) async fn handle_audio_speech(
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("tts");
 
     // 完整鉴权（问题 1）
-    let api_key = verify_api_key_full(&state, &headers, model)?;
+    let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;
     let model_owned = model.to_string();
 
     // 网络层闸门：管理员关闭网络层时拒绝转发

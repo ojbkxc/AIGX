@@ -6285,5 +6285,21 @@
   "账号已禁用": "Account disabled",
   "账号余额单位不一致，暂不按余额排序，继续比较其他规则": "Account balance units differ. Balance sorting is skipped for now; continue comparing the other rules.",
   "账号组": "Account group",
-  "最近使用：{{time}}": "Last used: {{time}}"
+  "最近使用：{{time}}": "Last used: {{time}}",
+  "请求次数": "Request count",
+  "累计": "Total",
+  "亿": "×10⁸",
+  "限额方式": "Limit metric",
+  "每日上限": "Daily cap",
+  "每周上限": "Weekly cap",
+  "每月上限": "Monthly cap",
+  "累计上限": "Total cap",
+  "留空则不限": "Blank = unlimited",
+  "按{{metric}}统计：每日/每周/每月按本地时区自然周期自动重置，累计不自动重置。四项全空 = 不限制。": "Counted by {{metric}}: daily/weekly/monthly reset automatically on local-timezone natural periods; total never resets. Leave all four blank = no limit.",
+  "用量限额": "Usage limit",
+  "不限制": "Unlimited",
+  "重置用量": "Reset usage",
+  "用量已清零": "Usage reset",
+  "确定清零该 Key 的用量统计（每日/每周/每月/累计）？额度与计费不受影响。": "Reset this key's usage counters (daily/weekly/monthly/total)? Quota and billing are unaffected.",
+  "用量上限必须是大于 0 的整数": "Usage caps must be integers greater than 0"
 }

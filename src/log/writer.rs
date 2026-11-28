@@ -330,6 +330,8 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
     let mut by_day: BTreeMap<String, Vec<&RequestLog>> = BTreeMap::new();
     let mut by_uid_day: BTreeMap<(String, String), Vec<&RequestLog>> = BTreeMap::new();
     let mut reqlog_count = 0u64;
+    // 待记账的 Key 用量事件（本批落库后统一写，见循环内注释）。
+    let mut key_usage_events: Vec<(String, String, i64, u64, u16)> = Vec::new();
 
     for op in ops {
         match op {
@@ -345,6 +347,18 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
                 // 是另一条路径，见 `RequestLogStore::index_entries`）。
                 entries.extend(super::RequestLogStore::index_entries(l, &primary));
                 reqlog_count += 1;
+                // API Key 用量独立台账：先收集，待本批落库后再写（避免在聚合锁
+                // 内逐行抢 SQLite 连接锁）。表独立于 reqlog——清日志/裁剪不回退
+                // 额度；按请求 id 幂等，批量回队重试不会双计。
+                if l.key_id.as_deref().is_some_and(|id| !id.is_empty()) {
+                    key_usage_events.push((
+                        l.id.clone(),
+                        l.key_id.clone().unwrap_or_default(),
+                        l.created_at.saturating_mul(1000),
+                        l.input_tokens.saturating_add(l.output_tokens),
+                        l.status_code,
+                    ));
+                }
                 group_log(&mut by_day, &mut by_uid_day, l);
             }
             LogOp::Daily(l) => group_log(&mut by_day, &mut by_uid_day, l),
@@ -424,6 +438,11 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
         // 单事务全回滚：Err 时本批一条都没落库，调用方整批回队重试即可。
         // 失败日志由调用方（消费者 error! / 同步模式 error!）输出，此处不重复记。
         store.write_batch(&refs)?;
+    }
+    // 本批落库成功后写 Key 用量独立台账（按请求 id 幂等；批量回队重试不双计）。
+    // 失败不回滚已落库的 reqlog（丢统计不丢计费），仅告警。
+    for (request_id, key_id, ts_ms, tokens, status) in key_usage_events {
+        crate::key_usage::record_request_log(&request_id, Some(&key_id), ts_ms, tokens, 0, status);
     }
     Ok(reqlog_count)
 }

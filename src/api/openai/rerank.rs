@@ -43,7 +43,7 @@ pub(crate) async fn handle_rerank(
         )
     })?;
 
-    let api_key = verify_api_key_full(&state, &headers, model)?;
+    let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;
     let model_owned = model.to_string();
     let query_owned = query.to_string();
 

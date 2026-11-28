@@ -79,9 +79,10 @@ pub(crate) async fn handle_responses(
         },
     };
 
-    // 完整鉴权：校验状态/过期/模型白名单/额度/IP
-    let api_key = match verify_api_key_full(&state, &headers, &model) {
-        Ok(k) => k,
+    // 完整鉴权：校验状态/过期/模型白名单/额度/IP。
+    // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
+    let (api_key, mut usage_lease) = match verify_api_key_for_call(&state, &headers, &model) {
+        Ok(v) => v,
         Err(e) => return e.into_response(),
     };
 
@@ -626,6 +627,8 @@ pub(crate) async fn handle_responses(
                 // Responses 透传路径未登记在途请求，不参与取消
                 cancel: None,
                 _inflight: None,
+                // 用量租约随流存活：断连/结束才释放在途占额
+                _usage_lease: usage_lease.take(),
             };
             // 响应体交给 axum：收尾归 ResponsesStreamGuard（随流 Drop 落日志），
             // 本守卫解除（幂等）。
@@ -947,6 +950,8 @@ pub(crate) async fn handle_responses(
                 // 转换路径未登记在途请求，不参与取消
                 cancel: None,
                 _inflight: None,
+                // 用量租约随流存活：断连/结束才释放在途占额
+                _usage_lease: usage_lease.take(),
             };
             // 响应体交给 axum：收尾归 ResponsesStreamGuard（随流 Drop 落日志），
             // 本守卫解除（幂等）。

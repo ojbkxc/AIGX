@@ -109,7 +109,7 @@ pub use channels::{
 
 pub use tokens::{
     handle_add_token, handle_delete_token, handle_get_token_key, handle_list_tokens,
-    handle_reset_token_used, handle_update_token,
+    handle_reset_token_usage, handle_reset_token_used, handle_update_token,
 };
 
 pub use pricing::{

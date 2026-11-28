@@ -173,7 +173,9 @@ pub(super) fn tools() -> Vec<ToolDef> {
             },
             |s, h, a| {
                 Box::pin(async move {
-                    let body: admin::tokens::KeyRequest = parse_tool_args("aigx_key_add", a)?;
+                    // handler 收动态 Value（需按三态读 usageLimit），这里把工具
+                    // 参数原样转过去；KeyRequest 的既有字段仍被 handler 内解析校验。
+                    let body = a.clone();
                     out(admin::handle_add_token(State(s.clone()), h.clone(), Json(body)).await)
                 })
             },

@@ -1006,6 +1006,40 @@ const TOKENS_SEED = () => [
 ];
 /** 列表响应里必须剥掉的内部字段（明文只走单条端点） */
 const maskTokenRow = ({ _plain, ...row }) => row;
+
+/** 用量快照构造（v3.6.1）：daily/weekly/monthly/total 四窗口 + exceeded。 */
+function usageSnapshot(dailyTokens, dailyRequests, totalTokens, totalRequests, exceeded) {
+  const zero = { tokens: 0, requests: 0 };
+  return {
+    daily: { tokens: dailyTokens, requests: dailyRequests, resetsAt: 1762000000000 },
+    weekly: { tokens: dailyTokens, requests: dailyRequests, resetsAt: 1762400000000 },
+    monthly: { tokens: dailyTokens, requests: dailyRequests, resetsAt: 1764000000000 },
+    total: { tokens: totalTokens, requests: totalRequests },
+    exceeded: Boolean(exceeded),
+    exceededPeriod: exceeded ? 'daily' : null,
+    exceededReason: exceeded ? '已达每日Token 用量上限（1,000 / 1,000）' : null,
+  };
+}
+
+/** 给列表/单条响应附加 usageLimit + usage（桩：seed-1 有每日上限且已超限，
+ *  seed-2 不限制，seed-3 有累计请求次数上限但未超限）。 */
+function attachUsage(row) {
+  if (row.id === 'tk-seed-1') {
+    return {
+      ...row,
+      usageLimit: { metric: 'tokens', daily: 1000, weekly: null, monthly: null, total: null },
+      usage: usageSnapshot(1000, 3, 12000, 40, true),
+    };
+  }
+  if (row.id === 'tk-seed-3') {
+    return {
+      ...row,
+      usageLimit: { metric: 'requests', daily: null, weekly: null, monthly: null, total: 500 },
+      usage: usageSnapshot(400, 2, 8000, 30, false),
+    };
+  }
+  return { ...row, usageLimit: null, usage: usageSnapshot(0, 0, 0, 0, false) };
+}
 const TOKEN_PROVIDERS = ['anthropic', 'google', 'openai'];
 const TOKEN_MODELS_BY_PROVIDER = {
   openai: ['gpt-4o', 'gpt-4o-mini'],
@@ -1758,7 +1792,7 @@ function handle(req, res, p, bodyText) {
         providers: TOKEN_PROVIDERS,
         modelsByProvider: TOKEN_MODELS_BY_PROVIDER,
         // 后端口径：列表**脱敏**（明文只经单条 /key 与 rotate 一次性给出）
-        data: tokensSeed.map(maskTokenRow),
+        data: tokensSeed.map(maskTokenRow).map(attachUsage),
         total: tokensSeed.length,
         page: 1,
         size: 20,
@@ -1829,7 +1863,7 @@ function handle(req, res, p, bodyText) {
     //    新 key 只在此响应出现一次、旧 key 立即失效
     //    （src/api/admin/legacy.rs:2870-2877 handle_rotate_token）。
     {
-      const m = p.match(/^\/api\/tokens\/([^/]+)\/(key|reset_used|rotate)$/);
+      const m = p.match(/^\/api\/tokens\/([^/]+)\/(key|reset_used|reset_usage|rotate)$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
         const action = m[2];
@@ -1841,6 +1875,12 @@ function handle(req, res, p, bodyText) {
         if (action === 'reset_used' && req.method === 'POST') {
           tk.used_quota = 0;
           return sendJson(res, { success: true, data: null });
+        }
+        if (action === 'reset_usage' && req.method === 'POST') {
+          // 对齐 POST /api/tokens/:id/reset_usage：只清用量台账，返回最新用量快照
+          const row = maskTokenRow(tk);
+          const data = { ...row, usageLimit: null, usage: usageSnapshot(0, 0, 0, 0, false) };
+          return sendJson(res, { success: true, data });
         }
         if (action === 'rotate' && req.method === 'POST') {
           // 新明文每次不同（形如后端 `sk-<uuid 去横线>`）：spec 用它断「拿到的确实是新的」

@@ -460,6 +460,10 @@ export const endpoints = {
     request<ApiResponse<TokenKeyResult>>('GET', `${API_BASE}/tokens/${id}/key`),
   resetTokenUsed: (id: string | number): Promise<ApiResponse<MessageResult>> =>
     request<ApiResponse<MessageResult>>('POST', `${API_BASE}/tokens/${id}/reset_used`),
+  // 重置用量限额独立台账（对齐 Agent2API v3.6.1 POST /api/keys/{id}/reset-usage）：
+  // 只清「每日/每周/每月/累计」已用量，不动额度 used_quota。
+  resetTokenUsage: (id: string | number): Promise<ApiResponse<TokenItem>> =>
+    request<ApiResponse<TokenItem>>('POST', `${API_BASE}/tokens/${id}/reset_usage`),
   rotateToken: (id: string | number): Promise<ApiResponse<TokenKeyResult>> =>
     request<ApiResponse<TokenKeyResult>>('POST', `${API_BASE}/tokens/${id}/rotate`),
 

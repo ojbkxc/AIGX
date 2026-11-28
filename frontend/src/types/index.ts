@@ -326,7 +326,41 @@ export interface TokenItem {
   model_limit?: string;
   created_at?: string;
   last_used_at?: string;
+  /** 用量限额配置（对齐 Agent2API v3.6.1）：null = 不限制 */
+  usageLimit?: TokenUsageLimit | null;
+  /** 当前用量（每日/每周/每月/累计窗口 + 是否超限） */
+  usage?: TokenUsageSnapshot;
   [key: string]: unknown;
+}
+
+/** 用量计量维度：Token 用量 / 请求次数（二选一） */
+export type TokenUsageMetric = 'tokens' | 'requests';
+
+/** 单把 Key 的用量限额（四项上限全空 = 不限制） */
+export interface TokenUsageLimit {
+  metric: TokenUsageMetric;
+  daily?: number | null;
+  weekly?: number | null;
+  monthly?: number | null;
+  total?: number | null;
+}
+
+/** 单个窗口的已用量 */
+export interface TokenUsageWindow {
+  tokens: number;
+  requests: number;
+  resetsAt?: number;
+}
+
+/** 当前用量快照（GET/PATCH 令牌响应里的 usage 字段） */
+export interface TokenUsageSnapshot {
+  daily: TokenUsageWindow;
+  weekly: TokenUsageWindow;
+  monthly: TokenUsageWindow;
+  total: TokenUsageWindow;
+  exceeded: boolean;
+  exceededPeriod?: string | null;
+  exceededReason?: string | null;
 }
 
 export interface TokenKeyResult {

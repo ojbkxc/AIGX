@@ -1133,6 +1133,15 @@ impl RequestLogStore {
         let key = Self::key_of(&log);
         self.store.put(&key, &log)?;
         self.write_indexes(&log, &key)?;
+        // API Key 用量独立台账（与 reqlog 分离；按请求 id 幂等）。
+        crate::key_usage::record_request_log(
+            &log.id,
+            log.key_id.as_deref(),
+            log.created_at.saturating_mul(1000),
+            log.input_tokens,
+            log.output_tokens,
+            log.status_code,
+        );
         Ok(log)
     }
 

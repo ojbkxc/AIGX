@@ -4789,6 +4789,8 @@ fn account_chat_test_stream(
         // 渠道调试流不登记在途请求
         cancel: None,
         _inflight: None,
+        // 管理面渠道测试不占用网关 Key 用量额度
+        _usage_lease: None,
     }
 }
 
@@ -5124,6 +5126,8 @@ where
         // 渠道调试/Playground 流未登记在途请求
         cancel: None,
         _inflight: None,
+        // 管理面渠道测试/Playground 不占用网关 Key 用量额度
+        _usage_lease: None,
     }
 }
 

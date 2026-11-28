@@ -24,6 +24,13 @@ import { TablePaginationFooter, usePageSize, CLIENT_PAGE_SIZES } from '../compon
 import { Tooltip } from '../components/ui';
 import { useListKeyboard } from '../hooks/useListKeyboard';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import UsageLimitEditor, {
+  EMPTY_USAGE_LIMIT_FORM,
+  usageLimitFromForm,
+  usageLimitToForm,
+  type UsageLimitForm,
+} from '../components/UsageLimitEditor';
+import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
 import DocsApiBrowser from '../components/docs-api-browser';
 import ModelPricingPage from '../components/ModelPricingPage';
@@ -44,6 +51,9 @@ const KEYS_COL_DEFS: TableColumnDef[] = [
   { key: 'status', label: '状态', align: 'center', width: 80 },
   { key: 'key', label: '密钥', width: 220 },
   { key: 'quota', label: '额度', align: 'right', width: 130 },
+  // 用量限额（v3.6.1）：显示当前窗口已用 / 上限，超限标红。缺它时「这把 Key
+  // 还能不能调」在列表里看不见，只能点开编辑逐个看。
+  { key: 'usage', label: '用量限额', width: 170 },
   { key: 'group', label: '分组', width: 100 },
   // 提供商白名单（07 D 章 allowed_providers）：与「模型」列同构的可见性，
   // 缺它时「这把 Key 能被路由到哪些上游」在列表里看不见，只能逐个点开编辑。
@@ -79,6 +89,10 @@ interface TokenItem {
   plain_key?: string;
   key?: string;
   api_key?: string;
+  /** 用量限额配置（v3.6.1）：null = 不限制 */
+  usageLimit?: TokenUsageLimit | null;
+  /** 当前用量快照（每日/每周/每月/累计 + 是否超限） */
+  usage?: TokenUsageSnapshot;
 }
 
 interface GroupItem {
@@ -98,6 +112,8 @@ interface KeyFormState {
   status: string;
   /** 自定义密钥值（cf-ai-gw 同款语义）：创建时可选，留空随机生成 sk-xxx */
   custom_key: string;
+  /** 用量限额编辑态（v3.6.1）：创建时随表单提交；编辑时按「是否改动」决定提交 */
+  usage: UsageLimitForm;
 }
 
 interface GeneratedKeyState {
@@ -121,6 +137,7 @@ const EMPTY_FORM: KeyFormState = {
   ip_limit: '',
   status: 'active',
   custom_key: '',
+  usage: { ...EMPTY_USAGE_LIMIT_FORM },
 };
 
 /** Unix 秒 → datetime-local 字符串（本地时区，取分钟精度） */
@@ -443,6 +460,8 @@ export default function Keys(): JSX.Element {
       status: tk.status || (tk.is_active === false ? 'disabled' : 'active'),
       // 编辑态无自定义密钥值（密钥值只在创建时可选）
       custom_key: '',
+      // 用量限额：按现有配置回填（null = 不限制 → 空表单）
+      usage: usageLimitToForm(tk.usageLimit ?? null),
     });
     setGeneratedKey(null);
     setShowModal(true);
@@ -540,6 +559,21 @@ export default function Keys(): JSX.Element {
       } else if (editing && editing.quota_limit != null) {
         // 清空额度上限 = 改为不限（后端 0 表示不限）
         payload.quota_limit = 0;
+      }
+
+      // 用量限额（v3.6.1）：创建时恒发（空 = null 不限制）；编辑时仅在用户改动
+      // 时发——三态语义：缺省不动 / null 清空 / 对象设置。
+      const usageParsed = usageLimitFromForm(form.usage);
+      if (usageParsed.error) {
+        addToast(t('用量上限必须是大于 0 的整数'), 'error');
+        return;
+      }
+      if (!editing) {
+        payload.usageLimit = usageParsed.limit;
+      } else {
+        const before = usageLimitFromForm(usageLimitToForm(editing.usageLimit ?? null)).limit;
+        const changed = JSON.stringify(before) !== JSON.stringify(usageParsed.limit);
+        if (changed) payload.usageLimit = usageParsed.limit;
       }
 
       if (editing) {
@@ -702,6 +736,26 @@ export default function Keys(): JSX.Element {
         try {
           await api.resetTokenUsed(id);
           addToast(t('已重置已用额度'));
+          await load(viewAllRef.current);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      },
+    });
+  };
+
+  /** 重置用量限额台账（v3.6.1）：只清「每日/每周/每月/累计」已用量，不动额度。 */
+  const handleResetUsage = (id: string | number) => {
+    setConfirmState({
+      title: t('重置用量'),
+      message: t('确定清零该 Key 的用量统计（每日/每周/每月/累计）？额度与计费不受影响。'),
+      confirmText: t('重置用量'),
+      danger: false,
+      onConfirm: async () => {
+        setError('');
+        try {
+          await api.resetTokenUsage(id);
+          addToast(t('用量已清零'));
           await load(viewAllRef.current);
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -1082,6 +1136,40 @@ export default function Keys(): JSX.Element {
                           )}
                         </td>
                         )}
+{visibleKeySet.has('usage') && (
+                        <td className="col-usage">
+                          {(() => {
+                            const ul = tk.usageLimit;
+                            const snap = tk.usage;
+                            if (!ul) return <span className="tk-usage-none">{t('不限制')}</span>;
+                            // 命中窗口：优先已超限窗口，否则取第一档已配置上限
+                            const periodKey = (snap?.exceededPeriod as 'daily' | 'weekly' | 'monthly' | 'total' | null)
+                              ?? (ul.daily ? 'daily' : ul.weekly ? 'weekly' : ul.monthly ? 'monthly' : 'total');
+                            const periodLabel: Record<string, string> = {
+                              daily: t('每日'), weekly: t('每周'), monthly: t('每月'), total: t('累计'),
+                            };
+                            const cap = ul[periodKey] ?? null;
+                            const usedValue = snap
+                              ? (ul.metric === 'tokens' ? snap[periodKey].tokens : snap[periodKey].requests)
+                              : 0;
+                            const fmt = (n: number): string => n.toLocaleString('en-US');
+                            const metricLabel = ul.metric === 'tokens' ? t('Token') : t('次');
+                            return (
+                              <div
+                                className={`tk-usage ${snap?.exceeded ? 'tk-usage-exceeded' : ''}`}
+                                title={snap?.exceededReason || `${periodLabel[periodKey]} ${metricLabel} ${fmt(usedValue)} / ${fmt(cap ?? 0)}`}
+                              >
+                                <span className="tk-usage-period">{periodLabel[periodKey]}</span>
+                                <span className="tk-usage-nums">
+                                  {fmt(usedValue)}
+                                  {cap != null ? ` / ${fmt(cap)}` : ''}
+                                  <span className="tk-usage-metric"> {metricLabel}</span>
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        )}
 {visibleKeySet.has('group') && (
                         <td className="col-group">
                           <span className="tk-group-badge">{tk.group || 'default'}</span>
@@ -1256,6 +1344,12 @@ export default function Keys(): JSX.Element {
                 {t('重置已用')}
               </button>
             )}
+            {tk.usageLimit && (
+              <button type="button" onClick={() => { setRowMenuId(null); handleResetUsage(tk.id); }}>
+                <RefreshCcw size={14} />
+                {t('重置用量')}
+              </button>
+            )}
             <button type="button" onClick={() => { setRowMenuId(null); handleRotate(tk); }}>
               <RotateCcw size={14} />
               {t('轮换')}
@@ -1419,6 +1513,15 @@ export default function Keys(): JSX.Element {
                     value={form.quota_limit}
                     onChange={(e) => setForm({ ...form, quota_limit: e.target.value })}
                   />
+                  {/* 用量限额（v3.6.1）：按 Token 或请求次数，每日/每周/每月/累计四档，
+                      单位支持 个/万/亿。四项全空 = 不限制。 */}
+                  <div className="form-group">
+                    <label>{t('用量限额')}</label>
+                    <UsageLimitEditor
+                      form={form.usage}
+                      onChange={(usage) => setForm({ ...form, usage })}
+                    />
+                  </div>
                   <Input
                     label={`${t('IP 限制')} ${t('(逗号分隔，留空则不限制)')}`}
                     placeholder={editing ? t('留空表示不修改') : t('keysPlaceholderIpLimit')}

@@ -447,6 +447,15 @@ impl SqliteStore {
         Ok(out)
     }
 
+    /// 在持有连接锁的前提下执行闭包（供需要专用表而非 KV 单表的模块使用）。
+    ///
+    /// 锁序：闭包内只允许做 SQL，不得回调本结构或其它存储句柄——与
+    /// `transaction` 同一约束。闭包返回后立即释放连接锁。
+    pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> R {
+        let conn = self.conn.lock();
+        f(&conn)
+    }
+
     /// 在事务中执行多个操作。
     ///
     /// 事务是**连接级状态**：`BEGIN IMMEDIATE` 之后若闭包 panic（内部 `unwrap`

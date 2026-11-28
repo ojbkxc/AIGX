@@ -64,6 +64,20 @@ pub struct UpdateTokenRequest {
     pub quota_limit: Option<i64>,
     pub ip_limit: Option<Vec<String>>,
     pub status: Option<String>,
+    /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
+    /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
+    #[serde(default, deserialize_with = "deserialize_usage_limit")]
+    pub usage_limit: Option<Option<Value>>,
+}
+
+/// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
+/// 对象 → `Some(Some(obj))`（设置）。
+fn deserialize_usage_limit<'de, D>(deserializer: D) -> Result<Option<Option<Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(Some(value))
 }
 
 /// 密钥字符串的**唯一**脱敏口径（首 4 + 末 4 + `...`；≤8 字符整体打码）。
@@ -103,6 +117,56 @@ pub fn mask_token(k: &ApiKey) -> Value {
         "updated_at": k.updated_at,
         "last_used_at": k.last_used_at,
     })
+}
+
+/// 单条令牌响应：脱敏字段 + 用量限额配置（`usageLimit`）+ 当前用量（`usage`）。
+///
+/// - `usageLimit`：KV 旁路保存的用量限额对象；未配置为 `null`。
+/// - `usage`：四个窗口（每日/每周/每月/累计）的已用 token / 请求数，以及是否
+///   已超限。批量列表用 [`with_usage_batch`] 一次聚合，避免 N+1。
+pub fn with_usage(
+    mut value: Value,
+    limit: Option<&crate::key_usage::KeyUsageLimit>,
+    usage: Value,
+) -> Value {
+    if let Some(map) = value.as_object_mut() {
+        map.insert(
+            "usageLimit".to_string(),
+            limit.map(|l| l.to_value()).unwrap_or(Value::Null),
+        );
+        map.insert("usage".to_string(), usage);
+    }
+    value
+}
+
+/// 批量：为每条令牌附加 `usageLimit` + `usage`（单次聚合，零 N+1）。
+pub fn with_usage_batch(rows: &mut [Value]) {
+    let (bounds, snapshots) = crate::key_usage::snapshots_all();
+    let limits = crate::key_usage::list_limits();
+    for row in rows.iter_mut() {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let limit = limits.get(&id);
+        let usage = snapshots
+            .get(&id)
+            .map(|snap| snap.to_json(limit))
+            .unwrap_or_else(|| crate::key_usage::KeyUsageSnapshot::empty(bounds).to_json(limit));
+        *row = with_usage(std::mem::take(row), limit, usage);
+    }
+}
+
+/// 从请求体里读 `usageLimit`（三态：键缺失 → `Ok(None)` 不动；`null`/四项全空
+/// → `Ok(Some(None))` 清空；有效对象 → `Ok(Some(Some(limit)))`）。
+fn parse_usage_limit(
+    object: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<crate::key_usage::KeyUsageLimit>>, (StatusCode, Json<Value>)> {
+    let Some(value) = object.get("usageLimit") else {
+        return Ok(None);
+    };
+    crate::key_usage::KeyUsageLimit::parse_strict(value)
+        .map(Some)
+        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))
 }
 
 /// 列表查询参数（管理员可用 `all=1` 查看全系统令牌，对齐 new-api 筛选语义）
@@ -173,7 +237,10 @@ pub async fn handle_list_tokens(
             v["user_email"] = json!(email.unwrap_or_default());
             v
         })
-        .collect();
+        .collect::<Vec<Value>>();
+    let mut tokens = tokens;
+    // 用量限额 + 当前用量：单次聚合（零 N+1）。
+    with_usage_batch(&mut tokens);
     let (providers, models_by_provider) = provider_candidates(&state);
     Ok(Json(json!({
         "success": true,
@@ -282,31 +349,50 @@ pub async fn handle_get_token_key(
 }
 
 /// 创建新 API Key
+///
+/// 请求体用动态 `Value`：除 `KeyRequest` 的既有字段外，还需按三态读取
+/// `usageLimit`（缺失/`null`/对象），用结构体 + 自定义反序列化会与
+/// `deny_unknown_fields` 之外的历史客户端形状打架，故直接按对象读。
 pub async fn handle_add_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<KeyRequest>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
+    let object = body
+        .as_object()
+        .ok_or_else(|| error_response("请求体必须是 JSON 对象", StatusCode::BAD_REQUEST))?;
+    let req: KeyRequest = serde_json::from_value(body.clone())
+        .map_err(|e| error_response(&format!("请求体解析失败: {e}"), StatusCode::BAD_REQUEST))?;
     // 普通用户创建的令牌强制归属本人（对齐 new-api：用户只能创建自己的令牌）
     let user_id = if user.is_admin() {
-        body.user_id
+        req.user_id
     } else {
         Some(user.id.clone())
     };
     let opts = CreateApiKeyOptions {
-        name: body.name,
+        name: req.name,
         user_id,
-        group: body.group.unwrap_or_else(|| "default".to_string()),
-        allowed_models: body.allowed_models,
-        allowed_providers: body.allowed_providers,
-        expires_at: body.expires_at,
-        quota_limit: body.quota_limit,
-        ip_limit: body.ip_limit,
-        custom_key: body.custom_key,
+        group: req.group.unwrap_or_else(|| "default".to_string()),
+        allowed_models: req.allowed_models,
+        allowed_providers: req.allowed_providers,
+        expires_at: req.expires_at,
+        quota_limit: req.quota_limit,
+        ip_limit: req.ip_limit,
+        custom_key: req.custom_key,
     };
+    // 用量限额（创建时可选）：先严格校验，非法直接 400，不落库。
+    // 键缺失 / `null` / 全空对象均归一为「不限制」（创建记录本无旧值可保护）。
+    let usage_limit = parse_usage_limit(object)?.flatten();
     match state.api_key_store.generate_with_options(opts) {
         Ok(k) => {
+            // 限额是旁路 KV（不改 ApiKey 结构体），创建成功后写；失败仅告警
+            //（Key 已建成，限额丢失不影响可用性，但要让运维看得见）。
+            if let Some(limit) = &usage_limit {
+                if let Err(message) = crate::key_usage::save_limit(&k.id, Some(limit)) {
+                    tracing::warn!("保存 API Key「{}」用量限额失败：{message}", k.name);
+                }
+            }
             super::common::record_audit(
                 &state,
                 &user.email,
@@ -318,6 +404,14 @@ pub async fn handle_add_token(
             // F01（契约1）：创建响应一次性返回完整明文密钥
             let mut data = mask_token(&k);
             data["plain_key"] = json!(k.key.clone());
+            data = with_usage(
+                data,
+                usage_limit.as_ref(),
+                crate::key_usage::KeyUsageSnapshot::empty(crate::key_usage::PeriodBounds::for_now(
+                    crate::key_usage::now_ms(),
+                ))
+                .to_json(usage_limit.as_ref()),
+            );
             Ok(Json(json!({ "success": true, "data": data })))
         }
         Err(e) => Err(error_response(
@@ -374,6 +468,16 @@ pub async fn handle_update_token(
             return Err(error_response(LAST_KEY_GUARD_MSG, StatusCode::CONFLICT));
         }
     }
+    // 用量限额（三态）：先严格校验，非法直接 400。
+    let usage_limit: Option<Option<crate::key_usage::KeyUsageLimit>> =
+        match body.usage_limit.as_ref() {
+            None => None,             // 键缺失：不动
+            Some(None) => Some(None), // 显式 null：清空
+            Some(Some(value)) => match crate::key_usage::KeyUsageLimit::parse_strict(value) {
+                Ok(limit) => Some(limit),
+                Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+            },
+        };
     match state.api_key_store.update(&id, |k| {
         if let Some(n) = &body.name {
             k.name = n.clone();
@@ -409,7 +513,21 @@ pub async fn handle_update_token(
             .to_string();
         }
     }) {
-        Ok(k) => Ok(Json(json!({ "success": true, "data": mask_token(&k) }))),
+        Ok(k) => {
+            // 限额是旁路 KV：三态语义在这里落地（None=不动 / Some(None)=清空 /
+            // Some(Some)=设置）。失败仅告警（Key 本身已更新成功）。
+            if let Some(target) = &usage_limit {
+                if let Err(message) = crate::key_usage::save_limit(&k.id, target.as_ref()) {
+                    tracing::warn!("保存 API Key「{}」用量限额失败：{message}", k.name);
+                }
+            }
+            let limit = crate::key_usage::load_limit(&k.id);
+            let usage = crate::key_usage::snapshot_for(&k.id).to_json(limit.as_ref());
+            Ok(Json(json!({
+                "success": true,
+                "data": with_usage(mask_token(&k), limit.as_ref(), usage),
+            })))
+        }
         Err(e) => Err(error_response(
             &format!("Failed to update token: {e}"),
             StatusCode::BAD_REQUEST,
@@ -442,6 +560,8 @@ pub async fn handle_delete_token(
     }
     match state.api_key_store.delete(&id) {
         Ok(_) => {
+            // 删 Key 顺带清理用量限额与独立台账（与 Agent2API `keys_api` 同口径）
+            crate::key_usage::forget_key(&id);
             super::common::record_audit(&state, &user.email, "token.delete", &id, None, None);
             Ok(Json(json!({ "success": true, "data": null })))
         }
@@ -474,6 +594,43 @@ pub async fn handle_reset_token_used(
     } else {
         Err(error_response("Token not found", StatusCode::NOT_FOUND))
     }
+}
+
+/// 重置 API Key 的用量限额台账（对齐 Agent2API v3.6.1
+/// `POST /api/keys/{id}/reset-usage`）。
+///
+/// 只清独立台账 `api_key_usage_events`，不动 `used_quota`（那是额度计费，
+/// 由 [`handle_reset_token_used`] 负责）。返回最新用量快照，供前端就地刷新。
+pub async fn handle_reset_token_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let user = verify_user(&state, &headers).await?;
+    let is_admin = user.is_admin();
+    let target = state
+        .api_key_store
+        .list()
+        .into_iter()
+        .find(|k| k.id == id && (is_admin || k.user_id.as_deref() == Some(user.id.as_str())))
+        .ok_or_else(|| error_response("Token not found", StatusCode::NOT_FOUND))?;
+    if let Err(message) = crate::key_usage::clear_key(&id) {
+        return Err(error_response(&message, StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    super::common::record_audit(
+        &state,
+        &user.email,
+        "token.reset_usage",
+        &target.name,
+        None,
+        None,
+    );
+    let limit = crate::key_usage::load_limit(&id);
+    let usage = crate::key_usage::snapshot_for(&id).to_json(limit.as_ref());
+    Ok(Json(json!({
+        "success": true,
+        "data": with_usage(mask_token(&target), limit.as_ref(), usage),
+    })))
 }
 
 #[cfg(test)]
