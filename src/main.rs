@@ -3648,6 +3648,8 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .merge(crate::api::admin::assistant_config::router())
         // 插件管理面子页（provider 设置 / 图标 / 主题 / UI / 登录 / 任务 / helpers）
         .merge(crate::api::admin::plugin_provider_settings::router())
+        // 本机客户端启动 / 凭证切换（/api/plugins/desktop-launch/*，对齐 A2A 3.6.1）
+        .merge(crate::api::admin::plugin_desktop_launch::router())
         .merge(crate::api::admin::plugin_icons::router())
         .merge(crate::api::admin::plugin_theme::router())
         .merge(crate::api::admin::plugin_ui::router())

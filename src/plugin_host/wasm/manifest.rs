@@ -173,12 +173,19 @@ pub const SERVED_CAPABILITIES: &[&str] = &[
     // 运行环境两项（`runtime.platform` / `runtime.architecture`）：只回本进程常量。
     "runtime.platform.v1",
     "runtime.architecture.v1",
+    // `runtime.client-fingerprint.v1`：对宿主主机名做加盐 SHA-256 的稳定指纹，
+    // 只回本机常量、不泄露主机名本身（对齐上游 `runtime_info::client_fingerprint`）。
+    "runtime.client-fingerprint.v1",
     // 请求上下文（`request.context`）：仅对话请求有值，其余调用如实 forbidden。
     "request.context.v1",
     // Kiro 外部 IdP 续期：端点由插件写进凭据，宿主用注入 egress 换证 + CAS 防重。
     "credential.kiro-external-refresh.v1",
     // 插件侧公网图片下载：只产本次调用资源，不支持的文件类型/跳转一律失败。
     "resources.fetch-public.v1",
+    // 本机客户端启动/凭证切换（`desktop.launch.v1`，3.6.1 Authenticode + switch_only）：
+    // 能力声明即服务、`/api/plugins/desktop-launch/*` 端点真实注册；AIGX 是无界面
+    // 网关，执行动作返回明确的「平台不支持」错误而非静默不服务（见模块头）。
+    "desktop.launch.v1",
 ];
 
 /// 某项能力是否由宿主实际服务。
@@ -393,6 +400,17 @@ pub fn read_manifest(dir: &Path, pack: &serde_json::Value) -> Result<Option<Wasm
     if requires("login.sms.alicom4.v1") && providers[0] != "codar" {
         return Err("短信 Alicom4 人机验证能力不能跨提供商使用".into());
     }
+    // 3.6.1：`desktop.launch.v1` 必须与 `desktop_launch` 声明同进同出，且声明
+    // 本身要自洽（含 `Identity::Authenticode{signers≤8}` 与 `switch_only` 互斥）。
+    if requires("desktop.launch.v1") != spec.desktop_launch.is_some() {
+        return Err("本机启动必须同时声明能力与客户端范围".into());
+    }
+    if let Some(raw) = &spec.desktop_launch {
+        let declaration: super::desktop_launch::declaration::Declaration =
+            serde_json::from_value(raw.clone())
+                .map_err(|_| "本机启动客户端声明格式无效".to_string())?;
+        declaration.validate()?;
+    }
     if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&spec.memory_mib)
         || !(1..=4096).contains(&spec.concurrency)
         || spec
@@ -563,20 +581,38 @@ mod tests {
     }
 
     /// beta.7 收窄：`desktop.launch.v1` 只要求 `accounts.cas.v1`（不再要求
-    /// `accounts.identity.v1`）。正反两个对照都必须成立，否则「不要求 identity」
-    /// 的断言是空的。
+    /// `accounts.identity.v1`）。3.6.1 起还要求 `desktop_launch` 声明与能力同进
+    /// 同出（缺声明即拒绝），故正向用例都带上合法声明。
+    fn desktop_launch_spec(requires: &[&str]) -> serde_json::Value {
+        let mut spec = minimal(requires);
+        spec["desktop_launch"] = json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli",
+                "label": "Antigravity CLI (agy)",
+                "platform": "windows",
+                "switch_only": true,
+                "executables": ["agy.exe"],
+                "locations": [{"root": "local_app_data", "path": "agy/bin/agy.exe"}],
+                "identity": {"kind": "authenticode", "signers": ["Google LLC"]},
+                "resources": [{"id": "oauth", "label": "Antigravity 登录凭证", "storage": {"kind": "keyring", "target": "gemini:antigravity", "username": "antigravity"}}]
+            }]
+        });
+        spec
+    }
+
     #[test]
     fn desktop_launch_requires_only_accounts_cas() {
         let tmp = tempfile::tempdir().unwrap();
-        // 负向：缺 accounts.cas.v1 → 拒绝
-        write_plugin(tmp.path(), "x", minimal(&["desktop.launch.v1"]));
+        // 负向：缺 accounts.cas.v1 → 拒绝（依赖检查先于声明校验）
+        write_plugin(tmp.path(), "x", desktop_launch_spec(&["desktop.launch.v1"]));
         let err = read_manifest(tmp.path(), &pack("demo")).unwrap_err();
         assert!(err.contains("依赖"), "{err}");
         // 正向：accounts.cas.v1 + desktop.launch.v1（无 accounts.identity.v1）→ 通过
         write_plugin(
             tmp.path(),
             "x",
-            minimal(&["desktop.launch.v1", "accounts.cas.v1"]),
+            desktop_launch_spec(&["desktop.launch.v1", "accounts.cas.v1"]),
         );
         assert!(read_manifest(tmp.path(), &pack("demo")).unwrap().is_some());
         // 附带 accounts.identity.v1 也仍通过：identity 不是 desktop.launch 的
@@ -584,13 +620,26 @@ mod tests {
         write_plugin(
             tmp.path(),
             "x",
-            minimal(&[
+            desktop_launch_spec(&[
                 "desktop.launch.v1",
                 "accounts.identity.v1",
                 "accounts.cas.v1",
             ]),
         );
         assert!(read_manifest(tmp.path(), &pack("demo")).unwrap().is_some());
+    }
+
+    /// 3.6.1：能力与声明必须同进同出；缺声明 → 拒绝。
+    #[test]
+    fn desktop_launch_capability_requires_declaration() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_plugin(
+            tmp.path(),
+            "x",
+            minimal(&["desktop.launch.v1", "accounts.cas.v1"]),
+        );
+        let err = read_manifest(tmp.path(), &pack("demo")).unwrap_err();
+        assert!(err.contains("同时声明"), "{err}");
     }
 
     #[test]

@@ -54,6 +54,10 @@ mod context;
 /// 与仓库里其它 rusqlite 用法（`storage`、`account_login::chatglm`）同一口径。
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod desktop_credentials;
+/// 本机客户端启动/凭证切换（`desktop.launch.v1`，3.6.1 起含 Authenticode 签名
+/// 校验与 `switch_only`）。AIGX 是无界面网关：能力声明即服务、端点真实注册，
+/// 但执行动作返回明确的平台不支持错误（见模块头）。
+pub(crate) mod desktop_launch;
 pub(crate) mod egress;
 pub(crate) mod errors;
 /// Kiro 外部 IdP 续期（`credential.kiro.external.refresh`）：插件注册时写进凭据的
@@ -357,10 +361,7 @@ pub(crate) fn contract() -> serde_json::Value {
             "accountScope": "current_provider_current_account",
             "served": manifest::served("tasks.v1")
         },
-        "desktopLaunch": {
-            "capability": "desktop.launch.v1",
-            "served": manifest::served("desktop.launch.v1")
-        },
+        "desktopLaunch": desktop_launch::contract(),
         "managedTask": {
             "capability": "http.managed-task.v1",
             "methods": ["managed_task.create", "managed_task.observe", "managed_task.read", "managed_task.status", "managed_task.close"],
