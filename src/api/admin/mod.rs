@@ -43,6 +43,8 @@ pub mod plugin_icons;
 pub mod plugin_login;
 pub mod plugin_permissions; // 插件权限矩阵（GET/PATCH /api/plugins/permissions，对齐 A2A）
 pub mod plugin_provider_settings;
+// 本机客户端启动/凭证切换（/api/plugins/desktop-launch/*，对齐 A2A 3.6.1）
+pub mod plugin_desktop_launch;
 pub mod plugin_tasks;
 pub mod plugin_theme;
 pub mod plugin_ui;

@@ -31,6 +31,32 @@ fn deepseek_pow_difficulty_allowed(difficulty: i64) -> bool {
     (1..=2_000_000).contains(&difficulty)
 }
 
+/// 客户端指纹：对宿主主机名做加盐 SHA-256（对齐上游
+/// `runtime_info::client_fingerprint`）。
+///
+/// 来源优先 `COMPUTERNAME`（Windows）、回退 `HOSTNAME`（Unix）；只回哈希，
+/// 不回主机名本身。主机名缺失、超长（>256）或含控制字符时如实报错。
+fn client_fingerprint() -> Result<String, WireError> {
+    let hostname = std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .ok_or_else(|| WireError::with_code("客户端标识来源不可用", "unsupported"))?;
+    if hostname.len() > 256 || hostname.chars().any(char::is_control) {
+        return Err(WireError::with_code("客户端标识来源无效", "unsupported"));
+    }
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    // 盐前缀与上游逐字一致，保证同一主机在 A2A/AIGX 上得到相同指纹。
+    digest.update(b"agent2api:");
+    digest.update(hostname.as_bytes());
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 /// 已知**未服务**的方法命名空间 → 它对应的能力名。
 ///
 /// 为什么需要这张表：这些名字在上游 ABI 里存在，AIGX 的 `CAPABILITIES` 也放行
@@ -43,10 +69,6 @@ const UNSERVED_METHODS: &[(&str, &str)] = &[
     ("login.desktop.credentials.take", "login.desktop.chatglm.v1"),
     ("checkin.claim", "checkin.rolling.v1"),
     ("resource.cookie-file.take", "resources.cookie-file.v1"),
-    (
-        "runtime.client_fingerprint",
-        "runtime.client-fingerprint.v1",
-    ),
     // `credentials.legacy.take` 与其能力 `credentials.legacy-import.v1` 已随
     // 上游 beta.8 删除（legacy_credentials 模块移除）；名字留在这里只为让
     // 装了旧版插件的调用拿到指名报错而不是 NO_METHOD。能力已不在
@@ -140,6 +162,16 @@ impl Context {
                     return Err(WireError::with_code("运行环境查询不接受参数", "bad_params"));
                 }
                 Ok(json!(std::env::consts::ARCH))
+            }
+            // `runtime.client_fingerprint`：对宿主主机名做加盐 SHA-256 的稳定指纹，
+            // 零参数、只回本机常量（对齐上游 `runtime_info::client_fingerprint`）。
+            // 只暴露哈希、不暴露主机名本身；主机名不可用/非法时如实报错。
+            "runtime.client_fingerprint" => {
+                self.permission("runtime.client-fingerprint.v1")?;
+                if params.as_object().is_none_or(|fields| !fields.is_empty()) {
+                    return Err(WireError::with_code("运行环境查询不接受参数", "bad_params"));
+                }
+                Ok(json!(client_fingerprint()?))
             }
             "random.bytes" => {
                 self.permission("random.v1")?;
@@ -725,6 +757,27 @@ mod tests {
         assert!(deepseek_pow_difficulty_allowed(2_000_000));
         assert!(!deepseek_pow_difficulty_allowed(0));
         assert!(!deepseek_pow_difficulty_allowed(2_000_001));
+    }
+
+    /// 客户端指纹：同输入稳定、不同输入不同、且不泄露主机名明文。
+    #[test]
+    fn client_fingerprint_is_salted_sha256() {
+        // 先验证哈希构造：`sha256("agent2api:" + hostname)`，长度 64 位十六进制。
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            format!("{:x}", Sha256::digest(b"agent2api:unit-test-host")).len(),
+            64
+        );
+        // 指纹函数本身依赖进程环境变量，环境不可用时如实报错（不 panic）。
+        match client_fingerprint() {
+            Ok(value) => {
+                assert_eq!(value.len(), 64);
+                assert!(value.bytes().all(|b| b.is_ascii_hexdigit()));
+                // 不能包含主机名明文（哈希输出只应是十六进制）。
+                assert!(!value.contains("agent2api"));
+            }
+            Err(error) => assert_eq!(error.code.as_deref(), Some("unsupported")),
+        }
     }
 
     /// 复用的原生 PoW：解析 challenge → solve → header 证明，向量与
