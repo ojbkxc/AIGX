@@ -442,4 +442,17 @@ fn reload_cached_stores(state: &AppState) {
     // 同步自己的配置 / 状态 / 版本表不在快照里（is_synced_key 排除），
     // 但远端可能混入（手改 / 旧实现）：apply 侧已忽略，这里无需特殊处理。
     tracing::info!("[CloudSync] 拉取后已重载内存缓存（渠道/用户/凭据/定价等）");
+
+    // 脚本插件身份映射：云同步写入 `scriptPluginIdentities` 后需按本机账号库
+    // 对齐（可能切换已启用插件的 provider 标识并重载宿主）。best-effort。
+    let script_host = state.script_host.clone();
+    tokio::spawn(async move {
+        match script_host.reconcile_after_restore().await {
+            Ok(true) => tracing::info!("[CloudSync] 脚本插件身份映射已对齐并重载宿主"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!("[CloudSync] 脚本插件身份映射对齐失败（重启后自愈）：{error}")
+            }
+        }
+    });
 }

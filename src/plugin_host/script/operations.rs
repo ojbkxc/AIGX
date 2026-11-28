@@ -27,6 +27,9 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
 
 use super::bun;
 use super::catalog::provider;
@@ -38,6 +41,92 @@ use super::source::{self, InstallSource};
 use super::storage;
 use super::types::{ScriptPackage, ScriptProviderInfo, ScriptSource, MAX_SCRIPT_PACKAGES};
 
+// ── 操作状态（失败横幅 / dismiss_error）─────────────────────────────
+//
+// 与上游 `script/operations.rs` 的 `state()` 对齐：记录最近一次脚本插件
+// 操作的 action / target / stage / error，供管理面渲染失败横幅并一键重试 /
+// 关闭。AIGX 的操作是「HTTP handler 内 await」而不是后台任务，因此这里只
+// 维护快照（不做 `active` 互斥——互斥由 API 层的 `WRITE_LOCK` 负责）；但
+// `active` 字段仍如实反映「是否有操作正在进行」，dismiss_error 在其间不生效。
+
+fn state() -> &'static Mutex<Value> {
+    static STATE: std::sync::OnceLock<Mutex<Value>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(json!({ "active": false })))
+}
+
+/// 最近一次操作快照（管理面 GET 消费）。
+pub fn operation() -> Value {
+    state()
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or(Value::Null)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn begin(action: &str, target: Value) -> Result<(), String> {
+    let mut value = state().lock().map_err(|_| "脚本插件任务不可用")?;
+    if value["active"] == true {
+        return Err("已有脚本插件任务正在执行".into());
+    }
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let started_at = now_ms();
+    let operation_id = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        started_at,
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    *value = json!({
+        "active": true,
+        "action": action,
+        "target": target,
+        "stage": "starting",
+        "operationId": operation_id,
+        "startedAt": started_at,
+        "updatedAt": started_at,
+        "error": null,
+    });
+    Ok(())
+}
+
+/// 结束一次操作；`result` 为 `Err` 时把错误写入快照（失败横幅据此显示）。
+fn finished(result: &Result<(), String>) {
+    if let Ok(mut value) = state().lock() {
+        value["active"] = json!(false);
+        value["updatedAt"] = json!(now_ms());
+        value["stage"] = json!(if result.is_ok() { "done" } else { "failed" });
+        value["error"] = json!(result.as_ref().err());
+    }
+}
+
+/// 清失败态（`dismiss_error`）。`operation_id` 与快照不一致时不生效，
+/// 防止旧页面的关闭动作清掉新一轮失败。
+pub fn dismiss_error(operation_id: Option<&str>) -> Result<Value, String> {
+    let mut value = state().lock().map_err(|_| "脚本插件任务不可用")?;
+    if value["active"] == true {
+        return Ok(value.clone());
+    }
+    if let Some(expected) = operation_id.filter(|id| !id.is_empty()) {
+        if value["operationId"].as_str() != Some(expected) {
+            return Ok(value.clone());
+        }
+    }
+    if value.get("error").is_some_and(|error| !error.is_null()) || value["stage"] == "failed" {
+        value["error"] = Value::Null;
+        if value["stage"] == "failed" {
+            value["stage"] = json!("");
+        }
+        value["updatedAt"] = json!(now_ms());
+    }
+    Ok(value.clone())
+}
+
 /// 安装一个脚本包（落盘但**不启用**；启用走 [`set_enabled`]）。
 ///
 /// `selector` 见模块头的来源映射表。`trusted` 必须为 true——这不是
@@ -47,6 +136,20 @@ pub async fn install(
     selector: &str,
     trusted: bool,
 ) -> Result<ScriptPackage, String> {
+    install_expect(manager, selector, trusted, None).await
+}
+
+/// 安装 / 更新一个脚本包；`expected_id` 非空表示「更新已装包」的防呆。
+///
+/// A2A 3.6.1 起 `install` 动作区分 `update`：目标带 `id/name` 并写入
+/// 操作快照的 `target`，供前端失败横幅精准重试。AIGX 的安装是同步
+/// （handler 内 await），这里把动作名与 target 记录进 [`state`]。
+pub async fn install_expect(
+    manager: &Arc<ScriptHostManager>,
+    selector: &str,
+    trusted: bool,
+    expected_id: Option<&str>,
+) -> Result<ScriptPackage, String> {
     if !trusted {
         return Err(
             "脚本包安装必须显式确认信任（trusted=true）：脚本不是沙箱，将以 Bun 进程权限运行"
@@ -54,7 +157,55 @@ pub async fn install(
         );
     }
     let source = source::parse(selector).map_err(|e| e.to_string())?;
+    let existing_packages = storage::load_packages(manager.store());
+    let existing = expected_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            existing_packages
+                .iter()
+                .find(|package| package.id == id)
+                .ok_or_else(|| format!("待更新的脚本插件不存在：{id}"))
+        })
+        .transpose()?;
+    let action = if existing.is_some() {
+        "update"
+    } else {
+        "install"
+    };
+    let mut target = json!({ "source": selector });
+    if let Some(package) = existing {
+        target["id"] = json!(package.id);
+        target["name"] = json!(package.id);
+        target["enabled"] = json!(package.enabled);
+        if let Some(provider) = package.providers.first() {
+            target["provider"] = json!(provider.id);
+        }
+    }
+    begin(action, target)?;
+    let result = install_inner(manager, selector, source).await;
+    match &result {
+        Ok(package) => {
+            if let Ok(mut value) = state().lock() {
+                value["target"]["id"] = json!(package.id);
+                value["target"]["name"] = json!(package.id);
+                value["target"]["version"] = json!(package.version);
+                if let Some(provider) = package.providers.first() {
+                    value["target"]["provider"] = json!(provider.id);
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    finished(&result.as_ref().map(|_| ()).map_err(Clone::clone));
+    result
+}
 
+async fn install_inner(
+    manager: &Arc<ScriptHostManager>,
+    selector: &str,
+    source: InstallSource,
+) -> Result<ScriptPackage, String> {
     // magpie 来源：目录条目是权威（dist tgz + integrity + providers）
     let (source, declared, catalog_meta) = match &source {
         InstallSource::Magpie { name, .. } => {
@@ -220,6 +371,19 @@ pub async fn set_enabled(
     version: Option<&str>,
     enabled: bool,
 ) -> Result<(), String> {
+    // 操作快照：失败横幅按 action=enable + target 精准重试。
+    begin("enable", json!({ "id": package_id, "enabled": enabled }))?;
+    let result = set_enabled_inner(manager, package_id, version, enabled).await;
+    finished(&result);
+    result
+}
+
+async fn set_enabled_inner(
+    manager: &Arc<ScriptHostManager>,
+    package_id: &str,
+    version: Option<&str>,
+    enabled: bool,
+) -> Result<(), String> {
     // 读改写必须在 storage 写锁内完成：这里「读 → 选择 → 改 → 整表写回」
     // 中间没有 await，但多个 tokio worker 可以同时进入各自的同步段。旧实现
     // 在锁外读快照再整表写回，与并发的 install / 另一个包的 settings 保存
@@ -326,6 +490,17 @@ pub async fn uninstall(
     package_id: &str,
     version: Option<&str>,
 ) -> Result<(), String> {
+    begin("remove", json!({ "id": package_id }))?;
+    let result = uninstall_inner(manager, package_id, version).await;
+    finished(&result);
+    result
+}
+
+async fn uninstall_inner(
+    manager: &Arc<ScriptHostManager>,
+    package_id: &str,
+    version: Option<&str>,
+) -> Result<(), String> {
     let packages = storage::load_packages(manager.store());
     let matched: Vec<ScriptPackage> = packages
         .iter()
@@ -338,7 +513,22 @@ pub async fn uninstall(
     // 逐个停用**确实启用中**的版本（version=None 时 matched 可能含多个
     // 版本；只对有 enabled 的按精确版本停用，保证重建发生在删目录之前）。
     for p in matched.iter().filter(|p| p.enabled) {
-        set_enabled(manager, package_id, Some(&p.version), false).await?;
+        set_enabled_inner(manager, package_id, Some(&p.version), false).await?;
+    }
+    // 卸载前把包身份映射留在别名表：已卸载但账号库仍有账号的包，跨机同步
+    // 时才能被识别为「同一包」（`build_synced_snapshot` 的 retain_uninstalled）。
+    // 无账号的占位由启动/后续 prune_unused 释放。
+    if let Some(package) = matched.first() {
+        let aliases = super::identities::package_aliases(package);
+        if !aliases.is_empty() {
+            let mut identities = storage::load_identities(manager.store());
+            identities.insert(package_id.to_string(), aliases);
+            if let Err(e) =
+                storage::save_identities(manager.store(), manager.data_dir(), identities)
+            {
+                tracing::warn!("[Script] 卸载前保存身份映射失败（不影响卸载）：{e:#}");
+            }
+        }
     }
     storage::remove(manager.store(), manager.data_dir(), package_id, version)
         .map_err(|e| format!("删除元数据失败：{e:#}"))?;
@@ -460,6 +650,21 @@ pub async fn set_provider_enabled(
     provider: &str,
     enabled: bool,
 ) -> Result<ScriptPackage, String> {
+    begin(
+        "provider",
+        json!({ "id": package_id, "provider": provider, "enabled": enabled }),
+    )?;
+    let result = set_provider_enabled_inner(manager, package_id, provider, enabled).await;
+    finished(&result.as_ref().map(|_| ()).map_err(Clone::clone));
+    result
+}
+
+async fn set_provider_enabled_inner(
+    manager: &Arc<ScriptHostManager>,
+    package_id: &str,
+    provider: &str,
+    enabled: bool,
+) -> Result<ScriptPackage, String> {
     // 锁内事务（同 set_enabled）：子开关改动不许被并发写的旧快照覆盖。
     let package = storage::mutate_packages(manager.store(), manager.data_dir(), |packages| {
         let index = packages
@@ -497,6 +702,54 @@ pub async fn set_provider_enabled(
         }
     }
     Ok(package)
+}
+
+/// 手动把某个冲突别名关联到本机已安装的同源脚本插件（`change action=bind_alias`）。
+///
+/// 用于「旧版云同步带来 `teleagent-plugin` 账号、本机插件却分配成 `teleagent`」
+/// 这类历史冲突的手工恢复：校验兼容性后把包的实际 provider 切到别名并重载宿主。
+pub async fn bind_alias(
+    manager: &Arc<ScriptHostManager>,
+    package_id: &str,
+    original: &str,
+    alias: &str,
+) -> Result<(), String> {
+    begin("bind_alias", json!({ "id": package_id }))?;
+    let result = bind_alias_inner(manager, package_id, original, alias).await;
+    finished(&result);
+    result
+}
+
+async fn bind_alias_inner(
+    manager: &Arc<ScriptHostManager>,
+    package_id: &str,
+    original: &str,
+    alias: &str,
+) -> Result<(), String> {
+    let active_accounts = super::identities::account_providers(&manager.account_sessions());
+    let reserved_native = super::identities::native_reserved_ids(&manager.native_registry());
+    storage::mutate_state(
+        manager.store(),
+        manager.data_dir(),
+        |packages, identities| {
+            super::identities::bind_alias_in_registry(
+                packages,
+                identities,
+                package_id,
+                original,
+                alias,
+                &active_accounts,
+                &reserved_native,
+            )
+            .map_err(|e| anyhow::anyhow!(e))
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    manager
+        .rebuild("bind_alias")
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("已关联别名，但宿主重建失败（下次重启生效）：{e}"))
 }
 
 /// 单个已装脚本插件的更新检查结果（维护任务 / 管理面共用）。
@@ -841,5 +1094,44 @@ mod tests {
         assert!(commit_update("v1.0.0", latest).is_none());
         assert!(commit_update(&installed[..12], latest).is_none());
         assert!(commit_update("", latest).is_none());
+    }
+
+    #[test]
+    fn dismiss_error_clears_failed_operation_and_respects_operation_id() {
+        {
+            let mut value = state().lock().unwrap();
+            *value = json!({
+                "active": false,
+                "action": "update",
+                "operationId": "op-1",
+                "stage": "failed",
+                "error": "脚本插件清单无法解析",
+                "updatedAt": 1
+            });
+        }
+        // operationId 不匹配：不清（旧页面的关闭动作不能清掉新一轮失败）
+        let mismatched = dismiss_error(Some("op-other")).unwrap();
+        assert_eq!(mismatched["error"], "脚本插件清单无法解析");
+
+        let cleared = dismiss_error(Some("op-1")).unwrap();
+        assert!(cleared["error"].is_null());
+        assert_eq!(cleared["stage"], "");
+
+        // 操作进行中：不生效
+        {
+            let mut value = state().lock().unwrap();
+            *value = json!({
+                "active": true,
+                "action": "update",
+                "operationId": "op-2",
+                "stage": "starting",
+                "error": null
+            });
+        }
+        let active = dismiss_error(Some("op-2")).unwrap();
+        assert_eq!(active["active"], true);
+        assert_eq!(active["stage"], "starting");
+
+        *state().lock().unwrap() = json!({ "active": false });
     }
 }

@@ -2676,6 +2676,11 @@ export interface ScriptPackageView {
   /** 宿主回填的包级设置声明（providerOptions 开关表单数据源） */
   settingsSchema?: ScriptSettingsSchema | null;
   /**
+   * 声明 id → 实际接管 id（A2A `providerAliases`）：冲突时宿主会加后缀，
+   * 该映射用于排障与「冲突别名恢复」。
+   */
+  providerAliases?: Record<string, string> | null;
+  /**
    * 宿主回填的加载错误（`script.packages.error`）：非空表示脚本包已安装但宿主未能
    * 装载/接管（如入口缺失、运行时异常）；`null`/缺省 = 加载成功。用于向运维解释
    * 「装了但未接管」的原因。
@@ -2742,6 +2747,40 @@ export interface ScriptHostView {
 export interface ScriptPackagesPayload {
   host: ScriptHostView;
   packages: ScriptPackageView[];
+  /** 最近一次脚本插件操作快照（失败横幅按 action/target 精准重试 + 关闭） */
+  operation?: ScriptOperation | null;
+  /** 跨机身份映射：包 id → { 声明 id: 实际 id }（缺失插件精准匹配 / 别名恢复） */
+  identities?: Record<string, Record<string, string>>;
+}
+
+/** 一次脚本插件操作的快照（A2A `operation`） */
+export interface ScriptOperation {
+  active: boolean;
+  action: string;
+  stage: string;
+  message?: string;
+  error?: string | null;
+  updatedAt?: number;
+  /** 操作 id：`dismiss_error` 按它精确清失败态 */
+  operationId?: string | null;
+  startedAt?: number;
+  target?: ScriptOperationTarget | null;
+}
+
+/** 操作目标：失败横幅据此展示名称并按 action 精准重试 */
+export interface ScriptOperationTarget {
+  id?: string;
+  name?: string;
+  source?: string;
+  version?: string;
+  enabled?: boolean;
+  provider?: string;
+}
+
+/** POST /api/plugins/scripts/change 响应 data */
+export interface ScriptChangeResult {
+  host: ScriptHostView;
+  operation?: ScriptOperation | null;
 }
 
 /** Magpie 目录条目（后端 PublicEntry camelCase 投影，字段只读透传） */

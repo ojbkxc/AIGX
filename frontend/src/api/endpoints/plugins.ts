@@ -18,6 +18,7 @@ import type {
   ScriptCatalogPayload,
   ScriptPackageView,
   ScriptPackagesPayload,
+  ScriptChangeResult,
   ScriptSettingsView,
   PricingSyncConfigItem,
   ExchangeRatesItem,
@@ -155,6 +156,23 @@ export const endpoints = {
   /** 检查脚本插件更新（A2A `GET /api/plugins/scripts/check`；与原生包检查一起问） */
   checkScriptUpdates: (): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/plugins/scripts/check`),
+  /**
+   * 脚本包通用变更（A2A `POST /api/plugins/scripts/change`）。
+   *
+   * 支持 `dismiss_error`（配 operationId 清失败态）、`bind_alias`（配
+   * original + alias 手工关联冲突别名）等动作；失败横幅的重试/关闭走这里。
+   */
+  changeScriptPlugin: (body: {
+    id?: string;
+    version?: string;
+    action: string;
+    enabled?: boolean;
+    provider?: string;
+    operationId?: string;
+    original?: string;
+    alias?: string;
+  }): Promise<ApiResponse<ScriptChangeResult>> =>
+    request<ApiResponse<ScriptChangeResult>>('POST', `${API_BASE}/plugins/scripts/change`, body),
   /**
    * 读取脚本包设置视图（`POST /api/plugins/scripts/settings`，只带 id = 只读）：
    * 返回 options / providerOptions / 宿主回填的 settingsSchema。

@@ -67,6 +67,7 @@ pub mod dependencies;
 pub mod host_rs;
 pub mod http;
 pub mod icons;
+pub mod identities;
 pub mod install;
 pub mod operations;
 pub mod packages;

@@ -6285,5 +6285,16 @@
   "账号已禁用": "Account disabled",
   "账号余额单位不一致，暂不按余额排序，继续比较其他规则": "Account balance units differ. Balance sorting is skipped for now; continue comparing the other rules.",
   "账号组": "Account group",
-  "最近使用：{{time}}": "Last used: {{time}}"
+  "最近使用：{{time}}": "Last used: {{time}}",
+  "安装脚本插件失败：{{reason}}": "Failed to install script plugin: {{reason}}",
+  "安装「{{name}}」失败：{{reason}}": "Failed to install \"{{name}}\": {{reason}}",
+  "更新脚本插件失败：{{reason}}": "Failed to update script plugin: {{reason}}",
+  "更新「{{name}}」失败：{{reason}}": "Failed to update \"{{name}}\": {{reason}}",
+  "重载脚本插件失败：{{reason}}": "Failed to reload script plugin: {{reason}}",
+  "重载「{{name}}」失败：{{reason}}": "Failed to reload \"{{name}}\": {{reason}}",
+  "切换脚本插件状态失败：{{reason}}": "Failed to toggle script plugin: {{reason}}",
+  "切换「{{name}}」状态失败：{{reason}}": "Failed to toggle \"{{name}}\": {{reason}}",
+  "卸载脚本插件失败：{{reason}}": "Failed to uninstall script plugin: {{reason}}",
+  "卸载「{{name}}」失败：{{reason}}": "Failed to uninstall \"{{name}}\": {{reason}}",
+  "「{{name}}」操作失败：{{reason}}": "Operation failed for \"{{name}}\": {{reason}}"
 }

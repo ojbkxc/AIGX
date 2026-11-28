@@ -1,4 +1,4 @@
-// Ported from Agent2API v3.5.0-beta.4 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
+// Ported from Agent2API v3.6.0 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 // Source: desktop-tauri/src-tauri/server/src/server/core/plugin_host/script/host/login.mjs
 import { randomUUID } from "node:crypto"
 import { normalized } from "./accounts.mjs"
@@ -92,7 +92,12 @@ function run(flow, code) {
   flow.running = true
   void scope.run(flow.context, async () => {
     try {
-      const result = await untilCancelled(flow.authorization.callback(code, { signal: flow.controller.signal }), flow.controller.signal)
+      // auto 方式回调额外传第三参（AbortSignal），与 A2A 3.6.0 宿主一致：
+      // 插件的 auto 回调签名 `(code, ctx, signal)` 可直接拿到取消信号。
+      const callbackPromise = flow.authorization.method === "auto"
+        ? flow.authorization.callback(code, { signal: flow.controller.signal }, flow.controller.signal)
+        : flow.authorization.callback(code, { signal: flow.controller.signal })
+      const result = await untilCancelled(callbackPromise, flow.controller.signal)
       flow.controller.signal.throwIfAborted()
       if (result?.type !== "success") throw new Error(result?.error || "Sign-in was not completed")
       const account = normalized(flow.provider, result, flow.name, flow.single)

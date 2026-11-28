@@ -198,9 +198,11 @@ pub struct ScriptEnableBody {
 ///
 /// `action`：`enable`（配 `enabled`）/ `reload` / `provider`（配
 /// `provider` + `enabled`，单独启停包内一家）/ `remove` / `checkin`（no-op，
-/// 签到在签到中心管理）。
+/// 签到在签到中心管理）/ `dismiss_error`（配 `operationId`，清失败态）/
+/// `bind_alias`（配 `original` + `alias`，手工关联冲突别名）。
 #[derive(Debug, Deserialize)]
 pub struct ScriptChangeBody {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub version: Option<String>,
@@ -209,6 +211,14 @@ pub struct ScriptChangeBody {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// `dismiss_error` 用：期望清除的 operationId（不一致则不生效）。
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    /// `bind_alias` 用：原始声明 id 与要关联的实际别名。
+    #[serde(default)]
+    pub original: Option<String>,
+    #[serde(default)]
+    pub alias: Option<String>,
 }
 
 /// A2A 设置请求体（`POST /api/plugins/scripts/settings`）。
@@ -310,6 +320,9 @@ fn package_view(p: &ScriptPackage, routed_providers: &HashSet<String>) -> Value 
         // 起不来」的唯一可读诊断，运维面必须能看到，否则只剩一句未接管。
         "error": p.error,
         "options": { "values": p.options.values },
+        // 声明 id → 实际接管 id（A2A `providerAliases`）：跨机/冲突时前端与
+        // 排障都需要看到「哪个声明 id 落到了哪个实际 provider」。
+        "providerAliases": crate::plugin_host::script::identities::package_aliases(p),
         // 宿主 `script.packages` 回填的包级设置声明（`settings` 原样），
         // 管理面「提供商设置 / 包配置」表单据此渲染。
         "settingsSchema": p.settings_schema,
@@ -333,7 +346,14 @@ pub async fn handle_list_script_packages(
         .collect();
     Ok(Json(json!({
         "success": true,
-        "data": { "host": host_view(&host), "packages": packages }
+        "data": {
+            "host": host_view(&host),
+            "packages": packages,
+            // 最近一次操作快照（失败横幅按 action/target 精准重试 + 关闭）
+            "operation": operations::operation(),
+            // 跨机身份映射（缺失插件精准匹配 / 冲突别名恢复用，A2A `identities`）
+            "identities": crate::plugin_host::script::identities::snapshot_json(state.script_host.store()),
+        }
     })))
 }
 
@@ -396,12 +416,19 @@ pub async fn handle_script_install(
         _ => selector,
     };
     let _write = WRITE_LOCK.lock().await;
-    let package = operations::install(&state.script_host, &selector, body.trusted)
+    // A2A 的 `id` 是「更新已装包」的防呆：operation 动作据此区分
+    // install/update，target 带 id/name/enabled/provider 供失败横幅重试。
+    let expected = body
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let package = operations::install_expect(&state.script_host, &selector, body.trusted, expected)
         .await
         .map_err(|e| error_response(&summarize_error(&e), StatusCode::BAD_REQUEST))?;
     // A2A 的 `id` 是「更新已装包」的防呆：下载结果与期望不一致时保留原
     // 元数据不动（install 已落盘 → 需要显式提示，不静默覆盖）
-    if let Some(expected) = body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(expected) = expected {
         if expected != package.id {
             return Err(error_response(
                 &format!(
@@ -421,7 +448,10 @@ pub async fn handle_script_install(
     let routed: HashSet<String> = state.script_host.routed_providers().into_iter().collect();
     Ok(Json(json!({
         "success": true,
-        "data": { "package": package_view(&package, &routed) }
+        "data": {
+            "package": package_view(&package, &routed),
+            "operation": operations::operation(),
+        }
     })))
 }
 
@@ -440,7 +470,8 @@ pub async fn handle_script_change(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let id = body.id.trim().to_string();
-    if id.is_empty() {
+    // `dismiss_error` 不需要 id（只清失败态），其余动作必须有 id。
+    if id.is_empty() && body.action != "dismiss_error" {
         return Err(error_response("包 id 不能为空", StatusCode::BAD_REQUEST));
     }
     let _write = WRITE_LOCK.lock().await;
@@ -481,6 +512,34 @@ pub async fn handle_script_change(
         }
         // 签到及附带任务默认允许，统一在签到中心管理（A2A 同文案）
         "checkin" => {}
+        // 清失败态：失败横幅「关闭」按钮。操作进行中不生效（上游同口径）。
+        "dismiss_error" => {
+            let operation = operations::dismiss_error(body.operation_id.as_deref())
+                .map_err(|e| error_response(&summarize_error(&e), StatusCode::BAD_REQUEST))?;
+            tracing::info!("[Script] 管理面清除脚本插件失败态");
+            return Ok(Json(json!({
+                "success": true,
+                "data": { "host": host_view(&state.script_host.status()), "operation": operation }
+            })));
+        }
+        // 手工关联冲突别名（旧版云同步带来的 provider 别名 → 本机同源插件）。
+        "bind_alias" => {
+            let original = body
+                .original
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| error_response("缺少 original", StatusCode::BAD_REQUEST))?;
+            let alias = body
+                .alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| error_response("缺少 alias", StatusCode::BAD_REQUEST))?;
+            operations::bind_alias(&state.script_host, &id, original, alias)
+                .await
+                .map_err(|e| error_response(&summarize_error(&e), StatusCode::BAD_REQUEST))?;
+        }
         other => {
             return Err(error_response(
                 &format!("未知的脚本插件操作：{other}"),
@@ -491,7 +550,10 @@ pub async fn handle_script_change(
     tracing::info!("[Script] 管理面变更脚本包 {id}（action={}）", body.action);
     Ok(Json(json!({
         "success": true,
-        "data": { "host": host_view(&state.script_host.status()) }
+        "data": {
+            "host": host_view(&state.script_host.status()),
+            "operation": operations::operation(),
+        }
     })))
 }
 
