@@ -104,6 +104,7 @@ mod server_planes;
 mod sse;
 mod storage;
 mod sync;
+mod task_plugins;
 mod ticket;
 mod token_estimate;
 mod tool_services;
@@ -582,6 +583,11 @@ async fn main() -> anyhow::Result<()> {
     // 启动时先从 FileStore 恢复管理界面保存过的配置（无记录则用 config.toml 值）
     let notify_service = Arc::new(NotifyService::new(config.notify.clone()));
     notify_service.restore_config(&store).await;
+
+    // 定时任务类插件（QuickJS 沙箱 + Cron + 商店）：存储与通知服务注入。
+    // 与 scheduled_tasks（间隔型）/plugin_tasks（Wasm 申报任务）互不相同。
+    crate::task_plugins::install(Some(store.clone()));
+    crate::task_plugins::install_notify(Some(notify_service.clone()));
 
     // 初始化告警规则评估器（持久化：FileStore 加载规则集与历史）
     let alert_evaluator = notify::alert_patrol::shared_evaluator_persistent(&store);
@@ -1430,6 +1436,9 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         "scheduled task loop started (credential maintenance / model refresh / update check)"
     );
+
+    // 定时任务类插件调度循环（Cron 5s tick，同 job 互斥）。
+    crate::task_plugins::spawn_scheduler();
 
     // wasm 插件任务：① 配置持久化（不注入时管理面改的开关/时刻只在内存，重启即丢）；
     // ② 30s 调度循环 —— **必须**在 `scheduled_tasks::spawn` 之后：后者内部做
@@ -3634,6 +3643,9 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .merge(crate::api::admin::plugin_ui::router())
         .merge(crate::api::admin::plugin_login::router())
         .merge(crate::api::admin::plugin_permissions::router())
+        // 定时任务类插件 + 任务实例管理（对齐 A2A /api/task-plugins*、/api/task-jobs*）
+        .merge(crate::api::admin::task_plugins::router())
+        .merge(crate::api::admin::task_jobs::router())
         .merge(crate::api::admin::plugin_tasks::router())
         .merge(crate::api::admin::plugin_helpers::router())
         // 插件管理面新增子路由（startup / settings / reload；T2 交付）
