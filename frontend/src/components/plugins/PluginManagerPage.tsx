@@ -23,6 +23,7 @@ import ScriptPluginsPanel from './ScriptPluginsPanel';
 import ProviderSettingsDialog from './ProviderSettingsDialog';
 import FileInstallDialog from './FileInstallDialog';
 import PluginIcon from './PluginIcon';
+import TaskScheduledPane from './scheduled/TaskScheduledPane';
 import { useToast } from '../Toast';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
 import { Badge, Button, Card, EmptyState, Loading, Switch, Tooltip } from '../ui';
@@ -39,7 +40,7 @@ import type {
 } from '../../types';
 import './PluginManagerPage.css';
 
-type SourceFilter = 'all' | 'agent2' | 'magpie';
+type SourceFilter = 'all' | 'agent2' | 'magpie' | 'scheduled';
 type StatusFilter = 'all' | 'updatable' | 'installed' | 'missing';
 
 interface FilterItem {
@@ -624,7 +625,13 @@ export default function PluginManagerPage(): JSX.Element {
     ...searchedEntries.map(() => ({ installed: false, updatable: false })),
   ];
   const itemsFor = (value: SourceFilter): FilterItem[] =>
-    value === 'agent2' ? nativeItems : value === 'magpie' ? magpieItems : [...nativeItems, ...magpieItems];
+    value === 'agent2'
+      ? nativeItems
+      : value === 'magpie'
+        ? magpieItems
+        : value === 'scheduled'
+          ? []
+          : [...nativeItems, ...magpieItems];
   const countMatching = (value: SourceFilter, next: StatusFilter): number =>
     itemsFor(value).filter((item) => matchesStatus(item, next)).length;
 
@@ -632,8 +639,10 @@ export default function PluginManagerPage(): JSX.Element {
     matchesStatus({ installed: true, updatable: !!updateOf(pack.id) }, status),
   );
   const storeRows = searchedStore.filter(() => matchesStatus({ installed: false, updatable: false }, status));
-  const showAgent2 = source !== 'magpie' && (installedRows.length > 0 || storeRows.length > 0);
-  const showMagpie = scriptsAvailable && source !== 'agent2';
+  const showAgent2 = source !== 'magpie' && source !== 'scheduled'
+    && (installedRows.length > 0 || storeRows.length > 0);
+  const showMagpie = scriptsAvailable && source !== 'agent2' && source !== 'scheduled';
+  const showScheduled = source === 'scheduled';
 
   const hasAny =
     packs.length + storePlugins.length + scriptPackages.length + scriptEntriesNotInstalled.length > 0;
@@ -965,10 +974,12 @@ export default function PluginManagerPage(): JSX.Element {
     }, 0);
   };
 
-  const sourceOptions: Array<{ value: SourceFilter; label: string }> = [
+  const sourceOptions: Array<{ value: SourceFilter; label: string; count?: number }> = [
     { value: 'all', label: t('全部') },
     { value: 'agent2', label: t('Agent2API 社区') },
     { value: 'magpie', label: t('Magpie 插件') },
+    // 定时任务插件（A2A rail 键 scheduled）：独立第三套体系，计数由面板自身显示
+    { value: 'scheduled', label: t('定时任务') },
   ];
   const statusOptions: Array<{ value: StatusFilter; label: string }> = [
     { value: 'all', label: t('全部') },
@@ -1042,14 +1053,16 @@ export default function PluginManagerPage(): JSX.Element {
         subtitle={t('按需安装插件扩展提供商能力；启停、状态与来源统一管理。')}
         actions={(
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Button
-              variant={batchMode ? 'primary' : 'outline'}
-              size="sm"
-              disabled={batchRunning}
-              onClick={() => (batchMode ? exitBatch() : setBatchMode(true))}
-            >
+            {source !== 'scheduled' ? (
+              <Button
+                variant={batchMode ? 'primary' : 'outline'}
+                size="sm"
+                disabled={batchRunning}
+                onClick={() => (batchMode ? exitBatch() : setBatchMode(true))}
+              >
               {batchMode ? t('退出批量管理') : t('批量管理')}
-            </Button>
+              </Button>
+            ) : null}
             <MoreMenu label={t('更多操作')} actions={moreActions} />
           </div>
         )}
@@ -1084,43 +1097,49 @@ export default function PluginManagerPage(): JSX.Element {
                     onClick={() => setSource(option.value)}
                   >
                     {option.label}
-                    <em>{countMatching(option.value, status)}</em>
+                    {option.value !== 'scheduled' ? (
+                      <em>{countMatching(option.value, status)}</em>
+                    ) : null}
                   </button>
                 ))}
               </div>
             </div>
-            <div className="pl-filter-group">
-              <span className="pl-filter-label">{t('状态')}</span>
-              <div className="pl-seg" role="group" aria-label={t('状态')}>
-                {statusOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={`pl-seg-btn${status === option.value ? ' is-active' : ''}`}
-                    onClick={() => setStatus(option.value)}
-                  >
-                    {option.label}
-                    <em>{countMatching(source, option.value)}</em>
-                  </button>
-                ))}
+            {source !== 'scheduled' ? (
+              <div className="pl-filter-group">
+                <span className="pl-filter-label">{t('状态')}</span>
+                <div className="pl-seg" role="group" aria-label={t('状态')}>
+                  {statusOptions.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`pl-seg-btn${status === option.value ? ' is-active' : ''}`}
+                      onClick={() => setStatus(option.value)}
+                    >
+                      {option.label}
+                      <em>{countMatching(source, option.value)}</em>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-            <label className="pl-search-wrap">
-              <Search size={13} />
-              <input
-                type="search"
-                className="form-input pl-search"
-                value={search}
-                placeholder={t('搜索插件')}
-                aria-label={t('搜索插件')}
-                onChange={(event) => setSearch(event.currentTarget.value)}
-              />
-            </label>
+            ) : null}
+            {source !== 'scheduled' ? (
+              <label className="pl-search-wrap">
+                <Search size={13} />
+                <input
+                  type="search"
+                  className="form-input pl-search"
+                  value={search}
+                  placeholder={t('搜索插件')}
+                  aria-label={t('搜索插件')}
+                  onChange={(event) => setSearch(event.currentTarget.value)}
+                />
+              </label>
+            ) : null}
           </div>
 
           {/* 插件目录拉取异常提示条（beta.7：A2A PluginCatalogStatus 的轻量版）。
               网络失败不在每张卡片上刷屏，只在板块顶部提醒一次；已装插件照常可用。 */}
-          {source !== 'magpie' && (catalog?.error || catalog?.available === false) ? (
+          {source !== 'magpie' && source !== 'scheduled' && (catalog?.error || catalog?.available === false) ? (
             <div className="pl-missing-banner" role="alert">
               <span className="pl-missing-icon" aria-hidden="true">⚠️</span>
               <p>
@@ -1134,7 +1153,7 @@ export default function PluginManagerPage(): JSX.Element {
           ) : null}
 
           {/* 缺失插件横幅（A2A PluginMissingBanner） */}
-          {missingCount > 0 ? (
+          {missingCount > 0 && source !== 'scheduled' ? (
             <div className="pl-missing-banner" role="status">
               <span className="pl-missing-icon" aria-hidden="true">⚠️</span>
               <p>
@@ -1152,7 +1171,7 @@ export default function PluginManagerPage(): JSX.Element {
           ) : null}
 
           {/* 批量工具条 */}
-          {batchMode ? (
+          {batchMode && source !== 'scheduled' ? (
             <div className="pl-batch-bar" role="region" aria-label={t('批量管理')}>
               <label className="pl-batch-all">
                 <input
@@ -1299,7 +1318,13 @@ export default function PluginManagerPage(): JSX.Element {
             </div>
           ) : null}
 
-          {!showAgent2 && !showMagpie ? (
+          {showScheduled ? (
+            <div id="pl-scheduled">
+              <TaskScheduledPane initialTab="plugins" />
+            </div>
+          ) : null}
+
+          {!showAgent2 && !showMagpie && !showScheduled ? (
             <Card>
               <EmptyState
                 icon="🧩"
