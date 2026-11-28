@@ -74,6 +74,7 @@ mod health;
 mod hub;
 mod image_compat;
 mod ip;
+mod key_usage;
 mod log;
 mod maintenance;
 mod metrics;
@@ -292,6 +293,10 @@ async fn main() -> anyhow::Result<()> {
     // 调试报文持久化：注入 FileStore + 从上次运行恢复最近报文
     crate::debug_traffic::set_store(store.clone());
     crate::debug_traffic::load_persisted();
+
+    // API Key 用量台账：注入统一存储句柄（默认构建建 `api_key_usage_events`
+    // 专用表并吃 `(key_id, ts)` 索引；PG/JSON 后端降级为 KV 台账）。
+    crate::key_usage::install(Some(store.clone()));
 
     // 初始化模型映射
     let model_mapper = Arc::new(ModelMapper::new(store.clone()));
@@ -2122,6 +2127,11 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .route(
             "/api/tokens/:id/reset_used",
             post(api::admin::handle_reset_token_used),
+        )
+        // 重置用量限额台账（对齐 Agent2API v3.6.1 POST /api/keys/{id}/reset-usage）
+        .route(
+            "/api/tokens/:id/reset_usage",
+            post(api::admin::handle_reset_token_usage),
         )
         // 定价管理
         .route("/api/pricing", get(api::admin::handle_list_pricing))

@@ -2,7 +2,7 @@ use super::*;
 // attempt_provider（attempt 明细的 provider 回退）与 provider_of_channel_id
 // （请求日志 provider 列的反查）都定义在 resolve，chat 的 failover 16 处调用
 // 点里有 8 处在这——不带这条 mod 级 use 就是 E0425。
-use super::resolve::{attempt_provider, provider_of_channel_id};
+use super::resolve::{attempt_provider, provider_of_channel_id, verify_api_key_for_call};
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
 use crate::channel::ChannelStore;
@@ -131,9 +131,10 @@ pub(crate) async fn handle_chat_completions(
         },
     };
 
-    // 完整鉴权：校验状态/过期/模型白名单/额度/IP（参照 new-api token.go）
-    let api_key = match verify_api_key_full(&state, &headers, &model) {
-        Ok(k) => k,
+    // 完整鉴权：校验状态/过期/模型白名单/额度/IP（参照 new-api token.go）。
+    // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
+    let (api_key, mut usage_lease) = match verify_api_key_for_call(&state, &headers, &model) {
+        Ok(v) => v,
         Err(e) => return e.into_response(),
     };
 
@@ -1366,6 +1367,8 @@ pub(crate) async fn handle_chat_completions(
                 // guard 移进流：流存活期间才算是「在途」。函数返回响应后
                 // guard 不能立刻 drop，否则列表里会立刻消失。
                 _inflight: Some(inflight_guard),
+                // 用量租约随流存活：断连/结束才释放在途占额
+                _usage_lease: usage_lease.take(),
             };
 
             let mut resp = Sse::new(guarded)

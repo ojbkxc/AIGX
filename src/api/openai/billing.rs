@@ -1117,6 +1117,12 @@ pub(crate) struct GuardedStream<S, G> {
     /// 放在流里（而不是函数局部变量）是因为：函数返回响应时请求仍在跑，
     /// guard 若随函数 drop，管理员列表里就会立刻看不到这条请求。
     pub(crate) _inflight: Option<crate::log::inflight::InflightGuard>,
+    /// API Key 用量在途占额租约：随流存活，流结束/断连时 Drop 释放。
+    ///
+    /// 非流式响应在 handler 内由局部变量/响应扩展持有即可；流式响应必须把它
+    /// 移进流里，否则 handler 返回后租约立即 drop，高并发下「请求次数」上限
+    /// 形同虚设。只用于 Drop 副作用，故以下划线开头（无读引用）。
+    pub(crate) _usage_lease: Option<crate::key_usage::KeyUsageLease>,
 }
 /// Responses 流式计费共享状态（透传方案中 StreamBillingState 的对应物）。
 ///

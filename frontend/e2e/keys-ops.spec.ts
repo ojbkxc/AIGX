@@ -247,6 +247,36 @@ test.describe('API 密钥 · 轮换与重置已用', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+
+  test('用量限额：列表显示已用/上限，超限行标红，重置用量只清台账', async ({ page, pageErrors }) => {
+    const resets = watchRequests(page, /POST .*\/api\/tokens\/[^/]+\/reset_usage$/);
+    await gotoKeys(page);
+
+    // tk-seed-1：每日 Token 上限 1000 且已超限 → 用量列显示「每日」+ 红色态
+    const limited = row(page, 'CrewAI 生产');
+    await expect(limited.locator('.col-usage')).toContainText('每日');
+    await expect(limited.locator('.col-usage .tk-usage-exceeded')).toHaveCount(1);
+
+    // tk-seed-2：不限制 → 显示「不限制」
+    await expect(row(page, 'LiteLLM 网关').locator('.col-usage')).toContainText('不限制');
+
+    // 有 usageLimit 的行才有「重置用量」；确认后请求发出
+    await openRowMenu(page, 'CrewAI 生产');
+    await page.locator('.tk-row-menu-panel').getByRole('button', { name: '重置用量' }).click();
+    const confirm = dialog(page, '重置用量');
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: '重置用量', exact: true }).click();
+
+    await expect(page.locator('.toast', { hasText: '用量已清零' })).toBeVisible();
+    await expect(resets, '重置用量请求没发出去').toHaveLength(1);
+    expect(resets[0].url()).toContain('/api/tokens/tk-seed-1/reset_usage');
+
+    // 反例：不限制的行不该出现「重置用量」
+    await openRowMenu(page, 'LiteLLM 网关');
+    await expect(page.locator('.tk-row-menu-panel').getByRole('button', { name: '重置用量' })).toHaveCount(0);
+
+    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+  });
 });
 
 test.describe('API 密钥 · 批量操作', () => {

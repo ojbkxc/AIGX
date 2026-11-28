@@ -134,11 +134,49 @@ pub(crate) fn provider_of_channel_id(state: &AppState, channel_id: &str) -> Opti
 ///
 /// 参照 new-api token.go 的校验逻辑。返回 `Arc<ApiKey>` 共享引用供计费使用
 /// （鉴权路径不再每请求深拷贝整份 ApiKey）。
+///
+/// **用量限额**：本函数只做只读鉴权，不预占 Key 用量额度。真实模型调用入口
+/// 必须改用 [`verify_api_key_for_call`]（额外核对并预占用量限额）；只读查询
+/// （`/v1/models`、`count_tokens`、管理面探测）继续走本函数。
 pub(crate) fn verify_api_key_full(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
 ) -> Result<Arc<crate::api::auth::ApiKey>, (StatusCode, Json<Value>)> {
+    let (key_obj, _lease) = verify_api_key_full_with_lease(state, headers, model, false)?;
+    Ok(key_obj)
+}
+
+/// 真实模型调用入口的鉴权：在完整鉴权通过后核对并预占该 Key 的用量限额。
+///
+/// 返回的 [`crate::key_usage::KeyUsageLease`] 必须在整个请求生命周期内持有
+/// （流式端点需随流存活），Drop 时自动释放在途占额。
+pub(crate) fn verify_api_key_for_call(
+    state: &AppState,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<
+    (
+        Arc<crate::api::auth::ApiKey>,
+        Option<crate::key_usage::KeyUsageLease>,
+    ),
+    (StatusCode, Json<Value>),
+> {
+    verify_api_key_full_with_lease(state, headers, model, true)
+}
+
+fn verify_api_key_full_with_lease(
+    state: &AppState,
+    headers: &HeaderMap,
+    model: &str,
+    enforce_usage: bool,
+) -> Result<
+    (
+        Arc<crate::api::auth::ApiKey>,
+        Option<crate::key_usage::KeyUsageLease>,
+    ),
+    (StatusCode, Json<Value>),
+> {
     let key = extract_api_key(headers).ok_or_else(|| {
         openai_error_response("auth_error", "Missing API key", StatusCode::UNAUTHORIZED)
     })?;
@@ -180,7 +218,23 @@ pub(crate) fn verify_api_key_full(
             StatusCode::UNAUTHORIZED,
         ));
     }
-    Ok(key_obj)
+    let lease = if enforce_usage {
+        check_usage_limit(&key_obj)?
+    } else {
+        None
+    };
+    Ok((key_obj, lease))
+}
+
+/// 核对并预占 Key 用量限额；返回的租约需随请求持有。
+pub(crate) fn check_usage_limit(
+    api_key: &crate::api::auth::ApiKey,
+) -> Result<Option<crate::key_usage::KeyUsageLease>, (StatusCode, Json<Value>)> {
+    let Some(limit) = crate::key_usage::load_limit(&api_key.id) else {
+        return Ok(None);
+    };
+    let lease = crate::key_usage::check_and_reserve(&api_key.id, &api_key.name, &limit)?;
+    Ok(Some(lease))
 }
 /// 列举类端点（`/v1/models`）的鉴权：完整校验但跳过模型白名单。
 pub(crate) fn verify_api_key_listing(

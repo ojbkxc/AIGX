@@ -33,7 +33,7 @@ pub(crate) async fn handle_embeddings(
         )
     })?;
 
-    let api_key = verify_api_key_full(&state, &headers, model)?;
+    let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;
     let model_owned = model.to_string();
 
     // log_body 开关：客户端请求体快照（一次序列化，失败/成功路径共用）

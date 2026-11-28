@@ -10,6 +10,7 @@
 pub mod m20260807_000001_init;
 pub mod m20260908_000002_add_totp;
 pub mod m20261107_000003_add_api_key_allowed_providers;
+pub mod m20261128_000004_add_api_key_usage;
 
 use sea_orm_migration::prelude::*;
 
@@ -23,6 +24,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260807_000001_init::Migration),
             Box::new(m20260908_000002_add_totp::Migration),
             Box::new(m20261107_000003_add_api_key_allowed_providers::Migration),
+            Box::new(m20261128_000004_add_api_key_usage::Migration),
         ]
     }
 }
@@ -42,7 +44,7 @@ mod tests {
             .map(|m| m.name().to_string())
             .collect();
 
-        assert_eq!(names.len(), 3, "迁移条数与预期不符: {names:?}");
+        assert_eq!(names.len(), 4, "迁移条数与预期不符: {names:?}");
         assert!(names.iter().all(|n| !n.is_empty()), "迁移名不能为空");
 
         let mut sorted = names.clone();

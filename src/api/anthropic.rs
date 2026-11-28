@@ -28,14 +28,21 @@ use super::common::extract_client_ip;
 // provider_of_channel_id 是同模块的「按 channel_id 反查供应商」（请求日志 provider 列）。
 use super::openai::resolve::{attempt_provider, provider_of_channel_id};
 
-/// 验证 API Key 并执行全部鉴权检查（状态/过期/模型白名单/额度/IP）。
+/// 验证 API Key 并执行全部鉴权检查（状态/过期/模型白名单/额度/IP），
+/// 真实模型调用额外核对并预占 Key 用量限额（Anthropic 错误体形状）。
 ///
 /// 参照 new-api token.go 校验逻辑。
-fn verify_api_key_full(
+fn verify_api_key_for_call(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<std::sync::Arc<super::auth::ApiKey>, (StatusCode, Json<Value>)> {
+) -> Result<
+    (
+        std::sync::Arc<super::auth::ApiKey>,
+        Option<crate::key_usage::KeyUsageLease>,
+    ),
+    (StatusCode, Json<Value>),
+> {
     let key = extract_api_key(headers).ok_or_else(|| {
         anthropic_error(
             "authentication_error",
@@ -80,7 +87,23 @@ fn verify_api_key_full(
             StatusCode::UNAUTHORIZED,
         ));
     }
-    Ok(key_obj)
+    let lease = match crate::key_usage::load_limit(&key_obj.id) {
+        Some(limit) => {
+            match crate::key_usage::check_and_reserve(&key_obj.id, &key_obj.name, &limit) {
+                Ok(lease) => Some(lease),
+                // 转成 Anthropic 错误体（OpenAI 形状的 message 复用）
+                Err((status, body)) => {
+                    let message = body.0["error"]["message"]
+                        .as_str()
+                        .unwrap_or("API Key 用量已达上限")
+                        .to_string();
+                    return Err(anthropic_error("rate_limit_error", &message, status));
+                }
+            }
+        }
+        None => None,
+    };
+    Ok((key_obj, lease))
 }
 
 /// Anthropic 错误格式
@@ -429,9 +452,10 @@ pub async fn handle_messages(
         },
     };
 
-    // 完整鉴权：校验状态/过期/模型白名单/额度/IP
-    let api_key = match verify_api_key_full(&state, &headers, &model) {
-        Ok(k) => k,
+    // 完整鉴权：校验状态/过期/模型白名单/额度/IP。
+    // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
+    let (api_key, mut usage_lease) = match verify_api_key_for_call(&state, &headers, &model) {
+        Ok(v) => v,
         Err(e) => return e.into_response(),
     };
 
@@ -1777,6 +1801,8 @@ pub async fn handle_messages(
                 // guard 移进流：流存活期间才算是「在途」。函数返回响应后
                 // guard 不能立刻 drop，否则列表里会立刻消失。
                 _inflight: Some(inflight_guard),
+                // 用量租约随流存活：断连/结束才释放在途占额
+                _usage_lease: usage_lease.take(),
             };
             let mut resp = Sse::new(guarded)
                 // Anthropic 上游自带 `event: ping`，但那是**上游**的心跳，
@@ -2760,6 +2786,7 @@ mod tests {
             _guard: NoopGuard,
             cancel: Some(CancelSignal::new()),
             _inflight: None,
+            _usage_lease: None,
         };
         assert_eq!(live.next().await, Some(1), "未取消时必须正常下发事件");
 
@@ -2771,6 +2798,7 @@ mod tests {
             _guard: NoopGuard,
             cancel: Some(cancelled),
             _inflight: None,
+            _usage_lease: None,
         };
         assert_eq!(
             ended.next().await,
