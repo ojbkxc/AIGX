@@ -68,6 +68,35 @@ describe('分组显示名：缺失时认回本名，而不是印序号', () => {
     }
   });
 
+  it('默认布局三组结构与顺序固定：通用 / 管理 / 个人（不新增分组）', () => {
+    const layout = defaultLayout();
+    expect(layout.groups.map((g) => g.id)).toEqual(['g-general', 'g-admin', 'g-personal']);
+    expect(layout.groups.map((g) => g.label)).toEqual(['通用', '管理', '个人']);
+  });
+
+  it('「管理」组默认顺序：核心资源 → 平台配置 → 运营 → 系统（/purge 沉底、/settings 不被埋没）', () => {
+    const admin = defaultLayout().groups.find((g) => g.id === 'g-admin');
+    if (!admin) throw new Error('缺 g-admin');
+    expect(admin.items).toEqual([
+      // 核心资源
+      '/model-manage', '/channels', '/routing',
+      // 平台配置
+      '/plugins', '/tools', '/proxy-pool', '/oauth', '/epay',
+      // 运营
+      '/users', '/products', '/notify',
+      // 系统
+      '/settings', '/limit', '/maintenance', '/agent', '/purge',
+    ]);
+    // 反向对照：破甲控制台不再排第一，系统设置不再排最后一项
+    expect(admin.items[0]).not.toBe('/purge');
+    expect(admin.items[admin.items.length - 1]).not.toBe('/settings');
+  });
+
+  it('「套餐与兑换码」在侧栏精简为「套餐兑换」（labelKey 与三语词典同步）', () => {
+    const products = SIDEBAR_MENUS.find((m) => m.key === '/products');
+    expect(products?.labelKey).toBe('套餐兑换');
+  });
+
   it('老存盘里固化的「分组 1」在内置 id 上被更正回本名', () => {
     const layout = normalizeLayout({
       groups: [

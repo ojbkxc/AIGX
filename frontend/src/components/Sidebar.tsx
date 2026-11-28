@@ -353,7 +353,7 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
                     <GripVertical size={12} strokeWidth={1.8} />
                   </span>
                 )}
-                {/* 折叠开关：长到一屏放不下的组（管理员那一组 14 项）默认收起。
+                {/* 折叠开关：长到一屏放不下的组（管理员那一组 16 项）默认收起。
                   做成一枚独立按钮而不是「点组名」：组名上已经有双击重命名，
                   再叠一个单击折叠，会出现「想改名却把组折了」的互相打架。 */}
                 {!collapsed && (

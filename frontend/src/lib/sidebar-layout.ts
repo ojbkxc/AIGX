@@ -93,33 +93,49 @@ export interface RenderGroup {
 
 /* ─── 菜单表（唯一事实来源）─────────────────────────────── */
 
-/** 全部菜单（默认分组、校验、固定项都按这张表算）。 */
+/**
+ * 全部菜单（默认分组、校验、固定项都按这张表算）。
+ *
+ * 顺序即默认分组顺序（与 [`defaultLayout`] 保持一致）：通用 → 管理 → 个人。
+ * 「管理」组按「使用频率 + 逻辑相近」排：
+ *   核心资源（模型/供应商/路由）→ 平台配置（插件/MCP/代理/OAuth/易支付）
+ *   → 运营（用户/套餐/通知）→ 系统（设置/限流/维护/AI运维/破甲）。
+ * 这样最常用的入口靠前，「破甲控制台」这类低频实验性入口沉底，
+ * 「系统设置」也不再被埋到 16 项的最后一行。
+ */
 export const SIDEBAR_MENUS: SidebarMenu[] = [
+  // 通用
   { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true },
   { key: '/chat', labelKey: '聊天', icon: MessageSquare },
   { key: '/prompts', labelKey: '提示词库', icon: BookOpen },
   { key: '/keys', labelKey: 'API 密钥', icon: KeyRound },
   { key: '/logs', labelKey: '用量日志', icon: ScrollText },
+  // 管理 · 核心资源
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true },
   { key: '/channels', labelKey: '供应商', icon: Satellite, adminOnly: true },
-  { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true },
-  { key: '/products', labelKey: '套餐与兑换码', icon: Package, adminOnly: true },
   { key: '/routing', labelKey: '路由', icon: RouteIcon, adminOnly: true },
-  { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
+  // 管理 · 平台配置
+  { key: '/plugins', labelKey: '插件管理', icon: Puzzle, adminOnly: true },
+  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true },
+  { key: '/proxy-pool', labelKey: '网络代理', icon: Globe, adminOnly: true },
+  { key: '/oauth', labelKey: 'OAuth 登录', icon: LogIn, adminOnly: true },
+  { key: '/epay', labelKey: '易支付', icon: CreditCard, adminOnly: true },
+  // 管理 · 运营
+  { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true },
+  // 「套餐与兑换码」过长，侧栏精简为「套餐兑换」（页面标题仍用全称）
+  { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true },
+  { key: '/notify', labelKey: '通知', icon: Bell, adminOnly: true },
+  // 管理 · 系统（系统设置放在系统段首位，避免被埋到最末）
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
   { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true },
-  { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true },
   { key: '/limit', labelKey: '限流', icon: Gauge, adminOnly: true },
-  { key: '/notify', labelKey: '通知', icon: Bell, adminOnly: true },
+  { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true },
   { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true },
+  { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
+  // 个人
   { key: '/wallet', labelKey: '钱包', icon: Wallet },
   { key: '/tickets', labelKey: '工单', icon: Headphones },
   { key: '/profile', labelKey: '个人中心', icon: UserRound },
-  { key: '/proxy-pool', labelKey: '网络代理', icon: Globe, adminOnly: true },
-  { key: '/plugins', labelKey: '插件管理', icon: Puzzle, adminOnly: true },
-  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true },
-  { key: '/oauth', labelKey: 'OAuth 登录', icon: LogIn, adminOnly: true },
-  { key: '/epay', labelKey: '易支付', icon: CreditCard, adminOnly: true },
 ];
 
 const MENU_BY_KEY = new Map(SIDEBAR_MENUS.map((m) => [m.key, m]));
@@ -193,10 +209,12 @@ export function defaultLayout(): SidebarLayout {
         label: '管理',
         custom: false,
         hidden: false,
+        // 核心资源 → 平台配置 → 运营 → 系统（详见 SIDEBAR_MENUS 的注释）
         items: [
-          '/purge', '/model-manage', '/channels', '/proxy-pool', '/users', '/products',
-          '/routing', '/plugins', '/tools', '/oauth', '/epay', '/maintenance', '/limit',
-          '/notify', '/settings', '/agent',
+          '/model-manage', '/channels', '/routing',
+          '/plugins', '/tools', '/proxy-pool', '/oauth', '/epay',
+          '/users', '/products', '/notify',
+          '/settings', '/limit', '/maintenance', '/agent', '/purge',
         ],
       },
       {
@@ -553,7 +571,7 @@ export function removeGroup(layout: SidebarLayout, gid: string): SidebarLayout |
   return next;
 }
 
-/* ─── 折叠（管理员那一组 14 项一屏放不下）────────────────── */
+/* ─── 折叠（管理员那一组 16 项一屏放不下）────────────────── */
 
 /**
  * 默认折叠门槛：组内菜单数达到它就先收起（用户点一次即可展开，状态落盘）。
