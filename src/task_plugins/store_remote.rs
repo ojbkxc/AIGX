@@ -19,6 +19,8 @@ use super::types::{
 use crate::plugin_host::install::OFFICIAL_PUBKEYS;
 
 pub const MAX_ZIP_BYTES: usize = 2 * 1024 * 1024;
+/// ZIP 条目数上限（供 [`looks_like_task_plugin_zip`] 的预检接线）。
+#[allow(dead_code)]
 const MAX_ZIP_ENTRIES: usize = 128;
 
 /// 官方插件下载域名白名单（仅 https）。
@@ -33,12 +35,19 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
 /// 上游默认发布目录（未配置 `[plugins] source_url` 时使用）。
 const UPSTREAM_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json";
 
+/// 预览阶段的插件包（安装前先校验再落盘，避免半成品）。
+///
+/// 供管理面「预览 → 确认安装」两步式接线使用（当前 API 层只接了
+/// `import_zip_bytes` 直装），故整体暂标 `allow(dead_code)`。
+#[allow(dead_code)]
 pub struct PreparedTaskZip {
     plugin: TaskPlugin,
     sha256: String,
 }
 
 impl PreparedTaskZip {
+    /// 供预览接口接线（返回前端展示用的元信息）。
+    #[allow(dead_code)]
     pub fn preview(&self) -> Value {
         let existing = store::get_plugin(&self.plugin.id).ok().flatten();
         json!({
@@ -53,6 +62,8 @@ impl PreparedTaskZip {
         })
     }
 
+    /// 供「确认安装」接口接线（预览通过后落盘并启用）。
+    #[allow(dead_code)]
     pub fn install(self) -> Result<TaskPlugin, String> {
         store::upsert_plugin(self.plugin, true)
     }
@@ -203,7 +214,8 @@ pub fn store_snapshot_with_catalog(
     (store_items, updates)
 }
 
-/// 计算当前可更新的定时任务类插件数量（纯本地比对）。
+/// 计算当前可更新的定时任务类插件数量（纯本地比对）。供 `taskUpdateCount` 接线。
+#[allow(dead_code)]
 pub fn updatable_count_with_catalog(snap: &Value) -> usize {
     let Ok(installed) = store::list_plugins() else {
         return 0;
@@ -263,7 +275,8 @@ pub async fn install_from_store(
     store::upsert_plugin(plugin, true)
 }
 
-/// 快速判断一个 ZIP 是否为定时任务脚本插件包。
+/// 快速判断一个 ZIP 是否为定时任务脚本插件包。供上传预检接线。
+#[allow(dead_code)]
 pub fn looks_like_task_plugin_zip(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes.len() > MAX_ZIP_BYTES {
         return false;
@@ -271,7 +284,7 @@ pub fn looks_like_task_plugin_zip(bytes: &[u8]) -> bool {
     let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
         return false;
     };
-    if archive.len() == 0 || archive.len() > MAX_ZIP_ENTRIES {
+    if archive.is_empty() || archive.len() > MAX_ZIP_ENTRIES {
         return false;
     }
     let mut pack_json_raw: Option<String> = None;
@@ -324,7 +337,8 @@ pub fn looks_like_task_plugin_zip(bytes: &[u8]) -> bool {
         .is_some_and(|head| head.contains(HEADER_MARKER))
 }
 
-/// 预览或本地批量安装前校验定时任务插件 ZIP 包。
+/// 预览或本地批量安装前校验定时任务插件 ZIP 包。供预览路径接线。
+#[allow(dead_code)]
 pub fn prepare_zip_bytes(
     bytes: &[u8],
     expected_id: Option<&str>,

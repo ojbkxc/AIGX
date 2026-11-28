@@ -484,7 +484,7 @@ fn format_grouped(value: i64) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(bytes.len() + bytes.len() / 3);
     for (idx, ch) in bytes.iter().enumerate() {
-        if idx > 0 && (bytes.len() - idx) % 3 == 0 {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
             out.push(',');
         }
         out.push(*ch as char);

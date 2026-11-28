@@ -28,6 +28,15 @@ use super::common::extract_client_ip;
 // provider_of_channel_id 是同模块的「按 channel_id 反查供应商」（请求日志 provider 列）。
 use super::openai::resolve::{attempt_provider, provider_of_channel_id};
 
+/// 鉴权结果：API Key 本体 + 可选的用量限额租约（须随请求生命周期持有）。
+type VerifiedKeyWithLease = (
+    std::sync::Arc<super::auth::ApiKey>,
+    Option<crate::key_usage::KeyUsageLease>,
+);
+
+/// 鉴权失败的错误体（Anthropic 错误形状 + HTTP 状态码）。
+type AnthropicKeyError = (StatusCode, Json<Value>);
+
 /// 验证 API Key 并执行全部鉴权检查（状态/过期/模型白名单/额度/IP），
 /// 真实模型调用额外核对并预占 Key 用量限额（Anthropic 错误体形状）。
 ///
@@ -36,13 +45,7 @@ fn verify_api_key_for_call(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<
-    (
-        std::sync::Arc<super::auth::ApiKey>,
-        Option<crate::key_usage::KeyUsageLease>,
-    ),
-    (StatusCode, Json<Value>),
-> {
+) -> Result<VerifiedKeyWithLease, AnthropicKeyError> {
     let key = extract_api_key(headers).ok_or_else(|| {
         anthropic_error(
             "authentication_error",

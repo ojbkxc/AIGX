@@ -131,6 +131,10 @@ pub fn dismiss_error(operation_id: Option<&str>) -> Result<Value, String> {
 ///
 /// `selector` 见模块头的来源映射表。`trusted` 必须为 true——这不是
 /// 布尔开关的花架子，而是运维对「执行第三方代码」的显式确认。
+///
+/// 保留上游同名入口；当前 API 层统一走 [`install_expect`]（需要 `expected_id`
+/// 防呆），故本函数暂无调用者。
+#[allow(dead_code)]
 pub async fn install(
     manager: &Arc<ScriptHostManager>,
     selector: &str,
@@ -184,18 +188,15 @@ pub async fn install_expect(
     }
     begin(action, target)?;
     let result = install_inner(manager, selector, source).await;
-    match &result {
-        Ok(package) => {
-            if let Ok(mut value) = state().lock() {
-                value["target"]["id"] = json!(package.id);
-                value["target"]["name"] = json!(package.id);
-                value["target"]["version"] = json!(package.version);
-                if let Some(provider) = package.providers.first() {
-                    value["target"]["provider"] = json!(provider.id);
-                }
+    if let Ok(package) = &result {
+        if let Ok(mut value) = state().lock() {
+            value["target"]["id"] = json!(package.id);
+            value["target"]["name"] = json!(package.id);
+            value["target"]["version"] = json!(package.version);
+            if let Some(provider) = package.providers.first() {
+                value["target"]["provider"] = json!(provider.id);
             }
         }
-        Err(_) => {}
     }
     finished(&result.as_ref().map(|_| ()).map_err(Clone::clone));
     result

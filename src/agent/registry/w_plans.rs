@@ -3,7 +3,8 @@
 //! 三条高危写工具（全部进审批矩阵，`runner.rs` 只对 HighRisk 挂审批）：
 //! - `aigx_plan_manage`：套餐模板 upsert/delete + 按套餐发放 API Key（issue 出券）；
 //! - `aigx_redemption_manage`：批量生成兑换码（create-batch）+ 删除兑换码（delete）；
-//! - `aigx_token_ops`：重置令牌已用量（reset-used）+ 轮换密钥（rotate）。
+//! - `aigx_token_ops`：重置令牌已用量（reset-used）+ 重置用量限额台账
+//!   （reset-usage，只清 `api_key_usage_events`）+ 轮换密钥（rotate）。
 //!
 //! 凭据边界（57 §8 判据 5）：issue 返回 `plain_key`、rotate 返回 `key`、
 //! create-batch 返回 `code`（可兑换价值凭证）——一律在**工具输出边界**过
@@ -106,14 +107,18 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 })
             },
         ),
-        // ── 令牌：重置已用量 + 轮换密钥（rotate handler 在 legacy.rs，仅调用不改文件）──
+        // ── 令牌：重置已用量 + 重置用量限额台账 + 轮换密钥（rotate handler 在 legacy.rs，仅调用不改文件）──
         td(
             "aigx_token_ops",
             "令牌运维",
-            "高危写：重置令牌已用量（reset-used）+ 轮换密钥（rotate 出明文，旧 key 立即失效；不可逆，需审批）",
+            "高危写：重置令牌已用量（reset-used）+ 重置用量限额台账（reset-usage，只清台账不动额度）+ 轮换密钥（rotate 出明文，旧 key 立即失效；不可逆，需审批）",
             HighRisk,
             "id",
-            &["/api/tokens/{id}/reset_used", "/api/tokens/{id}/rotate"],
+            &[
+                "/api/tokens/{id}/reset_used",
+                "/api/tokens/{id}/reset_usage",
+                "/api/tokens/{id}/rotate",
+            ],
             token_ops_schema,
             |s, h, a| {
                 Box::pin(async move {
@@ -121,6 +126,14 @@ pub(super) fn tools() -> Vec<ToolDef> {
                     match require_arg(a, "action")?.as_str() {
                         "reset-used" => {
                             out(admin::handle_reset_token_used(
+                                State(s.clone()),
+                                h.clone(),
+                                Path(id),
+                            )
+                            .await)
+                        }
+                        "reset-usage" => {
+                            out(admin::handle_reset_token_usage(
                                 State(s.clone()),
                                 h.clone(),
                                 Path(id),
@@ -135,7 +148,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         }
                         other => Err((
                             -32602,
-                            format!("Invalid action for aigx_token_ops: {other} (expect reset-used/rotate)"),
+                            format!("Invalid action for aigx_token_ops: {other} (expect reset-used/reset-usage/rotate)"),
                         )),
                     }
                 })
@@ -189,8 +202,8 @@ fn token_ops_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "action": { "type": "string", "enum": ["reset-used", "rotate"],
-                "description": "reset-used=重置令牌已用量；rotate=轮换密钥（旧 key 立即失效；新 key 在工具输出中脱敏）" },
+            "action": { "type": "string", "enum": ["reset-used", "reset-usage", "rotate"],
+                "description": "reset-used=重置令牌已用量；reset-usage=重置用量限额台账（只清独立台账，不动额度）；rotate=轮换密钥（旧 key 立即失效；新 key 在工具输出中脱敏）" },
             "id": { "type": "string", "description": "令牌 ID" }
         },
         "required": ["action", "id"]
@@ -247,7 +260,11 @@ mod tests {
 
     const PLAN_COVERS: &[&str] = &["/api/plans", "/api/plans/{id}", "/api/plans/{id}/issue"];
     const REDEMPTION_COVERS: &[&str] = &["/api/redemptions/batch", "/api/redemptions/{id}"];
-    const TOKEN_COVERS: &[&str] = &["/api/tokens/{id}/reset_used", "/api/tokens/{id}/rotate"];
+    const TOKEN_COVERS: &[&str] = &[
+        "/api/tokens/{id}/reset_used",
+        "/api/tokens/{id}/reset_usage",
+        "/api/tokens/{id}/rotate",
+    ];
 
     /// 「列」侧：三条工具声明台账——名称/risk/target_key/covers 逐条钉死，
     /// 且高危不得进 MCP 面。

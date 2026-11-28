@@ -63,6 +63,9 @@ pub fn build_openapi_document() -> Value {
         paths_branding_image_compat(),
         paths_mcp(),
         paths_tools_maintenance(),
+        paths_task_plugins(),
+        paths_task_jobs(),
+        paths_desktop_launch(),
     ] {
         if let Value::Object(m) = part {
             for (k, v) in m {
@@ -322,6 +325,9 @@ fn paths_tokens() -> Value {
         },
         "/api/tokens/{id}/reset_used": {
             "post": op_params("令牌", "清零令牌已用额度", &[path_param("id")])
+        },
+        "/api/tokens/{id}/reset_usage": {
+            "post": op_params("令牌", "重置令牌用量限额台账（只清独立台账 api_key_usage_events，不动已用额度；回最新用量快照）", &[path_param("id")])
         },
         "/api/tokens/today": { "get": op("令牌", "今日用量摘要（token 维度）") }
         // legacy /api/keys 系列已删除：前端全量收敛到 /api/tokens（处理函数
@@ -1665,6 +1671,16 @@ fn paths_accounts_network() -> Value {
                 "{ provider, revision, values }",
             )
         },
+        // 上游版本号手动同步（对齐 A2A `plugin_provider_settings.rs:28` sync_upstream；
+        // 两个路径同一 handler。AIGX 当前无 upstream_version 源，校验形状后回 404）
+        "/api/plugins/provider-settings/upstream-sync": {
+            "post": op_body("插件", "按 sourceId 手动同步 provider 上游版本号（当前无源时 404）",
+                "{ sourceId: string }")
+        },
+        "/api/provider-settings/upstream-sync": {
+            "post": op_body("插件", "同 /api/plugins/provider-settings/upstream-sync（旧名别名）",
+                "{ sourceId: string }")
+        },
         "/api/session/login/interaction": {
             "get": op("账号", "读当前登录交互步骤（`?state=`；无待填步骤回 {interaction:null}）"),
             "post": op_body(
@@ -1963,6 +1979,133 @@ fn paths_branding_image_compat() -> Value {
         "/api/vision-compatibility": {
             "get": op("图片压缩与兼容", "读取视觉兼容规则集（config/revision/models/sharedTarget/maxTargets/maxModels/legacyExpanded）"),
             "put": op_body("图片压缩与兼容", "写入视觉兼容规则集（revision 提供时校验，不符 409；保存即热生效）", "{config, revision?, consent?}")
+        }
+    })
+}
+
+/// 定时任务类插件（`/api/task-plugins*`，对齐 A2A 3.6.0 `api/task_plugins.rs`）。
+///
+/// 单独成函数（不并入 `paths_tools_maintenance`）：后者已 40 条路径，`json!`
+/// 宏展开深度在同函数里再堆 8 条容易触到默认 recursion_limit（同
+/// `paths_checkin_center` 的拆分理由）。
+fn paths_task_plugins() -> Value {
+    json!({
+        "/api/task-plugins": {
+            "get": op("定时任务插件", "已装插件清单 + 官方商店条目快照 + 可更新项"),
+            "post": op_body("定时任务插件", "新建插件（整份协议对象或 rawScript）",
+                "{...插件协议字段} 或 { rawScript: string }")
+        },
+        "/api/task-plugins/import": {
+            "post": op_body("定时任务插件", "导入插件（ZIP 插件包或单文件脚本）",
+                "{ zipBase64?: string, rawScript?: string }（二选一）")
+        },
+        "/api/task-plugins/install-store": {
+            "post": op_body("定时任务插件", "从官方商店安装 / 更新一个插件",
+                "{ id: string }")
+        },
+        "/api/task-plugins/parse": {
+            "post": op_body("定时任务插件", "解析单文件脚本为规范化插件（不落库）",
+                "{ rawScript: string }")
+        },
+        "/api/task-plugins/preview": {
+            "post": op_body("定时任务插件", "编辑器试跑（沙箱内真实执行，不外发通知）",
+                "{ plugin: object, actionId?: string, values?: object, proxyId?: string, storage?: object }")
+        },
+        "/api/task-plugins/{id}": {
+            "put": op_params("定时任务插件", "整体更新插件（保留 id 与签名态）", &[path_param("id")]),
+            "patch": op_params("定时任务插件", "启停插件 / 通知授权（只改传进来的字段）", &[path_param("id")]),
+            "post": op_params("定时任务插件", "启停插件 / 通知授权（PATCH 别名）", &[path_param("id")]),
+            "delete": op_params("定时任务插件", "卸载插件", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/export": {
+            "get": op_params("定时任务插件", "导出干净单文件脚本（不含任何实例数据）", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/permissions": {
+            "post": op_params("定时任务插件", "更新插件权限位（通知授权；同 PATCH /{id}）", &[path_param("id")])
+        }
+    })
+}
+
+/// 定时任务实例（`/api/task-jobs*`，对齐 A2A 3.6.0 `api/task_jobs.rs`）。
+fn paths_task_jobs() -> Value {
+    json!({
+        "/api/task-jobs": {
+            "get": op("定时任务", "任务实例清单 + 可选用代理清单（运行中的会标 running）"),
+            "post": op_body("定时任务", "新建任务实例", "{ pluginId: string, ...任务字段}")
+        },
+        "/api/task-jobs/validate-cron": {
+            "post": op_body("定时任务", "校验 Cron 表达式并返回接下来 3 次执行时间",
+                "{ expression: string }")
+        },
+        "/api/task-jobs/cron-preview": {
+            "post": op_body("定时任务", "宽松预览 Cron（非法时回 valid:false 而非 4xx）",
+                "{ expression: string }")
+        },
+        "/api/task-jobs/{id}": {
+            "put": op_params("定时任务", "整体更新任务实例（内联字段走 patch）", &[path_param("id")]),
+            "patch": op_params("定时任务", "内联启停 / 换代理（只改传进来的字段）", &[path_param("id")]),
+            "post": op_params("定时任务", "内联启停 / 换代理（PATCH 别名）", &[path_param("id")]),
+            "delete": op_params("定时任务", "删除任务实例（先停运行）", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/run": {
+            "post": op_params("定时任务", "立即执行一轮任务（手动触发）", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/stop": {
+            "post": op_params("定时任务", "停止正在执行的任务", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/duplicate": {
+            "post": op_params("定时任务", "复制任务实例", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/action": {
+            "post": op_params("定时任务", "触发任务里的自定义按钮动作（可带草稿表单值/代理）", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/runs": {
+            "get": op_params("定时任务", "运行记录（默认最近 30 条，`?limit=` 可调）", &[path_param("id")]),
+            "delete": op_params("定时任务", "清空运行记录", &[path_param("id")])
+        }
+    })
+}
+
+/// 本机客户端启动 / 凭证切换（`/api/plugins/desktop-launch/*`，对齐 A2A 3.6.1）。
+///
+/// AIGX 是无界面网关服务、不具备 Tauri 桌面宿主，端点真实注册但对调用统一
+/// 回 409 + 平台不支持文案（见 `api/admin/plugin_desktop_launch.rs` 模块头）。
+fn paths_desktop_launch() -> Value {
+    json!({
+        "/api/plugins/desktop-launch/pending": {
+            "get": op("本机客户端", "待处理的启动 / 凭证切换意图（网关形态回 409：非桌面宿主）")
+        },
+        "/api/plugins/desktop-launch/recovery-prepare": {
+            "post": op_body("本机客户端", "准备恢复一份备份并接手启动",
+                "{ backup: string }")
+        },
+        "/api/plugins/desktop-launch/prepare": {
+            "post": op_body("本机客户端", "准备一次凭证切换（选 provider/账号/客户端）",
+                "{ selection: { provider, account, client } }")
+        },
+        "/api/plugins/desktop-launch/confirm": {
+            "post": op_body("本机客户端", "确认切换并启动客户端（confirmed 必须为 true）",
+                "{ intent: string, confirmed: bool, restartConfirmed?: bool }")
+        },
+        "/api/plugins/desktop-launch/status": {
+            "get": op_params("本机客户端", "查询某个意图的当前阶段",
+                &[query_param("intent", "string", "意图 ID")])
+        },
+        "/api/plugins/desktop-launch/cancel": {
+            "post": op_body("本机客户端", "取消一个待处理意图", "{ intent: string }")
+        },
+        "/api/plugins/desktop-launch/retry-start": {
+            "post": op_body("本机客户端", "重启失败后重试启动（restartConfirmed 需显式 true）",
+                "{ intent: string, restartConfirmed?: bool }")
+        },
+        "/api/plugins/desktop-launch/restore": {
+            "post": op_body("本机客户端", "回滚到切换前的客户端状态",
+                "{ intent: string, confirmed: bool }")
+        },
+        "/api/plugins/desktop-launch/settings": {
+            "post": op_body("本机客户端", "保存桌面启动设置项", "{ selection: { provider, account, client } }"),
+            "patch": op_body("本机客户端", "局部改桌面启动配置（path / args 可缺省，带 revision CAS）",
+                "{ selection: object, path?: string, args?: string, revision: string }")
         }
     })
 }

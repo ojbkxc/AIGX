@@ -3,6 +3,7 @@
 //! 对齐 Agent2API v3.6.0 `core/task_plugins/`。与 AIGX 既有的两类任务**互不相同**：
 //!   - `src/scheduled_tasks/`：间隔型（凭证维护/模型刷新/版本检查），无脚本沙箱；
 //!   - `/api/plugins/tasks`（`plugin_tasks.rs`）：Wasm 提供商插件申报的后台任务。
+//!
 //! 本模块承载的是**用户可导入的单文件 `.js` 定时任务插件**（QuickJS 沙箱 + Cron +
 //! 任务实例 + 官方商店）。
 //!

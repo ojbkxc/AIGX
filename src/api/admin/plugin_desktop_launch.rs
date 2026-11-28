@@ -75,9 +75,10 @@ pub fn router() -> axum::Router<AppState> {
         )
 }
 
+/// `status`/`cancel` 的请求参数；因出现在 `pub` handler 签名里，须为 `pub`。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Intent {
+pub struct Intent {
     intent: String,
 }
 

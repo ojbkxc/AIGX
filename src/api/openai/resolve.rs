@@ -147,6 +147,18 @@ pub(crate) fn verify_api_key_full(
     Ok(key_obj)
 }
 
+/// 鉴权结果：API Key 本体 + 可选的用量限额租约。
+///
+/// 租约必须在整个请求生命周期内持有（流式端点需随流存活），Drop 时自动
+/// 释放在途占额，故它与 Key 一起返回。
+pub(crate) type VerifiedKeyWithLease = (
+    Arc<crate::api::auth::ApiKey>,
+    Option<crate::key_usage::KeyUsageLease>,
+);
+
+/// 鉴权失败的错误体（OpenAI 错误形状 + HTTP 状态码）。
+pub(crate) type KeyVerifyError = (StatusCode, Json<Value>);
+
 /// 真实模型调用入口的鉴权：在完整鉴权通过后核对并预占该 Key 的用量限额。
 ///
 /// 返回的 [`crate::key_usage::KeyUsageLease`] 必须在整个请求生命周期内持有
@@ -155,13 +167,7 @@ pub(crate) fn verify_api_key_for_call(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<
-    (
-        Arc<crate::api::auth::ApiKey>,
-        Option<crate::key_usage::KeyUsageLease>,
-    ),
-    (StatusCode, Json<Value>),
-> {
+) -> Result<VerifiedKeyWithLease, KeyVerifyError> {
     verify_api_key_full_with_lease(state, headers, model, true)
 }
 
@@ -170,13 +176,7 @@ fn verify_api_key_full_with_lease(
     headers: &HeaderMap,
     model: &str,
     enforce_usage: bool,
-) -> Result<
-    (
-        Arc<crate::api::auth::ApiKey>,
-        Option<crate::key_usage::KeyUsageLease>,
-    ),
-    (StatusCode, Json<Value>),
-> {
+) -> Result<VerifiedKeyWithLease, KeyVerifyError> {
     let key = extract_api_key(headers).ok_or_else(|| {
         openai_error_response("auth_error", "Missing API key", StatusCode::UNAUTHORIZED)
     })?;
@@ -360,7 +360,7 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
                     } else {
                         // 「消耗顺序 > 会话粘滞」：命中项不在首位 → 让位，保持
                         // 消耗顺序决定的位次（不置顶）。回放快照标注让位。
-                        if let Some(c) = capture.as_deref_mut() {
+                        if let Some(c) = capture.as_mut() {
                             if let Some(config) = c.config.as_mut() {
                                 config.sticky_demoted = true;
                             }

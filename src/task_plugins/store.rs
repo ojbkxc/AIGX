@@ -611,7 +611,7 @@ pub fn list_runs(job_id: &str, limit: i64) -> Result<Vec<TaskJobRun>, String> {
             out.push(run);
         }
     }
-    out.sort_by(|a, b| b.id.cmp(&a.id));
+    out.sort_by_key(|a| std::cmp::Reverse(a.id));
     Ok(out)
 }
 
@@ -636,7 +636,7 @@ pub fn list_due_jobs(now_ms: i64) -> Result<Vec<TaskJobView>, String> {
             out.push(job);
         }
     }
-    out.sort_by(|a, b| a.next_run_at.cmp(&b.next_run_at));
+    out.sort_by_key(|a| a.next_run_at);
     out.truncate(20);
     Ok(out)
 }

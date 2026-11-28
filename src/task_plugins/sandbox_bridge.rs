@@ -270,7 +270,7 @@ impl SandboxHost {
         };
 
         let client = self.build_http_client()?;
-        let per_req_timeout = Duration::from_millis(self.timeout_ms.min(60_000).max(1_000));
+        let per_req_timeout = Duration::from_millis(self.timeout_ms.clamp(1_000, 60_000));
 
         for hop in 0..=MAX_REDIRECTS {
             if self.is_aborted() {

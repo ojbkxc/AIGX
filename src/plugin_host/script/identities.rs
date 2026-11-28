@@ -470,7 +470,7 @@ fn remap_package_providers(package: &mut ScriptPackage, new_aliases: &BTreeMap<S
 
 /// 将库中的同步身份映射应用到本机（云同步下载、整库恢复与启动对齐）。
 pub fn apply_synced(
-    packages: &mut Vec<ScriptPackage>,
+    packages: &mut [ScriptPackage],
     identities: &mut Identities,
     synced: &SyncedIdentities,
     active_accounts: &HashSet<String>,
@@ -582,7 +582,7 @@ pub fn apply_synced(
 
 /// 启动阶段对齐：合并库中的新身份映射并清理无账号僵尸占位。
 pub fn reconcile_on_startup(
-    packages: &mut Vec<ScriptPackage>,
+    packages: &mut [ScriptPackage],
     identities: &mut Identities,
     store: &FileStore,
     active_accounts: &HashSet<String>,
@@ -621,7 +621,7 @@ pub fn is_compatible_alias(original: &str, alias: &str, package_id: &str) -> boo
 /// 手动将某个冲突别名关联到本机已安装的同源脚本插件。
 #[allow(clippy::too_many_arguments)]
 pub fn bind_alias_in_registry(
-    packages: &mut Vec<ScriptPackage>,
+    packages: &mut [ScriptPackage],
     identities: &mut Identities,
     package_id: &str,
     original: &str,
@@ -872,12 +872,30 @@ mod tests {
         assert!(!cleaned.packages.contains_key("pkg-beta"));
     }
 
+    /// 本机来源（`ScriptSource::Local`）的**路径本身**不参与跨机同步（测试名里的
+    /// 「skips local sources」指路径，不是整条记录）：`source`/`selector`/`repository`
+    /// 必须被剥成 `None`。包身份（id + 别名映射）仍要带上——`record_from_package`
+    /// 对 Local 只把这三个字段置空，别名照旧；`sanitize_synced` 对 `file:` 来源做
+    /// 同样处理（对齐上游 A2A：`PackageSource::Local => (None, None, None)`）。
+    /// 若整条丢弃，换机后同名包会拿不到别名映射，「账号导入按同包 ID 重映射」
+    /// 就失效了（见 `transfer::prepare_import`）。
     #[test]
     fn build_snapshot_skips_local_sources() {
         let mut local = sample_package("dev-plugin", &[("dev", "dev")], false);
         local.source = ScriptSource::Local;
         local.source_ref = "/home/dev/plugin".into();
         let snap = build_synced_snapshot(&[local], &Identities::new(), None, None);
-        assert!(snap.packages.is_empty(), "本机路径不参与跨机同步");
+        let record = snap
+            .packages
+            .get("dev-plugin")
+            .expect("本机来源的包身份仍参与同步（只有路径不参与）");
+        assert_eq!(record.source.as_deref(), None, "本机路径不得写进同步快照");
+        assert_eq!(record.selector, None);
+        assert_eq!(record.repository, None);
+        assert_eq!(
+            record.aliases,
+            BTreeMap::from([("dev".into(), "dev".into())]),
+            "别名映射必须原样保留（换机后按包 ID 重映射依赖它）"
+        );
     }
 }
