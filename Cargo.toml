@@ -163,7 +163,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 tar = "0.4"
 flate2 = "1"
 rquickjs = { version = "0.14", features = ["futures"] }
-croner = { version = "5", features = ["chrono"] }
+croner = { version = "5", default-features = false, features = ["std", "chrono"] }
 chrono-tz = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 

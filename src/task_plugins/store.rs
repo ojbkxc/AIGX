@@ -629,10 +629,11 @@ pub fn list_due_jobs(now_ms: i64) -> Result<Vec<TaskJobView>, String> {
             continue;
         }
         // 插件必须处于启用态
-        if let Some(plugin) = get_plugin(&job.plugin_id)? {
-            if plugin.enabled {
-                out.push(job);
-            }
+        let plugin_enabled = get_plugin(&job.plugin_id)?
+            .map(|plugin| plugin.enabled)
+            .unwrap_or(false);
+        if plugin_enabled {
+            out.push(job);
         }
     }
     out.sort_by(|a, b| a.next_run_at.cmp(&b.next_run_at));
