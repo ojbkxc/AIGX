@@ -351,6 +351,8 @@ async fn verify_repo(
         repository_url: repo_url.or_else(|| Some(item.html_url.clone())),
         stars: Some(item.stargazers_count),
         stars_at: Some(now),
+        // GitHub 发现链没有下载量口径（npm/dist 才有），保持 0。
+        downloads: 0,
         icon_sources: vec![],
         kind: None,
         installable: true,

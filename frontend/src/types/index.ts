@@ -2577,6 +2577,8 @@ export interface StorePlugin {
   requireSigned?: boolean;
   /** 条目标签（含 `wasm` 时明确标注跑在 Wasm 沙箱） */
   tags?: string[];
+  /** 下载量（A2A 3.6.1 商店卡片展示 + 「按下载量」排序；缺失/0 = 不显示） */
+  downloads?: number;
 }
 
 /** 发布目录刷新态 */
@@ -2666,6 +2668,13 @@ export interface PluginsPayload {
   accountCounts?: Record<string, number>;
   /** 隐藏账号摘要（缺失插件横幅的数据源） */
   hiddenAccounts?: PluginHiddenAccounts;
+  /** 内容摘要（去掉易变字段后整份 payload 的 SHA-256；`?rev=` 一致时返回
+   *  `{unchanged:true,revision}`） */
+  revision?: string;
+  /** 定时任务类插件可更新数（A2A 3.6.1；AIGX 定时任务体系未合并前恒为 0） */
+  taskUpdateCount?: number;
+  /** 增量标记：带 `?rev=` 且内容未变时后端只回 `{unchanged:true,revision}` */
+  unchanged?: boolean;
 }
 
 // ── 脚本插件（Magpie；/api/plugins/scripts*）─────────────────────────
@@ -2798,6 +2807,8 @@ export interface ScriptCatalogEntryView {
   repositoryUrl: string | null;
   stars: number | null;
   starsAt: number | null;
+  /** 下载量（A2A 3.6.1；旧链/发现条目为 0） */
+  downloads?: number;
   iconSources: string[];
   installable: boolean;
   unavailableReason: string | null;

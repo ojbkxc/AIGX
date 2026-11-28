@@ -32,8 +32,11 @@ import { API_BASE, authHeaders, buildQuery, request } from '../client';
 export const endpoints = {
   // ── 插件管理（管理员；后端契约对齐 Agent2API api/plugins.rs，AIGX 后端建设中）──
   // 端点未上线（404）时页面整页降级「后端未就绪」空态，这里不吞错。
-  listPlugins: (): Promise<ApiResponse<PluginsPayload>> =>
-    request<ApiResponse<PluginsPayload>>('GET', `${API_BASE}/plugins`),
+  listPlugins: (rev?: string): Promise<ApiResponse<PluginsPayload>> =>
+    request<ApiResponse<PluginsPayload>>(
+      'GET',
+      `${API_BASE}/plugins${rev ? `?rev=${encodeURIComponent(rev)}` : ''}`,
+    ),
   /** 启停整个插件包 */
   setPluginEnabled: (id: string, enabled: boolean): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/plugins/enable`, { id, enabled }),

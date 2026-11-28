@@ -823,10 +823,36 @@ fn external_pack_view(meta: &PackMeta, host: &PluginHostManager) -> Value {
     })
 }
 
+/// GET /api/plugins 的查询参数。
+///
+/// `rev`（对齐 A2A 3.6.0 `ListQuery.rev`）：客户端带上一次响应的
+/// `revision`，服务端算出的摘要与之相同即返回 `{unchanged:true,revision}`，
+/// 避免前端为无变化的轮询整表重渲染。
+#[derive(Deserialize, Default)]
+pub struct ListPluginsQuery {
+    #[serde(default)]
+    pub rev: Option<String>,
+}
+
+/// SHA-256 十六进制摘要（`revision` 用；与上游 `Sha256Writer` 同口径）。
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
 /// GET /api/plugins —— 插件列表（内置目录包 + 全部外置包）+ 发布目录。
+///
+/// 返回体顶层 `data` 新增（A2A 3.6.1 对齐）：
+/// - `revision`：对整份 payload（去掉易变的 `startup.now`）算 SHA-256；
+/// - `taskUpdateCount`：定时任务类插件的可更新数。AIGX 的定时任务插件体系
+///   （`src/task_plugins/`）尚未合并，暂恒为 `0`；合并后接
+///   `store_remote::updatable_count_with_catalog` 纯本地比对即可（不触发外网）。
 pub async fn handle_list_plugins(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<ListPluginsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let disabled = state.provider_gates.disabled_set();
@@ -847,45 +873,71 @@ pub async fn handle_list_plugins(
     // 账号摘要（A2A `accountCounts` / `hiddenAccounts`）：前端「补全缺失插件」
     // 横幅与批量条目的账号计数据此渲染。
     let (account_counts, hidden_accounts) = plugin_account_summary(&state);
+    let mut data = json!({
+        "packs": packs,
+        // 宿主进程状态在各外置包的 `host` 字段里（一包一进程）；
+        // 顶层 host 留空（内置目录无宿主进程）
+        "host": null,
+        // 管理面板注入点（上游 adminPanels）：已加载插件申报的并集
+        "adminPanels": admin_panels,
+        // 账号页功能注入点（上游 accountFeatures）：provider id -> 声明
+        "accountFeatures": account_features,
+        "target": std::env::consts::OS,
+        "protocol": 1,
+        "pluginsDir": state.plugin_host.plugins_root().display().to_string(),
+        // A2A 对齐字段（v1.0.63）：上传上限 / 脚本宿主快照 / 任务启动快照
+        "maxPackBytes": MAX_PACK_BYTES,
+        "accountCounts": account_counts,
+        "hiddenAccounts": hidden_accounts,
+        "scripts": script_snapshot(&state),
+        "startup": startup_snapshot(&state, &packs),
+        "catalog": catalog,
+        "updates": updates,
+        // 在途/近期操作（Operation 异步进度模型；含持久化的历史条目）
+        "operations": plugin_operations(&state),
+        // 近期插件生命周期事件（启动/关闭；shutdown 按 routine 归类）
+        "pluginEvents": plugin_events(),
+        // Wasm 宿主能力契约（beta.2：capabilities/limits/compute/scheduling/
+        // tasks/desktopLaunch/verification/managedLogin/sms/accountOrigin/
+        // protocol，逐项带 served 标识）
+        "wasm": crate::plugin_host::wasm::contract_public(),
+        // 已装载 Wasm 清单的扩展声明快照（声明了但未服务的能力由前端标黄）
+        "wasmDeclarations": crate::plugin_host::wasm::declared_extensions(),
+        // 桌面启动（beta.2 `desktopLaunch` 摘录）：本仓未实现桌面端启动，
+        // 如实返回空表，不伪造
+        "desktopLaunch": [],
+        // 发布目录 provider 文档（beta.2 `providerDocs`）：从目录条目的
+        // description/homepage 聚合，供前端详情页展示
+        "providerDocs": provider_docs(&catalog),
+    });
+    // 定时任务类插件可更新数（A2A 3.6.1 `taskUpdateCount`）。AIGX 的定时任务
+    // 插件体系（`src/task_plugins/`）尚未合并 → 无来源，暂报 0；合并后改为
+    // `store_remote::updatable_count_with_catalog(&catalog)`（纯本地比对）。
+    // 先于摘要计算写入，使其参与 revision（与上游口径一致）。
+    data["taskUpdateCount"] = json!(0);
+    // revision：把易变的 `startup.now` 摘掉后对整份 data 算 SHA-256，
+    // 使「内容未变」的轮询返回稳定摘要（与 A2A 口径一致）。
+    let startup_now = data
+        .get_mut("startup")
+        .and_then(Value::as_object_mut)
+        .and_then(|obj| obj.remove("now"));
+    let revision = sha256_hex(&serde_json::to_vec(&data).unwrap_or_default());
+    if query.rev.as_deref() == Some(revision.as_str()) {
+        return Ok(Json(json!({
+            "success": true,
+            "data": { "unchanged": true, "revision": revision },
+        })));
+    }
+    // 摘要不一致：还原 `startup.now`，补 `revision`。
+    if let Some(now) = startup_now {
+        if let Some(obj) = data.get_mut("startup").and_then(Value::as_object_mut) {
+            obj.insert("now".to_string(), now);
+        }
+    }
+    data["revision"] = json!(revision);
     Ok(Json(json!({
         "success": true,
-        "data": {
-            "packs": packs,
-            // 宿主进程状态在各外置包的 `host` 字段里（一包一进程）；
-            // 顶层 host 留空（内置目录无宿主进程）
-            "host": null,
-            // 管理面板注入点（上游 adminPanels）：已加载插件申报的并集
-            "adminPanels": admin_panels,
-            // 账号页功能注入点（上游 accountFeatures）：provider id -> 声明
-            "accountFeatures": account_features,
-            "target": std::env::consts::OS,
-            "protocol": 1,
-            "pluginsDir": state.plugin_host.plugins_root().display().to_string(),
-            // A2A 对齐字段（v1.0.63）：上传上限 / 脚本宿主快照 / 任务启动快照
-            "maxPackBytes": MAX_PACK_BYTES,
-            "accountCounts": account_counts,
-            "hiddenAccounts": hidden_accounts,
-            "scripts": script_snapshot(&state),
-            "startup": startup_snapshot(&state, &packs),
-            "catalog": catalog,
-            "updates": updates,
-            // 在途/近期操作（Operation 异步进度模型；含持久化的历史条目）
-            "operations": plugin_operations(&state),
-            // 近期插件生命周期事件（启动/关闭；shutdown 按 routine 归类）
-            "pluginEvents": plugin_events(),
-            // Wasm 宿主能力契约（beta.2：capabilities/limits/compute/scheduling/
-            // tasks/desktopLaunch/verification/managedLogin/sms/accountOrigin/
-            // protocol，逐项带 served 标识）
-            "wasm": crate::plugin_host::wasm::contract_public(),
-            // 已装载 Wasm 清单的扩展声明快照（声明了但未服务的能力由前端标黄）
-            "wasmDeclarations": crate::plugin_host::wasm::declared_extensions(),
-            // 桌面启动（beta.2 `desktopLaunch` 摘录）：本仓未实现桌面端启动，
-            // 如实返回空表，不伪造
-            "desktopLaunch": [],
-            // 发布目录 provider 文档（beta.2 `providerDocs`）：从目录条目的
-            // description/homepage 聚合，供前端详情页展示
-            "providerDocs": provider_docs(&catalog),
-        }
+        "data": data,
     })))
 }
 
@@ -1697,6 +1749,8 @@ fn upstream_catalog_item(id: &str, entry: &Value, manifest: &Value) -> Value {
         "platforms": platforms,
         // 清单声明的 provider（缺失插件横幅用来把隐藏账号映射到可安装包）
         "providers": manifest.get("providers").cloned().unwrap_or(Value::Array(Vec::new())),
+        // 旧链 index.json 无下载量口径，保持 0（前端按 0 不显示、排序垫底）。
+        "downloads": entry.get("downloads").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -1795,6 +1849,8 @@ fn builtin_catalog() -> Value {
                 ),
                 // 内置快照不附带清单 provider 列表（动态索引才有）
                 "providers": [],
+                // 内置快照没有下载量口径（动态目录才带），统一 0。
+                "downloads": 0,
             })
         })
         .collect();
@@ -2027,6 +2083,9 @@ fn cdn_catalog_item(id: &str, entry: &Value) -> Option<Value> {
         "publishedAt": release.get("published_at").and_then(Value::as_str),
         "platforms": vec![platform],
         "providers": entry.get("providers").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+        // 下载量（A2A 3.6.1 聚合目录 `downloads`）原样透传，
+        // 经 `normalize_store_plugin` 落到商店条目的 `downloads`。
+        "downloads": entry.get("downloads").and_then(Value::as_u64).unwrap_or(0),
     }))
 }
 
@@ -2402,6 +2461,9 @@ fn normalize_store_plugin(item: &Value, target_os: &str, icon_base: Option<&str>
             .unwrap_or_default(),
         "platforms": platforms,
         "providers": providers,
+        // 下载量（A2A 3.6.1 商店卡片展示 + 前端「按下载量」排序的数据源）：
+        // 上游 CDN 目录条目带 `downloads`，旧链/内置快照缺省按 0 落。
+        "downloads": item.get("downloads").and_then(|x| x.as_u64()).unwrap_or(0),
     }))
 }
 
@@ -3236,6 +3298,22 @@ mod tests {
         assert_eq!(plugins[1]["platforms"][0]["url"], "https://x/flat.zip");
         assert_eq!(plugins[1]["platforms"][0]["sha256"], "abc");
         assert_eq!(plugins[1]["platforms"][0]["size"], 10);
+    }
+
+    #[test]
+    fn normalize_catalog_passes_downloads() {
+        // A2A 3.6.1：商店条目带 `downloads`（缺省 0，前端不显示/排序垫底）
+        let v: Value = serde_json::from_str(
+            r#"{"plugins":[
+                {"id":"with-dl","name":"A","url":"https://x/a.zip","downloads":12345},
+                {"id":"no-dl","name":"B","url":"https://x/b.zip"}
+            ]}"#,
+        )
+        .unwrap();
+        let out = normalize_catalog(&v, "linux", None).unwrap();
+        let plugins = out["plugins"].as_array().unwrap();
+        assert_eq!(plugins[0]["downloads"], 12345);
+        assert_eq!(plugins[1]["downloads"], 0);
     }
 
     #[test]

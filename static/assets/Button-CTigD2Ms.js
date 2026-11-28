@@ -1,0 +1,5 @@
+<<<<<<<< HEAD:static/assets/Button-BfvJB42H.js
+import{j as p}from"./vendor-react-CbJT2HCA.js";import{af as u}from"./index-BudvffQr.js";const t={primary:"btn btn-primary",outline:"btn btn-outline",secondary:"btn btn-secondary",danger:"btn btn-danger"};function d({children:n,variant:r="primary",size:a,className:o,style:s,type:m="button",onClick:b,disabled:i,...e}){return p.jsx("button",{type:m,className:u(t[r]||t.primary,a==="sm"&&"btn-sm",o),style:s,onClick:b,disabled:i,...e,children:n})}export{d as B};
+========
+import{j as p}from"./vendor-react-CbJT2HCA.js";import{af as u}from"./index-FBZbdBet.js";const t={primary:"btn btn-primary",outline:"btn btn-outline",secondary:"btn btn-secondary",danger:"btn btn-danger"};function d({children:n,variant:r="primary",size:a,className:o,style:s,type:m="button",onClick:b,disabled:i,...e}){return p.jsx("button",{type:m,className:u(t[r]||t.primary,a==="sm"&&"btn-sm",o),style:s,onClick:b,disabled:i,...e,children:n})}export{d as B};
+>>>>>>>> feat/catalog:static/assets/Button-CTigD2Ms.js

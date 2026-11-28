@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink, Loader2, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
+import { Copy, Download, ExternalLink, Loader2, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
 import { api } from '../../api';
 import { useToast } from '../Toast';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
@@ -38,6 +38,31 @@ const MAX_OPTIONS_BYTES = 256 * 1024;
 function fmtUnix(value: number | null | undefined): string {
   if (!value || value <= 0) return '—';
   return new Date(value * 1000).toLocaleString();
+}
+
+/** 下载量缩写（对齐 A2A `formatPluginDownloads`：≥10 万用 k，≥100 万取整）。 */
+function fmtDownloads(count?: number | null): string | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return null;
+  const value = Math.floor(count);
+  if (value >= 100_000) {
+    const k = value / 1000;
+    return `${(value >= 1_000_000 ? k.toFixed(0) : k.toFixed(1)).replace(/\.0$/, '')}k`;
+  }
+  return value.toLocaleString();
+}
+
+/** 下载量徽标（图标 + 缩写；精确值进 title/aria-label）。 */
+function DownloadBadge({ downloads }: { downloads?: number | null }): JSX.Element | null {
+  const { t } = useTranslation();
+  const formatted = fmtDownloads(downloads);
+  if (!formatted || !downloads) return null;
+  const exact = Math.floor(downloads).toLocaleString();
+  const label = t('{{total}} 次下载', { total: exact });
+  return (
+    <span className="pls-downloads" title={label} aria-label={label}>
+      <Download size={11} /> {formatted}
+    </span>
+  );
 }
 
 /** 错误文案展示上限：后端已截断到 512 字符，这里再兜一层，避免 toast 被撑爆 */
@@ -124,6 +149,7 @@ function CatalogCard({
             <Star size={11} /> {t('{{count}} 星', { count: entry.stars })}
           </span>
         ) : null}
+        <DownloadBadge downloads={entry.downloads} />
         {repoUrl ? (
           <a className="pls-repo" href={repoUrl} target="_blank" rel="noreferrer">
             <ExternalLink size={11} /> {t('仓库')}
@@ -623,6 +649,8 @@ export default function ScriptPluginsPanel({
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'magpie' | 'npm' | 'github'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'installed' | 'notInstalled' | 'updatable'>('all');
+  /** 目录排序（A2A 3.6.1 `PluginSortKey`：新增「按下载量」）。 */
+  const [sortBy, setSortBy] = useState<'default' | 'downloads' | 'stars' | 'name'>('default');
   /** 已装列表「只看失败」：过滤 error 非空或未接管（providerRouted=false）的包 */
   const [onlyFailed, setOnlyFailed] = useState(false);
 
@@ -723,13 +751,38 @@ export default function ScriptPluginsPanel({
   }, [entries, sourceFilter, statusFilter, query, installedByName]);
 
   // 三分类分组（目录侧已排好序：publisher rank → stars 降序 → label 升序）
+  // 排序下拉（A2A `sortRows` 口径）在分组**之前**对筛选结果重排；
+  // `default` 保持后端目录原序。
+  const sortedEntries = useMemo(() => {
+    if (sortBy === 'default') return filteredEntries;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const list = [...filteredEntries];
+    if (sortBy === 'downloads') {
+      list.sort(
+        (a, b) =>
+          (b.downloads ?? 0) - (a.downloads ?? 0) ||
+          (b.stars ?? 0) - (a.stars ?? 0) ||
+          collator.compare(a.label || a.name, b.label || b.name),
+      );
+    } else if (sortBy === 'stars') {
+      list.sort(
+        (a, b) =>
+          (b.stars ?? 0) - (a.stars ?? 0) ||
+          collator.compare(a.label || a.name, b.label || b.name),
+      );
+    } else if (sortBy === 'name') {
+      list.sort((a, b) => collator.compare(a.label || a.name, b.label || b.name));
+    }
+    return list;
+  }, [filteredEntries, sortBy]);
+
   const groups = useMemo(
     () => [
-      { title: t('官方'), entries: filteredEntries.filter((e) => e.magpieOfficial) },
-      { title: t('推荐'), entries: filteredEntries.filter((e) => !e.magpieOfficial && e.magpieRecommended) },
-      { title: t('第三方'), entries: filteredEntries.filter((e) => !e.magpieOfficial && !e.magpieRecommended) },
+      { title: t('官方'), entries: sortedEntries.filter((e) => e.magpieOfficial) },
+      { title: t('推荐'), entries: sortedEntries.filter((e) => !e.magpieOfficial && e.magpieRecommended) },
+      { title: t('第三方'), entries: sortedEntries.filter((e) => !e.magpieOfficial && !e.magpieRecommended) },
     ],
-    [filteredEntries, t]
+    [sortedEntries, t]
   );
 
   const busy = busyKey != null;
@@ -1085,6 +1138,17 @@ export default function ScriptPluginsPanel({
                   <option value="installed">{t('已安装')}</option>
                   <option value="notInstalled">{t('未安装')}</option>
                   <option value="updatable">{t('可更新')}</option>
+                </select>
+                <select
+                  className="form-input"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'default' | 'downloads' | 'stars' | 'name')}
+                  aria-label={t('排序')}
+                >
+                  <option value="default">{t('默认排序')}</option>
+                  <option value="downloads">{t('按下载量')}</option>
+                  <option value="stars">{t('按星标')}</option>
+                  <option value="name">{t('按名称')}</option>
                 </select>
               </div>
 

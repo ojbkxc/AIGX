@@ -157,6 +157,8 @@ struct WireEntry {
     repository_url: Option<String>,
     stars: Option<u64>,
     stars_at: i64,
+    /// 下载量（A2A 3.6.1 起聚合目录带；缺省 0，兼容旧上游）。
+    downloads: u64,
     icon_sources: Vec<String>,
     kind: String,
     installable: bool,
@@ -204,6 +206,7 @@ impl WireEntry {
             repository_url: self.repository_url,
             stars: self.stars,
             stars_at: positive(self.stars_at),
+            downloads: self.downloads,
             icon_sources: self.icon_sources,
             kind: nonempty(self.kind),
             // 分发信息（archive_url / integrity）不在聚合目录里，由

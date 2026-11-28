@@ -78,6 +78,15 @@
   gap: 3px;
 }
 
+/* 下载量徽标（A2A 3.6.1 商店卡片同款：图标 + 缩写） */
+.pls-downloads {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
 .pls-repo {
   display: inline-flex;
   align-items: center;
