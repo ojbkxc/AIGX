@@ -266,7 +266,12 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 Box::pin(async move {
                     let view = require_arg(a, "view")?;
                     out(match view.as_str() {
-                        "list" => admin::plugins::handle_list_plugins(State(s.clone()), h.clone()).await,
+                        "list" => admin::plugins::handle_list_plugins(
+                            State(s.clone()),
+                            h.clone(),
+                            Query(Default::default()),
+                        )
+                        .await,
                         "progress" => {
                             admin::plugins::handle_get_plugin_progress(State(s.clone()), h.clone()).await
                         }

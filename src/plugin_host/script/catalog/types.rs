@@ -97,6 +97,12 @@ pub struct Entry {
     pub stars: Option<u64>,
     /// Star 数抓取时刻（unix 秒；stars 阶段刷新）。
     pub stars_at: Option<i64>,
+    /// 下载量（上游 CDN 聚合目录 `downloads` 原样透传；旧链/发现条目为 0）。
+    ///
+    /// 对齐 A2A 3.6.1 `script/catalog/types.rs:23` `Entry.downloads: u64`：
+    /// 前端商店卡片展示与「按下载量」排序的数据源。`#[serde(default)]`
+    /// 让旧 `website-catalog.json` / `catalog.json` 缓存（无此键）读成 0。
+    pub downloads: u64,
     /// 图标候选 URL（registry icon / 仓 owner avatar，前端按序回退）。
     pub icon_sources: Vec<String>,
     /// registry 条目的 kind 字段（实测多数缺省；缺省视为 provider，保留 None）。
@@ -173,6 +179,7 @@ impl Entry {
             repository_url: self.repository_url.clone(),
             stars: self.stars,
             stars_at: self.stars_at,
+            downloads: self.downloads,
             icon_sources: self.icon_sources.clone(),
             installable: self.installable,
             unavailable_reason: self.unavailable_reason.clone(),
@@ -264,6 +271,8 @@ pub struct PublicEntry {
     pub repository_url: Option<String>,
     pub stars: Option<u64>,
     pub stars_at: Option<i64>,
+    /// 下载量（上游 CDN 目录原样透传；旧链/发现条目为 0）。
+    pub downloads: u64,
     pub icon_sources: Vec<String>,
     pub installable: bool,
     pub unavailable_reason: Option<String>,
@@ -372,6 +381,18 @@ mod tests {
         assert_eq!(v["installable"], serde_json::json!(false));
         assert!(v.get("unavailableReason").is_some());
         assert!(v.get("providerVerified").is_some());
+    }
+
+    #[test]
+    fn public_entry_exposes_downloads() {
+        // A2A 3.6.1：PublicEntry 带 `downloads`（camelCase 原样透传）
+        let mut e = market_entry("@magpie-community/x", "X", None, true);
+        e.downloads = 42_000;
+        let v = serde_json::to_value(e.public()).unwrap();
+        assert_eq!(v["downloads"], serde_json::json!(42_000u64));
+        // 旧缓存条目（无 downloads 键）反序列化默认 0
+        let legacy: Entry = serde_json::from_str(r#"{"name":"old"}"#).unwrap();
+        assert_eq!(legacy.downloads, 0);
     }
 
     #[test]

@@ -41,6 +41,8 @@ import './PluginManagerPage.css';
 
 type SourceFilter = 'all' | 'agent2' | 'magpie';
 type StatusFilter = 'all' | 'updatable' | 'installed' | 'missing';
+/** 商店/已装列表排序（A2A `PluginSortKey` 的 AIGX 投影；新增 `downloads`）。 */
+type PluginSortKey = 'default' | 'downloads' | 'name';
 
 interface FilterItem {
   installed: boolean;
@@ -65,6 +67,31 @@ function fmtSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
+}
+
+/** 下载量缩写（对齐 A2A `formatPluginDownloads`：≥10 万用 k，≥100 万取整）。 */
+function fmtDownloads(count?: number | null): string | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return null;
+  const value = Math.floor(count);
+  if (value >= 100_000) {
+    const k = value / 1000;
+    return `${(value >= 1_000_000 ? k.toFixed(0) : k.toFixed(1)).replace(/\.0$/, '')}k`;
+  }
+  return value.toLocaleString();
+}
+
+/** 下载量小徽标（图标 + 缩写；精确值进 title/aria-label）。 */
+function DownloadCount({ downloads }: { downloads?: number | null }): JSX.Element | null {
+  const { t } = useTranslation();
+  const formatted = fmtDownloads(downloads);
+  if (!formatted || !downloads) return null;
+  const exact = Math.floor(downloads).toLocaleString();
+  const label = t('{{total}} 次下载', { total: exact });
+  return (
+    <span className="pl-downloads" title={label} aria-label={label}>
+      <Download size={11} /> {formatted}
+    </span>
+  );
 }
 
 function stageLabel(t: (s: string) => string, stage: string): string {
@@ -393,6 +420,7 @@ function StorePackCard({
       <div className="pl-card-state">
         <span>{target || '—'}</span>
         <span>{platform ? fmtSize(platform.size) : t('当前平台暂无包')}</span>
+        <DownloadCount downloads={item.downloads} />
       </div>
       {operation?.active ? (
         <OperationProgress op={operation} />
@@ -440,6 +468,7 @@ export default function PluginManagerPage(): JSX.Element {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [source, setSource] = useState<SourceFilter>('all');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [sortBy, setSortBy] = useState<PluginSortKey>('default');
   const [search, setSearch] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -468,6 +497,9 @@ export default function PluginManagerPage(): JSX.Element {
   /** 上次成功落地列表的快照签名：轮询返回同一份数据时跳过 setState，
    *  避免在途操作期间每 2s 把整张卡片表重渲染一遍（图标是 data URI 时最贵）。 */
   const payloadSig = useRef<string | null>(null);
+  /** 上次列表响应的 `revision`：轮询时回传 `?rev=`，内容未变后端只回
+   *  `{unchanged:true,revision}`（A2A 3.6.1 增量口径），跳过整表 setState。 */
+  const revisionRef = useRef<string | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -478,9 +510,17 @@ export default function PluginManagerPage(): JSX.Element {
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const res = await api.listPlugins();
+      const res = await api.listPlugins(revisionRef.current ?? undefined);
       if (!mounted.current) return;
       const data = res?.data ?? null;
+      // 增量：后端确认内容未变（只回 unchanged + revision）→ 不重渲染整表。
+      if (data?.unchanged) {
+        if (data.revision) revisionRef.current = data.revision;
+        setNotReady(false);
+        setError('');
+        return;
+      }
+      if (data?.revision) revisionRef.current = data.revision;
       const sig = data ? JSON.stringify(data) : '';
       if (sig !== payloadSig.current) {
         payloadSig.current = sig;
@@ -495,6 +535,7 @@ export default function PluginManagerPage(): JSX.Element {
       setNotReady(is404);
       setError(is404 ? '' : msg);
       payloadSig.current = null;
+      revisionRef.current = null;
       setPayload(null);
     } finally {
       if (mounted.current) setLoading(false);
@@ -597,6 +638,24 @@ export default function PluginManagerPage(): JSX.Element {
       ),
     [storePlugins, keyword],
   );
+  /** 商店条目排序（A2A `sortRows` 口径：downloads 降序 → 名称）。
+   *  已装包恒排在商店条目之前，故只在商店条目内部排序；`default` 保持目录原序。
+   *  原生商店条目无 stars 字段，故工具栏不提供「按星标」（脚本目录面板才有）。 */
+  const sortedStore = useMemo(() => {
+    if (sortBy === 'default') return searchedStore;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const list = [...searchedStore];
+    if (sortBy === 'downloads') {
+      list.sort(
+        (a, b) =>
+          (b.downloads ?? 0) - (a.downloads ?? 0) ||
+          collator.compare(a.name || a.id, b.name || b.id),
+      );
+    } else if (sortBy === 'name') {
+      list.sort((a, b) => collator.compare(a.name || a.id, b.name || b.id));
+    }
+    return list;
+  }, [searchedStore, sortBy]);
   const searchedScripts = useMemo(
     () =>
       scriptPackages.filter((pack) =>
@@ -631,7 +690,7 @@ export default function PluginManagerPage(): JSX.Element {
   const installedRows = searchedPacks.filter((pack) =>
     matchesStatus({ installed: true, updatable: !!updateOf(pack.id) }, status),
   );
-  const storeRows = searchedStore.filter(() => matchesStatus({ installed: false, updatable: false }, status));
+  const storeRows = sortedStore.filter(() => matchesStatus({ installed: false, updatable: false }, status));
   const showAgent2 = source !== 'magpie' && (installedRows.length > 0 || storeRows.length > 0);
   const showMagpie = scriptsAvailable && source !== 'agent2';
 
@@ -976,9 +1035,15 @@ export default function PluginManagerPage(): JSX.Element {
     { value: 'installed', label: t('已安装') },
     { value: 'missing', label: t('未安装') },
   ];
+  const sortOptions: Array<{ value: PluginSortKey; label: string }> = [
+    { value: 'default', label: t('默认排序') },
+    { value: 'downloads', label: t('按下载量') },
+    { value: 'name', label: t('按名称') },
+  ];
   const clearFilters = (): void => {
     setSource('all');
     setStatus('all');
+    setSortBy('default');
     setSearch('');
   };
 
@@ -1105,6 +1170,21 @@ export default function PluginManagerPage(): JSX.Element {
                 ))}
               </div>
             </div>
+            <label className="pl-sort-wrap">
+              <span className="pl-filter-label">{t('排序')}</span>
+              <select
+                className="form-input pl-sort"
+                value={sortBy}
+                aria-label={t('排序')}
+                onChange={(event) => setSortBy(event.currentTarget.value as PluginSortKey)}
+              >
+                {sortOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="pl-search-wrap">
               <Search size={13} />
               <input

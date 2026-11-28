@@ -69,7 +69,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   color: var(--text-2);
 }
 
@@ -77,6 +76,30 @@
   width: 220px;
   padding: 6px 10px;
   font-size: 12.5px;
+}
+
+/* 排序下拉（A2A plugins-toolbar 的「按下载量」排序） */
+.pl-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-2);
+}
+
+.pl-sort-wrap .pl-sort {
+  padding: 6px 8px;
+  font-size: 12.5px;
+  min-width: 108px;
+}
+
+/* 商店卡片下载量（图标 + 缩写；精确值在 title） */
+.pl-downloads {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
 }
 
 .pl-toolbar-actions {
