@@ -218,3 +218,36 @@
   font-size: 12.5px;
   color: var(--text-main);
 }
+
+/* 操作失败横幅（A2A 3.6.1 plugins-error-banner 对齐） */
+.pl-error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--danger, #e5484d);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #e5484d) 8%, transparent);
+  color: var(--text-primary, #1f2328);
+}
+.pl-error-banner-icon {
+  flex: none;
+  color: var(--danger, #e5484d);
+}
+.pl-error-banner-text {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+}
+.pl-error-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}

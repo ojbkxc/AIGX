@@ -66,6 +66,14 @@ pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 本机运行状态键：不进快照（换机重建，带上只会误导）。
 const MACHINE_LOCAL_KEYS: &[&str] = &["backgroundTaskState"];
 
+/// 显式纳入云同步的保留键。
+///
+/// `scriptPluginIdentities`（脚本插件身份映射）是跨机对齐脚本插件 provider
+/// ID 的唯一来源：换机/整库恢复后宿主才能把「同名不同分配」的包重新绑到
+/// 账号实际使用的 provider 上。它不是运行态（与 `backgroundTaskState`
+/// 相反），必须随快照迁移；显式列出以避免将来被误并入本机键。
+const SYNCED_RESERVED_KEYS: &[&str] = &["scriptPluginIdentities"];
+
 /// 一个键的快照条目。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncEntry {
@@ -167,6 +175,9 @@ pub fn is_synced_key(key: &str) -> bool {
         || key == super::config::KV_KEY_VERSIONS
     {
         return false;
+    }
+    if SYNCED_RESERVED_KEYS.contains(&key) {
+        return true;
     }
     !MACHINE_LOCAL_KEYS.contains(&key)
 }

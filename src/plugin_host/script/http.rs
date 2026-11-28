@@ -364,6 +364,8 @@ pub(crate) async fn open(
         "id": id,
         "status": created.get("status").cloned().unwrap_or(json!(200)),
         "headers": created.get("headers").cloned().unwrap_or_else(|| json!({})),
+        // 原始条目形态（A2A 3.6.0）：宿主 `fetch.mjs` 优先按它还原多值响应头。
+        "headers_raw": created.get("headers_raw").cloned().unwrap_or_else(|| json!([])),
         "url": url,
     }))
 }

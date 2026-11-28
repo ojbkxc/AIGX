@@ -19,11 +19,13 @@ import { api } from '../../api';
 import { useToast } from '../Toast';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
 import PluginIcon from './PluginIcon';
+import { PluginErrorBanner } from './PluginErrorBanner';
 import { Badge, Button, Card, EmptyState, Loading, Switch, Tooltip } from '../ui';
 import type {
   ScriptCatalogEntryView,
   ScriptCatalogPayload,
   ScriptCatalogStatus,
+  ScriptOperation,
   ScriptPackageView,
   ScriptPackagesPayload,
   ScriptProviderOption,
@@ -626,6 +628,8 @@ export default function ScriptPluginsPanel({
   const [loading, setLoading] = useState(true);
   const [notReady, setNotReady] = useState(false);
   const [error, setError] = useState('');
+  /** 失败横幅「关闭」去重键（`op:{operationId}:{error}`），与 A2A 同口径 */
+  const [dismissedKey, setDismissedKey] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [editingPkg, setEditingPkg] = useState<ScriptPackageView | null>(null);
@@ -714,6 +718,30 @@ export default function ScriptPluginsPanel({
 
   const packages = useMemo(() => payload?.packages ?? [], [payload]);
   const host = payload?.host ?? null;
+  const operation = payload?.operation ?? null;
+
+  /** 失败横幅：后端最近一次操作失败且未被本页关闭时显示。 */
+  const failureBanner = useMemo<ScriptOperation | null>(() => {
+    if (!operation || operation.active) return null;
+    if (!operation.error) return null;
+    const key = `op:${operation.operationId ?? operation.updatedAt ?? ''}:${operation.error}`;
+    if (dismissedKey === key) return null;
+    return operation;
+  }, [operation, dismissedKey]);
+
+  /** 失败横幅「关闭」：清后端失败态（携带 operationId 精确匹配）。 */
+  const handleDismissOperationError = useCallback((): void => {
+    if (!operation) return;
+    const key = `op:${operation.operationId ?? operation.updatedAt ?? ''}:${operation.error}`;
+    setDismissedKey(key);
+    void api
+      .changeScriptPlugin({
+        action: 'dismiss_error',
+        ...(operation.operationId ? { operationId: operation.operationId } : {}),
+      })
+      .then(() => load())
+      .catch(() => undefined);
+  }, [operation, load]);
 
   /** 失败判定：有加载错误，或未接管（providerRouted=false）。「只看失败」据此过滤。 */
   const failedPackageCount = useMemo(
@@ -968,6 +996,65 @@ export default function ScriptPluginsPanel({
     });
   };
 
+  /** 失败横幅「重试」：按 action/target 复用对应变更端点。 */
+  const handleRetryOperation = (): void => {
+    if (!operation || busy) return;
+    const target = operation.target;
+    const pack = target?.id ? packages.find((item) => item.id === target.id) : undefined;
+    const action = operation.action === 'install' && pack ? 'update' : operation.action;
+    const done = (): void => {
+      setDismissedKey('');
+      void load();
+    };
+    if (action === 'update' && pack) {
+      void runMutation(
+        `install:${pack.sourceRef || pack.id}`,
+        async () => {
+          await api.installScriptPackage(pack.sourceRef || pack.id, true);
+        },
+        { toastError: false }
+      ).then(done);
+      return;
+    }
+    if (action === 'install' && target?.source) {
+      // 安装失败：重新打开手动安装弹窗，预填来源，由用户确认后再装。
+      setManualSelector(target.source);
+      setManualError('');
+      setManualOpen(true);
+      return;
+    }
+    if (action === 'reload') {
+      void runMutation('rebuild', async () => {
+        await api.rebuildScriptHost();
+      }).then(done);
+      return;
+    }
+    if (action === 'enable' && target?.id && typeof target.enabled === 'boolean') {
+      void runMutation(`enable:${target.id}`, async () => {
+        await api.enableScriptPackage(target.id!, target.enabled!);
+      }).then(done);
+      return;
+    }
+    if (
+      action === 'provider' &&
+      target?.id &&
+      target.provider &&
+      typeof target.enabled === 'boolean'
+    ) {
+      void runMutation(`provider:${target.id}:${target.provider}`, async () => {
+        await api.setScriptProviderEnabled(target.id!, target.provider!, target.enabled!);
+      }).then(done);
+      return;
+    }
+    if (action === 'remove' && target?.id) {
+      void runMutation(`remove:${target.id}`, async () => {
+        await api.uninstallScriptPackage(target.id!);
+      }).then(done);
+      return;
+    }
+    void load();
+  };
+
   return (
     <div>
       {notReady ? (
@@ -993,6 +1080,17 @@ export default function ScriptPluginsPanel({
                 {t('重试')}
               </Button>
             </div>
+          ) : null}
+
+          {/* 操作失败横幅（A2A 3.6.1）：一键重试 / 关闭（清后端失败态） */}
+          {failureBanner ? (
+            <PluginErrorBanner
+              operation={failureBanner}
+              packages={packages}
+              locked={busy}
+              onRetry={handleRetryOperation}
+              onDismiss={handleDismissOperationError}
+            />
           ) : null}
 
           {/* 宿主状态条 */}

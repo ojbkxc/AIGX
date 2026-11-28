@@ -1006,18 +1006,38 @@ pub async fn handle_export_accounts(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let accounts: Vec<Value> = state
-        .account_sessions
-        .all()
+    let sessions = state.account_sessions.all();
+    let accounts: Vec<Value> = sessions.iter().map(export_record).collect();
+    // 脚本插件身份映射：导出与本批账号相关的 provider 归属，换机后由导入端
+    // 自动重映射（同包跨机 ID 冲突时不再产生孤儿账号）。
+    let providers: std::collections::HashSet<String> = sessions
         .iter()
-        .map(export_record)
+        .map(|session| session.provider.trim().to_string())
+        .filter(|provider| !provider.is_empty())
         .collect();
-    Ok(Json(json!({
+    let script_identities = if providers.is_empty() {
+        None
+    } else {
+        let script_packages = crate::plugin_host::script::operations::list(&state.script_host);
+        let identities =
+            crate::plugin_host::script::storage::load_identities(state.script_host.store());
+        crate::plugin_host::script::identities::export_for_providers(
+            &providers,
+            &script_packages,
+            &identities,
+            state.script_host.store(),
+        )
+    };
+    let mut payload = json!({
         "version": 1,
         "exportedAt": chrono::Utc::now().timestamp_millis(),
         "customProviders": [],
         "accounts": accounts,
-    })))
+    });
+    if let Some(identities) = script_identities {
+        payload["scriptPluginIdentities"] = identities;
+    }
+    Ok(Json(payload))
 }
 
 // ── POST /api/accounts/import ───────────────────────────────────────
@@ -1247,9 +1267,51 @@ pub async fn handle_import_accounts(
     let mut failed = 0usize;
     let mut errors: Vec<Value> = Vec::new();
     let mut imported_ids: Vec<String> = Vec::new();
+    // 脚本插件身份映射：先按目标机现状算出「导入 provider → 本机 provider」的
+    // 重映射，再逐条应用（同包已装则绑到本机实际 ID；未装则预登记避免撞车）。
+    let script_remap: std::collections::HashMap<String, String> = match payload
+        .get("scriptPluginIdentities")
+    {
+        Some(raw) if raw.is_object() => {
+            let providers: std::collections::HashSet<String> = items
+                .iter()
+                .filter_map(|entry| entry.get("provider").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .collect();
+            let active_accounts =
+                crate::plugin_host::script::identities::account_providers(&state.account_sessions);
+            let data_dir = state.script_host.data_dir().to_path_buf();
+            match crate::plugin_host::script::identities::prepare_import(
+                raw,
+                &providers,
+                &data_dir,
+                state.script_host.store(),
+                &crate::plugin_host::script::identities::native_reserved_ids(
+                    &state.script_host.native_registry(),
+                ),
+                Some(&active_accounts),
+            ) {
+                Ok(remap) => remap,
+                Err(error) => {
+                    tracing::warn!(
+                        "[Script] 导入身份映射预处理失败（按原 provider 导入）：{error}"
+                    );
+                    std::collections::HashMap::new()
+                }
+            }
+        }
+        _ => std::collections::HashMap::new(),
+    };
     for entry in items {
         let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("").trim();
-        let request = import_request(entry);
+        let mut request = import_request(entry);
+        // 应用脚本插件身份重映射：远端 provider 在目标机已被同源插件分配到
+        // 另一个 ID 时，导入账号直接落到本机实际 ID，避免孤儿账号。
+        if let Some(mapped) = script_remap.get(request.provider.trim()) {
+            request.provider = mapped.clone();
+        }
         if request.provider.trim().is_empty() {
             failed += 1;
             errors.push(json!({ "id": entry_id, "message": "账号缺少 provider" }));

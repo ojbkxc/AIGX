@@ -226,6 +226,18 @@ impl Transport {
 
         let status = resp.status().as_u16();
         let headers = response_headers(&resp);
+        // 原始条目形态（保留同名头与顺序，Set-Cookie 不能合并）：A2A 3.6.0
+        // 的宿主 `fetch.mjs` 优先读 `headers_raw` 以正确还原多值响应头。
+        let headers_raw: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_string(), value.to_string()))
+            })
+            .collect();
 
         if !stream {
             // 非流式：全量读 body（累计计数 ≤120MB），一次回
@@ -246,6 +258,7 @@ impl Transport {
             return Ok(json!({
                 "status": status,
                 "headers": headers,
+                "headers_raw": headers_raw,
                 "chunk_b64": STANDARD.encode(&buf),
             }));
         }
@@ -275,7 +288,9 @@ impl Transport {
             closed: AtomicBool::new(false),
         });
         self.sessions.write().await.insert(id.clone(), session);
-        Ok(json!({ "status": status, "headers": headers, "session": id }))
+        Ok(
+            json!({ "status": status, "headers": headers, "headers_raw": headers_raw, "session": id }),
+        )
     }
 
     /// `script.transport.read`：取下一块（阻塞到有块 / EOF / 超时 / 关闭）。

@@ -1,4 +1,4 @@
-// Ported from Agent2API v3.5.0-beta.1 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
+// Ported from Agent2API v3.6.0 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 // Source: desktop-tauri/src-tauri/server/src/server/core/plugin_host/script/host/reports.mjs
 import { safeMessage } from "./diagnostics.mjs"
 
@@ -6,7 +6,7 @@ const number = value => typeof value === "number" && Number.isFinite(value) ? va
 export function timestamp(value) {
   const raw = typeof value === "string" ? Date.parse(value) : number(value)
   const time = typeof value === "number" && raw > 0 && raw < 1e11 ? raw * 1000 : raw
-  return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? time : null
+  return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? Math.round(time) : null
 }
 const text = value => typeof value === "string" ? safeMessage(value).slice(0, 2000) : ""
 

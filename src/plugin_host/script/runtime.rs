@@ -227,6 +227,16 @@ impl ScriptHostManager {
         &self.http
     }
 
+    /// 账号池（身份映射与 `bind_alias` 需要读账号库里实际使用的 provider）。
+    pub fn account_sessions(&self) -> Arc<AccountSessionStore> {
+        self.account_sessions.clone()
+    }
+
+    /// 原生插件包注册表（`native_reserved_ids` / `bind_alias` 判占用）。
+    pub fn native_registry(&self) -> Arc<PackRegistry> {
+        self.native_registry.clone()
+    }
+
     /// 注入宿主环境（init 载荷的 `env`）。main.rs 在构造后调用一次。
     pub fn set_host_env(&self, env: crate::plugin_host::process::HostEnv) {
         *self.host_env.write() = env;
@@ -358,9 +368,34 @@ impl ScriptHostManager {
     pub async fn start(self: &Arc<Self>) {
         // 图标刷新 worker（进程内单例；无启用包也会启动，随 wake 拉取）
         super::icons::spawn(self.script_root.clone(), self.store.clone());
-        let packages = storage::load_packages(&self.store);
+        // 启动身份对齐：合并 `scriptPluginIdentities`（整库拷贝 / 云同步后
+        // 重启）并清理「已卸载且账号库无账号」的僵尸占位。对齐发生在重建
+        // 宿主之前——此时没有并发写，可安全整表落盘。
+        let active_accounts = super::identities::account_providers(&self.account_sessions);
+        let mut packages = storage::load_packages(&self.store);
+        let mut identities = storage::load_identities(&self.store);
+        if super::identities::reconcile_on_startup(
+            &mut packages,
+            &mut identities,
+            &self.store,
+            &active_accounts,
+        ) {
+            if let Err(e) = storage::save_state(&self.store, &self.data_dir, &packages, &identities)
+            {
+                tracing::warn!("[Script] 启动身份对齐落盘失败（下次重启重试）：{e:#}");
+            } else {
+                tracing::info!("[Script] 启动身份对齐已应用（scriptPluginIdentities）");
+            }
+        }
         if !packages.iter().any(|p| p.enabled) {
             tracing::info!("[Script] 无已启用脚本包，宿主不启动");
+            // 无启用包也要把身份映射同步落库（换机首启即可带出缺失插件清单）
+            super::identities::sync_to_db(
+                &self.store,
+                &packages,
+                &identities,
+                Some(&active_accounts),
+            );
             return;
         }
         if let Err(e) = self.rebuild("startup").await {
@@ -368,6 +403,44 @@ impl ScriptHostManager {
         }
         // 首轮图标（后台，不阻塞启动）
         super::icons::wake(false);
+    }
+
+    /// 云同步下载 / 整库恢复后对齐身份映射；已启用插件需切换 provider 标识时
+    /// 平滑重载宿主。返回是否发生了重载。
+    pub async fn reconcile_after_restore(self: &Arc<Self>) -> Result<bool, String> {
+        let active_accounts = super::identities::account_providers(&self.account_sessions);
+        let mut packages = storage::load_packages(&self.store);
+        let mut identities = storage::load_identities(&self.store);
+        let outcome = match super::identities::load_from_db(&self.store) {
+            Some(synced) => super::identities::apply_synced(
+                &mut packages,
+                &mut identities,
+                &synced,
+                &active_accounts,
+            ),
+            None => {
+                let installed: std::collections::HashSet<String> =
+                    packages.iter().map(|package| package.id.clone()).collect();
+                super::identities::ReconcileOutcome {
+                    changed: super::identities::prune_unused(
+                        &mut identities,
+                        &installed,
+                        &active_accounts,
+                    ),
+                    needs_reload: false,
+                }
+            }
+        };
+        if !outcome.changed && !outcome.needs_reload {
+            return Ok(false);
+        }
+        storage::save_state(&self.store, &self.data_dir, &packages, &identities)
+            .map_err(|e| format!("保存身份映射失败：{e:#}"))?;
+        if outcome.needs_reload {
+            self.rebuild("identities-reconcile").await?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// 重建宿主（启停包 / 改配置 / 崩溃重启共用）。
@@ -561,9 +634,30 @@ impl ScriptHostManager {
                 }
             }
         }
-        if let Err(e) = storage::save_identities(&self.store, &self.data_dir, persisted) {
+        if let Err(e) = storage::save_identities(&self.store, &self.data_dir, persisted.clone()) {
             tracing::warn!("[Script] 落盘 identities 失败（路由不受影响）：{e:#}");
         }
+        // 身份映射同步落库（`scriptPluginIdentities`）：以**全量**包表为基准，
+        // 未启用但已装的包也要带上——换机后缺失插件的精准匹配依赖它。已卸载
+        // 但账号库仍有账号的包由 `build_synced_snapshot` 的 retain_uninstalled
+        // 保留，无账号的自动剔除。
+        let full_packages = storage::load_packages(&self.store);
+        // 同步快照以「包表实际使用的 provider」为准：宿主回填后的 aliases 才是
+        // 运行时真相（含未启用包的旧映射则由 identities 兜底）。
+        let mut synced_identities = persisted.clone();
+        for package in &full_packages {
+            let aliases = super::identities::package_aliases(package);
+            if !aliases.is_empty() {
+                synced_identities.insert(package.id.clone(), aliases);
+            }
+        }
+        let active_accounts = super::identities::account_providers(&self.account_sessions);
+        super::identities::sync_to_db(
+            &self.store,
+            &full_packages,
+            &synced_identities,
+            Some(&active_accounts),
+        );
 
         // 提交点：升代际 + 换指针 + 换两张表在同一把 host 写锁内完成。
         // 读者（route_for_provider）持 host 读锁期间才读这两张表，因此永远

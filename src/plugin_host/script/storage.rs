@@ -292,6 +292,50 @@ pub fn save_identities(
     Ok(())
 }
 
+/// 在写锁内一次性读改写「包表 + 别名表」，两者与 registry 投影同笔落盘。
+///
+/// 跨机身份对齐（`script/identities`）需要同时改包表的 `providers` /
+/// `provider_aliases` 与别名表；分两次写会出现「包已改、别名未改」的中间态，
+/// 宿主重启窗口里按旧别名路由。这里让两者共用同一把写锁与同一笔投影写。
+pub fn mutate_state<T>(
+    store: &crate::storage::FileStore,
+    data_dir: &Path,
+    mutate: impl FnOnce(&mut Vec<ScriptPackage>, &mut Identities) -> Result<T>,
+) -> Result<T> {
+    let _guard = WRITE_LOCK.lock();
+    let mut packages = try_load_packages(store)?;
+    let mut identities = try_load_identities(store)?;
+    let out = mutate(&mut packages, &mut identities)?;
+    store
+        .put(KV_KEY, &packages)
+        .context("写入 KV plugin:script-packs 失败")?;
+    store
+        .put(IDENTITIES_KEY, &identities)
+        .context("写入 KV plugin:script-identities 失败")?;
+    if let Err(err) = write_projection(data_dir, &packages, &identities) {
+        tracing::warn!("[Script] 写 registry.json 投影失败（KV 已落盘，不影响运行）：{err:#}");
+    }
+    Ok(out)
+}
+
+/// 整表覆盖「包表 + 别名表」（身份对齐后落盘用）。
+///
+/// 与 [`mutate_state`] 同锁同投影；调用方必须持有完整快照（启动对齐在重建
+/// 宿主之前，期间没有并发写）。
+pub fn save_state(
+    store: &crate::storage::FileStore,
+    data_dir: &Path,
+    packages: &[ScriptPackage],
+    identities: &Identities,
+) -> Result<()> {
+    mutate_state(store, data_dir, |current, current_ids| {
+        current.clear();
+        current.extend_from_slice(packages);
+        *current_ids = identities.clone();
+        Ok(())
+    })
+}
+
 /// 别名表 KV 键（与包列表分开，避免大结构互相覆盖）。
 const IDENTITIES_KEY: &str = "plugin:script-identities";
 

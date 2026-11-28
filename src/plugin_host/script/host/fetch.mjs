@@ -1,4 +1,4 @@
-// Ported from Agent2API v3.5.0-beta.4 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
+// Ported from Agent2API v3.6.0 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 // Source: desktop-tauri/src-tauri/server/src/server/core/plugin_host/script/host/fetch.mjs
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
@@ -16,6 +16,27 @@ function headersOf(input, init) {
   const userAgent = scope.getStore()?.userAgent
   if (userAgent) headers.set("user-agent", userAgent)
   return Object.fromEntries(headers)
+}
+
+// 网关回传的响应头有两种形态：`headers_raw`（原始条目数组，保留同名头如
+// Set-Cookie 的多条与顺序）优先；旧网关只有合并后的 `headers` 对象时回落。
+// 不能用 `new Headers(head.headers)` 直接构造：合并形态会把多值头拍平。
+function responseHeaders(head) {
+  const headers = new Headers()
+  if (Array.isArray(head.headers_raw)) {
+    for (const entry of head.headers_raw) {
+      if (Array.isArray(entry) && entry.length >= 2 && entry[1] !== undefined && entry[1] !== null) {
+        headers.append(String(entry[0]), String(entry[1]))
+      }
+    }
+  } else if (head.headers && typeof head.headers === "object") {
+    for (const [name, value] of Object.entries(head.headers)) {
+      if (value !== undefined && value !== null) headers.append(name, String(value))
+    }
+  }
+  headers.delete("content-encoding")
+  headers.delete("content-length")
+  return headers
 }
 
 async function perform(input, init = {}) {
@@ -105,9 +126,7 @@ async function perform(input, init = {}) {
     },
     cancel() { close() },
   }, { highWaterMark: 0 })
-  const headers = new Headers(head.headers)
-  headers.delete("content-encoding")
-  headers.delete("content-length")
+  const headers = responseHeaders(head)
   const noBody = [101, 204, 205, 304].includes(head.status) || method.toUpperCase() === "HEAD"
   if (noBody) close()
   const response = new Response(noBody ? null : stream, { status: head.status, headers })
