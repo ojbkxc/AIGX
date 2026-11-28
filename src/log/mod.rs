@@ -572,6 +572,16 @@ pub struct RouteConfigSnapshot {
     pub strategy: String,
     /// 会话粘滞是否启用
     pub sticky_enabled: bool,
+    /// 生效优先级：会话粘滞是否高于消耗顺序（对齐 A2A 3.6.1 `sticky_beats_order`）。
+    /// `true` = 粘滞优先（命中置顶）；`false` = 消耗顺序优先（命中非首位时让位）。
+    /// 存量日志无此键 → `serde(default)` 读成 `true`（旧行为：粘滞置顶）。
+    #[serde(default = "default_true")]
+    pub sticky_beats_order: bool,
+    /// 本次粘性命中的账号是否因「消耗顺序优先」让位（A2A `sticky_demoted`）。
+    /// 只在 `sticky_beats_order=false` 且命中项不在首位时为 `true`；
+    /// 存量日志无此键 → `serde(default)` 读成 `false`。
+    #[serde(default)]
+    pub sticky_demoted: bool,
     /// 当时的路由组成员模型快照（对齐上游 `configSnapshot.members`）。
     ///
     /// 写入侧（[`crate::api::openai::resolve`]）从生效路由组直接取 `members`
@@ -580,6 +590,10 @@ pub struct RouteConfigSnapshot {
     /// 存量日志无此键 → `serde(default)` 读成 `None`（零迁移）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<Vec<RouteMemberSnapshot>>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 路由组成员快照行（对齐上游 `configSnapshot.members` 的元素形状：

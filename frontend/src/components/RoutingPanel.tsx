@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import type { RouteStrategy, RoutingPolicyItem, StickyMode } from '../types';
+import type { RouteStrategy, RoutingPolicyItem, RoutingPriority, StickyMode } from '../types';
 
 /**
  * 基础路由策略（/routing 页 → 基础策略）
@@ -67,6 +67,7 @@ const STICKY_OPTIONS: Array<{ value: StickyMode; label: string; tip: string }> =
 interface FormState {
   strategy: RouteStrategy;
   sticky: StickyMode;
+  priority: RoutingPriority;
   breakerEnabled: boolean;
   breakerThreshold: string;
   breakerCooldown: string;
@@ -86,6 +87,7 @@ export default function RoutingPanel(): JSX.Element {
   const [form, setForm] = useState<FormState>({
     strategy: 'weighted',
     sticky: 'auto',
+    priority: 'sticky',
     breakerEnabled: false,
     breakerThreshold: '5',
     breakerCooldown: '30',
@@ -99,6 +101,7 @@ export default function RoutingPanel(): JSX.Element {
     setForm({
       strategy: d.strategy ?? 'weighted',
       sticky: d.sticky ?? 'auto',
+      priority: d.priority ?? 'sticky',
       breakerEnabled: Boolean(d.breaker?.enabled),
       breakerThreshold: String(d.breaker?.threshold ?? 5),
       breakerCooldown: String(d.breaker?.cooldown_secs ?? 30),
@@ -156,6 +159,7 @@ export default function RoutingPanel(): JSX.Element {
       const res = await api.saveRoutingPolicy({
         strategy: form.strategy,
         sticky: form.sticky,
+        priority: form.priority,
         breaker: {
           enabled: form.breakerEnabled,
           threshold,
@@ -246,6 +250,30 @@ export default function RoutingPanel(): JSX.Element {
               ))}
             </div>
             <div className="form-hint">{t(stickyTip)}</div>
+          </div>
+
+          <div className="form-group">
+            <label>{t('生效优先级')}</label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['sticky', '会话粘滞 > 消耗顺序'],
+                  ['consumption', '消耗顺序 > 会话粘滞'],
+                ] as Array<[RoutingPriority, string]>
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`btn ${form.priority === value ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setForm({ ...form, priority: value })}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+            <div className="form-hint">
+              {t('「消耗顺序优先」时，粘性命中的账号不在队首会按消耗顺序让位。')}
+            </div>
           </div>
 
           <div className="form-group">

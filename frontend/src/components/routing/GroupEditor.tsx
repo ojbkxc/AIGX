@@ -30,7 +30,7 @@ import {
   type RoutingGroup,
   type RoutingMember,
 } from '../../types/routing-profile';
-import type { RouteStrategy, StickyMode } from '../../types';
+import type { RouteStrategy, StickyMode, RoutingPriority } from '../../types';
 import type { ManagedModel } from '../../types';
 import { api } from '../../api';
 import { RoutingGroupDialog, RoutingMemberAccounts, RoutingMemberDialog } from './routing-group-dialogs';
@@ -57,6 +57,12 @@ const STICKY_LABELS: Record<StickyMode, string> = {
   session: '会话内',
   turn: '每轮',
   off: '关闭',
+};
+
+/** 生效优先级 → 中文（对齐 A2A routing-priority-dialog 的档位文案） */
+const PRIORITY_LABELS: Record<RoutingPriority, string> = {
+  sticky: '会话粘滞 > 消耗顺序',
+  consumption: '消耗顺序 > 会话粘滞',
 };
 
 /** 新组 id：在既有 id 上取一个不冲突的默认值（可改） */
@@ -403,6 +409,21 @@ export default function GroupEditor({
                   onChange={(value) => patchGroup(groupIndex, { sticky: (value || null) as StickyMode | null })}
                 />
               </div>
+              <div className="rt-rule-field">
+                <label>{t('生效优先级')}</label>
+                <RoutingSelect
+                  label={t('生效优先级')}
+                  value={group.priority ?? ''}
+                  disabled={locked}
+                  options={[
+                    ['', t('继承上层（不覆盖）')],
+                    ...(Object.keys(PRIORITY_LABELS) as RoutingPriority[]).map(
+                      (key): [string, string] => [key, t(PRIORITY_LABELS[key])],
+                    ),
+                  ]}
+                  onChange={(value) => patchGroup(groupIndex, { priority: (value || null) as RoutingPriority | null })}
+                />
+              </div>
             </div>
             <p className="rt-config-note rt-config-note-pad">
               {group.sticky === 'auto' || group.sticky === 'session'
@@ -461,6 +482,7 @@ export default function GroupEditor({
                         onJoin={(on) => patchMember(groupIndex, memberKey, (item) => { item.included = on; })}
                         onMove={(direction) => moveMember(groupIndex, memberKey, direction)}
                         onAccounts={() => setAccountTarget({ group: group.id, member: memberKey })}
+                        onOrderMode={(mode) => patchMember(groupIndex, memberKey, (item) => { item.account_order_mode = mode; })}
                         onToggleAccount={(id) => patchMember(groupIndex, memberKey, (item) => {
                           item.accounts = item.accounts.includes(id)
                             ? item.accounts.filter((value) => value !== id)
@@ -512,6 +534,7 @@ export default function GroupEditor({
                             onJoin={(on) => patchMember(groupIndex, memberKey, (item) => { item.included = on; })}
                             onMove={() => undefined}
                             onAccounts={() => setAccountTarget({ group: group.id, member: memberKey })}
+                            onOrderMode={(mode) => patchMember(groupIndex, memberKey, (item) => { item.account_order_mode = mode; })}
                             onToggleAccount={(id) => patchMember(groupIndex, memberKey, (item) => {
                               item.accounts = item.accounts.includes(id)
                                 ? item.accounts.filter((value) => value !== id)

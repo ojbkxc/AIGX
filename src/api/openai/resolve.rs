@@ -321,10 +321,16 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
     model: &str,
     session_id: Option<&str>,
     allowed_providers: Option<&[String]>,
-    capture: Option<&mut RouteCapture>,
+    mut capture: Option<&mut RouteCapture>,
     needs: RequestNeeds,
 ) -> Vec<BridgeCandidate> {
-    let mut result = resolve_bridges_needs(state, model, allowed_providers, capture, needs);
+    let mut result = resolve_bridges_needs(
+        state,
+        model,
+        allowed_providers,
+        capture.as_deref_mut(),
+        needs,
+    );
     let policy = state.routing_policy.snapshot();
     if let Some(sid) = session_id {
         if policy.sticky.sticky_enabled() {
@@ -333,11 +339,34 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
                     .iter()
                     .position(|(_, cid, _)| cid.as_deref() == Some(affinity_id.as_str()))
                 {
-                    if pos > 0 {
+                    // 生效优先级（A2A 3.6.1）：按**生效档案**（模型级/组可覆盖）
+                    // 取本请求的 priority —— 与数据面选路同一解析口径。
+                    let priority = crate::channel::routing_policy::resolve_profile(
+                        &policy,
+                        model,
+                        &state.model_mapper,
+                        None,
+                    )
+                    .priority;
+                    if pos == 0 {
+                        // 命中项本就排第一：两档行为一致，无需让位。
+                    } else if priority.sticky_beats_order() {
+                        // 「会话粘滞 > 消耗顺序」：命中项置顶（AIGX 既有行为）。
                         let item = result.remove(pos);
                         result.insert(0, item);
                         tracing::debug!(
                             "affinity hit: session {sid} model {model} -> channel {affinity_id}"
+                        );
+                    } else {
+                        // 「消耗顺序 > 会话粘滞」：命中项不在首位 → 让位，保持
+                        // 消耗顺序决定的位次（不置顶）。回放快照标注让位。
+                        if let Some(c) = capture.as_deref_mut() {
+                            if let Some(config) = c.config.as_mut() {
+                                config.sticky_demoted = true;
+                            }
+                        }
+                        tracing::debug!(
+                            "affinity demoted (consumption priority): session {sid} model {model} -> channel {affinity_id} stays at position {pos}"
                         );
                     }
                 }
@@ -446,6 +475,10 @@ pub(crate) fn resolve_bridges_needs(
         c.config = Some(crate::log::RouteConfigSnapshot {
             strategy: profile.strategy.as_str().to_string(),
             sticky_enabled: policy.sticky.sticky_enabled(),
+            // 生效优先级（模型级/组可覆盖）：会话粘滞是否高于消耗顺序
+            sticky_beats_order: profile.priority.sticky_beats_order(),
+            // 让位标记由后续亲和判定（resolve_bridges_with_affinity_needs）回填
+            sticky_demoted: false,
             members,
         });
     }

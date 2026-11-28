@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpDown, ChevronRight } from 'lucide-react';
 import type { AccountSortRule, AccountSortSettings } from '../../types';
+import type { AccountOrderMode } from '../../types/routing-profile';
 import { RoutingSelect } from './routing-select';
 
 export function RoutingConsumptionOrder({
@@ -21,6 +22,8 @@ export function RoutingConsumptionOrder({
   balanceSortStates,
   independent,
   disabled,
+  orderMode,
+  onOrderModeChange,
   onSettings,
   onSaveSorting,
 }: {
@@ -32,6 +35,10 @@ export function RoutingConsumptionOrder({
   /** 独立路由（模型级/组成员的独立账号顺序） */
   independent: boolean;
   disabled: boolean;
+  /** 账号消耗顺序来源（A2A 3.6.1 `account_order_mode`；仅独立路由用） */
+  orderMode?: AccountOrderMode;
+  /** 切换消耗顺序来源（跟随提供商组 / 本路由手动） */
+  onOrderModeChange?(mode: AccountOrderMode): void;
   /** 打开完整「消耗规则」弹窗（账号页 AccountSortDialog 的同一入口） */
   onSettings?(): void;
   /** 立即保存一家 provider 的规则（A2A `saveGroupSortRules`） */
@@ -44,8 +51,12 @@ export function RoutingConsumptionOrder({
   const active = configured.filter((rule) => rule.on);
   const credit = active.find((rule) => rule.key === 'credit');
   const balance = active.find((rule) => rule.key === 'balance');
+  const mode: AccountOrderMode = orderMode === 'manual' ? 'manual' : 'followGroup';
   /** 可编辑 = 有目录数据 + 非独立路由 + 有保存口子（A2A：独立路由不受全局消耗规则影响） */
   const editable = Boolean(provider && sorting && !independent && onSaveSorting);
+  /** 独立路由可切「跟随提供商组 / 本路由手动」（A2A `RoutingConsumptionOrder` 同款）。
+   *  只按「是否提供了切换回调」判定：成员卡恒提供、提供商卡不提供。 */
+  const modeSwitchable = Boolean(onOrderModeChange);
 
   const summary = independent
     ? t('独立账号顺序')
@@ -84,6 +95,19 @@ export function RoutingConsumptionOrder({
     <div className="rt-consumption-order">
       <ArrowUpDown size={13} aria-hidden="true" />
       <span>{t('消耗顺序')}</span>
+      {modeSwitchable ? (
+        <RoutingSelect
+          className="rt-credit-sort rt-order-mode"
+          label={t('消耗顺序')}
+          value={mode}
+          disabled={disabled || saving}
+          options={[
+            ['followGroup', t('跟随提供商组')],
+            ['manual', t('本路由手动')],
+          ]}
+          onChange={(value) => onOrderModeChange?.(value === 'manual' ? 'manual' : 'followGroup')}
+        />
+      ) : null}
       {editable ? (
         <>
           <RoutingSelect
