@@ -1313,7 +1313,7 @@ mod tests {
         .unwrap();
         assert_eq!(member.order_mode(), AccountOrderMode::FollowGroup);
         let member: RoutingMember = serde_json::from_str(
-            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":[],"accountOrderMode":"manual"}"#,
+            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":[],"account_order_mode":"manual"}"#,
         )
         .unwrap();
         assert_eq!(member.order_mode(), AccountOrderMode::Manual);
