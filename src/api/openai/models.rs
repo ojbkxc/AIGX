@@ -337,6 +337,29 @@ fn list_item(
             obj.insert("tool_calling_mode".to_string(), Value::String(mode.clone()));
         }
     }
+    // 思考档位元数据（对齐 A2A 3.6.1 `list_item` 的 reasoning* 键）：
+    // 默认档 / 固定档 / 来源三态（upstream / modelsdev / undeclared）。
+    // 缺省（None）不输出键 —— 与 `tool_calling_mode` 同判据（未声明 ≠ 空值）。
+    if let Some(object) = item.as_object_mut() {
+        if let Some(default) = &meta.reasoning_default_level {
+            object.insert(
+                "reasoning_default_level".to_string(),
+                Value::String(default.clone()),
+            );
+        }
+        if let Some(fixed) = &meta.reasoning_fixed_level {
+            object.insert(
+                "reasoning_fixed_level".to_string(),
+                Value::String(fixed.clone()),
+            );
+        }
+        if let Some(source) = &meta.reasoning_source {
+            object.insert(
+                "reasoning_source".to_string(),
+                Value::String(source.clone()),
+            );
+        }
+    }
     item
 }
 
@@ -832,6 +855,9 @@ mod shapes_tests {
             max_output_tokens: None,
             capabilities: vec!["chat".to_string(), "tools".to_string()],
             reasoning_levels: vec!["low".to_string(), "high".to_string()],
+            reasoning_default_level: None,
+            reasoning_fixed_level: None,
+            reasoning_source: None,
             tool_calling_mode: None,
             // 这些用例验的是 list_item 的布尔键与上下文，不涉及可见性判据；
             // None = 未声明（管理页落「—」），与目录无该字段时的行为一致。
@@ -867,6 +893,24 @@ mod shapes_tests {
         m.tool_calling_mode = Some("emulated".to_string());
         let item = list_item("gpt-4o", None, &m, &Value::Null, 0);
         assert_eq!(item["tool_calling_mode"], "emulated");
+    }
+
+    /// 思考档位元数据（3.6.1 `reasoning*` 键）：声明了才输出，None 不输出键。
+    #[test]
+    fn list_item_emits_reasoning_meta_when_declared() {
+        let mut m = meta();
+        m.reasoning_default_level = Some("high".to_string());
+        m.reasoning_fixed_level = Some("high".to_string());
+        m.reasoning_source = Some("upstream".to_string());
+        let item = list_item("gpt-4o", None, &m, &Value::Null, 0);
+        assert_eq!(item["reasoning_default_level"], "high");
+        assert_eq!(item["reasoning_fixed_level"], "high");
+        assert_eq!(item["reasoning_source"], "upstream");
+        // 未声明（None）时三个键都不出现（与 tool_calling_mode 同判据）
+        let bare = list_item("gpt-4o", None, &meta(), &Value::Null, 0);
+        assert!(bare.get("reasoning_default_level").is_none());
+        assert!(bare.get("reasoning_fixed_level").is_none());
+        assert!(bare.get("reasoning_source").is_none());
     }
 
     /// 用户覆盖压过上游标签集（三态：user > upstream）。

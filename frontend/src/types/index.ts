@@ -791,12 +791,30 @@ export interface ManagedModel {
   } | null;
   /** 被用户覆盖的能力键（管理页「已改」标记；空/缺省 = 全部继承） */
   cap_overrides?: string[];
+  /**
+   * 思考档位（对齐 A2A 3.6.1 `ManageModel.reasoningLevels`）：这家自己声明的
+   * 档位 > models.dev effort 列表 > 未声明（空数组）。前端据此渲染只读档位表，
+   * 映射弹窗据此收窄候选。空数组 = 未声明（不是「一档都没有」，见 reasoning_source）。
+   */
+  reasoning_levels?: string[];
+  /** 默认思考档位（与 reasoning_levels 同源；缺省 = 未声明） */
+  reasoning_default_level?: string | null;
+  /** 固定思考档位（只有一档时；缺省 = 无固定档） */
+  reasoning_fixed_level?: string | null;
+  /** 思考档位来源三态（`upstream` / `modelsdev` / `undeclared`） */
+  reasoning_source?: string | null;
   /** 工具调用模式（native / emulated / disabled；缺省 = 未声明） */
   tool_calling_mode?: string | null;
   /** 定价条目（未定价为 null） */
   price?: ManagedModelPrice | null;
   /** 模型倍率（缺省 1.0） */
   model_ratio: number;
+  /**
+   * 峰谷计价信息（对齐 A2A 3.6.1 `inPeak` / `peak`）：`null` = 这家不受峰谷影响；
+   * 否则 `{kind, inPeak, factor}`（DeepSeek 工作日高峰 2×、Ollama 12–18 点）。
+   * 自动识别自定义 DeepSeek（预设键 / baseUrl 含 api.deepseek.com）。
+   */
+  peak?: { kind: string; inPeak: boolean; factor: number } | null;
   /**
    * 可见性判据（对齐 Agent2API `providers/<kind>/models.rs` 的 `visibility` 键）。
    * `"hidden"` = 上游能列出、官方客户端不展示；`"shown"` = 会展示；

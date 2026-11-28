@@ -380,6 +380,9 @@ pub async fn handle_model_meta_set(
         max_output_tokens: body.max_output_tokens,
         capabilities: body.capabilities,
         reasoning_levels: body.reasoning_levels,
+        reasoning_default_level: None,
+        reasoning_fixed_level: None,
+        reasoning_source: None,
         tool_calling_mode: body.tool_calling_mode,
         visibility: crate::model::metadata::normalize_visibility(body.visibility.as_deref()),
     };

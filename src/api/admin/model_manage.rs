@@ -987,6 +987,9 @@ fn set_legacy_capabilities(
         max_output_tokens,
         capabilities: tags.clone(),
         reasoning_levels,
+        reasoning_default_level: None,
+        reasoning_fixed_level: None,
+        reasoning_source: None,
         tool_calling_mode,
         visibility,
     };

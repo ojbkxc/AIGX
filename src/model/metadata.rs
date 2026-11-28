@@ -51,8 +51,28 @@ pub struct ModelMetadata {
     /// `ModelMetaRequest` 缺失，serde 默认忽略未知字段 → 保存即丢、重载即空
     ///（07-recon2 A.5「前后端契约断裂」）。存量 KV 无此键 → serde default
     /// 空数组，零迁移。
+    ///
+    /// 对齐 Agent2API 3.6.1 `core/model_meta/fill.rs`：解析路径会把「这家
+    /// 自己声明的档位」（插件目录 `reasoningLevels` / `reasoningEffortLevels`
+    /// / `reasoningEfforts` / `efforts` 四键）>「models.dev 的 effort 列表」
+    /// 归一到这里；都没有则保持空数组（= 未声明，前端回落通用档位表）。
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
+    /// 默认思考档位（与 [`Self::reasoning_levels`] 同源；`None` = 未声明）。
+    ///
+    /// 计算值，不落盘（覆盖项保存时置 `None`，读取时由解析路径算）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_default_level: Option<String>,
+    /// 固定思考档位（只有一档时；`None` = 无固定档）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_fixed_level: Option<String>,
+    /// 思考档位来源三态（`upstream` / `modelsdev` / `undeclared`，对齐 A2A
+    /// `fill.rs` 的 `reasoningSource`）。
+    ///
+    /// 计算值，不落盘。前端据此区分「上游自己声明的档位」与「社区库补的」
+    /// 与「都没声明」—— 三者可信度不同，界面不能一视同仁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_source: Option<String>,
     /// 工具调用模式（对齐 A2A beta.2 `shape.rs::list_item` 的 `tool_calling_mode`）。
     ///
     /// 来源：插件 / provider 目录条目的 `toolCallingMode` 字段（如 web_tools
@@ -244,6 +264,69 @@ fn plugin_budget(
     }
 }
 
+/// 归一某模型的思考档位（对齐 Agent2API 3.6.1 `core/model_meta/fill.rs`
+/// 的 `normalize_levels` + `reasoningSource` 三态）。
+///
+/// 返回 `(levels, default_level, fixed_level, source)`，`source` 取值：
+/// - `"upstream"`：这家上游自己声明了档位（插件目录 `LEVEL_KEYS` 四键），
+///   或明确 `supportsReasoning:false` 且没声明档位（`no_reasoning`）；
+/// - `"modelsdev"`：上游没声明，由 models.dev 的 effort 列表补上；
+/// - `"undeclared"`：两边都没给（前端回落通用档位表）。
+///
+/// ── `no_reasoning` 判定（3.6.1 修复点）─────────────────────────────
+/// 上游**明确**说 `supportsReasoning:false`（且没声明任何档位）时，**不**用
+/// models.dev 的档位列表覆盖这一通道事实 —— 社区库记的是模型在实验室自己那套
+/// API 上的能力，经不同中转通道能收的东西并不相同，拿外部数据否认本通道的
+/// 实测事实会误导用户。此时 `levels` 为空、来源记 `upstream`（是上游说的）。
+///
+/// ── 档位列表优先级 ────────────────────────────────────────────────
+/// **这家自己声明 > models.dev effort 列表**。都拿不到就不出档位（`undeclared`）
+/// —— 「未声明」与「一档都没有」对用户是两件事（前端据此区分）。
+fn resolve_reasoning(
+    model: &str,
+    plugin_provider: Option<&str>,
+) -> (Vec<String>, Option<String>, Option<String>, String) {
+    // 1. 这家自己声明的档位（插件目录，四键归一）。
+    let declared = match plugin_provider.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(provider) => crate::plugin_host::model_catalog::levels_for(provider, model),
+        None => None,
+    };
+    let reasoning_flag = match plugin_provider.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(provider) => crate::plugin_host::model_catalog::reasoning_for(provider, model),
+        None => None,
+    };
+    let declared_empty = declared.as_ref().is_none_or(Vec::is_empty);
+    // `no_reasoning`：上游明确说不支持思考，且没声明任何档位。
+    let no_reasoning = reasoning_flag == Some(false) && declared_empty;
+    if let Some(levels) = declared.filter(|levels| !levels.is_empty()) {
+        let fixed = if levels.len() == 1 {
+            Some(levels[0].clone())
+        } else {
+            None
+        };
+        return (levels, None, fixed, "upstream".to_string());
+    }
+    if no_reasoning {
+        return (Vec::new(), None, None, "upstream".to_string());
+    }
+    // 2. 回落到 models.dev 的 effort 列表（开关关闭时完全不参与，与上下文/
+    //    能力补位同一条纪律）。
+    if crate::config::models_dev_enabled() {
+        if let Some(dev) = crate::model::models_dev::lookup(model) {
+            if !dev.levels.is_empty() {
+                let fixed = if dev.levels.len() == 1 {
+                    Some(dev.levels[0].clone())
+                } else {
+                    None
+                };
+                return (dev.levels, None, fixed, "modelsdev".to_string());
+            }
+        }
+    }
+    // 3. 都没声明。
+    (Vec::new(), None, None, "undeclared".to_string())
+}
+
 // ── ModelMetadataRegistry ───────────────────────────────────────────
 
 /// 元信息注册表：内置推断 + 管理员覆盖（FileStore 持久化）。
@@ -367,7 +450,35 @@ impl ModelMetadataRegistry {
                 // —— 与 context_length / capabilities 的「可信度」口径一致
                 "visibility": if m.visibility.is_some() { serde_json::Value::from("user") } else { serde_json::Value::Null },
             });
-            return (m.clone(), sources);
+            // 思考元数据（对齐 A2A `fill.rs` 的 normalize_levels）：用户覆盖了
+            // 档位就以覆盖为准（来源 user）；没覆盖则由插件目录 / models.dev
+            // 归一（覆盖项本身只存用户显式填写的那一份，其余字段是计算值）。
+            let mut resolved = m.clone();
+            let (levels, default, fixed, source) = if !m.reasoning_levels.is_empty() {
+                let fixed = if m.reasoning_levels.len() == 1 {
+                    Some(m.reasoning_levels[0].clone())
+                } else {
+                    None
+                };
+                let default = m.reasoning_default_level.clone().filter(|level| {
+                    m.reasoning_levels
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case(level))
+                });
+                (
+                    m.reasoning_levels.clone(),
+                    default,
+                    fixed,
+                    "upstream".to_string(),
+                )
+            } else {
+                resolve_reasoning(model, plugin_provider)
+            };
+            resolved.reasoning_levels = levels;
+            resolved.reasoning_default_level = default;
+            resolved.reasoning_fixed_level = fixed;
+            resolved.reasoning_source = Some(source);
+            return (resolved, sources);
         }
         let owned_by = channel_owned_by
             .or_else(|| infer_owned_by(model))
@@ -542,11 +653,18 @@ impl ModelMetadataRegistry {
                 output_source = "";
             }
         }
+        // ── 思考档位归一（对齐 A2A `fill.rs::normalize_levels`）─────────────
+        //
+        // 优先级：**这家自己声明 > models.dev 的 effort 列表 > 未声明**。
+        // 上游明确 `supportsReasoning:false`（且没声明任何档位）时**不**用
+        // models.dev 的档位覆盖通道事实（`no_reasoning` 判定，3.6.1 修复项）。
+        let (reasoning_levels, reasoning_default, reasoning_fixed, reasoning_source) =
+            resolve_reasoning(model, plugin_provider);
         let sources = serde_json::json!({
             "context_length": if context_source.is_empty() { serde_json::Value::Null } else { serde_json::Value::from(context_source) },
             "max_output_tokens": if output_source.is_empty() { serde_json::Value::Null } else { serde_json::Value::from(output_source) },
             "capabilities": cap_sources,
-            "reasoning_levels": serde_json::Value::Null,
+            "reasoning_levels": if reasoning_source == "undeclared" { serde_json::Value::Null } else { serde_json::Value::from(reasoning_source.clone()) },
             // 内置推断路径没有可见性判据（同 reasoning_levels）
             "visibility": serde_json::Value::Null,
         });
@@ -556,8 +674,11 @@ impl ModelMetadataRegistry {
                 context_length,
                 max_output_tokens,
                 capabilities,
-                // 内置推断路径不产出思考等级：由覆盖项 / 前端声明提供
-                reasoning_levels: Vec::new(),
+                // 思考档位：这家自己声明 > models.dev effort 列表 > 未声明
+                reasoning_levels,
+                reasoning_default_level: reasoning_default,
+                reasoning_fixed_level: reasoning_fixed,
+                reasoning_source: Some(reasoning_source),
                 tool_calling_mode: None,
                 // 内置推断路径同样不产出可见性判据：只有管理员覆盖（各 provider
                 // 目录适配器接入后才会由上游给出）——「没依据就不藏」，见 A2A
@@ -680,6 +801,9 @@ mod tests {
                 max_output_tokens: None,
                 capabilities: vec!["chat".into()],
                 reasoning_levels: vec!["low".into(), "high".into()],
+                reasoning_default_level: None,
+                reasoning_fixed_level: None,
+                reasoning_source: None,
                 tool_calling_mode: None,
                 visibility: Some(crate::model::metadata::VISIBILITY_HIDDEN.to_string()),
             },
@@ -718,6 +842,9 @@ mod tests {
                 max_output_tokens: None,
                 capabilities: vec!["chat".into(), "vision".into()],
                 reasoning_levels: vec![],
+                reasoning_default_level: None,
+                reasoning_fixed_level: None,
+                reasoning_source: None,
                 tool_calling_mode: None,
                 visibility: None,
             },
@@ -790,6 +917,9 @@ mod tests {
                 max_output_tokens: Some(64_000),
                 capabilities: vec!["chat".into()],
                 reasoning_levels: vec![],
+                reasoning_default_level: None,
+                reasoning_fixed_level: None,
+                reasoning_source: None,
                 tool_calling_mode: None,
                 visibility: None,
             },
@@ -847,6 +977,7 @@ mod tests {
                 video: false,
                 context: Some(32_000),
                 output: Some(2_048),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("plugin-dev");
@@ -881,6 +1012,7 @@ mod tests {
                 video: false,
                 context: Some(64_000),
                 output: Some(8_192),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("dev-fallback");
@@ -999,6 +1131,7 @@ mod tests {
                 video: false,
                 context: Some(1_048_576),
                 output: Some(1_048_576),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("ledger-kimi");
@@ -1043,6 +1176,7 @@ mod tests {
                 video: false,
                 context: Some(1_000_000),
                 output: Some(131_072),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("ledger-glm");
@@ -1148,6 +1282,7 @@ mod tests {
                 video: false,
                 context: Some(1_000_000),
                 output: Some(131_072),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("stale-builtin");
@@ -1186,6 +1321,7 @@ mod tests {
                 video: false,
                 context: Some(128_000),
                 output: Some(16_384),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("fits-builtin");
@@ -1218,6 +1354,7 @@ mod tests {
                 // 目录自身矛盾：上下文 100k，输出 131k
                 context: Some(100_000),
                 output: Some(131_072),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("bad-dev");
@@ -1274,6 +1411,7 @@ mod tests {
                 video: false,
                 context: Some(64_000),
                 output: Some(8_192),
+                levels: Vec::new(),
             },
         )]);
         let reg = temp_registry("ledger-consistent");
@@ -1302,6 +1440,9 @@ mod tests {
                 max_output_tokens: Some(4_000),
                 capabilities: vec!["chat".into()],
                 reasoning_levels: vec![],
+                reasoning_default_level: None,
+                reasoning_fixed_level: None,
+                reasoning_source: None,
                 tool_calling_mode: None,
                 visibility: None,
             },
@@ -1316,5 +1457,118 @@ mod tests {
         assert_eq!(meta.max_output_tokens, Some(4_000));
         assert_eq!(sources["context_length"], serde_json::json!("user"));
         assert_eq!(sources["max_output_tokens"], serde_json::json!("user"));
+    }
+
+    // ── 思考档位归一（对齐 A2A 3.6.1 fill.rs）──────────────────────────
+
+    /// models.dev 声明档位时，未声明档位的模型由它补齐（来源 modelsdev）。
+    #[test]
+    fn modelsdev_levels_fill_when_undeclared() {
+        let _seed_guard = crate::model::models_dev::seed_for_test([(
+            "unit-meta-levels-dev".to_string(),
+            crate::model::models_dev::DevEntry {
+                canonical: Some("acme/unit-meta-levels-dev".to_string()),
+                reasoning: true,
+                tool_call: true,
+                images: false,
+                video: false,
+                context: Some(128_000),
+                output: Some(8_192),
+                levels: vec!["low".to_string(), "high".to_string()],
+            },
+        )]);
+        let reg = temp_registry("levels-dev");
+        let (meta, sources) = reg.resolve_with_sources("unit-meta-levels-dev", None);
+        assert_eq!(
+            meta.reasoning_levels,
+            vec!["low".to_string(), "high".to_string()]
+        );
+        assert_eq!(meta.reasoning_source.as_deref(), Some("modelsdev"));
+        assert_eq!(sources["reasoning_levels"], serde_json::json!("modelsdev"));
+    }
+
+    /// 上游插件目录声明了档位（`reasoningEffortLevels` 键，3.6.1 新增的第 4 个
+    /// LEVEL_KEYS）时压过 models.dev（来源 upstream）。这条同时验证「漏认插件
+    /// 思考档位字段」的修复：旧实现只认 3 个键，`reasoningEffortLevels` 会被漏掉。
+    #[test]
+    fn plugin_reasoning_effort_levels_beat_modelsdev() {
+        let model = "unit-meta-plugin-levels";
+        let provider = seed_plugin_budget(
+            "plugin-levels",
+            serde_json::json!([{
+                "id": model,
+                "supportsReasoning": true,
+                "reasoningEffortLevels": ["minimal", "low", "high"]
+            }]),
+        );
+        let _seed_guard = crate::model::models_dev::seed_for_test([(
+            model.to_string(),
+            crate::model::models_dev::DevEntry {
+                canonical: Some("acme/unit-meta-plugin-levels".to_string()),
+                reasoning: true,
+                tool_call: true,
+                images: false,
+                video: false,
+                context: Some(128_000),
+                output: Some(8_192),
+                levels: vec!["low".to_string()],
+            },
+        )]);
+        let reg = temp_registry("plugin-levels");
+        let (meta, sources) = reg.resolve_with_sources_for(model, None, Some(&provider));
+        assert_eq!(
+            meta.reasoning_levels,
+            vec!["minimal".to_string(), "low".to_string(), "high".to_string()],
+            "插件 reasoningEffortLevels 压过 models.dev（第 4 个 LEVEL_KEYS）"
+        );
+        assert_eq!(meta.reasoning_source.as_deref(), Some("upstream"));
+        assert_eq!(sources["reasoning_levels"], serde_json::json!("upstream"));
+        crate::plugin_host::model_catalog::remove(&provider);
+    }
+
+    /// `supportsReasoning:false` 不再被社区库补档位（no_reasoning 判定，3.6.1
+    /// 修复项）：上游明确说不支持思考时，models.dev 的档位列表**不**覆盖通道事实。
+    #[test]
+    fn no_reasoning_blocks_modelsdev_levels() {
+        let model = "unit-meta-no-reasoning";
+        let provider = seed_plugin_budget(
+            "no-reasoning",
+            serde_json::json!([{ "id": model, "supportsReasoning": false }]),
+        );
+        let _seed_guard = crate::model::models_dev::seed_for_test([(
+            model.to_string(),
+            crate::model::models_dev::DevEntry {
+                canonical: Some("acme/unit-meta-no-reasoning".to_string()),
+                reasoning: true,
+                tool_call: true,
+                images: false,
+                video: false,
+                context: Some(128_000),
+                output: Some(8_192),
+                levels: vec!["low".to_string(), "high".to_string()],
+            },
+        )]);
+        let reg = temp_registry("no-reasoning");
+        let (meta, _sources) = reg.resolve_with_sources_for(model, None, Some(&provider));
+        assert!(
+            meta.reasoning_levels.is_empty(),
+            "上游明确不支持思考时，不得被 models.dev 补档位"
+        );
+        assert_eq!(
+            meta.reasoning_source.as_deref(),
+            Some("upstream"),
+            "来源记 upstream（是上游说的不支持）"
+        );
+        crate::plugin_host::model_catalog::remove(&provider);
+    }
+
+    /// 两边都没声明 → `undeclared`（不是空档位表，是「未声明」）。
+    #[test]
+    fn no_levels_anywhere_is_undeclared() {
+        let reg = temp_registry("undeclared");
+        let (meta, sources) = reg.resolve_with_sources("totally-unlisted-model-xyz", None);
+        assert!(meta.reasoning_levels.is_empty());
+        assert_eq!(meta.reasoning_source.as_deref(), Some("undeclared"));
+        assert!(sources["reasoning_levels"].is_null());
     }
 }
