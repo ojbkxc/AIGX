@@ -2226,7 +2226,10 @@ mod tests {
         add("/api/task-plugins/install-store", &["post"]);
         add("/api/task-plugins/parse", &["post"]);
         add("/api/task-plugins/preview", &["post"]);
-        add("/api/task-plugins/{id}", &["delete", "patch", "post", "put"]);
+        add(
+            "/api/task-plugins/{id}",
+            &["delete", "patch", "post", "put"],
+        );
         add("/api/task-plugins/{id}/export", &["get"]);
         add("/api/task-plugins/{id}/permissions", &["post"]);
         add("/api/task-jobs", &["get", "post"]);

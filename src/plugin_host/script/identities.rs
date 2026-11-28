@@ -679,7 +679,9 @@ pub fn bind_alias_in_registry(
 }
 
 /// 原生 / 内置已占用的 provider 集合（供 `bind_alias` 拒绝抢占）。
-pub fn native_reserved_ids(native_registry: &crate::plugin_host::registry::PackRegistry) -> HashSet<String> {
+pub fn native_reserved_ids(
+    native_registry: &crate::plugin_host::registry::PackRegistry,
+) -> HashSet<String> {
     let mut reserved: HashSet<String> = native_registry
         .list()
         .iter()

@@ -101,7 +101,7 @@ pub fn prepare_import(
     active_accounts: Option<&HashSet<String>>,
 ) -> Result<HashMap<String, String>, String> {
     let incoming = parse_synced_value(raw)?;
-    let mut packages = storage::load_packages(store);
+    let packages = storage::load_packages(store);
     let mut identities = storage::load_identities(store);
     if let Some(accounts) = active_accounts {
         let installed: HashSet<String> =

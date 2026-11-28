@@ -203,7 +203,7 @@ pub async fn install_expect(
 
 async fn install_inner(
     manager: &Arc<ScriptHostManager>,
-    selector: &str,
+    _selector: &str,
     source: InstallSource,
 ) -> Result<ScriptPackage, String> {
     // magpie 来源：目录条目是权威（dist tgz + integrity + providers）

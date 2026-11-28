@@ -1288,9 +1288,7 @@ pub async fn handle_import_accounts(
                 &providers,
                 &data_dir,
                 state.script_host.store(),
-                &crate::plugin_host::script::identities::native_reserved_ids(
-                    &state.script_host.native_registry(),
-                ),
+                &state.script_host.native_registry(),
                 Some(&active_accounts),
             ) {
                 Ok(remap) => remap,
