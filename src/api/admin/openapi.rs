@@ -2218,6 +2218,38 @@ mod tests {
         add("/api/plugins/helpers", &["get", "patch"]);
         add("/api/plugins/provider-settings", &["get", "patch"]);
         add("/api/provider-settings", &["get", "patch"]);
+        // ── A2A 3.6.1 对齐：定时任务类插件 + 任务实例 + 本机客户端启动 ──────
+        // 注册在子模块 router() 里（task_plugins / task_jobs / plugin_desktop_launch），
+        // main.rs 逐个 .merge(...)，ROUTE_FILES 已同步收录这三个文件。
+        add("/api/task-plugins", &["get", "post"]);
+        add("/api/task-plugins/import", &["post"]);
+        add("/api/task-plugins/install-store", &["post"]);
+        add("/api/task-plugins/parse", &["post"]);
+        add("/api/task-plugins/preview", &["post"]);
+        add("/api/task-plugins/{id}", &["delete", "patch", "post", "put"]);
+        add("/api/task-plugins/{id}/export", &["get"]);
+        add("/api/task-plugins/{id}/permissions", &["post"]);
+        add("/api/task-jobs", &["get", "post"]);
+        add("/api/task-jobs/validate-cron", &["post"]);
+        add("/api/task-jobs/cron-preview", &["post"]);
+        add("/api/task-jobs/{id}", &["delete", "patch", "post", "put"]);
+        add("/api/task-jobs/{id}/run", &["post"]);
+        add("/api/task-jobs/{id}/stop", &["post"]);
+        add("/api/task-jobs/{id}/duplicate", &["post"]);
+        add("/api/task-jobs/{id}/action", &["post"]);
+        add("/api/task-jobs/{id}/runs", &["delete", "get"]);
+        add("/api/plugins/desktop-launch/pending", &["get"]);
+        add("/api/plugins/desktop-launch/recovery-prepare", &["post"]);
+        add("/api/plugins/desktop-launch/prepare", &["post"]);
+        add("/api/plugins/desktop-launch/confirm", &["post"]);
+        add("/api/plugins/desktop-launch/status", &["get"]);
+        add("/api/plugins/desktop-launch/cancel", &["post"]);
+        add("/api/plugins/desktop-launch/retry-start", &["post"]);
+        add("/api/plugins/desktop-launch/restore", &["post"]);
+        add("/api/plugins/desktop-launch/settings", &["patch", "post"]);
+        add("/api/plugins/provider-settings/upstream-sync", &["post"]);
+        add("/api/provider-settings/upstream-sync", &["post"]);
+        add("/api/tokens/{id}/reset_usage", &["post"]);
         add("/api/session/login/interaction", &["get", "post"]);
         add("/api/session/login/wasm-callback", &["get"]);
         add("/api/public/geo-lang", &["get"]);

@@ -89,6 +89,11 @@ ROUTE_FILES = [
     "src/api/admin/image_compress.rs",
     "src/api/admin/assistant_config.rs",
     "src/api/admin/plugin_permissions.rs",
+    # ── 定时任务类插件 + 任务实例 / 本机客户端启动（A2A 3.6.1 对齐）──────────
+    # 三个非空 Router，未登记则其路由对闸门完全失明（既不校验也不登记）。
+    "src/api/admin/task_plugins.rs",
+    "src/api/admin/task_jobs.rs",
+    "src/api/admin/plugin_desktop_launch.rs",
 ]
 
 # 未登记白名单的说明（由 check_router_coverage() 兜底校验）：

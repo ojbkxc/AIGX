@@ -97,7 +97,7 @@ pub fn prepare_import(
     imported_providers: &HashSet<String>,
     data_dir: &std::path::Path,
     store: &FileStore,
-    native_registry: &crate::plugin_host::PackRegistry,
+    native_registry: &crate::plugin_host::registry::PackRegistry,
     active_accounts: Option<&HashSet<String>>,
 ) -> Result<HashMap<String, String>, String> {
     let incoming = parse_synced_value(raw)?;

@@ -259,8 +259,9 @@ test.describe('账号池 1.0.44 · §7 验收面', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  // 6 §5 定价列点击 → 「编辑定价」弹窗出现
-  test('6 · 点定价列 → 「编辑定价」弹窗出现', async ({ page, pageErrors }) => {
+  // 6 §5 定价列点击 → 统一模型抽屉打开并预选「计价与来源」标签
+  //   （v1.0.127 起模型管理重做：原「编辑定价」弹窗已并入 ModelDrawer 统一抽屉）
+  test('6 · 点定价列 → 模型抽屉打开并定位计价标签', async ({ page, pageErrors }) => {
     await page.goto('/model-manage');
     await expect(page.locator('h1')).toContainText('模型管理');
 
@@ -269,7 +270,10 @@ test.describe('账号池 1.0.44 · §7 验收面', () => {
     await expect(priceCell).toBeVisible();
     await priceCell.click();
 
-    await expect(page.locator('.modal-overlay h3', { hasText: '编辑定价' })).toBeVisible();
+    // 统一抽屉出现，并默认停在「计价与来源」标签
+    const drawer = page.locator('.mmd-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator('[role="tab"]', { hasText: '计价与来源' })).toHaveAttribute('aria-selected', 'true');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

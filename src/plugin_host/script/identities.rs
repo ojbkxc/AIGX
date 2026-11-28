@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::source::InstallSource;
-use super::storage::{self, Identities};
+use super::source::{self as source_mod, InstallSource};
+use super::storage::Identities;
 use super::types::{ScriptPackage, ScriptProviderInfo, ScriptSource};
 use crate::storage::FileStore;
 
@@ -237,7 +237,7 @@ pub fn sanitize_synced(raw: SyncedIdentities) -> SyncedIdentities {
         let raw_source = clean_text(record.source.as_deref(), 260);
         let raw_selector = clean_text(record.selector.as_deref(), 200);
         let (source, selector, repository) = match raw_source.as_deref() {
-            Some(source) => match InstallSource::parse(source) {
+            Some(source) => match source_mod::parse(source) {
                 Ok(InstallSource::Local { .. }) | Err(_) => (None, None, None),
                 Ok(InstallSource::Github {
                     repository,
@@ -679,7 +679,7 @@ pub fn bind_alias_in_registry(
 }
 
 /// 原生 / 内置已占用的 provider 集合（供 `bind_alias` 拒绝抢占）。
-pub fn native_reserved_ids(native_registry: &crate::plugin_host::PackRegistry) -> HashSet<String> {
+pub fn native_reserved_ids(native_registry: &crate::plugin_host::registry::PackRegistry) -> HashSet<String> {
     let mut reserved: HashSet<String> = native_registry
         .list()
         .iter()
