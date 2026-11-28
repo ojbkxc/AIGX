@@ -37,9 +37,10 @@ const renderForm = (
 };
 
 describe('档案字段面（对齐 A2A routing-config-panel）', () => {
-  it('策略 / 粘滞并排两列，六个字段的态控件都在', () => {
+  it('策略 / 粘滞 / 生效优先级并排，字段的态控件都在', () => {
     const { container } = renderForm(profile());
-    expect(container.querySelectorAll('.rt-field-grid > .rt-field').length).toBe(2);
+    // 策略 · 粘滞 · 生效优先级 三格（A2A 3.6.1 新增生效优先级）
+    expect(container.querySelectorAll('.rt-field-grid > .rt-field').length).toBe(3);
     expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(6);
   });
 

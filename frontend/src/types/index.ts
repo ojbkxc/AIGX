@@ -2052,6 +2052,12 @@ export interface ModelMetadataRefreshResult {
 /** 路由策略（GET/PUT /api/routing；对照 Agent2API「设置 → 路由」） */
 export type RouteStrategy = 'weighted' | 'round_robin' | 'ranked';
 export type StickyMode = 'auto' | 'session' | 'turn' | 'off';
+/**
+ * 生效优先级（对齐 Agent2API 3.6.1 `RoutingPriority` / `sticky_beats_order`）：
+ * - `sticky`：会话粘滞 > 消耗顺序（亲和命中置顶，默认）
+ * - `consumption`：消耗顺序 > 会话粘滞（命中非首位时让位）
+ */
+export type RoutingPriority = 'sticky' | 'consumption';
 
 export interface BreakerPolicyItem {
   enabled: boolean;
@@ -2069,6 +2075,8 @@ export interface SchedulerWeightsItem {
 export interface RoutingPolicyItem {
   strategy: RouteStrategy;
   sticky: StickyMode;
+  /** 生效优先级（会话粘滞 vs 消耗顺序；A2A 3.6.1）。缺省视为 `sticky` */
+  priority?: RoutingPriority;
   breaker: BreakerPolicyItem;
   scheduler_weights: SchedulerWeightsItem;
   runtime?: {
@@ -2104,6 +2112,8 @@ export interface RoutingQueueEntryItem {
 export interface RoutingQueueItem {
   strategy: RouteStrategy;
   sticky: StickyMode;
+  /** 生效优先级（会话粘滞 vs 消耗顺序；A2A 3.6.1）。缺省视为 `sticky` */
+  priority?: RoutingPriority;
   /** 点名的模型；`null` = 不限模型的全局队列（A2A 同语义：省略 model 时展开全部） */
   model: string | null;
   /** 点名了模型但没有任何渠道声明它（A2A 同名；界面据此提示而不是展示空队列） */

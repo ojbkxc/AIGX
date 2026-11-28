@@ -472,11 +472,12 @@ export default function Routing(): JSX.Element {
       scope: { ...EMPTY_SCOPE },
       strategy: policy?.strategy ?? 'weighted',
       sticky: policy?.sticky ?? 'auto',
+      priority: policy?.priority ?? 'sticky',
       needs: { ...EMPTY_NEEDS },
       sort_rules: [],
       default_group: null,
     }),
-    [policy?.strategy, policy?.sticky],
+    [policy?.strategy, policy?.sticky, policy?.priority],
   );
 
   const modelNames = useMemo(
@@ -1008,6 +1009,11 @@ export default function Routing(): JSX.Element {
                   {` · `}
                   {t('粘性：')}
                   {queue.sticky}
+                  {` · `}
+                  {t('生效优先级：')}
+                  {queue.priority === 'consumption'
+                    ? t('消耗顺序 > 会话粘滞')
+                    : t('会话粘滞 > 消耗顺序')}
                 </span>
                 {queue.skipped &&
                 (queue.skipped.provider_not_allowed || queue.skipped.provider_disabled) ? (

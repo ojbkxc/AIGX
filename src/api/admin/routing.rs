@@ -39,6 +39,8 @@ pub async fn handle_get_routing(
     Ok(Json(json!({
         "strategy": policy.strategy,
         "sticky": policy.sticky,
+        // A2A 3.6.1 生效优先级（会话粘滞 vs 消耗顺序）
+        "priority": policy.priority,
         "breaker": policy.breaker,
         "scheduler_weights": policy.scheduler_weights,
         // #40：只**新增**字段（既有字段语义不变，旧前端不受影响）
@@ -61,6 +63,9 @@ pub struct RoutingUpdateRequest {
     /// 粘性档位：auto / session / off
     #[serde(default)]
     pub sticky: Option<String>,
+    /// 生效优先级：sticky（会话粘滞优先）/ consumption（消耗顺序优先）
+    #[serde(default)]
+    pub priority: Option<String>,
     /// 断路器参数
     #[serde(default)]
     pub breaker: Option<BreakerUpdate>,
@@ -116,6 +121,17 @@ pub async fn handle_update_routing(
             None => {
                 return Err(super::common::error_response(
                     &format!("无效的粘性档位：{s}（可选 auto / session / turn / off）"),
+                    axum::http::StatusCode::BAD_REQUEST,
+                ))
+            }
+        }
+    }
+    if let Some(s) = req.priority.as_deref() {
+        match crate::channel::routing_policy::RoutingPriority::from_str_opt(s) {
+            Some(v) => policy.priority = v,
+            None => {
+                return Err(super::common::error_response(
+                    &format!("无效的生效优先级：{s}（可选 sticky / consumption）"),
                     axum::http::StatusCode::BAD_REQUEST,
                 ))
             }
@@ -237,6 +253,7 @@ pub async fn handle_update_routing(
     Ok(Json(json!({
         "strategy": policy.strategy,
         "sticky": policy.sticky,
+        "priority": policy.priority,
         "breaker": policy.breaker,
         "scheduler_weights": policy.scheduler_weights,
         // #40 新增字段（既有字段不变）
@@ -258,6 +275,7 @@ pub async fn handle_routing_defaults(
     Ok(Json(json!({
         "strategy": d.strategy,
         "sticky": d.sticky,
+        "priority": d.priority,
         "breaker": BreakerPolicy::default(),
         "scheduler_weights": d.scheduler_weights,
         // #40 新增字段（默认关；档案空）
@@ -310,6 +328,7 @@ pub async fn handle_routing_queue(
     Ok(Json(json!({
         "strategy": profile.strategy,
         "sticky": profile.sticky,
+        "priority": profile.priority,
         "model": model,
         // A2A 同名字段：点名了模型但没有任何渠道声明它 → false（界面据此提示
         // 「这个模型还没有可用来源」，而不是展示一张空队列）
@@ -784,6 +803,7 @@ pub async fn handle_routing_preview(
         "resolved": {
             "strategy": profile.strategy,
             "sticky": profile.sticky,
+            "priority": profile.priority,
             "needs": profile.needs,
             "defaultGroup": profile.default_group,
             "scope": profile.scope,
@@ -817,6 +837,7 @@ mod tests {
             model: String::new(),
             strategy: None,
             sticky: None,
+            priority: None,
             members,
         }
     }
@@ -854,6 +875,7 @@ mod tests {
                         model: "m".to_string(),
                         included: true,
                         accounts: (0..=caps::MAX_ACCOUNTS).map(|i| format!("a{i}")).collect(),
+                        account_order_mode: None,
                     }],
                 )],
                 ..RoutingProfiles::default()

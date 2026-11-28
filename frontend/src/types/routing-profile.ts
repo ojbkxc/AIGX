@@ -18,10 +18,13 @@
  *
  * ⚠ `strategy` / `sticky` 是枚举，**没有「空」语义**，只有继承 / 覆盖两态。
  */
-import type { RouteStrategy, StickyMode, RoutingPolicyItem, RoutingQueueEntryItem } from './index';
+import type { RouteStrategy, StickyMode, RoutingPriority, RoutingPolicyItem, RoutingQueueEntryItem } from './index';
 
 /** 提供商作用域：all = 自动并入新出现的提供商；listed = 只用 providers 列出的 */
 export type ProviderScope = 'all' | 'listed';
+
+/** 成员账号消耗顺序来源（对齐 A2A 3.6.1 `AccountOrderMode`） */
+export type AccountOrderMode = 'followGroup' | 'manual';
 
 /** 排序方向 */
 export type SortDir = 'asc' | 'desc';
@@ -57,6 +60,8 @@ export interface RoutingProfile {
   scope: RoutingScope | null;
   strategy: RouteStrategy | null;
   sticky: StickyMode | null;
+  /** 生效优先级（枚举，无「空」语义，只有继承 / 覆盖）；`null` = 继承下层 */
+  priority: RoutingPriority | null;
   needs: RequestNeeds | null;
   /** 上限 2 条；`[]` = 显式清空 */
   sort_rules: AccountSortRule[] | null;
@@ -70,6 +75,8 @@ export interface RoutingMember {
   model: string;
   included: boolean;
   accounts: string[];
+  /** 账号消耗顺序来源（缺省 = 跟随提供商组 `followGroup`） */
+  account_order_mode?: AccountOrderMode;
 }
 
 /**
@@ -90,6 +97,8 @@ export interface RoutingGroup {
   strategy: RouteStrategy | null;
   /** `null` = 继承上层粘性 */
   sticky: StickyMode | null;
+  /** `null` = 继承上层生效优先级（三态，与 strategy/sticky 同套语义） */
+  priority: RoutingPriority | null;
   members: RoutingMember[];
 }
 
@@ -116,6 +125,7 @@ export interface ProfileProvenance {
   scope: Layer | null;
   strategy: Layer | null;
   sticky: Layer | null;
+  priority: Layer | null;
   needs: Layer | null;
   sort_rules: Layer | null;
   default_group: Layer | null;
@@ -193,6 +203,7 @@ export const PROFILE_FIELDS = [
   'scope',
   'strategy',
   'sticky',
+  'priority',
   'needs',
   'sort_rules',
   'default_group',
@@ -222,6 +233,7 @@ export function emptyProfile(): RoutingProfile {
     scope: null,
     strategy: null,
     sticky: null,
+    priority: null,
     needs: null,
     sort_rules: null,
     default_group: null,
@@ -252,6 +264,7 @@ export function fieldState(p: RoutingProfile, field: ProfileField): FieldState {
   switch (field) {
     case 'strategy':
     case 'sticky':
+    case 'priority':
       return enumFieldState(p[field]);
     case 'scope': {
       const v = p.scope;
@@ -300,7 +313,7 @@ export function setFieldState(
       case 'default_group':
         return { ...p, default_group: '' };
       default:
-        // strategy / sticky 无「空」语义：界面上不给清空档，
+        // strategy / sticky / priority 无「空」语义：界面上不给清空档，
         // 真走到这里就退回继承（不制造非法值）
         return { ...p, [field]: null };
     }
@@ -342,6 +355,7 @@ export function mergeProfiles(lower: RoutingProfile, upper: RoutingProfile): Rou
     scope: upper.scope ?? lower.scope,
     strategy: upper.strategy ?? lower.strategy,
     sticky: upper.sticky ?? lower.sticky,
+    priority: upper.priority ?? lower.priority,
     needs: upper.needs ?? lower.needs,
     sort_rules: upper.sort_rules ?? lower.sort_rules,
     default_group: upper.default_group ?? lower.default_group,

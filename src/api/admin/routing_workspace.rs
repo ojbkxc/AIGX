@@ -342,6 +342,7 @@ pub async fn handle_get_routing_workspace(
     let settings = json!({
         "strategy": policy.strategy,
         "sticky": policy.sticky,
+        "priority": policy.priority,
         "breaker": policy.breaker,
         // 前端 `RoutingPolicyItem.scheduler_weights`（snake_case，与 GET /api/routing 同键）
         "scheduler_weights": policy.scheduler_weights,
@@ -443,6 +444,7 @@ fn profile_json(profile: &ResolvedProfile) -> Value {
         "scope": profile.scope,
         "strategy": profile.strategy,
         "sticky": profile.sticky,
+        "priority": profile.priority,
         "needs": profile.needs,
         "sort_rules": profile.sort_rules,
         "default_group": profile.default_group,
@@ -2185,6 +2187,7 @@ mod tests {
             needs: Default::default(),
             sort_rules: Vec::new(),
             default_group: Some("g1".to_string()),
+            priority: crate::channel::routing_policy::RoutingPriority::Sticky,
             provenance: Default::default(),
         };
         let value = profile_json(&profile);

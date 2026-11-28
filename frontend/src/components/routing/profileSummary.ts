@@ -20,11 +20,12 @@ export const NEEDS_FIELDS: Array<[keyof RequestNeeds, string]> = [
   ['video', '视频'],
 ];
 
-/** 档案六字段的标签（表头 / 行序与 `PROFILE_FIELDS` 对齐） */
+/** 档案七字段的标签（表头 / 行序与 `PROFILE_FIELDS` 对齐） */
 export const PROFILE_FIELD_LABELS: Record<ProfileField, string> = {
   scope: '参与名单',
   strategy: '选路策略',
   sticky: '会话粘性',
+  priority: '生效优先级',
   needs: '能力需求',
   sort_rules: '账号排序规则',
   default_group: '默认路由组',
@@ -37,6 +38,12 @@ export function profileFieldText(p: RoutingProfile, f: ProfileField, t: TFn): st
       return p.strategy ?? '—';
     case 'sticky':
       return p.sticky ?? '—';
+    case 'priority':
+      return p.priority === 'consumption'
+        ? t('消耗顺序 > 会话粘滞')
+        : p.priority === 'sticky'
+          ? t('会话粘滞 > 消耗顺序')
+          : '—';
     case 'scope': {
       if (!p.scope) return '—';
       const s = p.scope;

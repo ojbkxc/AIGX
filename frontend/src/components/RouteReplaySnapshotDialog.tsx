@@ -31,6 +31,10 @@ export interface SnapshotMember {
 export interface RouteConfigExt {
   strategy?: string;
   sticky_enabled?: boolean;
+  /** 生效优先级：会话粘滞是否高于消耗顺序（A2A 3.6.1 `sticky_beats_order`） */
+  sticky_beats_order?: boolean;
+  /** 本次粘性命中是否因「消耗顺序优先」让位（A2A `sticky_demoted`） */
+  sticky_demoted?: boolean;
   members?: SnapshotMember[];
 }
 

@@ -149,6 +149,80 @@ impl StickyMode {
     }
 }
 
+/// 生效优先级档位（对齐 A2A 3.6.1 `RoutingPriority` / `sticky_beats_order`）。
+///
+/// 决定「会话粘滞」与「消耗顺序」两条规则谁先听：
+/// - [`Self::Sticky`]（默认）：**会话粘滞 > 消耗顺序** —— 亲和命中的账号被
+///   提到队首（AIGX 既有行为，逐字节不变）；
+/// - [`Self::Consumption`]：**消耗顺序 > 会话粘滞** —— 亲和命中的账号若不在
+///   队首则**让位**（`sticky_demoted`），选路按消耗顺序（优先级/排序规则）
+///   决定首挑，界面提示「按「消耗顺序优先」让位」。
+///
+/// 与上游同口径：只在**粘性命中且不在首位**时产生差异；命中的账号本就排
+/// 第一时两档行为一致（无需让位）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingPriority {
+    /// 会话粘滞高于消耗顺序（默认；亲和命中置顶）
+    #[default]
+    Sticky,
+    /// 消耗顺序高于会话粘滞（亲和命中非首位时让位）
+    Consumption,
+}
+
+impl RoutingPriority {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sticky => "sticky",
+            Self::Consumption => "consumption",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s {
+            "sticky" => Some(Self::Sticky),
+            "consumption" => Some(Self::Consumption),
+            _ => None,
+        }
+    }
+
+    /// 反序列化兜底：未知值一律回落默认（`Sticky`），与上游 `from_id` 同口径，
+    /// 不让一个本版本不认识的档位把整份配置解析失败。
+    fn from_str_lossy(s: &str) -> Self {
+        Self::from_str_opt(s).unwrap_or_default()
+    }
+
+    /// 会话粘滞是否高于消耗顺序（数据面判定用）。
+    pub fn sticky_beats_order(&self) -> bool {
+        matches!(self, Self::Sticky)
+    }
+}
+
+/// 反序列化兜底（见 [`RoutingPriority::from_str_lossy`]）。
+impl<'de> serde::Deserialize<'de> for RoutingPriority {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_lossy(&raw))
+    }
+}
+
+/// 独立路由内单个提供商的账号消耗顺序来源（对齐 A2A `AccountOrderMode`）。
+///
+/// 用在**路由组成员**上：成员自己点名了一串账号，这串账号的先试次序是
+/// 「跟随提供商组（全局消耗排序）」还是「本路由手动（按 `accounts` 列表序）」。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountOrderMode {
+    /// 跟随提供商组的消耗排序（默认）
+    #[default]
+    FollowGroup,
+    /// 本路由手动（按成员 `accounts` 列表顺序）
+    Manual,
+}
+
 /// 断路器参数（对照 A2A routingBreaker*；A2A 默认关 / 5 次 / 30s / 半开成功 2 次）。
 ///
 /// **不可 derive(Default)**：`#[serde(default = "...")]` 只作用于**反序列化**；
@@ -329,6 +403,11 @@ pub struct RoutingProfile {
     /// 该层指定的默认路由组 id（§6.1 优先级链第 3 环）
     #[serde(default)]
     pub default_group: Option<String>,
+    /// 生效优先级（对齐 A2A 3.6.1 `RoutingPriority` / `sticky_beats_order`）。
+    /// `None` = 继承下层；`Some(Sticky)` = 会话粘滞优先；`Some(Consumption)` =
+    /// 消耗顺序优先。枚举无「空」语义，只有继承 / 覆盖两态。
+    #[serde(default)]
+    pub priority: Option<RoutingPriority>,
 }
 
 /// 字段 → 生效层。用枚举而非 String：热路径零分配。
@@ -349,6 +428,7 @@ pub struct ProfileProvenance {
     pub needs: Option<Layer>,
     pub sort_rules: Option<Layer>,
     pub default_group: Option<Layer>,
+    pub priority: Option<Layer>,
 }
 
 impl ProfileProvenance {
@@ -364,6 +444,7 @@ impl ProfileProvenance {
             self.needs,
             self.sort_rules,
             self.default_group,
+            self.priority,
         ]
         .into_iter()
         .flatten()
@@ -389,6 +470,8 @@ pub struct ResolvedProfile {
     pub needs: RequestNeeds,
     pub sort_rules: Vec<AccountSortRule>,
     pub default_group: Option<String>,
+    /// 生效优先级（会话粘滞 vs 消耗顺序；默认 `Sticky`）
+    pub priority: RoutingPriority,
     pub provenance: ProfileProvenance,
 }
 
@@ -402,6 +485,17 @@ pub struct RoutingMember {
     /// 上限 [`caps::MAX_ACCOUNTS`]
     #[serde(default)]
     pub accounts: Vec<String>,
+    /// 该成员账号消耗顺序来源（对齐 A2A 3.6.1 `RoutingMember.account_order_mode`）。
+    /// `None` = 跟随提供商组（`FollowGroup`，默认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_order_mode: Option<AccountOrderMode>,
+}
+
+impl RoutingMember {
+    /// 成员账号消耗顺序来源（缺省 = 跟随提供商组）。
+    pub fn order_mode(&self) -> AccountOrderMode {
+        self.account_order_mode.unwrap_or_default()
+    }
 }
 
 fn default_true() -> bool {
@@ -425,6 +519,9 @@ pub struct RoutingGroup {
     pub strategy: Option<RouteStrategy>,
     #[serde(default)]
     pub sticky: Option<StickyMode>,
+    /// 生效优先级（三态，与 strategy/sticky 同一套语义）：`None` = 继承上层。
+    #[serde(default)]
+    pub priority: Option<RoutingPriority>,
     /// 上限 [`caps::MAX_MEMBERS`]
     #[serde(default)]
     pub members: Vec<RoutingMember>,
@@ -589,6 +686,10 @@ pub struct RoutingPolicy {
     /// 会话粘性档位
     #[serde(default)]
     pub sticky: StickyMode,
+    /// 生效优先级（会话粘滞 vs 消耗顺序；默认 `Sticky` = 粘滞优先）。
+    /// 对齐 A2A 3.6.1 `RoutingPriority` / `sticky_beats_order`。
+    #[serde(default)]
+    pub priority: RoutingPriority,
     /// 断路器参数
     #[serde(default)]
     pub breaker: BreakerPolicy,
@@ -688,6 +789,7 @@ pub fn resolve_profile(
         needs: RequestNeeds::default(),
         sort_rules: Vec::new(),
         default_group: None,
+        priority: policy.priority,
         provenance: ProfileProvenance::default(),
     };
     if !policy.enabled {
@@ -742,6 +844,10 @@ pub fn resolve_profile(
             out.sticky = v;
             out.provenance.sticky = Some(*layer);
         }
+        if let Some(v) = p.priority {
+            out.priority = v;
+            out.provenance.priority = Some(*layer);
+        }
         if let Some(v) = p.needs {
             out.needs = v;
             out.provenance.needs = Some(*layer);
@@ -774,6 +880,10 @@ pub fn resolve_profile(
         if let Some(v) = g.sticky {
             out.sticky = v;
             out.provenance.sticky = Some(Layer::Group);
+        }
+        if let Some(v) = g.priority {
+            out.priority = v;
+            out.provenance.priority = Some(Layer::Group);
         }
     }
     out
@@ -1130,6 +1240,85 @@ mod tests {
         assert!(StickyMode::sticky_enabled_from(&p));
     }
 
+    /// A2A 3.6.1 `RoutingPriority`：默认粘滞优先；serde 精确匹配 + 未知值回落默认。
+    #[test]
+    fn routing_priority_default_and_serde() {
+        assert_eq!(RoutingPriority::default(), RoutingPriority::Sticky);
+        assert!(RoutingPriority::Sticky.sticky_beats_order());
+        assert!(!RoutingPriority::Consumption.sticky_beats_order());
+        // 反序列化精确匹配
+        let v: RoutingPriority = serde_json::from_str(r#""consumption""#).unwrap();
+        assert_eq!(v, RoutingPriority::Consumption);
+        let v: RoutingPriority = serde_json::from_str(r#""sticky""#).unwrap();
+        assert_eq!(v, RoutingPriority::Sticky);
+        // 未知值回落默认（不让配置解析失败）
+        let v: RoutingPriority = serde_json::from_str(r#""bogus""#).unwrap();
+        assert_eq!(v, RoutingPriority::Sticky);
+        // 序列化为 snake_case
+        assert_eq!(
+            serde_json::to_string(&RoutingPriority::Consumption).unwrap(),
+            r#""consumption""#
+        );
+    }
+
+    /// 生效优先级三层解析：基座 → global → 模型级 → 组，逐字段三态覆盖 + provenance。
+    #[test]
+    fn priority_resolves_through_layers() {
+        let dir = TempDir::new().unwrap();
+        let m = mapper(&dir);
+        // 基座 = 默认 Sticky，档案关闭时不读层
+        let mut policy = RoutingPolicy::default();
+        assert_eq!(
+            resolve_profile(&policy, "gpt-4o", &m, None).priority,
+            RoutingPriority::Sticky
+        );
+        policy.enabled = true;
+        // global 覆盖为 consumption
+        policy.profiles.global.priority = Some(RoutingPriority::Consumption);
+        let r = resolve_profile(&policy, "gpt-4o", &m, None);
+        assert_eq!(r.priority, RoutingPriority::Consumption);
+        assert_eq!(r.provenance.priority, Some(Layer::Global));
+        // 模型级覆盖回 sticky
+        policy.profiles.models.insert(
+            "gpt-4o".to_string(),
+            RoutingProfile {
+                priority: Some(RoutingPriority::Sticky),
+                ..RoutingProfile::default()
+            },
+        );
+        let r = resolve_profile(&policy, "gpt-4o", &m, None);
+        assert_eq!(r.priority, RoutingPriority::Sticky);
+        assert_eq!(r.provenance.priority, Some(Layer::Model));
+        // 组层覆盖为 consumption（组三态：None = 继承）
+        policy.profiles.groups.push(RoutingGroup {
+            id: "g1".to_string(),
+            name: String::new(),
+            model: String::new(),
+            strategy: None,
+            sticky: None,
+            priority: Some(RoutingPriority::Consumption),
+            members: Vec::new(),
+        });
+        let r = resolve_profile(&policy, "gpt-4o", &m, Some("g1"));
+        assert_eq!(r.priority, RoutingPriority::Consumption);
+        assert_eq!(r.provenance.priority, Some(Layer::Group));
+    }
+
+    /// 路由组成员 `account_order_mode` 缺省 = FollowGroup（对齐 A2A）。
+    #[test]
+    fn routing_member_order_mode_defaults_follow_group() {
+        let member: RoutingMember = serde_json::from_str(
+            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(member.order_mode(), AccountOrderMode::FollowGroup);
+        let member: RoutingMember = serde_json::from_str(
+            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":[],"accountOrderMode":"manual"}"#,
+        )
+        .unwrap();
+        assert_eq!(member.order_mode(), AccountOrderMode::Manual);
+    }
+
     // ── #40 路由多规则体系 ─────────────────────────────────────────────
 
     /// 门槛用例（契约 §0）：**总开关关闭时与历史逐字节等价** —— 策略基座
@@ -1364,6 +1553,7 @@ mod tests {
             model: "gpt-4o".to_string(),
             strategy: Some(RouteStrategy::RoundRobin),
             sticky: Some(StickyMode::Session),
+            priority: None,
             members: Vec::new(),
         });
 
@@ -1409,11 +1599,13 @@ mod tests {
             model: String::new(),
             strategy: None,
             sticky: None,
+            priority: None,
             members: vec![RoutingMember {
                 provider: "anthropic".to_string(),
                 model: "gpt-4o".to_string(),
                 included: true,
                 accounts: Vec::new(),
+                account_order_mode: None,
             }],
         });
 
@@ -1447,6 +1639,7 @@ mod tests {
             model: String::new(),
             strategy: None,
             sticky: None,
+            priority: None,
             members: Vec::new(),
         };
 
@@ -1634,6 +1827,7 @@ mod tests {
                 model: String::new(),
                 strategy: None,
                 sticky: None,
+                priority: None,
                 members: Vec::new(),
             })
             .collect();
@@ -1645,12 +1839,14 @@ mod tests {
             model: String::new(),
             strategy: None,
             sticky: None,
+            priority: None,
             members: (0..=caps::MAX_MEMBERS)
                 .map(|i| RoutingMember {
                     provider: "p".to_string(),
                     model: format!("m{i}"),
                     included: true,
                     accounts: Vec::new(),
+                    account_order_mode: None,
                 })
                 .collect(),
         }];

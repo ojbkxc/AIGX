@@ -22,6 +22,7 @@ const group = (over: Partial<RoutingGroup> = {}): RoutingGroup => ({
   model: 'fast-chat',
   strategy: null,
   sticky: null,
+  priority: null,
   members: [
     { provider: 'openai', model: 'gpt-4o', included: true, accounts: ['acc-1', 'acc-2'] },
     { provider: 'anthropic', model: 'claude', included: true, accounts: [] },
@@ -43,9 +44,9 @@ describe('路由组卡片（对齐 A2A routing-group-panel）', () => {
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('快速组');
     const alias = container.querySelector('.rt-config-alias code');
     expect(alias?.textContent).toBe('fast-chat');
-    // 策略 / 粘滞都在，且「继承上层」档给到了（三态不许退化成两态）
+    // 策略 / 粘滞 / 生效优先级都在，且「继承上层」档给到了（三态不许退化成两态）
     const selects = container.querySelectorAll<HTMLSelectElement>('.rt-config-rules select');
-    expect(selects.length).toBe(2);
+    expect(selects.length).toBe(3);
     expect(Array.from(selects[0].options).map((o) => o.textContent)).toContain('继承上层（不覆盖）');
   });
 

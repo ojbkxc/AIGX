@@ -17,7 +17,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, Settings2, Users } from 'lucide-react';
-import type { RoutingMember } from '../../types/routing-profile';
+import type { AccountOrderMode, RoutingMember } from '../../types/routing-profile';
 import type { useRoutingDrag } from './routing-drag';
 import { RoutingAccountRow, type RoutingAccountRef } from './routing-account-row';
 import { RoutingConsumptionOrder } from './routing-account-order';
@@ -47,6 +47,7 @@ export function RoutingMemberCard({
   onAccounts,
   onToggleAccount,
   onMoveAccount,
+  onOrderMode,
   onSort,
 }: {
   member: RoutingMember;
@@ -76,6 +77,8 @@ export function RoutingMemberCard({
   onAccounts(): void;
   onToggleAccount(id: string): void;
   onMoveAccount(id: string, direction: number): void;
+  /** 切换成员账号消耗顺序来源（跟随提供商组 / 本路由手动；A2A 3.6.1） */
+  onOrderMode?(mode: AccountOrderMode): void;
   onSort?(): void;
 }): JSX.Element {
   const { t } = useTranslation();
@@ -169,6 +172,8 @@ export function RoutingMemberCard({
         balanceSortStates={balanceSortStates}
         independent={Boolean(query) || locked}
         disabled={locked}
+        orderMode={member.account_order_mode === 'manual' ? 'manual' : 'followGroup'}
+        onOrderModeChange={onOrderMode}
         onSettings={onSort}
         onSaveSorting={onSaveSorting}
       />

@@ -588,11 +588,26 @@ export function RouteReplayView({
             <dt>{t('会话粘滞')}</dt>
             <dd>{rc ? (rc.sticky_enabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
           </div>
+          <div>
+            <dt>{t('生效优先级')}</dt>
+            <dd>
+              {rc?.sticky_beats_order === undefined
+                ? t('未记录')
+                : rc.sticky_beats_order
+                  ? t('会话粘滞 > 消耗顺序')
+                  : t('消耗顺序 > 会话粘滞')}
+            </dd>
+          </div>
           <div className="is-wide">
             <dt>{t('上游模型')}</dt>
             <dd className="rr-mono">{snap?.model || '—'}</dd>
           </div>
         </dl>
+        {rc?.sticky_demoted ? (
+          <p className="rr-note" role="status">
+            {t('会话原绑定账号按「消耗顺序优先」让位。')}
+          </p>
+        ) : null}
         {(() => {
           const members = (rc as RouteConfigExt | undefined)?.members;
           return Array.isArray(members) && members.length ? (

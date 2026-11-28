@@ -32,6 +32,7 @@ import { reorderRoute } from './routing-drag';
 import { useToast } from '../Toast';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
 import AccountSortDialog from '../AccountSortDialog';
+import { RoutingPriorityDialog, prioritySummaryText } from './routing-priority-dialog';
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -50,13 +51,19 @@ import {
   type SortDir,
   type SortOn,
 } from '../../types/routing-profile';
-import type { RouteStrategy, StickyMode } from '../../types';
+import type { RouteStrategy, StickyMode, RoutingPriority } from '../../types';
 import { api } from '../../api';
 
 const STRATEGY_LABELS: Record<RouteStrategy, string> = {
   weighted: '加权随机',
   round_robin: '组内轮询',
   ranked: '多因子调度',
+};
+
+/** 生效优先级 → 中文（对齐 A2A routing-priority-dialog 的档位文案） */
+const PRIORITY_LABELS: Record<RoutingPriority, string> = {
+  sticky: '会话粘滞 > 消耗顺序',
+  consumption: '消耗顺序 > 会话粘滞',
 };
 
 const STICKY_LABELS: Record<StickyMode, string> = {
@@ -428,6 +435,8 @@ export default function ProfileForm({
   /* A1 全局保护设置摘要：页面没传 protection 时自读 /api/routing 的 breaker 配置。
    * AIGX 后端目前只有「熔断保护」这一项（失败退避 / 限流垫底需后端字段，见交付清单）。 */
   const [autoProtection, setAutoProtection] = useState<string[] | null>(null);
+  /* 生效优先级对话框开关（A2A routing-priority-dialog 的调用点） */
+  const [priorityOpen, setPriorityOpen] = useState(false);
   useEffect(() => {
     if (protection) return undefined;
     let alive = true;
@@ -514,6 +523,48 @@ export default function ProfileForm({
             ))}
           </select>
         </TriStateField>
+
+        {/* 2b. 生效优先级（A2A 3.6.1：会话粘滞 vs 消耗顺序；枚举两态） */}
+        <TriStateField
+          label={t('生效优先级')}
+          hint={t('在可用健康账号之间，决定先听「会话粘滞」还是「消耗顺序」。')}
+          state={fieldState(value, 'priority')}
+          onStateChange={(s) => setField('priority', s)}
+          allowClear={false}
+          clearNote=""
+          inheritNote={t('沿用{{src}}的生效优先级：当前为「{{v}}」。', {
+            src: inheritSource,
+            v: t(PRIORITY_LABELS[inherited.priority ?? 'sticky']),
+          })}
+          provenance={prov('priority')}
+        >
+          <select
+            className="form-input"
+            value={value.priority ?? inherited.priority ?? 'sticky'}
+            onChange={(e) => patch({ priority: e.target.value as RoutingPriority })}
+          >
+            {(Object.keys(PRIORITY_LABELS) as RoutingPriority[]).map((k) => (
+              <option key={k} value={k}>
+                {t(PRIORITY_LABELS[k])}
+              </option>
+            ))}
+          </select>
+        </TriStateField>
+      </div>
+
+      {/* A2A 3.6.1：生效优先级摘要 + 调整入口（切换对话框） */}
+      <div className="rt-priority-summary">
+        <span>{t('生效优先级')}</span>
+        <span className="rt-chip rt-chip-default rt-chip-sm">
+          {prioritySummaryText(
+            value.priority,
+            value.sticky ?? inherited.sticky,
+            t,
+          )}
+        </span>
+        <button type="button" className="rt-link-btn" onClick={() => setPriorityOpen(true)}>
+          {t('调整')}
+        </button>
       </div>
 
       {/* 3. 参与名单（A2A 参与方式 + 提供商卡片 + 账号 id 名单） */}
@@ -748,6 +799,16 @@ export default function ProfileForm({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {priorityOpen ? (
+        <RoutingPriorityDialog
+          title={inheritSource === '内置默认' ? t('全局默认') : inheritSource}
+          value={value.priority}
+          globalValue={inheritSource === '内置默认' ? undefined : inherited.priority ?? undefined}
+          sticky={value.sticky ?? inherited.sticky}
+          onChange={(next) => patch({ priority: next ?? null })}
+          onClose={() => setPriorityOpen(false)}
+        />
       ) : null}
     </div>
   );
