@@ -10,89 +10,11 @@
  *   POST /api/admin/sync/pull     拉取恢复 { mode?: "merge"|"local"|"remote" }
  *
  * 独立成文件的原因：`api/index.ts` 正被其他会话并行编辑（品牌面板等），
- * 共享大文件互卷在制品；这里自成一体，复用同样的鉴权与错误信封约定。
+ * 共享大文件互卷在制品；这里自成一体。request / 鉴权头 / 401 处理收敛到
+ * `./client` 统一封装，本模块只保留端点声明与类型。
  */
 
-const API_BASE = '/api';
-
-function getToken(): string | null {
-  try {
-    return localStorage.getItem('token');
-  } catch {
-    return null;
-  }
-}
-
-function authHeaders(): Record<string, string> {
-  const token = getToken();
-  if (!token) return {};
-  return { Authorization: `Bearer ${token}` };
-}
-
-function clearSessionAndRedirect(): void {
-  const token = getToken();
-  if (!token || window.location.pathname.startsWith('/login')) return;
-  try {
-    localStorage.removeItem('token');
-    localStorage.removeItem('email');
-    localStorage.removeItem('username');
-    localStorage.removeItem('role');
-    localStorage.removeItem('expires_at');
-  } catch {
-    // ignore
-  }
-  if (window.location.pathname !== '/login') {
-    window.location.href = '/login';
-  }
-}
-
-async function request<T = unknown>(method: string, path: string, body: unknown = null): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...authHeaders(),
-  };
-  const options: RequestInit = { method, headers };
-  if (body !== null) {
-    options.body = JSON.stringify(body);
-  }
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${path}`, options);
-  } catch {
-    throw new Error('网络连接失败，请检查网络后重试');
-  }
-  if (res.status === 401) {
-    clearSessionAndRedirect();
-    throw new Error('Unauthorized');
-  }
-  const text = await res.text();
-  let data: unknown = null;
-  if (text) {
-    const contentType = res.headers.get('Content-Type') || '';
-    if (contentType.includes('application/json')) {
-      try {
-        data = JSON.parse(text) as unknown;
-      } catch {
-        if (!res.ok) throw new Error(text || `Request failed with status ${res.status}`);
-        data = text;
-      }
-    } else if (res.ok) {
-      data = text;
-    }
-  }
-  if (!res.ok) {
-    const msg: unknown =
-      (data && typeof data === 'object' &&
-        (((data as Record<string, unknown>).error as string) ||
-          ((data as Record<string, unknown>).message as string))) ||
-      (typeof text === 'string' && text) ||
-      `Request failed with status ${res.status}`;
-    const err = new Error(typeof msg === 'string' ? msg : String(msg)) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return data as T;
-}
+import { API_BASE, request } from './client';
 
 // ─── 类型（对齐后端 public_json / status_json） ────────────────
 
@@ -225,26 +147,26 @@ interface ApiEnvelope<T> {
 
 export const syncApi = {
   getSyncConfig: (): Promise<ApiEnvelope<SyncConfigData>> =>
-    request<ApiEnvelope<SyncConfigData>>('GET', '/admin/sync/config'),
+    request<ApiEnvelope<SyncConfigData>>('GET', `${API_BASE}/admin/sync/config`),
 
   /** 保存设置；密码 / Secret 字段传空串 = 沿用旧值（不要省略字段） */
   saveSyncConfig: (input: SyncSaveInput): Promise<ApiEnvelope<SyncConfigData>> =>
-    request<ApiEnvelope<SyncConfigData>>('PUT', '/admin/sync/config', input),
+    request<ApiEnvelope<SyncConfigData>>('PUT', `${API_BASE}/admin/sync/config`, input),
 
   /** 连通性测试：可只传要测的新值；空 body = 用已保存设置 */
   testSyncConnection: (input?: SyncSaveInput): Promise<ApiEnvelope<SyncTestResult>> =>
-    request<ApiEnvelope<SyncTestResult>>('POST', '/admin/sync/test', input ?? {}),
+    request<ApiEnvelope<SyncTestResult>>('POST', `${API_BASE}/admin/sync/test`, input ?? {}),
 
   /** 立即同步；force=true 越过「内容未变化 / 最小间隔」闸门 */
   syncNow: (force = false): Promise<ApiEnvelope<SyncNowResult>> =>
-    request<ApiEnvelope<SyncNowResult>>('POST', '/admin/sync/now', { force }),
+    request<ApiEnvelope<SyncNowResult>>('POST', `${API_BASE}/admin/sync/now`, { force }),
 
   /** 从云端恢复：merge（默认）/ local（本机强制）/ remote（远端强制） */
   syncPull: (mode: SyncPullMode = 'merge'): Promise<ApiEnvelope<SyncPullResult>> =>
-    request<ApiEnvelope<SyncPullResult>>('POST', '/admin/sync/pull', { mode }),
+    request<ApiEnvelope<SyncPullResult>>('POST', `${API_BASE}/admin/sync/pull`, { mode }),
 
   getSyncStatus: (): Promise<ApiEnvelope<SyncStatusData>> =>
-    request<ApiEnvelope<SyncStatusData>>('GET', '/admin/sync/status'),
+    request<ApiEnvelope<SyncStatusData>>('GET', `${API_BASE}/admin/sync/status`),
 };
 
 export default syncApi;

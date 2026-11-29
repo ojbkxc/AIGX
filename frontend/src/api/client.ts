@@ -1,9 +1,12 @@
 /**
  * API 传输层（design 1.4：`api/index.ts` 按域拆分的第 1 块）。
  *
- * 统一 base、鉴权头、查询串与 fetch 封装：401 登出跳转、204 空响应、
- * JSON/文本解析、错误壳提取（`error` / `message` 两键并存的兼容）。
+ * 统一 base、鉴权头、查询串与 fetch 封装：401 登出跳转（单点在
+ * `auth-session.ts` 的 handleUnauthorized）、204 空响应、JSON/文本解析、
+ * 错误壳提取（`error` / `message` 两键并存的兼容）。
  */
+
+import { handleUnauthorized } from './auth-session';
 
 export const API_BASE = '/api';
 
@@ -70,22 +73,9 @@ export async function request<T = unknown>(
   // 的接口（如 TOTP 密码错误也返回 401）不参与登出逻辑 —— 否则用户在
   // 安全设置里输错一次密码就会被强制登出。这类调用方自己处理错误文案。
   if (res.status === 401 && !opts.skipAuthRedirect) {
-    const token = getToken();
-    if (token && !window.location.pathname.startsWith('/login')) {
-      try {
-        localStorage.removeItem('token');
-        localStorage.removeItem('email');
-        localStorage.removeItem('username');
-        localStorage.removeItem('role');
-        localStorage.removeItem('expires_at');
-      } catch {
-        // ignore
-      }
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
-    }
-    throw new Error('Unauthorized');
+    // 401 登出 + 跳登录页收敛到 auth-session 单点；必抛 Error('Unauthorized')，
+    // 分支内无需再写 throw。
+    handleUnauthorized();
   }
   if (res.status === 204) {
     return null as T;
