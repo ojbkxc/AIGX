@@ -513,7 +513,6 @@ pub async fn handle_fetch_custom_models(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     /// 账号旧地址覆盖项的匹配口径：尾斜杠归一后逐字相等才清。
     /// （A2A issue #455 的「值逐字相等才清」判据，防止把有意指向另一地址的
