@@ -328,7 +328,7 @@ export const PresetsSection = memo(function PresetsSection({
         setBusy(null);
       }
     },
-    [addToast, currentTemplates, fetchBody, noteRecent, onApplyTemplate, t],
+    [addToast, currentTemplates, fetchBody, focusFixTarget, noteRecent, onApplyTemplate, t],
   );
 
   /** 用户在覆盖确认里点「覆盖」：真正落草稿 */
@@ -339,7 +339,7 @@ export const PresetsSection = memo(function PresetsSection({
     onApplyTemplate(pending.name, pending.text);
     addToast(t('已覆盖同名模板草稿，点底部「保存」后生效'), 'success');
     focusFixTarget('templates');
-  }, [addToast, confirmOverwrite, onApplyTemplate, t]);
+  }, [addToast, confirmOverwrite, focusFixTarget, onApplyTemplate, t]);
 
   const handleCopy = useCallback(
     async (id: string): Promise<void> => {
