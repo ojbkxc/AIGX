@@ -677,10 +677,12 @@ pub async fn handle_get_routing_groups(
 /// `config::routing_groups::revision` 同口径）。`None` = 上游
 /// `newRevision` 的空内容指纹。纯本地计算，不触发任何外呼。
 fn routing_group_revision(group: Option<&RoutingGroup>) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(group).unwrap_or_default())
-    )
+    // 组存在则对其 JSON 求指纹；None（newRevision 的空内容）按空字节求指纹。
+    let bytes = match group {
+        Some(group) => serde_json::to_vec(group).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// 路由组成员候选清单（对照 A2A `routing_groups::choices`）。

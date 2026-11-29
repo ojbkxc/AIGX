@@ -26,6 +26,7 @@
 //! 权限：全部 `verify_user`（读、写、删都是本人数据；与 /api/assistant/chat
 //! 同级）。A2A 挂 protected（=会话鉴权），AIGX 的会话鉴权就是 verify_user。
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
@@ -179,7 +180,7 @@ pub async fn handle_get_assistant_session(
 pub async fn handle_save_assistant_session(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::body::Bytes(body): axum::body::Bytes,
+    body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user: User = verify_user(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body).map_err(|error| {
