@@ -2060,3 +2060,12 @@ export function withNum(settings: PurgeSettings, key: NumKey, value: number): Pu
   else next.retry_limit = value;
   return next;
 }
+
+export function presetApplyNeedsConfirm(
+  templates: Array<{ name: string; text: string }> | undefined,
+  name: string,
+  text: string,
+): boolean {
+  const hit = (templates ?? []).find((tpl) => tpl.name === name);
+  return hit !== undefined && hit.text !== text;
+}
