@@ -614,6 +614,11 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 // 猫猫旅行巡检（改排程 + 真打上游的运维动作，须人确认时刻表）
                 "/api/checkin-center/travel",
                 "/api/checkin-center/travel/run",
+                // A2A 3.6.1 对齐波：助手会话（侧栏历史，按用户隔离，非运维面）
+                "/api/assistant/sessions",
+                "/api/assistant/sessions/{id}",
+                // A2A 3.6.1 对齐波：路由组只读快照（供前端路由页展示，工具面待规划）
+                "/api/routing/groups",
             ],
         ),
         (

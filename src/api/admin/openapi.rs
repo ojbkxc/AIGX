@@ -3076,10 +3076,11 @@ mod tests {
         let expected: BTreeMap<String, Vec<String>> = real_admin_routes()
             .into_iter()
             .map(|(p, methods)| {
-                (
-                    p.to_string(),
-                    methods.into_iter().map(|m| m.to_string()).collect(),
-                )
+                // 方法顺序无关：document_paths 对文档侧排序，这里也排序，
+                // 两侧都按同一口径比较集合而非声明顺序。
+                let mut methods: Vec<String> = methods.into_iter().map(|m| m.to_string()).collect();
+                methods.sort();
+                (p.to_string(), methods)
             })
             .collect();
         let actual = document_paths(&build_openapi_document());
