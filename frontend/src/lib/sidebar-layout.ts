@@ -158,7 +158,18 @@ export function readLayout(): SidebarLayout {
   try {
     const text = localStorage.getItem(STORAGE_KEY);
     if (!text) return defaultLayout();
-    return normalizeHidden(JSON.parse(text));
+    const normalized = normalizeHidden(JSON.parse(text));
+    // 缓存里可能有已被剔除的键（固定项 / 已下线菜单 / 重复项）：只读规整不写回，
+    // 缓存就永远是脏的——下一次读取仍要重新规整，别的读缓存的地方（测试、
+    // 排障、多标签页）看到的也还是脏值。这里把规整结果写回，让缓存与内存一致。
+    if (JSON.stringify(normalized) !== text) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        /* 存不下只影响下次启动，不影响本次会话 */
+      }
+    }
+    return normalized;
   } catch {
     return defaultLayout();
   }

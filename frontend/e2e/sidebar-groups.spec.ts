@@ -123,8 +123,10 @@ test.describe('侧栏菜单隐藏', () => {
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
     await expect(side.locator('.nav-item[href="/settings"]')).toHaveCount(1);
-    // 存盘里唯一的隐藏项被剔除 ⇒ 没有任何隐藏计数
+    // 存盘里唯一的隐藏项被剔除 ⇒ 没有任何隐藏计数（平铺模型下由恢复按钮体现）
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
+    // 平铺渲染，不再有分组容器
+    await expect(side.locator('.sidebar-group')).toHaveCount(0);
     expect((await layoutStored(page))?.hidden ?? []).toEqual([]);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);

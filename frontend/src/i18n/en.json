@@ -6480,5 +6480,13 @@
   "；其中 上下文窗口 由 models.dev 补齐": "; the context window is filled in from models.dev",
   "；其中 上下文窗口 由插件目录申报": "; the context window is declared by the plugin catalog",
   "；最大输出 Token 由 models.dev 补齐": "; the max output tokens are filled in from models.dev",
-  "；最大输出 Token 由插件目录申报": "; max output tokens are declared by the plugin catalog"
+  "；最大输出 Token 由插件目录申报": "; max output tokens are declared by the plugin catalog",
+  "{{name}} · 分组设置": "{{name}} · Group settings",
+  "+ 新建分组": "+ New group",
+  "不能删除默认分组": "The default group cannot be deleted",
+  "点击分组带折叠这一组": "Click the group bar to collapse this group",
+  "删除分组": "Delete group",
+  "新建分组": "New group",
+  "折叠这一组": "Collapse this group",
+  "专属分组": "Dedicated group"
 }
