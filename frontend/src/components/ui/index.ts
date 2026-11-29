@@ -21,5 +21,12 @@ export { default as Pagination } from './Pagination';
 export { default as Combobox } from './Combobox';
 export { default as MultiSelect } from './MultiSelect';
 export { default as Modal } from './Modal';
-export { TablePaginationFooter } from './TableShell';
+export {
+  TablePaginationFooter,
+  usePageSize,
+  useServerPaging,
+  CLIENT_PAGE_SIZES,
+  SERVER_PAGE_SIZES,
+} from './TableShell';
+export type { PageSize, ServerPaging, UseServerPagingOptions } from './TableShell';
 export { default as TableColumnSettings } from './TableColumnSettings';
