@@ -6,13 +6,12 @@
  * 错误壳提取（`error` / `message` 两键并存的兼容）。
  */
 
-import { handleUnauthorized } from './auth-session';
+import { handleUnauthorized, getToken } from './auth-session';
 
 export const API_BASE = '/api';
 
-export function getToken(): string | null {
-  return localStorage.getItem('token');
-}
+// getToken 统一从 auth-session 取（走 storage 封装，无 AUTH 键字面量）。
+export { getToken };
 
 export function authHeaders(): Record<string, string> {
   const token = getToken();
