@@ -508,7 +508,7 @@ export default function Logs(): JSX.Element {
         <>
           {t('确定清空全部')}{targetLabel}？
           {preview ? (
-            <div style={{ marginTop: 8, fontSize: 12.5, color: 'var(--text-muted)' }}>
+            <div className="lg-confirm-preview">
               {t('将删除 {{n}} 条', { n: preview.would_remove })}
               {rangeText ? `（${rangeText}）` : ''}
             </div>
@@ -733,7 +733,7 @@ export default function Logs(): JSX.Element {
     const k = statusKind(code);
     const cls = k === 'ok' ? 'badge badge-success' : k === 'error' ? 'badge badge-danger' : 'badge badge-neutral';
     return (
-      <span className={cls} style={small ? { fontSize: 10 } : undefined}>
+      <span className={small ? `${cls} lg-badge-sm` : cls}>
         {k === 'ok' ? t('成功') : k === 'error' ? t('失败') : '—'}
       </span>
     );
@@ -775,11 +775,11 @@ export default function Logs(): JSX.Element {
     const ticks = [0, Math.round(maxCount / 2), maxCount];
     return (
       <div className="log-timeline">
-        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ width: '100%', height: 'auto' }} role="img" aria-label={t('请求时间线')}>
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="lg-timeline-svg" role="img" aria-label={t('请求时间线')}>
           {ticks.map((tk) => (
             <g key={tk}>
               <line x1={PAD_L} y1={yFor(tk)} x2={W - PAD_R} y2={yFor(tk)} stroke="var(--border-color)" strokeWidth={1} />
-              <text x={PAD_L - 6} y={yFor(tk) + 3} fontSize={9} fill="var(--text-muted)" textAnchor="end">{tk}</text>
+              <text x={PAD_L - 6} y={yFor(tk) + 3} fontSize={9} fill="var(--text-2)" textAnchor="end">{tk}</text>
             </g>
           ))}
           {buckets.map(([hour, b], i) => {
@@ -795,15 +795,15 @@ export default function Logs(): JSX.Element {
                 <rect x={x} y={PAD_T + plotH - okH} width={barW} height={okH} rx={2} fill="#34d399" />
                 {b.fail > 0 && <rect x={x} y={PAD_T + plotH - totalH} width={barW} height={failH} rx={2} fill="rgba(239,68,68,0.8)" />}
                 {buckets.length <= 14 && (
-                  <text x={x + barW / 2} y={H - PAD_B + 12} fontSize={8} fill="var(--text-muted)" textAnchor="middle">{label}</text>
+                  <text x={x + barW / 2} y={H - PAD_B + 12} fontSize={8} fill="var(--text-2)" textAnchor="middle">{label}</text>
                 )}
               </g>
             );
           })}
         </svg>
         <div className="log-timeline-legend">
-          <span><i style={{ background: '#34d399' }} />{t('成功')}</span>
-          <span><i style={{ background: 'rgba(239,68,68,0.8)' }} />{t('失败')}</span>
+          <span><i className="lg-legend-ok" />{t('成功')}</span>
+          <span><i className="lg-legend-fail" />{t('失败')}</span>
           <span className="log-timeline-note">{t('当前页日志按小时聚合')}</span>
         </div>
       </div>
@@ -820,7 +820,7 @@ export default function Logs(): JSX.Element {
       {error && <div className="error-message">{error}</div>}
 
       <Card bodyClassName="">
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="lg-toolbar">
           <Button variant={tab === 'requests' ? 'primary' : 'outline'} onClick={() => { setTab('requests'); setPage(1); setView('table'); }}>
             {t('请求日志')}
           </Button>
@@ -864,10 +864,9 @@ export default function Logs(): JSX.Element {
           {admin && (
             <button
               type="button"
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline btn-sm lg-mask-btn"
               onClick={() => setMasked((v) => !v)}
               title={masked ? t('显示敏感信息') : t('隐藏敏感信息（用户邮箱/供应商名等打码）')}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
               {masked ? <EyeOff size={14} /> : <Eye size={14} />}
               {masked ? t('已脱敏') : t('脱敏开关')}
@@ -877,7 +876,7 @@ export default function Logs(): JSX.Element {
           <PageAutoRefreshControl taskId={autoRefreshTaskId} />
           {view === 'table' && (
             /* 列设置（公共面板；仅表格视图，时间线视图无列概念） */
-            <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
+            <div className="as-colset lg-colset" ref={colPanelRef}>
               <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
                 <button
                   type="button"
@@ -1111,7 +1110,7 @@ export default function Logs(): JSX.Element {
               onClick={handleBatchDelete}
               disabled={selected.size === 0 || batchDeleting}
             >
-              <Trash2 size={14} style={{ marginRight: 4 }} />
+              <Trash2 size={14} className="lg-icon-gap" />
               {t('删除选中')} {selected.size > 0 ? `(${selected.size})` : ''}
             </Button>
             <Button
@@ -1120,7 +1119,7 @@ export default function Logs(): JSX.Element {
               onClick={() => void handleClearAll()}
               disabled={batchDeleting}
             >
-              <Eraser size={14} style={{ marginRight: 4 }} />
+              <Eraser size={14} className="lg-icon-gap" />
               {t('清空全部')}
             </Button>
           </>
@@ -1135,10 +1134,10 @@ export default function Logs(): JSX.Element {
           /* 接口失败与「没数据」不可区分的修复：加载失败且无数据时，卡片区
              明确进入错误态并给重试入口（页级 error-message 已展示完整报错，
              此处不重复文案）。有陈旧数据时保留表格 + 页级横幅。 */
-          <div style={{ textAlign: 'center', padding: '32px 16px' }}>
+          <div className="lg-error-state">
             <div className="error-message">{t('日志加载失败，请重试')}</div>
-            <Button size="sm" variant="outline" style={{ marginTop: 12 }} onClick={() => void load()}>
-              <RefreshCw size={13} style={{ marginRight: 4 }} />
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              <RefreshCw size={13} className="lg-icon-gap" />
               {t('重试')}
             </Button>
           </div>
@@ -1259,55 +1258,55 @@ export default function Logs(): JSX.Element {
                         </td>
                       )}
                       {admin && visibleKeySet.has('user') && (
-                        <td style={{ maxWidth: 190 }}>
+                        <td className="lg-cell-user">
                           <span className="log-user-cell">
                             <span className="log-user-avatar">{(userDisplay(l.user_email, l.user_id) || '?').charAt(0).toUpperCase()}</span>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{userDisplay(l.user_email, l.user_id)}</span>
+                            <span className="lg-ellipsis">{userDisplay(l.user_email, l.user_id)}</span>
                           </span>
                         </td>
                       )}
                       {visibleKeySet.has('time') && (
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {fmtTime(l.created_at)}
-                        <div>
-                          {renderStatusBadge(l.status_code, true)}
-                          {sourceLabel(l.key_id) && (
-                            <span className="badge badge-info" style={{ fontSize: 10, marginLeft: 4 }} title={l.key_id}>
-                              {sourceLabel(l.key_id)}
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                        <td className="lg-nowrap">
+                          {fmtTime(l.created_at)}
+                          <div>
+                            {renderStatusBadge(l.status_code, true)}
+                            {sourceLabel(l.key_id) && (
+                              <span className="badge badge-info lg-badge-inline" title={l.key_id}>
+                                {sourceLabel(l.key_id)}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                       )}
                       {visibleKeySet.has('model') && (
-                      <td style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={l.model || ''}>
-                        {l.model || '—'}
-                        {/* 上游实际模型名（origin_model）仅 admin 可见：后端已对普通用户
-                            把 model 重写为请求侧原名并剥离 origin_model，这里再兜一层，
-                            避免普通用户看穿实际被哪个上游模型服务。 */}
-                        {admin && l.origin_model && l.origin_model !== l.model && (
-                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>← {l.origin_model}</div>
-                        )}
-                      </td>
+                        <td className="lg-cell-model" title={l.model || ''}>
+                          {l.model || '—'}
+                          {/* 上游实际模型名（origin_model）仅 admin 可见：后端已对普通用户
+                              把 model 重写为请求侧原名并剥离 origin_model，这里再兜一层，
+                              避免普通用户看穿实际被哪个上游模型服务。 */}
+                          {admin && l.origin_model && l.origin_model !== l.model && (
+                            <div className="lg-subtext">← {l.origin_model}</div>
+                          )}
+                        </td>
                       )}
                       {visibleKeySet.has('client') && (
-                      <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={[l.client_name, l.client_version].filter(Boolean).join(' ')}>
-                        {l.client_name ? (
-                          <>
-                            {l.client_name}
-                            {l.client_version && (
-                              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}> {l.client_version}</span>
-                            )}
-                          </>
-                        ) : (
-                          <span style={{ color: 'var(--text-muted)' }}>{t('未记录')}</span>
-                        )}
-                      </td>
+                        <td className="lg-cell-client"
+                          title={[l.client_name, l.client_version].filter(Boolean).join(' ')}>
+                          {l.client_name ? (
+                            <>
+                              {l.client_name}
+                              {l.client_version && (
+                                <span className="lg-subtext"> {l.client_version}</span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="lg-muted">{t('未记录')}</span>
+                          )}
+                        </td>
                       )}
                       {admin && visibleKeySet.has('channel') && (
                         <td
-                          style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          className="lg-cell-channel"
                           title={[l.provider, l.channel_name, l.channel_id ? `#${l.channel_id}` : '']
                             .filter(Boolean)
                             .join(' · ')}
@@ -1322,35 +1321,35 @@ export default function Logs(): JSX.Element {
                             <>
                               {l.provider || l.channel_name || (l.channel_id ? `#${l.channel_id}` : '—')}
                               {l.provider && l.channel_name && (
-                                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{l.channel_name}</div>
+                                <div className="lg-subtext">{l.channel_name}</div>
                               )}
                             </>
                           )}
                         </td>
                       )}
                       {visibleKeySet.has('tokens') && (
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
-                        <span>{fmtCompact(l.input_tokens ?? 0)}</span>
-                        <span style={{ color: 'var(--text-muted)' }}> / </span>
-                        <span>{fmtCompact(l.output_tokens ?? 0)}</span>
-                      </td>
+                        <td className="lg-cell-tokens">
+                          <span>{fmtCompact(l.input_tokens ?? 0)}</span>
+                          <span className="lg-muted"> / </span>
+                          <span>{fmtCompact(l.output_tokens ?? 0)}</span>
+                        </td>
                       )}
                       {visibleKeySet.has('cost') && (
-                      <td style={{ whiteSpace: 'nowrap' }}>{fmtCost(l.cost, lang)}</td>
+                        <td className="lg-nowrap">{fmtCost(l.cost, lang)}</td>
                       )}
                       {visibleKeySet.has('latency') && (
-                      <td style={{ whiteSpace: 'nowrap' }}>{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
+                        <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
                       )}
                       {visibleKeySet.has('retry') && (
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {l.attempts != null && l.attempts > 1 ? (
-                          <span className="badge badge-warning" title={t('共尝试 {{n}} 次（含重试）', { n: l.attempts })}>
-                            {l.attempts}
-                          </span>
-                        ) : (
-                          <span style={{ color: 'var(--text-muted)' }}>{l.attempts ?? 1}</span>
-                        )}
-                      </td>
+                        <td className="lg-nowrap">
+                          {l.attempts != null && l.attempts > 1 ? (
+                            <span className="badge badge-warning" title={t('共尝试 {{n}} 次（含重试）', { n: l.attempts })}>
+                              {l.attempts}
+                            </span>
+                          ) : (
+                            <span className="lg-muted">{l.attempts ?? 1}</span>
+                          )}
+                        </td>
                       )}
                       {visibleKeySet.has('status') && (
                       <td>
@@ -1393,24 +1392,24 @@ export default function Logs(): JSX.Element {
                         </td>
                       )}
                       {visibleKeySet.has('admin') && (
-                      <td style={{ maxWidth: 170 }}>
+                      <td className="lg-cell-admin">
                         <span className="log-user-cell">
                           <span className="log-user-avatar">{(userDisplay(l.admin_email, l.admin_id) || '?').charAt(0).toUpperCase()}</span>
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{userDisplay(l.admin_email, l.admin_id)}</span>
+                          <span className="lg-ellipsis">{userDisplay(l.admin_email, l.admin_id)}</span>
                         </span>
                       </td>
                       )}
                       {visibleKeySet.has('time') && (
-                      <td style={{ whiteSpace: 'nowrap' }}>{fmtTime(l.created_at)}</td>
+                      <td className="lg-nowrap">{fmtTime(l.created_at)}</td>
                       )}
                       {visibleKeySet.has('action') && (
-                      <td><code style={{ background: 'var(--card-bg)', padding: '2px 6px', borderRadius: 4 }}>{l.action}</code></td>
+                      <td><code className="lg-code-chip">{l.action}</code></td>
                       )}
                       {visibleKeySet.has('target') && (
-                      <td style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={l.target || ''}>{l.target}</td>
+                      <td className="lg-cell-target" title={l.target || ''}>{l.target}</td>
                       )}
                       {visibleKeySet.has('change') && (
-                      <td style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: 'var(--text-muted)' }} title={l.after || '—'}>
+                      <td className="lg-cell-change" title={l.after || '—'}>
                         {l.after || '—'}
                       </td>
                       )}

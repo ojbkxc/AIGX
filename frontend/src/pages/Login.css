@@ -1,0 +1,274 @@
+/* Login.css — 登录 / 忘记密码页样式（Phase 3 #4 内联样式推广）
+ *
+ * 方法论同 Wallet.css（#3）：按语义角色建类、颜色走语义令牌、视觉等价、
+ * 数据驱动的条件值用 `is-on` 修饰类而非内联。本页无运行时计算值，内联全量类化。
+ * 类名统一 `login-` 前缀，与全局/其它页面隔离。
+ *
+ * 特异性说明：带 .btn 基类的按钮（.login-submit / .login-oauth-btn /
+ * .login-modal-submit）用 `.btn.xxx` 双类写法覆盖 .btn 的 padding/font-size，
+ * 避免 App.css 与本文件加载顺序不定导致内联原值丢失。
+ */
+
+/* ── 页面骨架 ── */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-color);
+  padding: 16px;
+  position: relative;
+  overflow: hidden;
+}
+
+/* ── 右上角工具组（语言 / 主题） ── */
+.login-tools {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  display: flex;
+  gap: 8px;
+  z-index: 1000;
+}
+
+.login-tool-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--card-shadow);
+  transition: border-color 0.2s ease;
+}
+
+/* 语言按钮里是文字，额外给字号/字重（主题按钮是图标，不需要） */
+.login-tool-btn-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-tool-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* ── 主卡片 ── */
+.login-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 32px;
+  width: 100%;
+  max-width: 380px;
+  box-shadow: var(--card-shadow);
+  animation: fadeIn 0.2s ease;
+}
+
+.login-brand {
+  text-align: center;
+  margin-bottom: 22px;
+}
+
+.login-logo {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 14px;
+}
+
+.login-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 4px;
+  font-family: 'Inter', sans-serif;
+  letter-spacing: -0.4px;
+}
+
+.login-subtitle {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+/* ── 表单 ── */
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.login-hint {
+  font-size: 13px;
+  color: var(--text-2);
+  margin: 0 0 10px;
+}
+
+/* 主提交按钮：.btn 基类已在 JSX 上，这里用双类覆盖 padding/font-size */
+.btn.login-submit {
+  width: 100%;
+  justify-content: center;
+  padding: 9px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.btn.login-modal-submit {
+  width: 100%;
+  justify-content: center;
+  padding: 9px;
+  font-size: 13px;
+}
+
+/* 文字型链接按钮（返回重新登录 / 忘记密码） */
+.login-link-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 8px 0 0;
+}
+
+/* Turnstile 校验失败重试（红色、独立内边距） */
+.login-retry-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--error-color, #dc2626);
+  padding: 0 0 12px;
+}
+
+/* 登录方式分段（密码 / 验证码） */
+.login-tabs {
+  display: flex;
+  background: var(--btn-secondary-bg);
+  border-radius: 8px;
+  padding: 3px;
+  margin-bottom: 14px;
+}
+
+.login-tab {
+  flex: 1;
+  padding: 6px 0;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  box-shadow: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.login-tab.is-on {
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+/* 验证码登录：输入 + 发送按钮一行 */
+.login-code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.login-code-input {
+  flex: 1;
+  margin: 0;
+}
+
+.login-send-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 忘记密码入口 */
+.login-forgot-row {
+  text-align: right;
+  margin-top: 8px;
+}
+
+.login-forgot-btn {
+  font-size: 12px;
+  color: var(--accent-color);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+/* ── 分隔线（或） ── */
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.login-divider-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border-color);
+}
+
+.login-divider-text {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* ── OAuth 按钮 ── */
+.btn.login-oauth-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 9px;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.login-oauth-btn--spaced {
+  margin-top: 8px;
+}
+
+.login-oauth-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.login-oauth-icon-sm {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* ── 注册链接 ── */
+.login-register-row {
+  text-align: center;
+  margin-top: 16px;
+}
+
+.login-register-link {
+  font-size: 13px;
+  color: var(--accent-color);
+  text-decoration: none;
+}
+
+/* ── 忘记密码弹窗 ──（双类压过 .modal 的 max-width:500px，加载顺序无关） */
+.modal.login-modal {
+  max-width: 380px;
+  width: 90%;
+}
+
+.login-modal-hint {
+  font-size: 13px;
+  color: var(--text-2);
+  margin-bottom: 12px;
+}

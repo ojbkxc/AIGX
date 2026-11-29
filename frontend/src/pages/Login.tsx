@@ -11,6 +11,8 @@ import { useAltcha } from '../hooks/useAltcha';
 import { useBranding } from '../hooks/useBranding';
 import AltchaWidget from '../components/AltchaWidget';
 import TurnstileWidget from '../components/TurnstileWidget';
+// Phase 3 #4：本页内联样式全量类化（视觉等价，见 Login.css 头注释）
+import './Login.css';
 
 const { AUTH } = STORAGE_KEYS;
 
@@ -390,44 +392,13 @@ export default function Login(): JSX.Element {
   };
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: 'var(--bg-color)',
-      padding: '16px',
-      position: 'relative',
-      overflow: 'hidden',
-    }}>
+    <div className="login-page">
 
       {/* 右上角工具组：语言切换 + 主题切换 */}
-      <div style={{
-        position: 'fixed',
-        top: '20px',
-        right: '20px',
-        display: 'flex',
-        gap: '8px',
-        zIndex: 1000,
-      }}>
+      <div className="login-tools">
         <button
           onClick={toggleLanguage}
-          style={{
-            width: '44px',
-            height: '44px',
-            borderRadius: '12px',
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border-color)',
-            color: 'var(--text-main)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: 'var(--card-shadow)',
-            transition: 'border-color 0.2s ease',
-            fontSize: '13px',
-            fontWeight: 600,
-          }}
+          className="login-tool-btn login-tool-btn-text"
           title={t('切换语言')}
         >
           {(() => {
@@ -437,54 +408,25 @@ export default function Login(): JSX.Element {
         </button>
         <button
           onClick={toggleTheme}
-          style={{
-            width: '44px',
-            height: '44px',
-            borderRadius: '12px',
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border-color)',
-            color: 'var(--text-main)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: 'var(--card-shadow)',
-            transition: 'border-color 0.2s ease',
-          }}
+          className="login-tool-btn"
           title={t('切换主题')}
           aria-label={t('切换主题')}
         >
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" style={{ width: '20px', height: '20px' }}>
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" className="login-tool-icon">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
           </svg>
         </button>
       </div>
 
-      <div style={{
-        background: 'var(--card-bg)',
-        border: '1px solid var(--border-color)',
-        borderRadius: '14px',
-        padding: '32px',
-        width: '100%',
-        maxWidth: '380px',
-        boxShadow: 'var(--card-shadow)',
-        animation: 'fadeIn 0.2s ease',
-      }}>
-        <div style={{ textAlign: 'center', marginBottom: '22px' }}>
-          <div style={{
-            width: '44px',
-            height: '44px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            margin: '0 auto 14px',
-          }}>
+      <div className="login-card">
+        <div className="login-brand">
+          <div className="login-logo">
             <img src={branding.logo_url} alt={branding.panel_name} width={44} height={44} />
           </div>
-          <h1 style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text-main)', marginBottom: '4px', fontFamily: "'Inter', sans-serif", letterSpacing: '-0.4px' }}>
+          <h1 className="login-title">
             {branding.panel_name} Gateway
           </h1>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+          <p className="login-subtitle">
             {t('登录管理面板')}
           </p>
         </div>
@@ -499,8 +441,8 @@ export default function Login(): JSX.Element {
 
         {/* 2FA/TOTP 二次验证：密码/验证码通过后进入此步骤 */}
         {totpPending ? (
-          <form onSubmit={handleTotpSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: '0 0 10px' }}>
+          <form onSubmit={handleTotpSubmit} className="login-form">
+            <p className="login-hint">
               {t('账号已开启两步验证，请输入认证器中的 6 位验证码')}
             </p>
             <div className="form-group">
@@ -521,19 +463,15 @@ export default function Login(): JSX.Element {
             </div>
             <button
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-primary login-submit"
               disabled={loading}
-              style={{ width: '100%', justifyContent: 'center', padding: '9px', marginTop: '8px', fontSize: '13px' }}
             >
               {loading ? t('验证中...') : t('验证并登录')}
             </button>
             <button
               type="button"
               onClick={() => { setTotpPending(null); setTotpCode(''); setError(''); }}
-              style={{
-                background: 'none', border: 'none', cursor: 'pointer',
-                fontSize: '12px', color: 'var(--text-muted)', padding: '8px 0 0',
-              }}
+              className="login-link-btn"
             >
               {t('返回重新登录')}
             </button>
@@ -554,10 +492,7 @@ export default function Login(): JSX.Element {
               <button
                 type="button"
                 onClick={altcha.reset}
-                style={{
-                  background: 'none', border: 'none', cursor: 'pointer',
-                  fontSize: '12px', color: 'var(--error-color, #dc2626)', padding: '0 0 12px',
-                }}
+                className="login-retry-btn"
               >
                 {t('机器人校验失败，点击重试')}
               </button>
@@ -568,13 +503,7 @@ export default function Login(): JSX.Element {
         )}
 
         {/* 登录方式切换：密码 / 邮箱验证码 */}
-        <div style={{
-          display: 'flex',
-          background: 'var(--btn-secondary-bg)',
-          borderRadius: '8px',
-          padding: '3px',
-          marginBottom: '14px',
-        }}>
+        <div className="login-tabs">
           {[
             { key: 'password' as const, label: t('密码登录') },
             { key: 'code' as const, label: t('验证码登录') },
@@ -583,19 +512,7 @@ export default function Login(): JSX.Element {
               key={tab.key}
               type="button"
               onClick={() => { setLoginMode(tab.key); setError(''); setSuccess(''); }}
-              style={{
-                flex: 1,
-                padding: '6px 0',
-                borderRadius: '6px',
-                fontSize: '12.5px',
-                fontWeight: 500,
-                cursor: 'pointer',
-                border: 'none',
-                background: loginMode === tab.key ? 'var(--card-bg)' : 'transparent',
-                color: loginMode === tab.key ? 'var(--text-main)' : 'var(--text-muted)',
-                boxShadow: loginMode === tab.key ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
-                transition: 'background 0.15s ease, color 0.15s ease',
-              }}
+              className={`login-tab${loginMode === tab.key ? ' is-on' : ''}`}
             >
               {tab.label}
             </button>
@@ -604,7 +521,7 @@ export default function Login(): JSX.Element {
 
         {loginMode === 'password' ? (
           <>
-            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <form onSubmit={handleSubmit} className="login-form">
               <div className="form-group">
                 <label htmlFor="email">{t('邮箱 / 用户名')}</label>
                 <input
@@ -646,33 +563,25 @@ export default function Login(): JSX.Element {
               </div>
               <button
                 type="submit"
-                className="btn btn-primary"
+                className="btn btn-primary login-submit"
                 disabled={loading}
-                style={{ width: '100%', justifyContent: 'center', padding: '9px', marginTop: '8px', fontSize: '13px' }}
               >
                 {loading ? t('登录中...') : t('登录')}
               </button>
             </form>
 
-            <div style={{ textAlign: 'right', marginTop: '8px' }}>
+            <div className="login-forgot-row">
               <button
                 type="button"
                 onClick={openForgot}
-                style={{
-                  fontSize: '12px',
-                  color: 'var(--accent-color)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
+                className="login-forgot-btn"
               >
                 {t('忘记密码？')}
               </button>
             </div>
           </>
         ) : (
-          <form onSubmit={handleCodeSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <form onSubmit={handleCodeSubmit} className="login-form">
             <div className="form-group">
               <label htmlFor="code-email">{t('邮箱')}</label>
               <input
@@ -689,24 +598,22 @@ export default function Login(): JSX.Element {
             </div>
             <div className="form-group">
               <label htmlFor="login-code">{t('两步验证码')}</label>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div className="login-code-row">
                 <input
                   id="login-code"
                   type="text"
-                  className="form-input"
+                  className="form-input login-code-input"
                   placeholder={t('6 位验证码')}
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
                   disabled={loading}
                   maxLength={6}
-                  style={{ flex: 1, margin: 0 }}
                 />
                 <button
                   type="button"
-                  className="btn btn-outline"
+                  className="btn btn-outline login-send-btn"
                   onClick={handleSendCode}
                   disabled={codeSending || codeCountdown > 0}
-                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                 >
                   {codeSending ? t('发送中...') : codeCountdown > 0 ? `${codeCountdown}s` : t('发送验证码')}
                 </button>
@@ -714,9 +621,8 @@ export default function Login(): JSX.Element {
             </div>
             <button
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-primary login-submit"
               disabled={loading}
-              style={{ width: '100%', justifyContent: 'center', padding: '9px', marginTop: '8px', fontSize: '13px' }}
             >
               {loading ? t('验证中...') : t('验证码登录')}
             </button>
@@ -725,19 +631,18 @@ export default function Login(): JSX.Element {
         </>
         )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', margin: '16px 0' }}>
-          <div style={{ flex: 1, height: '1px', background: 'var(--border-color)' }} />
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{t('或')}</span>
-          <div style={{ flex: 1, height: '1px', background: 'var(--border-color)' }} />
+        <div className="login-divider">
+          <div className="login-divider-line" />
+          <span className="login-divider-text">{t('或')}</span>
+          <div className="login-divider-line" />
         </div>
 
         <button
           type="button"
           onClick={() => handleOAuthLogin('google')}
-          className="btn btn-outline"
-          style={{ width: '100%', justifyContent: 'center', padding: '9px', fontSize: '13px', gap: '8px' }}
+          className="btn btn-outline login-oauth-btn"
         >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" style={{ width: '16px', height: '16px' }}>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" className="login-oauth-icon">
             <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
             <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
             <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" />
@@ -749,10 +654,9 @@ export default function Login(): JSX.Element {
         <button
           type="button"
           onClick={() => handleOAuthLogin('github')}
-          className="btn btn-outline"
-          style={{ width: '100%', justifyContent: 'center', padding: '9px', fontSize: '13px', gap: '8px', marginTop: '8px' }}
+          className="btn btn-outline login-oauth-btn login-oauth-btn--spaced"
         >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" style={{ width: '15px', height: '15px' }}>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" className="login-oauth-icon-sm">
             <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
           </svg>
           {t('使用 GitHub 登录')}
@@ -761,11 +665,10 @@ export default function Login(): JSX.Element {
         <button
           type="button"
           onClick={() => handleOAuthLogin('linuxdo')}
-          className="btn btn-outline"
-          style={{ width: '100%', justifyContent: 'center', padding: '9px', fontSize: '13px', gap: '8px', marginTop: '8px' }}
+          className="btn btn-outline login-oauth-btn login-oauth-btn--spaced"
         >
           {/* LinuxDO 品牌图标（参照 new-api icon-linuxdo） */}
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" style={{ width: '15px', height: '15px', flexShrink: 0 }}>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" className="login-oauth-icon-sm">
             <title>LinuxDO</title>
             <path
               d="M7.44 0h.13c.09 0 .19 0 .28 0h.43c.09 0 .18 0 .27 0h.25c.09 0 .17.03.26.08.15.03.29.06.44.08 1.97.38 3.78 1.47 4.95 3.11.04.06.09.12.13.18.67.96 1.15 2.11 1.3 3.28v.26c0 .15 0 .29 0 .44v.13c0 .09 0 .19 0 .28v.43c0 .09 0 .18 0 .27v.25c0 .09-.03.17-.08.26-.03.15-.06.29-.08.44-.38 1.97-1.47 3.78-3.11 4.95-.06.04-.12.09-.18.13-.96.67-2.11 1.15-3.28 1.3h-.26c-.15 0-.29 0-.44 0h-.13c-.09 0-.19 0-.28 0h-.43c-.09 0-.18 0-.27 0h-.25c-.09 0-.17-.03-.26-.08-.15-.03-.29-.06-.44-.08-1.97-.38-3.78-1.47-4.95-3.11L.59 12.6c-.67-.96-1.15-2.11-1.3-3.28v-.26c0-.15 0-.29 0-.44v-.13c0-.09 0-.19 0-.28v-.43c0-.09 0-.18 0-.27v-.25c0-.09.03-.17.08-.26.03-.15.06-.29.08-.44.38-1.97 1.47-3.78 3.11-4.95.06-.04.12-.09.18-.13C4.42.73 5.57.26 6.74.1c.26-.03.41-.1.7-.1Z"
@@ -783,8 +686,8 @@ export default function Login(): JSX.Element {
           {t('LinuxDO 登录')}
         </button>
 
-        <div style={{ textAlign: 'center', marginTop: '16px' }}>
-          <a href="/register" style={{ fontSize: '13px', color: 'var(--accent-color)', textDecoration: 'none' }}>
+        <div className="login-register-row">
+          <a href="/register" className="login-register-link">
             {t('还没有账号？立即注册')}
           </a>
         </div>
@@ -793,7 +696,7 @@ export default function Login(): JSX.Element {
 
       {showForgot && (
         <div className="modal-overlay">
-          <div className="modal" style={{ maxWidth: 380, width: '90%' }}>
+          <div className="modal login-modal">
             <div className="modal-header">
               <h3>{t('忘记密码')}</h3>
               <button className="modal-close" onClick={() => setShowForgot(false)} aria-label={t('关闭')}>&times;</button>
@@ -801,7 +704,7 @@ export default function Login(): JSX.Element {
             <div className="modal-body">
               {forgotStep === 'email' ? (
                 <>
-                  <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>
+                  <p className="login-modal-hint">
                     {t('输入注册邮箱。已配置邮件服务时会发送重置邮件；未配置邮件服务时，界面会进入下一步并给出重置凭据。')}
                   </p>
                   {forgotError && <div className="error-message">{forgotError}</div>}
@@ -821,9 +724,8 @@ export default function Login(): JSX.Element {
                     </div>
                     <button
                       type="submit"
-                      className="btn btn-primary"
+                      className="btn btn-primary login-modal-submit"
                       disabled={forgotLoading}
-                      style={{ width: '100%', justifyContent: 'center', padding: '9px', fontSize: '13px' }}
                     >
                       {forgotLoading ? t('发送中...') : t('下一步')}
                     </button>
@@ -831,7 +733,7 @@ export default function Login(): JSX.Element {
                 </>
               ) : (
                 <>
-                  <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>
+                  <p className="login-modal-hint">
                     {t('输入邮件中的重置 Token 并设置新密码（1 小时内有效）。')}
                   </p>
 
@@ -890,9 +792,8 @@ export default function Login(): JSX.Element {
                     </div>
                     <button
                       type="submit"
-                      className="btn btn-primary"
+                      className="btn btn-primary login-modal-submit"
                       disabled={forgotLoading}
-                      style={{ width: '100%', justifyContent: 'center', padding: '9px', fontSize: '13px' }}
                     >
                       {forgotLoading ? t('重置中...') : t('重置密码')}
                     </button>

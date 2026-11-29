@@ -112,3 +112,164 @@
     width: 100%;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   Phase 3 #4 内联样式类化（方法论同 Wallet.css）
+   - 静态值一律类化；数据驱动的运行时值（列宽 `${c.width}px`、
+     末列把手 `right:0`、速度色档）中前两项保留内联（值随用户操作变化），
+     速度色档改由 tone → 语义类映射。
+   - 颜色走语义令牌（--text-2 为主）。
+   ══════════════════════════════════════════════════════════════ */
+
+/* ── 工具条 / 卡片区 ── */
+.lg-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* 双类压过 .btn 的 gap:8px（原内联为 4px），加载顺序无关 */
+.btn.lg-mask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 列设置锚点（原内联 position:relative + inline-block）。
+   双类压过 .as-colset（AccountSessions.css）的 display:inline-flex，
+   保持原值 inline-block，加载顺序无关。 */
+.as-colset.lg-colset {
+  position: relative;
+  display: inline-block;
+}
+
+.lg-icon-gap {
+  margin-right: 4px;
+}
+
+/* 清空确认里的预览行 */
+.lg-confirm-preview {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+/* 接口失败重试块 */
+.lg-error-state {
+  text-align: center;
+  padding: 32px 16px;
+}
+
+.lg-error-state > .btn {
+  margin-top: 12px;
+}
+
+/* ── 徽标 ── */
+/* 小号状态徽标（时间线/表格行内的小尺寸态；原内联 fontSize:10）。
+   双类压过 .badge 的 font-size:12px（同特异性，加载顺序无关）。 */
+.badge.lg-badge-sm {
+  font-size: 10px;
+}
+
+/* 来源标签（key_id 特殊来源）：小号 + 左距，双类压过 .badge */
+.badge.lg-badge-inline {
+  font-size: 10px;
+  margin-left: 4px;
+}
+
+/* ── 表格单元格 ── */
+.lg-nowrap {
+  white-space: nowrap;
+}
+
+.lg-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 各列的截断宽度（原内联 maxWidth） */
+.lg-cell-user {
+  max-width: 190px;
+}
+
+.lg-cell-model {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-cell-client {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-cell-channel {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-cell-admin {
+  max-width: 170px;
+}
+
+.lg-cell-target {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-cell-change {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* Tokens 列：紧凑双数字 */
+.lg-cell-tokens {
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+/* ── 弱化文本 ── */
+.lg-muted {
+  color: var(--text-2);
+}
+
+/* 副行（10px 弱化说明：上游真名 / 渠道名等） */
+.lg-subtext {
+  font-size: 10px;
+  color: var(--text-2);
+}
+
+/* 审计操作名 code 片 */
+.lg-code-chip {
+  background: var(--card-bg);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+/* ── 时间线 ── */
+.lg-timeline-svg {
+  width: 100%;
+  height: auto;
+}
+
+/* 图例色块（与 SVG 柱色一致的静态字面值） */
+.lg-legend-ok {
+  background: #34d399;
+}
+
+.lg-legend-fail {
+  background: rgba(239, 68, 68, 0.8);
+}

@@ -787,7 +787,7 @@ export default function Routing(): JSX.Element {
       <Card
         title={t('多规则路由')}
         actions={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="rt-actions-row">
             <Badge tone={enabled ? 'success' : 'neutral'}>
               {enabled ? t('已启用') : t('未启用')}
             </Badge>
@@ -810,19 +810,19 @@ export default function Routing(): JSX.Element {
           </div>
         )}
         {noProfiles ? (
-          <div className="rt-notice rt-notice-warn" style={{ marginTop: 8 }}>
+          <div className="rt-notice rt-notice-warn rt-mt8">
             {t('后端未返回 profiles 字段（与契约不符）：本页只能编辑本地草稿，无法读写服务端档案。')}
           </div>
         ) : null}
       </Card>
 
       {/* ② 基础策略（复用既有 RoutingPanel） */}
-      <div style={{ marginTop: 12 }}>
+      <div className="rt-mt12">
         <RoutingPanel />
       </div>
 
       {/* ③ 分层档案（草稿存在本组件 state，切 rail 回来仍在） */}
-      <div style={{ marginTop: 12 }}>
+      <div className="rt-mt12">
         <Card
           title={t('分层档案')}
           actions={dirty ? <span className="rt-dirty">{t('有未保存的修改')}</span> : undefined}
@@ -837,7 +837,7 @@ export default function Routing(): JSX.Element {
             原来这一块的「层」小 rail 由页面左栏承担（全局默认 / 模型路由 / 自定义路由组），
             两处同义重复，故收进画布一列；层切换仍走左栏，不丢入口。
           */}
-          <div style={{ marginTop: 12 }}>
+          <div className="rt-mt12">
             <RoutingCanvasLayout
               title={
                 layerSel === 'groups'
@@ -886,7 +886,7 @@ export default function Routing(): JSX.Element {
                     <div className="rt-notice rt-notice-info">
                       {t('模型名请填客户端的请求名 / 别名（不是上游真名）。后端先按请求名精确匹配，未命中再用全局映射名兜底 —— 用别名暴露、上游真名不同的场景下，两个名字都可以建档案。')}
                       {modelKey ? (
-                        <div style={{ marginTop: 6 }}>
+                        <div className="rt-mt6">
                           <Button
                             variant="outline"
                             size="sm"
@@ -899,7 +899,7 @@ export default function Routing(): JSX.Element {
                     </div>
                   )}
 
-                  <div style={{ marginTop: 10 }}>
+                  <div className="rt-mt10">
                     <ProfileForm
                       value={currentProfile}
                       onChange={(next) => {
@@ -917,7 +917,7 @@ export default function Routing(): JSX.Element {
                   </div>
 
                   {isProfileEmpty(currentProfile) ? (
-                    <div className="rt-state-note rt-state-inherit" style={{ marginTop: 10 }}>
+                    <div className="rt-state-note rt-state-inherit rt-mt10">
                       {t('本层全部字段都是「继承」：这一层等价于不存在（不产生任何覆盖）。')}
                     </div>
                   ) : null}
@@ -960,8 +960,7 @@ export default function Routing(): JSX.Element {
 
               {showJson && profiles ? (
                 <textarea
-                  className="form-input rt-json"
-                  style={{ marginTop: 10 }}
+                  className="form-input rt-json rt-mt10"
                   readOnly
                   value={JSON.stringify(profiles, null, 2)}
                 />
@@ -972,15 +971,14 @@ export default function Routing(): JSX.Element {
 
       {SHOW_ROUTING_ENHANCED && (<>
       {/* ④ 预览与来源：候选与命中层 */}
-      <div style={{ marginTop: 12 }}>
+      <div className="rt-mt12">
         <Card title={t('候选与命中层')}>
           <div className="rt-notice">
             {t('预演与真实转发走同一套判定，所以这里的结果就是下一个请求会走的路 —— 界面不会自己再算一遍候选。')}
           </div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+          <div className="rt-flex-row rt-mt10">
             <input
-              className="form-input"
-              style={{ maxWidth: 320 }}
+              className="form-input rt-input-320"
               placeholder={t('输入模型名（请求名），如 gpt-4o')}
               value={queueModel}
               onChange={(e) => setQueueModel(e.target.value)}
@@ -995,15 +993,15 @@ export default function Routing(): JSX.Element {
           </div>
 
           {queue ? (
-            <div style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="rt-mt12">
+              <div className="rt-flex-row rt-flex-row--center">
                 <span className="rt-muted">{t('命中层：')}</span>
                 {queue.appliedLayers?.length ? (
                   queue.appliedLayers.map((l: Layer) => <LayerChip key={l} layer={l} size="md" />)
                 ) : (
                   <span className="rt-muted">{t('（未命中任何档案层，只走内置默认）')}</span>
                 )}
-                <span className="rt-muted" style={{ marginLeft: 8 }}>
+                <span className="rt-muted rt-ml8">
                   {t('生效策略：')}
                   {queue.strategy}
                   {` · `}
@@ -1027,7 +1025,7 @@ export default function Routing(): JSX.Element {
               </div>
 
               {queue.ordered?.length ? (
-                <ul style={{ margin: '8px 0', paddingLeft: 18 }}>
+                <ul className="rt-list">
                   {queue.ordered.map(renderCandidate)}
                 </ul>
               ) : (
@@ -1037,7 +1035,7 @@ export default function Routing(): JSX.Element {
               {queue.blocked && queue.blocked.length > 0 ? (
                 <>
                   <div className="form-hint">{t('被挡在门外：')}</div>
-                  <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+                  <ul className="rt-list rt-list--tight">
                     {queue.blocked.map((c) => (
                       <li key={c.id}>{`${c.name} — ${c.reason ?? ''}`}</li>
                     ))}
@@ -1056,22 +1054,21 @@ export default function Routing(): JSX.Element {
       </div>
 
       {/* ⑤ 能力需求 / 指定组预演与逐字段来源 */}
-      <div style={{ marginTop: 12 }}>
+      <div className="rt-mt12">
         <Card title={t('能力需求 / 指定组预演与逐字段来源')}>
           <div className="rt-notice">
             {t('按请求的能力需求（工具/图片/视频）与指定路由组预演，并列出每个字段的取值来自哪一层 —— 「改了全局为什么没生效」看这张表即可自查。')}
           </div>
 
-          <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div className="rt-flex-row rt-flex-row--center rt-mt10">
             <input
-              className="form-input"
-              style={{ maxWidth: 280 }}
+              className="form-input rt-input-280"
               placeholder={t('模型名（请求名）')}
               value={pvModel}
               onChange={(e) => setPvModel(e.target.value)}
             />
             {NEEDS_FIELDS.map(([k, label]) => (
-              <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+              <label key={k} className="rt-check-label">
                 <input
                   type="checkbox"
                   checked={pvNeeds[k]}
@@ -1081,8 +1078,7 @@ export default function Routing(): JSX.Element {
               </label>
             ))}
             <input
-              className="form-input"
-              style={{ maxWidth: 200 }}
+              className="form-input rt-input-200"
               list="rt-group-ids-preview"
               placeholder={t('指定组 id（可选）')}
               value={pvGroup}
@@ -1100,12 +1096,12 @@ export default function Routing(): JSX.Element {
           </div>
 
           {pvNotReady ? (
-            <div className="rt-notice rt-notice-warn" style={{ marginTop: 10 }}>
+            <div className="rt-notice rt-notice-warn rt-mt10">
               {t('预演端点尚未就绪（404/405）。就绪后这里会显示：命中层、逐字段来源、候选与被裁原因 —— 全部取自后端的同一次判定，界面不复算。上方「候选与命中层」已可看到候选与命中层。')}
             </div>
           ) : pv ? (
-            <div style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="rt-mt12">
+              <div className="rt-flex-row rt-flex-row--center">
                 <span className="rt-muted">{t('命中层：')}</span>
                 {pv.appliedLayers?.length ? (
                   pv.appliedLayers.map((l: Layer) => <LayerChip key={l} layer={l} size="md" />)
@@ -1118,7 +1114,7 @@ export default function Routing(): JSX.Element {
               </div>
 
               {pv.profile ? (
-                <div className="rt-table-wrap" style={{ marginTop: 10 }}>
+                <div className="rt-table-wrap rt-mt10">
                   <table className="rt-table">
                     <thead>
                       <tr>
@@ -1149,7 +1145,7 @@ export default function Routing(): JSX.Element {
               ) : null}
 
               {pv.ordered?.length ? (
-                <ul style={{ margin: '10px 0 0', paddingLeft: 18 }}>
+                <ul className="rt-list rt-list--spaced">
                   {pv.ordered.map(renderCandidate)}
                 </ul>
               ) : null}
@@ -1159,13 +1155,13 @@ export default function Routing(): JSX.Element {
       </div>
 
       {/* ⑥ 模型覆盖对比（工作台，be-routing） */}
-      <div style={{ marginTop: 12 }}>
+      <div className="rt-mt12">
         <RoutingWorkspace active={mode === 'config'} />
       </div>
       </>)}
 
       {/* ⑦ 粘滞会话（旧 sticky 档，原样保留）—— 页头「会话粘滞」滚动到这里 */}
-      <div style={{ marginTop: 12 }} ref={stickyRef}>
+      <div className="rt-mt12" ref={stickyRef}>
         <RouteSticky />
       </div>
     </div>
@@ -1548,7 +1544,7 @@ export default function Routing(): JSX.Element {
               <div className="rt-special-split-main">
                 <VisionCompat active={panel === 'vision'} />
                 {/* 会话图片压缩/视觉兼容（原「设置 → 聊天」的 ImageCompatPanel，v1.0.93 并入） */}
-                <div style={{ marginTop: 12 }}>
+                <div className="rt-mt12">
                   <ImageCompatPanel />
                 </div>
               </div>

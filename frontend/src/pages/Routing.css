@@ -375,3 +375,79 @@
   font-size: 12px;
   line-height: 1.6;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   Phase 3 #4 内联样式类化（方法论同 Wallet.css）
+   本页内联样式几乎全是「区块间距 / 弹性行 / 固定 max-width 输入」三类
+   重复值，故落成少量工具类 + 布局类复用，而非逐处 1:1 命名：
+     · rt-mt6/8/10/12 — 区块间距（原 style={{marginTop:n}}）
+     · rt-flex-row（--center）— 工具行（原 flex+gap+wrap 组合）
+     · rt-input-200/280/320 — 预演输入的 max-width
+     · rt-list（--tight/--spaced）— 候选/被挡列表的 ul 缩进
+   视觉等价：数值逐一对照原内联，未做顺手美化。
+   ══════════════════════════════════════════════════════════════ */
+.rt-mt6 {
+  margin-top: 6px;
+}
+.rt-mt8 {
+  margin-top: 8px;
+}
+.rt-mt10 {
+  margin-top: 10px;
+}
+.rt-mt12 {
+  margin-top: 12px;
+}
+.rt-ml8 {
+  margin-left: 8px;
+}
+
+/* 弹性工具行：gap 8 + 可换行；--center 补垂直居中（原内联两种形态） */
+.rt-flex-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rt-flex-row--center {
+  align-items: center;
+}
+
+/* 卡片右上动作位（总开关行：Badge + Switch） */
+.rt-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 预演输入框的固定宽度上限 */
+.rt-input-200 {
+  max-width: 200px;
+}
+.rt-input-280 {
+  max-width: 280px;
+}
+.rt-input-320 {
+  max-width: 320px;
+}
+
+/* 能力需求复选标签 */
+.rt-check-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+/* 候选 / 被挡列表（原内联 margin + paddingLeft:18 三种组合） */
+.rt-list {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+.rt-list--tight {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.rt-list--spaced {
+  margin: 10px 0 0;
+  padding-left: 18px;
+}
