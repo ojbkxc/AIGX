@@ -275,7 +275,7 @@
   grid-template-columns: 1fr 1fr 1fr;
   gap: 10px;
 }
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .rt-grid2,
   .rt-grid3 {
     grid-template-columns: 1fr;

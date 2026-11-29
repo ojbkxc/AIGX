@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ── 统一响应式断点集（Phase 3 · 18 值收敛）────────────────────────
+ * 全站 CSS @media 一律使用下列桌面优先（max-width）档位，禁止再引入新数值：
+ *   480  超窄手机        640  小屏（手机横屏 / 大号手机）
+ *   720  手机横向临界     767  平板竖屏 / 移动端卡片化临界
+ *   900  平板横屏 / 侧栏降级   1100  窄桌面   1400  常规桌面以下
+ * 767 与 min-width:768（.table-wrapper-scroll 桌面态）互补、无重叠；
+ * 900 与 min-width:901（Agent 抽屉桌面态）互补。JS 侧 matchMedia 常量
+ * （useMobileColumns=767 / SessionDrawer=900 / Agent=1100）已与之一致。 */
+
 /* ── 玻璃拟态设计系统（Tailwind 桥接层）────────────────────────────
  * 现有 CSS 变量保留为唯一真源，Tailwind 通过 glass-* 色板引用；
  * 新组件用 @apply 复用，旧页面无需改动。 */
@@ -1046,7 +1055,7 @@ code {
 }
 
 /* Responsive */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .main-content {
     margin-left: 0;
     padding: 16px;
@@ -1328,7 +1337,7 @@ code {
   display: contents;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .mobile-menu-btn {
     display: flex;
   }
@@ -2713,7 +2722,7 @@ tr.kbd-active {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .sub-tabs {
     width: 100%;
   }

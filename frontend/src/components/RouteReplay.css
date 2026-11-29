@@ -390,7 +390,7 @@
   margin: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .rr-exec-row {
     grid-template-columns: 1fr;
     gap: 2px;

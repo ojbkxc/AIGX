@@ -54,7 +54,7 @@
   margin-left: auto;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .rt-pagebar-policy {
     flex-basis: 100%;
     order: 3;
@@ -215,7 +215,7 @@
   grid-column: 1 / -1;
 }
 
-@media (max-width: 620px) {
+@media (max-width: 640px) {
   .rt-dialog-fields {
     grid-template-columns: 1fr;
   }

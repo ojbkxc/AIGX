@@ -59,7 +59,7 @@
   align-items: end;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .security-filter-row {
     grid-template-columns: 1fr;
   }

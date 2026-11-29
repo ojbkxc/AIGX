@@ -56,7 +56,7 @@
 }
 
 /* 移动端：底部状态行避让内容且缩窄间距；隐藏非核心段避免溢出 */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .statusline {
     left: 0;
     gap: 10px;

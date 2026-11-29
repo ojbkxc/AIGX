@@ -991,7 +991,7 @@
   }
 }
 
-@media (max-width: 620px) {
+@media (max-width: 640px) {
   .rt-config-account .rt-account-avatar {
     display: none;
   }

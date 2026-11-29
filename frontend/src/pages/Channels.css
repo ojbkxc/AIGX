@@ -1219,7 +1219,7 @@ table tbody td input[type="checkbox"] {
    左缘会溢出屏外、被 .card 的 overflow:hidden 裁掉手柄列（drag 手柄不可点）。
    参照 Agent2API 的 Popover（Portal + 视口碰撞）原则：fixed 逃逸祖先裁剪，
    top 由 JS 在打开时注入（--ch-colset-top，见 Channels.tsx）。 */
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   .ch-colset-panel {
     position: fixed;
     top: var(--ch-colset-top, 260px);
@@ -1264,7 +1264,7 @@ table tbody td input[type="checkbox"] {
    固定 max-height:320px 会让 rows+foot 超出视口、foot(tip) 覆盖 rows 内容。
    必须在上面的全局 .ch-colset-rows 之后声明——同特异性下源顺序靠后胜出，
    否则 max-height:320px 会压掉这里的 none。rows 改 flex:1 自适应滚动，foot 始终可见。 */
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   .ch-colset-rows {
     max-height: none;
     flex: 1 1 auto;

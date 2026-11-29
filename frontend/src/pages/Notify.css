@@ -89,7 +89,7 @@
   padding: 8px 0;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .notify-form-grid {
     grid-template-columns: 1fr;
   }

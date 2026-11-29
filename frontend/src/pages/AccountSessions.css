@@ -1921,7 +1921,7 @@ body.as-col-resizing {
   margin-top: 6px;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .as-batch-ops { grid-template-columns: 1fr; }
 }
 

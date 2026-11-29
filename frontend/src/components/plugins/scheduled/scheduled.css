@@ -599,7 +599,7 @@
 }
 
 /* 窄屏：配置弹窗单列，运行记录占满 */
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .tjc-body { grid-template-columns: 1fr; overflow-y: auto; }
   .tjc-col { overflow: visible; }
   .tjc-col-left { border-right: 0; border-bottom: 1px solid var(--border-color); }

@@ -428,7 +428,7 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .rt-exec-rewrite-flow {
     flex-direction: column;
   }

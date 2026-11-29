@@ -583,7 +583,7 @@
 }
 
 /* 响应式设计 */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .metric-row {
     grid-template-columns: repeat(2, 1fr);
     gap: 8px;

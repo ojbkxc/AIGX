@@ -252,7 +252,7 @@
 }
 
 /* 移动端：栅格单列、热力图横滚、榜表横滚 */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .stats-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   }

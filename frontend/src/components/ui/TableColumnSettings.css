@@ -25,7 +25,7 @@
 }
 
 /* 窄屏：fixed 逃逸 .card 的 overflow 裁剪；top 由 JS 注入 --tbl-colset-top */
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   .tbl-colset {
     position: fixed;
     top: var(--tbl-colset-top, 260px);
@@ -66,7 +66,7 @@
   padding: 4px 12px 6px;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   /* 窄屏面板锚定视口底部：max-height 让位于 flex 自适应（源顺序靠后胜出） */
   .tbl-colset-rows {
     max-height: none;

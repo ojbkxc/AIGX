@@ -58,13 +58,13 @@
   cursor: not-allowed;
 }
 
-@media (max-width: 1399px) {
+@media (max-width: 1400px) {
   .purge-stats {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 699px) {
+@media (max-width: 720px) {
   .purge-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
@@ -268,7 +268,7 @@
 }
 
 /* 窄屏（≤768）：词表行纵向堆叠，箭头隐藏（上下两个输入靠 placeholder 辨识） */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   /* 两行布局：原文单独一行（它可能带重复提示），改写+操作组同一行 */
   .purge-rule-row {
     grid-template-columns: minmax(0, 1fr) auto;

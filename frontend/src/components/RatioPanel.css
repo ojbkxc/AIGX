@@ -47,7 +47,7 @@
   line-height: 1.5;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 900px) {
   .ratio-grid {
     grid-template-columns: 1fr;
   }
