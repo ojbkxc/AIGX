@@ -14,6 +14,7 @@ import { readSseBody, splitSseFrames, type SseFrame } from '@/lib/stream';
 import type { ChatStreamCallback, PlaygroundChatRequest } from '@/types';
 
 import { API_BASE, authHeaders } from './client';
+import { handleUnauthorized } from './auth-session';
 
 /** 从错误对象/字符串里取出可读文案（三种形态都捋一遍，取不到给 null） */
 function errorMessage(raw: unknown): string | null {
@@ -171,18 +172,9 @@ export async function testChannelChatStream(
   });
 
   if (res.status === 401) {
-    // 与 request() 对齐：会话失效时清理本地登录态，避免 SSE 通道被 401 后
-    // 页面停留在「已登录但令牌已死」的状态。
-    try {
-      localStorage.removeItem('token');
-      localStorage.removeItem('email');
-      localStorage.removeItem('username');
-      localStorage.removeItem('role');
-      localStorage.removeItem('expires_at');
-    } catch {
-      // ignore
-    }
-    throw new Error('Unauthorized');
+    // 与 request() 对齐：会话失效时清会话并跳登录页。401 处理单点收敛到
+    // auth-session.handleUnauthorized（清 5 键 + 跳转，必抛 Unauthorized）。
+    handleUnauthorized();
   }
 
   if (!res.ok || !res.body) {

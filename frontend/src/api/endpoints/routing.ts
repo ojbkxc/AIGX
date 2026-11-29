@@ -62,7 +62,8 @@ import type {
   VisionCompatView,
   VisionSettingsConfig,
 } from '@/types/routing-workspace';
-import { API_BASE, authHeaders, buildQuery, getToken, request } from '../client';
+import { handleUnauthorized } from '../auth-session';
+import { API_BASE, authHeaders, buildQuery, request } from '../client';
 import { testChannelChatStream } from '../stream';
 
 export const endpoints = {
@@ -365,21 +366,9 @@ export const endpoints = {
       body: JSON.stringify(data),
     });
     if (res.status === 401) {
-      const token = getToken();
-      if (token && !window.location.pathname.startsWith('/login')) {
-        try {
-          localStorage.removeItem('token');
-          localStorage.removeItem('email');
-          localStorage.removeItem('username');
-          localStorage.removeItem('expires_at');
-        } catch {
-          // ignore
-        }
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
-        }
-      }
-      throw new Error('Unauthorized');
+      // 401 处理单点收敛（原内联块缺 role 键，现与 client.ts 完全对齐：
+      // 清 5 键 + 跳登录页，见 handleUnauthorized）。
+      handleUnauthorized();
     }
     const contentType = res.headers.get('Content-Type') || '';
     if (contentType.includes('text/event-stream')) {

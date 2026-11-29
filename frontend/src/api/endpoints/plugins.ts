@@ -28,6 +28,7 @@ import type {
   TotpDisableResult,
   DashboardItem,
 } from '@/types';
+import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, buildQuery, request } from '../client';
 
 export const endpoints = {
@@ -219,7 +220,10 @@ export const endpoints = {
       body: form,
     });
     if (res.status === 401) {
-      throw new Error('登录已过期，请重新登录');
+      // 401 处理单点收敛：清会话 + 跳登录页。原「登录已过期，请重新登录」中文
+      // 文案被跳转后的登录页取代（跳转发生时文案不再展示；已在登录页或无令牌
+      // 时抛 Unauthorized，与全局口径一致，调用方 ChatDebugger 仅兜底显示）。
+      handleUnauthorized();
     }
     const j = (await res.json()) as { success?: boolean; data?: { text?: string }; message?: string; error?: string };
     if (!res.ok || !j.success) {

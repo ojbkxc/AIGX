@@ -23,6 +23,7 @@
 //   GET  /api/assistant/images/files/{id}      → 图片字节（image/*）
 //
 // 助手图片只回附件 id/url，字节不入对话上下文；`id` 是 64 位 hex，随会话删除。
+import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, request } from '../client';
 import { readSseResponse } from '../stream';
 import type { ChatStreamCallback } from '@/types';
@@ -179,16 +180,8 @@ export async function assistantChatStream(
     signal,
   });
   if (res.status === 401) {
-    try {
-      localStorage.removeItem('token');
-      localStorage.removeItem('email');
-      localStorage.removeItem('username');
-      localStorage.removeItem('role');
-      localStorage.removeItem('expires_at');
-    } catch {
-      /* ignore */
-    }
-    throw new Error('Unauthorized');
+    // 401 处理单点收敛：清会话 + 跳登录页（原实现只清键不跳转，现与 request() 对齐）。
+    handleUnauthorized();
   }
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => '');
