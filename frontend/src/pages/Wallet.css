@@ -203,7 +203,8 @@
 }
 
 /* ── 订单表 ── */
-.wallet-colset {
+/* 双类提特异性：与 .as-colset(0,1,0) 平局时靠加载顺序不定，升 (0,2,0) 压过它 */
+.as-colset.wallet-colset {
   position: relative;
   display: inline-block;
 }
