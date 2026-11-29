@@ -20,6 +20,7 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
 import { Columns3 } from 'lucide-react';
 import { setQuotaPerYuan } from '../lib/quotaRate';
+import './Wallet.css';
 
 interface WalletUser {
   email?: string;
@@ -519,23 +520,23 @@ export default function Wallet(): JSX.Element {
       ) : (
         <>
           <Card bodyClassName="">
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16 }}>
+            <div className="wallet-summary-row">
               <div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('当前账户')}</div>
-                <div style={{ fontSize: 18, fontWeight: 600 }}>{me?.email || '—'}</div>
-                {me?.username && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{me.username}</div>}
+                <div className="wallet-label">{t('当前账户')}</div>
+                <div className="wallet-value-18">{me?.email || '—'}</div>
+                {me?.username && <div className="wallet-sub">{me.username}</div>}
               </div>
               <div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('账户余额')}</div>
-                <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--accent-color)' }}>
+                <div className="wallet-label">{t('账户余额')}</div>
+                <div className="wallet-value-22 wallet-accent">
                   {fmtYuan(yuanOf(remaining))}
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{fmtQuotaUnit(remaining)}</div>
+                <div className="wallet-sub">{fmtQuotaUnit(remaining)}</div>
               </div>
               <div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('兑换倍率')}</div>
-                <div style={{ fontSize: 16, fontWeight: 600 }}>{t('1 元 =')} {rate()} {t('额度')}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('可在「系统设置 → 计费 → 易支付配置」调整')}</div>
+                <div className="wallet-label">{t('兑换倍率')}</div>
+                <div className="wallet-value-16">{t('1 元 =')} {rate()} {t('额度')}</div>
+                <div className="wallet-sub">{t('可在「系统设置 → 计费 → 易支付配置」调整')}</div>
               </div>
             </div>
           </Card>
@@ -557,14 +558,7 @@ export default function Wallet(): JSX.Element {
                     <span className="wallet-amount-quota">
                       {fmtQuotaUnit(quotaFor(v))}
                       {discountFor(v) < 1 && (
-                        <em
-                          style={{
-                            marginLeft: 4,
-                            fontStyle: 'normal',
-                            color: 'var(--text-muted)',
-                            textDecoration: 'line-through',
-                          }}
-                        >
+                        <em className="wallet-amount-strike">
                           {fmtYuan(v)}
                         </em>
                       )}
@@ -573,7 +567,7 @@ export default function Wallet(): JSX.Element {
                 );
               })}
             </div>
-            <form onSubmit={(e: FormEvent) => { e.preventDefault(); void handleTopup(); }} style={{ display: 'grid', gap: 16, maxWidth: 480, marginTop: 14 }}>
+            <form onSubmit={(e: FormEvent) => { e.preventDefault(); void handleTopup(); }} className="wallet-topup-form">
               {topupError && <div className="error-message">{topupError}</div>}
               <Input
                 label={t('充值金额（元）')}
@@ -586,7 +580,7 @@ export default function Wallet(): JSX.Element {
               />
               {/* 支付方式按钮网格（new-api 式） */}
               <div>
-                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>{t('支付方式')}</div>
+                <div className="wallet-field-label">{t('支付方式')}</div>
                 <div className="wallet-method-grid">
                   {methods.map((m) => (
                     <button
@@ -609,15 +603,15 @@ export default function Wallet(): JSX.Element {
                 <span>{t('到账额度')}</span>
                 <span className="wallet-pay-quota">
                   {fmtQuotaUnit(quotaFor(Number(amount) || 0))}
-                  <span style={{ marginLeft: 6, fontWeight: 400, color: 'var(--text-muted)' }}>
+                  <span className="wallet-unit-inline">
                     ≈{fmtYuan(yuanOf(quotaFor(Number(amount) || 0)))}
                   </span>
                 </span>
               </div>
               {epay.topup_link && (
-                <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>
+                <p className="wallet-note">
                   {t('其他充值方式')}：
-                  <a href={epay.topup_link} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-color)' }}>
+                  <a href={epay.topup_link} target="_blank" rel="noreferrer" className="wallet-link">
                     {epay.topup_link}
                   </a>
                 </p>
@@ -635,28 +629,28 @@ export default function Wallet(): JSX.Element {
       {/* 每日签到卡片（对齐 new-api CheckinCard；未启用时不渲染） */}
       {checkin?.enabled && (
         <Card title={t('每日签到')} bodyClassName="">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, alignItems: 'center' }}>
+          <div className="wallet-metrics-row">
             <div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('今日状态')}</div>
-              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>
+              <div className="wallet-label">{t('今日状态')}</div>
+              <div className="wallet-value-15 wallet-mt4">
                 {checkin.checked_today ? t('已签到') : t('未签到')}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('奖励区间')}</div>
-              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>
+              <div className="wallet-label">{t('奖励区间')}</div>
+              <div className="wallet-value-15 wallet-mt4">
                 {fmtQuotaBoth(checkin.min_quota ?? 0)} ~ {fmtQuotaBoth(checkin.max_quota ?? 0)}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('本月签到')}</div>
-              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{checkin.count ?? 0} {t('天')}</div>
+              <div className="wallet-label">{t('本月签到')}</div>
+              <div className="wallet-value-15 wallet-mt4">{checkin.count ?? 0} {t('天')}</div>
             </div>
             <div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('本月累计奖励')}</div>
-              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4, color: 'var(--accent-color)' }}>
+              <div className="wallet-label">{t('本月累计奖励')}</div>
+              <div className="wallet-value-15 wallet-mt4 wallet-accent">
                 {fmtYuan(yuanOf(checkin.month_total ?? 0))}
-                <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-muted)', marginLeft: 6 }}>
+                <span className="wallet-unit-sub">
                   {fmtQuotaUnit(checkin.month_total ?? 0)}
                 </span>
               </div>
@@ -671,39 +665,39 @@ export default function Wallet(): JSX.Element {
       {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
       {subPlans.length > 0 && (
         <Card title={t('订阅套餐')} bodyClassName="">
-          <div className="plans-grid" style={{ marginBottom: mySubs.length ? 16 : 0 }}>
+          <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
             {subPlans.map((p) => (
-              <div key={p.id} className="plan-card" style={{ border: '1px solid var(--border-color, #e5e7eb)', borderRadius: 12, padding: 14, background: 'var(--bg-color, #f7f8fa)' }}>
-                <div className="plan-card-head" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                  <strong style={{ fontSize: 14 }}>{p.name}</strong>
-                  <span style={{ fontWeight: 700, color: 'var(--accent-color)' }}>¥{Number(p.price || 0).toFixed(2)}</span>
+              <div key={p.id} className="plan-card wallet-plan-card">
+                <div className="plan-card-head wallet-plan-card-head">
+                  <strong className="wallet-plan-name">{p.name}</strong>
+                  <span className="wallet-plan-price">¥{Number(p.price || 0).toFixed(2)}</span>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12.5, marginBottom: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>{t('时长')}</span>
+                <div className="wallet-plan-body">
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('时长')}</span>
                     <span>{fmtSubDuration(p)}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>{t('订阅配额')}</span>
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
                     <span>{p.total_amount ? fmtQuotaBoth(p.total_amount) : t('不限')}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>{t('周期重置')}</span>
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('周期重置')}</span>
                     <span>{fmtResetPeriod(p.quota_reset_period)}</span>
                   </div>
                   {p.upgrade_group && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: 'var(--text-muted)' }}>{t('专属分组')}</span>
+                    <div className="wallet-plan-meta">
+                      <span className="wallet-plan-meta-label">{t('专属分组')}</span>
                       <span>{p.upgrade_group}</span>
                     </div>
                   )}
                 </div>
                 {p.description && (
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 10px', lineHeight: 1.5 }}>{p.description}</p>
+                  <p className="wallet-plan-desc">{p.description}</p>
                 )}
                 <Button
                   size="sm"
-                  style={{ width: '100%' }}
+                  className="wallet-plan-buy"
                   disabled={buyingSubId === p.id || p.allow_balance_pay === false}
                   onClick={() => handleBuySubscription(p)}
                 >
@@ -756,35 +750,35 @@ export default function Wallet(): JSX.Element {
 
       {/* 邀请返利卡片（对齐 new-api AffiliateRewardsCard） */}
       <Card title={t('邀请返利')} bodyClassName="">
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>{t('邀请返利规则')}</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, alignItems: 'center' }}>
+        <div className="wallet-invite-rule">{t('邀请返利规则')}</div>
+        <div className="wallet-metrics-row">
           <div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('我的邀请码')}</div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-              <code className="key-value" style={{ fontSize: 16, letterSpacing: 1 }}>{affCode || '—'}</code>
+            <div className="wallet-label">{t('我的邀请码')}</div>
+            <div className="wallet-invite-code-row">
+              <code className="key-value wallet-invite-code">{affCode || '—'}</code>
               <Button variant="outline" size="sm" onClick={copyInviteLink} disabled={!affCode}>
                 {t('复制邀请链接')}
               </Button>
             </div>
           </div>
           <div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('已邀请人数')}</div>
-            <div style={{ fontSize: 18, fontWeight: 600, marginTop: 4 }}>{me?.aff_count ?? 0}</div>
+            <div className="wallet-label">{t('已邀请人数')}</div>
+            <div className="wallet-value-18 wallet-mt4">{me?.aff_count ?? 0}</div>
           </div>
           <div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('待领取奖励')}</div>
-            <div style={{ fontSize: 18, fontWeight: 600, marginTop: 4, color: 'var(--accent-color)' }}>
+            <div className="wallet-label">{t('待领取奖励')}</div>
+            <div className="wallet-value-18 wallet-mt4 wallet-accent">
               {fmtYuan(yuanOf(me?.aff_quota ?? 0))}
-              <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-muted)', marginLeft: 6 }}>
+              <span className="wallet-unit-sub">
                 {fmtQuotaUnit(me?.aff_quota ?? 0)}
               </span>
             </div>
           </div>
           <div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('累计邀请获得')}</div>
-            <div style={{ fontSize: 18, fontWeight: 600, marginTop: 4 }}>
+            <div className="wallet-label">{t('累计邀请获得')}</div>
+            <div className="wallet-value-18 wallet-mt4">
               {fmtYuan(yuanOf(me?.aff_history_quota ?? 0))}
-              <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-muted)', marginLeft: 6 }}>
+              <span className="wallet-unit-sub">
                 {fmtQuotaUnit(me?.aff_history_quota ?? 0)}
               </span>
             </div>
@@ -809,7 +803,7 @@ export default function Wallet(): JSX.Element {
             confirmText: t('确认兑换'),
             onConfirm: () => handleRedeem(),
           });
-        }} style={{ display: 'grid', gap: 16, maxWidth: 480 }}>
+        }} className="wallet-form-stack">
           {redeemError && <div className="error-message">{redeemError}</div>}
           <Input
             label={t('兑换码')}
@@ -817,7 +811,7 @@ export default function Wallet(): JSX.Element {
             onChange={(e) => setRedeemCode(e.target.value)}
             placeholder={t('输入兑换码直接充值配额')}
             hint={t('输入管理员发放的兑换码，即可将对应额度充入账户。')}
-            style={{ fontFamily: 'monospace', letterSpacing: 1 }}
+            className="wallet-redeem-input"
           />
           <Button type="submit" disabled={redeeming}>
             {redeeming ? t('兑换中...') : t('立即兑换')}
@@ -830,7 +824,7 @@ export default function Wallet(): JSX.Element {
       <Card
         title={`${t('我的订单')} (${orders.length})`}
         actions={
-          <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
+          <div className="as-colset wallet-colset" ref={colPanelRef}>
             <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
               <button
                 type="button"
@@ -888,7 +882,7 @@ export default function Wallet(): JSX.Element {
                 {orders.map((o) => (
                   <tr key={o.trade_no}>
                     {orderKeySet.has('trade_no') && (
-                    <td><code className="key-value" style={{ maxWidth: 240 }}>{o.trade_no}</code></td>
+                    <td><code className="key-value wallet-order-code">{o.trade_no}</code></td>
                     )}
                     {orderKeySet.has('amount') && (
                     <td>{o.amount != null ? fmtYuan(Number(o.amount)) : '—'}</td>
