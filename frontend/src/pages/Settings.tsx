@@ -37,7 +37,6 @@ import ModelMetadataPanel from '../components/ModelMetadataPanel';
 import SystemInfoPanel from '../components/SystemInfoPanel';
 import DataManagement from '../components/DataManagement';
 import CloudSyncPanel from '../components/CloudSyncPanel';
-import SidebarLayoutPanel from '../components/SidebarLayoutPanel';
 import ImageCompressPanel from '../components/ImageCompressPanel';
 import OAuthConfigPanel from '../components/OAuthConfigPanel';
 import SettingsOverview from '../components/SettingsOverview';
@@ -775,9 +774,6 @@ export default function Settings() {
               </div>
             </div>
           </div>
-
-          {/* 侧边栏菜单：逐项显隐 / 拖拽排序 / 分组重命名 / 自定义分组（落库 + 跨端同步） */}
-          <SidebarLayoutPanel />
         </>
       )}
 
