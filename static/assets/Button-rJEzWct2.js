@@ -1,0 +1,5 @@
+<<<<<<<< HEAD:static/assets/Button-DI2ODVk0.js
+import{j as p}from"./vendor-react-CSYvmxEK.js";import{a5 as u}from"./index-uRl7rE2K.js";const t={primary:"btn btn-primary",outline:"btn btn-outline",secondary:"btn btn-secondary",danger:"btn btn-danger"};function d({children:n,variant:r="primary",size:a,className:o,style:s,type:m="button",onClick:b,disabled:i,...e}){return p.jsx("button",{type:m,className:u(t[r]||t.primary,a==="sm"&&"btn-sm",o),style:s,onClick:b,disabled:i,...e,children:n})}export{d as B};
+========
+import{j as p}from"./vendor-react-CbJT2HCA.js";import{a6 as u}from"./index-3tTHR-mD.js";const t={primary:"btn btn-primary",outline:"btn btn-outline",secondary:"btn btn-secondary",danger:"btn btn-danger"};function d({children:n,variant:r="primary",size:a,className:o,style:s,type:m="button",onClick:b,disabled:i,...e}){return p.jsx("button",{type:m,className:u(t[r]||t.primary,a==="sm"&&"btn-sm",o),style:s,onClick:b,disabled:i,...e,children:n})}export{d as B};
+>>>>>>>> 002c07fe (chore(static): 重建前端产物（团队审计前端 + 最新 phase3 基座）):static/assets/Button-rJEzWct2.js
