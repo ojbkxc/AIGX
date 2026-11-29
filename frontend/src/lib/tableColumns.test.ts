@@ -9,6 +9,7 @@ import {
   type TableColumnDef,
   type TableColumnState,
 } from './tableColumns';
+import { tableColcfgKey } from './storage-keys';
 
 const DEFS: TableColumnDef[] = [
   { key: 'check', label: '选择', align: 'center', width: 34, locked: true },
@@ -17,7 +18,8 @@ const DEFS: TableColumnDef[] = [
   { key: 'act', label: '操作', width: 120, locked: true },
 ];
 
-const KEY = 'test-table-columns';
+// 测试键走通配 builder（形参是 StorageKey，裸字面量过不了编译）
+const KEY = tableColcfgKey('e2e');
 
 /** 内存版存储（不碰真 localStorage） */
 function memStore(initial: Record<string, string> = {}) {

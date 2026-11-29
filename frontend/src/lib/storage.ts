@@ -13,6 +13,9 @@
  */
 import { type StorageKey } from './storage-keys';
 
+/** 键类型从本模块转出：调用方读/写键与传键类型常同处一处，省一次 import */
+export type { StorageKey } from './storage-keys';
+
 /** 存储面：local = 跨会话持久；session = 同标签页生命周期 */
 export type StorageArea = 'local' | 'session';
 

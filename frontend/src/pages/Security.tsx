@@ -12,14 +12,15 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import { Tooltip } from '../components/ui';
 import { Columns3 } from 'lucide-react';
 
-const LS_PSZ = 'aigx-tbl-pagesize.security';
-const LS_TCOLS = 'aigx-tbl-cols.security';
+const LS_PSZ = tablePageSizeKey('security');
+const LS_TCOLS = tableColcfgKey('security');
 /** 安全事件列声明（时间/详情锁定） */
 const SEC_COL_DEFS: TableColumnDef[] = [
   { key: 'time', label: '时间', width: 170, locked: true },

@@ -10,22 +10,21 @@
  *    `start` / `end`），不自创第二套。
  *
  * 2) **筛选记忆**：`src/pages/Logs.tsx` 目前**不从 URL 读筛选**，它启动时从
- *    localStorage 键 `aigx-logs-filters` 恢复（filterMemory）。只带 `?client=` 的话
- *    页面能打开、筛选不生效 —— 那是个看着像功能、实际什么都不做的链接。所以跳转前
- *    把同一份筛选写进那个记忆键：参数名与 Logs 的 `Filters` 类型逐键一致，跳过去
- *    就是「已按该客户端筛过」的列表。
+ *    localStorage 键 `aigx-logs-filters`（注册表 FILTERS.LOGS）恢复（filterMemory）。
+ *    只带 `?client=` 的话页面能打开、筛选不生效 —— 那是个看着像功能、实际什么都不
+ *    做的链接。所以跳转前把同一份筛选写进那个记忆键：参数名与 Logs 的 `Filters`
+ *    类型逐键一致，跳过去就是「已按该客户端筛过」的列表。
  *
  * 记忆是「合并写回」，只写 client 会留下上次的 keyword/status 继续收窄结果；这里
  * 显式把其余维度清空，等价于「按这一个维度重来」。
  *
- * 键名与 `LS_LOGS_FILTERS`（Logs.tsx）同值：那边是页面私有常量、不可导出，改动
- * 它必须同步改这里（两处都在 `aigx-logs-filters` 字面量上）。
+ * 键名取自 storage-keys 的 FILTERS.LOGS（与 Logs.tsx 的 LS_LOGS_FILTERS 同源，
+ * 改键改名只动注册表一处）。
  */
 import { setFilter } from '../../lib/filterMemory';
 import { dayKey } from '../../lib/format';
+import { FILTERS } from '../../lib/storage-keys';
 import type { ReportWindow } from '../../api';
-
-const LOGS_FILTER_KEY = 'aigx-logs-filters';
 
 export interface LogsDrilldown {
   client?: string;
@@ -66,7 +65,7 @@ export function logsDrilldownPath(q: LogsDrilldown): string {
  * 起日 00:00 / 止日 23:59，range 置 custom 与之配套（否则 Logs 会按档位重算起止）。
  */
 export function primeLogsFilters(q: LogsDrilldown): void {
-  setFilter(LOGS_FILTER_KEY, {
+  setFilter(FILTERS.LOGS, {
     user: '',
     model: q.model ?? '',
     channel: q.channel ?? '',

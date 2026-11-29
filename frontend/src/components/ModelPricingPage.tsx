@@ -53,8 +53,9 @@ import {
   type OfficialPrice,
 } from '../lib/officialPricing';
 import './ModelPricingPage.css';
+import { tablePageSizeKey } from '../lib/storage-keys';
 
-const LS_PSZ = 'aigx-tbl-pagesize.model-pricing';
+const LS_PSZ = tablePageSizeKey('model-pricing');
 
 /** 页面视图行（单位：每 1K token，与后端同口径；展示时再换算）。 */
 interface PriceRow {

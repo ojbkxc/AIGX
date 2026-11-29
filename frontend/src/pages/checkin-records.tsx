@@ -36,6 +36,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import type { CheckinCenterData, CheckinRecord } from '../types';
 import {
   RECORD_KIND_LABEL,
@@ -44,7 +45,7 @@ import {
   RECORD_SOURCE_LABEL,
 } from './checkin-shared';
 
-const LS_TCOLS = 'aigx-tbl-cols.checkin-records';
+const LS_TCOLS = tableColcfgKey('checkin-records');
 
 /** 列声明：前六列与 A2A 逐列一致，最后两列是 AIGX 契约扩展（默认收起） */
 const CK_REC_COL_DEFS: TableColumnDef[] = [
@@ -190,7 +191,7 @@ export default function CheckinRecordsView({
   const colKeys = useMemo(() => new Set(appliedCols.map((column) => column.key)), [appliedCols]);
 
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
-    key: 'aigx-tbl-pagesize.checkin',
+    key: tablePageSizeKey('checkin'),
     sizes: SERVER_PAGE_SIZES,
     fallback: 50,
     resetDeps: [range, provider, kind, outcome, start, end, keywordApplied],

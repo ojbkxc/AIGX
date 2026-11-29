@@ -16,7 +16,12 @@
  *
  * 性能：读走 lazy init（组件内 useState 初始化器调用一次），写只在用户动作时
  * 发生；本模块不做任何 render 内 JSON.parse。
+ *
+ * 存储键一律取自 storage-keys（通配族用 tableColcfgKey 产出），默认读写走
+ * lib/storage 的类型安全封装（存储不可用静默，与本模块口径一致）；注入的
+ * getItem/setItem/removeItem 仅供测试。
  */
+import { type StorageKey, getString, remove, setString } from './storage';
 
 /** 列对齐三档 */
 export type TableColumnAlign = 'left' | 'center' | 'right';
@@ -144,19 +149,15 @@ function migrateV1(raw: unknown, defs: TableColumnDef[]): TableColumnState | nul
  * 逐字段脏值校验，整体形态存坏（非对象/键集合对不上）退回全默认。
  */
 export function readTableColumns(
-  storageKey: string,
+  storageKey: StorageKey,
   defs: TableColumnDef[],
-  /** localStorage 读取器（注入以便测试；生产用默认实现） */
-  getItem: (key: string) => string | null = (k) => {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
+  /** localStorage 读取器（注入以便测试；生产默认走 storage 封装） */
+  getItem: (key: string) => string | null = () => getString(storageKey),
 ): TableColumnState {
   const full = defaultTableColumns(defs);
-  let raw: string | null = null;
+  // 注入的读取器不保证不抛（生产 getString 有 safeGet，测试可以塞会抛的实现）：
+  // 抛错视同无存盘，静默退回全默认——列设置读不出来不能让整张表渲染不了。
+  let raw: string | null;
   try {
     raw = getItem(storageKey);
   } catch {
@@ -185,15 +186,9 @@ export function readTableColumns(
 
 /** 写列设置（全量覆盖；存储不可用静默——只影响下次打开） */
 export function writeTableColumns(
-  storageKey: string,
+  storageKey: StorageKey,
   state: TableColumnState,
-  setItem: (key: string, value: string) => void = (k, v) => {
-    try {
-      localStorage.setItem(k, v);
-    } catch {
-      // 隐私模式等存储不可用：静默
-    }
-  },
+  setItem: (key: string, value: string) => void = () => setString(storageKey, JSON.stringify(state)),
 ): void {
   try {
     setItem(storageKey, JSON.stringify(state));
@@ -204,20 +199,14 @@ export function writeTableColumns(
 
 /** 清掉列设置记忆（恢复默认 = 删键 + 返回全默认状态） */
 export function resetTableColumns(
-  storageKey: string,
+  storageKey: StorageKey,
   defs: TableColumnDef[],
-  removeItem: (key: string) => void = (k) => {
-    try {
-      localStorage.removeItem(k);
-    } catch {
-      // 静默
-    }
-  },
+  removeItem: (key: string) => void = () => remove(storageKey),
 ): TableColumnState {
   try {
     removeItem(storageKey);
   } catch {
-    // 静默
+    // 注入实现或底层存储抛错：静默（删除只影响下次打开）
   }
   return defaultTableColumns(defs);
 }

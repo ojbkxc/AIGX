@@ -24,6 +24,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { Tooltip } from '../components/ui';
 import './NetworkLayer.css';
@@ -55,7 +56,7 @@ const STRATEGY_OPTIONS = [
   { value: 'least-loaded', labelKey: '最空闲优先' },
 ];
 
-const LS_TCOLS = 'aigx-tbl-cols.networklayer';
+const LS_TCOLS = tableColcfgKey('networklayer');
 /** 诊断面板表列声明（两张表共用一份：账号表 / 渠道诊断表列并集，per-table 过滤渲染） */
 const NL_COL_DEFS: TableColumnDef[] = [
   { key: 'name', label: '名称', width: 180 },

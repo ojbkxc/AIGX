@@ -13,6 +13,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
@@ -63,8 +64,8 @@ const EMPTY_FORM: UserFormState = {
 };
 
 // 公共键与列声明（模块级；[LS] 行操作菜单注释位置原属组件内）
-const LS_PSZ = 'aigx-tbl-pagesize.users';
-const LS_TCOLS = 'aigx-tbl-cols.users';
+const LS_PSZ = tablePageSizeKey('users');
+const LS_TCOLS = tableColcfgKey('users');
 /** 用户表列声明（email/操作锁定；配额三列右对齐） */
 const USER_COL_DEFS: TableColumnDef[] = [
   { key: 'email', label: '邮箱', width: 220, locked: true },

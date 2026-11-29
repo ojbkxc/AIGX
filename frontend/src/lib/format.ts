@@ -1,4 +1,6 @@
 import { getQuotaPerYuan } from './quotaRate';
+import { DASHBOARD } from './storage-keys';
+import { getJSON, getString, setJSON, setString } from './storage';
 
 // 仪表盘统一读数出口（Agent2API units.js / report-charts.ts 的 A2A 口径移植）。
 //
@@ -238,24 +240,13 @@ export type CustomRange = { start: string; end: string };
 
 export const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-const RANGE_KEY = 'aigx-dashboard-range';
-const CUSTOM_RANGE_KEY = 'aigx-dashboard-custom-range';
-
 export function readRange(saved: string, allowed: readonly string[]): string {
-  try {
-    const v = localStorage.getItem(RANGE_KEY);
-    return v !== null && allowed.includes(v) ? v : saved;
-  } catch {
-    return saved;
-  }
+  const v = getString(DASHBOARD.RANGE);
+  return v !== null && allowed.includes(v) ? v : saved;
 }
 
 export function saveRange(value: string): void {
-  try {
-    localStorage.setItem(RANGE_KEY, value);
-  } catch {
-    /* 存储不可用只影响下次打开 */
-  }
+  setString(DASHBOARD.RANGE, value);
 }
 
 function defaultCustomRange(): CustomRange {
@@ -268,28 +259,17 @@ function defaultCustomRange(): CustomRange {
 
 /** 只认「两个都是 YYYY-MM-DD 且 start ≤ end」；其余回落默认（含今天近 7 天） */
 export function readCustomRange(): CustomRange {
-  try {
-    const raw = localStorage.getItem(CUSTOM_RANGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<CustomRange> | null;
-      const start = typeof parsed?.start === 'string' ? parsed.start : '';
-      const end = typeof parsed?.end === 'string' ? parsed.end : '';
-      if (DAY_KEY_RE.test(start) && DAY_KEY_RE.test(end) && start <= end) {
-        return { start, end };
-      }
-    }
-  } catch {
-    /* 存坏就用默认 */
+  const parsed = getJSON<Partial<CustomRange> | null>(DASHBOARD.CUSTOM_RANGE, null);
+  const start = typeof parsed?.start === 'string' ? parsed.start : '';
+  const end = typeof parsed?.end === 'string' ? parsed.end : '';
+  if (DAY_KEY_RE.test(start) && DAY_KEY_RE.test(end) && start <= end) {
+    return { start, end };
   }
   return defaultCustomRange();
 }
 
 export function saveCustomRange(range: CustomRange): void {
-  try {
-    localStorage.setItem(CUSTOM_RANGE_KEY, JSON.stringify(range));
-  } catch {
-    /* 忽略 */
-  }
+  setJSON(DASHBOARD.CUSTOM_RANGE, range);
 }
 
 // ── CSV 导出（报表区共用） ────────────────────────────────────────

@@ -13,6 +13,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
@@ -37,7 +38,7 @@ interface IpFilterResponse {
 // 参照 Groups.jsx / Keys.jsx 的 CRUD 界面模式。
 // 规则支持单 IP 或 CIDR 表示法（如 192.168.0.0/24）。
 
-const LS_TCOLS = 'aigx-tbl-cols.ip';
+const LS_TCOLS = tableColcfgKey('ip');
 /** 列声明 */
 const IP_COL_DEFS: TableColumnDef[] = [
   { key: 'cidr', label: 'IP / CIDR', width: 220, locked: true },

@@ -14,6 +14,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
@@ -98,7 +99,7 @@ interface WalletOrder {
   create_time?: number;
 }
 
-const LS_TCOLS = 'aigx-tbl-cols.wallet-orders';
+const LS_TCOLS = tableColcfgKey('wallet-orders');
 /** 订单表列声明（订单号/操作语义锁定——订单无操作列，单号即主键） */
 const WALLET_ORDER_COL_DEFS: TableColumnDef[] = [
   { key: 'trade_no', label: '订单号', width: 240, locked: true },

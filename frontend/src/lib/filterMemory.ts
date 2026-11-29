@@ -10,18 +10,23 @@
  * 下拉的 value）仍归各页——控件形态不同，收上来只会多出一堆配置项。
  *
  * 对齐 Agent2API desktop-tauri/ui/filter-memory.js（load / save 同一口径）。
+ *
+ * 键一律取自 storage-keys 的 FILTERS（编译期强制入册），存储读写走 lib/storage
+ * 的类型安全封装（存储不可用静默，与本模块口径一致）；本模块保留自己的形态
+ * 收窄校验（storage 封装不做形态校验，那是本模块的职责）。
  */
+import { type StorageKey, getString, remove, setString } from './storage';
 
 /**
  * 读一份筛选条件。按 defaults 的键收窄：非字符串的值（存坏 / 手改坏）一律
  * 落回该键的默认值——记忆是锦上添花，不能让首屏拿到半份数据或抛错。
  * 不给 defaults 时返回存盘原值（不存在 / 存坏返回 null）。
  */
-export function getFilter<T extends object>(key: string, defaults: T): T;
-export function getFilter<T>(key: string): T | null;
-export function getFilter<T extends object>(key: string, defaults?: T): T | null {
+export function getFilter<T extends object>(key: StorageKey, defaults: T): T;
+export function getFilter<T>(key: StorageKey): T | null;
+export function getFilter<T extends object>(key: StorageKey, defaults?: T): T | null {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = getString(key);
     if (!raw) return defaults !== undefined ? { ...defaults } : null;
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -42,28 +47,24 @@ export function getFilter<T extends object>(key: string, defaults?: T): T | null
 }
 
 /** 合并写回：patch 里的键覆盖存量，其余维度保留（各页通常一次只改一个维度） */
-export function setFilter(key: string, patch: object): void {
+export function setFilter(key: StorageKey, patch: object): void {
   try {
     let current: Record<string, unknown> = {};
     try {
-      const parsed: unknown = JSON.parse(localStorage.getItem(key) || '{}');
+      const parsed: unknown = JSON.parse(getString(key) || '{}');
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         current = parsed as Record<string, unknown>;
       }
     } catch {
       // 存量存坏：忽略，以 patch 为准
     }
-    localStorage.setItem(key, JSON.stringify({ ...current, ...patch }));
+    setString(key, JSON.stringify({ ...current, ...patch }));
   } catch {
     // 存储不可用只影响下次打开，本次会话照常
   }
 }
 
 /** 清空一份筛选条件的记忆（遗忘该页的筛选状态） */
-export function clearFilter(key: string): void {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // 存储不可用时静默
-  }
+export function clearFilter(key: StorageKey): void {
+  remove(key);
 }

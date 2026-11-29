@@ -3,6 +3,7 @@ import { render, fireEvent } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import i18n from 'i18next';
 import TopClients from './TopClients';
+import { FILTERS } from '../../lib/storage-keys';
 import '../../i18n';
 import type { TopClient } from '../../hooks/useDashboard';
 
@@ -67,7 +68,7 @@ describe('TopClients — 排序与下钻（A2A source-stats）', () => {
     expect(loc).toContain('start=2026-11-01');
     expect(loc).toContain('end=2026-11-07');
     // 只带 URL 参数不够：Logs 启动时从筛选记忆恢复，这里必须也写了
-    const saved = JSON.parse(localStorage.getItem('aigx-logs-filters') || '{}');
+    const saved = JSON.parse(localStorage.getItem(FILTERS.LOGS) || '{}');
     expect(saved.client).toBe('Claude Code');
     expect(saved.range).toBe('custom');
   });

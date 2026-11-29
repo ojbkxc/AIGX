@@ -23,6 +23,8 @@ import {
   type PresetProvider,
 } from '../lib/channelPresets';
 import { getFilter, setFilter } from '../lib/filterMemory';
+import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
+import { getJSON, getString, remove } from '../lib/storage';
 import {
   readTableColumns,
   resetTableColumns,
@@ -236,29 +238,18 @@ function formatBalance(value: number, unit?: string): string {
 
 // ── 列表交互（对齐 ModelManage：分段筛选/排序、列显隐、客户端分页，全部落盘）──
 
-/** localStorage 键 */
-const LS_FILTERS = 'aigx-ch-filters';
-const LS_COLS = 'aigx-ch-cols'; // 旧显隐表（公共层 v1 迁移源）
-const LS_COLCFG = 'aigx-ch-colcfg'; // 旧数组配置（顺序+对齐；v1 形态喂公共层）
-const LS_COLW = 'aigx-ch-colw'; // 旧列宽覆盖（init 时一次性并进 v2 后删键）
-const LS_PAGE_SIZE = 'aigx-ch-pagesize'; // 旧每页条数（usePageSize legacy 搬迁）
+/** localStorage 键（Phase 2：一律取自 storage-keys 注册表，通配键用 builder 产出） */
+const LS_FILTERS = FILTERS.CHANNELS;
+const LS_COLS = TABLE_COLUMNS.LEGACY.CH_COLS; // 旧显隐表（公共层 v1 迁移源）
+const LS_COLCFG = TABLE_COLUMNS.LEGACY.CH_COLCFG; // 旧数组配置（顺序+对齐；v1 形态喂公共层）
+const LS_COLW = TABLE_COLUMNS.LEGACY.CH_COLW; // 旧列宽覆盖（init 时一次性并进 v2 后删键）
+const LS_PAGE_SIZE = TABLE_COLUMNS.LEGACY.CH_PAGE_SIZE; // 旧每页条数（usePageSize legacy 搬迁）
 /** 公共列设置键（tableColumns v2） */
-const LS_TCOLS = 'aigx-tbl-cols.channels';
+const LS_TCOLS = tableColcfgKey('channels');
 /** 公共每页条数键（usePageSize；旧 aigx-ch-pagesize 搬迁源） */
-const LS_PSZ = 'aigx-tbl-pagesize.channels';
+const LS_PSZ = tablePageSizeKey('channels');
 
 const PAGE_SIZES = [20, 50, 100];
-
-function readLs<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as object) } as T;
-  } catch {
-    return fallback;
-  }
-}
-// writeLs 已随列设置迁移公共层（writeTableColumns）；readLs 仍被旧筛选读取用
 
 type ChStateFilter = 'all' | 'on' | 'off';
 type ChTypeFilter = 'all' | 'cloudflare' | 'openai_compatible' | 'anthropic' | 'gemini' | 'zai' | 'plugin';
@@ -363,17 +354,6 @@ const CH_COL_DEFS: TableColumnDef[] = CH_COL_ORDER.map((key) => ({
   align: CH_COL_DEFAULT_ALIGN[key],
   width: CH_COL_DEFAULT_W[key],
 }));
-
-/** 读原始 JSON（数组形态不能用 readLs：它会把数组摊成对象） */
-function readLsRaw<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
 
 /** 行渲染窗口上限：单页行数超过此值只渲染前 N 行（表格容器已有界滚动 + sticky 表头）。
  *  当前 PAGE_SIZES 最大 100，正常路径不会触发；此为上限防护，防未来放开 'all' 档。 */
@@ -937,12 +917,12 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [pluginProviders, setPluginProviders] = useState<Array<{ id: string; label: string }>>([]);
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：ch-colcfg（数组：顺序+对齐）与 ch-cols（显隐表）合成 v1 形态
-  // 喂公共层；ch-colw 列宽覆盖并进 v2；搬完删旧键。
+  // 喂公共层；ch-colw 列宽覆盖并进 v2；搬完删旧键。存储读写走 storage 封装。
   const [colState, setColState] = useState<TableColumnState>(() => {
     let migrated = readTableColumns(LS_TCOLS, CH_COL_DEFS);
-    if (localStorage.getItem(LS_TCOLS) === null) {
-      const legacyCfg = readLsRaw<Array<{ key?: unknown; visible?: unknown; align?: unknown }>>(LS_COLCFG);
-      const legacyCols = readLsRaw<Partial<Record<ChColKey, boolean>>>(LS_COLS);
+    if (getString(LS_TCOLS) === null) {
+      const legacyCfg = getJSON<Array<{ key?: unknown; visible?: unknown; align?: unknown }>>(LS_COLCFG, null);
+      const legacyCols = getJSON<Partial<Record<ChColKey, boolean>>>(LS_COLS, null);
       if (legacyCfg || legacyCols) {
         const byKey = new Map<string, { visible?: boolean; align?: unknown }>();
         if (Array.isArray(legacyCfg)) {
@@ -973,7 +953,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         } catch { /* 迁移失败退默认，不炸表 */ }
       }
     }
-    const legacyW = readLs<Record<string, number>>(LS_COLW, {});
+    const legacyW = getJSON<Record<string, number>>(LS_COLW, {});
     if (Object.keys(legacyW).length === 0) return migrated;
     const merged: TableColumnState = {
       ...migrated,
@@ -982,11 +962,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       ),
     };
     writeTableColumns(LS_TCOLS, merged);
-    try {
-      localStorage.removeItem(LS_COLCFG);
-      localStorage.removeItem(LS_COLS);
-      localStorage.removeItem(LS_COLW);
-    } catch { /* 静默 */ }
+    remove(LS_COLCFG);
+    remove(LS_COLS);
+    remove(LS_COLW);
     return merged;
   });
   const [colPanelOpen, setColPanelOpen] = useState(false);

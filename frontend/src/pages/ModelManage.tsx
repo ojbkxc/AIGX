@@ -36,6 +36,8 @@ import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
 import { formatPerMillion } from '../lib/pricingUnits';
 import { getFilter, setFilter } from '../lib/filterMemory';
+import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
+import { getJSON, getString, remove } from '../lib/storage';
 import {
   applyTableColumns,
   readTableColumns,
@@ -58,17 +60,17 @@ const DEFAULT_PAGE_SIZE = 50;
 /** 聚合视图每组默认展示行数，其余折叠（Agent2API GROUP_LIMIT） */
 const GROUP_LIMIT = 8;
 
-/** localStorage 键 */
-const LS_FILTERS = 'aigx-mm-filters';
-const LS_COLCFG = 'aigx-mm-colcfg';
-const LS_COLW = 'aigx-mm-colw';
-const LS_PAGE_SIZE = 'aigx-mm-pagesize';
+/** localStorage 键（Phase 2：一律取自 storage-keys 注册表，通配键用 builder 产出） */
+const LS_FILTERS = FILTERS.MODELS;
+const LS_COLCFG = TABLE_COLUMNS.LEGACY.MM_COLCFG;
+const LS_COLW = TABLE_COLUMNS.LEGACY.MM_COLW;
+const LS_PAGE_SIZE = TABLE_COLUMNS.LEGACY.MM_PAGE_SIZE;
 /** 公共列设置键（tableColumns v2） */
-const LS_TCOLS = 'aigx-tbl-cols.models';
+const LS_TCOLS = tableColcfgKey('models');
 /** 公共每页条数键（usePageSize；旧 aigx-mm-pagesize 搬迁源） */
-const LS_PSZ = 'aigx-tbl-pagesize.models';
+const LS_PSZ = tablePageSizeKey('models');
 /** 获取模型弹窗「模型来源账号」选择记忆（渠道 id → 账号 id） */
-const LS_FETCH_ACCPICK = 'aigx-mm-fetch-acctpick';
+const LS_FETCH_ACCPICK = FILTERS.MODEL_FETCH_ACCPICK;
 
 /** 公共层列声明（定义在 COL_DEFAULT_ALIGN 之后；见下方 MM_COL_DEFS） */
 
@@ -300,15 +302,6 @@ function monogramChar(label: string): string {
   return label.trim().slice(-1) || '·';
 }
 
-function readLS<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 // ── 表单类型 ─────────────────────────────────────────────────────────
 
 interface AliasForm {
@@ -529,11 +522,11 @@ export default function ModelManage(): JSX.Element {
 
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：mm-colcfg（数组：顺序+显隐+对齐）转 v1 形态喂公共层；
-  // mm-colw 列宽覆盖并进 v2；搬完删旧键。
+  // mm-colw 列宽覆盖并进 v2；搬完删旧键。存储读写走 storage 封装。
   const [colState, setColState] = useState<TableColumnState>(() => {
     let migrated = readTableColumns(LS_TCOLS, MM_COL_DEFS);
-    if (localStorage.getItem(LS_TCOLS) === null) {
-      const legacyCfg = readLS<unknown>(LS_COLCFG, null);
+    if (getString(LS_TCOLS) === null) {
+      const legacyCfg = getJSON<unknown>(LS_COLCFG, null);
       if (Array.isArray(legacyCfg)) {
         const v1 = {
           columns: legacyCfg
@@ -552,7 +545,7 @@ export default function ModelManage(): JSX.Element {
         } catch { /* 迁移失败退默认，不炸表 */ }
       }
     }
-    const legacyW = readLS<Record<string, number>>(LS_COLW, {});
+    const legacyW = getJSON<Record<string, number>>(LS_COLW, {});
     if (Object.keys(legacyW).length === 0) return migrated;
     const merged: TableColumnState = {
       ...migrated,
@@ -561,10 +554,8 @@ export default function ModelManage(): JSX.Element {
       ),
     };
     writeTableColumns(LS_TCOLS, merged);
-    try {
-      localStorage.removeItem(LS_COLCFG);
-      localStorage.removeItem(LS_COLW);
-    } catch { /* 静默 */ }
+    remove(LS_COLCFG);
+    remove(LS_COLW);
     return merged;
   });
   const [colPanelOpen, setColPanelOpen] = useState(false);
@@ -587,7 +578,7 @@ export default function ModelManage(): JSX.Element {
   const [fetchAccounts, setFetchAccounts] = useState<AccountSessionItem[]>([]);
   /** 每渠道选中的模型来源账号（落盘记忆，key=渠道 id） */
   const [fetchAccountPick, setFetchAccountPick] = useState<Record<string, string>>(
-    readLS<Record<string, string>>(LS_FETCH_ACCPICK, {}),
+    getJSON<Record<string, string>>(LS_FETCH_ACCPICK, {}),
   );
   /** 按账号拉取的在途渠道 id */
   const [fetchingAccountCid, setFetchingAccountCid] = useState<string | null>(null);

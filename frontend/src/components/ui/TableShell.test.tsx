@@ -9,8 +9,10 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useServerPaging, SERVER_PAGE_SIZES } from './TableShell';
+import { tablePageSizeKey } from '../../lib/storage-keys';
 
-const KEY = 'aigx-test-pagesize';
+// 测试键走通配 builder（形参是 StorageKey，裸字面量过不了编译）
+const KEY = tablePageSizeKey('e2e');
 
 beforeEach(() => {
   localStorage.clear();

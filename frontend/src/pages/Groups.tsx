@@ -13,6 +13,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
@@ -40,7 +41,7 @@ type ModalError = string;
 type GroupRatioMap = Record<string, number>;
 
 
-const LS_TCOLS = 'aigx-tbl-cols.groups';
+const LS_TCOLS = tableColcfgKey('groups');
 /** 列声明 */
 const GRP_COL_DEFS: TableColumnDef[] = [
   { key: 'name', label: '分组名称', width: 160, locked: true },

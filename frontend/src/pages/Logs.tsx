@@ -6,6 +6,7 @@ import { getToken } from '../api/auth-session';
 import { isAdmin, fmtCompact } from '../lib/utils';
 import { fmtCost, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
+import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import {
   applyTableColumns,
   readTableColumns,
@@ -178,12 +179,12 @@ interface Filters {
 }
 
 /** 请求日志筛选的落盘键（filterMemory：跨次启动记忆，四页各自一键） */
-const LS_LOGS_FILTERS = 'aigx-logs-filters';
+const LS_LOGS_FILTERS = FILTERS.LOGS;
 /** 公共列设置键（按 Tab 分键：请求日志 / 审计日志列集不同） */
-const LS_TCOLS_REQ = 'aigx-tbl-cols.logs.requests';
-const LS_TCOLS_AUDIT = 'aigx-tbl-cols.logs.audit';
+const LS_TCOLS_REQ = tableColcfgKey('logs.requests');
+const LS_TCOLS_AUDIT = tableColcfgKey('logs.audit');
 /** 公共每页条数键（服务端真分页；Logs 原为固定 20 无记忆键，无搬迁） */
-const LS_PSZ = 'aigx-tbl-pagesize.logs';
+const LS_PSZ = tablePageSizeKey('logs');
 
 /** 请求日志列声明（check/user 渠道为管理员专属，非管理员 defs 不含即不可见不可拖） */
 function logsReqColDefs(admin: boolean): TableColumnDef[] {

@@ -18,6 +18,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, usePageSize, CLIENT_PAGE_SIZES } from '../components/ui/TableShell';
@@ -38,8 +39,8 @@ import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, Ta
 import PageHeader from '../components/PageHeader';
 import './Keys.css';
 
-const LS_PSZ = 'aigx-tbl-pagesize.keys';
-const LS_TCOLS = 'aigx-tbl-cols.keys';
+const LS_PSZ = tablePageSizeKey('keys');
+const LS_TCOLS = tableColcfgKey('keys');
 /** 客户端分页每页条数默认档（与公共 usePageSize 的 fallback、ModelManage、A2A table-shell 同为 50；
  *  原值 20 是本页自己写的覆盖，导致同一产品里两个列表的新用户默认页大小不同） */
 const DEFAULT_PAGE_SIZE = 50;

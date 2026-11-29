@@ -3,6 +3,7 @@ import { render, fireEvent } from '@testing-library/react';
 import i18n from 'i18next';
 import { RankCountControl, RankShareFooter, rankShare, rankSlice } from './rank-controls';
 import { drillRangeOf, logsDrilldownPath, primeLogsFilters } from './logs-drilldown';
+import { FILTERS } from '../../lib/storage-keys';
 import '../../i18n';
 
 beforeEach(async () => {
@@ -78,7 +79,7 @@ describe('logsDrilldown — 报表行 → 请求日志', () => {
 
   it('写进 Logs 的筛选记忆：client + 起止（datetime-local）+ range=custom，其余维度清空', () => {
     primeLogsFilters({ client: 'Cline', start: '2026-11-01', end: '2026-11-07' });
-    const saved = JSON.parse(localStorage.getItem('aigx-logs-filters') || '{}');
+    const saved = JSON.parse(localStorage.getItem(FILTERS.LOGS) || '{}');
     expect(saved).toMatchObject({
       client: 'Cline',
       start: '2026-11-01T00:00',
@@ -91,7 +92,7 @@ describe('logsDrilldown — 报表行 → 请求日志', () => {
 
   it('没有时间窗时不写起止，range 回到 all', () => {
     primeLogsFilters({ client: 'Cline' });
-    const saved = JSON.parse(localStorage.getItem('aigx-logs-filters') || '{}');
+    const saved = JSON.parse(localStorage.getItem(FILTERS.LOGS) || '{}');
     expect(saved.start).toBe('');
     expect(saved.end).toBe('');
     expect(saved.range).toBe('all');

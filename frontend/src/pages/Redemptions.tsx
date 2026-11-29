@@ -15,13 +15,14 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import PageHeader from '../components/PageHeader';
 
-const LS_PSZ = 'aigx-tbl-pagesize.redemptions';
-const LS_TCOLS = 'aigx-tbl-cols.redemptions';
+const LS_PSZ = tablePageSizeKey('redemptions');
+const LS_TCOLS = tableColcfgKey('redemptions');
 /** 兑换码表列声明（code/操作锁定） */
 const RED_COL_DEFS: TableColumnDef[] = [
   { key: 'code', label: '兑换码', width: 260, locked: true },

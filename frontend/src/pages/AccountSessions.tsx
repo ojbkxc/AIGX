@@ -33,6 +33,8 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
+import { getJSON, getString, remove } from '../lib/storage';
 import { Button, Card, EmptyState, Input, Loading, Select, SkeletonTable, Switch, Tabs, Textarea, Tooltip } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import type {
@@ -459,10 +461,10 @@ const AS_MIN_COLW = 48;
  */
 const MAX_RENDER_ROWS = 200;
 
-const LS_COLCFG = 'aigx-as-colcfg'; // 旧显隐表（公共层 v1 迁移源，读后由公共层接管）
-const LS_COLW = 'aigx-as-colw'; // 旧列宽覆盖（init 时一次性并进 v2 后删键）
+const LS_COLCFG = TABLE_COLUMNS.LEGACY.AS_COLCFG; // 旧显隐表（公共层 v1 迁移源，读后由公共层接管）
+const LS_COLW = TABLE_COLUMNS.LEGACY.AS_COLW; // 旧列宽覆盖（init 时一次性并进 v2 后删键）
 /** 公共列设置键（tableColumns v2：顺序/显隐/对齐/列宽 + defaults 快照） */
-const LS_TCOLS = 'aigx-tbl-cols.accounts';
+const LS_TCOLS = tableColcfgKey('accounts');
 
 /**
  * 公共列声明的锁定/弹性标注映射（w: px 默认宽；flex 列不写默认宽吃剩余空间）。
@@ -491,7 +493,7 @@ const LS_SORTKEY = 'aigx-as-sortkey';
 /** 筛选偏好（SPEC §2.5：只落 provider/status/limit，不落搜索词） */
 const LS_FILTER = 'aigx-as-filter';
 /** 每页条数（SPEC §2.1：与全站 aigx-tbl-pagesize.<page> 命名一致） */
-const LS_PSZ = 'aigx-tbl-pagesize.accounts';
+const LS_PSZ = tablePageSizeKey('accounts');
 
 /**
  * 隐藏账号原因 → 中文（对齐 A2A core/account_store/hidden_accounts.rs 的 HiddenReason）。
@@ -1059,11 +1061,12 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
   // 列设置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：as-colw 列宽覆盖并进 v2；as-colcfg 显隐表转成 v1 形态
   // 喂给公共层迁移（v1 = {columns:[{key,visible,align}]}），搬完删旧键。
+  // 本组键的存储读写走 storage 封装（其余 aigx-as-* 偏好键未入册，仍走页面 readLS/writeLS）。
   const [colState, setColState] = useState<TableColumnState>(() => {
     let migrated = readTableColumns(LS_TCOLS, AS_COL_DEFS);
-    const legacyHidden = readLS<AsCol[]>(LS_COLCFG, []);
-    const legacyW = readLS<Record<string, number>>(LS_COLW, {});
-    if (legacyHidden.length > 0 && localStorage.getItem(LS_TCOLS) === null) {
+    const legacyHidden = getJSON<AsCol[]>(LS_COLCFG, []);
+    const legacyW = getJSON<Record<string, number>>(LS_COLW, {});
+    if (legacyHidden.length > 0 && getString(LS_TCOLS) === null) {
       // v1 形态只表达显隐：顺序/对齐取默认，hidden 的进 items 为 visible:false
       const v1 = {
         columns: AS_COLS.map((c) => ({
@@ -1085,10 +1088,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       ),
     };
     writeTableColumns(LS_TCOLS, merged);
-    try {
-      localStorage.removeItem(LS_COLCFG);
-      localStorage.removeItem(LS_COLW);
-    } catch { /* 静默 */ }
+    remove(LS_COLCFG);
+    remove(LS_COLW);
     return merged;
   });
   const [colPanelOpen, setColPanelOpen] = useState(false);

@@ -15,6 +15,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Pagination from './Pagination';
+import { type StorageKey, getString, remove, setString } from '../../lib/storage';
 
 /** 客户端切片默认档位（对齐上游 CLIENT_PAGE_SIZES；'all' = 全部） */
 export const CLIENT_PAGE_SIZES = [20, 50, 100, 200, 'all'] as const;
@@ -26,59 +27,35 @@ export type PageSize = number | 'all';
 const isPageSize = (v: unknown, sizes: readonly PageSize[]): v is PageSize =>
   sizes.some((s) => s === v);
 
-function lsGet(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function lsSet(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // 存储不可用：静默（只影响下次打开）
-  }
-}
-
-function lsRemove(key: string): void {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // 静默
-  }
-}
-
 /**
  * 每页条数 hook（档位校验 + 旧键一次性搬迁 + 持久化）。
  *
- * @param key 统一存储键（如 'aigx-tbl-pagesize.models'）
+ * @param key 统一存储键（通配族：tablePageSizeKey(<页面域>) 产出）
  * @param sizes 档位表（CLIENT_PAGE_SIZES / SERVER_PAGE_SIZES 或自定义）
  * @param fallback 存储缺失/脏值时的档位（默认 50）
  * @param legacyKeys 旧分页键列表（按优先级；首次读时搬迁到 key 并删旧键）
  */
 export function usePageSize(
-  key: string,
+  key: StorageKey,
   sizes: readonly PageSize[] = CLIENT_PAGE_SIZES,
   fallback: PageSize = 50,
-  legacyKeys: string[] = [],
+  legacyKeys: StorageKey[] = [],
 ): [PageSize, (n: PageSize) => void] {
   const [size, setSize] = useState<PageSize>(() => {
     // 旧键一次性搬迁：只在存储缺失时做，搬完删旧键（旧版本回滚会重读默认，可接受）
-    if (lsGet(key) === null && legacyKeys.length) {
+    if (getString(key) === null && legacyKeys.length) {
       for (const lk of legacyKeys) {
-        const raw = lsGet(lk);
+        const raw = getString(lk);
         if (raw === null) continue;
         const n = Number(raw);
         if (Number.isFinite(n) && isPageSize(n, sizes)) {
-          lsSet(key, String(n));
+          setString(key, String(n));
         }
-        lsRemove(lk);
+        remove(lk);
         break; // 只认第一个有值的旧键
       }
     }
-    const raw = lsGet(key);
+    const raw = getString(key);
     if (raw === null) return fallback;
     if (raw === 'all' && isPageSize('all', sizes)) return 'all';
     const n = Number(raw);
@@ -88,7 +65,7 @@ export function usePageSize(
   const set = (n: PageSize): void => {
     if (!isPageSize(n, sizes)) return;
     setSize(n);
-    lsSet(key, String(n));
+    setString(key, String(n));
   };
 
   return [size, set];
@@ -117,14 +94,14 @@ export function usePageSize(
  *   //          onSizeChange={pg.setSize} onPageChange={pg.setPage} />
  */
 export interface UseServerPagingOptions {
-  /** 每页条数存储键（透传 usePageSize） */
-  key: string;
+  /** 每页条数存储键（透传 usePageSize；通配族用 tablePageSizeKey 产出） */
+  key: StorageKey;
   /** 档位表（服务端通常 SERVER_PAGE_SIZES，无 'all' 档） */
   sizes?: readonly PageSize[];
   /** 存储缺失/脏值时的兜底档位（默认 20） */
   fallback?: PageSize;
   /** 旧分页键列表（一次性搬迁，透传 usePageSize） */
-  legacyKeys?: string[];
+  legacyKeys?: StorageKey[];
   /** 筛选依赖：任一变化 → 自动回第 1 页 */
   resetDeps?: readonly unknown[];
 }

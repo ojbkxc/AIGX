@@ -1,7 +1,9 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { clearFilter, getFilter, setFilter } from './filterMemory';
+import { type StorageKey } from './storage-keys';
 
-const KEY = 'test-filter-memory';
+// 测试键不入中央注册表（表里都是业务在用的键），类型断言放行即可
+const KEY = 'test-filter-memory' as StorageKey;
 const DEFAULTS = { state: 'all', sort: 'default', keyword: '' };
 
 beforeEach(() => {
@@ -69,6 +71,6 @@ describe('clearFilter', () => {
   });
 
   it('清空不存在的键不抛错', () => {
-    expect(() => clearFilter('test-filter-memory-absent')).not.toThrow();
+    expect(() => clearFilter('test-filter-memory-absent' as StorageKey)).not.toThrow();
   });
 });

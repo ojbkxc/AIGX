@@ -15,13 +15,14 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import PageHeader from '../components/PageHeader';
 
-const LS_PSZ = 'aigx-tbl-pagesize.tickets';
-const LS_TCOLS = 'aigx-tbl-cols.tickets';
+const LS_PSZ = tablePageSizeKey('tickets');
+const LS_TCOLS = tableColcfgKey('tickets');
 /** 工单表列声明（submitter 仅 admin；主题/操作锁定） */
 function ticketsColDefs(admin: boolean): TableColumnDef[] {
   return [
