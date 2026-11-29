@@ -16,3 +16,6 @@ CREATE TABLE IF NOT EXISTS api_key_usage_events (
   requests INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_api_key_usage_events_key_ts ON api_key_usage_events(key_id, ts);
+-- 4. 保留策略按 `ts < cutoff` 分批删（`key_usage::purge_before`）。纯 ts 索引
+--    让删除只扫过期区间，而不是每次全表扫。
+CREATE INDEX IF NOT EXISTS idx_api_key_usage_ts ON api_key_usage_events(ts);

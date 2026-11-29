@@ -1626,6 +1626,10 @@ pub async fn handle_messages(
                         .clone()
                 })
                 .unwrap_or_default();
+            // 流式：请求已成功打到上游并在出流，请求计数就此锁定
+            // （handler 持有的 bundle 原件马上 Drop；token 记账由后缀
+            // 事件/守卫补交，见 chat 面同一处理）。
+            rate_bundle.retain_counts();
             let billing = std::sync::Arc::new(super::openai::StreamBillingState {
                 state: state.clone(),
                 api_key: api_key.clone(),

@@ -1193,6 +1193,11 @@ pub(crate) async fn handle_chat_completions(
                 }
             });
 
+            // 流式：请求已成功打到上游并在出流，RPM/RPH/RPD 这次计数就此
+            // 锁定（handler 持有的 bundle 原件马上 Drop；token 记账要到流
+            // 结束由后缀事件/守卫补交，若不先锁定，Drop 会把成功请求退掉）。
+            rate_bundle.retain_counts();
+
             // 流结束：估算 token、扣费、commit_tokens、记录日志（问题 3）
             // B05：计费状态由后缀事件与 Drop 守卫共享（原子标志互斥）——
             // 正常结束时后缀事件计费；客户端断连导致流被 drop 时由守卫兜底。
@@ -1445,6 +1450,13 @@ pub(crate) async fn handle_chat_completions(
             // cache_cost 结算并逐笔摘除预留：预留归零，实扣 == cache_cost；
             // cache_cost==0（未配 cache_price）时即全额退还预留。
             let cache_cost = settle_cache_hit(&state, &api_key, &reservation, cache_cost);
+            // 事后限流记账：缓存命中是**成功**请求（HTTP 200、已回放内容），
+            // 本次请求必须计入 RPM/RPH/RPD 与 TPM。此前这条路径直接 return、
+            // 从不 commit——请求计数只因旧的「永不回滚」缺陷而意外留下，
+            // 新语义（未提交即回滚）下必须在这里显式提交，否则命中缓存
+            // 的流量会从限流统计里消失。缓存回放未消耗上游算力，但用户侧
+            // 仍是"一次请求"，token 口径沿用缓存体记录的 prompt_tokens。
+            rate_bundle.commit_tokens(prompt_tokens).await;
             state
                 .usage_tracker
                 .accumulate(0, 0, 0, prompt_tokens, 0, 0.0);

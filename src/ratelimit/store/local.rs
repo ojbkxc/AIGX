@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{RateStore, DAY_SECS, HOUR_SECS, MINUTE_SECS, SECOND_SECS};
+use super::{RateStore, RequestCounts, DAY_SECS, HOUR_SECS, MINUTE_SECS, SECOND_SECS};
 use crate::ratelimit::clock::{Clock, SystemClock};
 use crate::ratelimit::error::RateLimitError;
 use crate::ratelimit::limiter::RateLimitStatus;
@@ -144,7 +144,7 @@ impl<C: Clock> RateStore for LocalStore<C> {
         key: &str,
         limits: &RateLimit,
         _member: &str,
-    ) -> Result<(), RateLimitError> {
+    ) -> Result<RequestCounts, RateLimitError> {
         let now = self.clock.unix_secs();
         let state = self.state_for(key);
         let mut s = state.lock();
@@ -216,6 +216,7 @@ impl<C: Clock> RateStore for LocalStore<C> {
             }
             rph_incremented = true;
         }
+        let mut rpd_incremented = false;
         if let Some(max) = limits.rpd {
             if let WindowCheck::Full { retry_after_secs } = s.rpd.check_and_increment(now, 1, max) {
                 if rph_incremented {
@@ -232,10 +233,16 @@ impl<C: Clock> RateStore for LocalStore<C> {
                     retry_after_secs,
                 });
             }
+            rpd_incremented = true;
         }
 
         s.in_flight += 1;
-        Ok(())
+        Ok(RequestCounts {
+            rps: rps_incremented,
+            rpm: rpm_incremented,
+            rph: rph_incremented,
+            rpd: rpd_incremented,
+        })
     }
 
     async fn commit(&self, key: &str, tokens: u64, _member: &str) {
@@ -244,7 +251,28 @@ impl<C: Clock> RateStore for LocalStore<C> {
         let mut s = state.lock();
         s.tpm.add(now, tokens);
         s.tpd.add(now, tokens);
-        s.in_flight = s.in_flight.saturating_sub(1);
+        // 并发槽位统一由 Reservation 的 Drop 归还（见 trait 文档）：
+        // 未提交的早退与已提交的完成路径各走一次 release，恰好一次。
+    }
+
+    fn rollback_request_counts(&self, key: &str, counts: RequestCounts) {
+        // 非插入式：从未 acquire 过的桶无需回滚，避免在 states 里凭空建键。
+        if let Some(state) = self.states.get(key) {
+            let now = self.clock.unix_secs();
+            let mut s = state.lock();
+            if counts.rps {
+                s.rps.decrement(now, 1);
+            }
+            if counts.rpm {
+                s.rpm.decrement(now, 1);
+            }
+            if counts.rph {
+                s.rph.decrement(now, 1);
+            }
+            if counts.rpd {
+                s.rpd.decrement(now, 1);
+            }
+        }
     }
 
     fn release(&self, key: &str, _member: &str) {

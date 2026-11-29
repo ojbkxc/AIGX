@@ -682,6 +682,90 @@ pub fn record_request_log(
     let _ = record_event(request_id, key_id, ts_ms, tokens, 1);
 }
 
+/// 按时间清理台账（保留策略 cron 调用）。返回删除总行数。
+///
+/// 台账此前只按单 Key 清零（`clear_key`），全表只增不减：管理面列表走
+/// `snapshots_all` 对整表 `GROUP BY key_id`，行数随时间线性增长后每次
+/// 列 token 都会变慢、最终把磁盘吃满。
+///
+/// 分批删除（每批 [`PURGE_BATCH`] 行），避免单条 `DELETE` 长时间持有
+/// 写锁阻塞数据面记账。SQLite 后端直删专用表（吃新增的 `ts` 索引）；
+/// PG/JSON 降级为 KV 前缀扫删（与 `clear_key` 同一降级口径）。
+pub fn purge_before(cutoff_ms: i64) -> Result<usize, String> {
+    let Some(store) = current_store() else {
+        return Ok(0);
+    };
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if let Some(result) = store.with_sqlite(|conn| purge_before_conn(conn, cutoff_ms)) {
+            let removed = result?;
+            // 删掉的可能是缓存里某些 Key 的近窗数据（只删 < cutoff，而缓存
+            // 快照覆盖的近窗通常晚于 cutoff；保守起见整体失效，下次查询重算）。
+            if removed > 0 {
+                invalidate();
+            }
+            return Ok(removed);
+        }
+    }
+    purge_before_kv(&store, cutoff_ms)
+}
+
+/// 单批删除行数。取 5000 与 `log::delete_older_than` 同档：单条语句的
+/// 写锁持有时间有界，cron 每日一次足以跟上写入速率。
+const PURGE_BATCH: i64 = 5000;
+
+#[cfg(feature = "sqlite-kv")]
+fn purge_before_conn(conn: &rusqlite::Connection, cutoff_ms: i64) -> Result<usize, String> {
+    let mut total = 0usize;
+    loop {
+        let removed = conn
+            .execute(
+                // row_id 子查询限定单批：SQLite 的 DELETE ... LIMIT 需编译
+                // 选项，用「按主键选一批再删」可移植且每批走 rowid。
+                "DELETE FROM api_key_usage_events WHERE row_id IN ( \
+                   SELECT row_id FROM api_key_usage_events WHERE ts < ?1 LIMIT ?2 \
+                 )",
+                rusqlite::params![cutoff_ms, PURGE_BATCH],
+            )
+            .map_err(|error| format!("清理用量台账失败：{error}"))?;
+        total += removed;
+        // 不足一批即删完，提前收工避免多一次空删。
+        if removed < PURGE_BATCH as usize {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+/// KV 降级：按前缀扫出全部台账键，按值里的 `ts` 过滤后删除。
+/// 无 `ts` 索引可用，只能全前缀扫描（与 `clear_key` / `query_all_kv` 同代价）。
+fn purge_before_kv(store: &FileStore, cutoff_ms: i64) -> Result<usize, String> {
+    let keys = store
+        .list(EVENT_PREFIX)
+        .map_err(|error| format!("清理用量台账失败：{error}"))?;
+    let mut removed = 0usize;
+    for key in keys {
+        let Some(value) = store
+            .get::<Value>(&key)
+            .map_err(|error| format!("清理用量台账失败：{error}"))?
+        else {
+            continue;
+        };
+        let ts = value.get("ts").and_then(Value::as_i64).unwrap_or(0);
+        if ts >= cutoff_ms {
+            continue;
+        }
+        store
+            .delete(&key)
+            .map_err(|error| format!("清理用量台账失败：{error}"))?;
+        removed += 1;
+    }
+    if removed > 0 {
+        invalidate();
+    }
+    Ok(removed)
+}
+
 fn ensure_schema() {
     #[cfg(feature = "sqlite-kv")]
     if let Some(store) = current_store() {

@@ -1216,6 +1216,15 @@ async fn main() -> anyhow::Result<()> {
                                 Ok(n) => removed += n as u64,
                                 Err(e) => tracing::warn!("请求日志保留清理失败: {e}"),
                             }
+                            // API Key 用量台账与请求日志同窗保留：台账本是
+                            // 「独立于日志明细」的累计口径，永不清理会无限膨胀，
+                            // 且管理面列 token 要全表聚合。复用请求日志的天数，
+                            // 不新造配置键（未配置天数时与 reqlog 一样不清理）。
+                            // 台账 ts 是毫秒，reqlog 是秒，这里换算。
+                            match crate::key_usage::purge_before(cutoff.saturating_mul(1000)) {
+                                Ok(n) => removed += n as u64,
+                                Err(e) => tracing::warn!("用量台账保留清理失败: {e}"),
+                            }
                         }
                         let audit_cutoff = audit_days
                             .map(|d| chrono::Utc::now().timestamp() - (d as i64) * 86400)

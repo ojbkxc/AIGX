@@ -297,6 +297,17 @@ impl ReservationBundle {
             r.commit_tokens(tokens).await;
         }
     }
+
+    /// 锁定所有维度的请求计数（请求已成功打到上游、开始出流时调用）。
+    ///
+    /// 流式路径里 handler 持有的 bundle 会先于流守卫 Drop，而 token 记账要
+    /// 等流结束由守卫补交；不先锁定的话，handler 返回时的 Drop 会把这次
+    /// 成功的请求从 RPM 里退掉。锁定是幂等的，守卫随后 commit 也未冲突。
+    pub fn retain_counts(&self) {
+        for r in &self.reservations {
+            r.retain_counts();
+        }
+    }
 }
 
 #[cfg(test)]

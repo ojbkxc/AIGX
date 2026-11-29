@@ -572,6 +572,10 @@ pub(crate) async fn handle_responses(
             Json(json).into_response()
         }
         ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(byte_stream)) => {
+            // 流式：请求已成功打到上游并在出流，请求计数就此锁定
+            // （handler 持有的 bundle 原件马上 Drop；token 记账由流守卫
+            // 在流结束时补交，见 chat 面同一处理）。
+            rate_bundle.retain_counts();
             // 流式：上游 SSE 字节流原样透传给客户端，旁路解析 SSE
             // 提取 usage / 累积输出文本，流 drop 时由守卫计费
             let billing = Arc::new(ResponsesBillingState {
@@ -791,6 +795,10 @@ pub(crate) async fn handle_responses(
                 ),
                 _ => chat_stream,
             };
+            // 流式（Responses→Chat 降级）：请求已成功打到上游并在出流，
+            // 请求计数就此锁定（handler 持有的 bundle 原件马上 Drop；
+            // token 记账由流守卫补交）。
+            rate_bundle.retain_counts();
             let billing = Arc::new(ResponsesBillingState {
                 state: state.clone(),
                 api_key: api_key.clone(),

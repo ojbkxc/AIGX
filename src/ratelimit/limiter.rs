@@ -7,19 +7,19 @@
 //!
 //! 阶段 2 — **事后扣费**，在上游响应完成后调用：
 //! - 将实际 token 数加到 TPM/TPD
-//! - 释放并发槽位
+//! - 保留本次请求计数（提交即视为请求成功）
 //!
-//! 返回的 Reservation 句柄在未调用 commit_tokens 就 drop 时自动释放
-//! 并发槽位，确保错误路径不会泄漏。
+//! 返回的 Reservation 句柄在未调用 commit_tokens 就 drop 时自动回滚
+//! 本次请求计数并释放并发槽位，确保错误路径不会泄漏。
 
 #![allow(dead_code)] // 限流辅助读数（预留）
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::ratelimit::clock::Clock;
 use crate::ratelimit::error::RateLimitError;
 use crate::ratelimit::store::local::LocalStore;
-use crate::ratelimit::store::{RateLimit, RateStore};
+use crate::ratelimit::store::{RateLimit, RateStore, RequestCounts};
 
 /// 单个 key 的当前窗口状态，由 Limiter::peek 返回。
 /// 用于注入 x-ratelimit-* 响应头。
@@ -86,12 +86,15 @@ impl Limiter {
         limits: &RateLimit,
     ) -> Result<Reservation, RateLimitError> {
         let member = self.next_member();
-        self.store.acquire(key, limits, &member).await?;
+        let counts = self.store.acquire(key, limits, &member).await?;
         Ok(Reservation {
-            store: Arc::clone(&self.store),
-            key: key.to_string(),
-            member,
-            committed: false,
+            shared: Arc::new(ReservationShared {
+                store: Arc::clone(&self.store),
+                key: key.to_string(),
+                member,
+                counts,
+                state: AtomicU8::new(STATE_RESERVED),
+            }),
         })
     }
 
@@ -118,41 +121,85 @@ impl Default for Limiter {
 }
 
 /// 预留句柄。不调用 commit_tokens 就 drop 是安全的 — 并发槽位会释放，
-/// 只是不记录 token。
+/// 且本次 acquire 递增过的 RPM/RPH/RPD 计数会回滚（请求未成功，不该
+/// 计入请求数）；commit_tokens / retain_counts 之后 drop 则只释放并发
+/// 槽位、保留计数。
 ///
-/// Clone 语义：克隆体与原件恰好一方 commit（记账+不释放槽位），
-/// 另一方 Drop 时释放并发槽位；由调用方保证 commit 只发生一次。
+/// Clone 语义：克隆体共享同一份状态（`Arc<ReservationShared>`）。任一克隆
+/// 进入 FINAL 即锁定请求计数，此后**任何**克隆 Drop 都不回滚；并发槽位由
+/// 共享状态自身析构（恰好一次）时归还，不依赖哪个克隆最后 Drop。
+///
+/// 这样设计是因为流式路径会把 bundle 克隆进计费守卫（兜底提交走
+/// `spawn`，可能在响应流 Drop 之后才跑）：若按「每个克隆各自回滚」，
+/// 守卫抢先 Drop 会把已成功的请求计数退掉。
 #[derive(Clone)]
 pub struct Reservation {
+    shared: Arc<ReservationShared>,
+}
+
+/// 预留状态：acquire 成功 → RESERVED；commit_tokens/retain_counts 后 → FINAL。
+const STATE_RESERVED: u8 = 0;
+const STATE_FINAL: u8 = 1;
+
+struct ReservationShared {
     store: Arc<dyn RateStore>,
     key: String,
     member: String,
-    committed: bool,
+    /// acquire 实际递增的请求窗口（未 FINAL 时析构回滚）。
+    counts: RequestCounts,
+    /// FINAL = 本次请求已确定计入：commit 过（成功）或已交给流式守卫
+    /// （请求已打到上游，计数不能再退）。非 FINAL 时析构回滚计数。
+    state: AtomicU8,
+}
+
+impl Drop for ReservationShared {
+    fn drop(&mut self) {
+        // Arc 内层析构恰好发生一次，等价于「最后一个句柄 Drop」，
+        // 且不受 drop 与 arc 计数读取之间的并发竞态影响（用
+        // Arc::strong_count 判断会漏释放）。
+        if self.state.load(Ordering::Acquire) == STATE_FINAL {
+            // 已提交/已锁定：请求算成功，计数保留；只归还并发槽位。
+            self.store.release(&self.key, &self.member);
+        } else {
+            // 未提交：请求在 commit 之前早退了，回滚请求计数并归还槽位。
+            self.store.rollback_request_counts(&self.key, self.counts);
+            self.store.release(&self.key, &self.member);
+        }
+    }
 }
 
 impl std::fmt::Debug for Reservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Reservation")
-            .field("key", &self.key)
-            .field("committed", &self.committed)
+            .field("key", &self.shared.key)
+            .field(
+                "final",
+                &(self.shared.state.load(Ordering::Relaxed) == STATE_FINAL),
+            )
             .finish()
     }
 }
 
 impl Reservation {
-    /// 事后扣费阶段。记录实际 token 消耗到 TPM/TPD 并释放并发槽位。
-    pub async fn commit_tokens(mut self, tokens: u64) {
-        self.store.commit(&self.key, tokens, &self.member).await;
-        self.committed = true;
+    /// 事后扣费阶段。记录实际 token 消耗到 TPM/TPD；请求计数的去留由
+    /// 本次 commit 决定（提交后 Drop 不再回滚）。
+    pub async fn commit_tokens(self, tokens: u64) {
+        // 先置位再记账：即使 commit 的 async 调用中途被取消，状态已是
+        // FINAL，析构时不会把已成功请求的计数退掉（宁可多计不可少计）。
+        self.shared.state.store(STATE_FINAL, Ordering::Release);
+        self.shared
+            .store
+            .commit(&self.shared.key, tokens, &self.shared.member)
+            .await;
     }
-}
 
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        self.store.release(&self.key, &self.member);
+    /// 提前锁定请求计数（不记账 token）。
+    ///
+    /// 用于「请求已成功打到上游并开始出流，但 token 记账要等流结束」的
+    /// 流式路径：此时 handler 持有的原件会先于流守卫释放，若不先置 FINAL，
+    /// 原件析构会即时回滚计数，而后来的守卫兜底提交已经救不回来。
+    pub fn retain_counts(&self) {
+        self.shared.state.store(STATE_FINAL, Ordering::Release);
     }
 }
 
@@ -232,5 +279,56 @@ mod tests {
         let r = limiter.pre_commit("k1", &l).await.unwrap();
         drop(r);
         let _r2 = limiter.pre_commit("k1", &l).await.unwrap();
+    }
+
+    /// 早退（未 commit 即 drop）必须回滚请求计数：反复被拒的流量不能吃光 RPM。
+    #[tokio::test]
+    async fn uncommitted_drop_rolls_back_request_counts() {
+        let clock = TestClock::new(100);
+        let limiter = Limiter::local_with_clock(clock.clone());
+        let l = limits(Some(2), None, None);
+
+        // 一次「acquire 后早退」不占额度
+        drop(limiter.pre_commit("k1", &l).await.unwrap());
+        let _r1 = limiter.pre_commit("k1", &l).await.unwrap();
+        let _r2 = limiter.pre_commit("k1", &l).await.unwrap();
+        assert!(limiter.pre_commit("k1", &l).await.is_err());
+    }
+
+    /// commit 必须保留请求计数（成功请求仍计入），且完成后并发槽位仍释放。
+    #[tokio::test]
+    async fn committed_request_still_counts_after_drop() {
+        let clock = TestClock::new(100);
+        let limiter = Limiter::local_with_clock(clock.clone());
+        let l = limits(Some(1), Some(100), Some(1));
+
+        limiter
+            .pre_commit("k1", &l)
+            .await
+            .unwrap()
+            .commit_tokens(0)
+            .await;
+        assert!(limiter.pre_commit("k1", &l).await.is_err());
+    }
+
+    /// 流式语义：先 retain_counts 再让原件先于守卫 drop，计数不能被退掉。
+    #[tokio::test]
+    async fn retain_counts_survives_earlier_drop() {
+        let clock = TestClock::new(100);
+        let limiter = Limiter::local_with_clock(clock.clone());
+        let l = limits(Some(1), Some(100), None);
+
+        let original = limiter.pre_commit("k1", &l).await.unwrap();
+        // 守卫持有一份克隆，随后补交 token
+        let guard = original.clone();
+        // handler 在开始出流时锁定计数
+        original.retain_counts();
+        drop(original);
+
+        // 计数已锁定：新请求被 RPM 拒
+        assert!(limiter.pre_commit("k1", &l).await.is_err());
+        guard.commit_tokens(7).await;
+        // 守卫提交不改变「本次已计入」的事实
+        assert!(limiter.pre_commit("k1", &l).await.is_err());
     }
 }
