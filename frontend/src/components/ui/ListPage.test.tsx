@@ -140,6 +140,18 @@ describe('ListPage 内容态', () => {
     rerender(<ListPage title={HEADER} />);
     expect(container.querySelector('.error-message')).toBeNull();
   });
+
+  it('hidden=true → 页头不渲染（embedded 模式），内容照常', () => {
+    const { container } = render(
+      <ListPage title={HEADER} hidden toolbar={<button type="button">{TOOLBAR}</button>}>
+        <div>{CONTENT}</div>
+      </ListPage>,
+    );
+    expect(container.querySelector('.page-header')).toBeNull();
+    expect(container.querySelector('.card')).not.toBeNull();
+    expect(container.textContent).toContain(TOOLBAR);
+    expect(container.textContent).toContain(CONTENT);
+  });
 });
 
 describe('ListPage 自定义节点与槽', () => {

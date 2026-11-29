@@ -40,6 +40,9 @@
  *   >
  *     <table>…</table>
  *   </ListPage>
+ *
+ * embedded 模式：`hidden=true` 时页头不渲染（透传 PageHeader 的 hidden，
+ * 供 Channels 等嵌入宿主页（如 Gateways 的供应商 Tab）的场景使用）。
  */
 import { isValidElement, useState, type ReactNode } from 'react';
 import { cn } from '../../lib/utils';
@@ -58,6 +61,8 @@ export interface ListPageProps {
   subtitle?: ReactNode;
   /** 页头右侧操作（区别于卡片头部的工具栏） */
   headerActions?: ReactNode;
+  /** 页头是否隐藏（embedded 模式：嵌入宿主页时不出标题区） */
+  hidden?: boolean;
   /** 是否加载中：true 时内容区显示骨架（首屏整页、之后局部） */
   loading?: boolean;
   /** 错误信息：非空时在内容区上方渲染错误提示条 */
@@ -88,6 +93,7 @@ export default function ListPage({
   title,
   subtitle,
   headerActions,
+  hidden = false,
   loading = false,
   error,
   listTitle,
@@ -127,7 +133,7 @@ export default function ListPage({
     // 首屏：页头 + 错误条 + 整页骨架（无卡片/工具栏/页脚）
     return (
       <div className={cn('list-page', className)}>
-        <PageHeader title={title} subtitle={subtitle} actions={headerActions} />
+        <PageHeader title={title} subtitle={subtitle} actions={headerActions} hidden={hidden} />
         {error && <div className="error-message">{error}</div>}
         {skeletonNode}
       </div>
@@ -138,7 +144,7 @@ export default function ListPage({
 
   return (
     <div className={cn('list-page', className)}>
-      <PageHeader title={title} subtitle={subtitle} actions={headerActions} />
+      <PageHeader title={title} subtitle={subtitle} actions={headerActions} hidden={hidden} />
       {error && <div className="error-message">{error}</div>}
       {extra}
       <Card title={listTitle} actions={toolbar} className={cardClassName}>

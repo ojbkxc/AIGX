@@ -37,8 +37,7 @@ import {
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable } from '../components/ui';
-import PageHeader from '../components/PageHeader';
+import { Button, Input, ListPage, Select, SkeletonTable } from '../components/ui';
 import './Channels.css';
 
 interface ChannelItem {
@@ -775,7 +774,6 @@ interface ChannelsProps {
 export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.Element {
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const firstLoadRef = useRef(true);
   const [error, setError] = useState('');
   const addToast = useToast();
   const { t } = useTranslation();
@@ -1415,7 +1413,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
-      firstLoadRef.current = false;
     }
   };
 
@@ -1856,26 +1853,19 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     return cb;
   }, [rowRefs]);
 
-  // 仅首次加载显示整页骨架：搜索/翻页时若也早退，搜索框与工具栏会被卸载，
-  // 用户输入到一半焦点就丢了。首屏之后改为表格区局部 loading。
-  if (loading && firstLoadRef.current) {
-    return <SkeletonTable columns={6} rows={6} />;
-  }
-
+  // 首屏整页骨架 / 之后局部骨架（工具栏保持挂载、搜索框焦点不丢）的分流由
+  // ListPage 原语内部收敛（同 useServerPaging 钳位模式），本页不再自维护
+  // firstLoadRef。
   return (
-    <div>
-      {/* PageIntro 标题区（内嵌到「供应商」页时由宿主提供） */}
-      <PageHeader
+    <>
+      <ListPage
         hidden={embedded}
         title={t('供应商列表')}
         subtitle={t('管理上游 AI 供应商（API Key 型 + 账号池型；支持混用 Cloudflare + 第三方 OpenAI 兼容上游）')}
-      />
-
-      {error && <div className="error-message">{error}</div>}
-
-      <Card
-        title={`${t('所有供应商')} (${channels.length})`}
-        actions={
+        loading={loading}
+        error={error}
+        listTitle={`${t('所有供应商')} (${channels.length})`}
+        toolbar={
           <div className="channels-toolbar">
             {/* 搜索框（本地即时过滤，无需回车） */}
             <div className="channels-search">
@@ -1935,195 +1925,191 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
             </Button>
           </div>
         }
-      >
-        {loading ? (
-          /* 局部 loading：搜索/翻页时只替换表格，工具栏与搜索框保持挂载 */
-          <SkeletonTable columns={6} rows={5} />
-        ) : channels.length === 0 ? (
-          <EmptyState
-            message={t('暂无供应商')}
-            icon="🛰️"
-            action={<Button onClick={openAdd}>{t('添加第一个供应商')}</Button>}
+        isEmpty={channels.length === 0}
+        empty={{
+          message: t('暂无供应商'),
+          icon: '🛰️',
+          action: <Button onClick={openAdd}>{t('添加第一个供应商')}</Button>,
+        }}
+        skeleton={<SkeletonTable columns={6} rows={6} />}
+        footer={
+          <TablePaginationFooter
+            total={filtered.length}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            sizes={PAGE_SIZES}
+            onSizeChange={setPageSize}
+            onPageChange={setPage}
           />
-        ) : (
-          <>
-            {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
-            <div className="ch-filters">
-              <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
-                {CH_STATE_OPTIONS.map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`ch-seg-btn${stateFilter === v ? ' active' : ''}`}
-                    onClick={() => setStateFilter(v)}
-                  >
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-              {/* 形态筛选（全部 / API Key / 账号池）：本地过滤，切供应商与账号池两态 */}
-              <div className="ch-seg" role="tablist" aria-label={t('形态筛选')}>
-                {CH_KIND_OPTIONS.map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`ch-seg-btn${kindFilter === v ? ' active' : ''}`}
-                    onClick={() => setKindFilter(v)}
-                  >
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-              <div className="ch-seg" role="tablist" aria-label={t('类型筛选')}>
-                {CH_TYPE_OPTIONS.map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`ch-seg-btn${typeFilter === v ? ' active' : ''}`}
-                    onClick={() => setTypeFilter(v)}
-                  >
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-              <div className="ch-seg" role="tablist" aria-label={t('排序')}>
-                {CH_SORT_OPTIONS.map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`ch-seg-btn${sortMode === v ? ' active' : ''}`}
-                    onClick={() => setSortMode(v)}
-                  >
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-              <span className="ch-filters-count">
-                {filtered.length === channels.length
-                  ? `${filtered.length} ${t('个供应商')}`
-                  : `${filtered.length} / ${channels.length} ${t('个供应商')}`}
+        }
+      >
+        <>
+          {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
+          <div className="ch-filters">
+            <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
+              {CH_STATE_OPTIONS.map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`ch-seg-btn${stateFilter === v ? ' active' : ''}`}
+                  onClick={() => setStateFilter(v)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+            {/* 形态筛选（全部 / API Key / 账号池）：本地过滤，切供应商与账号池两态 */}
+            <div className="ch-seg" role="tablist" aria-label={t('形态筛选')}>
+              {CH_KIND_OPTIONS.map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`ch-seg-btn${kindFilter === v ? ' active' : ''}`}
+                  onClick={() => setKindFilter(v)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+            <div className="ch-seg" role="tablist" aria-label={t('类型筛选')}>
+              {CH_TYPE_OPTIONS.map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`ch-seg-btn${typeFilter === v ? ' active' : ''}`}
+                  onClick={() => setTypeFilter(v)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+            <div className="ch-seg" role="tablist" aria-label={t('排序')}>
+              {CH_SORT_OPTIONS.map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`ch-seg-btn${sortMode === v ? ' active' : ''}`}
+                  onClick={() => setSortMode(v)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+            <span className="ch-filters-count">
+              {filtered.length === channels.length
+                ? `${filtered.length} ${t('个供应商')}`
+                : `${filtered.length} / ${channels.length} ${t('个供应商')}`}
+            </span>
+          </div>
+
+          {/* 批量条（勾选后出现，对齐 ModelManage mm-batch-chip：批量操作进弹窗） */}
+          {selected.size > 0 && (
+            <div className="ch-batch-chip">
+              <span>
+                {t('已选')} <strong>{selected.size}</strong> {t('个供应商')}
               </span>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => { setBatchReport(''); setBatchOpen(true); }}
+              >
+                {t('批量操作')}
+              </button>
+              <button
+                type="button"
+                className="ch-batch-clear"
+                title={t('清除选择')}
+                onClick={() => setSelected(new Set())}
+              >
+                ×
+              </button>
             </div>
+          )}
 
-            {/* 批量条（勾选后出现，对齐 ModelManage mm-batch-chip：批量操作进弹窗） */}
-            {selected.size > 0 && (
-              <div className="ch-batch-chip">
-                <span>
-                  {t('已选')} <strong>{selected.size}</strong> {t('个供应商')}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => { setBatchReport(''); setBatchOpen(true); }}
-                >
-                  {t('批量操作')}
-                </button>
-                <button
-                  type="button"
-                  className="ch-batch-clear"
-                  title={t('清除选择')}
-                  onClick={() => setSelected(new Set())}
-                >
-                  ×
-                </button>
-              </div>
-            )}
-
-            <div className="table-wrapper channels-table-wrap">
-              <table className="channels-table">
-                <colgroup>
-                  {visibleColKeys.map((k) => (
-                    <col
-                      key={k}
-                      data-col-key={k}
-                      style={{ width: `${colResize.effectiveWidth(k) ?? CH_COL_DEFAULT_W[k]}px` }}
+          <div className="table-wrapper channels-table-wrap">
+            <table className="channels-table">
+              <colgroup>
+                {visibleColKeys.map((k) => (
+                  <col
+                    key={k}
+                    data-col-key={k}
+                    style={{ width: `${colResize.effectiveWidth(k) ?? CH_COL_DEFAULT_W[k]}px` }}
+                  />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className="col-select">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleAll}
+                      aria-label={t('全选')}
                     />
-                  ))}
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th className="col-select">
-                      <input
-                        type="checkbox"
-                        checked={allSelected}
-                        onChange={toggleAll}
-                        aria-label={t('全选')}
-                      />
-                    </th>
-                    {visibleDataCols.map((c, idx) => {
-                      const colDef = CH_COL_DEFS.find((d) => d.key === c.key);
-                      // 末列（操作列前最后一列）不给把手：钉在操作列左缘会顶出横滚条
-                      const grip = colResize.gripProps(c.key, {
-                        isLast: idx === visibleDataCols.length - 1,
-                        locked: colDef?.locked,
-                        defaultWidth: colDef?.width,
-                      });
-                      return (
-                        <th
-                          key={c.key}
-                          className={`col-${c.key} ta-${colAlign[c.key as ChColKey]}`}
-                        >
-                          {colLabel(c.key as ChColKey)}
-                          <span
-                            className="ch-col-grip"
-                            title={t('拖动调整列宽 · 双击还原')}
-                            {...grip}
-                          />
-                        </th>
-                      );
-                    })}
-                    <th className="col-actions">{t('操作')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {renderRows.map((ch, i) => (
-                    <ChannelRow
-                      key={ch.id}
-                      ch={ch}
-                      index={i}
-                      t={t}
-                      colVisible={colVisible}
-                      colAlign={colAlign}
-                      isSelected={selected.has(ch.id)}
-                      isActive={activeIndex === i}
-                      editingPriority={editingField?.id === ch.id && editingField?.field === 'priority'}
-                      editingWeight={editingField?.id === ch.id && editingField?.field === 'weight'}
-                      editValue={editingField?.id === ch.id ? editValue : EMPTY_EDIT_VALUE}
-                      acctEnabled={accountStats[String(ch.id)]?.enabled ?? null}
-                      acctTotal={accountStats[String(ch.id)]?.total ?? null}
-                      balanceUpdating={updatingBalance.has(ch.id)}
-                      testing={testingId === ch.id}
-                      callbacks={rowCallbacks}
-                      registerRow={registerRow}
-                    />
-                  ))}
-                  {pageRows.length > MAX_RENDER_ROWS && (
-                    <tr>
-                      <td
-                        colSpan={visibleColKeys.length + 2}
-                        style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, padding: '8px 0' }}
+                  </th>
+                  {visibleDataCols.map((c, idx) => {
+                    const colDef = CH_COL_DEFS.find((d) => d.key === c.key);
+                    // 末列（操作列前最后一列）不给把手：钉在操作列左缘会顶出横滚条
+                    const grip = colResize.gripProps(c.key, {
+                      isLast: idx === visibleDataCols.length - 1,
+                      locked: colDef?.locked,
+                      defaultWidth: colDef?.width,
+                    });
+                    return (
+                      <th
+                        key={c.key}
+                        className={`col-${c.key} ta-${colAlign[c.key as ChColKey]}`}
                       >
-                        {t('当前页行数超过渲染上限，仅渲染前 200 行，请调整每页条数后翻页查看剩余数据')}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* 分页页脚：统一走公共 TablePaginationFooter（总数/区间 + 每页档位 + 页码 + 跳页） */}
-            <TablePaginationFooter
-              total={filtered.length}
-              page={page}
-              totalPages={totalPages}
-              size={pageSize}
-              sizes={PAGE_SIZES}
-              onSizeChange={setPageSize}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </Card>
+                        {colLabel(c.key as ChColKey)}
+                        <span
+                          className="ch-col-grip"
+                          title={t('拖动调整列宽 · 双击还原')}
+                          {...grip}
+                        />
+                      </th>
+                    );
+                  })}
+                  <th className="col-actions">{t('操作')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {renderRows.map((ch, i) => (
+                  <ChannelRow
+                    key={ch.id}
+                    ch={ch}
+                    index={i}
+                    t={t}
+                    colVisible={colVisible}
+                    colAlign={colAlign}
+                    isSelected={selected.has(ch.id)}
+                    isActive={activeIndex === i}
+                    editingPriority={editingField?.id === ch.id && editingField?.field === 'priority'}
+                    editingWeight={editingField?.id === ch.id && editingField?.field === 'weight'}
+                    editValue={editingField?.id === ch.id ? editValue : EMPTY_EDIT_VALUE}
+                    acctEnabled={accountStats[String(ch.id)]?.enabled ?? null}
+                    acctTotal={accountStats[String(ch.id)]?.total ?? null}
+                    balanceUpdating={updatingBalance.has(ch.id)}
+                    testing={testingId === ch.id}
+                    callbacks={rowCallbacks}
+                    registerRow={registerRow}
+                  />
+                ))}
+                {pageRows.length > MAX_RENDER_ROWS && (
+                  <tr>
+                    <td
+                      colSpan={visibleColKeys.length + 2}
+                      style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, padding: '8px 0' }}
+                    >
+                      {t('当前页行数超过渲染上限，仅渲染前 200 行，请调整每页条数后翻页查看剩余数据')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      </ListPage>
 
       {/* 行操作菜单（fixed 挂在 body 层级，逃出 Card/table 的 overflow 裁剪） */}
       {rowMenuId !== null && (() => {
@@ -2673,6 +2659,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
