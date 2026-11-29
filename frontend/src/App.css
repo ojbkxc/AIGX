@@ -172,7 +172,6 @@
   --text-main: var(--text-1);
   --text-muted: var(--text-2);
   --text-faint: var(--text-3);
-  --primary-gradient: #000000;
   --accent-color: #000000;
   --primary-color: #000000;
   --primary-hover: #1a1a1a;
@@ -208,8 +207,6 @@
   --sidebar-width-collapsed: 48px;
   --font-size-sm: 12.5px;
   --font-size-md: 14px;
-  --control-pad-y: 8px;
-  --control-pad-x: 16px;
   --line-strong: #d4d4d4;
   --shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
   --hover-bg: rgba(0, 0, 0, 0.04);
@@ -224,14 +221,71 @@
   /* —— 密度 token 层（阶段1，全站精致小巧化）：字号 / 间距 / 行高 / 控件 / 过渡 ——
      主题无关的纯度量值，故只在 :root 定义、dark 块不覆盖。配套 utility 见 styles/density.css。 */
   --font-size-xs: 10.5px;
-  --font-size-2xs: 10px;
   --pad-1: 7px;
   --pad-2: 10px;
-  --pad-3: 12px;
-  --pad-4: 16px;
   --row-h: 30px;
   --control-h-sm: 26px;
   --transition-fast: 120ms ease;
+  /* —— 语义色软背景 / 边框 token：面板提示条、徽章、气泡等软着色层（新语义）—— */
+  --accent-hue: 243;
+  --accent-soft: rgba(99, 102, 241, 0.1);
+  --primary-bg: rgba(59, 130, 246, 0.1);
+  --primary-bd: color-mix(in srgb, var(--primary-color) 40%, transparent);
+  --info-bg: rgba(59, 130, 246, 0.08);
+  --info-border: rgba(59, 130, 246, 0.3);
+  --info-color: #3b82f6;
+  --success-bg: rgba(34, 197, 94, 0.1);
+  --success-border: rgba(34, 197, 94, 0.4);
+  --warning-bg: rgba(245, 158, 11, 0.1);
+  --warning-border: rgba(245, 158, 11, 0.35);
+  --chip-bg: rgba(128, 128, 128, 0.14);
+  --surface-muted: rgba(127, 127, 127, 0.06);
+  --surface-subtle: #f8f9fb;
+  --user-bubble-bg: rgba(0, 0, 0, 0.045);
+  --glass-border: rgb(255 255 255 / 0.14);
+  --font-mono: 'JetBrainsMono', 'SF Mono', 'Consolas', ui-monospace, monospace;
+  /* —— 圆角 / 布局 utility（主题无关的纯度量值，dark 块不覆盖）—— */
+  --r-md: 10px;
+  --r-lg: 12px;
+  --docs-api-side-w: 280px;
+  --skel-cols: 5;
+  --ch-colset-top: 260px;
+  --mm-colset-top: 260px;
+  --tbl-colset-top: 260px;
+  /* —— 别名映射（存量引用兼容层）：旧名/别名 → 层级或语义 token。
+     只在 :root 定义一次：引用的目标 token 本身主题感知，暗色下自动取暗色值。 —— */
+  --accent: var(--accent-color);
+  --bg: var(--bg-color);
+  --bg-card: var(--card-bg);
+  --bg-elevated: var(--surface-3);
+  --bg-hover: var(--hover-bg);
+  --bg-input: var(--input-bg);
+  --bg-main: var(--bg-color);
+  --bg-secondary: var(--surface-2);
+  --bg-subtle: var(--surface-2);
+  --border: var(--border-color);
+  --card-bg-subtle: var(--surface-2);
+  --code-inline-bg: var(--code-bg);
+  --danger-bg: var(--danger-soft);
+  --error: var(--danger-color);
+  --error-color: var(--danger-color);
+  --hairline: var(--border-color);
+  --mono-font: var(--font-mono);
+  --nav-hover: var(--sidebar-menu-hover);
+  --primary: var(--primary-color);
+  --radius-md: var(--r-md);
+  --row-hover: var(--hover-bg);
+  --rt-warn: var(--warning-color);
+  --success: var(--success-color);
+  --success-soft: var(--success-bg);
+  --surface: var(--surface-2);
+  --text: var(--text-1);
+  --text-color: var(--text-1);
+  --text-primary: var(--text-1);
+  --text-secondary: var(--text-2);
+  --warn-color: var(--warning-color);
+  --warn-text: var(--warning-text);
+  --warning: var(--warning-color);
 }
 
 :root[data-theme="dark"] {
@@ -251,7 +305,6 @@
   --text-main: var(--text-1);
   --text-muted: var(--text-2);
   --text-faint: var(--text-3);
-  --primary-gradient: #ffffff;
   --accent-color: #ffffff;
   --primary-color: #ffffff;
   --primary-hover: #e5e5e5;
@@ -282,6 +335,19 @@
   --success-text: #34d399;
   --warning-text: #fbbf24;
   --info-text: #60a5fa;
+  /* 暗色下的软着色层（同族浅色变体，保证在深底上的可见度） */
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --primary-bg: rgba(59, 130, 246, 0.2);
+  --info-bg: rgba(59, 130, 246, 0.16);
+  --info-border: rgba(59, 130, 246, 0.4);
+  --success-bg: rgba(34, 197, 94, 0.18);
+  --success-border: rgba(34, 197, 94, 0.5);
+  --warning-bg: rgba(245, 158, 11, 0.18);
+  --warning-border: rgba(245, 158, 11, 0.5);
+  --chip-bg: rgba(255, 255, 255, 0.08);
+  --surface-muted: rgba(255, 255, 255, 0.06);
+  --surface-subtle: #232323;
+  --user-bubble-bg: rgba(255, 255, 255, 0.08);
 }
 
 body {
