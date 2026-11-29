@@ -144,6 +144,9 @@ export default function Combobox({
               commitFreeText();
             }
           } else if (e.key === 'Escape') {
+            // 只关本地下拉，阻止冒泡：外层弹窗（useDialogBehavior 在 document
+            // 上监听 Escape）若也收到会连带把整张弹窗关掉。
+            e.stopPropagation();
             setText(value);
             setOpen(false);
           } else if (e.key === 'Tab') {

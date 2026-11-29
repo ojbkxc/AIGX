@@ -120,6 +120,10 @@ export default function ModelPicker({
                   const m = visible[clamp(idx)];
                   if (m) pick(m);
                 } else if (e.key === 'Escape') {
+                  // 只关本地下拉，必须阻止冒泡：外层弹窗（useDialogBehavior 在
+                  // document 上监听 Escape）若也收到会把整张弹窗一起关掉——
+                  // 嵌套下拉的 Escape 与弹窗的 Escape 是两件事，不能联动。
+                  e.stopPropagation();
                   setOpen(false);
                   setQuery('');
                 }
