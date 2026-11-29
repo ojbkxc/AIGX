@@ -21,6 +21,7 @@ import { Tooltip } from '../components/ui';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Users.css';
 
 interface UserItem {
@@ -239,6 +240,9 @@ export default function Users(): JSX.Element {
     setShowModal(false);
     setEditing(null);
   };
+
+  // Esc 关闭新建/编辑用户弹窗（键盘可达性）
+  useDialogBehavior({ open: showModal, onClose: closeModal });
 
   const isValidEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -619,11 +623,11 @@ export default function Users(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       {showModal && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true">
           <form className="modal" onSubmit={handleSave}>
             <div className="modal-header">
               <h3>{editing ? t('编辑用户') : t('新建用户')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal}>&times;</button>
+              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               <Input

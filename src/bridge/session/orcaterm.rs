@@ -262,14 +262,17 @@ impl Bridge for OrcaTermBridge {
                         }
                         None => {
                             if let Some(event) = decoder.finish() {
-                                if let Decoded::Chunk(chunk) =
-                                    decode_event(&event, &flow.id, &flow.model)
-                                {
-                                    pending.push_back(Ok(chunk));
+                                match decode_event(&event, &flow.id, &flow.model) {
+                                    Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
+                                    Decoded::Err(err) => pending.push_back(Err(err)),
+                                    _ => {}
                                 }
                             }
-                            pending.push_back(Ok(finish_chunk(&flow.id, &flow.model)));
-                            flow.ended = true;
+                            // 解码超限（Error 事件）时不再补「正常结束」帧
+                            if !flow.ended {
+                                pending.push_back(Ok(finish_chunk(&flow.id, &flow.model)));
+                                flow.ended = true;
+                            }
                         }
                     }
                 }
@@ -309,6 +312,7 @@ fn finish_chunk(id: &str, model: &str) -> ChatChunk {
 fn decode_event(event: &SseEvent, id: &str, model: &str) -> Decoded {
     match event {
         SseEvent::Done => Decoded::Done(finish_chunk(id, model)),
+        SseEvent::Error(msg) => Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => {
             if let Some(error) = payload.trim().strip_prefix("[ERROR]") {
                 return Decoded::Err(BridgeError::upstream_status(

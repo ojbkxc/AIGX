@@ -178,6 +178,22 @@ impl AffinityCache {
         n
     }
 
+    /// 删除某渠道的全部亲和条目（渠道删除级联，见 `ChannelStore::remove`）。
+    ///
+    /// 亲和键是 `(session_id, model)`，值里才带渠道 id —— 只能全表扫一遍
+    /// （低频管理操作，可接受）。不清会怎样：命中已删除渠道的亲和会把请求
+    /// 引向一个不存在的渠道，白白消耗一轮 failover。
+    ///
+    /// 返回值只用于展示/日志，用 `saturating_sub`：`len()` 与 `retain` 不在
+    /// 同一原子临界区，并发的数据面 `insert` 可能让前后两次计数对不上，
+    /// 减法下溢会 panic；最坏也只是把删除条数报小一点。
+    pub fn forget_channel(&self, channel_id: &str) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, entry| entry.channel_id != channel_id);
+        before.saturating_sub(self.entries.len())
+    }
+
     /// 管理面：粘滞条目只读快照（供 `GET /api/routing/sticky`）。
     ///
     /// **性能红线**：管理面低频路径。`DashMap::iter` 逐分片取读锁、逐条

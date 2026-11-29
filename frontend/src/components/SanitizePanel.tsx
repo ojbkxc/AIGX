@@ -128,7 +128,7 @@ export default function SanitizePanel(): JSX.Element {
               <input
                 className="form-input"
                 value={draft}
-                placeholder="x-foo-token 或 x-foo-*"
+                placeholder={t('x-foo-token 或 x-foo-*')}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {

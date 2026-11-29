@@ -117,6 +117,25 @@ impl RoundRobinBalancer {
         }
     }
 
+    /// 清除与某渠道相关的组计数器（渠道删除级联，见 `ChannelStore::remove`）。
+    ///
+    /// **只能做部分清理**：组键有三种形态（`model:{model}`、`model:{model}:p{prio}`、
+    /// `provider:{model}:{key}`），前两类由 model 决定、不含渠道 id，无法从键
+    /// 反推删掉了哪个渠道；只有 `provider:` 档的家键可能是**渠道 id**（账号型
+    /// 渠道的 `channel_family_key` = 渠道自身的 id），能精确命中。
+    ///
+    /// 残留的 model 档游标不构成正确性问题：取模只对「当前候选集大小」做，
+    /// 候选集增删时游标只是相位平移（见 `select_for_model_*` 的相关注释），
+    /// 不会选中已删除渠道。故这里宁可少删，不误删别家的家内游标。
+    pub fn clear_for_channel(&self, channel_id: &str) {
+        if channel_id.is_empty() {
+            return;
+        }
+        let suffix = format!(":{channel_id}");
+        self.counters
+            .retain(|key, _| !(key.starts_with("provider:") && key.ends_with(&suffix)));
+    }
+
     /// 清除所有组的状态（测试用）。
     pub fn clear(&self) {
         self.counters.clear();

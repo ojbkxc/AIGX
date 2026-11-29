@@ -231,6 +231,7 @@ export default function ClientIdPanel(): JSX.Element {
           <>
             {/* 内置客户端目录 */}
             <h3 style={{ margin: '16px 0 8px' }}>{t('内置客户端')}</h3>
+            <div className="table-wrapper">
             <table className="top-rank-table" style={{ width: '100%' }}>
               <thead>
                 <tr>
@@ -253,6 +254,7 @@ export default function ClientIdPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
+            </div>
 
             {/* 样例试识别 */}
             <h3 style={{ margin: '20px 0 8px' }}>{t('样例试识别')}</h3>
@@ -285,6 +287,7 @@ export default function ClientIdPanel(): JSX.Element {
             <h3 style={{ margin: '20px 0 8px' }}>
               {t('自定义规则')}（{rules.length} / {Number(view.maxRules ?? 0) || '—'}）
             </h3>
+            <div className="table-wrapper">
             <table className="top-rank-table" style={{ width: '100%' }}>
               <thead>
                 <tr>
@@ -336,6 +339,7 @@ export default function ClientIdPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
+            </div>
 
             <h3 style={{ margin: '20px 0 8px' }}>{form.id ? t('编辑规则') : t('新建规则')}</h3>
             {formField}

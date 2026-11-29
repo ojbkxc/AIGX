@@ -1307,7 +1307,7 @@ export default function ScriptPluginsPanel({
                 <input
                   className="form-input"
                   autoComplete="off"
-                  placeholder="@scope/plugin / https://github.com/owner/repo / magpie:包名"
+                  placeholder={t('@scope/plugin / https://github.com/owner/repo / magpie:包名')}
                   value={manualSelector}
                   onChange={(e) => {
                     setManualSelector(e.target.value);

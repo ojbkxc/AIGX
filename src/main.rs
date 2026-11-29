@@ -581,6 +581,11 @@ async fn main() -> anyhow::Result<()> {
     let ticket_store = Arc::new(TicketStore::new(store.clone()));
     let chat_sessions = crate::chat_session::ChatSessionStore::new(store.clone());
 
+    // 自定义提供商（`custom-*` 运行期记录）：不装时全部读路径返回「没有自定义
+    // 家」、数据面 build_bridge 永远走不到 custom 分支 —— 功能整体半死。
+    // A2A 3.6.1 对齐波（G-4）暴露管理端点前先接线（模块头「待接线」清单项）。
+    crate::account_session::custom_providers::install(store.clone());
+
     // 初始化限流器（功能 3，带持久化配置）
     let rate_limiter = Arc::new(RateLimiter::with_store(store.clone()));
 
@@ -836,6 +841,9 @@ async fn main() -> anyhow::Result<()> {
 
     // 网络代理池（网络代理页）：账号 proxy 字段的 pool:/rotate 编码解析依赖它
     crate::proxy_pool::install(store.clone());
+    // 代理条目写操作要按 URL 踢掉 egress 的旧 Client（编辑出口后账号仍走
+    // 旧连接池 = 改了没生效），接线用与 install 同形态的 OnceLock
+    crate::proxy_pool::install_egress(account_sessions.egress().clone());
 
     let state = AppState {
         api_client,
@@ -2543,6 +2551,11 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .route("/api/routing/queue", get(api::admin::handle_routing_queue))
         // 多规则档案管理面（#40 第 2 步，契约 §5）：整份档案读写 + 单组 CRUD
         // + 判定预演（与 queue 共用同一判定序列，可指定 group_id 预演）
+        // 路由组全量列表（对照 Agent2API 3.6.1 GET /api/routing/groups）
+        .route(
+            "/api/routing/groups",
+            get(api::admin::handle_get_routing_groups),
+        )
         .route(
             "/api/routing/profiles",
             get(api::admin::handle_get_routing_profiles)
@@ -3291,6 +3304,19 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
             "/api/assistant/chat",
             post(api::admin::assistant::handle_assistant_chat),
         )
+        // 助手历史会话（对齐 A2A 3.6.1 /api/assistant/sessions*）：
+        // 列表/新建保存/清空走集合，单条读/删走 :id；按用户隔离。
+        .route(
+            "/api/assistant/sessions",
+            get(api::admin::assistant_sessions::handle_list_assistant_sessions)
+                .post(api::admin::assistant_sessions::handle_save_assistant_session)
+                .delete(api::admin::assistant_sessions::handle_clear_assistant_sessions),
+        )
+        .route(
+            "/api/assistant/sessions/:id",
+            get(api::admin::assistant_sessions::handle_get_assistant_session)
+                .delete(api::admin::assistant_sessions::handle_delete_assistant_session),
+        )
         .route(
             "/api/account-sessions/usage",
             post(api::admin::account_sessions::handle_usage_query),
@@ -3655,6 +3681,8 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .merge(crate::api::admin::sidebar_layout::router())
         .merge(crate::api::admin::image_compress::router())
         .merge(crate::api::admin::assistant_config::router())
+        // 自定义提供商管理面（对齐 A2A 3.6.1 /api/custom-providers*）
+        .merge(crate::api::admin::custom_providers::router())
         // 插件管理面子页（provider 设置 / 图标 / 主题 / UI / 登录 / 任务 / helpers）
         .merge(crate::api::admin::plugin_provider_settings::router())
         // 本机客户端启动 / 凭证切换（/api/plugins/desktop-launch/*，对齐 A2A 3.6.1）

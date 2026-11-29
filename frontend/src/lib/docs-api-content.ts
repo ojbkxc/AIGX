@@ -1067,7 +1067,7 @@ export AIGX_KEY="sk-xxx"`,
           `curl -X POST "${base}/api/web-search/search" \\
   -H "Authorization: Bearer sk-xxx" \\
   -H "Content-Type: application/json" \\
-  -d '{"queries":["AIGX 网关"]}'`,
+  -d '{"queries":["AIGX"]}'`,
         ),
         ex(
           '一次批量抓取',

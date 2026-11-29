@@ -49,17 +49,17 @@ const LIMITER_MODES: Array<{ value: NonNullable<AccountBatchRequest['limiter_mod
 ];
 
 /** 草稿 → 规则（校验不过抛错；与页面 per-account 编辑器同一套约束：token 固定窗 30 分钟~24 小时） */
-function limiterRuleOfDraft(d: BatchLimiterDraft): AccountLimiterRule {
+function limiterRuleOfDraft(d: BatchLimiterDraft, t: (k: string) => string): AccountLimiterRule {
   const threshold = Number(d.thresholdInput);
   if (!Number.isFinite(threshold) || threshold <= 0) {
-    throw new Error('限制阈值必须是大于 0 的数字');
+    throw new Error(t('限制阈值必须是大于 0 的数字'));
   }
   if (d.type === 'balance') {
     return { type: 'balance', action: d.action, threshold, enabled: true };
   }
   const periodMins = Number(d.periodMins);
   if (!Number.isFinite(periodMins) || periodMins < 30 || periodMins > 24 * 60) {
-    throw new Error('Token 固定窗口须在 30 分钟 ~ 24 小时之间');
+    throw new Error(t('Token 固定窗口须在 30 分钟 ~ 24 小时之间'));
   }
   return {
     type: 'token',
@@ -72,14 +72,14 @@ function limiterRuleOfDraft(d: BatchLimiterDraft): AccountLimiterRule {
 }
 
 /** 规则一句话描述（批量预览用） */
-function describeBatchRule(r: AccountLimiterRule): string {
-  const action = r.action === 'disable' ? '停用该账号' : '跳过该账号';
+function describeBatchRule(r: AccountLimiterRule, t: (k: string, opts?: Record<string, unknown>) => string): string {
+  const action = r.action === 'disable' ? t('停用该账号') : t('跳过该账号');
   if (r.type === 'balance') {
-    return `余额 < ${r.threshold} 时 → ${action}`;
+    return t('余额 < {{n}} 时 → {{action}}', { n: r.threshold, action });
   }
   const period = r.period ?? 0;
-  const periodText = r.reset === 'daily' ? '每日 0 点重置' : `每 ${Math.round(period / 60)} 分钟重置`;
-  return `${periodText}消耗 ≥ ${r.threshold} Token 时 → ${action}`;
+  const periodText = r.reset === 'daily' ? t('每日 0 点重置') : t('每 {{n}} 分钟重置', { n: Math.round(period / 60) });
+  return t('{{period}}消耗 ≥ {{n}} Token 时 → {{action}}', { period: periodText, n: r.threshold, action });
 }
 
 /** append 模式逐账号去重合并（JSON 全等判重，与上游「完全相同的规则不重复」口径一致） */
@@ -133,7 +133,9 @@ export default function AccountBatchDialog({
   const danger = op === 'delete' || (op === 'limiter' && (limMode === 'replace' || limMode === 'clear'));
   const editingRules = op === 'limiter' && (limMode === 'append' || limMode === 'replace');
   const limModeHint = LIMITER_MODES.find((m) => m.value === limMode)?.hint ?? '';
+  /** 中文原文（拼装请求/内部判等用），渲染给用户时一律过 verbLabel = t(verb)。 */
   const verb = op === 'limiter' ? (LIMITER_MODES.find((m) => m.value === limMode)?.label ?? t('限制器')) : (BATCH_OPS.find((o) => o.value === op)?.label ?? '');
+  const verbLabel = t(verb);
 
   /** 组装批量请求（输入校验失败抛错，不发请求） */
   function buildRequest(): AccountBatchRequest {
@@ -154,7 +156,7 @@ export default function AccountBatchDialog({
       req.usage_query_interval_secs = usageEnabled ? Math.round(mins * 60) : 0;
     }
     if (editingRules) {
-      req.limiters = [limiterRuleOfDraft(limDraft)];
+      req.limiters = [limiterRuleOfDraft(limDraft, t)];
     }
     if (op === 'limiter') {
       req.limiter_mode = limMode;
@@ -382,7 +384,7 @@ export default function AccountBatchDialog({
                   <span className="form-hint">
                     {(() => {
                       try {
-                        return describeBatchRule(limiterRuleOfDraft(limDraft));
+                        return describeBatchRule(limiterRuleOfDraft(limDraft, t), t);
                       } catch {
                         return t('填好阈值后执行');
                       }
@@ -404,7 +406,7 @@ export default function AccountBatchDialog({
             <div className="form-group as-batch-arm">
               <label className="as-batch-arm-label">
                 <input type="checkbox" checked={armed} disabled={running} onChange={(e) => setArmed(e.target.checked)} />
-                {t('我确认对这 {{count}} 个账号执行「{{verb}}」', { count: ids.length, verb })}
+                {t('我确认对这 {{count}} 个账号执行「{{verb}}」', { count: ids.length, verb: verbLabel })}
               </label>
             </div>
           )}
@@ -412,7 +414,7 @@ export default function AccountBatchDialog({
           {receipts && (
             <div className="as-batch-receipts" role="status">
               <p className={failedList.length ? 'warn' : 'ok'}>
-                {t('{{verb}}完成：成功 {{ok}} 个，失败 {{fail}} 个', { verb, ok: okCount, fail: failedList.length })}
+                {t('{{verb}}完成：成功 {{ok}} 个，失败 {{fail}} 个', { verb: verbLabel, ok: okCount, fail: failedList.length })}
               </p>
               {failedList.length > 0 && (
                 <ul>
@@ -436,7 +438,7 @@ export default function AccountBatchDialog({
             disabled={running || busy || (danger && !armed)}
             onClick={() => void run()}
           >
-            {running ? t('执行中…') : t('执行（{{verb}}）', { verb })}
+            {running ? t('执行中…') : t('执行（{{verb}}）', { verb: verbLabel })}
           </Button>
         </div>
       </div>

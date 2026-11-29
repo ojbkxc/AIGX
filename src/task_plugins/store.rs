@@ -260,9 +260,21 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
         return Err("超时时间必须在 1–300 秒之间".to_string());
     }
     let proxy_id = input.proxy_id.trim().to_string();
+    // 「代理配置无效」必须在这里拦下：save_job 只跑一次（用户点保存时），
+    // 而执行期 build_http_client 才报错意味着任务会静默失败到用户看不见的
+    // 地方。resolve_proxy 对「池引用指向已删除条目 / 轮询无可用出口」返回
+    // Err，对「空/直连」返回 Ok(None)，对「直接填 URL」原样透传。
+    // 注意：Ok(None) 对非空输入也算无效（说明引用解析不出出口），必须分开判。
     if !proxy_id.is_empty() && proxy_id != "direct" {
-        crate::proxy_pool::resolve_proxy(Some(proxy_id.as_str()), "")
-            .map_err(|error| format!("代理配置无效：{error}"))?;
+        match crate::proxy_pool::resolve_proxy(Some(proxy_id.as_str()), "") {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(format!(
+                    "代理配置无效：引用「{proxy_id}」解析不出可用出口（条目可能已删除或未启用）"
+                ))
+            }
+            Err(error) => return Err(format!("代理配置无效：{error}")),
+        }
     }
     let proxy_id = if proxy_id == "direct" {
         String::new()
@@ -290,7 +302,25 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
         .map(|f| f.key.as_str())
         .collect();
 
-    let mut plain_values = BTreeMap::new();
+    // 非 secret 字段从既有值起步再覆盖：save_job 也承担「局部更新」角色
+    // （API 的 PATCH 语义），若这里从空 map 起步，任何没在本次提交里重发的
+    // 普通字段都会被清掉。UI 目前是整表单提交所以看不出来，但局部更新一接
+    // 就会丢配置。
+    // 过滤掉插件当前未声明的 key：插件改版撤掉字段时，历史里残留的旧值既
+    // 无意义、又会让前端按字段渲染时读到不该出现的键。
+    let declared_keys: std::collections::HashSet<&str> =
+        plugin.fields.iter().map(|f| f.key.as_str()).collect();
+    let mut plain_values: BTreeMap<String, Value> = existing
+        .as_ref()
+        .map(|rec| {
+            rec.view
+                .values
+                .iter()
+                .filter(|(key, _)| declared_keys.contains(key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut secrets: BTreeMap<String, String> = existing
         .as_ref()
         .map(decrypt_job_secrets)
@@ -308,9 +338,12 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
                     secrets.insert(key, text.to_string());
                 }
             }
-        } else {
+        } else if declared_keys.contains(key.as_str()) {
+            // 插件已声明的普通字段：覆盖写入。
             plain_values.insert(key, value);
         }
+        // else：插件未声明的普通字段直接丢弃（不报错——前端表单与插件包版本
+        // 可能不同步，宁可不存也不要污染任务配置）
     }
 
     let secrets_enc = encrypt_map(&secrets)?;
@@ -331,6 +364,11 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
         .as_ref()
         .map(|rec| rec.view.created_at)
         .unwrap_or(now);
+    // `saved_secrets` 是「哪些 secret 已配置」的视图（值为布尔），必须按加密
+    // 后的真实 secret 表重算：直接写空 map 会让前端把「已保存的密钥」显示成
+    // 未配置，用户下次编辑会以为密钥丢了。
+    let saved_secrets: BTreeMap<String, bool> =
+        secrets.keys().map(|key| (key.clone(), true)).collect();
 
     let record = JobRecord {
         view: TaskJobView {
@@ -343,7 +381,7 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
             proxy_id,
             enabled: input.enabled,
             values: plain_values,
-            saved_secrets: BTreeMap::new(),
+            saved_secrets,
             status_summary,
             next_run_at: next_run,
             last_run_at: existing.as_ref().and_then(|rec| rec.view.last_run_at),
@@ -581,6 +619,9 @@ pub fn mark_run_finished(
         .map_err(|error| format!("更新运行记录失败：{error}"))?;
 
     let _guard = lock_jobs();
+    // job 已不存在说明执行期间被用户删除：run 记录刚写过一次终态（删除时
+    // 会级联清 run，但执行线程手里的 run_id 已经不在清单里），这里必须把
+    // 它补删掉，否则会留下孤儿 run 永久占着 `task_job_run:<已删id>:` 前缀。
     if let Some(mut rec) = get_job_record(job_id)? {
         if trigger_type != "action" {
             rec.view.last_status = Some(status.to_string());
@@ -598,6 +639,9 @@ pub fn mark_run_finished(
         rec.view.updated_at = now;
         db.put(&job_key(job_id), &rec)
             .map_err(|error| format!("更新任务终态失败：{error}"))?;
+    } else {
+        let _ = db.delete(&run_key(job_id, run_id));
+        return Ok(());
     }
 
     prune_runs(job_id)?;

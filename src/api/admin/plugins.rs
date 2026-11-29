@@ -910,11 +910,12 @@ pub async fn handle_list_plugins(
         // description/homepage 聚合，供前端详情页展示
         "providerDocs": provider_docs(&catalog),
     });
-    // 定时任务类插件可更新数（A2A 3.6.1 `taskUpdateCount`）。AIGX 的定时任务
-    // 插件体系（`src/task_plugins/`）尚未合并 → 无来源，暂报 0；合并后改为
-    // `store_remote::updatable_count_with_catalog(&catalog)`（纯本地比对）。
+    // 定时任务类插件可更新数（A2A 3.6.1 `taskUpdateCount`）。纯本地比对：
+    // 读本机已装定时任务插件 vs 当前目录（复用同一份 catalog，不额外外呼）。
+    // 该函数把读库失败吞成 0，不给本 handler 新增失败路径。
     // 先于摘要计算写入，使其参与 revision（与上游口径一致）。
-    data["taskUpdateCount"] = json!(0);
+    data["taskUpdateCount"] =
+        json!(crate::task_plugins::store_remote::updatable_count_with_catalog(&catalog));
     // revision：把易变的 `startup.now` 摘掉后对整份 data 算 SHA-256，
     // 使「内容未变」的轮询返回稳定摘要（与 A2A 口径一致）。
     let startup_now = data

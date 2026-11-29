@@ -424,6 +424,11 @@ impl ChannelStateTracker {
         }
     }
 
+    /// 删除渠道时移除其健康状态（渠道删除级联，见 `ChannelStore::remove`）。
+    pub fn remove(&self, channel_id: &str) {
+        self.channel_states.remove(channel_id);
+    }
+
     /// 已追踪的渠道数。
     pub fn tracked_count(&self) -> usize {
         self.channel_states.len()

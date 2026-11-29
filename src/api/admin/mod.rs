@@ -5,6 +5,7 @@ pub mod agents; // 本机 Agent 客户端接入（对齐 A2A core/agents + /api/
 pub mod aliases; // A2A 兼容别名（/api/{timeouts,retry,cors} → 同一份配置）
 pub mod assistant;
 pub mod assistant_config; // 助手服务端配置（GET/PUT /api/assistant/config，服务端权威整块替换）
+pub mod assistant_sessions; // 助手历史会话（GET/POST/DELETE /api/assistant/sessions*，按用户隔离）
 pub mod auth;
 pub mod backup;
 pub mod backup_crypto;
@@ -17,6 +18,7 @@ pub mod checkin_schedules; // 签到计划（对齐 A2A api/checkin_schedules.rs
 pub mod client_id;
 pub mod cline_headers;
 pub mod common;
+pub mod custom_providers; // 自定义提供商管理面（对齐 A2A 3.6.1 api/custom_providers.rs）
 pub mod dashboard;
 pub mod debug;
 pub mod desktop_import;
@@ -300,9 +302,9 @@ pub use network::{
 // 路由策略（对照 Agent2API「设置 → 路由」；数据面 resolve_bridges 每请求读快照）
 pub use routing::{
     handle_clear_route_sticky, handle_delete_routing_group, handle_get_route_sticky,
-    handle_get_routing, handle_get_routing_group, handle_get_routing_profiles,
-    handle_put_routing_group, handle_put_routing_profiles, handle_routing_defaults,
-    handle_routing_preview, handle_routing_queue, handle_update_routing,
+    handle_get_routing, handle_get_routing_group, handle_get_routing_groups,
+    handle_get_routing_profiles, handle_put_routing_group, handle_put_routing_profiles,
+    handle_routing_defaults, handle_routing_preview, handle_routing_queue, handle_update_routing,
 };
 
 // 路由工作台（对照 Agent2API v3.5.0-beta.1 workspace/flow/trace/replays）

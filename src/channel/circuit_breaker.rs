@@ -286,6 +286,17 @@ impl CircuitBreaker {
         self.success_threshold.load(Ordering::Relaxed)
     }
 
+    /// 渠道是否处于限流窗口内（429 Retry-After 或认证/余额故障的强制冷却）。
+    ///
+    /// 供 `ChannelStore::clear_cooldown` 判定「这次成功能否解除硬熔断」：
+    /// 限流窗口内的一次成功多来自窗口开始前已在飞的请求，不代表窗口结束。
+    pub fn is_rate_limited(&self, channel_id: &str) -> bool {
+        self.states
+            .get(channel_id)
+            .and_then(|entry| entry.rate_limit_until)
+            .is_some_and(|until| until > Instant::now())
+    }
+
     fn threshold(&self) -> u32 {
         self.failure_threshold.load(Ordering::Relaxed).max(1)
     }
@@ -415,16 +426,23 @@ impl CircuitBreaker {
 
     /// 记入一次成功。
     ///
-    /// 健康渠道（失败计数未达阈值）：清零全部状态（现状行为）。
+    /// 健康渠道（失败计数未达阈值）：清零失败计数与时间轴（其余状态不动）。
     /// HalfOpen 试探成功：不立即关闭 —— 连续成功达到 `success_threshold`
     /// 才真正闭合（A2A routingBreakerSuccessThreshold，默认 2）；未达标时
     /// 保留失败计数与失败时间，让下一请求继续按 HalfOpen 单飞试探，
     /// 避免上游刚缓过来一口气就被打回 Open。
+    ///
+    /// **`rate_limit_until` 不在这里清**：成功只说明「这一次请求通过了」，
+    /// 不等于上游的限流窗口结束——429 的 Retry-After（最长 3600s）与
+    /// AuthFailed/PaymentRequired 的 30 分钟冷却都是**上游给出的恢复时间点**，
+    /// 慢请求在窗口内迟到成功会把它抹掉，后续请求立刻重新撞墙，把上游的
+    /// 惩罚窗口越撞越长。到期判定已在 `state_allows` / `is_half_open` /
+    /// `state_of` / `rate_limit_remaining` 四处就位（比较 `Instant` 自然过期），
+    /// 无需显式清除；管理面手动恢复走 [`Self::reset`]。
     pub fn record_success(&self, channel_id: &str) {
         let Some(mut entry) = self.states.get_mut(channel_id) else {
             return;
         };
-        entry.rate_limit_until = None;
         entry.probe_lease_until = None; // T5：试探结束，释放单飞租约
         let threshold = self.threshold();
         let in_half_open = entry.failure_count.load(Ordering::Relaxed) >= threshold
@@ -690,6 +708,15 @@ impl CircuitBreaker {
             entry.probe_lease_until = None; // T5：手动重置，租约一并清除
             entry.half_open_successes.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// 删除渠道时清除其断路器状态（渠道删除级联，见 `ChannelStore::remove`）。
+    ///
+    /// 不清会怎样：同 id 渠道日后重建/复用时会继承上一次的 Open 状态、
+    /// 限流窗口或半开租约，表现为「刚加的渠道一直不可调度」。条目不存在
+    /// 时静默返回（删除幂等）。
+    pub fn remove(&self, channel_id: &str) {
+        self.states.remove(channel_id);
     }
 
     /// 当前正在被断路器阻断的渠道数量（监控用）。

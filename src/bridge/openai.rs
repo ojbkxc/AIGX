@@ -693,6 +693,23 @@ impl OpenaiCompatibleBridge {
                     match byte_stream.next().await {
                         Some(Ok(bytes)) => {
                             buf.extend_from_slice(&bytes);
+                            // 上限：自 start 起的未消费残余就是「正在攒的那个事件」，
+                            // 上游不发终结符时它会无限增长（OOM）。超限即终止本流，
+                            // 与 SseDecoder 的单事件上限同口径（8MB）。
+                            if buf.len() - start > crate::sse::MAX_EVENT_BYTES {
+                                tracing::warn!(
+                                    "openai stream: 单事件超过 {} 字节上限（{} 字节未等到终结符），终止本流",
+                                    crate::sse::MAX_EVENT_BYTES,
+                                    buf.len() - start
+                                );
+                                return Some((
+                                    Err(BridgeError::UpstreamDecode(format!(
+                                        "SSE event exceeds {} bytes without terminator",
+                                        crate::sse::MAX_EVENT_BYTES
+                                    ))),
+                                    (byte_stream, buf, start, scan, id, model),
+                                ));
+                            }
                         }
                         Some(Err(e)) => {
                             return Some((

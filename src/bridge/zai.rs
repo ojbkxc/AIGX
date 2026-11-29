@@ -299,6 +299,12 @@ impl ZaiBridge {
                                             }));
                                         }
                                     }
+                                    crate::sse::SseEvent::Error(msg) => {
+                                        return Some((
+                                            Err(BridgeError::UpstreamDecode(msg)),
+                                            (byte_stream, decoder, state, id, model, pending),
+                                        ));
+                                    }
                                 }
                             }
                         }

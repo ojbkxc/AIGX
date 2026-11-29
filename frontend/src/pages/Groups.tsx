@@ -18,6 +18,7 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
 import { Columns3 } from 'lucide-react';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Groups.css';
 
 interface GroupItem {
@@ -150,6 +151,9 @@ export default function Groups(): JSX.Element {
     setShowModal(false);
     setEditing(null);
   };
+
+  // Esc 关闭新建/编辑分组弹窗（键盘可达性）
+  useDialogBehavior({ open: showModal, onClose: closeModal });
 
   /** 把分组倍率写进计费实际读取的 RatioConfig（分组条目上的 ratio 字段仅为兼容保留） */
   const syncGroupRatio = async (name: string, ratio: number | null) => {
@@ -366,11 +370,11 @@ export default function Groups(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       {showModal && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editing ? t('编辑分组') : t('新建分组')}>
           <div className="modal">
             <div className="modal-header">
               <h3>{editing ? t('编辑分组') : t('新建分组')}</h3>
-              <button className="modal-close" onClick={closeModal}>&times;</button>
+              <button className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               {modalError && <div className="error-message">{modalError}</div>}

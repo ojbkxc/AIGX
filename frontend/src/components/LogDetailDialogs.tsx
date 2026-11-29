@@ -363,8 +363,8 @@ function LogDetailShell({ title, onClose, children }: {
   children: React.ReactNode;
 }): JSX.Element {
   return (
-    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal log-detail-modal" role="dialog" aria-label={title}>
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal log-detail-modal">
         <div className="modal-header">
           <h3>{title}</h3>
           <button type="button" className="modal-close" onClick={onClose} aria-label="×">×</button>

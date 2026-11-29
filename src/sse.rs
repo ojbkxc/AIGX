@@ -16,6 +16,13 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+/// 单个 SSE 事件允许的最大字节数（8MB）。
+///
+/// 缓冲只在「攒够一个完整事件」前增长；上游若不发终结符（畸形包 / 恶意
+/// 构造 / 网关坏了），缓冲区会无限膨胀直到 OOM。正常事件最大也就几百 KB
+/// （大 tool_call 参数 + usage 明细），8MB 留足余量又不给无限记账的口子。
+pub const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
+
 /// SSE 事件
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
@@ -23,6 +30,12 @@ pub enum SseEvent {
     Data(String),
     /// OpenAI 风格的结束标记 `[DONE]`
     Done,
+    /// 解码器单事件超限（缓冲区攒到 `MAX_EVENT_BYTES` 仍未见终结符）：
+    /// 本流已不可继续解码，调用方应把它转成上游解码错误上报并终止本流。
+    ///
+    /// 用事件而非「静默返回空」传递：空 Vec 与「这一包恰好没有完整事件」
+    /// 无法区分，各桥会当成正常结束继续跑到 `None`，把 OOM 防护变成静默截断。
+    Error(String),
 }
 
 /// SSE 行解码器
@@ -34,6 +47,12 @@ pub struct SseDecoder {
     buffer: String,
     /// 上次扫描到的最远字节位置；无完整事件时保存，避免跨块从头重扫。
     scan_pos: usize,
+    /// 是否已因单事件超限而拒绝本流（粘性：一旦置位，后续 feed 不再吃字节）。
+    ///
+    /// **超限不是静默结束**：`feed`/`finish` 会持续吐出 [`SseEvent::Error`]，
+    /// 让所有调用方（13 处 `match event` 都已有错误分支）把它们转成
+    /// `BridgeError` 上报，而不是当成「上游正常发了 [DONE]、流自然结束」。
+    overflowed: bool,
 }
 
 impl SseDecoder {
@@ -53,6 +72,15 @@ impl SseDecoder {
     /// 内部只对每个事件分配一次 payload，不再产生中间 message String，
     /// 也不再「每事件 drain 一次 + 从 0 重扫」（一包多事件 → 单次正向扫描 + 单次 drain）。
     pub fn feed_into<'a>(&mut self, bytes: impl Into<Cow<'a, [u8]>>, events: &mut Vec<SseEvent>) {
+        // 粘性终止：已判超限后不再吃任何字节（进程内也不再长大），
+        // 但持续吐 Error 事件——调用方可能在上一个 feed 里没走到 Error 分支
+        // （例如积压 chunk 先返回），下一次 feed 仍要拿到明确错误而不是空 Vec。
+        if self.overflowed {
+            events.push(SseEvent::Error(
+                "SSE 流已因单事件超过字节上限而终止".to_string(),
+            ));
+            return;
+        }
         let bytes: Cow<'a, [u8]> = bytes.into();
         if !bytes.is_empty() {
             self.byte_buf.extend_from_slice(&bytes);
@@ -85,11 +113,42 @@ impl SseDecoder {
         }
         // 记下「已扫描到缓冲区末尾」的位置，供下一块回退续扫。
         self.scan_pos = self.buffer.len();
+        // 上限判定放在扫完事件之后：已完整的事件照常交付，只有「尚未等到
+        // 终结符的残余」超限才判死。终结符本身占几个字节，留一档余量。
+        let pending_bytes = self.buffer.len() + self.byte_buf.len();
+        if pending_bytes > MAX_EVENT_BYTES {
+            self.overflowed = true;
+            // 释放掉这份巨大的残余，避免错误路径上还挂着 8MB+ 的缓冲
+            self.buffer.clear();
+            self.buffer.shrink_to_fit();
+            self.byte_buf.clear();
+            self.byte_buf.shrink_to_fit();
+            self.scan_pos = 0;
+            tracing::warn!(
+                "SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{pending_bytes} 字节未等到终结符），终止本流"
+            );
+            events.push(SseEvent::Error(format!(
+                "SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{pending_bytes} 字节未等到终结符）"
+            )));
+        }
+    }
+
+    /// 本解码器是否已因单事件超限而终止（调用方若不走逐事件 `Error` 分支，
+    /// 可在流循环里据它返回明确的 `BridgeError::UpstreamDecode`）。
+    #[allow(dead_code)] // 线表符号：诊断/未来桥接用，见 main.rs 债务清单
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// 刷新所有缓冲的尾部字节作为最终事件。
     /// 在 HTTP Body 结束后调用；如果没有缓冲内容则返回 `None`。
     pub fn finish(&mut self) -> Option<SseEvent> {
+        // 已超限终止：不再把残余当事件交付（它本来就畸形），给明确错误
+        if self.overflowed {
+            return Some(SseEvent::Error(
+                "SSE 流已因单事件超过字节上限而终止".to_string(),
+            ));
+        }
         if !self.byte_buf.is_empty() {
             self.decode_buffered_bytes();
         }
@@ -97,6 +156,18 @@ impl SseDecoder {
         self.scan_pos = 0;
         if remaining.is_empty() {
             return None;
+        }
+        // 尾部残余同样受单事件上限约束（无终结符的最后一帧也不能无限大）
+        if remaining.len() > MAX_EVENT_BYTES {
+            self.overflowed = true;
+            tracing::warn!(
+                "SSE 尾部残余 {} 字节超过 {MAX_EVENT_BYTES} 字节上限，丢弃",
+                remaining.len()
+            );
+            return Some(SseEvent::Error(format!(
+                "SSE 尾部残余 {} 字节超过 {MAX_EVENT_BYTES} 字节上限",
+                remaining.len()
+            )));
         }
         let mut events = Vec::new();
         decode_message(&remaining, &mut events);
@@ -337,6 +408,36 @@ mod tests {
         let events = decoder.feed(b"data: hello\n\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0], SseEvent::Data("hello".into()));
+    }
+
+    /// 单事件超限：不终结符的巨块 → 置 overflowed，之后不再吃字节。
+    #[test]
+    fn oversize_event_sets_overflow_and_stays_terminal() {
+        let mut decoder = SseDecoder::new();
+        // 精确越过上限一点（无终结符）
+        let huge = vec![b'a'; MAX_EVENT_BYTES + 1];
+        let events = decoder.feed(huge);
+        // 超限那一包就交付明确错误（调用方据此终止流），不是静默空 Vec
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], SseEvent::Error(_)));
+        assert!(decoder.overflowed());
+        // 再喂小包也不恢复：继续吐 Error（粘性），且不再增长缓冲
+        let events = decoder.feed(b"data: ok\n\n");
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], SseEvent::Error(_)));
+        assert!(decoder.overflowed());
+        assert!(matches!(decoder.finish(), Some(SseEvent::Error(_))));
+    }
+
+    /// 上限以内的多事件仍照常解出：不因上限逻辑误伤正常流。
+    #[test]
+    fn events_under_cap_are_delivered_normally() {
+        let mut decoder = SseDecoder::new();
+        let payload = "x".repeat(MAX_EVENT_BYTES / 2);
+        let frame = format!("data: {payload}\n\n");
+        let events = decoder.feed(frame.into_bytes());
+        assert_eq!(events.len(), 1);
+        assert!(!decoder.overflowed());
     }
 
     #[test]

@@ -173,6 +173,15 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/logs/stats", get(logs_stats))
         .route("/api/logs/download", get(logs_download))
         // ── 云同步（A2A cloud_sync.rs → AIGX /api/admin/sync/*）────
+        // GET/PUT /api/cloud-sync 直连 canonical handler（settings 读写同
+        // 一份 SyncConfig，含保存后的排期调整与审计——路径翻译层不复制逻辑）。
+        // 请求/响应形状是 AIGX 的 snake_case 表单（`sync_config::SaveInput`），
+        // 与 A2A 的 camelCase 表单不同：字段语义一一对应（provider↔backend、
+        // autoSyncIntervalMinutes↔interval_secs 等），差异在两侧文档里都有说明。
+        .route(
+            "/api/cloud-sync",
+            get(super::sync::handle_get_sync_config).put(super::sync::handle_put_sync_config),
+        )
         .route("/api/cloud-sync/test", post(cloud_sync_test))
         .route("/api/cloud-sync/upload", post(cloud_sync_upload))
         .route("/api/cloud-sync/download", post(cloud_sync_download))

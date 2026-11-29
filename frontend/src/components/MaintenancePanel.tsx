@@ -716,6 +716,7 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
           }
         />
       ) : (
+        <div className="table-wrapper">
         <table className="mtp-table">
           <thead>
             <tr>
@@ -768,6 +769,7 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       {overview ? (
@@ -1013,7 +1015,25 @@ function MaintenanceDetailDialog({
                         : item.accountName || item.accountId || (detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalog' ? '—' : t('未使用账号'));
                       const change = itemChange(t, item, detail.taskId);
                       return (
-                        <tr key={item.id} className="mtp-clickable-row" onClick={() => setSelected(item)}>
+                        <tr
+                          key={item.id}
+                          className="mtp-clickable-row"
+                          // 整行等价于可点击入口：tabIndex 让键盘能聚焦，Enter/Space
+                          // 触发与鼠标点击相同的 setSelected。这里不覆盖成
+                          // role="button"——行内已有真实的「查看详情」按钮，button
+                          // 套 button 是无效 ARIA；保留隐式 row 语义，用 aria-label
+                          // 说明整行的动作。焦点落在行内按钮上时跳过，避免双开。
+                          tabIndex={0}
+                          aria-label={`${item.providerLabel || item.provider || '—'} · ${t('查看详情')}`}
+                          onClick={() => setSelected(item)}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelected(item);
+                            }
+                          }}
+                        >
                           <td>{item.providerLabel || item.provider || '—'}</td>
                           <td title={item.accountId ?? undefined}>{scope}</td>
                           <td>

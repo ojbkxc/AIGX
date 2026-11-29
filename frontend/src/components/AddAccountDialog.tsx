@@ -132,15 +132,15 @@ function splitModels(raw: string): string[] {
 }
 
 /** 从 CodeArts 的整份凭据 JSON 里剥出 AK/SK/STS（网关只认 `AK:SK[:STS]`）。 */
-function codeartsCredential(raw: string): string {
+function codeartsCredential(raw: string, t: (k: string) => string): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error('凭据 JSON 不是合法 JSON');
+    throw new Error(t('凭据 JSON 不是合法 JSON'));
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('凭据 JSON 要是一个对象');
+    throw new Error(t('凭据 JSON 要是一个对象'));
   }
   const root = parsed as Record<string, unknown>;
   const nested = root.codearts_provider_credential;
@@ -151,7 +151,7 @@ function codeartsCredential(raw: string): string {
   const ak = String(source.access_key_id ?? source.accessKeyId ?? '').trim();
   const sk = String(source.secret_access_key ?? source.secretAccessKey ?? '').trim();
   const sts = String(source.security_token ?? source.securityToken ?? '').trim();
-  if (!ak || !sk) throw new Error('凭据 JSON 缺少 access_key_id / secret_access_key');
+  if (!ak || !sk) throw new Error(t('凭据 JSON 缺少 access_key_id / secret_access_key'));
   return sts ? `${ak}:${sk}:${sts}` : `${ak}:${sk}`;
 }
 
@@ -165,14 +165,14 @@ function base64Of(value: string): string {
 }
 
 /** 手填字段 → 账号请求体（逐家差异只收在这一处） */
-function buildCredential(config: ProviderAddConfig, values: Record<string, string>): string {
+function buildCredential(config: ProviderAddConfig, values: Record<string, string>, t: (k: string) => string): string {
   if (config.provider === 'codearts') {
-    return codeartsCredential(values.credentialJson || '');
+    return codeartsCredential(values.credentialJson || '', t);
   }
   if (config.provider === 'officeace') {
     const key = (values.modelAppKey || '').trim();
     const secret = (values.modelAppSecret || '').trim();
-    if (!key || !secret) throw new Error('请填写网关 Key 与网关 Secret');
+    if (!key || !secret) throw new Error(t('请填写网关 Key 与网关 Secret'));
     return base64Of(`${key}:${secret}`);
   }
   const field = config.fields.find((f) => f.target === 'credential');
@@ -248,6 +248,15 @@ export default function AddAccountDialog({
 
   const selectedProvider = providers.find((p) => p.kind === provider);
   const addConfig = addConfigOf(provider);
+  /** 配置表里的文案 key 允许带 {{label}}/{{site}} 等占位符（工厂生成）；
+   * 参数值本身也是 key，先 t() 再插值。 */
+  const tt = (key: string): string => {
+    const params = addConfig?.params;
+    if (!params) return t(key);
+    const opts: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) opts[k] = t(v);
+    return t(key, opts);
+  };
   /** 卡内版本档位（无 editions 时 undefined） */
   const selectedEdition = addConfig?.editions?.length ? editionOf(provider, edition) : undefined;
   /** 真正落账号 / 起登录的 provider id：版本卡把档位解析成 workbuddy / workbuddy-intl */
@@ -654,7 +663,7 @@ export default function AddAccountDialog({
       for (const field of addConfig.fields) {
         if (field.optional) continue;
         if (!(values[field.key] || '').trim()) {
-          setError(t('请填写 {{label}}', { label: field.label }));
+          setError(t('请填写 {{label}}', { label: t(field.label) }));
           return;
         }
       }
@@ -686,7 +695,7 @@ export default function AddAccountDialog({
     try {
       let credential = '';
       if (method === 'manual' || !addConfig) {
-        credential = addConfig ? buildCredential(addConfig, values) : (values.credential || '').trim();
+        credential = addConfig ? buildCredential(addConfig, values, t) : (values.credential || '').trim();
       }
       // 渠道并入账号池添加（A3 契约，后端 auto_channel 原子建号）：
       // 1) 「已建 API」档点卡进来：channel_id 就是所选账号池（后端校验归属）；
@@ -931,7 +940,7 @@ export default function AddAccountDialog({
           )}
           <span className="add-card-info">
             <span className="add-card-name">{p.name}</span>
-            <span className="add-card-meta">{p.hint || p.base_url || t('地址自填')}</span>
+            <span className="add-card-meta">{p.hint ? t(p.hint) : (p.base_url || t('地址自填'))}</span>
           </span>
           <span className="add-card-go">›</span>
         </button>
@@ -1045,7 +1054,7 @@ export default function AddAccountDialog({
           <div className="modal add-modal-wide" ref={modalRef}>
             <div className="modal-header">
               <h3>{t('添加账号')}</h3>
-              <button type="button" className="modal-close" onClick={onClose}>
+              <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -1133,10 +1142,10 @@ export default function AddAccountDialog({
                   : customNew
                     ? t('新建自定义提供商')
                     : addConfig
-                      ? t('登录 / 添加 {{name}} 账号', { name: label })
-                      : t('添加 {{name}} 账号', { name: label })}
+                      ? t('登录 / 添加 {{name}} 账号', { name: t(label) })
+                      : t('添加 {{name}} 账号', { name: t(label) })}
               </h3>
-              <button type="button" className="modal-close" onClick={onClose}>
+              <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -1190,7 +1199,7 @@ export default function AddAccountDialog({
                     <div className="add-method-row">
                       <span className="add-method-label">{t('账号版本')}</span>
                       <Tabs<string>
-                        items={addConfig.editions.map((item) => ({ key: item.id, label: item.label }))}
+                        items={addConfig.editions.map((item) => ({ key: item.id, label: t(item.label) }))}
                         active={activeProvider}
                         onChange={setEdition}
                         ariaLabel={t('账号版本')}
@@ -1201,31 +1210,31 @@ export default function AddAccountDialog({
                   <div className="add-method-row">
                     <span className="add-method-label">{t('添加方式')}</span>
                     <Tabs<AddMethodId>
-                      items={methods.map((id) => ({ key: id, label: ADD_METHOD_LABELS[id] }))}
+                      items={methods.map((id) => ({ key: id, label: t(ADD_METHOD_LABELS[id]) }))}
                       active={method}
                       onChange={setMethod}
-                      ariaLabel={t('{{label}} 账号的添加方式', { label })}
+                      ariaLabel={t('{{label}} 账号的添加方式', { label: t(label) })}
                     />
                   </div>
 
                   {method === 'web' && webConfig ? (
                     <div className="add-block">
                       <h4>{t('网页登录')}</h4>
-                      <p className="form-hint">{webConfig.note}</p>
+                      <p className="form-hint">{tt(webConfig.note)}</p>
                       <div className="add-btn-row">
                         <Button
                           type="button"
                           onClick={() => void startLogin()}
                           disabled={loginWaiting}
                         >
-                          {loginWaiting ? t('等待登录完成…') : webConfig.button}
+                          {loginWaiting ? t('等待登录完成…') : tt(webConfig.button)}
                         </Button>
                         {loginWaiting ? (
                           <Button type="button" variant="outline" onClick={() => void cancelLogin()}>
                             {t('取消等待')}
                           </Button>
                         ) : null}
-                        {webConfig.hint ? <span className="form-hint">{webConfig.hint}</span> : null}
+                        {webConfig.hint ? <span className="form-hint">{tt(webConfig.hint)}</span> : null}
                         <Button type="button" variant="outline" onClick={() => setMethod('manual')}>
                           {t('已登录，去填写凭证')}
                         </Button>
@@ -1272,7 +1281,7 @@ export default function AddAccountDialog({
                   {method === 'sms' && addConfig.sms ? (
                     <div className="add-block">
                       <h4>{t('手机验证码登录')}</h4>
-                      <p className="form-hint">{addConfig.sms.note}</p>
+                      <p className="form-hint">{tt(addConfig.sms.note)}</p>
                       <Input
                         label={t('手机号')}
                         placeholder={t('11 位大陆手机号')}
@@ -1310,8 +1319,8 @@ export default function AddAccountDialog({
 
                   {method === 'manual' ? (
                     <div className="add-block">
-                      <h4>{addConfig.manualTitle}</h4>
-                      <p className="form-hint">{addConfig.manualNote}</p>
+                      <h4>{tt(addConfig.manualTitle)}</h4>
+                      <p className="form-hint">{tt(addConfig.manualNote)}</p>
                       {addConfig.fields.map((field) => (
                         <FieldInput
                           key={field.key}
@@ -1325,8 +1334,8 @@ export default function AddAccountDialog({
 
                   {method === 'paste' ? (
                     <div className="add-block">
-                      <h4>{addConfig.manualTitle}</h4>
-                      <p className="form-hint">{addConfig.manualNote}</p>
+                      <h4>{tt(addConfig.manualTitle)}</h4>
+                      <p className="form-hint">{tt(addConfig.manualNote)}</p>
                       {addConfig.web ? (
                         <div className="add-btn-row" style={{ marginBottom: 10 }}>
                           <Button
@@ -1334,9 +1343,9 @@ export default function AddAccountDialog({
                             variant="outline"
                             onClick={() => window.open(addConfig.web!.url, '_blank', 'noopener,noreferrer')}
                           >
-                            {addConfig.web.button}
+                            {tt(addConfig.web.button)}
                           </Button>
-                          <span className="form-hint">{addConfig.web.hint}</span>
+                          <span className="form-hint">{addConfig.web.hint ? tt(addConfig.web.hint) : null}</span>
                         </div>
                       ) : null}
                       {addConfig.fields.map((field) => (
@@ -1362,7 +1371,7 @@ export default function AddAccountDialog({
                   {method === 'file' && addConfig ? (
                     <div className="add-block">
                       <h4>{t('导入凭证文件')}</h4>
-                      <p className="form-hint">{addConfig.fileImport?.note || t('选择保存下来的凭据 JSON / 文本文件，内容读入后走粘贴校验链。')}</p>
+                      <p className="form-hint">{addConfig.fileImport?.note ? tt(addConfig.fileImport.note) : t('选择保存下来的凭据 JSON / 文本文件，内容读入后走粘贴校验链。')}</p>
                       <div className="add-btn-row">
                         <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
                           {t('选择文件')}
@@ -1443,7 +1452,7 @@ export default function AddAccountDialog({
                   {method === 'guest' && addConfig?.guest ? (
                     <div className="add-block">
                       <h4>{t('访客模式')}</h4>
-                      <p className="form-hint">{addConfig.guest.note}</p>
+                      <p className="form-hint">{tt(addConfig.guest.note)}</p>
                       {addConfig.fields.map((field) => (
                         <FieldInput
                           key={field.key}
@@ -1466,8 +1475,8 @@ export default function AddAccountDialog({
                       滑块桥，指引如实写明）── */}
                   {method === 'oauth' && addConfig?.oauth ? (
                     <div className="add-block">
-                      <h4>{addConfig.oauth.title || t('网页授权')}</h4>
-                      <p className="form-hint">{addConfig.oauth.note}</p>
+                      <h4>{addConfig.oauth.title ? tt(addConfig.oauth.title) : t('网页授权')}</h4>
+                      <p className="form-hint">{tt(addConfig.oauth.note)}</p>
                       {addConfig.oauth.url ? (
                         <div className="add-btn-row" style={{ marginBottom: 10 }}>
                           <Button
@@ -1475,7 +1484,7 @@ export default function AddAccountDialog({
                             variant="outline"
                             onClick={() => window.open(addConfig.oauth!.url, '_blank', 'noopener,noreferrer')}
                           >
-                            {addConfig.oauth.button || t('打开官方授权页')}
+                            {addConfig.oauth.button ? tt(addConfig.oauth.button) : t('打开官方授权页')}
                           </Button>
                         </div>
                       ) : null}
@@ -1756,13 +1765,13 @@ function FieldInput({
   onChange: (value: string) => void;
 }): JSX.Element {
   const { t } = useTranslation();
-  const label = `${field.label}${field.optional ? '' : t('（必填）')}`;
+  const label = `${t(field.label)}${field.optional ? '' : t('（必填）')}`;
   if (field.rows) {
     return (
       <Textarea
         label={label}
         rows={field.rows}
-        placeholder={field.placeholder}
+        placeholder={field.placeholder ? t(field.placeholder) : field.placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -1771,7 +1780,7 @@ function FieldInput({
   return (
     <Input
       label={label}
-      placeholder={field.placeholder}
+      placeholder={field.placeholder ? t(field.placeholder) : field.placeholder}
       maxLength={field.key === 'name' ? 100 : 256}
       value={value}
       onChange={(e) => onChange(e.target.value)}

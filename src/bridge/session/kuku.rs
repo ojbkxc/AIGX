@@ -32,6 +32,12 @@ const THINK_MODE: i64 = 3;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
 const TOKEN_TTL_MS: i64 = 600_000;
+/// 三件套缓存的 key（整条 Cookie 串）数量上限。
+///
+/// key 空间 = 账号 Cookie 数（每个 KukuBridge 实例一条），正常几十个；
+/// 512 给足冗余。脏数据/批量重登会让旧 Cookie 永远留在表里（过期也不删），
+/// 超限整表清空——三件套都能随时从上游重取，清空的代价只是几秒冷启动。
+const MAX_TOKEN_SLOTS: usize = 512;
 
 pub struct KukuBridge {
     base: String,
@@ -443,6 +449,9 @@ enum Decoded {
 fn decode_event(event: &SseEvent, id: &str, model: &str) -> Decoded {
     match event {
         SseEvent::Done => Decoded::Done,
+        // SseDecoder 的单事件上限：畸形流（无终结符攒到 8MB）不可继续解码，
+        // 转成上游解码错误终止本流（与 anthropic/openai 桥同口径）
+        SseEvent::Error(msg) => Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => {
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 return Decoded::Nothing;
@@ -544,16 +553,36 @@ fn slots() -> &'static Mutex<HashMap<String, (Triple, i64)>> {
 }
 
 fn cached_token(key: &str, now: i64) -> Option<Triple> {
-    let guard = slots().lock().ok()?;
-    let (triple, refreshed_at) = guard.get(key)?;
-    if now - *refreshed_at >= TOKEN_TTL_MS {
+    let mut guard = slots().lock().ok()?;
+    // 先 clone 再判：保持借用不跨到 remove（remove 需要可变借用）
+    let (triple, refreshed_at) = guard.get(key).map(|(t, at)| (t.clone(), *at))?;
+    if now - refreshed_at >= TOKEN_TTL_MS {
+        // 命中但已过期：顺手摘掉。
+        //
+        // 旧实现只返回 None、条目留在表里——每个换过 Cookie / 重登过的账号
+        // 都会留下一条永不被读的死条目；长期运行后这张表只增不减（P2 泄漏）。
+        // 用 remove 而不是 retain：这里只清当前 key，O(1)。
+        guard.remove(key);
         return None;
     }
-    Some(triple.clone())
+    Some(triple)
 }
 
 fn store_token(key: &str, triple: &Triple, now: i64) {
     if let Ok(mut guard) = slots().lock() {
+        // 容量上限：超限整表清空（不做 LRU 淘汰）。
+        //
+        // 取舍：key 是整条 Cookie 串，正常规模等于账号数（几十条）；一旦
+        // 出现批量重登 / 脏数据把表撑大，简单清空最稳妥——三件套随时可从
+        // upstream 重取（一次 userreport 请求），清空只让下一轮各账号冷启动
+        // 几毫秒，不影响正确性；而精细淘汰要维护访问序，收益不抵复杂度。
+        if guard.len() >= MAX_TOKEN_SLOTS && !guard.contains_key(key) {
+            tracing::warn!(
+                "KukuAI 三件套缓存达 {} 条上限，整表清空（防 Cookie key 无界增长）",
+                MAX_TOKEN_SLOTS
+            );
+            guard.clear();
+        }
         guard.insert(key.to_string(), (triple.clone(), now));
     }
 }

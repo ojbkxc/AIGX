@@ -420,6 +420,9 @@ impl CloudflareBridge {
                                     finish_reason: Some(FinishReason::Stop),
                                     usage: None,
                                 })),
+                                crate::sse::SseEvent::Error(msg) => {
+                                    Some(Err(BridgeError::UpstreamDecode(msg)))
+                                }
                             })
                             .collect()
                     }

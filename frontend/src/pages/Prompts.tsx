@@ -8,6 +8,7 @@ import { Button, Card, Input, Textarea, Badge, EmptyState } from '../components/
 import PageHeader from '../components/PageHeader';
 import { api, translatePrompts } from '../api';
 import { newId } from '../lib/ids';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import type { PromptSource } from '../types';
 import './Prompts.css';
 
@@ -99,6 +100,10 @@ export default function Prompts(): JSX.Element {
   const [translating, setTranslating] = useState(false);
   // 批量翻译进度（已处理英文条数 / 总数），用于按钮上的进度提示。
   const [translateProgress, setTranslateProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Esc 关闭编辑/公开源弹窗（键盘可达性）
+  useDialogBehavior({ open: showModal, onClose: () => setShowModal(false) });
+  useDialogBehavior({ open: sourceModal, onClose: () => setSourceModal(false) });
 
   useEffect(() => {
     savePrompts(prompts);
@@ -624,11 +629,11 @@ export default function Prompts(): JSX.Element {
       </Card>
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editingId ? t('编辑提示词') : t('新建提示词')} onClick={() => setShowModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{editingId ? t('编辑提示词') : t('新建提示词')}</h3>
-              <button className="modal-close" onClick={() => setShowModal(false)}>&times;</button>
+              <button className="modal-close" onClick={() => setShowModal(false)} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               {formError && <div className="error-message">{formError}</div>}
@@ -670,11 +675,11 @@ export default function Prompts(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       {sourceModal && (
-        <div className="modal-overlay" onClick={() => setSourceModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('拉取公开提示词源')} onClick={() => setSourceModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('拉取公开提示词源')}</h3>
-              <button className="modal-close" onClick={() => setSourceModal(false)}>&times;</button>
+              <button className="modal-close" onClick={() => setSourceModal(false)} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               <p className="prompts-source-hint">{t('选择一个公开源，拉取后按名称去重合并到本地提示词库（同名跳过）。')}</p>

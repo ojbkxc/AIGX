@@ -59,6 +59,9 @@ export interface RequestLogItem {
   cost?: number;
   channel_cost?: number;
   latency_ms?: number;
+  /** 首字节延迟（TTFB，毫秒，后端 `RequestLog.first_response_ms`）：
+   *  生成速度列算「流式段用时 = 总用时 − 首响」的原料；未捕获为 undefined。 */
+  first_response_ms?: number;
   /** 本次请求的上游尝试次数（含重试；后端 `RequestLog.attempts`，缺省 1）。
    *  A2A requests 列表有「重试」列，本页原先只能点开详情/路由回放才知道重试了几次。 */
   attempts?: number;
@@ -135,6 +138,48 @@ export const sourceLabel = (keyId: string | undefined): string | null =>
 const statusKind = (code?: number | null): 'ok' | 'error' | 'unknown' =>
   code == null || code === 0 ? 'unknown' : code < 400 ? 'ok' : 'error';
 
+/** 生成速度口径的流式段下限（毫秒，与上游 A2A requests 页 `nft` 一致）。
+ *  流式段用时（总用时 − 首响）低于此值时算出的速率虚高，退回总用时计。 */
+const GEN_SPEED_FLOOR_MS = 500;
+
+/** 生成速度（tok/s）——与上游 A2A requests 页「速度」列同口径，纯前端现算。
+ *
+ * 算法：输出 token ÷ 流式段用时；流式段用时 = 总用时 − 首响，仅当
+ * 「首响有效（>0 且 < 总用时）、流式段 ≥ 下限、且流式段 ≥ 总用时一半」时
+ * 才按流式段计，否则退回总用时（避免短流式段算出虚高速率）。
+ *
+ * **不做任何后端落库 / 聚合**：`latency_ms`、`first_response_ms`、
+ * `output_tokens` 都是日志行已有的字段，这里零 IO、零新增请求，热路径无感。 */
+export function genSpeed(
+  latencyMs: number | undefined,
+  firstResponseMs: number | undefined,
+  outputTokens: number | undefined,
+): number | null {
+  const out = Number(outputTokens) || 0;
+  const dur = Number(latencyMs) || 0;
+  if (out <= 0 || dur <= 0) return null;
+  const s = Number(firstResponseMs);
+  const genMs = Number.isFinite(s) && s > 0 && s < dur ? dur - s : 0;
+  const useGen = genMs >= GEN_SPEED_FLOOR_MS && genMs * 2 >= dur;
+  return out / ((useGen ? genMs : dur) / 1000);
+}
+
+/** 速度读数格式：无值 → 空串；≥100 取整；其余一位小数（与上游 `sft` 一致）。 */
+export function fmtSpeed(v: number | null): string {
+  if (v === null) return '';
+  return v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+}
+
+/** 速度语义色档：无值 → 空（不配色）；≥60 good / ≥30 info / ≥15 warn / 其余 bad
+ *  （与上游 `aft` 一致，坏于阈值时标红便于一眼看出上游吐字慢）。 */
+export function speedTone(v: number | null): '' | 'good' | 'info' | 'warn' | 'bad' {
+  if (v === null) return '';
+  if (v >= 60) return 'good';
+  if (v >= 30) return 'info';
+  if (v >= 15) return 'warn';
+  return 'bad';
+}
+
 /** 服务端导出不支持 status/keyword（ExportQuery 无此二参），
  *  这两项生效时前端改走列表接口逐页取全量后本地生成，保证导出与所见一致。 */
 const EXPORT_CLIENT_MAX_ROWS = 50_000;
@@ -198,6 +243,10 @@ function logsReqColDefs(admin: boolean): TableColumnDef[] {
     { key: 'tokens', label: 'Tokens', align: 'right' as const, width: 110 },
     { key: 'cost', label: '费用', align: 'right' as const, width: 100 },
     { key: 'latency', label: '延迟', align: 'right' as const, width: 90 },
+    // 生成速度（A2A requests 页「速度」列，同口径）：输出 token ÷ 流式段用时
+    // （总用时 − 首响），流式段不足总用时一半时按总用时计。纯前端现算，
+    // 后端不落库、不聚合（见 `genSpeed`）。
+    { key: 'speed', label: '速度', align: 'right' as const, width: 90 },
     // 重试次数（A2A requests 的「重试」列）：>1 才上色，1 次照常显示，
     // 让「一次就通」与「试了三家才通」在同一列上可比。
     { key: 'retry', label: '重试', align: 'center' as const, width: 70 },
@@ -1339,6 +1388,18 @@ export default function Logs(): JSX.Element {
                       )}
                       {visibleKeySet.has('latency') && (
                         <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
+                      )}
+                      {visibleKeySet.has('speed') && (
+                        <td className="lg-nowrap"
+                          title={t('生成速度：输出 token ÷ 流式段用时（总用时 − 首响）；流式段不足总用时一半时按总用时计')}>
+                          {(() => {
+                            const v = genSpeed(l.latency_ms, l.first_response_ms, l.output_tokens);
+                            const txt = fmtSpeed(v);
+                            if (!txt) return <span className="lg-muted">—</span>;
+                            const tone = speedTone(v);
+                            return <span className={tone ? `lg-speed-${tone}` : undefined}>{txt} tok/s</span>;
+                          })()}
+                        </td>
                       )}
                       {visibleKeySet.has('retry') && (
                         <td className="lg-nowrap">

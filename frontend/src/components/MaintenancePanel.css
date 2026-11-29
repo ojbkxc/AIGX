@@ -373,6 +373,12 @@
   background: var(--surface-bg, rgba(127, 127, 127, 0.06));
 }
 
+/* 键盘聚焦整行时给可见焦点环（tr 的默认 outline 在多数浏览器不可见） */
+.mtp-clickable-row:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
 .mtp-detail-error {
   display: flex;
   align-items: center;

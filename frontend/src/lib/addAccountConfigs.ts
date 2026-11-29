@@ -54,6 +54,11 @@ export interface ProviderAddConfig {
   provider: string;
   label: string;
   /**
+   * 工厂生成的文案 key 里带 {{label}} / {{site}} 等占位符时的插值参数。
+   * 值本身也是 i18n key（如「国际版」「（订阅池…）」），渲染端先 t() 再插值。
+   */
+  params?: Record<string, string>;
+  /**
    * 卡内版本分段（如 WorkBuddy 的 国内版/国际版）。有值时该卡在供应商列表里
    * **只出现一次**，具体 provider 由选中档位决定（见 `effectiveProvider`）。
    */
@@ -570,9 +575,10 @@ function clineForm(provider: string, label: string, poolNote: string): ProviderA
   return {
     provider,
     label,
+    params: { label, poolNote },
     manualTitle: '填写凭证',
-    manualNote: `accessToken 形如 workos:…（不带前缀也会自动补上）；refreshToken 可选，填了可自动续期。两者都能从 Cline 客户端登录态文件（~/.cline/data/settings/providers.json）取到。同一个 Cline 账号两个池都能用，这里归入 ${label}${poolNote}。`,
-    addButton: `添加 ${label} 账号`,
+    manualNote: 'accessToken 形如 workos:…（不带前缀也会自动补上）；refreshToken 可选，填了可自动续期。两者都能从 Cline 客户端登录态文件（~/.cline/data/settings/providers.json）取到。同一个 Cline 账号两个池都能用，这里归入 {{label}}{{poolNote}}。',
+    addButton: '添加 {{label}} 账号',
     methods: ['web', 'manual'],
     web: {
       note:
@@ -593,13 +599,14 @@ function qoderForm(provider: string, label: string, site: string): ProviderAddCo
   return {
     provider,
     label,
+    params: { label, site },
     manualTitle: '使用个人访问令牌（PAT）',
-    manualNote: `在 ${label} 的 Qoder 账号设置 → Integrations 生成 PAT（别填 Google / GitHub 的令牌）。两个地区的账号与凭证不通用。COSY 签名由网关自动完成。`,
-    addButton: `添加 Qoder ${label}账号`,
+    manualNote: '在 {{label}} 的 Qoder 账号设置 → Integrations 生成 PAT（别填 Google / GitHub 的令牌）。两个地区的账号与凭证不通用。COSY 签名由网关自动完成。',
+    addButton: '添加 Qoder {{label}}账号',
     methods: ['web', 'manual'],
     web: {
-      note: `打开 Qoder ${label}（${site}）官方授权页完成设备码授权。远程网关无法自动接收授权结果，完成后请把 accessToken 复制到「填写凭证」。`,
-      button: `打开 Qoder ${label}授权页`,
+      note: '打开 Qoder {{label}}（{{site}}）官方授权页完成设备码授权。远程网关无法自动接收授权结果，完成后请把 accessToken 复制到「填写凭证」。',
+      button: '打开 Qoder {{label}}授权页',
       url: site,
       hint: '授权完成后回到本弹窗，切到「填写凭证」粘贴访问令牌',
     },
@@ -614,13 +621,14 @@ function zcodeForm(provider: string, label: string, site: string): ProviderAddCo
   return {
     provider,
     label,
+    params: { label, site },
     manualTitle: '填写凭证',
-    manualNote: `两个互不替代的凭证，按你要用的功能填，至少填一个：编码套餐 API Key 用于转发推理（打 ${site}）；jwt 用于领取套餐与查询余额。国内版与国际版是两套独立账号与套餐。`,
-    addButton: `添加 ${label}账号`,
+    manualNote: '两个互不替代的凭证，按你要用的功能填，至少填一个：编码套餐 API Key 用于转发推理（打 {{site}}）；jwt 用于领取套餐与查询余额。国内版与国际版是两套独立账号与套餐。',
+    addButton: '添加 {{label}}账号',
     methods: ['web', 'manual'],
     web: {
-      note: `打开 ZCode ${label}官方授权页完成授权。远程网关无法自动取回授权结果，完成后请把编码套餐 API Key 复制到「填写凭证」。`,
-      button: `打开 ZCode ${label}授权页`,
+      note: '打开 ZCode {{label}}官方授权页完成授权。远程网关无法自动取回授权结果，完成后请把编码套餐 API Key 复制到「填写凭证」。',
+      button: '打开 ZCode {{label}}授权页',
       url: 'https://zcode.z.ai/',
       hint: '授权完成后回到本弹窗，切到「填写凭证」粘贴 API Key',
     },
@@ -642,9 +650,10 @@ function monkeycodeForm(provider: string, label: string, site: string): Provider
   return {
     provider,
     label,
+    params: { label, site },
     manualTitle: '粘贴 session',
-    manualNote: `粘贴浏览器里 monkeycode_ai_session cookie 的值（${site}；整段 Cookie 直接粘也行，网关会自己剥出值）。上游没有 refresh 接口，session 约 30 天，过期只能重新登录网页再粘贴。`,
-    addButton: `添加 ${label}账号`,
+    manualNote: '粘贴浏览器里 monkeycode_ai_session cookie 的值（{{site}}；整段 Cookie 直接粘也行，网关会自己剥出值）。上游没有 refresh 接口，session 约 30 天，过期只能重新登录网页再粘贴。',
+    addButton: '添加 {{label}}账号',
     methods: ['manual'],
     fields: [
       { key: 'session', label: 'monkeycode_ai_session', rows: 3, target: 'credential', placeholder: '粘贴 monkeycode_ai_session 的值或整段 Cookie' },
@@ -673,9 +682,10 @@ function modelscopeForm(provider: string, label: string, site: string, siteNote:
   return {
     provider,
     label,
+    params: { label, site, siteNote },
     manualTitle: '粘贴 API 令牌',
-    manualNote: `粘贴 ModelScope 的 API 令牌（ms- 开头，在 ${site} 的「访问令牌」页获取）。${siteNote}这枚令牌两用：网关既用它调推理，也用它读账号身份、魔粒余额与每日签到。令牌长期有效、没有续期接口，失效后重新获取再粘一次即可。`,
-    addButton: `添加 ${label}账号`,
+    manualNote: '粘贴 ModelScope 的 API 令牌（ms- 开头，在 {{site}} 的「访问令牌」页获取）。{{siteNote}}这枚令牌两用：网关既用它调推理，也用它读账号身份、魔粒余额与每日签到。令牌长期有效、没有续期接口，失效后重新获取再粘一次即可。',
+    addButton: '添加 {{label}}账号',
     methods: ['paste', 'manual'],
     fields: [
       { key: 'accessToken', label: 'accessToken', rows: 3, target: 'credential', placeholder: 'ms- 开头的 API 令牌' },

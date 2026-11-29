@@ -536,7 +536,8 @@ test.describe('模型管理', () => {
     await expect(modal.getByRole('button', { name: '新增覆盖' })).toBeVisible();
 
     // 关闭后回到目录，Tab 仍只有两个（目录 / 定价倍率）
-    await modal.getByRole('button', { name: '关闭' }).click();
+    //（× 关闭钮与页脚「关闭」按钮同名「关闭」，用 .modal-close 精确定位）
+    await modal.locator('.modal-close').click();
     await expect(modal).toHaveCount(0);
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(page.locator('.mm-layout')).toBeVisible();

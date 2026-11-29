@@ -1161,6 +1161,12 @@ impl AnthropicBridge {
                                     // Anthropic 不用 [DONE] 标记，SseDecoder 的 Done
                                     // 事件在此不会触发；流结束由 message_stop 事件处理。
                                     crate::sse::SseEvent::Done => {}
+                                    crate::sse::SseEvent::Error(msg) => {
+                                        return Some((
+                                            Err(BridgeError::UpstreamDecode(msg)),
+                                            (byte_stream, decoder, state, id, model, pending),
+                                        ));
+                                    }
                                 }
                             }
                             // 继续循环：下一次迭代吐出积压 chunk 或拉取更多数据
@@ -1175,15 +1181,24 @@ impl AnthropicBridge {
                             // 流结束：缓冲区里可能还有最后一帧没有尾随空行
                             // （部分上游省略最后的 `\n\n`）。补解析一次，
                             // 否则会丢掉终帧（常含 message_delta.usage）。
-                            if let Some(crate::sse::SseEvent::Data(payload)) = decoder.finish() {
-                                if let Some(chunk) =
-                                    parse_stream_event(&payload, &id, &model, &mut state)
-                                {
+                            match decoder.finish() {
+                                Some(crate::sse::SseEvent::Data(payload)) => {
+                                    if let Some(chunk) =
+                                        parse_stream_event(&payload, &id, &model, &mut state)
+                                    {
+                                        return Some((
+                                            chunk,
+                                            (byte_stream, decoder, state, id, model, pending),
+                                        ));
+                                    }
+                                }
+                                Some(crate::sse::SseEvent::Error(msg)) => {
                                     return Some((
-                                        chunk,
+                                        Err(BridgeError::UpstreamDecode(msg)),
                                         (byte_stream, decoder, state, id, model, pending),
                                     ));
                                 }
+                                _ => {}
                             }
                             return None;
                         }

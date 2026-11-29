@@ -37,6 +37,7 @@ import DocsApiBrowser from '../components/docs-api-browser';
 import ModelPricingPage from '../components/ModelPricingPage';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, Tabs } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Keys.css';
 
 const LS_PSZ = tablePageSizeKey('keys');
@@ -473,6 +474,10 @@ export default function Keys(): JSX.Element {
     setEditing(null);
     setGeneratedKey(null);
   };
+
+  // Esc 关闭编辑/轮换提示弹窗（键盘可达性）。保存中与遮罩口径一致，不响应 Esc。
+  useDialogBehavior({ open: showModal, onClose: closeModal, disabled: saving });
+  useDialogBehavior({ open: rotatedKey !== null, onClose: () => setRotatedKey(null) });
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -1372,17 +1377,14 @@ export default function Keys(): JSX.Element {
 
       {/* 令牌轮换后新密钥展示模态框：新密钥仅此一次显示 */}
       {rotatedKey && (
-        <div className="modal-overlay" onClick={() => setRotatedKey(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="keys-rotated-title" onClick={() => setRotatedKey(null)}>
           <div
             className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="keys-rotated-title"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <h3 id="keys-rotated-title">{t('令牌已轮换')} — {rotatedKey.name}</h3>
-              <button type="button" className="modal-close" onClick={() => setRotatedKey(null)}>&times;</button>
+              <button type="button" className="modal-close" onClick={() => setRotatedKey(null)} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               <div className="success-message">{t('轮换成功！请立即保存新密钥，此为最后一次显示。')}</div>
@@ -1405,17 +1407,14 @@ export default function Keys(): JSX.Element {
       )}
 
       {showModal && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="keys-edit-title">
           <form
             className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="keys-edit-title"
             onSubmit={handleSave}
           >
             <div className="modal-header">
               <h3 id="keys-edit-title">{editing ? t('编辑令牌') : t('创建 API 令牌')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal}>&times;</button>
+              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               {generatedKey && !editing ? (

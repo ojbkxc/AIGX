@@ -214,14 +214,14 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
   const failCount = slots ? doneCount - okCount : 0;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('测试模型')} onClick={onClose}>
       <div className="modal mt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3>
             <FlaskConical size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
             {t('测试模型')}
           </h3>
-          <button className="modal-close" onClick={onClose}>
+          <button className="modal-close" onClick={onClose} aria-label={t('关闭')}>
             &times;
           </button>
         </div>

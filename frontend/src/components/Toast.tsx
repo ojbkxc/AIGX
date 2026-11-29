@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, createContext, useContext } from 'react';
+import { useTranslation } from 'react-i18next';
 
 export type ToastType = 'success' | 'error' | 'warning';
 
@@ -31,6 +32,7 @@ export interface ToastProviderProps {
 }
 
 export function ToastProvider({ children }: ToastProviderProps): JSX.Element {
+  const { t } = useTranslation();
   const [toasts, setToasts] = useState<ToastItemState[]>([]);
 
   const addToast = useCallback<AddToast>((message, type = 'success', duration = 3000) => {
@@ -50,7 +52,7 @@ export function ToastProvider({ children }: ToastProviderProps): JSX.Element {
   return (
     <ToastContext.Provider value={addToast}>
       {children}
-      <div className="toast-container" role="region" aria-label="通知" aria-live="polite">
+      <div className="toast-container" role="region" aria-label={t('通知')} aria-live="polite">
         {toasts.map((toast) => (
           <ToastItem key={toast.id} toast={toast} onRemove={removeToast} />
         ))}

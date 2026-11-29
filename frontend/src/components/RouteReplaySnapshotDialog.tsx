@@ -13,9 +13,10 @@
  * - 上游还有 groupId / providerScope / 成员模型参与本路由 / 「查看当前配置」
  *   跳转 —— AIGX 后端 route_config 快照没落这些字段，对应行以「未记录」占位，
  *   成员行只在后端补 route_config.members 后出现（缺口见 D5）。
- * - 文案先用中文硬编码（i18n 由主控统一补 zh/en/zh-Hant）。
+ * - 文案走 i18n（key = 中文原文，译文在 zh/en.json）。
  */
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 
 /** 当时的成员模型快照（上游 configSnapshot.members 对齐位；后端未落库时整组缺省） */
@@ -51,13 +52,13 @@ type CurrentState =
     };
 
 /** sticky 档位 → 文案（对照上游 stickyLabel；AIGX StickyMode = auto/session/turn/off） */
-function stickyText(v: string | undefined): string {
+function stickyText(v: string | undefined, t: (k: string) => string): string {
   switch (v) {
-    case 'auto': return '自动';
-    case 'session': return '按会话';
-    case 'turn': return '按轮次';
-    case 'off': return '关闭';
-    default: return v || '未记录';
+    case 'auto': return t('自动');
+    case 'session': return t('按会话');
+    case 'turn': return t('按轮次');
+    case 'off': return t('关闭');
+    default: return v || t('未记录');
   }
 }
 
@@ -78,6 +79,7 @@ export function RouteReplaySnapshotDialog({
   capturedAt: number | null;
   onClose(): void;
 }): JSX.Element {
+  const { t } = useTranslation();
   const [current, setCurrent] = useState<CurrentState>({ kind: 'loading' });
   const [revision, setRevision] = useState(0);
 
@@ -89,7 +91,7 @@ export function RouteReplaySnapshotDialog({
         const res = await api.getRoutingWorkspace(model || undefined);
         if (!alive) return;
         const w = res?.data;
-        if (!w || !w.settings) throw new Error('路由接口返回了不完整的数据');
+        if (!w || !w.settings) throw new Error(t('路由接口返回了不完整的数据'));
         setCurrent({
           kind: 'ready',
           strategy: w.settings.strategy,
@@ -103,22 +105,24 @@ export function RouteReplaySnapshotDialog({
       }
     })();
     return () => { alive = false; };
+    // t 只用于错误文案，无需触发重取
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, revision]);
 
   const scopeText = (ready: Extract<CurrentState, { kind: 'ready' }>): string =>
-    ready.customized ? `模型独立配置 · ${ready.model || model || '—'}` : '继承全局配置';
+    ready.customized ? t('模型独立配置 · {{model}}', { model: ready.model || model || '—' }) : t('继承全局配置');
 
-  const loadingText = current.kind === 'loading' ? '正在读取…' : '—';
+  const loadingText = current.kind === 'loading' ? t('正在读取…') : '—';
   const currentStrategy = current.kind === 'ready' ? (current.strategy || '—') : loadingText;
-  const currentSticky = current.kind === 'ready' ? stickyText(current.sticky) : loadingText;
+  const currentSticky = current.kind === 'ready' ? stickyText(current.sticky, t) : loadingText;
   const currentScope = current.kind === 'ready' ? scopeText(current) : loadingText;
 
   const rows: Array<{ label: string; before: string; after: string }> = [
-    { label: '配置范围', before: '未记录', after: currentScope },
-    { label: '选路方式', before: strategy || '未记录', after: currentStrategy },
+    { label: t('配置范围'), before: t('未记录'), after: currentScope },
+    { label: t('选路方式'), before: strategy || t('未记录'), after: currentStrategy },
     {
-      label: '会话粘滞',
-      before: stickyEnabled != null ? (stickyEnabled ? '启用' : '关闭') : '未记录',
+      label: t('会话粘滞'),
+      before: stickyEnabled != null ? (stickyEnabled ? t('启用') : t('关闭')) : t('未记录'),
       after: currentSticky,
     },
   ];
@@ -139,7 +143,7 @@ export function RouteReplaySnapshotDialog({
         className="rr-snapdlg"
         role="dialog"
         aria-modal="true"
-        aria-label="当时配置与当前配置"
+        aria-label={t('当时配置与当前配置')}
         style={{
           background: 'var(--card-bg, #fff)',
           color: 'var(--text, #333)',
@@ -153,21 +157,21 @@ export function RouteReplaySnapshotDialog({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>当时配置与当前配置</h3>
-          <button type="button" className="rr-exec-reset" onClick={onClose} aria-label="关闭">
-            关闭
+          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>{t('当时配置与当前配置')}</h3>
+          <button type="button" className="rr-exec-reset" onClick={onClose} aria-label={t('关闭')}>
+            {t('关闭')}
           </button>
         </div>
         <p className="rr-note" style={{ marginTop: 6 }}>
-          历史只读，当前配置的修改不会改变这条请求的快照。
+          {t('历史只读，当前配置的修改不会改变这条请求的快照。')}
         </p>
 
         {/* 双列对比表（对照上游 .routing-config-compare；一致 = 淡化 data-same 标记） */}
-        <div className="rr-snapdlg-compare" role="table" aria-label="当时配置与当前配置" style={{ marginTop: 10 }}>
+        <div className="rr-snapdlg-compare" role="table" aria-label={t('当时配置与当前配置')} style={{ marginTop: 10 }}>
           <div role="row" className="rr-snapdlg-row is-heading" style={{ display: 'grid', gridTemplateColumns: '88px 1fr 1fr', gap: 10 }}>
-            <span role="columnheader">配置项</span>
-            <span role="columnheader">当时</span>
-            <span role="columnheader">当前配置</span>
+            <span role="columnheader">{t('配置项')}</span>
+            <span role="columnheader">{t('当时')}</span>
+            <span role="columnheader">{t('当前配置')}</span>
           </div>
           {rows.map((row) => (
             <div
@@ -184,33 +188,33 @@ export function RouteReplaySnapshotDialog({
           ))}
         </div>
 
-        {current.kind === 'loading' ? <p className="rr-note">正在读取当前配置…</p> : null}
+        {current.kind === 'loading' ? <p className="rr-note">{t('正在读取当前配置…')}</p> : null}
         {current.kind === 'error' ? (
           <p className="rr-step-err" role="alert">
             {current.message}
             <button type="button" className="rr-exec-reset" style={{ marginLeft: 8 }} onClick={() => setRevision((v) => v + 1)}>
-              重试
+              {t('重试')}
             </button>
           </p>
         ) : null}
 
         {/* 当时快照的静态事实（对照上游「请求当时的配置」节；成员快照后端未落库时无行） */}
         <section style={{ marginTop: 14 }}>
-          <h4 style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 600 }}>请求当时的配置</h4>
+          <h4 style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 600 }}>{t('请求当时的配置')}</h4>
           <dl className="rr-exec-definitions">
             {capturedAt != null ? (
               <div>
-                <dt>记录时间</dt>
+                <dt>{t('记录时间')}</dt>
                 <dd>{new Date(capturedAt).toLocaleString()}</dd>
               </div>
             ) : null}
             <div>
-              <dt>选路方式</dt>
-              <dd className="rr-mono">{strategy || '未记录'}</dd>
+              <dt>{t('选路方式')}</dt>
+              <dd className="rr-mono">{strategy || t('未记录')}</dd>
             </div>
             <div>
-              <dt>会话粘滞</dt>
-              <dd>{stickyEnabled != null ? (stickyEnabled ? '启用' : '关闭') : '未记录'}</dd>
+              <dt>{t('会话粘滞')}</dt>
+              <dd>{stickyEnabled != null ? (stickyEnabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
             </div>
           </dl>
         </section>
@@ -220,10 +224,9 @@ export function RouteReplaySnapshotDialog({
 }
 
 /** 成员模型快照列表（上游 SnapshotMembers；members 由回放快照 route_config.members 带出，
- *  后端未落库时调用方不渲染本组件）。
- *
- *  ⚠️ 文案按约束先用中文硬编码，i18n 由主控统一收口。 */
+ *  后端未落库时调用方不渲染本组件）。 */
 export function SnapshotMembers({ members }: { members: SnapshotMember[] }): JSX.Element {
+  const { t } = useTranslation();
   return (
     <div className="rr-snapshot-members" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
       {members.map((m, i) => (
@@ -231,9 +234,9 @@ export function SnapshotMembers({ members }: { members: SnapshotMember[] }): JSX
           <code className="rr-mono">{m.model}</code>
           <span style={{ color: 'var(--text-muted, #888)' }}>
             {m.provider ? `${m.provider} · ` : ''}
-            {m.included ? '参与本路由' : '未参与本路由'}
+            {m.included ? t('参与本路由') : t('未参与本路由')}
             {' · '}
-            {`${m.accountCount ?? 0} 个账号`}
+            {t('{{n}} 个账号', { n: m.accountCount ?? 0 })}
           </span>
         </div>
       ))}

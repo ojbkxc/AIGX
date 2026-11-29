@@ -202,6 +202,10 @@ impl Bridge for AntigravityBridge {
                                         }));
                                         flow.ended = true;
                                     }
+                                    Decoded::Err(err) => {
+                                        pending.push_back(Err(err));
+                                        flow.ended = true;
+                                    }
                                 }
                             }
                         }
@@ -210,25 +214,35 @@ impl Bridge for AntigravityBridge {
                             flow.ended = true;
                         }
                         None => {
-                            if let Some(event) = decoder.finish() {
-                                if let Decoded::Chunk(chunk) = decode_event(
+                            match decoder.finish() {
+                                Some(event) => match decode_event(
                                     &event,
                                     &flow.id,
                                     &flow.model,
                                     &flow.session,
                                     &mut flow.pending_signature,
                                 ) {
-                                    pending.push_back(Ok(chunk));
-                                }
+                                    Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
+                                    Decoded::Err(err) => {
+                                        pending.push_back(Err(err));
+                                        flow.ended = true;
+                                    }
+                                    _ => {}
+                                },
+                                None => {}
                             }
-                            pending.push_back(Ok(ChatChunk {
-                                id: flow.id.clone(),
-                                model: flow.model.clone(),
-                                delta: ChatDelta::default(),
-                                finish_reason: Some(FinishReason::Stop),
-                                usage: None,
-                            }));
-                            flow.ended = true;
+                            // 已因解码错误终止时不再补「正常结束」帧：
+                            // 错误后紧跟一个 Stop 帧会让上层把畸形流误判为完成
+                            if !flow.ended {
+                                pending.push_back(Ok(ChatChunk {
+                                    id: flow.id.clone(),
+                                    model: flow.model.clone(),
+                                    delta: ChatDelta::default(),
+                                    finish_reason: Some(FinishReason::Stop),
+                                    usage: None,
+                                }));
+                                flow.ended = true;
+                            }
                         }
                     }
                 }
@@ -256,6 +270,7 @@ enum Decoded {
     Chunk(ChatChunk),
     Usage(UsageStats),
     Done(FinishReason, Option<UsageStats>),
+    Err(BridgeError),
 }
 
 fn decode_event(
@@ -267,6 +282,7 @@ fn decode_event(
 ) -> Decoded {
     match event {
         SseEvent::Done => Decoded::Done(FinishReason::Stop, None),
+        SseEvent::Error(msg) => Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => {
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 return Decoded::Nothing;

@@ -229,6 +229,7 @@ enum Decoded {
 fn decode_event(event: &SseEvent, id: &str, model: &str) -> Decoded {
     match event {
         SseEvent::Done => Decoded::Done(FinishReason::Stop, None),
+        SseEvent::Error(msg) => Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => {
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 return Decoded::Nothing;

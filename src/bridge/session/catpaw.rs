@@ -287,6 +287,7 @@ enum Decoded {
 fn decode_event(event: &SseEvent, flow: &mut Flow) -> Decoded {
     let payload = match event {
         SseEvent::Done => return Decoded::Done,
+        SseEvent::Error(msg) => return Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => payload,
     };
     let trimmed = payload.trim();

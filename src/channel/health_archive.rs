@@ -94,6 +94,18 @@ impl DayAccumulator {
             last_error: s.last_error,
         }
     }
+
+    /// 导出快照（落盘 / 查询形态）。
+    fn snapshot(&self) -> DaySnapshot {
+        DaySnapshot {
+            day: self.day,
+            success: self.success,
+            failure: self.failure,
+            trips: self.trips,
+            buckets: self.buckets,
+            last_error: self.last_error.clone(),
+        }
+    }
 }
 
 /// 当日快照（落盘 / 查询形态）。
@@ -164,39 +176,53 @@ impl HealthArchive {
     }
 
     /// 取当日累加器（无则尝试从落盘快照恢复；恢复失败按零值开始）。
+    ///
+    /// **锁内禁 IO**：DashMap 的 entry 写锁是分片锁，闭包里做 SQLite 读
+    /// （`FileStore::get` 走 `block_in_place`）会把同分片的所有渠道一起堵住 ——
+    /// 热路径（每请求 note_success/note_failure/note_latency）在 PG/SQLite
+    /// 抖动时会把整个渠道池拖慢。因此改成三段：
+    /// 1. 先短读：命中且 `day` 是今天 → 直接返回（零 IO）；
+    /// 2. 未命中/跨日：**锁外**读库恢复快照、算好新累加器，再把跨日旧值
+    ///    的 flush 也在锁外完成；
+    /// 3. 短锁写入：`or_insert` 只做内存构造（幂等 —— 并发下先到的赢，
+    ///    后到者拿到既有值；旧日子值已在步骤 2 单独 flush 过，今日值从
+    ///    今日快照起算，计数语义与旧实现一致）。
     fn live_entry(
         &self,
         channel_id: &str,
     ) -> dashmap::mapref::one::RefMut<'_, String, DayAccumulator> {
         let day = today();
-        // 先尝试已有 entry（跨日滚动）
-        let mut entry = self.live.entry(channel_id.to_string()).or_insert_with(|| {
-            // 恢复当日已落盘快照（重启续跑）
-            let restored = self
-                .store
-                .get::<DaySnapshot>(&archive_key(channel_id, day))
-                .ok()
-                .flatten()
-                .map(DayAccumulator::from_snapshot);
-            match restored {
-                Some(acc) if acc.day == day => acc,
-                _ => DayAccumulator::new(day),
+        // ① 常态热路径：命中且同日 → 直接返回。`if let` 的守卫在分支外
+        //    自动释放，慢路径不会与它重叠持锁。
+        if let Some(entry) = self.live.get_mut(channel_id) {
+            if entry.day == day {
+                return entry;
             }
-        });
+        }
+
+        // ② 锁外 IO：跨日旧值先 flush（尽力而为，丢了也只是少一天的历史）；
+        //    再从库恢复今日已落盘快照（重启续跑）。
+        let old = self.live.get(channel_id).map(|e| e.snapshot());
+        if let Some(old) = old.filter(|old| old.day != day) {
+            let _ = self.store.put(&archive_key(channel_id, old.day), &old);
+        }
+        let fresh = self
+            .store
+            .get::<DaySnapshot>(&archive_key(channel_id, day))
+            .ok()
+            .flatten()
+            .filter(|snapshot| snapshot.day == day)
+            .map(DayAccumulator::from_snapshot)
+            .unwrap_or_else(|| DayAccumulator::new(day));
+
+        // ③ 短锁：只做内存写入（闭包里零 IO）。竞态下可能已被并发调用方
+        //    填好今日累加器 —— 保留它的值（它同样来自今日快照，计入的计数
+        //    不丢；旧日子值已在 ② 各自 flush 过）。
+        let mut entry = self.live.entry(channel_id.to_string()).or_insert(fresh);
         if entry.day != day {
-            // 跨日：先 flush 旧日快照（尽力而为），再开新累加器。
-            let old = entry.clone();
-            let _ = self.store.put(
-                &archive_key(channel_id, old.day),
-                &DaySnapshot {
-                    day: old.day,
-                    success: old.success,
-                    failure: old.failure,
-                    trips: old.trips,
-                    buckets: old.buckets,
-                    last_error: old.last_error.clone(),
-                },
-            );
+            // 极端竞态：读与写之间又被并发跨日路径刷成别的日子。此处不能再
+            // 摸库（锁内禁 IO），与旧实现的跨日口径一致：新日子从零起算
+            //（今天已落盘的快照留给下一次 ② 的恢复路径）。
             *entry = DayAccumulator::new(day);
         }
         entry
@@ -234,21 +260,20 @@ impl HealthArchive {
     }
 
     /// 把所有内存累加器 flush 到 FileStore。返回写入的渠道数。
+    ///
+    /// 先只读抄一份快照（`RefMulti` 持有期间不做 IO——与 live_entry 同口径，
+    /// 不让 flush 的分片读锁卡住热路径），再在锁外逐条写库。
     pub fn flush(&self) -> u64 {
         let mut written = 0u64;
-        for r in self.live.iter() {
-            let (channel_id, acc) = (r.key(), r.value());
-            let snapshot = DaySnapshot {
-                day: acc.day,
-                success: acc.success,
-                failure: acc.failure,
-                trips: acc.trips,
-                buckets: acc.buckets,
-                last_error: acc.last_error.clone(),
-            };
+        let pending: Vec<(String, DaySnapshot)> = self
+            .live
+            .iter()
+            .map(|r| (r.key().clone(), r.value().snapshot()))
+            .collect();
+        for (channel_id, snapshot) in pending {
             if self
                 .store
-                .put(&archive_key(channel_id, snapshot.day), &snapshot)
+                .put(&archive_key(&channel_id, snapshot.day), &snapshot)
                 .is_ok()
             {
                 written += 1;
@@ -258,6 +283,10 @@ impl HealthArchive {
     }
 
     /// 清理超过 30 天保留期的档案。返回删除的条数。
+    ///
+    /// 落盘历史按 30 天保留期自然淘汰（`prune`），**不随渠道删除立即删**：
+    /// 档案是「历史事实」，删除渠道后运营仍可能想回看它最后几天的成功率；
+    /// 渠道 id 若被复用，从零起算会伪造趋势。故 `forget` 只清内存态。
     pub fn prune(&self) -> u64 {
         let cutoff = today() - RETENTION_DAYS;
         let mut removed = 0u64;
@@ -281,35 +310,33 @@ impl HealthArchive {
     /// 查询某渠道最近 `days` 天的健康档案（含当日内存态，升序）。
     pub fn query(&self, channel_id: &str, days: u32) -> Vec<DaySnapshot> {
         let today = today();
+        // 先把当日内存累加器拷出来再释放分片读锁：后面逐日读库是同步 IO，
+        // 持 DashMap 守卫做 IO 会堵住同分片的热路径（与 live_entry 同口径）。
+        let live = self.live.get(channel_id).map(|acc| acc.snapshot());
         let mut out = Vec::new();
         for day in (today - days as i64 + 1)..=today {
-            let snapshot = if let Some(acc) = self.live.get(channel_id) {
-                if acc.day == day {
-                    Some(DaySnapshot {
-                        day: acc.day,
-                        success: acc.success,
-                        failure: acc.failure,
-                        trips: acc.trips,
-                        buckets: acc.buckets,
-                        last_error: acc.last_error.clone(),
-                    })
-                } else {
-                    self.store
-                        .get::<DaySnapshot>(&archive_key(channel_id, day))
-                        .ok()
-                        .flatten()
-                }
-            } else {
-                self.store
+            let snapshot = match &live {
+                Some(acc) if acc.day == day => Some(acc.clone()),
+                _ => self
+                    .store
                     .get::<DaySnapshot>(&archive_key(channel_id, day))
                     .ok()
-                    .flatten()
+                    .flatten(),
             };
             if let Some(s) = snapshot {
                 out.push(s);
             }
         }
         out
+    }
+
+    /// 删除渠道时清掉当日内存累加器（渠道删除级联，见 `ChannelStore::remove`）。
+    ///
+    /// 只清内存态；落盘历史保留至 `prune` 的 30 天保留期（理由见 `prune` 注释）。
+    /// 不清内存态的后果：渠道 id 被复用（备份导入 / 手工指定）时，新渠道的
+    /// 当日成功率/P95 会从旧渠道的累加值起算，报表伪造历史。
+    pub fn forget(&self, channel_id: &str) {
+        self.live.remove(channel_id);
     }
 }
 

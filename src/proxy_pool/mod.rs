@@ -39,8 +39,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::storage::FileStore;
 
@@ -166,9 +166,58 @@ pub struct EntryInput {
 
 // ─── 存取 ───────────────────────────────────────────────────────────
 
-/// 读全部条目（库不可用 / 解析失败按空表处理——被外部工具改坏时页面表现为
-/// 「池空了」，比整页报错更可恢复）。
-pub fn read_entries() -> Vec<ProxyEntry> {
+/// 进程内条目快照缓存：`(载入时刻, 条目)`。
+///
+/// **为什么需要**：`resolve_proxy` 落在每请求的出口解析路径上（账号桥每次
+/// 建连、每轮 failover、插件/任务出口解析都调它），底层 `FileStore::get` 是
+/// 同步 SQLite 读（`block_in_place`，持连接与语句缓存）。条目不变时每次请求
+/// 都去摸库纯属放大：池内容只有「网络代理」页的写操作会改。
+///
+/// **失效口径**：本模块所有写入口（`write_entries` 之后）显式 [`invalidate_cache`]，
+/// 不靠 TTL 兜底正确性——TTL 只是外部改库（备份导入 / 云同步 / 手改 SQLite）
+/// 的最后一道保险，正常管理面写入即时可见。
+static CACHE: RwLock<Option<(Instant, Arc<Vec<ProxyEntry>>)>> = RwLock::new(None);
+
+/// 缓存的最长寿命（秒）：外部工具/备份导入直接写 KV 时本进程无从得知，
+/// 用短 TTL 让其半分钟内生效（管理面自身的写路径走显式失效，不受此限）。
+const CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn cache_read() -> Option<Arc<Vec<ProxyEntry>>> {
+    let guard = match CACHE.read() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    // 闭包参数显式取字段（不用元组解构）：`filter` 的实参是
+    // `&(Instant, Arc<Vec<ProxyEntry>>)`，解构写法要依赖 match ergonomics
+    // 的自动配平，显式 `.0/.1` 零歧义。
+    guard
+        .as_ref()
+        .filter(|cached| cached.0.elapsed() < CACHE_TTL)
+        .map(|cached| Arc::clone(&cached.1))
+}
+
+fn cache_store(entries: Vec<ProxyEntry>) -> Arc<Vec<ProxyEntry>> {
+    let snapshot = Arc::new(entries);
+    let mut guard = match CACHE.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = Some((Instant::now(), Arc::clone(&snapshot)));
+    snapshot
+}
+
+/// 显式失效（每个写入口在落库成功后调用）。
+fn invalidate_cache() {
+    let mut guard = match CACHE.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = None;
+}
+
+/// 读库（不经缓存）。写入口专用：写是「读 → 改 → 写」，若读缓存，外部
+/// 写者（备份导入 / 云同步）刚恢复的条目会在 TTL 窗口内被旧缓存覆盖回去。
+fn load_entries_from_store() -> Vec<ProxyEntry> {
     STORE
         .get()
         .and_then(|s| s.get::<Vec<ProxyEntry>>(KV_KEY).ok())
@@ -176,12 +225,43 @@ pub fn read_entries() -> Vec<ProxyEntry> {
         .unwrap_or_default()
 }
 
+/// 读全部条目（库不可用 / 解析失败按空表处理——被外部工具改坏时页面表现为
+/// 「池空了」，比整页报错更可恢复）。
+///
+/// 走进程内快照（见 [`CACHE`]）：命中即零 IO；未命中从库读一次并缓存。
+/// 返回 `Arc` 让调用方（含 `pick_at` 的多次解析）共享同一份快照。
+fn read_entries_cached() -> Arc<Vec<ProxyEntry>> {
+    if let Some(hit) = cache_read() {
+        return hit;
+    }
+    cache_store(load_entries_from_store())
+}
+
+/// 读全部条目（公开形态，调用方拿到独立副本）。**每次都直读库**（不经缓存）：
+/// 公开 API 保持「读到的就是盘上最新」的原语义零惊喜；写入口的「读 → 改 →
+/// 写」也用它（若读缓存，外部写者——备份导入 / 云同步——刚恢复的条目会在
+/// TTL 窗口内被旧缓存覆盖回去）。缓存只服务解析热路径与展示（见
+/// [`read_entries_cached`]）。
+pub fn read_entries() -> Vec<ProxyEntry> {
+    load_entries_from_store()
+}
+
 /// 整份写回（条目数量小，整份重写开销可忽略）。
+///
+/// 写成功后**显式失效缓存**，并把刚写入的条目直接灌入缓存——写入口拿到的是
+/// 最新值，随后的读无需再摸库。失败时同样失效（盘上状态未知，宁可下次重读）。
 fn write_entries(entries: &[ProxyEntry]) -> Result<(), String> {
     let store = store()?;
-    store
-        .put(KV_KEY, &entries.to_vec())
-        .map_err(|e| format!("save proxy pool: {e}"))
+    match store.put(KV_KEY, &entries.to_vec()) {
+        Ok(()) => {
+            cache_store(entries.to_vec());
+            Ok(())
+        }
+        Err(e) => {
+            invalidate_cache();
+            Err(format!("save proxy pool: {e}"))
+        }
+    }
 }
 
 /// 公开形态（密码不回传，只回 has_password —— 与渠道 api_key 脱敏同口径；
@@ -206,9 +286,10 @@ fn public(entry: &ProxyEntry) -> serde_json::Value {
 
 /// 列表（公开形态）。
 pub fn list_public() -> Vec<serde_json::Value> {
-    read_entries().iter().map(public).collect()
+    read_entries_cached().iter().map(public).collect()
 }
 
+#[cfg(test)]
 fn find(id: &str) -> Option<ProxyEntry> {
     if id.is_empty() {
         return None;
@@ -292,12 +373,37 @@ fn normalize(input: &EntryInput, existing: Option<&ProxyEntry>) -> Result<ProxyE
 
 // ─── 写操作 ─────────────────────────────────────────────────────────
 
+/// 进程级 Egress 缓存句柄（main.rs 启动时 install；缺失时写操作静默跳过）。
+///
+/// 为什么需要它：出口 Client 按代理 URL 缓存，代理条目被编辑（host/端口/
+/// 认证变了）后旧 URL 的 Client 仍留在缓存里，账号持着同一 URL 会继续复用
+/// 旧连接池。`EgressCache::invalidate(Some(url))` 能精确踢掉该 URL 的缓存。
+/// 代理池写操作没有 Egress 句柄，用与 [`STORE`] 同样的 OnceLock 形态接线。
+static EGRESS: OnceLock<Arc<crate::egress::EgressCache>> = OnceLock::new();
+
+/// 接线（main.rs 启动时紧随 [`install`]）。重复调用无副作用。
+pub fn install_egress(egress: Arc<crate::egress::EgressCache>) {
+    let _ = EGRESS.set(egress);
+}
+
+/// 代理条目变更后按 URL 使 egress 缓存失效（精确 key 删除，不波及别的出口）。
+fn invalidate_egress_urls(urls: &[String]) {
+    let Some(egress) = EGRESS.get() else { return };
+    for url in urls {
+        // 显式 as_str：`Option<&String>` 不经 deref 强转自动变 `Option<&str>`
+        egress.invalidate(Some(url.as_str()));
+    }
+}
+
 /// 新建（新条目排最前——「新加的看得见」）。
 pub fn create(input: &EntryInput) -> Result<serde_json::Value, String> {
     let entry = normalize(input, None)?;
     let mut entries = read_entries();
     entries.insert(0, entry.clone());
     write_entries(&entries)?;
+    // 新条目 URL 可能与旧条目相同（同机多端口 / 编辑后复用 URL），
+    // 无条件失效一次，保证下一次账号请求按最新配置建连
+    invalidate_egress_urls(std::slice::from_ref(&entry_url(&entry)));
     tracing::info!("[ProxyPool] 新增代理「{}」", entry.name);
     Ok(public(&entry))
 }
@@ -314,12 +420,16 @@ pub fn update(input: &EntryInput) -> Result<serde_json::Value, String> {
         .find(|e| e.id == id)
         .cloned()
         .ok_or_else(|| format!("代理「{id}」不存在或已被删除"))?;
+    // 改前 URL：host/端口/认证任一变化都要让旧 Client 失效，否则持同一 URL
+    // 的账号会继续复用旧出口（改配置等于没改）
+    let previous_url = entry_url(&existing);
     let entry = normalize(input, Some(&existing))?;
     *entries
         .iter_mut()
         .find(|e| e.id == id)
         .expect("found above") = entry.clone();
     write_entries(&entries)?;
+    invalidate_egress_urls(&[previous_url, entry_url(&entry)]);
     tracing::info!("[ProxyPool] 更新代理「{}」", entry.name);
     Ok(public(&entry))
 }
@@ -334,7 +444,11 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<serde_json::Value, String>
     entry.enabled = enabled;
     entry.updated_at = now();
     let result = public(entry);
+    let url = entry_url(entry);
     write_entries(&entries)?;
+    // 启用/禁用会改变 resolve_proxy 的解析结果（禁用条目不再被选中）：
+    // 让该 URL 的出口 Client 失效一次，下一步请求按最新可用性重建。
+    invalidate_egress_urls(std::slice::from_ref(&url));
     Ok(result)
 }
 
@@ -342,11 +456,21 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<serde_json::Value, String>
 pub fn remove(id: &str) -> Result<String, String> {
     let mut entries = read_entries();
     let before = entries.len();
+    // 删前 URL：条目没了，下次若有人手填同一 URL 仍会命中旧 Client；
+    // 失效一次让缓存反映「池里已无此出口」的最新事实。
+    let removed_url = entries
+        .iter()
+        .find(|e| e.id == id)
+        .map(entry_url)
+        .unwrap_or_default();
     entries.retain(|e| e.id != id);
     if entries.len() == before {
         return Err(format!("代理「{id}」不存在或已被删除"));
     }
     write_entries(&entries)?;
+    if !removed_url.is_empty() {
+        invalidate_egress_urls(std::slice::from_ref(&removed_url));
+    }
     Ok(id.to_string())
 }
 
@@ -412,43 +536,51 @@ pub fn sync_clash() -> ClashSyncReport {
         ));
     }
 
+    // ① 目标集合逐条 upsert（Clash → 池的唯一镜像方向）
     let now_ts = now();
     let mut entries = read_entries();
     let mut changes = 0usize;
+    // 本次同步中 URL 发生变化 / 被摘掉的条目：写盘成功后统一让 egress 缓存失效
+    let mut changed_urls: Vec<String> = Vec::new();
 
-    // ① 目标集合逐条 upsert
     for (uid, name, port, enabled) in &targets {
         let existing = entries
             .iter()
             .position(|e| e.source == "clash" && e.listener_uid == *uid);
         match existing {
             Some(index) => {
-                if entries[index].name != *name || entries[index].enabled != *enabled {
+                // 端口变化同样要换 URL（Clash 监听端口可能被改）
+                if entries[index].name != *name
+                    || entries[index].enabled != *enabled
+                    || entries[index].port != *port
+                {
+                    changed_urls.push(entry_url(&entries[index]));
                     entries[index].name = name.clone();
                     entries[index].enabled = *enabled;
+                    entries[index].port = *port;
                     entries[index].updated_at = now_ts;
+                    changed_urls.push(entry_url(&entries[index]));
                     changes += 1;
                 }
             }
             None => {
-                entries.insert(
-                    0,
-                    ProxyEntry {
-                        id: new_id(),
-                        name: name.clone(),
-                        enabled: *enabled,
-                        source: "clash".to_string(),
-                        listener_uid: uid.clone(),
-                        protocol: "http".to_string(),
-                        host: "127.0.0.1".to_string(),
-                        port: *port,
-                        username: String::new(),
-                        password: String::new(),
-                        created_at: now_ts,
-                        updated_at: now_ts,
-                        last_test: None,
-                    },
-                );
+                let created = ProxyEntry {
+                    id: new_id(),
+                    name: name.clone(),
+                    enabled: *enabled,
+                    source: "clash".to_string(),
+                    listener_uid: uid.clone(),
+                    protocol: "http".to_string(),
+                    host: "127.0.0.1".to_string(),
+                    port: *port,
+                    username: String::new(),
+                    password: String::new(),
+                    created_at: now_ts,
+                    updated_at: now_ts,
+                    last_test: None,
+                };
+                changed_urls.push(entry_url(&created));
+                entries.insert(0, created);
                 changes += 1;
             }
         }
@@ -458,6 +590,14 @@ pub fn sync_clash() -> ClashSyncReport {
     let before = entries.len();
     let target_uids: std::collections::HashSet<&str> =
         targets.iter().map(|(uid, ..)| uid.as_str()).collect();
+    // 被摘掉的镜像条目 URL 也要失效（否则缓存里还留着一条池里已不存在的出口）
+    for entry in entries.iter() {
+        if entry.source == "clash"
+            && (entry.listener_uid.is_empty() || !target_uids.contains(entry.listener_uid.as_str()))
+        {
+            changed_urls.push(entry_url(entry));
+        }
+    }
     entries.retain(|e| {
         if e.source != "clash" {
             return true;
@@ -471,6 +611,9 @@ pub fn sync_clash() -> ClashSyncReport {
 
     if changes > 0 {
         let _ = write_entries(&entries);
+        if !changed_urls.is_empty() {
+            invalidate_egress_urls(&changed_urls);
+        }
     }
 
     ClashSyncReport {
@@ -497,15 +640,21 @@ pub fn entry_url(entry: &ProxyEntry) -> String {
 
 /// 引用解析（`pool:<id>`；禁用 / 不存在都报错——静默直连会让账号流量
 /// 从错误的出口 IP 发出，那比失败更糟）。
-fn resolve_reference(id: &str) -> Result<String, String> {
-    let entry = find(id).ok_or_else(|| format!("代理「{id}」不存在或已被删除"))?;
+///
+/// `entries` 由调用方一次取好传入（见 [`read_entries_cached`]）：轮询的
+/// `pick_at` 会连续解析 N 次候选，每次重读库就是 N 倍 IO 放大。
+fn resolve_reference(id: &str, entries: &[ProxyEntry]) -> Result<String, String> {
+    let entry = entries
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| format!("代理「{id}」不存在或已被删除"))?;
     if !entry.enabled {
         return Err(format!(
             "代理「{}」已禁用（在「网络代理」页启用它）",
             entry.name
         ));
     }
-    Ok(entry_url(&entry))
+    Ok(entry_url(entry))
 }
 
 /// 轮询游标表（进程级；键 = 账号 id）。
@@ -527,31 +676,36 @@ fn take_cursor(key: &str, len: usize) -> usize {
 }
 
 /// 轮询候选 id（`rotate` = 池里全部启用条目；`rotate:<ids>` = 指定条目
-/// 中仍存在的，按存储顺序）。
-fn rotate_candidates(spec: &str) -> Vec<String> {
+/// 中仍存在的，按存储顺序）。与 `pick_at` 共用同一份快照，避免两读。
+fn rotate_candidates(entries: &[ProxyEntry], spec: &str) -> Vec<String> {
     if spec.is_empty() {
-        return read_entries()
+        return entries
             .iter()
             .filter(|e| e.enabled)
             .map(|e| e.id.clone())
             .collect();
     }
     let wanted: Vec<&str> = spec.split(',').map(str::trim).collect();
-    read_entries()
-        .into_iter()
+    entries
+        .iter()
         .filter(|e| wanted.contains(&e.id.as_str()))
-        .map(|e| e.id)
+        .map(|e| e.id.clone())
         .collect()
 }
 
 /// 从 `start` 起绕一圈找第一条能解析的候选；全失败时给出第一条的原因。
-fn pick_at(ids: &[String], start: usize, empty_reason: &str) -> Result<String, String> {
+fn pick_at(
+    entries: &[ProxyEntry],
+    ids: &[String],
+    start: usize,
+    empty_reason: &str,
+) -> Result<String, String> {
     if ids.is_empty() {
         return Err(empty_reason.to_string());
     }
     let mut first_error: Option<String> = None;
     for offset in 0..ids.len() {
-        match resolve_reference(&ids[(start + offset) % ids.len()]) {
+        match resolve_reference(&ids[(start + offset) % ids.len()], entries) {
             Ok(url) => return Ok(url),
             Err(reason) => {
                 if first_error.is_none() {
@@ -573,6 +727,9 @@ fn pick_at(ids: &[String], start: usize, empty_reason: &str) -> Result<String, S
 /// 按配置错误报出，不静默直连）。
 ///
 /// `account_key` 用于轮询游标归属（同一账号各转各的；空串退化为取第一条）。
+///
+/// 全程只取**一次**条目快照（本函数是同步路径，可在任意调用栈里用）：
+/// `pool:` 一次查找、`rotate` 一次候选过滤 + N 次解析都复用同一份。
 pub fn resolve_proxy(proxy: Option<&str>, account_key: &str) -> Result<Option<String>, String> {
     let Some(raw) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
         return Ok(None);
@@ -582,12 +739,13 @@ pub fn resolve_proxy(proxy: Option<&str>, account_key: &str) -> Result<Option<St
         if id.is_empty() {
             return Err("代理引用缺少条目 id".to_string());
         }
-        return resolve_reference(id).map(Some);
+        return resolve_reference(id, &read_entries_cached()).map(Some);
     }
     if let Some(spec) = raw.strip_prefix("rotate") {
         // `rotate`（无冒号）= 全部启用；`rotate:` 后为空也按全部（宽容脏数据）
         let spec = spec.strip_prefix(':').unwrap_or("").trim();
-        let ids = rotate_candidates(spec);
+        let entries = read_entries_cached();
+        let ids = rotate_candidates(&entries, spec);
         let empty_reason = if spec.is_empty() {
             "轮询没有可用出口：「网络代理」页还没有启用的代理".to_string()
         } else {
@@ -598,7 +756,7 @@ pub fn resolve_proxy(proxy: Option<&str>, account_key: &str) -> Result<Option<St
         } else {
             take_cursor(account_key, ids.len())
         };
-        return pick_at(&ids, start, &empty_reason).map(Some);
+        return pick_at(&entries, &ids, start, &empty_reason).map(Some);
     }
     // 存量 / 直接填写的代理 URL 原样透传（合法性由 EgressCache 建连时把关）
     Ok(Some(raw.to_string()))

@@ -111,6 +111,7 @@ function UnitRow(props: {
   placeholder: string;
   unitLabels: Record<UsageUnit, string>;
 }): JSX.Element {
+  const { t } = useTranslation();
   return (
     <div className="usage-limit-row">
       <label className="usage-limit-row-label">{props.label}</label>
@@ -129,7 +130,7 @@ function UnitRow(props: {
           className="usage-limit-unit"
           value={props.unit}
           onChange={(e) => props.onUnitChange(e.target.value as UsageUnit)}
-          aria-label={`${props.label} 单位`}
+          aria-label={t('{{label}} 单位', { label: props.label })}
         >
           <option value="one">{props.unitLabels.one}</option>
           <option value="wan">{props.unitLabels.wan}</option>

@@ -33,6 +33,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import { getJSON, getString, remove } from '../lib/storage';
 import { Button, Card, EmptyState, Input, Loading, Select, SkeletonTable, Switch, Tabs, Textarea, Tooltip } from '../components/ui';
@@ -97,16 +98,16 @@ function formatAgo(unixSeconds: number): string {
   return `${Math.floor(delta / 86400)} 天前`;
 }
 
-/** 用量窗口展示名（对齐上游 usageWindowLabel：5h/weekly/monthly/daily → 中文短名） */
-function usageWindowTitle(w: AccountUsageWindow): string {
+/** 用量窗口展示名（对齐上游 usageWindowLabel：5h/weekly/monthly/daily → 短名） */
+function usageWindowTitle(w: AccountUsageWindow, t: (k: string) => string): string {
   const code = (w.window || '').trim();
   const lower = code.toLowerCase();
-  const name = lower === '5h' ? '5 小时'
-    : lower === 'weekly' ? '每周'
-    : lower === 'monthly' ? '每月'
-    : lower === 'daily' ? '每日'
+  const name = lower === '5h' ? t('5 小时')
+    : lower === 'weekly' ? t('每周')
+    : lower === 'monthly' ? t('每月')
+    : lower === 'daily' ? t('每日')
     : code;
-  return (w.label || [w.group, name].filter(Boolean).join(' · ') || name || '窗口').trim();
+  return (w.label || [w.group, name].filter(Boolean).join(' · ') || name || t('窗口')).trim();
 }
 
 const EMPTY_FORM: SessionFormState = {  channel_id: '',
@@ -305,22 +306,20 @@ const TOKEN_PERIOD_MIN_SECS = 30 * 60;
 const TOKEN_PERIOD_MAX_SECS = 24 * 3600;
 
 /** 一条规则的「触发条件 → 触发动作」一句话（规则列表用） */
-function describeLimiterRule(rule: AccountLimiterRule): string {
+function describeLimiterRule(rule: AccountLimiterRule, t: (k: string, opts?: Record<string, unknown>) => string): string {
   const action = rule.action === 'disable'
-    ? '禁用该账号（需手动重新启用）'
-    : '跳过该账号（自动恢复）';
+    ? t('禁用该账号（需手动重新启用）')
+    : t('跳过该账号（自动恢复）');
   if (rule.type === 'balance') {
-    return `余额 < ${rule.threshold} 时 → ${action}`;
+    return t('余额 < {{n}} 时 → {{action}}', { n: rule.threshold, action });
   }
-  const quota = rule.threshold >= 10000 && rule.threshold % 10000 === 0
-    ? `${rule.threshold / 10000} 万`
-    : `${rule.threshold}`;
+  const quota = String(rule.threshold);
   if (rule.reset === 'daily') {
-    return `每日消耗 ≥ ${quota} Token（每天 0 点重置）时 → ${action}`;
+    return t('每日消耗 ≥ {{quota}} Token（每天 0 点重置）时 → {{action}}', { quota, action });
   }
   const period = rule.period ?? 0;
-  const periodText = period < 60 ? `${period}s` : period < 3600 ? `${Math.round(period / 60)} 分钟` : `${Math.round(period / 3600) * 3600 === period ? period / 3600 : (period / 3600).toFixed(1)} 小时`;
-  return `每 ${periodText}消耗 ≥ ${quota} Token 时 → ${action}`;
+  const periodText = period < 60 ? `${period}s` : period < 3600 ? t('{{n}} 分钟', { n: Math.round(period / 60) }) : t('{{n}} 小时', { n: Math.round(period / 3600) * 3600 === period ? period / 3600 : (period / 3600).toFixed(1) });
+  return t('每 {{period}}消耗 ≥ {{quota}} Token 时 → {{action}}', { period: periodText, quota, action });
 }
 
 /** 编辑器草稿（数字输入框以字符串中转，输入中途允许为空） */
@@ -358,7 +357,7 @@ function limiterDraftOf(rule: AccountLimiterRule | null): LimiterDraft {
 }
 
 /** 草稿 → 规则（校验不过返回错误文案；与参考实现同一套规则） */
-function limiterRuleOfDraft(draft: LimiterDraft): { error: string } | { rule: AccountLimiterRule } {
+function limiterRuleOfDraft(draft: LimiterDraft, t: (k: string) => string): { error: string } | { rule: AccountLimiterRule } {
   const thresholdRaw = Number(draft.thresholdInput);
   if (!Number.isFinite(thresholdRaw) || thresholdRaw <= 0) {
     return { error: '限制阈值必须是大于 0 的数字' };
@@ -372,10 +371,10 @@ function limiterRuleOfDraft(draft: LimiterDraft): { error: string } | { rule: Ac
   }
   const period = Math.round(Number(draft.periodInput) * (draft.periodUnit === 'hours' ? 3600 : 60));
   if (!Number.isFinite(period) || period <= 0) {
-    return { error: '请填写重置周期' };
+    return { error: t('请填写重置周期') };
   }
   if (period < TOKEN_PERIOD_MIN_SECS || period > TOKEN_PERIOD_MAX_SECS) {
-    return { error: '重置周期必须是 30 分钟 ~ 24 小时' };
+    return { error: t('重置周期必须是 30 分钟 ~ 24 小时') };
   }
   return { rule: { type: 'token', action: draft.action, threshold, period, reset: 'fixed', enabled: true } };
 }
@@ -843,7 +842,7 @@ const WalletPackRow = memo(function WalletPackRow({
 
 const WalletWindowRow = memo(function WalletWindowRow({ w }: { w: AccountUsageWindow }): JSX.Element {
   const { t } = useTranslation();
-  const label = usageWindowTitle(w);
+  const label = usageWindowTitle(w, t);
   const pct = typeof w.remaining_percent === 'number' ? Math.round(w.remaining_percent) : null;
   const remaining = typeof w.remaining === 'number' ? w.remaining : null;
   const reset = w.resets_at && w.resets_at > 0 ? new Date(w.resets_at * 1000).toLocaleString() : '';
@@ -1906,7 +1905,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
   const saveLimiterEditor = (): void => {
     if (!limiterEditor) return;
-    const result = limiterRuleOfDraft(limiterEditor.draft);
+    const result = limiterRuleOfDraft(limiterEditor.draft, t);
     if ('error' in result) {
       setLimiterError(result.error);
       return;
@@ -3450,7 +3449,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                     const reset = w.resets_at && w.resets_at > 0
                       ? new Date(w.resets_at * 1000).toLocaleString()
                       : '';
-                    const label = usageWindowTitle(w);
+                    const label = usageWindowTitle(w, t);
                     return (
                       <div
                         key={w.key || `${w.group ?? ''}-${w.window ?? ''}-${i}`}
@@ -3869,6 +3868,17 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     ]);
     return Object.entries(raw).filter(([key]) => !GATEWAY_KEYS.has(key));
   }, [editing]);
+
+  // Esc 关闭 8 个弹窗（键盘可达性）。提交/导入执行中与遮罩点击口径一致，不响应 Esc。
+  // 放在所有 state/handler 声明之后，避免 TDZ（closeModal 等在下方就地定义）。
+  useDialogBehavior({ open: showModal && editing !== null, onClose: closeModal, disabled: saving });
+  useDialogBehavior({ open: limiterEditor !== null, onClose: () => setLimiterEditor(null) });
+  useDialogBehavior({ open: welfareFor !== null, onClose: () => setWelfareFor(null) });
+  useDialogBehavior({ open: showBulk, onClose: () => setShowBulk(false) });
+  useDialogBehavior({ open: showRotation, onClose: () => setShowRotation(false) });
+  useDialogBehavior({ open: showImportScan, onClose: () => setShowImportScan(false) });
+  useDialogBehavior({ open: catalogModal !== null, onClose: () => setCatalogModal(null) });
+  useDialogBehavior({ open: importJsonEntries !== null, onClose: () => setImportJsonEntries(null), disabled: importJsonRunning });
 
   if (loading) return <SkeletonTable columns={7} rows={5} />;
 
@@ -4728,14 +4738,14 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       )}
 
       {showModal && editing && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号设置')}>
           <form className="modal as-dlg" onSubmit={handleSave}>
             <div className="modal-header">
               <h3>
                 {t('账号设置')}
                 {editing.name ? <span className="as-dlg-sub">{editing.name}</span> : null}
               </h3>
-              <button type="button" className="modal-close" onClick={closeModal}>
+              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5035,7 +5045,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                             ariaLabel={t('启用规则')}
                             title={t('启用规则')}
                           />
-                          <span className="as-limiter-text">{describeLimiterRule(rule)}</span>
+                          <span className="as-limiter-text">{describeLimiterRule(rule, t)}</span>
                           <span className="as-limiter-ops">
                             <button
                               type="button"
@@ -5100,7 +5110,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                     </label>
                     <Input
                       label={t('出站 User-Agent（可选）')}
-                      placeholder="空 = 使用供应商默认"
+                      placeholder={t('空 = 使用供应商默认')}
                       hint={t('账号级 User-Agent 覆盖（A2A userAgent）；空 = 用 provider 默认值')}
                       value={form.user_agent}
                       onChange={(e) => setForm({ ...form, user_agent: e.target.value })}
@@ -5210,7 +5220,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
       {/* 限制器二级弹层：叠在账号设置弹窗之上（对齐 Agent2API 第二层编辑体验） */}
       {limiterEditor && (
-        <div className="modal-overlay as-lim-overlay">
+        <div className="modal-overlay as-lim-overlay" role="dialog" aria-modal="true" aria-label={limiterEditor.index >= 0 ? t('编辑限制器') : t('新增限制器')}>
           <div className="modal as-lim-modal" role="dialog" aria-modal="true">
             <div className="modal-header">
               <h3>{limiterEditor.index >= 0 ? t('编辑限制器') : t('新增限制器')}</h3>
@@ -5218,6 +5228,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                 type="button"
                 className="modal-close"
                 onClick={() => setLimiterEditor(null)}
+                aria-label={t('关闭')}
               >
                 &times;
               </button>
@@ -5369,19 +5380,16 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       )}
 
       {welfareFor && (
-        <div className="modal-overlay" onClick={() => setWelfareFor(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号福利预览')} onClick={() => setWelfareFor(null)}>
           <div
             className="modal as-welfare-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('账号福利预览')}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <h3>
                 {t('账号福利预览')} · {welfareFor.name || welfareFor.id}
               </h3>
-              <button type="button" className="modal-close" onClick={() => setWelfareFor(null)}>
+              <button type="button" className="modal-close" onClick={() => setWelfareFor(null)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5414,11 +5422,11 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       )}
 
       {showBulk && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('批量导入')}>
           <form className="modal" onSubmit={handleBulk}>
             <div className="modal-header">
               <h3>{t('批量导入')}</h3>
-              <button type="button" className="modal-close" onClick={() => setShowBulk(false)}>
+              <button type="button" className="modal-close" onClick={() => setShowBulk(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5513,11 +5521,11 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       )}
 
       {showRotation && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号路由')}>
           <form className="modal" onSubmit={(e) => void saveRotation(e)}>
             <div className="modal-header">
               <h3>{t('账号路由')}</h3>
-              <button type="button" className="modal-close" onClick={() => setShowRotation(false)}>
+              <button type="button" className="modal-close" onClick={() => setShowRotation(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5579,11 +5587,11 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
       {/* ── 本机客户端导入（cc-switch）── */}
       {showImportScan && (
-        <div className="modal-overlay" onClick={() => setShowImportScan(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('从本机客户端导入')} onClick={() => setShowImportScan(false)}>
           <div className="modal" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('从本机客户端导入')}</h3>
-              <button className="modal-close" onClick={() => setShowImportScan(false)}>
+              <button className="modal-close" onClick={() => setShowImportScan(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5670,11 +5678,11 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
       {/* ── 模型目录同步结果 ── */}
       {catalogModal && (
-        <div className="modal-overlay" onClick={() => setCatalogModal(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('上游模型目录')} onClick={() => setCatalogModal(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('上游模型目录')}</h3>
-              <button className="modal-close" onClick={() => setCatalogModal(null)}>
+              <button className="modal-close" onClick={() => setCatalogModal(null)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -5705,7 +5713,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
       {/* 导入 JSON 确认：选目标渠道（留空则按文件内 channel_id/channel_name 匹配） */}
       {importJsonEntries && (
-        <div className="modal-overlay" onClick={() => !importJsonRunning && setImportJsonEntries(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('导入账号')} onClick={() => !importJsonRunning && setImportJsonEntries(null)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3>{t('导入账号')}</h3>
             <p className="form-hint">

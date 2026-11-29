@@ -248,11 +248,14 @@ export default function DebugTrafficPanel(): JSX.Element {
       {openId && (
         <div
           className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('原始报文详情')}
           onClick={(e) => {
             if (e.target === e.currentTarget) closeDetail();
           }}
         >
-          <div className="modal log-detail-modal" role="dialog" aria-label={t('原始报文详情')}>
+          <div className="modal log-detail-modal">
             <div className="modal-header">
               <h3>{t('原始报文详情')}</h3>
               <button type="button" className="modal-close" onClick={closeDetail} aria-label="×">

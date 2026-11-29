@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Button, Input, Select, Switch } from './ui';
 import { defaultCondition, isLocalMetric, validateGroups } from '../lib/limiterGroups';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import type {
   LimiterComparison,
   LimiterGroup,
@@ -130,12 +131,15 @@ export default function LimiterGroupEditor({ initial, onSave, onClose }: Props):
     onSave(next);
   };
 
+  // Esc 关闭（键盘可达性）
+  useDialogBehavior({ open: true, onClose });
+
   return (
-    <div className="modal-overlay as-lim-overlay">
-      <div className="modal as-lim-modal" role="dialog" aria-modal="true">
+    <div className="modal-overlay as-lim-overlay" role="dialog" aria-modal="true" aria-label={initial ? t('编辑条件组') : t('新增条件组')}>
+      <div className="modal as-lim-modal">
         <div className="modal-header">
           <h3>{initial ? t('编辑条件组') : t('新增条件组')}</h3>
-          <button type="button" className="modal-close" onClick={onClose}>&times;</button>
+          <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>&times;</button>
         </div>
         <div className="modal-body">
           <div className="as-lim-row">

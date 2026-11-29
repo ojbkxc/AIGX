@@ -7,6 +7,7 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Plans.css';
 
 interface PlanItem {
@@ -176,6 +177,10 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
     setShowModal(false);
     setEditing(null);
   };
+
+  // Esc 关闭编辑/发 key 弹窗（键盘可达性）
+  useDialogBehavior({ open: showModal, onClose: closeModal });
+  useDialogBehavior({ open: issuedKey !== null, onClose: () => setIssuedKey(null) });
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -463,11 +468,11 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
 
       {/* 套餐编辑弹窗 */}
       {showModal && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editing ? t('编辑套餐') : t('创建套餐')}>
           <form className="modal" onSubmit={handleSave}>
             <div className="modal-header">
               <h3>{editing ? t('编辑套餐') : t('创建套餐')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal}>&times;</button>
+              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               <Select
@@ -674,11 +679,11 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
 
       {/* 发 key 成功：一次性明文展示（对齐 Keys 页创建成功契约） */}
       {issuedKey && (
-        <div className="modal-overlay" onClick={() => setIssuedKey(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('密钥已生成')} onClick={() => setIssuedKey(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('密钥已生成')} — {issuedKey.planName}</h3>
-              <button type="button" className="modal-close" onClick={() => setIssuedKey(null)}>&times;</button>
+              <button type="button" className="modal-close" onClick={() => setIssuedKey(null)} aria-label={t('关闭')}>&times;</button>
             </div>
             <div className="modal-body">
               <div className="success-message">{t('套餐密钥发放成功！')}</div>

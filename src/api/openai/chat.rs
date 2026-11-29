@@ -563,6 +563,13 @@ pub(crate) async fn handle_chat_completions(
                 ));
                 break;
             }
+            // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
+            // 护栏 / 拒答跨源），它们都在「本轮已进入候选」之后。旧实现把
+            // record_attempt 放在循环末尾，这三类 continue 把它们跳过了——
+            // 候选表里连续多个未定价/被护栏拦下的渠道时 attempts 永远数不满，
+            // can_attempt() 的 5 次上限形同虚设，failover 失去收敛。口径与
+            // anthropic.rs 的循环顶部记账一致。
+            failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
@@ -893,8 +900,6 @@ pub(crate) async fn handle_chat_completions(
                     last_error = Some(e);
                 }
             }
-            // 连接稳定性：记录本轮候选尝试（达上限后下轮入口停止）
-            failover_budget.record_attempt();
         }
         let stream = match stream_opt {
             Some(s) => s,
@@ -1561,6 +1566,13 @@ pub(crate) async fn handle_chat_completions(
                 ));
                 break;
             }
+            // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
+            // 护栏 / 拒答跨源），它们都在「本轮已进入候选」之后。旧实现把
+            // record_attempt 放在循环末尾，这三类 continue 把它们跳过了——
+            // 候选表里连续多个未定价/被护栏拦下的渠道时 attempts 永远数不满，
+            // can_attempt() 的 5 次上限形同虚设，failover 失去收敛。口径与
+            // anthropic.rs 的循环顶部记账一致。
+            failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
@@ -1867,8 +1879,6 @@ pub(crate) async fn handle_chat_completions(
                     last_error = Some(e);
                 }
             }
-            // 连接稳定性：记录本轮候选尝试（达上限后下轮入口停止）
-            failover_budget.record_attempt();
         }
         let response = match response_opt {
             Some(r) => r,
@@ -2451,9 +2461,10 @@ mod tests {
     }
 
     // 连接稳定性：流式/非流式 failover 循环接入的预算口径自检。
-    // 循环内逻辑为「入口 can_attempt() 判定 → 失败记 last_error → 末尾
-    // record_attempt()」，这里直接驱动 FailoverBudget 复现该时序，验证
-    // 达上限后入口判定即停、且 exhausted_reason 能作为 Config 错误串。
+    // 循环内逻辑为「入口 can_attempt() 判定 → 立即 record_attempt() → 本轮
+    // 任何 continue/break 都在记账之后」，这里直接驱动 FailoverBudget 复现
+    // 该时序，验证达上限后入口判定即停、且 exhausted_reason 能作为 Config
+    // 错误串。
 
     #[test]
     fn failover_budget_stops_after_max_attempts() {
@@ -2461,7 +2472,7 @@ mod tests {
             crate::api::failover::FAILOVER_MAX_ATTEMPTS,
             std::time::Duration::from_secs(3600),
         );
-        // 模拟循环：每个候选尝试一次，入口先判、末尾记
+        // 模拟循环：每个候选尝试一次，入口先判、随即记账（同循环顶部口径）
         for _ in 0..crate::api::failover::FAILOVER_MAX_ATTEMPTS {
             assert!(budget.can_attempt(), "达到上限前必须允许尝试");
             budget.record_attempt();

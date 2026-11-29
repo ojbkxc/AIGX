@@ -618,9 +618,9 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
         </div>
         ) : (
         <>
-          <div className="rt-seg" role="tablist" aria-label="处理规则范围" style={{ marginBottom: 12 }}>
-            <button type="button" role="tab" aria-selected={ruleScope === 'global'} className={`rt-seg-btn${ruleScope === 'global' ? ' is-on' : ''}`} onClick={() => setRuleScope('global')}>全局处理规则</button>
-            <button type="button" role="tab" aria-selected={ruleScope === 'provider'} className={`rt-seg-btn${ruleScope === 'provider' ? ' is-on' : ''}`} onClick={() => setRuleScope('provider')}>提供商处理规则（{mergeProviderRules(draft, view.providerRules ?? []).length}）</button>
+          <div className="rt-seg" role="tablist" aria-label={t('处理规则范围')} style={{ marginBottom: 12 }}>
+            <button type="button" role="tab" aria-selected={ruleScope === 'global'} className={`rt-seg-btn${ruleScope === 'global' ? ' is-on' : ''}`} onClick={() => setRuleScope('global')}>{t('全局处理规则')}</button>
+            <button type="button" role="tab" aria-selected={ruleScope === 'provider'} className={`rt-seg-btn${ruleScope === 'provider' ? ' is-on' : ''}`} onClick={() => setRuleScope('provider')}>{t('提供商处理规则（{{n}}）', { n: mergeProviderRules(draft, view.providerRules ?? []).length })}</button>
           </div>
           <ErrorRules settings={draft} providers={view.providers} providerRules={view.providerRules ?? []} scope={ruleScope} onChange={next => { setDraft(next); edited.current = true; }} onPreview={inspect} />
         </>)}

@@ -94,6 +94,8 @@ ROUTE_FILES = [
     "src/api/admin/task_plugins.rs",
     "src/api/admin/task_jobs.rs",
     "src/api/admin/plugin_desktop_launch.rs",
+    # ── 自定义提供商（A2A 3.6.1 G-4 对齐，5 条 /api/custom-providers*）────────
+    "src/api/admin/custom_providers.rs",
 ]
 
 # 未登记白名单的说明（由 check_router_coverage() 兜底校验）：

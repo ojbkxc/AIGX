@@ -257,6 +257,10 @@ pub(crate) async fn handle_responses(
             ));
             break;
         }
+        // 记账必须在循环顶部：下方「未定价映射」一类 continue 发生在候选已
+        // 进入之后。旧实现放在循环末尾，continue 跳过记账会让 attempts 永远
+        // 数不满，5 次候选上限失效（与 anthropic/chat 循环顶部同口径）。
+        failover_budget.record_attempt();
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
@@ -382,8 +386,6 @@ pub(crate) async fn handle_responses(
                 last_error = Some(e);
             }
         }
-        // 连接稳定性：记录本轮候选尝试（达上限后下轮入口停止）
-        failover_budget.record_attempt();
     }
     let attempt = match result_opt {
         Some(r) => r,
@@ -611,6 +613,9 @@ pub(crate) async fn handle_responses(
             let passthrough_stream = byte_stream.map(move |chunk| {
                 if let Ok(bytes) = &chunk {
                     for ev in sse_decoder.feed(bytes.as_ref()) {
+                        // 只取 Data 做计费观察；Done / Error 在旁路里无需处理：
+                        // 这是透传转发（chunk 原样给客户端），上游超限由
+                        // 客户端侧看到断流，不在这里伪造一个上游错误事件。
                         if let crate::sse::SseEvent::Data(json_str) = ev {
                             if let Ok(json) = serde_json::from_str::<Value>(&json_str) {
                                 observe_responses_sse_event(&json, &billing_for_map);

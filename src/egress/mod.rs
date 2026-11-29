@@ -24,6 +24,14 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 默认流空闲超时（两次读取之间的最长静默）。
 const DEFAULT_READ_IDLE: Duration = Duration::from_secs(30);
 
+/// 出口 Client 缓存条目上限。
+///
+/// key 来自账号 `proxy` 字段的解析结果（`resolve_proxy` 允许原样透传任意
+/// 代理 URL），也就是说 key 空间由「账号配置」决定、没有天然上界：脏数据
+/// 或大量不同 URL 会把这条缓存撑成内存泄漏（每个 Client 都带连接池/ TLS
+/// 会话等重资产）。正常运维规模是几十条出口，64 给足冗余。
+const MAX_CLIENTS: usize = 64;
+
 /// 按代理地址缓存的出口 Client 池。
 pub struct EgressCache {
     clients: DashMap<String, Arc<reqwest::Client>>,
@@ -75,6 +83,21 @@ impl EgressCache {
             self.connect_timeout,
             self.read_idle,
         )?);
+        // 容量上限：超限整表清空（不做精细 LRU/淘汰）。
+        //
+        // 取舍：DashMap 无序遍历 + 并发插入下没有可靠的「最旧」序，为几十条
+        // 出口维护一条 LRU 链（或加访问计数）不值得；清空全部只是让下一批
+        // 请求多建几个 Client（连接池冷启动），不影响正确性——已签出的 Arc
+        // 仍在用，仍在飞的连接不受影响。注意这是**罕见路径**（正常规模几十
+        // 条远达不到 64）；若今后出现「每请求轮换一个随机出口」的用法并高频
+        // 触发淘汰，应改成按最近使用时刻的有序淘汰，而不是继续加大这个数。
+        if self.clients.len() >= MAX_CLIENTS {
+            tracing::warn!(
+                "egress client 缓存达 {} 条上限，整表清空（代理 key 空间无天然上界，防止内存无界增长）",
+                MAX_CLIENTS
+            );
+            self.clients.clear();
+        }
         self.clients.insert(key, built.clone());
         Ok(built)
     }

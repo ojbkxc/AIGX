@@ -28,13 +28,17 @@ test.describe('请求日志 · 重试列', () => {
     await page.goto('/logs');
     await expect(page.locator('.main-content')).toContainText('请求日志');
 
-    // 列在「延迟」与「状态」之间（声明顺序，供列设置面板的插回位用）
+    // 列顺序：延迟 → 速度 → 重试 → 状态（速度列对齐上游「用时→速度」，
+    // 插在延迟与重试之间；重试列声明顺序供列设置面板的插回位用）
     const headers = (await page.locator('.main-content thead th').allInnerTexts()).map((h) => h.trim());
     const iLatency = headers.indexOf('延迟');
+    const iSpeed = headers.indexOf('速度');
     const iRetry = headers.indexOf('重试');
     const iStatus = headers.indexOf('状态');
     expect(iRetry, `表头没有「重试」列：${headers.join('|')}`).toBeGreaterThanOrEqual(0);
-    expect(iRetry).toBe(iLatency + 1);
+    expect(iLatency).toBeGreaterThanOrEqual(0);
+    expect(iSpeed).toBe(iLatency + 1);
+    expect(iRetry).toBe(iSpeed + 1);
     expect(iStatus).toBe(iRetry + 1);
 
     // log-1：attempts = 3 → warning 徽标 + title 报出次数

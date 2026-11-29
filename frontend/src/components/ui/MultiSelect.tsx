@@ -147,6 +147,10 @@ export default function MultiSelect({
             } else if (e.key === 'Backspace' && !text && value.length > 0) {
               remove(value[value.length - 1]);
             } else if (e.key === 'Escape') {
+              // 本地关闭下拉即可，必须阻止冒泡：弹窗（useDialogBehavior 在
+              // document 上监听 Escape）若也收到，会把整张弹窗一起关掉——
+              // 嵌套下拉的 Escape 与弹窗的 Escape 是两件事，不能联动。
+              e.stopPropagation();
               setOpen(false);
               setText('');
             } else if (e.key === ',' || e.key === '、') {
@@ -171,6 +175,10 @@ export default function MultiSelect({
               onMouseDown={(e) => {
                 e.preventDefault();
                 add(option);
+                // 选中后把焦点显式还原到输入框：多选要支持连续勾选，且保证后续
+                // Escape 落在输入框上被本地处理（否则冒泡到弹窗的 useDialogBehavior
+                // 会把整张弹窗一起关掉，与「关下拉」的语义冲突）。
+                inputRef.current?.focus();
               }}
               onMouseEnter={() => setIdx(i)}
             >

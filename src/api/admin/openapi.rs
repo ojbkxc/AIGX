@@ -1029,6 +1029,25 @@ fn paths_settings_ops() -> Value {
                 query_param("session_id", "string", "按会话算粘滞命中")
             ])
         },
+        "/api/routing/groups": {
+            "get": op("路由", "路由组全量列表（组内容指纹 + 成员候选 provider×model 清单，对照 A2A 3.6.1）")
+        },
+        "/api/custom-providers": {
+            "get": op("自定义提供商", "自定义提供商列表（名称 / 基址 / 模型清单，对照 A2A 3.6.1）"),
+            "post": op_body("自定义提供商", "新建自定义提供商（写操作）", "name/base_url/models 等")
+        },
+        "/api/custom-providers/update": {
+            "post": op_body("自定义提供商", "更新自定义提供商（写操作）", "name/base_url 等")
+        },
+        "/api/custom-providers/remove": {
+            "post": op_body("自定义提供商", "删除自定义提供商（写操作）", "name")
+        },
+        "/api/custom-providers/models": {
+            "post": op_body("自定义提供商", "整份设置自定义模型清单（写操作）", "name/models")
+        },
+        "/api/custom-providers/fetch-models": {
+            "post": op_body("自定义提供商", "从自定义提供商基址拉取模型清单并落库（写操作）", "name")
+        },
         "/api/routing/profiles": {
             "get": op("路由", "读取多规则档案全量（组列表 + 规则）"),
             "put": op_body("路由", "整份写入多规则档案（写操作）", "profiles/version 等档案字段")
@@ -1046,6 +1065,15 @@ fn paths_settings_ops() -> Value {
         },
         "/api/assistant/chat": {
             "post": op_body("助手", "工具回路聊天（多轮 tool-call 循环，12 轮上限；计费走订阅池+钱包；一条请求日志归集全程）", "model/messages[{role,content}]/channel_id?/max_rounds?")
+        },
+        "/api/assistant/sessions": {
+            "get": op("助手", "助手历史会话列表（摘要，按更新时间倒序，不含消息体；最多 500 条，截断带标注）"),
+            "post": op_body("助手", "保存助手会话（新建/覆盖同 id；标题自动生成后不被回存覆盖，消息体 ≤8MB）", "id/title?/messages[]/model?/reasoning?"),
+            "delete": op("助手", "清空本人全部助手会话（批量删除，按用户隔离）")
+        },
+        "/api/assistant/sessions/{id}": {
+            "get": op_params("助手", "读取单条助手会话（摘要+消息体，按用户隔离）", &[path_param("id")]),
+            "delete": op_params("助手", "删除单条助手会话（不存在 404，按用户隔离）", &[path_param("id")])
         },
         "/api/update/cleanup-artifacts": {
             "post": op("更新", "一键清理更新产物（保留当前与上一版各一代回滚候选；返回 removed/bytes）")
@@ -1309,6 +1337,23 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/permissions": {
             "get": op("插件", "查询插件账户源与受控任务授权快照（按 pack）"),
             "patch": op_body("插件", "更新插件授权声明（账户源 / 受控任务，≤16KiB）", "pack + 授权字段")
+        },
+        // ── 自定义提供商（A2A 3.6.1 对齐，五条）──────────────────────
+        "/api/custom-providers": {
+            "get": op("账号", "自定义提供商全量列表（createdAt 升序，密码/密钥不回显）"),
+            "post": op_body("账号", "新建自定义提供商（apiKey 非空时同建首个账号；失败回滚不留半成品）", "name/protocol/baseUrl/apiKey?")
+        },
+        "/api/custom-providers/update": {
+            "post": op_body("账号", "patch 更新自定义提供商（缺省字段不动；改 baseUrl 时清账号旧地址覆盖项）", "id + name?/protocol?/baseUrl?/enabled?")
+        },
+        "/api/custom-providers/remove": {
+            "post": op_body("账号", "删除自定义提供商（级联删名下账号 + 摘各 API Key 的可用提供商白名单）", "id")
+        },
+        "/api/custom-providers/models": {
+            "post": op_body("账号", "整表保存该提供商的模型清单与别名映射（整体替换语义）", "providerId/models/mappings")
+        },
+        "/api/custom-providers/fetch-models": {
+            "post": op_body("账号", "服务端代理拉取上游模型清单（15s 超时；不落盘，确认后再走 /models 保存）", "providerId")
         }
     })
 }
@@ -2224,6 +2269,12 @@ mod tests {
         add("/api/accounts/sorting", &["get", "put"]);
         add("/api/accounts/refresh-expiring", &["post"]);
         add("/api/accounts/export-files", &["post"]);
+        // ── 自定义提供商（A2A 3.6.1 G-4 对齐；router() 在 custom_providers.rs）────
+        add("/api/custom-providers", &["get", "post"]);
+        add("/api/custom-providers/update", &["post"]);
+        add("/api/custom-providers/remove", &["post"]);
+        add("/api/custom-providers/models", &["post"]);
+        add("/api/custom-providers/fetch-models", &["post"]);
         // ── beta.2 配置面新增（路由按参考树路径，方法集与 handler 一致）──────────
         add("/api/accounts/list", &["get"]);
         add("/api/accounts/summary", &["get"]);
@@ -2556,6 +2607,14 @@ mod tests {
         add("/api/routing/defaults", &["get"]);
         // #46 补登：#40 多规则档案 / 候选队列 / 判定预演四条
         add("/api/routing/queue", &["get"]);
+        // 路由组全量列表（对照 A2A 3.6.1 GET /api/routing/groups）
+        add("/api/routing/groups", &["get"]);
+        // 自定义提供商管理面（对齐 A2A 3.6.1 /api/custom-providers*）
+        add("/api/custom-providers", &["get", "post"]);
+        add("/api/custom-providers/update", &["post"]);
+        add("/api/custom-providers/remove", &["post"]);
+        add("/api/custom-providers/models", &["post"]);
+        add("/api/custom-providers/fetch-models", &["post"]);
         add("/api/routing/profiles", &["get", "put"]);
         add(
             "/api/routing/profiles/group/{id}",
@@ -2580,6 +2639,9 @@ mod tests {
         add("/api/update/cleanup-artifacts", &["post"]);
         add("/api/assistant/tools", &["get"]);
         add("/api/assistant/chat", &["post"]);
+        // 助手历史会话（A2A 3.6.1 对齐；集合三条 + 单条两条，按用户隔离）
+        add("/api/assistant/sessions", &["get", "post", "delete"]);
+        add("/api/assistant/sessions/{id}", &["get", "delete"]);
         add("/api/gateway/prompt", &["get", "put"]);
         // #46 补登：网关指纹/排队 + 安全策略 + 定时任务 + 数据升级
         add("/api/sanitize", &["get", "put"]);
@@ -2892,6 +2954,10 @@ mod tests {
         (
             "/api/logs/download",
             "A2A 日志别名 → /api/logs/runtime/export（canonical 已文档化），只做路径翻译",
+        ),
+        (
+            "/api/cloud-sync",
+            "A2A 云同步设置别名 → /api/admin/sync/config 的 GET/PUT（canonical 已文档化），只做路径翻译",
         ),
         (
             "/api/cloud-sync/test",

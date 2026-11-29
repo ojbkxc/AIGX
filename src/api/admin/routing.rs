@@ -16,6 +16,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::super::openai::AppState;
 use super::common::verify_admin;
@@ -24,7 +25,9 @@ use crate::channel::routing_policy::{
     caps, BreakerPolicy, RequestNeeds, RouteStrategy, RoutingGroup, RoutingPolicy, RoutingProfiles,
     StickyMode,
 };
+use crate::channel::Channel;
 use crate::model::capability::CapabilityMask;
+use std::collections::{HashMap, HashSet};
 
 /// GET /api/routing — 当前路由策略 + 运行时状态。
 pub async fn handle_get_routing(
@@ -632,6 +635,102 @@ fn replace_routing_profiles(
             format!("路由策略持久化失败: {e}"),
         )
     })
+}
+
+/// GET /api/routing/groups — 路由组全量列表（对照 Agent2API 3.6.1
+/// `api/routing_groups::get_groups`）。
+///
+/// 响应形状对齐上游 `groups_json`：
+/// - `groups`：每项 `{group, revision}`。revision 为组内容的 SHA-256
+///   （AIGX 无配置版本号 CAS，写入口是既有 `PUT /api/routing/*`；
+///   这里照搬上游口径给出内容指纹，供前端做本地比对，不承担写冲突检测）。
+/// - `newRevision`：上游 `revision(None)` 同口径（空内容的指纹）。
+/// - `catalog`：组成员可选 provider×model 清单。上游从账号快照 +
+///   可执行 provider + 自定义 provider 拼；AIGX 从渠道快照推导
+///   （渠道即路由来源：账号渠道取账号池归属，其余按渠道类型），
+///   能力标签取模型元信息推断，不伪造上游的模型清单数据源。
+pub async fn handle_get_routing_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let policy = state.routing_policy.snapshot();
+    let groups: Vec<Value> = policy
+        .profiles
+        .groups
+        .iter()
+        .map(|group| {
+            json!({
+                "group": group,
+                "revision": routing_group_revision(Some(group)),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "groups": groups,
+        "newRevision": routing_group_revision(None),
+        "catalog": routing_group_catalog(&state),
+    })))
+}
+
+/// 组内容指纹：对组的序列化 JSON 做 SHA-256（A2A
+/// `config::routing_groups::revision` 同口径）。`None` = 上游
+/// `newRevision` 的空内容指纹。纯本地计算，不触发任何外呼。
+fn routing_group_revision(group: Option<&RoutingGroup>) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(group).unwrap_or_default())
+    )
+}
+
+/// 路由组成员候选清单（对照 A2A `routing_groups::choices`）。
+///
+/// 上游从「账号快照 + 可执行 provider + 自定义 provider」三源合并
+/// provider×model；AIGX 的路由来源是渠道，故从渠道快照推导：每个渠道
+/// 的 provider（账号渠道取账号池归属，其余按渠道类型）× 渠道声明的
+/// 模型，去重后逐条给出 provider/label/能力与该 provider 的渠道数
+/// （上游口径为账号数；AIGX 渠道即账号载体，如实给渠道数，不伪造）。
+fn routing_group_catalog(state: &AppState) -> Vec<Value> {
+    let channels = state.channel_store.snapshot();
+    // 先按 provider 数渠道（accountCount 口径），再逐渠道展开模型。
+    let mut provider_channels: HashMap<String, usize> = HashMap::new();
+    for channel in channels.iter() {
+        let provider = channel_provider_label(state, channel);
+        *provider_channels.entry(provider).or_insert(0) += 1;
+    }
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut result = Vec::new();
+    for channel in channels.iter() {
+        let provider = channel_provider_label(state, channel);
+        let label = provider_label(&provider);
+        let account_count = provider_channels.get(&provider).copied().unwrap_or(0);
+        for model in channel.models.iter() {
+            let model = model.trim();
+            if model.is_empty() || !seen.insert((provider.clone(), model.to_string())) {
+                continue;
+            }
+            result.push(json!({
+                "provider": provider,
+                "providerLabel": label,
+                "model": model,
+                "name": model,
+                "capabilities": crate::model::metadata::infer_capabilities(model),
+                "accountCount": account_count,
+            }));
+        }
+    }
+    result
+}
+
+/// 渠道归属 provider 标签（账号渠道取账号池索引，其余按渠道类型）。
+fn channel_provider_label(state: &AppState, channel: &Channel) -> String {
+    crate::log::provider_label_for_channel(
+        channel.channel_type,
+        state
+            .account_sessions
+            .provider_for_channel(&channel.id)
+            .as_deref(),
+    )
 }
 
 /// GET /api/routing/profiles/group/:id — 单组读（404 = 不存在）。

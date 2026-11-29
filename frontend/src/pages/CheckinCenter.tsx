@@ -815,7 +815,7 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
                     ? onboardingChecked > 0
                       ? onboardingPending
                       : '—'
-                    : '无'}
+                    : t('无')}
                 </div>
                 <div className="ck-stat-label">{t('待领新手福利')}</div>
                 <div className="ck-time-subtle">

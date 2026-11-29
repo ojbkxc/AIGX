@@ -8,6 +8,7 @@ import { cycleTheme } from '../lib/theme';
 import { setString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import { useAltcha } from '../hooks/useAltcha';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { useBranding } from '../hooks/useBranding';
 import AltchaWidget from '../components/AltchaWidget';
 import TurnstileWidget from '../components/TurnstileWidget';
@@ -65,6 +66,8 @@ export default function Login(): JSX.Element {
 
   // 忘记密码模态框状态（两步：输入邮箱 → 设置新密码）
   const [showForgot, setShowForgot] = useState(false);
+  // Esc 关闭忘记密码弹窗（键盘可达性）
+  useDialogBehavior({ open: showForgot, onClose: () => setShowForgot(false) });
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState('');
@@ -695,7 +698,7 @@ export default function Login(): JSX.Element {
       </div>
 
       {showForgot && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('忘记密码')}>
           <div className="modal login-modal">
             <div className="modal-header">
               <h3>{t('忘记密码')}</h3>

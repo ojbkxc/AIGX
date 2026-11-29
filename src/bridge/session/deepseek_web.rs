@@ -347,6 +347,11 @@ fn decode_event(
             flow.ended = true;
             return;
         }
+        SseEvent::Error(msg) => {
+            pending.push_back(Err(BridgeError::UpstreamDecode(msg)));
+            flow.ended = true;
+            return;
+        }
         SseEvent::Data(payload) => payload,
     };
     let trimmed = payload.trim();

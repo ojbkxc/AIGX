@@ -124,8 +124,8 @@ export default function AgentSettingsPanel(): JSX.Element {
         {error && <div className="error-message">{error}</div>}
         <div className="settings-form">
           {/* ── 模型配置（对齐 A2A 的 ModelsFields / SingleModelFields）── */}
-          <section className="a2a-settings-section" aria-label="模型配置（对齐 A2A）">
-            <h3 className="a2a-settings-title">模型配置</h3>
+          <section className="a2a-settings-section" aria-label={t('模型配置（对齐 A2A）')}>
+            <h3 className="a2a-settings-title">{t('模型配置')}</h3>
             <div className="form-group">
               <label>{t('对话模型')}</label>
               <ModelPicker value={model} onChange={setModel} />
@@ -143,13 +143,13 @@ export default function AgentSettingsPanel(): JSX.Element {
                 <option value="medium">{t('中')}</option>
                 <option value="high">{t('高')}</option>
               </select>
-              <div className="form-hint">对应 A2A 的思考等级（effort）；AIGX 只支持关 / 低 / 中 / 高四档。</div>
+              <div className="form-hint">{t('对应 A2A 的思考等级（effort）；AIGX 只支持关 / 低 / 中 / 高四档。')}</div>
             </div>
           </section>
 
           {/* ── AIGX 独有项（待评审）：A2A 没有的助手运行参数，保留不动 ── */}
-          <section className="a2a-settings-section" aria-label="AIGX 独有项（待评审）">
-            <h3 className="a2a-settings-title">AIGX 独有项（待评审）</h3>
+          <section className="a2a-settings-section" aria-label={t('AIGX 独有项（待评审）')}>
+            <h3 className="a2a-settings-title">{t('AIGX 独有项（待评审）')}</h3>
             <div className="form-group">
               <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input

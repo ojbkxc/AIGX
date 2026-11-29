@@ -249,7 +249,6 @@ pub fn store_snapshot_with_catalog(
 }
 
 /// 计算当前可更新的定时任务类插件数量（纯本地比对）。供 `taskUpdateCount` 接线。
-#[allow(dead_code)]
 pub fn updatable_count_with_catalog(snap: &Value) -> usize {
     let Ok(installed) = store::list_plugins() else {
         return 0;

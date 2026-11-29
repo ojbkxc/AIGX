@@ -1046,6 +1046,17 @@ impl ChannelStore {
     }
 
     /// 删除渠道
+    ///
+    /// 除渠道本体与节流缓存外，还级联清理**按渠道 id 键控的运行状态**：
+    /// 断路器、冷却/退避/半开占位、AIMD 控制器、健康追踪、健康档案内存态、
+    /// 空响应计数、亲和缓存、懒发现去重、均衡器游标。不清会怎样：这些表
+    /// 都以 channel_id 为键，渠道删除后条目永久残留（内存泄漏）；若日后
+    /// 新建渠道复用了同一个 id（备份导入 / 手工指定），新渠道会继承旧渠道
+    /// 的 Open 状态、限流窗口、半开租约与 AIMD 限额——表现为「刚加的渠道
+    /// 一直不可调度」，排障时极难定位。
+    ///
+    /// 账号池（`acctses:`）不在这里清：属 `AccountSessionStore` 的独立 KV，
+    /// 由 API 层删除渠道后调 `remove_for_channel` 级联（见 admin/channels.rs）。
     pub fn remove(&self, id: &str) -> anyhow::Result<()> {
         self.store.delete(&format!("channel:{id}"))?;
         {
@@ -1053,8 +1064,21 @@ impl ChannelStore {
             channels.retain(|c| c.id != id);
             self.publish_snapshot(&channels);
         }
-        // 锁外清理节流缓存，防止 id 复用或条目泄漏。
+        // 锁外清理运行态缓存，防止 id 复用或条目泄漏。
         self.last_used_throttle.remove(id);
+        self.circuit_breaker.remove(id);
+        self.cooldowns.remove(id);
+        self.cooldown_failures.remove(id);
+        self.half_open_inflight.remove(id);
+        self.aimd.remove(id);
+        self.health_tracker.remove(id);
+        self.health_archive.forget(id);
+        self.empty_response_counter.force_reset(id);
+        self.affinity_cache.forget_channel(id);
+        self.lazy_discover_inflight.remove(id);
+        self.balancer.clear_for_channel(id);
+        // P1 指标：冷却中渠道数（删除低频路径，重算成本可接受）
+        self.refresh_cooldown_gauge();
         Ok(())
     }
 
@@ -1373,7 +1397,18 @@ impl ChannelStore {
     ///
     /// 同时清零指数退避的连续失败计数与半开在途标记，使渠道回到
     /// 「无冷却、无退避累积」的初始状态。
+    ///
+    /// **限流类冷却保留**：断路器处于限流窗口（429 Retry-After / 认证与余额
+    /// 故障的 30 分钟强制冷却）时，这段时间里到达的成功多来自窗口开始前
+    /// 就在飞的请求——它们不代表上游已恢复。清掉后下一个请求立刻重新撞墙，
+    /// 把上游惩罚窗口越撞越长；窗口到期由断路器 `Instant` 比较自然失效
+    ///（管理面手动恢复走 `CircuitBreaker::reset`）。此时只释放探测/半开
+    /// 标记（本次试探已结束），冷却表与退避计数原样保留。
     pub fn clear_cooldown(&self, id: &str) {
+        if self.circuit_breaker.is_rate_limited(id) {
+            self.half_open_inflight.remove(id);
+            return;
+        }
         self.cooldowns.remove(id);
         self.cooldown_failures.remove(id);
         self.half_open_inflight.remove(id);

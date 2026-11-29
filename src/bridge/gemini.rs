@@ -355,6 +355,12 @@ impl GeminiBridge {
                                             }));
                                         }
                                     }
+                                    crate::sse::SseEvent::Error(msg) => {
+                                        return Some((
+                                            Err(BridgeError::UpstreamDecode(msg)),
+                                            (byte_stream, decoder, state, id, model, pending),
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -367,15 +373,24 @@ impl GeminiBridge {
                         None => {
                             // 流结束：补解析缓冲区里没有尾随空行的最后一帧
                             // （部分上游省略最后的 `\n\n`，直接丢弃会丢 usage）。
-                            if let Some(crate::sse::SseEvent::Data(payload)) = decoder.finish() {
-                                if let Some(chunk) =
-                                    parse_stream_event(&payload, &id, &model, &mut state)
-                                {
+                            match decoder.finish() {
+                                Some(crate::sse::SseEvent::Data(payload)) => {
+                                    if let Some(chunk) =
+                                        parse_stream_event(&payload, &id, &model, &mut state)
+                                    {
+                                        return Some((
+                                            chunk,
+                                            (byte_stream, decoder, state, id, model, pending),
+                                        ));
+                                    }
+                                }
+                                Some(crate::sse::SseEvent::Error(msg)) => {
                                     return Some((
-                                        chunk,
+                                        Err(BridgeError::UpstreamDecode(msg)),
                                         (byte_stream, decoder, state, id, model, pending),
                                     ));
                                 }
+                                _ => {}
                             }
                             return None;
                         }

@@ -846,6 +846,19 @@ impl AccountSessionStore {
         self.inner.persisted_at.remove(&removed.id);
         // 账号已删除：在跑的余额查询任务必须停，否则会持续写已不存在账号的读数
         super::usage_jobs::invalidate_account(&removed.id);
+        // 运行态与降权标记同删：`runtime` 以账号 id 为键（在途/最近使用），
+        // 残留会泄漏内存、且若 id 被复用（备份导入/手工恢复）会让新账号
+        // 一出生就带着旧在途数（可能直接超并发上限被拒）；`deprioritized`
+        // 的 `a:{id}` / `m:{id}:*` 同理会沉底新账号。
+        self.inner.runtime.remove(&removed.id);
+        let account_key = format!("a:{}", removed.id);
+        let model_prefix = format!("m:{}:", removed.id);
+        self.inner
+            .deprioritized
+            .retain(|key, _| !key.starts_with(&account_key) && !key.starts_with(&model_prefix));
+        // 能力索引以账号 id 为键：账号删除后条目再无消费者（`channel_may_serve`
+        // 只遍历存续账号），留着是纯内存泄漏。目录 KV 本身保留（可重建展示数据）。
+        self.inner.capabilities.write().remove(&removed.id);
         // 删掉的可能是该渠道唯一的非空 provider 账号 → 索引要跟着消失，
         // 否则「渠道已无账号」仍会查出一个供应商。
         self.refresh_channel_provider(&removed.channel_id);
@@ -861,11 +874,43 @@ impl AccountSessionStore {
             *sessions = kept;
             matched
         };
+        // 能力索引先按 id 批量摘：与 `sessions` 的锁序一致（sessions → capabilities），
+        // 不能与上面的写锁嵌套（大括号外单独拿）。
+        {
+            let mut capabilities = self.inner.capabilities.write();
+            for session in &removed {
+                capabilities.remove(&session.id);
+            }
+        }
         for session in &removed {
             self.inner
                 .store
                 .delete(&Self::key_of(&session.channel_id, &session.id))?;
             self.inner.persisted_at.remove(&session.id);
+            // 运行态同理级联（理由见 `remove` 内注释）。运行中的请求仍会经
+            // `AccountLease::drop` 再减一次在途数——条目已删时
+            // `release_runtime` 的 `get_mut` 落空即无操作，不会复活条目。
+            self.inner.runtime.remove(&session.id);
+            // 在跑的余额查询任务同样作废（单账号删除路径已做，这里补齐级联）
+            super::usage_jobs::invalidate_account(&session.id);
+        }
+        // 降权标记整批一次扫（`retain` 是整表遍历，逐账号各扫一遍是 O(n×m)）。
+        if !removed.is_empty() {
+            let ids: std::collections::HashSet<&str> =
+                removed.iter().map(|s| s.id.as_str()).collect();
+            self.inner.deprioritized.retain(|key, _| {
+                // `key: &String` 显式退化为 `&str` 再 strip（不依赖 Pattern 对
+                // `&String` 的 deref 特化）。
+                let key = key.as_str();
+                let account_key = key.strip_prefix("a:").or_else(|| {
+                    key.strip_prefix("m:")
+                        .and_then(|rest| rest.split(':').next())
+                });
+                match account_key {
+                    Some(id) => !ids.contains(id),
+                    None => true, // `p:{provider}` 不归账号，保留
+                }
+            });
         }
         // 整渠道清空：索引条目必须一并删除（不重算 —— 该渠道已无账号）。
         self.inner.channel_provider.remove(channel_id);
@@ -1489,8 +1534,30 @@ impl AccountSessionStore {
             session.updated_at = now;
             (session.clone(), secs)
         };
-        if let Err(e) = self.persist(&snapshot) {
-            tracing::warn!("persist account session {} after failure: {e}", snapshot.id);
+        // 落盘分级（P1：这条路径此前**每次失败都同步写库**，429/5xx 风暴下
+        // 同账号并发请求把整份 KV 反复重写，磁盘/连接池是瓶颈）：
+        //
+        // - 严重档：认证失败 / 余额耗尽（账号级问题）**立即落盘**——它们的
+        //   冷却（整号）与 last_error 是运维介入的判据，重启丢 30s 会让坏
+        //   账号重新参与调度、对着失效凭据继续打（此前 persist 注释里记录
+        //   的正是这种事故）。
+        // - 普通档（429/5xx/超时/连接失败/模型级冷却）：走 30s 节流——
+        //   重启最多丢 30s 的失败计数与冷却起点，下个请求撞上会重新记账，
+        //   自我修复；这条量最大，是节流要收的对象。
+        //
+        // 判据只看 FailureType（含 401/402 的显式分类，`classify_bridge_error`
+        // 已把状态码归到这两档），不受 policy 作用域影响：策略把 429 配成
+        // 整号冷却也只是「冷却范围」，不改变「这是瞬时失败」的性质。
+        let critical = matches!(
+            failure,
+            FailureType::AuthFailed | FailureType::PaymentRequired
+        );
+        if critical {
+            if let Err(e) = self.persist(&snapshot) {
+                tracing::warn!("persist account session {} after failure: {e}", snapshot.id);
+            }
+        } else {
+            self.persist_throttled(&snapshot);
         }
         secs
     }
@@ -1510,9 +1577,9 @@ impl AccountSessionStore {
             session.updated_at = now;
             session.clone()
         };
-        if let Err(e) = self.persist(&snapshot) {
-            tracing::warn!("persist account session {} after failure: {e}", snapshot.id);
-        }
+        // 同 record_failure_inner：纯计数型失败走 30s 节流（重启最多丢 30s
+        // 计数），不每次同步写库。
+        self.persist_throttled(&snapshot);
     }
 
     /// 按统一策略给账号/提供商/模型打「降权沉底」标记，返回到期 unix 秒。

@@ -526,6 +526,9 @@ test('54 · 快速连点「试」只发一次预览请求（state 异步会穿�
   });
   await gotoPurge(page);
 
+  // 等死区词表规则加载（「试」按钮挂在规则行内，未加载时找不到）
+  await expect(page.locator('.purge-rules .purge-rule-row').first()).toBeVisible();
+
   // 连点必须在**同一个 tick 内**发出：Playwright 的 `click()` 自带 actionability
   // 等待，三次 click 会被拉开，state 早已更新完 —— 那样测不出竞态（第一版就是
   // 假绿，变异验证时把判据改回 state 仍然通过）。
@@ -1287,6 +1290,8 @@ test('27 · 词表批量粘贴后可一键撤销回变更前', async ({ page }) 
   await mockPurge(page);
   await gotoPurge(page);
 
+  // 死区词表规则是异步加载的：未就绪时计数为 0，先等初始规则渲染再计数
+  await expect(page.locator('.purge-rules .purge-rule-row').first()).toBeVisible();
   const rows = page.locator('.purge-rules .purge-rule-row');
   const before = await rows.count();
   // 撤销按钮在没变更前不存在
@@ -1497,6 +1502,8 @@ test('17 · 批量粘贴：Excel 两列一次加完，坏行如实回报', async
   await mockPurge(page);
   await gotoPurge(page);
 
+  // 等死区词表初始规则加载完成再计数（异步加载，未就绪时计数为 0）
+  await expect(page.locator('.purge-rules .purge-rule-row').first()).toBeVisible();
   const before = await page.locator('.purge-rules .purge-rule-row').count();
   await page.getByTestId('purge-batch-paste-open').click();
   const panel = page.getByTestId('purge-batch-paste-panel');

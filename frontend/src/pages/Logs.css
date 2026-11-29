@@ -273,3 +273,21 @@
 .lg-legend-fail {
   background: rgba(239, 68, 68, 0.8);
 }
+
+/* 速度语义色档（tone: good/info/warn/bad → 语义令牌；
+   无 tone（txt 为空时本就不渲染读数）不配色） */
+.lg-speed-good {
+  color: var(--success-text);
+}
+
+.lg-speed-info {
+  color: var(--info-text);
+}
+
+.lg-speed-warn {
+  color: var(--warning-text);
+}
+
+.lg-speed-bad {
+  color: var(--danger-text);
+}

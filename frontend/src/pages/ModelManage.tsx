@@ -36,6 +36,7 @@ import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
 import { formatPerMillion } from '../lib/pricingUnits';
 import { getFilter, setFilter } from '../lib/filterMemory';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import { getJSON, getString, remove } from '../lib/storage';
 import {
@@ -653,6 +654,16 @@ export default function ModelManage(): JSX.Element {
   const [savingMeta, setSavingMeta] = useState(false);
   // 覆盖项管理弹窗（原「元信息覆盖」Tab 并入目录后，列表 + 删除入口收在这里）
   const [overridesModal, setOverridesModal] = useState(false);
+  // 以下两个 label 与弹窗内 h3 标题保持一致（覆盖管理弹窗标题仍是「元信息覆盖」）
+
+  // Esc 关闭 7 个弹窗（键盘可达性）。提交中与遮罩点击口径一致，不响应 Esc。
+  useDialogBehavior({ open: overridesModal, onClose: () => setOverridesModal(false) });
+  useDialogBehavior({ open: metaModal, onClose: () => setMetaModal(false), disabled: savingMeta });
+  useDialogBehavior({ open: aliasTarget !== null, onClose: () => setAliasTarget(null) });
+  useDialogBehavior({ open: prefixModal, onClose: () => setPrefixModal(false), disabled: savingPrefix });
+  useDialogBehavior({ open: fetchModal, onClose: () => setFetchModal(false) });
+  useDialogBehavior({ open: addModelOpen, onClose: () => setAddModelOpen(false) });
+  useDialogBehavior({ open: batchOpen, onClose: () => setBatchOpen(false), disabled: batchRunning });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1919,7 +1930,7 @@ export default function ModelManage(): JSX.Element {
                     <span className="mm-alias-arrow" aria-hidden="true">→</span>
                     <span className="mm-alias-target">{entry.target}</span>
                     {entry.reasoning_effort && (
-                      <span className="mm-alias-reason" title={`映射思考等级: ${entry.reasoning_effort}`}>
+                      <span className="mm-alias-reason" title={t('映射思考等级: {{effort}}', { effort: entry.reasoning_effort })}>
                         · {entry.reasoning_effort}
                       </span>
                     )}
@@ -2681,11 +2692,11 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 覆盖管理弹窗（原「元信息覆盖」Tab 的列表/新增/删除入口，Tab 已并入目录） ── */}
       {overridesModal && (
-        <div className="modal-overlay" onClick={() => setOverridesModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('覆盖管理')} onClick={() => setOverridesModal(false)}>
           <div className="modal mm-overrides-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('元信息覆盖')}</h3>
-              <button className="modal-close" onClick={() => setOverridesModal(false)}>
+              <button className="modal-close" onClick={() => setOverridesModal(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -2763,11 +2774,11 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 元信息覆盖弹窗 ── */}
       {metaModal && (
-        <div className="modal-overlay" onClick={() => setMetaModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('元信息覆盖')} onClick={() => setMetaModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('元信息覆盖')}</h3>
-              <button className="modal-close" onClick={() => setMetaModal(false)}>
+              <button className="modal-close" onClick={() => setMetaModal(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -2927,7 +2938,7 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 别名弹窗 ── */}
       {aliasTarget && (
-        <div className="modal-overlay" onClick={() => setAliasTarget(null)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('编辑映射')} onClick={() => setAliasTarget(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
@@ -2935,7 +2946,7 @@ export default function ModelManage(): JSX.Element {
                   ? t('编辑映射')
                   : t('添加映射')}
               </h3>
-              <button className="modal-close" onClick={() => setAliasTarget(null)}>
+              <button className="modal-close" onClick={() => setAliasTarget(null)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -3055,13 +3066,13 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 批量映射前缀弹窗（对齐 Agent2API 批量加映射的前缀选项） ── */}
       {prefixModal && (
-        <div className="modal-overlay" onClick={() => !savingPrefix && setPrefixModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('批量映射前缀')} onClick={() => !savingPrefix && setPrefixModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
                 {t('批量映射前缀')} · {t('已选')} {selectedRows.length} {t('个模型')}
               </h3>
-              <button className="modal-close" onClick={() => setPrefixModal(false)} disabled={savingPrefix}>
+              <button className="modal-close" onClick={() => setPrefixModal(false)} aria-label={t('关闭')} disabled={savingPrefix}>
                 &times;
               </button>
             </div>
@@ -3108,9 +3119,9 @@ export default function ModelManage(): JSX.Element {
               </label>
               <div className="mm-alias-preview">
                 <span>
-                  {t('预览')}：{prefixForm.prefix.trim() || '<前缀>'}
+                  {t('预览')}：{prefixForm.prefix.trim() || t('<前缀>')}
                   {prefixForm.sep}
-                  {'<模型ID>'}
+                  {t('<模型ID>')}
                 </span>
               </div>
             </div>
@@ -3128,11 +3139,11 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 获取模型弹窗 ── */}
       {fetchModal && (
-        <div className="modal-overlay" onClick={() => setFetchModal(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('获取模型')} onClick={() => setFetchModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('获取模型')}</h3>
-              <button className="modal-close" onClick={() => setFetchModal(false)}>
+              <button className="modal-close" onClick={() => setFetchModal(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -3266,11 +3277,11 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 添加自定义模型弹窗 ── */}
       {addModelOpen && (
-        <div className="modal-overlay" onClick={() => setAddModelOpen(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('添加自定义模型')} onClick={() => setAddModelOpen(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{t('添加自定义模型')}</h3>
-              <button className="modal-close" onClick={() => setAddModelOpen(false)}>
+              <button className="modal-close" onClick={() => setAddModelOpen(false)} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -3330,13 +3341,13 @@ export default function ModelManage(): JSX.Element {
 
       {/* ── 批量操作弹窗（对齐 Agent2API models-batch-dialog） ── */}
       {batchOpen && (
-        <div className="modal-overlay" onClick={() => !batchRunning && setBatchOpen(false)}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('批量操作')} onClick={() => !batchRunning && setBatchOpen(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
                 {t('批量操作')} · {t('已选')} {selectedRows.length} {t('个模型')}
               </h3>
-              <button className="modal-close" onClick={() => setBatchOpen(false)} disabled={batchRunning}>
+              <button className="modal-close" onClick={() => setBatchOpen(false)} aria-label={t('关闭')} disabled={batchRunning}>
                 &times;
               </button>
             </div>
