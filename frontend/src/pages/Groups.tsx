@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Loading, EmptyState } from '../components/ui';
+import { Button, Card, Loading, EmptyState, FormDialog } from '../components/ui';
 import {
   applyTableColumns,
   readTableColumns,
@@ -18,7 +18,6 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
 import { Columns3 } from 'lucide-react';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Groups.css';
 
 interface GroupItem {
@@ -151,9 +150,6 @@ export default function Groups(): JSX.Element {
     setShowModal(false);
     setEditing(null);
   };
-
-  // Esc 关闭新建/编辑分组弹窗（键盘可达性）
-  useDialogBehavior({ open: showModal, onClose: closeModal });
 
   /** 把分组倍率写进计费实际读取的 RatioConfig（分组条目上的 ratio 字段仅为兼容保留） */
   const syncGroupRatio = async (name: string, ratio: number | null) => {
@@ -369,66 +365,59 @@ export default function Groups(): JSX.Element {
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
-      {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editing ? t('编辑分组') : t('新建分组')}>
-          <div className="modal">
-            <div className="modal-header">
-              <h3>{editing ? t('编辑分组') : t('新建分组')}</h3>
-              <button className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
-              {modalError && <div className="error-message">{modalError}</div>}
-              <div className="form-group">
-                <label>{t('分组名称')} *</label>
-                <input
-                  className="form-input"
-                  placeholder={t('例如：vip')}
-                  value={form.name}
-                  disabled={!!(editing && editing.name === 'default')}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label>{t('计费倍率')}</label>
-                <input
-                  className="form-input"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="1.0"
-                  value={form.ratio}
-                  onChange={(e) => setForm({ ...form, ratio: e.target.value })}
-                />
-                <span className="form-hint">{t('最终费用 = 基础费用 × 模型倍率 × 分组倍率')}</span>
-              </div>
-              <div className="form-group">
-                <label>{t('允许模型')}</label>
-                <input
-                  className="form-input"
-                  placeholder={t('(逗号分隔，留空则允许全部)')}
-                  value={form.allowed_models}
-                  onChange={(e) => setForm({ ...form, allowed_models: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label>{t('分组描述')}</label>
-                <input
-                  className="form-input"
-                  placeholder={t('分组描述')}
-                  value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
-                />
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-outline" onClick={closeModal} disabled={saving}>{t('取消')}</button>
-              <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                {saving ? t('保存中...') : t('保存')}
-              </button>
-            </div>
-          </div>
+      {/* 新建/编辑分组表单弹窗：FormDialog 原语接管遮罩/Esc/焦点/保存中态，
+          页面只保留表单字段与提交逻辑 */}
+      <FormDialog
+        open={showModal}
+        onClose={closeModal}
+        editing={editing}
+        title={editing ? t('编辑分组') : t('新建分组')}
+        error={modalError}
+        saving={saving}
+        onSubmit={handleSave}
+      >
+        <div className="form-group">
+          <label>{t('分组名称')} *</label>
+          <input
+            className="form-input"
+            placeholder={t('例如：vip')}
+            value={form.name}
+            disabled={!!(editing && editing.name === 'default')}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+          />
         </div>
-      )}
+        <div className="form-group">
+          <label>{t('计费倍率')}</label>
+          <input
+            className="form-input"
+            type="number"
+            step="0.01"
+            min="0"
+            placeholder="1.0"
+            value={form.ratio}
+            onChange={(e) => setForm({ ...form, ratio: e.target.value })}
+          />
+          <span className="form-hint">{t('最终费用 = 基础费用 × 模型倍率 × 分组倍率')}</span>
+        </div>
+        <div className="form-group">
+          <label>{t('允许模型')}</label>
+          <input
+            className="form-input"
+            placeholder={t('(逗号分隔，留空则允许全部)')}
+            value={form.allowed_models}
+            onChange={(e) => setForm({ ...form, allowed_models: e.target.value })}
+          />
+        </div>
+        <div className="form-group">
+          <label>{t('分组描述')}</label>
+          <input
+            className="form-input"
+            placeholder={t('分组描述')}
+            value={form.description}
+            onChange={(e) => setForm({ ...form, description: e.target.value })}
+          />
+        </div>
+      </FormDialog>
     </div>
   );
 }

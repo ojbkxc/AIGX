@@ -1,0 +1,18 @@
+/* FormDialog 原语：错误条与提交中图标。独立类名，不依赖 App.css 的
+   .error-message / .confirm-dialog-spin——迁移期未迁移页面不受影响。
+   视觉口径对齐 App.css（危险色用 --danger-text 令牌，spin 用全局 keyframes）。 */
+
+.ui-form-dialog-error {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  color: var(--danger-text, #f87171);
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+
+.ui-form-dialog-spin {
+  animation: spin 0.9s linear infinite;
+  vertical-align: -2px;
+}

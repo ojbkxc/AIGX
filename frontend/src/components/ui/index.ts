@@ -11,6 +11,7 @@ export { default as PasswordInput } from './PasswordInput';
 export { default as Select } from './Select';
 export { default as Textarea } from './Textarea';
 export { default as Tabs } from './Tabs';
+export { default as TabPageShell } from './TabPageShell';
 export { default as FileInput } from './FileInput';
 export { default as MobileDrawer } from './MobileDrawer';
 export { default as Switch } from './Switch';
@@ -21,6 +22,7 @@ export { default as Pagination } from './Pagination';
 export { default as Combobox } from './Combobox';
 export { default as MultiSelect } from './MultiSelect';
 export { default as Modal } from './Modal';
+export { default as FormDialog } from './FormDialog';
 export {
   TablePaginationFooter,
   usePageSize,
