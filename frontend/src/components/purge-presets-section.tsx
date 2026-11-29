@@ -3,6 +3,7 @@
 // 从 pages/PurgeConsole.tsx 拆出：这一块自带列表/筛选/分页/详情/覆盖确认
 // 的完整状态，与页面其余部分只通过 props 交互（跳转锚点、应用回调、快照）。
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { presetApplyNeedsConfirm } from '../pages/PurgeConsole';
 import type { TFunction } from 'i18next';
 import { api } from '../api';
 import { Button, Card, Input, SkeletonList } from '../components/ui';
@@ -12,7 +13,6 @@ import { coverageLine, presetCoverage, virtualWindow } from './purge-presets';
 import {
   findBodySnippet,
   noteRecentPreset,
-  presetApplyNeedsConfirm,
   readPresetFilter,
   readRecentPresets,
   skillOverwriteMessage,
