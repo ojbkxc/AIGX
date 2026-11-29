@@ -6,6 +6,10 @@
 import { getQuotaPerYuan } from './quotaRate';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { getString } from './storage';
+import { STORAGE_KEYS } from './storage-keys';
+
+const { AUTH } = STORAGE_KEYS;
 
 /**
  * 合并 className：clsx 处理条件类名，twMerge 解决 Tailwind 冲突
@@ -54,16 +58,12 @@ export function fmtQuota(val: number | null | undefined): string {
 }
 
 /**
- * 判断当前用户是否管理员（从 localStorage 读取）
+ * 判断当前用户是否管理员（读 AUTH.ROLE，经 Phase 1 storage 封装——
+ * 存储不可用时按缺失处理，即非管理员）
  * 后端角色字段以 /api/users/me 返回为准，此处仅做展示层过滤，
  * 真正的权限校验必须由后端执行。
  * @returns {boolean}
  */
 export function isAdmin(): boolean {
-  try {
-    const role = localStorage.getItem('role');
-    return role === 'admin';
-  } catch {
-    return false;
-  }
+  return getString(AUTH.ROLE) === 'admin';
 }

@@ -6,7 +6,11 @@ import { useToast } from '../components/Toast';
 import { Card, Input } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
+import { getString, remove } from '../lib/storage';
+import { STORAGE_KEYS } from '../lib/storage-keys';
 import QRCode from 'react-qr-code';
+
+const { AUTH } = STORAGE_KEYS;
 
 interface Me {
   email?: string;
@@ -173,8 +177,8 @@ export default function Profile(): JSX.Element {
       setOldPw(''); setNewPw(''); setConfirmPw('');
       // 强制改密流程完成：清除标记（后端改密后也会撤销所有会话，
       // 用户需用新密码重新登录）
-      if (localStorage.getItem('must_change_password')) {
-        localStorage.removeItem('must_change_password');
+      if (getString(AUTH.MUST_CHANGE_PASSWORD)) {
+        remove(AUTH.MUST_CHANGE_PASSWORD);
       }
     } catch (err) {
       setPwError(err instanceof Error ? err.message : String(err));

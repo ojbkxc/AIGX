@@ -5,10 +5,14 @@ import { SUPPORTED_LANGS, setLanguage } from '../i18n';
 import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../api';
 import { cycleTheme } from '../lib/theme';
+import { setString, remove } from '../lib/storage';
+import { STORAGE_KEYS } from '../lib/storage-keys';
 import { useAltcha } from '../hooks/useAltcha';
 import { useBranding } from '../hooks/useBranding';
 import AltchaWidget from '../components/AltchaWidget';
 import TurnstileWidget from '../components/TurnstileWidget';
+
+const { AUTH } = STORAGE_KEYS;
 
 /**
  * 把登录接口的错误统一成用户能读懂的中文。
@@ -132,20 +136,20 @@ export default function Login(): JSX.Element {
     const expiresMs = Number.isFinite(rawExp) && rawExp > 0
       ? (rawExp < 1e12 ? rawExp * 1000 : rawExp)
       : Date.now() + 24 * 60 * 60 * 1000;
-    localStorage.setItem('token', data.token);
-    localStorage.setItem('email', data.email);
+    setString(AUTH.TOKEN, data.token);
+    setString(AUTH.EMAIL, data.email);
     // 用户名为空时回退 email（侧边栏需要非空展示），不再写入「@」前缀
-    localStorage.setItem('username', data.username || '');
-    localStorage.setItem('role', data.role || 'user');
-    localStorage.setItem('expires_at', String(expiresMs));
+    setString(AUTH.USERNAME, data.username || '');
+    setString(AUTH.ROLE, data.role || 'user');
+    setString(AUTH.EXPIRES_AT, String(expiresMs));
     // 首次启动的内置管理员用公开弱口令（123456）初始化：强制去改密页，
     // 不阻断登录（否则拿不到初始密码就无法进入）。
     if (data.must_change_password) {
-      localStorage.setItem('must_change_password', '1');
+      setString(AUTH.MUST_CHANGE_PASSWORD, '1');
       navigate('/profile?force_password=1');
       return;
     }
-    localStorage.removeItem('must_change_password');
+    remove(AUTH.MUST_CHANGE_PASSWORD);
     navigate('/');
   };
 

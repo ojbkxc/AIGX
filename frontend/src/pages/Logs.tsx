@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } fr
 import { useTranslation } from 'react-i18next';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw } from 'lucide-react';
 import { api } from '../api';
+import { getToken } from '../api/auth-session';
 import { isAdmin, fmtCompact } from '../lib/utils';
 import { fmtCost, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
@@ -612,7 +613,7 @@ export default function Logs(): JSX.Element {
       if (filters.channel) qs.set('channel', filters.channel);
       if (filters.start) qs.set('start', String(Math.floor(new Date(filters.start).getTime() / 1000)));
       if (filters.end) qs.set('end', String(Math.floor(new Date(filters.end).getTime() / 1000)));
-      const token = localStorage.getItem('token');
+      const token = getToken();
       const res = await fetch(`/api/logs/requests/export?${qs.toString()}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });

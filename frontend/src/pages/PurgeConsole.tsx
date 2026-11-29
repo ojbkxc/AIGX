@@ -64,6 +64,8 @@ import type { HealthFixSpec } from '../components/purge-fixes';
 import { coverageLine, presetCoverage, virtualWindow } from '../components/purge-presets';
 import { downloadText, toCsv } from '../lib/format';
 import { copyText } from '../lib/clipboard';
+import { getString } from '../lib/storage';
+import { STORAGE_KEYS } from '../lib/storage-keys';
 import {
   buildPurgeAiPrompt,
   writePurgeAiHandoff,
@@ -71,6 +73,8 @@ import {
 } from '../lib/purge-ai-bridge';
 import { useToast } from '../components/Toast';
 import './PurgeConsole.css';
+
+const { AUTH } = STORAGE_KEYS;
 
 type BoolKey =
   | 'enabled'
@@ -3516,7 +3520,7 @@ export default function PurgeConsole(): JSX.Element {
       const err = error as { status?: number; message?: string } | undefined;
       const mustChange =
         err?.status === 403 &&
-        (localStorage.getItem('must_change_password') === '1' ||
+        (getString(AUTH.MUST_CHANGE_PASSWORD) === '1' ||
           /password/i.test(err?.message ?? ''));
       if (mustChange) {
         setNeedsPasswordChange(true);

@@ -8,11 +8,15 @@ import RouteErrorPage from './components/RouteErrorPage';
 import PermissionDenied from './components/PermissionDenied';
 import { ToastProvider } from './components/Toast';
 import { isAdmin } from './lib/utils';
+import { getString } from './lib/storage';
+import { STORAGE_KEYS } from './lib/storage-keys';
 import { useMobileColumns } from './hooks/useMobileColumns';
 import { start as startCaptchaPool, stop as stopCaptchaPool } from './lib/zcodeCaptchaPool';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
+
+const { AUTH } = STORAGE_KEYS;
 
 // 路由级懒加载：首屏只拉 Dashboard 相关代码，管理页按需加载
 //
@@ -97,8 +101,8 @@ function PageFallback(): JSX.Element {
 }
 
 function isAuthenticated(): boolean {
-  const token = localStorage.getItem('token');
-  const expiresAt = localStorage.getItem('expires_at');
+  const token = getString(AUTH.TOKEN);
+  const expiresAt = getString(AUTH.EXPIRES_AT);
   if (!token || !expiresAt) return false;
   return Date.now() < parseInt(expiresAt, 10);
 }
@@ -115,7 +119,7 @@ function ProtectedLayout({ children }: ProtectedLayoutProps) {
   // 首登强制改密：内置管理员初始密码是公开弱口令，登录后写 must_change_password
   // 标记。只在登录时跳一次不够——用户点侧边栏就能绕开，弱口令长期留着。
   // 这里做路由级拦截：除 /profile 外一律送回改密页（改密成功后标记被清除）。
-  if (localStorage.getItem('must_change_password') && location !== '/profile') {
+  if (getString(AUTH.MUST_CHANGE_PASSWORD) && location !== '/profile') {
     return <Navigate to="/profile?force_password=1" replace />;
   }
   return (

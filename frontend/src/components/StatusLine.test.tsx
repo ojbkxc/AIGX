@@ -8,6 +8,8 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { setString } from '../lib/storage';
+import { STORAGE_KEYS } from '../lib/storage-keys';
 import '../i18n';
 
 const getRealtime = vi.fn();
@@ -22,9 +24,9 @@ vi.mock('../api', () => ({
   },
 }));
 
-// isAdmin() 读 localStorage.role
+// isAdmin() 读 AUTH.ROLE
 function asAdmin(): void {
-  localStorage.setItem('role', 'admin');
+  setString(STORAGE_KEYS.AUTH.ROLE, 'admin');
 }
 
 async function renderStatusLine(): Promise<void> {
