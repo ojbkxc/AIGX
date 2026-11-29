@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { Loader2, RotateCcw } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from './Toast';
-import { Badge, Button, Select, Switch } from './ui';
+import { Badge, Button, Modal, Select, Switch } from './ui';
 import type { AccountProviderItem, AccountSortRule, AccountSortSettings } from '../types';
 import './AccountSortDialog.css';
 
@@ -182,24 +182,19 @@ export default function AccountSortDialog({ open, onClose, providers }: AccountS
   const configured = Object.entries(settings).filter(([, rules]) => (rules ?? []).length > 0);
 
   return (
-    <div className="asort-overlay" role="dialog" aria-modal="true" aria-label={t('账号排序规则')}>
-      <div className="asort-panel">
-        <div className="asort-head">
-          <div>
-            <h2>{t('账号排序规则')}</h2>
-            <p>{t('按提供商配置服务端排序：决定调度时优先选谁。展示序不影响这里。')}</p>
-          </div>
-          <div className="asort-head-actions">
-            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-              {loading ? <Loader2 size={13} className="asort-spin" /> : <RotateCcw size={13} />}
-              {t('刷新')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={onClose}>{t('关闭')}</Button>
-          </div>
+    <Modal open={open} onClose={onClose} title={t('账号排序规则')} size="md">
+      <div className="asort-intro">
+        <p>{t('按提供商配置服务端排序：决定调度时优先选谁。展示序不影响这里。')}</p>
+        <div className="asort-head-actions">
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+            {loading ? <Loader2 size={13} className="asort-spin" /> : <RotateCcw size={13} />}
+            {t('刷新')}
+          </Button>
         </div>
+      </div>
 
-        <div className="asort-body">
-          {error && <div className="error-message">{error}</div>}
+      <div className="asort-body">
+        {error && <div className="error-message">{error}</div>}
           {notReady ? (
             <p className="asort-empty">{t('账号排序接口尚未就绪（后端 accounts/sorting 待补齐）。')}</p>
           ) : (
@@ -295,8 +290,7 @@ export default function AccountSortDialog({ open, onClose, providers }: AccountS
             </>
           )}
         </div>
-      </div>
-    </div>
+      </Modal>
   );
 }
 
