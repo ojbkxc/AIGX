@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Tabs } from '../components/ui';
+import { TabPageShell, Tabs } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -12,17 +11,16 @@ import Groups from './Groups';
 import './Products.css';
 
 /**
- * 商品 —— 套餐 / 兑换码 / 计费设置 三 Tab。
+ * 商品 —— 套餐 / 兑换码 / 计费设置 三 Tab（TabPageShell 样板页）。
  *
- * 三个 Tab 各自独立加载：首次访问只挂载当前 Tab，切过去才挂载另一个
- * （之后保留在 DOM 里，切回不重新拉数据、不丢筛选状态）。
+ * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
+ * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
+ * 切回不重新拉数据、不丢筛选状态）。
  *
  * 「计费设置」Tab 迁自「系统设置 → 计费」：易支付 + 用户分组（子标签）+
  * 按次计费（billing_flat_quota）+ 价格同步，面板组件直接复用，逻辑不重复。
  */
 type ProductTab = 'plans' | 'redemptions' | 'billing';
-
-const TAB_KEYS: ProductTab[] = ['plans', 'redemptions', 'billing'];
 
 interface PriceSyncConfig {
   enabled?: boolean;
@@ -256,23 +254,6 @@ function BillingSettings(): JSX.Element {
 
 export default function Products(): JSX.Element {
   const { t } = useTranslation();
-  const [params, setParams] = useSearchParams();
-  const tabParam = params.get('tab');
-  const tab: ProductTab = TAB_KEYS.includes(tabParam as ProductTab)
-    ? (tabParam as ProductTab)
-    : 'plans';
-
-  const [mounted, setMounted] = useState<Set<ProductTab>>(() => new Set([tab]));
-
-  const change = (next: ProductTab): void => {
-    if (next === tab) return;
-    setMounted((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
-    const nextParams = new URLSearchParams(params);
-    if (next === 'plans') nextParams.delete('tab');
-    else nextParams.set('tab', next);
-    setParams(nextParams, { replace: true });
-  };
-
 
   return (
     <div>
@@ -283,27 +264,21 @@ export default function Products(): JSX.Element {
         )}
       />
 
-      <Tabs<ProductTab>
-        className="pd-tabs"
+      <TabPageShell<ProductTab>
         ariaLabel={t('套餐与兑换码')}
+        tabsClassName="pd-tabs"
+        defaultKey="plans"
         items={[
           { key: 'plans', label: t('套餐管理') },
           { key: 'redemptions', label: t('兑换码') },
           { key: 'billing', label: t('计费设置') },
         ]}
-        active={tab}
-        onChange={change}
+        panels={{
+          plans: <Plans embedded />,
+          redemptions: <Redemptions embedded />,
+          billing: <BillingSettings />,
+        }}
       />
-
-      <div hidden={tab !== 'plans'}>
-        {mounted.has('plans') && <Plans embedded />}
-      </div>
-      <div hidden={tab !== 'redemptions'}>
-        {mounted.has('redemptions') && <Redemptions embedded />}
-      </div>
-      <div hidden={tab !== 'billing'}>
-        {mounted.has('billing') && <BillingSettings />}
-      </div>
     </div>
   );
 }
