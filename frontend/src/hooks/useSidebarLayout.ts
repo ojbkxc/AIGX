@@ -1,6 +1,6 @@
 // 侧边栏布局 React 绑定：状态 + 跨实例/跨端同步 + 变更提交。
 //
-// 多个实例（桌面侧栏、移动抽屉、设置页编辑面板）共用同一份 localStorage 缓存
+// 多个实例（桌面侧栏、移动抽屉）共用同一份 localStorage 缓存
 // 与服务端权威副本。任何一个实例改动 → 写缓存 + 推库 + 广播 LAYOUT_EVENT，
 // 其余实例收到 storage/事件后重读缓存即可保持一致。
 import { useCallback, useEffect, useState } from 'react';
@@ -11,6 +11,7 @@ import {
   writeLayout,
   type SidebarLayout,
 } from '@/lib/sidebar-layout';
+import { endpoints as sidebarLayoutEndpoints } from '@/api/endpoints/sidebarLayout';
 
 export interface SidebarLayoutBinding {
   layout: SidebarLayout;
@@ -27,10 +28,16 @@ export function useSidebarLayout(): SidebarLayoutBinding {
     window.addEventListener(LAYOUT_EVENT, sync);
     // 窗口聚焦时与服务端对齐一次（跨设备同步；失败静默）
     const onFocus = (): void => {
-      void syncFromServer();
+      void syncFromServer(
+        () => sidebarLayoutEndpoints.getSidebarLayout(),
+        (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never),
+      );
     };
     window.addEventListener('focus', onFocus);
-    void syncFromServer();
+    void syncFromServer(
+      () => sidebarLayoutEndpoints.getSidebarLayout(),
+      (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never),
+    );
     return () => {
       window.removeEventListener('storage', sync);
       window.removeEventListener(LAYOUT_EVENT, sync);
@@ -40,7 +47,7 @@ export function useSidebarLayout(): SidebarLayoutBinding {
 
   const apply = useCallback((next: SidebarLayout | null): boolean => {
     if (!next) return false;
-    setLayout(writeLayout(next));
+    setLayout(writeLayout(next, (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never)));
     window.dispatchEvent(new CustomEvent(LAYOUT_EVENT));
     return true;
   }, []);

@@ -3,7 +3,7 @@
 // 契约（后端由主控接线）：GET/PUT `/api/sidebar-layout`，请求/响应都是
 // `{ layout: <布局对象> | null }`。`layout: null` = 库里没存过 / 恢复默认，
 // 前端回落 defaultLayout()。后端只需校验「顶层是对象或 null」，不做键白名单
-// （合法形状由前端 lib/sidebar-layout.ts 拥有，且随版本增删菜单漂移）。
+// （合法形状由前端 lib/sidebar-layout.ts 拥有）。
 import { API_BASE, request } from '../client';
 import type { SidebarLayout } from '@/lib/sidebar-layout';
 
