@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -8,9 +9,7 @@ import PageHeader from '../components/PageHeader';
 import { isAdmin } from '../lib/utils';
 import type {
   DiagnosticsBreaker,
-  DiagnosticsBreakers,
   DiagnosticsChannelProbes,
-  DiagnosticsSummary,
 } from '../types';
 import './Diagnostics.css';
 
@@ -75,41 +74,35 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
   const admin = isAdmin();
   const addToast = useToast();
 
-  const [summary, setSummary] = useState<DiagnosticsSummary | null>(null);
-  const [summaryError, setSummaryError] = useState('');
-  const [loadingSummary, setLoadingSummary] = useState(true);
+  // 体检摘要（useQuery；管理员专属，enabled 由 admin 门控）
+  const summaryQuery = useQuery({
+    queryKey: ['diagnostics', 'summary'],
+    queryFn: async () => {
+      const res = await api.getDiagnosticsSummary();
+      if (!res?.success || !res?.data) {
+        throw new Error(res?.error?.message || '');
+      }
+      return res.data;
+    },
+    enabled: admin,
+  });
+
+  // 熔断器快照（失败静默：不影响体检摘要，查询自身不抛错，仅网络错误才进 isError）
+  const breakersQuery = useQuery({
+    queryKey: ['diagnostics', 'breakers'],
+    queryFn: async () => {
+      const res = await api.getDiagnosticsBreakers();
+      return res?.success && res?.data ? res.data : null;
+    },
+    enabled: admin,
+  });
 
   const [probes, setProbes] = useState<DiagnosticsChannelProbes | null>(null);
   const [probing, setProbing] = useState(false);
 
-  const [breakers, setBreakers] = useState<DiagnosticsBreakers | null>(null);
-
-  const loadSummary = useCallback(async () => {
-    setLoadingSummary(true);
-    setSummaryError('');
-    try {
-      const res = await api.getDiagnosticsSummary();
-      if (res?.success && res?.data) {
-        setSummary(res.data);
-      } else {
-        setSummaryError(res?.error?.message || t('体检摘要加载失败'));
-      }
-    } catch (err) {
-      setSummaryError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingSummary(false);
-    }
-  }, [t]);
-
-  useEffect(() => {
-    if (!admin) return;
-    void loadSummary();
-    api.getDiagnosticsBreakers()
-      .then((res) => {
-        if (res?.success && res?.data) setBreakers(res.data);
-      })
-      .catch(() => { /* 熔断器快照失败静默：不影响体检摘要 */ });
-  }, [admin, loadSummary]);
+  const summaryError = summaryQuery.isError
+    ? summaryQuery.error?.message || t('体检摘要加载失败')
+    : '';
 
   const runProbes = async () => {
     setProbing(true);
@@ -130,10 +123,10 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
 
   if (!admin) return <EmptyState message={t('无权限')} />;
 
-  const channels = summary?.channels;
-  const usage = summary?.today_usage;
-  const errors = summary?.errors_24h;
-  const runtime = summary?.runtime;
+  const channels = summaryQuery.data?.channels;
+  const usage = summaryQuery.data?.today_usage;
+  const errors = summaryQuery.data?.errors_24h;
+  const runtime = summaryQuery.data?.runtime;
 
   return (
     <div>
@@ -145,8 +138,8 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
         actions={(
           <button
             className="btn btn-outline btn-sm"
-            onClick={() => void loadSummary()}
-            disabled={loadingSummary}
+            onClick={() => { void summaryQuery.refetch(); }}
+            disabled={summaryQuery.isFetching}
             style={{ gap: 6 }}
           >
             <RefreshCw size={13} /> {t('刷新')}
@@ -157,8 +150,8 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
         <div className="dx-embedded-actions">
           <button
             className="btn btn-outline btn-sm"
-            onClick={() => void loadSummary()}
-            disabled={loadingSummary}
+            onClick={() => { void summaryQuery.refetch(); }}
+            disabled={summaryQuery.isFetching}
             style={{ gap: 6 }}
           >
             <RefreshCw size={13} /> {t('刷新')}
@@ -166,12 +159,12 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
         </div>
       )}
 
-      {loadingSummary ? (
+      {summaryQuery.isPending ? (
         <Loading text={t('加载诊断数据')} />
       ) : summaryError ? (
         <EmptyState
           message={summaryError}
-          action={<Button size="sm" onClick={() => void loadSummary()}>{t('重试')}</Button>}
+          action={<Button size="sm" onClick={() => { void summaryQuery.refetch(); }}>{t('重试')}</Button>}
         />
       ) : (
         <>
@@ -339,17 +332,17 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
             <p className="dx-note">
               {t('逐供应商断路器状态。从未失败的供应商没有条目（= 隐含闭合）。reset 请用供应商页的重置熔断按钮。')}
             </p>
-            {breakers && breakers.tracked === 0 ? (
+            {breakersQuery.data && breakersQuery.data.tracked === 0 ? (
               <EmptyState icon="✅" message={t('全部供应商断路器均为闭合状态')} />
             ) : (
-              breakers && (
+              breakersQuery.data && (
                 <>
                   <div className="dx-probe-summary">
                     <span>
                       {t('跟踪 {{n}} 个供应商：熔断 {{o}} · 半开 {{h}}', {
-                        n: breakers.tracked,
-                        o: breakers.open,
-                        h: breakers.halfopen,
+                        n: breakersQuery.data.tracked,
+                        o: breakersQuery.data.open,
+                        h: breakersQuery.data.halfopen,
                       })}
                     </span>
                   </div>
@@ -365,7 +358,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                       </tr>
                     </thead>
                     <tbody>
-                      {breakers.breakers.map((b: DiagnosticsBreaker) => (
+                      {breakersQuery.data.breakers.map((b: DiagnosticsBreaker) => (
                         <tr key={b.channel_id}>
                           <td>{b.channel_id}</td>
                           <td>

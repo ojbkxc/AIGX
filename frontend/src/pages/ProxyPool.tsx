@@ -5,8 +5,9 @@
  * `pool:<id>` / `rotate` / `rotate:<id>,<id>` 编码引用它们（改一处、
  * 多账号生效）；每条可独立做连通性测试（结果记入条目，重启后仍可见）。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Globe, Loader2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -57,80 +58,142 @@ function fmtTestedAt(value: number | null | undefined): string {
   }
 }
 
+const PROXY_KEY = ['proxyPool', 'list'] as const;
+const SETTINGS_KEY = ['proxyPool', 'settings'] as const;
+const EMPTY_PROXY_ITEMS: ProxyPoolItem[] = [];
+
 export default function ProxyPool(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
-  const [items, setItems] = useState<ProxyPoolItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+
+  // 代理池列表（useQuery；data 恒为数组，读取失败沿用原「toast 提示」口径）
+  const proxyQuery = useQuery({
+    queryKey: PROXY_KEY,
+    queryFn: async (): Promise<ProxyPoolItem[]> => {
+      const res = await api.listProxyPool();
+      return (res as { items?: ProxyPoolItem[] })?.items ?? [];
+    },
+  });
+  useEffect(() => {
+    if (proxyQuery.isError) {
+      addToast((proxyQuery.error as Error)?.message || t('加载代理池失败'), 'error');
+    }
+  }, [proxyQuery.isError, proxyQuery.error, addToast, t]);
+
+  const items = proxyQuery.data ?? EMPTY_PROXY_ITEMS;
+  const loading = proxyQuery.isPending;
+
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<EntryForm>(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
   const [testingIds, setTestingIds] = useState<Set<string>>(new Set());
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   // 连通性测试设置（A2A GET/POST /api/proxies/settings）
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsUrl, setSettingsUrl] = useState('');
   const [settingsDefault, setSettingsDefault] = useState('');
-  const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   // 筛选（A2A 代理池页的 搜索 / 协议 / 状态 三件套）：纯前端派生，不改接口
   const [keyword, setKeyword] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('all');
   const [stateFilter, setStateFilter] = useState<ProxyStateFilter>('all');
-  const [syncingClash, setSyncingClash] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await api.listProxyPool();
-      setItems((res as { items?: ProxyPoolItem[] })?.items ?? []);
-    } catch (err) {
-      addToast((err as Error).message || t('加载代理池失败'), 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [addToast, t]);
-
+  // 连通性测试设置（按需读取：settingsOpen 时启用；每次打开 refetch 拿最新值）
+  const settingsQuery = useQuery({
+    queryKey: SETTINGS_KEY,
+    queryFn: () => api.proxySettings(),
+    enabled: settingsOpen,
+  });
+  // settings 返回新数据（打开/重开 refetch）时同步到本地可编辑副本（渲染期同步，ref 守卫）
+  const settingsSyncedRef = useRef<unknown>(null);
+  if (settingsQuery.data && settingsQuery.data !== settingsSyncedRef.current) {
+    settingsSyncedRef.current = settingsQuery.data;
+    const data = settingsQuery.data.data;
+    setSettingsUrl(data?.testUrl ?? '');
+    setSettingsDefault(data?.defaults?.testUrl ?? '');
+  }
   useEffect(() => {
-    load();
-  }, [load]);
+    if (settingsQuery.isError) {
+      setSettingsError((settingsQuery.error as Error)?.message || t('加载代理设置失败'));
+    }
+  }, [settingsQuery.isError, settingsQuery.error, t]);
+
+  /** 把 mutation 返回的整份池写回缓存（后端每次写操作都回完整 items，省一次重取） */
+  const writeItems = (next: ProxyPoolItem[]): void => {
+    queryClient.setQueryData(PROXY_KEY, next);
+  };
+
+  // 新建 / 编辑代理
+  const submitMutation = useMutation({
+    mutationFn: (payload: Record<string, unknown>) =>
+      payload.id ? api.updateProxyEntry(payload) : api.createProxyEntry(payload),
+    onSuccess: (res, payload) => {
+      writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []);
+      setShowForm(false);
+      addToast(payload.id ? t('代理已更新') : t('代理已创建'), 'success');
+    },
+    onError: (err) => addToast((err as Error).message || t('保存失败'), 'error'),
+  });
+
+  // 启用 / 停用
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => api.enableProxyEntry(id, enabled),
+    onSuccess: (res) => writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []),
+    onError: (err) => addToast((err as Error).message || t('操作失败'), 'error'),
+  });
+
+  // 删除
+  const removeMutation = useMutation({
+    mutationFn: (id: string) => api.removeProxyEntry(id),
+    onSuccess: (res) => {
+      writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []);
+      addToast(t('已删除'), 'success');
+    },
+    onError: (err) => addToast((err as Error).message || t('删除失败'), 'error'),
+  });
+
+  // 同步 EasyClash
+  const syncClashMutation = useMutation({
+    mutationFn: () => api.syncClashProxyPool(),
+    onSuccess: (res) => {
+      writeItems(res?.items ?? []);
+      if (res?.syncError) addToast(`${t('同步失败')}：${res.syncError}`, 'error');
+      else addToast(t('已同步 {{n}} 条变更', { n: res?.changes ?? 0 }), 'success');
+    },
+    onError: (err) => addToast((err as Error).message || t('同步失败'), 'error'),
+  });
+
+  // 保存连通性测试设置
+  const saveSettingsMutation = useMutation({
+    mutationFn: (testUrl: string) => api.saveProxySettings({ testUrl }),
+    onSuccess: (res) => {
+      setSettingsUrl(res?.data?.testUrl ?? '');
+      addToast(t('连通性测试设置已保存'), 'success');
+      setSettingsOpen(false);
+    },
+    onError: (err) => setSettingsError((err as Error).message || t('保存失败')),
+  });
 
   const openCreate = () => {
     setForm(EMPTY_FORM);
     setShowForm(true);
   };
 
-  const openSettings = async () => {
+  const openSettings = (): void => {
     setSettingsOpen(true);
     setSettingsError('');
-    try {
-      const res = await api.proxySettings();
-      const data = res?.data;
-      setSettingsUrl(data?.testUrl ?? '');
-      setSettingsDefault(data?.defaults?.testUrl ?? '');
-    } catch (err) {
-      setSettingsError((err as Error).message || t('加载代理设置失败'));
-    }
+    void settingsQuery.refetch();
   };
 
-  const saveSettings = async (e: FormEvent) => {
+  const saveSettings = (e: FormEvent) => {
     e.preventDefault();
     const url = settingsUrl.trim();
     if (url && !/^https?:\/\//i.test(url)) {
       setSettingsError(t('测试网址要以 http:// 或 https:// 开头'));
       return;
     }
-    setSettingsSaving(true);
     setSettingsError('');
-    try {
-      const res = await api.saveProxySettings({ testUrl: url });
-      setSettingsUrl(res?.data?.testUrl ?? '');
-      addToast(t('连通性测试设置已保存'), 'success');
-      setSettingsOpen(false);
-    } catch (err) {
-      setSettingsError((err as Error).message || t('保存失败'));
-    } finally {
-      setSettingsSaving(false);
-    }
+    saveSettingsMutation.mutate(url);
   };
 
   const openEdit = (entry: ProxyPoolItem) => {
@@ -147,39 +210,21 @@ export default function ProxyPool(): JSX.Element {
     setShowForm(true);
   };
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    setSaving(true);
-    try {
-      const payload: Record<string, unknown> = {
-        id: form.id || undefined,
-        name: form.name.trim(),
-        protocol: form.protocol,
-        host: form.host.trim(),
-        port: Number(form.port),
-        username: form.username.trim(),
-        password: form.password,
-      };
-      const res = form.id ? await api.updateProxyEntry(payload) : await api.createProxyEntry(payload);
-      const data = res as unknown as { items?: ProxyPoolItem[] };
-      setItems(data?.items ?? []);
-      setShowForm(false);
-      addToast(form.id ? t('代理已更新') : t('代理已创建'), 'success');
-    } catch (err) {
-      addToast((err as Error).message || t('保存失败'), 'error');
-    } finally {
-      setSaving(false);
-    }
+    submitMutation.mutate({
+      id: form.id || undefined,
+      name: form.name.trim(),
+      protocol: form.protocol,
+      host: form.host.trim(),
+      port: Number(form.port),
+      username: form.username.trim(),
+      password: form.password,
+    });
   };
 
-  const toggleEnabled = async (entry: ProxyPoolItem) => {
-    try {
-      const res = await api.enableProxyEntry(entry.id, !entry.enabled);
-      const data = res as unknown as { items?: ProxyPoolItem[] };
-      setItems(data?.items ?? []);
-    } catch (err) {
-      addToast((err as Error).message || t('操作失败'), 'error');
-    }
+  const toggleEnabled = (entry: ProxyPoolItem) => {
+    toggleMutation.mutate({ id: entry.id, enabled: !entry.enabled });
   };
 
   const testEntry = async (entry: ProxyPoolItem) => {
@@ -187,7 +232,7 @@ export default function ProxyPool(): JSX.Element {
     try {
       const res = await api.testProxyEntry(entry.id);
       const result = res as unknown as ProxyTestResult & { items?: ProxyPoolItem[] };
-      if (result.items) setItems(result.items);
+      if (result.items) writeItems(result.items);
       if (result.success) {
         addToast(t('出口可用') + (result.ip ? `（IP ${result.ip}）` : ''), 'success');
       } else {
@@ -212,12 +257,9 @@ export default function ProxyPool(): JSX.Element {
       danger: true,
       onConfirm: async () => {
         try {
-          const res = await api.removeProxyEntry(entry.id);
-          const data = res as unknown as { items?: ProxyPoolItem[] };
-          setItems(data?.items ?? []);
-          addToast(t('已删除'), 'success');
-        } catch (err) {
-          addToast((err as Error).message || t('删除失败'), 'error');
+          await removeMutation.mutateAsync(entry.id);
+        } catch {
+          /* 失败已由 mutation onError toast 提示 */
         } finally {
           setConfirmState(null);
         }
@@ -243,18 +285,8 @@ export default function ProxyPool(): JSX.Element {
    * + `syncError`（Clash 没装 / 配置解析失败的说明，null = 成功）。同步失败时
    * 池本身不变，所以只提示原因、不改列表。
    */
-  const syncClash = async (): Promise<void> => {
-    setSyncingClash(true);
-    try {
-      const res = await api.syncClashProxyPool();
-      setItems(res?.items ?? []);
-      if (res?.syncError) addToast(`${t('同步失败')}：${res.syncError}`, 'error');
-      else addToast(t('已同步 {{n}} 条变更', { n: res?.changes ?? 0 }), 'success');
-    } catch (err) {
-      addToast((err as Error).message || t('同步失败'), 'error');
-    } finally {
-      setSyncingClash(false);
-    }
+  const syncClash = (): void => {
+    syncClashMutation.mutate();
   };
 
   /** 协议候选：只列池里真出现过的协议，避免筛出一个恒空的选项 */
@@ -310,10 +342,10 @@ export default function ProxyPool(): JSX.Element {
           <Button variant="secondary" onClick={openSettings}>
             <SlidersHorizontal size={16} /> {t('连通性测试设置')}
           </Button>
-          <Button variant="secondary" onClick={() => void syncClash()} disabled={syncingClash}>
-            {syncingClash ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {t('同步 EasyClash')}
+          <Button variant="secondary" onClick={() => syncClash()} disabled={syncClashMutation.isPending}>
+            {syncClashMutation.isPending ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {t('同步 EasyClash')}
           </Button>
-          <Button variant="secondary" onClick={load}>
+          <Button variant="secondary" onClick={() => void proxyQuery.refetch()}>
             <RefreshCw size={16} /> {t('刷新')}
           </Button>
           <Button onClick={openCreate}>
@@ -350,8 +382,8 @@ export default function ProxyPool(): JSX.Element {
               <Button type="button" variant="secondary" onClick={() => setSettingsOpen(false)}>
                 {t('取消')}
               </Button>
-              <Button type="submit" disabled={settingsSaving}>
-                {settingsSaving && <Loader2 size={16} className="spin" />} {t('保存设置')}
+              <Button type="submit" disabled={saveSettingsMutation.isPending}>
+                {saveSettingsMutation.isPending && <Loader2 size={16} className="spin" />} {t('保存设置')}
               </Button>
             </div>
           </form>
@@ -481,8 +513,8 @@ export default function ProxyPool(): JSX.Element {
               <Button type="button" variant="secondary" onClick={() => setShowForm(false)}>
                 {t('取消')}
               </Button>
-              <Button type="submit" disabled={saving}>
-                {saving && <Loader2 size={16} className="spin" />} {t('保存')}
+              <Button type="submit" disabled={submitMutation.isPending}>
+                {submitMutation.isPending && <Loader2 size={16} className="spin" />} {t('保存')}
               </Button>
             </div>
           </form>

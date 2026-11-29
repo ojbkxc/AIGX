@@ -1,5 +1,6 @@
 import { useState, useEffect, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { Copy, Check, Pencil, Plus, Trash2, Gift } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -97,13 +98,39 @@ interface IssuedKeyState {
   planName: string;
 }
 
+const PLANS_KEY = ['plans', 'list'] as const;
+const PLAN_GROUPS_KEY = ['plans', 'groups'] as const;
+
 export default function Plans({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
-  const [plans, setPlans] = useState<PlanItem[]>([]);
-  const [groups, setGroups] = useState<{ name?: string }[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const addToast = useToast();
   const { t } = useTranslation();
+
+  // 套餐列表（useQuery；data 恒为数组）
+  const plansQuery = useQuery({
+    queryKey: PLANS_KEY,
+    queryFn: async (): Promise<PlanItem[]> => {
+      const res = await api.listPlans();
+      return Array.isArray(res?.data) ? (res.data as unknown as PlanItem[]) : [];
+    },
+  });
+  // 分组下拉数据（useQuery；失败静默为空数组，与原 `.catch(() => null)` 口径一致）
+  const groupsQuery = useQuery({
+    queryKey: PLAN_GROUPS_KEY,
+    queryFn: async (): Promise<{ name?: string }[]> => {
+      const res = await api.listGroups();
+      return Array.isArray(res?.data) ? (res.data as { name?: string }[]) : [];
+    },
+  });
+  const plans = plansQuery.data ?? [];
+  const groups = groupsQuery.data ?? [];
+  const loading = plansQuery.isPending;
+  const [error, setError] = useState('');
+  // 读取失败：写入页面级 error（与原 load 失败口径一致）
+  useEffect(() => {
+    if (plansQuery.isError) {
+      setError(plansQuery.error instanceof Error ? plansQuery.error.message : String(plansQuery.error));
+    }
+  }, [plansQuery.isError, plansQuery.error]);
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -116,27 +143,6 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
   const [issuedKey, setIssuedKey] = useState<IssuedKeyState | null>(null);
   const [issuingId, setIssuingId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    void load();
-  }, []);
-
-  const load = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [planRes, groupRes] = await Promise.all([
-        api.listPlans(),
-        api.listGroups().catch(() => null),
-      ]);
-      setPlans(Array.isArray(planRes?.data) ? (planRes.data as unknown as PlanItem[]) : []);
-      if (groupRes) setGroups(Array.isArray(groupRes?.data) ? groupRes.data : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const openCreate = () => {
     setEditing(null);
@@ -225,7 +231,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       await api.upsertPlan(payload);
       addToast(editing ? t('套餐已更新') : t('套餐已创建'));
       closeModal();
-      await load();
+      await plansQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -244,7 +250,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         try {
           await api.deletePlan(p.id);
           addToast(t('套餐已删除'));
-          await load();
+          await plansQuery.refetch();
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
         }
@@ -264,7 +270,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         setIssuedKey({ name: data.name || p.name, key: String(key), planName: p.name });
       }
       addToast(t('密钥已生成，请立即复制交付买家'));
-      await load();
+      await plansQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -281,7 +287,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         enabled: !(p.enabled !== false),
       });
       addToast(p.enabled !== false ? t('已停售') : t('已上架'));
-      await load();
+      await plansQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }

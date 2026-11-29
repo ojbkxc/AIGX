@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import './Notify.css';
@@ -78,13 +79,70 @@ const TEST_KINDS = [
   'cost_anomaly',
 ];
 
+const NOTIFY_CONFIG_KEY = ['notify', 'config'] as const;
+const NOTIFY_ALERTS_KEY = ['notify', 'alerts'] as const;
+
 export default function Notify() {
   const { t } = useTranslation();
   const addToast = useToast();
-  const [notify, setNotify] = useState<NotifyConfig>({});
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const queryClient = useQueryClient();
   const [error, setError] = useState('');
+
+  // 通知配置（useQuery；data 恒为对象，读取成功即 configLoaded）
+  const configQuery = useQuery({
+    queryKey: NOTIFY_CONFIG_KEY,
+    queryFn: async (): Promise<NotifyConfig> => {
+      const res = (await api.getNotifyConfig()) as ListResponse<NotifyConfig> | NotifyConfig;
+      return (res as ListResponse<NotifyConfig>).data || (res as NotifyConfig);
+    },
+  });
+  // 告警数据（useQuery：规则 / 活跃 / 历史一次取；失败静默为空，沿用原 alertsError 口径）
+  const alertsQuery = useQuery({
+    queryKey: NOTIFY_ALERTS_KEY,
+    queryFn: async (): Promise<{ rules: AlertRule[]; active: AlertEvent[]; history: AlertEvent[] }> => {
+      const [rulesRes, activeRes, historyRes] = await Promise.all([
+        api.getAlertRules(),
+        api.getActiveAlerts(),
+        api.getAlertHistory(50),
+      ]);
+      const historyData = (historyRes as ListResponse<{ items?: AlertEvent[] } | AlertEvent[]>).data;
+      return {
+        rules: ((rulesRes as ListResponse<AlertRule[]>).data || []),
+        active: ((activeRes as ListResponse<AlertEvent[]>).data || []),
+        history: Array.isArray(historyData) ? historyData : (historyData?.items || []),
+      };
+    },
+  });
+
+  const loading = configQuery.isPending;
+  const configLoaded = configQuery.isSuccess;
+  const activeAlerts = alertsQuery.data?.active ?? [];
+  const alertHistory = alertsQuery.data?.history ?? [];
+  const alertsError = alertsQuery.isError
+    ? (alertsQuery.error instanceof Error ? alertsQuery.error.message : String(alertsQuery.error))
+    : '';
+
+  // 可编辑副本：query 返回新数据（首屏 / 保存后 invalidate 重取）时同步到本地（渲染期同步，ref 守卫）
+  const [notify, setNotify] = useState<NotifyConfig>({});
+  const notifySyncedRef = useRef<unknown>(null);
+  if (configQuery.data && configQuery.data !== notifySyncedRef.current) {
+    notifySyncedRef.current = configQuery.data;
+    setNotify(configQuery.data);
+  }
+  const [rules, setRules] = useState<AlertRule[]>([]);
+  const rulesSyncedRef = useRef<unknown>(null);
+  if (alertsQuery.data?.rules && alertsQuery.data.rules !== rulesSyncedRef.current) {
+    rulesSyncedRef.current = alertsQuery.data.rules;
+    setRules(alertsQuery.data.rules);
+  }
+  // 读取失败写入页面级 error（与原 loadConfig 失败口径一致）
+  useEffect(() => {
+    if (configQuery.isError) {
+      setError(configQuery.error instanceof Error ? configQuery.error.message : String(configQuery.error));
+    }
+  }, [configQuery.isError, configQuery.error]);
+
+  const [saving, setSaving] = useState(false);
 
   const [testEmailTo, setTestEmailTo] = useState('');
   const [testingTg, setTestingTg] = useState(false);
@@ -94,36 +152,9 @@ export default function Notify() {
   const [testingBark, setTestingBark] = useState(false);
 
   // 告警规则（批次5）
-  const [rules, setRules] = useState<AlertRule[]>([]);
-  const [activeAlerts, setActiveAlerts] = useState<AlertEvent[]>([]);
-  const [alertHistory, setAlertHistory] = useState<AlertEvent[]>([]);
   const [rulesSaving, setRulesSaving] = useState(false);
   const [testingAlertKind, setTestingAlertKind] = useState('memory_high');
   const [testingAlert, setTestingAlert] = useState(false);
-  const [alertsError, setAlertsError] = useState('');
-  /**
-   * 首屏配置是否读取成功过。
-   * 读取失败时 notify 仍是 `{}`，而保存按钮会把 `smtp_host` / `telegram_chat_id` /
-   * `webhook_url` 等以 `?? ''` 兜底后整份提交 ⇒ 一次「只想改测试邮箱」的保存
-   * 就会把已配好的通知渠道全部清空。载入成功前不给保存入口。
-   */
-  const [configLoaded, setConfigLoaded] = useState(false);
-
-  useEffect(() => { loadConfig(); loadAlerts(); }, []);
-
-  const loadConfig = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = (await api.getNotifyConfig()) as ListResponse<NotifyConfig> | NotifyConfig;
-      setNotify((res as ListResponse<NotifyConfig>).data || (res as NotifyConfig));
-      setConfigLoaded(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleChange = (field: keyof NotifyConfig, value: string | boolean) => {
     setNotify({ ...notify, [field]: value });
@@ -174,7 +205,7 @@ export default function Notify() {
       }
       await api.updateNotifyConfig(payload);
       addToast(t('通知配置保存成功'));
-      loadConfig();
+      void queryClient.invalidateQueries({ queryKey: NOTIFY_CONFIG_KEY });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -252,23 +283,6 @@ export default function Notify() {
   };
 
   // ── 告警规则 ──────────────────────────────────────────────
-  const loadAlerts = async () => {
-    try {
-      const [rulesRes, activeRes, historyRes] = await Promise.all([
-        api.getAlertRules(),
-        api.getActiveAlerts(),
-        api.getAlertHistory(50),
-      ]);
-      setRules(((rulesRes as ListResponse<AlertRule[]>).data || []));
-      setActiveAlerts(((activeRes as ListResponse<AlertEvent[]>).data || []));
-      const historyData = (historyRes as ListResponse<{ items?: AlertEvent[] } | AlertEvent[]>).data;
-      setAlertHistory(Array.isArray(historyData) ? historyData : (historyData?.items || []));
-      setAlertsError('');
-    } catch (err) {
-      setAlertsError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const updateRule = (idx: number, field: keyof AlertRule, value: string | number | boolean) => {
     setRules((prev) => prev.map((r, i) => (i === idx ? { ...r, [field]: value } : r)));
   };
@@ -279,7 +293,7 @@ export default function Notify() {
     try {
       await api.updateAlertRules(rules as unknown as import('../types').AlertRule[]);
       addToast(t('告警规则已保存'));
-      loadAlerts();
+      void alertsQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -298,7 +312,7 @@ export default function Notify() {
       const res = await api.testAlert(testingAlertKind, testValue);
       const d = ((res as ListResponse<{ triggered?: boolean; message?: string }>).data || {});
       addToast(d.triggered ? `🚨 ${d.message}` : t('未触发（低于阈值或静默期）'));
-      loadAlerts();
+      void alertsQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -311,7 +325,7 @@ export default function Notify() {
     try {
       await api.dismissAlert(id);
       addToast(t('告警已标记为已处理'));
-      loadAlerts();
+      void alertsQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }

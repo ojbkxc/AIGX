@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -42,6 +43,8 @@ type GroupRatioMap = Record<string, number>;
 
 
 const LS_TCOLS = tableColcfgKey('groups');
+const GROUPS_KEY = ['groups', 'list'] as const;
+const RATIOS_KEY = ['groups', 'ratios'] as const;
 /** 列声明 */
 const GRP_COL_DEFS: TableColumnDef[] = [
   { key: 'name', label: '分组名称', width: 160, locked: true },
@@ -88,10 +91,35 @@ export default function Groups(): JSX.Element {
   });
   const { t } = useTranslation();
   const addToast = useToast();
-  const [groups, setGroups] = useState<GroupItem[]>([]);
-  const [groupRatios, setGroupRatios] = useState<GroupRatioMap>({});
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+
+  // 分组列表（useQuery；data 恒为数组）
+  const groupsQuery = useQuery({
+    queryKey: GROUPS_KEY,
+    queryFn: async (): Promise<GroupItem[]> => {
+      const res = await api.listGroups();
+      return (res?.data ?? []) as GroupItem[];
+    },
+  });
+  // 计费倍率表（useQuery；失败静默为空表，与原 `.catch(() => null)` 口径一致）
+  const ratiosQuery = useQuery({
+    queryKey: RATIOS_KEY,
+    queryFn: async (): Promise<GroupRatioMap> => {
+      const res = await api.getRatios();
+      const ratios = (res?.data ?? {}) as { group_ratio?: GroupRatioMap };
+      return ratios.group_ratio ?? {};
+    },
+  });
+  const groups = groupsQuery.data ?? [];
+  const groupRatios = ratiosQuery.data ?? {};
+  const loading = groupsQuery.isPending;
   const [error, setError] = useState('');
+  // 读取失败：写入页面级 error（与原 loadGroups 失败口径一致）
+  useEffect(() => {
+    if (groupsQuery.isError) {
+      setError(groupsQuery.error instanceof Error ? groupsQuery.error.message : String(groupsQuery.error));
+    }
+  }, [groupsQuery.isError, groupsQuery.error]);
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -101,28 +129,6 @@ export default function Groups(): JSX.Element {
   const [saving, setSaving] = useState(false);
   // 弹窗内错误：渲染在表单顶部，避免页面顶部错误被遮罩挡住看不见
   const [modalError, setModalError] = useState<ModalError>('');
-
-  useEffect(() => {
-    void loadGroups();
-  }, []);
-
-  const loadGroups = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [groupRes, ratioRes] = await Promise.all([
-        api.listGroups(),
-        api.getRatios().catch(() => null),
-      ]);
-      setGroups(groupRes?.data ?? []);
-      const ratios = (ratioRes?.data ?? {}) as { group_ratio?: GroupRatioMap };
-      setGroupRatios(ratios.group_ratio ?? {});
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const openAdd = () => {
     setEditing(null);
@@ -194,7 +200,8 @@ export default function Groups(): JSX.Element {
       await syncGroupRatio(form.name.trim(), ratio);
       addToast(t('用户分组已保存'));
       closeModal();
-      void loadGroups();
+      void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
+      void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
     } catch (err) {
       setModalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -219,7 +226,8 @@ export default function Groups(): JSX.Element {
           // 连带清掉计费倍率，避免留下孤儿倍率作用到同名新分组
           await syncGroupRatio(name, null).catch(() => { /* 清理失败不阻塞删除 */ });
           addToast(t('用户分组已删除'));
-          void loadGroups();
+          void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
+          void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
         }

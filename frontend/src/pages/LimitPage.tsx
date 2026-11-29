@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -39,10 +40,6 @@ interface CacheStats {
   size_bytes?: number;
 }
 
-interface DataResponse<T> {
-  data?: T;
-}
-
 const RL_FIELDS: Array<{ field: keyof RateLimitConfig; labelKey: string; hintKey: string }> = [
   { field: 'per_key_rpm', labelKey: '每 Key RPM', hintKey: '单个 API Key 每分钟最大请求数' },
   { field: 'per_key_tpm', labelKey: '每 Key TPM', hintKey: '单个 API Key 每分钟最大 Token 数' },
@@ -70,45 +67,63 @@ export default function LimitPage(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
-  const [rlConfig, setRlConfig] = useState<RateLimitConfig | null>(null);
-  const [rlLoading, setRlLoading] = useState(true);
-  const [rlSaving, setRlSaving] = useState(false);
+  const queryClient = useQueryClient();
 
-  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
-  const [cacheLoading, setCacheLoading] = useState(true);
-  const [cacheClearing, setCacheClearing] = useState(false);
+  // 限流配置（useQuery；未启用/加载失败时 data 为 null，渲染空态，与原静默口径一致）
+  const rlConfigQuery = useQuery({
+    queryKey: ['limit', 'rateLimit'],
+    queryFn: async (): Promise<RateLimitConfig | null> => {
+      const res = (await api.getRateLimitConfig()) as { data?: RateLimitConfig };
+      return res.data ?? null;
+    },
+  });
+
+  // 缓存统计（useQuery；展示用，直接取 query data）
+  const cacheStatsQuery = useQuery({
+    queryKey: ['limit', 'cacheStats'],
+    queryFn: async (): Promise<CacheStats | null> => {
+      const res = (await api.getCacheStats()) as { data?: CacheStats };
+      return res.data ?? null;
+    },
+  });
+
+  // rlConfig 为可编辑副本：查询返回新数据（首屏加载 / 保存后 invalidate 重取）时
+  // 同步到本地副本。渲染期同步（ref 守卫）避免「数据到位到 effect 生效」间的一帧空态闪烁。
+  const [rlConfig, setRlConfig] = useState<RateLimitConfig | null>(null);
+  const rlSyncedRef = useRef<RateLimitConfig | null>(null);
+  if (rlConfigQuery.data && rlConfigQuery.data !== rlSyncedRef.current) {
+    rlSyncedRef.current = rlConfigQuery.data;
+    setRlConfig(rlConfigQuery.data);
+  }
+
+  const cacheStats = cacheStatsQuery.data;
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [error, setError] = useState('');
 
-  const loadRateLimitConfig = useCallback(async (): Promise<void> => {
-    setRlLoading(true);
-    try {
-      const res = (await api.getRateLimitConfig()) as DataResponse<RateLimitConfig> | RateLimitConfig;
-      setRlConfig((res as DataResponse<RateLimitConfig>).data || (res as RateLimitConfig));
-    } catch {
-      // 限流配置可能未启用，静默处理
-    } finally {
-      setRlLoading(false);
-    }
-  }, []);
+  // 保存限流配置（useMutation；成功后 invalidate 触发重取，副本随之同步）
+  const saveRlMutation = useMutation({
+    mutationFn: (payload: Record<string, unknown>) => api.updateRateLimitConfig(payload),
+    onSuccess: () => {
+      addToast(t('限流配置更新成功'));
+      void queryClient.invalidateQueries({ queryKey: ['limit', 'rateLimit'] });
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : String(err));
+    },
+  });
 
-  const loadCacheStats = useCallback(async (): Promise<void> => {
-    setCacheLoading(true);
-    try {
-      const res = (await api.getCacheStats()) as DataResponse<CacheStats> | CacheStats;
-      setCacheStats((res as DataResponse<CacheStats>).data || (res as CacheStats));
-    } catch {
-      // 缓存统计可能未启用，静默处理
-    } finally {
-      setCacheLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadRateLimitConfig();
-    void loadCacheStats();
-  }, [loadRateLimitConfig, loadCacheStats]);
+  // 清空缓存（useMutation；成功后 invalidate 缓存统计）
+  const clearCacheMutation = useMutation({
+    mutationFn: () => api.clearCache(),
+    onSuccess: () => {
+      addToast(t('缓存已清空'));
+      void queryClient.invalidateQueries({ queryKey: ['limit', 'cacheStats'] });
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : String(err));
+    },
+  });
 
   const handleRlChange = (field: keyof RateLimitConfig, value: string): void => {
     // 页面提示写的是「留空或 0 = 不限制」，但后端 `Option<u64>` 里 0 与缺省**不等价**：
@@ -122,23 +137,15 @@ export default function LimitPage(): JSX.Element {
     });
   };
 
-  const handleRlSave = async (): Promise<void> => {
-    setRlSaving(true);
+  const handleRlSave = (): void => {
     setError('');
-    try {
-      // 存量配置可能是历史版本存下的 Some(0)（或后端把 0 存进来）：那等于「该维度一律拦截」。
-      // 提交前统一把 0 归一成 null（= 不限制），否则「打开页面点保存」就会把全站请求拦掉。
-      const payload: Record<string, unknown> = { ...(rlConfig as RateLimitConfig) };
-      for (const f of RL_FIELDS) {
-        if (payload[f.field] === 0) payload[f.field] = null;
-      }
-      await api.updateRateLimitConfig(payload);
-      addToast(t('限流配置更新成功'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRlSaving(false);
+    // 存量配置可能是历史版本存下的 Some(0)（或后端把 0 存进来）：那等于「该维度一律拦截」。
+    // 提交前统一把 0 归一成 null（= 不限制），否则「打开页面点保存」就会把全站请求拦掉。
+    const payload: Record<string, unknown> = { ...(rlConfig as RateLimitConfig) };
+    for (const f of RL_FIELDS) {
+      if (payload[f.field] === 0) payload[f.field] = null;
     }
+    saveRlMutation.mutate(payload);
   };
 
   const handleClearCache = (): void => {
@@ -148,16 +155,13 @@ export default function LimitPage(): JSX.Element {
       confirmText: t('清空'),
       danger: true,
       onConfirm: async () => {
-        setCacheClearing(true);
         setError('');
         try {
-          await api.clearCache();
-          addToast(t('缓存已清空'));
-          void loadCacheStats();
+          // 失败在此处捕获不外抛：保持原口径「确认失败弹窗仍关闭、错误走页面级提示」，
+          // 不改为 ConfirmDialog 的「失败保留弹窗」语义。
+          await clearCacheMutation.mutateAsync();
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
-        } finally {
-          setCacheClearing(false);
         }
       },
     });
@@ -178,7 +182,7 @@ export default function LimitPage(): JSX.Element {
           <h2>{t('限流配置')}</h2>
         </div>
         <div className="card-body">
-          {rlLoading ? (
+          {rlConfigQuery.isPending ? (
             <SkeletonList rows={4} />
           ) : rlConfig ? (
             <div className="settings-form">
@@ -213,8 +217,8 @@ export default function LimitPage(): JSX.Element {
                 ))}
               </div>
               <div className="settings-actions" style={{ marginTop: 16 }}>
-                <button className="btn btn-primary" onClick={() => void handleRlSave()} disabled={rlSaving}>
-                  {rlSaving ? t('保存中...') : t('保存限流配置')}
+                <button className="btn btn-primary" onClick={() => void handleRlSave()} disabled={saveRlMutation.isPending}>
+                  {saveRlMutation.isPending ? t('保存中...') : t('保存限流配置')}
                 </button>
               </div>
             </div>
@@ -231,7 +235,7 @@ export default function LimitPage(): JSX.Element {
           <h2>{t('缓存管理')}</h2>
         </div>
         <div className="card-body">
-          {cacheLoading ? (
+          {cacheStatsQuery.isPending ? (
             <SkeletonList rows={3} />
           ) : cacheStats ? (
             <div className="settings-form">
@@ -261,8 +265,8 @@ export default function LimitPage(): JSX.Element {
                 </div>
               </div>
               <div className="settings-actions">
-                <button className="btn btn-danger" onClick={handleClearCache} disabled={cacheClearing}>
-                  {cacheClearing ? t('清空中...') : t('清空缓存')}
+                <button className="btn btn-danger" onClick={handleClearCache} disabled={clearCacheMutation.isPending}>
+                  {clearCacheMutation.isPending ? t('清空中...') : t('清空缓存')}
                 </button>
               </div>
             </div>

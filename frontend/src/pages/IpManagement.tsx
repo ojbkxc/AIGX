@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -39,6 +40,7 @@ interface IpFilterResponse {
 // 规则支持单 IP 或 CIDR 表示法（如 192.168.0.0/24）。
 
 const LS_TCOLS = tableColcfgKey('ip');
+const IP_FILTER_KEY = ['ipManagement', 'filter'] as const;
 /** 列声明 */
 const IP_COL_DEFS: TableColumnDef[] = [
   { key: 'cidr', label: 'IP / CIDR', width: 220, locked: true },
@@ -82,59 +84,77 @@ export default function IpManagement() {
   });
   const { t } = useTranslation();
   const addToast = useToast();
+  const queryClient = useQueryClient();
 
-  // 全局开关与规则列表
-  const [enabled, setEnabled] = useState(false);
-  const [whitelist, setWhitelist] = useState<IpRule[]>([]);
-  const [blacklist, setBlacklist] = useState<IpRule[]>([]);
-  const [loading, setLoading] = useState(true);
+  // IP 过滤配置（useQuery；后端两种外壳都兼容，统一归一化到 {enabled, whitelist, blacklist}）
+  const filterQuery = useQuery({
+    queryKey: IP_FILTER_KEY,
+    queryFn: async (): Promise<{ enabled: boolean; whitelist: IpRule[]; blacklist: IpRule[] }> => {
+      const res = (await api.getIpFilter()) as IpFilterResponse;
+      const data = res?.data || res || {};
+      return {
+        enabled: !!data.enabled,
+        whitelist: Array.isArray(data.whitelist) ? data.whitelist : [],
+        blacklist: Array.isArray(data.blacklist) ? data.blacklist : [],
+      };
+    },
+  });
+  const enabled = filterQuery.data?.enabled ?? false;
+  const whitelist = filterQuery.data?.whitelist ?? [];
+  const blacklist = filterQuery.data?.blacklist ?? [];
+  const loading = filterQuery.isPending;
   const [error, setError] = useState('');
-  const [savingSwitch, setSavingSwitch] = useState(false);
+  // 读取失败：写入页面级 error（与原 loadFilter 失败口径一致）
+  useEffect(() => {
+    if (filterQuery.isError) {
+      setError(filterQuery.error instanceof Error ? filterQuery.error.message : String(filterQuery.error));
+    }
+  }, [filterQuery.isError, filterQuery.error]);
+
+  // 全局开关
+  const toggleMutation = useMutation({
+    mutationFn: (next: boolean) => api.updateIpFilter({ enabled: next }),
+    onSuccess: (_res, next) => {
+      addToast(next ? t('IP 过滤已启用') : t('IP 过滤已禁用'));
+      void queryClient.invalidateQueries({ queryKey: IP_FILTER_KEY });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
+  // 添加规则（白/黑名单）
+  const addMutation = useMutation({
+    mutationFn: ({ isWhite, pattern, note }: { isWhite: boolean; pattern: string; note: string }) =>
+      isWhite ? api.addWhitelist(pattern, note) : api.addBlacklist(pattern, note),
+    onSuccess: (_res, { isWhite }) => {
+      addToast(isWhite ? t('白名单规则已添加') : t('黑名单规则已添加'));
+      void queryClient.invalidateQueries({ queryKey: IP_FILTER_KEY });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
+  // 删除规则
+  const removeMutation = useMutation({
+    mutationFn: ({ isWhite, pattern }: { isWhite: boolean; pattern: string }) =>
+      isWhite ? api.removeWhitelist(pattern) : api.removeBlacklist(pattern),
+    onSuccess: (_res, { isWhite }) => {
+      addToast(isWhite ? t('白名单规则已删除') : t('黑名单规则已删除'));
+      void queryClient.invalidateQueries({ queryKey: IP_FILTER_KEY });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
 
   // 添加规则表单（白名单 / 黑名单共用一套状态，由 activeTab 区分）
   const [activeTab, setActiveTab] = useState<TabKey>('whitelist');
   const [pattern, setPattern] = useState('');
   const [note, setNote] = useState('');
-  const [adding, setAdding] = useState(false);
 
   // 确认弹窗
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
-  useEffect(() => {
-    loadFilter();
-  }, []);
-
-  // 加载 IP 过滤配置
-  const loadFilter = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = (await api.getIpFilter()) as IpFilterResponse;
-      const data = res?.data || res || {};
-      setEnabled(!!data.enabled);
-      setWhitelist(Array.isArray(data.whitelist) ? data.whitelist : []);
-      setBlacklist(Array.isArray(data.blacklist) ? data.blacklist : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // 切换全局开关
-  const handleToggleEnabled = async () => {
-    setSavingSwitch(true);
+  const handleToggleEnabled = (): void => {
     setError('');
-    try {
-      const next = !enabled;
-      await api.updateIpFilter({ enabled: next });
-      setEnabled(next);
-      addToast(next ? t('IP 过滤已启用') : t('IP 过滤已禁用'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingSwitch(false);
-    }
+    toggleMutation.mutate(!enabled);
   };
 
   // 简单校验 IP / CIDR 格式（宽松校验，允许 IPv4、IPv6、CIDR）
@@ -157,7 +177,7 @@ export default function IpManagement() {
   };
 
   // 添加规则
-  const handleAdd = async (): Promise<void> => {
+  const handleAdd = (): void => {
     const p = pattern.trim();
     if (!p) {
       setError(t('请输入 IP 或 CIDR'));
@@ -167,24 +187,16 @@ export default function IpManagement() {
       setError(t('格式不正确，请输入合法 IP 或 CIDR（如 192.168.0.0/24）'));
       return;
     }
-    setAdding(true);
     setError('');
-    try {
-      if (activeTab === 'whitelist') {
-        await api.addWhitelist(p, note.trim());
-        addToast(t('白名单规则已添加'));
-      } else {
-        await api.addBlacklist(p, note.trim());
-        addToast(t('黑名单规则已添加'));
-      }
-      setPattern('');
-      setNote('');
-      await loadFilter();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAdding(false);
-    }
+    addMutation.mutate(
+      { isWhite: activeTab === 'whitelist', pattern: p, note: note.trim() },
+      {
+        onSuccess: () => {
+          setPattern('');
+          setNote('');
+        },
+      },
+    );
   };
 
   // 删除规则
@@ -199,16 +211,9 @@ export default function IpManagement() {
       onConfirm: async () => {
         setError('');
         try {
-          if (isWhite) {
-            await api.removeWhitelist(p);
-            addToast(t('白名单规则已删除'));
-          } else {
-            await api.removeBlacklist(p);
-            addToast(t('黑名单规则已删除'));
-          }
-          loadFilter();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          await removeMutation.mutateAsync({ isWhite, pattern: p });
+        } catch {
+          /* 失败已由 mutation onError 写入页面级 error */
         }
       },
     });
@@ -236,7 +241,7 @@ export default function IpManagement() {
               type="checkbox"
               checked={enabled}
               onChange={handleToggleEnabled}
-              disabled={savingSwitch || loading}
+              disabled={toggleMutation.isPending || loading}
             />
             <span className="ipm-toggle-slider"></span>
           </label>
@@ -297,7 +302,7 @@ export default function IpManagement() {
                 placeholder={t('例如：192.168.0.0/24 或 10.0.0.1')}
                 value={pattern}
                 onChange={(e) => setPattern(e.target.value)}
-                disabled={loading || adding}
+                disabled={loading || addMutation.isPending}
               />
             </div>
             <div className="form-group">
@@ -307,16 +312,16 @@ export default function IpManagement() {
                 placeholder={t('可选备注，如：办公网段')}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                disabled={loading || adding}
+                disabled={loading || addMutation.isPending}
               />
             </div>
             <div className="ipm-add-action">
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={adding || loading || !pattern.trim()}
+                disabled={addMutation.isPending || loading || !pattern.trim()}
               >
-                {adding ? t('添加中...') : t('添加规则')}
+                {addMutation.isPending ? t('添加中...') : t('添加规则')}
               </button>
             </div>
           </form>
