@@ -170,18 +170,11 @@ test.describe('全站冒烟', () => {
       await page.locator('.mobile-menu-btn').click();
       await expect(page.locator('.mobile-drawer .sidebar-aside')).toBeVisible();
     }
-    // 「管理」组默认折叠（sidebar-ia-cleanup），先展开再点「供应商」。
+    // 平铺菜单：直接点「供应商」即可，不再有折叠前置。
     // 移动端限定到抽屉内的那份侧栏，桌面端用可见的那份。
     const sidebar = isMobile
       ? page.locator('.mobile-drawer .sidebar-aside')
       : page.locator('.sidebar-aside').filter({ visible: true }).first();
-    // 按组容器定位再取折叠按钮：这组按钮只有 aria-label 没有可见文本，
-    // 触控端（mobile project）`getByRole(name)` 算出的可访问名是空、匹配不到，
-    // 换成「组 label 文本 → 容器 → .sidebar-group-fold」这条不依赖 ARIA 计算的路径。
-    const adminGroup = sidebar.locator('.sidebar-group', {
-      has: page.locator('.sidebar-group-label', { hasText: '管理' }),
-    });
-    await adminGroup.locator('button.sidebar-group-fold').click();
     await sidebar.getByText('供应商', { exact: false }).click();
     await expect(page).toHaveURL(/\/channels$/);
     await expectRendered(page);
