@@ -8,9 +8,20 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import i18n from 'i18next';
 import Groups from './Groups';
 import '../i18n';
+
+/** Groups 已迁 useQuery：每个用例独立 QueryClient（retry=false 让失败即时可见） */
+function renderGroups(): ReturnType<typeof render> {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <Groups />
+    </QueryClientProvider>,
+  );
+}
 
 const ERROR_BAR = '.ui-form-dialog-error';
 
@@ -76,7 +87,7 @@ afterEach(() => {
 describe('Groups 样板 — FormDialog 生命周期', () => {
   it('加载分组列表与计费倍率，渲染表格', async () => {
     stubGroupsApi();
-    render(<Groups />);
+    renderGroups();
     await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
     expect(screen.getByText('default')).toBeTruthy();
     // 计费倍率徽章取自 RatioConfig（分组条目上的 ratio 不生效）
@@ -85,7 +96,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
 
   it('新建：空名称校验不提交，错误显示在弹窗内', async () => {
     stubGroupsApi();
-    render(<Groups />);
+    renderGroups();
     await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     expect(screen.getByRole('heading', { name: '新建分组' })).toBeTruthy();
@@ -97,7 +108,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
 
   it('新建：填写后提交成功，payload 对齐后端，关闭弹窗并重载', async () => {
     stubGroupsApi();
-    render(<Groups />);
+    renderGroups();
     await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'vip2' } });
@@ -118,7 +129,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
 
   it('新建：提交失败时错误显示在弹窗内且弹窗不关', async () => {
     stubGroupsApi('fail');
-    render(<Groups />);
+    renderGroups();
     await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'dup' } });
@@ -132,7 +143,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
 
   it('编辑：按 RatioConfig 回填初值，提交走同一条通道', async () => {
     stubGroupsApi();
-    render(<Groups />);
+    renderGroups();
     await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
     // 两行各一个「编辑」按钮，取 vip 行（default 在前）
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
