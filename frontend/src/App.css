@@ -1437,7 +1437,7 @@ code {
   color: var(--text-main);
 }
 
-/* 导航：固定分组平铺 */
+/* 导航：平铺菜单 */
 .sidebar-nav {
   flex: 1;
   display: flex;
@@ -1445,49 +1445,6 @@ code {
   gap: 8px;
   overflow-y: auto;
   overflow-x: hidden;
-}
-
-.sidebar-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-}
-
-/* 分组标签：小号 muted 文字，不可点击 */
-.sidebar-group-label {
-  padding: 4px 10px 3px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 收缩态：分组标签退化为分隔细线 */
-.sidebar-aside-collapsed .sidebar-group-label {
-  height: 1px;
-  padding: 0;
-  margin: 4px 6px;
-  background: var(--border-color);
-  text-indent: -9999px;
-}
-
-/* 收缩态：分组图标退化为居中小圆点分隔 */
-.sidebar-aside-collapsed .sidebar-group-collapsed {
-  align-items: center;
-}
-
-.sidebar-aside-collapsed .sidebar-group-dot {
-  width: 4px;
-  height: 4px;
-  margin: 4px 0;
-  border-radius: 9999px;
-  background: var(--text-muted);
-  opacity: 0.55;
 }
 
 /* 菜单项（展开/收缩共用一套，收缩态只藏文字） */
