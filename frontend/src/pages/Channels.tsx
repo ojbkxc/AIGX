@@ -921,8 +921,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [colState, setColState] = useState<TableColumnState>(() => {
     let migrated = readTableColumns(LS_TCOLS, CH_COL_DEFS);
     if (getString(LS_TCOLS) === null) {
-      const legacyCfg = getJSON<Array<{ key?: unknown; visible?: unknown; align?: unknown }>>(LS_COLCFG, null);
-      const legacyCols = getJSON<Partial<Record<ChColKey, boolean>>>(LS_COLS, null);
+      const legacyCfg = getJSON<Array<{ key?: unknown; visible?: unknown; align?: unknown }> | null>(LS_COLCFG, null);
+      const legacyCols = getJSON<Partial<Record<ChColKey, boolean>> | null>(LS_COLS, null);
       if (legacyCfg || legacyCols) {
         const byKey = new Map<string, { visible?: boolean; align?: unknown }>();
         if (Array.isArray(legacyCfg)) {
