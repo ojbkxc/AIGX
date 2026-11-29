@@ -18,8 +18,7 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import { Tooltip } from '../components/ui';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable } from '../components/ui';
-import PageHeader from '../components/PageHeader';
+import { Button, Card, Input, ListPage, Select, SkeletonTable } from '../components/ui';
 import { fmtQuota } from '../lib/utils';
 import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Users.css';
@@ -87,9 +86,9 @@ export default function Users(): JSX.Element {
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [me, setMe] = useState<UserItem | null>(null);
   const [loading, setLoading] = useState(true);
-  // 仅首次加载显示整页骨架。搜索/翻页时若也整页早退，工具栏（含搜索框）
-  // 会被卸载，用户输入到一半焦点就丢了 —— 改为首屏后只做局部 loading。
-  const firstLoadRef = useRef(true);
+  // 首屏整页骨架 / 之后局部骨架的分流由 ListPage 原语内部收敛：首屏无数据时
+  // 不渲染工具栏，首次加载结束后翻页/搜索只做局部骨架，工具栏保持挂载
+  // （搜索框焦点与输入值不丢）。本页不再自维护 firstLoadRef。
   const [error, setError] = useState('');
   const addToast = useToast();
   const { t } = useTranslation();
@@ -211,7 +210,6 @@ export default function Users(): JSX.Element {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
-      firstLoadRef.current = false;
     }
   };
 
@@ -387,25 +385,17 @@ export default function Users(): JSX.Element {
     });
   };
 
-  if (loading && firstLoadRef.current) {
-    return <SkeletonTable columns={6} rows={7} />;
-  }
-
   const q = query.trim().toLowerCase();
   const visibleUsers = users;
 
   return (
     <div>
-      <PageHeader
+      <ListPage
         title={t('用户管理')}
         subtitle={t('管理系统用户、角色与配额')}
-      />
-
-      <>
-
-      {error && <div className="error-message">{error}</div>}
-
-      {me && (
+        loading={loading}
+        error={error}
+        extra={me && (
         <Card bodyClassName="">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
             <div>
@@ -425,11 +415,9 @@ export default function Users(): JSX.Element {
             </div>
           </div>
         </Card>
-      )}
-
-      <Card
-        title={`${t('所有用户')} (${total})`}
-        actions={
+        )}
+        listTitle={`${t('所有用户')} (${total})`}
+        toolbar={
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Input
               placeholder={t('搜索邮箱 / 昵称 / 备注…')}
@@ -463,13 +451,21 @@ export default function Users(): JSX.Element {
             <Button onClick={openCreate}>{t('+ 新建用户')}</Button>
           </div>
         }
+        isEmpty={visibleUsers.length === 0}
+        empty={{ message: q ? t('没有匹配的用户') : t('暂无用户'), icon: '👥' }}
+        skeleton={<SkeletonTable columns={6} rows={5} />}
+        footer={
+          <TablePaginationFooter
+            total={total}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            sizes={SERVER_PAGE_SIZES}
+            onSizeChange={setSize}
+            onPageChange={setPage}
+          />
+        }
       >
-        {loading ? (
-          /* 局部 loading：只替换表格内容，工具栏/搜索框保持挂载与焦点 */
-          <SkeletonTable columns={6} rows={5} />
-        ) : visibleUsers.length === 0 ? (
-          <EmptyState message={q ? t('没有匹配的用户') : t('暂无用户')} icon="👥" />
-        ) : (
           <div className="table-wrapper">
             <table>
               <colgroup>
@@ -575,8 +571,7 @@ export default function Users(): JSX.Element {
               </tbody>
             </table>
           </div>
-        )}
-      </Card>
+      </ListPage>
 
       {/* 行操作菜单（fixed 挂在 body 层级，逃出 Card/table 的 overflow 裁剪） */}
       {rowMenuId !== null && (() => {
@@ -608,17 +603,6 @@ export default function Users(): JSX.Element {
           </div>
         );
       })()}
-
-      <TablePaginationFooter
-        total={total}
-        page={page}
-        totalPages={totalPages}
-        size={pageSize}
-        sizes={SERVER_PAGE_SIZES}
-        onSizeChange={setSize}
-        onPageChange={setPage}
-      />
-      </>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
