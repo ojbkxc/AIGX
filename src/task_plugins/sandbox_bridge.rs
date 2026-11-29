@@ -276,8 +276,16 @@ impl SandboxHost {
             if self.is_aborted() {
                 return Err("任务已停止".to_string());
             }
+            // 代理场景下 DNS 由代理解析，无法在本地校验解析结果、也就无法防
+            // rebinding，这是已知取舍；但目标 URL 的字面 IP / localhost 拒绝仍由
+            // validate_allowed_url 的 is_blocked_host 生效，这里再校验一次保证
+            // 每一跳重定向都被覆盖。
             if self.proxy_id.is_empty() {
                 verify_public_dns(&url).await?;
+            } else if let Some(host) = url.host_str() {
+                if is_blocked_host(host) {
+                    return Err(format!("禁止访问本机或内网地址：{host}"));
+                }
             }
             let method = reqwest::Method::from_bytes(method_str.as_bytes())
                 .map_err(|_| format!("无效 HTTP 方法：{method_str}"))?;
@@ -310,7 +318,11 @@ impl SandboxHost {
                         .join(loc)
                         .map_err(|_| format!("重定向地址无效：{loc}"))?;
                     url = validate_allowed_url(next_url.as_str(), &self.domains)?;
-                    if status.as_u16() == 303 {
+                    if status.as_u16() == 303
+                        || (matches!(status.as_u16(), 301 | 302) && method_str == "POST")
+                    {
+                        // RFC 7231：303 一律改 GET；301/302 对 POST 的实际行为
+                        // 也是改写为 GET 并丢弃请求体（浏览器与主流客户端如此）。
                         method_str = "GET".to_string();
                         body_bytes = None;
                     }
@@ -443,7 +455,15 @@ fn is_private_v4(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || ip.is_unspecified()
         || ip.is_multicast()
+        // 0.0.0.0/8：非零地址同样是「本网络」，常见于云厂商元数据/特殊路由
+        || o[0] == 0
         || (o[0] == 100 && (64..=127).contains(&o[1]))
+        // 192.0.0.0/24（IETF 协议分配，含部分 NAT 穿透用途）
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // 198.18.0.0/15（基准测试保留段，常被拿来做内网穿透）
+        || (o[0] == 198 && matches!(o[1], 18 | 19))
+        // 240.0.0.0/4（保留，含 255.255.255.255 广播）
+        || o[0] >= 240
 }
 
 fn is_private_v6(ip: Ipv6Addr) -> bool {
@@ -458,10 +478,26 @@ fn is_private_v6(ip: Ipv6Addr) -> bool {
         || (seg0 & 0xffc0) == 0xfe80
 }
 
+/// 解析域名并拒绝解析到内网/环回的地址。
+///
+/// 注意：该校验存在 DNS rebinding TOCTOU——校验与连接是两次独立解析，攻击者
+/// 可在两次解析之间把域名切到内网 IP。根治需把解析结果通过 reqwest 的
+/// `resolve()` 钉死到连接阶段；本次不做，此处属已知限制而非疏忽。
+///
+/// 主机若是 IP 字面量则直接判定，不走 DNS（IPv6 字面量在 `host_str()` 里带
+/// 方括号，如 `[::1]`，必须先剥掉，否则 `lookup_host` 解析必失败，会把合法
+/// 公网 IPv6 全部误拦）。
 async fn verify_public_dns(url: &url::Url) -> Result<(), String> {
-    let Some(host) = url.host_str() else {
+    let Some(raw_host) = url.host_str() else {
         return Err("请求地址缺少主机名".to_string());
     };
+    let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_private_ip(ip) {
+            return Err(format!("禁止访问本机或内网地址：{raw_host}"));
+        }
+        return Ok(());
+    }
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = tokio::net::lookup_host((host, port))
         .await

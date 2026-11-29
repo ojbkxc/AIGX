@@ -6,6 +6,8 @@
 //! 覆盖 `task-script-v1\n{id}\n{version}\n{sha256(script.js)}`。
 
 use std::io::Read;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -34,6 +36,14 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
 
 /// 上游默认发布目录（未配置 `[plugins] source_url` 时使用）。
 const UPSTREAM_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json";
+
+/// 目录快照缓存 TTL：管理面列表被前端 2 秒轮询，若不缓存则每次都要外呼
+/// 10 秒超时的 CDN，单次抖动就会拖垮整个列表。5 分钟对「商店有新版本」足够及时。
+const CATALOG_CACHE_TTL: Duration = Duration::from_secs(300);
+
+/// 进程级目录快照缓存：(写入时刻, 已规整的目录 JSON)。
+/// 只缓存成功结果；失败时若缓存里有旧值则返回旧值（见 [`fetch_store_catalog`]）。
+static CATALOG_CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 
 /// 预览阶段的插件包（安装前先校验再落盘，避免半成品）。
 ///
@@ -70,7 +80,20 @@ impl PreparedTaskZip {
 }
 
 /// 拉取并规整插件发布目录（仅保留定时任务类条目）。
+///
+/// 带 5 分钟进程级 TTL 缓存：命中则直接返回克隆，不打外网。拉取失败时**不**
+/// 写入缓存（避免一次网络抖动导致 5 分钟无数据），但若缓存里有旧值就回退到
+/// 旧值并记 warn，让列表接口在 CDN 抖动时仍可用。
 pub async fn fetch_store_catalog(state: &crate::api::openai::AppState) -> Value {
+    // 命中新鲜缓存直接返回；锁只在这一小段持有，后面外呼不在锁内。
+    if let Ok(guard) = CATALOG_CACHE.lock() {
+        if let Some((at, ref snap)) = *guard {
+            if at.elapsed() < CATALOG_CACHE_TTL {
+                return snap.clone();
+            }
+        }
+    }
+
     let source_url = state
         .config_manager
         .get()
@@ -92,18 +115,14 @@ pub async fn fetch_store_catalog(state: &crate::api::openai::AppState) -> Value 
         .await
     {
         Ok(r) => r,
-        Err(err) => {
-            return json!({ "available": false, "plugins": [], "reason": format!("拉取插件源失败：{err}") })
-        }
+        Err(err) => return catalog_unavailable(&format!("拉取插件源失败：{err}")),
     };
     if !resp.status().is_success() {
-        return json!({ "available": false, "plugins": [], "reason": format!("插件源返回 HTTP {}", resp.status()) });
+        return catalog_unavailable(&format!("插件源返回 HTTP {}", resp.status()));
     }
     let body: Value = match resp.json().await {
         Ok(v) => v,
-        Err(err) => {
-            return json!({ "available": false, "plugins": [], "reason": format!("插件源返回内容无法解析：{err}") })
-        }
+        Err(err) => return catalog_unavailable(&format!("插件源返回内容无法解析：{err}")),
     };
     let plugins: Vec<Value> = body
         .get("plugins")
@@ -116,7 +135,22 @@ pub async fn fetch_store_catalog(state: &crate::api::openai::AppState) -> Value 
                 .collect()
         })
         .unwrap_or_default();
-    json!({ "available": true, "plugins": plugins, "reason": Value::Null })
+    let snap = json!({ "available": true, "plugins": plugins, "reason": Value::Null });
+    if let Ok(mut guard) = CATALOG_CACHE.lock() {
+        *guard = Some((Instant::now(), snap.clone()));
+    }
+    snap
+}
+
+/// 目录拉取失败时的返回：有旧缓存就回退旧值并记 warn，否则返回不可用占位。
+fn catalog_unavailable(reason: &str) -> Value {
+    if let Ok(guard) = CATALOG_CACHE.lock() {
+        if let Some((_, ref snap)) = *guard {
+            tracing::warn!("[TaskPlugins] 刷新商店目录失败，回退到旧缓存：{reason}");
+            return snap.clone();
+        }
+    }
+    json!({ "available": false, "plugins": [], "reason": reason })
 }
 
 /// 单个目录条目 → 本模块使用的紧凑形状。
@@ -371,6 +405,12 @@ pub fn import_zip_bytes(
     let cursor = std::io::Cursor::new(bytes);
     let mut archive =
         zip::ZipArchive::new(cursor).map_err(|error| format!("无法解压插件 ZIP 包：{error}"))?;
+    // ZIP 条目数上限：防止海量小条目拖垮遍历与内存。
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "插件安装包条目数超过 {MAX_ZIP_ENTRIES} 个上限，已拒绝"
+        ));
+    }
 
     let mut script_raw: Option<String> = None;
     let mut pack_json_raw: Option<String> = None;
@@ -389,12 +429,20 @@ pub fn import_zip_bytes(
         }
         let short = name.rsplit('/').next().unwrap_or(&name);
         if short == "pack.json" {
+            // 重复的 pack.json 会让签名/元数据来源不确定，直接拒绝而非静默后者覆盖。
+            if pack_json_raw.is_some() {
+                return Err(format!("插件安装包包含多个 pack.json（{name}），已拒绝"));
+            }
             let mut text = String::new();
             file.take(128 * 1024)
                 .read_to_string(&mut text)
                 .map_err(|error| format!("读取 pack.json 失败：{error}"))?;
             pack_json_raw = Some(text);
         } else if short == "script.js" || short == "plugin.js" {
+            // 同理解析脚本只能有一份，重复即拒绝。
+            if script_raw.is_some() {
+                return Err(format!("插件安装包包含多个脚本文件（{name}），已拒绝"));
+            }
             let mut text = String::new();
             file.take((MAX_SCRIPT_BYTES + 64 * 1024) as u64)
                 .read_to_string(&mut text)

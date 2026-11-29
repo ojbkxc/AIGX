@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -31,6 +31,23 @@ const RUN_PREFIX: &str = "task_job_run:";
 
 static DB: OnceLock<Option<Arc<FileStore>>> = OnceLock::new();
 static NOTIFY: OnceLock<Option<Arc<crate::notify::NotifyService>>> = OnceLock::new();
+
+/// 串行化 `task_job:` 记录的读-改-写。
+///
+/// FileStore 没有 CAS/事务，调度线程（`update_next_run`）与执行线程
+/// （`mark_run_finished`）、以及用户手动改任务（`patch_job_inline` 等）会对同一条
+/// job 记录做 `get → 改字段 → put` 全量覆盖，后写者会悄悄回退先写者的
+/// `storage_enc`（登录态）与 `next_run_at`（导致重复或漏跑）。这里用一把进程级
+/// 锁把整段临界区串起来。
+///
+/// 用 `std::sync::Mutex` 而非 tokio 版本：所有持锁函数都是同步函数，锁内没有
+/// `.await`，且临界区只做几次本地 KV 读写（微秒级），不会长时间占用 async 线程。
+static JOB_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 获取 job 写锁；锁中毒时恢复内层数据继续用（持锁代码不会 panic 到留下脏状态）。
+fn lock_jobs() -> std::sync::MutexGuard<'static, ()> {
+    JOB_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// 进程内单调递增的运行记录 id（毫秒时间戳 + 自增去重）。
 static RUN_SEQ: AtomicI64 = AtomicI64::new(0);
@@ -253,6 +270,9 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
         proxy_id
     };
 
+    // 从读取既有记录到落盘整段持锁：与调度线程的 update_next_run、执行线程的
+    // mark_run_finished 互斥，避免相互覆盖 storage_enc / next_run_at。
+    let _guard = lock_jobs();
     let now = crate::task_plugins::now_ms();
     let existing = match input.id.as_deref() {
         Some(id) if !id.trim().is_empty() => get_job_record(id)?,
@@ -355,6 +375,7 @@ pub fn patch_job_inline(
     enabled: Option<bool>,
     proxy_id: Option<String>,
 ) -> Result<TaskJobView, String> {
+    let _guard = lock_jobs();
     let mut rec = get_job_record(id)?.ok_or_else(|| "定时任务不存在".to_string())?;
     let next_enabled = enabled.unwrap_or(rec.view.enabled);
     let next_proxy = match proxy_id {
@@ -393,6 +414,7 @@ pub fn patch_job_inline(
 }
 
 pub fn delete_job(id: &str) -> Result<(), String> {
+    let _guard = lock_jobs();
     if get_job_record(id)?.is_none() {
         return Err("定时任务不存在".to_string());
     }
@@ -410,6 +432,7 @@ pub fn delete_job(id: &str) -> Result<(), String> {
 }
 
 pub fn duplicate_job(id: &str) -> Result<TaskJobView, String> {
+    let _guard = lock_jobs();
     let rec = get_job_record(id)?.ok_or_else(|| "定时任务不存在".to_string())?;
     let base: String = rec.view.name.chars().take(95).collect();
     let name: String = format!("{base} (副本)").chars().take(100).collect();
@@ -503,6 +526,7 @@ pub fn mark_run_started(
         .map_err(|error| format!("写入运行记录失败：{error}"))?;
 
     if trigger_type != "action" {
+        let _guard = lock_jobs();
         if let Some(mut rec) = get_job_record(job_id)? {
             rec.view.last_run_at = Some(now);
             rec.view.last_status = Some("running".to_string());
@@ -556,6 +580,7 @@ pub fn mark_run_finished(
     db.put(&run_key(job_id, run_id), &run)
         .map_err(|error| format!("更新运行记录失败：{error}"))?;
 
+    let _guard = lock_jobs();
     if let Some(mut rec) = get_job_record(job_id)? {
         if trigger_type != "action" {
             rec.view.last_status = Some(status.to_string());
@@ -642,6 +667,7 @@ pub fn list_due_jobs(now_ms: i64) -> Result<Vec<TaskJobView>, String> {
 }
 
 pub fn update_next_run(job_id: &str, next_run: Option<i64>) -> Result<(), String> {
+    let _guard = lock_jobs();
     let Some(mut rec) = get_job_record(job_id)? else {
         return Ok(());
     };
@@ -673,10 +699,29 @@ pub fn recover_on_startup() {
     }
     if let Ok(jobs) = list_jobs() {
         for job in jobs {
-            if job.enabled {
-                if let Ok(next) = next_run_ms(&job.cron_expression, &job.timezone, now) {
-                    let _ = update_next_run(&job.id, Some(next));
+            let _guard = lock_jobs();
+            let Ok(Some(mut rec)) = get_job_record(&job.id) else {
+                continue;
+            };
+            let mut dirty = false;
+            // job 视图若残留在 running，前端会按 lastStatus==='running' 每 2 秒轮询，
+            // 且点「停止」会报未在执行，形成无限轮询。这里统一收敛为 failed。
+            if rec.view.last_status.as_deref() == Some("running") {
+                rec.view.last_status = Some("failed".to_string());
+                if rec.view.last_error.is_none() {
+                    rec.view.last_error = Some("服务重启，执行已中断".to_string());
                 }
+                rec.view.updated_at = now;
+                dirty = true;
+            }
+            if rec.view.enabled {
+                if let Ok(next) = next_run_ms(&rec.view.cron_expression, &rec.view.timezone, now) {
+                    rec.view.next_run_at = Some(next);
+                    dirty = true;
+                }
+            }
+            if dirty {
+                let _ = db.put(&job_key(&job.id), &rec);
             }
         }
     }
