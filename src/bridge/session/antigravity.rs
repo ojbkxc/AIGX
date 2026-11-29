@@ -214,8 +214,8 @@ impl Bridge for AntigravityBridge {
                             flow.ended = true;
                         }
                         None => {
-                            match decoder.finish() {
-                                Some(event) => match decode_event(
+                            if let Some(event) = decoder.finish() {
+                                match decode_event(
                                     &event,
                                     &flow.id,
                                     &flow.model,
@@ -228,8 +228,7 @@ impl Bridge for AntigravityBridge {
                                         flow.ended = true;
                                     }
                                     _ => {}
-                                },
-                                None => {}
+                                }
                             }
                             // 已因解码错误终止时不再补「正常结束」帧：
                             // 错误后紧跟一个 Stop 帧会让上层把畸形流误判为完成

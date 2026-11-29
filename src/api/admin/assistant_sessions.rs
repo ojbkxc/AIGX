@@ -307,14 +307,12 @@ pub async fn handle_clear_assistant_sessions(
         json!({ "success": true, "data": { "removed": removed } }),
     ))
 }
-
 /// assistant 图片（generations/edits/files）：**本批不做**。理由见交付报告：
 /// AIGX 有生图数据面（/v1/images/generations + 渠道 failover），但助手图片
 /// 的契约是「附件不入上下文」——需要按会话归属的图片字节存储（A2A 是
 /// assistant_images 表 + 512MB 配额 + 随会话删除级联）、files/:id 下载端点、
 /// 以及 confirm 额度确认模式（A2A 的 PermissionMode）。没有这三件，做成
 /// 「透传 + 不落盘」会让前端拿到过期即失效的 url —— 半个功能比没有更糟。
-
 #[cfg(test)]
 mod tests {
     use super::*;
