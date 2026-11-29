@@ -7,11 +7,8 @@
 
 import type {
   ApiResponse,
-  ApiList,
-  OrderItem,
   PlanItem,
   UserSubscriptionItem,
-  AlertEvent,
 } from '@/types';
 import { API_BASE, request } from '../client';
 
@@ -35,12 +32,4 @@ export const endpoints = {
   /** 管理员取消订阅并回退分组 */
   adminCancelSubscription: (id: string): Promise<ApiResponse<UserSubscriptionItem>> =>
     request<ApiResponse<UserSubscriptionItem>>('POST', `${API_BASE}/subscription/admin/subscriptions/${encodeURIComponent(id)}/cancel`),
-  getSecurityIncidents: (): Promise<ApiList<AlertEvent>> =>
-    request<ApiList<AlertEvent>>('GET', `${API_BASE}/monitor/security/events`),
-  getSecurityAlerts: (): Promise<ApiList<AlertEvent>> =>
-    request<ApiList<AlertEvent>>('GET', `${API_BASE}/alerts/active`),
-  getBalance: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/users/me`),
-  getTransactions: (): Promise<ApiList<OrderItem>> =>
-    request<ApiList<OrderItem>>('GET', `${API_BASE}/orders/me`),
 };
