@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import DocsApiBrowser from './docs-api-browser';
 import { DOCS_ENDPOINTS, docsApiChapters } from '../lib/docs-api-content';
-import i18n from '../i18n';
+import i18n, { i18nReady } from '../i18n';
 
 /** 收集所有章节的「文本 + 示例代码」，用于内容级断言 */
 function allChapterText(): string {
@@ -76,8 +76,14 @@ describe('docs-api-content 内容口径', () => {
 });
 
 describe('DocsApiBrowser 交互', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
+    localStorage.setItem('i18n_lang', 'zh');
+    // 钉死 zh：i18n 模块顶层异步 init + 加载 initialLang 包，jsdom navigator 为
+    // en-US 时若不显式切语言，t() 会回落到中文 key（仅在 en 包加载完成前的时序
+    // 巧合），一旦英文包就绪即渲染英文、断言失败。显式切 zh 消除该脆弱时序。
+    await i18nReady;
+    await i18n.changeLanguage('zh');
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },

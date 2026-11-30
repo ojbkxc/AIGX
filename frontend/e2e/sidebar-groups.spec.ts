@@ -52,6 +52,7 @@ test.describe('侧栏菜单隐藏', () => {
 
     // 平铺菜单：关键的几项都在，且是直接子级链接
     await expect(desktopSide.locator('.nav-item[href="/"]')).toHaveCount(1);
+    await expect(desktopSide.locator('.nav-item[href="/pricing"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/chat"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/users"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(1);

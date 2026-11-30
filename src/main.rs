@@ -2187,6 +2187,11 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
             "/api/pricing/missing-models",
             get(api::admin::handle_missing_pricing_models),
         )
+        // 客户视角公开定价目录（登录用户可见：价格 + 元信息 + 汇率 + 分组倍率）
+        .route(
+            "/api/pricing/public",
+            get(api::admin::handle_public_pricing),
+        )
         // 统一模型管理（渠道模型 + 账号池模型聚合视图）
         .route("/api/models/manage", get(api::admin::handle_manage_view))
         .route("/api/models/state", post(api::admin::handle_set_state))

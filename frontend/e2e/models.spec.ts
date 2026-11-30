@@ -544,7 +544,7 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('定价倍率 Tab 渲染倍率表格（旧 /pricing 已并入此处）', async ({ page, pageErrors }) => {
+  test('定价倍率 Tab 渲染倍率表格', async ({ page, pageErrors }) => {
     await page.getByRole('tab', { name: '定价倍率' }).click();
     // 面板骨架：标题栏 + 两张倍率表（模型倍率 / 分组倍率）
     await expect(page.locator('.ratio-panel')).toBeVisible();
@@ -558,10 +558,12 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('旧 /pricing 书签重定向到模型管理倍率 Tab', async ({ page, pageErrors }) => {
+  test('价格页：/pricing 是真实页面（不再重定向到模型管理倍率）', async ({ page, pageErrors }) => {
     await page.goto('/pricing');
-    await expect(page).toHaveURL(/\/model-manage\?tab=ratio$/);
-    await expect(page.locator('.ratio-panel')).toBeVisible();
+    // 路由落地在价格页本身，不再被重定向到 /model-manage?tab=ratio
+    await expect(page).toHaveURL(/\/pricing$/);
+    // 模型管理倍率面板不应出现（那是 /model-manage 的内容）
+    await expect(page.locator('.ratio-panel')).toHaveCount(0);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });

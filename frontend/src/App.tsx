@@ -59,6 +59,8 @@ const Tickets = lazyPage(() => import('./pages/Tickets'));
 const Plugins = lazyPage(() => import('./pages/Plugins'));
 // 工具服务（A2A v3.5.0-beta.1 对齐）：Skill / MCP 接入、搜索提供商密钥、视觉分析绑定
 const ToolsPage = lazyPage(() => import('./pages/ToolsPage'));
+// 客户视角「模型价格」页（登录可见，非 admin）：价格/货币/单位换算纯前端展示
+const ModelPricePage = lazyPage(() => import('./pages/ModelPricePage'));
 
 /**
  * 带查询参数重定向的路由包装。
@@ -219,8 +221,9 @@ export default function App(): JSX.Element {
           <Route path="/keys" element={<ProtectedLayout><Keys /></ProtectedLayout>} />
           {/* 已合并的旧路由 → 重定向到合并后位置 */}
           <Route path="/mappings" element={<Navigate to="/channels" replace />} />
-          {/* 倍率配置已并入模型管理第三 Tab，旧路由重定向防书签失效 */}
-          <Route path="/pricing" element={<Navigate to="/model-manage?tab=ratio" replace />} />
+          {/* 客户视角模型价格页（登录可见，非 admin）：/pricing 原为占位重定向，
+              现为真实页面。倍率配置仍在 /model-manage?tab=ratio（管理视角）。 */}
+          <Route path="/pricing" element={<ProtectedLayout><ModelPricePage /></ProtectedLayout>} />
           {/* 用户分组的旧入口：真实位置在「套餐与兑换码 → 计费设置 → 用户分组」
         （v1.0.93 从设置页迁出后这里一度重定向到 /settings，而设置页已经没有
         用户分组了 —— 落地即「查无此项」）。直接落到计费设置 Tab。 */}

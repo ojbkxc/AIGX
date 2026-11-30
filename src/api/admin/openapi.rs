@@ -354,6 +354,9 @@ fn paths_pricing() -> Value {
         "/api/pricing/missing-models": {
             "get": op("定价", "启用渠道模型 vs 定价目录差集（缺失定价检测）")
         },
+        "/api/pricing/public": {
+            "get": op("定价", "客户视角公开定价目录（登录可见：可见模型价格 + 元信息 + 汇率 + 分组倍率）")
+        },
         "/api/pricing/sync": {
             "post": op("定价", "触发多源定价同步")
         },
@@ -2755,6 +2758,7 @@ mod tests {
         add("/api/pricing/estimate", &["post"]);
         add("/api/pricing/exchange-rates", &["get", "put"]);
         add("/api/pricing/missing-models", &["get"]);
+        add("/api/pricing/public", &["get"]);
         add("/api/pricing/sync", &["post"]);
         add("/api/pricing/sync-config", &["get", "put"]);
         add("/api/ratelimit/config", &["get", "put"]);

@@ -11,10 +11,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::super::openai::AppState;
-use super::common::{error_response, verify_admin};
+use super::common::{error_response, verify_admin, verify_user};
 
-// 这里需要引用主 crate 的定价相关类型
-use crate::pricing::ModelPrice;
+// 定价目录 / 倍率 / 汇率 / 元信息（公开定价聚合用）
+use crate::model::metadata::{ModelMetadata, ModelMetadataRegistry, VISIBILITY_HIDDEN};
+use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
+use crate::pricing::{ModelPrice, PricingStore};
 use crate::token_estimate;
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +74,117 @@ pub async fn handle_list_pricing(
         })
         .collect();
     Ok(Json(json!({ "success": true, "data": prices })))
+}
+
+/// GET /api/pricing/public - 客户视角公开定价目录（登录可见）
+///
+/// 聚合定价目录 + 模型元信息（可见性过滤）+ 受支持币种汇率 + 分组倍率，
+/// 供登录用户查看模型价格——走登录态鉴权（非 admin），客户无需再单独
+/// 调管理员专属的汇率接口。
+///
+/// 可见性口径（对齐 A2A `visibility` 键）：仅 `hidden` 的模型被排除，
+/// `shown` 与无判据（`None`）的模型保留。定价条目的 `model_name` 与
+/// 元信息覆盖键按大小写不敏感对齐（与 [`PricingStore::get_price`] 同口径）。
+pub async fn handle_public_pricing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // 登录可见（非 admin）：与 /api/pricing/estimate 同级别鉴权。
+    let _user = verify_user(&state, &headers).await?;
+    Ok(Json(build_public_pricing(
+        &state.pricing_store,
+        &state.model_metadata,
+        &state.exchange_rate,
+    )))
+}
+
+/// 聚合公开定价目录（纯逻辑，供 handler 与单测复用）。
+///
+/// 返回三部分：
+/// - `models`：定价目录全量条目，按 `model_name` 排序（`list_prices` 已排序）；
+///   仅保留可见模型（元信息覆盖 `visibility == hidden` 的排除），
+///   并从对齐的覆盖项带出 `owned_by` / `capabilities` / `context_length`
+///   （无覆盖或字段为空 → null）。
+/// - `currencies`：受支持币种全集的 USD 汇率（USD=1.0，未配置=0），
+///   复用 `handle_get_exchange_rates` 的取值口径（直接汇率优先、
+///   反向汇率取倒数兜底）。
+/// - `group_ratio`：分组倍率表（`RatioConfig::group_ratio`，原样下发）。
+pub(crate) fn build_public_pricing(
+    pricing: &PricingStore,
+    metadata: &ModelMetadataRegistry,
+    exchange: &ExchangeRateService,
+) -> Value {
+    let overrides = metadata.all_overrides();
+
+    let models: Vec<Value> = pricing
+        .list_prices()
+        .iter()
+        .filter_map(|p| {
+            let meta = aligned_override(&overrides, &p.model_name);
+            // 可见性：仅 hidden 排除；shown / 无判据（None）保留。
+            if meta.and_then(|m| m.visibility.as_deref()) == Some(VISIBILITY_HIDDEN) {
+                return None;
+            }
+            Some(json!({
+                "model_name": p.model_name,
+                "input_price": p.input_price,
+                "output_price": p.output_price,
+                "cache_price": p.cache_price,
+                "price_type": p.price_type,
+                "owned_by": meta
+                    .filter(|m| !m.owned_by.is_empty())
+                    .map(|m| m.owned_by.clone()),
+                "capabilities": meta
+                    .filter(|m| !m.capabilities.is_empty())
+                    .map(|m| m.capabilities.clone()),
+                "context_length": meta.and_then(|m| m.context_length),
+            }))
+        })
+        .collect();
+
+    let mut currencies = serde_json::Map::new();
+    for cur in SUPPORTED_CURRENCIES {
+        if cur == Currency::Usd {
+            currencies.insert("USD".to_string(), json!(1.0));
+            continue;
+        }
+        let rate = exchange
+            .get_rate(Currency::Usd, cur)
+            .or_else(|| {
+                exchange
+                    .get_rate(cur, Currency::Usd)
+                    .filter(|r| *r > 0.0)
+                    .map(|r| 1.0 / r)
+            })
+            .unwrap_or(0.0);
+        currencies.insert(cur.code().to_string(), json!(rate));
+    }
+
+    json!({
+        "success": true,
+        "data": {
+            "models": models,
+            "currencies": currencies,
+            "group_ratio": pricing.get_ratios().group_ratio,
+        }
+    })
+}
+
+/// 按定价条目名找元信息覆盖：精确键优先，未命中做一次大小写不敏感兜底。
+///
+/// 与 [`PricingStore::get_price`] 的查找口径一致——清单统一输出小写、
+/// 覆盖键可能保留原始大小写，只做精确匹配会把同一个模型判成两套。
+fn aligned_override<'a>(
+    overrides: &'a std::collections::HashMap<String, ModelMetadata>,
+    name: &str,
+) -> Option<&'a ModelMetadata> {
+    if let Some(m) = overrides.get(name) {
+        return Some(m);
+    }
+    overrides
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, m)| m)
 }
 
 /// 添加模型定价
@@ -417,6 +530,10 @@ pub async fn handle_model_meta_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pricing::RatioConfig;
+    use crate::storage::FileStore;
+    use std::sync::Arc;
+    use tempfile::TempDir;
 
     fn req_with_messages(msgs: Value) -> CostEstimateRequest {
         CostEstimateRequest {
@@ -496,5 +613,212 @@ mod tests {
             group: "default".to_string(),
         };
         assert!(resolve_estimate_tokens(&req).is_err());
+    }
+
+    // ── 公开定价目录 GET /api/pricing/public ─────────────────────────
+
+    fn public_pricing_store() -> PricingStore {
+        PricingStore::new(Arc::new(FileStore::new(
+            TempDir::new().unwrap().path().to_path_buf(),
+        )))
+    }
+
+    fn public_metadata_registry() -> ModelMetadataRegistry {
+        ModelMetadataRegistry::new(Arc::new(FileStore::new(
+            TempDir::new().unwrap().path().to_path_buf(),
+        )))
+    }
+
+    fn public_meta(
+        owned_by: &str,
+        context_length: Option<u32>,
+        capabilities: &[&str],
+        visibility: Option<&str>,
+    ) -> ModelMetadata {
+        ModelMetadata {
+            owned_by: owned_by.to_string(),
+            context_length,
+            max_output_tokens: None,
+            capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
+            reasoning_levels: Vec::new(),
+            reasoning_default_level: None,
+            reasoning_fixed_level: None,
+            reasoning_source: None,
+            tool_calling_mode: None,
+            visibility: visibility.map(|v| v.to_string()),
+        }
+    }
+
+    #[test]
+    fn public_pricing_filters_hidden_models() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        for m in ["pub-visible", "pub-hidden", "pub-case-hidden", "pub-shown"] {
+            pricing
+                .upsert_price(ModelPrice::new(m, 0.001, 0.002))
+                .unwrap();
+        }
+        // 精确键 hidden → 排除
+        metadata
+            .set_override(
+                "pub-hidden".to_string(),
+                public_meta("acme", None, &[], Some("hidden")),
+            )
+            .unwrap();
+        // 覆盖键与定价条目大小写不同 → 按大小写不敏感对齐后同样排除
+        metadata
+            .set_override(
+                "PUB-Case-Hidden".to_string(),
+                public_meta("acme", None, &[], Some("hidden")),
+            )
+            .unwrap();
+        // shown → 保留
+        metadata
+            .set_override(
+                "pub-shown".to_string(),
+                public_meta("acme", Some(8192), &["chat"], Some("shown")),
+            )
+            .unwrap();
+
+        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        let models = payload["data"]["models"].as_array().unwrap();
+        let names: Vec<&str> = models
+            .iter()
+            .map(|m| m["model_name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"pub-visible"),
+            "无判据模型默认可见: {names:?}"
+        );
+        assert!(
+            names.contains(&"pub-shown"),
+            "shown 模型必须保留: {names:?}"
+        );
+        assert!(
+            !names.contains(&"pub-hidden"),
+            "hidden 模型必须排除: {names:?}"
+        );
+        assert!(
+            !names.contains(&"pub-case-hidden"),
+            "大小写对齐后 hidden 模型必须排除: {names:?}"
+        );
+    }
+
+    #[test]
+    fn public_pricing_structure_and_sorting() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        pricing
+            .upsert_price(ModelPrice::new("z-model", 0.5, 0.6))
+            .unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("a-model", 0.1, 0.2))
+            .unwrap();
+        metadata
+            .set_override(
+                "a-model".to_string(),
+                public_meta("openai", Some(128_000), &["chat"], Some("shown")),
+            )
+            .unwrap();
+
+        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        assert_eq!(payload["success"], json!(true));
+
+        let models = payload["data"]["models"].as_array().unwrap();
+        // 按 model_name 排序（list_prices 已排序，聚合保序）
+        let names: Vec<String> = models
+            .iter()
+            .map(|m| m["model_name"].as_str().unwrap().to_string())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "models 必须按 model_name 升序");
+
+        let a = models
+            .iter()
+            .find(|m| m["model_name"] == json!("a-model"))
+            .unwrap();
+        assert_eq!(a["input_price"], json!(0.1));
+        assert_eq!(a["output_price"], json!(0.2));
+        assert_eq!(a["cache_price"], Value::Null);
+        assert_eq!(a["price_type"], json!("token"));
+        // 覆盖项字段原样带出
+        assert_eq!(a["owned_by"], json!("openai"));
+        assert_eq!(a["capabilities"], json!(["chat"]));
+        assert_eq!(a["context_length"], json!(128_000));
+
+        let z = models
+            .iter()
+            .find(|m| m["model_name"] == json!("z-model"))
+            .unwrap();
+        // 无覆盖 → 元信息字段为 null
+        assert_eq!(z["owned_by"], Value::Null);
+        assert_eq!(z["capabilities"], Value::Null);
+        assert_eq!(z["context_length"], Value::Null);
+
+        // 顶层结构：currencies / group_ratio 齐备
+        assert!(payload["data"]["currencies"].is_object());
+        assert!(payload["data"]["group_ratio"].is_object());
+    }
+
+    #[test]
+    fn public_pricing_currencies_usd_base() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+        exchange.set_rate(Currency::Usd, Currency::Cny, 7.2);
+
+        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        let currencies = payload["data"]["currencies"].as_object().unwrap();
+        assert_eq!(currencies.get("USD"), Some(&json!(1.0)));
+        assert_eq!(currencies.get("CNY"), Some(&json!(7.2)));
+        // 未配置的币种给 0
+        assert_eq!(currencies.get("EUR"), Some(&json!(0.0)));
+        // 受支持币种全集都在
+        for cur in SUPPORTED_CURRENCIES {
+            assert!(
+                currencies.contains_key(cur.code()),
+                "currencies 缺少币种 {}",
+                cur.code()
+            );
+        }
+    }
+
+    #[test]
+    fn public_pricing_currencies_reverse_rate_fallback() {
+        let exchange = ExchangeRateService::new();
+        // 只存反向汇率：1 CNY = 0.14 USD ⇒ 1 USD = 1/0.14 CNY
+        exchange.set_rate(Currency::Cny, Currency::Usd, 0.14);
+        let payload = build_public_pricing(
+            &public_pricing_store(),
+            &public_metadata_registry(),
+            &exchange,
+        );
+        let currencies = payload["data"]["currencies"].as_object().unwrap();
+        let cny = currencies["CNY"].as_f64().unwrap();
+        assert!(
+            (cny - 1.0 / 0.14).abs() < 1e-9,
+            "反向汇率应取倒数，实得 {cny}"
+        );
+    }
+
+    #[test]
+    fn public_pricing_group_ratio() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+        let mut ratios = RatioConfig::default();
+        ratios.group_ratio.insert("vip".to_string(), 0.5);
+        ratios.group_ratio.insert("default".to_string(), 1.0);
+        pricing.update_ratios(ratios).unwrap();
+
+        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        let group_ratio = payload["data"]["group_ratio"].as_object().unwrap();
+        assert_eq!(group_ratio.get("vip"), Some(&json!(0.5)));
+        assert_eq!(group_ratio.get("default"), Some(&json!(1.0)));
     }
 }
