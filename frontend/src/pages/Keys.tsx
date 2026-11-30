@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
 import {
   Columns3,
   Eye, EyeOff, MoreHorizontal, Search, Pencil, Power, PowerOff,
@@ -35,7 +34,7 @@ import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
 import DocsApiBrowser from '../components/docs-api-browser';
 import ModelPricingPage from '../components/ModelPricingPage';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, Tabs } from '../components/ui';
+import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Keys.css';
@@ -178,24 +177,15 @@ function modelBadgeColor(name: string): string {
   return `hsl(${hue} 65% 45%)`;
 }
 
-export default function Keys(): JSX.Element {
-  // Tab 走 URL 参数（?tab=docs），与渠道页/模型管理页的合并 Tab 同构：
-  // 刷新/书签直达、文档 Tab 的链接可分享（/keys?tab=docs、/keys?tab=api）
-  const [params, setParams] = useSearchParams();
-  const tabParam = params.get('tab');
-  const tab: KeysTab =
-    tabParam === 'docs' ? 'docs'
-      : tabParam === 'api' ? 'api'
-        : tabParam === 'pricing' ? 'pricing'
-          : 'keys';
-  const changeTab = (next: KeysTab): void => {
-    if (next === tab) return;
-    const nextParams = new URLSearchParams(params);
-    if (next === 'keys') nextParams.delete('tab');
-    else nextParams.set('tab', next);
-    setParams(nextParams, { replace: true });
-  };
-
+/**
+ * 密钥管理面板 —— 令牌列表 + 创建/编辑/轮换等全部交互。
+ *
+ * 原属 Keys 页内联内容，迁 TabPageShell 时抽为自带 hook 的子组件：
+ * shell 的 `panels` 是 ReactNode 映射（非 loader），只有把状态与数据拉取
+ * 收在本组件内，才能保持「首次访问才挂载」的懒加载语义，且切走/切回
+ * 不丢筛选状态（保活挂载）。
+ */
+function KeysPanel(): JSX.Element {
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -903,32 +893,9 @@ export default function Keys(): JSX.Element {
 
   return (
     <div>
-      <PageHeader
-        title={t('API 密钥')}
-        subtitle={t('创建与管理 API 密钥，以及接入文档（网关地址、协议端点与可用模型）')}
-      />
+      {error && <div className="error-message">{error}</div>}
 
-      {/* 密钥 / 接入文档双 Tab（文档 2026-11-07 自独立页并入，07 E.3）：
-          密钥与文档是同一件事的两半——拿 key → 怎么填，合并后少一个顶级菜单。
-          文档 Tab 对所有登录用户可见（本页走 ProtectedLayout）；面板内部
-          按角色分层（普通用户 Base URL 用站点 origin，管理员额外看监听口径）。 */}
-      <Tabs<KeysTab>
-        className="keys-tabs"
-        ariaLabel={t('API 密钥')}
-        items={[
-          { key: 'keys', label: t('密钥管理') },
-          { key: 'docs', label: t('接入文档') },
-          { key: 'api', label: t('完整接入文档') },
-          { key: 'pricing', label: t('模型价格') },
-        ]}
-        active={tab}
-        onChange={changeTab}
-      />
-
-      <div hidden={tab !== 'keys'}>
-        {error && <div className="error-message">{error}</div>}
-
-        <Card
+      <Card
         title={`${viewAll ? t('全部令牌') : t('我的令牌')} (${tokens.length})`}
         actions={
           <div className="keys-toolbar">
@@ -1305,29 +1272,6 @@ export default function Keys(): JSX.Element {
           </>
         )}
       </Card>
-      </div>
-
-      {/* 接入文档 Tab：角色分层见 KeysDocsPanel 头注（全员可见 Base URL/协议/
-          模型清单；网关监听口径仅管理员）。这 4 张卡是「快速参考」，完整正文
-          在下一个 Tab，两者并存、互不替代。 */}
-      <div hidden={tab !== 'docs'}>
-        <KeysDocsPanel />
-      </div>
-
-      {/* 完整接入文档 Tab：正文见 lib/docs-api-content.ts（7 章正文 + 接口地址表），
-          浏览器交互（目录 / 搜索高亮 / 上一章下一章 / 一键复制）见
-          components/docs-api-browser.tsx。Base URL 由组件按角色自行解析。 */}
-      <div hidden={tab !== 'api'}>
-        <DocsApiBrowser />
-      </div>
-
-      {/* 模型价格 Tab（2026-11-27 新增）：用户侧的模型单价一览，单位「元 / 百万 Token」，
-          含官方价对照与折扣（官方价由管理员填，未填显示「未登记」）。
-          前端组件 ModelPricingPage；数据依赖 GET /api/user/models，未上线时回落
-          已上线的 /api/models/available。 */}
-      <div hidden={tab !== 'pricing'}>
-        <ModelPricingPage />
-      </div>
 
       {/* 行操作菜单（fixed 挂在 body 层级，逃出 Card/table 的 overflow 裁剪） */}
       {rowMenuId !== null && (() => {
@@ -1554,6 +1498,45 @@ export default function Keys(): JSX.Element {
           </form>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * API 密钥 —— 单页四 Tab（密钥管理 / 接入文档 / 完整接入文档 / 模型价格）。
+ *
+ * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
+ * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
+ * 切回不重新拉数据、不丢筛选状态）。密钥管理面板（含列表、弹窗、
+ * 行菜单）整体抽为自带 hook 的 `KeysPanel`，保证懒加载与状态保留语义。
+ */
+export default function Keys(): JSX.Element {
+  const { t } = useTranslation();
+
+  return (
+    <div>
+      <PageHeader
+        title={t('API 密钥')}
+        subtitle={t('创建与管理 API 密钥，以及接入文档（网关地址、协议端点与可用模型）')}
+      />
+
+      <TabPageShell<KeysTab>
+        ariaLabel={t('API 密钥')}
+        tabsClassName="keys-tabs"
+        defaultKey="keys"
+        items={[
+          { key: 'keys', label: t('密钥管理') },
+          { key: 'docs', label: t('接入文档') },
+          { key: 'api', label: t('完整接入文档') },
+          { key: 'pricing', label: t('模型价格') },
+        ]}
+        panels={{
+          keys: <KeysPanel />,
+          docs: <KeysDocsPanel />,
+          api: <DocsApiBrowser />,
+          pricing: <ModelPricingPage />,
+        }}
+      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -56,7 +57,6 @@ interface RedemptionItem {
 }
 
 export default function Redemptions({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
-  const [items, setItems] = useState<RedemptionItem[]>([]);
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
@@ -96,7 +96,6 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
     lockedKeys: new Set(RED_COL_DEFS.filter((d) => d.locked).map((d) => d.key)),
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const addToast = useToast();
   const { t } = useTranslation();
@@ -112,24 +111,29 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
     setShowGen(true);
   };
 
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, size]);
-
-  const load = async () => {
-    setLoading(true);
-    setError('');
-    try {
+  // 兑换码列表（useQuery；page/size 进 queryKey，翻页/改档自动重取）
+  const listQuery = useQuery({
+    queryKey: ['redemptions', 'list', page, size],
+    queryFn: async (): Promise<{ items: RedemptionItem[]; total: number }> => {
       const res = await api.listRedemptions({ page: String(page), size: String(size) });
-      setItems(Array.isArray(res?.data) ? (res.data as unknown as RedemptionItem[]) : []);
-      setTotal(res?.total || 0);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+      return {
+        items: Array.isArray(res?.data) ? (res.data as unknown as RedemptionItem[]) : [],
+        total: res?.total || 0,
+      };
+    },
+  });
+  const items = listQuery.data?.items ?? [];
+  // total 由查询回带，同步进分页 hook（totalPages 依赖它做越界钳位）
+  useEffect(() => {
+    if (listQuery.data) setTotal(listQuery.data.total);
+  }, [listQuery.data, setTotal]);
+  const loading = listQuery.isPending;
+  // 读取失败：写入页面级 error（与原 load 失败口径一致）
+  useEffect(() => {
+    if (listQuery.isError) {
+      setError(listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error));
     }
-  };
+  }, [listQuery.isError, listQuery.error]);
 
   const handleGenerate = async () => {
     if (!Number.isInteger(genForm.count) || genForm.count < 1) {
@@ -152,7 +156,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       const generatedCount = Array.isArray(generated) ? generated.length : 0;
       addToast(`${t('成功生成')} ${generatedCount} ${t('个兑换码')}`);
       setShowGen(false);
-      void load();
+      void listQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -170,7 +174,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
         try {
           await api.deleteRedemption(id);
           addToast(t('删除成功'));
-          void load();
+          void listQuery.refetch();
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
         }

@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { Columns3, X } from 'lucide-react';
 import { api } from '../api';
 import Badge from '../components/ui/Badge';
@@ -61,6 +62,9 @@ const CK_REC_COL_DEFS: TableColumnDef[] = [
 
 /** 默认收起的扩展列（AIGX 契约有、A2A 视图没有） */
 const EXTRA_COLUMNS = new Set(['kind', 'error']);
+
+/** 查询未就绪时的稳定空数组（避免每次渲染新建数组、扰动依赖它的 useMemo） */
+const EMPTY_RECORDS: CheckinRecord[] = [];
 
 /** 时间档（A2A `RANGES`：全部 / 今天 / 7 天 / 30 天 / 本月） */
 const RANGES = [
@@ -148,8 +152,6 @@ export default function CheckinRecordsView({
   onOpenBenefits?: () => void;
 }): JSX.Element {
   const { t } = useTranslation();
-  const [records, setRecords] = useState<CheckinRecord[]>([]);
-  const [loading, setLoading] = useState(false);
   const [range, setRange] = useState<RangeValue>('all');
   const [provider, setProvider] = useState('');
   const [kind, setKind] = useState('');
@@ -202,18 +204,26 @@ export default function CheckinRecordsView({
   const queryStart = explicitStart ?? rangeStart(range);
 
   /**
-   * 请求序号：快速翻页 / 改筛选时旧响应晚到不得覆盖新数据。
+   * 签到记录（useQuery）。筛选/分页进 queryKey，变化自动重取。
    *
-   * `load` 由 `page/size/筛选` 重新创建（useCallback 依赖），每个请求拿自己的
-   * 序号；响应回来只认「仍是最后一个」的那次，否则丢弃。旧实现三条 `setState`
-   * 无条件执行 —— 先发的慢请求会把后发的快请求结果覆盖掉，页面停在上一页的数据
-   * 却显示新页码（翻页越快的网络越容易看到）。
+   * 原手写 `load` 用 `loadSeq` 序号防「快速翻页时旧响应覆盖新数据」；
+   * TanStack Query 原生保证「同一 queryKey 只认最新一次结果」，旧 key 的
+   * 迟到响应不会覆盖新 key 的数据，故该守卫可移除。读取失败由空态承担
+   * （错误文案不覆盖整张表），与原口径一致。
    */
-  const loadSeq = useRef(0);
-  const load = useCallback(async (): Promise<void> => {
-    const seq = ++loadSeq.current;
-    setLoading(true);
-    try {
+  const recordsQuery = useQuery({
+    queryKey: [
+      'checkin-records',
+      provider,
+      outcome,
+      kind,
+      queryStart,
+      explicitEnd,
+      keywordApplied,
+      page,
+      size,
+    ],
+    queryFn: async (): Promise<{ records: CheckinRecord[]; total: number }> => {
       const res = await api.getCheckinRecords({
         provider: provider || undefined,
         outcome: outcome || undefined,
@@ -224,22 +234,15 @@ export default function CheckinRecordsView({
         offset: (page - 1) * size,
         limit: size,
       });
-      if (seq !== loadSeq.current) return;
-      setRecords(res?.records ?? []);
-      setTotal(res?.total ?? 0);
-    } catch {
-      if (seq !== loadSeq.current) return;
-      // 读取失败由空态承担（错误文案不覆盖整张表）
-      setRecords([]);
-      setTotal(0);
-    } finally {
-      if (seq === loadSeq.current) setLoading(false);
-    }
-  }, [provider, outcome, kind, queryStart, explicitEnd, keywordApplied, page, size, setTotal]);
-
+      return { records: res?.records ?? [], total: res?.total ?? 0 };
+    },
+  });
+  const records = recordsQuery.data?.records ?? EMPTY_RECORDS;
+  // total 由查询回带，同步进分页 hook（totalPages 依赖它做越界钳位）
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (recordsQuery.data) setTotal(recordsQuery.data.total);
+  }, [recordsQuery.data, setTotal]);
+  const loading = recordsQuery.isPending || recordsQuery.isFetching;
 
   /** 提供商选项：快照的可签清单 + 记录里出现过的家（历史账号 / 已移除插件） */
   const providerOptions = useMemo(() => {
@@ -279,13 +282,13 @@ export default function CheckinRecordsView({
             : { all: true },
         );
         // 删除后：回第 1 页并重新拉取（总数以服务端为准，不在本地做减法）。
-        // 只有已经停在第 1 页时才需要显式 `load()`；否则 `setPage(1)` 会让
-        // useEffect 重新创建 load 并拉一次 —— 两者同时做等于旧页码一次 + 新页码
-        // 一次共两次请求，且先发那次的 `offset` 用的是闭包里的旧 page。
+        // 只有已经停在第 1 页时才需要显式 refetch；否则 `setPage(1)` 会改
+        // queryKey 触发 useQuery 自动重取 —— 两者同时做等于旧页码一次 + 新页码
+        // 一次共两次请求。
         if (page !== 1) {
           setPage(1);
         } else {
-          await load();
+          await recordsQuery.refetch();
         }
       },
     });
@@ -411,7 +414,7 @@ export default function CheckinRecordsView({
               }
             }}
           />
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void recordsQuery.refetch()}>
             {t('刷新')}
           </button>
           <button type="button" className="btn btn-danger btn-sm" onClick={clearRecords}>

@@ -26,7 +26,7 @@ import {
 import { api } from '../api';
 
 import { useToast } from '../components/Toast';
-import { Button, Loading, EmptyState, Switch, Tabs, Combobox, Tooltip } from '../components/ui';
+import { Button, Loading, EmptyState, Switch, TabPageShell, Combobox, Tooltip } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
@@ -621,8 +621,6 @@ export default function ModelManage(): JSX.Element {
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [pendingRow, setPendingRow] = useState<string | null>(null);
-
-  const [tab, setTab] = useState<MainTab>('catalog');
 
   // ── 统一模型详情抽屉（对齐 A2A 3.6.1 models-drawer）──────────────
   // 行级（provider × model）详情面：映射与等级 / 能力与规格 / 计价与来源。
@@ -1477,16 +1475,6 @@ export default function ModelManage(): JSX.Element {
     }
   }, [searchParams]);
 
-  // 旧 /pricing 重定向到 ?tab=ratio：按 URL 参数切 Tab（只认已注册的 Tab，
-  // 避免手改 URL 把 tab 置成非法值导致整页空白）。?tab=meta 已并入目录
-  // （由 App 重定向到 ?tab=catalog），这里忽略未知值回落到当前 tab。
-  useEffect(() => {
-    const want = searchParams.get('tab');
-    if (want && (['catalog', 'ratio'] as string[]).includes(want)) {
-      setTab(want as MainTab);
-    }
-  }, [searchParams]);
-
   /**
    * 表头全选：作用域是**当前筛选出的全部行（跨分页）**，与 Agent2API allPickNode 一致
    * （见 renderHeadCell 里那颗勾选框的 title）。聚合视图下 filtered 已经是分组展开前的全集。
@@ -2164,19 +2152,15 @@ export default function ModelManage(): JSX.Element {
 
       {error && <div className="error-message">{error}</div>}
 
-      <Tabs
+      <TabPageShell<MainTab>
+        defaultKey="catalog"
+        ariaLabel={t('模型管理')}
         items={[
           { key: 'catalog', label: t('模型目录') },
           { key: 'ratio', label: t('定价倍率') },
         ]}
-        active={tab}
-        onChange={(k) => setTab(k as MainTab)}
-        ariaLabel={t('模型管理')}
-      />
-
-      {tab === 'ratio' ? (
-        <RatioPanel />
-      ) : (
+        panels={{
+          catalog: (
         <div className="mm-layout">
           {/* 左栏：分组导航（对齐 Agent2API prov-rail） */}
           <nav className="mm-rail" aria-label={t('提供商分组')}>
@@ -2688,7 +2672,10 @@ export default function ModelManage(): JSX.Element {
             )}
           </div>
         </div>
-      )}
+          ),
+          ratio: <RatioPanel />,
+        }}
+      />
 
       {/* ── 覆盖管理弹窗（原「元信息覆盖」Tab 的列表/新增/删除入口，Tab 已并入目录） ── */}
       {overridesModal && (

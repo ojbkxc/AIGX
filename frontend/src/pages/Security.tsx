@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import SystemMonitorPanel from '../components/SystemMonitorPanel';
 import { Button, Card, EmptyState, Select, SkeletonTable } from '../components/ui';
@@ -86,8 +87,6 @@ const TIME_RANGES: TimeRangeOption[] = [
 export default function Security(): JSX.Element {
   const { t } = useTranslation();
 
-  const [overview, setOverview] = useState<SecurityOverview | null>(null);
-  const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, SEC_COL_DEFS));
   const [colPanelOpen, setColPanelOpen] = useState(false);
   const colPanelRef = useRef<HTMLDivElement | null>(null);
@@ -121,7 +120,6 @@ export default function Security(): JSX.Element {
     lockedKeys: new Set(SEC_COL_DEFS.filter((d) => d.locked).map((d) => d.key)),
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   // 筛选条件
@@ -137,32 +135,20 @@ export default function Security(): JSX.Element {
     resetDeps: [timeRange, eventType],
   });
 
-  // 概览加载（独立于事件列表，避免分页触发概览重复请求）
-  useEffect(() => {
-    void loadOverview();
-  }, []);
-
-  // 事件列表：分页/每页条数/筛选条件变化自动加载
-  useEffect(() => {
-    void loadEvents();
-    // loadEvents 随分页/筛选参数变化，禁用 exhaustive-deps 以保留显式触发语义
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, size, timeRange, eventType]);
-
-  const loadOverview = async () => {
-    try {
+  // 安全概览（独立查询，不随分页/筛选重取）
+  const overviewQuery = useQuery({
+    queryKey: ['security', 'overview'],
+    queryFn: async (): Promise<SecurityOverview | null> => {
       const res = await api.getSecurityOverview();
-      setOverview((res?.data ?? null) as unknown as SecurityOverview | null);
-    } catch (err) {
-      // 概览加载失败不阻塞事件列表
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
+      return (res?.data ?? null) as unknown as SecurityOverview | null;
+    },
+  });
+  const overview = overviewQuery.data ?? null;
 
-  const loadEvents = async () => {
-    setLoading(true);
-    setError('');
-    try {
+  // 安全事件列表（page/size/筛选进 queryKey，翻页/改档/筛选变化自动重取）
+  const eventsQuery = useQuery({
+    queryKey: ['security', 'events', page, size, timeRange, eventType],
+    queryFn: async (): Promise<{ events: SecurityEvent[]; total: number }> => {
       const params: Record<string, string | number> = { page, size };
       if (timeRange) params.range = timeRange;
       if (eventType) params.type = eventType;
@@ -172,20 +158,35 @@ export default function Security(): JSX.Element {
       const payload = res?.data as unknown as
         | { events?: SecurityEvent[]; total?: number }
         | undefined;
-      setEvents(Array.isArray(payload?.events) ? payload.events : []);
-      setTotal(payload?.total ?? 0);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+      return {
+        events: Array.isArray(payload?.events) ? payload.events : [],
+        total: payload?.total ?? 0,
+      };
+    },
+  });
+  const events = eventsQuery.data?.events ?? [];
+  // total 由查询回带，同步进分页 hook（totalPages 依赖它做越界钳位）
+  useEffect(() => {
+    if (eventsQuery.data) setTotal(eventsQuery.data.total);
+  }, [eventsQuery.data, setTotal]);
+  const loading = eventsQuery.isPending;
+  // 读取失败：写入页面级 error（与原 load 失败口径一致；概览失败不阻塞事件列表）
+  useEffect(() => {
+    if (eventsQuery.isError) {
+      setError(eventsQuery.error instanceof Error ? eventsQuery.error.message : String(eventsQuery.error));
     }
-  };
+  }, [eventsQuery.isError, eventsQuery.error]);
+  useEffect(() => {
+    if (overviewQuery.isError) {
+      setError(overviewQuery.error instanceof Error ? overviewQuery.error.message : String(overviewQuery.error));
+    }
+  }, [overviewQuery.isError, overviewQuery.error]);
 
-  // 查询按钮：筛选条件变化时显式触发
+  // 查询按钮：筛选条件变化时显式触发（page 非 1 时先回第 1 页）
   const handleSearch = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     if (page === 1) {
-      void loadEvents();
+      void eventsQuery.refetch();
     } else {
       setPage(1);
     }

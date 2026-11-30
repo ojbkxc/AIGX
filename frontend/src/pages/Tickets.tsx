@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -75,8 +76,6 @@ export default function Tickets(): JSX.Element {
   const addToast = useToast();
   const admin = isAdmin();
 
-  const [tickets, setTickets] = useState<TicketItem[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   // 列表态 / 详情态
@@ -142,10 +141,11 @@ export default function Tickets(): JSX.Element {
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
 
-  const loadList = async () => {
-    setLoading(true);
-    setError('');
-    try {
+  // 工单列表（useQuery；admin/分页/筛选进 queryKey，变化自动重取。
+  // 关键词 query 是客户端过滤，不进 key（与原 loadList 口径一致）。
+  const listQuery = useQuery({
+    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter],
+    queryFn: async (): Promise<{ tickets: TicketItem[]; total: number }> => {
       if (admin) {
         const params: Record<string, string | number> = { page, page_size: size };
         if (statusFilter !== '') params.status = Number(statusFilter);
@@ -153,25 +153,29 @@ export default function Tickets(): JSX.Element {
         const res = await api.adminListTickets(params);
         const data = res?.data;
         const list = Array.isArray(data) ? (data as unknown as TicketItem[]) : [];
-        setTickets(list);
-        setTotal((res as unknown as { total?: number })?.total ?? list.length);
-      } else {
-        const res = await api.listTickets();
-        const data = res?.data;
-        setTickets(Array.isArray(data) ? (data as unknown as TicketItem[]) : []);
-        setTotal(Array.isArray(data) ? data.length : 0);
+        return {
+          tickets: list,
+          total: (res as unknown as { total?: number })?.total ?? list.length,
+        };
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
+      const res = await api.listTickets();
+      const data = res?.data;
+      const list = Array.isArray(data) ? (data as unknown as TicketItem[]) : [];
+      return { tickets: list, total: Array.isArray(data) ? data.length : 0 };
+    },
+  });
+  const tickets = listQuery.data?.tickets ?? [];
+  // total 由查询回带，同步进分页 hook（totalPages 依赖它做越界钳位）
   useEffect(() => {
-    void loadList();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [admin, page, size, statusFilter, replyFilter]);
+    if (listQuery.data) setTotal(listQuery.data.total);
+  }, [listQuery.data, setTotal]);
+  const loading = listQuery.isPending;
+  // 读取失败：写入页面级 error（与原 loadList 失败口径一致）
+  useEffect(() => {
+    if (listQuery.isError) {
+      setError(listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error));
+    }
+  }, [listQuery.isError, listQuery.error]);
 
   const openDetail = async (id: string) => {
     setError('');
@@ -218,7 +222,7 @@ export default function Tickets(): JSX.Element {
       addToast(t('工单已提交'));
       setShowCreate(false);
       setCreateForm({ subject: '', level: 1, message: '' });
-      await loadList();
+      await listQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
