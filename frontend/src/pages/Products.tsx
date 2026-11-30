@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TabPageShell, Tabs } from '../components/ui';
+import { TabPageShell } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import Plans from './Plans';
 import Redemptions from './Redemptions';
-import Epay from './Epay';
 import Groups from './Groups';
 import './Products.css';
 
@@ -17,8 +16,9 @@ import './Products.css';
  * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
  * 切回不重新拉数据、不丢筛选状态）。
  *
- * 「计费设置」Tab 迁自「系统设置 → 计费」：易支付 + 用户分组（子标签）+
- * 按次计费（billing_flat_quota）+ 价格同步，面板组件直接复用，逻辑不重复。
+ * 「计费设置」Tab 迁自「系统设置 → 计费」：用户分组 + 按次计费（billing_flat_quota）+
+ * 价格同步，面板组件直接复用，逻辑不重复。易支付已收敛回「系统设置 ▸ 易支付」Tab，
+ * 不再在本页挂载。
  */
 type ProductTab = 'plans' | 'redemptions' | 'billing';
 
@@ -28,29 +28,10 @@ interface PriceSyncConfig {
   interval_secs?: number | null;
 }
 
-/** 「计费设置」Tab：易支付 / 用户分组 / 按次计费 / 价格同步。 */
+/** 「计费设置」Tab：用户分组 + 按次计费 + 价格同步（易支付已收敛回「系统设置 ▸ 易支付」）。 */
 function BillingSettings(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
-
-  /**
-   * 子标签也走深链：`/groups` 这类旧入口会落到 `?tab=billing&sub=groups`。
-   * 只认这两个值，非法值回落 `epay`。
-   */
-  const [sub, setSub] = useState<'epay' | 'groups'>(
-    new URLSearchParams(window.location.search).get('sub') === 'groups'
-      ? 'groups'
-      : 'epay',
-  );
-
-  /** 子标签切换同步写回 query，让 \/groups\ 这类深链能被复制/刷新保持。 */
-  const changeSub = (next: 'epay' | 'groups'): void => {
-    setSub(next);
-    const nextParams = new URLSearchParams(window.location.search);
-    if (next === 'epay') nextParams.delete('sub');
-    else nextParams.set('sub', next);
-    window.history.replaceState({}, '', '?' + nextParams.toString());
-  };
 
   // 按次计费（billing_flat_quota，走通用 limits 端点；只取/存这一个字段）
   const [flatQuota, setFlatQuota] = useState('');
@@ -145,19 +126,8 @@ function BillingSettings(): JSX.Element {
 
   return (
     <div>
-      <Tabs<'epay' | 'groups'>
-        ariaLabel={t('计费设置分区')}
-        items={[
-          { key: 'epay', label: t('易支付配置') },
-          { key: 'groups', label: t('用户分组') },
-        ]}
-        active={sub}
-        onChange={changeSub}
-      />
-      <div style={{ marginTop: 16 }}>
-        {sub === 'epay' && <Epay />}
-        {sub === 'groups' && <Groups />}
-      </div>
+      {/* 用户分组（旧 /groups 深链经 App.tsx 重定向落到本 Tab） */}
+      <Groups />
 
       <div className="card" style={{ marginTop: 16 }}>
         <div className="card-header">

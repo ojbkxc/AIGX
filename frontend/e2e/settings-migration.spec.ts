@@ -1,67 +1,57 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
 /**
- * 顶级页迁移冒烟（v1.0.93 设置菜单迁移）。
+ * 顶级页迁移冒烟（v1.0.93 设置菜单迁移 → 本轮「5 菜单融入系统设置」反转）。
  *
- * 迁移口径（docs/ROUTING-MENU-PARITY.md §9）：
- * - 通知：从「系统设置」迁出为顶级页 /notify（侧栏「通知」菜单项）
- * - 其余迁出目标（/limit、/products 计费设置 Tab、仪表盘报表设置 Tab、
- *   /chat 聊天设置、/agent 助手设置抽屉）由源码迁移完成后在此追加冒烟。
+ * 迁移口径（docs/ROUTING-MENU-PARITY.md §9 的反转终态）：
+ * - 通知：由顶级页 /notify 收敛回系统设置——/notify 旧路由 Navigate 到
+ *   /settings?tab=notifications，侧栏不再有独立「通知」项，设置「通知」
+ *   分类实挂 Notify 面板。
  *
- * 本文件只做「入口接线」级断言：侧栏项存在、直达 URL 渲染出对应面板骨架。
- * 面板内部功能交互由各自既有 spec 覆盖（Notify 面板原在设置页时已有覆盖路径，
- * 迁移只换挂载点不换实现，此处不重复断言表单细节）。
+ * 本文件只做「入口接线」级断言：旧路由重定向、侧栏项增减、面板挂载点。
+ * 面板内部功能交互由 Notify 面板自身既有覆盖路径负责，此处不重复断言表单细节。
  */
 
-test.describe('设置迁移 · 顶级页冒烟', () => {
+test.describe('设置迁移 · 通知融入系统设置', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('通知已独立成顶级页：侧栏有「通知」项，/notify 渲染通知配置', async ({ page, pageErrors }) => {
+  test('通知已融入系统设置：/notify 旧路由重定向到设置通知 Tab，侧栏无独立「通知」项', async ({ page, pageErrors }) => {
     await page.goto('/');
     await expect(page.locator('.main-content')).toBeVisible();
 
-    // 侧栏出现「通知」菜单项（adminOnly）；mobile 侧栏收在抽屉里，默认不可见，故仅桌面断言。
-    // 平铺菜单：不再有「展开管理组」前置。
-    if (test.info().project.name !== 'mobile') {
-      await expect(page.getByRole('link', { name: '通知', exact: true })).toBeVisible();
-    }
+    // 侧栏不再有独立「通知」菜单项（通知收进系统设置；adminOnly）。
+    // 该项已从侧栏菜单移除，桌面/移动端都不渲染（mobile 侧栏收在抽屉里，
+    // 不可见即未渲染），故直接断言计数为 0。
+    await expect(page.getByRole('link', { name: '通知', exact: true })).toHaveCount(0);
 
-    // 直达顶级页：渲染通知配置骨架（总开关 + Telegram 卡）
+    // 旧顶级路由 /notify：Navigate 到设置页通知 Tab，渲染通知配置骨架（总开关 + Telegram 卡）
     await page.goto('/notify');
+    await expect(page).toHaveURL(/\/settings\?tab=notifications/);
+    await expect(page.locator('.settings-layout')).toBeVisible();
     await expect(page.locator('.notify-shell')).toBeVisible();
     await expect(page.locator('.notify-shell h2', { hasText: '通知配置' })).toBeVisible();
     await expect(page.locator('.notify-shell')).toContainText('启用通知');
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('旧 /settings?tab=notify 不再是通知入口（旧键失效回退通用，通知分类只是跳板）', async ({ page, pageErrors }) => {
-    // A2A v3.5.1 把 notifications 恢复成合法设置分类，但**键名是 notifications**，
-    // 旧书签用的 notify 不在 VALID_SETTINGS_TABS（Settings.tsx:158）里 →
-    // 手改 URL 不会把设置页置空，也不该落到通知面，而是回退「通用」。
+  test('旧书签 /settings?tab=notify 回退通用；通知分类实挂 Notify 面板（不再只是跳板）', async ({ page, pageErrors }) => {
+    // 通知的合法 tab 键是 notifications，旧书签用的 notify 不在 VALID_SETTINGS_TABS
+    // （Settings.tsx）里 → 手改 URL 不会把设置页置空，URL 与界面状态对齐回退「通用」。
     await page.goto('/settings?tab=notify');
     await expect(page.locator('.settings-layout')).toBeVisible();
     await expect(page.locator('.settings-nav-item.active')).toHaveText('通用');
     await expect(page.locator('.settings-pane')).toContainText('使用限额');
 
-    // 「通知」分类确实回来了（12 分类之一），但它只是跳板：不承载通知表单，
-    // 真实配置面在顶级 /notify（.notify-shell 只在那边挂载）。
+    // 通知分类实挂通知表单（反转旧口径的「只是跳板」）：点「通知」导航项，
+    // 通知面板直接渲染在设置右栏，不再是占位卡 + 跳板按钮。
     const notifyItem = page.locator('.settings-nav-item', { hasText: '通知' });
     await expect(notifyItem).toHaveCount(1);
     await notifyItem.click();
     await expect(page.locator('.settings-nav-item.active')).toHaveText('通知');
-    const pane = page.locator('.settings-pane');
-    await expect(pane.locator('h2')).toHaveText('通知');
-    // 通知表单本体（总开关）不在设置页内
-    await expect(pane).not.toContainText('启用通知');
-    await expect(page.locator('.notify-shell')).toHaveCount(0);
-
-    // 跳板入口可达：点「前往通知设置」落到顶级 /notify
-    await pane.getByRole('button', { name: '前往通知设置' }).click();
-    await expect(page).toHaveURL(/\/notify$/);
     await expect(page.locator('.notify-shell')).toBeVisible();
-    await expect(page.locator('.notify-shell h2', { hasText: '通知配置' })).toBeVisible();
+    await expect(page.locator('.notify-shell')).toContainText('启用通知');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

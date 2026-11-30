@@ -24,10 +24,9 @@
  */
 
 import {
-  LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package,
-  Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, Globe, UserRound,
-  Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock, Bell, Gauge,
-  CreditCard, LogIn,
+  LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
+  Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
+  Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -61,6 +60,7 @@ export interface SidebarLayout {
 export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 通用
   { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true },
+  { key: '/pricing', labelKey: '模型价格', icon: Tag },
   { key: '/chat', labelKey: '聊天', icon: MessageSquare },
   { key: '/prompts', labelKey: '提示词库', icon: BookOpen },
   { key: '/keys', labelKey: 'API 密钥', icon: KeyRound },
@@ -72,17 +72,14 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 管理 · 平台配置
   { key: '/plugins', labelKey: '插件管理', icon: Puzzle, adminOnly: true },
   { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true },
-  { key: '/proxy-pool', labelKey: '网络代理', icon: Globe, adminOnly: true },
-  { key: '/oauth', labelKey: 'OAuth 登录', icon: LogIn, adminOnly: true },
-  { key: '/epay', labelKey: '易支付', icon: CreditCard, adminOnly: true },
+  // 网络代理 / OAuth 登录 / 易支付 / 通知 / 限流：已融入「系统设置」页内 Tab，
+  // 不再作为顶级菜单（旧路由在 App.tsx 以 Navigate 兼容）。
   // 管理 · 运营
   { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true },
   { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true },
-  { key: '/notify', labelKey: '通知', icon: Bell, adminOnly: true },
   // 管理 · 系统（系统设置放在系统段首位，避免被埋到最末）
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
   { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true },
-  { key: '/limit', labelKey: '限流', icon: Gauge, adminOnly: true },
   { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true },
   { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true },
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
@@ -259,7 +256,7 @@ function extractLayout(remote: unknown): unknown {
  */
 function defaultGroupsPlaceholder(): unknown[] {
   return [
-    { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/chat', '/prompts', '/keys', '/logs'] },
+    { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/pricing', '/chat', '/prompts', '/keys', '/logs'] },
     { id: 'g-admin', label: '管理', custom: false, hidden: false, items: MENU_KEYS.filter((k) => menuOf(k)?.adminOnly) },
     { id: 'g-personal', label: '个人', custom: false, hidden: false, items: ['/wallet', '/tickets', '/profile'] },
   ];

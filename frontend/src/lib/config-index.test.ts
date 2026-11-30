@@ -25,12 +25,12 @@ const enT = (key: string): string => {
 };
 
 describe('config-index — 用户嘴里的词必须能命中', () => {
-  it('「易支付」命中易支付配置，且落地在承载它的 billing Tab', () => {
+  it('「易支付」命中易支付配置，且落地在承载它的设置页易支付 Tab', () => {
     const hits = matchConfigEntries('易支付', zhT, true);
     const epay = hits.find((e) => e.id === 'epay');
     expect(epay, '搜「易支付」必须命中 epay 条目').toBeTruthy();
-    // 不是 /settings —— 设置页里没有易支付（这正是用户「没看见」的由来）
-    expect(epay!.path).toBe('/products?tab=billing');
+    // 易支付已收敛回系统设置（旧路径是 /products?tab=billing）
+    expect(epay!.path).toBe('/settings?tab=epay');
   });
 
   it('用户报的三家 OAuth 都能命中同一条，且指向 OAuth 配置入口', () => {
@@ -38,7 +38,7 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
       const hits = matchConfigEntries(word, zhT, true);
       const oauth = hits.find((e) => e.id === 'oauth');
       expect(oauth, `搜「${word}」必须命中 OAuth 配置`).toBeTruthy();
-      expect(oauth!.path).toBe('/oauth');
+      expect(oauth!.path).toBe('/settings?tab=oauth');
     }
   });
 
@@ -50,11 +50,11 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(en.some((e) => e.id === 'epay')).toBe(true);
   });
 
-  it('按落地位置搜也能命中（用户记得「在套餐里」这类线索）', () => {
+  it('按落地位置搜也能命中（用户记得「在套餐里 / 在设置里」这类线索）', () => {
     const hits = matchConfigEntries('计费设置', zhT, true);
-    const ids = hits.map((e) => e.id);
-    expect(ids).toContain('epay');
-    expect(ids).toContain('user-groups');
+    expect(hits.map((e) => e.id)).toContain('user-groups');
+    const settingHits = matchConfigEntries('系统设置', zhT, true);
+    expect(settingHits.map((e) => e.id)).toContain('epay');
   });
 
   it('空查询返回全部（总览要一屏列全），且不含重复 id', () => {
@@ -95,8 +95,9 @@ describe('config-index — 索引本身的结构约束', () => {
     // 这里只钉我们实际用到的几个，防止改名后路径静默变成「落到默认 Tab」。
     const productsTabs = new Set(['plans', 'redemptions', 'billing']);
     const settingsTabs = new Set([
-      'account', 'notifications', 'general', 'display', 'gateway', 'providers',
-      'timeout', 'security', 'oauth', 'data', 'feedback', 'system', 'update',
+      'account', 'notifications', 'general', 'display', 'gateway', 'proxy-pool',
+      'providers', 'timeout', 'limit', 'security', 'oauth', 'epay', 'data',
+      'feedback', 'system', 'update',
     ]);
     for (const entry of CONFIG_INDEX) {
       const url = new URL(entry.path, 'http://x');

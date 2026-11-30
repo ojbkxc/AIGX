@@ -1,15 +1,16 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
 /**
- * 系统设置 —— 分类导航回归（A2A v3.5.1 十二分类对齐后终态）。
+ * 系统设置 —— 分类导航回归（A2A v3.5.1 十二分类对齐 + 顶级页收敛终态）。
  *
  * 口径（对齐 Agent2API v3.5.1 settings-model 的 CATEGORIES，顺序逐项一致）：
  *   账户 / 通知 / 通用 / 显示 / 网关 / 提供商 / 超时 / 安全 / 数据 /
  *   反馈与需求 / 版本信息 / 更新
  * - 账户、提供商在 AIGX 是**入口占位**（真实面在 /profile 个人中心、/channels 渠道），
  *   但导航分类本身合法存在（A2A 同款分类表）。
- * - 通知、超时本轮由「已迁走」回到设置页分类（A2A 有 notifications / timeout 两档）。
- * - 仍已迁出：AI 助手→/agent 抽屉、聊天→/chat、报表→仪表盘 Tab、限流与缓存→/limit、
+ * - 通知本轮在设置页实挂 Notify 面板；网络代理 / 限流 / 易支付 由顶级页收敛回
+ *   设置页 Tab（/proxy-pool / /limit / /epay 旧路由 Navigate 兼容旧书签）。
+ * - 仍已迁出：AI 助手→/agent 抽屉、聊天→/chat、报表→仪表盘 Tab、
  *   计费→/products 计费设置 Tab。
  * - 已删除：流兼容 / 自动续写（A2A 无对应）。
  */
@@ -17,7 +18,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
 /** 设置左栏分类导航 */
 const nav = (page: import('@playwright/test').Page) => page.locator('.settings-nav');
 
-test.describe('系统设置分类（A2A v3.5.1 十二分类）', () => {
+test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 = 16）', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/settings');
@@ -26,15 +27,16 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类）', () => {
 
   test('左栏渲染终态分类，默认落在通用', async ({ page, pageErrors }) => {
     await expect(nav(page)).toBeVisible();
-    // 12 个分类全在，且导航项总数恰为 13（多一个少一个都要红）
-    // 第 13 个是本轮新增的「OAuth 登录」（GitHub/Google/LinuxDO 对接参数）
+    // 16 个分类全在，且导航项总数恰为 16（多一个少一个都要红）
+    // 原 13 项（A2A 十二分类 + OAuth 登录）之外，本轮把顶级页网络代理 / 限流 /
+    // 易支付 收敛回设置页，位置与 Settings 左栏（SETTINGS_CATEGORIES）逐项一致。
     for (const label of [
-      '账户', '通知', '通用', '显示', '网关', '提供商', '超时',
-      '安全', 'OAuth 登录', '数据', '反馈与需求', '版本信息', '更新',
+      '账户', '通知', '通用', '显示', '网关', '网络代理', '提供商', '超时',
+      '限流', '安全', 'OAuth 登录', '易支付', '数据', '反馈与需求', '版本信息', '更新',
     ]) {
       await expect(nav(page).locator('.settings-nav-item', { hasText: label })).toHaveCount(1);
     }
-    await expect(nav(page).locator('.settings-nav-item')).toHaveCount(13);
+    await expect(nav(page).locator('.settings-nav-item')).toHaveCount(16);
     // 仍然迁走的分类不出现在设置左栏
     for (const gone of ['AI 助手', '聊天', '报表', '重试', '限流与缓存', '计费', '系统信息']) {
       await expect(nav(page).locator('.settings-nav-item', { hasText: gone })).toHaveCount(0);

@@ -6,6 +6,7 @@ import {
   Monitor, Sun, Moon,
   SlidersHorizontal, Network, ShieldCheck, Download,
   MessageSquare, Info, Database, Bell, Layers, Timer, UserRound, KeyRound,
+  Globe, Gauge, CreditCard,
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -18,6 +19,12 @@ import Security from './Security';
 import IpManagement from './IpManagement';
 import NetworkLayer from './NetworkLayer';
 import LogRetention from './LogRetention';
+// 网络代理 / 限流 / 易支付 / 通知 已由顶级页收敛为系统设置内 Tab，
+// 顶级路由（App.tsx）以 Navigate 兼容旧书签，组件在这里直接挂载。
+import Notify from './Notify';
+import ProxyPool from './ProxyPool';
+import LimitPage from './LimitPage';
+import Epay from './Epay';
 import UpdatePanel from '../components/UpdatePanel';
 import GatewayPanel from '../components/GatewayPanel';
 import SanitizePanel from '../components/SanitizePanel';
@@ -111,10 +118,10 @@ interface ExchangeRatesShape {
 
 /**
  * 设置分区：对齐 Agent2API settings-page 的 CATEGORIES（通用 / 显示 / 网关 /
- * 安全 / 数据 / 反馈与需求 / 版本信息 / 更新）。v1.0.93 大块迁移：
- * AI 助手/聊天/报表/重试/超时/限流与缓存/计费/通知 八分类迁往顶级页或
- * 路由页（入口见各自页面），此处不再保留分类。账户不建（对应物 /profile
- * 个人中心已完整），提供商不建（已是顶级 /channels）。
+ * 安全 / 数据 / 反馈与需求 / 版本信息 / 更新）。v1.0.93 曾把 AI 助手/聊天/报表/
+ * 重试/超时/限流与缓存/计费/通知 八分类迁往顶级页或路由页；本轮把网络代理、
+ * 限流、易支付、通知 四项收敛回本页 Tab（顶级路由以 Navigate 兼容旧书签）。
+ * 账户不建（对应物 /profile 个人中心已完整），提供商不建（已是顶级 /channels）。
  */
 type SettingsTab =
   | 'account'
@@ -122,10 +129,13 @@ type SettingsTab =
   | 'general'
   | 'display'
   | 'gateway'
+  | 'proxy-pool'
   | 'providers'
   | 'timeout'
+  | 'limit'
   | 'security'
   | 'oauth'
+  | 'epay'
   | 'data'
   | 'feedback'
   | 'system'
@@ -150,12 +160,18 @@ const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof
   { key: 'general', label: '通用', icon: SlidersHorizontal },
   { key: 'display', label: '显示', icon: Monitor },
   { key: 'gateway', label: '网关', icon: Network },
+  // 网络代理（原顶级 /proxy-pool 页，本轮收敛回本页）
+  { key: 'proxy-pool', label: '网络代理', icon: Globe },
   { key: 'providers', label: '提供商', icon: Layers },
   { key: 'timeout', label: '超时', icon: Timer },
+  // 限流（原顶级 /limit 页，本轮收敛回本页）
+  { key: 'limit', label: '限流', icon: Gauge },
   { key: 'security', label: '安全', icon: ShieldCheck },
   // OAuth 登录（GitHub / Google / LinuxDO）对接参数：后端 /api/oauth/config 一直存在，
   // 前端此前没有入口，管理员在线上找不到这三家的配置（v1.0.124 补）。
   { key: 'oauth', label: 'OAuth 登录', icon: KeyRound },
+  // 易支付（原顶级 /epay 页，本轮收敛回本页）
+  { key: 'epay', label: '易支付', icon: CreditCard },
   { key: 'data', label: '数据', icon: Database },
   { key: 'feedback', label: '反馈与需求', icon: MessageSquare },
   { key: 'system', label: '版本信息', icon: Info },
@@ -208,7 +224,6 @@ export default function Settings() {
     if (want === 'scheduled') return;
     const legacy: Record<string, string> = {
       billing: '/products?tab=billing',
-      limit: '/limit',
       network: '/settings?tab=gateway',
       'network-layer': '/settings?tab=gateway',
     };
@@ -533,30 +548,15 @@ export default function Settings() {
         </div>
       )}
 
-      {/* 通知（A2A v3.5.1 notifications 分类）：AIGX 的通知配置在顶级「通知」页 */}
-      {activeTab === 'notifications' && (
-        <div className="card">
-          <div className="card-header">
-            <h2>{t('通知')}</h2>
-            <p className="card-subtitle">{t('余额预警、签到提醒与投递渠道在「通知」页配置。')}</p>
-          </div>
-          <div className="card-body">
-            <div className="settings-actions">
-              <button type="button" className="btn btn-primary" onClick={() => navigate('/notify')}>
-                {t('前往通知设置')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 通知（A2A v3.5.1 notifications 分类）：余额预警 / 签到提醒 / 投递渠道
+          直接挂载在本 Tab（原顶级「通知」页收敛回设置页） */}
+      {activeTab === 'notifications' && <Notify />}
 
       {activeTab === 'general' && (
         <>
           {/* 配置总览：设置页默认落点的第一张卡，回答「有哪些配置、各自在哪一页」。
-              加它的原因见 components/SettingsOverview.tsx 头注释——易支付 / OAuth 都
-              不在本页，旧版这里只有「使用限额」，管理员一进来看到的就是一张没有
-              易支付的页面。不新增左栏分类（导航项数量由 e2e 钉死为当前值，且侧栏
-              正在单独精简），所以挂在默认分类里。 */}
+              加它的原因见 components/SettingsOverview.tsx 头注释——易支付 / OAuth /
+              网络代理 / 限流 / 通知 现在都收在本页，管理员一进来就能看到全部配置的入口。 */}
           <SettingsOverview />
 
           {/* 通用 = 使用限额 + 界面（主题 / 缩放） */}
@@ -832,9 +832,9 @@ export default function Settings() {
         </div>
       )}
 
-      {/* 限流与缓存 → 顶级「限流」页（v1.0.93 迁出；RuntimeCapacityPanel 同迁） */}
+      {/* 限流与缓存：已收敛回本页「限流」Tab（v1.0.93 曾迁出为顶级页） */}
 
-      {/* 计费 → 「套餐与兑换码」页新 Tab（v1.0.93 迁出：易支付 / 用户分组 / 按次计费 / 价格同步 / 汇率） */}
+      {/* 计费：易支付收敛回本页「易支付」Tab；用户分组 / 按次计费 / 价格同步仍在「套餐与兑换码 ▸ 计费设置」 */}
 
       {activeTab === 'gateway' && (
         <>
@@ -983,6 +983,11 @@ export default function Settings() {
 
       {/* AI 助手 → 助手页自带设置抽屉（v1.0.93 迁出）；聊天 → /chat 页；报表 → 仪表盘 Tab；
           图片兼容（ImageCompatPanel）→ 路由「特殊请求路由 → 图片兼容」 */}
+
+      {/* 网络代理 / 限流 / 易支付：原顶级页收敛回本页，直接挂载对应面板 */}
+      {activeTab === 'proxy-pool' && <ProxyPool />}
+      {activeTab === 'limit' && <LimitPage />}
+      {activeTab === 'epay' && <Epay />}
 
       {activeTab === 'oauth' && <OAuthConfigPanel />}
 

@@ -1,4 +1,20 @@
-/* ProxyPool.css — 网络代理页：卡片网格 + 行内表单 */
+/* ProxyPool.css — 网络代理面板（嵌入系统设置分类）：卡片网格 + 行内表单 + 面板工具行 */
+
+/* 面板顶部：用途说明（原独立页页头的描述降级而来，标题由 Settings 分类提供） */
+.proxy-panel-desc {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-muted);
+  margin: 0 0 12px;
+}
+
+/* 面板工具行：原页头 4 个操作按钮（连通性测试设置/同步 EasyClash/刷新/新建代理） */
+.proxy-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
 
 .proxy-grid {
   display: grid;

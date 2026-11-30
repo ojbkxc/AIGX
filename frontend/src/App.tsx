@@ -45,14 +45,7 @@ const Settings = lazyPage(() => import('./pages/Settings'));
 const Profile = lazyPage(() => import('./pages/Profile'));
 const Logs = lazyPage(() => import('./pages/Logs'));
 const Products = lazyPage(() => import('./pages/Products'));
-const Notify = lazyPage(() => import('./pages/Notify'));
-// 易支付 / 第三方登录（OAuth）配置：组件本身一直存在，但独立路由曾被
-// `<Navigate to="/settings">` 吞掉，只能从系统设置的深层 Tab 进入。
-// 这里恢复独立入口，直链（书签 / 外部链接）可直达。
-const Epay = lazyPage(() => import('./pages/Epay'));
-const OAuthConfigPanel = lazyPage(() => import('./components/OAuthConfigPanel'));
 const Gateways = lazyPage(() => import('./pages/Gateways'));
-const ProxyPool = lazyPage(() => import('./pages/ProxyPool'));
 const Chat = lazyPage(() => import('./pages/Chat'));
 
 const ModelManage = lazyPage(() => import('./pages/ModelManage'));
@@ -60,7 +53,6 @@ const ModelManage = lazyPage(() => import('./pages/ModelManage'));
 const Routing = lazyPage(() => import('./pages/Routing'));
 const PurgeConsole = lazyPage(() => import('./pages/PurgeConsole'));
 const Maintenance = lazyPage(() => import('./pages/Maintenance'));
-const LimitPage = lazyPage(() => import('./pages/LimitPage'));
 const Prompts = lazyPage(() => import('./pages/Prompts'));
 const Agent = lazyPage(() => import('./pages/Agent'));
 const Tickets = lazyPage(() => import('./pages/Tickets'));
@@ -222,7 +214,8 @@ export default function App(): JSX.Element {
             path="/account-sessions"
             element={<Navigate to="/channels?tab=accounts" replace />}
           />
-          <Route path="/proxy-pool" element={<AdminRoute><ProxyPool /></AdminRoute>} />
+          {/* 网络代理已并入系统设置「网络代理」Tab，旧路由重定向防书签失效 */}
+          <Route path="/proxy-pool" element={<Navigate to="/settings?tab=proxy-pool" replace />} />
           <Route path="/keys" element={<ProtectedLayout><Keys /></ProtectedLayout>} />
           {/* 已合并的旧路由 → 重定向到合并后位置 */}
           <Route path="/mappings" element={<Navigate to="/channels" replace />} />
@@ -230,14 +223,13 @@ export default function App(): JSX.Element {
           <Route path="/pricing" element={<Navigate to="/model-manage?tab=ratio" replace />} />
           {/* 用户分组的旧入口：真实位置在「套餐与兑换码 → 计费设置 → 用户分组」
         （v1.0.93 从设置页迁出后这里一度重定向到 /settings，而设置页已经没有
-        用户分组了 —— 落地即「查无此项」）。直接落到带 sub 的深链。 */}
-    <Route path="/groups" element={<Navigate to="/products?tab=billing&sub=groups" replace />} />
+        用户分组了 —— 落地即「查无此项」）。直接落到计费设置 Tab。 */}
+    <Route path="/groups" element={<Navigate to="/products?tab=billing" replace />} />
           <Route path="/orders" element={<Navigate to="/wallet" replace />} />
-          {/* 易支付 / 第三方登录（OAuth）恢复独立入口：二者都是管理员配置页，
-              用与 /notify 同款的 AdminRoute 包裹。 */}
-          <Route path="/epay" element={<AdminRoute><Epay /></AdminRoute>} />
-          <Route path="/oauth" element={<AdminRoute><OAuthConfigPanel /></AdminRoute>} />
-          <Route path="/notify" element={<AdminRoute><Notify /></AdminRoute>} />
+          {/* 易支付 / OAuth 登录 / 通知 已并入系统设置对应 Tab，旧路由重定向防书签失效 */}
+          <Route path="/epay" element={<Navigate to="/settings?tab=epay" replace />} />
+          <Route path="/oauth" element={<Navigate to="/settings?tab=oauth" replace />} />
+          <Route path="/notify" element={<Navigate to="/settings?tab=notifications" replace />} />
           <Route path="/security" element={<Navigate to="/settings" replace />} />
           <Route path="/ip-management" element={<Navigate to="/settings" replace />} />
           <Route path="/users" element={<AdminRoute><Users /></AdminRoute>} />
@@ -264,8 +256,8 @@ export default function App(): JSX.Element {
           <Route path="/agent" element={<AdminRoute><Agent /></AdminRoute>} />
           {/* 自动维护：顶级页（beta.7 对齐上游） */}
           <Route path="/maintenance" element={<AdminRoute><Maintenance /></AdminRoute>} />
-          {/* 限流：从「系统设置 → 限流与缓存」独立成顶级页 */}
-          <Route path="/limit" element={<AdminRoute><LimitPage /></AdminRoute>} />
+          {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
+          <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 签到中心已并入供应商页「签到」Tab（旧路由重定向防书签失效） */}
           <Route path="/checkin" element={<Navigate to="/channels?tab=checkin" replace />} />
           {/* 定时任务已升级为顶级「自动维护」页（旧路由重定向防书签失效） */}

@@ -5,11 +5,10 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { SkeletonList } from '../components/ui';
-import PageHeader from '../components/PageHeader';
 import RuntimeCapacityPanel from '../components/RuntimeCapacityPanel';
 
 /**
- * 顶级「限流」页（从「系统设置 → 限流与缓存」整块迁出为独立入口）。
+ * 限流面板（嵌入系统设置分类，标题由外层分类提供）。
  *
  * 三个分区：
  *   1. 限流配置 —— 多维度 RPM/TPM（per-key/per-model/per-user/per-ip/global）；
@@ -17,7 +16,7 @@ import RuntimeCapacityPanel from '../components/RuntimeCapacityPanel';
  *   3. 运行容量 —— 复用 RuntimeCapacityPanel（自动/手动并发与内存预算）。
  *
  * 数据端点与设置页同源（getRateLimitConfig / getCacheStats / clearCache），
- * 只是入口从设置分类里独立出来，逻辑不重复实现。
+ * 逻辑不重复实现。
  */
 
 interface RateLimitConfig {
@@ -169,11 +168,10 @@ export default function LimitPage(): JSX.Element {
 
   return (
     <div>
-      <PageHeader
-        forceLeftWrapper
-        title={t('限流')}
-        subtitle={t('配置多维度 RPM / TPM 限流与缓存，并查看运行容量预算')}
-      />
+      {/* 嵌入系统设置「限流」分类：标题由外层分类提供，这里只保留用途说明 */}
+      <p style={{ fontSize: 12.5, lineHeight: 1.7, color: 'var(--text-muted)', margin: '0 0 12px' }}>
+        {t('配置多维度 RPM / TPM 限流与缓存，并查看运行容量预算')}
+      </p>
 
       {error && <div className="error-message">{error}</div>}
 

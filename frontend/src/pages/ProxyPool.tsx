@@ -1,5 +1,6 @@
 /**
- * ProxyPool — 网络代理页（对照 Agent2API「网络代理」页 + ds2api 代理管理）。
+ * ProxyPool — 网络代理面板（嵌入系统设置分类，标题由外层分类提供；
+ * 对照 Agent2API「网络代理」页 + ds2api 代理管理）。
  *
  * 集中管理一组命名代理（http/https/socks5），账号池的 proxy 字段用
  * `pool:<id>` / `rotate` / `rotate:<id>,<id>` 编码引用它们（改一处、
@@ -330,28 +331,24 @@ export default function ProxyPool(): JSX.Element {
   ];
 
   return (
-    <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('网络代理')}</h1>
-          <p className="page-description">
-            {t('集中管理出口代理：账号池的代理字段填 pool:<id> 引用单条，或填 rotate / rotate:<id>,<id> 轮询换出口 IP')}
-          </p>
-        </div>
-        <div className="page-actions">
-          <Button variant="secondary" onClick={openSettings}>
-            <SlidersHorizontal size={16} /> {t('连通性测试设置')}
-          </Button>
-          <Button variant="secondary" onClick={() => syncClash()} disabled={syncClashMutation.isPending}>
-            {syncClashMutation.isPending ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {t('同步 EasyClash')}
-          </Button>
-          <Button variant="secondary" onClick={() => void proxyQuery.refetch()}>
-            <RefreshCw size={16} /> {t('刷新')}
-          </Button>
-          <Button onClick={openCreate}>
-            <Plus size={16} /> {t('新建代理')}
-          </Button>
-        </div>
+    <div className="proxy-panel">
+      {/* 嵌入系统设置「网络代理」分类：标题由外层分类提供，这里只保留用途说明 + 面板工具行 */}
+      <p className="proxy-panel-desc">
+        {t('集中管理出口代理：账号池的代理字段填 pool:<id> 引用单条，或填 rotate / rotate:<id>,<id> 轮询换出口 IP')}
+      </p>
+      <div className="proxy-toolbar">
+        <Button variant="secondary" onClick={openSettings}>
+          <SlidersHorizontal size={16} /> {t('连通性测试设置')}
+        </Button>
+        <Button variant="secondary" onClick={() => syncClash()} disabled={syncClashMutation.isPending}>
+          {syncClashMutation.isPending ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {t('同步 EasyClash')}
+        </Button>
+        <Button variant="secondary" onClick={() => void proxyQuery.refetch()}>
+          <RefreshCw size={16} /> {t('刷新')}
+        </Button>
+        <Button onClick={openCreate}>
+          <Plus size={16} /> {t('新建代理')}
+        </Button>
       </div>
 
       {settingsOpen && (

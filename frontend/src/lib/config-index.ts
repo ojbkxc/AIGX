@@ -3,7 +3,8 @@
  *
  * 背景（线上可发现性缺陷）：AIGX 的配置面经过多轮迁移，许多配置**不再是侧栏一级菜单**，
  * 而是折进了别的页的二级/三级 Tab：
- *   - 易支付 / 用户分组 / 按次计费 / 价格同步 → 「套餐与兑换码」页的「计费设置」Tab
+ *   - 易支付 → 「系统设置」页的「易支付」分类（本轮从「套餐与兑换码 ▸ 计费设置」收敛回来）
+ *   - 用户分组 / 按次计费 / 价格同步 → 「套餐与兑换码」页的「计费设置」Tab
  *     （原「系统设置 → 计费」，v1.0.93 迁出）
  *   - OAuth 登录（GitHub / Google / LinuxDO）→ 「系统设置」页的「OAuth 登录」分类
  * 于是一个按旧记忆去「系统设置」里找「易支付」的管理员，看到的是一个**没有该配置的设置页**，
@@ -57,9 +58,9 @@ export const CONFIG_INDEX: ConfigEntry[] = [
       '易支付', 'epay', '支付', '商户', '商户参数', '彩虹易支付', '支付宝', '微信支付',
       '充值', '支付网关', 'pay', 'payment',
     ],
-    path: '/products?tab=billing',
+    path: '/settings?tab=epay',
     category: 'payment',
-    hint: '套餐与兑换码 ▸ 计费设置 ▸ 易支付配置',
+    hint: '系统设置 ▸ 易支付',
     adminOnly: true,
   },
   {
@@ -70,9 +71,9 @@ export const CONFIG_INDEX: ConfigEntry[] = [
       'linuxdo', 'LinuxDO', '第三方登录', '第三方', '单点登录', 'sso', 'SSO',
       '登录方式', '登录对接', 'client id', '回调', 'callback',
     ],
-    path: '/oauth',
+    path: '/settings?tab=oauth',
     category: 'auth',
-    hint: '系统设置 ▸ OAuth 登录（也可直链 /oauth）',
+    hint: '系统设置 ▸ OAuth 登录',
     adminOnly: true,
   },
   {

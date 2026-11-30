@@ -1,7 +1,7 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
 /**
- * 网络代理页 —— 功能级回归。
+ * 网络代理（系统设置「网络代理」分类）—— 功能级回归。
  *
  * 覆盖 ds2api + Agent2API 对齐的代理池管理：
  * - 列表渲染（含禁用条目 + 引用计数）
@@ -18,8 +18,12 @@ test.describe('网络代理', () => {
     // 每用例先经 page.request（挂 baseURL）复位回预置两条。
     await page.request.post('/api/__e2e/reset-proxy-pool');
     await loginAsAdmin(page, { sessions: [] });
-    await page.goto('/proxy-pool');
-    await expect(page.locator('h1')).toContainText('网络代理');
+    // 代理池已收敛进系统设置（/proxy-pool 旧路由 Navigate 到设置 Tab）：
+    // 无独立页头（标题由 Settings 分类提供），改断言面板骨架——
+    // 用途说明 + 工具行（列表/表单上方的 4 个操作按钮）。
+    await page.goto('/settings?tab=proxy-pool');
+    await expect(page.locator('.proxy-panel-desc')).toBeVisible();
+    await expect(page.locator('.proxy-toolbar')).toBeVisible();
   });
 
   test('列表渲染预置两条代理', async ({ page, pageErrors }) => {
