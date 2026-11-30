@@ -6,7 +6,8 @@
  * 2) 首次加载结束后再次 loading → 工具栏保持挂载，骨架只在卡片内容区；
  * 3) 空态：isEmpty 且 loading=false → EmptyState（loading 优先于空态）；
  * 4) 错误条：非空时渲染、清空后不渲染；
- * 5) 自定义骨架 / 自定义空态节点 / extra 槽。
+ * 5) 自定义骨架 / 自定义空态节点 / extra 槽；
+ * 6) footerInCard 页脚槽位置：true 时页脚在 Card 内、默认 false 时在 Card 外。
  *
  * i18n 不初始化：断言走类名与自定义节点，不比对翻译文案。
  */
@@ -207,5 +208,47 @@ describe('ListPage 自定义节点与槽', () => {
     expect(extra).not.toBeNull();
     expect(card).not.toBeNull();
     expect(extra!.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('ListPage footerInCard 页脚槽位置', () => {
+  it('footerInCard=true → footer 渲染在 Card 内部（DOM 上为 Card 的后代）', () => {
+    const { container } = render(
+      <ListPage
+        title={HEADER}
+        footerInCard
+        footer={<span className="page-footer">{FOOTER}</span>}
+      >
+        <div>{CONTENT}</div>
+      </ListPage>,
+    );
+    const card = container.querySelector('.card');
+    const footer = container.querySelector('.page-footer');
+    expect(card).not.toBeNull();
+    expect(footer).not.toBeNull();
+    // footer 是 Card 的后代
+    expect(card!.contains(footer!)).toBe(true);
+    // 且 footer 在内容之后
+    expect(card!.textContent).toContain(CONTENT);
+    expect(card!.textContent).toContain(FOOTER);
+  });
+
+  it('footerInCard 默认 false → footer 是 Card 的兄弟节点（既有行为不变）', () => {
+    const { container } = render(
+      <ListPage
+        title={HEADER}
+        footer={<span className="page-footer">{FOOTER}</span>}
+      >
+        <div>{CONTENT}</div>
+      </ListPage>,
+    );
+    const card = container.querySelector('.card');
+    const footer = container.querySelector('.page-footer');
+    expect(card).not.toBeNull();
+    expect(footer).not.toBeNull();
+    // footer 不在 Card 内部
+    expect(card!.contains(footer!)).toBe(false);
+    // 且紧跟在 Card 之后（Card 的兄弟节点）
+    expect(card!.nextElementSibling).toBe(footer);
   });
 });

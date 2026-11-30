@@ -10,7 +10,8 @@
  * - Card（.card / .card-header / .card-body）
  * - SkeletonTable（.skeleton-table，默认骨架）
  * - EmptyState（.empty-state，经 empty 配置接入）
- * - 页脚槽接入 TablePaginationFooter（.tbl-foot）等
+ * - 页脚槽接入 TablePaginationFooter（.tbl-foot）等。默认页脚渲染在卡片之外
+ *   （Card 的兄弟节点）；需页脚回到卡片内时传 footerInCard（见下方组件说明）。
  *
  * 内容态决策（由调用方传入的 loading / isEmpty 驱动）：
  * 1) 首屏骨架：loading=true 且从未结束过加载 → 只渲染页头 + 错误条 + 骨架，
@@ -81,6 +82,14 @@ export interface ListPageProps {
   skeleton?: ReactNode;
   /** 页脚槽（如 TablePaginationFooter） */
   footer?: ReactNode;
+  /**
+   * 页脚是否渲染在卡片内部：
+   * - 默认 false：footer 渲染在 `<Card>` 之后（Card 的兄弟节点），即全站默认惯例；
+   * - true：footer 渲染在 Card 内部、内容节点之后（`<Card>{content}{footer}</Card>`），
+   *   供页脚需在卡片内（如 Channels 恢复迁移前语义）的页面使用。
+   * 首屏骨架分支（firstScreen）不渲染 footer，本开关不影响。
+   */
+  footerInCard?: boolean;
   /** 页面外层类名 */
   className?: string;
   /** 列表卡片类名 */
@@ -103,6 +112,7 @@ export default function ListPage({
   empty,
   skeleton,
   footer,
+  footerInCard = false,
   className,
   cardClassName,
   children,
@@ -149,8 +159,9 @@ export default function ListPage({
       {extra}
       <Card title={listTitle} actions={toolbar} className={cardClassName}>
         {content}
+        {footerInCard && footer}
       </Card>
-      {footer}
+      {!footerInCard && footer}
     </div>
   );
 }

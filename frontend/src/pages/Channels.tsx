@@ -1932,6 +1932,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
           action: <Button onClick={openAdd}>{t('添加第一个供应商')}</Button>,
         }}
         skeleton={<SkeletonTable columns={6} rows={6} />}
+        footerInCard
         footer={
           <TablePaginationFooter
             total={filtered.length}

@@ -2154,6 +2154,8 @@ export default function ModelManage(): JSX.Element {
 
       <TabPageShell<MainTab>
         defaultKey="catalog"
+        syncUrl={false}
+        keepAlive={false}
         ariaLabel={t('模型管理')}
         items={[
           { key: 'catalog', label: t('模型目录') },

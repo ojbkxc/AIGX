@@ -13,7 +13,10 @@
  * 4) 保活挂载：面板首次访问才挂载，之后隐藏不卸载——切回不重新拉数据、
  *    不丢筛选状态；外部导航（改 URL 不经 onChange）会把当前项补进已挂载
  *    集合，否则面板容器判定为 false → 空白；
- * 5) 面板渲染：items 驱动，每个面板一个 hidden 容器，激活项可见。
+ * 5) 面板渲染：items 驱动，每个面板一个 hidden 容器，激活项可见；
+ * 6) 开关：`syncUrl`（默认 true，切换写 URL；false 仅切激活项不写 URL）与
+ *    `keepAlive`（默认 true，面板保活；false 切换即卸载，等价条件渲染）——
+ *    默认行为与未引入开关前完全一致，供 ModelManage 等页恢复旧语义复用。
  *
  * 标签栏复用既有 Tabs 组件（含 WAI-ARIA roving tabindex / 方向键），
  * 本壳只负责 URL、挂载与显隐的编排。
@@ -47,6 +50,19 @@ export interface TabPageShellProps<K extends string> {
   tabsClassName?: string;
   /** 壳容器附加类名 */
   className?: string;
+  /**
+   * 切换是否写回 URL（默认 true）。
+   * true：change() 写 URL（replace），别名归一 effect 改写 URL，保持现状；
+   * false：change() 不写 URL（仅切激活项，不动 searchParams），别名归一
+   *       effect 只读 URL 决定激活项、不回写。
+   */
+  syncUrl?: boolean;
+  /**
+   * 面板保活挂载（默认 true）。
+   * true：面板首次访问后保活，切走只 hidden 不卸载（保持现状）；
+   * false：切换即卸载非激活面板（等价条件渲染，不维护 mounted 集合）。
+   */
+  keepAlive?: boolean;
 }
 
 export default function TabPageShell<K extends string>({
@@ -58,6 +74,8 @@ export default function TabPageShell<K extends string>({
   ariaLabel,
   tabsClassName,
   className,
+  syncUrl = true,
+  keepAlive = true,
 }: TabPageShellProps<K>): JSX.Element {
   const [params, setParams] = useSearchParams();
 
@@ -73,13 +91,28 @@ export default function TabPageShell<K extends string>({
   };
 
   const tabParam = params.get(paramName);
-  const active = resolveKey(tabParam);
+  const derivedActive = resolveKey(tabParam);
+
+  /**
+   * 激活项来源：
+   * - syncUrl=true（默认）：直接派生自 URL，行为与引入开关前完全一致；
+   * - syncUrl=false：由本地 state 驱动——点击切换只改本地激活项、不写 URL；
+   *   初始值仍从 URL 解析（含别名），外部导航改 URL 时跟随（仅读不回写）。
+   */
+  const [localActive, setLocalActive] = useState<K>(derivedActive);
+  useEffect(() => {
+    if (syncUrl) return;
+    setLocalActive(derivedActive);
+  }, [derivedActive, syncUrl]);
+
+  const active = syncUrl ? derivedActive : localActive;
 
   /**
    * 别名归一：URL 里的旧值改写成规范 key（replace 不留中间态）；
    * 规范值等于默认键时直接删参数，保持 URL 干净。非别名值不动。
    */
   useEffect(() => {
+    if (!syncUrl) return;
     const raw = params.get(paramName);
     const aliased = raw != null ? aliases?.[raw] : undefined;
     if (aliased == null) return;
@@ -87,20 +120,29 @@ export default function TabPageShell<K extends string>({
     if (aliased === defaultKey) next.delete(paramName);
     else next.set(paramName, aliased);
     setParams(next, { replace: true });
-  }, [params, setParams, aliases, paramName, defaultKey]);
+  }, [params, setParams, aliases, paramName, defaultKey, syncUrl]);
 
   // 已访问过的 Tab 集合：挂载过就不卸载（切换只切显隐）
   const [mounted, setMounted] = useState<Set<K>>(() => new Set([active]));
 
   // 外部导航（如行内「管理账号」改 URL 不经 onChange）会改 active 但没走
   // change()，必须把当前项补进已挂载集合，否则面板容器里判定为 false → 空白。
+  // keepAlive=false 时不维护 mounted 集合，无需补挂载。
   useEffect(() => {
+    if (!keepAlive) return;
     setMounted((prev) => (prev.has(active) ? prev : new Set(prev).add(active)));
-  }, [active]);
+  }, [active, keepAlive]);
 
   const change = (next: K): void => {
     if (next === active) return;
-    setMounted((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+    if (keepAlive) {
+      setMounted((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+    }
+    if (!syncUrl) {
+      // 不写 URL：仅切本地激活项（不动 searchParams）。
+      setLocalActive(next);
+      return;
+    }
     const nextParams = new URLSearchParams(params);
     if (next === defaultKey) nextParams.delete(paramName);
     else nextParams.set(paramName, next);
@@ -116,11 +158,16 @@ export default function TabPageShell<K extends string>({
         className={tabsClassName}
         ariaLabel={ariaLabel}
       />
-      {items.map((item) => (
-        <div key={item.key} hidden={active !== item.key}>
-          {mounted.has(item.key) && panels[item.key]}
-        </div>
-      ))}
+      {items.map((item) => {
+        const isActive = active === item.key;
+        // keepAlive=true：挂载过即渲染（保活）；false：仅渲染当前激活面板。
+        const shouldRenderPanel = keepAlive ? mounted.has(item.key) : isActive;
+        return (
+          <div key={item.key} hidden={!isActive}>
+            {shouldRenderPanel ? panels[item.key] : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
