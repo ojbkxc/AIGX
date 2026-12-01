@@ -592,12 +592,13 @@ test.describe('模型管理', () => {
     for (const name of ['glm-4.7-flash', 'wb-coder', 'per-call-model', 'free-model']) {
       await expect(table).toContainText(name);
     }
-    // 计价类型三态徽标 + 价格单元格（USD 基准 × 1，默认每 1K）
+    // 计价类型三态徽标 + 价格单元格（USD 基准 × 1；默认单位 1M → 每 1K 价 × 1000：
+    // 0.001/1K → $1/1M；按次价 $0.5/次 与 token 单位无关，不随单位缩放）
     await expect(table).toContainText('按 Token 计价');
     await expect(table).toContainText('按次');
     await expect(table).toContainText('免费');
-    await expect(table).toContainText('$0.001');
-    await expect(table).toContainText('每 1K Token');
+    await expect(table).toContainText('$1');
+    await expect(table).toContainText('每 1M Token');
 
     // 契约锁（R3 断形状，防桩回退）：公开定价不再暴露上游供应商名
     const payload = await pricingRes;

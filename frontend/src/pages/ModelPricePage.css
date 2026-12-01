@@ -48,13 +48,34 @@
   white-space: nowrap;
 }
 
-.mpg-table thead th.mpg-sortable {
+/* 可排序表头（P2-1）：真正的按钮（键盘可达），样式重置成表头文字 */
+.mpg-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
 }
 
-.mpg-table thead th.mpg-sortable:hover {
+.mpg-sort-btn:hover {
   color: var(--text-main);
+}
+
+.mpg-sort-btn:focus-visible {
+  outline: 2px solid var(--accent-color, #2f6fed);
+  outline-offset: 2px;
+}
+
+/* 混合计价视图下价格列排序禁用（P1-3）：量纲不可比，点击无效果 */
+.mpg-sort-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.75;
 }
 
 .mpg-table tbody td {
@@ -72,8 +93,12 @@
   text-align: right;
 }
 
+/* 价格主数字（P1-4）：放大 + 半粗 + 等宽字体，与 11.5px 的单位标注拉开层次 */
 .mpg-price {
   white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .mpg-unit {
@@ -90,6 +115,38 @@
   color: var(--success-color, #1a7f37);
   font-weight: 600;
   white-space: nowrap;
+}
+
+/* 免费模型的输出/缓存列（P2-5）：同文案更轻的样式（输入价列保持 mpg-free） */
+.mpg-free-soft {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 表格上方提示区（P0-3 基准价说明 + P1-5 计价类型图例） */
+.mpg-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mpg-hints p {
+  margin: 0;
+}
+
+.mpg-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mpg-legend-sep {
+  color: var(--text-muted);
+  opacity: 0.7;
 }
 
 .mpg-model-toggle {

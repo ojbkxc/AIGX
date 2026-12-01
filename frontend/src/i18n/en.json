@@ -7247,5 +7247,18 @@
   "预设库没有这家的内容": "No content for this vendor in the preset library",
   "在异源递进列表里": "In cross-source fallback list",
   "正在读取模型套甲状态…": "Loading model armor status…",
-  "走通用兜底：{{n}}": "Via universal fallback: {{n}}"
+  "走通用兜底：{{n}}": "Via universal fallback: {{n}}",
+  "按量计费：费用 = 输入 Token × 输入价 + 输出 Token × 输出价": "Usage-based billing: cost = input tokens × input price + output tokens × output price",
+  "；下表为每百万 Token 价": "; the table below shows prices per 1M tokens",
+  "；下表为每千 Token 价": "; the table below shows prices per 1K tokens",
+  "表价为基准价；实际账单按您所在用户组倍率结算": "Listed prices are base prices; actual billing is settled by your user group's ratio",
+  "计价类型图例": "Pricing type legend",
+  "按 Token 用量计费": "billed by token usage",
+  "每次调用固定价": "fixed price per call",
+  "不产生费用": "no charge",
+  "您发送内容（提问）消耗的 Token 单价": "Unit price for the tokens your input (prompts) consumes",
+  "模型回复（回答）消耗的 Token 单价": "Unit price for the tokens the model's reply (answer) consumes",
+  "命中上下文缓存时的输入价（通常远低于常规输入价）": "Input price when the context cache hits (usually far below the regular input price)",
+  "混合计价类型下不按价格排序，请先筛选计价类型": "Prices are not sortable while pricing types are mixed; filter by pricing type first",
+  "清除搜索与筛选": "Clear search and filters"
 }
