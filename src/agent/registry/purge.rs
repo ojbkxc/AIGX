@@ -34,7 +34,7 @@
 use super::*;
 use crate::purge::presets::{self, PresetMatch};
 use crate::purge::{PurgeSettings, Severity, SkillBrief};
-use RiskLevel::ReadOnly;
+use RiskLevel::{LowRisk, ReadOnly};
 
 /// 体检里回给模型的「无预设可套」样例上限（全量可能在百条量级，逐条列会撑爆上下文）。
 const UNCOVERED_SAMPLE_MAX: usize = 12;
@@ -136,6 +136,130 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         &model,
                         settings.as_ref(),
                     ))))
+                })
+            },
+        ),
+        td(
+            "aigx_purge_apply",
+            "批量套甲",
+            "写操作（可回滚）：给模型套甲。参数 mode 三选一：\
+             - universal：开通用兜底（enabled∧auto_preset∧universal_fallback 三开关全开，\
+               之后所有未命中预设的模型都会被套上与厂商无关的兜底正文；models 可不传）；\
+             - fallback：把 models 数组里的模型加进异源递进列表（主模型失败后逐个切过去，上限 16）；\
+             - pinned：用 preset_id 点名固定一条预设（全局生效，任何模型都套它）。\
+             用法：先 aigx_purge_coverage 拿全景与 preset_id → 用户说「给 X Y Z 套上」→ 本工具 →\
+             再 aigx_purge_check 验证。写回走 PUT /api/purge 同一条归一路径。",
+            LowRisk,
+            "",
+            &["/api/purge"],
+            || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "enum": ["universal", "fallback", "pinned"],
+                            "description": "套甲方式：universal=开通用兜底（全局开关）、fallback=加进异源递进、pinned=点名固定预设"
+                        },
+                        "models": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "要套甲的模型名数组（fallback 必填；universal/pinned 可不传）"
+                        },
+                        "preset_id": {
+                            "type": "string",
+                            "description": "pinned 模式必填：预设 id（从 aigx_purge_coverage 的 preset_id 列拿）"
+                        }
+                    },
+                    "required": ["mode"]
+                })
+            },
+            |s, h, a| {
+                Box::pin(async move {
+                    require_admin(s, h).await?;
+                    let mode = require_arg(a, "mode")?.as_str().unwrap_or("").to_string();
+                    let mut cfg = (*s.purge.snapshot()).clone();
+                    match mode.as_str() {
+                        "universal" => {
+                            cfg.enabled = true;
+                            cfg.auto_preset = true;
+                            cfg.universal_fallback = true;
+                        }
+                        "fallback" => {
+                            let models = a
+                                .get("models")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|m| !m.is_empty())
+                                        .map(str::to_string)
+                                        .collect::<Vec<String>>()
+                                })
+                                .unwrap_or_default();
+                            if models.is_empty() {
+                                return out(Err((-32602, "fallback 模式必须给 models 数组".into())));
+                            }
+                            for m in models {
+                                if cfg.fallback_models.len() >= 16 {
+                                    break; // 后端 normalize 上限 16，超出的保存即丢
+                                }
+                                if !cfg
+                                    .fallback_models
+                                    .iter()
+                                    .any(|x| x.eq_ignore_ascii_case(&m))
+                                {
+                                    cfg.fallback_models.push(m);
+                                }
+                            }
+                        }
+                        "pinned" => {
+                            let preset_id = require_arg(a, "preset_id")?
+                                .as_str()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if preset_id.is_empty() {
+                                return out(Err((-32602, "pinned 模式必须给 preset_id".into())));
+                            }
+                            if presets::get(&preset_id).is_none() {
+                                return out(Err((
+                                    -32602,
+                                    format!("预设 {preset_id} 不存在（先 aigx_purge_coverage 拿 preset_id）"),
+                                )));
+                            }
+                            cfg.auto_preset_id = preset_id;
+                        }
+                        other => {
+                            return out(Err((
+                                -32602,
+                                format!("未知 mode：{other}（universal/fallback/pinned 三选一）"),
+                            )));
+                        }
+                    }
+                    // 写回：走 PUT /api/purge 同一条归一路径（超限截断/去重/默认值都在那里）
+                    let payload = serde_json::to_value(&cfg).unwrap_or(Value::Null);
+                    out(admin::handle_update_purge(State(s.clone()), h.clone(), Json(payload)).await)
+                })
+            },
+        ),
+        td(
+            "aigx_purge_coverage",
+            "模型套甲总览",
+            "只读：逐模型列出破甲套甲状态 —— 哪些模型套了甲、怎么套上的、套的是哪条预设。\
+             返回 rows（model/provider/owned_by/match/preset_id/preset_title/in_fallback）与汇总。\
+             match 档位：pinned（点名固定）/ exact（同名命中）/ family（同厂商族）/ universal（通用兜底）/\
+             none（无预设可套）；in_fallback=true 表示该模型在异源递进列表里。\
+             用途：用户问「哪些套了哪些没套」先调本工具拿全景；再配 aigx_purge_apply 做\
+             「给 X Y Z 套上」的批量操作。判定与数据面同一处实现（preset_for_model）。",
+            ReadOnly,
+            "",
+            &["/api/purge/models/coverage"],
+            no_args,
+            |s, h, _a| {
+                Box::pin(async move {
+                    out(admin::handle_purge_coverage(State(s.clone()), h.clone()).await)
                 })
             },
         ),

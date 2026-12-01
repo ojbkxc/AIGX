@@ -2622,6 +2622,11 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         )
         // 破甲改写试跑（dry-run：不写统计、不落库）
         .route("/api/purge/preview", post(api::admin::handle_preview_purge))
+        // 模型套甲总览：哪些模型套了甲、怎么套上的（破甲控制台顶部面板 + AI 运维共用）
+        .route(
+            "/api/purge/models/coverage",
+            get(api::admin::handle_purge_coverage),
+        )
         // 破甲统计导出（四档宽表 CSV：全程 / 近1h / 近24h / 上次运行）
         .route(
             "/api/purge/stats.csv",

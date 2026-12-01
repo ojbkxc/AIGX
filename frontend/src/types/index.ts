@@ -3003,6 +3003,33 @@ export interface PurgePreviewResult {
   messages: Array<{ role: string; content: string | null }>;
 }
 
+/** GET /api/purge/models/coverage 的行：一个模型的套甲判定 */
+export interface PurgeCoverageRow {
+  model: string;
+  provider: string;
+  owned_by: string;
+  /** exact（同名）| family（同厂商族）| universal（通用兜底）| pinned（点名）| none（无预设可套） */
+  match_kind: 'exact' | 'family' | 'universal' | 'pinned' | 'none';
+  preset_id?: string | null;
+  preset_title?: string | null;
+  /** 该模型是否在异源递进列表里（另一路「套甲」） */
+  in_fallback: boolean;
+}
+
+/** GET /api/purge/models/coverage 的 data 结构 */
+export interface PurgeCoverageData {
+  rows: PurgeCoverageRow[];
+  total: number;
+  covered: number;
+  uncovered: number;
+  flags: {
+    enabled: boolean;
+    auto_preset: boolean;
+    universal_fallback: boolean;
+    pinned_id: string;
+  };
+}
+
 /** 破甲控制台统计（进程内计数，重启归零） */
 export interface PurgeStats {
   responses: number;

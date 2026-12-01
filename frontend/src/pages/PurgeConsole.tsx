@@ -70,6 +70,7 @@ import {
   writePurgeAiHandoff,
 } from '../lib/purge-ai-bridge';
 import { useToast } from '../components/Toast';
+import { PurgeCoveragePanel } from '../components/purge-coverage-panel';
 import './PurgeConsole.css';
 
 import {
@@ -3458,6 +3459,25 @@ export default function PurgeConsole(): JSX.Element {
           />
         </SectionGuard>
       </PurgeGroupWrap>
+
+      {/* 模型套甲总览：一进来就知道哪些模型套了甲、哪些没套、怎么套上的。
+          判定与数据面同一处实现（preset_for_model），不存在「面板说套了实际没套」。
+          点行跳预设库（按该模型检索，看能不能配上更精确的一条）。 */}
+      <span data-purge-fix="coverage" />
+      <PurgeCoveragePanel
+        t={t}
+        onRowClick={(row) => {
+          // 跳到预设库分组并带上模型检索词（复用页内唯一跳转实现，先展开再滚）
+          requestOpenGroup('preset');
+          focusFixTarget('presets');
+          // 检索词放进预设库的搜索框：面板内部自己注入（这里只负责跳转）
+          window.dispatchEvent(new CustomEvent('purge:coverage-pick', { detail: row.model }));
+        }}
+        onOpenUniversal={() => {
+          requestOpenGroup('base');
+          focusFixTarget('switches');
+        }}
+      />
 
       {/* 配置体检：开了但不生效 / 配置自相矛盾（静态可判定项）。
           每条告警带一个**能点得动的「怎么修」**（改草稿 / 跳到具体字段）；

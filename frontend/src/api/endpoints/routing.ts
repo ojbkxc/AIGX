@@ -28,6 +28,7 @@ import type {
   GatewayPromptItem,
   SanitizeHeadersItem,
   PurgeData,
+  PurgeCoverageData,
   PurgeFallbackSuggestion,
   PurgePreviewResult,
   PurgeSettings,
@@ -154,6 +155,16 @@ export const endpoints = {
   },
   savePurge: (data: PurgeSettings): Promise<ApiResponse<PurgeData>> =>
     request<ApiResponse<PurgeData>>('PUT', `${API_BASE}/purge`, data),
+  // 模型套甲总览：哪些模型套了甲、怎么套上的（控制台顶部面板用；`models: 'fresh'` 跳过视图缓存）
+  getPurgeCoverage: (params?: { models?: 'fresh' }): Promise<ApiResponse<PurgeCoverageData>> => {
+    const search = new URLSearchParams();
+    if (params?.models) search.set('models', params.models);
+    const qs = search.toString();
+    return request<ApiResponse<PurgeCoverageData>>(
+      'GET',
+      `${API_BASE}/purge/models/coverage${qs ? `?${qs}` : ''}`,
+    );
+  },
   // 破甲改写试跑（dry-run：不写统计、不落库）
   previewPurge: (payload: {
     settings?: PurgeSettings;

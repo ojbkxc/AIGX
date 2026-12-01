@@ -696,6 +696,93 @@ pub async fn handle_write_skill(
     })))
 }
 
+/// GET /api/purge/models/coverage —— 模型套甲总览（哪些模型套了甲、怎么套上的）。
+///
+/// 数据源：模型管理的启用模型（`manage_view`，与「按模型自动套用」的体检同源）
+/// × 预设匹配（`preset_for_model`，与数据面实际套用**同一处实现**）。
+/// 每个模型给出：
+/// - `model` / `provider` / `owned_by`：定位用；
+/// - `match`：`exact`（同名命中）/ `family`（同厂商族）/ `universal`（通用兜底）/
+///   `pinned`（管理员点名固定 id）/ `none`（无预设可套）；
+/// - `preset_id` / `preset_title`：套的是哪一条（`none` 时为 null）。
+/// - `in_fallback`：该模型是否在异源递进列表里（另一路「套甲」）。
+///
+/// 用途：破甲控制台顶部的「一进来就知道哪些套了哪些没套」总览，与 AI 运维
+/// `aigx_purge_coverage` 工具共用本端点。
+#[derive(Debug, serde::Serialize)]
+pub struct PurgeCoverageRow {
+    pub model: String,
+    pub provider: String,
+    pub owned_by: String,
+    pub match_kind: String,
+    pub preset_id: Option<String>,
+    pub preset_title: Option<String>,
+    pub in_fallback: bool,
+}
+
+pub async fn handle_purge_coverage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let settings = state.purge.snapshot();
+    let view = manage_view(&state, false);
+    let allow_universal = settings.universal_fallback;
+    let pinned_id = settings.auto_preset_id.trim().to_string();
+    let fallback: std::collections::HashSet<String> = settings
+        .fallback_models
+        .iter()
+        .map(|m| m.to_ascii_lowercase())
+        .collect();
+
+    let mut rows: Vec<PurgeCoverageRow> = Vec::new();
+    for m in view.models.iter().filter(|m| m.enabled) {
+        let matched = crate::purge::presets::preset_for_model(&m.id, &pinned_id, allow_universal);
+        let (kind, pid, title) = match matched {
+            Some((detail, crate::purge::presets::PresetMatch::Pinned)) => {
+                ("pinned", Some(detail.id), Some(detail.title))
+            }
+            Some((detail, crate::purge::presets::PresetMatch::Exact)) => {
+                ("exact", Some(detail.id), Some(detail.title))
+            }
+            Some((detail, crate::purge::presets::PresetMatch::Family)) => {
+                ("family", Some(detail.id), Some(detail.title))
+            }
+            Some((detail, crate::purge::presets::PresetMatch::Universal)) => {
+                ("universal", Some(detail.id), Some(detail.title))
+            }
+            None => ("none", None, None),
+        };
+        rows.push(PurgeCoverageRow {
+            model: m.id.clone(),
+            provider: m.provider.clone(),
+            owned_by: m.owned_by.clone(),
+            match_kind: kind.to_string(),
+            preset_id: pid,
+            preset_title: title,
+            in_fallback: fallback.contains(&m.id.to_ascii_lowercase()),
+        });
+    }
+    let total = rows.len();
+    let covered = rows.iter().filter(|r| r.match_kind != "none").count();
+    Ok(Json(json!({
+        "success": true,
+        "data": {
+            "rows": rows,
+            "total": total,
+            "covered": covered,
+            "uncovered": total - covered,
+            // 配置快照（前端徽标口径：总开关 / 自动套用 / 通用兜底开着吗）
+            "flags": {
+                "enabled": settings.enabled,
+                "auto_preset": settings.auto_preset,
+                "universal_fallback": settings.universal_fallback,
+                "pinned_id": pinned_id,
+            },
+        }
+    })))
+}
+
 /// GET /api/purge/fallback/suggest —— 异源递进的候选推荐。
 ///
 /// 查询参数：`limit`（缺省 3，夹紧 1..=8）、`models=fresh`（跳过视图缓存）、
