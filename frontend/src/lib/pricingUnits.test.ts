@@ -11,34 +11,35 @@ import {
 } from './pricingUnits';
 
 /**
- * 定价单位换算的单测 —— 守卫「界面按每百万 Token、后端按每 1K token」这条口径。
+ * 定价单位换算的单测 —— 2026-12 重标定后：存储即「CNY / 百万 token」，换算**恒等**。
  *
- * 核心约束：写回后端的必须是**每 1K** 值，一个字节都不能变（`price:xxx` KV 与
- * 计费公式都依赖它）。所以除正向换算外，这里还钉住反向换算的**逐位相等**。
+ * 历史背景：曾为「存储 = 每 1K」，界面每百万 = 存储 × 1000。后端已改为每百万存储，
+ * 故 `toPerMillion` / `fromPerMillion` 退化为恒等（仅规整浮点尾巴）。这些用例把
+ * 「恒等」钉死，防止有人误把 ×1000 加回来（会把价格放大 1000 倍）。
  */
-describe('toPerMillion（存储值 → 界面每百万）', () => {
-  it('换算系数是 1000', () => {
+describe('toPerMillion（存储值 → 界面每百万，恒等）', () => {
+  it('换算系数常量保留（供旧引用），但不再参与换算', () => {
     expect(PER_MILLION_SCALE).toBe(1000);
   });
 
-  it('0.0003 → 0.3（线上基准：deepseek-v4.1-flash 输入）', () => {
-    expect(toPerMillion(0.0003)).toBe(0.3);
+  it('恒等：0.3 → 0.3', () => {
+    expect(toPerMillion(0.3)).toBe(0.3);
   });
 
-  it('0.0006 → 0.6（线上基准：输出）', () => {
-    expect(toPerMillion(0.0006)).toBe(0.6);
+  it('恒等：0.6 → 0.6', () => {
+    expect(toPerMillion(0.6)).toBe(0.6);
   });
 
-  it('0.0000025 → 0.0025（缓存读，浮点尾巴必须被规整）', () => {
-    expect(toPerMillion(0.0000025)).toBe(0.0025);
+  it('恒等：0.0025 → 0.0025', () => {
+    expect(toPerMillion(0.0025)).toBe(0.0025);
   });
 
-  it('存量值放大 1000 倍：0.01 → 10', () => {
-    expect(toPerMillion(0.01)).toBe(10);
+  it('恒等：0.01 → 0.01（绝不放大成 10）', () => {
+    expect(toPerMillion(0.01)).toBe(0.01);
   });
 
-  it('不裁整数的零：1 每 1K → 1000 每百万，不是 1', () => {
-    expect(toPerMillion(1)).toBe(1000);
+  it('恒等：1 → 1（绝不放大成 1000）', () => {
+    expect(toPerMillion(1)).toBe(1);
   });
 
   it('非有限值原样透传（不做静默归零）', () => {
@@ -47,21 +48,21 @@ describe('toPerMillion（存储值 → 界面每百万）', () => {
   });
 });
 
-describe('fromPerMillion（界面每百万 → 写回后端每 1K）', () => {
-  it('0.3 → 0.0003，写回值与原存储值逐位相等', () => {
-    expect(fromPerMillion(0.3)).toBe(0.0003);
+describe('fromPerMillion（界面每百万 → 存储值，恒等）', () => {
+  it('恒等：0.3 → 0.3', () => {
+    expect(fromPerMillion(0.3)).toBe(0.3);
   });
 
-  it('0.0025 → 0.0000025，缓存读写回不漂移', () => {
-    expect(fromPerMillion(0.0025)).toBe(0.0000025);
+  it('恒等：0.0025 → 0.0025', () => {
+    expect(fromPerMillion(0.0025)).toBe(0.0025);
   });
 
-  it('10 → 0.01（存量 0.01 在新界面显示 10，保存后仍存 0.01）', () => {
-    expect(fromPerMillion(10)).toBe(0.01);
+  it('恒等：10 → 10（绝不缩小成 0.01）', () => {
+    expect(fromPerMillion(10)).toBe(10);
   });
 
-  it('往返往返恒等：界面值 = 存储值 × 1000，写回后再转回不变', () => {
-    const storages = [0.0003, 0.0006, 0.0000025, 0.01, 0.5, 0, 1234.5];
+  it('往返恒等：任意存储值 to→from 不变', () => {
+    const storages = [0.3, 0.6, 0.0025, 0.01, 0.5, 0, 1234.5];
     for (const storage of storages) {
       const ui = toPerMillion(storage);
       expect(fromPerMillion(ui)).toBe(storage);
@@ -101,13 +102,13 @@ describe('formatPriceNumber（展示串去浮点尾巴）', () => {
   });
 });
 
-describe('formatPerMillion（存储值 → 每百万展示串）', () => {
-  it('0.0003 → "0.3"', () => {
-    expect(formatPerMillion(0.0003)).toBe('0.3');
+describe('formatPerMillion（存储值 → 每百万展示串，恒等）', () => {
+  it('0.3 → "0.3"', () => {
+    expect(formatPerMillion(0.3)).toBe('0.3');
   });
 
-  it('0.0000025 → "0.0025"（无浮点尾巴）', () => {
-    expect(formatPerMillion(0.0000025)).toBe('0.0025');
+  it('0.0025 → "0.0025"（无浮点尾巴）', () => {
+    expect(formatPerMillion(0.0025)).toBe('0.0025');
   });
 
   it('未定价（undefined）→ "—"，不显示成 0 元', () => {
@@ -115,21 +116,21 @@ describe('formatPerMillion（存储值 → 每百万展示串）', () => {
   });
 });
 
-describe('parsePerMillionInput（界面输入串 → 后端存储值）', () => {
+describe('parsePerMillionInput（界面输入串 → 存储值，恒等）', () => {
   it('空串按 0（沿用既有编辑器留空即 0 的口径）', () => {
     expect(parsePerMillionInput('')).toBe(0);
   });
 
-  it('"0.3" → 0.0003，写回的仍是每 1K', () => {
-    expect(parsePerMillionInput('0.3')).toBe(0.0003);
+  it('"0.3" → 0.3（不再 ÷1000）', () => {
+    expect(parsePerMillionInput('0.3')).toBe(0.3);
   });
 
-  it('"0.0025" → 0.0000025', () => {
-    expect(parsePerMillionInput('0.0025')).toBe(0.0000025);
+  it('"0.0025" → 0.0025', () => {
+    expect(parsePerMillionInput('0.0025')).toBe(0.0025);
   });
 
-  it('"10" → 0.01', () => {
-    expect(parsePerMillionInput('10')).toBe(0.01);
+  it('"10" → 10（不再缩成 0.01）', () => {
+    expect(parsePerMillionInput('10')).toBe(10);
   });
 
   it('非数字输入 → NaN（让上层拦下来，不静默存 0）', () => {

@@ -117,6 +117,15 @@ interface ExchangeRatesShape {
 }
 
 /**
+ * 人民币汇率缺省值（1 USD = 7.3 CNY）。
+ *
+ * 后端对未配置币种回 0；此处仅在**展示层**用 7.3 兜底，让管理员一进来就看到
+ * 一个可用默认值、直接保存即可写回，不必先查汇率。`fxSaved` 仍保持空串，
+ * 于是保存按钮可点（fxDirty=true），提示仍显示「尚未配置」直到真正保存。
+ */
+const DEFAULT_FX_RATE_CNY = 7.3;
+
+/**
  * 设置分区：对齐 Agent2API settings-page 的 CATEGORIES（通用 / 显示 / 网关 /
  * 安全 / 数据 / 反馈与需求 / 版本信息 / 更新）。v1.0.93 曾把 AI 助手/聊天/报表/
  * 重试/超时/限流与缓存/计费/通知 八分类迁往顶级页或路由页；本轮把网络代理、
@@ -298,16 +307,18 @@ export default function Settings() {
     void loadExchangeRate();
   }, []);
 
-  /** 读汇率：后端对未配置的币种回 0（「空 = 未配置」），这里渲染成空串 */
+  /** 读汇率：后端对未配置的币种回 0（「空 = 未配置」），展示层缺省 7.3 */
   const loadExchangeRate = async (): Promise<void> => {
     setFxLoading(true);
     setFxError('');
     try {
       const res = await api.getExchangeRates();
       const rates = (res?.data ?? {}) as ExchangeRatesShape;
-      const cny = typeof rates.CNY === 'number' && rates.CNY > 0 ? String(rates.CNY) : '';
-      setFxRate(cny);
-      setFxSaved(cny);
+      const configured = typeof rates.CNY === 'number' && rates.CNY > 0;
+      // 已配置 → 用真实值；未配置（0 / 缺失）→ 输入框预填默认 7.3，
+      // 但 fxSaved 留空串，保存按钮仍可点（保存即写回后端）。
+      setFxRate(configured ? String(rates.CNY) : String(DEFAULT_FX_RATE_CNY));
+      setFxSaved(configured ? String(rates.CNY) : '');
     } catch (err) {
       setFxError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -618,7 +629,7 @@ export default function Settings() {
                   <span className="form-hint">
                     {fxSaved
                       ? t('当前生效：1 USD ≈ ¥{{rate}}', { rate: fxSaved })
-                      : t('尚未配置汇率，人民币口径会按 0 处理。')}
+                      : t('尚未配置，已预填默认 7.3；点击保存后生效。')}
                   </span>
                 </div>
                 {fxError ? (

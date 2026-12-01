@@ -5,17 +5,18 @@
  *
  * 依赖 `GET /api/user/models`（由另一位成员 `user-consumption-view` 注册路由；
  * 现状：后端尚未注册，`src/main.rs:2093` 只有注释，故本页**按最可能 shape 渲染并兜底**）。
- * 约定的 shape（单位**每 1K token**，与 `pricing::ModelPrice` 同口径）：
+ * 约定的 shape（单位**CNY / 百万 token**，与重标定后的 `pricing::ModelPrice` 同口径；
+ * `count` 型为 CNY/次）：
  *
  * ```json
- * { "success": true, "data": [ { "model": "gpt-4o", "input_price": 0.0025,
- *   "output_price": 0.01, "cache_price": 0.00125, "price_type": "token" } ] }
+ * { "success": true, "data": [ { "model": "gpt-4o", "input_price": 2.5,
+ *   "output_price": 10, "cache_price": 1.25, "price_type": "token" } ] }
  * ```
  *
  * 为了在接口未上线时不白屏，本页按顺序回落：
  * 1. `GET /api/user/models`（首选，见上）
  * 2. `GET /api/models/available`（**已上线**，返回 `price_input` / `price_output` /
- *    `price_type`，同样是每 1K；`cache_price` 缺）——见 `src/api/admin/channels.rs:handle_available_models`
+ *    `price_type`，同样是 CNY/百万；`cache_price` 缺）——见 `src/api/admin/channels.rs:handle_available_models`
  * 3. 两者都失败 → 显示错误态，不静默显示空表
  *
  * ## 官方价
@@ -57,7 +58,7 @@ import { tablePageSizeKey } from '../lib/storage-keys';
 
 const LS_PSZ = tablePageSizeKey('model-pricing');
 
-/** 页面视图行（单位：每 1K token，与后端同口径；展示时再换算）。 */
+/** 页面视图行（单位：CNY / 百万 token，与后端同口径；展示时无需换算）。 */
 interface PriceRow {
   model: string;
   input_price: number | null;
@@ -81,7 +82,7 @@ interface AvailableModelEntry {
   id?: string;
   price_input?: number;
   price_output?: number;
-  // 后端 `handle_available_models` 已返回 `price_cache`（每 1K，未配置=null）；
+  // 后端 `handle_available_models` 已返回 `price_cache`（CNY/百万，未配置=null）；
   // 回落路径此前漏读它，导致缓存价列恒显示「—」。
   price_cache?: number | null;
   price_type?: string;
@@ -138,7 +139,7 @@ export default function ModelPricingPage(): JSX.Element {
   const load = async (): Promise<void> => {
     setLoading(true);
     setError('');
-    // 1) 首选：用户侧聚合（每 1K，含 cache_price）
+    // 1) 首选：用户侧聚合（CNY/百万，含 cache_price）
     try {
       const res = await request<{ success?: boolean; data?: UserModelEntry[] }>(
         'GET',
@@ -154,7 +155,7 @@ export default function ModelPricingPage(): JSX.Element {
     } catch {
       // 404 / 未注册：走回落，不报错
     }
-    // 2) 回落：已上线的 /api/models/available（同样每 1K，无 cache_price）
+    // 2) 回落：已上线的 /api/models/available（同样 CNY/百万，无 cache_price）
     try {
       const res = await api.listModels();
       const list = (res?.data ?? []) as AvailableModelEntry[];
@@ -256,7 +257,7 @@ export default function ModelPricingPage(): JSX.Element {
     <div className="mpp">
       <PageHeader
         title={t('模型价格')}
-        subtitle={t('全部单位：元 / 百万 Token（后端按每 1K token 计费，这里已换算成百万口径，便于与官方价直接对比）')}
+        subtitle={t('全部单位：元 / 百万 Token（后端存储即 CNY / 百万，便于与官方价直接对比）')}
       />
 
       {error && <div className="error-message">{error}</div>}

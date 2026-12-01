@@ -3170,6 +3170,7 @@ pub async fn handle_get_exchange_rates(
             continue;
         }
         // 直接汇率优先，其次取反向汇率的倒数（1 CNY = x USD ⇒ 1 USD = 1/x CNY）。
+        // 未配置时：CNY 兜底为进程级展示汇率 7.3（`usd_to_cny_rate()`），其余币种给 0。
         let rate = state
             .exchange_rate
             .get_rate(Currency::Usd, cur)
@@ -3180,7 +3181,13 @@ pub async fn handle_get_exchange_rates(
                     .filter(|r| *r > 0.0)
                     .map(|r| 1.0 / r)
             })
-            .unwrap_or(0.0);
+            .unwrap_or_else(|| {
+                if cur == Currency::Cny {
+                    crate::pricing::exchange_rate::usd_to_cny_rate()
+                } else {
+                    0.0
+                }
+            });
         map.insert(cur.code().to_string(), serde_json::json!(rate));
     }
     Ok(Json(serde_json::json!({ "success": true, "data": map })))

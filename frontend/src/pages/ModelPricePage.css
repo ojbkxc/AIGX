@@ -106,6 +106,36 @@
   font-size: 11.5px;
 }
 
+/* 用户端极简三列：价格更醒目（16px/700），与 11.5px 单位小字拉开层次。
+   新增类，不覆盖管理端沿用的 .mpg-price。 */
+.mpg-price-lg {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+/* 用户端极简三列表格：仅 3 列，行高略放松，数字更易扫读。 */
+.mpg-table-simple tbody td {
+  padding: 10px 12px;
+}
+
+/* 用户端极简三列的单位小字（每 1M/1K Token、每次）：弱色、小字号。 */
+.mpg-unit-sm {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+/* 用户端极简三列：模型列左对齐（默认），价格列右对齐（沿用 .ta-right），
+   显式声明避免 admin 追加的列样式波及。 */
+.mpg-table-simple td[data-col="模型"],
+.mpg-table-simple th:first-child {
+  text-align: left;
+}
+
+.mpg-table-simple .ta-right {
+  text-align: right;
+}
+
 .mpg-muted {
   color: var(--text-muted);
   opacity: 0.85;
@@ -190,4 +220,43 @@
 
 .mpg-cap-badge {
   margin-right: 4px;
+}
+
+/* ── 管理端行内改价（仅 admin 渲染） ── */
+.mpg-actions-cell {
+  white-space: nowrap;
+}
+
+.mpg-edit-row td {
+  background: var(--surface-subtle, #f8f9fb);
+}
+
+.mpg-edit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 8px 2px;
+}
+
+.mpg-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+}
+
+.mpg-edit-field label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mpg-edit-field .form-input {
+  width: 100%;
+}
+
+.mpg-edit-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }

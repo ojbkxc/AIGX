@@ -7260,5 +7260,16 @@
   "模型回复（回答）消耗的 Token 单价": "Unit price for the tokens the model's reply (answer) consumes",
   "命中上下文缓存时的输入价（通常远低于常规输入价）": "Input price when the context cache hits (usually far below the regular input price)",
   "混合计价类型下不按价格排序，请先筛选计价类型": "Prices are not sortable while pricing types are mixed; filter by pricing type first",
-  "清除搜索与筛选": "Clear search and filters"
+  "清除搜索与筛选": "Clear search and filters",
+  "编辑价格": "Edit price",
+  "设为免费": "Set as free",
+  "尚未配置，已预填默认 7.3；点击保存后生效。": "Not configured. Default 7.3 pre-filled; click Save to apply.",
+  "价格为每百万 Token": "Prices are per million tokens",
+  "价格为每千 Token": "Prices are per thousand tokens",
+  "人民币（CNY）": "Chinese Yuan (CNY)",
+  "美元（USD）": "US Dollar (USD)",
+  "单价单位为人民币 / 百万 Token，直接存储、无换算：填 0.3 即「每百万 0.3 元」。": "Prices are in CNY per million tokens, stored directly with no conversion: entering 0.3 means 0.3 yuan per million.",
+  "单位：¥ / 百万 Token（按次计价的模型显示每次价格）": "Unit: ¥ / million tokens (per-call models show the per-call price)",
+  "全部单位：元 / 百万 Token（后端存储即 CNY / 百万，便于与官方价直接对比）": "All units: yuan / million tokens (backend stores CNY per million, for direct comparison with official prices)",
+  "列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。": "Columns show input/output prices in CNY per million tokens; the edit dialog uses the same unit with no conversion."
 }

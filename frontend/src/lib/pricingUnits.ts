@@ -1,17 +1,18 @@
 /**
- * 定价单位换算 —— 界面口径「元 / 百万 Token」与后端口径「每 1K token」之间的纯函数。
+ * 定价单位换算 —— 界面口径与后端存储口径的纯函数。
  *
- * 后端契约（**一个字节都不能改**）：`pricing::ModelPrice` 的 `input_price` /
- * `output_price` / `cache_price` 是**每 1K token** 的价，KV 键 `price:xxx` 存的也是它，
- * 计费公式 `cost = (input_tokens * input_price + output_tokens * output_price) / 1000`
- * 直接依赖它（`src/pricing/mod.rs:7`、`src/pricing/mod.rs:70` 的注释）。
+ * ## 2026-12 重标定：存储即「CNY / 百万 token」
  *
- * 因此换算**只在前端**：界面值 = 后端值 × 1000，写回时再 ÷ 1000。
- * 本模块不做任何 IO，供成本价编辑器、模型管理定价弹窗与用户价格页共用，
- * 避免三个地方各写一份换算、写歪其中一份。
+ * 后端 `pricing::ModelPrice` 的 `input_price` / `output_price` / `cache_price`
+ * 现为 **CNY / 百万 token**（`price_type = count` 时 `input_price` 为 **CNY / 次**），
+ * 与界面口径一致。因此本模块的 `toPerMillion` / `fromPerMillion` 已退化为**恒等**
+ * （仅做浮点尾巴规整），保留函数名与签名供既有调用方**零改动**。
+ *
+ * 历史：曾为「存储 = 每 1K token」，界面每百万 = 存储 × 1000；重标定后后端已改，
+ * 这里不再乘/除 1000，否则会把价格放大 1000 倍。
  */
 
-/** 每百万 Token = 每 1K Token × 1000。 */
+/** 历史换算系数（每百万 = 每 1K × 1000）。重标定后换算已恒等，本常量仅供旧引用保留。 */
 export const PER_MILLION_SCALE = 1000;
 
 /** 换算的精度档位：12 位小数。价格最小到「每百万 0.0000001 元」仍可分辨。 */
@@ -30,24 +31,23 @@ function roundDecimals(value: number): number {
 }
 
 /**
- * 存储值（每 1K token）→ 界面值（每百万 Token）。
+ * 存储值（CNY / 百万）→ 界面值（CNY / 百万）：**恒等**，仅规整浮点尾巴。
  *
- * 例：`0.0003 → 0.3`、`0.0000025 → 0.0025`、`0.01 → 10`。
+ * 重标定前是 ×1000（每 1K → 每百万）；现已同口径，不再换算。
  */
 export function toPerMillion(storageValue: number): number {
   if (!Number.isFinite(storageValue)) return storageValue;
-  return roundDecimals(storageValue * PER_MILLION_SCALE);
+  return roundDecimals(storageValue);
 }
 
 /**
- * 界面值（每百万 Token）→ 存储值（每 1K token）。
+ * 界面值（CNY / 百万）→ 存储值（CNY / 百万）：**恒等**，仅规整浮点尾巴。
  *
- * 例：`0.3 → 0.0003`、`0.0025 → 0.0000025`、`10 → 0.01`。
- * 这是写回后端的唯一出口，写回的仍是「每 1K」，后端计费公式一字不动。
+ * 重标定前是 ÷1000（每百万 → 每 1K）；现已同口径，写回即原值。
  */
 export function fromPerMillion(uiValue: number): number {
   if (!Number.isFinite(uiValue)) return uiValue;
-  return roundDecimals(uiValue / PER_MILLION_SCALE);
+  return roundDecimals(uiValue);
 }
 
 /**
@@ -67,23 +67,24 @@ export function formatPriceNumber(value: number | null | undefined): string {
 }
 
 /**
- * 后端存储值 → 界面展示串（每百万 Token）。
+ * 存储值 → 界面展示串（CNY / 百万）：恒等口径。
  *
- * `0.0000025 → "0.0025"`（不带浮点尾巴），`0 → "0"`，`undefined → "—"`。
+ * `0.3 → "0.3"`（不带浮点尾巴），`0 → "0"`，`undefined → "—"`。
  */
 export function formatPerMillion(storageValue: number | null | undefined): string {
   if (storageValue == null) return '—';
-  return formatPriceNumber(toPerMillion(storageValue));
+  return formatPriceNumber(storageValue);
 }
 
 /**
- * 界面输入串 → 后端存储值。空串按 0（与既有编辑器「留空即 0」的口径一致）。
+ * 界面输入串 → 存储值（CNY / 百万）：恒等口径（不再 ÷1000）。
+ * 空串按 0（与既有编辑器「留空即 0」的口径一致）。
  */
 export function parsePerMillionInput(raw: string): number {
   const text = raw.trim();
   if (text === '') return 0;
   const n = Number(text);
-  return Number.isFinite(n) ? fromPerMillion(n) : NaN;
+  return Number.isFinite(n) ? n : NaN;
 }
 
 /**

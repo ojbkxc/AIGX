@@ -16,24 +16,20 @@
  *    `output_price` 不参与计费。这时不能把两个数并排当「输入/输出单价」展示，
  *    否则用户会按 token 单价心算，算出来的数跟账单差几个数量级。
  *
- * ## 单位
+ * ## 单位（2026-12 重标定后）
  *
- * 后端 `price_input` / `price_output` / `price_cache` 是**美元 / 1K token**
- * （`pricing::ModelPrice` 字段注释、计费公式 `/1000` 都锚在这个单位上，
- * 后端一个字节都不改）。界面统一换成「¥ / 百万 Token」：值 × 1000（每百万）
- * × `fx_usd_cny`（后端随清单下发的 USD→CNY 汇率，未配置时 1.0）。
- * 换算复用 `lib/pricingUnits.ts`（`pricing-millions` 那波的单一出口），
- * 本文件不再写第二份乘 1000。
- *
- * 汇率缺失/非法时**不假装 1:1**：整表退回「$ / 百万 Token」并显式标注，
- * 免得用户把美元当人民币。
+ * 后端 `price_input` / `price_output` / `price_cache` 现为 **CNY / 百万 token**
+ * （`count` 型为 **CNY / 次**），与界面口径一致。因此这里**直接展示原值**：
+ * 不 ×1000、不 ×汇率。币种符号恒为 **¥**（价格本就是人民币）。
+ * 后端仍随清单下发 `price_unit:'cny_per_million'` / `fx_usd_cny`，本表保守读取但
+ * **不再参与换算**（`fx` 参数保留仅为兼容调用方签名，不再使用）。
  */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
 import { Button, EmptyState, Loading } from '../ui';
-import { formatPriceNumber, toPerMillion } from '../../lib/pricingUnits';
+import { formatPriceNumber } from '../../lib/pricingUnits';
 import type { ModelInfo } from '../../types';
 
 /** 价格条目的计价方式（后端 `price_type` 的三态，`ModelPrice::is_free` 同源） */
@@ -47,14 +43,18 @@ interface PricedModel extends ModelInfo {
   price_type?: string;
 }
 
-/** 把一行模型规整成可展示的价格读数（纯函数，单测直接喂）。 */
+/** 把一行模型规整成可展示的价格读数（纯函数，单测直接喂）。
+ *
+ * 单位已是 CNY / 百万（count 为 CNY/次），直接展示原值，不做任何换算。
+ * `_fx` 参数保留仅为兼容既有调用签名，已不参与计算。
+ */
 export function priceRowOf(
   m: PricedModel,
-  fx: number,
+  _fx: number,
 ): {
   /** 计价方式（未知/缺省按 token，与后端 `default_price_type` 一致） */
   type: PriceType;
-  /** 界面单位符号：¥ 或 $ */
+  /** 界面单位符号：恒为 ¥（价格本就是人民币） */
   currency: string;
   /** 输入价（每百万 token；按次计价时为 null） */
   input: string;
@@ -71,36 +71,30 @@ export function priceRowOf(
   // 值域收敛到三态：后端 `upsert_price` 已拒未知值（`pricing/mod.rs` 有校验），
   // 这里兜的是「老后端/脏数据」——未知值按 token 展示而不是显示成「免费」。
   const type: PriceType = raw === 'free' ? 'free' : raw === 'count' ? 'count' : 'token';
-  // 汇率非法（0 / NaN / 负）时退回 1.0 并把币种标成 $：宁可显示美元，
-  // 也不把 `$0.30` 写成 `¥0.30`（那是 7 倍的错账）。
-  const usableFx = Number.isFinite(fx) && fx > 0 ? fx : null;
-  const currency = usableFx == null ? '$' : '¥';
-  const factor = usableFx ?? 1;
-  const toYuanPerMillion = (v: number | null | undefined): number =>
-    toPerMillion(Number(v ?? 0)) * factor;
+  const currency = '¥';
 
   if (type === 'free') {
     return { type, currency, input: '0', output: '0', cache: null, perCall: null, free: true };
   }
   if (type === 'count') {
-    // 按次：input_price 即每次价格（美元/次），不走「每百万」换算（对次计价没有意义）
+    // 按次：input_price 即每次价格（CNY/次），与 token 单位无关
     return {
       type,
       currency,
       input: '',
       output: '',
       cache: null,
-      perCall: formatPriceNumber(Number(m.price_input ?? 0) * factor),
+      perCall: formatPriceNumber(Number(m.price_input ?? 0)),
       free: false,
     };
   }
   return {
     type,
     currency,
-    input: formatPriceNumber(toYuanPerMillion(m.price_input)),
-    output: formatPriceNumber(toYuanPerMillion(m.price_output)),
+    input: formatPriceNumber(Number(m.price_input ?? 0)),
+    output: formatPriceNumber(Number(m.price_output ?? 0)),
     // `cache` 未配置 → null（不是 0）：0 是「缓存读免费」，null 是「没有这个价目」。
-    cache: m.price_cache == null ? null : formatPriceNumber(toYuanPerMillion(m.price_cache)),
+    cache: m.price_cache == null ? null : formatPriceNumber(Number(m.price_cache)),
     perCall: null,
     free: false,
   };
@@ -115,20 +109,12 @@ export default function ModelPriceTable(): JSX.Element {
     queryKey: ['models', 'available', 'price-table'],
     queryFn: async () => {
       const res = await api.listModels();
-      return {
-        rows: (Array.isArray(res?.data) ? res.data : []) as PricedModel[],
-        // 换算口径随清单下发（后端 `price_unit` / `fx_usd_cny`）；
-        // 老后端不带这两键时按「每 1K + 汇率 1.0」处理，与那个版本的展示口径一致。
-        fx: Number((res as { fx_usd_cny?: number })?.fx_usd_cny ?? 1),
-      };
+      return { rows: (Array.isArray(res?.data) ? res.data : []) as PricedModel[] };
     },
     staleTime: 60_000,
   });
 
   const rows = useMemo<PricedModel[]>(() => modelsQ.data?.rows ?? [], [modelsQ.data]);
-  const fx = modelsQ.data?.fx ?? 1;
-  // 汇率不可用时整表标 $（与 priceRowOf 同一判据：fx 非法即美元口径）
-  const fxUsable = Number.isFinite(fx) && fx > 0;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -156,9 +142,7 @@ export default function ModelPriceTable(): JSX.Element {
           style={{ maxWidth: 280 }}
         />
         <span className="docs-note" style={{ margin: 0 }}>
-          {t('单位：{{currency}} / 百万 Token（按次计价的模型显示每次价格）', {
-            currency: fxUsable ? '¥' : '$',
-          })}
+          {t('单位：¥ / 百万 Token（按次计价的模型显示每次价格）')}
         </span>
       </div>
 
@@ -195,7 +179,7 @@ export default function ModelPriceTable(): JSX.Element {
             </thead>
             <tbody>
               {filtered.map((m) => {
-                const p = priceRowOf(m, fx);
+                const p = priceRowOf(m, 1);
                 return (
                   <tr key={m.id}>
                     <td

@@ -11,6 +11,7 @@
 //! - `POST /api/models/mappings/remove` 删除映射 `{alias, target, provider?}`
 //! - `POST /api/models/capabilities` 能力位三态覆盖 `{provider, id, capabilities: {key: bool|null}}`
 //! - `POST /api/models/price`     定价 `{model, input_price, output_price, cache_price?, price_type?, model_ratio?}`
+//!   （价格单位：**CNY / 百万 token**；`price_type=count` 时 input_price 为 CNY/次）
 //! - `POST /api/models/price/remove` 删除定价 `{model}`
 //! - `POST /api/models/alias`     别名映射 `{alias, target}`（旧入口，写全局条目）
 //! - `POST /api/models/alias/remove` 删除别名 `{alias}`
@@ -384,10 +385,13 @@ pub struct MappingRemoveBody {
 #[derive(Debug, Deserialize)]
 pub struct PriceBody {
     pub model: String,
+    /// 输入价：**CNY / 百万 token**（`price_type=count` 时为 CNY/次）。
     #[serde(default)]
     pub input_price: f64,
+    /// 输出价：**CNY / 百万 token**。
     #[serde(default)]
     pub output_price: f64,
+    /// 缓存价：**CNY / 百万 token**（可选）。
     #[serde(default)]
     pub cache_price: Option<f64>,
     #[serde(default = "default_price_type")]

@@ -22,10 +22,13 @@ use crate::token_estimate;
 #[derive(Debug, Deserialize)]
 pub struct PriceRequest {
     pub model_name: String,
+    /// 输入价：**CNY / 百万 token**（`price_type=count` 时为 CNY/次）。
     #[serde(default)]
     pub input_price: f64,
+    /// 输出价：**CNY / 百万 token**。
     #[serde(default)]
     pub output_price: f64,
+    /// 缓存价：**CNY / 百万 token**（可选）。
     #[serde(default)]
     pub cache_price: Option<f64>,
     #[serde(default = "default_price_type")]
@@ -124,9 +127,11 @@ pub async fn handle_public_pricing(
 ///
 /// 返回三部分：
 /// - `models`：`{ model_name, input_price, output_price, cache_price, price_type,
-///   capabilities, context_length }`；
-/// - `currencies`：受支持币种全集的 USD 汇率（USD=1.0，未配置=0，
-///   直接汇率优先、反向汇率取倒数兜底）；
+///   capabilities, context_length }`。**价格单位 = CNY / 百万 token**（重标定后），
+///   与数据面计费同口径；`count` 型为 CNY/次；
+/// - `currencies`：受支持币种相对 **USD** 的汇率（USD=1.0，其余为 1 USD = 多少该货币；
+///   直接汇率优先、反向汇率取倒数兜底；CNY 未配置时兜底为进程级展示汇率 7.3）。
+///   价格本身是 CNY：前端换算 USD 视图 = `price / currencies.CNY`，CNY 视图 = `price`；
 /// - `group_ratio`：分组倍率表（`RatioConfig::group_ratio`，原样下发）。
 pub(crate) fn build_public_pricing(
     pricing: &PricingStore,
@@ -186,7 +191,14 @@ pub(crate) fn build_public_pricing(
                     .filter(|r| *r > 0.0)
                     .map(|r| 1.0 / r)
             })
-            .unwrap_or(0.0);
+            .unwrap_or_else(|| {
+                // CNY 未配置 → 兜底为进程级展示汇率 7.3（价格是 CNY，前端据此折算 USD 视图）。
+                if cur == Currency::Cny {
+                    crate::pricing::exchange_rate::usd_to_cny_rate()
+                } else {
+                    0.0
+                }
+            });
         currencies.insert(cur.code().to_string(), json!(rate));
     }
 

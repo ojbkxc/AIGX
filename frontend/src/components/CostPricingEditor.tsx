@@ -18,14 +18,11 @@ interface CostPricingEditorProps {
 }
 
 /**
- * 成本价编辑器 —— **单位：元 / 百万 Token**。
+ * 成本价编辑器 —— **单位：元 / 百万 Token（CNY / 百万）**。
  *
- * 后端存的是每 1K token（`price:xxx` KV，计费公式 `cost = (...)/1000` 直接依赖它），
- * 所以这里只做换算：显示值 = 存储值 × 1000，写回值 = 显示值 ÷ 1000。
- * **后端契约一个字节都没改**，存出去的仍是每 1K。
- *
- * 用户看到的 0.0003 是「每 1K 0.0003 元」，换算成每百万就是 0.3 元——改单位的原因
- * 正是「每 1K 的小数读数看起来像每 token 的分钱数」。
+ * 2026-12 重标定后后端存储单位也是「CNY / 百万 token」（`count` 型为 CNY/次），
+ * 与界面口径一致，故 `toPerMillion` / `parsePerMillionInput` 均为恒等，**无换算**：
+ * 显示值即存储值，写回值即输入值。
  */
 export default function CostPricingEditor(props: CostPricingEditorProps): JSX.Element {
   const { t } = useTranslation();
@@ -37,7 +34,7 @@ export default function CostPricingEditor(props: CostPricingEditorProps): JSX.El
    *
    * 用本地草稿而不是每次从 `props.value` 反推显示串：键位固定后，用户逐字符输入
    * 「0.」时 `Number('0.')` 为 0，若直接回写 `props.value` 再由它驱动显示，
-   * 输入框会一直被规整成 0、打不出小数点。草稿保存原始串，只在 onChange 里提交换算后的每 1K 值。
+   * 输入框会一直被规整成 0、打不出小数点。草稿保存原始串，只在 onChange 里提交存储值。
    */
   const [drafts, setDrafts] = useState<Record<string, Record<'input_price' | 'output_price', string>>>({});
 
@@ -82,7 +79,7 @@ export default function CostPricingEditor(props: CostPricingEditorProps): JSX.El
         <div>{t('输出价格（元 / 百万 Token）')}</div>
       </div>
       <div className="cpe-unit-note">
-        {t('单位是每百万 Token：填 0.3 即「每百万 0.3 元」，后端仍按每 1K token 存储（显示值已自动换算）。')}
+        {t('单价单位为人民币 / 百万 Token，直接存储、无换算：填 0.3 即「每百万 0.3 元」。')}
       </div>
       {targets.map((m) => {
         const p = props.value[m] || { input_price: 0, output_price: 0, price_type: 'token' };

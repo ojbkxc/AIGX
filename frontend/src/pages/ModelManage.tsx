@@ -264,8 +264,8 @@ const CAP_SRC_LABEL: Record<string, string> = {
 // ── 小工具 ───────────────────────────────────────────────────────────
 
 /**
- * 界面口径是**元 / 百万 Token**，后端存的是每 1K token。
- * 换算只在前端：显示 ×1000，写回 ÷1000（`lib/pricingUnits.ts`），后端契约一字不动。
+ * 界面口径是**元 / 百万 Token**，后端存储也是 CNY / 百万 token（2026-12 重标定后同口径）。
+ * 换算已恒等（`lib/pricingUnits.ts`），显示即存储值。
  */
 
 /** 列宽紧张时的展示格式：去浮点尾巴，且**不裁整数的零**（1000 不会变成 1）。 */
@@ -1681,9 +1681,9 @@ export default function ModelManage(): JSX.Element {
             tabIndex={0}
             title={
               row.price && !isFreePrice(row.price) && row.price.price_type !== 'count'
-                ? `${t('点击编辑定价')} · ${t('列内为后端存储口径：每 1K token 的输入/输出价；编辑弹窗按「元 / 百万 Token」填写，×1000 换算后写回。')}\n`
+                ? `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}\n`
                   + `${t('换算成每百万')}：${fmtPerMillion(row.price.input_price)} / ${fmtPerMillion(row.price.output_price)} ${t('元 / 百万 Token')}`
-                : `${t('点击编辑定价')} · ${t('列内为后端存储口径：每 1K token 的输入/输出价；编辑弹窗按「元 / 百万 Token」填写，×1000 换算后写回。')}`
+                : `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}`
             }
             onClick={() => openDrawer(row, 'pricing')}
             onKeyDown={(e) => {
@@ -1706,8 +1706,8 @@ export default function ModelManage(): JSX.Element {
                 <span className="mm-price" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.25 }}>
                   <span>
                     {row.price.price_type === 'count'
-                      ? `$${fmtPrice(row.price.input_price)}/${t('次')}`
-                      : `$${fmtPrice(row.price.input_price)}/$${fmtPrice(row.price.output_price)}`}
+                      ? `¥${fmtPrice(row.price.input_price)}/${t('次')}`
+                      : `¥${fmtPrice(row.price.input_price)}/¥${fmtPrice(row.price.output_price)}`}
                   </span>
                   {row.model_ratio !== 1 && (
                     <span className="mm-price-ratio" style={{ fontSize: 10.5, opacity: 0.85 }} title={`${t('定价倍率')}：×${row.model_ratio}`}>

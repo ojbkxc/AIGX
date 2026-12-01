@@ -295,7 +295,7 @@ fn paths_channels() -> Value {
         "/api/models/available": {
             "get": op(
                 "渠道",
-                "用户侧可用模型聚合（启用渠道 models 并集；含定价 price_input/price_output/price_cache/price_type 与换算口径 price_unit=usd_per_1k + fx_usd_cny）"
+                "用户侧可用模型聚合（启用渠道 models 并集；含定价 price_input/price_output/price_cache/price_type 与换算口径 price_unit=cny_per_million + fx_usd_cny）"
             )
         },
         "/api/models/meta": { "get": op("渠道", "模型元信息覆盖列表") },

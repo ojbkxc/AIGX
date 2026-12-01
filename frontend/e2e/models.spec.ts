@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin } from './fixtures';
+import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
  * 模型管理页 —— 功能级回归。
@@ -558,7 +558,7 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('价格页：真实页面；5 列无供应商列，渲染映射聚合名（契约无 owned_by）', async ({
+  test('价格页（管理员）：6 列含操作列、可编辑、CNY/百万口径、无供应商列', async ({
     page,
     pageErrors,
   }) => {
@@ -572,33 +572,35 @@ test.describe('模型管理', () => {
     // 模型管理倍率面板不应出现（那是 /model-manage 的内容）
     await expect(page.locator('.ratio-panel')).toHaveCount(0);
 
-    // ── 2026-12 定价口径重构：只显示映射聚合名 + 已定价模型；供应商列已删，表格 6→5 列 ──
+    // ── 管理员视角：6 列（模型 | 计价类型 | 输入价 | 输出价 | 缓存价 | 操作）──
     const table = page.locator('.mpg-table');
     await expect(table).toBeVisible();
-    // 表头恰好 5 列：模型 | 计价类型 | 输入价 | 输出价 | 缓存价
     const headers = table.locator('thead th');
-    await expect(headers).toHaveCount(5);
+    await expect(headers).toHaveCount(6);
     await expect(headers.nth(0)).toHaveText('模型');
     await expect(headers.nth(1)).toHaveText('计价类型');
     await expect(headers.nth(2)).toContainText('输入价');
     await expect(headers.nth(3)).toContainText('输出价');
     await expect(headers.nth(4)).toHaveText('缓存价');
+    await expect(headers.nth(5)).toHaveText('操作');
     // 供应商列已删：表头不得再出现「供应商」
     await expect(table.locator('thead')).not.toContainText('供应商');
 
-    // 数据行 = 映射聚合名（不是上游 owned_by 名）；桩给 4 个已定价模型全渲染
-    // （token 带缓存价 / token 无缓存价 / count / free 三态齐）
+    // 数据行 = 映射聚合名；桩给 4 个已定价模型全渲染（三态齐）
     await expect(table.locator('tbody tr')).toHaveCount(4);
     for (const name of ['glm-4.7-flash', 'wb-coder', 'per-call-model', 'free-model']) {
       await expect(table).toContainText(name);
     }
-    // 计价类型三态徽标 + 价格单元格（USD 基准 × 1；默认单位 1M → 每 1K 价 × 1000：
-    // 0.001/1K → $1/1M；按次价 $0.5/次 与 token 单位无关，不随单位缩放）
+    // 计价类型三态徽标 + 价格单元格（CNY/百万；默认币种 CNY、单位 1M）：
+    // 桩 glm input 1.0/百万 → ¥1；count 0.5/次 → ¥0.5；free → 免费
     await expect(table).toContainText('按 Token 计价');
     await expect(table).toContainText('按次');
     await expect(table).toContainText('免费');
-    await expect(table).toContainText('$1');
+    await expect(table).toContainText('¥1');
     await expect(table).toContainText('每 1M Token');
+    // 操作列：每行都有「编辑价格」入口（管理员可改价）
+    await expect(table.locator('.mpg-actions-cell')).toHaveCount(4);
+    await expect(table.getByRole('button', { name: '编辑价格' }).first()).toBeVisible();
 
     // 契约锁（R3 断形状，防桩回退）：公开定价不再暴露上游供应商名
     const payload = await pricingRes;
@@ -606,6 +608,38 @@ test.describe('模型管理', () => {
     for (const m of payload.data.models) {
       expect(m).not.toHaveProperty('owned_by');
     }
+
+    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+  });
+
+  test('价格页（普通用户）：极简 3 列、无操作列、CNY/百万、免费显示免费', async ({
+    page,
+    pageErrors,
+  }) => {
+    await loginAsUser(page);
+    await page.goto('/pricing');
+    await expect(page).toHaveURL(/\/pricing$/);
+
+    // 用户端极简三列：模型 | 输入价 | 输出价（无计价类型 / 缓存价 / 操作）
+    const table = page.locator('.mpg-table');
+    await expect(table).toBeVisible();
+    const headers = table.locator('thead th');
+    await expect(headers).toHaveCount(3);
+    await expect(headers.nth(0)).toHaveText('模型');
+    await expect(headers.nth(1)).toContainText('输入价');
+    await expect(headers.nth(2)).toContainText('输出价');
+    // 用户端不得出现管理端专属的「操作 / 编辑价格 / 缓存价 / 计价类型」列头
+    await expect(table.locator('thead')).not.toContainText('操作');
+    await expect(table.locator('thead')).not.toContainText('缓存价');
+    await expect(table.getByRole('button', { name: '编辑价格' })).toHaveCount(0);
+    await expect(table.locator('.mpg-actions-cell')).toHaveCount(0);
+
+    // 价格：CNY 原值；默认 1M → glm ¥1/百万；free 显示「免费」（非 0）
+    await expect(table).toContainText('glm-4.7-flash');
+    await expect(table).toContainText('¥1');
+    await expect(table).toContainText('免费');
+    // 用户端不显示计价类型图例块
+    await expect(page.locator('.mpg-legend')).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

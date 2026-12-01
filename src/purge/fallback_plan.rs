@@ -86,7 +86,7 @@ impl PriceFacts {
         self.price_type == "free" || (self.input == 0.0 && self.output == 0.0)
     }
 
-    /// 人话价格（每 1M token 或按次）。
+    /// 人话价格（每 1M token 或按次）。单价已是 CNY / 百万 token，直接展示。
     pub fn label(&self) -> String {
         if self.price_type == "free" {
             return "免费".to_string();
@@ -96,8 +96,8 @@ impl PriceFacts {
         }
         format!(
             "in {} / out {} 每 1M",
-            trim_num(self.input * 1000.0),
-            trim_num(self.output * 1000.0)
+            trim_num(self.input),
+            trim_num(self.output)
         )
     }
 }
@@ -870,8 +870,8 @@ mod tests {
     /// 价格数字的浮点尾巴：只在有小数位时裁零（`1000` 不能变成 `1`）。
     ///
     /// 这条是修一个真实缺陷：旧实现无条件 `trim_end_matches('0')`，
-    /// `input_price = 1.0`（每 1k）换算成每 1M 是 `1000`，被裁成 `1`——
-    /// 界面上显示「in 1 每 1M」，差三个数量级。
+    /// `1000` 会被裁成 `1`。现在单价已是 CNY/百万，label 直接展示存储值，
+    /// 但 `trim_num` 的裁零规则仍是通用工具，这里保留数值边界回归。
     #[test]
     fn price_labels_trim_only_fraction_zeros() {
         assert_eq!(trim_num(1000.0), "1000");
@@ -881,13 +881,19 @@ mod tests {
         assert_eq!(trim_num(12.25), "12.25");
         assert_eq!(trim_num(2.0), "2");
 
-        // 端到端：1.0/2.0 每 1k → 每 1M 的 1000/2000，不是 1/2
+        // 端到端：单价已是 CNY/百万，label 直接展示（不再 ×1000）
         let facts = PriceFacts {
-            input: 1.0,
-            output: 2.0,
+            input: 1000.0,
+            output: 2000.0,
             price_type: "token".to_string(),
         };
         assert_eq!(facts.label(), "in 1000 / out 2000 每 1M");
+        let facts = PriceFacts {
+            input: 0.3,
+            output: 0.6,
+            price_type: "token".to_string(),
+        };
+        assert_eq!(facts.label(), "in 0.3 / out 0.6 每 1M");
         // 免费档与按次计价的措辞
         assert_eq!(
             PriceFacts {

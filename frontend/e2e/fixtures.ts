@@ -66,6 +66,25 @@ export async function loginAsAdmin(
   );
 }
 
+/**
+ * 注入**普通用户**登录态（非管理员）。
+ *
+ * 与 [`loginAsAdmin`] 的唯一区别是 `role='user'`——`isAdmin()` 读
+ * `role==='admin'`，据此分流「管理端 6 列可编辑 / 用户端极简 3 列」。
+ * 用于验证客户视角价格页（不含操作列、无编辑入口）。
+ */
+export async function loginAsUser(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'e2e-token');
+    localStorage.setItem('expires_at', String(Date.now() + 24 * 3600 * 1000));
+    localStorage.setItem('email', 'user@aigx.local');
+    localStorage.setItem('username', 'user');
+    localStorage.setItem('role', 'user');
+    localStorage.setItem('i18n_lang', 'zh');
+    localStorage.removeItem('must_change_password');
+  });
+}
+
 /** 收集控制台错误与未捕获异常，用例结尾断言为空 */
 export function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];

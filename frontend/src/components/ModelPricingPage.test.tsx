@@ -2,14 +2,13 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import i18n from 'i18next';
 import ModelPricingPage from './ModelPricingPage';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 /**
  * ModelPricingPage 的单测 —— 守卫「用户价格页不许说谎」这条判据。
  *
- * 三件必须能区分新旧的事：
- * 1. 展示口径是**每百万 Token**：后端给的每 1K 值 0.0003 必须显示成 0.3，
- *    而不是原样摊出 0.0003（那正是这次改单位的根因）。
+ * 2026-12 重标定后后端已是 CNY / 百万 token，本页直接展示原值（不 ×1000）：
+ * 1. 展示口径：后端给 0.3（元/百万）就显示 0.3，不被二次放大成 300。
  * 2. 未定价不许显示成 0 元，必须标「未定价（不可用）」。
  * 3. 官方价没填时显示「未登记」、不算折扣；填了才按 0.3/3.0 = 1 折显示。
  *
@@ -28,6 +27,9 @@ function jsonResponse(body: unknown): Response {
 }
 
 beforeEach(async () => {
+  // 等 i18n 初始化收敛再切语言，避免与模块顶层异步 init 的 changeLanguage 竞态
+  // （jsdom navigator=en-US，抢跑会被 initialLang 覆盖，偶发渲染成英文）。
+  await i18nReady;
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
@@ -40,13 +42,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('ModelPricingPage — 每百万 Token 口径', () => {
-  it('后端每 1K 的 0.0003 显示成 0.3（不是原样摊出 0.0003）', async () => {
+describe('ModelPricingPage — CNY/百万 口径（原值直出）', () => {
+  it('后端 0.3（元/百万）直接显示 0.3，不二次放大成 300', async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/user/models')) {
         return jsonResponse({
           success: true,
-          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.0003, output_price: 0.0006, cache_price: 0.0000025 }],
+          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.3, output_price: 0.6, cache_price: 0.0025 }],
         });
       }
       throw new Error('unexpected');
@@ -55,9 +57,10 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
     render(<ModelPricingPage />);
     await waitFor(() => expect(screen.getByText('0.3')).toBeTruthy());
     expect(screen.getByText('0.6')).toBeTruthy();
-    // 缓存读的浮点尾巴必须被规整成 0.0025，不能出现 0.0025000000000000005
+    // 缓存读原值展示，无浮点尾巴
     expect(screen.getByText('0.0025')).toBeTruthy();
-    expect(screen.queryByText('0.0003')).toBeNull();
+    // 绝不出现 ×1000 后的 300
+    expect(screen.queryByText('300')).toBeNull();
   });
 
   it('官方价 3.0 对 0.3 → 显示「1 折」；官方价显示为 3 而不是 3000（不二次换算）', async () => {
@@ -66,7 +69,7 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
       if (String(url).includes('/api/user/models')) {
         return jsonResponse({
           success: true,
-          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.0003, output_price: 0.0006 }],
+          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.3, output_price: 0.6 }],
         });
       }
       throw new Error('unexpected');
@@ -83,7 +86,7 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
         return jsonResponse({
           success: true,
           data: [
-            { model: 'priced-model', input_price: 0.0003, output_price: 0.0006 },
+            { model: 'priced-model', input_price: 0.3, output_price: 0.6 },
             { model: 'unpriced-model', input_price: 0, output_price: 0 },
           ],
         });
@@ -97,7 +100,7 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
     expect(screen.getAllByText('未定价（不可用）').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('/api/user/models 不可用时回落 /api/models/available（已上线端点）', async () => {
+  it('/api/user/models 不可用时回落 /api/models/available（已上线端点，原值直出）', async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/user/models')) {
         throw new Error('404');
@@ -105,7 +108,7 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
       if (String(url).includes('/api/models/available')) {
         return jsonResponse({
           success: true,
-          data: [{ id: 'glm-4.7-flash', price_input: 0.001, price_output: 0.002, price_type: 'token' }],
+          data: [{ id: 'glm-4.7-flash', price_input: 1, price_output: 2, price_type: 'token' }],
         });
       }
       throw new Error('unexpected');
@@ -113,7 +116,7 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
 
     render(<ModelPricingPage />);
     await waitFor(() => expect(screen.getByText('glm-4.7-flash')).toBeTruthy());
-    // 0.001 每 1K → 1 元 / 百万
+    // 1 / 2 元 / 百万（原值直出）
     expect(screen.getByText('1')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
   });
@@ -124,8 +127,8 @@ describe('ModelPricingPage — 每百万 Token 口径', () => {
         return jsonResponse({
           success: true,
           data: [
-            { model: 'alpha-model', input_price: 0.0003, output_price: 0.0006 },
-            { model: 'beta-model', input_price: 0.0005, output_price: 0.001 },
+            { model: 'alpha-model', input_price: 0.3, output_price: 0.6 },
+            { model: 'beta-model', input_price: 0.5, output_price: 1 },
           ],
         });
       }

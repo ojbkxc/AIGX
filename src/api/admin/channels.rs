@@ -499,9 +499,13 @@ pub async fn handle_list_channels(
 /// 3. 附加换算口径（`price_unit` / `fx_usd_cny`），供用户端价格页把
 ///    「美元/1K token」换算成「¥/百万 Token」，换算函数只在前端维护一份。
 ///
-/// 价格单位：`price_*` 一律是模型定价目录的原始单位「USD / 1K token」，
-/// `cache` 未配置时为 `null`（不是 0——0 是「免费」的语义，两者不可混）。
-/// 人民币金额 = `price_* × fx_usd_cny`；折合每百万 = 每 1K × 1000。
+/// 价格单位：`price_*` 一律是模型定价目录的原始单位「**CNY / 百万 token**」
+/// （重标定后；`count` 型为 CNY/次），`cache` 未配置时为 `null`（不是 0——0 是
+/// 「免费」的语义，两者不可混）。
+///
+/// 币种换算：价格本身是人民币。USD 视图 = `price_* ÷ fx_usd_cny`；CNY 视图 =
+/// `price_*` 原值。`price_unit` 下发 `cny_per_million` 供前端判别，前端**不得**
+/// 再做 ×1000 的 1K→百万换算（存储已是每百万）。
 ///
 /// 与 `/v1/models` 一样剔除未定价模型：下拉能选到的模型必须调得通。
 /// 管理员要给未定价模型配价，走模型管理页的全量视图（不走本端点）。
@@ -553,7 +557,7 @@ pub async fn handle_available_models(
     Ok(Json(json!({
         "success": true,
         "data": data,
-        "price_unit": "usd_per_1k",
+        "price_unit": "cny_per_million",
         "fx_usd_cny": crate::pricing::exchange_rate::usd_to_cny_rate(),
     })))
 }

@@ -749,13 +749,14 @@ fn payload_of(response: &Json<Value>) -> Value {
 /// 额度 → 美元等值。
 ///
 /// AIGX 的 `cost` / `total_cost` 是**配额额度**（`1 元 = quota_per_yuan 额度`，
-/// 写向公式见 `pricing::usd_cost_to_quota`），A2A 的 `costUsd` 是美元。反向
-/// 换算：`usd = quota / (fx × quota_per_yuan)`。
+/// 写向公式见 `pricing::cny_cost_to_quota`，单价已是 CNY），A2A 的 `costUsd` 是美元。
+/// 反向换算：`usd = quota / (fx × quota_per_yuan)`（`quota = cny × rate`，除以
+/// `fx × rate` 即得 `cny / fx` = 美元等值）。
 ///
 /// 两点口径必须写清，不然后人会把这两个数当同一个东西：
 /// 1. 这是**按当前兑换倍率折算的美元等值**（含销售倍率），不是上游原始美元
 ///    成本 —— AIGX 的上游成本另存 `channel_cost`，也没有独立的美元字段；
-/// 2. `usd_cost_to_quota` 向上取整（`+0.999999`），所以反向值可能比原始美元
+/// 2. `cny_cost_to_quota` 向上取整（`+0.999999`），所以反向值可能比原始美元
 ///    略小（不足 1 个额度单位），报表量级下可忽略。
 fn quota_to_usd(quota: i64) -> f64 {
     let rate = crate::pricing::exchange_rate::usd_to_cny_rate() * crate::pricing::quota_per_yuan();

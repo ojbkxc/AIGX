@@ -361,7 +361,7 @@ pub async fn handle_cache_savings(
                 }
                 billed_cost = billed_cost.saturating_add(m.cache_billed);
                 if let Some(price) = state.pricing_store.get_price(&m.name) {
-                    let full = price.input_price * m.cache_input as f64 / 1000.0;
+                    let full = price.input_price * m.cache_input as f64 / 1_000_000.0;
                     saved_estimate += (full - m.cache_billed as f64).max(0.0);
                 }
             }
@@ -381,7 +381,7 @@ pub async fn handle_cache_savings(
                     continue;
                 }
                 if let Some(price) = state.pricing_store.get_price(&m.name) {
-                    let full = price.input_price * m.cache_input as f64 / 1000.0;
+                    let full = price.input_price * m.cache_input as f64 / 1_000_000.0;
                     saved_estimate += (full - m.cache_billed as f64).max(0.0);
                 }
             }
@@ -413,7 +413,7 @@ pub async fn handle_cache_savings(
         cache_tokens = cache_tokens.saturating_add(log.input_tokens);
         billed_cost = billed_cost.saturating_add(log.cost);
         if let Some(price) = state.pricing_store.get_price(&log.model) {
-            let full_price_cost = price.input_price * log.input_tokens as f64 / 1000.0;
+            let full_price_cost = price.input_price * log.input_tokens as f64 / 1_000_000.0;
             saved_estimate += (full_price_cost - log.cost as f64).max(0.0);
         }
     }

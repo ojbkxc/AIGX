@@ -3,10 +3,15 @@
 //! 参照 new-api pricing.go 的数据模型（ModelName/ModelRatio/ModelPrice/CompletionRatio/
 //! EnableGroup）与 controller/pricing.go 的定价目录设计。
 //!
-//! 计费公式：
-//!   cost = (input_tokens * input_price + output_tokens * output_price) / 1000
-//!          * model_ratio(model) * group_ratio(group)
-//! price_type=token 按 token 计价；price_type=count 按次计价（input_price 即每次价格）。
+//! 计费公式（存储单位：CNY / 百万 token）：
+//!   cost_cny = (input_tokens * input_price + output_tokens * output_price) / 1e6
+//!              * model_ratio(model) * group_ratio(group)
+//!   quota    = cost_cny * quota_per_yuan()   // 1 元 = quota_per_yuan 额度，无汇率因子
+//! price_type=token 按 token 计价；price_type=count 按次计价（input_price 即每次价格，CNY）。
+//!
+//! 历史沿革：2026-12 前存储单位是「USD / 1K token」，且 `usd_to_cny_rate()` 恒 1.0
+//! （从未持久化），旧数字实际一直被 1:1 当人民币计费。重标定只做单位换算
+//! （每 1K → 每百万，×1000），绝对扣费不变；USD→CNY 汇率从此**只用于展示**。
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -31,7 +36,7 @@ pub const DEFAULT_QUOTA_PER_YUAN: f64 = 200.0;
 /// 生效的兑换倍率（进程级快照，热路径零锁读取）。
 ///
 /// 语义：`1 元 = quota_per_yuan 额度`，**同时**决定
-/// ①充值到账（`amount × rate`）；②模型美元定价折算（`cost × fx × rate`）；
+/// ①充值到账（`amount × rate`）；②模型人民币定价折算（`cost_cny × rate`）；
 /// ③前端「额度↔元」展示。运维在「系统设置 → 计费 → 易支付配置」改
 /// `price` 后，`ConfigManager::save` 会同步这里，热生效、无需重启。
 static QUOTA_PER_YUAN_BITS: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000); // 200.0
@@ -48,13 +53,16 @@ pub fn set_quota_per_yuan(rate: f64) {
     }
 }
 
-/// 美元成本 → 额度（向上取整，最低 1）。
+/// 人民币成本 → 额度（向上取整，最低 1）。
 ///
-/// 模型定价目录的单价单位是 USD，账户与展示以人民币结算：
-/// `quota = cost_usd × fx(USD→CNY) × rate(1 元 = ? 额度)`。
-/// `fx` 未配置时 1.0；`rate` 默认 200（与 1.0.73 及以前一致，零破坏）。
-pub fn usd_cost_to_quota(cost_usd: f64) -> i64 {
-    (cost_usd * exchange_rate::usd_to_cny_rate() * quota_per_yuan() + 0.999999) as i64
+/// 模型定价目录的单价单位已是 **CNY / 百万 token**，账户与展示也以人民币结算：
+/// `quota = cost_cny × rate(1 元 = ? 额度)`。`rate` 默认 200。
+///
+/// **不再乘 USD→CNY 汇率**：单价本身已是人民币；`exchange_rate::usd_to_cny_rate()`
+/// 仅用于展示层（把 CNY 价折算成 USD 视图），不参与扣费。旧实现（USD/1K + fx×rate）
+/// 在 fx 恒 1.0 时等价于 `cost_cny × rate`，故重标定后扣费绝对值不变。
+pub fn cny_cost_to_quota(cost_cny: f64) -> i64 {
+    (cost_cny * quota_per_yuan() + 0.999999) as i64
 }
 
 /// 内置工具名（与 new-api `dto.BuildInTool*` 对齐）
@@ -68,18 +76,22 @@ pub const TOOL_IMAGE_GENERATION: &str = "image_generation";
 
 /// 单模型定价条目。
 ///
-/// 参照 new-api Pricing：input_price/output_price 对应每 1k token 价格（USD 或配额单位）。
+/// 单位：**CNY（人民币）/ 百万 token**。`price_type == "count"` 时 `input_price`
+/// 是每次调用的 CNY 价（`output_price`/`cache_price` 不参与计费）。
+///
+/// 历史：2026-12 前是「USD / 1K token」。重标定由启动迁移 `×1000` 完成
+/// （见 [`MIGRATION_FLAG_KEY`]），绝对扣费不变。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelPrice {
     /// 模型名（唯一键）
     pub model_name: String,
-    /// 输入 token 每 1k 价格
+    /// 输入 token 每百万价格（CNY）
     #[serde(default)]
     pub input_price: f64,
-    /// 输出 token 每 1k 价格
+    /// 输出 token 每百万价格（CNY）
     #[serde(default)]
     pub output_price: f64,
-    /// 缓存 token 价格（可选）
+    /// 缓存 token 每百万价格（可选，CNY）
     #[serde(default)]
     pub cache_price: Option<f64>,
     /// 计价类型：token（按量）或 count（按次）
@@ -207,16 +219,34 @@ pub struct PricingStore {
 const RATIO_KEY: &str = "ratio_config";
 /// 首次启动种子定价的标志位（见 `ensure_default_prices`）。
 const PRICING_SEEDED_KEY: &str = "pricing_seeded";
+/// 存储单位从「USD / 1K token」重标定为「CNY / 百万 token」的一次性迁移标志位。
+///
+/// 迁移内容：所有 `price:*` 条目的 input/output/cache 单价 ×1000（纯单位换算，
+/// 绝对扣费不变）。幂等：置位后不再执行。**必须在 `ensure_default_prices` 之前**
+/// 运行，否则新部署的种子会被迁移再放大 1000 倍。
+pub const MIGRATION_FLAG_KEY: &str = "pricing_unit_cny_migrated";
+/// 单位重标定倍数：每 1K → 每百万（纯单位换算；旧数字一直按 1:1 人民币计费，
+/// 故不再乘 USD→CNY 汇率，扣费绝对值保持不变）。
+const PRICE_UNIT_SCALE: f64 = 1000.0;
 /// 工具价格存储键（JSON map: tool_name -> $/1K calls）。
 const TOOL_PRICES_KEY: &str = "tool_price_setting.prices";
 
-/// 内置默认定价目录（单位：每 1k token 美元，USD）。
+/// 内置默认定价目录（单位：**CNY / 百万 token**）。
 ///
 /// 仅作首次启动的种子数据，方便开箱即有参考价；管理员可在「定价倍率」
 /// 页面任意增删改。价格为常见模型的近似公开价，非权威数据。
+///
+/// 数值 = 旧「USD/1K」口径 × 1000（见 [`PRICE_UNIT_SCALE`]）。例如旧
+/// `glm-4.7-flash` 输入 0.0003 USD/1K → 现 0.3 CNY/百万，扣费绝对值不变。
+///
+/// 注意：**按次（count）条目不做 ×1000**。按次价的单位是「每次」而非「每 1K」，
+/// 不随 1K→百万 变化；旧按次价（USD/次）在 fx=1.0 下即等价于 CNY/次，保持原值
+/// 才能维持扣费不变（否则会放大 1000 倍）。
 fn default_prices() -> Vec<ModelPrice> {
-    let p = |m: &str, i: f64, o: f64| ModelPrice::new(m, i, o);
+    let p =
+        |m: &str, i: f64, o: f64| ModelPrice::new(m, i * PRICE_UNIT_SCALE, o * PRICE_UNIT_SCALE);
     let c = |m: &str, price: f64| {
+        // 按次计价：单位是「每次」，不随 token 单位换算缩放（保持扣费不变）。
         let mut x = ModelPrice::new(m, price, 0.0);
         x.price_type = "count".to_string();
         x
@@ -293,6 +323,11 @@ impl PricingStore {
             store,
         };
         let _ = s.load();
+        // 顺序敏感：先做单位重标定迁移（×1000），再种子默认价。
+        // 新部署（空 store）：迁移无条目、置 flag → 种子写 CNY/百万口径；
+        // 老部署（有旧条目、无 flag）：迁移 ×1000、置 flag → pricing_seeded 已置位，种子跳过。
+        // 反过来会先把种子写进去、迁移再放大 1000 倍。
+        s.migrate_price_units_to_cny_per_million();
         s.ensure_default_prices();
         s
     }
@@ -342,6 +377,69 @@ impl PricingStore {
             error!("failed to persist pricing seed marker");
         }
         tracing::info!("Seeded default pricing catalog: {seeded} models");
+    }
+
+    /// 一次性迁移：把已有 `price:*` 条目从「USD / 1K token」重标定为
+    /// 「CNY / 百万 token」。
+    ///
+    /// **按 price_type 区分**（关键）：
+    /// - `token`（含缺省/未知）：`input/output/cache ×= 1000`（每 1K → 每百万，纯单位换算）。
+    /// - `count`（按次）：单价是「CNY / 次」，**不随 token 单位变化，保持原值**
+    ///   （否则按次扣费会被放大 1000 倍）。
+    /// - `free`：价格字段计费时被忽略（恒 0），保持不动。
+    ///
+    /// 幂等：`MIGRATION_FLAG_KEY` 置位后直接返回，跑两次只乘一次。
+    /// 测试环境（TempDir 空 store）天然无条目、无 flag → 迁移空转并置 flag，
+    /// 之后 `ensure_default_prices` 正常种子。
+    fn migrate_price_units_to_cny_per_million(&self) {
+        if self
+            .store
+            .get::<bool>(MIGRATION_FLAG_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let mut migrated = 0usize;
+        // 以内存中已加载的条目为源（`load` 已跑过），逐条重标定并落盘。
+        let snapshot: Vec<ModelPrice> = self.prices.read().values().cloned().collect();
+        for mut price in snapshot {
+            // 只有 token 型（每 1K → 每百万）需要 ×1000；count/free 保持原值。
+            let scale = if price.price_type == "token" {
+                PRICE_UNIT_SCALE
+            } else {
+                1.0
+            };
+            if scale == 1.0 {
+                continue; // count/free 无需改写
+            }
+            price.input_price *= scale;
+            price.output_price *= scale;
+            price.cache_price = price.cache_price.map(|p| p * scale);
+            // 直接落盘 + 更新内存，不走 `upsert_price`（避免刷新 updated_at 语义、
+            // 也避免再次校验 price_type——存量数据本就合法）。
+            if let Err(e) = self
+                .store
+                .put(&format!("price:{}", price.model_name), &price)
+            {
+                error!(
+                    "failed to persist migrated price for {}: {e}",
+                    price.model_name
+                );
+                continue;
+            }
+            self.prices.write().insert(price.model_name.clone(), price);
+            migrated += 1;
+        }
+        if self.store.put(MIGRATION_FLAG_KEY, &true).is_err() {
+            error!("failed to persist pricing unit migration flag");
+        }
+        if migrated > 0 {
+            tracing::info!(
+                "Migrated {migrated} price entries: USD/1K token -> CNY/million token (x{PRICE_UNIT_SCALE})"
+            );
+        }
     }
 
     /// 从存储加载定价与倍率
@@ -475,8 +573,8 @@ impl PricingStore {
 
     /// 计算单次请求费用。
     ///
-    /// 公式：
-    /// - price_type=token: (input * input_price + output * output_price) / 1000 * model_ratio * group_ratio
+    /// 公式（单价单位 CNY / 百万 token）：
+    /// - price_type=token: (input * input_price + output * output_price) / 1e6 * model_ratio * group_ratio
     /// - price_type=count: input_price * model_ratio * group_ratio（按次计价，input_price 即每次价格）
     ///
     /// B09：无定价条目时返回 `Err(PricingError)` 而非静默按 0 计费——
@@ -495,8 +593,8 @@ impl PricingStore {
 
     /// 计算单次请求费用（缓存感知版）。
     ///
-    /// 公式：
-    /// - price_type=token: ((input - cached) * input_price + cached * cache_price + output * output_price) / 1000 * model_ratio * group_ratio
+    /// 公式（单价单位 CNY / 百万 token）：
+    /// - price_type=token: ((input - cached) * input_price + cached * cache_price + output * output_price) / 1e6 * model_ratio * group_ratio
     /// - price_type=count: input_price * model_ratio * group_ratio（按次计价，cached_tokens 不参与）
     ///
     /// cached_tokens 语义：**网关内部响应缓存命中**时，整个 prompt 按缓存读价格计费
@@ -616,7 +714,7 @@ impl PricingStore {
             (fresh as f64 * price.input_price
                 + cached as f64 * cache_price
                 + output_tokens as f64 * price.output_price)
-                / 1000.0
+                / 1_000_000.0
         };
         Ok(base * model_ratio * group_ratio)
     }
@@ -649,9 +747,9 @@ impl PricingStore {
         if cost <= 0.0 {
             return Ok(0);
         }
-        // 配额单位是「额度」（1 元 = 200 额度）：先把美元金额折成额度再向上取整；
-        // 模型单价是 USD、结算币种是人民币，中间按 USD→CNY 汇率（未配置=1.0）折算。
-        Ok(usd_cost_to_quota(cost))
+        // 配额单位是「额度」（1 元 = 200 额度）：单价已是人民币（CNY/百万），
+        // 直接 `cost_cny × rate` 向上取整；不再乘 USD→CNY 汇率。
+        Ok(cny_cost_to_quota(cost))
     }
 
     /// 计算费用并向上取整为 i64 配额（单位：额度，1 元 = 200 额度；避免浮点扣费）。
@@ -684,10 +782,8 @@ impl PricingStore {
         if cost <= 0.0 {
             return Ok(0);
         }
-        // 向上取整，最低 1 额度
-        // 配额单位是「额度」（1 元 = 200 额度）：先把美元金额折成额度再向上取整；
-        // 模型单价是 USD、结算币种是人民币，中间按 USD→CNY 汇率（未配置=1.0）折算。
-        Ok(usd_cost_to_quota(cost))
+        // 向上取整，最低 1 额度。单价已是人民币（CNY/百万），直接折额度，无汇率因子。
+        Ok(cny_cost_to_quota(cost))
     }
 
     /// 双名感知版配额计费（向上取整为「分」，最低 1 额度）。
@@ -712,9 +808,8 @@ impl PricingStore {
         if cost <= 0.0 {
             return Ok(0);
         }
-        // 配额单位是「额度」（1 元 = 200 额度）：先把美元金额折成额度再向上取整；
-        // 模型单价是 USD、结算币种是人民币，中间按 USD→CNY 汇率（未配置=1.0）折算。
-        Ok(usd_cost_to_quota(cost))
+        // 单价已是人民币（CNY/百万），直接折额度，无汇率因子。
+        Ok(cny_cost_to_quota(cost))
     }
 
     // ── 工具价格表 ──────────────────────────────────────────────────
@@ -770,6 +865,9 @@ impl PricingStore {
     /// 参照 new-api `calculateTextToolCallSurcharge`：
     ///   surcharge = Σ (price/1000 * count) * group_ratio，向上取整为「分」。
     /// 内置保留名按内置价计费；自定义函数名仅在显式配置了价格时计费。
+    ///
+    /// 工具价仍是「$/1K calls」口径（未随模型定价重标定），因此仍 /1000；
+    /// 折算额度走 [`cny_cost_to_quota`]（无汇率因子，与模型计费同口径）。
     pub fn calculate_tool_surcharge(
         &self,
         tool_calls: &HashMap<String, u64>,
@@ -791,7 +889,7 @@ impl PricingStore {
         if total <= 0.0 {
             return 0;
         }
-        usd_cost_to_quota(total)
+        cny_cost_to_quota(total)
     }
 }
 
@@ -817,19 +915,19 @@ mod tests {
     #[test]
     fn upsert_and_get() {
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4", 30.0, 60.0))
             .unwrap();
         let p = s.get_price("gpt-4").unwrap();
-        assert_eq!(p.input_price, 0.03);
-        assert_eq!(p.output_price, 0.06);
+        assert_eq!(p.input_price, 30.0);
+        assert_eq!(p.output_price, 60.0);
     }
 
     #[test]
     fn calculate_token_cost() {
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4", 30.0, 60.0))
             .unwrap();
-        // 1000 input * 0.03/1k + 500 output * 0.06/1k = 0.03 + 0.03 = 0.06
+        // 1000 in × 30/1e6 + 500 out × 60/1e6 = 0.03 + 0.03 = 0.06 CNY
         let cost = s.calculate_cost("gpt-4", 1000, 500, "default").unwrap();
         assert!((cost - 0.06).abs() < 1e-9);
     }
@@ -838,7 +936,7 @@ mod tests {
     fn cache_price_none_keeps_cached_free() {
         // cache_price 未配置时：cached 部分计 0（维持旧的命中免费行为）
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4", 30.0, 60.0))
             .unwrap();
         let cost = s
             .calculate_cost_with_cache("gpt-4", 0, 0, 1000, "default")
@@ -848,16 +946,16 @@ mod tests {
 
     #[test]
     fn cache_price_some_charges_cached_tokens() {
-        // 命中分支：input=0, cached=1000, output=0 → 1000 * 0.001 / 1k = 0.001
+        // 命中分支：input=0, cached=1000, output=0 → 1000 × 1.0/1e6 = 0.001 CNY
         let s = store();
-        let mut p = ModelPrice::new("gpt-4", 0.03, 0.06);
-        p.cache_price = Some(0.001);
+        let mut p = ModelPrice::new("gpt-4", 30.0, 60.0);
+        p.cache_price = Some(1.0);
         s.upsert_price(p).unwrap();
         let cost = s
             .calculate_cost_with_cache("gpt-4", 0, 0, 1000, "default")
             .unwrap();
         assert!((cost - 0.001).abs() < 1e-9);
-        // 混合场景：fresh 500 + cached 500 → 500*0.03/1k + 500*0.001/1k = 0.0155
+        // 混合场景：fresh 500 + cached 500 → 500×30/1e6 + 500×1.0/1e6 = 0.0155
         let cost = s
             .calculate_cost_with_cache("gpt-4", 1000, 0, 500, "default")
             .unwrap();
@@ -882,8 +980,8 @@ mod tests {
     fn legacy_calculate_cost_delegates_with_zero_cached() {
         // 旧签名 = 新签名 cached_tokens=0 的委托，回归保护
         let s = store();
-        let mut p = ModelPrice::new("gpt-4", 0.03, 0.06);
-        p.cache_price = Some(0.001);
+        let mut p = ModelPrice::new("gpt-4", 30.0, 60.0);
+        p.cache_price = Some(1.0);
         s.upsert_price(p).unwrap();
         let legacy = s.calculate_cost("gpt-4", 1000, 500, "default").unwrap();
         let with_cache = s
@@ -895,7 +993,7 @@ mod tests {
     #[test]
     fn calculate_with_ratios() {
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4", 30.0, 60.0))
             .unwrap();
         let mut ratios = RatioConfig::default();
         ratios.model_ratio.insert("gpt-4".to_string(), 2.0);
@@ -957,16 +1055,16 @@ mod tests {
     #[test]
     fn quoted_cost_is_in_cents_rounded_up() {
         let s = store();
-        // 1k input + 1k output @ 0.0015/1k = 0.003 美元 → ×200 = 0.6 额度 → 向上取整 1 额度
-        s.upsert_price(ModelPrice::new("cent", 0.0015, 0.0015))
-            .unwrap();
+        // 1k in + 1k out @ 1.5/百万 = 0.003 CNY → ×200 = 0.6 额度 → 向上取整 1 额度
+        s.upsert_price(ModelPrice::new("cent", 1.5, 1.5)).unwrap();
         assert_eq!(
             s.calculate_cost_quoted("cent", 1000, 1000, "default")
                 .unwrap(),
             1
         );
-        // 1M+1M @ 0.5/1k = 1000 美元 → ×200 = 200000 额度（不丢精度、不溢出）
-        s.upsert_price(ModelPrice::new("bulk", 0.5, 0.5)).unwrap();
+        // 1M+1M @ 500/百万 = 1000 CNY → ×200 = 200000 额度（不丢精度、不溢出）
+        s.upsert_price(ModelPrice::new("bulk", 500.0, 500.0))
+            .unwrap();
         assert_eq!(
             s.calculate_cost_quoted("bulk", 1_000_000, 1_000_000, "default")
                 .unwrap(),
@@ -1012,13 +1110,14 @@ mod tests {
     fn aliased_pricing_prefers_requested_name() {
         // 对外名与上游名都定价时，按对外名计（「一个模型设一次价」语义）
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4o", 0.01, 0.02))
+        s.upsert_price(ModelPrice::new("gpt-4o", 10.0, 20.0))
             .unwrap();
-        s.upsert_price(ModelPrice::new("gpt-4o-2024-08-06", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4o-2024-08-06", 30.0, 60.0))
             .unwrap();
         let cost = s
             .calculate_cost_with_cache_aliased("gpt-4o", "gpt-4o-2024-08-06", 1000, 0, 0, "default")
             .unwrap();
+        // 1000 × 10/1e6 = 0.01
         assert!((cost - 0.01).abs() < 1e-9);
     }
 
@@ -1026,11 +1125,12 @@ mod tests {
     fn aliased_pricing_falls_back_to_upstream() {
         // 只按上游名定价（存量配置）时仍然生效
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4o-2024-08-06", 0.03, 0.06))
+        s.upsert_price(ModelPrice::new("gpt-4o-2024-08-06", 30.0, 60.0))
             .unwrap();
         let cost = s
             .calculate_cost_with_cache_aliased("gpt-4o", "gpt-4o-2024-08-06", 1000, 0, 0, "default")
             .unwrap();
+        // 1000 × 30/1e6 = 0.03
         assert!((cost - 0.03).abs() < 1e-9);
     }
 
@@ -1038,7 +1138,7 @@ mod tests {
     fn aliased_pricing_falls_back_to_requested() {
         // 映射场景的核心修复：只有对外名定价时，按上游名计费也能命中
         let s = store();
-        s.upsert_price(ModelPrice::new("gpt-4o", 0.01, 0.02))
+        s.upsert_price(ModelPrice::new("gpt-4o", 10.0, 20.0))
             .unwrap();
         let cost = s
             .calculate_cost_with_cache_aliased(
@@ -1050,7 +1150,7 @@ mod tests {
                 "default",
             )
             .unwrap();
-        // 1000*0.01/1k + 500*0.02/1k = 0.01 + 0.01 = 0.02
+        // 1000×10/1e6 + 500×20/1e6 = 0.01 + 0.01 = 0.02
         assert!((cost - 0.02).abs() < 1e-9);
         // 两个名字都未定价 → Err（不静默免费）
         assert!(s
@@ -1069,5 +1169,150 @@ mod tests {
         assert_eq!(ratios.model_ratio_aliased("unknown", "upstream-x"), 3.0);
         // 都没有 → 1.0
         assert_eq!(ratios.model_ratio_aliased("a", "b"), 1.0);
+    }
+
+    // ── 单位重标定（USD/1K → CNY/百万）：扣费绝对值不变 ─────────────────
+
+    /// 核心验收：重标定前后同一请求扣费绝对值相等。
+    ///
+    /// 旧口径（USD/1K，fx 恒 1.0）：`(in×P_usd/1000 + out×P_out/1000) × fx(1.0) × 200`
+    /// 新口径（CNY/百万，无 fx）：`(in×P_cny/1e6 + out×P_out_cny/1e6) × 200`
+    /// 迁移 `P_cny = P_usd × 1000`（纯单位换算）。
+    ///
+    /// 用例：1000 in + 500 out，P_usd = 0.001 / 0.002（每 1K）。
+    ///
+    /// - quota_old = (1000×0.001/1000 + 500×0.002/1000) × 1.0 × 200
+    ///   = (0.001 + 0.001) × 200 = 0.4
+    /// - P_cny = 1.0 / 2.0（每百万）
+    /// - quota_new = (1000×1.0/1e6 + 500×2.0/1e6) × 200
+    ///   = (0.001 + 0.001) × 200 = 0.4
+    ///
+    /// 断言相等。
+    #[test]
+    fn billing_unchanged_after_recalibration() {
+        // 旧口径手算（USD/1K，fx=1.0）
+        let quota_old = (1000.0 * 0.001 / 1000.0 + 500.0 * 0.002 / 1000.0) * 1.0 * 200.0;
+        // 新口径（CNY/百万，无 fx）
+        let s = store();
+        s.upsert_price(ModelPrice::new("recal", 1.0, 2.0)).unwrap();
+        let cost_new = s.calculate_cost("recal", 1000, 500, "default").unwrap();
+        let quota_new = cost_new * crate::pricing::quota_per_yuan();
+        assert!(
+            (quota_old - quota_new).abs() < 1e-9,
+            "重标定后扣费必须不变：old={quota_old} new={quota_new}"
+        );
+        assert!((quota_old - 0.4).abs() < 1e-9);
+    }
+
+    /// 免费模型（price_type=free）重标定后仍恒 0。
+    #[test]
+    fn free_model_zero_cost() {
+        let s = store();
+        let mut p = ModelPrice::new("free-cny", 500.0, 900.0);
+        p.price_type = "free".to_string();
+        s.upsert_price(p).unwrap();
+        assert_eq!(
+            s.calculate_cost("free-cny", 1_000_000, 1_000_000, "default")
+                .unwrap(),
+            0.0
+        );
+        assert_eq!(
+            s.calculate_cost_quoted("free-cny", 1_000_000, 1_000_000, "default")
+                .unwrap(),
+            0
+        );
+    }
+
+    /// 迁移幂等：×1000 跑两次只乘一次（flag 置位后第二次直接返回）。
+    #[test]
+    fn migration_idempotent() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        // 模拟老库：直接写入一条「USD/1K」口径条目 + 置位 seeded（避免种子干扰），
+        // 不经过 PricingStore::new（它会自动跑迁移）。
+        let legacy = ModelPrice::new("legacy", 0.03, 0.06);
+        store.put("price:legacy", &legacy).unwrap();
+        store.put(PRICING_SEEDED_KEY, &true).unwrap();
+
+        // 第一次构造 → 迁移 ×1000
+        let s1 = PricingStore::new(store.clone());
+        let p1 = s1.get_price("legacy").unwrap();
+        assert!((p1.input_price - 30.0).abs() < 1e-9, "第一次迁移 ×1000");
+        assert!((p1.output_price - 60.0).abs() < 1e-9);
+        drop(s1);
+
+        // 第二次构造（同一 store，flag 已置位）→ 不再乘
+        let s2 = PricingStore::new(store.clone());
+        let p2 = s2.get_price("legacy").unwrap();
+        assert!((p2.input_price - 30.0).abs() < 1e-9, "第二次迁移不得再乘");
+        assert!((p2.output_price - 60.0).abs() < 1e-9);
+    }
+
+    /// 迁移只乘 token 型，count 型（每次价）保持原值（否则会放大 1000 倍）。
+    #[test]
+    fn migration_scales_token_but_not_count() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let token = ModelPrice::new("tok", 0.03, 0.06);
+        let mut count = ModelPrice::new("cnt", 0.04, 0.0);
+        count.price_type = "count".to_string();
+        store.put("price:tok", &token).unwrap();
+        store.put("price:cnt", &count).unwrap();
+        store.put(PRICING_SEEDED_KEY, &true).unwrap();
+
+        let s = PricingStore::new(store.clone());
+        let tok = s.get_price("tok").unwrap();
+        assert!((tok.input_price - 30.0).abs() < 1e-9, "token 型 ×1000");
+        let cnt = s.get_price("cnt").unwrap();
+        assert!((cnt.input_price - 0.04).abs() < 1e-9, "count 型保持原值");
+    }
+
+    /// count 型迁移后 input_price 不变，且按次扣费与迁移前相等。
+    #[test]
+    fn migration_count_unchanged() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let mut count = ModelPrice::new("percall", 0.5, 0.0);
+        count.price_type = "count".to_string();
+        store.put("price:percall", &count).unwrap();
+        store.put(PRICING_SEEDED_KEY, &true).unwrap();
+
+        // 迁移前扣费（count：input_price × rate）
+        let quota_before = 0.5 * crate::pricing::quota_per_yuan();
+
+        let s = PricingStore::new(store.clone());
+        let after = s.get_price("percall").unwrap();
+        assert!((after.input_price - 0.5).abs() < 1e-9, "count 价不得 ×1000");
+        // 迁移后扣费与迁移前相等
+        let quota_after = s.calculate_cost_quoted("percall", 0, 0, "default").unwrap();
+        assert_eq!(
+            quota_after,
+            (quota_before + 0.999999) as i64,
+            "count 按次扣费迁移前后必须相等"
+        );
+    }
+
+    /// 种子在迁移之后写入，且种子数值已是 CNY/百万口径，未被迁移再 ×1000。
+    ///
+    /// 新部署：空 store → 迁移空转并置 flag → 种子写 CNY/百万（原 USD/1K ×1000）。
+    #[test]
+    fn seed_then_migrate_order() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let s = PricingStore::new(store.clone());
+
+        // glm-4.7-flash 旧种子 input 0.0003 USD/1K → 新种子应为 0.3 CNY/百万
+        let seeded = s.get_price("glm-4.7-flash").unwrap();
+        assert!(
+            (seeded.input_price - 0.3).abs() < 1e-9,
+            "种子应为 CNY/百万口径（0.3），未被迁移再放大：实得 {}",
+            seeded.input_price
+        );
+        assert!((seeded.output_price - 0.6).abs() < 1e-9);
+        // 迁移 flag 已置位（空 store 也置位，保证下次不误迁种子）
+        assert_eq!(
+            store.get::<bool>(MIGRATION_FLAG_KEY).ok().flatten(),
+            Some(true)
+        );
     }
 }

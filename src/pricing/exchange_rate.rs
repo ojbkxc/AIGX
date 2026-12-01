@@ -31,16 +31,18 @@ pub const SUPPORTED_CURRENCIES: [Currency; 5] = [
     Currency::Gbp,
 ];
 
-/// 计费口径的 USD→CNY 汇率（进程级快照，热路径零锁读取）。
+/// 计费/展示口径的 USD→CNY 汇率（进程级快照，热路径零锁读取）。
 ///
-/// 模型定价目录里的 `input_price/output_price` 单位是 **USD**，而配额与展示
-/// 都以人民币结算；因此 `cost_usd × fx × 200 = 额度`。未配置汇率时 fx=1.0，
-/// 与 1.0.73 及以前的行为完全一致（零破坏）。
+/// 模型定价目录的 `input_price/output_price` 单位已改为 **CNY / 百万 token**
+/// （见 `pricing::ModelPrice`），计费公式 `quota = cost_cny × rate` **不再乘本汇率**。
+/// 本汇率现在只服务**展示/换算**：前端「USD 视图 = CNY 价 ÷ fx」、Settings 默认
+/// 汇率展示、`/api/pricing/public` 的币种换算等。
 ///
-/// 用 `AtomicU64` 存 f64 位模式：读写都是一次原子操作，不需要锁。
-static USD_TO_CNY_BITS: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000); // 1.0
+/// 默认 **7.3**（未配置时的人民币展示汇率）。用 `AtomicU64` 存 f64 位模式：
+/// 读写都是一次原子操作，不需要锁。
+static USD_TO_CNY_BITS: AtomicU64 = AtomicU64::new(0x401d_3333_3333_3333); // 7.3
 
-/// 当前生效的 USD→CNY 汇率（未配置 = 1.0）。
+/// 当前生效的 USD→CNY 汇率（未配置 = 7.3，仅展示用；不参与扣费）。
 pub fn usd_to_cny_rate() -> f64 {
     f64::from_bits(USD_TO_CNY_BITS.load(Ordering::Relaxed))
 }
@@ -341,6 +343,12 @@ mod tests {
         let s = service();
         let amount = s.convert(100.0, Currency::Usd, Currency::Usd).unwrap();
         assert!((amount - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn default_rate_is_7_3() {
+        // 未配置任何汇率时，进程级 USD→CNY 快照默认 7.3（仅展示/换算用，不进扣费）。
+        assert!((usd_to_cny_rate() - 7.3).abs() < 1e-12);
     }
 
     #[test]

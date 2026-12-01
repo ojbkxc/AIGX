@@ -203,16 +203,20 @@ const MODEL_META = {
 // 2026-12 定价口径重构后的契约（形状对齐 src/api/admin/pricing.rs 的
 // build_public_pricing）：models[] 每项**不再含 owned_by**（上游供应商名不暴露），
 // model_name 即映射聚合名（启用 + 已定价才出现，同名多来源只出一条）；
-// 顶层 currencies（USD 基准 1.0）/ group_ratio 保留。四条覆盖 price_type 三态
-// （token 带缓存价 / token 无缓存价 / count / free），价格页用例据此断列数与渲染。
+// 顶层 currencies / group_ratio 保留。四条覆盖 price_type 三态
+// （token 带缓存价 / token 无缓存价 / count / free）。
+//
+// **单位**：token 型 input/output/cache 是 **CNY / 百万 token**，count 型
+// input_price 是 **CNY / 次**（后端 2026-12 重标定）。下面数值取「迁移后」口径
+// （原 USD/1K 桩值 ×1000）：glm 原 0.001/1K → 1.0/百万。
 const PUBLIC_PRICING = {
   models: [
     {
-      model_name: 'glm-4.7-flash', input_price: 0.001, output_price: 0.002, cache_price: 0.0005,
+      model_name: 'glm-4.7-flash', input_price: 1.0, output_price: 2.0, cache_price: 0.5,
       price_type: 'token', capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
     },
     {
-      model_name: 'wb-coder', input_price: 0.0005, output_price: 0.001, cache_price: null,
+      model_name: 'wb-coder', input_price: 0.5, output_price: 1.0, cache_price: null,
       price_type: 'token', capabilities: ['tool'], context_length: 64000,
     },
     {
@@ -224,7 +228,7 @@ const PUBLIC_PRICING = {
       price_type: 'free', capabilities: [], context_length: null,
     },
   ],
-  currencies: { USD: 1, CNY: 7.2 },
+  currencies: { USD: 1, CNY: 7.3 },
   group_ratio: { default: 1, vip: 0.9 },
 };
 

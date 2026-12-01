@@ -143,19 +143,19 @@ pub(crate) fn compute_channel_cost(
         return cost;
     };
     // 成本价与销售价共用同一倍率表（model_ratio/group_ratio），只换单价来源；
-    // 模型倍率双名查找（对外名优先、上游名兜底），与销售侧计费口径一致
+    // 模型倍率双名查找（对外名优先、上游名兜底），与销售侧计费口径一致。
+    // 单价单位 CNY / 百万 token：token 计费 /1e6，count 计费直接取每次价。
     let ratios = state.pricing_store.get_ratios();
     let base = if cp.price_type == "count" {
         cp.input_price
     } else {
         (prompt_tokens as f64 * cp.input_price + completion_tokens as f64 * cp.output_price)
-            / 1000.0
+            / 1_000_000.0
     };
-    // 配额单位是「额度」：美元金额折成额度后向上取整。
+    // 配额单位是「额度」：人民币成本 × 兑换倍率后向上取整（无 USD→CNY 汇率因子）。
     let channel_cost = (base
         * ratios.model_ratio_aliased(requested_model, billing_model)
         * ratios.group_ratio(group)
-        * crate::pricing::exchange_rate::usd_to_cny_rate()
         * crate::pricing::quota_per_yuan()
         + 0.999999) as i64;
     // 有成本价但该模型成本算出来为 0（配置异常等）：回退到销售价，避免误显示利润
@@ -285,10 +285,7 @@ pub(crate) struct PriceSnapshot {
     pub model_ratio: f64,
     /// 分组倍率
     pub group_ratio: f64,
-    /// 计价时冻结的 USD→CNY 汇率（未配置 = 1.0）。
-    /// 冻结口径与单价一致：请求在途期间改汇率不影响该笔结算。
-    pub fx_rate: f64,
-    /// 计价时冻结的兑换倍率（1 元 = ? 额度），同上冻结。
+    /// 计价时冻结的兑换倍率（1 元 = ? 额度），冻结以消除改倍率导致的结算漂移。
     pub quota_rate: f64,
 }
 
@@ -300,7 +297,6 @@ impl PriceSnapshot {
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
-            fx_rate: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
         }
     }
@@ -325,7 +321,6 @@ fn capture_price_snapshot(
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
-            fx_rate: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
         };
     }
@@ -346,7 +341,6 @@ fn capture_price_snapshot(
         price,
         model_ratio,
         group_ratio,
-        fx_rate: crate::pricing::exchange_rate::usd_to_cny_rate(),
         quota_rate: crate::pricing::quota_per_yuan(),
     }
 }
@@ -389,19 +383,14 @@ fn compute_cost_from_snapshot_pure(
         (fresh as f64 * price.input_price
             + cached as f64 * cache_price
             + completion_tokens as f64 * price.output_price)
-            / 1000.0
+            / 1_000_000.0
     };
     if base <= 0.0 {
         0
     } else {
-        // 配额单位是「额度」，与 live 计费同一口径：
-        // USD→CNY 与「1 元 = ? 额度」都用请求下单时冻结的值。
-        (base
-            * snapshot.model_ratio
-            * snapshot.group_ratio
-            * snapshot.fx_rate
-            * snapshot.quota_rate
-            + 0.999999) as i64
+        // 配额单位是「额度」，与 live 计费同一口径：单价已是 CNY/百万，
+        // 只乘冻结的倍率与兑换率，无 USD→CNY 汇率因子。
+        (base * snapshot.model_ratio * snapshot.group_ratio * snapshot.quota_rate + 0.999999) as i64
     }
 }
 
@@ -438,8 +427,8 @@ fn compute_cost_from_snapshot(
             total += tp * (*count as f64) / 1000.0 * snapshot.group_ratio;
         }
         if total > 0.0 {
-            c = c
-                .saturating_add((total * snapshot.fx_rate * snapshot.quota_rate + 0.999999) as i64);
+            // 工具价仍是 $/1K calls 口径，折额度走 quota_rate（无汇率因子，与模型计费同口径）。
+            c = c.saturating_add((total * snapshot.quota_rate + 0.999999) as i64);
         }
     }
     c
@@ -1683,7 +1672,6 @@ mod price_snapshot_tests {
             price: Some(p),
             model_ratio,
             group_ratio,
-            fx_rate: 1.0,
             quota_rate: 200.0,
         }
     }
@@ -1696,7 +1684,6 @@ mod price_snapshot_tests {
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
-            fx_rate: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 100, 200, 0), 42);
@@ -1706,30 +1693,18 @@ mod price_snapshot_tests {
     // 2. 冻结→settle 等价：快照成本 = 实时成本（价格未变时）
     #[test]
     fn snapshot_token_cost_matches_live_equivalent() {
-        // 1000 input * 0.03/1k + 500 output * 0.06/1k = 0.03 + 0.03 = 0.06
-        // × model_ratio(2) × group_ratio(1) = 0.12 美元 → ×200 = 24 额度
-        let snap = token_snapshot(0.03, 0.06, None, 2.0, 1.0);
+        // 单价 CNY/百万：in 30 / out 60。1000 in ×30/1e6 + 500 out ×60/1e6
+        // = 0.03 + 0.03 = 0.06 CNY × model_ratio(2) × group_ratio(1) = 0.12 → ×200 = 24 额度
+        let snap = token_snapshot(30.0, 60.0, None, 2.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 24);
-    }
-
-    // 2b. 汇率冻结：结算按请求下单时的 USD→CNY 汇率折算
-    #[test]
-    fn snapshot_uses_frozen_fx_rate() {
-        // 0.06 USD × 1 × 1 × fx(7.0) × 200 = 84 额度
-        let mut snap = token_snapshot(0.03, 0.06, None, 1.0, 1.0);
-        snap.fx_rate = 7.0;
-        assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 84);
-        // fx=1.0（未配置）与历史口径一致
-        snap.fx_rate = 1.0;
-        assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 12);
     }
 
     // 3. 改价不变：快照冻结了单价，改价不影响结算（核心 P1-8 保证）
     #[test]
     fn price_change_does_not_affect_snapshot() {
-        // 快照冻结 0.03/0.06，compute_cost_from_snapshot_pure 只用快照值
-        // → 0.03*1 + 0.06*0.5 = 0.06 美元 → ×200 = 12 额度
-        let snap = token_snapshot(0.03, 0.06, None, 1.0, 1.0);
+        // 快照冻结 in 30 / out 60（CNY/百万），compute_cost_from_snapshot_pure 只用快照值
+        // → 0.03 + 0.03 = 0.06 CNY → ×200 = 12 额度
+        let snap = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 12);
     }
 
@@ -1741,7 +1716,6 @@ mod price_snapshot_tests {
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
-            fx_rate: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 0);
@@ -1750,16 +1724,16 @@ mod price_snapshot_tests {
     // 5. cache_price 未配 → 回退正价（不白送）
     #[test]
     fn cache_price_none_falls_back_to_input_price() {
-        // fresh=0, cached=1000, cache_price=None → 1000 * 0.03 / 1k = 0.03 美元 → ×200 = 6 额度
-        let snap = token_snapshot(0.03, 0.06, None, 1.0, 1.0);
+        // fresh=0, cached=1000, cache_price=None → 1000 × 30/1e6 = 0.03 CNY → ×200 = 6 额度
+        let snap = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 1000), 6);
     }
 
     // 6. cache_price 已配 → 按缓存价收
     #[test]
     fn cache_price_some_charges_cached_at_cache_rate() {
-        // fresh=0, cached=1000, cache_price=0.001 → 0.001 美元 → 0.1 分 → 向上取整 1 分
-        let snap = token_snapshot(0.03, 0.06, Some(0.001), 1.0, 1.0);
+        // fresh=0, cached=1000, cache_price=1.0 → 1000 × 1.0/1e6 = 0.001 CNY → ×200 = 0.2 → 向上取整 1 额度
+        let snap = token_snapshot(30.0, 60.0, Some(1.0), 1.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 1000), 1);
     }
 
@@ -1767,14 +1741,14 @@ mod price_snapshot_tests {
     #[test]
     fn cached_clamped_when_fresh_present() {
         // prompt=1000, cached=2000（超 prompt）→ cached 钳到 1000, fresh=0
-        // cache_price=0.001 → 0.001 美元 → 0.1 分 → 1
-        let snap = token_snapshot(0.03, 0.06, Some(0.001), 1.0, 1.0);
+        // cache_price=1.0 → 1000 × 1.0/1e6 = 0.001 CNY → ×200 = 0.2 → 1
+        let snap = token_snapshot(30.0, 60.0, Some(1.0), 1.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 0, 2000), 1);
         // prompt=0, cached=1000 → 不钳（命中计费形态）→ 同上 = 1
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 1000), 1);
     }
 
-    // 8. count 型 price_type：直接返回 input_price，不走 token 计算
+    // 8. count 型 price_type：直接返回 input_price，不走 token 计算（单位 CNY/次）
     #[test]
     fn count_price_type_uses_input_price() {
         let mut p = ModelPrice::new("m", 0.04, 0.0);
@@ -1784,10 +1758,9 @@ mod price_snapshot_tests {
             price: Some(p),
             model_ratio: 1.0,
             group_ratio: 1.0,
-            fx_rate: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
         };
-        // count 型：base = input_price = 0.04 美元 → ×200 = 8 额度
+        // count 型：base = input_price = 0.04 CNY/次 → ×200 = 8 额度
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 999, 0, 999), 8);
     }
     /// #47 单测盲区补齐（lead 复核）：499 日志写入的字段断言——
@@ -1834,19 +1807,19 @@ mod price_snapshot_tests {
 
     /// 回归「流式 cached 恒 0 → 缓存部分按正价收」。
     ///
-    /// 价格：input $0.003/1k、cache $0.0003/1k、output $0.015/1k，
-    /// 倍率全 1、fx 1、1 元 = 200 额度。
+    /// 价格（CNY/百万）：input 3、cache 0.3、output 15，
+    /// 倍率全 1、1 元 = 200 额度（无汇率因子）。
     ///
     /// 同一请求（prompt 2000，其中 1600 命中上游缓存；completion 500）：
     /// - 非流式口径（cached=1600）：
-    ///   (400×0.003 + 1600×0.0003 + 500×0.015)/1000 = 0.00918 USD → ×200 = 1.836 → **2 额度**
-    /// - 流式旧口径（cached=0）：(2000×0.003 + 500×0.015)/1000 = 0.0135 → ×200 = 2.7 → **3 额度**
+    ///   (400×3 + 1600×0.3 + 500×15)/1e6 = 0.00918 CNY → ×200 = 1.836 → **2 额度**
+    /// - 流式旧口径（cached=0）：(2000×3 + 500×15)/1e6 = 0.0135 → ×200 = 2.7 → **3 额度**
     ///
     /// 即每个这样的请求 **多扣 1 额度**（3 → 2）；缓存占比越高、prompt 越大，差额越大
     /// （prompt 200k / cached 160k / completion 50k 时 270 → 184 额度，多扣 86）。
     #[test]
     fn stream_usage_applies_upstream_cache_discount() {
-        let snap = token_snapshot(0.003, 0.015, Some(0.0003), 1.0, 1.0);
+        let snap = token_snapshot(3.0, 15.0, Some(0.3), 1.0, 1.0);
         let mut usage = crate::bridge::UsageStats::new(2_000, 500);
         usage.cached_prompt_tokens = 1_600;
 
@@ -1865,17 +1838,17 @@ mod price_snapshot_tests {
     /// 本地估算（只编码 messages）看不见它们 → 少扣。
     ///
     /// 上游：input 2000 + cache_read 160000（162k prompt，其中 160k 命中缓存），
-    /// completion 100。价格同上。
+    /// completion 100。价格同上（CNY/百万：in 3 / out 15 / cache 0.3）。
     /// - 旧口径（本地估算 ≈ 2000 prompt、cached 恒 0）：
-    ///   (2000×0.003 + 100×0.015)/1000 = 0.0075 USD → ×200 = 1.5 → **2 额度**
+    ///   (2000×3 + 100×15)/1e6 = 0.0075 CNY → ×200 = 1.5 → **2 额度**
     /// - 新口径（fresh = 162000−160000 = 2000）：
-    ///   (2000×0.003 + 160000×0.0003 + 100×0.015)/1000 = 0.0555 USD → ×200 = 11.1
+    ///   (2000×3 + 160000×0.3 + 100×15)/1e6 = 0.0555 CNY → ×200 = 11.1
     ///   → **12 额度**
     ///
     /// 即这种请求此前 **少扣 10 额度**（2 → 12），大 prompt 高频命中缓存时按比例放大。
     #[test]
     fn stream_usage_counts_anthropic_cache_tokens() {
-        let snap = token_snapshot(0.003, 0.015, Some(0.0003), 1.0, 1.0);
+        let snap = token_snapshot(3.0, 15.0, Some(0.3), 1.0, 1.0);
         let mut usage = crate::bridge::UsageStats::new(2_000, 100);
         usage.cache_read_tokens = 160_000;
         // billing_tokens：prompt = 2000 + 160000（缓存读在 prompt 之外），缓存部分 160000
