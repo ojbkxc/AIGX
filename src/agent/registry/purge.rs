@@ -177,7 +177,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
             |s, h, a| {
                 Box::pin(async move {
                     require_admin(s, h).await?;
-                    let mode = require_arg(a, "mode")?.as_str().unwrap_or("").to_string();
+                    let mode = require_arg(a, "mode")?;
                     let mut cfg = (*s.purge.snapshot()).clone();
                     match mode.as_str() {
                         "universal" => {
@@ -199,7 +199,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                                 })
                                 .unwrap_or_default();
                             if models.is_empty() {
-                                return out(Err((-32602, "fallback 模式必须给 models 数组".into())));
+                                return Err((-32602, "fallback 模式必须给 models 数组".into()));
                             }
                             for m in models {
                                 if cfg.fallback_models.len() >= 16 {
@@ -215,27 +215,20 @@ pub(super) fn tools() -> Vec<ToolDef> {
                             }
                         }
                         "pinned" => {
-                            let preset_id = require_arg(a, "preset_id")?
-                                .as_str()
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
-                            if preset_id.is_empty() {
-                                return out(Err((-32602, "pinned 模式必须给 preset_id".into())));
-                            }
+                            let preset_id = require_arg(a, "preset_id")?;
                             if presets::get(&preset_id).is_none() {
-                                return out(Err((
+                                return Err((
                                     -32602,
                                     format!("预设 {preset_id} 不存在（先 aigx_purge_coverage 拿 preset_id）"),
-                                )));
+                                ));
                             }
                             cfg.auto_preset_id = preset_id;
                         }
                         other => {
-                            return out(Err((
+                            return Err((
                                 -32602,
                                 format!("未知 mode：{other}（universal/fallback/pinned 三选一）"),
-                            )));
+                            ));
                         }
                     }
                     // 写回：走 PUT /api/purge 同一条归一路径（超限截断/去重/默认值都在那里）
