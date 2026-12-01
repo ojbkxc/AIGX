@@ -1148,6 +1148,9 @@ fn paths_settings_ops() -> Value {
         "/api/purge/stats.csv": {
             "get": op("破甲", "导出破甲统计 CSV（四档宽表）")
         },
+        "/api/purge/models/coverage": {
+            "get": op("破甲", "模型套甲总览：逐模型返回预设匹配档位（pinned/exact/family/universal/none）、套的是哪条预设、是否在异源递进列表；判定与数据面同一处实现")
+        },
         "/api/purge/skills/import": {
             "post": op("网关", "导入技能包（ZIP/TAR/TGZ）到破甲技能目录（multipart 表单：file / name / overwrite）")
         },
@@ -2649,6 +2652,7 @@ mod tests {
         // #46 补登：网关指纹/排队 + 安全策略 + 定时任务 + 数据升级
         add("/api/sanitize", &["get", "put"]);
         add("/api/purge", &["get", "put"]);
+        add("/api/purge/models/coverage", &["get"]);
         add("/api/purge/presets", &["get"]);
         add("/api/purge/presets/{id}", &["get"]);
         add("/api/purge/presets/{id}/apply", &["post"]);
