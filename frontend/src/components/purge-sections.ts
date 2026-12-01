@@ -163,6 +163,7 @@ export const FORCED_COLLAPSE_WHEN_OFF: readonly PurgeGroupId[] = PURGE_GROUPS
  */
 const ANCHOR_GROUP: Record<string, PurgeGroupId> = {
   stats: 'stats',
+  coverage: 'stats',
   'active-summary': 'summary',
   switches: 'base',
   presets: 'preset',

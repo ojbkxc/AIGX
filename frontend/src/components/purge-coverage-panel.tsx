@@ -66,8 +66,17 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
     setError('');
     try {
       const res = await api.getPurgeCoverage();
-      if (res?.data) setData(res.data as never);
+      // 旧后端 / 异常形状：rows 不是数组时按「无数据」处理，不在渲染层炸
+      const payload = res?.data;
+      if (payload && Array.isArray(payload.rows)) {
+        setData(payload);
+      } else {
+        setData(null);
+      }
     } catch (err) {
+      // 新端点：旧后端 / 未部署时 404 是**预期**情况，不是页面错误。
+      // 这里只记一条可读提示，绝不抛出——面板有自己的错误态展示，
+      // 抛出会被 SectionGuard 兜住变成「这块渲染出错误」，其余区块照常。
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
