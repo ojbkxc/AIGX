@@ -558,12 +558,54 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('价格页：/pricing 是真实页面（不再重定向到模型管理倍率）', async ({ page, pageErrors }) => {
+  test('价格页：真实页面；5 列无供应商列，渲染映射聚合名（契约无 owned_by）', async ({
+    page,
+    pageErrors,
+  }) => {
+    // 先挂响应监听再导航：捕获页面直打的 /api/pricing/public（static-server 桩）
+    const pricingRes = page
+      .waitForResponse((r) => r.url().includes('/api/pricing/public'))
+      .then((r) => r.json() as Promise<{ data: { models: Array<Record<string, unknown>> } }>);
     await page.goto('/pricing');
     // 路由落地在价格页本身，不再被重定向到 /model-manage?tab=ratio
     await expect(page).toHaveURL(/\/pricing$/);
     // 模型管理倍率面板不应出现（那是 /model-manage 的内容）
     await expect(page.locator('.ratio-panel')).toHaveCount(0);
+
+    // ── 2026-12 定价口径重构：只显示映射聚合名 + 已定价模型；供应商列已删，表格 6→5 列 ──
+    const table = page.locator('.mpg-table');
+    await expect(table).toBeVisible();
+    // 表头恰好 5 列：模型 | 计价类型 | 输入价 | 输出价 | 缓存价
+    const headers = table.locator('thead th');
+    await expect(headers).toHaveCount(5);
+    await expect(headers.nth(0)).toHaveText('模型');
+    await expect(headers.nth(1)).toHaveText('计价类型');
+    await expect(headers.nth(2)).toContainText('输入价');
+    await expect(headers.nth(3)).toContainText('输出价');
+    await expect(headers.nth(4)).toHaveText('缓存价');
+    // 供应商列已删：表头不得再出现「供应商」
+    await expect(table.locator('thead')).not.toContainText('供应商');
+
+    // 数据行 = 映射聚合名（不是上游 owned_by 名）；桩给 4 个已定价模型全渲染
+    // （token 带缓存价 / token 无缓存价 / count / free 三态齐）
+    await expect(table.locator('tbody tr')).toHaveCount(4);
+    for (const name of ['glm-4.7-flash', 'wb-coder', 'per-call-model', 'free-model']) {
+      await expect(table).toContainText(name);
+    }
+    // 计价类型三态徽标 + 价格单元格（USD 基准 × 1，默认每 1K）
+    await expect(table).toContainText('按 Token 计价');
+    await expect(table).toContainText('按次');
+    await expect(table).toContainText('免费');
+    await expect(table).toContainText('$0.001');
+    await expect(table).toContainText('每 1K Token');
+
+    // 契约锁（R3 断形状，防桩回退）：公开定价不再暴露上游供应商名
+    const payload = await pricingRes;
+    expect(payload.data.models.length).toBe(4);
+    for (const m of payload.data.models) {
+      expect(m).not.toHaveProperty('owned_by');
+    }
+
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });

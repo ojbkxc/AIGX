@@ -16,7 +16,7 @@
  *
  * ## 表格与交互
  *
- * 列：模型 | 计价类型 | 输入价 | 输出价 | 缓存价 | 供应商。
+ * 列：模型 | 计价类型 | 输入价 | 输出价 | 缓存价。
  * - token：输入/输出/缓存（若有）每 1K（或 1M）价，单元格标注单位；
  * - count：输入价为「每次调用价」，输出/缓存不参与计费，显示 —；
  * - free：三个价格列统一显示「免费」（绝不显示成 0，避免用户误以为填错）。
@@ -257,7 +257,7 @@ export default function ModelPricePage(): JSX.Element {
       }
       isEmpty={isEmpty}
       empty={emptyConfig}
-      skeleton={<SkeletonTable columns={6} rows={6} />}
+      skeleton={<SkeletonTable columns={5} rows={6} />}
     >
       <div className="table-wrapper">
         <table className="mpg-table">
@@ -282,7 +282,6 @@ export default function ModelPricePage(): JSX.Element {
                 {renderSortIndicator('output')}
               </th>
               <th className="ta-right">{t('缓存价')}</th>
-              <th>{t('供应商')}</th>
             </tr>
           </thead>
           <tbody>
@@ -317,11 +316,10 @@ export default function ModelPricePage(): JSX.Element {
                     <td className="ta-right">
                       {renderPriceCell(row, 'cache', fx, unit, currency, t)}
                     </td>
-                    <td>{row.owned_by || <span className="mpg-muted">—</span>}</td>
                   </tr>
                   {isOpen && (
                     <tr className="mpg-detail-row">
-                      <td colSpan={6}>
+                      <td colSpan={5}>
                         <div className="mpg-detail">
                           <span className="mpg-detail-item">
                             <span className="mpg-detail-label">{t('上下文长度')}</span>：

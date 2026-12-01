@@ -78,66 +78,96 @@ pub async fn handle_list_pricing(
 
 /// GET /api/pricing/public - 客户视角公开定价目录（登录可见）
 ///
-/// 聚合定价目录 + 模型元信息（可见性过滤）+ 受支持币种汇率 + 分组倍率，
-/// 供登录用户查看模型价格——走登录态鉴权（非 admin），客户无需再单独
-/// 调管理员专属的汇率接口。
+/// 口径（客户视角「模型价格」页，与数据面保持一致）：
+/// - **只列调用 API 能拉取到的模型**：数据源为
+///   [`collect_available_models`](crate::api::openai::collect_available_models)
+///   —— 遍历「启用渠道 + 启用账号」聚合出对外**映射名**（含懒发现 / 全局别名 /
+///   自定义模型，已去重、统一小写口径），绝不暴露上游供应商名；
+/// - **只列已定价的模型**：再经
+///   [`retain_priced_models`](crate::api::openai::retain_priced_models) 剔除
+///   未定价条目（数据面会以 `model_not_priced` 拒绝，清单里留着就是「能看不能调」）；
+/// - 元信息覆盖 `visibility == hidden` 的仍排除（`shown` / 无判据保留）。
 ///
-/// 可见性口径（对齐 A2A `visibility` 键）：仅 `hidden` 的模型被排除，
-/// `shown` 与无判据（`None`）的模型保留。定价条目的 `model_name` 与
-/// 元信息覆盖键按大小写不敏感对齐（与 [`PricingStore::get_price`] 同口径）。
+/// 走登录态鉴权（非 admin），客户无需再单独调管理员专属的汇率接口。
+/// 管理端模型管理页读全量视图，**不受**本口径影响（仍能看到未定价/未启用/上游名）。
 pub async fn handle_public_pricing(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // 登录可见（非 admin）：与 /api/pricing/estimate 同级别鉴权。
     let _user = verify_user(&state, &headers).await?;
+    // 聚合（启用渠道/账号的映射对外名）→ 剔除未定价。async 部分留在 handler，
+    // 纯组装交给同步函数以保留可单测性。
+    let models = super::super::openai::retain_priced_models(
+        &state,
+        super::super::openai::collect_available_models(&state).await,
+    );
     Ok(Json(build_public_pricing(
         &state.pricing_store,
         &state.model_metadata,
         &state.exchange_rate,
+        models,
     )))
 }
 
 /// 聚合公开定价目录（纯逻辑，供 handler 与单测复用）。
 ///
+/// 输入 `models` 是
+/// [`collect_available_models`](crate::api::openai::collect_available_models)
+/// 聚合出的 `(映射对外名, 渠道归属)` 列表（已去重、小写口径），handler 侧再经
+/// `retain_priced_models` 预过滤。本函数负责纯组装：
+/// - 对每个模型按大小写不敏感口径查定价条目（[`PricingStore::get_price`]），
+///   查不到即跳过（无需输出价格，也不再暴露未定价模型——防御性双重门禁）；
+/// - `capabilities` / `context_length` 从 [`ModelMetadataRegistry::get`] 带出；
+/// - **不再输出 `owned_by`**（不向上游供应商名暴露）；
+/// - 文件名去重（同名多来源只保留一条）后按 `model_name` 升序输出（排序稳定）。
+///
 /// 返回三部分：
-/// - `models`：定价目录全量条目，按 `model_name` 排序（`list_prices` 已排序）；
-///   仅保留可见模型（元信息覆盖 `visibility == hidden` 的排除），
-///   并从对齐的覆盖项带出 `owned_by` / `capabilities` / `context_length`
-///   （无覆盖或字段为空 → null）。
-/// - `currencies`：受支持币种全集的 USD 汇率（USD=1.0，未配置=0），
-///   复用 `handle_get_exchange_rates` 的取值口径（直接汇率优先、
-///   反向汇率取倒数兜底）。
+/// - `models`：`{ model_name, input_price, output_price, cache_price, price_type,
+///   capabilities, context_length }`；
+/// - `currencies`：受支持币种全集的 USD 汇率（USD=1.0，未配置=0，
+///   直接汇率优先、反向汇率取倒数兜底）；
 /// - `group_ratio`：分组倍率表（`RatioConfig::group_ratio`，原样下发）。
 pub(crate) fn build_public_pricing(
     pricing: &PricingStore,
     metadata: &ModelMetadataRegistry,
     exchange: &ExchangeRateService,
+    mut models: Vec<(String, Option<&'static str>)>,
 ) -> Value {
-    let overrides = metadata.all_overrides();
+    // 稳定排序：collect 的产出顺序依渠道遍历而定，不稳定；公开清单按名升序。
+    models.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let models: Vec<Value> = pricing
-        .list_prices()
+    let overrides = metadata.all_overrides();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let model_items: Vec<Value> = models
         .iter()
-        .filter_map(|p| {
-            let meta = aligned_override(&overrides, &p.model_name);
-            // 可见性：仅 hidden 排除；shown / 无判据（None）保留。
-            if meta.and_then(|m| m.visibility.as_deref()) == Some(VISIBILITY_HIDDEN) {
+        .filter_map(|(name, channel_owned_by)| {
+            // 同名多来源去重（大小写不敏感，与 collect 的去重口径一致）。
+            if !seen.insert(name.to_ascii_lowercase()) {
                 return None;
             }
+            // 可见性：仅 hidden 排除；shown / 无判据（None）保留。
+            let override_meta = aligned_override(&overrides, name);
+            if override_meta.and_then(|m| m.visibility.as_deref()) == Some(VISIBILITY_HIDDEN) {
+                return None;
+            }
+            // 定价条目（大小写不敏感，与 get_price 同口径）。无条目 → 跳过：
+            // 客户视角不展示未定价模型，也无法输出价格字段。
+            let price = pricing.get_price(name)?;
+            let meta = metadata.get(name, *channel_owned_by);
             Some(json!({
-                "model_name": p.model_name,
-                "input_price": p.input_price,
-                "output_price": p.output_price,
-                "cache_price": p.cache_price,
-                "price_type": p.price_type,
-                "owned_by": meta
-                    .filter(|m| !m.owned_by.is_empty())
-                    .map(|m| m.owned_by.clone()),
-                "capabilities": meta
-                    .filter(|m| !m.capabilities.is_empty())
-                    .map(|m| m.capabilities.clone()),
-                "context_length": meta.and_then(|m| m.context_length),
+                "model_name": name,
+                "input_price": price.input_price,
+                "output_price": price.output_price,
+                "cache_price": price.cache_price,
+                "price_type": price.price_type,
+                "capabilities": if meta.capabilities.is_empty() {
+                    Value::Null
+                } else {
+                    json!(meta.capabilities)
+                },
+                "context_length": meta.context_length,
             }))
         })
         .collect();
@@ -163,7 +193,7 @@ pub(crate) fn build_public_pricing(
     json!({
         "success": true,
         "data": {
-            "models": models,
+            "models": model_items,
             "currencies": currencies,
             "group_ratio": pricing.get_ratios().group_ratio,
         }
@@ -649,12 +679,21 @@ mod tests {
         }
     }
 
+    /// 构造 [`collect_available_models`](crate::api::openai::collect_available_models)
+    /// 形状的输入：`(小写映射对外名, 渠道归属)`。
+    fn aggregated(pairs: &[(&str, Option<&'static str>)]) -> Vec<(String, Option<&'static str>)> {
+        pairs.iter().map(|(n, o)| (n.to_string(), *o)).collect()
+    }
+
+    /// 可见性 hidden 与未定价都要剔除：客户视角不能看隐藏模型，也不能看
+    /// 没配价的模型（数据面会拒绝其调用）。
     #[test]
-    fn public_pricing_filters_hidden_models() {
+    fn public_pricing_filters_hidden_and_unpriced_models() {
         let pricing = public_pricing_store();
         let metadata = public_metadata_registry();
         let exchange = ExchangeRateService::new();
 
+        // 已定价的模型（pub-unpriced 故意不配价）
         for m in ["pub-visible", "pub-hidden", "pub-case-hidden", "pub-shown"] {
             pricing
                 .upsert_price(ModelPrice::new(m, 0.001, 0.002))
@@ -667,7 +706,7 @@ mod tests {
                 public_meta("acme", None, &[], Some("hidden")),
             )
             .unwrap();
-        // 覆盖键与定价条目大小写不同 → 按大小写不敏感对齐后同样排除
+        // 覆盖键与映射名大小写不同 → 按大小写不敏感对齐后同样排除
         metadata
             .set_override(
                 "PUB-Case-Hidden".to_string(),
@@ -682,9 +721,16 @@ mod tests {
             )
             .unwrap();
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange);
-        let models = payload["data"]["models"].as_array().unwrap();
-        let names: Vec<&str> = models
+        let models = aggregated(&[
+            ("pub-visible", None),
+            ("pub-hidden", None),
+            ("pub-case-hidden", None),
+            ("pub-shown", None),
+            ("pub-unpriced", None),
+        ]);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let out = payload["data"]["models"].as_array().unwrap();
+        let names: Vec<&str> = out
             .iter()
             .map(|m| m["model_name"].as_str().unwrap())
             .collect();
@@ -704,6 +750,70 @@ mod tests {
             !names.contains(&"pub-case-hidden"),
             "大小写对齐后 hidden 模型必须排除: {names:?}"
         );
+        assert!(
+            !names.contains(&"pub-unpriced"),
+            "未定价模型必须剔除: {names:?}"
+        );
+    }
+
+    /// 数据源是「聚合后的启用模型列表」，不是定价目录全量：
+    /// 即便某模型在定价目录里配了价（例如所属渠道后来被禁用），只要它没进
+    /// 聚合列表（collect 只返回启用渠道/账号的模型），就不得出现在公开清单。
+    #[test]
+    fn public_pricing_only_lists_aggregated_models() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        // 两个都配了价 —— 模拟「禁用渠道的模型仍残留在定价目录里」
+        for m in ["enabled-model", "disabled-model"] {
+            pricing
+                .upsert_price(ModelPrice::new(m, 0.001, 0.002))
+                .unwrap();
+        }
+
+        // collect 只返回启用渠道的模型（disabled-model 不在其中）
+        let models = aggregated(&[("enabled-model", Some("openai"))]);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let names: Vec<&str> = payload["data"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["model_name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"enabled-model"),
+            "启用模型应出现: {names:?}"
+        );
+        assert!(
+            !names.contains(&"disabled-model"),
+            "未进入聚合列表（禁用渠道）的模型不得出现: {names:?}"
+        );
+    }
+
+    /// 映射聚合去重：同一映射名来自多个来源时只输出一条。
+    #[test]
+    fn public_pricing_dedupes_multiple_sources() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        pricing
+            .upsert_price(ModelPrice::new("dup-model", 0.01, 0.02))
+            .unwrap();
+
+        // 同名两条（模拟多渠道都承载该映射名，collect 已去重但这里再兜一层）
+        let models = aggregated(&[
+            ("dup-model", Some("openai")),
+            ("dup-model", Some("anthropic")),
+        ]);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let out = payload["data"]["models"].as_array().unwrap();
+        let count = out
+            .iter()
+            .filter(|m| m["model_name"] == json!("dup-model"))
+            .count();
+        assert_eq!(count, 1, "同名多来源只应保留一条（去重后 = {count}）");
     }
 
     #[test]
@@ -725,12 +835,13 @@ mod tests {
             )
             .unwrap();
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        // 输入乱序：验证输出按 model_name 升序稳定排序
+        let models = aggregated(&[("z-model", None), ("a-model", None)]);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
         assert_eq!(payload["success"], json!(true));
 
-        let models = payload["data"]["models"].as_array().unwrap();
-        // 按 model_name 排序（list_prices 已排序，聚合保序）
-        let names: Vec<String> = models
+        let out = payload["data"]["models"].as_array().unwrap();
+        let names: Vec<String> = out
             .iter()
             .map(|m| m["model_name"].as_str().unwrap().to_string())
             .collect();
@@ -738,7 +849,7 @@ mod tests {
         sorted.sort();
         assert_eq!(names, sorted, "models 必须按 model_name 升序");
 
-        let a = models
+        let a = out
             .iter()
             .find(|m| m["model_name"] == json!("a-model"))
             .unwrap();
@@ -746,19 +857,24 @@ mod tests {
         assert_eq!(a["output_price"], json!(0.2));
         assert_eq!(a["cache_price"], Value::Null);
         assert_eq!(a["price_type"], json!("token"));
-        // 覆盖项字段原样带出
-        assert_eq!(a["owned_by"], json!("openai"));
+        // 元信息从 model_metadata.get 带出（覆盖项优先）
         assert_eq!(a["capabilities"], json!(["chat"]));
         assert_eq!(a["context_length"], json!(128_000));
+        // 不再输出 owned_by
+        assert!(a.get("owned_by").is_none(), "公开定价不得透出上游供应商名");
 
-        let z = models
+        let z = out
             .iter()
             .find(|m| m["model_name"] == json!("z-model"))
             .unwrap();
-        // 无覆盖 → 元信息字段为 null
-        assert_eq!(z["owned_by"], Value::Null);
-        assert_eq!(z["capabilities"], Value::Null);
+        // 无覆盖 → 能力按名字推断（至少 chat），上下文未知为 null
+        let z_caps = z["capabilities"].as_array().unwrap();
+        assert!(
+            z_caps.iter().any(|c| c == &json!("chat")),
+            "无覆盖能力按名字推断（至少 chat）: {z_caps:?}"
+        );
         assert_eq!(z["context_length"], Value::Null);
+        assert!(z.get("owned_by").is_none());
 
         // 顶层结构：currencies / group_ratio 齐备
         assert!(payload["data"]["currencies"].is_object());
@@ -772,7 +888,7 @@ mod tests {
         let exchange = ExchangeRateService::new();
         exchange.set_rate(Currency::Usd, Currency::Cny, 7.2);
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new());
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         assert_eq!(currencies.get("USD"), Some(&json!(1.0)));
         assert_eq!(currencies.get("CNY"), Some(&json!(7.2)));
@@ -797,6 +913,7 @@ mod tests {
             &public_pricing_store(),
             &public_metadata_registry(),
             &exchange,
+            Vec::new(),
         );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         let cny = currencies["CNY"].as_f64().unwrap();
@@ -816,7 +933,7 @@ mod tests {
         ratios.group_ratio.insert("default".to_string(), 1.0);
         pricing.update_ratios(ratios).unwrap();
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new());
         let group_ratio = payload["data"]["group_ratio"].as_object().unwrap();
         assert_eq!(group_ratio.get("vip"), Some(&json!(0.5)));
         assert_eq!(group_ratio.get("default"), Some(&json!(1.0)));

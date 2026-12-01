@@ -27,8 +27,6 @@ export interface PublicPricingModel {
   cache_price?: number | null;
   /** token（按量，每 1K）| count（按次，USD/次）| free（免费） */
   price_type?: string;
-  /** 供应商 / 归属 */
-  owned_by?: string;
   /** 能力标签（如 tools / vision） */
   capabilities?: string[];
   /** 上下文长度（token 数） */

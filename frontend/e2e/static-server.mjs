@@ -199,6 +199,35 @@ const MODEL_META = {
   },
 };
 
+// ── 公开定价快照（GET /api/pricing/public，登录可见）—— 客户视角「模型价格」页 ──
+// 2026-12 定价口径重构后的契约（形状对齐 src/api/admin/pricing.rs 的
+// build_public_pricing）：models[] 每项**不再含 owned_by**（上游供应商名不暴露），
+// model_name 即映射聚合名（启用 + 已定价才出现，同名多来源只出一条）；
+// 顶层 currencies（USD 基准 1.0）/ group_ratio 保留。四条覆盖 price_type 三态
+// （token 带缓存价 / token 无缓存价 / count / free），价格页用例据此断列数与渲染。
+const PUBLIC_PRICING = {
+  models: [
+    {
+      model_name: 'glm-4.7-flash', input_price: 0.001, output_price: 0.002, cache_price: 0.0005,
+      price_type: 'token', capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
+    },
+    {
+      model_name: 'wb-coder', input_price: 0.0005, output_price: 0.001, cache_price: null,
+      price_type: 'token', capabilities: ['tool'], context_length: 64000,
+    },
+    {
+      model_name: 'per-call-model', input_price: 0.5, output_price: null, cache_price: null,
+      price_type: 'count', capabilities: [], context_length: null,
+    },
+    {
+      model_name: 'free-model', input_price: null, output_price: null, cache_price: null,
+      price_type: 'free', capabilities: [], context_length: null,
+    },
+  ],
+  currencies: { USD: 1, CNY: 7.2 },
+  group_ratio: { default: 1, vip: 0.9 },
+};
+
 // ── 账号供应商目录（含 category 三值，形状对齐 src/account_session/registry.rs 的
 // providers 端点；给添加账号五档弹窗回归用：agent/web/api 三形态各若干家）──
 const ACCOUNT_PROVIDERS = [
@@ -1413,6 +1442,11 @@ function handle(req, res, p, bodyText) {
           balance_last_error: stored.balance_last_error ?? null,
         },
       });
+    }
+
+    // 公开定价快照（读端点，页面自身直打 → R1 由价格页用例覆盖，不经 page.route）
+    if (p === '/api/pricing/public' && req.method === 'GET') {
+      return sendJson(res, { success: true, data: PUBLIC_PRICING });
     }
 
     // 统一模型管理
