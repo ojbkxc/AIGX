@@ -461,6 +461,28 @@ export default function Chat(): JSX.Element {
       setActiveId(active);
       setMessages(msgs);
       if (model && !configRef.current.model) persistConfig({ ...configRef.current, model });
+      // 心动梦境交接：Dreamland 建会话后把角色提示写进 `aigx_dreamland_prompt`，
+      // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
+      // 会话时，残留的角色提示绝不能糊到无关对话上。
+      try {
+        const raw = localStorage.getItem('aigx_dreamland_prompt');
+        if (raw) {
+          const pending = JSON.parse(raw) as { sessionId?: string; prompt?: string };
+          localStorage.removeItem('aigx_dreamland_prompt');
+          if (
+            pending?.sessionId === active &&
+            typeof pending.prompt === 'string' &&
+            pending.prompt.trim()
+          ) {
+            persistConfig(
+              { ...configRef.current, systemPrompt: pending.prompt, systemPromptEnabled: true },
+              'dreamland',
+            );
+          }
+        }
+      } catch {
+        /* 交接数据坏掉就当没发生过，不拦聊天 */
+      }
       loadedRef.current = true;
       setLoading(false);
     })();

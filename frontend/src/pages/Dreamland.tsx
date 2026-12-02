@@ -1,0 +1,493 @@
+/**
+ * 心动梦境 —— 角色卡馆。
+ *
+ * 定位：把「跟一个具体角色聊天」这件事做成新手可上手的入口。
+ * 与「提示词库」的分工：提示词库是**片段**（一句话指令，聊天时当建议），
+ * 心动梦境是**角色**（人设 + 场景 + 开场白 + 示例对话，聊天时当系统提示）。
+ *
+ * 数据落在本机 localStorage（与提示词库同一策略），卡片格式对齐
+ * SillyTavern character card v2，可双向导入导出——社区现成的卡能直接用。
+ *
+ * 开始对话的链路：
+ *   建会话 → 写开场白 → 写活动会话键 → 写待生效系统提示 → 跳 /chat
+ * Chat 侧首启时消费 `aigx_dreamland_prompt`（见 Chat.tsx 的 consume 段），
+ * 把角色提示灌进助手配置，之后整段会话都按这个角色说话。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon } from 'lucide-react';
+import { api } from '../api';
+import { useToast } from '../components/Toast';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import { Button, Input, Textarea, Badge, EmptyState, Modal } from '../components/ui';
+import PageHeader from '../components/PageHeader';
+import { newId } from '../lib/ids';
+import {
+  DREAMLAND_KEY,
+  EMPTY_CHARACTER,
+  SAMPLE_CHARACTERS,
+  buildGreeting,
+  collectTags,
+  composeSystemPrompt,
+  filterCharacters,
+  fromCharacterCard,
+  loadCharacters,
+  normalizeCharacter,
+  saveCharacters,
+  toCharacterCardV2,
+  type DreamCharacter,
+} from '../lib/dreamland';
+import './Dreamland.css';
+
+/** 待生效的系统提示键（Chat 首启消费后删除）。 */
+export const DREAMLAND_PROMPT_KEY = 'aigx_dreamland_prompt';
+/** Chat 的活动会话键（两边必须一致，改这里也要看 Chat.tsx）。 */
+const ACTIVE_SESSION_KEY = 'aigx_playground_active';
+
+type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
+
+const EMPTY_FORM: FormState = { ...EMPTY_CHARACTER };
+
+export default function Dreamland(): JSX.Element {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const addToast = useToast();
+
+  const [characters, setCharacters] = useState<DreamCharacter[]>([]);
+  const [query, setQuery] = useState('');
+  const [activeTag, setActiveTag] = useState('');
+  const [editing, setEditing] = useState<DreamCharacter | null>(null);
+  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [startingId, setStartingId] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  /* ── 首启：读本机卡片；空则放两张示例卡（让人一眼看出这页能干什么）── */
+  useEffect(() => {
+    const stored = loadCharacters();
+    if (stored.length) {
+      setCharacters(stored);
+      return;
+    }
+    const now = Date.now();
+    const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
+    setCharacters(seeded);
+    saveCharacters(seeded);
+  }, []);
+
+  const persist = useCallback((next: DreamCharacter[]) => {
+    setCharacters(next);
+    saveCharacters(next);
+  }, []);
+
+  const tags = useMemo(() => collectTags(characters), [characters]);
+  const visible = useMemo(() => filterCharacters(characters, query, activeTag), [characters, query, activeTag]);
+
+  /* ── 新建 / 编辑 ── */
+  const openCreate = (): void => {
+    setEditing(null);
+    setForm({ ...EMPTY_FORM });
+    setModalOpen(true);
+  };
+
+  const openEdit = (c: DreamCharacter): void => {
+    setEditing(c);
+    setForm({
+      name: c.name,
+      avatar: c.avatar,
+      tagline: c.tagline,
+      description: c.description,
+      personality: c.personality,
+      scenario: c.scenario,
+      firstMessage: c.firstMessage,
+      exampleDialogue: c.exampleDialogue,
+      systemPrompt: c.systemPrompt,
+      tags: c.tags,
+      characterBook: c.characterBook,
+    });
+    setModalOpen(true);
+  };
+
+  const submit = (): void => {
+    const name = form.name.trim();
+    if (!name) {
+      addToast(t('先给角色起个名字'), 'warning');
+      return;
+    }
+    const now = Date.now();
+    const payload = normalizeCharacter({
+      ...form,
+      name,
+      id: editing?.id ?? newId(),
+      createdAt: editing?.createdAt ?? now,
+      updatedAt: now,
+    });
+    const next = editing
+      ? characters.map((c) => (c.id === editing.id ? payload : c))
+      : [payload, ...characters];
+    persist(next);
+    setModalOpen(false);
+    addToast(editing ? t('角色已保存') : t('角色已创建'));
+  };
+
+  const remove = (c: DreamCharacter): void => {
+    setConfirmState({
+      title: t('删除角色'),
+      message: t('确定删除「{{name}}」吗？已开过的对话不会一起删。', { name: c.name }),
+      confirmText: t('删除'),
+      danger: true,
+      onConfirm: () => {
+        persist(characters.filter((item) => item.id !== c.id));
+        setConfirmState(null);
+        addToast(t('角色已删除'));
+      },
+    });
+  };
+
+  /* ── 开始对话 ── */
+  const startChat = async (c: DreamCharacter): Promise<void> => {
+    if (startingId) return;
+    setStartingId(c.id);
+    const prompt = composeSystemPrompt(c);
+    let sessionId = '';
+    try {
+      const created = await api.createChatSession({ title: c.name });
+      sessionId = created.data?.id ?? '';
+    } catch {
+      addToast(t('会话创建失败，请稍后重试'), 'error');
+      setStartingId('');
+      return;
+    }
+    if (!sessionId) {
+      addToast(t('会话创建失败，请稍后重试'), 'error');
+      setStartingId('');
+      return;
+    }
+    try {
+      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: buildGreeting(c) }], false);
+    } catch {
+      /* 开场白写失败不拦路：进对话后用户开口一样能开始 */
+    }
+    try {
+      localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
+      localStorage.setItem(DREAMLAND_PROMPT_KEY, JSON.stringify({ sessionId, prompt, name: c.name }));
+    } catch {
+      /* 隐私模式写不进 localStorage：仍可跳转，只是不带角色设定 */
+    }
+    setStartingId('');
+    navigate('/chat');
+  };
+
+  /* ── 导入 / 导出 ── */
+  const exportCard = (c: DreamCharacter): void => {
+    try {
+      const blob = new Blob([JSON.stringify(toCharacterCardV2(c), null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${c.name || 'character'}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addToast(t('角色卡已导出'));
+    } catch {
+      addToast(t('导出失败'), 'error');
+    }
+  };
+
+  const importCards = (event: React.ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result)) as unknown;
+        // 支持单张卡与「卡片数组」两种导出形态
+        const list = Array.isArray(raw) ? raw : [raw];
+        const parsed = list.map(fromCharacterCard).filter((c): c is DreamCharacter => c !== null);
+        if (!parsed.length) {
+          addToast(t('没认出角色卡格式（需 character card v2 或本页导出的 JSON）'), 'error');
+          return;
+        }
+        const byId = new Map(characters.map((c) => [c.id, c]));
+        for (const card of parsed) byId.set(card.id, card);
+        persist([...byId.values()]);
+        addToast(t('已导入 {{n}} 个角色', { n: parsed.length }));
+      } catch {
+        addToast(t('文件不是合法的 JSON'), 'error');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const resetAll = (): void => {
+    setConfirmState({
+      title: t('恢复示例角色'),
+      message: t('会用两张内置示例卡替换当前全部角色，本机已创建的角色会被清掉。'),
+      confirmText: t('恢复'),
+      danger: true,
+      onConfirm: () => {
+        const now = Date.now();
+        persist(SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now })));
+        setConfirmState(null);
+        addToast(t('已恢复示例角色'));
+      },
+    });
+  };
+
+  return (
+    <div className="dreamland-page">
+      <PageHeader
+        title={t('心动梦境')}
+        subtitle={t('挑一个角色，开始一段对话')}
+        actions={
+          <>
+            <Button variant="outline" onClick={() => fileRef.current?.click()}>
+              <Upload size={16} /> {t('导入角色卡')}
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus size={16} /> {t('新建角色')}
+            </Button>
+          </>
+        }
+      />
+      <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={importCards} />
+
+      <div className="dreamland-toolbar">
+        <div className="dreamland-search">
+          <Search size={16} className="dreamland-search-icon" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('搜索角色、人设或标签')}
+            aria-label={t('搜索角色')}
+          />
+        </div>
+        <div className="dreamland-tags">
+          <button
+            type="button"
+            className={`dreamland-tag${activeTag ? '' : ' is-active'}`}
+            onClick={() => setActiveTag('')}
+          >
+            {t('全部')}
+          </button>
+          {tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={`dreamland-tag${activeTag === tag ? ' is-active' : ''}`}
+              onClick={() => setActiveTag(activeTag === tag ? '' : tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {visible.length === 0 ? (
+        <EmptyState
+          variant="guide"
+          icon={<Sparkles size={40} strokeWidth={1.6} aria-hidden="true" />}
+          title={characters.length ? t('没有匹配的角色') : t('还没有角色')}
+          hint={
+            characters.length
+              ? t('换个关键词，或者点「全部」看看所有角色。')
+              : t('新建一个角色，或导入 SillyTavern 的角色卡，就能开始对话。')
+          }
+          action={
+            <div className="dreamland-empty-actions">
+              <Button onClick={openCreate}>
+                <Plus size={16} /> {t('新建角色')}
+              </Button>
+              <Button variant="outline" onClick={() => fileRef.current?.click()}>
+                <Upload size={16} /> {t('导入角色卡')}
+              </Button>
+            </div>
+          }
+          footer={
+            characters.length === 0 ? (
+              <button type="button" className="dreamland-link" onClick={resetAll}>
+                {t('恢复示例角色')}
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="dreamland-grid">
+          {visible.map((c) => (
+            <article key={c.id} className="dreamland-card">
+              <header className="dreamland-card-head">
+                <div className="dreamland-avatar" aria-hidden="true">
+                  {c.avatar.trim() ? (
+                    /^(https?:|data:|\/)/.test(c.avatar.trim()) ? (
+                      <img src={c.avatar.trim()} alt="" />
+                    ) : (
+                      <span>{c.avatar.trim()}</span>
+                    )
+                  ) : (
+                    <span>{(c.name || '?').slice(0, 1)}</span>
+                  )}
+                </div>
+                <div className="dreamland-card-title">
+                  <h3>{c.name}</h3>
+                  {c.tagline && <p>{c.tagline}</p>}
+                </div>
+              </header>
+
+              {c.description && <p className="dreamland-card-desc">{c.description}</p>}
+
+              {c.tags.length > 0 && (
+                <div className="dreamland-card-tags">
+                  {c.tags.map((tag) => (
+                    <Badge key={tag}>{tag}</Badge>
+                  ))}
+                </div>
+              )}
+
+              <footer className="dreamland-card-actions">
+                <Button onClick={() => void startChat(c)} disabled={startingId === c.id}>
+                  <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
+                </Button>
+                <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')}>
+                  <Pencil size={16} />
+                </Button>
+                <Button variant="outline" onClick={() => exportCard(c)} title={t('导出角色卡')}>
+                  <Download size={16} />
+                </Button>
+                <Button variant="outline" onClick={() => remove(c)} title={t('删除')}>
+                  <Trash2 size={16} />
+                </Button>
+              </footer>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? t('编辑角色') : t('新建角色')}
+        size="lg"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setModalOpen(false)}>
+              {t('取消')}
+            </Button>
+            <Button onClick={submit}>{t('保存')}</Button>
+          </>
+        }
+      >
+        <div className="dreamland-form">
+          <div className="dreamland-form-row">
+            <label className="dreamland-field dreamland-field-sm">
+              <span>{t('名字')}</span>
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder={t('例如：温言')}
+                autoFocus
+              />
+            </label>
+            <label className="dreamland-field dreamland-field-sm">
+              <span>{t('头像')}</span>
+              <Input
+                value={form.avatar}
+                onChange={(e) => setForm({ ...form, avatar: e.target.value })}
+                placeholder={t('emoji 或图片链接')}
+              />
+            </label>
+          </div>
+          <label className="dreamland-field">
+            <span>{t('一句话人设')}</span>
+            <Input
+              value={form.tagline}
+              onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+              placeholder={t('卡片上显示，方便一眼挑人')}
+            />
+          </label>
+          <label className="dreamland-field">
+            <span>{t('角色设定')}</span>
+            <Textarea
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              rows={4}
+              placeholder={t('他是谁、做什么的、和你什么关系。写得越具体，演得越像。')}
+            />
+          </label>
+          <div className="dreamland-form-row">
+            <label className="dreamland-field">
+              <span>{t('性格')}</span>
+              <Textarea
+                value={form.personality}
+                onChange={(e) => setForm({ ...form, personality: e.target.value })}
+                rows={3}
+                placeholder={t('说话方式、习惯动作、底线')}
+              />
+            </label>
+            <label className="dreamland-field">
+              <span>{t('场景')}</span>
+              <Textarea
+                value={form.scenario}
+                onChange={(e) => setForm({ ...form, scenario: e.target.value })}
+                rows={3}
+                placeholder={t('你们在哪里、正在发生什么')}
+              />
+            </label>
+          </div>
+          <label className="dreamland-field">
+            <span>{t('开场白')}</span>
+            <Textarea
+              value={form.firstMessage}
+              onChange={(e) => setForm({ ...form, firstMessage: e.target.value })}
+              rows={3}
+              placeholder={t('进入对话时角色说的第一句话，动作可以写在括号里')}
+            />
+          </label>
+          <label className="dreamland-field">
+            <span>{t('示例对话')}</span>
+            <Textarea
+              value={form.exampleDialogue}
+              onChange={(e) => setForm({ ...form, exampleDialogue: e.target.value })}
+              rows={4}
+              placeholder={t('{{user}}: … / {{char}}: … 按这个格式写几轮，能定住语气')}
+            />
+          </label>
+          <label className="dreamland-field">
+            <span>{t('附加要求（可选）')}</span>
+            <Textarea
+              value={form.systemPrompt}
+              onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
+              rows={2}
+              placeholder={t('例如：每段不超过 80 字、不要替用户做决定')}
+            />
+          </label>
+          <label className="dreamland-field">
+            <span>
+              <TagIcon size={14} /> {t('标签')}
+            </span>
+            <Input
+              value={form.tags.join('，')}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  tags: e.target.value
+                    .split(/[,，\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+              placeholder={t('用逗号分隔，例如：陪伴，深夜')}
+            />
+          </label>
+        </div>
+      </Modal>
+
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+    </div>
+  );
+}
+
+/** 供测试与其它模块复用：本页的存储键（避免字符串散落）。 */
+export const DREAMLAND_STORAGE_KEY = DREAMLAND_KEY;

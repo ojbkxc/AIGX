@@ -47,6 +47,8 @@ const Logs = lazyPage(() => import('./pages/Logs'));
 const Products = lazyPage(() => import('./pages/Products'));
 const Gateways = lazyPage(() => import('./pages/Gateways'));
 const Chat = lazyPage(() => import('./pages/Chat'));
+// 心动梦境：角色卡馆（挑角色 → 建会话 → 进聊天）
+const Dreamland = lazyPage(() => import('./pages/Dreamland'));
 
 const ModelManage = lazyPage(() => import('./pages/ModelManage'));
 // 路由域独立成页（#40）：分层档案 + 预演 + 回放 + 粘滞需要同屏上下文
@@ -244,6 +246,7 @@ export default function App(): JSX.Element {
           <Route path="/plans" element={<Navigate to="/products" replace />} />
           <Route path="/playground" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<ProtectedLayout><Chat /></ProtectedLayout>} />
+          <Route path="/dreamland" element={<ProtectedLayout><Dreamland /></ProtectedLayout>} />
           {/* 网络层管理已并入系统设置运维 tab，旧路由重定向防书签失效 */}
           <Route path="/network-layer" element={<Navigate to="/settings" replace />} />
           {/* 模型管理（供应商 + 账号池合流，admin）：旧的 /model-presets 目录页并入此处 */}

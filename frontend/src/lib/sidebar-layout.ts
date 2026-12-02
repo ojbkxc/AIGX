@@ -26,7 +26,7 @@
 import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
-  Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock,
+  Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock, Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -62,6 +62,9 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true },
   { key: '/pricing', labelKey: '模型价格', icon: Tag },
   { key: '/chat', labelKey: '聊天', icon: MessageSquare },
+  // 心动梦境：角色卡馆（选角色 → 进对话）。放在聊天与提示词库之间——
+  // 它俩是「跟谁聊」的两种入口：聊天是自由对话，心动梦境是带人设的对话。
+  { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles },
   { key: '/prompts', labelKey: '提示词库', icon: BookOpen },
   { key: '/keys', labelKey: 'API 密钥', icon: KeyRound },
   { key: '/logs', labelKey: '用量日志', icon: ScrollText },
@@ -256,7 +259,7 @@ function extractLayout(remote: unknown): unknown {
  */
 function defaultGroupsPlaceholder(): unknown[] {
   return [
-    { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/pricing', '/chat', '/prompts', '/keys', '/logs'] },
+    { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/pricing', '/chat', '/dreamland', '/prompts', '/keys', '/logs'] },
     { id: 'g-admin', label: '管理', custom: false, hidden: false, items: MENU_KEYS.filter((k) => menuOf(k)?.adminOnly) },
     { id: 'g-personal', label: '个人', custom: false, hidden: false, items: ['/wallet', '/tickets', '/profile'] },
   ];
