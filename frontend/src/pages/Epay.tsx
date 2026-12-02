@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { SkeletonTable } from '../components/ui';
 import { setQuotaPerYuan } from '../lib/quotaRate';
+import './Epay.css';
 
 interface DiscountTier {
   amount: string;
@@ -182,8 +183,7 @@ export default function Epay() {
           </div>
           <button
             type="button"
-            className="btn btn-outline btn-sm"
-            style={{ marginTop: 12 }}
+            className="btn btn-outline btn-sm epay-retry"
             onClick={() => void load()}
           >
             {t('重试')}
@@ -201,7 +201,7 @@ export default function Epay() {
       <div className="card">
         <div className="card-header"><h2>{t('商户参数')}</h2></div>
         <div className="card-body">
-          <div className="notify-note" style={{ marginBottom: 16, fontSize: 12.5, lineHeight: 1.7 }}>
+          <div className="notify-note epay-note">
             {t('易支付由第三方支付平台提供接口（如彩虹易支付）。')}
             <b>{t('下单参数为必填，回调地址为可选：')}</b>
             {t('易支付平台通常有固定的异步通知地址，留空时 AIGX 自动拼接「站点地址 /api/user/epay/notify」，')}
@@ -209,29 +209,29 @@ export default function Epay() {
           </div>
           <form
             onSubmit={(e) => void handleSave(e)}
-            style={{ display: 'grid', gap: 16, maxWidth: 640 }}
+            className="epay-form"
           >
             <div className="form-group">
-              <label>{t('易支付网关地址')} <code style={{ fontSize: 11 }}>pay_address</code></label>
+              <label>{t('易支付网关地址')} <code className="epay-field-code">pay_address</code></label>
               <input className="form-input" placeholder="https://pay.example.com"
                 value={cfg.pay_address}
                 onChange={(e) => setCfg({ ...cfg, pay_address: e.target.value })} />
               <span className="form-hint">{t('易支付接口地址，例如 https://pay.example.com，不要带 /submit.php 等后缀')}</span>
             </div>
             <div className="form-group">
-              <label>{t('商户 ID')} <code style={{ fontSize: 11 }}>epay_id</code></label>
+              <label>{t('商户 ID')} <code className="epay-field-code">epay_id</code></label>
               <input className="form-input" placeholder={t('易支付商户 PID，在易支付后台获取')} value={cfg.epay_id}
                 onChange={(e) => setCfg({ ...cfg, epay_id: e.target.value })} />
               <span className="form-hint">{t('对应 new-api 的 EpayPid')}</span>
             </div>
             <div className="form-group">
               <label>
-                {t('商户密钥')} <code style={{ fontSize: 11 }}>epay_key</code>
+                {t('商户密钥')} <code className="epay-field-code">epay_key</code>
                 {keyConfigured && (
-                  <span className="badge badge-success" style={{ marginLeft: 8, fontSize: 11 }}>{t('已配置')}</span>
+                  <span className="badge badge-success epay-badge-inline">{t('已配置')}</span>
                 )}
               </label>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="epay-key-row">
                 <input className="form-input" type={showKey ? 'text' : 'password'}
                   placeholder={t('留空则不修改')}
                   autoComplete="new-password"
@@ -248,14 +248,9 @@ export default function Epay() {
 
             <div className="form-group">
               <label>{t('启用的支付方式')}</label>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div className="epay-methods">
                 {['alipay', 'wxpay', 'qqpay', 'bank'].map((m) => (
-                  <label key={m} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    padding: '8px 14px', borderRadius: 10, cursor: 'pointer',
-                    border: `1px solid ${cfg.pay_methods.includes(m) ? 'var(--accent-color)' : 'var(--border-color)'}`,
-                    background: cfg.pay_methods.includes(m) ? 'rgba(99,102,241,0.12)' : 'transparent',
-                  }}>
+                  <label key={m} className={`epay-method${cfg.pay_methods.includes(m) ? ' is-on' : ''}`}>
                     <input type="checkbox" checked={cfg.pay_methods.includes(m)} onChange={() => toggleMethod(m)} />
                     {m === 'alipay' ? t('支付宝') : m === 'wxpay' ? t('微信') : m === 'qqpay' ? t('QQ') : m === 'bank' ? t('网银') : m}
                   </label>
@@ -263,9 +258,9 @@ export default function Epay() {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            <div className="epay-two-col">
               <div className="form-group">
-                <label>{t('兑换倍率')} <code style={{ fontSize: 11 }}>price</code></label>
+                <label>{t('兑换倍率')} <code className="epay-field-code">price</code></label>
                 <input className="form-input" type="number" step="1" min="1" value={cfg.price}
                   onChange={(e) => setCfg({ ...cfg, price: e.target.value })} />
                 <span className="form-hint">
@@ -273,7 +268,7 @@ export default function Epay() {
                 </span>
               </div>
               <div className="form-group">
-                <label>{t('最低充值金额')} <code style={{ fontSize: 11 }}>min_topup</code></label>
+                <label>{t('最低充值金额')} <code className="epay-field-code">min_topup</code></label>
                 <input className="form-input" type="number" value={cfg.min_topup}
                   onChange={(e) => setCfg({ ...cfg, min_topup: e.target.value })} />
               </div>
@@ -281,36 +276,33 @@ export default function Epay() {
 
             {/* 充值档位折扣（对齐 new-api EpayAmountDiscount：金额 → 折扣比例） */}
             <div className="form-group">
-              <label>{t('充值档位折扣')} <code style={{ fontSize: 11 }}>amount_discount</code></label>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label>{t('充值档位折扣')} <code className="epay-field-code">amount_discount</code></label>
+              <div className="epay-tiers">
                 {cfg.amount_discount.map((tier, i) => (
-                  <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div key={i} className="epay-tier-row">
                     <input
-                      className="form-input"
+                      className="form-input epay-tier-input"
                       type="number"
                       min="0"
                       placeholder={t('充值金额（元）')}
                       value={tier.amount}
                       onChange={(e) => updateTier(i, 'amount', e.target.value)}
-                      style={{ flex: 1 }}
                     />
-                    <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>→</span>
+                    <span className="epay-tier-arrow">→</span>
                     <input
-                      className="form-input"
+                      className="form-input epay-tier-input"
                       type="number"
                       step="0.01"
                       min="0"
                       placeholder={t('折扣比例')}
                       value={tier.discount}
                       onChange={(e) => updateTier(i, 'discount', e.target.value)}
-                      style={{ flex: 1 }}
                     />
                     <button
-                      className="btn btn-outline btn-sm"
+                      className="btn btn-outline btn-sm epay-tier-remove"
                       type="button"
                       title={t('删除此档位')}
                       onClick={() => removeTier(i)}
-                      style={{ flexShrink: 0 }}
                     >
                       ×
                     </button>
@@ -326,18 +318,18 @@ export default function Epay() {
             </div>
 
             <div className="form-group">
-              <label>{t('站点对外访问地址')} <code style={{ fontSize: 11 }}>server_address</code></label>
+              <label>{t('站点对外访问地址')} <code className="epay-field-code">server_address</code></label>
               <input className="form-input" placeholder="https://your-aigx.example.com"
                 value={cfg.server_address}
                 onChange={(e) => setCfg({ ...cfg, server_address: e.target.value })} />
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              <div className="epay-callback-hint">
                 {t('AIGX 用它拼接异步通知地址：')}<br />
-                <code style={{ fontSize: 11 }}>{cfg.server_address ? cfg.server_address.replace(/\/$/, '') + '/api/user/epay/notify' : '{server_address}/api/user/epay/notify'}</code>
+                <code className="epay-field-code">{cfg.server_address ? cfg.server_address.replace(/\/$/, '') + '/api/user/epay/notify' : '{server_address}/api/user/epay/notify'}</code>
               </div>
             </div>
 
             <div className="form-group">
-              <label>{t('自定义回调地址')} <code style={{ fontSize: 11 }}>custom_callback_address</code></label>
+              <label>{t('自定义回调地址')} <code className="epay-field-code">custom_callback_address</code></label>
               <input className="form-input" placeholder={t('留空则使用站点地址（对应 new-api 的 EpayReturnUrl）')}
                 value={cfg.custom_callback_address}
                 onChange={(e) => setCfg({ ...cfg, custom_callback_address: e.target.value })} />

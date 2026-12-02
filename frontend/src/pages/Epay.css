@@ -1,0 +1,89 @@
+/* 易支付设置页样式（原内联 style 抽类；嵌入 Settings billing 子标签） */
+
+.epay-note {
+  margin-bottom: 16px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.epay-form {
+  display: grid;
+  gap: 16px;
+  max-width: 640px;
+}
+
+.epay-field-code {
+  font-size: 11px;
+}
+
+.epay-key-row {
+  display: flex;
+  gap: 8px;
+}
+
+.epay-badge-inline {
+  margin-left: 8px;
+  font-size: 11px;
+}
+
+.epay-methods {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.epay-method {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  border: 1px solid var(--border-color);
+}
+
+.epay-method.is-on {
+  border-color: var(--accent-color);
+  background: rgba(99, 102, 241, 0.12);
+}
+
+.epay-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.epay-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.epay-tier-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.epay-tier-input {
+  flex: 1;
+}
+
+.epay-tier-arrow {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.epay-tier-remove {
+  flex-shrink: 0;
+}
+
+.epay-callback-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.epay-retry {
+  margin-top: 12px;
+}
