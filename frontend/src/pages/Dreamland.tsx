@@ -270,16 +270,18 @@ export default function Dreamland(): JSX.Element {
     try {
       // 会话级绑定（1.5b 起 Chat 按此读取，切会话不串味）；同时保留全局交接键兜底
       const roster = cast.map((c) => ({ id: c.id, name: c.name, avatar: c.avatar }));
+      const characterIds = cast.map((c) => c.id);
       saveSessionBinding({
         sessionId,
         characters: roster,
+        characterIds,
         systemPrompt: prompt,
         updatedAt: Date.now(),
       });
       localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
       localStorage.setItem(
         DREAMLAND_PROMPT_KEY,
-        JSON.stringify({ sessionId, prompt, name: title, characters: roster }),
+        JSON.stringify({ sessionId, prompt, name: title, characters: roster, characterIds }),
       );
     } catch {
       /* 隐私模式写不进 localStorage：仍可跳转，只是不带角色设定 */

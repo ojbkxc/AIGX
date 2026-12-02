@@ -3,14 +3,18 @@ import {
   DREAMLAND_KEY,
   EMPTY_CHARACTER,
   SESSION_BINDING_PREFIX,
+  applyMacros,
   buildGreeting,
   buildGroupGreeting,
+  buildGroupRuntimeSystemPrompt,
+  buildRuntimeSystemPrompt,
   clearSessionBinding,
   collectTags,
   composeGroupSystemPrompt,
   composeSystemPrompt,
   filterCharacters,
   fromCharacterCard,
+  injectDepthPrompts,
   loadCharacters,
   loadSessionBinding,
   matchSpeakingCharacter,
@@ -404,6 +408,7 @@ function binding(overrides: Partial<SessionCharacterBinding> = {}): SessionChara
   return {
     sessionId: 's1',
     characters: [{ id: 'c1', name: '温言', avatar: '🌙' }],
+    characterIds: ['c1'],
     systemPrompt: '扮演温言',
     updatedAt: 1,
     ...overrides,
@@ -944,5 +949,169 @@ describe('A1 · 往返保真', () => {
     expect(out.data?.nickname).toBe('小丙');
     expect(out.data?.source).toEqual(['https://x']);
     expect(out.data?.creation_date).toBe(999);
+  });
+});
+
+/* ─── A2：运行时动态注入基座（宏 / 世界书 / depth_prompt）────────── */
+
+describe('A2 · SessionCharacterBinding characterIds', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('characterIds 往返保真', () => {
+    saveSessionBinding(binding({ sessionId: 's1', characterIds: ['a', 'b'] }));
+    expect(loadSessionBinding('s1')?.characterIds).toEqual(['a', 'b']);
+  });
+
+  it('老 binding 无 characterIds → 默认 []', () => {
+    localStorage.setItem(
+      `${SESSION_BINDING_PREFIX}s1`,
+      JSON.stringify({ sessionId: 's1', characters: [{ id: 'a', name: '甲', avatar: '' }], systemPrompt: 'x', updatedAt: 1 }),
+    );
+    expect(loadSessionBinding('s1')?.characterIds).toEqual([]);
+  });
+});
+
+describe('A2 · applyMacros', () => {
+  it('{{user}}→名字；空名→「你」；{{char}}→角色名', () => {
+    expect(applyMacros('你好 {{user}}，我是 {{char}}', { user: '小明', char: '温言' })).toBe('你好 小明，我是 温言');
+    expect(applyMacros('{{user}} 来了', { user: '', char: '温言' })).toBe('你 来了');
+    expect(applyMacros('{{user}} 来了', { user: '   ', char: '温言' })).toBe('你 来了');
+  });
+
+  it('大小写不敏感，非宏原样保留', () => {
+    expect(applyMacros('{{USER}} 与 {{Char}}', { user: 'A', char: 'B' })).toBe('A 与 B');
+    expect(applyMacros('没有宏 {{other}}', { user: 'A', char: 'B' })).toBe('没有宏 {{other}}');
+  });
+});
+
+describe('A2 · buildRuntimeSystemPrompt', () => {
+  const withLore = card({
+    name: '温言',
+    description: '主播',
+    personality: '温柔',
+    characterBook: normalizeCharacterBook({
+      entries: [
+        { keys: ['雨'], content: '世界书前置', position: 'before_char', insertion_order: 1 },
+        { keys: ['雨'], content: '世界书后置', position: 'after_char', insertion_order: 2 },
+      ],
+    }),
+  });
+
+  it('按最近消息注入 lore（before_char 在前 / after_char 在收口前）', () => {
+    const text = buildRuntimeSystemPrompt(withLore, ['外面下雨了']);
+    expect(text.indexOf('世界书前置')).toBeLessThan(text.indexOf('【角色设定】'));
+    expect(text.indexOf('世界书后置')).toBeLessThan(text.indexOf('请始终保持「温言」'));
+  });
+
+  it('无 lore 命中时与 composeSystemPrompt(card) 一致', () => {
+    expect(buildRuntimeSystemPrompt(withLore, ['完全无关的话'])).toBe(composeSystemPrompt(withLore));
+  });
+
+  it('宏替换应用到段正文', () => {
+    const c = card({ name: '温言', description: '你在等 {{user}}' });
+    expect(buildRuntimeSystemPrompt(c, [], { macros: { user: '小明', char: '温言' } })).toContain('你在等 小明');
+  });
+});
+
+describe('A2 · buildGroupRuntimeSystemPrompt', () => {
+  it('每角色自带 lore 各自选 + 群聊收口', () => {
+    const a = card({
+      id: 'a',
+      name: '温言',
+      description: '主播',
+      characterBook: normalizeCharacterBook({ entries: [{ keys: ['雨'], content: '温言的世界书' }] }),
+    });
+    const b = card({ id: 'b', name: '沈砚', description: '搭档' });
+    const text = buildGroupRuntimeSystemPrompt([a, b], ['下雨了']);
+    expect(text).toContain('【角色：温言】');
+    expect(text).toContain('【角色：沈砚】');
+    expect(text).toContain('温言的世界书');
+    expect(text).toContain('以【角色名】开头');
+  });
+});
+
+describe('A2 · injectDepthPrompts', () => {
+  const hist = [
+    { role: 'user', content: 'u1' },
+    { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'u2' },
+  ];
+
+  it('有 depth_prompt 时在 len-depth 处插入 {role,content}', () => {
+    const c = card({ name: '甲', depthPrompt: { prompt: '深处', depth: 2, role: 'system' } });
+    const out = injectDepthPrompts(hist, [c]);
+    expect(out).toHaveLength(4);
+    expect(out[1]).toEqual({ role: 'system', content: '深处' }); // len(3)-depth(2)=1
+    expect(out[0]).toEqual(hist[0]);
+    expect(out[3]).toEqual(hist[2]);
+  });
+
+  it('depth=0 → 追加末尾', () => {
+    const c = card({ name: '甲', depthPrompt: { prompt: '末尾', depth: 0, role: 'user' } });
+    const out = injectDepthPrompts(hist, [c]);
+    expect(out[out.length - 1]).toEqual({ role: 'user', content: '末尾' });
+  });
+
+  it('depth 越界 clamp 到 [0,len]', () => {
+    const c = card({ name: '甲', depthPrompt: { prompt: '超深', depth: 999, role: 'system' } });
+    const out = injectDepthPrompts(hist, [c]);
+    expect(out).toHaveLength(4);
+    expect(out[0]).toEqual({ role: 'system', content: '超深' }); // clamp 到头部
+  });
+
+  it('无 depth_prompt 时返回原数组逐元素相等（不改动，逐字节不变）', () => {
+    const c = card({ name: '甲' });
+    const out = injectDepthPrompts(hist, [c]);
+    expect(out).toBe(hist); // 同一引用
+    expect(out).toEqual(hist);
+  });
+
+  it('role=user/assistant/system 三态原样写入', () => {
+    for (const role of ['user', 'assistant', 'system'] as const) {
+      const c = card({ name: '甲', depthPrompt: { prompt: 'x', depth: 1, role } });
+      expect(injectDepthPrompts(hist, [c])[2].role).toBe(role);
+    }
+  });
+
+  it('群聊多角色逐卡各注入一条', () => {
+    const a = card({ id: 'a', name: '甲', depthPrompt: { prompt: 'A', depth: 1, role: 'system' } });
+    const b = card({ id: 'b', name: '乙', depthPrompt: { prompt: 'B', depth: 2, role: 'system' } });
+    const out = injectDepthPrompts(hist, [a, b]);
+    expect(out).toHaveLength(5);
+    expect(out.filter((m) => m.content === 'A')).toHaveLength(1);
+    expect(out.filter((m) => m.content === 'B')).toHaveLength(1);
+  });
+
+  it('宏替换应用到注入正文', () => {
+    const c = card({ name: '甲', depthPrompt: { prompt: '为 {{user}} 注入', depth: 0, role: 'system' } });
+    const out = injectDepthPrompts(hist, [c], { macros: { user: '小明', char: '甲' } });
+    expect(out[out.length - 1].content).toBe('为 小明 注入');
+  });
+});
+
+describe('A2 · composeSystemPrompt 宏/人设（R2 字节一致钉）', () => {
+  const base = card({ name: '温言', description: '主播', personality: '温柔' });
+
+  it('不传 macros/persona 时输出与旧基线逐字节一致（R2 仍绿）', () => {
+    const expected = [
+      '【角色设定】\n主播',
+      '【性格】\n温柔',
+      '请始终保持「温言」的身份与语气，不要跳出角色，不要提及自己是 AI。',
+    ].join('\n\n');
+    expect(composeSystemPrompt(base)).toBe(expected);
+    expect(composeSystemPrompt(base, { loreEntries: [] })).toBe(expected);
+  });
+
+  it('传 persona 时在「场景」段后追加【用户人设】段', () => {
+    const c = card({ name: '温言', scenario: '深夜直播间' });
+    const text = composeSystemPrompt(c, { persona: { name: '小明', description: '一名夜班程序员' } });
+    expect(text).toContain('【用户人设】\n一名夜班程序员');
+    expect(text.indexOf('【场景】')).toBeLessThan(text.indexOf('【用户人设】'));
+  });
+
+  it('persona description 为空时不追加段', () => {
+    expect(composeSystemPrompt(base, { persona: { name: '小明', description: '  ' } })).toBe(composeSystemPrompt(base));
   });
 });

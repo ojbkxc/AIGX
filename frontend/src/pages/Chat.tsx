@@ -83,7 +83,10 @@ import {
   ACTIVE_SESSION_KEY,
   DREAMLAND_PROMPT_KEY,
   REVERSE_CARD_PROMPT,
+  buildGroupRuntimeSystemPrompt,
+  buildRuntimeSystemPrompt,
   clearSessionBinding,
+  injectDepthPrompts,
   loadCharacters,
   loadSessionBinding,
   matchSpeakingCharacter,
@@ -540,6 +543,7 @@ export default function Chat(): JSX.Element {
             prompt?: string;
             name?: string;
             characters?: Array<{ id: string; name: string; avatar: string }>;
+            characterIds?: string[];
           };
           localStorage.removeItem(DREAMLAND_PROMPT_KEY);
           if (
@@ -550,9 +554,13 @@ export default function Chat(): JSX.Element {
             const characters = Array.isArray(pending.characters) && pending.characters.length
               ? pending.characters
               : [{ id: '', name: pending.name ?? '', avatar: '' }];
+            const characterIds = Array.isArray(pending.characterIds)
+              ? pending.characterIds.filter((x): x is string => typeof x === 'string')
+              : characters.map((c) => c.id).filter(Boolean);
             saveSessionBinding({
               sessionId: active,
               characters,
+              characterIds,
               systemPrompt: pending.prompt,
               updatedAt: Date.now(),
             });
@@ -739,12 +747,32 @@ export default function Chat(): JSX.Element {
       stream: true,
     };
     const cfg = configRef.current;
-    // R1：优先会话级绑定（梦境角色/群聊），无 binding 才回退全局助手配置。
-    const sessionPrompt = resolveSessionSystemPrompt(activeRef.current, {
-      enabled: cfg.systemPromptEnabled,
-      prompt: cfg.systemPrompt,
-    });
-    if (sessionPrompt) body.system_prompt = sessionPrompt;
+    // A2：有会话绑定的角色 id → 反查原始卡，动态装配 system prompt + 世界书 + depth_prompt；
+    // 否则回退会话级 systemPrompt（老 binding / 非梦境会话，行为与改造前一致）。
+    const binding = loadSessionBinding(activeRef.current);
+    const cards = binding?.characterIds?.length
+      ? loadCharacters().filter((c) => binding.characterIds.includes(c.id))
+      : [];
+    const recent = wireHistory
+      .slice(-8)
+      .map((m) => (typeof m.content === 'string' ? m.content : ''));
+    const macros = { user: '你', char: cards[0]?.name ?? '' };
+    let history = wireHistory.slice(0, -1);
+    let systemPrompt: string;
+    if (cards.length) {
+      systemPrompt = cards.length > 1
+        ? buildGroupRuntimeSystemPrompt(cards, recent, { macros })
+        : buildRuntimeSystemPrompt(cards[0], recent, { macros });
+      // depth_prompt IN_CHAT 注入：无 depth_prompt 时原样返回（history 逐字节不变）
+      history = injectDepthPrompts(history, cards, { macros });
+    } else {
+      systemPrompt = resolveSessionSystemPrompt(activeRef.current, {
+        enabled: cfg.systemPromptEnabled,
+        prompt: cfg.systemPrompt,
+      });
+    }
+    body.history = history;
+    if (systemPrompt) body.system_prompt = systemPrompt;
     if (cfg.reasoning) body.reasoning_effort = cfg.reasoning;
 
     let started = false;

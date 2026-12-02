@@ -517,7 +517,12 @@ export interface SessionCharacterBinding {
   sessionId: string;
   /** 绑定角色名册（群聊=多个；单角色=1 个）。用于 UI 展示与重开 */
   characters: Array<{ id: string; name: string; avatar: string }>;
-  /** 已装配好的会话级 system prompt（单角色=composeSystemPrompt；群聊=composeGroupSystemPrompt） */
+  /**
+   * 绑定角色的 id 列表（发送时反查原始卡，动态注入世界书 / depth_prompt / 宏）。
+   * 老 binding 无此字段 → [] → 发送时回退旧 `systemPrompt`（行为不变）。
+   */
+  characterIds: string[];
+  /** 已装配好的会话级 system prompt（无 characterIds 时的回退值） */
   systemPrompt: string;
   updatedAt: number;
 }
@@ -547,6 +552,9 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
     return {
       sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : sessionId,
       characters: chars,
+      characterIds: Array.isArray(obj.characterIds)
+        ? obj.characterIds.filter((x): x is string => typeof x === 'string')
+        : [],
       systemPrompt: typeof obj.systemPrompt === 'string' ? obj.systemPrompt : '',
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
@@ -787,15 +795,55 @@ export function selectLoreEntries(c: DreamCharacter, recentMessages: string[], s
   return selected.sort((a, b) => a.insertion_order - b.insertion_order);
 }
 
+/** 宏替换的命名来源：user = 用户侧称呼（空→「你」），char = 角色称呼。 */
+export interface MacroNames {
+  user: string;
+  char: string;
+}
+
+/** 用户人设（A3 最小档）：name + description；description 非空才注入。 */
+export interface PersonaLike {
+  name: string;
+  description: string;
+}
+
+/**
+ * 宏替换：`{{user}}` → userName（空→「你」），`{{char}}` → charName。
+ * 只做这两个 ST 最常见的宏，其余原样保留。大小写不敏感（ST 卡常见大小写混写）。
+ */
+export function applyMacros(text: string, names: MacroNames): string {
+  const user = names.user.trim() || '你';
+  const char = names.char.trim();
+  return text
+    .replace(/\{\{user\}\}/gi, user)
+    .replace(/\{\{char\}\}/gi, char);
+}
+
+/** `composeSystemPrompt` 的可选装配参数。 */
+export interface ComposeOptions {
+  loreEntries?: LoreEntry[];
+  macros?: MacroNames;
+  persona?: PersonaLike;
+}
+
 /**
  * 拼装 system prompt：角色设定 → 示例对话 → 自定义系统提示。空段跳过，不留空标题。
  *
  * 传入 `opts.loreEntries` 时把世界书正文插进来：`before_char` 段在最前（【角色设定】
- * 之前），`after_char` 段在收口句之前，收口句永远最后。**不传 opts（或条目为空）时
- * 输出与旧基线逐字节一致**——这是 R2 硬约束，调用方据此判断是否需要注入。
+ * 之前），`after_char` 段在收口句之前，收口句永远最后。
+ *
+ * 传入 `opts.macros` 时对每个段正文跑 `applyMacros`（{{user}}/{{char}}）；
+ * 传入 `opts.persona`（description 非空）时在「场景」段之后追加【用户人设】段。
+ *
+ * **不传 `macros`/`persona`（且 lore 为空）时输出与旧基线逐字节一致**——这是
+ * R2 硬约束，调用方据此判断是否需要注入。
  */
-export function composeSystemPrompt(c: DreamCharacter, opts?: { loreEntries?: LoreEntry[] }): string {
+export function composeSystemPrompt(c: DreamCharacter, opts?: ComposeOptions): string {
   const lore = opts?.loreEntries ?? [];
+  const macros = opts?.macros;
+  const persona = opts?.persona;
+  const apply = (text: string): string => (macros ? applyMacros(text, macros) : text);
+
   const joinContent = (position: 'before_char' | 'after_char'): string =>
     lore
       .filter((e) => e.position === position)
@@ -808,22 +856,86 @@ export function composeSystemPrompt(c: DreamCharacter, opts?: { loreEntries?: Lo
   const parts: string[] = [];
   const block = (title: string, body: string): void => {
     const text = body.trim();
-    if (text) parts.push(`【${title}】\n${text}`);
+    if (text) parts.push(`【${title}】\n${apply(text)}`);
   };
   block('角色设定', c.description);
   block('性格', c.personality);
   block('场景', c.scenario);
+  // 用户人设：ST IN_PROMPT 位置近似（scenario 之后、示例对话之前）
+  if (persona && persona.description.trim()) {
+    parts.push(`【用户人设】\n${apply(persona.description.trim())}`);
+  }
   block('示例对话', c.exampleDialogue);
   block('附加要求', c.systemPrompt);
   // 全空（含世界书）时返回空串：调用方据此不注入。无 lore 时与旧行为等价。
   if (!parts.length && !beforeText && !afterText) return '';
   const segments: string[] = [];
-  if (beforeText) segments.push(beforeText);
+  if (beforeText) segments.push(apply(beforeText));
   segments.push(...parts);
-  if (afterText) segments.push(afterText);
+  if (afterText) segments.push(apply(afterText));
   // 末段固定收口：模型在长 system prompt 后容易丢「扮演」这件事，明写一次
-  segments.push(`请始终保持「${c.name || '这个角色'}」的身份与语气，不要跳出角色，不要提及自己是 AI。`);
+  segments.push(apply(`请始终保持「${c.name || '这个角色'}」的身份与语气，不要跳出角色，不要提及自己是 AI。`));
   return segments.join('\n\n');
+}
+
+/**
+ * 单角色运行时 system prompt：按最近消息选世界书条目再拼装（宏/人设透传）。
+ *
+ * 无 lore 命中时等价于 `composeSystemPrompt(card, { macros, persona })`。
+ */
+export function buildRuntimeSystemPrompt(
+  card: DreamCharacter,
+  recentMessages: string[],
+  opts?: { macros?: MacroNames; persona?: PersonaLike },
+): string {
+  const loreEntries = selectLoreEntries(card, recentMessages);
+  return composeSystemPrompt(card, { loreEntries, macros: opts?.macros, persona: opts?.persona });
+}
+
+/**
+ * 群聊运行时 system prompt：各卡自带世界书各自选（群聊按整段最近消息），
+ * 合并成一个 system prompt（复用 `composeGroupSystemPrompt` 的段格式）。
+ *
+ * 每角色的 lore 由各自卡决定；宏/人设透传给每段。
+ */
+export function buildGroupRuntimeSystemPrompt(
+  cards: DreamCharacter[],
+  recentMessages: string[],
+  opts?: { macros?: MacroNames; persona?: PersonaLike },
+): string {
+  return composeGroupSystemPrompt(cards, {
+    macros: opts?.macros,
+    persona: opts?.persona,
+    loreByCard: new Map(cards.map((c) => [c.id, selectLoreEntries(c, recentMessages)])),
+  });
+}
+
+/**
+ * depth_prompt IN_CHAT 注入：把每个角色的 depth_prompt 按其 `depth`/`role` 插入历史。
+ *
+ * `depth` = 距末尾第 N 条（0=末尾之后，即追加）。群聊多角色时逐卡插入、各自算位置
+ * （对齐 ST `getGroupDepthPrompts`）。**无 depth_prompt 时原样返回同一数组**（不改动，
+ * 保证 history 逐字节不变）。
+ *
+ * 返回新数组；调用方把它作为 `body.history`。
+ */
+export function injectDepthPrompts<T extends { role: string; content: unknown }>(
+  history: T[],
+  cards: DreamCharacter[],
+  opts?: { macros?: MacroNames },
+): T[] {
+  const active = cards.filter((c) => c.depthPrompt && c.depthPrompt.prompt.trim());
+  if (!active.length) return history;
+  const out = history.slice();
+  for (const card of cards) {
+    const dp = card.depthPrompt;
+    if (!dp || !dp.prompt.trim()) continue;
+    const content = opts?.macros ? applyMacros(dp.prompt, opts.macros) : dp.prompt;
+    const depth = Math.min(Math.max(0, Math.floor(dp.depth)), out.length);
+    const idx = out.length - depth;
+    out.splice(idx, 0, { role: dp.role, content } as T);
+  }
+  return out;
 }
 
 /** 开场白：没有 first_mes 时给一句中性的，避免进去就是空白对话框。 */
@@ -838,11 +950,21 @@ export function buildGreeting(c: DreamCharacter): string {
  *
  * 群聊没有 per-message 归属时，模型靠【角色名】前缀自报家门；批 4 的自动打标也
  * 依赖这个约定（命中「角色名：」才打 extra.character，未命中留空不猜）。
+ *
+ * 传 `opts` 时透传给每段的 `composeSystemPrompt`：`loreByCard` 按卡 id 取各自世界书，
+ * `macros`/`persona` 应用到每段。不传 opts 时输出与旧基线逐字节一致。
  */
-export function composeGroupSystemPrompt(characters: DreamCharacter[]): string {
+export function composeGroupSystemPrompt(
+  characters: DreamCharacter[],
+  opts?: { macros?: MacroNames; persona?: PersonaLike; loreByCard?: Map<string, LoreEntry[]> },
+): string {
   const blocks: string[] = [];
   for (const c of characters) {
-    const body = composeSystemPrompt(c);
+    const body = composeSystemPrompt(c, {
+      loreEntries: opts?.loreByCard?.get(c.id),
+      macros: opts?.macros,
+      persona: opts?.persona,
+    });
     const name = c.name.trim() || '角色';
     // composeSystemPrompt 里已有收口句；群聊用角色名标题包住整段设定
     blocks.push(body ? `【角色：${name}】\n${body}` : `【角色：${name}】`);
@@ -895,6 +1017,7 @@ export function restartLinePlan(
     binding: {
       sessionId,
       characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
+      characterIds: [c.id],
       systemPrompt: composeSystemPrompt(c),
       updatedAt: Date.now(),
     },
