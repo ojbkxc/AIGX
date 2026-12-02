@@ -1701,7 +1701,7 @@ export default function Chat(): JSX.Element {
           width="min(92vw, 460px)"
           ariaLabel={t('聊天设置')}
         >
-          <div style={{ padding: 16 }}>
+          <div className="asst-drawer-pad">
             <ChatSettingsPanel />
           </div>
         </MobileDrawer>
@@ -1715,20 +1715,20 @@ export default function Chat(): JSX.Element {
           width="min(92vw, 520px)"
           ariaLabel={t('反推角色卡')}
         >
-          <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="asst-reverse-preview">
             {reversePreview.card ? (
               <>
-                <h3 style={{ margin: 0 }}>{reversePreview.card.name}</h3>
+                <h3 className="asst-reverse-preview-title">{reversePreview.card.name}</h3>
                 {reversePreview.card.tagline && (
-                  <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>{reversePreview.card.tagline}</p>
+                  <p className="asst-reverse-preview-tagline">{reversePreview.card.tagline}</p>
                 )}
                 {reversePreview.card.description && (
-                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6 }}>{reversePreview.card.description}</p>
+                  <p className="asst-reverse-preview-desc">{reversePreview.card.description}</p>
                 )}
-                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                <p className="asst-reverse-preview-note">
                   {t('解析成功。确认无误后存入「心动梦境」。')}
                 </p>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="asst-reverse-preview-actions">
                   <Button onClick={() => saveReversedCard(reversePreview.card as DreamCharacter)}>
                     {t('存入梦境')}
                   </Button>
@@ -1739,21 +1739,10 @@ export default function Chat(): JSX.Element {
               </>
             ) : (
               <>
-                <p style={{ margin: 0, fontSize: 13 }}>
+                <p className="asst-reverse-preview-text">
                   {t('模型输出不是角色卡 JSON（未造空卡），以下是原始输出：')}
                 </p>
-                <pre
-                  style={{
-                    margin: 0,
-                    maxHeight: 260,
-                    overflow: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    fontSize: 12,
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 8,
-                    padding: 10,
-                  }}
-                >
+                <pre className="asst-reverse-preview-raw">
                   {reversePreview.raw}
                 </pre>
                 <Button variant="outline" onClick={() => setReversePreview(null)}>

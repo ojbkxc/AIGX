@@ -1280,3 +1280,40 @@
     min-width: 120px;
   }
 }
+
+/* ── 交接 / 回跳横幅（原内联 style 抽类）── */
+.agent-inline-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 58rem;
+  width: calc(100% - 32px);
+  align-self: center;
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  font-size: 13px;
+  background: var(--surface-muted, rgba(127, 127, 127, 0.06));
+}
+
+.agent-inline-banner-action {
+  margin-left: auto;
+  text-decoration: underline;
+  color: inherit;
+}
+
+.agent-inline-banner-action-button {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+/* 抽屉内容内边距（设置 / 会话面板通用） */
+.agent-drawer-pad {
+  padding: 16px;
+}

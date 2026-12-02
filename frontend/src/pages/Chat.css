@@ -1691,3 +1691,58 @@
   .asst-pill-wrap { min-width: 0; }
   .asst-pill { max-width: 100%; }
 }
+
+/* ── 抽屉内容 / 反推角色卡预览（原内联 style 抽类）── */
+.asst-drawer-pad {
+  padding: 16px;
+}
+
+.asst-reverse-preview {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.asst-reverse-preview-title {
+  margin: 0;
+}
+
+.asst-reverse-preview-text {
+  margin: 0;
+  font-size: 13px;
+}
+
+.asst-reverse-preview-tagline {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.asst-reverse-preview-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.asst-reverse-preview-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.asst-reverse-preview-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.asst-reverse-preview-raw {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px;
+}

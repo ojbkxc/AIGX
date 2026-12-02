@@ -572,7 +572,7 @@ export default function Agent(): JSX.Element {
         width="min(92vw, 460px)"
         ariaLabel={t('助手设置')}
       >
-        <div style={{ padding: 16 }}>
+        <div className="agent-drawer-pad">
           <AgentSettingsPanel />
         </div>
       </MobileDrawer>
@@ -638,27 +638,17 @@ export default function Agent(): JSX.Element {
             只在本次交接仍是输入框内容的主体时显示：用户改过或清空后自动收起。 */}
         {handoffPrompt && input === handoffPrompt ? (
           <div
-            className="agent-handoff-note"
+            className="agent-handoff-note agent-inline-banner"
             role="status"
             data-testid="agent-purge-handoff"
-            style={{
-              display: 'flex', alignItems: 'center', gap: 8,
-              maxWidth: '58rem', width: 'calc(100% - 32px)', alignSelf: 'center',
-              margin: '0 16px 8px', padding: '8px 12px',
-              border: '1px solid var(--border-color)', borderRadius: 12, fontSize: 13,
-              background: 'rgba(127, 127, 127, 0.06)',
-            }}
           >
             <span>
               {t('输入框里是「破甲控制台」的当前配置摘要（未保存的改动已标注）。发送后 AI 会先体检再给方案，写操作仍需你在审批卡上确认。')}
             </span>
             <button
               type="button"
+              className="agent-inline-banner-action-button"
               onClick={() => { setInput(''); setHandoffPrompt(''); }}
-              style={{
-                marginLeft: 'auto', border: 'none', background: 'transparent',
-                color: 'inherit', cursor: 'pointer', fontSize: 13, textDecoration: 'underline',
-              }}
             >
               {t('清掉')}
             </button>
@@ -669,19 +659,12 @@ export default function Agent(): JSX.Element {
             才显示「去破甲控制台看结果」——没动过就显示等于噪音。 */}
         {purgeTouched ? (
           <div
-            className="agent-purge-link"
+            className="agent-purge-link agent-inline-banner"
             role="status"
             data-testid="agent-purge-link"
-            style={{
-              display: 'flex', alignItems: 'center', gap: 8,
-              maxWidth: '58rem', width: 'calc(100% - 32px)', alignSelf: 'center',
-              margin: '0 16px 8px', padding: '8px 12px',
-              border: '1px solid var(--border-color)', borderRadius: 12, fontSize: 13,
-              background: 'rgba(127, 127, 127, 0.06)',
-            }}
           >
             <span>{t('本轮 AI 动过破甲配置（改完记得去页面核对生效项与体检）')}</span>
-            <Link to="/purge" style={{ marginLeft: 'auto', textDecoration: 'underline', color: 'inherit' }}>
+            <Link to="/purge" className="agent-inline-banner-action">
               {t('去破甲控制台看结果')}
             </Link>
           </div>
