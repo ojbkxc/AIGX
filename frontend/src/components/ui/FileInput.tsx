@@ -1,4 +1,5 @@
 import React, { useId, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
 
 export interface FileInputProps {
@@ -25,6 +26,7 @@ export default function FileInput({
   onChange
 }: FileInputProps) {
   const reactId = useId();
+  const { t } = useTranslation();
   const inputId = label ? `file-${reactId}` : undefined;
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string>('');
@@ -54,7 +56,7 @@ export default function FileInput({
         disabled={disabled}
         onClick={() => inputRef.current?.click()}
       >
-        {fileName || '选择文件'}
+        {fileName || t('选择文件')}
       </button>
       {hint && <span className="form-hint">{hint}</span>}
     </div>

@@ -29,6 +29,68 @@ export function fmtInt(value: number | null | undefined, lang?: Lang): string {
   return n.toLocaleString(NUMBER_LOCALES[isZh(lang) ? 'zh' : 'en'] ?? 'en-US');
 }
 
+/** 语言 → Intl locale（与 fmtInt 同口径） */
+const localeOf = (lang?: Lang): string => NUMBER_LOCALES[isZh(lang) ? 'zh' : 'en'] ?? 'en-US';
+
+/**
+ * 通用数字读数（千分位）。null/undefined → —。
+ * 页面里的裸 `toLocaleString()` 一律走这里，保证 zh/en 千分位口径一致。
+ */
+export function formatNumber(
+  value: number | null | undefined,
+  lang?: Lang,
+  options?: Intl.NumberFormatOptions,
+): string {
+  if (value == null) return '—';
+  const n = Number(value) || 0;
+  return n.toLocaleString(localeOf(lang), options);
+}
+
+/** 币种 → 符号（与 fmtCost 的 `¥` 口径一致：英文档也不写成 CN¥） */
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  CNY: '¥',
+  USD: '$',
+  EUR: '€',
+};
+
+/**
+ * 金额读数：`币种符号 + 千分位 + 两位小数`，负号在币号外（-¥1.50）。
+ * 与 fmtCost 的展示口径一致，但入参是**元**（已折算），币种可配。
+ * 页面里写死 `¥${...}` / `toLocaleString('zh-CN')` 的金额一律走这里。
+ */
+export function formatCurrency(
+  yuan: number | null | undefined,
+  lang?: Lang,
+  currency: string = 'CNY',
+): string {
+  if (yuan == null) return '—';
+  const n = Number(yuan) || 0;
+  const abs = Math.abs(n).toLocaleString(localeOf(lang), {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${n < 0 ? '-' : ''}${CURRENCY_SYMBOLS[currency] ?? currency}${abs}`;
+}
+
+/**
+ * 时间读数：接受 unix 秒或毫秒（<1e11 视为秒），按 locale 格式化。
+ * 空值/非法值 → —。页面里的裸 `new Date(ts*1000).toLocaleString()` 走这里。
+ */
+export function formatDateTime(
+  value: number | null | undefined,
+  lang?: Lang,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  if (value == null) return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  // 秒级时间戳（10 位）与毫秒级（13 位）兼容：后端多数接口下发秒
+  const ms = n < 1e11 ? n * 1000 : n;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString(localeOf(lang), options);
+}
+
 /** 四舍五入到 digits 位并去掉尾随零（2.40 → 2.4、1.00 → 1） */
 function fix(value: number, digits: number): string {
   return String(Number(value.toFixed(digits)));

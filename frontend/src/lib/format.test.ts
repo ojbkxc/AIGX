@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'vitest';
-import { fmtCost, toCsv } from './format';
+import { fmtCost, formatCurrency, formatDateTime, formatNumber, toCsv } from './format';
 import { setQuotaPerYuan } from './quotaRate';
 
 describe('fmtCost（分 → 元，统一两位小数）', () => {
@@ -34,8 +34,77 @@ describe('fmtCost（分 → 元，统一两位小数）', () => {
   });
 });
 
-describe('toCsv 转义（RFC 4180）', () => {
-  it('裸 CR 进引号分支（否则一行会被拆成两行）', () => {
+describe('formatCurrency（元 → 币种符号 + 千分位两位小数）', () => {
+  it('zh 档默认 CNY，负号在币号外', () => {
+    expect(formatCurrency(1234.5)).toBe('¥1,234.50');
+    expect(formatCurrency(0)).toBe('¥0.00');
+    expect(formatCurrency(-1.5)).toBe('-¥1.50');
+    expect(formatCurrency(2469135.78)).toBe('¥2,469,135.78');
+  });
+
+  it('英文档仍是 ¥（不写成 CN¥），千分位跟随 locale', () => {
+    expect(formatCurrency(1234.5, 'en')).toBe('¥1,234.50');
+  });
+
+  it('币种可配（USD / EUR）', () => {
+    expect(formatCurrency(1234.5, 'zh', 'USD')).toBe('$1,234.50');
+    expect(formatCurrency(1234.5, 'zh', 'EUR')).toBe('€1,234.50');
+  });
+
+  it('null / undefined / 非数值 → —', () => {
+    expect(formatCurrency(null)).toBe('—');
+    expect(formatCurrency(undefined)).toBe('—');
+  });
+});
+
+describe('formatNumber（通用千分位）', () => {
+  it('整数千分位，zh / en 口径一致', () => {
+    expect(formatNumber(1234567)).toBe('1,234,567');
+    expect(formatNumber(1234567, 'en')).toBe('1,234,567');
+  });
+
+  it('可传 Intl 选项（如两位小数）', () => {
+    expect(formatNumber(1234.5, 'zh', { minimumFractionDigits: 2 })).toBe('1,234.50');
+  });
+
+  it('null / undefined → —', () => {
+    expect(formatNumber(null)).toBe('—');
+    expect(formatNumber(undefined)).toBe('—');
+  });
+});
+
+describe('formatDateTime（unix 秒/毫秒 → 本地时间）', () => {
+  const TS_SEC = 1700000000; // 2023-11-15 06:13:20 本地时区
+  const TS_MS = TS_SEC * 1000;
+
+  it('秒与毫秒同值（<1e11 视为秒）', () => {
+    expect(formatDateTime(TS_SEC)).toBe(formatDateTime(TS_MS));
+  });
+
+  it('zh 与 en 分别用各自 locale 的日期格式', () => {
+    // 不钉死具体时区文本，只断言两种 locale 产出不同且都非空
+    const zh = formatDateTime(TS_SEC, 'zh');
+    const en = formatDateTime(TS_SEC, 'en');
+    expect(zh).not.toBe('—');
+    expect(en).not.toBe('—');
+    expect(zh).not.toBe(en);
+  });
+
+  it('支持 Intl 选项（hour12:false）', () => {
+    const out = formatDateTime(TS_SEC, 'zh', { hour12: false });
+    expect(out).toMatch(/^\d{4}\/\d{1,2}\/\d{1,2}/);
+  });
+
+  it('空值 / 非法值 → —', () => {
+    expect(formatDateTime(null)).toBe('—');
+    expect(formatDateTime(undefined)).toBe('—');
+    expect(formatDateTime(0)).toBe('—');
+    expect(formatDateTime(-1)).toBe('—');
+    expect(formatDateTime(Number.NaN)).toBe('—');
+  });
+});
+
+describe('toCsv 转义（RFC 4180）', () => {  it('裸 CR 进引号分支（否则一行会被拆成两行）', () => {
     const csv = toCsv([{ a: 'x\ry', b: '2' }]);
     // 单元格必须被引号包住；不加引号时 CSV 里就是 "x" + CR + "y,2"
     expect(csv).toBe('a,b\n"x\ry",2');

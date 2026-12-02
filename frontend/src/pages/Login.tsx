@@ -8,7 +8,7 @@ import { cycleTheme } from '../lib/theme';
 import { setString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import { useAltcha } from '../hooks/useAltcha';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
+import { Modal } from '../components/ui';
 import { useBranding } from '../hooks/useBranding';
 import AltchaWidget from '../components/AltchaWidget';
 import TurnstileWidget from '../components/TurnstileWidget';
@@ -66,8 +66,6 @@ export default function Login(): JSX.Element {
 
   // 忘记密码模态框状态（两步：输入邮箱 → 设置新密码）
   const [showForgot, setShowForgot] = useState(false);
-  // Esc 关闭忘记密码弹窗（键盘可达性）
-  useDialogBehavior({ open: showForgot, onClose: () => setShowForgot(false) });
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState('');
@@ -307,13 +305,13 @@ export default function Login(): JSX.Element {
     // 消费后清掉 fragment，避免刷新重复请求 / 停留在敏感参数上
     const cleanUrl = window.location.pathname + window.location.search;
     const OAUTH_ERRORS: Record<string, string> = {
-      no_code: 'OAuth 授权未完成（缺少 code），请重试',
-      missing_state: 'OAuth 授权已失效（缺少 state），请重试',
-      invalid_state: 'OAuth 授权已过期或被截获，请重新发起登录',
-      upstream_failed: '第三方授权服务暂不可用，请稍后重试',
-      disabled: '该账号已被禁用，请联系管理员',
-      need_bind: '该邮箱已有密码账号。请先用密码登录，再到「个人中心」绑定此第三方账号',
-      create_failed: '创建账号失败，请稍后重试',
+      no_code: t('OAuth 授权未完成（缺少 code），请重试'),
+      missing_state: t('OAuth 授权已失效（缺少 state），请重试'),
+      invalid_state: t('OAuth 授权已过期或被截获，请重新发起登录'),
+      upstream_failed: t('第三方授权服务暂不可用，请稍后重试'),
+      disabled: t('该账号已被禁用，请联系管理员'),
+      need_bind: t('该邮箱已有密码账号。请先用密码登录，再到「个人中心」绑定此第三方账号'),
+      create_failed: t('创建账号失败，请稍后重试'),
     };
     if (oauthErr) {
       window.history.replaceState({}, document.title, cleanUrl);
@@ -555,7 +553,6 @@ export default function Login(): JSX.Element {
                   <button
                     type="button"
                     className="password-input-toggle"
-                    tabIndex={-1}
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
                     title={showPassword ? t('隐藏密码') : t('显示密码')}
@@ -600,7 +597,7 @@ export default function Login(): JSX.Element {
               />
             </div>
             <div className="form-group">
-              <label htmlFor="login-code">{t('两步验证码')}</label>
+              <label htmlFor="login-code">{t('邮箱验证码')}</label>
               <div className="login-code-row">
                 <input
                   id="login-code"
@@ -697,116 +694,112 @@ export default function Login(): JSX.Element {
 
       </div>
 
-      {showForgot && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('忘记密码')}>
-          <div className="modal login-modal">
-            <div className="modal-header">
-              <h3>{t('忘记密码')}</h3>
-              <button className="modal-close" onClick={() => setShowForgot(false)} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
-              {forgotStep === 'email' ? (
-                <>
-                  <p className="login-modal-hint">
-                    {t('输入注册邮箱。已配置邮件服务时会发送重置邮件；未配置邮件服务时，界面会进入下一步并给出重置凭据。')}
-                  </p>
-                  {forgotError && <div className="error-message">{forgotError}</div>}
-                  <form onSubmit={handleForgotSubmit}>
-                    <div className="form-group">
-                      <label htmlFor="forgot-email">{t('邮箱')}</label>
-                      <input
-                        id="forgot-email"
-                        type="email"
-                        className="form-input"
-                        placeholder={t('请输入邮箱')}
-                        value={forgotEmail}
-                        onChange={(e) => setForgotEmail(e.target.value)}
-                        autoFocus
-                        disabled={forgotLoading}
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="btn btn-primary login-modal-submit"
-                      disabled={forgotLoading}
-                    >
-                      {forgotLoading ? t('发送中...') : t('下一步')}
-                    </button>
-                  </form>
-                </>
-              ) : (
-                <>
-                  <p className="login-modal-hint">
-                    {t('输入邮件中的重置 Token 并设置新密码（1 小时内有效）。')}
-                  </p>
+      <Modal
+        open={showForgot}
+        onClose={() => setShowForgot(false)}
+        title={t('忘记密码')}
+        size="sm"
+      >
+        <div className="login-modal">
+          {forgotStep === 'email' ? (
+            <>
+              <p className="login-modal-hint">
+                {t('输入注册邮箱。已配置邮件服务时会发送重置邮件；未配置邮件服务时，界面会进入下一步并给出重置凭据。')}
+              </p>
+              {forgotError && <div className="error-message">{forgotError}</div>}
+              <form onSubmit={handleForgotSubmit}>
+                <div className="form-group">
+                  <label htmlFor="forgot-email">{t('邮箱')}</label>
+                  <input
+                    id="forgot-email"
+                    type="email"
+                    className="form-input"
+                    placeholder={t('请输入邮箱')}
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    autoFocus
+                    disabled={forgotLoading}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary login-modal-submit"
+                  disabled={forgotLoading}
+                >
+                  {forgotLoading ? t('发送中...') : t('下一步')}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <p className="login-modal-hint">
+                {t('输入邮件中的重置 Token 并设置新密码（1 小时内有效）。')}
+              </p>
 
-                  {forgotError && <div className="error-message">{forgotError}</div>}
-                  <form onSubmit={handleResetSubmit}>
-                    <div className="form-group">
-                      <label htmlFor="reset-token">{t('重置 Token')}</label>
-                      <input
-                        id="reset-token"
-                        type="text"
-                        className="form-input"
-                        placeholder={t('邮件中的重置 Token')}
-                        value={resetToken}
-                        onChange={(e) => setResetToken(e.target.value)}
-                        autoFocus
-                        disabled={forgotLoading}
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label htmlFor="new-password">{t('新密码')}</label>
-                      <div className="password-input-wrap">
-                        <input
-                          id="new-password"
-                          type={showNewPassword ? 'text' : 'password'}
-                          className="form-input password-input"
-                          placeholder={t('至少 6 位')}
-                          autoComplete="new-password"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          disabled={forgotLoading}
-                        />
-                        <button
-                          type="button"
-                          className="password-input-toggle"
-                          tabIndex={-1}
-                          onClick={() => setShowNewPassword((v) => !v)}
-                          aria-label={showNewPassword ? t('隐藏密码') : t('显示密码')}
-                          title={showNewPassword ? t('隐藏密码') : t('显示密码')}
-                        >
-                          {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="form-group">
-                      <label htmlFor="confirm-password">{t('确认新密码')}</label>
-                      <input
-                        id="confirm-password"
-                        type={showNewPassword ? 'text' : 'password'}
-                        className="form-input"
-                        placeholder={t('再次输入新密码')}
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        disabled={forgotLoading}
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="btn btn-primary login-modal-submit"
+              {forgotError && <div className="error-message">{forgotError}</div>}
+              <form onSubmit={handleResetSubmit}>
+                <div className="form-group">
+                  <label htmlFor="reset-token">{t('重置 Token')}</label>
+                  <input
+                    id="reset-token"
+                    type="text"
+                    className="form-input"
+                    placeholder={t('邮件中的重置 Token')}
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    autoFocus
+                    disabled={forgotLoading}
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="new-password">{t('新密码')}</label>
+                  <div className="password-input-wrap">
+                    <input
+                      id="new-password"
+                      type={showNewPassword ? 'text' : 'password'}
+                      className="form-input password-input"
+                      placeholder={t('至少 6 位')}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
                       disabled={forgotLoading}
+                    />
+                    <button
+                      type="button"
+                      className="password-input-toggle"
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      aria-label={showNewPassword ? t('隐藏密码') : t('显示密码')}
+                      title={showNewPassword ? t('隐藏密码') : t('显示密码')}
                     >
-                      {forgotLoading ? t('重置中...') : t('重置密码')}
+                      {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
-                  </form>
-                </>
-              )}
-            </div>
-          </div>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="confirm-password">{t('确认新密码')}</label>
+                  <input
+                    id="confirm-password"
+                    type={showNewPassword ? 'text' : 'password'}
+                    className="form-input"
+                    placeholder={t('再次输入新密码')}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    disabled={forgotLoading}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary login-modal-submit"
+                  disabled={forgotLoading}
+                >
+                  {forgotLoading ? t('重置中...') : t('重置密码')}
+                </button>
+              </form>
+            </>
+          )}
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

@@ -212,3 +212,10 @@
 .wallet-order-code {
   max-width: 240px;
 }
+
+/* 订单表前端分页（长列表 > 20 条时出现） */
+.wallet-order-pagination {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 4px 2px;
+}

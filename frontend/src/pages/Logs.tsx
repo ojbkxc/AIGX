@@ -4,7 +4,7 @@ import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { isAdmin, fmtCompact } from '../lib/utils';
-import { fmtCost, toCsv } from '../lib/format';
+import { fmtCost, formatDateTime, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import {
@@ -115,7 +115,9 @@ export interface AuditLogItem {
   after?: string;
 }
 
-/** key_id 特殊来源 → 可读标签（非真实 API Key） */
+/** key_id 特殊来源 → 可读标签（非真实 API Key）。
+ *  `t` 可选：传入时对已知中文标签走 i18n（英文界面不再显示中文）；不传保持旧行为，
+ *  供非 i18n 上下文兼容。playground: 前缀的未知子类型是动态串，原样返回。 */
 const SOURCE_LABELS: Record<string, string> = {
   chat_test: '供应商调试',
   agent: 'AI 运维',
@@ -124,9 +126,14 @@ const SOURCE_LABELS: Record<string, string> = {
   'playground:tts': 'Playground TTS',
   'playground:transcriptions': 'Playground 转写',
 };
-export const sourceLabel = (keyId: string | undefined): string | null =>
-  (keyId && SOURCE_LABELS[keyId]) ||
-  (keyId?.startsWith('playground:') ? keyId.slice('playground:'.length) : null);
+export const sourceLabel = (
+  keyId: string | undefined,
+  t?: (key: string) => string,
+): string | null => {
+  const known = keyId ? SOURCE_LABELS[keyId] : undefined;
+  if (known) return t ? t(known) : known;
+  return keyId?.startsWith('playground:') ? keyId.slice('playground:'.length) : null;
+};
 
 /**
  * 状态码归类：`0`/缺省视为「未记录」（中性），`<400` 成功，其余失败。
@@ -724,7 +731,7 @@ export default function Logs(): JSX.Element {
     }
   };
 
-  const fmtTime = (ts: number | undefined): string => (ts ? new Date(ts * 1000).toLocaleString() : '—');
+  const fmtTime = (ts: number | undefined): string => formatDateTime(ts, i18n.language);
   /**
    * 空态文案（对齐 Agent2API requests-page 的 emptyText 三分）：加载中 / 一条都没有 /
    * 筛掉了。前两档靠「有没有生效的筛选」区分 —— 只看 `total === 0` 会把「筛完没结果」
@@ -836,7 +843,7 @@ export default function Logs(): JSX.Element {
             const okH = (b.ok / maxCount) * plotH;
             const failH = (b.fail / maxCount) * plotH;
             const totalH = okH + failH;
-            const label = new Date(hour * 1000).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit' });
+            const label = formatDateTime(hour, i18n.language, { month: '2-digit', day: '2-digit', hour: '2-digit' });
             return (
               <g key={hour} data-hour={hour}>
                 <title>{`${label} — ${t('成功')} ${b.ok} / ${t('失败')} ${b.fail}`}</title>
@@ -1319,9 +1326,9 @@ export default function Logs(): JSX.Element {
                           {fmtTime(l.created_at)}
                           <div>
                             {renderStatusBadge(l.status_code, true)}
-                            {sourceLabel(l.key_id) && (
+                            {sourceLabel(l.key_id, t) && (
                               <span className="badge badge-info lg-badge-inline" title={l.key_id}>
-                                {sourceLabel(l.key_id)}
+                                {sourceLabel(l.key_id, t)}
                               </span>
                             )}
                           </div>

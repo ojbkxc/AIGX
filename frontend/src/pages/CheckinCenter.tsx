@@ -53,6 +53,7 @@ import {
   normalizeCheckinTab,
   type CheckinTab,
 } from './checkin-shared';
+import { formatDateTime } from '../lib/format';
 import './CheckinCenter.css';
 
 type TabKey = CheckinTab;
@@ -77,7 +78,7 @@ interface CheckinCenterProps {
 
 /** 轮次时间线（A2A `history`；AIGX 独有渲染面）：新条目在前 */
 function CheckinHistoryTimeline({ rows }: { rows: CheckinHistoryRow[] }): JSX.Element | null {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   if (rows.length === 0) return null;
   return (
     <Card title={t('最近签到轮次')}>
@@ -90,7 +91,7 @@ function CheckinHistoryTimeline({ rows }: { rows: CheckinHistoryRow[] }): JSX.El
           return (
             <li key={`${row.at}-${index}`} className="ck-history-item">
               <span className="ck-history-time">
-                {row.at ? new Date(row.at).toLocaleString() : row.date || '—'}
+                {row.at ? formatDateTime(row.at, i18n.language) : row.date || '—'}
               </span>
               <span className="ck-history-reason">{row.reason || t('批量签到')}</span>
               <Badge tone={failed > 0 ? 'warning' : 'success'}>
@@ -551,10 +552,15 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
       setBusyKey(`sched:${entry.id}`);
       try {
         const d = await api.runCheckinSchedule(entry.id);
-        addToast(
-          `${entry.displayLabel || entry.label}：${d?.summary ?? ''}` +
-            (d ? `（成功 ${d.ok}·保活 ${d.keepalive}·失败 ${d.failed}）` : ''),
-        );
+        // 结果明细包 t() 插值（英文界面不再拼中文）；summary 来自后端，原样保留
+        const detail = d
+          ? t('（成功 {{ok}}·保活 {{keepalive}}·失败 {{failed}}）', {
+              ok: d.ok,
+              keepalive: d.keepalive,
+              failed: d.failed,
+            })
+          : '';
+        addToast(`${entry.displayLabel || entry.label}：${d?.summary ?? ''}${detail}`);
         await load();
       } catch (err) {
         addToast(err instanceof Error ? err.message : String(err), 'error');
@@ -562,7 +568,7 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
         setBusyKey(null);
       }
     },
-    [addToast, load],
+    [addToast, load, t],
   );
 
   const removeSchedule = useCallback(

@@ -20,6 +20,7 @@ import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../compone
 import { TablePaginationFooter, useServerPaging } from '../components/ui/TableShell';
 import { tablePageSizeKey } from '../lib/storage-keys';
 import { api } from '../api';
+import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import type { OrderItem, SubscriptionOrderItem } from '../types';
 import './Orders.css';
 
@@ -54,24 +55,23 @@ function StatusBadge({ status }: { status?: string }): JSX.Element {
   return <span className={meta.cls}>{t(meta.label)}</span>;
 }
 
-/** ¥ 金额（两位小数 + 千分位）。 */
-function fmtMoney(n?: number | null): string {
+/** ¥ 金额（两位小数 + 千分位，走统一 formatCurrency）。 */
+function fmtMoney(n?: number | null, lang?: string): string {
   const v = Number(n);
   if (n == null || !Number.isFinite(v)) return '—';
-  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatCurrency(v, lang, 'CNY');
 }
 
 /** 额度数（整数 + 千分位）。 */
-function fmtQuota(n?: number | null): string {
+function fmtQuota(n?: number | null, lang?: string): string {
   const v = Number(n);
   if (n == null || !Number.isFinite(v)) return '—';
-  return Math.round(v).toLocaleString('zh-CN');
+  return formatNumber(Math.round(v), lang);
 }
 
 /** unix 秒 → 本地时间；空值显示 —。 */
-function fmtTime(ts?: number | null): string {
-  if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+function fmtTime(ts?: number | null, lang?: string): string {
+  return formatDateTime(ts, lang, { hour12: false });
 }
 
 /** 支付方式展示文案（未知值原样展示）。 */
@@ -83,7 +83,8 @@ function payMethodLabel(method?: string): string {
 /* ────────────────────────── 充值订单 Tab ────────────────────────── */
 
 function TopUpOrdersPanel(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
   const [rows, setRows] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -219,14 +220,14 @@ function TopUpOrdersPanel(): JSX.Element {
                         {o.trade_no || '—'}
                       </button>
                     </td>
-                    <td className="ta-right">{fmtMoney(o.amount)}</td>
-                    <td className="ta-right">{fmtMoney(o.money)}</td>
-                    <td className="ta-right">{fmtQuota(o.quota)}</td>
+                    <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
+                    <td className="ta-right">{fmtMoney(o.money, lang)}</td>
+                    <td className="ta-right">{fmtQuota(o.quota, lang)}</td>
                     <td>{payMethodLabel(o.payment_method)}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time)}</td>
+                    <td>{fmtTime(o.create_time, lang)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -259,11 +260,11 @@ function TopUpOrdersPanel(): JSX.Element {
             <dt>{t('用户 ID')}</dt>
             <dd className="ord-mono">{detail.user_id || '—'}</dd>
             <dt>{t('面值')}</dt>
-            <dd>{fmtMoney(detail.amount)}</dd>
+            <dd>{fmtMoney(detail.amount, lang)}</dd>
             <dt>{t('实付')}</dt>
-            <dd>{fmtMoney(detail.money)}</dd>
+            <dd>{fmtMoney(detail.money, lang)}</dd>
             <dt>{t('到账额度')}</dt>
-            <dd>{fmtQuota(detail.quota)}</dd>
+            <dd>{fmtQuota(detail.quota, lang)}</dd>
             <dt>{t('支付方式')}</dt>
             <dd>{payMethodLabel(detail.payment_method)}</dd>
             <dt>{t('状态')}</dt>
@@ -271,9 +272,9 @@ function TopUpOrdersPanel(): JSX.Element {
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time)}</dd>
+            <dd>{fmtTime(detail.create_time, lang)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time)}</dd>
+            <dd>{fmtTime(detail.paid_time, lang)}</dd>
           </dl>
         )}
       </Modal>
@@ -299,7 +300,8 @@ const STATUS_FILTERS: Array<[string, string]> = [
 ];
 
 function SubscriptionOrdersPanel(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
   const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -450,11 +452,11 @@ function SubscriptionOrdersPanel(): JSX.Element {
                       {o.plan_name || <span className="ord-mono ord-muted">{o.plan_id || '—'}</span>}
                     </td>
                     <td>{o.period || '—'}</td>
-                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time)}</td>
+                    <td>{fmtTime(o.create_time, lang)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -495,15 +497,15 @@ function SubscriptionOrdersPanel(): JSX.Element {
             <dt>{t('周期')}</dt>
             <dd>{detail.period || '—'}</dd>
             <dt>{t('支付金额')}</dt>
-            <dd>{fmtMoney(detail.amount)}</dd>
+            <dd>{fmtMoney(detail.amount, lang)}</dd>
             <dt>{t('状态')}</dt>
             <dd>
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time)}</dd>
+            <dd>{fmtTime(detail.create_time, lang)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time)}</dd>
+            <dd>{fmtTime(detail.paid_time, lang)}</dd>
           </dl>
         )}
       </Modal>

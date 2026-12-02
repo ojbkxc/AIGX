@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable } from '../components/ui';
+import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable, Pagination } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import {
   applyTableColumns,
@@ -18,8 +18,9 @@ import { tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
-import { Columns3 } from 'lucide-react';
+import { Columns3, CreditCard, Receipt, AlertTriangle } from 'lucide-react';
 import { setQuotaPerYuan } from '../lib/quotaRate';
+import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import './Wallet.css';
 
 interface WalletUser {
@@ -101,6 +102,8 @@ interface WalletOrder {
 }
 
 const LS_TCOLS = tableColcfgKey('wallet-orders');
+/** 订单表每页条数（前端分页：后端一次性下发全部订单） */
+const WALLET_ORDER_PAGE_SIZE = 20;
 /** 订单表列声明（订单号/操作语义锁定——订单无操作列，单号即主键） */
 const WALLET_ORDER_COL_DEFS: TableColumnDef[] = [
   { key: 'trade_no', label: '订单号', width: 240, locked: true },
@@ -151,8 +154,14 @@ export default function Wallet(): JSX.Element {
   const [orders, setOrders] = useState<WalletOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // 支付信息是否「加载失败」（区别于「请求成功但未启用」）——失败不能误报「未配置易支付」
+  const [epayFailed, setEpayFailed] = useState(false);
+  // 订单是否加载失败：失败时显示错误态，不与「暂无订单」空态同时出现
+  const [ordersFailed, setOrdersFailed] = useState(false);
+  // 订单表分页（后端一次性返回全部；长列表前端分页）
+  const [orderPage, setOrderPage] = useState(1);
   const addToast = useToast();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   // 邀请返利
   const [affCode, setAffCode] = useState('');
@@ -186,39 +195,73 @@ export default function Wallet(): JSX.Element {
   }, [epay, method]);
 
   // `silent`：后台刷新（支付回跳后的延迟刷新）不切骨架屏，避免整页闪一下。
+  //
+  // 七路请求全部并发，但**区分「请求失败」与「未启用」**（审计 C 组）：
+  //   - 关键请求（getMe / getEpayInfo）rejected → 整页错误态（横幅 + 重试），
+  //     **绝不**把失败误报成「管理员尚未配置易支付」；
+  //   - 订单失败 → 订单卡错误态（不与「暂无订单」空态同现）；
+  //   - 可选请求（签到 / 邀请 / 订阅）失败 → 单卡降级 + error Toast，不拖垮整页。
+  // 旧实现全 `.catch(()=>null)`，把网络/后端故障静默吞成 null，用户只看到
+  // 「未配置支付」，无从判断真因。
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setError('');
-    try {
-      const [meRes, epayRes, orderRes, affRes, checkinRes, subPlansRes, mySubsRes] = await Promise.all([
-        api.getMe().catch(() => null),
-        api.getEpayInfo().catch(() => null),
-        api.myOrders().catch(() => null),
-        api.getAffCode().catch(() => null),
-        api.checkinStatus().catch(() => null),
-        api.subscriptionPlans().catch(() => null),
-        api.subscriptionSelf().catch(() => null),
-      ]);
-      if (meRes) setMe(meRes.data as WalletUser | null);
-      if (epayRes) {
-        setEpay(epayRes.data as EpayConfig | null);
-        // 与后端同口径：拿到有效倍率就同步全局展示倍率
-        setQuotaPerYuan((epayRes.data as EpayConfig | null)?.price);
-      }
-      if (orderRes) setOrders(Array.isArray(orderRes.data) ? (orderRes.data as unknown as WalletOrder[]) : []);
-      if (affRes) setAffCode(String(affRes.data ?? ''));
-      if (subPlansRes && Array.isArray(subPlansRes.data)) setSubPlans(subPlansRes.data as unknown as SubPlan[]);
-      if (mySubsRes && Array.isArray(mySubsRes.data)) setMySubs(mySubsRes.data as unknown as MySubscription[]);
-      // 签到未启用时后端返回 success=false，data 为空 → 不渲染签到卡片
-      if (checkinRes && (checkinRes as { success?: boolean }).success) {
-        setCheckin((checkinRes.data ?? null) as CheckinState | null);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!silent) setLoading(false);
+    const results = await Promise.allSettled([
+      api.getMe(),
+      api.getEpayInfo(),
+      api.myOrders(),
+      api.getAffCode(),
+      api.checkinStatus(),
+      api.subscriptionPlans(),
+      api.subscriptionSelf(),
+    ]);
+    const [meR, epayR, orderR, affR, checkinR, subPlansR, mySubsR] = results;
+
+    // ── 关键请求：任一失败 → 整页错误态 ──
+    const criticalErrors: string[] = [];
+    if (meR.status === 'rejected') criticalErrors.push(meR.reason instanceof Error ? meR.reason.message : String(meR.reason));
+    if (epayR.status === 'rejected') criticalErrors.push(epayR.reason instanceof Error ? epayR.reason.message : String(epayR.reason));
+    const criticalFailed = criticalErrors.length > 0;
+    setEpayFailed(epayR.status === 'rejected');
+    if (criticalFailed) {
+      setError(criticalErrors[0] || t('加载失败，请稍后重试'));
     }
-  }, []);
+
+    if (meR.status === 'fulfilled') setMe(meR.value.data as WalletUser | null);
+    if (epayR.status === 'fulfilled') {
+      setEpay(epayR.value.data as EpayConfig | null);
+      // 与后端同口径：拿到有效倍率就同步全局展示倍率
+      setQuotaPerYuan((epayR.value.data as EpayConfig | null)?.price);
+    }
+
+    // ── 订单：失败 → 订单卡错误态 ──
+    const orderFailed = orderR.status === 'rejected';
+    setOrdersFailed(orderFailed);
+    if (orderR.status === 'fulfilled') {
+      setOrders(Array.isArray(orderR.value.data) ? (orderR.value.data as unknown as WalletOrder[]) : []);
+      setOrderPage(1);
+    }
+
+    // ── 可选请求：失败仅记一次 error Toast，页面其余部分照常 ──
+    const optionalFailures = [affR, checkinR, subPlansR, mySubsR].filter((r) => r.status === 'rejected');
+    if (affR.status === 'fulfilled') setAffCode(String(affR.value.data ?? ''));
+    if (subPlansR.status === 'fulfilled' && Array.isArray(subPlansR.value.data)) {
+      setSubPlans(subPlansR.value.data as unknown as SubPlan[]);
+    }
+    if (mySubsR.status === 'fulfilled' && Array.isArray(mySubsR.value.data)) {
+      setMySubs(mySubsR.value.data as unknown as MySubscription[]);
+    }
+    // 签到未启用时后端返回 success=false，data 为空 → 不渲染签到卡片
+    if (checkinR.status === 'fulfilled') {
+      const cr = checkinR.value as { success?: boolean; data?: unknown };
+      setCheckin(cr.success ? ((cr.data ?? null) as CheckinState | null) : null);
+    }
+    if (optionalFailures.length > 0 && !silent) {
+      addToast(t('部分数据加载失败，请刷新重试'), 'error');
+    }
+
+    if (!silent) setLoading(false);
+  }, [addToast, t]);
 
   useEffect(() => {
     void load();
@@ -265,16 +308,12 @@ export default function Wallet(): JSX.Element {
   /** 额度 → 元（与全局展示口径一致）。 */
   const yuanOf = (quota: number): number => Number(((Number(quota) || 0) / rate()).toFixed(2));
 
-  /** ¥ 金额（两位小数 + 千分位）。 */
-  const fmtYuan = (yuan: number): string =>
-    `¥${(Number(yuan) || 0).toLocaleString('zh-CN', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
+  /** 金额（两位小数 + 千分位，币种/locale 走统一出口，不再写死 ¥ + zh-CN）。 */
+  const fmtYuan = (yuan: number): string => formatCurrency(Number(yuan) || 0, i18n.language, 'CNY');
 
   /** 额度数（整数 + 千分位 + 单位）。 */
   const fmtQuotaUnit = (quota: number): string =>
-    `${Math.max(0, Math.round(Number(quota) || 0)).toLocaleString('zh-CN')} ${t('额度')}`;
+    `${formatNumber(Math.max(0, Math.round(Number(quota) || 0)), i18n.language)} ${t('额度')}`;
 
   /** 「额度（≈¥金额）」双显示。 */
   const fmtQuotaBoth = (quota: number): string => `${fmtQuotaUnit(quota)}（≈${fmtYuan(yuanOf(quota))}）`;
@@ -341,7 +380,7 @@ export default function Wallet(): JSX.Element {
         <>
           {t('即将以余额购买订阅「{{name}}」，将从余额扣费，订阅期间消耗优先走订阅配额池。', { name: p.name })}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
-          <br />{t('售价')}：¥{Number(p.price || 0).toFixed(2)}
+          <br />{t('售价')}：{fmtYuan(Number(p.price || 0))}
         </>
       ),
       confirmText: t('确认购买'),
@@ -385,7 +424,7 @@ export default function Wallet(): JSX.Element {
         setCheckin(null);
       }
     } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err));
+      addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setCheckingIn(false);
     }
@@ -415,7 +454,7 @@ export default function Wallet(): JSX.Element {
       const meRes = await api.getMe();
       if (meRes) setMe(meRes.data as WalletUser | null);
     } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err));
+      addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setClaiming(false);
     }
@@ -501,6 +540,19 @@ export default function Wallet(): JSX.Element {
     return { cls: 'badge badge-success', text: t('生效中') };
   };
 
+  // 订单前端分页：后端一次性下发全部，长列表分页避免整页超长（审计维度 5）
+  const orderTotalPages = Math.max(1, Math.ceil(orders.length / WALLET_ORDER_PAGE_SIZE));
+  // 订单数变化导致当前页越界时收敛（如删单后停留末页）
+  const safeOrderPage = Math.min(orderPage, orderTotalPages);
+  const pagedOrders = orders.slice(
+    (safeOrderPage - 1) * WALLET_ORDER_PAGE_SIZE,
+    safeOrderPage * WALLET_ORDER_PAGE_SIZE,
+  );
+
+  // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
+  // 不能落到下方「未配置易支付」分支把故障误报成未启用。
+  const criticalFailed = epayFailed || (Boolean(error) && !me);
+
   return (
     <div>
       <PageHeader
@@ -510,11 +562,23 @@ export default function Wallet(): JSX.Element {
 
       {error && <div className="error-message">{error}</div>}
 
-      {!epay || epay.enabled === false ? (
+      {criticalFailed ? (
+        <Card>
+          <EmptyState
+            message={t('钱包数据加载失败，请检查网络后重试。')}
+            icon={<AlertTriangle size={32} strokeWidth={1.6} aria-hidden="true" />}
+            action={
+              <Button variant="outline" size="sm" onClick={() => void load()}>
+                {t('重试')}
+              </Button>
+            }
+          />
+        </Card>
+      ) : !epay || epay.enabled === false ? (
         <Card>
           <EmptyState
             message={t('管理员尚未配置易支付，暂无法充值。请联系管理员在「易支付」页面完成配置。')}
-            icon="💳"
+            icon={<CreditCard size={32} strokeWidth={1.6} aria-hidden="true" />}
           />
         </Card>
       ) : (
@@ -590,7 +654,7 @@ export default function Wallet(): JSX.Element {
                       aria-pressed={method === m}
                       onClick={() => setMethod(m)}
                     >
-                      <span className="wallet-method-icon">{m === 'alipay' ? '支付宝' : m === 'wxpay' ? '微信' : m}</span>
+                      <span className="wallet-method-icon">{m === 'alipay' ? t('支付宝') : m === 'wxpay' ? t('微信') : m}</span>
                     </button>
                   ))}
                 </div>
@@ -670,7 +734,7 @@ export default function Wallet(): JSX.Element {
               <div key={p.id} className="plan-card wallet-plan-card">
                 <div className="plan-card-head wallet-plan-card-head">
                   <strong className="wallet-plan-name">{p.name}</strong>
-                  <span className="wallet-plan-price">¥{Number(p.price || 0).toFixed(2)}</span>
+                  <span className="wallet-plan-price">{fmtYuan(Number(p.price || 0))}</span>
                 </div>
                 <div className="wallet-plan-body">
                   <div className="wallet-plan-meta">
@@ -736,8 +800,8 @@ export default function Wallet(): JSX.Element {
                             ? `${fmtQuotaUnit(s.amount_used)} / ${fmtQuotaUnit(s.amount_total)}（≈${fmtYuan(yuanOf(s.amount_used))} / ${fmtYuan(yuanOf(s.amount_total))}）`
                             : `${fmtQuotaUnit(s.amount_used)} / ${t('不限')}`}
                         </td>
-                        <td>{s.end_time > 0 ? new Date(s.end_time * 1000).toLocaleString() : '—'}</td>
-                        <td>{active && s.next_reset_time > 0 ? new Date(s.next_reset_time * 1000).toLocaleString() : '—'}</td>
+                        <td>{s.end_time > 0 ? formatDateTime(s.end_time, i18n.language) : '—'}</td>
+                        <td>{active && s.next_reset_time > 0 ? formatDateTime(s.next_reset_time, i18n.language) : '—'}</td>
                       </tr>
                     );
                   })}
@@ -849,8 +913,18 @@ export default function Wallet(): JSX.Element {
           </div>
         }
       >
-        {orders.length === 0 ? (
-          <EmptyState message={t('暂无订单')} icon="🧾" />
+        {ordersFailed ? (
+          <EmptyState
+            message={t('订单加载失败，请刷新重试。')}
+            icon={<AlertTriangle size={32} strokeWidth={1.6} aria-hidden="true" />}
+            action={
+              <Button variant="outline" size="sm" onClick={() => void load()}>
+                {t('重试')}
+              </Button>
+            }
+          />
+        ) : orders.length === 0 ? (
+          <EmptyState message={t('暂无订单')} icon={<Receipt size={32} strokeWidth={1.6} aria-hidden="true" />} />
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
             <table className="dense-table">
@@ -879,7 +953,7 @@ export default function Wallet(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {orders.map((o) => (
+                {pagedOrders.map((o) => (
                   <tr key={o.trade_no}>
                     {orderKeySet.has('trade_no') && (
                     <td><code className="key-value wallet-order-code">{o.trade_no}</code></td>
@@ -912,12 +986,21 @@ export default function Wallet(): JSX.Element {
                     </td>
                     )}
                     {orderKeySet.has('created') && (
-                    <td>{o.create_time ? new Date(o.create_time * 1000).toLocaleString() : '—'}</td>
+                    <td>{formatDateTime(o.create_time, i18n.language)}</td>
                     )}
                   </tr>
                 ))}
               </tbody>
             </table>
+            {orders.length > WALLET_ORDER_PAGE_SIZE && (
+              <div className="wallet-order-pagination">
+                <Pagination
+                  page={safeOrderPage}
+                  totalPages={orderTotalPages}
+                  onChange={setOrderPage}
+                />
+              </div>
+            )}
           </div>
         )}
       </Card>
