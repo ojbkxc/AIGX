@@ -33,10 +33,9 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import { getJSON, getString, remove } from '../lib/storage';
-import { Button, Card, EmptyState, Input, Loading, Select, SkeletonTable, Switch, Tabs, Textarea, Tooltip } from '../components/ui';
+import { Button, Card, EmptyState, Input, Loading, Select, SkeletonTable, Switch, Tabs, Textarea, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import type {
   AccountBalance,
@@ -1401,8 +1400,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     setShowRotation(true);
   };
 
-  const saveRotation = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const saveRotation = async (e?: FormEvent): Promise<void> => {
+    e?.preventDefault();
     setRotationError('');
     setRotationSaving(true);
     try {
@@ -1489,8 +1488,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     addToast(t('已填充凭证与额外请求头'));
   };
 
-  const handleSave = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const handleSave = async (e?: FormEvent): Promise<void> => {
+    e?.preventDefault();
     setError('');
     // 登录态型 / 自填地址型供应商必须提供上游地址
     if (!editing && selectedProvider?.requires_base_url && !form.base_url.trim()) {
@@ -1614,8 +1613,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     }
   };
 
-  const handleBulk = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const handleBulk = async (e?: FormEvent): Promise<void> => {
+    e?.preventDefault();
     setError('');
     if (!bulk.channel_id) {
       setError(t('请选择供应商'));
@@ -3871,14 +3870,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
   // Esc 关闭 8 个弹窗（键盘可达性）。提交/导入执行中与遮罩点击口径一致，不响应 Esc。
   // 放在所有 state/handler 声明之后，避免 TDZ（closeModal 等在下方就地定义）。
-  useDialogBehavior({ open: showModal && editing !== null, onClose: closeModal, disabled: saving });
-  useDialogBehavior({ open: limiterEditor !== null, onClose: () => setLimiterEditor(null) });
-  useDialogBehavior({ open: welfareFor !== null, onClose: () => setWelfareFor(null) });
-  useDialogBehavior({ open: showBulk, onClose: () => setShowBulk(false) });
-  useDialogBehavior({ open: showRotation, onClose: () => setShowRotation(false) });
-  useDialogBehavior({ open: showImportScan, onClose: () => setShowImportScan(false) });
-  useDialogBehavior({ open: catalogModal !== null, onClose: () => setCatalogModal(null) });
-  useDialogBehavior({ open: importJsonEntries !== null, onClose: () => setImportJsonEntries(null), disabled: importJsonRunning });
+  // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
 
   if (loading) return <SkeletonTable columns={7} rows={5} />;
 
@@ -4737,18 +4729,29 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
         />
       )}
 
-      {showModal && editing && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号设置')}>
-          <form className="modal as-dlg" onSubmit={handleSave}>
-            <div className="modal-header">
-              <h3>
-                {t('账号设置')}
-                {editing.name ? <span className="as-dlg-sub">{editing.name}</span> : null}
-              </h3>
-              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
+      <Modal
+        open={showModal && editing !== null}
+        onClose={() => { if (!saving) closeModal(); }}
+        closeOnOverlayClick={false}
+        size="lg"
+        title={(
+          <>
+            {t('账号设置')}
+            {editing?.name ? <span className="as-dlg-sub">{editing.name}</span> : null}
+          </>
+        )}
+        footer={(
+          <>
+            {limiterError ? <span className="as-dlg-err">{limiterError}</span> : null}
+            <Button variant="secondary" onClick={closeModal} disabled={saving}>
+              {t('取消')}
+            </Button>
+            <Button onClick={() => { void handleSave(); }} disabled={saving}>
+              {saving ? t('保存中…') : t('保存修改')}
+            </Button>
+          </>
+        )}
+      >
             <div className="as-dlg-body">
               <nav className="as-dlg-rail" aria-label={t('设置分组')}>
                 {DLG_SEGS.map((seg) => (
@@ -5205,35 +5208,25 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                 )}
               </div>
             </div>
-            <div className="modal-footer">
-              {limiterError ? <span className="as-dlg-err">{limiterError}</span> : null}
-              <Button variant="secondary" onClick={closeModal}>
-                {t('取消')}
-              </Button>
-              <Button type="submit" disabled={saving}>
-                {saving ? t('保存中…') : t('保存修改')}
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      </Modal>
 
-      {/* 限制器二级弹层：叠在账号设置弹窗之上（对齐 Agent2API 第二层编辑体验） */}
-      {limiterEditor && (
-        <div className="modal-overlay as-lim-overlay" role="dialog" aria-modal="true" aria-label={limiterEditor.index >= 0 ? t('编辑限制器') : t('新增限制器')}>
-          <div className="modal as-lim-modal" role="dialog" aria-modal="true">
-            <div className="modal-header">
-              <h3>{limiterEditor.index >= 0 ? t('编辑限制器') : t('新增限制器')}</h3>
-              <button
-                type="button"
-                className="modal-close"
-                onClick={() => setLimiterEditor(null)}
-                aria-label={t('关闭')}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
+      {/* 限制器二级弹层：叠在账号设置弹窗之上（Modal 栈按打开顺序叠 z-index） */}
+      <Modal
+        open={limiterEditor !== null}
+        onClose={() => setLimiterEditor(null)}
+        closeOnOverlayClick
+        size="sm"
+        title={limiterEditor && limiterEditor.index >= 0 ? t('编辑限制器') : t('新增限制器')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setLimiterEditor(null)}>
+              {t('取消')}
+            </Button>
+            <Button onClick={saveLimiterEditor}>{t('确定')}</Button>
+          </>
+        )}
+      >
+        {limiterEditor && (<>
               <div className="as-lim-row">
                 <span className="as-lim-label">{t('类型')}</span>
                 <div className="as-lim-seg">
@@ -5338,16 +5331,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                 </div>
               )}
               {limiterError ? <div className="as-lim-error">{limiterError}</div> : null}
-            </div>
-            <div className="modal-footer">
-              <Button variant="secondary" onClick={() => setLimiterEditor(null)}>
-                {t('取消')}
-              </Button>
-              <Button onClick={saveLimiterEditor}>{t('确定')}</Button>
-            </div>
-          </div>
-        </div>
-      )}
+        </>)}
+      </Modal>
 
       {/* 条件组二级弹层（#29）：叠在账号设置弹窗之上，保存回写草稿待主保存 PATCH */}
       {lgEditor ? (
@@ -5379,58 +5364,57 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
         />
       )}
 
-      {welfareFor && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号福利预览')} onClick={() => setWelfareFor(null)}>
-          <div
-            className="modal as-welfare-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3>
-                {t('账号福利预览')} · {welfareFor.name || welfareFor.id}
-              </h3>
-              <button type="button" className="modal-close" onClick={() => setWelfareFor(null)} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
-              <CheckinCampaignCard
-                accountId={welfareFor.id}
-                accountName={welfareFor.name}
-                provider={welfareFor.provider}
-              />
-              {CHECKIN_PROVIDERS.has(welfareFor.provider) && (
-                <div className="as-welfare-actions">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={claimingId === welfareFor.id}
-                    onClick={() => void handleClaim(welfareFor)}
-                  >
-                    {claimingId === welfareFor.id ? (
-                      <Loader2 size={13} className="spin" />
-                    ) : (
-                      <Gift size={13} />
-                    )}
-                    {t('立即签到 / 领套餐')}
-                  </Button>
-                </div>
+      <Modal
+        open={welfareFor !== null}
+        onClose={() => setWelfareFor(null)}
+        closeOnOverlayClick
+        size="xl"
+        title={welfareFor ? `${t('账号福利预览')} · ${welfareFor.name || welfareFor.id}` : t('账号福利预览')}
+      >
+              {welfareFor && (
+                <>
+                  <CheckinCampaignCard
+                    accountId={welfareFor.id}
+                    accountName={welfareFor.name}
+                    provider={welfareFor.provider}
+                  />
+                  {CHECKIN_PROVIDERS.has(welfareFor.provider) && (
+                    <div className="as-welfare-actions">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={claimingId === welfareFor.id}
+                        onClick={() => void handleClaim(welfareFor)}
+                      >
+                        {claimingId === welfareFor.id ? (
+                          <Loader2 size={13} className="spin" />
+                        ) : (
+                          <Gift size={13} />
+                        )}
+                        {t('立即签到 / 领套餐')}
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {showBulk && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('批量导入')}>
-          <form className="modal" onSubmit={handleBulk}>
-            <div className="modal-header">
-              <h3>{t('批量导入')}</h3>
-              <button type="button" className="modal-close" onClick={() => setShowBulk(false)} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={showBulk}
+        onClose={() => { if (!saving) setShowBulk(false); }}
+        closeOnOverlayClick={!saving}
+        title={t('批量导入')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setShowBulk(false)} disabled={saving}>
+              {t('取消')}
+            </Button>
+            <Button onClick={() => { void handleBulk(); }} disabled={saving}>
+              {saving ? t('导入中…') : t('开始导入')}
+            </Button>
+          </>
+        )}
+      >
               <Select
                 label={t('供应商')}
                 value={bulk.channel_id}
@@ -5507,29 +5491,24 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                 value={bulk.credentials}
                 onChange={(e) => setBulk({ ...bulk, credentials: e.target.value })}
               />
-            </div>
-            <div className="modal-footer">
-              <Button variant="secondary" onClick={() => setShowBulk(false)}>
-                {t('取消')}
-              </Button>
-              <Button type="submit" disabled={saving}>
-                {saving ? t('导入中…') : t('开始导入')}
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      </Modal>
 
-      {showRotation && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('账号路由')}>
-          <form className="modal" onSubmit={(e) => void saveRotation(e)}>
-            <div className="modal-header">
-              <h3>{t('账号路由')}</h3>
-              <button type="button" className="modal-close" onClick={() => setShowRotation(false)} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={showRotation}
+        onClose={() => { if (!rotationSaving) setShowRotation(false); }}
+        closeOnOverlayClick={!rotationSaving}
+        title={t('账号路由')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setShowRotation(false)} disabled={rotationSaving}>
+              {t('取消')}
+            </Button>
+            <Button onClick={() => { void saveRotation(); }} disabled={rotationSaving}>
+              {rotationSaving ? t('保存中…') : t('保存')}
+            </Button>
+          </>
+        )}
+      >
               <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                 {t('账号失败后的冷却窗口与单请求最多尝试几个账号；保存后立即生效并持久化。')}
               </p>
@@ -5572,30 +5551,29 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                 value={rotation.attempts}
                 onChange={(e) => setRotation({ ...rotation, attempts: e.target.value })}
               />
-            </div>
-            <div className="modal-footer">
-              <Button variant="secondary" onClick={() => setShowRotation(false)}>
-                {t('取消')}
-              </Button>
-              <Button type="submit" disabled={rotationSaving}>
-                {rotationSaving ? t('保存中…') : t('保存修改')}
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      </Modal>
 
       {/* ── 本机客户端导入（cc-switch）── */}
-      {showImportScan && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('从本机客户端导入')} onClick={() => setShowImportScan(false)}>
-          <div className="modal" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('从本机客户端导入')}</h3>
-              <button className="modal-close" onClick={() => setShowImportScan(false)} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={showImportScan}
+        onClose={() => setShowImportScan(false)}
+        closeOnOverlayClick
+        size="lg"
+        title={t('从本机客户端导入')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setShowImportScan(false)}>
+              {t('取消')}
+            </Button>
+            <Button
+              onClick={() => void handleRunImport()}
+              disabled={importing || !importScan?.available || importPicked.size === 0}
+            >
+              {importing ? t('导入中...') : t('导入所选')}
+            </Button>
+          </>
+        )}
+      >
               {!importScan ? (
                 <Loading text={t('扫描中...')} />
               ) : !importScan.available ? (
@@ -5660,34 +5638,17 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                   </div>
                 </>
               )}
-            </div>
-            <div className="modal-footer">
-              <Button variant="secondary" onClick={() => setShowImportScan(false)}>
-                {t('取消')}
-              </Button>
-              <Button
-                onClick={() => void handleRunImport()}
-                disabled={importing || !importScan?.available || importPicked.size === 0}
-              >
-                {importing ? t('导入中...') : t('导入所选')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* ── 模型目录同步结果 ── */}
-      {catalogModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('上游模型目录')} onClick={() => setCatalogModal(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('上游模型目录')}</h3>
-              <button className="modal-close" onClick={() => setCatalogModal(null)} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
-              {catalogModal.map((r) => (
+      <Modal
+        open={catalogModal !== null}
+        onClose={() => setCatalogModal(null)}
+        closeOnOverlayClick
+        title={t('上游模型目录')}
+        footer={<Button variant="outline" onClick={() => setCatalogModal(null)}>{t('关闭')}</Button>}
+      >
+              {catalogModal?.map((r) => (
                 <div key={r.account_id} style={{ marginBottom: 12 }}>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
                     <strong>{r.name}</strong>
@@ -5701,52 +5662,46 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                   </div>
                 </div>
               ))}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setCatalogModal(null)}>
-                {t('关闭')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* 导入 JSON 确认：选目标渠道（留空则按文件内 channel_id/channel_name 匹配） */}
-      {importJsonEntries && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('导入账号')} onClick={() => !importJsonRunning && setImportJsonEntries(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3>{t('导入账号')}</h3>
-            <p className="form-hint">
-              {t('解析到 {{count}} 个账号。选择统一落点供应商，或留空按文件内记录的供应商匹配。同供应商同名账号会跳过（不覆盖在线凭证）。', { count: importJsonEntries.length })}
-            </p>
-            <Select
-              value={importJsonChannel}
-              onChange={(e) => setImportJsonChannel(e.target.value)}
-              aria-label={t('目标供应商')}
+      <Modal
+        open={importJsonEntries !== null}
+        onClose={() => { if (!importJsonRunning) setImportJsonEntries(null); }}
+        closeOnOverlayClick={!importJsonRunning}
+        title={t('导入账号')}
+        footer={(
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setImportJsonEntries(null)}
+              disabled={importJsonRunning}
             >
-              <option value="">{t('按文件内供应商匹配')}</option>
-              {accountChannels.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
-              <Button
-                variant="outline"
-                onClick={() => setImportJsonEntries(null)}
-                disabled={importJsonRunning}
+              {t('取消')}
+            </Button>
+            <Button onClick={() => void runImportJson()} disabled={importJsonRunning}>
+              {importJsonRunning ? <Loader2 size={14} /> : null}
+              {t('开始导入')}
+            </Button>
+          </>
+        )}
+      >
+              <p className="form-hint">
+                {t('解析到 {{count}} 个账号。选择统一落点供应商，或留空按文件内记录的供应商匹配。同供应商同名账号会跳过（不覆盖在线凭证）。', { count: importJsonEntries?.length ?? 0 })}
+              </p>
+              <Select
+                value={importJsonChannel}
+                onChange={(e) => setImportJsonChannel(e.target.value)}
+                aria-label={t('目标供应商')}
               >
-                {t('取消')}
-              </Button>
-              <Button onClick={() => void runImportJson()} disabled={importJsonRunning}>
-                {importJsonRunning ? <Loader2 size={14} /> : null}
-                {t('开始导入')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+                <option value="">{t('按文件内供应商匹配')}</option>
+                {accountChannels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+      </Modal>
 
       <ConfirmDialog
         state={confirmState}
