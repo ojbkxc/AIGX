@@ -6,7 +6,7 @@ import {
   Monitor, Sun, Moon,
   SlidersHorizontal, Network, ShieldCheck, Download,
   MessageSquare, Info, Database, Bell, Layers, Timer, UserRound, KeyRound,
-  Globe, Gauge, CreditCard,
+  Globe, Gauge, CreditCard, Regex,
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -46,6 +46,7 @@ import DataManagement from '../components/DataManagement';
 import CloudSyncPanel from '../components/CloudSyncPanel';
 import ImageCompressPanel from '../components/ImageCompressPanel';
 import OAuthConfigPanel from '../components/OAuthConfigPanel';
+import RegexPresetPanel from '../components/RegexPresetPanel';
 import SettingsOverview from '../components/SettingsOverview';
 import './Settings.css';
 
@@ -148,7 +149,8 @@ type SettingsTab =
   | 'data'
   | 'feedback'
   | 'system'
-  | 'update';
+  | 'update'
+  | 'regex';
 
 const THEME_OPTIONS: Array<{ mode: ThemeMode; labelKey: string; hintKey: string; icon: typeof Sun }> = [
   { mode: 'light', labelKey: '浅色模式', hintKey: 'settingsThemeLightHint', icon: Sun },
@@ -182,6 +184,8 @@ const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof
   // 易支付（原顶级 /epay 页，本轮收敛回本页）
   { key: 'epay', label: '易支付', icon: CreditCard },
   { key: 'data', label: '数据', icon: Database },
+  // 全局正则预设（作用于聊天消息流 send/receive/display，纯前端本地存储）
+  { key: 'regex', label: '正则预设', icon: Regex },
   { key: 'feedback', label: '反馈与需求', icon: MessageSquare },
   { key: 'system', label: '版本信息', icon: Info },
   { key: 'update', label: '更新', icon: Download },
@@ -1017,6 +1021,9 @@ export default function Settings() {
 
       {/* 系统信息（对照 Agent2API 设置页「版本信息」：一屏看全 + 一键复制） */}
       {activeTab === 'system' && <SystemInfoPanel />}
+
+      {/* 全局正则预设（纯前端本地存储，作用于聊天消息流） */}
+      {activeTab === 'regex' && <RegexPresetPanel />}
 
       {activeTab === 'update' && <UpdatePanel />}
 

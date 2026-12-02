@@ -1,0 +1,178 @@
+/* 正则预设面板（Settings 内「正则预设」分类）。沿用 token，双主题可读。 */
+
+.regex-preset-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.regex-preset-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.regex-preset-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.regex-preset-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.regex-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--btn-secondary-bg);
+}
+
+.regex-preset-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.regex-preset-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.regex-preset-scope {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+}
+
+.regex-preset-scope.scope-send {
+  color: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+.regex-preset-err {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--danger-color, #e5484d);
+}
+
+.regex-preset-pattern {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.regex-preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.regex-preset-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.regex-preset-act:hover:not(:disabled) {
+  background: var(--btn-secondary-hover);
+  color: var(--text-main);
+}
+
+.regex-preset-act.danger:hover:not(:disabled) {
+  color: var(--danger-color, #e5484d);
+}
+
+.regex-preset-act:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.regex-preset-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.regex-preset-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .regex-preset-form-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.regex-preset-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.regex-preset-preview-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+
+.regex-preset-count {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.regex-preset-preview-body {
+  margin: 0;
+  padding: 10px 12px;
+  min-height: 44px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-main);
+}

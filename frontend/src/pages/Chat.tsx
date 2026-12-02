@@ -35,6 +35,7 @@ import {
   type AsstSessionItem,
 } from '../components/chat/AsstShell';
 import AsstMessages from '../components/chat/AsstMessages';
+import { applyRegexPresets, REGEX_PRESETS_CHANGED_EVENT, getRegexPresets } from '../lib/regex-presets';
 import AsstComposer, { type AsstTextFile } from '../components/chat/AsstComposer';
 import type { Effort } from '../components/chat/EffortPicker';
 import AsstSettingsDrawer from '../components/chat/AsstSettingsDrawer';
@@ -709,7 +710,8 @@ export default function Chat(): JSX.Element {
     extraFiles: AsstTextFile[],
     base?: DebugMessage[],
   ): Promise<void> => {
-    const content = text.trim();
+    // 正则预设·send：发送前改写用户输入（真正发出去/落库的内容）。
+    const content = applyRegexPresets(text.trim(), 'send');
     if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
     const model = configRef.current.model;
     if (!model) {
@@ -867,7 +869,9 @@ export default function Chat(): JSX.Element {
               if (next.toolCalls?.length) next.toolState = 'error';
             } else {
               const base = last.content === '…' ? '' : last.content;
-              next.content = delta.isEnd ? base : base + delta.content;
+              // 正则预设·receive：流式结束时对**完整累积串**跑一次（逐帧改写会破坏
+              // 跨帧正则，故只在 isEnd 应用）。
+              next.content = delta.isEnd ? applyRegexPresets(base, 'receive') : base + delta.content;
             }
             return next;
           });
@@ -1407,6 +1411,39 @@ export default function Chat(): JSX.Element {
   }, [send, draft, images, files, editingIndex]);
   const sendSuggestion = useCallback((text: string) => { void send(text, [], []); }, [send]);
 
+  /**
+   * 正则预设·display：只影响渲染的改写（不改 state / 存储 / 复制内容）。
+   *
+   * 订阅保存事件：设置页改预设后（含切走再回来）触发重渲染；MessagesRow 是 memo，
+   * 只给最后一条追加的 display 副本不改 `message` 引用，历史行命中 memo 不重渲染。
+   * 流式中（toolState==='streaming'）跳过，避免逐帧对半截文本跑正则。
+   */
+  const [regexTick, setRegexTick] = useState(0);
+  useEffect(() => {
+    const onChanged = (): void => {
+      setRegexTick((n) => n + 1);
+    };
+    window.addEventListener(REGEX_PRESETS_CHANGED_EVENT, onChanged);
+    window.addEventListener('storage', onChanged);
+    return () => {
+      window.removeEventListener(REGEX_PRESETS_CHANGED_EVENT, onChanged);
+      window.removeEventListener('storage', onChanged);
+    };
+  }, []);
+  const displayMessages = useMemo(() => {
+    const hasDisplay = getRegexPresets().some((p) => p.enabled && p.scope === 'display');
+    if (!hasDisplay) return messages;
+    return messages.map((m, i) => {
+      if (m.role !== 'assistant') return m;
+      // 流式中的最后一条跳过：逐帧对半截文本跑正则无意义，收尾后再统一处理。
+      if (i === messages.length - 1 && m.toolState === 'streaming') return m;
+      const content = applyRegexPresets(m.content, 'display');
+      return content === m.content ? m : { ...m, content };
+    });
+    // regexTick：预设变更后强制重算 display 改写
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, regexTick]);
+
   /** R4：按稳定 id 取思考用时（ms），稳定引用，供 AsstMessages 透传给 MessageViewer。 */
   const reasoningMsOf = useCallback(
     (message: DebugMessage): number | undefined => (
@@ -1524,7 +1561,7 @@ export default function Chat(): JSX.Element {
                 ) : (
                   <div className="asst-flow" ref={contentRef}>
                     <AsstMessages
-                      messages={messages}
+                      messages={displayMessages}
                       model={config.model ?? ''}
                       busy={busy}
                       copiedIndex={copiedIndex}
