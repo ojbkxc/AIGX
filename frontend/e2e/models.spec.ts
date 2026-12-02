@@ -634,16 +634,20 @@ test.describe('模型管理', () => {
     await expect(freeRow.locator('td').nth(3)).toContainText('—');
 
     // 筛选：计价类型「按次」只剩 per-call-model
+    // 注意：页面有两个分段控件（计价类型 / 缓存价筛选），都含「全部」按钮，
+    // 必须按 aria-label 精确定位，否则 .first() 会点错控件。
+    const typeSeg = page.locator('[aria-label="计价类型"]');
+    const cacheSeg = page.locator('[aria-label="缓存价筛选"]');
     await page.locator('.mpg-seg-btn', { hasText: '按次' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('per-call-model');
-    await page.locator('.mpg-seg-btn', { hasText: '全部' }).first().click();
+    await typeSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(4);
     // 「有缓存价」只剩 glm（缓存价 > 0）
-    await page.locator('.mpg-seg-btn', { hasText: '有缓存价' }).click();
+    await cacheSeg.locator('.mpg-seg-btn', { hasText: '有缓存价' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('glm-4.7-flash');
-    await page.locator('.mpg-seg-btn', { hasText: '全部' }).first().click();
+    await cacheSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(4);
 
     // 搜索真的过滤
