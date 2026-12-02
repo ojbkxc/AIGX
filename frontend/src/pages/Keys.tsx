@@ -34,9 +34,10 @@ import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
 import DocsApiBrowser from '../components/docs-api-browser';
 import ModelPricingPage from '../components/ModelPricingPage';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell } from '../components/ui';
+import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { useDialogBehavior } from '../lib/useDialogBehavior';
+import { copyText } from '../lib/clipboard';
 import './Keys.css';
 
 const LS_PSZ = tablePageSizeKey('keys');
@@ -175,6 +176,89 @@ function modelBadgeColor(name: string): string {
   }
   const hue = hash % 360;
   return `hsl(${hue} 65% 45%)`;
+}
+
+/**
+ * 轮换后一次性密钥弹窗（P0 数据丢失防护）。
+ *
+ * 新密钥仅此一次可见、旧密钥已立即失效 —— 任何「误触遮罩 / × / Esc」都可能
+ * 让用户永久丢失唯一可用的 Key。防护口径：
+ *   - 遮罩点击**不关闭**（closeOnOverlayClick=false）；
+ *   - 未复制前关闭（× / Esc）走**内联二次确认**，确认后才关；
+ *   - 底部主按钮「复制并关闭」：复制成功才关；复制失败（非安全上下文等）
+ *     保持弹窗打开并提示手动选择，绝不因复制失败而关闭丢 Key。
+ */
+export function RotatedKeyDialog({
+  rotatedKey,
+  onClose,
+  addToast,
+}: {
+  rotatedKey: RotatedKeyState;
+  onClose: () => void;
+  addToast: (msg: string, type?: 'error' | 'success') => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  /** 未复制时的关闭意图：先切到内联确认态，避免误关 */
+  const [closing, setClosing] = useState(false);
+
+  // 关闭请求：已复制直接关；未复制先走确认态
+  const requestClose = (): void => {
+    if (copied) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+  };
+
+  const handleCopyAndClose = async (): Promise<void> => {
+    const ok = await copyText(rotatedKey.key);
+    if (!ok) {
+      addToast(t('复制失败，请手动选择复制'), 'error');
+      return;
+    }
+    setCopied(true);
+    addToast(t('已复制到剪贴板'));
+    onClose();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={requestClose}
+      closeOnOverlayClick={false}
+      size="sm"
+      title={`${t('令牌已轮换')} — ${rotatedKey.name}`}
+      footer={
+        closing ? (
+          <>
+            <Button variant="outline" onClick={() => setClosing(false)}>{t('返回')}</Button>
+            <Button variant="danger" onClick={onClose}>{t('仍要关闭')}</Button>
+          </>
+        ) : (
+          <Button onClick={() => { void handleCopyAndClose(); }}>{t('复制并关闭')}</Button>
+        )
+      }
+    >
+      {closing ? (
+        <div>
+          <div className="error-message">{t('新密钥尚未复制，关闭后将无法再次查看，确定关闭？')}</div>
+          <p className="key-warning">{t('旧密钥已立即失效，关闭后这把密钥将彻底无法取回。')}</p>
+        </div>
+      ) : (
+        <div>
+          <div className="success-message">{t('轮换成功！请立即保存新密钥，此为最后一次显示。')}</div>
+          <div className="form-group">
+            <label>{t('新 API 密钥')}</label>
+            <div className="generated-key-box">
+              <code className="generated-key">{rotatedKey.key}</code>
+            </div>
+            <p className="key-warning">{t('旧密钥已立即失效，请将新密钥保存到安全位置，关闭后将无法再次查看。')}</p>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
 }
 
 /**
@@ -465,9 +549,9 @@ function KeysPanel(): JSX.Element {
     setGeneratedKey(null);
   };
 
-  // Esc 关闭编辑/轮换提示弹窗（键盘可达性）。保存中与遮罩口径一致，不响应 Esc。
+  // Esc 关闭编辑弹窗（键盘可达性）。保存中与遮罩口径一致，不响应 Esc。
+  // 轮换密钥弹窗由 Modal 自带 Esc（且未复制前需二次确认，见 RotatedKeyDialog）。
   useDialogBehavior({ open: showModal, onClose: closeModal, disabled: saving });
-  useDialogBehavior({ open: rotatedKey !== null, onClose: () => setRotatedKey(null) });
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -1319,35 +1403,13 @@ function KeysPanel(): JSX.Element {
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
-      {/* 令牌轮换后新密钥展示模态框：新密钥仅此一次显示 */}
+      {/* 令牌轮换后新密钥展示：一次性显示，防误触丢失（B1 P0） */}
       {rotatedKey && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="keys-rotated-title" onClick={() => setRotatedKey(null)}>
-          <div
-            className="modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3 id="keys-rotated-title">{t('令牌已轮换')} — {rotatedKey.name}</h3>
-              <button type="button" className="modal-close" onClick={() => setRotatedKey(null)} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
-              <div className="success-message">{t('轮换成功！请立即保存新密钥，此为最后一次显示。')}</div>
-              <div className="form-group">
-                <label>{t('新 API 密钥')}</label>
-                <div className="generated-key-box">
-                  <code className="generated-key">{rotatedKey.key}</code>
-                </div>
-                <p className="key-warning">{t('旧密钥已立即失效，请将新密钥保存到安全位置，关闭后将无法再次查看。')}</p>
-              </div>
-              <Button onClick={() => copyToClipboard(rotatedKey.key)} style={{ width: '100%' }}>
-                {t('复制到剪贴板')}
-              </Button>
-            </div>
-            <div className="modal-footer">
-              <Button onClick={() => setRotatedKey(null)}>{t('我已保存')}</Button>
-            </div>
-          </div>
-        </div>
+        <RotatedKeyDialog
+          rotatedKey={rotatedKey}
+          onClose={() => setRotatedKey(null)}
+          addToast={addToast}
+        />
       )}
 
       {showModal && (
