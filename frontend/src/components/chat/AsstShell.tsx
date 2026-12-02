@@ -273,6 +273,8 @@ export interface AsstTopbarProps {
   /** AIGX 独有：打开 ChatDebugger 调试视图 */
   onDebugger: () => void;
   debuggerActive: boolean;
+  /** 导出会话为 Markdown（可选；批 4 新增，不传不渲染按钮） */
+  onExport?: () => void;
 }
 
 export function AsstTopbar({
@@ -282,6 +284,7 @@ export function AsstTopbar({
   onSettings,
   onDebugger,
   debuggerActive,
+  onExport,
 }: AsstTopbarProps): JSX.Element {
   const { t } = useTranslation();
   return (
@@ -311,6 +314,12 @@ export function AsstTopbar({
       >
         {t('调试')}
       </button>
+      {/* 批 4：导出会话 Markdown（可选入口，调用方不传不渲染） */}
+      {onExport ? (
+        <button type="button" className="asst-top-btn" title={t('导出会话为 Markdown')} onClick={onExport}>
+          {t('导出')}
+        </button>
+      ) : null}
       <button type="button" className="asst-settings-btn" title={t('助手设置')} onClick={onSettings}>
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

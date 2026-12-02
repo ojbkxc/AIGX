@@ -165,7 +165,22 @@ function MessageRowImpl({
     <div className={`asst-msg bot${isLast ? ' asst-msg-last' : ''}`}>
       <div className="asst-msg-body">
         <div className="asst-msg-who">
-          <b>{model || t('助手')}</b>
+          {/* 群聊角色归属（批 4）：消息带 character 时 who 行显示角色名+头像，
+              不带则维持模型名/「助手」——只在 AsstMessages 内部读，零 Chat.tsx 改动 */}
+          {message.character ? (
+            <b className="asst-msg-char">
+              {message.character.avatar.trim() ? (
+                /^(https?:|data:|\/)/.test(message.character.avatar.trim()) ? (
+                  <img src={message.character.avatar.trim()} alt="" />
+                ) : (
+                  <em>{message.character.avatar.trim()}</em>
+                )
+              ) : null}
+              <span>{message.character.name || '角色'}</span>
+            </b>
+          ) : (
+            <b>{model || t('助手')}</b>
+          )}
           <span>{timeLabel(message.createdAt ?? Date.now())}</span>
           {/* 中止标记只出现一处：有工具卡时由卡片「停止」徽标承担 */}
           {message.toolState === 'interrupted' && !message.toolCalls?.length && (

@@ -84,9 +84,11 @@ import {
   DREAMLAND_PROMPT_KEY,
   clearSessionBinding,
   loadSessionBinding,
+  matchSpeakingCharacter,
   resolveSessionSystemPrompt,
   saveSessionBinding,
 } from '../lib/dreamland';
+import { downloadMarkdown, sessionToMarkdown } from './chat-export';
 import './chat-tokens.css';
 import './Chat.css';
 
@@ -217,6 +219,22 @@ function blocksForAttachments(
 function isTransient(text: string | undefined): boolean {
   const s = (text ?? '').trim();
   return s === '' || s === '…' || s.startsWith('⚠️') || s.startsWith('⏹');
+}
+
+/** 会话消息载入后的归属补标（批 4）：群聊开场白等以【角色名】开头的消息
+ *  在落库时还没打 character，读回时按 roster 补上；未命中不动，不猜测。 */
+function tagCharacterOnLoad(msgs: DebugMessage[], sessionId: string): DebugMessage[] {
+  const roster = loadSessionBinding(sessionId)?.characters ?? [];
+  if (!roster.length) return msgs;
+  let changed = false;
+  const next = msgs.map((m) => {
+    if (m.role !== 'assistant' || m.character) return m;
+    const hit = matchSpeakingCharacter(m.content, roster);
+    if (!hit) return m;
+    changed = true;
+    return { ...m, character: hit };
+  });
+  return changed ? next : msgs;
 }
 
 /** 稳定消息 id：优先 crypto.randomUUID（安全上下文），退化为时间戳+随机串 */
@@ -486,7 +504,10 @@ export default function Chat(): JSX.Element {
       let model = '';
       try {
         const detail = await api.getChatSession(active);
-        msgs = (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage);
+        msgs = tagCharacterOnLoad(
+          (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
+          active,
+        );
         model = detail.data?.session.model ?? '';
       } catch {
         msgs = [];
@@ -716,11 +737,20 @@ export default function Chat(): JSX.Element {
         controller.signal,
       );
       patchLast((last) => {
-        if (last.toolCalls?.length) return { ...last, toolState: 'done' };
-        if (!last.reasoning && (last.content === '…' || !last.content.trim())) {
-          return { ...last, content: `⏹ ${t('没有收到回复内容')}`, toolState: 'error' };
+        let done: DebugMessage;
+        if (last.toolCalls?.length) done = { ...last, toolState: 'done' };
+        else if (!last.reasoning && (last.content === '…' || !last.content.trim())) {
+          done = { ...last, content: `⏹ ${t('没有收到回复内容')}`, toolState: 'error' };
+        } else {
+          done = { ...last, toolState: 'done' };
         }
-        return { ...last, toolState: 'done' };
+        // 群聊自动归属（批 4）：正文以「角色名：」/【角色名】开头才打标，未命中留空不猜
+        if (!done.character) {
+          const roster = loadSessionBinding(activeRef.current)?.characters ?? [];
+          const hit = matchSpeakingCharacter(done.content, roster);
+          if (hit) done = { ...done, character: hit };
+        }
+        return done;
       });
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === 'AbortError';
@@ -785,7 +815,10 @@ export default function Chat(): JSX.Element {
     let model = '';
     try {
       const detail = await api.getChatSession(id);
-      msgs = (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage);
+      msgs = tagCharacterOnLoad(
+        (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
+        id,
+      );
       model = detail.data?.session.model ?? '';
     } catch {
       msgs = [];
@@ -1140,6 +1173,22 @@ export default function Chat(): JSX.Element {
     return text ? (text.length > 40 ? `${text.slice(0, 40)}…` : text) : t('新对话');
   }, [activeId, messages, sessions, t]);
 
+  /** 导出会话为 Markdown（批 4）：角色名随 extra.character 保留在导出里。 */
+  const exportMarkdown = useCallback((): void => {
+    try {
+      const title = currentTitle.trim() || t('会话');
+      const md = sessionToMarkdown({
+        title,
+        model: configRef.current.model ?? '',
+        messages: messagesRef.current,
+      });
+      downloadMarkdown(title, md);
+      addToast(t('已导出会话 Markdown'));
+    } catch {
+      addToast(t('导出失败'), 'error');
+    }
+  }, [addToast, t, currentTitle]);
+
   const suggestions = useMemo(() => {
     const custom = loadSuggestionPrompts();
     if (custom.length) return custom;
@@ -1226,6 +1275,7 @@ export default function Chat(): JSX.Element {
           onSettings={() => setSettingsOpen(true)}
           onDebugger={() => setDebugOpen((open) => !open)}
           debuggerActive={debugOpen}
+          onExport={exportMarkdown}
         />
 
         {debugOpen ? (

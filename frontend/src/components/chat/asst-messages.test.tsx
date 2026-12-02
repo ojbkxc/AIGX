@@ -126,3 +126,35 @@ describe('AsstMessages — 附件与工具卡', () => {
     expect(screen.getByTestId('usage-summary').textContent).toContain('12');
   });
 });
+
+describe('AsstMessages — 群聊角色归属渲染（批 4）', () => {
+  it('message.character 存在时 who 行显示角色名与头像', () => {
+    renderMessages([{
+      role: 'assistant',
+      content: '还没睡吗',
+      toolState: 'done',
+      character: { id: 'a', name: '温言', avatar: '🌙' },
+    }]);
+    expect(screen.getByText('温言')).toBeTruthy();
+    // emoji 头像渲染在 chip 里
+    expect(screen.getByText('🌙')).toBeTruthy();
+    // 不再显示模型名
+    expect(screen.queryByText('gpt-4o-mini')).toBeNull();
+  });
+
+  it('无 character 时 who 行维持模型名', () => {
+    renderMessages([{ role: 'assistant', content: '普通回复', toolState: 'done' }]);
+    expect(screen.getByText('gpt-4o-mini')).toBeTruthy();
+    expect(screen.queryByText('🌙')).toBeNull();
+  });
+
+  it('character 缺名字时兜底「角色」，缺头像时不渲染头像', () => {
+    renderMessages([{
+      role: 'assistant',
+      content: 'x',
+      toolState: 'done',
+      character: { id: 'a', name: '', avatar: '' },
+    }]);
+    expect(screen.getByText('角色')).toBeTruthy();
+  });
+});

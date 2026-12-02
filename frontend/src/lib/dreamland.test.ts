@@ -12,6 +12,7 @@ import {
   fromCharacterCard,
   loadCharacters,
   loadSessionBinding,
+  matchSpeakingCharacter,
   normalizeCharacter,
   normalizeCharacterBook,
   normalizeLoreEntry,
@@ -556,6 +557,37 @@ describe('restartLinePlan', () => {
     expect(first.messages[0].content).toBe('主');
     expect(second.messages[0].content).toBe('线三');
     expect(second.binding.systemPrompt).toBe(first.binding.systemPrompt);
+  });
+});
+
+describe('matchSpeakingCharacter（群聊自动归属，批 4）', () => {
+  const roster = [
+    { id: 'a', name: '温言', avatar: '🌙' },
+    { id: 'b', name: '沈砚', avatar: '' },
+  ];
+
+  it('正文以「角色名：」开头命中（全角冒号）', () => {
+    expect(matchSpeakingCharacter('温言：还没睡吗', roster)?.name).toBe('温言');
+  });
+
+  it('正文以「角色名:」开头命中（半角冒号）', () => {
+    expect(matchSpeakingCharacter('沈砚: 别误会', roster)?.id).toBe('b');
+  });
+
+  it('正文以「【角色名】」开头命中（群聊 prompt 约定形态）', () => {
+    expect(matchSpeakingCharacter('【温言】（翻页声）还没睡吗', roster)?.name).toBe('温言');
+  });
+
+  it('未命中返回 null，不猜测（名字在中间/结尾不算）', () => {
+    expect(matchSpeakingCharacter('今天的节目由温言带来', roster)).toBeNull();
+    expect(matchSpeakingCharacter('跟温言说句话：', roster)).toBeNull(); // 名字在开头但后面不是冒号
+    expect(matchSpeakingCharacter('随便聊聊', roster)).toBeNull();
+    expect(matchSpeakingCharacter('', roster)).toBeNull();
+  });
+
+  it('空名册/空名字不命中', () => {
+    expect(matchSpeakingCharacter('温言：x', [])).toBeNull();
+    expect(matchSpeakingCharacter('x', [{ id: '', name: '', avatar: '' }])).toBeNull();
   });
 });
 

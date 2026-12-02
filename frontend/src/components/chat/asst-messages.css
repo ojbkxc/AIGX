@@ -97,6 +97,28 @@
   font-size: 11px;
 }
 .asst-flow .asst-msg-who b { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+/* 群聊角色归属：who 行的角色名 + 头像（emoji 或图片） */
+.asst-flow .asst-msg-who .asst-msg-char {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.asst-flow .asst-msg-who .asst-msg-char img,
+.asst-flow .asst-msg-who .asst-msg-char em {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  font-size: 12px;
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
 .asst-flow .asst-msg-flag { font-style: normal; font-size: 10.5px; }
 .asst-flow .asst-msg-flag.stop { color: var(--text-faint); }
 .asst-flow .asst-msg-flag.bad { color: var(--danger-color); }

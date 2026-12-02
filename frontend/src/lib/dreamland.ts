@@ -606,6 +606,28 @@ export function restartLinePlan(
   };
 }
 
+/**
+ * 群聊自动归属（批 4，尽力而为）：助手消息正文以「角色名：」或「【角色名】」
+ * 开头才命中，未命中返回 null 留空——**不猜测**。
+ *
+ * 【角色名】形态来自群聊 system prompt 的约定（「每次发言以【角色名】开头」），
+ * 「角色名：」形态是模型常见的自报家门写法；两种都认，其余一概不归。
+ */
+export function matchSpeakingCharacter(
+  content: string,
+  roster: Array<{ id: string; name: string; avatar: string }>,
+): { id: string; name: string; avatar: string } | null {
+  const text = content.trimStart();
+  if (!text) return null;
+  for (const entry of roster) {
+    const name = entry.name.trim();
+    if (!name) continue;
+    if (text.startsWith(`【${name}】`)) return entry;
+    if (text.startsWith(`${name}：`) || text.startsWith(`${name}:`)) return entry;
+  }
+  return null;
+}
+
 /* ─── SillyTavern character card v2 互转 ──────────────── */
 
 /** v2 卡片的 `data` 段（只声明我们读/写的字段）。 */

@@ -7425,5 +7425,7 @@
   "组队开聊": "Start group chat",
   "登场角色": "Cast",
   "群聊：{{names}}": "Group: {{names}}",
-  "重开一条线：新会话 + 选一条开场白": "Restart a line: new session + pick a greeting"
+  "重开一条线：新会话 + 选一条开场白": "Restart a line: new session + pick a greeting",
+  "导出会话为 Markdown": "Export session as Markdown",
+  "已导出会话 Markdown": "Session exported as Markdown"
 }
