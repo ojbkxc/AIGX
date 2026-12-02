@@ -31,6 +31,12 @@ pub struct InflightEntry {
     pub model: String,
     pub channel_id: Option<String>,
     pub channel_name: Option<String>,
+    /// 来源标记：区分数据面 / 用户聊天 / 管理调试。
+    ///
+    /// 值约定：`"data_plane"`（/v1/* 正式流量）、`"user_chat"`（普通用户聊天页
+    /// 走 chat_test 旁路）、`"admin_chat_test"`（管理员渠道调试）。
+    /// 管理面「在途请求」列表据此区分，避免普通用户聊天污染管理员的调试视图。
+    pub source: String,
     /// 开始时刻（unix 秒）
     pub started_at: i64,
     /// 已运行毫秒
@@ -81,6 +87,7 @@ struct Entry {
     model: String,
     channel_id: Option<String>,
     channel_name: Option<String>,
+    source: String,
     started_at: std::time::Instant,
     started_unix: i64,
     stream: bool,
@@ -102,12 +109,30 @@ impl InflightRegistry {
     /// 登记一条在途请求，返回 (id, guard)。
     ///
     /// guard 被 drop 时自动注销 —— 无论请求是正常完成、报错还是客户端断连。
+    ///
+    /// 数据面（/v1/*）沿用本签名，来源固定为 `"data_plane"`；需要区分来源的
+    /// 调用点（chat_test 旁路）用 [`begin_with_source`](Self::begin_with_source)。
     pub fn begin(
         self: &Arc<Self>,
         model: impl Into<String>,
         stream: bool,
         user_id: Option<String>,
         key_id: Option<String>,
+    ) -> (String, InflightGuard) {
+        self.begin_with_source(model, stream, user_id, key_id, "data_plane")
+    }
+
+    /// 同 [`begin`](Self::begin)，但显式指定来源标记（供管理面在途列表区分）。
+    ///
+    /// 数据面正式流量用 `"data_plane"`；普通用户聊天 `"user_chat"`；
+    /// 管理员渠道调试 `"admin_chat_test"`。
+    pub fn begin_with_source(
+        self: &Arc<Self>,
+        model: impl Into<String>,
+        stream: bool,
+        user_id: Option<String>,
+        key_id: Option<String>,
+        source: impl Into<String>,
     ) -> (String, InflightGuard) {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let id = format!("req-{}-{}", chrono::Utc::now().timestamp_millis(), n);
@@ -120,6 +145,7 @@ impl InflightRegistry {
                 model: model.into(),
                 channel_id: None,
                 channel_name: None,
+                source: source.into(),
                 started_at: std::time::Instant::now(),
                 started_unix: chrono::Utc::now().timestamp(),
                 stream,
@@ -155,6 +181,7 @@ impl InflightRegistry {
                         model: e.model.clone(),
                         channel_id: e.channel_id.clone(),
                         channel_name: e.channel_name.clone(),
+                        source: e.source.clone(),
                         started_at: e.started_unix,
                         elapsed_ms: e.started_at.elapsed().as_millis() as u64,
                         stream: e.stream,
@@ -331,6 +358,19 @@ mod tests {
         }
         // guard 离开作用域 → 自动注销
         assert!(reg.is_empty());
+    }
+
+    /// `begin`（旧签名）默认来源是数据面；`begin_with_source` 透传自定义来源。
+    #[test]
+    fn source_defaults_to_data_plane_and_can_be_overridden() {
+        let reg = Arc::new(InflightRegistry::new());
+        let (_id1, _g1) = reg.begin("m", true, None, None);
+        let (_id2, _g2) = reg.begin_with_source("m", true, None, None, "user_chat");
+        let list = reg.list();
+        assert_eq!(list.len(), 2);
+        // 按开始时间升序：第一条是 begin（data_plane），第二条是 user_chat
+        assert_eq!(list[0].source, "data_plane");
+        assert_eq!(list[1].source, "user_chat");
     }
 
     #[test]

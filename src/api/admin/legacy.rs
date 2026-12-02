@@ -3272,10 +3272,34 @@ pub struct ChannelChatTestRequest {
     /// 深度思考强度：off/low/medium/high（off/缺省 = 不发送）
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// 系统提示词。前端 `Chat.tsx` / `ChatDebugger` 早已发送该字段，但此前本结构
+    /// 无此键且无 `#[serde(flatten)]`，serde 静默丢弃 ⇒ 用户配的系统提示词永远
+    /// 到不了上游。此处显式收下，由 `chat_test_attempt_once` 按协议注入：
+    /// OpenAI/账号池拼到 messages 头，Anthropic 塞顶层 `system` 字段。
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 fn default_chat_protocol() -> String {
     "openai".to_string()
+}
+
+/// 在 messages 头部拼一条 system 消息（OpenAI / 账号池协议用）。
+///
+/// 系统提示词必须排在历史与当前轮之前。`system` 为 None / 空白时原样返回
+/// 一份克隆（调用方通常持有 `&[Value]`，统一返回 owned Vec 便于直接喂给
+/// payload 构造）。Anthropic 协议**不要**用它 —— 那边 system 是顶层字段。
+fn with_system_message(messages: &[Value], system: Option<&str>) -> Vec<Value> {
+    let sys = system.map(str::trim).filter(|s| !s.is_empty());
+    match sys {
+        Some(text) => {
+            let mut out = Vec::with_capacity(messages.len() + 1);
+            out.push(serde_json::json!({ "role": "system", "content": text }));
+            out.extend_from_slice(messages);
+            out
+        }
+        None => messages.to_vec(),
+    }
 }
 
 fn default_true() -> bool {
@@ -3726,6 +3750,22 @@ async fn chat_test_attempt_once(
     let protocol = body.protocol.to_lowercase();
     let is_anthropic = protocol == "anthropic";
 
+    // 系统提示词：OpenAI / 账号池两路拼到 messages 头；Anthropic 走顶层 `system`。
+    // 空/空白视为未设置（不注入空 system，避免部分上游把空 system 当异常）。
+    let system_prompt: Option<String> = body
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    // OpenAI/账号池用的 messages（含 system 头）；Anthropic 分支改用原始 messages
+    // + 顶层 system 字段，故此处只在非 Anthropic 时生效。
+    let messages_with_system: Vec<Value> = if is_anthropic {
+        messages.clone()
+    } else {
+        with_system_message(&messages, system_prompt.as_deref())
+    };
+
     let api_key = ch.decode_api_key();
 
     // 构造上游 URL
@@ -3745,7 +3785,7 @@ async fn chat_test_attempt_once(
     // 自动选路命中 Account 渠道 → 必 400」，普通用户一发就报错。改为真正服务账号
     // 渠道；账号池无可用账号时给出明确中文提示（区别于逐号探活的运维指引）。
     if ch.channel_type == ChannelType::Account {
-        let account_msgs: Vec<Value> = messages
+        let account_msgs: Vec<Value> = messages_with_system
             .iter()
             .map(|m| {
                 serde_json::json!({
@@ -3779,9 +3819,12 @@ async fn chat_test_attempt_once(
         )
         .with_rules(state.model_rules.clone())
         .with_plugin_disabled(state.provider_gates.clone());
-        // 记账用请求体快照（与既有透传路径口径一致：含 model + messages）
-        let payload_for_log =
-            serde_json::json!({ "model": ctx.upstream.clone(), "messages": messages });
+        // 记账用请求体快照（与既有透传路径口径一致：含 model + messages；
+        // 带上 system 头以反映真实发往上游的消息序列）
+        let payload_for_log = serde_json::json!({
+            "model": ctx.upstream.clone(),
+            "messages": messages_with_system,
+        });
         let account_url = format!("account://{}", ch.id);
         if stream {
             let s = match bridge.chat_stream(&chat_req, &bridge_ctx).await {
@@ -3874,7 +3917,7 @@ async fn chat_test_attempt_once(
         let url = ch.quirks.append_suffix(&format!("{base}/chat/completions"));
         let mut payload = build_openai_chat_test_payload(
             &ctx.upstream,
-            messages.clone(),
+            messages_with_system.clone(),
             stream,
             body.temperature,
             body.top_p,
@@ -4025,6 +4068,11 @@ async fn chat_test_attempt_once(
         "max_tokens": body.max_tokens.unwrap_or(1024),
         "messages": messages,
     });
+    // Anthropic 的系统提示词是**顶层 `system` 字段**（不是 messages 里的 role=system，
+    // 那会被上游拒绝）。空/空白已在上面归一为 None，此处只在 Some 时写入。
+    if let Some(system) = &system_prompt {
+        payload["system"] = serde_json::json!(system);
+    }
     if let Some(v) = body.temperature {
         payload["temperature"] = serde_json::json!(v);
     }
@@ -4614,6 +4662,25 @@ fn account_chat_test_stream(
     // AI 运维的调试面因此能看到「试过哪些渠道、各自什么错」。
     trace: ChatTestTrace,
 ) -> impl Stream<Item = Result<bytes::Bytes, std::convert::Infallible>> {
+    // P1：登记在途请求 —— 在参数被 move 进 `AccountStreamGuard` 之前先登记。
+    // 来源标记区分普通用户聊天（user_chat）与管理员渠道调试（admin_chat_test）。
+    // guard 随流存活（移进 GuardedStream），流结束/断连即注销。
+    let source = if user.is_admin() {
+        "admin_chat_test"
+    } else {
+        "user_chat"
+    };
+    let (_inflight_id, inflight_guard) =
+        state
+            .inflight
+            .begin_with_source(model.clone(), true, Some(user.id.clone()), None, source);
+    inflight_guard.set_channel(
+        &state.inflight,
+        Some(channel_id.clone()),
+        Some(channel_name.clone()),
+    );
+    let cancel_signal = inflight_guard.cancel_signal();
+
     // 输出文本累积（估算 completion tokens；含 reasoning）
     let acc = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
     let acc_for_map = acc.clone();
@@ -4793,9 +4860,9 @@ fn account_chat_test_stream(
     crate::api::openai::GuardedStream {
         inner: Box::pin(mapped.chain(done)),
         _guard: guard,
-        // 渠道调试流不登记在途请求
-        cancel: None,
-        _inflight: None,
+        // 管理员「终止在途请求」时立刻收尾下游流
+        cancel: Some(cancel_signal),
+        _inflight: Some(inflight_guard),
         // 管理面渠道测试不占用网关 Key 用量额度
         _usage_lease: None,
     }
@@ -4993,6 +5060,25 @@ fn chat_test_logged_stream<S, E>(
 where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
 {
+    // P1：登记在途请求 —— 在参数被 move 进 `ChatTestLogGuard` 之前先登记。
+    // 来源标记区分普通用户聊天（user_chat）与管理员渠道调试（admin_chat_test）。
+    // guard 随流存活（移进 GuardedStream），流结束/断连即注销。
+    let source = if user.is_admin() {
+        "admin_chat_test"
+    } else {
+        "user_chat"
+    };
+    let (_inflight_id, inflight_guard) =
+        state
+            .inflight
+            .begin_with_source(model.clone(), true, Some(user.id.clone()), None, source);
+    inflight_guard.set_channel(
+        &state.inflight,
+        Some(channel_id.clone()),
+        Some(channel_name.clone()),
+    );
+    let cancel_signal = inflight_guard.cancel_signal();
+
     // SSE 行缓冲：跨 chunk 拼接完整的 data: {...} 帧
     let buf = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
     // 输出文本累积（估算 completion tokens 用）
@@ -5130,9 +5216,9 @@ where
     crate::api::openai::GuardedStream {
         inner: Box::pin(mapped),
         _guard: guard,
-        // 渠道调试/Playground 流未登记在途请求
-        cancel: None,
-        _inflight: None,
+        // 管理员「终止在途请求」时立刻收尾下游流
+        cancel: Some(cancel_signal),
+        _inflight: Some(inflight_guard),
         // 管理面渠道测试/Playground 不占用网关 Key 用量额度
         _usage_lease: None,
     }
