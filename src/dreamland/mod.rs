@@ -492,7 +492,7 @@ mod tests {
         // depth_prompt 缺 role → "system"；缺 prompt/depth 也兜底
         let card: DreamCharacterCard = serde_json::from_value(json!({
             "id": "c1",
-            "depth_prompt": {}
+            "depthPrompt": {}
         }))
         .unwrap();
         let dp = card.depth_prompt.expect("应解析出 depth_prompt");
