@@ -875,7 +875,8 @@ export interface ComposeOptions {
  * 之前），`after_char` 段在收口句之前，收口句永远最后。
  *
  * 传入 `opts.macros` 时对每个段正文跑 `applyMacros`（{{user}}/{{char}}）；
- * 传入 `opts.persona`（description 非空）时在「场景」段之后追加【用户人设】段。
+ * 传入 `opts.persona`（四段任一非空，或仅旧 description）时在「场景」段之后
+ * 追加【用户人设】段；四段全空则不追加。
  *
  * **不传 `macros`/`persona`（且 lore 为空）时输出与旧基线逐字节一致**——这是
  * R2 硬约束，调用方据此判断是否需要注入。
