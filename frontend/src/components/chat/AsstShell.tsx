@@ -12,12 +12,13 @@
  *   · 顶栏的「调试」入口（ChatDebugger 的入口，A2A 无此概念）。
  * 这些都以附加元素的形式挂在 A2A 的位置上，不改变 A2A 的分区顺序。
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChatChevronIcon,
   ChatLayersIcon,
   ChatPlusIcon,
+  ChatSearchIcon,
   ChatSlidersIcon,
 } from '../../pages/chat-icons';
 
@@ -62,6 +63,32 @@ function timeLabel(updatedAt: number): string {
   return date.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
 }
 
+/** 会话所属时间段（demo 的「今天/昨天/7 天内/30 天内/更早」分组）。
+ *  返回分组 key；渲染时再翻译成标题。时间戳按秒或毫秒自适应。 */
+type TimeBucket = 'today' | 'yesterday' | 'week' | 'month' | 'older';
+function timeBucket(updatedAt: number, now: number): TimeBucket {
+  const ms = updatedAt > 1e12 ? updatedAt : updatedAt * 1000;
+  if (!ms || Number.isNaN(ms)) return 'older';
+  const dayMs = 86400_000;
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayStart = startOfToday.getTime();
+  if (ms >= todayStart) return 'today';
+  if (ms >= todayStart - dayMs) return 'yesterday';
+  if (ms >= todayStart - 6 * dayMs) return 'week';
+  if (ms >= todayStart - 29 * dayMs) return 'month';
+  return 'older';
+}
+
+const BUCKET_ORDER: TimeBucket[] = ['today', 'yesterday', 'week', 'month', 'older'];
+const BUCKET_LABEL: Record<TimeBucket, string> = {
+  today: '今天',
+  yesterday: '昨天',
+  week: '7 天内',
+  month: '30 天内',
+  older: '更早',
+};
+
 export function AsstSidebar({
   sessions,
   activeId,
@@ -79,11 +106,106 @@ export function AsstSidebar({
   /** 行内重命名态（AIGX 独有：A2A 只能删，不能改名） */
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  /** 会话搜索（demo 的侧栏搜索框；按标题/模型子串过滤） */
+  const [keyword, setKeyword] = useState('');
 
   const commitRename = (id: string): void => {
     const next = renameDraft.trim();
     setRenameId(null);
     if (next) onRename(id, next);
+  };
+
+  /** 过滤 + 按时间段分组（今天/昨天/7 天内/30 天内/更早），组内保持原顺序 */
+  const groups = useMemo(() => {
+    const key = keyword.trim().toLowerCase();
+    const filtered = key
+      ? sessions.filter((item) => (
+        (item.title || '').toLowerCase().includes(key)
+        || (item.model || '').toLowerCase().includes(key)
+      ))
+      : sessions;
+    const now = Date.now();
+    const buckets = new Map<TimeBucket, AsstSessionItem[]>();
+    for (const item of filtered) {
+      const bucket = timeBucket(item.updated_at, now);
+      const list = buckets.get(bucket);
+      if (list) list.push(item);
+      else buckets.set(bucket, [item]);
+    }
+    return BUCKET_ORDER
+      .map((bucket) => ({ bucket, items: buckets.get(bucket) ?? [] }))
+      .filter((group) => group.items.length > 0);
+  }, [sessions, keyword]);
+
+  const renderItem = (item: AsstSessionItem): JSX.Element => {
+    const active = item.id === activeId;
+    return (
+      <div className={`asst-side-item${active ? ' active' : ''}`} key={item.id}>
+        {renameId === item.id ? (
+          <input
+            className="asst-side-rename"
+            autoFocus
+            value={renameDraft}
+            onChange={(event) => setRenameDraft(event.target.value)}
+            onBlur={() => commitRename(item.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
+              if (event.key === 'Escape') { event.preventDefault(); setRenameId(null); }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="asst-side-open"
+            onClick={() => onOpen(item.id)}
+            title={item.title || t('未命名对话')}
+          >
+            <span className="asst-side-title">
+              {item.title || t('未命名对话')}
+              {item.title_source === 'user' && <span className="asst-side-tag">{t('手工')}</span>}
+              {item.title_source === 'auto' && <span className="asst-side-tag">{t('自动')}</span>}
+              {item.parent_session_id && <span className="asst-side-tag fork">{t('分叉')}</span>}
+            </span>
+            <span className="asst-side-time">
+              {timeLabel(item.updated_at)}
+              {item.model ? ` · ${item.model}` : ''}
+            </span>
+          </button>
+        )}
+        <span className="asst-side-acts">
+          <button
+            type="button"
+            className="asst-side-act"
+            title={t('重命名')}
+            aria-label={t('重命名')}
+            disabled={disabled}
+            onClick={() => { setRenameDraft(item.title || ''); setRenameId(item.id); }}
+          >
+            ✎
+          </button>
+          <button
+            type="button"
+            className="asst-side-act"
+            title={t('分叉此会话')}
+            aria-label={t('分叉此会话')}
+            disabled={disabled}
+            onClick={() => onFork(item.id)}
+          >
+            <ChatLayersIcon size={11} />
+          </button>
+          <button
+            type="button"
+            className="asst-side-act del"
+            title={t('删除这条对话')}
+            aria-label={t('删除这条对话')}
+            disabled={disabled}
+            onClick={() => onRemove(item.id)}
+          >
+            ✕
+          </button>
+        </span>
+      </div>
+    );
   };
 
   return (
@@ -95,80 +217,31 @@ export function AsstSidebar({
           <ChatPlusIcon size={14} />
           {t('新对话')}
         </button>
+        {sessions.length > 0 && (
+          <label className="asst-side-search">
+            <ChatSearchIcon size={12} />
+            <input
+              type="search"
+              value={keyword}
+              placeholder={t('搜索对话…')}
+              aria-label={t('搜索对话')}
+              onChange={(event) => setKeyword(event.currentTarget.value)}
+            />
+          </label>
+        )}
       </div>
 
       <div className="asst-side-list">
         {sessions.length === 0 && <div className="asst-side-empty">{t('还没有历史对话')}</div>}
-        {sessions.map((item) => {
-          const active = item.id === activeId;
-          return (
-            <div className={`asst-side-item${active ? ' active' : ''}`} key={item.id}>
-              {renameId === item.id ? (
-                <input
-                  className="asst-side-rename"
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(event) => setRenameDraft(event.target.value)}
-                  onBlur={() => commitRename(item.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
-                    if (event.key === 'Escape') { event.preventDefault(); setRenameId(null); }
-                  }}
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="asst-side-open"
-                  onClick={() => onOpen(item.id)}
-                  title={item.title || t('未命名对话')}
-                >
-                  <span className="asst-side-title">
-                    {item.title || t('未命名对话')}
-                    {item.title_source === 'user' && <span className="asst-side-tag">{t('手工')}</span>}
-                    {item.title_source === 'auto' && <span className="asst-side-tag">{t('自动')}</span>}
-                    {item.parent_session_id && <span className="asst-side-tag fork">{t('分叉')}</span>}
-                  </span>
-                  <span className="asst-side-time">
-                    {timeLabel(item.updated_at)}
-                    {item.model ? ` · ${item.model}` : ''}
-                  </span>
-                </button>
-              )}
-              <span className="asst-side-acts">
-                <button
-                  type="button"
-                  className="asst-side-act"
-                  title={t('重命名')}
-                  aria-label={t('重命名')}
-                  disabled={disabled}
-                  onClick={() => { setRenameDraft(item.title || ''); setRenameId(item.id); }}
-                >
-                  ✎
-                </button>
-                <button
-                  type="button"
-                  className="asst-side-act"
-                  title={t('分叉此会话')}
-                  aria-label={t('分叉此会话')}
-                  disabled={disabled}
-                  onClick={() => onFork(item.id)}
-                >
-                  <ChatLayersIcon size={11} />
-                </button>
-                <button
-                  type="button"
-                  className="asst-side-act del"
-                  title={t('删除这条对话')}
-                  aria-label={t('删除这条对话')}
-                  disabled={disabled}
-                  onClick={() => onRemove(item.id)}
-                >
-                  ✕
-                </button>
-              </span>
-            </div>
-          );
-        })}
+        {sessions.length > 0 && groups.length === 0 && (
+          <div className="asst-side-empty">{t('没有匹配的对话')}</div>
+        )}
+        {groups.map((group) => (
+          <div className="asst-side-sect" key={group.bucket}>
+            <div className="asst-side-sect-head">{t(BUCKET_LABEL[group.bucket])}</div>
+            {group.items.map(renderItem)}
+          </div>
+        ))}
       </div>
 
       <div className="asst-side-foot">

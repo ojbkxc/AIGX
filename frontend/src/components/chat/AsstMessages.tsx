@@ -1,32 +1,33 @@
 /**
- * /chat 的消息流渲染（对齐 A2A v3.5.1 `islands/assistant-messages.tsx`）。
+ * /chat 的消息流渲染（线 A 改版，对齐 DeepSeek demo 的「不对称」视觉语言）。
  *
- * ── 两条视觉口径（与 A2A 完全一致）──────────────────────────
- *   · 用户消息 = 右侧浅底气泡，最大宽度 80%；
- *   · 助手消息 = **不套气泡**，占满 840px 内容列（正文里要放工具卡与代码块，
- *     气泡会把它们压窄），左侧一枚主色头像 + `模型名 / 时间` 细行。
+ * ── 两条视觉口径（对齐 DEMO-SPEC §3.1/§3.2）──────────────────
+ *   · 用户消息 = 右侧浅底气泡（圆角 22、无头像、保留用户换行）；
+ *   · 助手消息 = **不套气泡**，占满内容列、无头像、无底色，正文 16px/28
+ *     纯 markdown。
  *
- * ── 与 A2A 的差别（AIGX 独有，全部保留）────────────────────
- *   · 工具卡：AIGX 用既有的 `ToolCallCard`（#63 分片聚合、参数/结果分块复制、
- *     用量收尾、估算角标）—— A2A 的工具卡是它自己的 `asst-tool` 三态卡；
- *   · 深度思考：`reasoning` 走 `MessageViewer` 的折叠块（A2A 只把正文送
- *     Markdown，没有 reasoning 概念）；
- *   · 停止/失败态：`toolState` 的 interrupted / error 决定气泡尾部标记。
+ * ── 性能（PLAN §4 硬伤①）──────────────────────────────────
+ *   抽出 `MessageRow` 并 `memo`，key 用 `message.id ?? index`。流式期间
+ *   `patchLast` 只替换最后一条消息对象，非最后一条的 `message` 引用不变 ⇒
+ *   memo 命中、不重渲染。props 里只传稳定量（isCopied 布尔、稳定回调）。
+ *
+ * ── 保留的 AIGX 独有能力 ───────────────────────────────────
+ *   · 工具卡（ToolCallCard，三态/参数结果复制/用量含估算角标）；
+ *   · token 用量展示（无工具卡时用空 calls 的 ToolCallCard 兜底）；
+ *   · 复制 / 编辑重发 / 重新生成 / 分叉 / 删除；
+ *   · 错误态尾部内联 notice + 重试（缺口 23，复用 onRegenerate）。
  */
+import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Check, Pencil, Trash2, RefreshCw, GitFork } from 'lucide-react';
+import { Copy, Check, Pencil, Trash2, RefreshCw, GitFork, AlertTriangle } from 'lucide-react';
 import MessageViewer from '../MessageViewer';
 import ToolCallCard from './ToolCallCard';
-import { ChatAvatar, ChatFileIcon } from '../../pages/chat-icons';
+import { ChatFileIcon } from '../../pages/chat-icons';
 import { messageActions } from './asst-message-ops';
 import type { DebugMessage } from './types';
+import './asst-messages.css';
 
-/** 字节数 → 人性化尺寸。
- *
- *  刻意**不从 `asst-attach.ts` 取**：那个模块是另一位成员在同一目录里建的附件
- *  限额层，本文件只需要一个纯展示函数；跨文件借一个格式化函数会让两块工作互相
- *  卡住（对方改签名即红），所以这里自带一份最小实现（1 位小数，与 A2A 的
- *  `formatFileSize` 同口径）。 */
+/** 字节数 → 人性化尺寸（1 位小数，与 A2A `formatFileSize` 同口径）。 */
 function formatSize(bytes: number): string {
   const value = Math.max(0, Math.round(Number(bytes) || 0));
   if (value < 1024) return `${value} B`;
@@ -36,11 +37,11 @@ function formatSize(bytes: number): string {
 
 export interface AsstMessagesProps {
   messages: DebugMessage[];
-  /** 会话当前模型（顶栏/胶囊同源） */
+  /** 会话当前模型（助手 who 行） */
   model: string;
   /** 生成中：禁止编辑/删除/重试 */
   busy: boolean;
-  /** 正在被复制的那条（index）*/
+  /** 正在被复制的那条（index） */
   copiedIndex: number | null;
   onCopy: (index: number) => void;
   onBeginEdit: (index: number) => void;
@@ -60,6 +61,179 @@ function timeLabel(timestamp?: number): string {
   }
 }
 
+/** reasoning 折叠态：由消息级 toolState 推导，无需 Chat.tsx 额外传参 */
+function reasoningStatusOf(message: DebugMessage): 'streaming' | 'done' | 'stopped' {
+  if (message.toolState === 'streaming') return 'streaming';
+  if (message.toolState === 'interrupted') return 'stopped';
+  return 'done';
+}
+
+interface MessageRowProps {
+  message: DebugMessage;
+  index: number;
+  isLast: boolean;
+  model: string;
+  busy: boolean;
+  isCopied: boolean;
+  onCopy: (index: number) => void;
+  onBeginEdit: (index: number) => void;
+  onDelete: (index: number) => void;
+  onRegenerate: (index: number) => void;
+  onFork: (index: number) => void;
+}
+
+function MessageRowImpl({
+  message,
+  index,
+  isLast,
+  model,
+  busy,
+  isCopied,
+  onCopy,
+  onBeginEdit,
+  onDelete,
+  onRegenerate,
+  onFork,
+}: MessageRowProps): JSX.Element {
+  const { t } = useTranslation();
+  const isUser = message.role === 'user';
+  const toolState = message.toolState === 'interrupted'
+    ? 'interrupted'
+    : message.toolState === 'error'
+      ? 'error'
+      : message.toolState === 'streaming'
+        ? 'streaming'
+        : 'done';
+
+  if (isUser) {
+    // 判据统一走 `asst-message-ops.ts`：忙碌时编辑/删除不渲染、空消息不给复制。
+    const actions = messageActions({ role: 'user', content: message.content, isLast, busy });
+    return (
+      <div className={`asst-msg user${isLast ? ' asst-msg-last' : ''}`}>
+        <div className="asst-msg-usercol">
+          <div className="asst-bubble">
+            {message.attachments?.length ? (
+              <div className="asst-msg-atts">
+                {message.attachments.map((attachment, i) => (
+                  <div className="asst-msg-att" key={i}>
+                    {attachment.kind === 'image' && (
+                      <img className="asst-msg-shot" src={attachment.url} alt={t('图片 {{n}}', { n: i + 1 })} loading="lazy" />
+                    )}
+                    {attachment.kind === 'video' && <video className="asst-msg-shot" src={attachment.url} controls muted />}
+                    {attachment.kind === 'audio' && <audio src={attachment.url} controls />}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {message.files?.length ? <AsstFileChips files={message.files} /> : null}
+            {message.content ? <p>{message.content}</p> : null}
+          </div>
+          <div className="asst-msg-acts">
+            {actions.copy && (
+              <button type="button" className="asst-msg-act" title={t('复制')} aria-label={t('复制')} onClick={() => onCopy(index)}>
+                {isCopied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+            )}
+            {actions.edit && (
+              <button type="button" className="asst-msg-act" title={t('编辑并重发')} aria-label={t('编辑并重发')} onClick={() => onBeginEdit(index)}>
+                <Pencil size={12} />
+              </button>
+            )}
+            {actions.remove && (
+              <button type="button" className="asst-msg-act" title={t('删除这条')} aria-label={t('删除这条')} onClick={() => onDelete(index)}>
+                <Trash2 size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const actions = messageActions({
+    role: 'assistant',
+    content: message.content,
+    streaming: message.toolState === 'streaming',
+    isLast,
+    busy,
+    hasToolCalls: Boolean(message.toolCalls?.length),
+  });
+  const streamingLast = isLast && message.toolState === 'streaming';
+  const showErrorNotice = message.toolState === 'error' && !message.toolCalls?.length;
+
+  return (
+    <div className={`asst-msg bot${isLast ? ' asst-msg-last' : ''}`}>
+      <div className="asst-msg-body">
+        <div className="asst-msg-who">
+          <b>{model || t('助手')}</b>
+          <span>{timeLabel(message.createdAt ?? Date.now())}</span>
+          {/* 中止标记只出现一处：有工具卡时由卡片「停止」徽标承担 */}
+          {message.toolState === 'interrupted' && !message.toolCalls?.length && (
+            <em className="asst-msg-flag stop" data-testid="msg-stopped">{t('已停止生成')}</em>
+          )}
+        </div>
+
+        {message.content
+          ? <MessageViewer content={message.content} reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} />
+          : message.toolState === 'streaming'
+            ? <span className="asst-caret" />
+            : message.reasoning
+              ? <MessageViewer content="" reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} />
+              : null}
+
+        {/* AIGX 独有：工具调用卡 */}
+        {message.toolCalls?.length ? (
+          <ToolCallCard calls={message.toolCalls} state={toolState} usage={message.usage} />
+        ) : message.usage ? (
+          <ToolCallCard calls={[]} state={toolState} usage={message.usage} />
+        ) : null}
+
+        {/* 错误态内联 notice + 重试（缺口 23）：错误正文已在 content（⚠️ 前缀），
+            这里只补一个「重试」入口，不重复错误文案。有工具卡时由卡片失败态承担。 */}
+        {showErrorNotice && !streamingLast ? (
+          <div className="asst-msg-notice" data-testid="msg-error">
+            <AlertTriangle size={13} />
+            <span>{t('生成失败')}</span>
+            {actions.regenerate && (
+              <button type="button" className="asst-msg-retry" onClick={() => onRegenerate(index)}>
+                <RefreshCw size={12} />{t('重试')}
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        {streamingLast ? null : (
+          <div className="asst-msg-acts">
+            {actions.copy && (
+              <button type="button" className="asst-msg-act" title={t('复制')} aria-label={t('复制')} onClick={() => onCopy(index)}>
+                {isCopied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+            )}
+            {actions.regenerate && (
+              <button type="button" className="asst-msg-act" title={t('重新生成')} aria-label={t('重新生成')} onClick={() => onRegenerate(index)}>
+                <RefreshCw size={12} />
+              </button>
+            )}
+            {actions.fork && (
+              <button type="button" className="asst-msg-act" title={t('从此条分叉')} aria-label={t('从此条分叉')} onClick={() => onFork(index)}>
+                <GitFork size={12} />
+              </button>
+            )}
+            {actions.remove && (
+              <button type="button" className="asst-msg-act" title={t('删除这条')} aria-label={t('删除这条')} onClick={() => onDelete(index)}>
+                <Trash2 size={12} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** memo：流式期间只有最后一条在变，历史行 message 引用不变 ⇒ 不重渲染 */
+const MessageRow = memo(MessageRowImpl);
+
 export default function AsstMessages({
   messages,
   model,
@@ -71,210 +245,42 @@ export default function AsstMessages({
   onRegenerate,
   onFork,
 }: AsstMessagesProps): JSX.Element {
-  const { t } = useTranslation();
-
+  const lastIndex = messages.length - 1;
   return (
     <>
-      {messages.map((message, index) => {
-        const isUser = message.role === 'user';
-        const isLast = index === messages.length - 1;
-        const toolState = message.toolState === 'interrupted'
-          ? 'interrupted'
-          : message.toolState === 'error'
-            ? 'error'
-            : message.toolState === 'streaming'
-              ? 'streaming'
-              : 'done';
-
-        if (isUser) {
-          /**
-           * 判据统一走 `asst-message-ops.ts`（对齐 A2A）：忙碌时编辑/删除都不执行、
-           * 空消息不给复制。此前这里是三个裸 `disabled={busy}` + 无条件复制按钮，
-           * 空消息（编辑后未填）也能点复制，复制出来是空串。
-           */
-          const actions = messageActions({
-            role: 'user',
-            content: message.content,
-            isLast,
-            busy,
-          });
-          return (
-            <div className="asst-msg user" key={index}>
-              <div className="asst-msg-usercol">
-                <div className="asst-bubble">
-                  {message.attachments?.length ? (
-                    <div className="asst-msg-atts">
-                      {message.attachments.map((attachment, i) => (
-                        <div className="asst-msg-att" key={i}>
-                          {attachment.kind === 'image' && (
-                            <img className="asst-msg-shot" src={attachment.url} alt={t('图片 {{n}}', { n: i + 1 })} loading="lazy" />
-                          )}
-                          {attachment.kind === 'video' && <video className="asst-msg-shot" src={attachment.url} controls muted />}
-                          {attachment.kind === 'audio' && <audio src={attachment.url} controls />}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {/* 文本附件（JSON / .info）：与图片同泡，形态同 A2A 的 asst-msg-files */}
-                  {message.files?.length ? <AsstFileChips files={message.files} /> : null}
-                  {message.content ? <p>{message.content}</p> : null}
-                </div>
-                <div className="asst-msg-acts">
-                  {actions.copy && (
-                    <button
-                      type="button"
-                      className="asst-msg-act"
-                      title={t('复制')}
-                      aria-label={t('复制')}
-                      onClick={() => onCopy(index)}
-                    >
-                      {copiedIndex === index ? <Check size={12} /> : <Copy size={12} />}
-                    </button>
-                  )}
-                  {actions.edit && (
-                    <button
-                      type="button"
-                      className="asst-msg-act"
-                      title={t('编辑并重发')}
-                      aria-label={t('编辑并重发')}
-                      onClick={() => onBeginEdit(index)}
-                    >
-                      <Pencil size={12} />
-                    </button>
-                  )}
-                  {actions.remove && (
-                    <button
-                      type="button"
-                      className="asst-msg-act"
-                      title={t('删除这条')}
-                      aria-label={t('删除这条')}
-                      onClick={() => onDelete(index)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        }
-
-        return (
-          <div className="asst-msg bot" key={index}>
-            <ChatAvatar className="asst-avatar" />
-            <div className="asst-msg-body">
-              <div className="asst-msg-who">
-                <b>{model || t('助手')}</b>
-                <span>{timeLabel(Date.now())}</span>
-                {/* #37：中止标记只出现**一处**。有工具卡片时由卡片的「停止」徽标
-                    承担（ToolCallCard 的 interrupted 态），气泡里不再叠一份文字；
-                    没有工具卡片的纯文本回复才在 who 行标「已停止生成」。 */}
-                {message.toolState === 'interrupted' && !message.toolCalls?.length && (
-                  <em className="asst-msg-flag stop" data-testid="msg-stopped">{t('已停止生成')}</em>
-                )}
-                {message.toolState === 'error' && (
-                  <em className="asst-msg-flag bad" data-testid="msg-error">{t('上游报错')}</em>
-                )}
-              </div>
-
-              {message.content
-                ? <MessageViewer content={message.content} reasoning={message.reasoning} />
-                : message.toolState === 'streaming'
-                  ? <span className="asst-caret" />
-                  : message.reasoning
-                    ? <MessageViewer content="" reasoning={message.reasoning} />
-                    : null}
-              {/* AIGX 独有：工具调用卡（#63）。嵌在助手消息里，与 A2A 的
-                  「工具卡在助手消息内」同一层级。 */}
-              {message.toolCalls?.length ? (
-                <ToolCallCard calls={message.toolCalls} state={toolState} usage={message.usage} />
-              ) : message.usage ? (
-                <ToolCallCard calls={[]} state={toolState} usage={message.usage} />
-              ) : null}
-
-              {/* 操作条：判据走 `messageActions`（忙碌一律不执行、空消息不给复制、
-                  重生成只对「最后一条有正文的助手消息」）。流式中的最后一条整条隐藏：
-                  正在生成，按钮全是无意义的；停止/失败态保留 —— 用户要能复制已收到
-                  的内容、重试或分叉。 */}
-              {(() => {
-                const actions = messageActions({
-                  role: 'assistant',
-                  content: message.content,
-                  streaming: message.toolState === 'streaming',
-                  isLast,
-                  busy,
-                  hasToolCalls: Boolean(message.toolCalls?.length),
-                });
-                if (isLast && message.toolState === 'streaming') return null;
-                return (
-                  <div className="asst-msg-acts">
-                    {actions.copy && (
-                      <button
-                        type="button"
-                        className="asst-msg-act"
-                        title={t('复制')}
-                        aria-label={t('复制')}
-                        onClick={() => onCopy(index)}
-                      >
-                        {copiedIndex === index ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                    )}
-                    {actions.regenerate && (
-                      <button
-                        type="button"
-                        className="asst-msg-act"
-                        title={t('重新生成')}
-                        aria-label={t('重新生成')}
-                        onClick={() => onRegenerate(index)}
-                      >
-                        <RefreshCw size={12} />
-                      </button>
-                    )}
-                    {actions.fork && (
-                      <button
-                        type="button"
-                        className="asst-msg-act"
-                        title={t('从此条分叉')}
-                        aria-label={t('从此条分叉')}
-                        onClick={() => onFork(index)}
-                      >
-                        <GitFork size={12} />
-                      </button>
-                    )}
-                    {actions.remove && (
-                      <button
-                        type="button"
-                        className="asst-msg-act"
-                        title={t('删除这条')}
-                        aria-label={t('删除这条')}
-                        onClick={() => onDelete(index)}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        );
-      })}
+      {messages.map((message, index) => (
+        <MessageRow
+          // 稳定 key：id 优先，旧会话/未接线路径回退下标
+          key={message.id ?? index}
+          message={message}
+          index={index}
+          isLast={index === lastIndex}
+          model={model}
+          busy={busy}
+          isCopied={copiedIndex === index}
+          onCopy={onCopy}
+          onBeginEdit={onBeginEdit}
+          onDelete={onDelete}
+          onRegenerate={onRegenerate}
+          onFork={onFork}
+        />
+      ))}
     </>
   );
 }
 
-/** 用户消息里附件之外的文件条（JSON / .info 文本附件）——AIGX 的 composer 支持，
- *  这里给历史回放留同一形态（A2A 的 asst-msg-files）。传 onRemove 时渲染移除键。 */
+/** 用户消息里附件之外的文件条（JSON / .info 文本附件）。composer 也用此组件。 */
 export function AsstFileChips({ files, onRemove }: {
   files: Array<{ name: string; size: number }>;
   onRemove?: (index: number) => void;
 }): JSX.Element | null {
   const { t } = useTranslation();
+  const names = useMemo(() => files.map((f, i) => `${f.name}-${i}`), [files]);
   if (!files.length) return null;
   return (
     <div className="asst-msg-files">
       {files.map((file, index) => (
-        <span className="asst-msg-file" key={`${file.name}-${index}`} title={file.name}>
+        <span className="asst-msg-file" key={names[index]} title={file.name}>
           <ChatFileIcon size={13} />
           <span className="asst-msg-file-name">{file.name}</span>
           <span className="asst-msg-file-size">{formatSize(file.size)}</span>

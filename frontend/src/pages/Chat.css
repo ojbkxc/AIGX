@@ -502,7 +502,9 @@
 
 /* ─── 左栏：历史会话 ───
    宽屏常驻（固定宽度、自己滚），窄屏（≤900px）整体隐藏，由顶栏 ☰ 打开
-   MobileDrawer 里的同一组件。 */
+   MobileDrawer 里的同一组件。
+   lead 拍板（PLAN §10）：保留 AIGX 208px，不对齐 demo 261px，只调视觉
+   （配色/间距/选中态/hover），切页宽度不跳动是硬要求。 */
 .asst-side {
   flex: none;
   width: 208px;
@@ -510,11 +512,36 @@
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border-color);
-  padding-right: 14px;
+  padding: 6px 12px 0;
   margin-right: 16px;
+  background: var(--chat-sidebar-bg);
 }
 
-.asst-side-head { flex: none; padding-bottom: 8px; }
+.asst-side-head { flex: none; padding-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+
+/* 会话搜索（demo 的侧栏搜索；仅在有会话时出现） */
+.asst-side-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--chat-composer-bg);
+  color: var(--text-faint);
+}
+.asst-side-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  outline: none;
+}
+.asst-side-search input::placeholder { color: var(--text-faint); }
 
 .asst-new {
   display: flex;
@@ -541,8 +568,24 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 4px;
   overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--chat-scroll-thumb) transparent;
+}
+
+/* 时间段分组（今天/昨天/7 天内/30 天内/更早）：标题粘在滚动区顶部 */
+.asst-side-sect { display: flex; flex-direction: column; gap: 1px; }
+.asst-side-sect-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 4px 3px;
+  background: var(--chat-sidebar-bg);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .asst-side-empty {
@@ -562,8 +605,8 @@
   color: var(--text-muted);
   font-size: 12.5px;
 }
-.asst-side-item:hover { background: var(--hover-bg); }
-.asst-side-item.active { background: var(--hover-bg); color: var(--text-main); font-weight: 600; }
+.asst-side-item:hover { background: var(--chat-side-item-hover); }
+.asst-side-item.active { background: var(--chat-side-item-active); color: var(--text-main); font-weight: 600; }
 
 .asst-side-open {
   flex: 1 1 auto;
@@ -768,14 +811,24 @@
 .asst-settings-btn svg { color: var(--text-faint); }
 
 /* ─── 消息区 ─── */
+/* 外层定位容器：让「回到底部」按钮相对消息区（而非整页）定位 */
+.asst-scroll-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .asst-scroll {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-anchor: none;
   padding: 14px 2px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--chat-scroll-thumb) transparent;
 }
-/* 消息列：限宽居中（840px ≈ 一行 60~70 字） */
+/* 消息列：限宽居中（840px ≈ 一行 60~70 字）；≤1023px 收窄到 712px（demo 双档） */
 .asst-flow {
   width: 100%;
   max-width: 840px;
@@ -784,6 +837,30 @@
   flex-direction: column;
   gap: 18px;
 }
+@media (max-width: 1023px) {
+  .asst-flow { max-width: 712px; }
+}
+
+/* 回到底部悬浮按钮：绝对定位在消息区右下角 */
+.asst-scroll-bottom {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 50%;
+  background: var(--chat-composer-bg);
+  color: var(--text-muted);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  animation: asst-fade 0.14s ease;
+}
+.asst-scroll-bottom:hover { color: var(--text-main); border-color: var(--line-strong); }
 /* 消息与工具卡一律按内容高度排布：.asst-tool 带 overflow，flex item 的
    min-height:auto 在 overflow 非 visible 时不生效，会把它压成一条线。 */
 .asst-flow > *,
@@ -796,143 +873,9 @@
   text-align: center;
 }
 
-/* 用户消息：右对齐浅底气泡 */
-.asst-msg { display: flex; flex-direction: column; gap: 6px; }
-.asst-msg.user { align-items: flex-end; }
-.asst-msg-usercol {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  min-width: 0;
-  width: calc(100% - 34px);
-}
-.asst-bubble {
-  max-width: 80%;
-  padding: 9px 13px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: var(--surface-2);
-  color: var(--text-main);
-  font-size: 13px;
-  line-height: 1.75;
-  word-break: break-word;
-  white-space: pre-wrap;
-}
-.asst-bubble p { margin: 0; }
-.asst-msg-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.asst-msg-shot {
-  display: block;
-  max-width: 220px;
-  max-height: 160px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  object-fit: cover;
-}
-.asst-msg-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.asst-msg-file {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  padding: 3px 7px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--surface-2);
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-.asst-msg-file svg { flex: none; color: var(--text-faint); }
-.asst-msg-file-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
-.asst-msg-file-size { color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.asst-msg-file-x {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-faint);
-  font-size: 9px;
-  line-height: 1;
-  cursor: pointer;
-}
-.asst-msg-file-x:hover { background: var(--danger-soft); color: var(--danger-color); }
-
-/* 助手消息：左对齐、不平铺气泡 */
-.asst-msg.bot { flex-direction: row; align-items: flex-start; gap: 10px; }
-.asst-avatar {
-  flex: 0 0 24px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-top: 1px;
-  border: 1px solid var(--border-color);
-  border-radius: 50%;
-  background: var(--hover-bg);
-  color: var(--text-main);
-}
-.asst-msg-body {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.85;
-  color: var(--text-main);
-  word-break: break-word;
-}
-.asst-msg-who {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  margin-bottom: 4px;
-  color: var(--text-faint);
-  font-size: 11px;
-}
-.asst-msg-who b { color: var(--text-muted); font-size: 11.5px; font-weight: 600; }
-.asst-msg-flag { font-style: normal; font-size: 10.5px; }
-.asst-msg-flag.stop { color: var(--text-faint); }
-.asst-msg-flag.bad { color: var(--danger-color); }
-
-/* 流式光标（A2A 的 asst-caret）*/
-.asst-caret {
-  display: inline-block;
-  width: 7px;
-  height: 13px;
-  margin-left: 2px;
-  vertical-align: -2px;
-  background: var(--accent-color);
-  animation: asst-caret 1s steps(2) infinite;
-}
-@keyframes asst-caret { 50% { opacity: 0; } }
-
-/* 消息级动作（复制 / 编辑 / 重试 / 分叉 / 删除）：悬停浮出 */
-.asst-msg-acts {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-top: 4px;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-.asst-msg:hover .asst-msg-acts,
-.asst-msg:focus-within .asst-msg-acts { opacity: 1; }
-.asst-msg-act {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-faint);
-  cursor: pointer;
-}
-.asst-msg-act:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
-.asst-msg-act:disabled { opacity: 0.35; cursor: not-allowed; }
+/* ─── 消息级样式已移交 `components/chat/asst-messages.css`（线 A 所有）───
+   用户气泡 / 助手正文 / 操作条 / 流式光标 / 附件 chip 的规则都在那里，
+   且用 `.asst-flow` 前缀保证特异性。本文件只保留布局骨架与空态。 */
 
 /* ─── 空态 ─── */
 .asst-empty {
@@ -990,13 +933,33 @@
 
 /* ─── 输入区 ───
    结构与消息列同宽居中（840px / 左右 2px 内边距），否则宽屏下上下边缘对不齐，
-   看起来像两块不同的东西拼在一起。改这里的 max-width 必须同步改 .asst-flow。 */
+   看起来像两块不同的东西拼在一起。改这里的 max-width 必须同步改 .asst-flow。
+   sticky bottom:0 + 顶部 30% 渐隐遮罩（demo §2.1）：长消息滚到卡后时淡出，
+   不让文字硬切在输入框上缘。 */
 .asst-composer-wrap {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
   flex: none;
   width: 100%;
   max-width: 840px;
   margin: 0 auto;
   padding: 10px 2px 0;
+}
+@media (max-width: 1023px) {
+  .asst-composer-wrap { max-width: 712px; }
+}
+/* 顶部渐隐：从透明过渡到页面底色，盖住消息区底缘的硬切线 */
+.asst-composer-wrap::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  transform: translateY(-100%);
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0%, var(--chat-composer-fade) 100%);
 }
 .asst-composer {
   position: relative;
@@ -1611,8 +1574,6 @@
   .asst-menu { display: grid; }
   .asst-title { max-width: 40%; }
   .asst-top-model { display: none; }
-  .asst-msg-usercol { width: 100%; }
-  .asst-msg-acts { opacity: 1; }
   .asst-side-acts { opacity: 1; }
 }
 

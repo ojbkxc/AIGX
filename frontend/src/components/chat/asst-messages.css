@@ -1,0 +1,177 @@
+/* ── asst-messages.css — 消息级样式（线 A 自有）──
+ *
+ * 从 Chat.css 剥离（PLAN §5.0/§5.2）：消息气泡 / 助手正文 / 操作条 / 附件条 /
+ * 错误 notice。线 B 从 Chat.css 删除旧消息规则后，这里成为唯一来源。
+ *
+ * 特异性：本文件经 AsstMessages.tsx 的 import 加载，顺序可能早于 Chat.css；
+ * 为免被 Chat.css 里同名旧规则（若暂时未删）盖过，所有消息级规则统一用
+ * `.asst-flow` 前缀提升一级特异性。颜色一律取 App.css 既有 token / 线 B 的
+ * `--chat-*` 语义 token（带回退），不硬编码。 */
+
+/* ── 用户消息：右侧气泡，圆角 22，无头像 ─────────────────── */
+.asst-flow .asst-msg { display: flex; flex-direction: column; gap: 6px; }
+.asst-flow .asst-msg.user { align-items: flex-end; }
+.asst-flow .asst-msg-usercol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+.asst-flow .asst-bubble {
+  max-width: calc(100% - 88px);
+  padding: 10px 16px;
+  border: 1px solid var(--chat-bubble-border, var(--border-color));
+  border-radius: 22px;
+  background: var(--chat-bubble-bg, var(--surface-2));
+  color: var(--text-main);
+  font-size: 16px;
+  line-height: 24px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  /* 保留用户输入里的换行 */
+  white-space: pre-wrap;
+}
+.asst-flow .asst-bubble p { margin: 0; white-space: pre-wrap; }
+@media (max-width: 440px) {
+  .asst-flow .asst-bubble { max-width: calc(100% - 68px); }
+}
+
+/* 附件缩略 / 文件条（composer 的 AsstFileChips 也用同一套） */
+.asst-flow .asst-msg-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.asst-flow .asst-msg-shot {
+  display: block;
+  max-width: 220px;
+  max-height: 160px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  object-fit: cover;
+}
+.asst-msg-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.asst-msg-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.asst-msg-file svg { flex: none; color: var(--text-faint); }
+.asst-msg-file-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
+.asst-msg-file-size { color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.asst-msg-file-x {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+.asst-msg-file-x:hover { background: var(--danger-soft); color: var(--danger-color); }
+
+/* ── 助手消息：无气泡、无头像，正文 16px/28 ─────────────── */
+.asst-flow .asst-msg.bot { flex-direction: column; align-items: stretch; gap: 4px; }
+.asst-flow .asst-msg-body {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-main);
+  word-break: break-word;
+}
+.asst-flow .asst-msg-who {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.asst-flow .asst-msg-who b { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.asst-flow .asst-msg-flag { font-style: normal; font-size: 10.5px; }
+.asst-flow .asst-msg-flag.stop { color: var(--text-faint); }
+.asst-flow .asst-msg-flag.bad { color: var(--danger-color); }
+
+/* 流式光标 */
+.asst-flow .asst-caret {
+  display: inline-block;
+  width: 7px;
+  height: 16px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--accent-color);
+  animation: asst-caret 1s steps(2) infinite;
+}
+@keyframes asst-caret { 50% { opacity: 0; } }
+
+/* ── 消息操作条：hover / focus-within 显隐，最后一条常显 ─── */
+.asst-flow .asst-msg-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.asst-flow .asst-msg:hover .asst-msg-acts,
+.asst-flow .asst-msg:focus-within .asst-msg-acts,
+.asst-flow .asst-msg-last .asst-msg-acts { opacity: 1; }
+/* 触屏无 hover：常显 */
+@media (hover: none) {
+  .asst-flow .asst-msg .asst-msg-acts { opacity: 1; }
+}
+.asst-flow .asst-msg-act {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.asst-flow .asst-msg-act:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
+.asst-flow .asst-msg-act:disabled { opacity: 0.35; cursor: not-allowed; }
+.asst-flow .asst-msg-act:focus-visible { outline: 2px solid var(--accent-color, #2563eb); outline-offset: 1px; }
+
+/* ── 错误态内联 notice + 重试（缺口 23）──────────────────── */
+.asst-flow .asst-msg-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--danger-color, #dc2626);
+  font-size: 13px;
+  line-height: 20px;
+}
+.asst-flow .asst-msg-notice svg { flex: none; }
+.asst-flow .asst-msg-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+.asst-flow .asst-msg-retry:hover { background: var(--hover-bg); }
+
+/* 窄屏：用户气泡占满可用宽 */
+@media (max-width: 900px) {
+  .asst-flow .asst-msg-usercol { width: 100%; }
+}

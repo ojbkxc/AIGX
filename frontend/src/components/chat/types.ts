@@ -4,6 +4,21 @@ import type { AssistantTextFile } from './asst-attach';
 export interface DebugMessage {
   role: 'user' | 'assistant';
   content: string;
+  /**
+   * 稳定 React key（改版跨线契约，线 A 定、线 B 在 Chat.tsx 创建消息时赋值）。
+   *
+   * 用数组下标做 key 时，编辑/删除会让整列 key 漂移，`memo` 全失效——流式期间
+   * 每条历史消息都会被重新渲染。创建时赋 `crypto.randomUUID()`，渲染层用
+   * `message.id ?? index` 兜底（旧会话/未接线路径仍可跑）。
+   */
+  id?: string;
+  /**
+   * 真实创建时间戳（ms，线 B 在 Chat.tsx 创建消息时 `Date.now()`；落库走 `extra`）。
+   *
+   * 旧实现用渲染时刻 `Date.now()` 当时间标签，重排/编辑后时间会失真。缺失时
+   * 渲染层回退渲染时刻（不阻塞编译）。
+   */
+  createdAt?: number;
   /** DeepSeek 式深度思考（SSE 的 reasoning_content，与正文分离） */
   reasoning?: string;
   /** 用户消息可选的多模态附件（URL 或 base64 data URI） */

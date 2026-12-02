@@ -24,10 +24,10 @@
  *   · 本轮回复：`/api/channels/chat_test`（SSE，与调试器同一条链路）；
  *   · 助手配置：本机 localStorage（AIGX 无 `/api/assistant/config`）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
-import ChatDebugger, { type DebugMessage } from '../components/ChatDebugger';
+import type { DebugMessage } from '../components/chat/types';
 import {
   AsstSidebar,
   AsstTopbar,
@@ -59,6 +59,8 @@ import {
 import { modelAvailability, modelSupportsImages, resolveEffortOptions } from '../components/chat/asst-model';
 import { deleteMentionsTools } from '../components/chat/asst-message-ops';
 import { streamChat, type AssistantConfig } from './chat-state';
+import { useScrollFollow } from '../components/chat/use-scroll-follow';
+import { useChatHotkeys } from '../components/chat/use-chat-hotkeys';
 import {
   DEFAULT_TITLE_PROMPT,
   TITLE_CFG_KEY,
@@ -77,7 +79,14 @@ import {
   uid,
   type PlaygroundSession,
 } from './chat-session';
+import './chat-tokens.css';
 import './Chat.css';
+
+/**
+ * 调试视图懒加载：ChatDebugger（1418 行 + ChatBubble 等）只进调试 chunk，
+ * 不进 /chat 首屏路径。仅在 `debugOpen` 时渲染并触发下载（PLAN §4 ④）。
+ */
+const ChatDebugger = lazy(() => import('../components/ChatDebugger'));
 
 /** 空态建议卡片：优先用「提示词管理」里启用的条目（A2A 没有这条链路） */
 function loadSuggestionPrompts(): Array<{ title: string; sub: string; content: string }> {
@@ -202,6 +211,18 @@ function isTransient(text: string | undefined): boolean {
   return s === '' || s === '…' || s.startsWith('⚠️') || s.startsWith('⏹');
 }
 
+/** 稳定消息 id：优先 crypto.randomUUID（安全上下文），退化为时间戳+随机串 */
+function makeId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* 非安全上下文等：走下面的兜底 */
+  }
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export default function Chat(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
@@ -250,7 +271,10 @@ export default function Chat(): JSX.Element {
   const [lastEventAt, setLastEventAt] = useState(0);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** 滚动跟随（40px 阈值 + 上滚取消 + 回底按钮），替换旧的 200px 贴底 effect */
+  const { scrollRef, contentRef, atBottom, scrollToBottom } = useScrollFollow();
+  /** 输入框 ref：`/` 快捷键聚焦用（同时交给 AsstComposer 合并自增高 ref） */
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   /* ── 界面 ── */
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -369,13 +393,16 @@ export default function Chat(): JSX.Element {
     return () => { cancelled = true; };
   }, []);
 
-  /* ── 贴底：新消息进来时滚到底（用户往上翻时不打扰）── */
+  /* ── 滚动跟随 ──
+   * 贴底/取消跟随由 `use-scroll-follow` 的 ResizeObserver + scroll 监听负责
+   * （40px 阈值，替换旧的 200px 一次性贴底）。这里只处理「切会话」这一动作：
+   * 新会话进来时强制回到跟随态并立即贴底（对齐 demo §5.3 的「切会话重置 follow」）。
+   * 依赖 messages 引用会在流式时每帧触发，故用 activeId 作切换信号。 */
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
-    if (near) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    if (loading) return;
+    scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在切会话/首次加载完成时贴底
+  }, [activeId, loading]);
 
   const saveActiveNow = useCallback(async (): Promise<void> => {
     const id = activeRef.current;
@@ -584,8 +611,15 @@ export default function Chat(): JSX.Element {
       role: 'user',
       content,
       ...(attachments.length ? { attachments } : {}),
+      // 稳定 key + 真实时间戳（跨线契约：线 A 的 types.ts 字段，线 A 渲染用 id ?? index）
+      id: makeId(),
+      createdAt: Date.now(),
     };
-    setMessages((prev) => [...prev, userMessage, { role: 'assistant', content: '…', toolState: 'streaming' }]);
+    setMessages((prev) => [
+      ...prev,
+      userMessage,
+      { role: 'assistant', content: '…', toolState: 'streaming', id: makeId(), createdAt: Date.now() },
+    ]);
     setDraft('');
     // 发送成功即清空附件（A2A 同口径：清空发生在「发送 / 切会话 / 新建对话」，
     // 不是「切模型」——切模型只提示不丢用户刚贴的图）
@@ -682,6 +716,16 @@ export default function Chat(): JSX.Element {
     controllerRef.current?.abort();
   }, []);
 
+  /* ── 全局快捷键：Esc 停流 / ⌘·Ctrl+K 新对话 / `/` 聚焦输入 ──
+   * newChat 在下方定义，这里用 ref 承接以保持监听只装一次（见 use-chat-hotkeys）。 */
+  const newChatRef = useRef<() => void>(() => undefined);
+  useChatHotkeys({
+    busy,
+    onStop: stop,
+    onNewChat: () => newChatRef.current(),
+    inputRef: composerRef,
+  });
+
   /* 首轮结束后自动总结一次标题（AIGX 独有） */
   useEffect(() => {
     if (loading || !loadedRef.current || !activeId || busy) return;
@@ -758,6 +802,9 @@ export default function Chat(): JSX.Element {
     setDraft('');
     resetAttachments();
   }, [guardBusy, persistSessions, saveActiveNow, resetAttachments]);
+
+  /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
+  newChatRef.current = () => { void newChat(); };
 
   const doRemoveSession = useCallback(async (id: string): Promise<void> => {
     if (guardBusy()) return;
@@ -1067,6 +1114,29 @@ export default function Chat(): JSX.Element {
 
   const modelQuestionable = !modelsLoading && models.length === 0;
 
+  /* ── 输入区回调（memo 依赖）：稳定引用，流式期间不触发 AsstComposer 重渲染 ── */
+  const removeImage = useCallback((index: number) => {
+    setImages((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+  const removeFile = useCallback((index: number) => {
+    setFiles((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+  const refreshModelsClick = useCallback(() => { void refreshModels(); }, [refreshModels]);
+  const pickModel = useCallback((name: string) => {
+    persistConfig({ ...configRef.current, model: name });
+  }, [persistConfig]);
+  const pickReasoning = useCallback((level: string | null) => {
+    persistConfig({ ...configRef.current, reasoning: level });
+  }, [persistConfig]);
+  const changeMode = useCallback((mode: 'confirm' | 'full') => {
+    persistConfig({ ...configRef.current, mode });
+  }, [persistConfig]);
+  const pickEffort = useCallback((value: Effort) => {
+    persistConfig({ ...configRef.current, reasoning: levelOfEffort(value) });
+  }, [persistConfig]);
+  const sendDraft = useCallback(() => { void send(draft, images, files); }, [send, draft, images, files]);
+  const sendSuggestion = useCallback((text: string) => { void send(text, [], []); }, [send]);
+
   /**
    * 模型可用性 / 读图能力 / 思考档位（三处判据都在 `asst-model.ts`）。
    *
@@ -1133,71 +1203,91 @@ export default function Chat(): JSX.Element {
               </button>
             </div>
             <div className="asst-debug-body">
-              <ChatDebugger
-                initialMessages={messages}
-                onBusyChange={(next) => { busyRef.current = next; setBusy(next); }}
-                onForkMessage={(index) => void forkAt(index)}
-              />
+              <Suspense fallback={<div className="asst-loading">{t('加载中…')}</div>}>
+                <ChatDebugger
+                  initialMessages={messages}
+                  onBusyChange={(next) => { busyRef.current = next; setBusy(next); }}
+                  onForkMessage={(index) => void forkAt(index)}
+                />
+              </Suspense>
             </div>
           </div>
         ) : (
           <>
-            <div className="asst-scroll" ref={scrollRef}>
-              {loading ? (
-                <div className="asst-loading">{t('加载中…')}</div>
-              ) : messages.length === 0 ? (
-                <AsstEmpty
-                  suggestions={suggestions}
-                  onSend={(text) => void send(text, [], [])}
-                  warning={modelQuestionable ? t('没有可用的模型：请先在「模型管理」里启用渠道，或到设置里手动指定模型。') : undefined}
-                />
-              ) : (
-                <div className="asst-flow">
-                  <AsstMessages
-                    messages={messages}
-                    model={config.model ?? ''}
-                    busy={busy}
-                    copiedIndex={copiedIndex}
-                    onCopy={copyMessage}
-                    onBeginEdit={beginEdit}
-                    onDelete={deleteMessage}
-                    onRegenerate={regenerate}
-                    onFork={(index) => void forkAt(index)}
+            <div className="asst-scroll-wrap">
+              <div className="asst-scroll" ref={scrollRef}>
+                {loading ? (
+                  <div className="asst-loading">{t('加载中…')}</div>
+                ) : messages.length === 0 ? (
+                  <AsstEmpty
+                    suggestions={suggestions}
+                    onSend={sendSuggestion}
+                    warning={modelQuestionable ? t('没有可用的模型：请先在「模型管理」里启用渠道，或到设置里手动指定模型。') : undefined}
                   />
-                  <StreamPhaseIndicator
-                    active={busy}
-                    phase={streamPhase}
-                    lastEventAt={lastEventAt}
-                  />
-                </div>
+                ) : (
+                  <div className="asst-flow" ref={contentRef}>
+                    <AsstMessages
+                      messages={messages}
+                      model={config.model ?? ''}
+                      busy={busy}
+                      copiedIndex={copiedIndex}
+                      onCopy={copyMessage}
+                      onBeginEdit={beginEdit}
+                      onDelete={deleteMessage}
+                      onRegenerate={regenerate}
+                      onFork={(index) => void forkAt(index)}
+                    />
+                    <StreamPhaseIndicator
+                      active={busy}
+                      phase={streamPhase}
+                      lastEventAt={lastEventAt}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 回到底部：用户上翻（不在跟随态）时浮现，点击恢复跟随并贴底 */}
+              {messages.length > 0 && !atBottom && (
+                <button
+                  type="button"
+                  className="asst-scroll-bottom"
+                  title={t('回到底部')}
+                  aria-label={t('回到底部')}
+                  onClick={scrollToBottom}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                    <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
               )}
             </div>
 
             <AsstComposer
               draft={draft}
               onDraftChange={setDraft}
+              textareaRef={composerRef}
               images={images}
               files={files}
               onAddImages={addImages}
               onAddFiles={addFiles}
-              onRemoveImage={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
-              onRemoveFile={(index) => setFiles((prev) => prev.filter((_, i) => i !== index))}
+              onRemoveImage={removeImage}
+              onRemoveFile={removeFile}
               models={models}
               model={config.model}
               modelsLoading={modelsLoading}
-              onRefreshModels={() => void refreshModels()}
-              onPickModel={(name) => persistConfig({ ...configRef.current, model: name })}
+              onRefreshModels={refreshModelsClick}
+              onPickModel={pickModel}
               reasoning={config.reasoning}
-              onPickReasoning={(level) => persistConfig({ ...configRef.current, reasoning: level })}
+              onPickReasoning={pickReasoning}
               mode={config.mode}
               modeDisabled
-              onModeChange={(mode) => persistConfig({ ...configRef.current, mode })}
+              onModeChange={changeMode}
               effort={effortOf(config.reasoning)}
-              onPickEffort={(value) => persistConfig({ ...configRef.current, reasoning: levelOfEffort(value) })}
+              onPickEffort={pickEffort}
               busy={busy}
               awaiting={false}
               canSend={!busy && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
-              onSend={() => void send(draft, images, files)}
+              onSend={sendDraft}
               onStop={stop}
               modelAvailable={availability.available}
               modelSupportsImages={supportsImages}

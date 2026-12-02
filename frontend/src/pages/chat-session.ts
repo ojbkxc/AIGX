@@ -128,6 +128,9 @@ export function toPersistedMessage(m: DebugMessage): { role: string; content: st
   if (m.toolState) extra.tool_state = m.toolState;
   if (m.usage) extra.usage = m.usage;
   if (m.attachments?.length) extra.attachments = m.attachments;
+  // 稳定 key + 真实时间戳：塞进 extra 落库，读回时还原（旧数据没有这两项，读回为 undefined）。
+  if (m.id) extra.id = m.id;
+  if (typeof m.createdAt === 'number') extra.created_at = m.createdAt;
   // 群聊角色归属（R3 写入侧）：读取侧必须同步放行，否则刷新即丢（整表 replace 会抹掉读不出的键）。
   if (m.character && typeof m.character === 'object' && typeof m.character.name === 'string') {
     extra.character = m.character;
@@ -163,6 +166,8 @@ export function fromPersistedMessage(m: { role: string; content: string; extra?:
       ),
     );
   }
+  if (typeof extra.id === 'string' && extra.id) msg.id = extra.id;
+  if (typeof extra.created_at === 'number') msg.createdAt = extra.created_at;
   // 群聊角色归属（R3 读取侧）：与写入侧对称，缺这步 = 写了刷新即丢。
   const ch = extra.character;
   if (ch && typeof ch === 'object' && typeof (ch as { name?: unknown }).name === 'string') {

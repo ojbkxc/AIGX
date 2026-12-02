@@ -1,0 +1,46 @@
+/* ── /chat 聊天语义 token 层（线 B 新建）──
+ *
+ * 目的：把 DeepSeek demo 的「语义别名」落成聊天页专用的 `--chat-*` 变量，
+ * 让 Chat.css / AsstComposer / AsstShell 读语义名而不是散落的原始色值。
+ *
+ * 铁律（FE-CURRENT §7 / PLAN §1.2）：**不引入第二套配色源**。这里的每个
+ * `--chat-*` 都从 App.css 既有 token 派生（var(...) 引用），不硬编码色值，
+ * 不 fork demo 的 `--dsw-*`。浅色定义在 `:root`，暗色只覆盖真正需要成对
+ * 定义的值（其余经 var() 自动随 App.css 的 `:root[data-theme="dark"]` 切换）。
+ *
+ * 命名：`--chat-<语义>`。消费方（Chat.css / 组件）只读这些名字。 */
+
+:root {
+  /* 页面底 / 主区底：与全站内容区一致 */
+  --chat-bg: var(--bg-color);
+  /* 侧栏底（demo 的 sidebar-fill）：用面板层，比主区略沉一档 */
+  --chat-sidebar-bg: var(--rail-bg);
+  /* 侧栏会话项 hover / active（active 比 hover 再重一点，demo 的 nav-item 两态） */
+  --chat-side-item-hover: var(--hover-bg);
+  --chat-side-item-active: var(--control-hover);
+  /* 输入卡底与描边（demo 的 input-major + border-l2） */
+  --chat-composer-bg: var(--surface-3);
+  --chat-composer-border: var(--control-border);
+  --chat-composer-border-focus: var(--line-strong);
+  /* 输入卡顶部 30% 渐隐遮罩的终点色：必须等于页面底色，消息才会「淡入」卡后 */
+  --chat-composer-fade: var(--bg-color);
+  /* 用户气泡底（demo blue-50 → AIGX 品牌中性软底） */
+  --chat-bubble-bg: var(--user-bubble-bg);
+  /* 品牌强调（发送键 / 选中态）：沿用 AIGX accent（浅黑 / 深白） */
+  --chat-accent: var(--accent-color);
+  --chat-accent-contrast: var(--accent-contrast);
+  /* 代码 banner / 行内代码底（复用 App.css 的代码 token） */
+  --chat-code-banner: var(--code-bg);
+  /* 思考 chip / 弱标记底 */
+  --chat-chip-bg: var(--chip-bg);
+  /* 滚动条 thumb（demo 仅用 scrollbar-color，不画 ::-webkit-scrollbar） */
+  --chat-scroll-thumb: rgba(0, 0, 0, 0.16);
+  --chat-scroll-thumb-hover: rgba(0, 0, 0, 0.28);
+}
+
+/* 暗色：只覆盖「浅色用了固定 rgba、暗色需换浅色变体」的两项；
+   其余 var() 引用会在 :root[data-theme="dark"] 生效时自动取暗色值。 */
+:root[data-theme="dark"] {
+  --chat-scroll-thumb: rgba(255, 255, 255, 0.18);
+  --chat-scroll-thumb-hover: rgba(255, 255, 255, 0.3);
+}

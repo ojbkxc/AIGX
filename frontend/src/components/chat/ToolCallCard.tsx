@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown, ChevronRight, Wrench, Check, Copy, CircleSlash, AlertTriangle, Loader2, RefreshCw, EyeOff,
@@ -64,7 +64,7 @@ function pick(table: ToolCallCardProps['labels'], name: string | undefined): str
  * （`{"path":"README.md"}` 这种紧凑形态）。取舍是：**无凭证时保留原文**，
  * 一旦检出凭证键才用格式化后的遮蔽副本（那时原文本来也不该展示）。
  */
-export default function ToolCallCard({
+function ToolCallCardImpl({
   calls, state, usage, labels, risks, phases, stalled, onRetry,
 }: ToolCallCardProps): JSX.Element {
   const { t } = useTranslation();
@@ -270,3 +270,7 @@ export default function ToolCallCard({
     </div>
   );
 }
+
+/** memo：流式期间非活动消息的工具卡不随父级 state 变更重渲染（PLAN §4 硬伤①） */
+const ToolCallCard = memo(ToolCallCardImpl);
+export default ToolCallCard;

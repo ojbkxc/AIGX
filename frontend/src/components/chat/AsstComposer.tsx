@@ -18,7 +18,7 @@
  * 8 档 REASONING_LEVELS 是**同一份状态**的两种粒度：快捷 pill 只在 4 档间循环，
  * 选中高粒度档位（xhigh/max）时显示为「思考 高」而不会改写配置。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import EffortPicker, { type Effort } from './EffortPicker';
 import AsstPopover from './AsstPopover';
@@ -108,6 +108,11 @@ export interface AsstComposerProps {
   effortDropped?: string[];
   /** 附件/文件正在读取（读取期间禁用发送，避免半份附件被发出去） */
   reading?: boolean;
+  /**
+   * 外部持有文本域 ref（`/` 快捷键聚焦输入用，见 `use-chat-hotkeys`）。
+   * 与组件内部自增高用的 ref 合并到同一个 DOM 节点，互不覆盖。
+   */
+  textareaRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
 }
 
 /** 等级展示：内部存小写，界面统一首字母大写（Max / High…） */
@@ -116,17 +121,22 @@ function levelLabel(level: string | null, follow: string): string {
   return level === 'xhigh' ? 'xHigh' : level.charAt(0).toUpperCase() + level.slice(1);
 }
 
-export default function AsstComposer(props: AsstComposerProps): JSX.Element {
+function AsstComposer(props: AsstComposerProps): JSX.Element {
   const { t } = useTranslation();
   const {
     draft, onDraftChange, images, files, onAddImages, onAddFiles, onRemoveImage, onRemoveFile,
     models, model, modelsLoading, onRefreshModels, onPickModel,
     reasoning, onPickReasoning, mode, modeDisabled, onModeChange,
     effort, onPickEffort, busy, awaiting, canSend, onSend, onStop,
-    modelAvailable, modelSupportsImages, effortLevels, effortDropped, reading,
+    modelAvailable, modelSupportsImages, effortLevels, effortDropped, reading, textareaRef,
   } = props;
 
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  /** 合并内部自增高 ref 与外部 ref（`/` 聚焦用）：两个 ref 指向同一节点 */
+  const setTaRef = useCallback((node: HTMLTextAreaElement | null) => {
+    taRef.current = node;
+    if (textareaRef) textareaRef.current = node;
+  }, [textareaRef]);
   const imgRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -258,7 +268,7 @@ export default function AsstComposer(props: AsstComposerProps): JSX.Element {
         )}
 
         <textarea
-          ref={taRef}
+          ref={setTaRef}
           rows={1}
           value={draft}
           disabled={disabled}
@@ -564,3 +574,10 @@ export default function AsstComposer(props: AsstComposerProps): JSX.Element {
     </div>
   );
 }
+
+/**
+ * memo：流式期间 Chat.tsx 的 messages 每帧变，但输入区 props（draft/images/
+ * files/busy/config 派生值）在用户没操作时不变 → 整块跳过重渲染（PLAN §4 ①）。
+ * 前提：Chat.tsx 传给它的回调必须是稳定引用（useCallback），见 Chat.tsx。
+ */
+export default memo(AsstComposer);
