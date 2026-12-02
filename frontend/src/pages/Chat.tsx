@@ -97,6 +97,7 @@ import {
   saveSessionBinding,
   type DreamCharacter,
 } from '../lib/dreamland';
+import { getActivePersona } from '../lib/personas';
 import { downloadMarkdown, sessionToMarkdown } from './chat-export';
 import './chat-tokens.css';
 import './Chat.css';
@@ -756,13 +757,16 @@ export default function Chat(): JSX.Element {
     const recent = wireHistory
       .slice(-8)
       .map((m) => (typeof m.content === 'string' ? m.content : ''));
-    const macros = { user: '你', char: cards[0]?.name ?? '' };
+    // A3：当前人设 → {{user}} 用其名（无则「你」），description 注入【用户人设】段
+    const activePersona = getActivePersona();
+    const macros = { user: activePersona?.name || '你', char: cards[0]?.name ?? '' };
+    const persona = activePersona ? { name: activePersona.name, description: activePersona.description } : undefined;
     let history = wireHistory.slice(0, -1);
     let systemPrompt: string;
     if (cards.length) {
       systemPrompt = cards.length > 1
-        ? buildGroupRuntimeSystemPrompt(cards, recent, { macros })
-        : buildRuntimeSystemPrompt(cards[0], recent, { macros });
+        ? buildGroupRuntimeSystemPrompt(cards, recent, { macros, persona })
+        : buildRuntimeSystemPrompt(cards[0], recent, { macros, persona });
       // depth_prompt IN_CHAT 注入：无 depth_prompt 时原样返回（history 逐字节不变）
       history = injectDepthPrompts(history, cards, { macros });
     } else {

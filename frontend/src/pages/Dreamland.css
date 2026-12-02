@@ -444,3 +444,98 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 用户人设（A3）── */
+
+.dreamland-persona {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dreamland-persona-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.dreamland-persona-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dreamland-persona-empty {
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.dreamland-persona-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--card-bg);
+}
+
+.dreamland-persona-item.is-active {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
+}
+
+.dreamland-persona-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+}
+
+.dreamland-persona-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dreamland-persona-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dreamland-persona-check {
+  margin-left: auto;
+  color: var(--accent-color);
+  flex-shrink: 0;
+}
+
+.dreamland-persona-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dreamland-persona-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dreamland-persona-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

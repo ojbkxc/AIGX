@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw } from 'lucide-react';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -48,6 +48,13 @@ import {
   type DreamCharacter,
   type LoreEntry,
 } from '../lib/dreamland';
+import {
+  getActivePersona,
+  loadPersonas,
+  savePersonas,
+  setActivePersona,
+  type Persona,
+} from '../lib/personas';
 import './Dreamland.css';
 
 // 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
@@ -74,6 +81,11 @@ export default function Dreamland(): JSX.Element {
   const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
   /** 组队多选：卡上勾选的角色 id（≥2 才能组队开聊）。 */
   const [pickedIds, setPickedIds] = useState<string[]>([]);
+  /** 用户人设（A3）：列表 + 当前选中 id；面板开关 + 正在编辑的人设（null=新建）。 */
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [activePersonaId, setActivePersonaId] = useState('');
+  const [personaPanelOpen, setPersonaPanelOpen] = useState(false);
+  const [personaEditing, setPersonaEditing] = useState<Persona | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放内置示例角色 ── */
@@ -100,6 +112,49 @@ export default function Dreamland(): JSX.Element {
     setCharacters(next);
     saveCharacters(next);
   }, []);
+
+  /* ── 用户人设（A3）：首启读列表与当前选中 ── */
+  useEffect(() => {
+    setPersonas(loadPersonas());
+    setActivePersonaId(getActivePersona()?.id ?? '');
+  }, []);
+
+  const persistPersonas = useCallback((next: Persona[]) => {
+    setPersonas(next);
+    savePersonas(next);
+  }, []);
+
+  const addPersona = (): void => {
+    setPersonaEditing({ id: newId(), name: '', description: '' });
+  };
+
+  const savePersonaDraft = (): void => {
+    if (!personaEditing) return;
+    const name = personaEditing.name.trim();
+    if (!name) {
+      addToast(t('先给人设起个名字'), 'warning');
+      return;
+    }
+    const clean: Persona = { ...personaEditing, name };
+    const exists = personas.some((p) => p.id === clean.id);
+    persistPersonas(exists ? personas.map((p) => (p.id === clean.id ? clean : p)) : [clean, ...personas]);
+    setPersonaEditing(null);
+    addToast(t('人设已保存'));
+  };
+
+  const removePersona = (id: string): void => {
+    persistPersonas(personas.filter((p) => p.id !== id));
+    if (activePersonaId === id) {
+      setActivePersonaId('');
+      setActivePersona('');
+    }
+  };
+
+  const choosePersona = (id: string): void => {
+    const next = activePersonaId === id ? '' : id;
+    setActivePersonaId(next);
+    setActivePersona(next);
+  };
 
   const tags = useMemo(() => collectTags(characters), [characters]);
   const visible = useMemo(() => filterCharacters(characters, query, activeTag), [characters, query, activeTag]);
@@ -354,6 +409,9 @@ export default function Dreamland(): JSX.Element {
         subtitle={t('挑一个角色，开始一段对话')}
         actions={
           <>
+            <Button variant="outline" onClick={() => setPersonaPanelOpen(true)}>
+              <UserRound size={16} /> {t('我的人设')}
+            </Button>
             <Button variant="outline" onClick={() => fileRef.current?.click()}>
               <Upload size={16} /> {t('导入角色卡')}
             </Button>
@@ -812,6 +870,84 @@ export default function Dreamland(): JSX.Element {
       </Modal>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {/* 用户人设（A3）：列表 + 新建/编辑 + 选中为当前（{{user}} 与【用户人设】来源） */}
+      <Modal
+        open={personaPanelOpen}
+        onClose={() => { setPersonaPanelOpen(false); setPersonaEditing(null); }}
+        title={t('我的人设')}
+        size="md"
+      >
+        <div className="dreamland-persona">
+          <p className="dreamland-persona-hint">
+            {t('设定你在对话里的身份。选中的人设会替换提示词里的用户占位，并在系统提示中附上你的设定。')}
+          </p>
+          {personaEditing ? (
+            <div className="dreamland-persona-edit">
+              <label className="dreamland-field">
+                <span>{t('名字')}</span>
+                <Input
+                  value={personaEditing.name}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, name: e.target.value })}
+                  placeholder={t('你在对话里怎么被称呼')}
+                  autoFocus
+                />
+              </label>
+              <label className="dreamland-field">
+                <span>{t('我的设定（可选）')}</span>
+                <Textarea
+                  value={personaEditing.description}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, description: e.target.value })}
+                  rows={3}
+                  placeholder={t('你的身份、背景、和角色的关系')}
+                />
+              </label>
+              <div className="dreamland-persona-edit-actions">
+                <Button variant="outline" onClick={() => setPersonaEditing(null)}>
+                  {t('取消')}
+                </Button>
+                <Button onClick={savePersonaDraft}>{t('保存')}</Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="dreamland-persona-list">
+                {personas.length === 0 && (
+                  <p className="dreamland-persona-empty">{t('还没有人设。新建一个，让角色知道你是谁。')}</p>
+                )}
+                {personas.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`dreamland-persona-item${activePersonaId === p.id ? ' is-active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="dreamland-persona-pick"
+                      onClick={() => choosePersona(p.id)}
+                      aria-pressed={activePersonaId === p.id}
+                    >
+                      <span className="dreamland-persona-name">{p.name}</span>
+                      {p.description && <span className="dreamland-persona-desc">{p.description}</span>}
+                      {activePersonaId === p.id && <Check size={14} className="dreamland-persona-check" />}
+                    </button>
+                    <div className="dreamland-persona-actions">
+                      <Button variant="outline" onClick={() => setPersonaEditing(p)} title={t('编辑')}>
+                        <Pencil size={14} />
+                      </Button>
+                      <Button variant="outline" onClick={() => removePersona(p.id)} title={t('删除')}>
+                        <Trash2 size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <Button onClick={addPersona}>
+                <Plus size={16} /> {t('新建人设')}
+              </Button>
+            </>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

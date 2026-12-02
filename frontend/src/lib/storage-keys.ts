@@ -137,6 +137,13 @@ export const BIZ = {
   PURGE_PREVIEW_HISTORY: 'aigx.purge.previewHistory',
   PURGE_PRESET_FILTER: 'aigx.purge.presetFilter',
   PURGE_GROUPS_COLLAPSED: 'aigx.purge.groups.collapsed',
+  /** 心动梦境：角色卡库 / 待生效角色提示 / 会话绑定前缀 */
+  DREAMLAND_CHARACTERS: 'aigx_dreamland_characters',
+  DREAMLAND_PROMPT: 'aigx_dreamland_prompt',
+  DREAMLAND_SESSION_PREFIX: 'aigx_dreamland_session:',
+  /** 心动梦境：用户人设列表 / 当前选中人设 */
+  DREAMLAND_PERSONAS: 'aigx_dreamland_personas',
+  DREAMLAND_ACTIVE_PERSONA: 'aigx_dreamland_active_persona',
 } as const;
 
 /** sessionStorage 键（同标签页生命周期，不跨会话留存） */
