@@ -5393,6 +5393,29 @@ pub async fn handle_test_webhook(
 mod tests {
     use super::*;
 
+    /// P0：`with_system_message` —— system_prompt 有值时插到 messages 头，
+    /// 且排在 history 之前；None / 空白不注入（不产生空 system 消息）。
+    #[test]
+    fn with_system_message_prepends_only_non_empty() {
+        let history = vec![
+            serde_json::json!({ "role": "user", "content": "q1" }),
+            serde_json::json!({ "role": "assistant", "content": "a1" }),
+            serde_json::json!({ "role": "user", "content": "q2" }),
+        ];
+        let out = with_system_message(&history, Some("  你是网关助手 "));
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0]["role"], "system");
+        assert_eq!(out[0]["content"], "你是网关助手");
+        // 历史顺序不被打乱
+        assert_eq!(out[1]["role"], "user");
+        assert_eq!(out[3]["content"], "q2");
+
+        // None / 空白 → 原样返回，长度不变
+        assert_eq!(with_system_message(&history, None).len(), 3);
+        assert_eq!(with_system_message(&history, Some("   ")).len(), 3);
+        assert_eq!(with_system_message(&history, Some("")).len(), 3);
+    }
+
     /// 造一个最小 `Channel`（failover 单测用；id/优先级可按需区分）。
     fn failover_channel(id: &str, priority: i64) -> Channel {
         serde_json::from_value(serde_json::json!({
