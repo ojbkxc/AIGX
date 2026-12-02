@@ -7456,5 +7456,22 @@
   "我的人设": "My persona",
   "我的设定（可选）": "My profile (optional)",
   "先给人设起个名字": "Give your persona a name first",
-  "新建人设": "New persona"
+  "新建人设": "New persona",
+  "导出 JSON 角色卡": "Export JSON character card",
+  "导出 PNG 角色卡": "Export PNG character card",
+  "没认出角色卡格式（支持 character card v2/v3 的 JSON 或 PNG）": "Unrecognized character card format (supports character card v2/v3 JSON or PNG)",
+  "松开导入角色卡（JSON 或 PNG，可多选）": "Drop to import character cards (JSON or PNG, multi-select)",
+  "PNG 导出失败，已回退为 JSON": "PNG export failed, fell back to JSON",
+  "发言倾向": "Talkativeness",
+  "群聊里用这个称呼代替角色名": "Use this name instead of the character name in group chats",
+  "群聊专用开场白": "Group-only greetings",
+  "添加群聊开场白": "Add group greeting",
+  "只在群聊里使用的开场白，群聊开局时优先取第一条": "Greeting used only in group chats; the first one is preferred at group start",
+  "复制角色": "Duplicate character",
+  "取消收藏": "Remove from favorites",
+  "设为默认角色": "Set as default character",
+  "收藏": "Favorite",
+  "已复制角色": "Character duplicated",
+  "已设为默认角色": "Set as default character",
+  "只看收藏": "Favorites only"
 }
