@@ -7474,5 +7474,15 @@
   "收藏": "Favorite",
   "已复制角色": "Character duplicated",
   "已设为默认角色": "Set as default character",
-  "只看收藏": "Favorites only"
+  "只看收藏": "Favorites only",
+  "删除人设": "Delete persona",
+  "确定删除「{{name}}」这个人设吗？": "Delete the persona \"{{name}}\"?",
+  "人设已删除": "Persona deleted",
+  "身份": "Identity",
+  "你是谁？比如职业、背景、来到这个故事里的缘由": "Who are you? E.g. your profession, background, and why you're in this story",
+  "你的性格和说话方式，比如温柔、直率、爱开玩笑": "Your personality and way of speaking, e.g. gentle, frank, playful",
+  "外貌": "Appearance",
+  "你的外貌和形象，比如发型、穿着、气质（可选）": "Your appearance and look, e.g. hairstyle, outfit, vibe (optional)",
+  "与角色的关系": "Relationship with the character",
+  "你和角色的关系，比如青梅竹马、同事、初次相遇": "How you relate to the character, e.g. childhood friend, coworker, first meeting"
 }
