@@ -125,16 +125,20 @@ function ToolCallCardImpl({
     </span>
   );
 
-  const total = usageTotal(usage);
+  // R1：无工具调用时绝不渲染「工具调用 0 完成」表头——用量已抽成独立行。
+  // 兼容旧调用方（仍可能传 calls=[] 承载 usage）：那时只渲染用量区。
+  const hasCalls = calls.length > 0;
 
   return (
     <div className={`tc-card tc-state-${state}`} data-testid="tool-call-card">
-      <div className="tc-head">
-        <Wrench size={13} />
-        <span className="tc-title">{t('工具调用')}</span>
-        <span className="tc-count">{calls.length}</span>
-        {statusNode()}
-      </div>
+      {hasCalls && (
+        <div className="tc-head">
+          <Wrench size={13} />
+          <span className="tc-title">{t('工具调用')}</span>
+          <span className="tc-count">{calls.length}</span>
+          {statusNode()}
+        </div>
+      )}
 
       {views.map(({ call, args, phase }) => {
         // key 不带 id：流式期间 id 可能从「无」变成「有」，带了会让整条重挂载、
@@ -250,25 +254,50 @@ function ToolCallCardImpl({
         );
       })}
 
-      {usage && (
-        <div className="tc-usage" data-testid="usage-summary">
-          {usage.prompt_tokens !== undefined && (
-            <span>{t('输入 Tokens')}: {usage.prompt_tokens}</span>
-          )}
-          {usage.completion_tokens !== undefined && (
-            <span>{t('输出 Tokens')}: {usage.completion_tokens}</span>
-          )}
-          {total !== undefined && <span>{t('总 Token')}: {total}</span>}
-          {/* #24：后端估算口径角标（#21-B 合成尾帧），与上游真值区分 */}
-          {usage.estimated === true && (
-            <span className="usage-estimated-badge" data-testid="usage-estimated" title={t('由网关估算，非上游回报')}>
-              {t('估算')}
-            </span>
-          )}
-        </div>
+      {usage && <UsageSummary usage={usage} />}
+    </div>
+  );
+}
+
+/**
+ * token 用量摘要行（R1/R5 抽出，独立于「工具调用」卡）。
+ *
+ * 为什么拆出来：此前无工具调用时用「空 calls 的 ToolCallCard」兜底承载用量，
+ * 于是每条带 usage 的普通回答都渲染出「🔧 工具调用 0 ✓完成」表头——语义误导。
+ * 现在用量作为独立小行（`data-testid="usage-summary"` 锚点不变，既有断言照常），
+ * 不再出现「工具调用 / 计数 0 / 完成态」。`usageTotal` 与估算角标逻辑沿用原样。
+ *
+ * `hasUsageNumbers()` 用于在渲染前判空：空对象 `{}`（R5）不应渲染任何用量区。
+ */
+export function UsageSummary({ usage, standalone }: { usage: ChatStreamUsage; standalone?: boolean }): JSX.Element {
+  const { t } = useTranslation();
+  const total = usageTotal(usage);
+  return (
+    <div className={standalone ? 'tc-usage tc-usage-standalone' : 'tc-usage'} data-testid="usage-summary">
+      {usage.prompt_tokens !== undefined && (
+        <span>{t('输入 Tokens')}: {usage.prompt_tokens}</span>
+      )}
+      {usage.completion_tokens !== undefined && (
+        <span>{t('输出 Tokens')}: {usage.completion_tokens}</span>
+      )}
+      {total !== undefined && <span>{t('总 Token')}: {total}</span>}
+      {/* #24：后端估算口径角标（#21-B 合成尾帧），与上游真值区分 */}
+      {usage.estimated === true && (
+        <span className="usage-estimated-badge" data-testid="usage-estimated" title={t('由网关估算，非上游回报')}>
+          {t('估算')}
+        </span>
       )}
     </div>
   );
+}
+
+/** 至少有一个可显示的 token 数字或估算角标 → 才值得渲染用量区（R5） */
+export function hasUsageNumbers(usage?: ChatStreamUsage): boolean {
+  if (!usage) return false;
+  return usage.prompt_tokens !== undefined
+    || usage.completion_tokens !== undefined
+    || usage.total_tokens !== undefined
+    || usage.estimated === true;
 }
 
 /** memo：流式期间非活动消息的工具卡不随父级 state 变更重渲染（PLAN §4 硬伤①） */

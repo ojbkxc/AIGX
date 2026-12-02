@@ -82,6 +82,18 @@
 
 .md-body img { max-width: 100%; }
 
+/* 块级公式：超宽时在自身区域内横向滚动，不撑出消息列（R8，与 .md-table-wrap 同口径）。
+ * KaTeX 未加载时这些类名不存在，规则空转无副作用。 */
+.md-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding-bottom: 2px;
+}
+.md-body .katex-display > .katex {
+  white-space: nowrap;
+}
+
 /* 行内代码 */
 .md-body code.md-inline-code,
 .md-body :not(pre) > code {

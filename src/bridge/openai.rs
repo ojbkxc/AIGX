@@ -453,6 +453,28 @@ impl OpenaiCompatibleBridge {
     }
 }
 
+/// B-07：流式请求确保带 `stream_options.include_usage=true`。
+///
+/// OpenAI 兼容上游只有收到该字段才会在流尾发 usage 终帧；此前本桥只在
+/// `extra` 里被动透传（数据面仅当客户端自己带了才带，账号池 chat_test 则
+/// 完全没带），导致 `ChatChunk.usage` 恒 None，调用方只能自报估算
+/// （尾帧 estimated=true）。数据面 chat.rs 与 bridge/session/codearts.rs
+/// 都已有无条件注入先例。
+///
+/// 只在**流式**入口（`chat_stream_impl`）调用，且调用方显式给了
+/// `stream_options` 时以调用方为准；非流式不注入（上游会当非法参数）。
+fn ensure_include_usage(body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("stream_options") {
+        obj.insert(
+            "stream_options".to_string(),
+            serde_json::json!({ "include_usage": true }),
+        );
+    }
+}
+
 impl OpenaiCompatibleBridge {
     /// chat 的实际实现；`model` 为上游模型名（failover 可覆盖），消息体按引用共享。
     async fn chat_impl(
@@ -608,6 +630,8 @@ impl OpenaiCompatibleBridge {
     ) -> Result<ChatChunkStream, BridgeError> {
         let mut body = self.build_body(req, model);
         body["stream"] = serde_json::json!(true);
+        // B-07：流式请求默认索取 usage 终帧（调用方显式配置优先）。
+        ensure_include_usage(&mut body);
 
         let (request, body) = self.apply_emulation(body);
         // 流式请求改用宽松的总超时（详见 `Bridge::stream_request_timeout`）：
@@ -622,6 +646,53 @@ impl OpenaiCompatibleBridge {
         .await
         .map_err(|e| BridgeError::Transport(e.to_string()))?;
         crate::debug_traffic::traced_response(&resp, ctx);
+
+        // B-07 兜底：个别老 vLLM/自建网关不识别 `stream_options` 直接 400。
+        // 与 chat_test 直连路径（legacy.rs 的同款兜底）对齐：只在「请求确实带了
+        // stream_options 且上游返回 400」时去掉该字段**单次**重试；重试仍失败
+        // 则保留原 400 响应走统一错误分支（不无限重试）。
+        let resp = if resp.status() == reqwest::StatusCode::BAD_REQUEST
+            && body.get("stream_options").is_some()
+        {
+            let mut stripped = body.clone();
+            if let Some(obj) = stripped.as_object_mut() {
+                obj.remove("stream_options");
+            }
+            // 重新走 emulation（模拟头/会话与 body 整形可能依赖字段），保证
+            // 重试请求与首请求除 stream_options 外完全一致。
+            let (retry_req, retry_body) = self.apply_emulation(stripped);
+            match crate::debug_traffic::traced(
+                retry_req
+                    .timeout(crate::bridge::stream_request_timeout())
+                    .json(&retry_body),
+                ctx,
+            )
+            .send()
+            .await
+            {
+                Ok(retry) => {
+                    crate::debug_traffic::traced_response(&retry, ctx);
+                    if retry.status().is_success() {
+                        tracing::warn!(
+                            "bridge 上游 400（疑似不识别 stream_options），去字段重试成功: {}",
+                            self.base_url
+                        );
+                        retry
+                    } else {
+                        resp
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "bridge stream_options 重试发送失败: {e}，保留原 400 响应: {}",
+                        self.base_url
+                    );
+                    resp
+                }
+            }
+        } else {
+            resp
+        };
 
         if !resp.status().is_success() {
             return Err(super::capture_upstream_error_http(
@@ -1710,6 +1781,123 @@ mod tests {
             "presence_penalty": 0.5,
         });
         assert_eq!(body, expected, "build_body 输出必须与 json! 建树逐字段一致");
+    }
+
+    /// B-07：流式入口注入 `stream_options.include_usage`；调用方显式给了
+    /// stream_options 时以调用方为准。
+    #[test]
+    fn ensure_include_usage_injects_only_when_absent() {
+        let mut body = serde_json::json!({"model": "m", "stream": true});
+        super::ensure_include_usage(&mut body);
+        assert_eq!(
+            body["stream_options"]["include_usage"],
+            serde_json::json!(true)
+        );
+
+        // 显式配置优先，不被默认值覆盖
+        let mut explicit = serde_json::json!({
+            "model": "m",
+            "stream": true,
+            "stream_options": {"include_usage": false}
+        });
+        super::ensure_include_usage(&mut explicit);
+        assert_eq!(
+            explicit["stream_options"]["include_usage"],
+            serde_json::json!(false),
+            "调用方显式配置优先"
+        );
+    }
+
+    /// B-07 兜底：上游对含 stream_options 的请求回 400、去掉后回 200 →
+    /// `chat_stream_impl` 必须去掉 stream_options 单次重试并成功。
+    #[tokio::test]
+    async fn chat_stream_strips_stream_options_and_retries_on_400() {
+        use crate::bridge::{Bridge, BridgeContext, ChatFormat, ChatMessage, Role};
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        async fn upstream(
+            axum::extract::State(hits): axum::extract::State<std::sync::Arc<AtomicUsize>>,
+            Json(body): Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            hits.fetch_add(1, Ordering::SeqCst);
+            // 老上游行为：只要带了 stream_options 就 400
+            if body.get("stream_options").is_some() {
+                return (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": { "message": "unknown field stream_options" }
+                    })),
+                )
+                    .into_response();
+            }
+            let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+                .into_response()
+        }
+
+        let app = Router::new()
+            .route("/v1/chat/completions", post(upstream))
+            .with_state(hits_srv);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let bridge = super::OpenaiCompatibleBridge::with_client(
+            format!("http://{addr}/v1"),
+            "k",
+            crate::test_http_client(),
+        );
+        let req = ChatFormat {
+            model: "m".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: Some("hi".to_string()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: true,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let mut stream = bridge
+            .chat_stream(&req, &BridgeContext::new("t", "m"))
+            .await
+            .expect("去 stream_options 重试后必须成功");
+        let mut got = String::new();
+        use futures::StreamExt;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.expect("chunk 不应报错");
+            got.push_str(chunk.delta.content.as_deref().unwrap_or(""));
+        }
+        assert_eq!(got, "ok");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "应先发含 stream_options 被 400，再去字段重试一次（恰好两次请求）"
+        );
     }
 
     // ── rerank 请求/响应形状（纯序列化与解析逻辑，不发网络请求）──────────

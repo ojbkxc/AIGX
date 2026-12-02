@@ -171,6 +171,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* R1：无工具卡时的独立用量行——不套卡片边框/底色，仅一行低调文字 */
+.tc-usage-standalone {
+  margin-top: 8px;
+  padding: 0;
+  border-top: none;
+  color: var(--text-faint, var(--text-muted));
+}
+
 /* ── 单条调用的三态徽标（A2A ToolCard 同口径：一次调用一档状态）──
  * 消息级状态只作兜底：同一条回复里两成一败时按消息着色会把失败读成成功。 */
 .tc-phase {

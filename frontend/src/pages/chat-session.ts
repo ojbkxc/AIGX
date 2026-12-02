@@ -13,6 +13,7 @@
 import { api } from '../api';
 import { extractAssistantConfig } from '../api/endpoints/assistant';
 import type { AssistantConfigWire } from '../api/endpoints/assistant';
+import { assistantFiles } from '../components/chat/asst-attach';
 import type { DebugMessage } from '../components/chat/types';
 import type { ChatStreamUsage, ToolCallState } from '../types';
 import type { AssistantConfig } from './chat-state';
@@ -128,6 +129,8 @@ export function toPersistedMessage(m: DebugMessage): { role: string; content: st
   if (m.toolState) extra.tool_state = m.toolState;
   if (m.usage) extra.usage = m.usage;
   if (m.attachments?.length) extra.attachments = m.attachments;
+  // P2-3：文本附件随消息落库（否则刷新即丢，用户气泡的 chip 无从回显）
+  if (m.files?.length) extra.files = m.files;
   // 稳定 key + 真实时间戳：塞进 extra 落库，读回时还原（旧数据没有这两项，读回为 undefined）。
   if (m.id) extra.id = m.id;
   if (typeof m.createdAt === 'number') extra.created_at = m.createdAt;
@@ -165,6 +168,11 @@ export function fromPersistedMessage(m: { role: string; content: string; extra?:
         a && typeof a === 'object' && typeof (a as { url?: unknown }).url === 'string',
       ),
     );
+  }
+  // P2-3：文本附件读回（与写入侧对称；非法项逐条丢弃）
+  if (Array.isArray(extra.files)) {
+    const files = assistantFiles(extra.files);
+    if (files.length) msg.files = files;
   }
   if (typeof extra.id === 'string' && extra.id) msg.id = extra.id;
   if (typeof extra.created_at === 'number') msg.createdAt = extra.created_at;

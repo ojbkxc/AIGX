@@ -2955,6 +2955,7 @@
   "手动设置": "Manual",
   "手动运行": "Manual",
   "手工": "Manual",
+  "LLM": "LLM",
   "手机号": "Phone number",
   "手机验证码登录": "Sign in with SMS code",
   "打包为 Agent Skill，由面板安装到本机客户端目录。": "Packaged as an Agent Skill and installed by the panel into local client directories.",

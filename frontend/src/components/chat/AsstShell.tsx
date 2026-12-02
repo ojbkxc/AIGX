@@ -75,8 +75,9 @@ function timeBucket(updatedAt: number, now: number): TimeBucket {
   const todayStart = startOfToday.getTime();
   if (ms >= todayStart) return 'today';
   if (ms >= todayStart - dayMs) return 'yesterday';
-  if (ms >= todayStart - 6 * dayMs) return 'week';
-  if (ms >= todayStart - 29 * dayMs) return 'month';
+  // S-07：标签是「7 天内 / 30 天内」，边界应含第 7/第 30 天（此前 6/29 各少一天）。
+  if (ms >= todayStart - 7 * dayMs) return 'week';
+  if (ms >= todayStart - 30 * dayMs) return 'month';
   return 'older';
 }
 
@@ -106,13 +107,18 @@ export function AsstSidebar({
   /** 行内重命名态（AIGX 独有：A2A 只能删，不能改名） */
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  /** S-08：空标题提交时给出提示并**保留编辑态**（与 SessionDrawer 一致，不再静默关闭） */
+  const [renameError, setRenameError] = useState('');
   /** 会话搜索（demo 的侧栏搜索框；按标题/模型子串过滤） */
   const [keyword, setKeyword] = useState('');
 
   const commitRename = (id: string): void => {
     const next = renameDraft.trim();
+    // S-08：空标题 → 提示并留在编辑态（此前直接 setRenameId(null) 关闭、无反馈）
+    if (!next) { setRenameError(t('标题不能为空')); return; }
     setRenameId(null);
-    if (next) onRename(id, next);
+    setRenameError('');
+    onRename(id, next);
   };
 
   /** 过滤 + 按时间段分组（今天/昨天/7 天内/30 天内/更早），组内保持原顺序 */
@@ -142,17 +148,21 @@ export function AsstSidebar({
     return (
       <div className={`asst-side-item${active ? ' active' : ''}`} key={item.id}>
         {renameId === item.id ? (
-          <input
-            className="asst-side-rename"
-            autoFocus
-            value={renameDraft}
-            onChange={(event) => setRenameDraft(event.target.value)}
-            onBlur={() => commitRename(item.id)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
-              if (event.key === 'Escape') { event.preventDefault(); setRenameId(null); }
-            }}
-          />
+          <>
+            <input
+              className="asst-side-rename"
+              autoFocus
+              value={renameDraft}
+              aria-invalid={Boolean(renameError)}
+              onChange={(event) => { setRenameDraft(event.target.value); setRenameError(''); }}
+              onBlur={() => commitRename(item.id)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
+                if (event.key === 'Escape') { event.preventDefault(); setRenameId(null); setRenameError(''); }
+              }}
+            />
+            {renameError && <span className="asst-side-rename-error">{renameError}</span>}
+          </>
         ) : (
           <button
             type="button"
@@ -164,6 +174,8 @@ export function AsstSidebar({
               {item.title || t('未命名对话')}
               {item.title_source === 'user' && <span className="asst-side-tag">{t('手工')}</span>}
               {item.title_source === 'auto' && <span className="asst-side-tag">{t('自动')}</span>}
+              {/* S-04：三态齐全——llm 标题此前无徽标，与「无来源」无法区分 */}
+              {item.title_source === 'llm' && <span className="asst-side-tag">{t('LLM')}</span>}
               {item.parent_session_id && <span className="asst-side-tag fork">{t('分叉')}</span>}
             </span>
             <span className="asst-side-time">
@@ -290,6 +302,10 @@ export function AsstTopbar({
   onReverseCard,
 }: AsstTopbarProps): JSX.Element {
   const { t } = useTranslation();
+  /** S-06：窄屏（≤640px）顶栏操作收进「⋯」菜单，避免「调试/导出/反推/设置」
+   *  折成两行。桌面端同一组按钮内联常显（CSS 控制显隐，功能入口一个不少）。 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const closeMore = (): void => setMoreOpen(false);
   return (
     <div className="asst-top">
       <button
@@ -307,37 +323,49 @@ export function AsstTopbar({
         <ChatLayersIcon size={12} />
         {modelLabel || t('未选模型')}
       </span>
-      {/* AIGX 独有：调试视图入口（SSE 报文 / tool_calls 调试面） */}
+      {/* S-06：窄屏折叠触发器（桌面端由 CSS 隐藏） */}
       <button
         type="button"
-        className={`asst-top-btn${debuggerActive ? ' on' : ''}`}
-        title={t('调试视图（SSE 报文 / tool_calls）')}
-        aria-pressed={debuggerActive}
-        onClick={onDebugger}
+        className="asst-top-more-btn"
+        aria-label={t('更多操作')}
+        aria-expanded={moreOpen}
+        onClick={() => setMoreOpen((open) => !open)}
       >
-        {t('调试')}
+        ⋯
       </button>
-      {/* 批 4：导出会话 Markdown（可选入口，调用方不传不渲染） */}
-      {onExport ? (
-        <button type="button" className="asst-top-btn" title={t('导出会话为 Markdown')} onClick={onExport}>
-          {t('导出')}
+      <div className={`asst-top-actions${moreOpen ? ' open' : ''}`}>
+        {/* AIGX 独有：调试视图入口（SSE 报文 / tool_calls 调试面） */}
+        <button
+          type="button"
+          className={`asst-top-btn${debuggerActive ? ' on' : ''}`}
+          title={t('调试视图（SSE 报文 / tool_calls）')}
+          aria-pressed={debuggerActive}
+          onClick={() => { onDebugger(); closeMore(); }}
+        >
+          {t('调试')}
         </button>
-      ) : null}
-      {/* 批 6：从对话反推角色卡（可选入口，调用方不传不渲染） */}
-      {onReverseCard ? (
-        <button type="button" className="asst-top-btn" title={t('从这段对话提取角色卡')} onClick={onReverseCard}>
-          {t('反推角色卡')}
+        {/* 批 4：导出会话 Markdown（可选入口，调用方不传不渲染） */}
+        {onExport ? (
+          <button type="button" className="asst-top-btn" title={t('导出会话为 Markdown')} onClick={() => { onExport(); closeMore(); }}>
+            {t('导出')}
+          </button>
+        ) : null}
+        {/* 批 6：从对话反推角色卡（可选入口，调用方不传不渲染） */}
+        {onReverseCard ? (
+          <button type="button" className="asst-top-btn" title={t('从这段对话提取角色卡')} onClick={() => { onReverseCard(); closeMore(); }}>
+            {t('反推角色卡')}
+          </button>
+        ) : null}
+        <button type="button" className="asst-settings-btn" title={t('助手设置')} onClick={() => { onSettings(); closeMore(); }}>
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3.1" />
+              <path d="M19.3 13.8l1.5 1.1-1.8 3-1.8-.6c-.5.4-1 .7-1.6.9l-.3 1.9h-3.5l-.3-1.9c-.6-.2-1.1-.5-1.6-.9l-1.8.6-1.8-3 1.5-1.1a7 7 0 0 1 0-1.9l-1.5-1.1 1.8-3 1.8.6c.5-.4 1-.7 1.6-.9l.3-1.9h3.5l.3 1.9c.6.2 1.1.5 1.6.9l1.8-.6 1.8 3-1.5 1.1c.05.32.07.63.07.95 0 .31-.02.62-.05.9z" />
+            </g>
+          </svg>
+          {t('助手设置')}
         </button>
-      ) : null}
-      <button type="button" className="asst-settings-btn" title={t('助手设置')} onClick={onSettings}>
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="3.1" />
-            <path d="M19.3 13.8l1.5 1.1-1.8 3-1.8-.6c-.5.4-1 .7-1.6.9l-.3 1.9h-3.5l-.3-1.9c-.6-.2-1.1-.5-1.6-.9l-1.8.6-1.8-3 1.5-1.1a7 7 0 0 1 0-1.9l-1.5-1.1 1.8-3 1.8.6c.5-.4 1-.7 1.6-.9l.3-1.9h3.5l.3 1.9c.6.2 1.1.5 1.6.9l1.8-.6 1.8 3-1.5 1.1c.05.32.07.63.07.95 0 .31-.02.62-.05.9z" />
-          </g>
-        </svg>
-        {t('助手设置')}
-      </button>
+      </div>
     </div>
   );
 }

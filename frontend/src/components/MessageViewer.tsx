@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import MarkdownRenderer from './chat/markdown/MarkdownRenderer';
@@ -46,6 +46,19 @@ function ReasoningBlock({
   const { t } = useTranslation();
   // 进行中默认展开（用户想看正在想什么），完成后默认收起
   const [open, setOpen] = useState(status === 'streaming');
+  // R7：用户手动开合过就不再被「完成即收起」自动覆盖。
+  const userToggled = useRef(false);
+
+  // R7：流式结束（streaming→done/stopped）时自动收起，与「重新载入即收起」一致。
+  // 仅在用户没手动干预过时生效——用户主动展开查看思考过程不应被强制收回。
+  useEffect(() => {
+    if (status !== 'streaming' && !userToggled.current) setOpen(false);
+  }, [status]);
+
+  const toggleOpen = (): void => {
+    userToggled.current = true;
+    setOpen((v) => !v);
+  };
 
   const label = useMemo(() => {
     if (status === 'streaming') return t('正在思考');
@@ -60,7 +73,7 @@ function ReasoningBlock({
         type="button"
         className="md-reasoning-head"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggleOpen}
       >
         <span className={`md-reasoning-dot md-reasoning-dot-${status}`} aria-hidden="true" />
         <span className={`md-reasoning-label ${status === 'streaming' ? 'md-shimmer' : ''}`}>{label}</span>
@@ -83,7 +96,8 @@ function MessageViewerImpl({
 }: MessageViewerProps): JSX.Element {
   return (
     <div className="message-viewer">
-      {reasoning ? (
+      {/* R6：纯空白 reasoning 不是有效思考内容，不渲染空的「已思考」块 */}
+      {reasoning && reasoning.trim() ? (
         <ReasoningBlock reasoning={reasoning} status={reasoningStatus} ms={reasoningMs} />
       ) : null}
       {content ? (

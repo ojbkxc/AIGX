@@ -662,6 +662,15 @@
   font-size: 12.5px;
   outline: none;
 }
+/* S-08：空标题提交提示（红边 + 行内文案） */
+.asst-side-rename[aria-invalid="true"] { border-color: var(--danger-color, #d33); }
+.asst-side-rename-error {
+  flex: none;
+  color: var(--danger-color, #d33);
+  font-size: 10.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
 
 /* 行级动作（重命名 / 分叉 / 删除）：悬停或选中才浮出，避免列表变工具条 */
 .asst-side-acts {
@@ -775,8 +784,33 @@
   flex-wrap: wrap;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border-color);
+  /* S-06：窄屏「⋯」下拉菜单的定位上下文 */
+  position: relative;
 }
 .asst-top .spacer { flex: 1 1 auto; }
+
+/* S-06：顶栏操作组。桌面端内联常显；窄屏（≤640px）收进「⋯」菜单，避免折行。
+   触发器桌面端隐藏，窄屏显示。 */
+.asst-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.asst-top-more-btn {
+  display: none;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.asst-top-more-btn:hover { background: var(--hover-bg); color: var(--text-main); }
 
 .asst-menu {
   display: none;
@@ -864,7 +898,9 @@
   min-height: 0;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: 14px 2px 10px;
+  /* S-02：底部留白要 ≥ 输入卡顶部渐隐遮罩高度（28px），否则滚到底时最后一条
+     消息的尾行/操作图标会被遮罩「洗淡」。32px = 28 + 4 余量。 */
+  padding: 14px 2px 32px;
   scrollbar-width: thin;
   scrollbar-color: var(--chat-scroll-thumb) transparent;
 }
@@ -1622,6 +1658,30 @@
   .asst-settings-btn span { display: none; }
   .asst-drawer { width: 100%; }
   .asst-mode-cards { grid-template-columns: 1fr; }
+  /* S-06：窄屏顶栏操作收进「⋯」下拉，保持单行、不折成两行。 */  .asst-top-more-btn { display: grid; }
+  .asst-top-actions {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 8px;
+    z-index: 20;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    min-width: 140px;
+    padding: 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--card-bg);
+    box-shadow: var(--card-shadow);
+  }
+  .asst-top-actions.open { display: flex; }
+  .asst-top-actions .asst-top-btn,
+  .asst-top-actions .asst-settings-btn {
+    width: 100%;
+    justify-content: flex-start;
+    height: 30px;
+  }
   /* 底部工具栏在 390px 宽度下装不下「两个圆钮 + 权限胶囊 + 思考 pill + 模型胶囊
      + 发送键」：实测模型胶囊会把发送键**盖住**（`asst-pill-wrap` 的子树拦截
      pointer events，点停止/发送全失效）。允许换行后发送键独占右侧一行，
@@ -1631,3 +1691,8 @@
   .asst-pill-wrap { min-width: 0; }
   .asst-pill { max-width: 100%; }
 }
+
+/* S-05：聊天页有自己的会话抽屉入口（顶栏 ☰），移动端隐藏全局汉堡避免两个
+   按钮在左上角重叠、含义混淆。用 :has() 限定只在渲染了聊天布局时生效，
+   其他页面保留全站导航入口（不改 App.css / Sidebar.tsx）。 */
+body:has(.asst-layout) .mobile-menu-btn { display: none; }

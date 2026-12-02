@@ -24,8 +24,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export const BOTTOM_THRESHOLD = 40;
 
 export interface UseScrollFollowResult {
-  /** 挂到滚动容器（overflow-y:auto） */
-  scrollRef: React.RefObject<HTMLDivElement>;
+  /** 挂到滚动容器（overflow-y:auto）；回调 ref——节点替换时重绑监听（P2-2） */
+  scrollRef: React.RefCallback<HTMLDivElement>;
   /** 挂到内层内容（尺寸随消息增长）；回调 ref */
   contentRef: React.RefCallback<HTMLDivElement>;
   /** 当前是否贴底（距底 < 40px）。回底按钮据此显隐。 */
@@ -40,28 +40,39 @@ function distanceFromBottom(el: HTMLElement): number {
 }
 
 export function useScrollFollow(): UseScrollFollowResult {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  /**
+   * 滚动容器用 state 承载（回调 ref）：调试视图往返时 `.asst-scroll` 被卸载、
+   * 返回时是**新节点**。若 scroll 监听只依赖 `[]`，它仍绑在已分离的旧节点上 →
+   * atBottom 不再更新、回底按钮永不出现（P2-2 实测）。改用回调 ref + state，
+   * 节点变化时 effect 重跑、重绑监听。
+   */
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   /** 内容元素用 state 承载：回调 ref 变更时触发 RO effect 重跑 */
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   /** 是否跟随底部（默认 true：进页面/切会话就贴底） */
   const followRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
 
+  const scrollRef = useCallback((node: HTMLDivElement | null) => {
+    setScrollEl(node);
+  }, []);
+
   const contentRef = useCallback((node: HTMLDivElement | null) => {
     setContentEl(node);
   }, []);
 
   const scrollToBottom = useCallback(() => {
-    const el = scrollRef.current;
+    const el = scrollEl;
     if (!el) return;
     followRef.current = true;
     setAtBottom(true);
     el.scrollTop = el.scrollHeight;
-  }, []);
+  }, [scrollEl]);
 
-  /* 滚动监听：距底 < 40px 恢复跟随；否则取消跟随。passive 监听。 */
+  /* 滚动监听：距底 < 40px 恢复跟随；否则取消跟随。passive 监听。
+     依赖 scrollEl：节点替换（如调试视图往返）时重绑。 */
   useEffect(() => {
-    const el = scrollRef.current;
+    const el = scrollEl;
     if (!el) return;
     const onScroll = (): void => {
       const bottom = distanceFromBottom(el) <= BOTTOM_THRESHOLD;
@@ -70,12 +81,12 @@ export function useScrollFollow(): UseScrollFollowResult {
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
-  }, []);
+  }, [scrollEl]);
 
   /* 尺寸变化：内容或容器变高时，若在跟随态就贴底。
      jsdom 无 ResizeObserver 时跳过观察（单测不必为它打桩）。 */
   useEffect(() => {
-    const el = scrollRef.current;
+    const el = scrollEl;
     if (!el) return;
     if (typeof ResizeObserver === 'undefined') return;
     const onResize = (): void => {
@@ -86,7 +97,7 @@ export function useScrollFollow(): UseScrollFollowResult {
     ro.observe(el);
     if (contentEl) ro.observe(contentEl);
     return () => ro.disconnect();
-  }, [contentEl]);
+  }, [scrollEl, contentEl]);
 
   return { scrollRef, contentRef, atBottom, scrollToBottom };
 }

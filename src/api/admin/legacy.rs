@@ -19,7 +19,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::account::CfAccount;
-use crate::bridge::Bridge;
 use crate::channel::{Channel, ChannelType};
 use crate::config::AppConfig;
 use crate::graphql;
@@ -3302,6 +3301,162 @@ fn with_system_message(messages: &[Value], system: Option<&str>) -> Vec<Value> {
     }
 }
 
+/// B-09：Anthropic 出站体的 system 注入（顶层 `system` 字段，不是 messages 头）。
+///
+/// 抽成纯函数供单测钉住「三路出站 payload 真含 system」；空/空白视为未设置。
+fn apply_anthropic_system(mut payload: Value, system: Option<&str>) -> Value {
+    if let Some(text) = system.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["system"] = Value::String(text.to_string());
+    }
+    payload
+}
+
+/// B-09：账号池/原生 bridge 的入参消息形状（role/content 归一化）。
+///
+/// 抽出来供单测断言「system 消息经 parse_messages 后首条是 Role::System」，
+/// 避免测试复刻与真实路径漂移。
+fn bridge_messages_from_values(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "role": m.get("role").and_then(|r| r.as_str()).unwrap_or("user"),
+                "content": m.get("content").cloned().unwrap_or(Value::String(String::new())),
+            })
+        })
+        .collect()
+}
+
+/// B-03：普通用户分组白名单闸（纯函数，供单测钉住「空 model 不再绕过」）。
+///
+/// 返回 `Err((状态码, 中文消息))` 表示拒绝。管理员由调用方在外部豁免（不进此函数）。
+/// - 空 model → 400（无法确定目标模型）；
+/// - 不在分组白名单 → 403。
+///
+/// 未定价模型的 403 需要 `AppState`（`ensure_model_priced`），留在 handler 内。
+fn group_model_gate(
+    model: &str,
+    allows_model: impl FnOnce(&str) -> bool,
+) -> Result<(), (StatusCode, String)> {
+    if model.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "无法确定目标模型：请指定 model，或为渠道配置模型清单".to_string(),
+        ));
+    }
+    if !allows_model(model) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("模型 '{model}' 不在当前分组允许范围内"),
+        ));
+    }
+    Ok(())
+}
+
+/// B-04：流式守卫的终态裁决（纯函数，供单测钉住「停止/断流是否扣费」）。
+///
+/// - 出错帧（`errored`）：502，不扣（上游已失败，没有可计费的完整产出）。
+/// - 正常走完（`completed`）：200，扣。
+/// - 客户端在流结束前中止（未 completed 且未 errored）：有产出则按「已消费
+///   部分」扣、200（避免白嫖）；无任何产出（首帧前中止）则不扣、记 499。
+///
+/// 返回 `(status_code, charge, error_msg)`。
+fn stream_guard_outcome(
+    completed: bool,
+    errored: bool,
+    produced: bool,
+) -> (u16, bool, Option<&'static str>) {
+    if errored {
+        (502, false, Some("upstream stream error"))
+    } else if completed || produced {
+        // 正常走完，或客户端中止前已有产出（已消费部分不白嫖）→ 200 扣费
+        (200, true, None)
+    } else {
+        (499, false, Some("client closed before first event"))
+    }
+}
+
+///
+/// - 账号池渠道：始终走 AccountBridge（与账号池链路同源）。
+/// - 请求是 openai 协议、但渠道是 Anthropic/Gemini/Zai 原生协议：走该渠道的
+///   原生 Bridge，出站原生端点、回前端 OpenAI chunk（聊天页恒 openai，靠这条
+///   兜底才能用只挂在原生渠道上的模型）。
+/// - 显式 `protocol:"anthropic"`：保持原样透传，不改变协议语义。
+fn should_use_channel_bridge(channel_type: ChannelType, is_anthropic: bool) -> bool {
+    if channel_type == ChannelType::Account {
+        return true;
+    }
+    let native_protocol_channel = matches!(
+        channel_type,
+        ChannelType::Anthropic | ChannelType::Gemini | ChannelType::Zai
+    );
+    !is_anthropic && native_protocol_channel
+}
+
+/// B-06（非流式）：把 Anthropic `/v1/messages` 非流式响应归一化为 OpenAI 友好形状。
+///
+/// 聊天页恒流式（走上面的流归一化器）；此函数供 chat_test 显式 `protocol:anthropic`
+/// 的**非流式**调试路径使用，把 text/thinking/tool_use/usage 全部摊平成前端能直接
+/// 展示的字段（usage 同时保留原始 input/output_tokens，另补 prompt/completion/total）。
+fn normalize_anthropic_response(json: &Value) -> Value {
+    let blocks = json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls: Vec<Value> = Vec::new();
+    for b in &blocks {
+        match b.get("type").and_then(|t| t.as_str()) {
+            Some("text") => {
+                if let Some(t) = b.get("text").and_then(|t| t.as_str()) {
+                    content.push_str(t);
+                }
+            }
+            Some("thinking") => {
+                if let Some(t) = b.get("thinking").and_then(|t| t.as_str()) {
+                    reasoning.push_str(t);
+                }
+            }
+            Some("tool_use") => {
+                tool_calls.push(serde_json::json!({
+                    "id": b.get("id"),
+                    "type": "function",
+                    "function": {
+                        "name": b.get("name"),
+                        "arguments": b.get("input").map(|i| i.to_string()).unwrap_or_else(|| "{}".to_string()),
+                    },
+                }));
+            }
+            _ => {}
+        }
+    }
+    let mut usage = json.get("usage").cloned().unwrap_or(Value::Null);
+    if let (Some(u), Some(inp), Some(out)) = (
+        usage.as_object_mut(),
+        json.pointer("/usage/input_tokens").and_then(|v| v.as_u64()),
+        json.pointer("/usage/output_tokens")
+            .and_then(|v| v.as_u64()),
+    ) {
+        u.insert("prompt_tokens".to_string(), serde_json::json!(inp));
+        u.insert("completion_tokens".to_string(), serde_json::json!(out));
+        u.insert("total_tokens".to_string(), serde_json::json!(inp + out));
+    }
+    let mut data = serde_json::json!({
+        "content": content,
+        "model": json.get("model"),
+        "usage": usage,
+    });
+    if !reasoning.is_empty() {
+        data["reasoning"] = Value::String(reasoning);
+    }
+    if !tool_calls.is_empty() {
+        data["tool_calls"] = Value::Array(tool_calls);
+    }
+    data
+}
+
 fn default_true() -> bool {
     true
 }
@@ -3350,6 +3505,31 @@ fn charge_chat_test_request(state: &AppState, user_id: &str) {
     if remaining > 0 && !state.user_store.try_charge(user_id, remaining) {
         tracing::warn!("chat_test charge failed for user {user_id} (insufficient quota)");
     }
+}
+
+/// B-02：发起上游前的配额预检（纯函数，供单测钉住口径）。
+///
+/// 与 [`charge_chat_test_request`] 的扣费口径**同源**：订阅池先承接，余量
+/// 走钱包。`sub_pools` 为每个活跃订阅的 `(amount_total, amount_used)`；
+/// `amount_total == 0` 视为不限量池（与扣费函数一致，直接放行）。
+///
+/// 注意：这是「预检」不是「预留」——预检与真正扣费之间仍有并发窗口，
+/// 但它挡住了「余额为 0 仍可无限对话」的欠费漏洞（原实现只在成功后才
+/// 尝试扣费，失败仅 warn，请求照样成功）。
+fn chat_test_quota_sufficient(
+    wallet_remaining: i64,
+    sub_pools: impl IntoIterator<Item = (i64, i64)>,
+) -> bool {
+    let mut avail = 0i64;
+    for (total, used) in sub_pools {
+        if total > 0 {
+            avail = avail.saturating_add((total - used).max(0));
+        } else {
+            // 0 额度上限 = 不限量池（与扣费函数同口径）
+            return true;
+        }
+    }
+    avail.saturating_add(wallet_remaining) >= CHAT_TEST_QUOTA_PER_REQUEST
 }
 
 /// OpenAI 协议 chat_test 出站请求体（抽纯函数供单测钉住注入行为）。
@@ -3750,6 +3930,17 @@ async fn chat_test_attempt_once(
     let protocol = body.protocol.to_lowercase();
     let is_anthropic = protocol == "anthropic";
 
+    // B-01：聊天页请求体 `protocol` 恒为 `openai`（`Chat.tsx` 硬编码），而此前
+    // 后端只按「请求里的 protocol」选协议、完全无视 `ch.channel_type`。于是命中
+    // Anthropic/Gemini/Zai 原生渠道时，会把 OpenAI 请求发到 `{base}/chat/completions`
+    //（原生上游没有该端点）→ 必失败。这里改为：**请求仍是 openai 协议、但渠道是
+    // 原生协议**时，走渠道自己的 Bridge 归一化（与账号池路径同源），出站用各家的
+    // 原生端点，返回给前端的仍是 OpenAI chunk 方言（前端零改动）。
+    //
+    // 显式 `protocol:"anthropic"`（ChatDebugger 选 anthropic 调试）保持原样透传，
+    // 不改其协议语义。
+    let use_bridge = should_use_channel_bridge(ch.channel_type, is_anthropic);
+
     // 系统提示词：OpenAI / 账号池两路拼到 messages 头；Anthropic 走顶层 `system`。
     // 空/空白视为未设置（不注入空 system，避免部分上游把空 system 当异常）。
     let system_prompt: Option<String> = body
@@ -3777,23 +3968,11 @@ async fn chat_test_attempt_once(
         crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string())
     };
 
-    // 账号型渠道：凭证不进 Channel，改走 AccountBridge（账号池选号 + 复用各家
-    // 原生 bridge 协议），与数据面 /v1/chat/completions 同源。
-    //
-    // 此前这里直接 400「请到账号池页逐号测试」，但普通用户的 /api/models/available
-    // 已把账号池模型并入下拉（587dc5c「统一模型管理」），于是「选了账号池模型 →
-    // 自动选路命中 Account 渠道 → 必 400」，普通用户一发就报错。改为真正服务账号
-    // 渠道；账号池无可用账号时给出明确中文提示（区别于逐号探活的运维指引）。
-    if ch.channel_type == ChannelType::Account {
-        let account_msgs: Vec<Value> = messages_with_system
-            .iter()
-            .map(|m| {
-                serde_json::json!({
-                    "role": m.get("role").and_then(|r| r.as_str()).unwrap_or("user"),
-                    "content": m.get("content").cloned().unwrap_or(Value::String(String::new())),
-                })
-            })
-            .collect();
+    // 账号型渠道 + 原生协议渠道（Anthropic/Gemini/Zai）统一走 Bridge 归一化：
+    // 账号池选号复用各家原生 bridge；原生协议渠道直接用渠道级 base_url 构造
+    // 对应 Bridge（B-01）。两者出站都用原生端点，返回统一成 OpenAI chunk。
+    if use_bridge {
+        let account_msgs = bridge_messages_from_values(&messages_with_system);
         let parsed = crate::api::openai::parse_messages(Some(&Value::Array(account_msgs)))
             .unwrap_or_default();
         let chat_req = crate::bridge::ChatFormat {
@@ -3813,19 +3992,43 @@ async fn chat_test_attempt_once(
         };
         let bridge_ctx =
             crate::bridge::BridgeContext::new(uuid::Uuid::new_v4().to_string(), model.clone());
-        let bridge = crate::bridge::account::AccountBridge::new(
-            ch.id.clone(),
-            state.account_sessions.clone(),
-        )
-        .with_rules(state.model_rules.clone())
-        .with_plugin_disabled(state.provider_gates.clone());
+        // B-07：账号池/原生渠道的 OpenAI 兼容 bridge 在未收到 include_usage 时
+        // 上游不发 usage 终帧，导致尾帧只能自报估算。OpenAI 兼容 bridge 的
+        // 流式入口（chat_stream_impl）已统一注入 include_usage（见 bridge/openai.rs），
+        // 这里无需额外塞 extra。
+        let bridge: std::sync::Arc<dyn crate::bridge::Bridge> = if ch.channel_type
+            == ChannelType::Account
+        {
+            std::sync::Arc::new(
+                crate::bridge::account::AccountBridge::new(
+                    ch.id.clone(),
+                    state.account_sessions.clone(),
+                )
+                .with_rules(state.model_rules.clone())
+                .with_plugin_disabled(state.provider_gates.clone()),
+            )
+        } else {
+            match crate::api::openai::resolve::build_channel_bridge_at(&state, &ch, &ch.base_url) {
+                Some(b) => b,
+                None => {
+                    return Err(ChatTestAttemptError::from_transport(format!(
+                        "渠道 '{}' 不支持原生协议归一化",
+                        ch.name
+                    )))
+                }
+            }
+        };
         // 记账用请求体快照（与既有透传路径口径一致：含 model + messages；
         // 带上 system 头以反映真实发往上游的消息序列）
         let payload_for_log = serde_json::json!({
             "model": ctx.upstream.clone(),
             "messages": messages_with_system,
         });
-        let account_url = format!("account://{}", ch.id);
+        let account_url = if ch.channel_type == ChannelType::Account {
+            format!("account://{}", ch.id)
+        } else {
+            ch.base_url.clone()
+        };
         if stream {
             let s = match bridge.chat_stream(&chat_req, &bridge_ctx).await {
                 Ok(s) => s,
@@ -4070,9 +4273,7 @@ async fn chat_test_attempt_once(
     });
     // Anthropic 的系统提示词是**顶层 `system` 字段**（不是 messages 里的 role=system，
     // 那会被上游拒绝）。空/空白已在上面归一为 None，此处只在 Some 时写入。
-    if let Some(system) = &system_prompt {
-        payload["system"] = serde_json::json!(system);
-    }
+    payload = apply_anthropic_system(payload, system_prompt.as_deref());
     if let Some(v) = body.temperature {
         payload["temperature"] = serde_json::json!(v);
     }
@@ -4128,9 +4329,17 @@ async fn chat_test_attempt_once(
             ("Content-Type", "text/event-stream; charset=utf-8"),
             ("Cache-Control", "no-cache"),
         ];
+        // B-06：显式 anthropic 透传路径经归一化器转成 OpenAI chunk（usage/
+        // thinking/tool_use 不再丢）。归一化后的流是 OpenAI 形状，正好喂给
+        // chat_test_logged_stream 的嗅探与记账。
+        let normalized = anthropic_normalize_stream(
+            resp.bytes_stream(),
+            format!("msg_{}", uuid::Uuid::new_v4()),
+            model.clone(),
+        );
         // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
         let logged = chat_test_logged_stream(
-            resp.bytes_stream(),
+            normalized,
             state.clone(),
             user.clone(),
             ch.id.clone(),
@@ -4157,17 +4366,8 @@ async fn chat_test_attempt_once(
     }
     match resp.json::<Value>().await {
         Ok(json) => {
-            let text = json
-                .get("content")
-                .and_then(|c| c.as_array())
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|p| p.get("type").and_then(|t| t.as_str()) == Some("text"))
-                })
-                .and_then(|p| p.get("text"))
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .to_string();
+            // B-06（非流式）：usage/thinking/tool_use 归一化（见函数注释）。
+            let data = normalize_anthropic_response(&json);
             let detail = ctx.detail(
                 &ch,
                 Some(status.as_u16()),
@@ -4176,11 +4376,7 @@ async fn chat_test_attempt_once(
             );
             let response = Json(serde_json::json!({
                 "success": true,
-                "data": {
-                    "content": text,
-                    "model": json.get("model"),
-                    "usage": json.get("usage")
-                }
+                "data": data
             }))
             .into_response();
             Ok(ChatTestSuccess {
@@ -4353,12 +4549,76 @@ pub async fn handle_channel_chat_test(
         }
     }
 
+    // B-03：空 model 绕过分组白名单的口子 —— 请求没带 model 时也要对**推断出的**
+    // 模型做白名单校验（原实现只在 requested_model 非空时校验，`model:""` 可直接
+    // 被路由到任意渠道的 models[0]）。管理员豁免（调试职责）。
+    if !user.is_admin() {
+        if let Err((status, msg)) = group_model_gate(&model, |m| {
+            state.user_group_store.allows_model(&user.group, m)
+        }) {
+            return error_response(&msg, status).into_response();
+        }
+        // B-03：与数据面同口径 —— 未定价模型 403（model_not_priced）。
+        // 管理员调试豁免（要能探活尚未定价的新模型）；普通用户按次扣 2 额度，
+        // 未定价模型 cost=0 等于白嫖上游。
+        if let Err((status, Json(err))) = crate::api::openai::ensure_model_priced(&state, &model) {
+            return (status, Json(err)).into_response();
+        }
+    }
+
+    // B-02：配额预检。原实现只在**上游成功之后**尝试扣费，且扣费失败仅 warn，
+    // 余额为 0 的用户可以无限免费对话（上游 token 真实消耗）。这里在发起上游
+    // 前先按与扣费同口径的「订阅池 + 钱包」估算可用额度，不足 2 直接 402。
+    if !user.is_admin() {
+        let fresh = state
+            .user_store
+            .get_by_id(&user.id)
+            .unwrap_or_else(|| user.clone());
+        let now = chrono::Utc::now().timestamp();
+        let pools: Vec<(i64, i64)> = state
+            .subscription_store
+            .find_active(&user.id, now)
+            .into_iter()
+            .map(|s| (s.amount_total, s.amount_used))
+            .collect();
+        if !chat_test_quota_sufficient(fresh.remaining(), pools) {
+            return error_response(
+                &format!(
+                    "配额不足：本次对话需要 {CHAT_TEST_QUOTA_PER_REQUEST} 额度，请充值或开通订阅"
+                ),
+                StatusCode::PAYMENT_REQUIRED,
+            )
+            .into_response();
+        }
+    }
+
     // 调度留痕在候选定型（含上面的模型收窄）后再建，`candidate_channels` 才是
     // 真正会按顺序尝试的那份名单。
     let trace = ChatTestTrace {
         candidate_channels: candidates.iter().map(|c| c.id.clone()).collect(),
         filtered_channels: filtered,
         ..Default::default()
+    };
+
+    // B-10：非流式请求也要登记在途（流式在两条 stream 包装里各自登记）。
+    // 生命周期 = 本 handler；drop 即注销。聊天页恒流式，此项主要让管理面
+    // 「在途请求」能看见非流式调试请求。
+    let _nonstream_inflight = if !body.stream {
+        let source = if user.is_admin() {
+            "admin_chat_test"
+        } else {
+            "user_chat"
+        };
+        let (_id, guard) = state.inflight.begin_with_source(
+            model.clone(),
+            false,
+            Some(user.id.clone()),
+            None,
+            source,
+        );
+        Some(guard)
+    } else {
+        None
     };
 
     // 构建消息列表：history + 当前消息（多模态时 content 为块数组）
@@ -4441,6 +4701,9 @@ pub async fn handle_channel_chat_test(
                 &log.upstream_url,
                 latency_ms,
                 &failover.trace,
+                200,
+                true,
+                None,
             );
         }
         return success.response;
@@ -4638,6 +4901,18 @@ fn tail_account_usage_json(
     })
 }
 
+/// B-08：上游流中途出错时合成的标准 SSE 错误帧（`event: error` + `[DONE]`）。
+///
+/// 两条流包装（账号池归一化流、透传流）共用同一形状，前端解析后以错误气泡收尾。
+fn sse_error_frame(e: &dyn std::fmt::Display) -> String {
+    let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
+    let err_data = serde_json::json!({
+        "error": { "message": safe_msg, "type": "upstream_error", "code": "upstream_error" }
+    })
+    .to_string();
+    format!("event: error\ndata: {err_data}\n\ndata: [DONE]\n\n")
+}
+
 /// 账号池 chat_test 流式包装：把 AccountBridge 的归一化 `ChatChunk` 序列化为
 /// OpenAI SSE 帧（与数据面 /v1/chat/completions 的 wire 形状一致，前端
 /// `parseSseFrame` 按 choices[0].delta 解析），并在流结束/drop 时记账。
@@ -4695,7 +4970,13 @@ fn account_chat_test_stream(
     // 出错帧自带 `[DONE]` 收尾，此时不再补 usage 尾帧（避免错误气泡后面挂估算数字）
     let errored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let errored_for_map = errored.clone();
-    let errored_for_tail = errored;
+    let errored_for_tail = errored.clone();
+    let errored_for_guard = errored;
+    // B-04：流是否**正常走完**（尾帧闭包被执行）。客户端 abort → 整个流被 drop、
+    // `done` 不执行 ⇒ completed=false，守卫据此区分「正常结束」与「中途断开」。
+    let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed_for_done = completed.clone();
+    let completed_for_guard = completed.clone();
 
     let mapped = inner.map(
         move |chunk_result| -> Result<bytes::Bytes, std::convert::Infallible> {
@@ -4759,14 +5040,7 @@ fn account_chat_test_stream(
                     // 与数据面同款标准 SSE 错误帧：前端解析后以错误气泡收尾
                     tracing::warn!("account chat_test stream error: {e}");
                     errored_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
-                    let err_data = serde_json::json!({
-                    "error": { "message": safe_msg, "type": e.error_type(), "code": e.error_type() }
-                })
-                .to_string();
-                    Ok(bytes::Bytes::from(format!(
-                        "event: error\ndata: {err_data}\n\ndata: [DONE]\n\n"
-                    )))
+                    Ok(bytes::Bytes::from(sse_error_frame(&e)))
                 }
             }
         },
@@ -4790,6 +5064,9 @@ fn account_chat_test_stream(
         prompt_tokens_est: u64,
         trace: ChatTestTrace,
         fired: std::sync::atomic::AtomicBool,
+        // B-04：正常走完 / 出错 / 客户端中途断开 的判据。
+        completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        errored: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
     impl std::ops::Drop for AccountStreamGuard {
         fn drop(&mut self) {
@@ -4806,6 +5083,13 @@ fn account_chat_test_stream(
                 &self.model,
                 &output,
             );
+            // B-04：无产出且未正常结束 = 客户端在首帧前中止 → 不扣费、记 499；
+            // 有产出（含推理）或正常走完 → 扣费。出错帧 → 502。
+            let completed = self.completed.load(std::sync::atomic::Ordering::SeqCst);
+            let errored = self.errored.load(std::sync::atomic::Ordering::SeqCst);
+            let produced = !output.trim().is_empty();
+            let (status_code, charge, error_msg) =
+                stream_guard_outcome(completed, errored, produced);
             record_chat_test_usage(
                 &self.state,
                 &self.user,
@@ -4818,6 +5102,9 @@ fn account_chat_test_stream(
                 &self.upstream_url,
                 self.request_start.elapsed().as_millis() as u64,
                 &self.trace,
+                status_code,
+                charge,
+                error_msg,
             );
         }
     }
@@ -4835,9 +5122,14 @@ fn account_chat_test_stream(
         prompt_tokens_est,
         trace,
         fired: std::sync::atomic::AtomicBool::new(false),
+        completed: completed_for_guard,
+        errored: errored_for_guard,
     };
 
     let done = futures::stream::once(async move {
+        // B-04：尾帧闭包只在流被正常消费到末尾时执行（客户端 abort 时整个流被
+        // drop，闭包永不运行）——这里就是「正常完成」的唯一信号。
+        completed_for_done.store(true, std::sync::atomic::Ordering::SeqCst);
         // #38/P1：发不发尾帧、发什么内容的决策已抽进 usage_tail_bytes（纯函数、
         // 有单测钉形状），这里只剩「取共享状态 → 调它 → 回写」的胶水。
         // errored 分支同样会先 clone 一次 slot/acc 并生成 frame_id：两者都无
@@ -4887,6 +5179,11 @@ fn record_chat_test_usage(
     upstream_url: &str,
     latency_ms: u64,
     trace: &ChatTestTrace,
+    // B-04：流式守卫按「是否正常完成 / 是否有产出」决定终态码与是否扣费；
+    // 非流式成功固定 (200, true, None)。
+    status_code: u16,
+    charge: bool,
+    error_msg: Option<&str>,
 ) {
     let (p, c) = super::playground::extract_usage_tokens(usage_json);
     // usage 缺失（部分流式/小模型）：按估算文本兜底
@@ -4897,8 +5194,9 @@ fn record_chat_test_usage(
         c
     };
 
-    // 普通用户按次计费（1 次 = 2 额度，订阅池优先 + 钱包兜底）；管理员豁免
-    if !user.is_admin() {
+    // 普通用户按次计费（1 次 = 2 额度，订阅池优先 + 钱包兜底）；管理员豁免。
+    // B-04：客户端在首帧前中止 / 无任何产出时不扣费（`charge=false`）。
+    if charge && !user.is_admin() {
         charge_chat_test_request(state, &user.id);
     }
     // 两侧都落日志（可追溯）；log_body 开启时挂正文快照（流式 = 累积文本）
@@ -4933,8 +5231,8 @@ fn record_chat_test_usage(
         cost: if user.is_admin() { 0 } else { cost },
         channel_cost: cost,
         latency_ms,
-        status_code: 200,
-        error_msg: None,
+        status_code,
+        error_msg: error_msg.map(str::to_string),
         ip: None,
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
@@ -5037,6 +5335,93 @@ fn openai_stream_usage(frame: &Value) -> Option<Value> {
         .cloned()
 }
 
+/// B-06：把 Anthropic 原生 SSE 字节流归一化为 OpenAI `chat.completion.chunk` SSE。
+///
+/// 仅用于 chat_test 的**显式 `protocol:anthropic` 透传路径**（聊天页经 B-01 已走
+/// bridge，不走这里）。此前该路径原样转发 Anthropic 原生字节，前端只认
+/// `delta.text`，usage / thinking / tool_use 全丢。现在经
+/// [`crate::bridge::anthropic::AnthropicSseNormalizer`]（与 AnthropicBridge 流式
+/// 同一份解析逻辑）归一化，输出 OpenAI chunk；上游错误/结束都补标准帧。
+///
+/// 返回的流 Item 类型与输入一致（`Result<Bytes, E>`），可直接喂给
+/// [`chat_test_logged_stream`]（其嗅探的是 OpenAI 形状，正好匹配归一化输出）。
+fn anthropic_normalize_stream<S, E>(
+    mut inner: S,
+    id: String,
+    model: String,
+) -> impl Stream<Item = Result<bytes::Bytes, E>>
+where
+    S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    use futures::StreamExt;
+    let mut decoder = crate::sse::SseDecoder::new();
+    let mut normalizer = crate::bridge::anthropic::AnthropicSseNormalizer::new(&id, &model);
+    let mut out_buf = std::collections::VecDeque::<bytes::Bytes>::new();
+    let mut finished = false;
+
+    futures::stream::poll_fn(move |cx| {
+        loop {
+            // 先吐已生成的归一化字节
+            if let Some(b) = out_buf.pop_front() {
+                return std::task::Poll::Ready(Some(Ok(b)));
+            }
+            if finished {
+                return std::task::Poll::Ready(None);
+            }
+            match inner.poll_next_unpin(cx) {
+                std::task::Poll::Ready(Some(Ok(chunk))) => {
+                    let mut produced = String::new();
+                    for ev in decoder.feed(chunk.as_ref()) {
+                        match ev {
+                            crate::sse::SseEvent::Data(payload) => {
+                                produced.push_str(&normalizer.feed(&payload));
+                            }
+                            crate::sse::SseEvent::Done => {
+                                produced.push_str(&normalizer.finish());
+                            }
+                            crate::sse::SseEvent::Error(msg) => {
+                                produced.push_str(&sse_error_frame(&msg));
+                            }
+                        }
+                    }
+                    if !produced.is_empty() {
+                        out_buf.push_back(bytes::Bytes::from(produced));
+                    }
+                    // 继续循环（可能有积压/也可能要拉下一块）
+                }
+                std::task::Poll::Ready(Some(Err(e))) => {
+                    // 上游中途断流：与其它链路同款合成错误帧，然后结束。
+                    let frame = sse_error_frame(&e);
+                    finished = true;
+                    out_buf.push_back(bytes::Bytes::from(frame));
+                    return std::task::Poll::Ready(out_buf.pop_front().map(Ok));
+                }
+                std::task::Poll::Ready(None) => {
+                    // 流结束：补解析尾帧 + 收尾 [DONE]。
+                    let mut produced = String::new();
+                    match decoder.finish() {
+                        Some(crate::sse::SseEvent::Data(payload)) => {
+                            produced.push_str(&normalizer.feed(&payload));
+                        }
+                        Some(crate::sse::SseEvent::Error(msg)) => {
+                            produced.push_str(&sse_error_frame(&msg));
+                        }
+                        _ => {}
+                    }
+                    produced.push_str(&normalizer.finish());
+                    finished = true;
+                    if !produced.is_empty() {
+                        out_buf.push_back(bytes::Bytes::from(produced));
+                    }
+                    // 回到循环顶部吐出，或 None
+                }
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+    })
+}
+
 /// chat_test 流式透传包装流：边转发边累积 SSE 增量，流结束（正常或断连
 /// drop）时估算 token 并落日志。
 ///
@@ -5059,6 +5444,8 @@ fn chat_test_logged_stream<S, E>(
 ) -> impl Stream<Item = Result<bytes::Bytes, E>>
 where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+    // B-08：透传中途上游断流时，把 Err 转成标准 SSE 错误帧（需要 Display）。
+    E: std::fmt::Display,
 {
     // P1：登记在途请求 —— 在参数被 move 进 `ChatTestLogGuard` 之前先登记。
     // 来源标记区分普通用户聊天（user_chat）与管理员渠道调试（admin_chat_test）。
@@ -5091,11 +5478,18 @@ where
     // 维持原估算口径不动。
     let usage_slot = std::sync::Arc::new(parking_lot::Mutex::new(Option::<Value>::None));
     let usage_for_map = usage_slot.clone();
+    // B-04：正常走完 / 中途出错 / 客户端 abort 的判据（同账号池守卫语义）。
+    let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed_for_tail = completed.clone();
+    let completed_for_guard = completed.clone();
+    let errored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let errored_for_map = errored.clone();
+    let errored_for_guard = errored;
 
-    let mapped = inner.map(move |item| {
-        if let Ok(chunk) = &item {
+    let mapped = inner.map(move |item| match item {
+        Ok(chunk) => {
             // 解析 SSE 帧：逐行提取 data: {...} 中的增量文本
-            let text = String::from_utf8_lossy(chunk);
+            let text = String::from_utf8_lossy(&chunk);
             let mut b = buf.lock();
             b.push_str(&text);
             let rest = b.clone();
@@ -5133,9 +5527,35 @@ where
                 }
             }
             *b = leftover;
+            Ok(chunk)
         }
-        item
+        Err(e) => {
+            // B-08：透传链路此前把上游 bytes_stream 的 Err 直接透传，axum 连接
+            // 中止、前端只看到无 [DONE] 的截断正文。这里与账号池链路同款，合成
+            // 一条标准 SSE 错误帧 + [DONE]，前端以错误气泡收尾。
+            tracing::warn!("chat_test passthrough stream error: {e}");
+            errored_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(bytes::Bytes::from(sse_error_frame(&e)))
+        }
     });
+    // B-04：尾流只在正常消费到末尾时执行（客户端 abort → 整个流 drop，不执行）。
+    // 用 poll_fn 包一层：内层返回 `Ready(None)` 时置 completed，再原样结束；
+    // 不发任何额外字节，也不改变 Item 类型。
+    let mapped = {
+        let mut inner = Box::pin(mapped);
+        let mut done = false;
+        futures::stream::poll_fn(move |cx| match inner.as_mut().poll_next(cx) {
+            std::task::Poll::Ready(Some(item)) => std::task::Poll::Ready(Some(item)),
+            std::task::Poll::Ready(None) => {
+                if !done {
+                    done = true;
+                    completed_for_tail.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        })
+    };
 
     // Drop 守卫：流被 drop（正常结束消费完 / 客户端断连）时兜底记账
     struct ChatTestLogGuard {
@@ -5151,6 +5571,8 @@ where
         usage_slot: std::sync::Arc<parking_lot::Mutex<Option<Value>>>,
         trace: ChatTestTrace,
         fired: std::sync::atomic::AtomicBool,
+        completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        errored: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
     impl std::ops::Drop for ChatTestLogGuard {
         fn drop(&mut self) {
@@ -5183,6 +5605,12 @@ where
                 }),
                 None => Value::Null,
             };
+            // B-04：无产出且未正常结束 = 首帧前中止 → 不扣费、记 499；出错 → 502。
+            let completed = self.completed.load(std::sync::atomic::Ordering::SeqCst);
+            let errored = self.errored.load(std::sync::atomic::Ordering::SeqCst);
+            let produced = !output.trim().is_empty();
+            let (status_code, charge, error_msg) =
+                stream_guard_outcome(completed, errored, produced);
             record_chat_test_usage(
                 &self.state,
                 &self.user,
@@ -5195,6 +5623,9 @@ where
                 &self.upstream_url,
                 self.request_start.elapsed().as_millis() as u64,
                 &self.trace,
+                status_code,
+                charge,
+                error_msg,
             );
         }
     }
@@ -5211,6 +5642,8 @@ where
         usage_slot,
         trace,
         fired: std::sync::atomic::AtomicBool::new(false),
+        completed: completed_for_guard,
+        errored: errored_for_guard,
     };
 
     crate::api::openai::GuardedStream {
@@ -5414,6 +5847,163 @@ mod tests {
         assert_eq!(with_system_message(&history, None).len(), 3);
         assert_eq!(with_system_message(&history, Some("   ")).len(), 3);
         assert_eq!(with_system_message(&history, Some("")).len(), 3);
+    }
+
+    /// B-09：三路出站 payload 都要真含 system（此前只有纯函数单测）。
+    #[test]
+    fn system_prompt_reaches_all_three_outbound_payloads() {
+        let history = vec![serde_json::json!({ "role": "user", "content": "q" })];
+
+        // ① OpenAI / 账号池：system 在 messages 头
+        let msgs = with_system_message(&history, Some("sys"));
+        let openai = build_openai_chat_test_payload(
+            "m",
+            msgs.clone(),
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(openai["messages"][0]["role"], serde_json::json!("system"));
+        assert_eq!(openai["messages"][0]["content"], serde_json::json!("sys"));
+
+        // ② 账号池/原生 bridge：归一化后 parse 出首条 Role::System
+        let bridged = bridge_messages_from_values(&msgs);
+        let parsed = crate::api::openai::parse_messages(Some(&Value::Array(bridged)))
+            .expect("messages 应可解析");
+        assert!(
+            matches!(
+                parsed.first().map(|m| m.role),
+                Some(crate::bridge::Role::System)
+            ),
+            "bridge 入参首条必须是 system"
+        );
+
+        // ③ Anthropic：顶层 system 字段（不是 messages 头）
+        let anthropic = apply_anthropic_system(
+            serde_json::json!({ "model": "m", "messages": history }),
+            Some("sys"),
+        );
+        assert_eq!(anthropic["system"], serde_json::json!("sys"));
+        // 空白不注入
+        let blank = apply_anthropic_system(serde_json::json!({}), Some("   "));
+        assert!(blank.get("system").is_none());
+    }
+
+    /// B-01：协议按渠道类型兜底 —— openai 协议 + 原生协议渠道必须走 bridge，
+    /// 显式 anthropic 协议仍原样透传，普通 openai 兼容渠道直连。
+    #[test]
+    fn should_use_bridge_by_channel_type() {
+        // 账号池：始终走 bridge
+        assert!(should_use_channel_bridge(ChannelType::Account, false));
+        assert!(should_use_channel_bridge(ChannelType::Account, true));
+        // openai 协议 + 原生协议渠道 → 走 bridge（B-01 的核心）
+        assert!(should_use_channel_bridge(ChannelType::Anthropic, false));
+        assert!(should_use_channel_bridge(ChannelType::Gemini, false));
+        assert!(should_use_channel_bridge(ChannelType::Zai, false));
+        // 显式 anthropic 协议 → 原样透传（不走 bridge）
+        assert!(!should_use_channel_bridge(ChannelType::Anthropic, true));
+        // openai 兼容渠道 → 直连透传
+        assert!(!should_use_channel_bridge(
+            ChannelType::OpenaiCompatible,
+            false
+        ));
+    }
+
+    /// B-04：流式守卫终态裁决 —— 首帧前中止不扣费 + 499；有产出扣费；出错 502。
+    #[test]
+    fn stream_guard_outcome_decides_charge_and_status() {
+        // 首帧前中止（未完成、未出错、无产出）→ 499，不扣
+        assert_eq!(
+            stream_guard_outcome(false, false, false),
+            (499, false, Some("client closed before first event"))
+        );
+        // 有产出但未正常收尾（客户端中途 abort）→ 已消费，扣费 200
+        assert_eq!(stream_guard_outcome(false, false, true), (200, true, None));
+        // 正常走完 → 200 扣费
+        assert_eq!(stream_guard_outcome(true, false, false), (200, true, None));
+        assert_eq!(stream_guard_outcome(true, false, true), (200, true, None));
+        // 出错 → 502 不扣
+        assert_eq!(
+            stream_guard_outcome(false, true, true),
+            (502, false, Some("upstream stream error"))
+        );
+    }
+
+    /// B-08：透传/账号池流中途出错时合成标准 SSE 错误帧（含 [DONE]）。
+    #[test]
+    fn sse_error_frame_has_event_and_done() {
+        let frame = sse_error_frame(&"upstream boom");
+        assert!(frame.starts_with("event: error\n"), "帧: {frame}");
+        assert!(frame.contains("\"error\""), "帧: {frame}");
+        assert!(frame.ends_with("data: [DONE]\n\n"), "帧: {frame}");
+        // data 行是合法 JSON（取第一段 data: 后到空行前）
+        let data_line = frame
+            .lines()
+            .find(|l| l.starts_with("data: {"))
+            .and_then(|l| l.strip_prefix("data: "))
+            .expect("应含 data JSON 行");
+        let v: Value = serde_json::from_str(data_line).expect("错误帧 data 必须是合法 JSON");
+        assert!(v.pointer("/error/message").is_some());
+    }
+
+    /// B-03：空 model 必须 400（不再绕过白名单）；不在白名单 403。
+    #[test]
+    fn group_model_gate_rejects_empty_and_disallowed() {
+        // 空 model → 400
+        let err = group_model_gate("", |_| true).unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        // 不在白名单 → 403
+        let err = group_model_gate("gpt-4o", |m| m == "allowed").unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        // 白名单内 → 放行
+        assert!(group_model_gate("gpt-4o", |m| m == "gpt-4o").is_ok());
+    }
+
+    /// B-06（非流式）：Anthropic 响应归一化 —— text/thinking/tool_use/usage。
+    #[test]
+    fn normalize_anthropic_response_flattens_fields() {
+        let json = serde_json::json!({
+            "model": "claude-x",
+            "content": [
+                {"type":"thinking","thinking":"想"},
+                {"type":"text","text":"你好"},
+                {"type":"tool_use","id":"t1","name":"search","input":{"q":1}}
+            ],
+            "usage": {"input_tokens": 11, "output_tokens": 7}
+        });
+        let d = normalize_anthropic_response(&json);
+        assert_eq!(d["content"], "你好");
+        assert_eq!(d["reasoning"], "想");
+        assert_eq!(d["tool_calls"][0]["function"]["name"], "search");
+        assert_eq!(d["tool_calls"][0]["function"]["arguments"], "{\"q\":1}");
+        assert_eq!(d["usage"]["prompt_tokens"], 11);
+        assert_eq!(d["usage"]["completion_tokens"], 7);
+        assert_eq!(d["usage"]["total_tokens"], 18);
+        // 原始字段保留
+        assert_eq!(d["usage"]["input_tokens"], 11);
+    }
+
+    /// B-02：配额预检口径与扣费一致 —— 订阅池先承接、余量走钱包；
+    /// total==0 视为不限量池。
+    #[test]
+    fn chat_test_quota_sufficient_matches_charge_semantics() {
+        // 钱包够 2
+        assert!(chat_test_quota_sufficient(2, std::iter::empty()));
+        assert!(chat_test_quota_sufficient(5, vec![]));
+        // 钱包不足、订阅池够
+        assert!(chat_test_quota_sufficient(0, vec![(10, 8)])); // 余 2
+        assert!(chat_test_quota_sufficient(0, vec![(10, 9), (5, 0)])); // 1 + 5
+                                                                       // 都不足
+        assert!(!chat_test_quota_sufficient(1, vec![(10, 10)])); // 1 + 0
+        assert!(!chat_test_quota_sufficient(0, vec![]));
+        // total==0 = 不限量池（与 charge 一致）
+        assert!(chat_test_quota_sufficient(0, vec![(0, 0)]));
+        // 已用超总额不得算负
+        assert!(!chat_test_quota_sufficient(1, vec![(5, 99)]));
     }
 
     /// 造一个最小 `Channel`（failover 单测用；id/优先级可按需区分）。

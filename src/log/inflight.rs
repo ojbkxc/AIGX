@@ -45,14 +45,20 @@ pub struct InflightEntry {
     pub stream: bool,
 }
 
-/// 取消信号：`AtomicBool` 供轮询，`Notify` 供阻塞等待（二选一用法皆可）。
+/// 取消信号：`AtomicBool` 供轮询，`Notify` 供阻塞等待，`Waker` 供流式 poll 唤醒。
 ///
 /// 不用 `tokio_util::sync::CancellationToken` 是为了不新增依赖 —— 数据面本来
 /// 就在 `select!` 里同时等流与信号，`Notify::notified()` 直接可用。
+///
+/// `waker` 槽是为 [`GuardedStream`](crate::api::openai::GuardedStream) 的
+/// `poll_next` 准备的：流被 poll 时登记 waker，`cancel()` 时唤醒 —— 这样管理端
+/// 「终止在途请求」在上游空闲（长时间无 chunk、`poll_next` 已返回 Pending）时
+/// 也能**立即**生效，而不是等下一个 chunk 到达（B-10）。
 #[derive(Clone, Default)]
 pub struct CancelSignal {
     flag: Arc<std::sync::atomic::AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    waker: Arc<futures::task::AtomicWaker>,
 }
 
 impl CancelSignal {
@@ -64,11 +70,27 @@ impl CancelSignal {
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
+        // 唤醒正在 poll 的流（若有），让「终止」在空闲期也立即生效。
+        self.waker.wake();
     }
 
     /// 是否已取消（非阻塞）。
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
+    }
+
+    /// 流式 `poll_next` 用：登记当前 waker，并返回「是否已取消」。
+    ///
+    /// 返回 `true` 时调用方应立即收尾（返回 `Ready(None)`）。登记后再复查一次
+    /// 取消位，避免「登记前一刻 cancel()」与「登记后 waker 未被 wake」之间的
+    /// 竞态：cancel() 要么先置位（复查即命中），要么后置位并 wake 到我们刚存的
+    /// waker 把我们唤醒，两种情况都不会漏。
+    pub fn register_waker(&self, cx: &mut std::task::Context<'_>) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        self.waker.register(cx.waker());
+        self.is_cancelled()
     }
 
     /// 等待取消（可放进 `tokio::select!`）。
@@ -423,6 +445,36 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_millis(100), sig.cancelled())
             .await
             .expect("已取消的信号不应挂起");
+    }
+
+    /// B-10：`register_waker` 登记 waker 后，`cancel()` 必须唤醒它（流式空闲期
+    /// 也能立即终止，不必等下一个 chunk）。
+    #[test]
+    fn register_waker_is_woken_by_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        use std::task::{Context, Wake, Waker};
+
+        struct Flag(AtomicBool);
+        impl Wake for Flag {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, AOrd::SeqCst);
+            }
+        }
+        let flag = std::sync::Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        let sig = CancelSignal::new();
+        // 未取消：登记 waker 返回 false
+        assert!(!sig.register_waker(&mut cx));
+        // 取消后唤醒登记的 waker
+        sig.cancel();
+        assert!(
+            flag.0.load(AOrd::SeqCst),
+            "cancel() 必须唤醒 register_waker 登记的 waker"
+        );
+        // 再次 poll：已取消直接返回 true
+        assert!(sig.register_waker(&mut cx));
     }
 
     /// terminate 之后，从登记表里仍能找到该条目（等请求自己收尾注销），

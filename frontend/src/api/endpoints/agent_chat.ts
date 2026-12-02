@@ -77,8 +77,10 @@ export const endpoints = {
     request<ApiResponse<{ session: { id: string; title: string; model: string }; messages: Array<{ role: string; content: string; extra?: unknown }> }>>('GET', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
   deleteChatSession: (id: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
-  renameChatSession: (id: string, title: string): Promise<ApiResponse<null>> =>
-    request<ApiResponse<null>>('POST', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}/rename`, { title }),
+  /** 改标题。`source`（S-03）：客户端自动标题传 'auto'，避免后端错标成「手工 user」；
+   *  缺省/未知值后端回落 user。 */
+  renameChatSession: (id: string, title: string, source?: 'auto' | 'llm' | 'user'): Promise<ApiResponse<null>> =>
+    request<ApiResponse<null>>('POST', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}/rename`, { title, ...(source ? { source } : {}) }),
   /**
    * 会话 fork（#37 后端端点；#58 前端接线）。
    * 从 `message_seq`（0-based，**含该条**，与 GET 详情的消息下标同序）分叉；

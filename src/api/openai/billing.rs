@@ -1482,7 +1482,10 @@ impl<S: futures::Stream, G: std::marker::Unpin> futures::Stream for GuardedStrea
     ) -> std::task::Poll<Option<Self::Item>> {
         // GuardedStream 所有字段均为 Unpin（Pin<Box<S>> 与普通结构体），可安全 get_mut
         let this = self.get_mut();
-        if this.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        // B-10：先登记 waker 再复查取消位 —— 上游空闲（poll_next 已 Pending）时
+        // 管理员 terminate 置位并唤醒本 waker，下一轮 poll 立即命中返回 None，
+        // 无需等下一个 chunk。
+        if this.cancel.as_ref().is_some_and(|c| c.register_waker(cx)) {
             return std::task::Poll::Ready(None);
         }
         this.inner.as_mut().poll_next(cx)
@@ -2149,5 +2152,53 @@ mod price_snapshot_tests {
         assert_eq!(plan_sub_settlement(&subs, 0), (vec![0, 0], 0));
         // 负值（不该出现）也钳成 0，不得反向计费
         assert_eq!(plan_sub_settlement(&subs, -5), (vec![0, 0], 0));
+    }
+
+    /// B-10：`GuardedStream` 的 cancel 必须 waker 驱动 —— 内层流空闲（Pending）
+    /// 时 cancel() 立即唤醒，下一轮 poll 返回 None，不必等下一个 chunk。
+    #[test]
+    fn guarded_stream_cancel_wakes_pending_poll() {
+        use futures::Stream;
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct Flag(AtomicBool);
+        impl Wake for Flag {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, AOrd::SeqCst);
+            }
+        }
+
+        // 永不产出、永不结束的内层流（模拟上游长时间无输出）。
+        let inner = futures::stream::pending::<Result<bytes::Bytes, std::convert::Infallible>>();
+        let sig = crate::log::inflight::CancelSignal::new();
+        let mut guarded = GuardedStream {
+            inner: Box::pin(inner),
+            _guard: (),
+            cancel: Some(sig.clone()),
+            _inflight: None,
+            _usage_lease: None,
+        };
+
+        let flag = std::sync::Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        // 第一次 poll：内层 Pending，同时登记了 waker
+        assert!(matches!(
+            std::pin::Pin::new(&mut guarded).poll_next(&mut cx),
+            Poll::Pending
+        ));
+        assert!(!flag.0.load(AOrd::SeqCst), "未取消前不应被唤醒");
+
+        // 取消 → 立即唤醒登记的 waker（不依赖下一个数据块）
+        sig.cancel();
+        assert!(flag.0.load(AOrd::SeqCst), "cancel() 必须唤醒正在 poll 的流");
+
+        // 下一轮 poll：立即收尾 None
+        assert!(matches!(
+            std::pin::Pin::new(&mut guarded).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
     }
 }

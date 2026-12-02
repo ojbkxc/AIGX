@@ -21,7 +21,7 @@ import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Check, Pencil, Trash2, RefreshCw, GitFork, AlertTriangle } from 'lucide-react';
 import MessageViewer from '../MessageViewer';
-import ToolCallCard from './ToolCallCard';
+import ToolCallCard, { UsageSummary, hasUsageNumbers } from './ToolCallCard';
 import { ChatFileIcon } from '../../pages/chat-icons';
 import { messageActions } from './asst-message-ops';
 import type { DebugMessage } from './types';
@@ -48,6 +48,23 @@ export interface AsstMessagesProps {
   onDelete: (index: number) => void;
   onRegenerate: (index: number) => void;
   onFork: (index: number) => void;
+  /**
+   * R4 接口位（可选）：按消息取「思考用时」（ms）。
+   *
+   * 本组件已把该值透传给 `MessageViewer.reasoningMs`；**接线在 Chat.tsx**
+   * （需 SSE 层记录首个 reasoning 帧→完成帧时长）。缺省时思考面板维持
+   * 「已思考」无秒数（向后兼容，不阻塞旧调用方）。Chat.tsx 归 fixer-composer。
+   */
+  reasoningMsOf?: (message: DebugMessage) => number | undefined;
+}
+
+/** R2：流式占位符 `…` 不是正文（Chat.tsx 建占位时写入，别处均按空处理）。 */
+const PLACEHOLDER = '…';
+function isPlaceholder(content: string): boolean {
+  return content.trim() === PLACEHOLDER;
+}
+function hasContent(content: string): boolean {
+  return content.trim().length > 0 && !isPlaceholder(content);
 }
 
 function timeLabel(timestamp?: number): string {
@@ -80,6 +97,8 @@ interface MessageRowProps {
   onDelete: (index: number) => void;
   onRegenerate: (index: number) => void;
   onFork: (index: number) => void;
+  /** R4：思考用时（ms），由父级 `reasoningMsOf` 计算后透传给 MessageViewer */
+  reasoningMs?: number;
 }
 
 function MessageRowImpl({
@@ -94,6 +113,7 @@ function MessageRowImpl({
   onDelete,
   onRegenerate,
   onFork,
+  reasoningMs,
 }: MessageRowProps): JSX.Element {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -188,19 +208,28 @@ function MessageRowImpl({
           )}
         </div>
 
-        {message.content
-          ? <MessageViewer content={message.content} reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} />
-          : message.toolState === 'streaming'
-            ? <span className="asst-caret" />
-            : message.reasoning
-              ? <MessageViewer content="" reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} />
+        {/* R2：占位符 `…` 视作空——纯思考阶段不该在正文区多出一个「…」。
+            分支顺序：有正文→正文（含思考）；无正文但有思考→只渲染思考面板；
+            否则流式中→光标；都没有→不渲染。 */}
+        {hasContent(message.content)
+          ? <MessageViewer content={message.content} reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} reasoningMs={reasoningMs} />
+          : message.reasoning && message.reasoning.trim()
+            ? <MessageViewer content="" reasoning={message.reasoning} reasoningStatus={reasoningStatusOf(message)} reasoningMs={reasoningMs} />
+            : message.toolState === 'streaming'
+              ? <span className="asst-caret" />
               : null}
 
-        {/* AIGX 独有：工具调用卡 */}
+        {/* AIGX 独有：工具调用卡。有真实调用时，usage 仍随卡片收尾（e2e 形状用例
+            断言 usage-summary 在 card 内）——语义上也属于这一轮工具往返。 */}
         {message.toolCalls?.length ? (
-          <ToolCallCard calls={message.toolCalls} state={toolState} usage={message.usage} />
-        ) : message.usage ? (
-          <ToolCallCard calls={[]} state={toolState} usage={message.usage} />
+          <ToolCallCard calls={message.toolCalls} state={toolState} usage={hasUsageNumbers(message.usage) ? message.usage : undefined} />
+        ) : null}
+
+        {/* R1/R5：**无工具调用**时的用量才独立成行（此前的 bug 正是用空 calls 的
+            工具卡兜底承载用量，导致每条普通回答都显示「工具调用 0 完成」）。
+            空 usage `{}` 经 hasUsageNumbers 过滤，不渲染空区。 */}
+        {!message.toolCalls?.length && hasUsageNumbers(message.usage) ? (
+          <UsageSummary usage={message.usage!} standalone />
         ) : null}
 
         {/* 错误态内联 notice + 重试（缺口 23）：错误正文已在 content（⚠️ 前缀），
@@ -259,6 +288,7 @@ export default function AsstMessages({
   onDelete,
   onRegenerate,
   onFork,
+  reasoningMsOf,
 }: AsstMessagesProps): JSX.Element {
   const lastIndex = messages.length - 1;
   return (
@@ -278,6 +308,7 @@ export default function AsstMessages({
           onDelete={onDelete}
           onRegenerate={onRegenerate}
           onFork={onFork}
+          reasoningMs={reasoningMsOf?.(message)}
         />
       ))}
     </>

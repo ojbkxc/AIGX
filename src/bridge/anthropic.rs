@@ -1038,6 +1038,149 @@ struct StreamState {
     sent_finish: bool,
 }
 
+/// B-06：Anthropic 原生 SSE 流 → OpenAI `chat.completion.chunk` SSE 帧的归一化器。
+///
+/// 复用 [`parse_stream_event`]（与 AnthropicBridge 流式路径同一份解析逻辑：
+/// `usage` 的 input/output→prompt/completion、`thinking_delta`→`reasoning`、
+/// `tool_use` 的 content_block_start/input_json_delta→`tool_calls`）。
+///
+/// 供 **chat_test 显式 `protocol:anthropic` 透传路径**使用：此前那条路径原样
+/// 转发 Anthropic 原生字节，前端 `handleSseFrame` 只认 `delta.text`，于是
+/// usage / thinking / tool_use 全部丢失（B-06）。现在改为经本归一化器，输出与
+/// 账号池链路同款的 OpenAI chunk（前端零改动）。
+///
+/// 输出是 `data: {chunk}\n\n`；正常收尾在 `message_stop` 后补 `data: [DONE]\n\n`。
+pub(crate) struct AnthropicSseNormalizer {
+    id: String,
+    model: String,
+    state: StreamState,
+    done: bool,
+}
+
+impl AnthropicSseNormalizer {
+    pub(crate) fn new(id: &str, model: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            model: model.to_string(),
+            state: StreamState {
+                id: id.to_string(),
+                model: model.to_string(),
+                ..Default::default()
+            },
+            done: false,
+        }
+    }
+
+    /// 喂一个 SSE `data:` 负载，返回应下发给前端的字节（可能是空串）。
+    pub(crate) fn feed(&mut self, payload: &str) -> String {
+        if self.done {
+            return String::new();
+        }
+        let chunk = match parse_stream_event(payload, &self.id, &self.model, &mut self.state) {
+            Some(Ok(chunk)) => chunk,
+            Some(Err(e)) => {
+                // 流内错误：合成标准 SSE 错误帧并收尾（与 chat_test 其它链路同款）。
+                let safe = crate::error_translate::sanitize_error_message(&e.to_string());
+                let err = serde_json::json!({
+                    "error": { "message": safe, "type": "upstream_error", "code": "upstream_error" }
+                });
+                self.done = true;
+                return format!("event: error\ndata: {err}\n\ndata: [DONE]\n\n");
+            }
+            None => return String::new(),
+        };
+        let mut out = chunk_to_openai_sse(&chunk);
+        // message_stop 由 parse_stream_event 转成 finish_reason=Stop 的 chunk；
+        // 该 chunk 之后补 [DONE] 收尾，前端据此结束（OpenAI 口径）。
+        if chunk.finish_reason.is_some() && self.state.sent_finish {
+            self.done = true;
+            out.push_str("data: [DONE]\n\n");
+        }
+        out
+    }
+
+    /// 流结束（上游关闭）时调用：若尚未收尾，补一个 [DONE]。
+    pub(crate) fn finish(&mut self) -> String {
+        if self.done {
+            return String::new();
+        }
+        self.done = true;
+        "data: [DONE]\n\n".to_string()
+    }
+}
+
+/// B-06：把归一化后的 `ChatChunk` 序列化成 OpenAI `chat.completion.chunk` SSE 帧
+/// （与 `account_chat_test_stream` 同款形状）。一个 chunk 可能同时带 finish_reason
+/// 和 usage（Anthropic `message_delta`）→ 先发带 finish 的 delta 帧，再发 usage
+/// 帧（`choices:[]`），与 OpenAI include_usage 终帧顺序一致。
+fn chunk_to_openai_sse(chunk: &ChatChunk) -> String {
+    let mut out = String::new();
+    let has_delta = chunk.delta.content.is_some()
+        || chunk.delta.reasoning.is_some()
+        || chunk.delta.tool_calls.is_some()
+        || chunk.finish_reason.is_some();
+    if has_delta {
+        let mut delta = serde_json::Map::new();
+        if let Some(content) = &chunk.delta.content {
+            delta.insert("content".to_string(), Value::String(content.clone()));
+        }
+        if let Some(reasoning) = &chunk.delta.reasoning {
+            delta.insert(
+                "reasoning_content".to_string(),
+                Value::String(reasoning.clone()),
+            );
+        }
+        if let Some(tool_calls) = &chunk.delta.tool_calls {
+            delta.insert(
+                "tool_calls".to_string(),
+                Value::Array(
+                    tool_calls
+                        .iter()
+                        .map(|tc| {
+                            serde_json::json!({
+                                "index": tc.index,
+                                "id": tc.id,
+                                "type": "function",
+                                "function": { "name": tc.function_name, "arguments": tc.arguments },
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        let finish = chunk.finish_reason.map(|fr| match fr {
+            FinishReason::Stop => "stop",
+            FinishReason::Length => "length",
+            FinishReason::ContentFilter => "content_filter",
+            FinishReason::ToolCalls => "tool_calls",
+        });
+        let frame = serde_json::json!({
+            "id": chunk.id,
+            "object": "chat.completion.chunk",
+            "created": chrono::Utc::now().timestamp(),
+            "model": chunk.model,
+            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+        });
+        out.push_str(&format!("data: {frame}\n\n"));
+    }
+    if let Some(stats) = &chunk.usage {
+        let frame = serde_json::json!({
+            "id": chunk.id,
+            "object": "chat.completion.chunk",
+            "created": chrono::Utc::now().timestamp(),
+            "model": chunk.model,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": stats.prompt_tokens,
+                "completion_tokens": stats.completion_tokens,
+                "total_tokens": stats.total_tokens,
+            },
+        });
+        out.push_str(&format!("data: {frame}\n\n"));
+    }
+    out
+}
+
 impl StreamState {
     /// 将 Anthropic content_block index 映射为密集的 tool_calls index。
     /// 首次遇到某工具块时分配下一个连续索引，之后复用。
@@ -1269,4 +1412,111 @@ pub fn make_bridge_with_quirks(
     quirks: crate::channel::ChannelQuirks,
 ) -> Arc<dyn Bridge> {
     Arc::new(AnthropicBridge::with_client(base_url, api_key, client.clone()).with_quirks(quirks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 从归一化输出里取出所有 `data: {...}` 帧（跳过 [DONE] 与非 JSON）。
+    fn frames(out: &str) -> Vec<Value> {
+        out.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .filter(|d| *d != "[DONE]")
+            .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+            .collect()
+    }
+
+    /// B-06：Anthropic 原生 SSE 经归一化后 —— thinking→reasoning_content、
+    /// usage(input/output)→prompt/completion、tool_use→tool_calls，且以 [DONE] 收尾。
+    #[test]
+    fn anthropic_sse_normalizer_maps_thinking_usage_and_tool_use() {
+        let mut n = AnthropicSseNormalizer::new("msg_x", "claude-x");
+
+        // message_start：携带 input_tokens
+        let s = n.feed(
+            r#"{"type":"message_start","message":{"id":"msg_x","model":"claude-x","usage":{"input_tokens":11}}}"#,
+        );
+        assert!(s.is_empty(), "message_start 不产出帧");
+
+        // thinking 增量
+        let s = n.feed(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"想一想"}}"#,
+        );
+        let f = frames(&s);
+        assert_eq!(f[0]["choices"][0]["delta"]["reasoning_content"], "想一想");
+
+        // 正文增量
+        let s = n.feed(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}"#,
+        );
+        assert_eq!(frames(&s)[0]["choices"][0]["delta"]["content"], "你好");
+
+        // tool_use 起始
+        let s = n.feed(
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tool_1","name":"search"}}"#,
+        );
+        let f = frames(&s);
+        assert_eq!(
+            f[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
+            "search"
+        );
+
+        // tool 参数增量
+        let s = n.feed(
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"q\":1}"}}"#,
+        );
+        let f = frames(&s);
+        assert_eq!(
+            f[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+            "{\"q\":1}"
+        );
+
+        // message_delta：finish + usage(output_tokens)，并在 finish 后补 [DONE]
+        let s = n.feed(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}"#,
+        );
+        let f = frames(&s);
+        // 同帧同时产出 finish 帧与 usage 帧
+        let usage_frame = f
+            .iter()
+            .find(|fr| fr.get("usage").is_some())
+            .expect("应有 usage 帧");
+        assert_eq!(usage_frame["usage"]["prompt_tokens"], 11);
+        assert_eq!(usage_frame["usage"]["completion_tokens"], 7);
+        assert_eq!(usage_frame["usage"]["total_tokens"], 18);
+        assert!(s.contains("[DONE]"), "finish 后应收尾 [DONE]: {s}");
+
+        // 随后的 message_stop：已收尾，不再产出
+        let s = n.feed(r#"{"type":"message_stop"}"#);
+        assert!(s.is_empty(), "已收尾后 message_stop 不应再产出: {s}");
+    }
+
+    /// B-06：上游只发 message_stop、不发 message_delta 时，由 message_stop 补
+    /// finish 并收尾 [DONE]。
+    #[test]
+    fn anthropic_sse_normalizer_message_stop_alone_finishes() {
+        let mut n = AnthropicSseNormalizer::new("msg_w", "claude-w");
+        let s = n.feed(r#"{"type":"message_stop"}"#);
+        assert!(frames(&s)[0]["choices"][0]["finish_reason"] == "stop");
+        assert!(s.contains("[DONE]"), "{s}");
+    }
+
+    /// B-06：上游流内错误帧 → 归一化输出标准 SSE 错误帧。
+    #[test]
+    fn anthropic_sse_normalizer_maps_stream_error() {
+        let mut n = AnthropicSseNormalizer::new("msg_y", "claude-y");
+        let s = n.feed(r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#);
+        assert!(s.contains("event: error"), "{s}");
+        assert!(s.contains("[DONE]"), "{s}");
+    }
+
+    /// B-06：未收到 message_stop 时，finish() 必须补 [DONE]。
+    #[test]
+    fn anthropic_sse_normalizer_finish_appends_done() {
+        let mut n = AnthropicSseNormalizer::new("msg_z", "claude-z");
+        assert_eq!(n.finish(), "data: [DONE]\n\n");
+        // 幂等：再次 finish 不再产出
+        assert!(n.finish().is_empty());
+    }
 }

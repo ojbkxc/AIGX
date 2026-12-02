@@ -56,3 +56,32 @@ describe('chat-session extra.character 往返（R3）', () => {
     expect(extra?.character).toBeUndefined();
   });
 });
+
+/**
+ * P2-3：文本附件（`files`）随消息落库/读回。此前 `send` 从不设 files、
+ * toPersisted/fromPersisted 也不处理 extra.files —— 用户气泡的 chip 恒空，
+ * 刷新后更无从核对「我发了哪个文件」。
+ */
+describe('chat-session extra.files 往返（P2-3）', () => {
+  it('toPersistedMessage → fromPersistedMessage 的 extra.files 往返不丢', () => {
+    const msg: DebugMessage = {
+      role: 'user',
+      content: '看看这个配置',
+      files: [{ name: 'cred.json', size: 42, text: '{"a":1}' }],
+    };
+    const persisted = toPersistedMessage(msg);
+    const extra = (persisted as { extra?: Record<string, unknown> }).extra;
+    expect(Array.isArray(extra?.files)).toBe(true);
+    const back = fromPersistedMessage(persisted as { role: string; content: string; extra?: unknown });
+    expect(back.files).toEqual([{ name: 'cred.json', size: 42, text: '{"a":1}' }]);
+  });
+
+  it('fromPersistedMessage: 坏 files 项逐条丢弃（不整批失败）', () => {
+    const back = fromPersistedMessage({
+      role: 'user',
+      content: 'x',
+      extra: { files: [{ name: 'ok.txt', size: 1, text: 'hi' }, { name: 123 }] },
+    });
+    expect(back.files).toEqual([{ name: 'ok.txt', size: 1, text: 'hi' }]);
+  });
+});

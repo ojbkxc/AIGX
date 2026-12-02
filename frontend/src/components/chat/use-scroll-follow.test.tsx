@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { act, render } from '@testing-library/react';
+import { useState } from 'react';
 import { useScrollFollow, BOTTOM_THRESHOLD, type UseScrollFollowResult } from './use-scroll-follow';
 
 function renderHarness(): { el: HTMLDivElement; get: () => UseScrollFollowResult } {
@@ -25,6 +26,28 @@ function renderHarness(): { el: HTMLDivElement; get: () => UseScrollFollowResult
   Object.defineProperty(el, 'clientHeight', { value: 400, configurable: true });
   el.scrollTop = 600; // 距底 0
   return { el, get: () => api as UseScrollFollowResult };
+}
+
+/** P2-2 用：可在两枚滚动节点间切换，验证节点替换后监听重绑 */
+function renderSwapHarness(): {
+  get: () => UseScrollFollowResult;
+  mountA: () => void;
+  mountB: () => void;
+} {
+  let api: UseScrollFollowResult | null = null;
+  let setWhich: (v: 'a' | 'b') => void = () => undefined;
+  function Harness(): JSX.Element {
+    api = useScrollFollow();
+    const [which, set] = useState<'a' | 'b'>('a');
+    setWhich = set;
+    return <div data-testid={`scroll-${which}`} ref={api.scrollRef} />;
+  }
+  render(<Harness />);
+  return {
+    get: () => api as UseScrollFollowResult,
+    mountA: () => act(() => setWhich('a')),
+    mountB: () => act(() => setWhich('b')),
+  };
 }
 
 describe('useScrollFollow', () => {
@@ -56,5 +79,27 @@ describe('useScrollFollow', () => {
     act(() => { get().scrollToBottom(); });
     expect(el.scrollTop).toBe(1000);
     expect(get().atBottom).toBe(true);
+  });
+
+  it('P2-2 滚动节点被替换后监听重绑：新节点上滚仍能更新 atBottom', () => {
+    const h = renderSwapHarness();
+    // 节点 A：上滚 → atBottom=false
+    const a = document.querySelector('[data-testid="scroll-a"]') as HTMLDivElement;
+    Object.defineProperty(a, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(a, 'clientHeight', { value: 400, configurable: true });
+    a.scrollTop = 500;
+    act(() => { a.dispatchEvent(new Event('scroll')); });
+    expect(h.get().atBottom).toBe(false);
+
+    // 换到节点 B（模拟调试视图往返：旧节点卸载、新节点挂载）
+    h.mountB();
+    const b = document.querySelector('[data-testid="scroll-b"]') as HTMLDivElement;
+    expect(b).not.toBeNull();
+    Object.defineProperty(b, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(b, 'clientHeight', { value: 400, configurable: true });
+    b.scrollTop = 600;
+    act(() => { b.dispatchEvent(new Event('scroll')); });
+    // 若监听仍绑在已分离的 A 上，这条 scroll 不会生效、atBottom 不会变 true
+    expect(h.get().atBottom).toBe(true);
   });
 });

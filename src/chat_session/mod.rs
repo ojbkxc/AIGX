@@ -157,9 +157,23 @@ impl ChatSessionStore {
         self.store.get(&Self::session_key(user_id, id))
     }
 
-    /// 更新标题（用户手工改名 → title_source="user"，永不被自动标题覆盖）。
-    pub fn rename(&self, user_id: &str, id: &str, title: &str) -> anyhow::Result<()> {
-        self.set_title(user_id, id, title, TITLE_SOURCE_USER)
+    /// 带来源标记的标题写入（S-03：前端客户端 summarizeTitle 走 rename 端点，
+    /// 但生成的是**自动标题**，不该被打成「手工」）。
+    ///
+    /// `source` 只接受三个已知值；未知值一律回落到 `"user"`（保守：宁可当
+    /// 手工，也不让未识别的来源冒充 auto 被后续 LLM 覆盖）。
+    pub fn rename_with_source(
+        &self,
+        user_id: &str,
+        id: &str,
+        title: &str,
+        source: &str,
+    ) -> anyhow::Result<()> {
+        let source = match source {
+            TITLE_SOURCE_AUTO | TITLE_SOURCE_LLM | TITLE_SOURCE_USER => source,
+            _ => TITLE_SOURCE_USER,
+        };
+        self.set_title(user_id, id, title, source)
     }
 
     /// 内部统一标题写入（带来源标记）。
@@ -306,11 +320,22 @@ impl ChatSessionStore {
         Ok(())
     }
 
+    /// 下一个可用的消息序号 = **已有最大 seq + 1**（不是 `keys.len()`）。
+    ///
+    /// B-11：旧实现用键数量当序号。正常「先整表写 0..n、再追加」时两者相等，
+    /// 但只要键出现空洞（历史删除/迁移/并发追加），`len()` 就会撞上已存在的
+    /// seq 并**覆盖既有消息**。改为解析键尾的 8 位序号取 max 再 +1；空会话
+    /// 返回 0。解析失败（非本前缀形态）的键忽略，不影响正常键。
     fn next_seq(&self, user_id: &str, session_id: &str) -> anyhow::Result<u64> {
         let keys = self
             .store
             .list(&format!("{MSG_PREFIX}{user_id}:{session_id}:"))?;
-        Ok(keys.len() as u64)
+        let max = keys
+            .iter()
+            .filter_map(|k| k.rsplit(':').next())
+            .filter_map(|seq| seq.parse::<u64>().ok())
+            .max();
+        Ok(max.map(|m| m + 1).unwrap_or(0))
     }
 
     /// 从父会话第 `upto_seq` 条消息处（**含该条**）分叉新会话。
@@ -477,6 +502,13 @@ pub async fn handle_get_chat_session(
 #[derive(Debug, Deserialize)]
 pub struct RenameChatSessionBody {
     pub title: String,
+    /// 标题来源（S-03）：`"auto"` / `"llm"` / `"user"`（缺省 = user）。
+    ///
+    /// 前端客户端 summarizeTitle 生成的是自动标题，但走的是 rename 端点；
+    /// 接受该可选字段后，刷新时后端不再把它错标成「手工」。未知值由
+    /// [`ChatSessionStore::rename_with_source`] 回落为 `"user"`。
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 pub async fn handle_rename_chat_session(
@@ -494,9 +526,10 @@ pub async fn handle_rename_chat_session(
     {
         return Err(error_response("会话不存在", StatusCode::NOT_FOUND));
     }
+    let source = body.source.as_deref().unwrap_or(TITLE_SOURCE_USER);
     state
         .chat_sessions
-        .rename(&user.id, &id, body.title.trim())
+        .rename_with_source(&user.id, &id, body.title.trim(), source)
         .map_err(|e| error_response(&e.to_string(), StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(Json(json!({ "success": true, "data": null })))
 }
@@ -772,7 +805,8 @@ mod tests {
         let st = store();
         // 用户手工改名 → title_source=user，LLM 拒绝覆盖
         st.create("u1", "s", DEFAULT_TITLE, "", None).unwrap();
-        st.rename("u1", "s", "我的对话").unwrap();
+        st.rename_with_source("u1", "s", "我的对话", TITLE_SOURCE_USER)
+            .unwrap();
         assert!(!st.try_set_llm_title("u1", "s", "LLM 标题").unwrap());
         let s = st.get("u1", "s").unwrap().unwrap();
         assert_eq!(s.title, "我的对话");
@@ -810,5 +844,49 @@ mod tests {
         assert!(!st.begin_title_task("u1", "s"));
         st.end_title_task("u1", "s");
         assert!(st.begin_title_task("u1", "s"));
+    }
+
+    /// S-03：rename 端点带 source=auto 时，刷新后 title_source 保持 auto
+    /// （不再被错标成手工 user）；未知 source 保守回落 user。
+    #[test]
+    fn rename_with_source_keeps_auto_and_falls_back_to_user() {
+        let st = store();
+        st.create("u1", "s", DEFAULT_TITLE, "", None).unwrap();
+        st.rename_with_source("u1", "s", "自动生成的标题", TITLE_SOURCE_AUTO)
+            .unwrap();
+        let s = st.get("u1", "s").unwrap().unwrap();
+        assert_eq!(s.title_source.as_deref(), Some(TITLE_SOURCE_AUTO));
+        // auto 仍可被 LLM 接手（与缺省/自动标题同语义）
+        assert!(st.try_set_llm_title("u1", "s", "LLM 标题").unwrap());
+
+        // 未知来源 → user（不被自动覆盖）
+        st.create("u1", "s2", DEFAULT_TITLE, "", None).unwrap();
+        st.rename_with_source("u1", "s2", "手工标题", "bogus")
+            .unwrap();
+        let s2 = st.get("u1", "s2").unwrap().unwrap();
+        assert_eq!(s2.title_source.as_deref(), Some(TITLE_SOURCE_USER));
+        assert!(!st.try_set_llm_title("u1", "s2", "LLM 标题").unwrap());
+    }
+
+    /// B-11：next_seq 用「最大 seq + 1」而非键数量 —— 键有空洞时不得撞号覆盖。
+    #[test]
+    fn next_seq_uses_max_not_len_when_keys_have_gaps() {
+        let st = store();
+        st.create("u1", "s", "t", "", None).unwrap();
+        // 直接写 seq=0 与 seq=5（中间空洞 1..=4）
+        st.store
+            .put(&ChatSessionStore::msg_key("u1", "s", 0), &msg("user", "a"))
+            .unwrap();
+        st.store
+            .put(&ChatSessionStore::msg_key("u1", "s", 5), &msg("user", "b"))
+            .unwrap();
+        // 键数量=2，若按 len 会返回 2 并覆盖语义；按 max+1 必须返回 6
+        let seq = st.append_message("u1", "s", &msg("user", "c")).unwrap();
+        assert_eq!(seq, 6, "空洞场景下下一个 seq 必须是 max+1，不得撞号");
+        // 原 seq=5 的消息未被覆盖
+        let all = st.messages("u1", "s").unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1].content, "b");
+        assert_eq!(all[2].content, "c");
     }
 }

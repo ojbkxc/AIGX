@@ -36,8 +36,10 @@ export function hasMath(content: string): boolean {
   const stripped = content
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`]*`/g, ' ');
-  // 块级：$$ … $$（允许跨行）；行内：$非空白…非空白$（两端不能是空白，排除 "$5 and $"）
-  return /\$\$[\s\S]+?\$\$/.test(stripped) || /\$[^\s$][^$\n]*?[^\s$]\$/.test(stripped);
+  // 块级：$$ … $$（允许跨行）；行内：$…$（两端非空白）。
+  // R3：单字符变量 `$x$` 是最常见写法，必须放行——内层用 `*` 而非 `+*`（0+ 个中间字符），
+  // 同时保留「两端非空白」的防误判（排除 "$5 and $"、"$ PATH $" 这类）。
+  return /\$\$[\s\S]+?\$\$/.test(stripped) || /\$[^\s$](?:[^$\n]*[^\s$])?\$/.test(stripped);
 }
 
 /**

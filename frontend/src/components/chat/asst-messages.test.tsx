@@ -127,6 +127,84 @@ describe('AsstMessages — 附件与工具卡', () => {
   });
 });
 
+describe('AsstMessages — R1 用量不再寄生「工具调用」卡', () => {
+  it('无工具调用 + usage：不渲染「工具调用 0 完成」表头，只出独立用量行', () => {
+    renderMessages([{
+      role: 'assistant',
+      content: '普通回答',
+      toolState: 'done',
+      usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+    }]);
+    // 用量行在
+    const usage = screen.getByTestId('usage-summary');
+    expect(usage.textContent).toContain('10');
+    expect(usage.textContent).toContain('30');
+    // 不再出现工具卡表头「工具调用」与计数 0
+    expect(screen.queryByText('工具调用')).toBeNull();
+    // 独立用量行带 standalone 类（不套卡片边框）
+    expect(usage.className).toContain('tc-usage-standalone');
+  });
+
+  it('有工具调用时：工具卡照常，usage 随卡片收尾（不另出独立行，避免重复）', () => {
+    renderMessages([{
+      role: 'assistant',
+      content: '处理完',
+      toolState: 'done',
+      toolCalls: [{ index: 0, name: 'list_accounts', arguments: '{}', result: 'ok' }],
+      usage: { total_tokens: 7 },
+    }]);
+    // 工具卡与表头都在（有真实调用）
+    const card = screen.getByTestId('tool-call-card');
+    expect(screen.getByText('工具调用')).toBeTruthy();
+    // 用量在卡片内（与 e2e 形状用例一致），且整条气泡只一处
+    expect(card.querySelector('[data-testid="usage-summary"]')?.textContent).toContain('7');
+    expect(screen.getAllByTestId('usage-summary')).toHaveLength(1);
+  });
+});
+
+describe('AsstMessages — R5 空 usage 不渲染空块', () => {
+  it('usage={}（空对象）：不渲染用量行，也不渲染工具卡', () => {
+    renderMessages([{ role: 'assistant', content: '答', toolState: 'done', usage: {} }]);
+    expect(screen.queryByTestId('usage-summary')).toBeNull();
+    expect(screen.queryByTestId('tool-call-card')).toBeNull();
+    expect(screen.queryByText('工具调用')).toBeNull();
+  });
+});
+
+describe('AsstMessages — R2 占位符 `…` 不当正文', () => {
+  it('content 恰为 `…`（纯思考阶段占位）：不渲染正文 body', () => {
+    renderMessages([{
+      role: 'assistant',
+      content: '…',
+      reasoning: 'Thinking hard about the answer.',
+      toolState: 'streaming',
+    }]);
+    // 正文区不应有「…」
+    const viewer = document.querySelector('.message-viewer-body');
+    expect(viewer?.textContent ?? '').not.toContain('…');
+    // 思考块仍在（思考内容不丢）
+    expect(document.querySelector('[data-testid="reasoning-block"]')).toBeTruthy();
+  });
+});
+
+describe('AsstMessages — R4 reasoningMsOf 透传', () => {
+  it('传入 reasoningMsOf 后，思考面板显示用时（done 态）', () => {
+    renderMessages(
+      [{ role: 'assistant', content: '正文', reasoning: '想好了', toolState: 'done' }],
+      { reasoningMsOf: () => 3200 },
+    );
+    const label = document.querySelector('.md-reasoning-label');
+    // t() 在测试里是透传 key；有 reasoningMs 时走「已思考（用时…）」分支而非裸「已思考」
+    expect(label?.textContent).toContain('用时');
+  });
+
+  it('不传 reasoningMsOf：退回「已思考」无秒数（向后兼容）', () => {
+    renderMessages([{ role: 'assistant', content: '正文', reasoning: '想好了', toolState: 'done' }]);
+    const label = document.querySelector('.md-reasoning-label');
+    expect(label?.textContent).not.toContain('用时');
+  });
+});
+
 describe('AsstMessages — 群聊角色归属渲染（批 4）', () => {
   it('message.character 存在时 who 行显示角色名与头像', () => {
     renderMessages([{

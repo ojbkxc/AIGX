@@ -42,13 +42,14 @@ const apiMock = vi.hoisted(() => ({
   forkChatSession: vi.fn(),
   replaceChatMessages: vi.fn(),
   testChannelChat: vi.fn(),
+  testChannelChatStream: vi.fn(),
   getAgentConfig: vi.fn(),
   getChatSettings: vi.fn(),
   listChannels: vi.fn(),
   saveChatSettings: vi.fn(),
 }));
 
-vi.mock('../api', () => ({ api: apiMock }));
+vi.mock('../api', () => ({ api: apiMock, testChannelChatStream: apiMock.testChannelChatStream }));
 
 import Chat from './Chat';
 
@@ -291,5 +292,158 @@ describe('/chat 对话形态', () => {
       systemPrompt?: string;
     };
     expect(cfg?.systemPrompt).toBe('全局提示词');
+  });
+});
+
+describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
+  function seedConversation(): void {
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '问答', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '问答', model: 'gpt-4o-mini' },
+        messages: [
+          { role: 'user', content: '我的问题' },
+          { role: 'assistant', content: '回复A' },
+        ],
+      },
+    });
+    apiMock.testChannelChatStream.mockResolvedValue(undefined);
+  }
+
+  it('P1-1 重新生成：请求体 history 不出现连续重复 user，用户气泡不翻倍', async () => {
+    seedConversation();
+    const view = render(<Chat />);
+    await waitFor(() => expect(screen.getByText('回复A')).toBeTruthy());
+
+    // 重新生成按钮只在最后一条有正文的助手消息上出现
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalled());
+
+    const body = apiMock.testChannelChatStream.mock.calls[0][0] as {
+      message: unknown;
+      history: Array<{ role: string; content: unknown }>;
+    };
+    // 本轮 message 是用户问题，history 里不得再出现同一条 user（不重复）
+    expect(body.message).toBe('我的问题');
+    const historyUsers = body.history.filter((m) => m.role === 'user');
+    expect(historyUsers.length).toBe(0);
+    // 全局：不存在连续两条相同 user
+    const hist = body.history;
+    for (let i = 1; i < hist.length; i += 1) {
+      if (hist[i].role === 'user' && hist[i - 1].role === 'user') {
+        expect(JSON.stringify(hist[i].content)).not.toBe(JSON.stringify(hist[i - 1].content));
+      }
+    }
+    // 用户气泡只有一个（DOM）
+    expect(view.container.querySelectorAll('.asst-msg.user').length).toBe(1);
+  });
+
+  it('P1-2 编辑并重发：点编辑不截断 messages（助手回复仍在），不落库空表', async () => {
+    seedConversation();
+    const view = render(<Chat />);
+    await waitFor(() => expect(screen.getByText('回复A')).toBeTruthy());
+
+    // 点用户消息的「编辑并重发」
+    fireEvent.click(screen.getByRole('button', { name: '编辑并重发' }));
+
+    // 关键断言：助手回复仍在屏幕上（旧实现点击即 slice 掉，变成空态）
+    expect(screen.getByText('回复A')).toBeTruthy();
+    // 草稿回填原文
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('我的问题');
+    // 用户气泡仍存在
+    expect(view.container.querySelectorAll('.asst-msg.user').length).toBe(1);
+
+    // 等待超过 debounce（500ms）：不得出现「用空列表 PUT」的落库
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const emptyPuts = apiMock.replaceChatMessages.mock.calls.filter(
+      (call) => Array.isArray(call[1]) && (call[1] as unknown[]).length === 0,
+    );
+    expect(emptyPuts.length).toBe(0);
+  });
+
+  it('S-01 新建对话后写 ACTIVE_SESSION_KEY，刷新回落到新会话', async () => {
+    seedConversation();
+    apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-new', title: '', model: '' } });
+    render(<Chat />);
+    await waitFor(() => expect(screen.getByText('回复A')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: /新对话/ }));
+    await waitFor(() => expect(apiMock.createChatSession).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(localStorage.getItem('aigx_playground_active')).toBe('sess-new');
+    });
+  });
+
+  it('P2-1 编辑带图/带文件消息：图片与文本附件回填到草稿区', async () => {
+    const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '附件', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '附件', model: 'gpt-4o-mini' },
+        messages: [
+          {
+            role: 'user',
+            content: '带图问题',
+            extra: {
+              attachments: [{ kind: 'image', url: img }],
+              files: [{ name: 'cred.json', size: 7, text: '{"a":1}' }],
+            },
+          },
+          { role: 'assistant', content: '回复A' },
+        ],
+      },
+    });
+    render(<Chat />);
+    await waitFor(() => expect(screen.getByText('回复A')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑并重发' }));
+
+    // 草稿区（composer）回填了图片缩略图与文本附件 chip（不是仅消息气泡里的）
+    const composer = document.querySelector('.asst-composer') as HTMLElement;
+    expect(composer).not.toBeNull();
+    expect(composer.querySelectorAll('.asst-att-img').length).toBe(1);
+    expect(composer.textContent).toContain('cred.json');
+  });
+
+  it('R9 复制只取答案正文：剪贴板不含隐藏的 reasoning', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '思考', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '思考', model: 'gpt-4o-mini' },
+        messages: [
+          { role: 'user', content: '问题' },
+          { role: 'assistant', content: 'THE ANSWER', extra: { reasoning: 'SECRET THINKING' } },
+        ],
+      },
+    });
+    render(<Chat />);
+    await waitFor(() => expect(screen.getByText('THE ANSWER')).toBeTruthy());
+
+    // 用户气泡与助手气泡各有一个「复制」——取最后一个（助手）
+    const copyButtons = screen.getAllByRole('button', { name: '复制' });
+    fireEvent.click(copyButtons[copyButtons.length - 1]);
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText).toHaveBeenCalledWith('THE ANSWER');
+    expect(String(writeText.mock.calls[0][0])).not.toContain('SECRET THINKING');
+  });
+
+  it('S-05 Chat.css 用 :has(.asst-layout) 隐藏全局汉堡（不碰 App.css/Sidebar.tsx）', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const css = readFileSync(resolve(process.cwd(), 'src/pages/Chat.css'), 'utf-8');
+    // 规则存在性守卫：防止后续改动误删（jsdom 不做布局，只能静态断言）
+    expect(css).toMatch(/body:has\(\.asst-layout\)\s+\.mobile-menu-btn\s*\{[^}]*display:\s*none/);
   });
 });

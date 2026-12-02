@@ -53,6 +53,7 @@ import {
   planAttachmentAdd,
   prepareImage,
   textFileOutcome,
+  userContentWithFiles,
   type AttachmentSkipReason,
   type FileLike,
 } from '../components/chat/asst-attach';
@@ -206,17 +207,19 @@ function levelOfEffort(effort: Effort): string | null {
   return 'high';
 }
 
-/** 附件展开成 OpenAI 的 content blocks（与 ChatDebugger 同一形状） */
+/** 附件展开成 OpenAI 的 content blocks（与 ChatDebugger 同一形状）。
+ *
+ * P2-4：文本附件不再全文直拼 —— 走 `userContentWithFiles`（元信息 + 顶层字段
+ * + 前 1200 字符预览 + `attachment:N` 引用，见 `asst-attach.ts`），避免大文件
+ * 当轮把整份内容灌进上下文；截断提示让模型知道「完整内容用工具读取」。 */
 function blocksForAttachments(
   attachments: Array<{ kind: 'image' | 'video' | 'audio'; url: string }>,
   text: string,
   files: AsstTextFile[],
 ): Array<Record<string, unknown>> {
   const blocks: Array<Record<string, unknown>> = [];
-  if (text) blocks.push({ type: 'text', text });
-  for (const file of files) {
-    blocks.push({ type: 'text', text: `\n\n【附件 ${file.name}】\n${file.text}` });
-  }
+  const merged = userContentWithFiles(text, files);
+  if (merged) blocks.push({ type: 'text', text: merged });
   for (const attachment of attachments) {
     if (attachment.kind === 'image') blocks.push({ type: 'image_url', image_url: { url: attachment.url } });
     if (attachment.kind === 'video') blocks.push({ type: 'video_url', video_url: { url: attachment.url } });
@@ -306,6 +309,14 @@ export default function Chat(): JSX.Element {
   const [streamPhase, setStreamPhase] = useState<'thinking' | 'generating'>('thinking');
   const [lastEventAt, setLastEventAt] = useState(0);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  /** 正在编辑重发的消息下标（P1-2）。null=不在编辑态。
+   *  编辑态只回填草稿，**不**截断 messages；真正重发时才按此下标截断，
+   *  避免「点编辑即清空整轮 + debounce 把空表落库」。 */
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  /** R4：每条助手消息的思考用时（ms），按稳定 id 记录，避免多消息串味。
+   *  startRef 记录首个 reasoning 帧时刻，msRef 记录首帧→末帧时长。 */
+  const reasoningStartRef = useRef<Map<string, number>>(new Map());
+  const reasoningMsRef = useRef<Map<string, number>>(new Map());
   const controllerRef = useRef<AbortController | null>(null);
   /** 滚动跟随（40px 阈值 + 上滚取消 + 回底按钮），替换旧的 200px 贴底 effect */
   const { scrollRef, contentRef, atBottom, scrollToBottom } = useScrollFollow();
@@ -509,6 +520,8 @@ export default function Chat(): JSX.Element {
         messagesRef.current = [];
         setActiveId(freshId);
         setMessages([]);
+        // S-01：首启建会话也落活动指针（与 newChat/openSession 同口径）
+        try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
         loadedRef.current = true;
         setLoading(false);
         return;
@@ -602,8 +615,10 @@ export default function Chat(): JSX.Element {
       const raw = res?.data?.content ?? (res?.stream ?? []).map((c) => c.content ?? '').join('');
       const title = cleanTitle(raw);
       if (!title) return;
-      await api.renameChatSession(id, title);
-      persistSessions(sessionsRef.current.map((item) => (item.id === id ? { ...item, title } : item)));
+      // S-03：带上 source='auto'，后端落库即 title_source=auto（刷新后徽标仍正确，
+      // 不再被 rename 端点默认错标成「手工 user」）。
+      await api.renameChatSession(id, title, 'auto');
+      persistSessions(sessionsRef.current.map((item) => (item.id === id ? { ...item, title, title_source: 'auto' } : item)));
     } catch {
       /* 静默：总结失败保持原标题 */
     }
@@ -684,8 +699,16 @@ export default function Chat(): JSX.Element {
     setFiles(empty.files);
   }, []);
 
-  /* ── 发送 ── */
-  const send = useCallback(async (text: string, extraImages: string[], extraFiles: AsstTextFile[]): Promise<void> => {
+  /* ── 发送 ──
+   * `base`（P1-1/P1-2）：本轮对话所基于的消息快照。缺省用 `messagesRef.current`；
+   * 「重新生成 / 编辑重发」会传入**已截断**的列表——不读 ref，因为 `setMessages`
+   * 尚未 flush 时 ref 仍是旧值，会把刚截掉的消息又算进 history（上游收到重复 user）。 */
+  const send = useCallback(async (
+    text: string,
+    extraImages: string[],
+    extraFiles: AsstTextFile[],
+    base?: DebugMessage[],
+  ): Promise<void> => {
     const content = text.trim();
     if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
     const model = configRef.current.model;
@@ -694,13 +717,19 @@ export default function Chat(): JSX.Element {
       return;
     }
     const attachments = extraImages.map((url) => ({ kind: 'image' as const, url }));
+    const priorMessages = base ?? messagesRef.current;
     /** 上游历史：带图/带附件的消息展开成 content blocks，纯文本仍是字符串 */
     const wireHistory: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
-      messagesRef.current
+      priorMessages
         .filter((m) => !(m.role === 'assistant' && isTransient(m.content)))
         .map((m) => {
           if (m.role === 'user' && m.attachments?.length) {
             return { role: 'user', content: blocksForAttachments(m.attachments, m.content, []) };
+          }
+          // P2-4：历史里的文本附件同样走预览+截断（否则每轮重建 history 时被丢弃，
+          // 模型后续对文件内容无记忆）。
+          if (m.role === 'user' && m.files?.length) {
+            return { role: 'user', content: blocksForAttachments([], m.content, m.files) };
           }
           return { role: m.role, content: m.content };
         });
@@ -712,21 +741,33 @@ export default function Chat(): JSX.Element {
           : content
       ),
     });
+    // P1-1 加固：去掉 history 尾部与本轮 user 重复的连续条目（历史构建后、发送前）。
+    while (wireHistory.length >= 2) {
+      const a = wireHistory[wireHistory.length - 1];
+      const b = wireHistory[wireHistory.length - 2];
+      if (a.role === 'user' && b.role === 'user' && JSON.stringify(a.content) === JSON.stringify(b.content)) {
+        wireHistory.pop();
+      } else break;
+    }
 
+    const assistantId = makeId();
     const userMessage: DebugMessage = {
       role: 'user',
       content,
       ...(attachments.length ? { attachments } : {}),
+      // P2-3：文本附件随消息落库/回显（此前 files 字段恒空，用户气泡无文件条）
+      ...(extraFiles.length ? { files: extraFiles } : {}),
       // 稳定 key + 真实时间戳（跨线契约：线 A 的 types.ts 字段，线 A 渲染用 id ?? index）
       id: makeId(),
       createdAt: Date.now(),
     };
     setMessages((prev) => [
-      ...prev,
+      ...(base ?? prev),
       userMessage,
-      { role: 'assistant', content: '…', toolState: 'streaming', id: makeId(), createdAt: Date.now() },
+      { role: 'assistant', content: '…', toolState: 'streaming', id: assistantId, createdAt: Date.now() },
     ]);
     setDraft('');
+    setEditingIndex(null);
     // 发送成功即清空附件（A2A 同口径：清空发生在「发送 / 切会话 / 新建对话」，
     // 不是「切模型」——切模型只提示不丢用户刚贴的图）
     resetAttachments();
@@ -802,6 +843,10 @@ export default function Chat(): JSX.Element {
           patchLast((last) => {
             const next: DebugMessage = { ...last };
             if (delta.kind === 'reasoning') {
+              // R4：记录首个 reasoning 帧时刻；末帧时刻在收尾处换算成用时。
+              if (!reasoningStartRef.current.has(assistantId)) {
+                reasoningStartRef.current.set(assistantId, Date.now());
+              }
               next.reasoning = (last.reasoning ?? '') + delta.content;
             } else if (delta.kind === 'tool_call' && delta.toolCall) {
               next.toolCalls = mergeToolCallDelta(last.toolCalls ?? [], delta.toolCall);
@@ -829,6 +874,12 @@ export default function Chat(): JSX.Element {
         } else {
           done = { ...last, toolState: 'done' };
         }
+        // R4：首个 reasoning 帧 → 收尾时刻的时长，按 id 记录，供 reasoningMsOf 读取。
+        const startedAt = reasoningStartRef.current.get(assistantId);
+        if (startedAt !== undefined) {
+          reasoningMsRef.current.set(assistantId, Date.now() - startedAt);
+          reasoningStartRef.current.delete(assistantId);
+        }
         // 群聊自动归属（批 4）：正文以「角色名：」/【角色名】开头才打标，未命中留空不猜
         if (!done.character) {
           const roster = loadSessionBinding(activeRef.current)?.characters ?? [];
@@ -852,6 +903,14 @@ export default function Chat(): JSX.Element {
       controllerRef.current = null;
       setBusy(false);
       busyRef.current = false;
+      // R4 收尾补丁：abort/停止/异常路径下收尾块未执行，reasoningStartRef 里
+      // 该 id 的起始时刻不会被清理（id 唯一不复用，不影响显示但会残留）。
+      // 这里统一结算并删除——若能算出用时也一并记录，供「已停止」态展示。
+      const pendingStart = reasoningStartRef.current.get(assistantId);
+      if (pendingStart !== undefined) {
+        reasoningMsRef.current.set(assistantId, Date.now() - pendingStart);
+        reasoningStartRef.current.delete(assistantId);
+      }
     }
   }, [addToast, t, resetAttachments]);
 
@@ -912,8 +971,12 @@ export default function Chat(): JSX.Element {
     messagesRef.current = msgs;
     setActiveId(id);
     setMessages(msgs);
-    // 切会话清附件：上一段对话贴的图不该跟着进新会话（A2A 同口径）
+    // 切会话清附件 + 退出编辑态：上一段对话贴的图/编辑中的截断点不该跟着进新会话
     setDraft('');
+    setEditingIndex(null);
+    // R4：切会话时清空思考用时 Map（旧 id 不复用；防止长时间使用后累积）
+    reasoningStartRef.current.clear();
+    reasoningMsRef.current.clear();
     resetAttachments();
     // 名册随会话切换（binding 是会话级）
     setRoster(loadSessionBinding(id)?.characters ?? []);
@@ -948,8 +1011,13 @@ export default function Chat(): JSX.Element {
     setActiveId(freshId);
     setMessages([]);
     setDraft('');
+    setEditingIndex(null);
     resetAttachments();
     setRoster([]);
+    // S-01：把活动会话指针落到新会话（否则刷新后读回旧 key → 落回旧会话，
+    // 新对话「看似丢失」）。与 openSession 的同一行对齐，三入口（新建/Ctrl+K/
+    // 删空后新建）都走这里。
+    try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
   }, [guardBusy, persistSessions, saveActiveNow, resetAttachments]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
@@ -1068,8 +1136,9 @@ export default function Chat(): JSX.Element {
   const copyMessage = useCallback((index: number): void => {
     const target = messagesRef.current[index];
     if (!target) return;
-    const text = target.reasoning ? `${target.reasoning}\n\n${target.content}` : target.content;
-    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    // R9：复制=仅答案正文。思考过程默认折叠，用户未展开时不应外泄到剪贴板
+    // （产品口径：要含思考请手动展开后选中复制）。
+    void navigator.clipboard?.writeText(target.content).catch(() => undefined);
     setCopiedIndex(index);
     window.setTimeout(() => setCopiedIndex((current) => (current === index ? null : current)), 1500);
   }, []);
@@ -1077,8 +1146,14 @@ export default function Chat(): JSX.Element {
   const beginEdit = useCallback((index: number): void => {
     const target = messagesRef.current[index];
     if (!target || target.role !== 'user') return;
+    // P1-2：进入编辑态**只回填草稿/附件，不截断 messages**。截断推迟到真正重发
+    // （sendDraft 按 editingIndex 截），否则「点编辑即清空整轮」且 debounce 会把
+    // 空表落库。无取消也不会丢这一轮——原对话一直在屏幕上。
     setDraft(target.content);
-    setMessages((prev) => prev.slice(0, index));
+    setEditingIndex(index);
+    // P2-1：把原消息的图片/文本附件一并回填，避免「编辑带图消息 → 图静默丢失」
+    setImages(target.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? []);
+    setFiles(target.files ?? []);
   }, []);
 
   const deleteMessage = useCallback((index: number): void => {
@@ -1095,6 +1170,8 @@ export default function Chat(): JSX.Element {
       confirmText: t('删除'),
       danger: true,
       onConfirm: () => {
+        // 删除会改变下标，编辑态若指向被删消息附近会错位 → 退出编辑态
+        setEditingIndex(null);
         setMessages((prev) => prev.filter((_, i) => i !== index));
       },
     });
@@ -1102,10 +1179,23 @@ export default function Chat(): JSX.Element {
 
   const regenerate = useCallback((index: number): void => {
     const list = messagesRef.current;
-    const previousUser = list.slice(0, index).reverse().find((m) => m.role === 'user');
-    if (!previousUser) return;
-    setMessages(list.slice(0, index));
-    void send(previousUser.content, previousUser.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? [], []);
+    let prevUserIndex = -1;
+    for (let i = index - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'user') { prevUserIndex = i; break; }
+    }
+    if (prevUserIndex < 0) return;
+    const previousUser = list[prevUserIndex];
+    // P1-1：截断到**该 user 之前**（连同这条 user 与目标 assistant 一起去掉），
+    // 由 send 用同一 base 重新追加唯一一条 user + assistant。旧实现 slice(0,index)
+    // 保留了 user，send 又 append 一条 → 用户气泡重复、上游 history 出现连续两条
+    // 相同 user。
+    const base = list.slice(0, prevUserIndex);
+    void send(
+      previousUser.content,
+      previousUser.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? [],
+      previousUser.files ?? [],
+      base,
+    );
   }, [send]);
 
   /** 按消息下标分叉当前会话（对齐后端 message_seq = 0-based 含该条） */
@@ -1302,8 +1392,20 @@ export default function Chat(): JSX.Element {
   const pickEffort = useCallback((value: Effort) => {
     persistConfig({ ...configRef.current, reasoning: levelOfEffort(value) });
   }, [persistConfig]);
-  const sendDraft = useCallback(() => { void send(draft, images, files); }, [send, draft, images, files]);
+  // P1-2：编辑态下按 editingIndex 截断后再发（真正的截断点），非编辑态走普通发送。
+  const sendDraft = useCallback(() => {
+    const base = editingIndex !== null ? messagesRef.current.slice(0, editingIndex) : undefined;
+    void send(draft, images, files, base);
+  }, [send, draft, images, files, editingIndex]);
   const sendSuggestion = useCallback((text: string) => { void send(text, [], []); }, [send]);
+
+  /** R4：按稳定 id 取思考用时（ms），稳定引用，供 AsstMessages 透传给 MessageViewer。 */
+  const reasoningMsOf = useCallback(
+    (message: DebugMessage): number | undefined => (
+      message.id ? reasoningMsRef.current.get(message.id) : undefined
+    ),
+    [],
+  );
 
   /**
    * 模型可用性 / 读图能力 / 思考档位（三处判据都在 `asst-model.ts`）。
@@ -1423,6 +1525,7 @@ export default function Chat(): JSX.Element {
                       onDelete={deleteMessage}
                       onRegenerate={regenerate}
                       onFork={(index) => void forkAt(index)}
+                      reasoningMsOf={reasoningMsOf}
                     />
                     <StreamPhaseIndicator
                       active={busy}

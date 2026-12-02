@@ -117,3 +117,13 @@ describe('ToolCallCard — 参数与结果的边界', () => {
     expect(screen.getByText('结果未回灌')).toBeTruthy();
   });
 });
+
+describe('ToolCallCard — R1 零调用不渲染表头', () => {
+  it('calls=[]：不出现「工具调用」表头与计数（旧兜底路径不再误标 0 完成）', () => {
+    render(<ToolCallCard calls={[]} state="done" usage={{ total_tokens: 30 }} />);
+    // 用量行仍在
+    expect(screen.getByTestId('usage-summary').textContent).toContain('30');
+    // 但没有任何「工具调用」标题
+    expect(screen.queryByText('工具调用')).toBeNull();
+  });
+});

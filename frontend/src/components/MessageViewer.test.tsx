@@ -83,3 +83,58 @@ describe('MessageViewer — 思考区新范式', () => {
     expect((document.querySelector('.md-reasoning-label')?.textContent ?? '').length).toBeGreaterThan(0);
   });
 });
+
+describe('MessageViewer — R6 纯空白 reasoning', () => {
+  it('reasoning 全空白：不渲染思考块', () => {
+    render(<MessageViewer content="正文" reasoning="   " />);
+    expect(document.querySelector('[data-testid="reasoning-block"]')).toBeNull();
+    // 正文仍在
+    expect(document.querySelector('.message-viewer-body')?.textContent).toContain('正文');
+  });
+
+  it('reasoning 为换行/制表符空白：同样不渲染', () => {
+    render(<MessageViewer content="正文" reasoning={'\n\t  \n'} />);
+    expect(document.querySelector('[data-testid="reasoning-block"]')).toBeNull();
+  });
+});
+
+describe('MessageViewer — R7 完成态自动收起', () => {
+  it('streaming→done：思考块自动收起（与重新载入一致）', () => {
+    const { rerender } = render(
+      <MessageViewer content="正文" reasoning="思考" reasoningStatus="streaming" />,
+    );
+    // 流式中默认展开
+    expect(document.querySelector('.md-reasoning-body')).toBeTruthy();
+
+    // 转为 done：应自动收起
+    rerender(<MessageViewer content="正文" reasoning="思考" reasoningStatus="done" />);
+    expect(document.querySelector('.md-reasoning-body')).toBeNull();
+  });
+
+  it('streaming 中用户手动展开后转 done：尊重手动状态，不被强制收起', () => {
+    const { rerender } = render(
+      <MessageViewer content="正文" reasoning="思考" reasoningStatus="streaming" />,
+    );
+    // 用户先收起（手动干预）
+    fireEvent.click(document.querySelector('.md-reasoning-head') as HTMLButtonElement);
+    expect(document.querySelector('.md-reasoning-body')).toBeNull();
+    // 用户再展开
+    fireEvent.click(document.querySelector('.md-reasoning-head') as HTMLButtonElement);
+    expect(document.querySelector('.md-reasoning-body')).toBeTruthy();
+
+    // 转 done：用户已手动干预过 → 保持展开
+    rerender(<MessageViewer content="正文" reasoning="思考" reasoningStatus="done" />);
+    expect(document.querySelector('.md-reasoning-body')).toBeTruthy();
+  });
+});
+
+describe('MessageViewer — R8 超宽块级公式横向滚动', () => {
+  it('MessageViewer.css 给 .katex-display 加了 overflow-x:auto（防整列横向滚动）', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    // vitest 以 frontend/ 为 cwd 运行
+    const css = readFileSync(resolve(process.cwd(), 'src/components/MessageViewer.css'), 'utf-8');
+    // 规则存在性守卫：防止后续改动误删（jsdom 不做布局，只能静态断言）
+    expect(css).toMatch(/\.katex-display\s*\{[^}]*overflow-x:\s*auto/);
+  });
+});

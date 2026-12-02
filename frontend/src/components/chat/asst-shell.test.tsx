@@ -69,3 +69,49 @@ describe('AsstSidebar — 搜索', () => {
     expect(screen.getByText('没有匹配的对话')).toBeTruthy();
   });
 });
+
+describe('AsstSidebar — S-04 命名来源三态徽标', () => {
+  it('llm 来源显示「LLM」徽标（与 user/auto 可辨，不再与无来源混淆）', () => {
+    render(<AsstSidebar {...baseProps([
+      { ...item('u', '手工命名', nowSec), title_source: 'user' },
+      { ...item('a', '自动命名', nowSec), title_source: 'auto' },
+      { ...item('l', 'LLM命名', nowSec), title_source: 'llm' },
+    ])} />);
+    expect(screen.getByText('手工')).toBeTruthy();
+    expect(screen.getByText('自动')).toBeTruthy();
+    expect(screen.getByText('LLM')).toBeTruthy();
+  });
+});
+
+describe('AsstSidebar — S-07 时间分组边界', () => {
+  it('第 7 天落「7 天内」、第 30 天落「30 天内」（含边界）', () => {
+    const day = 86400;
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayStart = Math.floor(startOfToday.getTime() / 1000);
+    render(<AsstSidebar {...baseProps([
+      item('d7', '第七天', todayStart - 7 * day),
+      item('d30', '第三十天', todayStart - 30 * day),
+    ])} />);
+    expect(screen.getByText('7 天内')).toBeTruthy();
+    expect(screen.getByText('30 天内')).toBeTruthy();
+    expect(screen.queryByText('更早')).toBeNull();
+  });
+});
+
+describe('AsstSidebar — S-08 行内重命名空标题', () => {
+  it('清空标题按 Enter：保留编辑态并提示「标题不能为空」，不调用 onRename', () => {
+    const onRename = vi.fn();
+    render(<AsstSidebar {...baseProps([item('a', '原标题', nowSec)], { onRename })} />);
+    fireEvent.click(screen.getByRole('button', { name: '重命名' }));
+    const input = screen.getByDisplayValue('原标题') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onRename).not.toHaveBeenCalled();
+    expect(screen.getByText('标题不能为空')).toBeTruthy();
+    // 编辑态保留（输入框仍在，且标为 aria-invalid）
+    const stillEditing = document.querySelector('.asst-side-rename') as HTMLInputElement | null;
+    expect(stillEditing).not.toBeNull();
+    expect(stillEditing!.getAttribute('aria-invalid')).toBe('true');
+  });
+});
