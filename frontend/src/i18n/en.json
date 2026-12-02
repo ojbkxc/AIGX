@@ -7319,5 +7319,22 @@
   "例如：每段不超过 80 字、不要替用户做决定": "e.g. keep replies under 80 words; never decide for the user",
   "标签": "Tags",
   "用逗号分隔，例如：陪伴，深夜": "Comma-separated, e.g. companionship, late night",
-  "先给角色起个名字": "Give the character a name first"
+  "先给角色起个名字": "Give the character a name first",
+  "世界书": "World Book",
+  "按关键词触发的设定条目：对话里提到关键词（或恒注入）时，正文会拼进角色提示词。": "Keyword-triggered entries: when a keyword shows up in the conversation (or the entry is always-on), its text is folded into the character prompt.",
+  "条目标题（可选）": "Entry title (optional)",
+  "条目标题": "Entry title",
+  "删除条目": "Delete entry",
+  "关键词，用逗号分隔（任一命中即激活）": "Keywords, comma-separated (any match activates)",
+  "命中后注入的设定正文": "Text injected when matched",
+  "条目正文": "Entry text",
+  "恒注入": "Always on",
+  "区分大小写": "Case sensitive",
+  "位置": "Position",
+  "注入位置": "Injection position",
+  "设定之前": "Before character",
+  "设定之后": "After character",
+  "插入顺序": "Insertion order",
+  "添加世界书条目": "Add world book entry",
+  "{{n}} 条条目": "{{n}} entries"
 }

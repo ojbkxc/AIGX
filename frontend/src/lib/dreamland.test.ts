@@ -8,9 +8,13 @@ import {
   fromCharacterCard,
   loadCharacters,
   normalizeCharacter,
+  normalizeCharacterBook,
+  normalizeLoreEntry,
   saveCharacters,
+  selectLoreEntries,
   toCharacterCardV2,
   type DreamCharacter,
+  type LoreEntry,
 } from './dreamland';
 
 function card(overrides: Partial<DreamCharacter> = {}): DreamCharacter {
@@ -180,5 +184,197 @@ describe('localStorage 往返', () => {
     expect(only.name).toBe('');
     expect(only.tags).toEqual([]);
     expect(only.createdAt).toBe(0);
+  });
+});
+
+/* ─── 批次 1：世界书 ──────────────────────────────────── */
+
+function lore(overrides: Partial<LoreEntry> = {}): LoreEntry {
+  return normalizeLoreEntry({
+    keys: [],
+    content: '',
+    insertion_order: 100,
+    enabled: true,
+    constant: false,
+    ...overrides,
+  });
+}
+
+describe('normalizeLoreEntry', () => {
+  it('认 v2 spec 形态（keys/enabled/insertion_order/position 直字段）', () => {
+    const e = normalizeLoreEntry({
+      keys: ['雨', '雨天'],
+      content: '外面下着雨',
+      enabled: false,
+      insertion_order: 5,
+      position: 'after_char',
+      case_sensitive: true,
+      constant: true,
+    });
+    expect(e.keys).toEqual(['雨', '雨天']);
+    expect(e.content).toBe('外面下着雨');
+    expect(e.enabled).toBe(false);
+    expect(e.insertion_order).toBe(5);
+    expect(e.position).toBe('after_char');
+    expect(e.case_sensitive).toBe(true);
+    expect(e.constant).toBe(true);
+  });
+
+  it('认 ST UI 形态（key/keysecondary/disable/order/数字 position）', () => {
+    const e = normalizeLoreEntry({
+      key: '猫',
+      keysecondary: ['橘猫'],
+      disable: true,
+      order: 42,
+      position: 1,
+    });
+    expect(e.keys).toEqual(['猫']);
+    expect(e.secondary_keys).toEqual(['橘猫']);
+    expect(e.enabled).toBe(false); // disable=true → enabled=false
+    expect(e.insertion_order).toBe(42); // order 兜底
+    expect(e.position).toBe('after_char'); // 数字 1 → after
+  });
+
+  it('数字 position 0 → before_char；case_sensitive null → false', () => {
+    const e = normalizeLoreEntry({ keys: ['a'], position: 0, case_sensitive: null });
+    expect(e.position).toBe('before_char');
+    expect(e.case_sensitive).toBe(false);
+  });
+
+  it('任意垃圾输入不 throw，兜底为默认值', () => {
+    const e = normalizeLoreEntry(null);
+    expect(e.keys).toEqual([]);
+    expect(e.enabled).toBe(true);
+    expect(e.insertion_order).toBe(100);
+    expect(e.position).toBe('before_char');
+    expect(e.constant).toBe(false);
+  });
+});
+
+describe('normalizeCharacterBook', () => {
+  it('认 entries 数组形态（v2 spec）', () => {
+    const book = normalizeCharacterBook({ entries: [{ keys: ['甲'], content: 'x' }], name: '书' });
+    expect(book?.entries).toHaveLength(1);
+    expect(book?.entries[0].keys).toEqual(['甲']);
+    expect(book?.name).toBe('书');
+  });
+
+  it('认 entries 对象 map 形态（ST UI 导出）', () => {
+    const book = normalizeCharacterBook({ entries: { 0: { key: '乙', content: 'y' }, 1: { key: '丙' } } });
+    expect(book?.entries).toHaveLength(2);
+    expect(book?.entries.map((e) => e.keys[0])).toEqual(['乙', '丙']);
+  });
+
+  it('非对象返回 undefined；空 book 返回 undefined', () => {
+    expect(normalizeCharacterBook(null)).toBeUndefined();
+    expect(normalizeCharacterBook('x')).toBeUndefined();
+    expect(normalizeCharacterBook({})).toBeUndefined();
+  });
+});
+
+describe('normalizeCharacter 世界书兜底', () => {
+  it('老数据 characterBook 任意形状不 throw', () => {
+    expect(() => normalizeCharacter({ id: 'x', characterBook: 42 } as unknown as DreamCharacter)).not.toThrow();
+    expect(normalizeCharacter({ id: 'x', characterBook: 42 } as unknown as DreamCharacter).characterBook).toBeUndefined();
+  });
+});
+
+describe('selectLoreEntries', () => {
+  const char = (entries: LoreEntry[]): DreamCharacter =>
+    card({ characterBook: { entries } });
+
+  it('constant 条目恒注入，无视关键词', () => {
+    const entries = [lore({ keys: ['无关'], content: '常驻', constant: true })];
+    expect(selectLoreEntries(char(entries), ['完全不相干的话']).map((e) => e.content)).toEqual(['常驻']);
+  });
+
+  it('关键词大小写不敏感子串命中', () => {
+    const entries = [lore({ keys: ['Rain'], content: '下雨' })];
+    expect(selectLoreEntries(char(entries), ['it looks like RAINY today'])).toHaveLength(1);
+  });
+
+  it('case_sensitive=true 时区分大小写', () => {
+    const entries = [lore({ keys: ['Rain'], content: '下雨', case_sensitive: true })];
+    expect(selectLoreEntries(char(entries), ['it is rainy'])).toHaveLength(0);
+    expect(selectLoreEntries(char(entries), ['Rain again'])).toHaveLength(1);
+  });
+
+  it('空 key 且非 constant 跳过', () => {
+    const entries = [lore({ keys: [], content: '无键', constant: false })];
+    expect(selectLoreEntries(char(entries), ['任何话'])).toHaveLength(0);
+  });
+
+  it('enabled=false 跳过（即使关键词命中）', () => {
+    const entries = [lore({ keys: ['雨'], content: '停用', enabled: false })];
+    expect(selectLoreEntries(char(entries), ['下雨了'])).toHaveLength(0);
+  });
+
+  it('按 insertion_order 升序输出', () => {
+    const entries = [
+      lore({ keys: ['雨'], content: 'late', insertion_order: 200 }),
+      lore({ keys: ['雨'], content: 'early', insertion_order: 10 }),
+      lore({ keys: ['雨'], content: 'mid', insertion_order: 100 }),
+    ];
+    expect(selectLoreEntries(char(entries), ['下雨']).map((e) => e.content)).toEqual(['early', 'mid', 'late']);
+  });
+
+  it('scanDepth 只扫最近 N 条', () => {
+    const entries = [lore({ keys: ['雨'], content: 'x' })];
+    const msgs = ['下雨', 'a', 'b', 'c'];
+    expect(selectLoreEntries(char(entries), msgs, 2)).toHaveLength(0); // 只扫 b/c，无「雨」
+    expect(selectLoreEntries(char(entries), msgs, 4)).toHaveLength(1); // 扫到「下雨」
+  });
+});
+
+describe('composeSystemPrompt 世界书注入', () => {
+  const base = card({ name: '温言', description: '主播', personality: '温柔' });
+
+  it('不传第二参输出与旧基线逐字节一致（R2 回归钉）', () => {
+    const expected = [
+      '【角色设定】\n主播',
+      '【性格】\n温柔',
+      '请始终保持「温言」的身份与语气，不要跳出角色，不要提及自己是 AI。',
+    ].join('\n\n');
+    expect(composeSystemPrompt(base)).toBe(expected);
+    // 传空 loreEntries 也必须一致
+    expect(composeSystemPrompt(base, { loreEntries: [] })).toBe(expected);
+  });
+
+  it('before_char 段在【角色设定】之前', () => {
+    const text = composeSystemPrompt(base, {
+      loreEntries: [lore({ content: '世界书前置', position: 'before_char' })],
+    });
+    expect(text.startsWith('世界书前置')).toBe(true);
+    expect(text.indexOf('世界书前置')).toBeLessThan(text.indexOf('【角色设定】'));
+  });
+
+  it('after_char 段在收口句之前、收口句仍在最后', () => {
+    const text = composeSystemPrompt(base, {
+      loreEntries: [lore({ content: '世界书后置', position: 'after_char' })],
+    });
+    const tail = '请始终保持「温言」的身份与语气，不要跳出角色，不要提及自己是 AI。';
+    expect(text.indexOf('世界书后置')).toBeLessThan(text.indexOf(tail));
+    expect(text.endsWith(tail)).toBe(true);
+  });
+});
+
+describe('toCharacterCardV2 世界书往返', () => {
+  it('character_book 往返保真（含 extensions）', () => {
+    const origin = card({
+      name: '温言',
+      characterBook: normalizeCharacterBook({
+        entries: [
+          { keys: ['雨'], content: '外面下雨', insertion_order: 3, extensions: { depth: 4, probability: 100 } },
+        ],
+        scan_depth: 2,
+      }),
+    });
+    const back = fromCharacterCard(JSON.parse(JSON.stringify(toCharacterCardV2(origin))));
+    expect(back?.characterBook?.entries).toHaveLength(1);
+    expect(back?.characterBook?.entries[0].keys).toEqual(['雨']);
+    expect(back?.characterBook?.entries[0].content).toBe('外面下雨');
+    expect(back?.characterBook?.entries[0].insertion_order).toBe(3);
+    expect((back?.characterBook?.entries[0].extensions as Record<string, unknown>)?.depth).toBe(4);
+    expect(back?.characterBook?.scan_depth).toBe(2);
   });
 });

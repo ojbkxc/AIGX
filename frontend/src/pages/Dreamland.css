@@ -220,6 +220,121 @@
   flex: 1 1 160px;
 }
 
+/* ── 世界书折叠区 ── */
+
+.dreamland-lore {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--accent-color) 4%, transparent);
+}
+
+.dreamland-lore-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  list-style: none;
+}
+
+.dreamland-lore-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dreamland-lore-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.dreamland-lore-hint {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.dreamland-lore-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dreamland-lore-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg);
+}
+
+.dreamland-lore-item-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dreamland-lore-item-head > .form-group {
+  flex: 1;
+}
+
+.dreamland-lore-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.dreamland-lore-remove:hover {
+  color: var(--danger-color, #e5484d);
+  border-color: var(--danger-color, #e5484d);
+}
+
+.dreamland-lore-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dreamland-lore-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dreamland-lore-flag input[type='checkbox'] {
+  accent-color: var(--accent-color);
+}
+
+.dreamland-lore-select,
+.dreamland-lore-order {
+  width: auto;
+  min-width: 64px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.dreamland-lore-order {
+  width: 72px;
+}
+
 @media (max-width: 640px) {
   .dreamland-grid {
     grid-template-columns: 1fr;

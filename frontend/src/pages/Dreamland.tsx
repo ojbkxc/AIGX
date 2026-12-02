@@ -24,7 +24,9 @@ import { Button, Input, Textarea, Badge, EmptyState, Modal } from '../components
 import PageHeader from '../components/PageHeader';
 import { newId } from '../lib/ids';
 import {
+  ACTIVE_SESSION_KEY,
   DREAMLAND_KEY,
+  DREAMLAND_PROMPT_KEY,
   EMPTY_CHARACTER,
   SAMPLE_CHARACTERS,
   buildGreeting,
@@ -36,14 +38,14 @@ import {
   normalizeCharacter,
   saveCharacters,
   toCharacterCardV2,
+  type CharacterBook,
   type DreamCharacter,
+  type LoreEntry,
 } from '../lib/dreamland';
 import './Dreamland.css';
 
-/** 待生效的系统提示键（Chat 首启消费后删除）。 */
-export const DREAMLAND_PROMPT_KEY = 'aigx_dreamland_prompt';
-/** Chat 的活动会话键（两边必须一致，改这里也要看 Chat.tsx）。 */
-const ACTIVE_SESSION_KEY = 'aigx_playground_active';
+// 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
+export { DREAMLAND_PROMPT_KEY };
 
 type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -108,6 +110,35 @@ export default function Dreamland(): JSX.Element {
       characterBook: c.characterBook,
     });
     setModalOpen(true);
+  };
+
+  /* ── 世界书（折叠区）条目编辑：改的都是 form.characterBook.entries ── */
+  const loreEntries = form.characterBook?.entries ?? [];
+  const setLoreEntries = (entries: LoreEntry[]): void => {
+    const book: CharacterBook = { ...(form.characterBook ?? {}), entries };
+    setForm({ ...form, characterBook: entries.length ? book : undefined });
+  };
+  const addLore = (): void => {
+    setLoreEntries([
+      ...loreEntries,
+      {
+        keys: [],
+        secondary_keys: [],
+        content: '',
+        enabled: true,
+        insertion_order: 100,
+        case_sensitive: false,
+        constant: false,
+        selective: true,
+        position: 'before_char',
+      },
+    ]);
+  };
+  const patchLore = (index: number, patch: Partial<LoreEntry>): void => {
+    setLoreEntries(loreEntries.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
+  };
+  const removeLore = (index: number): void => {
+    setLoreEntries(loreEntries.filter((_, i) => i !== index));
   };
 
   const submit = (): void => {
@@ -481,6 +512,116 @@ export default function Dreamland(): JSX.Element {
               placeholder={t('用逗号分隔，例如：陪伴，深夜')}
             />
           </label>
+
+          {/* 世界书：关键词命中时把条目正文注入 system prompt（折叠区，默认收起） */}
+          <details className="dreamland-lore">
+            <summary className="dreamland-lore-summary">
+              <span>{t('世界书')}</span>
+              <span className="dreamland-lore-count">{t('{{n}} 条条目', { n: loreEntries.length })}</span>
+            </summary>
+            <p className="dreamland-lore-hint">
+              {t('按关键词触发的设定条目：对话里提到关键词（或恒注入）时，正文会拼进角色提示词。')}
+            </p>
+            <div className="dreamland-lore-list">
+              {loreEntries.map((entry, index) => (
+                <div className="dreamland-lore-item" key={index}>
+                  <div className="dreamland-lore-item-head">
+                    <Input
+                      value={entry.comment ?? ''}
+                      onChange={(e) => patchLore(index, { comment: e.target.value })}
+                      placeholder={t('条目标题（可选）')}
+                      aria-label={t('条目标题')}
+                    />
+                    <button
+                      type="button"
+                      className="dreamland-lore-remove"
+                      onClick={() => removeLore(index)}
+                      title={t('删除条目')}
+                      aria-label={t('删除条目')}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                  <Input
+                    value={entry.keys.join('，')}
+                    onChange={(e) =>
+                      patchLore(index, {
+                        keys: e.target.value
+                          .split(/[,，\s]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder={t('关键词，用逗号分隔（任一命中即激活）')}
+                    aria-label={t('关键词')}
+                  />
+                  <Textarea
+                    value={entry.content}
+                    onChange={(e) => patchLore(index, { content: e.target.value })}
+                    rows={2}
+                    placeholder={t('命中后注入的设定正文')}
+                    aria-label={t('条目正文')}
+                  />
+                  <div className="dreamland-lore-flags">
+                    <label className="dreamland-lore-flag">
+                      <input
+                        type="checkbox"
+                        checked={entry.enabled}
+                        onChange={(e) => patchLore(index, { enabled: e.target.checked })}
+                      />
+                      {t('启用')}
+                    </label>
+                    <label className="dreamland-lore-flag">
+                      <input
+                        type="checkbox"
+                        checked={entry.constant}
+                        onChange={(e) => patchLore(index, { constant: e.target.checked })}
+                      />
+                      {t('恒注入')}
+                    </label>
+                    <label className="dreamland-lore-flag">
+                      <input
+                        type="checkbox"
+                        checked={entry.case_sensitive}
+                        onChange={(e) => patchLore(index, { case_sensitive: e.target.checked })}
+                      />
+                      {t('区分大小写')}
+                    </label>
+                    <label className="dreamland-lore-flag">
+                      <span>{t('位置')}</span>
+                      <select
+                        className="form-input dreamland-lore-select"
+                        value={entry.position}
+                        onChange={(e) =>
+                          patchLore(index, { position: e.target.value === 'after_char' ? 'after_char' : 'before_char' })
+                        }
+                        aria-label={t('注入位置')}
+                      >
+                        <option value="before_char">{t('设定之前')}</option>
+                        <option value="after_char">{t('设定之后')}</option>
+                      </select>
+                    </label>
+                    <label className="dreamland-lore-flag">
+                      <span>{t('顺序')}</span>
+                      <input
+                        type="number"
+                        className="form-input dreamland-lore-order"
+                        value={entry.insertion_order}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          patchLore(index, { insertion_order: Number.isFinite(n) ? n : 100 });
+                        }}
+                        aria-label={t('插入顺序')}
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+              <Button variant="outline" onClick={addLore} type="button">
+                <Plus size={16} /> {t('添加世界书条目')}
+              </Button>
+            </div>
+          </details>
         </div>
       </Modal>
 

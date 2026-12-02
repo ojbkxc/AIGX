@@ -17,6 +17,60 @@
 /** 卡片存储键。与 `aigx_prompts` 同风格：本机 localStorage，不做账号级同步。 */
 export const DREAMLAND_KEY = 'aigx_dreamland_characters';
 
+/**
+ * 心动梦境 → Chat 的「待生效角色提示」交接键。
+ *
+ * 键名收敛（R6）：原先是 Dreamland.tsx 与 Chat.tsx 各写一份字面量，改一处另一处
+ * 静默断链。现在统一从这里取。
+ */
+export const DREAMLAND_PROMPT_KEY = 'aigx_dreamland_prompt';
+/** Chat 的活动会话键（写 /chat 前由 Dreamland 落，Chat 首启读）。 */
+export const ACTIVE_SESSION_KEY = 'aigx_playground_active';
+
+/**
+ * 世界书条目（character card v2 `character_book.entries[]` 的直白子集）。
+ *
+ * 字段名沿用 v2 spec（snake_case）：卡里就是这套命名，原样存取才能来回不丢。
+ * 只做 v2 直字段；ST 的私有高级字段（递归 / 概率 / 分组 / 时间效应 / regex key）
+ * 全部收进 `extensions` 保真——**存不消费**，避免导入丢数据。
+ */
+export interface LoreEntry {
+  /** 主关键词（= ST `key`）。OR 语义：任一命中即激活 */
+  keys: string[];
+  /** 次关键词（= ST `keysecondary`）。批次 1 存不消费 */
+  secondary_keys: string[];
+  /** 注入正文 */
+  content: string;
+  /** = `!disable`（灰灯）。停用条目跳过 */
+  enabled: boolean;
+  /** 插入序。升序拼装（大 order 更靠近上下文末尾，已核 ST 语义） */
+  insertion_order: number;
+  /** 大小写敏感（ST 三态 null 压成布尔，null→false） */
+  case_sensitive: boolean;
+  /** 恒注入（蓝灯），跳过关键词检查 */
+  constant: boolean;
+  /** 次键闸开关（ST 恒 true 化）。批次 1 存不消费 */
+  selective: boolean;
+  /** 注入位置：只在角色设定前 / 后两档 */
+  position: 'before_char' | 'after_char';
+  /** 条目标题 / 备忘（列表展示；缺省时 UI 用 keys 兜底） */
+  comment?: string;
+  /** ST 私有高级字段兜底保真，读写原样透传 */
+  extensions?: unknown;
+}
+
+/**
+ * 世界书（v2 `character_book`）。
+ *
+ * v2 spec 的 `entries` 是**数组**，但 ST UI 导出的形态可能是**对象 map**
+ * （`{entries:{0:{…}}}`）——两种都要认，归一阶段统一转成数组。
+ * 其余顶层字段（name / scan_depth / token_budget / extensions…）原样保真。
+ */
+export interface CharacterBook {
+  entries: LoreEntry[];
+  [key: string]: unknown;
+}
+
 /** 一个角色卡（AIGX 侧形态，字段是 v2 的子集 + 展示用元数据）。 */
 export interface DreamCharacter {
   id: string;
@@ -33,8 +87,8 @@ export interface DreamCharacter {
   exampleDialogue: string;
   systemPrompt: string;
   tags: string[];
-  /** 世界书条目：只存不消费（第二阶段接关键词注入） */
-  characterBook?: unknown;
+  /** 世界书（v2 `character_book`）：关键词命中时注入设定，见 selectLoreEntries */
+  characterBook?: CharacterBook;
   createdAt: number;
   updatedAt: number;
 }
@@ -118,8 +172,100 @@ export function saveCharacters(items: DreamCharacter[]): void {
   }
 }
 
-/** 补齐缺失字段（老数据 / 手工改过的 JSON）。 */
-export function normalizeCharacter(input: DreamCharacter): DreamCharacter {
+/** 字符串数组归一：数组过滤非字符串；单字符串 → [s]；其它 → []（ST 兼容两形态）。 */
+function toStrArray(v: unknown): string[] {
+  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
+  if (typeof v === 'string') return [v];
+  return [];
+}
+
+/**
+ * 归一单条世界书条目（v2 `entries[]` 或 ST UI 形态）。
+ *
+ * 兼容要点：ST UI 用 `disable`/`order`/数字 `position`/`key`/`keysecondary`，
+ * v2 spec 用 `enabled`/`insertion_order`/`'before_char'|'after_char'`/`keys`/
+ * `secondary_keys`——两边都认，缺省按 v2 默认值兜底，绝不 throw。
+ */
+export function normalizeLoreEntry(raw: unknown): LoreEntry {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const ext = (src.extensions && typeof src.extensions === 'object' ? src.extensions : undefined) as
+    | Record<string, unknown>
+    | undefined;
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+  // enabled：优先布尔 enabled；否则 disable 取反；否则 true
+  let enabled = true;
+  if (typeof src.enabled === 'boolean') enabled = src.enabled;
+  else if (typeof src.disable === 'boolean') enabled = !src.disable;
+
+  // insertion_order：数字优先；否则 ST UI 的 order；否则 100
+  let order = 100;
+  if (typeof src.insertion_order === 'number' && Number.isFinite(src.insertion_order)) order = src.insertion_order;
+  else if (typeof src.order === 'number' && Number.isFinite(src.order)) order = src.order;
+
+  // position：'before_char'|'after_char' 直取；数字 0→before，非 0→after；
+  // extensions.position 数字兜底；否则 before_char
+  let position: 'before_char' | 'after_char' = 'before_char';
+  if (src.position === 'before_char' || src.position === 'after_char') {
+    position = src.position;
+  } else if (typeof src.position === 'number') {
+    position = src.position === 0 ? 'before_char' : 'after_char';
+  } else if (ext && typeof ext.position === 'number') {
+    position = ext.position === 0 ? 'before_char' : 'after_char';
+  }
+
+  // case_sensitive：布尔优先；null→false；否则读 extensions.case_sensitive；缺省 false
+  let caseSensitive = false;
+  if (typeof src.case_sensitive === 'boolean') caseSensitive = src.case_sensitive;
+  else if (src.case_sensitive === null) caseSensitive = false;
+  else if (ext && typeof ext.case_sensitive === 'boolean') caseSensitive = ext.case_sensitive;
+
+  return {
+    // keys：v2 用 keys，ST UI 用 key——两个名字都认
+    keys: toStrArray(src.keys ?? src.key),
+    secondary_keys: toStrArray(src.secondary_keys ?? src.keysecondary),
+    content: str(src.content),
+    enabled,
+    insertion_order: order,
+    case_sensitive: caseSensitive,
+    constant: src.constant === true,
+    selective: typeof src.selective === 'boolean' ? src.selective : true,
+    position,
+    ...(typeof src.comment === 'string' ? { comment: src.comment } : {}),
+    ...(ext ? { extensions: ext } : {}),
+  };
+}
+
+/**
+ * 归一世界书（v2 `character_book`）。
+ *
+ * `entries` 可能是数组（v2 spec）或对象 map（ST UI 导出）——两种都转成数组。
+ * 其余顶层字段原样展开保真。空 book（无任何有效字段）返回 undefined，与旧数据
+ * 「无世界书」语义一致。
+ */
+export function normalizeCharacterBook(raw: unknown): CharacterBook | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const rawEntries = src.entries;
+  let entries: LoreEntry[] = [];
+  if (Array.isArray(rawEntries)) {
+    entries = rawEntries.map(normalizeLoreEntry);
+  } else if (rawEntries && typeof rawEntries === 'object') {
+    entries = Object.values(rawEntries as Record<string, unknown>).map(normalizeLoreEntry);
+  }
+  // 展开其余顶层字段（保真 scan_depth / extensions 等），entries 用归一的数组覆盖
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(src)) {
+    if (key !== 'entries') rest[key] = value;
+  }
+  if (!entries.length && !Object.keys(rest).length) return undefined;
+  return { ...rest, entries };
+}
+
+/** 补齐缺失字段（老数据 / 手工改过的 JSON）。characterBook 接受任意形状，内部归一。 */
+export function normalizeCharacter(
+  input: Omit<DreamCharacter, 'characterBook'> & { characterBook?: unknown },
+): DreamCharacter {
   const str = (v: unknown): string => (typeof v === 'string' ? v : '');
   return {
     id: input.id,
@@ -133,7 +279,7 @@ export function normalizeCharacter(input: DreamCharacter): DreamCharacter {
     exampleDialogue: str(input.exampleDialogue),
     systemPrompt: str(input.systemPrompt),
     tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string') : [],
-    characterBook: input.characterBook,
+    characterBook: normalizeCharacterBook(input.characterBook),
     createdAt: typeof input.createdAt === 'number' ? input.createdAt : 0,
     updatedAt: typeof input.updatedAt === 'number' ? input.updatedAt : 0,
   };
@@ -141,8 +287,60 @@ export function normalizeCharacter(input: DreamCharacter): DreamCharacter {
 
 /* ─── 提示词装配 ──────────────────────────────────────── */
 
-/** 拼装 system prompt：角色设定 → 示例对话 → 自定义系统提示。空段跳过，不留空标题。 */
-export function composeSystemPrompt(c: DreamCharacter): string {
+/**
+ * 按最近对话挑出要注入的世界书条目。
+ *
+ * 语义对齐 SillyTavern（SCOUT §5.3）：停用跳过；`constant` 恒注入（无视关键词）；
+ * 否则主键 OR——任一 `keys` 命中最近 `scanDepth` 条消息即激活，默认子串匹配、
+ * 大小写不敏感（`case_sensitive` 为 true 时区分）。空 key 且非 constant 跳过。
+ * 输出按 `insertion_order` 升序（小 order 靠前、大 order 更靠近上下文末尾）。
+ *
+ * 有意分叉：`scanDepth` 默认 6（ST 默认 2），放宽一些让关键词更容易命中。
+ * 不做：regex key / 递归 / 概率 / 预算 / 分组 / 时间效应——字段保真不消费。
+ */
+export function selectLoreEntries(c: DreamCharacter, recentMessages: string[], scanDepth = 6): LoreEntry[] {
+  const entries = c.characterBook?.entries;
+  if (!entries?.length) return [];
+  const depth = Math.max(0, Math.floor(scanDepth));
+  const recent = depth === 0 ? '' : recentMessages.slice(-depth).join('\n');
+  const haystackLower = recent.toLowerCase();
+  const selected: LoreEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.enabled) continue;
+    if (entry.constant) {
+      selected.push(entry);
+      continue;
+    }
+    if (!entry.keys.length) continue;
+    const hit = entry.keys.some((key) => {
+      if (!key) return false;
+      return entry.case_sensitive
+        ? recent.includes(key)
+        : haystackLower.includes(key.toLowerCase());
+    });
+    if (hit) selected.push(entry);
+  }
+  return selected.sort((a, b) => a.insertion_order - b.insertion_order);
+}
+
+/**
+ * 拼装 system prompt：角色设定 → 示例对话 → 自定义系统提示。空段跳过，不留空标题。
+ *
+ * 传入 `opts.loreEntries` 时把世界书正文插进来：`before_char` 段在最前（【角色设定】
+ * 之前），`after_char` 段在收口句之前，收口句永远最后。**不传 opts（或条目为空）时
+ * 输出与旧基线逐字节一致**——这是 R2 硬约束，调用方据此判断是否需要注入。
+ */
+export function composeSystemPrompt(c: DreamCharacter, opts?: { loreEntries?: LoreEntry[] }): string {
+  const lore = opts?.loreEntries ?? [];
+  const joinContent = (position: 'before_char' | 'after_char'): string =>
+    lore
+      .filter((e) => e.position === position)
+      .map((e) => e.content.trim())
+      .filter(Boolean)
+      .join('\n');
+  const beforeText = joinContent('before_char');
+  const afterText = joinContent('after_char');
+
   const parts: string[] = [];
   const block = (title: string, body: string): void => {
     const text = body.trim();
@@ -153,10 +351,15 @@ export function composeSystemPrompt(c: DreamCharacter): string {
   block('场景', c.scenario);
   block('示例对话', c.exampleDialogue);
   block('附加要求', c.systemPrompt);
-  if (!parts.length) return '';
+  // 全空（含世界书）时返回空串：调用方据此不注入。无 lore 时与旧行为等价。
+  if (!parts.length && !beforeText && !afterText) return '';
+  const segments: string[] = [];
+  if (beforeText) segments.push(beforeText);
+  segments.push(...parts);
+  if (afterText) segments.push(afterText);
   // 末段固定收口：模型在长 system prompt 后容易丢「扮演」这件事，明写一次
-  parts.push(`请始终保持「${c.name || '这个角色'}」的身份与语气，不要跳出角色，不要提及自己是 AI。`);
-  return parts.join('\n\n');
+  segments.push(`请始终保持「${c.name || '这个角色'}」的身份与语气，不要跳出角色，不要提及自己是 AI。`);
+  return segments.join('\n\n');
 }
 
 /** 开场白：没有 first_mes 时给一句中性的，避免进去就是空白对话框。 */
