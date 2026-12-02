@@ -454,6 +454,38 @@ export function buildGreeting(c: DreamCharacter): string {
   return text || `（${c.name || '对方'}看了你一眼，等你先开口。）`;
 }
 
+/**
+ * 拼装群聊 system prompt：每个角色一段（复用 composeSystemPrompt 的段格式，标题带
+ * 角色名如【角色：温言】），末尾追加群聊规则收口句，约定「每次发言以【角色名】开头」。
+ *
+ * 群聊没有 per-message 归属时，模型靠【角色名】前缀自报家门；批 4 的自动打标也
+ * 依赖这个约定（命中「角色名：」才打 extra.character，未命中留空不猜）。
+ */
+export function composeGroupSystemPrompt(characters: DreamCharacter[]): string {
+  const blocks: string[] = [];
+  for (const c of characters) {
+    const body = composeSystemPrompt(c);
+    const name = c.name.trim() || '角色';
+    // composeSystemPrompt 里已有收口句；群聊用角色名标题包住整段设定
+    blocks.push(body ? `【角色：${name}】\n${body}` : `【角色：${name}】`);
+  }
+  if (!blocks.length) return '';
+  blocks.push(
+    '你会轮流扮演以上角色，每次发言以【角色名】开头表示谁在说话；始终保持各角色身份与语气，不要跳出角色，不要提及自己是 AI。',
+  );
+  return blocks.join('\n\n');
+}
+
+/** 群聊开场白：每个角色一段，带【name】前缀。 */
+export function buildGroupGreeting(characters: DreamCharacter[]): string {
+  return characters
+    .map((c) => {
+      const name = c.name.trim() || '角色';
+      return `【${name}】${buildGreeting(c)}`;
+    })
+    .join('\n\n');
+}
+
 /* ─── SillyTavern character card v2 互转 ──────────────── */
 
 /** v2 卡片的 `data` 段（只声明我们读/写的字段）。 */

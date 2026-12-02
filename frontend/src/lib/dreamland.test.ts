@@ -3,8 +3,10 @@ import {
   DREAMLAND_KEY,
   SESSION_BINDING_PREFIX,
   buildGreeting,
+  buildGroupGreeting,
   clearSessionBinding,
   collectTags,
+  composeGroupSystemPrompt,
   composeSystemPrompt,
   filterCharacters,
   fromCharacterCard,
@@ -452,5 +454,37 @@ describe('resolveSessionSystemPrompt', () => {
   it('binding 的 systemPrompt 为空时回退全局', () => {
     saveSessionBinding(binding({ sessionId: 's1', systemPrompt: '   ' }));
     expect(resolveSessionSystemPrompt('s1', { enabled: true, prompt: '全局' })).toBe('全局');
+  });
+});
+
+/* ─── 批次 2a：多角色群聊装配 ─────────────────────────── */
+
+describe('composeGroupSystemPrompt', () => {
+  const a = card({ id: 'a', name: '温言', description: '电台主播', personality: '温柔' });
+  const b = card({ id: 'b', name: '沈砚', description: '搭档', personality: '毒舌' });
+
+  it('多角色各自段 + 群聊收口句 + 以【角色名】开头约定', () => {
+    const text = composeGroupSystemPrompt([a, b]);
+    expect(text).toContain('【角色：温言】');
+    expect(text).toContain('【角色：沈砚】');
+    expect(text).toContain('轮流扮演以上角色');
+    expect(text).toContain('以【角色名】开头');
+    // 温言段在沈砚段之前（顺序保持入参顺序）
+    expect(text.indexOf('【角色：温言】')).toBeLessThan(text.indexOf('【角色：沈砚】'));
+  });
+
+  it('空角色列表返回空串', () => {
+    expect(composeGroupSystemPrompt([])).toBe('');
+  });
+});
+
+describe('buildGroupGreeting', () => {
+  it('每个角色一段，带【name】前缀', () => {
+    const a = card({ id: 'a', name: '温言', firstMessage: '还没睡吗' });
+    const b = card({ id: 'b', name: '沈砚', firstMessage: '穿好' });
+    const text = buildGroupGreeting([a, b]);
+    expect(text).toContain('【温言】还没睡吗');
+    expect(text).toContain('【沈砚】穿好');
+    expect(text.indexOf('【温言】')).toBeLessThan(text.indexOf('【沈砚】'));
   });
 });

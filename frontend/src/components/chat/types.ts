@@ -27,4 +27,7 @@ export interface DebugMessage {
    *  `interrupted` 会让气泡自身渲染「已停止生成」标记（#37）。
    *  标记走状态而非拼进 `content`：正文要保持纯净（回传历史 / 复制 / 朗读）。 */
   toolState?: 'streaming' | 'done' | 'interrupted' | 'error';
+  /** 这条助手消息由哪个角色说出（群聊归属）。UI 元数据，**不发上游**；
+   *  经 `extra.character` 持久化（chat-session.ts 写入/读取双侧转换）。 */
+  character?: { id: string; name: string; avatar: string };
 }

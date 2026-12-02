@@ -128,6 +128,10 @@ export function toPersistedMessage(m: DebugMessage): { role: string; content: st
   if (m.toolState) extra.tool_state = m.toolState;
   if (m.usage) extra.usage = m.usage;
   if (m.attachments?.length) extra.attachments = m.attachments;
+  // 群聊角色归属（R3 写入侧）：读取侧必须同步放行，否则刷新即丢（整表 replace 会抹掉读不出的键）。
+  if (m.character && typeof m.character === 'object' && typeof m.character.name === 'string') {
+    extra.character = m.character;
+  }
   return {
     role: m.role,
     content: m.content,
@@ -158,6 +162,16 @@ export function fromPersistedMessage(m: { role: string; content: string; extra?:
         a && typeof a === 'object' && typeof (a as { url?: unknown }).url === 'string',
       ),
     );
+  }
+  // 群聊角色归属（R3 读取侧）：与写入侧对称，缺这步 = 写了刷新即丢。
+  const ch = extra.character;
+  if (ch && typeof ch === 'object' && typeof (ch as { name?: unknown }).name === 'string') {
+    const c = ch as Record<string, unknown>;
+    msg.character = {
+      id: typeof c.id === 'string' ? c.id : '',
+      name: c.name as string,
+      avatar: typeof c.avatar === 'string' ? c.avatar : '',
+    };
   }
   return msg;
 }
