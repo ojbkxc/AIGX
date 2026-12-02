@@ -6,6 +6,28 @@
   gap: 16px;
 }
 
+/* ── 拖拽导入（A4）── */
+
+.dreamland-page.is-dragging {
+  outline: 2px dashed var(--accent-color);
+  outline-offset: 6px;
+  border-radius: 12px;
+}
+
+.dreamland-dropzone {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 12%, rgba(0, 0, 0, 0.35));
+  pointer-events: none;
+}
+
 .dreamland-toolbar {
   display: flex;
   align-items: center;

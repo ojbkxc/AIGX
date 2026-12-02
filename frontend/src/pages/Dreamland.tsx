@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound } from 'lucide-react';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -55,6 +55,7 @@ import {
   setActivePersona,
   type Persona,
 } from '../lib/personas';
+import { readCardFromPng, writeCardToPng } from '../lib/png-card';
 import './Dreamland.css';
 
 // 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
@@ -346,45 +347,156 @@ export default function Dreamland(): JSX.Element {
   };
 
   /* ── 导入 / 导出 ── */
-  const exportCard = (c: DreamCharacter): void => {
+  /** 触发浏览器下载（挂 DOM + 延迟 revoke，老 Firefox 需要）。 */
+  const triggerDownload = (blob: Blob, filename: string): void => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  /** Canvas 现画 400×600 底图（背景 + emoji/首字 + 名字），失败回落 JSON。 */
+  const renderCardPng = (c: DreamCharacter): Promise<Blob> => new Promise((resolve, reject) => {
     try {
-      const blob = new Blob([JSON.stringify(toCharacterCardV2(c), null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${c.name || 'character'}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const canvas = document.createElement('canvas');
+      canvas.width = 400;
+      canvas.height = 600;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no 2d context');
+      ctx.fillStyle = '#1f2430';
+      ctx.fillRect(0, 0, 400, 600);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const avatar = c.avatar.trim();
+      if (avatar && !/^(https?:|data:|\/)/.test(avatar)) {
+        ctx.font = '140px system-ui, "Segoe UI Emoji", sans-serif';
+        ctx.fillText(avatar, 200, 240);
+      } else {
+        ctx.fillStyle = '#e8eaed';
+        ctx.font = '160px system-ui, sans-serif';
+        ctx.fillText((c.name || '?').slice(0, 1), 200, 240);
+      }
+      ctx.fillStyle = '#e8eaed';
+      ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.fillText(c.name || '角色', 200, 420);
+      if (c.tagline) {
+        ctx.fillStyle = '#9aa4b2';
+        ctx.font = '18px system-ui, sans-serif';
+        ctx.fillText(c.tagline.slice(0, 24), 200, 470);
+      }
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('toBlob returned null'));
+      }, 'image/png');
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  const exportCard = async (c: DreamCharacter, format: 'json' | 'png' = 'json'): Promise<void> => {
+    const safeName = (c.name || 'character').replace(/[\\/:*?"<>|]+/g, '_');
+    const cardJson = JSON.stringify(toCharacterCardV2(c), null, 2);
+    if (format === 'json') {
+      try {
+        triggerDownload(new Blob([cardJson], { type: 'application/json' }), `${safeName}.json`);
+        addToast(t('角色卡已导出'));
+      } catch {
+        addToast(t('导出失败'), 'error');
+      }
+      return;
+    }
+    // PNG：Canvas 底图 → writeCardToPng 嵌 chara；失败回落 JSON
+    try {
+      const imageBlob = await renderCardPng(c);
+      const imageBuf = new Uint8Array(await imageBlob.arrayBuffer());
+      const out = writeCardToPng(imageBuf, JSON.stringify(toCharacterCardV2(c)));
+      triggerDownload(new Blob([out.buffer as ArrayBuffer], { type: 'image/png' }), `${safeName}.png`);
       addToast(t('角色卡已导出'));
     } catch {
-      addToast(t('导出失败'), 'error');
+      addToast(t('PNG 导出失败，已回退为 JSON'), 'warning');
+      try {
+        triggerDownload(new Blob([cardJson], { type: 'application/json' }), `${safeName}.json`);
+      } catch {
+        addToast(t('导出失败'), 'error');
+      }
+    }
+  };
+
+  /** 解析单个文件 → 角色卡数组（PNG 走 chunk、其余走 JSON；都支持单卡/数组）。 */
+  const parseFile = async (file: File): Promise<{ cards: DreamCharacter[]; error?: 'json' | 'format' }> => {
+    const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
+    if (isPng) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const raw = readCardFromPng(buf);
+      if (raw === null) return { cards: [], error: 'format' };
+      const card = fromCharacterCard(raw);
+      return card ? { cards: [card], error: undefined } : { cards: [], error: 'format' };
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      return { cards: [], error: 'json' };
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text) as unknown;
+    } catch {
+      return { cards: [], error: 'json' };
+    }
+    const list = Array.isArray(raw) ? raw : [raw];
+    const cards = list.map(fromCharacterCard).filter((c): c is DreamCharacter => c !== null);
+    return cards.length ? { cards, error: undefined } : { cards: [], error: 'format' };
+  };
+
+  /** 批量导入：多文件逐张解析，同 id 覆盖，合并进现有卡库。 */
+  const importFiles = async (files: File[]): Promise<void> => {
+    if (!files.length) return;
+    let imported = 0;
+    let sawJsonError = false;
+    let sawFormatError = false;
+    const byId = new Map(characters.map((c) => [c.id, c]));
+    for (const file of files) {
+      try {
+        const { cards, error } = await parseFile(file);
+        if (error === 'json') sawJsonError = true;
+        else if (error === 'format') sawFormatError = true;
+        for (const card of cards) {
+          byId.set(card.id, card);
+          imported += 1;
+        }
+      } catch {
+        sawFormatError = true;
+      }
+    }
+    if (imported) {
+      persist([...byId.values()]);
+      addToast(t('已导入 {{n}} 个角色', { n: imported }));
+    }
+    if (!imported && sawJsonError) addToast(t('文件不是合法的 JSON'), 'error');
+    else if (!imported && sawFormatError) {
+      addToast(t('没认出角色卡格式（支持 character card v2/v3 的 JSON 或 PNG）'), 'error');
     }
   };
 
   const importCards = (event: React.ChangeEvent<HTMLInputElement>): void => {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const raw = JSON.parse(String(reader.result)) as unknown;
-        // 支持单张卡与「卡片数组」两种导出形态
-        const list = Array.isArray(raw) ? raw : [raw];
-        const parsed = list.map(fromCharacterCard).filter((c): c is DreamCharacter => c !== null);
-        if (!parsed.length) {
-          addToast(t('没认出角色卡格式（需 character card v2 或本页导出的 JSON）'), 'error');
-          return;
-        }
-        const byId = new Map(characters.map((c) => [c.id, c]));
-        for (const card of parsed) byId.set(card.id, card);
-        persist([...byId.values()]);
-        addToast(t('已导入 {{n}} 个角色', { n: parsed.length }));
-      } catch {
-        addToast(t('文件不是合法的 JSON'), 'error');
-      }
-    };
-    reader.readAsText(file);
+    void importFiles(files);
+  };
+
+  /** 整页拖拽导入：PNG / JSON 卡拖进来即导入。 */
+  const [dragging, setDragging] = useState(false);
+  const onDrop = (event: React.DragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    setDragging(false);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length) void importFiles(files);
   };
 
   const resetAll = (): void => {
@@ -403,7 +515,12 @@ export default function Dreamland(): JSX.Element {
   };
 
   return (
-    <div className="dreamland-page">
+    <div
+      className={`dreamland-page${dragging ? ' is-dragging' : ''}`}
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+      onDrop={onDrop}
+    >
       <PageHeader
         title={t('心动梦境')}
         subtitle={t('挑一个角色，开始一段对话')}
@@ -421,7 +538,19 @@ export default function Dreamland(): JSX.Element {
           </>
         }
       />
-      <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={importCards} />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/json,.json,image/png,.png"
+        multiple
+        hidden
+        onChange={importCards}
+      />
+      {dragging && (
+        <div className="dreamland-dropzone" aria-hidden="true">
+          {t('松开导入角色卡（JSON 或 PNG，可多选）')}
+        </div>
+      )}
 
       <div className="dreamland-toolbar">
         <div className="dreamland-search">
@@ -556,8 +685,11 @@ export default function Dreamland(): JSX.Element {
                 <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')}>
                   <Pencil size={16} />
                 </Button>
-                <Button variant="outline" onClick={() => exportCard(c)} title={t('导出角色卡')}>
+                <Button variant="outline" onClick={() => void exportCard(c, 'json')} title={t('导出 JSON 角色卡')}>
                   <Download size={16} />
+                </Button>
+                <Button variant="outline" onClick={() => void exportCard(c, 'png')} title={t('导出 PNG 角色卡')}>
+                  <FileImage size={16} />
                 </Button>
                 <Button variant="outline" onClick={() => remove(c)} title={t('删除')}>
                   <Trash2 size={16} />
