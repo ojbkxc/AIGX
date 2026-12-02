@@ -15,9 +15,12 @@ export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextArea
  *
  * id 口径同 Input：显式 `id` 优先，否则 `useId()` 兜底（不从 label 派生）。
  */
-export default function Textarea({ label, hint, error, className, id, ...rest }: TextareaProps) {
-  const reactId = useId();
+export default function Textarea({ label, hint, error, className, id, 'aria-describedby': ariaDescribedBy, ...rest }: TextareaProps) {
+  const reactId = useId().replace(/:/g, '');
   const areaId = id ?? (label ? `textarea-${reactId}` : undefined);
+  const message = error ?? hint;
+  const messageId = message ? `textarea-msg-${reactId}` : undefined;
+  const describedBy = [messageId, ariaDescribedBy].filter(Boolean).join(' ') || undefined;
   return (
     <div className="form-group">
       {label && <label htmlFor={areaId}>{label}</label>}
@@ -25,12 +28,13 @@ export default function Textarea({ label, hint, error, className, id, ...rest }:
         id={areaId}
         className={cn('form-input', error && 'form-input-error', className)}
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
         {...rest}
       />
       {error ? (
-        <span className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
+        <span id={messageId} className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
       ) : hint ? (
-        <span className="form-hint">{hint}</span>
+        <span id={messageId} className="form-hint">{hint}</span>
       ) : null}
     </div>
   );

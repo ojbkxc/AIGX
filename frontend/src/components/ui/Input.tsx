@@ -18,9 +18,12 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
  * 旧做法（`'input-' + label`）在同一页出现两个同 label 字段时会产出重复 DOM id，
  * `htmlFor` 只认第一个，点第二个标签会聚焦到第一个输入框。
  */
-export default function Input({ label, hint, error, className, id, ...rest }: InputProps) {
-  const reactId = useId();
+export default function Input({ label, hint, error, className, id, 'aria-describedby': ariaDescribedBy, ...rest }: InputProps) {
+  const reactId = useId().replace(/:/g, '');
   const inputId = id ?? (label ? `input-${reactId}` : undefined);
+  const message = error ?? hint;
+  const messageId = message ? `input-msg-${reactId}` : undefined;
+  const describedBy = [messageId, ariaDescribedBy].filter(Boolean).join(' ') || undefined;
   return (
     <div className="form-group">
       {label && <label htmlFor={inputId}>{label}</label>}
@@ -28,12 +31,13 @@ export default function Input({ label, hint, error, className, id, ...rest }: In
         id={inputId}
         className={cn('form-input', error && 'form-input-error', className)}
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
         {...rest}
       />
       {error ? (
-        <span className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
+        <span id={messageId} className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
       ) : hint ? (
-        <span className="form-hint">{hint}</span>
+        <span id={messageId} className="form-hint">{hint}</span>
       ) : null}
     </div>
   );

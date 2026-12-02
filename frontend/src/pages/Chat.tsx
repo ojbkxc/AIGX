@@ -41,7 +41,7 @@ import type { Effort } from '../components/chat/EffortPicker';
 import AsstSettingsDrawer from '../components/chat/AsstSettingsDrawer';
 import StreamPhaseIndicator from '../components/chat/StreamPhase';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, MobileDrawer } from '../components/ui';
+import { Button, MobileDrawer, SkeletonList } from '../components/ui';
 import { useToast } from '../components/Toast';
 import ChatSettingsPanel from '../components/ChatSettingsPanel';
 import { isAdmin } from '../lib/utils';
@@ -1150,10 +1150,23 @@ export default function Chat(): JSX.Element {
     if (!target) return;
     // R9：复制=仅答案正文。思考过程默认折叠，用户未展开时不应外泄到剪贴板
     // （产品口径：要含思考请手动展开后选中复制）。
-    void navigator.clipboard?.writeText(target.content).catch(() => undefined);
-    setCopiedIndex(index);
-    window.setTimeout(() => setCopiedIndex((current) => (current === index ? null : current)), 1500);
-  }, []);
+    // 复制失败不能静默：剪贴板权限被拒 / 非安全上下文时给失败 Toast，
+    // 否则用户以为已复制、粘贴出来却是旧内容。
+    const clip = navigator.clipboard;
+    if (!clip?.writeText) {
+      toastRef.current(t('复制失败：当前浏览器不支持剪贴板'), 'error');
+      return;
+    }
+    void clip.writeText(target.content).then(
+      () => {
+        setCopiedIndex(index);
+        window.setTimeout(() => setCopiedIndex((current) => (current === index ? null : current)), 1500);
+      },
+      () => {
+        toastRef.current(t('复制失败，请手动选中复制'), 'error');
+      },
+    );
+  }, [t]);
 
   const beginEdit = useCallback((index: number): void => {
     const target = messagesRef.current[index];
@@ -1543,7 +1556,7 @@ export default function Chat(): JSX.Element {
                         <em>{entry.avatar.trim()}</em>
                       )
                     ) : null}
-                    <b>{entry.name || '角色'}</b>
+                    <b>{entry.name || t('角色')}</b>
                   </span>
                 ))}
               </div>
@@ -1551,7 +1564,9 @@ export default function Chat(): JSX.Element {
             <div className="asst-scroll-wrap">
               <div className="asst-scroll" ref={scrollRef}>
                 {loading ? (
-                  <div className="asst-loading">{t('加载中…')}</div>
+                  <div className="asst-loading" role="status" aria-busy="true" aria-label={t('加载中…')}>
+                    <SkeletonList rows={4} />
+                  </div>
                 ) : messages.length === 0 ? (
                   <AsstEmpty
                     suggestions={suggestions}

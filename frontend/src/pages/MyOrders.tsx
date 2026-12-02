@@ -13,8 +13,10 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import PageHeader from '../components/PageHeader';
 import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
+import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
 import { api } from '../api';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
+import { tablePageSizeKey } from '../lib/storage-keys';
 import './Orders.css';
 
 type MyOrderTab = 'topup' | 'subscription';
@@ -60,9 +62,9 @@ function fmtQuota(n?: number | null): string {
 }
 
 /** unix 秒 → 本地时间；空值显示 —。 */
-function fmtTime(ts?: number | null): string {
+function fmtTime(ts?: number | null, locale?: string): string {
   if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+  return new Date(ts * 1000).toLocaleString(locale || undefined, { hour12: false });
 }
 
 /** 支付方式展示文案（未知值原样展示）。 */
@@ -115,12 +117,14 @@ function SubscriptionOverview(): JSX.Element | null {
 /* ────────────────────────── 充值订单 Tab ────────────────────────── */
 
 function MyTopUpPanel(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [rows, setRows] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<OrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
 
   useEffect(() => {
     let alive = true;
@@ -146,6 +150,13 @@ function MyTopUpPanel(): JSX.Element {
     setDetailOpen(true);
   };
 
+  // 客户端分页切片（'all' 档不分页）
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = pageSize === 'all'
+    ? rows
+    : rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   return (
     <>
       <Card
@@ -157,11 +168,13 @@ function MyTopUpPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {/* 错误与空态互斥：请求失败时只给错误横幅，不再叠「暂无订单」误导 */}
         {loading ? (
           <div className="ord-skel">
             <SkeletonTable columns={6} rows={6} />
           </div>
+        ) : error ? (
+          <div className="error-message" style={{ margin: '10px 14px' }}>{error}</div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">
             <EmptyState message={t('暂无充值订单')} />
@@ -180,7 +193,7 @@ function MyTopUpPanel(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((o, i) => (
+                {pagedRows.map((o, i) => (
                   <tr key={o.trade_no ?? o.id ?? i}>
                     <td>
                       <button
@@ -197,7 +210,7 @@ function MyTopUpPanel(): JSX.Element {
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time)}</td>
+                    <td>{fmtTime(o.create_time, i18n.language)}</td>
                     <td className="ta-center">
                       <button
                         type="button"
@@ -211,6 +224,14 @@ function MyTopUpPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
+            <TablePaginationFooter
+              total={rows.length}
+              page={safePage}
+              totalPages={totalPages}
+              size={pageSize}
+              onSizeChange={setPageSize}
+              onPageChange={setPage}
+            />
           </div>
         )}
       </Card>
@@ -238,9 +259,9 @@ function MyTopUpPanel(): JSX.Element {
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time)}</dd>
+            <dd>{fmtTime(detail.create_time, i18n.language)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time)}</dd>
+            <dd>{fmtTime(detail.paid_time, i18n.language)}</dd>
           </dl>
         )}
       </Modal>
@@ -251,12 +272,14 @@ function MyTopUpPanel(): JSX.Element {
 /* ────────────────────────── 订阅订单 Tab ────────────────────────── */
 
 function MySubscriptionPanel(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-sub'), CLIENT_PAGE_SIZES, 20);
 
   useEffect(() => {
     let alive = true;
@@ -282,6 +305,12 @@ function MySubscriptionPanel(): JSX.Element {
     setDetailOpen(true);
   };
 
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = pageSize === 'all'
+    ? rows
+    : rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   return (
     <>
       <Card
@@ -293,11 +322,13 @@ function MySubscriptionPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {/* 错误与空态互斥：请求失败时只给错误横幅，不再叠「暂无订单」误导 */}
         {loading ? (
           <div className="ord-skel">
             <SkeletonTable columns={6} rows={6} />
           </div>
+        ) : error ? (
+          <div className="error-message" style={{ margin: '10px 14px' }}>{error}</div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">
             <EmptyState message={t('暂无订阅订单')} />
@@ -316,7 +347,7 @@ function MySubscriptionPanel(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((o, i) => (
+                {pagedRows.map((o, i) => (
                   <tr key={o.order_no ?? i}>
                     <td>
                       <button
@@ -333,7 +364,7 @@ function MySubscriptionPanel(): JSX.Element {
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time)}</td>
+                    <td>{fmtTime(o.create_time, i18n.language)}</td>
                     <td className="ta-center">
                       <button
                         type="button"
@@ -347,6 +378,14 @@ function MySubscriptionPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
+            <TablePaginationFooter
+              total={rows.length}
+              page={safePage}
+              totalPages={totalPages}
+              size={pageSize}
+              onSizeChange={setPageSize}
+              onPageChange={setPage}
+            />
           </div>
         )}
       </Card>
@@ -374,9 +413,9 @@ function MySubscriptionPanel(): JSX.Element {
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time)}</dd>
+            <dd>{fmtTime(detail.create_time, i18n.language)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time)}</dd>
+            <dd>{fmtTime(detail.paid_time, i18n.language)}</dd>
           </dl>
         )}
       </Modal>

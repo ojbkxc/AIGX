@@ -370,22 +370,24 @@ export default function Notify() {
           <div className="card-body">
             <div className="notify-form-grid">
               <div className="form-group">
-                <label>Bot Token</label>
+                <label htmlFor="notify-telegram-bot-token">Bot Token</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="123456:ABC-DEF..."
+                  id="notify-telegram-bot-token"
                   value={notify.telegram_bot_token ?? ''}
                   onChange={(e) => handleChange('telegram_bot_token', e.target.value)}
                 />
                 <span className="form-hint">{t('从 @BotFather 获取的 Bot Token')}</span>
               </div>
               <div className="form-group">
-                <label>Chat ID</label>
+                <label htmlFor="notify-telegram-chat-id">Chat ID</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="-1001234567890"
+                  id="notify-telegram-chat-id"
                   value={notify.telegram_chat_id ?? ''}
                   onChange={(e) => handleChange('telegram_chat_id', e.target.value)}
                 />
@@ -418,21 +420,23 @@ export default function Notify() {
             </p>
             <div className="notify-form-grid-2">
               <div className="form-group" style={{ flex: '2 1 200px' }}>
-                <label>SMTP Host</label>
+                <label htmlFor="notify-smtp-host">SMTP Host</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="smtp.example.com"
+                  id="notify-smtp-host"
                   value={notify.smtp_host ?? ''}
                   onChange={(e) => handleChange('smtp_host', e.target.value)}
                 />
               </div>
               <div className="form-group" style={{ flex: '1 1 100px' }}>
-                <label>SMTP Port</label>
+                <label htmlFor="notify-smtp-port">SMTP Port</label>
                 <input
                   className="form-input"
                   type="number"
                   placeholder="25"
+                  id="notify-smtp-port"
                   value={notify.smtp_port ?? ''}
                   onChange={(e) => handleChange('smtp_port', e.target.value)}
                 />
@@ -460,42 +464,46 @@ export default function Notify() {
             </div>
             <div className="notify-form-grid">
               <div className="form-group">
-                <label>{t('用户名')}</label>
+                <label htmlFor="notify-smtp-username">{t('用户名')}</label>
                 <input
                   className="form-input"
                   type="text"
+                  id="notify-smtp-username"
                   value={notify.smtp_username ?? ''}
                   onChange={(e) => handleChange('smtp_username', e.target.value)}
                 />
               </div>
               <div className="form-group">
-                <label>{t('密码')}</label>
+                <label htmlFor="notify-smtp-password">{t('密码')}</label>
                 <input
                   className="form-input"
                   type="password"
                   placeholder={t('留空表示不修改')}
+                  id="notify-smtp-password"
                   value={notify.smtp_password ?? ''}
                   onChange={(e) => handleChange('smtp_password', e.target.value)}
                 />
               </div>
             </div>
             <div className="form-group">
-              <label>{t('发件人地址')}</label>
+              <label htmlFor="notify-smtp-from">{t('发件人地址')}</label>
               <input
                 className="form-input"
                 type="text"
                 placeholder="noreply@example.com"
+                id="notify-smtp-from"
                 value={notify.smtp_from ?? ''}
                 onChange={(e) => handleChange('smtp_from', e.target.value)}
               />
             </div>
             <div className="notify-test-email-row">
               <div className="form-group" style={{ flex: 1, margin: 0 }}>
-                <label>{t('测试收件邮箱')}</label>
+                <label htmlFor="notify-test-email">{t('测试收件邮箱')}</label>
                 <input
                   className="form-input"
                   type="email"
                   placeholder="you@example.com"
+                  id="notify-test-email"
                   value={testEmailTo}
                   onChange={(e) => setTestEmailTo(e.target.value)}
                 />
@@ -521,11 +529,12 @@ export default function Notify() {
           </div>
           <div className="card-body">
             <div className="form-group">
-              <label>Webhook URL</label>
+              <label htmlFor="notify-slack-webhook-url">Webhook URL</label>
               <input
                 className="form-input"
                 type="text"
                 placeholder="https://hooks.slack.com/services/T000/B000/XXXX"
+                id="notify-slack-webhook-url"
                 value={notify.slack_webhook_url ?? ''}
                 onChange={(e) => handleChange('slack_webhook_url', e.target.value)}
               />
@@ -557,21 +566,23 @@ export default function Notify() {
             </p>
             <div className="notify-form-grid">
               <div className="form-group">
-                <label>Webhook URL</label>
+                <label htmlFor="notify-webhook-url">Webhook URL</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="https://your-service.example.com/hook"
+                  id="notify-webhook-url"
                   value={notify.webhook_url ?? ''}
                   onChange={(e) => handleChange('webhook_url', e.target.value)}
                 />
               </div>
               <div className="form-group">
-                <label>{t('签名密钥（可选）')}</label>
+                <label htmlFor="notify-webhook-secret">{t('签名密钥（可选）')}</label>
                 <input
                   className="form-input"
                   type="password"
                   placeholder={t('留空表示不修改')}
+                  id="notify-webhook-secret"
                   value={notify.webhook_secret ?? ''}
                   onChange={(e) => handleChange('webhook_secret', e.target.value)}
                 />
@@ -603,21 +614,23 @@ export default function Notify() {
             </p>
             <div className="notify-form-grid">
               <div className="form-group">
-                <label>{t('Bark 服务地址')}</label>
+                <label htmlFor="notify-bark-server-url">{t('Bark 服务地址')}</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="https://api.day.app"
+                  id="notify-bark-server-url"
                   value={notify.bark_server_url ?? ''}
                   onChange={(e) => handleChange('bark_server_url', e.target.value)}
                 />
               </div>
               <div className="form-group">
-                <label>{t('设备密钥（Device Key）')}</label>
+                <label htmlFor="notify-bark-device-key">{t('设备密钥（Device Key）')}</label>
                 <input
                   className="form-input"
                   type="password"
                   placeholder={t('留空表示不修改')}
+                  id="notify-bark-device-key"
                   value={notify.bark_device_key ?? ''}
                   onChange={(e) => handleChange('bark_device_key', e.target.value)}
                 />
@@ -625,22 +638,24 @@ export default function Notify() {
             </div>
             <div className="notify-form-grid">
               <div className="form-group">
-                <label>{t('分组')}</label>
+                <label htmlFor="notify-bark-group">{t('分组')}</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="AIGX"
+                  id="notify-bark-group"
                   value={notify.bark_group ?? ''}
                   onChange={(e) => handleChange('bark_group', e.target.value)}
                 />
                 <span className="form-hint">{t('通知分组名，留空默认 AIGX')}</span>
               </div>
               <div className="form-group">
-                <label>{t('提示音')}</label>
+                <label htmlFor="notify-bark-sound">{t('提示音')}</label>
                 <input
                   className="form-input"
                   type="text"
                   placeholder="bell"
+                  id="notify-bark-sound"
                   value={notify.bark_sound ?? ''}
                   onChange={(e) => handleChange('bark_sound', e.target.value)}
                 />

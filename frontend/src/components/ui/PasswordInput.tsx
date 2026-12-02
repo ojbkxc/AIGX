@@ -27,12 +27,16 @@ export default function PasswordInput({
   error,
   className,
   id,
+  'aria-describedby': ariaDescribedBy,
   ...rest
 }: PasswordInputProps): JSX.Element {
   const [visible, setVisible] = useState(false);
   const { t } = useTranslation();
-  const reactId = useId();
+  const reactId = useId().replace(/:/g, '');
   const inputId = id ?? (label ? `pwd-${reactId}` : undefined);
+  const message = error ?? hint;
+  const messageId = message ? `pwd-msg-${reactId}` : undefined;
+  const describedBy = [messageId, ariaDescribedBy].filter(Boolean).join(' ') || undefined;
   return (
     <div className="form-group">
       {label && <label htmlFor={inputId}>{label}</label>}
@@ -42,6 +46,7 @@ export default function PasswordInput({
           type={visible ? 'text' : 'password'}
           className={cn('form-input password-input', error && 'form-input-error', className)}
           aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy}
           {...rest}
         />
         <button
@@ -56,9 +61,9 @@ export default function PasswordInput({
         </button>
       </div>
       {error ? (
-        <span className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
+        <span id={messageId} className="form-hint" style={{ color: 'var(--danger-color)' }}>{error}</span>
       ) : hint ? (
-        <span className="form-hint">{hint}</span>
+        <span id={messageId} className="form-hint">{hint}</span>
       ) : null}
     </div>
   );

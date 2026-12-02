@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import './Combobox.css';
 
@@ -42,6 +42,7 @@ export default function Combobox({
   const [idx, setIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const baseId = useId().replace(/:/g, '');
 
   // 外部值变化时同步（选定 / 父组件重置）
   useEffect(() => {
@@ -108,6 +109,12 @@ export default function Combobox({
     setOpen(false);
   };
 
+  // WAI-ARIA combobox 关联 id：输入框 role=combobox，listbox 与高亮项通过
+  // aria-controls / aria-activedescendant 绑定，读屏才能感知展开态与当前项。
+  const listId = `${baseId}-listbox`;
+  const optionId = (i: number): string => `${baseId}-opt-${i}`;
+  const activeId = open && visible.length > 0 ? optionId(clamp(idx)) : undefined;
+
   return (
     <div className="cb-wrap" ref={rootRef}>
       <input
@@ -116,6 +123,11 @@ export default function Combobox({
         value={text}
         placeholder={placeholder}
         disabled={disabled}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={open && visible.length > 0 ? listId : undefined}
+        aria-activedescendant={activeId}
         onFocus={(e) => {
           setOpen(true);
           setIdx(0);
@@ -160,7 +172,7 @@ export default function Combobox({
         }}
       />
       {open && visible.length > 0 && (
-        <div className="cb-list" role="listbox">
+        <div className="cb-list" role="listbox" id={listId}>
           {visible.slice(0, 100).map((option, i) => {
             const isDisabled = isDisabledOption(option);
             return (
@@ -168,6 +180,7 @@ export default function Combobox({
                 type="button"
                 key={option}
                 role="option"
+                id={optionId(i)}
                 aria-selected={option === value}
                 className={`cb-item ${option === value ? 'active' : ''} ${
                   i === clamp(idx) ? 'hover' : ''

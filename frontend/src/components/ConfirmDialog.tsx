@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 
@@ -42,6 +42,12 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
   const dialogRef = useRef<HTMLDivElement>(null);
   /** 打开前的焦点元素：关闭时还原，避免键盘用户"丢失位置" */
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  // useId 生成 aria-labelledby / 密码字段关联 id：固定 id 在嵌套弹窗时会撞，
+  // 且密码 <label> 无 htmlFor 时点标签不聚焦。
+  const reactId = useId();
+  const titleId = `confirm-dialog-title-${reactId}`;
+  const passwordId = `confirm-dialog-password-${reactId}`;
+  const passwordHintId = `confirm-dialog-password-hint-${reactId}`;
 
   // 打开时逐帧触发入场动画；Escape 关闭（键盘可达性，P0 验收）
   useEffect(() => {
@@ -149,7 +155,7 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
+      aria-labelledby={titleId}
     >
       <div
         ref={dialogRef}
@@ -158,7 +164,7 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h3 id="confirm-dialog-title">{titleLabel}</h3>
+          <h3 id={titleId}>{titleLabel}</h3>
           <button className="modal-close" onClick={handleClose} aria-label={t('关闭')}>
             &times;
           </button>
@@ -174,12 +180,14 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
           )}
           {requirePassword && (
             <div className="form-group" style={{ marginTop: 12, marginBottom: 0 }}>
-              <label>{t('登录密码确认')}</label>
+              <label htmlFor={passwordId}>{t('登录密码确认')}</label>
               <input
+                id={passwordId}
                 className="form-input"
                 type="password"
                 autoFocus
                 autoComplete="current-password"
+                aria-describedby={passwordHintId}
                 value={password}
                 disabled={confirming}
                 placeholder={t('请输入当前登录密码')}
@@ -188,7 +196,7 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
                   if (e.key === 'Enter') { e.preventDefault(); void handleConfirm(); }
                 }}
               />
-              <span className="form-hint" style={{ marginTop: 6 }}>{t('敏感操作需验证身份，密码不会存储')}</span>
+              <span id={passwordHintId} className="form-hint" style={{ marginTop: 6 }}>{t('敏感操作需验证身份，密码不会存储')}</span>
             </div>
           )}
         </div>

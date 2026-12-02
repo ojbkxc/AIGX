@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import './MultiSelect.css';
@@ -41,6 +41,11 @@ export default function MultiSelect({
   const [idx, setIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // WAI-ARIA combobox 关联 id（多选形态）：输入框 role=combobox，listbox 与
+  // 高亮项通过 aria-controls / aria-activedescendant 绑定。
+  const baseId = useId().replace(/:/g, '');
+  const listId = `${baseId}-listbox`;
+  const optionId = (i: number): string => `${baseId}-opt-${i}`;
 
   // 大小写不敏感去重：已选集合（提交给后端的是首次选中的写法）
   const selectedLower = useMemo(() => new Set(value.map((v) => v.toLowerCase())), [value]);
@@ -125,6 +130,11 @@ export default function MultiSelect({
           value={text}
           placeholder={value.length === 0 ? placeholder : ''}
           disabled={disabled}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open && visible.length > 0 ? listId : undefined}
+          aria-activedescendant={open && visible.length > 0 ? optionId(clamp(idx)) : undefined}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
             setText(e.target.value);
@@ -164,12 +174,13 @@ export default function MultiSelect({
         />
       </div>
       {open && visible.length > 0 && (
-        <div className="ms-list" role="listbox">
+        <div className="ms-list" role="listbox" id={listId}>
           {visible.slice(0, 200).map((option, i) => (
             <button
               type="button"
               key={option}
               role="option"
+              id={optionId(i)}
               aria-selected={false}
               className={`ms-item${i === clamp(idx) ? ' hover' : ''}`}
               onMouseDown={(e) => {

@@ -13,6 +13,13 @@ export interface TabsProps<T extends string = string> {
   onChange: (key: T) => void;
   className?: string;
   ariaLabel?: string;
+  /**
+   * tab/panel 关联 id 前缀（WAI-ARIA：tab 的 aria-controls 指向对应 tabpanel）。
+   * 提供时每个 tab 得到 `id={idPrefix}-tab-<key>` 且 `aria-controls` 指向
+   * `idPrefix-panel-<key>`；调用方须用同一前缀给面板渲染 role="tabpanel"。
+   * 不提供时不输出 aria-controls（避免指向不存在的元素）。
+   */
+  idPrefix?: string;
 }
 
 /**
@@ -25,7 +32,8 @@ export default function Tabs<T extends string = string>({
   active,
   onChange,
   className,
-  ariaLabel
+  ariaLabel,
+  idPrefix,
 }: TabsProps<T>) {
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     const enabledKeys = items.filter((item) => !item.disabled).map((item) => item.key);
@@ -77,6 +85,8 @@ export default function Tabs<T extends string = string>({
           key={item.key}
           type="button"
           role="tab"
+          id={idPrefix ? `${idPrefix}-tab-${item.key}` : undefined}
+          aria-controls={idPrefix ? `${idPrefix}-panel-${item.key}` : undefined}
           // WAI-ARIA roving tabindex：只有激活项在 Tab 序列中
           tabIndex={item.key === active ? 0 : -1}
           data-key={item.key}

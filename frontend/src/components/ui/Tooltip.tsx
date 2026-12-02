@@ -48,10 +48,24 @@ export default function Tooltip({
 
   const child = React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
     'aria-describedby': visible ? tipId : undefined,
-    onMouseEnter: show,
-    onMouseLeave: hide,
-    onFocus: show,
-    onBlur: hide,
+    // 合并子元素原有 handler：直接覆盖会让调用方挂在目标上的
+    // onMouseEnter/Leave/Focus/Blur（如按钮自身的 hover 逻辑）静默失效。
+    onMouseEnter: (e: React.MouseEvent) => {
+      (children.props as { onMouseEnter?: (ev: React.MouseEvent) => void }).onMouseEnter?.(e);
+      show();
+    },
+    onMouseLeave: (e: React.MouseEvent) => {
+      (children.props as { onMouseLeave?: (ev: React.MouseEvent) => void }).onMouseLeave?.(e);
+      hide();
+    },
+    onFocus: (e: React.FocusEvent) => {
+      (children.props as { onFocus?: (ev: React.FocusEvent) => void }).onFocus?.(e);
+      show();
+    },
+    onBlur: (e: React.FocusEvent) => {
+      (children.props as { onBlur?: (ev: React.FocusEvent) => void }).onBlur?.(e);
+      hide();
+    },
   });
 
   return (

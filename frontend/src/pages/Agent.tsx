@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Activity, Bot, Send, Square, ShieldAlert, Terminal, Eye, Brain,
@@ -11,6 +11,8 @@ import StreamPhaseIndicator from '../components/chat/StreamPhase';
 import ToolCallCard from '../components/chat/ToolCallCard';
 import AgentSettingsPanel from '../components/AgentSettingsPanel';
 import { MobileDrawer } from '../components/ui';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { usePasteGuard } from '../hooks/usePasteGuard';
 import MessageViewer from '../components/MessageViewer';
 import { api } from '../api';
@@ -111,7 +113,9 @@ function useIsNarrowOps(): boolean {
  * 输入区底部工具行：[角色徽标 + 历史 + 清空] ··· [模型选择器 + 发送/停止]。
  */
 export default function Agent(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const approvalTitleId = `agent-approval-title-${useId().replace(/:/g, '')}`;
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -259,6 +263,13 @@ export default function Agent(): JSX.Element {
     }
   }, [pending]);
 
+  // 审批卡（高危写操作）的键盘可达性：Esc 视为「拒绝并关闭」。
+  // 焦点陷阱由卡片内按钮 + autoFocus 承担；不强制抢焦点以免打断读屏。
+  // 注意：审批卡由 SSE 事件 setPending 打开，用户按 Esc 关闭仅收起本地面板，
+  // 不向服务端回「拒绝」——服务端仍持有该 request_id，用户可重新触发审批。
+  const closeApproval = useCallback(() => setPending(null), []);
+  useDialogBehavior({ open: pending !== null, onClose: closeApproval });
+
   /** 清空当前对话（断开会话关联，下条消息开新会话；服务端会话保留作审计载体） */
   const clearAll = useCallback(() => {
     setMessages([]);
@@ -266,6 +277,17 @@ export default function Agent(): JSX.Element {
     // 残留审批卡指向旧会话的 request_id，必须一并清掉（点了会误审批旧请求）
     setPending(null);
   }, []);
+
+  /** 清空对话入口：不可撤销，先二次确认再执行 */
+  const requestClearAll = useCallback(() => {
+    setConfirmState({
+      title: t('清空当前对话？'),
+      message: t('清空后当前对话内容将从界面移除（服务端会话仍保留作审计）。确定继续吗？'),
+      confirmText: t('清空'),
+      danger: true,
+      onConfirm: clearAll,
+    });
+  }, [clearAll, t]);
 
   /** 恢复历史会话：拉详情，工具轨迹（tool_calls JSON 数组）还原成步骤条 */
   const restoreSession = useCallback(async (id: string): Promise<void> => {
@@ -534,7 +556,7 @@ export default function Agent(): JSX.Element {
         sessions={sessions.map((s) => ({
           id: s.id,
           title: s.title,
-          meta: `${s.role === 'operator' ? t('运维员') : t('观察员')} · ${new Date(s.created_at * 1000).toLocaleDateString()}`,
+          meta: `${s.role === 'operator' ? t('运维员') : t('观察员')} · ${new Date(s.created_at * 1000).toLocaleDateString(i18n.language)}`,
         }))}
         activeId={sessionId}
         loading={sessionsLoading}
@@ -672,6 +694,7 @@ export default function Agent(): JSX.Element {
               className="agent-input"
               value={input}
               rows={2}
+              aria-label={t('运维指令输入框')}
               placeholder={t('输入运维指令，Enter 发送，Shift+Enter 换行')}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -744,8 +767,9 @@ export default function Agent(): JSX.Element {
                   type="button"
                   className="agent-icon-btn"
                   title={t('清空对话')}
+                  aria-label={t('清空对话')}
                   disabled={busy || !hasMessages}
-                  onClick={clearAll}
+                  onClick={requestClearAll}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -810,12 +834,18 @@ export default function Agent(): JSX.Element {
 
       {/* 审批弹卡（cc-haha PermissionDialog 语义：标题/工具/参数/三态选择） */}
       {pending && (
-        <div className="agent-approval-mask" onClick={() => setApprovalWarn(true)}>
+        <div
+          className="agent-approval-mask"
+          onClick={() => setApprovalWarn(true)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={approvalTitleId}
+        >
           <div className="agent-approval-card" onClick={(e) => { e.stopPropagation(); setApprovalWarn(false); }}>
             <div className="agent-approval-head">
               <ShieldAlert size={18} className="agent-approval-icon" />
               <div>
-                <div className="agent-approval-title">{t('高危操作需要审批')}</div>
+                <div className="agent-approval-title" id={approvalTitleId}>{t('高危操作需要审批')}</div>
                 <div className="agent-approval-sub">{t('Agent 请求执行以下写操作，请确认')}</div>
               </div>
             </div>
@@ -836,7 +866,7 @@ export default function Agent(): JSX.Element {
               <div className="agent-approval-warn">{t('请显式选择「允许」或「拒绝」')}</div>
             )}
             <div className="agent-approval-actions">
-              <button type="button" className="agent-approval-deny" onClick={() => void respondApproval('deny')}>{t('拒绝')}</button>
+              <button type="button" className="agent-approval-deny" autoFocus onClick={() => void respondApproval('deny')}>{t('拒绝')}</button>
               <button type="button" className="agent-approval-remember" onClick={() => void respondApproval('remember')}>{t('本会话总是允许')}</button>
               <button type="button" className="agent-approval-once" onClick={() => void respondApproval('allow')}>{t('允许一次')}</button>
             </div>
@@ -844,6 +874,9 @@ export default function Agent(): JSX.Element {
         </div>
       )}
       </div>
+
+      {/* 清空对话二次确认（不可撤销） */}
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 }

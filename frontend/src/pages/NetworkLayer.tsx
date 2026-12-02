@@ -301,15 +301,15 @@ export default function NetworkLayer(): JSX.Element {
           {/* Statistics Cards：整体状态 / 账号池 / 连接池 / 会话池 */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div className="glass-card p-5">
-                <h3 className="text-gray-400 text-sm font-medium mb-3">{t('整体状态')}</h3>
+                <h3 className="text-[var(--text-muted)] text-sm font-medium mb-3">{t('整体状态')}</h3>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-gray-300">{t('运行开关')}</span>
+                    <span className="text-[var(--text-main)]">{t('运行开关')}</span>
                     <button
                       type="button"
                       onClick={handleToggle}
                       disabled={toggling}
-                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${config.enabled ? 'bg-green-500' : 'bg-gray-600'}`}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${config.enabled ? 'bg-green-500' : 'bg-[var(--text-faint)]'}`}
                       title={config.enabled ? t('点击停用：拒绝所有推理转发') : t('点击启用：恢复推理转发')}
                     >
                       <span
@@ -318,11 +318,11 @@ export default function NetworkLayer(): JSX.Element {
                     </button>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-gray-300">{t('负载均衡策略')}</span>
-                    <span className="text-white font-medium">{networkStatus.load_balance_strategy || config.strategy}</span>
+                    <span className="text-[var(--text-main)]">{t('负载均衡策略')}</span>
+                    <span className="text-[var(--text-main)] font-medium">{networkStatus.load_balance_strategy || config.strategy}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-gray-300">{t('最后检查')}</span>
+                    <span className="text-[var(--text-main)]">{t('最后检查')}</span>
                     <span className="text-green-500 text-sm">{formatTimestamp(networkStatus.last_check_at)}</span>
                   </div>
                 </div>
@@ -331,29 +331,29 @@ export default function NetworkLayer(): JSX.Element {
               {/* Account Pool */}
               <div className="glass-card p-5">
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-gray-400 text-sm font-medium">{t('账号池状态')}</h3>
+                  <h3 className="text-[var(--text-muted)] text-sm font-medium">{t('账号池状态')}</h3>
                   <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <p className="text-2xl font-bold text-white">{ap?.total_accounts ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('总账号数')}</p>
+                    <p className="text-2xl font-bold text-[var(--text-main)]">{ap?.total_accounts ?? 0}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('总账号数')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-green-500">{ap?.available_accounts ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('可用账号')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('可用账号')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-yellow-500">{ap?.busy_accounts ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('使用中')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('使用中')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-red-500">{ap?.error_accounts ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('错误账号')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('错误账号')}</p>
                   </div>
                 </div>
-                <div className="mt-3 pt-3 border-t border-gray-700">
-                  <div className="flex items-center justify-between text-xs text-gray-400">
+                <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                     <span>{t('今日请求')}</span>
                     <span className="text-green-500">{ap?.total_requests ?? 0}</span>
                   </div>
@@ -363,29 +363,29 @@ export default function NetworkLayer(): JSX.Element {
               {/* Connection Pool */}
               <div className="glass-card p-5">
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-gray-400 text-sm font-medium">{t('连接池状态')}</h3>
+                  <h3 className="text-[var(--text-muted)] text-sm font-medium">{t('连接池状态')}</h3>
                   <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <p className="text-2xl font-bold text-white">{cp?.total_connections ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('总供应商数')}</p>
+                    <p className="text-2xl font-bold text-[var(--text-main)]">{cp?.total_connections ?? 0}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('总供应商数')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-blue-500">{cp?.active_connections ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('启用供应商')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('启用供应商')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-yellow-500">{cp?.idle_connections ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('停用供应商')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('停用供应商')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-purple-500">{fmtLatency(cp?.avg_latency_ms)}</p>
-                    <p className="text-xs text-gray-400">{t('加权 P95 延迟')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('加权 P95 延迟')}</p>
                   </div>
                 </div>
-                <div className="mt-3 pt-3 border-t border-gray-700">
-                  <div className="flex items-center justify-between text-xs text-gray-400">
+                <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                     <span>{t('当日建流成功率')}</span>
                     <span className="text-green-500">
                       {/* 无请求时不能填 1（=100%）：那是「一次都没建流却显示全部成功」的假数字，
@@ -403,26 +403,26 @@ export default function NetworkLayer(): JSX.Element {
               {/* Session Pool */}
               <div className="glass-card p-5">
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-gray-400 text-sm font-medium">{t('会话池状态')}</h3>
+                  <h3 className="text-[var(--text-muted)] text-sm font-medium">{t('会话池状态')}</h3>
                   <div className="w-2 h-2 bg-purple-500 rounded-full animate-pulse"></div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <p className="text-2xl font-bold text-white">{sp?.total_sessions ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('总会话数')}</p>
+                    <p className="text-2xl font-bold text-[var(--text-main)]">{sp?.total_sessions ?? 0}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('总会话数')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-purple-500">{sp?.active_sessions ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('活跃用户')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('活跃用户')}</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-yellow-500">{sp?.idle_sessions ?? 0}</p>
-                    <p className="text-xs text-gray-400">{t('空闲会话')}</p>
+                    <p className="text-xs text-[var(--text-muted)]">{t('空闲会话')}</p>
                   </div>
                   <div></div>
                 </div>
-                <div className="mt-3 pt-3 border-t border-gray-700">
-                  <div className="flex items-center justify-between text-xs text-gray-400">
+                <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                     <span>{t('会话 TTL')}</span>
                     <span className="text-blue-500">{sp?.session_ttl_hours ?? 72} {t('小时')}</span>
                   </div>
@@ -433,12 +433,12 @@ export default function NetworkLayer(): JSX.Element {
             {/* Connection Details and Controls */}
             <div className="glass-card">
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-semibold text-white">{t('高级管理')}</h2>
+                <h2 className="text-xl font-semibold text-[var(--text-main)]">{t('高级管理')}</h2>
                 <div className="flex gap-2">
                   <button
                     onClick={handleRefresh}
                     disabled={refreshing}
-                    className="p-2 text-gray-400 hover:text-white border border-gray-700 rounded-lg hover:bg-gray-700/50 transition"
+                    className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-color)] rounded-lg hover:bg-[var(--hover-bg)] transition"
                     title={t('刷新')}
                   >
                     {refreshing ? (
@@ -475,15 +475,15 @@ export default function NetworkLayer(): JSX.Element {
 
               {/* Config Settings（持久化配置，重启保留） */}
               {showSettings && (
-                <div className="bg-gray-800/50 rounded-xl p-5 mb-4">
-                  <h3 className="text-lg font-medium text-white mb-4">{t('网络层配置')}</h3>
+                <div className="bg-[var(--surface-2)] rounded-xl p-5 mb-4">
+                  <h3 className="text-lg font-medium text-[var(--text-main)] mb-4">{t('网络层配置')}</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">{t('负载均衡策略')}</label>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('负载均衡策略')}</label>
                       <select
                         value={config.strategy}
                         onChange={(e) => setConfig({ ...config, strategy: e.target.value })}
-                        className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)] focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       >
                         {STRATEGY_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>{t(opt.labelKey)}</option>
@@ -491,7 +491,7 @@ export default function NetworkLayer(): JSX.Element {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">{t('账号池下限')}：{config.account_pool_min}</label>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号池下限')}：{config.account_pool_min}</label>
                       <input
                         type="range"
                         min="1"
@@ -502,7 +502,7 @@ export default function NetworkLayer(): JSX.Element {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">{t('账号池上限')}：{config.account_pool_max}</label>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号池上限')}：{config.account_pool_max}</label>
                       <input
                         type="range"
                         min="2"
@@ -513,7 +513,7 @@ export default function NetworkLayer(): JSX.Element {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">{t('连接池上限')}：{config.connection_pool_max}</label>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('连接池上限')}：{config.connection_pool_max}</label>
                       <input
                         type="range"
                         min="5"
@@ -524,7 +524,7 @@ export default function NetworkLayer(): JSX.Element {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-300 mb-2">{t('会话池上限')}：{config.session_pool_max}</label>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('会话池上限')}：{config.session_pool_max}</label>
                       <input
                         type="range"
                         min="10"
@@ -535,7 +535,7 @@ export default function NetworkLayer(): JSX.Element {
                       />
                     </div>
                   </div>
-                  <p className="text-gray-500 text-xs mt-3">{t('配置保存后持久化存储，服务重启不丢失。账号池下限低于可用账号数时触发告警。')}</p>
+                  <p className="text-[var(--text-muted)] text-xs mt-3">{t('配置保存后持久化存储，服务重启不丢失。账号池下限低于可用账号数时触发告警。')}</p>
                 </div>
               )}
 
@@ -581,7 +581,7 @@ export default function NetworkLayer(): JSX.Element {
             {/* 账号管理（CF 账号池） */}
             <div className="glass-card">
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-semibold text-white">{t('账号管理')}</h2>
+                <h2 className="text-xl font-semibold text-[var(--text-main)]">{t('账号管理')}</h2>
                 <div className="flex items-center gap-2">
                 {/* 列设置（公共层；两张诊断表共用一份列集） */}
                 <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
@@ -616,31 +616,31 @@ export default function NetworkLayer(): JSX.Element {
                 </div>
               </div>
               {showAccountForm && (
-                <div className="bg-gray-800/50 rounded-xl p-5 mb-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-[var(--surface-2)] rounded-xl p-5 mb-4 grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">{t('名称')}</label>
+                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('名称')}</label>
                     <input
                       value={accountForm.name}
                       onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
-                      className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white"
+                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
                       placeholder={t('账号显示名')}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">{t('账号 ID')}</label>
+                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号 ID')}</label>
                     <input
                       value={accountForm.accountId}
                       onChange={(e) => setAccountForm({ ...accountForm, accountId: e.target.value })}
-                      className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white"
+                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
                       placeholder="account_id"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">API Token</label>
+                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">API Token</label>
                     <input
                       value={accountForm.apiToken}
                       onChange={(e) => setAccountForm({ ...accountForm, apiToken: e.target.value })}
-                      className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white"
+                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
                       placeholder="api_token"
                     />
                   </div>
@@ -656,7 +656,7 @@ export default function NetworkLayer(): JSX.Element {
                 </div>
               )}
               {accounts.length === 0 ? (
-                <p className="text-gray-500 text-sm py-4">{t('暂无账号（CF 账号池为空）')}</p>
+                <p className="text-[var(--text-muted)] text-sm py-4">{t('暂无账号（CF 账号池为空）')}</p>
               ) : (
                 <div className="overflow-x-auto table-wrapper-scroll">
                   <table className="w-full text-sm dense-table">
@@ -666,7 +666,7 @@ export default function NetworkLayer(): JSX.Element {
                       ))}
                     </colgroup>
                     <thead>
-                      <tr className="text-gray-400 text-left border-b border-gray-700">
+                      <tr className="text-[var(--text-muted)] text-left border-b border-[var(--border-color)]">
                         {nlCols.filter((c) => ['name','id','status','last_used','act'].includes(c.key)).map((c) => (
                           <th key={c.key} className="py-2 pr-4">
                             {t(NL_COL_DEFS.find((d) => d.key === c.key)?.label ?? c.key)}
@@ -676,12 +676,12 @@ export default function NetworkLayer(): JSX.Element {
                     </thead>
                     <tbody>
                       {accounts.map((a) => (
-                        <tr key={a.id} className="border-b border-gray-800">
+                        <tr key={a.id} className="border-b border-[var(--border-color)]">
                           {nlKeySet.has('name') && (
-                          <td className="py-2 pr-4 text-white">{a.name}</td>
+                          <td className="py-2 pr-4 text-[var(--text-main)]">{a.name}</td>
                           )}
                           {nlKeySet.has('id') && (
-                          <td className="py-2 pr-4 text-gray-300">{a.account_id}</td>
+                          <td className="py-2 pr-4 text-[var(--text-main)]">{a.account_id}</td>
                           )}
                           {nlKeySet.has('status') && (
                           <td className="py-2 pr-4">
@@ -691,7 +691,7 @@ export default function NetworkLayer(): JSX.Element {
                           </td>
                           )}
                           {nlKeySet.has('last_used') && (
-                          <td className="py-2 pr-4 text-gray-400">{formatTimestamp(a.last_used_at ?? undefined)}</td>
+                          <td className="py-2 pr-4 text-[var(--text-muted)]">{formatTimestamp(a.last_used_at ?? undefined)}</td>
                           )}
                           {nlKeySet.has('act') && (
                           <td className="py-2 pr-4">
@@ -717,8 +717,8 @@ export default function NetworkLayer(): JSX.Element {
       <div className="glass-card p-5">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h2 className="text-xl font-semibold text-white">{t('调度实时地图')}</h2>
-            <p className="text-gray-500 text-xs mt-1">
+            <h2 className="text-xl font-semibold text-[var(--text-main)]">{t('调度实时地图')}</h2>
+            <p className="text-[var(--text-muted)] text-xs mt-1">
               {t('断路器 · 健康 EMA · AIMD 限额 · 当日档案')}
               {scheduler?.scheduler
                 ? ` · ${t('调度权重')} H${scheduler.scheduler.health_weight}/C${scheduler.scheduler.cost_weight}/R${scheduler.scheduler.rpm_weight}`
@@ -727,7 +727,7 @@ export default function NetworkLayer(): JSX.Element {
           </div>
         </div>
         {!scheduler || !Array.isArray(scheduler.channels) || scheduler.channels.length === 0 ? (
-          <p className="text-gray-500 text-sm py-4">{t('暂无调度数据')}</p>
+          <p className="text-[var(--text-muted)] text-sm py-4">{t('暂无调度数据')}</p>
         ) : (
           <div className="overflow-x-auto table-wrapper-scroll">
             <table className="w-full text-sm dense-table">
@@ -737,7 +737,7 @@ export default function NetworkLayer(): JSX.Element {
                 ))}
               </colgroup>
               <thead>
-                <tr className="text-gray-400 text-left border-b border-gray-700">
+                <tr className="text-[var(--text-muted)] text-left border-b border-[var(--border-color)]">
                   {nlCols.filter((c) => ['channel','breaker','health','aimd','success','trips'].includes(c.key)).map((c) => (
                     <th key={c.key} className="py-2 pr-4">
                       {t(NL_COL_DEFS.find((d) => d.key === c.key)?.label ?? c.key)}
@@ -749,11 +749,11 @@ export default function NetworkLayer(): JSX.Element {
                 {scheduler.channels.map((ch: SchedulerChannelItem) => {
                   const state = ch.breaker?.state;
                   return (
-                    <tr key={ch.id} className="border-b border-gray-800">
+                    <tr key={ch.id} className="border-b border-[var(--border-color)]">
                       {nlKeySet.has('channel') && (
-                      <td className="py-2 pr-4 text-white">
+                      <td className="py-2 pr-4 text-[var(--text-main)]">
                         <div className="font-medium">{ch.name || ch.id}</div>
-                        <div className="text-gray-500 text-xs">
+                        <div className="text-[var(--text-muted)] text-xs">
                           {ch.channel_type} · {ch.enabled ? t('启用') : t('停用')} · W{ch.weight}
                         </div>
                       </td>
@@ -765,13 +765,13 @@ export default function NetworkLayer(): JSX.Element {
                           <span style={{ color: breakerColor(state) }}>{breakerLabel(state, t)}</span>
                         </span>
                         {ch.breaker && ch.breaker.failure_count > 0 && (
-                          <div className="text-gray-500 text-xs mt-0.5">
+                          <div className="text-[var(--text-muted)] text-xs mt-0.5">
                             {ch.breaker.failure_count} 失败
                             {ch.breaker.failure_type ? ` · ${ch.breaker.failure_type}` : ''}
                           </div>
                         )}
                         {ch.breaker && ch.breaker.cooldown_remaining_secs > 0 && (
-                          <div className="text-gray-500 text-xs">
+                          <div className="text-[var(--text-muted)] text-xs">
                             {t('冷却')} {ch.breaker.cooldown_remaining_secs}s
                           </div>
                         )}
@@ -784,17 +784,17 @@ export default function NetworkLayer(): JSX.Element {
                             <div className={ch.health.auth_ok ? 'text-green-500' : 'text-red-500'}>
                               {ch.health.auth_ok ? t('认证正常') : t('认证失败')}
                             </div>
-                            <div className="text-gray-500 text-xs">
+                            <div className="text-[var(--text-muted)] text-xs">
                               {t('错误率')} {fmtPct(ch.health.overall_error_rate)} · {fmtLatency(ch.health.overall_avg_latency_ms)}
                             </div>
                             {ch.health.last_error && (
-                              <div className="text-gray-500 text-xs truncate max-w-[240px]" title={ch.health.last_error}>
+                              <div className="text-[var(--text-muted)] text-xs truncate max-w-[240px]" title={ch.health.last_error}>
                                 {ch.health.last_error}
                               </div>
                             )}
                           </>
                         ) : (
-                          <span className="text-gray-600">—</span>
+                          <span className="text-[var(--text-faint)]">—</span>
                         )}
                       </td>
 )}
@@ -802,11 +802,11 @@ export default function NetworkLayer(): JSX.Element {
 <td className="py-2 pr-4">
                         {ch.aimd ? (
                           <>
-                            <span className="text-white font-medium">{ch.aimd.current_limit}</span>
-                            <span className="text-gray-500 text-xs ml-1.5">{ch.aimd.state}</span>
+                            <span className="text-[var(--text-main)] font-medium">{ch.aimd.current_limit}</span>
+                            <span className="text-[var(--text-muted)] text-xs ml-1.5">{ch.aimd.state}</span>
                           </>
                         ) : (
-                          <span className="text-gray-600">—</span>
+                          <span className="text-[var(--text-faint)]">—</span>
                         )}
                       </td>
 )}
@@ -817,18 +817,18 @@ export default function NetworkLayer(): JSX.Element {
                             {fmtRate(ch.archive.success_rate)}
                           </span>
                         ) : (
-                          <span className="text-gray-600">—</span>
+                          <span className="text-[var(--text-faint)]">—</span>
                         )}
                       </td>
 )}
                       {nlKeySet.has('trips') && (
 <td className="py-2 pr-4">
                         {ch.archive ? (
-                          <span className={ch.archive.trips > 0 ? 'text-yellow-500 font-medium' : 'text-gray-600'}>
+                          <span className={ch.archive.trips > 0 ? 'text-yellow-500 font-medium' : 'text-[var(--text-faint)]'}>
                             {ch.archive.trips}
                           </span>
                         ) : (
-                          <span className="text-gray-600">—</span>
+                          <span className="text-[var(--text-faint)]">—</span>
                         )}
                       </td>
 )}

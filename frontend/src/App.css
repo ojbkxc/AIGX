@@ -420,6 +420,12 @@ code, pre, .mono {
   background: var(--btn-secondary-hover);
 }
 
+/* 键盘焦点可见（明文切换按钮） */
+.password-input-toggle:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
 /* Layout */
 .app-container {
   display: flex;
@@ -2073,6 +2079,12 @@ code {
 .ui-tab:hover:not(:disabled) {
   color: var(--text-main);
   background: var(--btn-secondary-hover);
+}
+
+/* 键盘焦点可见（Tab 切换器自身被聚焦时） */
+.ui-tab:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .ui-tab.active {

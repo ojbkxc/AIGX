@@ -28,7 +28,7 @@
  *     panels={{ plans: <Plans embedded />, billing: <BillingSettings /> }}
  *   />
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { cn } from '../../lib/utils';
 import Tabs, { type TabItem } from './Tabs';
@@ -78,6 +78,9 @@ export default function TabPageShell<K extends string>({
   keepAlive = true,
 }: TabPageShellProps<K>): JSX.Element {
   const [params, setParams] = useSearchParams();
+  // WAI-ARIA tab↔tabpanel 关联：Tabs 输出 aria-controls，面板输出 role=tabpanel。
+  // useId 去冒号，避免生成非法 CSS 选择器（非必需，但与项目其他组件口径一致）。
+  const idPrefix = `tps-${useId().replace(/:/g, '')}`;
 
   /**
    * URL 值 → 激活 key：白名单优先，别名兜底，最后回落默认。
@@ -157,13 +160,20 @@ export default function TabPageShell<K extends string>({
         onChange={change}
         className={tabsClassName}
         ariaLabel={ariaLabel}
+        idPrefix={idPrefix}
       />
       {items.map((item) => {
         const isActive = active === item.key;
         // keepAlive=true：挂载过即渲染（保活）；false：仅渲染当前激活面板。
         const shouldRenderPanel = keepAlive ? mounted.has(item.key) : isActive;
         return (
-          <div key={item.key} hidden={!isActive}>
+          <div
+            key={item.key}
+            id={`${idPrefix}-panel-${item.key}`}
+            role="tabpanel"
+            aria-labelledby={`${idPrefix}-tab-${item.key}`}
+            hidden={!isActive}
+          >
             {shouldRenderPanel ? panels[item.key] : null}
           </div>
         );

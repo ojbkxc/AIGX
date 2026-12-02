@@ -20,7 +20,7 @@ import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Input, Textarea, Badge, EmptyState, Modal } from '../components/ui';
+import { Button, Input, Textarea, Badge, EmptyState, Modal, Skeleton } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { newId } from '../lib/ids';
 import {
@@ -76,6 +76,8 @@ export default function Dreamland(): JSX.Element {
   const addToast = useToast();
 
   const [characters, setCharacters] = useState<DreamCharacter[]>([]);
+  /** 服务端对齐是否已结束：未结束且本地无缓存时显示 Skeleton，避免「空态」闪一下再跳出角色。 */
+  const [serverChecked, setServerChecked] = useState(false);
   const [query, setQuery] = useState('');
   const [activeTag, setActiveTag] = useState('');
   /** 只看收藏（A6）。 */
@@ -112,7 +114,9 @@ export default function Dreamland(): JSX.Element {
     // 服务端权威对齐：端点可用则覆盖缓存；不可用（404/失败）保留本机缓存，不炸页
     let cancelled = false;
     void loadCharactersFromServer(api).then(({ available, items, defaultId: serverDefaultId }) => {
-      if (cancelled || !available) return;
+      if (cancelled) return;
+      setServerChecked(true);
+      if (!available) return;
       setCharacters(items);
       if (serverDefaultId) setDefaultId(serverDefaultId);
     });
@@ -683,7 +687,18 @@ export default function Dreamland(): JSX.Element {
         </div>
       )}
 
-      {visible.length === 0 ? (
+      {!serverChecked && characters.length === 0 ? (
+        <div className="dreamland-grid" role="status" aria-busy="true" aria-label={t('加载角色中…')}>
+          {Array.from({ length: 6 }, (_, i) => (
+            <div className="dreamland-card" key={i} aria-hidden="true">
+              <Skeleton height={140} radius="12px" />
+              <Skeleton height={16} width="60%" style={{ marginTop: 12 }} />
+              <Skeleton height={12} width="90%" style={{ marginTop: 8 }} />
+              <Skeleton height={12} width="75%" style={{ marginTop: 6 }} />
+            </div>
+          ))}
+        </div>
+      ) : visible.length === 0 ? (
         <EmptyState
           variant="guide"
           icon={<Sparkles size={40} strokeWidth={1.6} aria-hidden="true" />}

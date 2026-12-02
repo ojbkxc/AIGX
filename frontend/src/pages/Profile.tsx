@@ -4,6 +4,7 @@ import { Copy } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Card, Input } from '../components/ui';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
 import { getString, remove } from '../lib/storage';
@@ -29,8 +30,9 @@ interface Me {
 }
 
 export default function Profile(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,7 +108,6 @@ export default function Profile(): JSX.Element {
     }
   };
 
-  /** 解绑：后端做防锁死校验（无其它登录方式时拒绝） */
   const handleOAuthUnbind = async (provider: 'github' | 'google' | 'linuxdo'): Promise<void> => {
     setOauthBusy(provider);
     try {
@@ -118,6 +119,17 @@ export default function Profile(): JSX.Element {
     } finally {
       setOauthBusy(null);
     }
+  };
+
+  /** 解绑入口：解绑会移除一种登录方式（后端有防锁死校验），先二次确认 */
+  const requestOAuthUnbind = (provider: 'github' | 'google' | 'linuxdo', label: string): void => {
+    setConfirmState({
+      title: t('解绑第三方账号？'),
+      message: t('解绑后你将无法使用 {{provider}} 登录本账号。确定继续吗？', { provider: label }),
+      confirmText: t('解绑'),
+      danger: true,
+      onConfirm: () => handleOAuthUnbind(provider),
+    });
   };
 
   const load = async () => {
@@ -290,7 +302,7 @@ export default function Profile(): JSX.Element {
             <div className="form-group">
               <label>{t('注册时间')}</label>
               <Input
-                value={me.created_at ? new Date(me.created_at > 1e12 ? me.created_at : me.created_at * 1000).toLocaleString() : '—'}
+                value={me.created_at ? new Date(me.created_at > 1e12 ? me.created_at : me.created_at * 1000).toLocaleString(i18n.language) : '—'}
                 disabled
               />
             </div>
@@ -350,7 +362,7 @@ export default function Profile(): JSX.Element {
                     className="btn btn-outline"
                     style={{ whiteSpace: 'nowrap' }}
                     disabled={oauthBusy !== null}
-                    onClick={() => void handleOAuthUnbind(p.key)}
+                    onClick={() => requestOAuthUnbind(p.key, p.label)}
                   >
                     {oauthBusy === p.key ? t('处理中...') : t('解绑')}
                   </button>
@@ -460,7 +472,13 @@ export default function Profile(): JSX.Element {
               </div>
               {totpError && <div className="error-message">{totpError}</div>}
               <div className="settings-actions">
-                <button className="btn btn-danger" onClick={() => void handleTotpDisable()} disabled={totpBusy}>
+                <button className="btn btn-danger" onClick={() => setConfirmState({
+                  title: t('停用两步验证？'),
+                  message: t('停用后登录将不再要求二次验证码，账号安全性会降低。确定继续吗？'),
+                  confirmText: t('停用'),
+                  danger: true,
+                  onConfirm: () => handleTotpDisable(),
+                })} disabled={totpBusy}>
                   {totpBusy ? t('停用中...') : t('停用两步验证')}
                 </button>
               </div>
@@ -468,6 +486,8 @@ export default function Profile(): JSX.Element {
           )}
         </div>
       </Card>
+
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 }

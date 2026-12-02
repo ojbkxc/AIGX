@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
+import { SkeletonTable } from '../components/ui';
 import { setQuotaPerYuan } from '../lib/quotaRate';
 
 interface DiscountTier {
@@ -97,7 +98,8 @@ export default function Epay() {
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (e?: FormEvent) => {
+    e?.preventDefault();
     setSaving(true);
     setError('');
     try {
@@ -157,7 +159,16 @@ export default function Epay() {
     setCfg((c) => ({ ...c, amount_discount: [...c.amount_discount, { amount: '', discount: '' }] }));
   };
 
-  if (loading) return <div className="loading">{t('加载易支付配置')}</div>;
+  if (loading) {
+    return (
+      <div className="card">
+        <div className="card-header"><h2>{t('商户参数')}</h2></div>
+        <div className="card-body">
+          <SkeletonTable columns={2} rows={6} />
+        </div>
+      </div>
+    );
+  }
 
   // 首屏读取失败：表单里全是初始默认值，此时提交等于把商户参数覆盖成空/默认值。
   // 只给错误 + 重试入口（与 LogRetention 同口径）。
@@ -196,7 +207,10 @@ export default function Epay() {
             {t('易支付平台通常有固定的异步通知地址，留空时 AIGX 自动拼接「站点地址 /api/user/epay/notify」，')}
             {t('如果您的易支付后台不允许自定义回调地址，请将「站点对外访问地址」填为易支付平台要求的域名。')}
           </div>
-          <div style={{ display: 'grid', gap: 16, maxWidth: 640 }}>
+          <form
+            onSubmit={(e) => void handleSave(e)}
+            style={{ display: 'grid', gap: 16, maxWidth: 640 }}
+          >
             <div className="form-group">
               <label>{t('易支付网关地址')} <code style={{ fontSize: 11 }}>pay_address</code></label>
               <input className="form-input" placeholder="https://pay.example.com"
@@ -331,11 +345,11 @@ export default function Epay() {
             </div>
 
             <div>
-              <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
+              <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving ? t('保存中...') : t('保存配置')}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       </div>
     </div>
