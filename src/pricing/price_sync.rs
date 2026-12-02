@@ -85,17 +85,31 @@ pub struct RemotePricingConfig {
     pub models: Vec<RemoteModelPrice>,
 }
 
+/// 远程定价单条目。所有价格字段都是 `Option`：
+/// `None` 表示「远端未提供该字段」，同步时保留本地已配置的值，而不是用 0/默认值覆盖。
+/// 这是 P0 修复的关键——此前 `count_price` 硬编码 `None`、`price_type` 直接取远端
+/// 默认 `"token"`，手动「价格同步」会把管理员配好的按次价/缓存价清空、把 free/count
+/// 重置成 token。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteModelPrice {
     pub model_name: String,
+    /// 输入价：token 型为 CNY/百万 token，count 型为 CNY/次。`None` = 未提供。
     #[serde(default)]
-    pub input_price: f64,
+    pub input_price: Option<f64>,
+    /// 输出价：CNY/百万 token。`None` = 未提供。
     #[serde(default)]
-    pub output_price: f64,
-    #[serde(default = "default_price_type")]
-    pub price_type: String,
+    pub output_price: Option<f64>,
+    /// 计价类型（token/count/free）。`None` = 未提供，合并时保留本地值；
+    /// 本地也没有时回落 `"token"`。
+    #[serde(default)]
+    pub price_type: Option<String>,
+    /// 缓存价：CNY/百万 token。`None` = 未提供，合并时保留本地值。
     #[serde(default)]
     pub cache_price: Option<f64>,
+    /// 按次价：CNY/次。`None` = 未提供，合并时保留本地值（远端通常不提供此字段，
+    /// 因此管理员配置的按次价不会被同步抹掉）。
+    #[serde(default)]
+    pub count_price: Option<f64>,
 }
 
 fn default_price_type() -> String {
@@ -103,16 +117,31 @@ fn default_price_type() -> String {
 }
 
 impl RemoteModelPrice {
-    /// 转为本地 `ModelPrice`（不带时间戳，由 `PricingStore::upsert_price` 补齐）。
-    fn to_model_price(&self) -> ModelPrice {
+    /// 转为本地 `ModelPrice`，**按字段与本地已有条目合并**：
+    /// 远端提供了的字段覆盖本地，远端未提供的字段（`None`）保留本地值；
+    /// 本地也没有（新模型）时用 0 / `"token"` 兜底。
+    ///
+    /// 时间戳：保留本地 `created_at`（upsert 在 0 时补 now），`updated_at` 交给
+    /// `PricingStore::upsert_price` 刷新。
+    fn merge_with_local(&self, local: Option<&ModelPrice>) -> ModelPrice {
         ModelPrice {
             model_name: self.model_name.clone(),
-            input_price: self.input_price,
-            output_price: self.output_price,
-            cache_price: self.cache_price,
-            count_price: None,
-            price_type: self.price_type.clone(),
-            created_at: 0,
+            input_price: self
+                .input_price
+                .or(local.map(|l| l.input_price))
+                .unwrap_or(0.0),
+            output_price: self
+                .output_price
+                .or(local.map(|l| l.output_price))
+                .unwrap_or(0.0),
+            cache_price: self.cache_price.or(local.and_then(|l| l.cache_price)),
+            count_price: self.count_price.or(local.and_then(|l| l.count_price)),
+            price_type: self
+                .price_type
+                .clone()
+                .or_else(|| local.map(|l| l.price_type.clone()))
+                .unwrap_or_else(default_price_type),
+            created_at: local.map(|l| l.created_at).unwrap_or(0),
             updated_at: 0,
         }
     }
@@ -258,7 +287,10 @@ impl PriceSyncService {
                 result.errors += 1;
                 continue;
             }
-            let price = remote.to_model_price();
+            // P0 字段级合并：先读本地已有条目，远端缺失的字段（None）保留本地值，
+            // 避免手动/周期同步把管理员配的按次价、缓存价、free/count 类型抹掉。
+            let local = self.store.get_price(&remote.model_name);
+            let price = remote.merge_with_local(local.as_ref());
             match self.store.upsert_price(price) {
                 Ok(_) => result.models_synced += 1,
                 Err(e) => {
@@ -403,23 +435,77 @@ mod tests {
     }
 
     #[test]
-    fn remote_model_price_to_model_price_preserves_fields() {
+    fn remote_merge_into_empty_uses_remote_fields() {
+        // 本地无条目：远端全字段照写，缺失字段回落 0 / "token"。
         let remote = RemoteModelPrice {
             model_name: "gpt-4".to_string(),
-            input_price: 0.03,
-            output_price: 0.06,
-            price_type: "token".to_string(),
+            input_price: Some(0.03),
+            output_price: Some(0.06),
+            price_type: Some("token".to_string()),
             cache_price: Some(0.015),
+            count_price: None,
         };
-        let local = remote.to_model_price();
+        let local = remote.merge_with_local(None);
         assert_eq!(local.model_name, "gpt-4");
         assert!((local.input_price - 0.03).abs() < 1e-9);
         assert!((local.output_price - 0.06).abs() < 1e-9);
         assert_eq!(local.price_type, "token");
         assert_eq!(local.cache_price, Some(0.015));
+        assert_eq!(local.count_price, None);
         // 时间戳由 upsert 补齐
         assert_eq!(local.created_at, 0);
         assert_eq!(local.updated_at, 0);
+    }
+
+    #[test]
+    fn remote_merge_preserves_local_fields_when_remote_missing() {
+        // P0 核心：远端只提供 input/output（典型上游数据），本地管理员配的
+        // count_price / cache_price / price_type=free 必须被保留，不能被清空/重置。
+        let mut local = ModelPrice::new("m", 10.0, 20.0);
+        local.cache_price = Some(1.5);
+        local.count_price = Some(0.8);
+        local.price_type = "free".to_string();
+        local.created_at = 12345;
+        let remote = RemoteModelPrice {
+            model_name: "m".to_string(),
+            input_price: Some(12.0),
+            output_price: Some(24.0),
+            price_type: None, // 远端未提供
+            cache_price: None,
+            count_price: None,
+        };
+        let merged = remote.merge_with_local(Some(&local));
+        assert!(
+            (merged.input_price - 12.0).abs() < 1e-9,
+            "远端提供的字段覆盖本地"
+        );
+        assert!((merged.output_price - 24.0).abs() < 1e-9);
+        assert_eq!(merged.cache_price, Some(1.5), "远端缺失 → 保留本地缓存价");
+        assert_eq!(merged.count_price, Some(0.8), "远端缺失 → 保留本地按次价");
+        assert_eq!(merged.price_type, "free", "远端缺失 → 保留本地计价类型");
+        assert_eq!(merged.created_at, 12345, "created_at 保留本地");
+    }
+
+    #[test]
+    fn remote_merge_remote_fields_override_local() {
+        // 远端显式提供字段时覆盖本地（含 price_type / count_price）。
+        let local = ModelPrice::new("m", 10.0, 20.0);
+        let remote = RemoteModelPrice {
+            model_name: "m".to_string(),
+            input_price: Some(1.0),
+            output_price: None,
+            price_type: Some("count".to_string()),
+            cache_price: None,
+            count_price: Some(2.5),
+        };
+        let merged = remote.merge_with_local(Some(&local));
+        assert!((merged.input_price - 1.0).abs() < 1e-9);
+        assert!(
+            (merged.output_price - 20.0).abs() < 1e-9,
+            "远端缺省 → 本地值"
+        );
+        assert_eq!(merged.price_type, "count");
+        assert_eq!(merged.count_price, Some(2.5));
     }
 
     #[tokio::test]
@@ -431,17 +517,19 @@ mod tests {
             models: vec![
                 RemoteModelPrice {
                     model_name: "gpt-4".to_string(),
-                    input_price: 0.03,
-                    output_price: 0.06,
-                    price_type: "token".to_string(),
+                    input_price: Some(0.03),
+                    output_price: Some(0.06),
+                    price_type: Some("token".to_string()),
                     cache_price: None,
+                    count_price: None,
                 },
                 RemoteModelPrice {
                     model_name: "dall-e".to_string(),
-                    input_price: 0.04,
-                    output_price: 0.0,
-                    price_type: "count".to_string(),
+                    input_price: Some(0.04),
+                    output_price: Some(0.0),
+                    price_type: Some("count".to_string()),
                     cache_price: None,
+                    count_price: None,
                 },
             ],
         };
@@ -457,6 +545,39 @@ mod tests {
         assert_eq!(p2.price_type, "count");
     }
 
+    /// P0 端到端：同步前本地已配按次价/缓存价/free，远端只给 input/output，
+    /// 同步后这些字段必须原样保留。
+    #[tokio::test]
+    async fn apply_remote_config_preserves_admin_fields_on_sync() {
+        crate::install_rustls_provider_for_tests();
+        let store = pricing_store();
+        let mut local = ModelPrice::new("keep-me", 10.0, 20.0);
+        local.cache_price = Some(1.2);
+        local.count_price = Some(0.9);
+        local.price_type = "free".to_string();
+        store.upsert_price(local).unwrap();
+
+        let svc = PriceSyncService::new(store.clone());
+        let config = RemotePricingConfig {
+            models: vec![RemoteModelPrice {
+                model_name: "keep-me".to_string(),
+                input_price: Some(11.0),
+                output_price: Some(22.0),
+                price_type: None,
+                cache_price: None,
+                count_price: None,
+            }],
+        };
+        svc.apply_remote_config(&config, "remote").await.unwrap();
+
+        let p = store.get_price("keep-me").unwrap();
+        assert!((p.input_price - 11.0).abs() < 1e-9, "远端 input 覆盖");
+        assert!((p.output_price - 22.0).abs() < 1e-9);
+        assert_eq!(p.cache_price, Some(1.2), "缓存价不得被同步清空");
+        assert_eq!(p.count_price, Some(0.9), "按次价不得被同步清空");
+        assert_eq!(p.price_type, "free", "free 不得被重置为 token");
+    }
+
     #[tokio::test]
     async fn apply_remote_config_skips_empty_model_name() {
         crate::install_rustls_provider_for_tests();
@@ -465,10 +586,11 @@ mod tests {
         let config = RemotePricingConfig {
             models: vec![RemoteModelPrice {
                 model_name: "".to_string(),
-                input_price: 0.0,
-                output_price: 0.0,
-                price_type: "token".to_string(),
+                input_price: Some(0.0),
+                output_price: Some(0.0),
+                price_type: Some("token".to_string()),
                 cache_price: None,
+                count_price: None,
             }],
         };
         let result = svc.apply_remote_config(&config, "test").await.unwrap();
@@ -525,8 +647,12 @@ mod tests {
         }"#;
         let config: RemotePricingConfig = serde_json::from_str(json).unwrap();
         assert_eq!(config.models.len(), 2);
-        assert_eq!(config.models[0].price_type, "token"); // 默认
-        assert_eq!(config.models[1].price_type, "count");
+        // 缺省 price_type → None（合并时回退本地或 "token"），不再强制默认 "token"
+        assert_eq!(config.models[0].price_type, None);
+        assert_eq!(config.models[1].price_type.as_deref(), Some("count"));
+        // 缺省价格字段 → None（合并时保留本地）
+        assert_eq!(config.models[0].cache_price, None);
+        assert_eq!(config.models[0].count_price, None);
     }
 
     #[test]

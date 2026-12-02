@@ -39,8 +39,11 @@
  * ## 双计价展示
  *
  * - 「按量价」列：输入 / 输出 / 缓存（CNY / 百万 token，随货币与单位换算）；
- * - 「按次价」列：`count_price`（CNY / 次）；旧 count 型数据回退 `input_price`；
- *   未配置显示「—」并 hover 提示「未配置按次价」；
+ * - 「按次价」列：优先 `effective_count_price`（有则显示每次价，null 表示按全局
+ *   固定额度计费 → 显示「按固定额度」，绝不回退 `input_price`、不显示 ¥0）；
+ * - 实付价：顶层 `user_group_ratio`（单值，取不到按 1.0）；倍率 ≠1 时价格 = 基准 × 倍率，
+ *   并给出「实付价 · 组名 ×N」小字与 hover 公式；倍率 =1 只显示基准价。
+ *   （整表 `group_ratio` 已从后端删除，不再读取。）
  * - 顶部提示条：来自 `user_billing_mode` 的「你当前按【按量/按次】计费」。
  *
  * ## 表格与交互
@@ -62,7 +65,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Coins, RefreshCw, Search } from 'lucide-react';
 import { api } from '../api';
 import type { PublicPricingModel } from '../api/endpoints/pricing';
-import { Badge, Button, EmptyState, SkeletonTable } from '../components/ui';
+import { Badge, Button, EmptyState, Modal, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
 import { formatPriceNumber, PER_MILLION_SCALE } from '../lib/pricingUnits';
@@ -105,17 +108,32 @@ export function hasCachePrice(row: PublicPricingModel): boolean {
 
 /**
  * 按次价（CNY / 次）解析：
- * - `count_price` 有值 → 用它（双计价新字段）；
- * - 旧 count 型数据（`price_type=count` 且无 count_price）→ 回退 `input_price`
- *   （历史上 count 型的 input_price 即每次价）；
- * - 其余（token 型未配按次价 / free）→ null（界面显示「—」）。
+ * - 优先 `effective_count_price`（t1 新增：有 `count_price` 时即该值；null 表示
+ *   「按全局固定额度计费」）；
+ * - 回退 `count_price`（旧后端未下发 effective 字段时的兼容口径）；
+ * - **绝不回退 `input_price`**：count 型无 count_price 时后端真实扣的是全局固定额度
+ *   （`billing_flat_quota`），把 input_price 当价格展示会让客户看到 ¥0 却按固定额度扣费；
+ * - 其余（token 型未配按次价 / free / 无值）→ null（界面显示占位）。
  */
 export function countPriceOf(row: PublicPricingModel): number | null {
+  const effective = (row as { effective_count_price?: number | null }).effective_count_price;
+  if (effective != null && Number.isFinite(effective)) return effective;
   if (row.count_price != null && Number.isFinite(row.count_price)) return row.count_price;
-  if (priceTypeOf(row.price_type) === 'count') {
-    return row.input_price != null && Number.isFinite(row.input_price) ? row.input_price : null;
-  }
   return null;
+}
+
+/**
+ * 当前用户组倍率（A 方案：顶层 `user_group_ratio`，取不到按 1.0）。
+ * 非有限 / 负数一律按 1.0 降级（只显示基准价，不报错）。
+ */
+export function normalizeGroupRatio(raw: number | null | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 1;
+}
+
+/** 分组实付价 = 基准价 × 本组倍率。基准价缺失返回 null（界面显示「—」）。 */
+export function applyGroupRatio(base: number | null, ratio: number): number | null {
+  if (base == null || !Number.isFinite(base)) return null;
+  return base * ratio;
 }
 
 /**
@@ -208,14 +226,18 @@ function readPersistedDisplay(): { currency: string; unit: TokenUnit } {
  *
  * - 缓存价弱化色但可读；未配置显示「—」并 hover 提示「未配置缓存价」；
  * - count 型模型无按量价（按次计费）→ 「—」+ hover 说明；
- * - free 型整格显示「免费」，绝不显示 0。
+ * - free 型整格显示「免费」，绝不显示 0；
+ * - 本组倍率 ≠ 1 时显示「实付价」并在 hover 里给出「基准价 × 倍率 = 实付」公式；
+ *   倍率 = 1 只显示基准价（不双显）。
  */
 function renderVolumePriceCell(
   row: PublicPricingModel,
   fx: number,
   unit: TokenUnit,
   currency: string,
-  t: (key: string) => string,
+  groupRatio: number,
+  groupName: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
   const pt = priceTypeOf(row.price_type);
   if (pt === 'free') return <span className="mpg-free">{t('免费')}</span>;
@@ -229,16 +251,29 @@ function renderVolumePriceCell(
   const symbol = currencySymbol(currency);
   const input = toDisplayPrice(row.input_price, fx, unit, false, currency);
   const output = toDisplayPrice(row.output_price, fx, unit, false, currency);
-  const cache = toDisplayPrice(row.cache_price, fx, unit, false, currency);
-  const amount = (v: number | null, cls = 'mpg-price'): ReactNode =>
-    v == null ? (
-      <span className="mpg-muted">—</span>
-    ) : (
-      <span className={cls}>
+  // 与「有缓存价」筛选同口径：cache_price 为 0/null/缺失都视为「未配置」（显示「—」），
+  // 避免筛选判「未配置」而单元格又显示 ¥0 的口径分裂。
+  const cache = hasCachePrice(row)
+    ? toDisplayPrice(row.cache_price, fx, unit, false, currency)
+    : null;
+  const amount = (v: number | null, cls = 'mpg-price'): ReactNode => {
+    const effective = applyGroupRatio(v, groupRatio);
+    if (effective == null) return <span className="mpg-muted">—</span>;
+    const title =
+      groupRatio !== 1 && v != null
+        ? t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
+            base: `${symbol}${formatPriceNumber(v)}`,
+            ratio: formatPriceNumber(groupRatio),
+            effective: `${symbol}${formatPriceNumber(effective)}`,
+          })
+        : undefined;
+    return (
+      <span className={cls} title={title}>
         {symbol}
-        {formatPriceNumber(v)}
+        {formatPriceNumber(effective)}
       </span>
     );
+  };
   return (
     <div className="mpg-price-stack">
       <span className="mpg-price-line">
@@ -260,21 +295,37 @@ function renderVolumePriceCell(
         <span className="mpg-price-label">{t('缓存')}</span>
         {amount(cache, 'mpg-price mpg-price-cache')}
       </span>
+      {groupRatio !== 1 && (
+        <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 本组倍率')}>
+          {groupName
+            ? t('实付价 · {{group}} ×{{ratio}}', {
+                group: groupName,
+                ratio: formatPriceNumber(groupRatio),
+              })
+            : t('实付价 · 本组 ×{{ratio}}', { ratio: formatPriceNumber(groupRatio) })}
+        </span>
+      )}
     </div>
   );
 }
 
 /**
  * 按次价单元格：`count_price`（CNY/次；与 token 单位无关，不缩放）。
- * 旧 count 型数据回退 input_price；free / 未配置 → 「—」（hover 提示，不显示 0）。
+ * - free → 「—」；
+ * - count 型但未配 count_price → 「按固定额度」占位（按次套餐真实扣全局固定额度，
+ *   **不是** input_price；不再回退展示 input_price 误导客户）；
+ * - token 型未配 count_price → 「—」（未配置按次价，该列对按量用户无意义）。
+ * 倍率 ≠ 1 时同样换算为实付价。
  */
 function renderCountPriceCell(
   row: PublicPricingModel,
   fx: number,
   currency: string,
-  t: (key: string) => string,
+  groupRatio: number,
+  t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
-  if (priceTypeOf(row.price_type) === 'free') {
+  const pt = priceTypeOf(row.price_type);
+  if (pt === 'free') {
     return (
       <span className="mpg-muted" title={t('免费模型不产生费用')}>
         —
@@ -282,18 +333,34 @@ function renderCountPriceCell(
     );
   }
   const raw = countPriceOf(row);
-  const v = toDisplayPrice(raw, fx, '1m', true, currency);
-  if (v == null) {
+  const base = toDisplayPrice(raw, fx, '1m', true, currency);
+  if (base == null) {
+    if (pt === 'count') {
+      return (
+        <span className="mpg-muted" title={t('未配置按次价：按次套餐按全局固定额度扣费')}>
+          {t('按固定额度')}
+        </span>
+      );
+    }
     return (
       <span className="mpg-muted" title={t('未配置按次价')}>
         —
       </span>
     );
   }
+  const effective = applyGroupRatio(base, groupRatio);
+  const title =
+    groupRatio !== 1
+      ? t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
+          base: `${currencySymbol(currency)}${formatPriceNumber(base)}`,
+          ratio: formatPriceNumber(groupRatio),
+          effective: `${currencySymbol(currency)}${formatPriceNumber(effective)}`,
+        })
+      : undefined;
   return (
-    <span className="mpg-price mpg-price-count">
+    <span className="mpg-price mpg-price-count" title={title}>
       {currencySymbol(currency)}
-      {formatPriceNumber(v)}
+      {formatPriceNumber(effective)}
     </span>
   );
 }
@@ -326,9 +393,13 @@ export default function ModelPricePage(): JSX.Element {
   const [editCountPrice, setEditCountPrice] = useState('');
   const [editRatio, setEditRatio] = useState('');
   const [savingModel, setSavingModel] = useState<string | null>(null);
+  // P0：「设为免费」二次确认弹窗的目标行（非空 = 弹窗打开）。不可撤销操作不裸提交。
+  const [confirmFreeModel, setConfirmFreeModel] = useState<string | null>(null);
 
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
   const startEdit = (row: PublicPricingModel): void => {
+    // 保存中禁止切行：否则新行编辑器打开、旧行保存完成后 setEditingModel(null) 会把它关掉并丢改动。
+    if (savingModel !== null) return;
     const pt = priceTypeOf(row.price_type);
     setEditingModel(row.model_name);
     setEditType(pt);
@@ -353,30 +424,40 @@ export default function ModelPricePage(): JSX.Element {
 
   /** 保存编辑：CNY 原值直传（按次只用 input_price；免费全 0；按次价可空）。 */
   const saveEdit = async (row: PublicPricingModel): Promise<void> => {
-    const input = parseNonNeg(editInput);
-    if (input == null) {
-      addToast(t('价格必须是非负数字'), 'error');
-      return;
-    }
+    // P1：free 分支不渲染输入框，但仍强制 input=0 —— 否则 saveEdit 解析的是上一
+    // 计价方式残留的 editInput，会把「免费」模型写回一个非 0 输入价。
+    let input = 0;
     let output = 0;
     let cache: number | null = null;
-    if (editType === 'token') {
-      const out = parseNonNeg(editOutput);
-      if (out == null) {
-        addToast(t('价格必须是非负数字'), 'error');
-        return;
-      }
-      output = out;
-      const c = editCache.trim() === '' ? null : parseNonNeg(editCache);
-      if (c === null && editCache.trim() !== '') {
-        addToast(t('价格必须是非负数字'), 'error');
-        return;
-      }
-      cache = c;
-    }
-    // 按次价：空串 = 未配置（null）；free 不传（免费模型任何套餐下都扣 0）
     let countPrice: number | null | undefined;
-    if (editType !== 'free') {
+    if (editType === 'free') {
+      input = 0;
+      output = 0;
+      cache = null;
+      // free 不传 count_price（免费模型任何套餐下都扣 0），同时显式清掉残留的按次价。
+      countPrice = null;
+    } else {
+      const parsedInput = parseNonNeg(editInput);
+      if (parsedInput == null) {
+        addToast(t('价格必须是非负数字'), 'error');
+        return;
+      }
+      input = parsedInput;
+      if (editType === 'token') {
+        const out = parseNonNeg(editOutput);
+        if (out == null) {
+          addToast(t('价格必须是非负数字'), 'error');
+          return;
+        }
+        output = out;
+        const c = editCache.trim() === '' ? null : parseNonNeg(editCache);
+        if (c === null && editCache.trim() !== '') {
+          addToast(t('价格必须是非负数字'), 'error');
+          return;
+        }
+        cache = c;
+      }
+      // 按次价：空串 = 未配置（null）
       const text = editCountPrice.trim();
       if (text === '') {
         countPrice = null;
@@ -408,9 +489,25 @@ export default function ModelPricePage(): JSX.Element {
     });
   };
 
-  /** 一键设为免费：input/output 归 0，price_type='free'。 */
-  const setFree = async (row: PublicPricingModel): Promise<void> => {
-    await persistPrice(row.model_name, { input_price: 0, output_price: 0, price_type: 'free' });
+  /** 一键设为免费：需二次确认（不可撤销）。确认后 input/output 归 0、显式清空缓存/按次价。 */
+  const requestSetFree = (row: PublicPricingModel): void => {
+    if (savingModel !== null) return;
+    setConfirmFreeModel(row.model_name);
+  };
+
+  const confirmSetFree = async (): Promise<void> => {
+    const model = confirmFreeModel;
+    if (!model) return;
+    setConfirmFreeModel(null);
+    // 显式传 cache_price/count_price = null：后端 upsert 是整条替换，Option 默认 None
+    // 会把未传字段写空；这里写明意图，避免「残留缓存价/按次价」的歧义（都会归 null）。
+    await persistPrice(model, {
+      input_price: 0,
+      output_price: 0,
+      cache_price: null,
+      count_price: null,
+      price_type: 'free',
+    });
   };
 
   /** 统一提交出口：调 upsertModelPrice → invalidate 公开定价 → 提示。 */
@@ -450,7 +547,21 @@ export default function ModelPricePage(): JSX.Element {
   // 故按 data 引用收敛（data 不变则引用不变）。
   const models = useMemo(() => data?.data?.models ?? [], [data]);
   const currencies = useMemo(() => data?.data?.currencies ?? {}, [data]);
-  const groupRatio = useMemo(() => data?.data?.group_ratio ?? {}, [data]);
+  // 当前用户组倍率（顶层 user_group_ratio，取不到按 1.0）+ 组名（用于文案）。
+  // 后端已删除整表 `group_ratio`（admin-only，全表下发会泄露分组信息），实付价只用
+  // 单个 `user_group_ratio`。字段由 t1 后端新增，前端类型尚未同步 —— 这里局部断言，
+  // 避免跨所有权改共享类型文件。旧后端缺字段时降级 1.0（只显示基准价，不报错）。
+  const pricingExtras = data?.data as
+    | (Record<string, unknown> & { user_group_ratio?: number; user_group?: string })
+    | undefined;
+  const groupRatio = useMemo(
+    () => normalizeGroupRatio(pricingExtras?.user_group_ratio),
+    [pricingExtras],
+  );
+  const groupName = useMemo(
+    () => (typeof pricingExtras?.user_group === 'string' ? pricingExtras.user_group : ''),
+    [pricingExtras],
+  );
   // 当前登录用户的计费类型（token=按量 / count=按次；缺省按量）
   const billingMode = useMemo<BillingMode>(
     () => normalizeBillingMode(data?.data?.user_billing_mode),
@@ -563,7 +674,10 @@ export default function ModelPricePage(): JSX.Element {
     <div className="mpg-page">
       <PageHeader
         title={t('模型价格')}
-        subtitle={t('单价 CNY/百万 token；按次模型显示每次价')}
+        subtitle={t('单价 {{symbol}}/{{unit}}；按次模型显示每次价', {
+          symbol,
+          unit: unitLabel,
+        })}
         actions={
           <div style={{ display: 'flex', gap: 8 }}>
             <Button
@@ -581,8 +695,20 @@ export default function ModelPricePage(): JSX.Element {
       />
 
       {isError && (
-        <div className="error-message">
-          {error instanceof Error ? error.message : t('价格加载失败，请稍后重试')}
+        <div className="error-message mpg-error">
+          <span className="mpg-error-text">
+            {error instanceof Error ? error.message : t('价格加载失败，请稍后重试')}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetch()}
+            disabled={isLoading}
+            style={{ gap: 6, flexShrink: 0 }}
+          >
+            <RefreshCw size={13} />
+            {t('重试')}
+          </Button>
         </div>
       )}
 
@@ -600,9 +726,18 @@ export default function ModelPricePage(): JSX.Element {
         </div>
       )}
 
-      {Object.keys(groupRatio).length > 0 && (
+      {groupRatio !== 1 && (
         <div className="mpg-hints">
-          <p className="mpg-hint">{t('表价为基准价；实际账单按您所在用户组倍率结算')}</p>
+          <p className="mpg-hint">
+            {groupName
+              ? t('表价为基准价；你所在用户组「{{group}}」倍率 ×{{ratio}}，下表已按本组倍率换算实付价', {
+                  group: groupName,
+                  ratio: formatPriceNumber(groupRatio),
+                })
+              : t('表价为基准价；你所在用户组倍率 ×{{ratio}}，下表已按本组倍率换算实付价', {
+                  ratio: formatPriceNumber(groupRatio),
+                })}
+          </p>
         </div>
       )}
 
@@ -619,7 +754,7 @@ export default function ModelPricePage(): JSX.Element {
               aria-label={t('搜索模型')}
             />
           </div>
-          <div className="mpg-seg" role="tablist" aria-label={t('计价类型')}>
+          <div className="mpg-seg" role="group" aria-label={t('计价类型')}>
             {PRICE_TYPE_OPTIONS.map(([value, label]) => (
               <button
                 key={value}
@@ -632,7 +767,7 @@ export default function ModelPricePage(): JSX.Element {
               </button>
             ))}
           </div>
-          <div className="mpg-seg" role="tablist" aria-label={t('缓存价筛选')}>
+          <div className="mpg-seg" role="group" aria-label={t('缓存价筛选')}>
             <button
               type="button"
               className={`mpg-seg-btn${cacheFilter === 'all' ? ' active' : ''}`}
@@ -663,7 +798,7 @@ export default function ModelPricePage(): JSX.Element {
               </option>
             ))}
           </select>
-          <div className="mpg-seg" role="tablist" aria-label={t('单位')}>
+          <div className="mpg-seg" role="group" aria-label={t('单位')}>
             <button
               type="button"
               className={`mpg-seg-btn${unit === '1k' ? ' active' : ''}`}
@@ -778,18 +913,18 @@ export default function ModelPricePage(): JSX.Element {
                         <td data-col={t('计价类型')}>
                           <Badge tone={typeTone}>{typeLabel}</Badge>
                         </td>
-                        <td className="ta-right" data-col={t('按量价')}>
-                          {renderVolumePriceCell(row, fx, unit, currency, t)}
+                        <td className="ta-right" data-col={volumeHeader}>
+                          {renderVolumePriceCell(row, fx, unit, currency, groupRatio, groupName, t)}
                         </td>
-                        <td className="ta-right" data-col={t('按次价')}>
-                          {renderCountPriceCell(row, fx, currency, t)}
+                        <td className="ta-right" data-col={countHeader}>
+                          {renderCountPriceCell(row, fx, currency, groupRatio, t)}
                         </td>
                         <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() => startEdit(row)}
-                            disabled={savingModel === row.model_name}
+                            disabled={savingModel !== null}
                           >
                             {t('编辑价格')}
                           </Button>
@@ -936,7 +1071,7 @@ export default function ModelPricePage(): JSX.Element {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => void setFree(row)}
+                                  onClick={() => requestSetFree(row)}
                                   disabled={savingModel === row.model_name}
                                 >
                                   {t('设为免费')}
@@ -1005,11 +1140,11 @@ export default function ModelPricePage(): JSX.Element {
                             </span>
                           </button>
                         </td>
-                        <td className="ta-right" data-col={t('按量价')}>
-                          {renderVolumePriceCell(row, fx, unit, currency, t)}
+                        <td className="ta-right" data-col={volumeHeader}>
+                          {renderVolumePriceCell(row, fx, unit, currency, groupRatio, groupName, t)}
                         </td>
-                        <td className="ta-right" data-col={t('按次价')}>
-                          {renderCountPriceCell(row, fx, currency, t)}
+                        <td className="ta-right" data-col={countHeader}>
+                          {renderCountPriceCell(row, fx, currency, groupRatio, t)}
                         </td>
                       </tr>
                       {isOpen && (
@@ -1056,6 +1191,35 @@ export default function ModelPricePage(): JSX.Element {
           </div>
         )}
       </div>
+
+      {/* P0：「设为免费」二次确认（不可撤销，且会清空缓存价与按次价） */}
+      <Modal
+        open={confirmFreeModel !== null}
+        onClose={() => setConfirmFreeModel(null)}
+        title={t('确认设为免费？')}
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setConfirmFreeModel(null)}>
+              {t('取消')}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void confirmSetFree()}
+              disabled={savingModel !== null}
+            >
+              {t('确认设为免费')}
+            </Button>
+          </>
+        }
+      >
+        <p className="mpg-confirm-text">
+          {t('将把「{{model}}」的输入价、输出价归零，并清空缓存价与按次价（不可撤销）。', {
+            model: confirmFreeModel ?? '',
+          })}
+        </p>
+      </Modal>
     </div>
   );
 }

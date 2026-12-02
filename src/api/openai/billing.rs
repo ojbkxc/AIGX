@@ -487,6 +487,12 @@ fn compute_cost_from_snapshot_pure(
     }
 }
 
+/// 快照是否为 count 套餐口径（按次固定价）：`count_flat` 或 `count_price` 任一有值。
+/// 该口径下工具附加费不叠加（见 [`compute_cost_from_snapshot`]）。
+fn snapshot_is_count_mode(snapshot: &PriceSnapshot) -> bool {
+    snapshot.count_flat.is_some() || snapshot.count_price.is_some()
+}
+
 /// 用价格快照重算实扣额（P1-8）。
 ///
 /// 与 `resolve_billing_quota` 同构，但计价参数取自快照而非实时查价：
@@ -495,6 +501,10 @@ fn compute_cost_from_snapshot_pure(
 /// - 工具附加费 → 快照冻结的 group_ratio（工具单价仍实时查——预留阶段
 ///   无法预知调用哪些工具，且 PricingStore 无批量快照接口，group_ratio
 ///   已冻结即可消除倍率漂移这一主要风险）。
+///
+/// **工具费只在 token 套餐叠加**：count 套餐是「每次固定价」，工具调用已含在
+/// 次价里；与 [`resolve_billing_quota`] 的 count 分支（早返回、不叠加工具费）
+/// 保持同一口径，消除「是否走预留」导致的扣费差异。
 fn compute_cost_from_snapshot(
     state: &AppState,
     snapshot: &PriceSnapshot,
@@ -506,22 +516,24 @@ fn compute_cost_from_snapshot(
 ) -> i64 {
     let mut c =
         compute_cost_from_snapshot_pure(snapshot, prompt_tokens, completion_tokens, cached_tokens);
-    // 工具按次附加费（group_ratio 用快照冻结值，与 token 倍率口径一致）
-    if let Some(tools) = tool_calls {
-        let mut total = 0.0f64;
-        for (name, count) in tools {
-            if *count == 0 {
-                continue;
+    // 工具按次附加费（仅 token 套餐；group_ratio 用快照冻结值，与 token 倍率口径一致）
+    if !snapshot_is_count_mode(snapshot) {
+        if let Some(tools) = tool_calls {
+            let mut total = 0.0f64;
+            for (name, count) in tools {
+                if *count == 0 {
+                    continue;
+                }
+                let tp = state.pricing_store.get_tool_price(name, model);
+                if tp <= 0.0 || tp.is_nan() || tp.is_infinite() {
+                    continue;
+                }
+                total += tp * (*count as f64) / 1000.0 * snapshot.group_ratio;
             }
-            let tp = state.pricing_store.get_tool_price(name, model);
-            if tp <= 0.0 || tp.is_nan() || tp.is_infinite() {
-                continue;
+            if total > 0.0 {
+                // 工具价仍是 $/1K calls 口径，折额度走 quota_rate（无汇率因子，与模型计费同口径）。
+                c = c.saturating_add((total * snapshot.quota_rate + 0.999999) as i64);
             }
-            total += tp * (*count as f64) / 1000.0 * snapshot.group_ratio;
-        }
-        if total > 0.0 {
-            // 工具价仍是 $/1K calls 口径，折额度走 quota_rate（无汇率因子，与模型计费同口径）。
-            c = c.saturating_add((total * snapshot.quota_rate + 0.999999) as i64);
         }
     }
     c
@@ -1939,7 +1951,22 @@ mod price_snapshot_tests {
             0
         );
     }
-    /// #47 单测盲区补齐（lead 复核）：499 日志写入的字段断言——
+    // 12. 快照 count 口径判定：count_flat / count_price 任一有值 → count 模式
+    #[test]
+    fn snapshot_count_mode_predicate() {
+        let mut snap = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
+        assert!(!snapshot_is_count_mode(&snap), "token 快照非 count 模式");
+        snap.count_flat = Some(2);
+        assert!(snapshot_is_count_mode(&snap), "count_flat → count 模式");
+        let mut snap2 = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
+        snap2.count_price = Some(0.5);
+        assert!(snapshot_is_count_mode(&snap2), "count_price → count 模式");
+        // free 模型在 count 套餐下冻结为 count_flat=Some(0)，同样是 count 模式
+        let mut snap3 = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
+        snap3.count_flat = Some(0);
+        assert!(snapshot_is_count_mode(&snap3));
+    }
+
     /// Drop→write_499 的日志级行为由此钉住；估算结算走 E1/E2 行为级验证。
     #[test]
     fn attempt_499_log_fields() {

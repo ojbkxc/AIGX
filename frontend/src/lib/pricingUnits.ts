@@ -60,6 +60,11 @@ export function formatPriceNumber(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—';
   if (Math.abs(value) >= 1e21) return String(value); // toFixed 对超大值会抛 RangeError
   const rounded = roundDecimals(value);
+  // 极小非零值（|v| < 5e-13，常见于 1K 视图下「每百万不足 5e-10 元」的价）：
+  // 12 位小数会把它舍成 0，绝不能显示成 ¥0 —— 改用有效数字保留真实量级（如 5.00e-13）。
+  if (rounded === 0 && value !== 0) {
+    return value.toPrecision(3);
+  }
   const text = rounded.toFixed(12);
   const dot = text.indexOf('.');
   const frac = text.slice(dot + 1).replace(/0+$/, '');

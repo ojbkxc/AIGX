@@ -29,10 +29,17 @@ import { api } from '../api';
 import { useToast } from './Toast';
 import { Button, Switch, Tabs } from './ui';
 import { parsePerMillionInput, toPerMillion } from '../lib/pricingUnits';
-import type { AliasEntry, ManagedModel, ManageView } from '../types';
+import type { AliasEntry, ManagedModel, ManagedModelPrice, ManageView } from '../types';
 import type { ModelTestTarget } from './ModelTestDialog';
 
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing';
+
+/**
+ * 定价条目 + 按次价。后端 `ModelPrice` 已下发 `count_price`（CNY / 次，
+ * 与 `price_type` 正交），但共享类型 `ManagedModelPrice` 尚未声明该字段；
+ * 本抽屉独占文件内就地收窄，避免改共享 types（由价格页批次补）。
+ */
+type PricedModel = ManagedModelPrice & { count_price?: number | null };
 
 /** 一条映射能绑的候选等级（三级回落，对齐 A2A `levels()`） */
 const FALLBACK_REASONING_LEVELS: readonly string[] = [
@@ -396,25 +403,37 @@ function PricingTab({
   const [input, setInput] = useState('');
   const [output, setOutput] = useState('');
   const [cache, setCache] = useState('');
+  const [countPrice, setCountPrice] = useState('');
   const [priceType, setPriceType] = useState('token');
   const [ratio, setRatio] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const p = model.price;
+    const p = model.price as PricedModel | null;
     setInput(p && p.input_price ? String(toPerMillion(p.input_price)) : '');
     setOutput(p && p.output_price ? String(toPerMillion(p.output_price)) : '');
     setCache(p && p.cache_price != null ? String(toPerMillion(p.cache_price)) : '');
+    // 按次价（CNY / 次）：与 price_type 正交，独立于 token 价；空 = 未配置。
+    // 不预填 → 保存时不回传 → 后端 full-overwrite 会把已有按次价抹成 None。
+    setCountPrice(p && p.count_price != null ? String(p.count_price) : '');
     setPriceType(p?.price_type || 'token');
     setRatio(model.model_ratio !== 1 ? String(model.model_ratio) : '');
   }, [model]);
 
   async function save(): Promise<void> {
     const free = priceType === 'free';
+    const count = priceType === 'count';
+    // count 型只认 input_price（语义=每次价），output/cache 不参与计费 → 归零/置空。
     const inVal = free ? 0 : parsePerMillionInput(input);
-    const outVal = free ? 0 : parsePerMillionInput(output);
-    const cacheVal = free || cache.trim() === '' ? null : parsePerMillionInput(cache);
+    const outVal = free || count ? 0 : parsePerMillionInput(output);
+    const cacheVal = free || count || cache.trim() === '' ? null : parsePerMillionInput(cache);
+    // 按次价：空 = 未配置；free 下沿用已加载值（字段隐藏），避免误抹已有按次价。
+    const countVal = countPrice.trim() === '' ? null : Number(countPrice);
     if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || inVal < 0 || outVal < 0) {
+      addToast(t('价格必须是非负数字'), 'error');
+      return;
+    }
+    if (countVal !== null && (!Number.isFinite(countVal) || countVal < 0)) {
       addToast(t('价格必须是非负数字'), 'error');
       return;
     }
@@ -430,6 +449,7 @@ function PricingTab({
         input_price: inVal,
         output_price: outVal,
         cache_price: cacheVal,
+        count_price: countVal,
         price_type: priceType,
         model_ratio: ratioVal,
       });
@@ -501,6 +521,10 @@ function PricingTab({
                   </div>
                 </>
               ) : null}
+              <div>
+                <label className="mmd-label">{t('按次价（元 / 次，可空）')}</label>
+                <input className="form-input" type="number" min={0} step="any" value={countPrice} disabled={saving} placeholder={t('未配置按次价')} onChange={(e) => setCountPrice(e.target.value)} />
+              </div>
               <div>
                 <label className="mmd-label">{t('模型倍率（缺省 1.0）')}</label>
                 <input className="form-input" type="number" min={0} step="any" value={ratio} disabled={saving} onChange={(e) => setRatio(e.target.value)} />

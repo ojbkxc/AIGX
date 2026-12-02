@@ -42,6 +42,9 @@ fn default_price_type() -> String {
     "token".to_string()
 }
 
+/// 单价上限（CNY / 百万 token 或 CNY/次）：挡住误填天文数字导致的计费溢出。
+const MAX_MODEL_PRICE: f64 = 1_000_000_000.0;
+
 impl PriceRequest {
     pub(crate) fn to_model_price(&self) -> ModelPrice {
         let now = chrono::Utc::now().timestamp();
@@ -55,6 +58,45 @@ impl PriceRequest {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    /// 写入口校验（与 `model_manage` 的定价写接口同款）。
+    ///
+    /// 此前只校验 `count_price >= 0`：`input_price` / `output_price` 为负或
+    /// NaN/∞ 会静默落盘（NaN 参与计费后产生脏账），模型名为空则写出一条
+    /// 永远命不中的定价。返回 `Err(message)` 由调用方转 400。
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.model_name.trim().is_empty() {
+            return Err("模型名不能为空".to_string());
+        }
+        for (label, value) in [("输入价", self.input_price), ("输出价", self.output_price)] {
+            if !value.is_finite() {
+                return Err(format!("{label}必须是有限数值"));
+            }
+            if value < 0.0 {
+                return Err(format!("{label}不能为负数"));
+            }
+            if value > MAX_MODEL_PRICE {
+                return Err(format!("{label}超出上限（{MAX_MODEL_PRICE}）"));
+            }
+        }
+        if let Some(cache) = self.cache_price {
+            if !cache.is_finite() || cache < 0.0 {
+                return Err("缓存价必须是非负数".to_string());
+            }
+            if cache > MAX_MODEL_PRICE {
+                return Err(format!("缓存价超出上限（{MAX_MODEL_PRICE}）"));
+            }
+        }
+        if let Some(count) = self.count_price {
+            if !count.is_finite() || count < 0.0 {
+                return Err("按次价不能为负数".to_string());
+            }
+            if count > MAX_MODEL_PRICE {
+                return Err(format!("按次价超出上限（{MAX_MODEL_PRICE}）"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -112,12 +154,19 @@ pub async fn handle_public_pricing(
         &state,
         super::super::openai::collect_available_models(&state).await,
     );
+    // 分组白名单收窄（与 `/v1/models`、数据面 `check_group_model_permission`
+    // 同判据）：受限分组看不到自己调不通的模型。None / Some(空) = 不限。
+    let models: Vec<_> = models
+        .into_iter()
+        .filter(|(m, _)| state.user_group_store.allows_model(&user.group, m))
+        .collect();
     Ok(Json(build_public_pricing(
         &state.pricing_store,
         &state.model_metadata,
         &state.exchange_rate,
         models,
         user_billing_mode,
+        &user.group,
     )))
 }
 
@@ -149,19 +198,24 @@ fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
 /// - 文件名去重（同名多来源只保留一条）后按 `model_name` 升序输出（排序稳定）。
 ///
 /// 返回三部分：
-/// - `models`：`{ model_name, input_price, output_price, cache_price, price_type,
-///   capabilities, context_length }`。**价格单位 = CNY / 百万 token**（重标定后），
-///   与数据面计费同口径；`count` 型为 CNY/次；
+/// - `models`：`{ model_name, input_price, output_price, cache_price, count_price,
+///   effective_count_price, price_type, capabilities, context_length }`。**价格单位 =
+///   CNY / 百万 token**（重标定后），与数据面计费同口径；`count` 型为 CNY/次；
+///   `effective_count_price` = count 套餐视角实付按次价（有 `count_price` → 该值；
+///   无 → `null`，前端显示「按固定额度」）；
 /// - `currencies`：受支持币种相对 **USD** 的汇率（USD=1.0，其余为 1 USD = 多少该货币；
 ///   直接汇率优先、反向汇率取倒数兜底；CNY 未配置时兜底为进程级展示汇率 7.3）。
 ///   价格本身是 CNY：前端换算 USD 视图 = `price / currencies.CNY`，CNY 视图 = `price`；
-/// - `group_ratio`：分组倍率表（`RatioConfig::group_ratio`，原样下发）。
+/// - `user_group` / `user_group_ratio`：**当前用户**所在分组名与其倍率（实付价 =
+///   表价 × 本组倍率）。**不再下发整张 `group_ratio` 表**：`/api/ratios` 是 admin-only，
+///   向任意登录用户下发全表等于泄露各组倍率（lead 定口径 A）。
 pub(crate) fn build_public_pricing(
     pricing: &PricingStore,
     metadata: &ModelMetadataRegistry,
     exchange: &ExchangeRateService,
     mut models: Vec<(String, Option<&'static str>)>,
     user_billing_mode: &str,
+    user_group: &str,
 ) -> Value {
     // 稳定排序：collect 的产出顺序依渠道遍历而定，不稳定；公开清单按名升序。
     models.sort_by(|a, b| a.0.cmp(&b.0));
@@ -191,6 +245,8 @@ pub(crate) fn build_public_pricing(
                 "output_price": price.output_price,
                 "cache_price": price.cache_price,
                 "count_price": price.count_price,
+                // count 套餐视角实付按次价：有则原值、无则 null（前端显示「按固定额度」）。
+                "effective_count_price": price.count_price,
                 "price_type": price.price_type,
                 "capabilities": if meta.capabilities.is_empty() {
                     Value::Null
@@ -227,12 +283,15 @@ pub(crate) fn build_public_pricing(
         currencies.insert(cur.code().to_string(), json!(rate));
     }
 
+    // 当前用户组倍率：取不到组 → 1.0（未知组按原价，与 `RatioConfig::group_ratio` 一致）。
+    let user_group_ratio = pricing.get_ratios().group_ratio(user_group);
     json!({
         "success": true,
         "data": {
             "models": model_items,
             "currencies": currencies,
-            "group_ratio": pricing.get_ratios().group_ratio,
+            "user_group": user_group,
+            "user_group_ratio": user_group_ratio,
             "user_billing_mode": user_billing_mode,
         }
     })
@@ -262,10 +321,17 @@ pub async fn handle_add_pricing(
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    if body.count_price.is_some_and(|p| p < 0.0) {
-        return Err(error_response("按次价不能为负数", StatusCode::BAD_REQUEST));
+    if let Err(msg) = body.validate() {
+        return Err(error_response(&msg, StatusCode::BAD_REQUEST));
     }
-    let mp = body.to_model_price();
+    let mut mp = body.to_model_price();
+    // 沿用旧条目的创建时间：每次保存都用 now 会覆盖首次创建时间（审计失真）。
+    // `upsert_price` 仅在 created_at == 0 时补 now，故这里显式读旧值。
+    if let Some(existing) = state.pricing_store.get_price(&mp.model_name) {
+        if existing.created_at > 0 {
+            mp.created_at = existing.created_at;
+        }
+    }
     match state.pricing_store.upsert_price(mp.clone()) {
         Ok(_) => Ok(Json(json!({
             "success": true,
@@ -294,7 +360,15 @@ pub async fn handle_delete_pricing(
     Path(model_name): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    match state.pricing_store.delete_price(&model_name) {
+    // 大小写不敏感定位实际存储键：`get_price` 是大小写不敏感查找，而
+    // `delete_price` 是精确删除 —— 不先归一，「配置 GLM-5.3、删除 glm-5.3」
+    // 会删不掉（内存与落盘键都对不上）。
+    let canonical = state
+        .pricing_store
+        .get_price(&model_name)
+        .map(|p| p.model_name)
+        .unwrap_or(model_name);
+    match state.pricing_store.delete_price(&canonical) {
         Ok(_) => Ok(Json(json!({ "success": true, "data": null }))),
         Err(e) => Err(error_response(
             &format!("Failed to delete pricing: {e}"),
@@ -617,6 +691,44 @@ mod tests {
         }
     }
 
+    fn price_req(model: &str, input: f64, output: f64) -> PriceRequest {
+        PriceRequest {
+            model_name: model.to_string(),
+            input_price: input,
+            output_price: output,
+            cache_price: None,
+            count_price: None,
+            price_type: "token".to_string(),
+        }
+    }
+
+    /// 写入口校验：空模型名 / 负价 / NaN / 超上限都要拒（此前只查 count_price）。
+    #[test]
+    fn price_request_validation() {
+        assert!(price_req("", 1.0, 2.0).validate().is_err(), "空模型名");
+        assert!(price_req("m", -1.0, 2.0).validate().is_err(), "负输入价");
+        assert!(price_req("m", 1.0, -2.0).validate().is_err(), "负输出价");
+        assert!(
+            price_req("m", f64::NAN, 2.0).validate().is_err(),
+            "NaN 输入价"
+        );
+        assert!(
+            price_req("m", 1.0, f64::INFINITY).validate().is_err(),
+            "无穷输出价"
+        );
+        assert!(
+            price_req("m", MAX_MODEL_PRICE + 1.0, 2.0)
+                .validate()
+                .is_err(),
+            "超上限"
+        );
+        // 合法：0 价（免费语义）与非负缓存/按次价
+        let mut ok = price_req("m", 0.0, 0.0);
+        ok.cache_price = Some(0.0);
+        ok.count_price = Some(0.5);
+        assert!(ok.validate().is_ok());
+    }
+
     #[test]
     fn messages_form_estimates_prompt() {
         let req = req_with_messages(json!([
@@ -770,7 +882,8 @@ mod tests {
             ("pub-shown", None),
             ("pub-unpriced", None),
         ]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
         let out = payload["data"]["models"].as_array().unwrap();
         let names: Vec<&str> = out
             .iter()
@@ -816,7 +929,8 @@ mod tests {
 
         // collect 只返回启用渠道的模型（disabled-model 不在其中）
         let models = aggregated(&[("enabled-model", Some("openai"))]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
         let names: Vec<&str> = payload["data"]["models"]
             .as_array()
             .unwrap()
@@ -849,7 +963,8 @@ mod tests {
             ("dup-model", Some("openai")),
             ("dup-model", Some("anthropic")),
         ]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
         let out = payload["data"]["models"].as_array().unwrap();
         let count = out
             .iter()
@@ -879,7 +994,8 @@ mod tests {
 
         // 输入乱序：验证输出按 model_name 升序稳定排序
         let models = aggregated(&[("z-model", None), ("a-model", None)]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
         assert_eq!(payload["success"], json!(true));
 
         let out = payload["data"]["models"].as_array().unwrap();
@@ -919,9 +1035,15 @@ mod tests {
         assert_eq!(z["context_length"], Value::Null);
         assert!(z.get("owned_by").is_none());
 
-        // 顶层结构：currencies / group_ratio / user_billing_mode 齐备
+        // 顶层结构：currencies / user_group / user_group_ratio / user_billing_mode 齐备
         assert!(payload["data"]["currencies"].is_object());
-        assert!(payload["data"]["group_ratio"].is_object());
+        assert_eq!(payload["data"]["user_group"], json!("default"));
+        assert_eq!(payload["data"]["user_group_ratio"], json!(1.0));
+        // 不再下发整张 group_ratio 表（admin-only 口径）
+        assert!(
+            payload["data"].get("group_ratio").is_none(),
+            "公开定价不得下发整张分组倍率表"
+        );
         assert_eq!(payload["data"]["user_billing_mode"], json!("token"));
     }
 
@@ -941,7 +1063,8 @@ mod tests {
             .unwrap();
 
         let models = aggregated(&[("dual-model", None), ("token-only", None)]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "count");
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, models, "count", "default");
         assert_eq!(payload["data"]["user_billing_mode"], json!("count"));
 
         let out = payload["data"]["models"].as_array().unwrap();
@@ -950,11 +1073,15 @@ mod tests {
             .find(|m| m["model_name"] == json!("dual-model"))
             .unwrap();
         assert_eq!(dual["count_price"], json!(0.5));
+        // count 套餐视角实付按次价：已配 → 原值
+        assert_eq!(dual["effective_count_price"], json!(0.5));
         let tok = out
             .iter()
             .find(|m| m["model_name"] == json!("token-only"))
             .unwrap();
         assert_eq!(tok["count_price"], Value::Null);
+        // 未配按次价 → effective_count_price 为 null（前端显示「按固定额度」）
+        assert_eq!(tok["effective_count_price"], Value::Null);
     }
 
     #[test]
@@ -964,7 +1091,14 @@ mod tests {
         let exchange = ExchangeRateService::new();
         exchange.set_rate(Currency::Usd, Currency::Cny, 7.2);
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token");
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            Vec::new(),
+            "token",
+            "default",
+        );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         assert_eq!(currencies.get("USD"), Some(&json!(1.0)));
         assert_eq!(currencies.get("CNY"), Some(&json!(7.2)));
@@ -991,6 +1125,7 @@ mod tests {
             &exchange,
             Vec::new(),
             "token",
+            "default",
         );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         let cny = currencies["CNY"].as_f64().unwrap();
@@ -1001,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn public_pricing_group_ratio() {
+    fn public_pricing_only_emits_current_group_ratio() {
         let pricing = public_pricing_store();
         let metadata = public_metadata_registry();
         let exchange = ExchangeRateService::new();
@@ -1010,9 +1145,26 @@ mod tests {
         ratios.group_ratio.insert("default".to_string(), 1.0);
         pricing.update_ratios(ratios).unwrap();
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token");
-        let group_ratio = payload["data"]["group_ratio"].as_object().unwrap();
-        assert_eq!(group_ratio.get("vip"), Some(&json!(0.5)));
-        assert_eq!(group_ratio.get("default"), Some(&json!(1.0)));
+        // 当前用户属于 vip → 只拿到 vip 的倍率，不下发整张表
+        let payload =
+            build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token", "vip");
+        assert_eq!(payload["data"]["user_group"], json!("vip"));
+        assert_eq!(payload["data"]["user_group_ratio"], json!(0.5));
+        assert!(
+            payload["data"].get("group_ratio").is_none(),
+            "不得下发整张分组倍率表（/api/ratios 是 admin-only）"
+        );
+
+        // 未知分组 → 倍率兜底 1.0
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            Vec::new(),
+            "token",
+            "ghost-group",
+        );
+        assert_eq!(payload["data"]["user_group"], json!("ghost-group"));
+        assert_eq!(payload["data"]["user_group_ratio"], json!(1.0));
     }
 }

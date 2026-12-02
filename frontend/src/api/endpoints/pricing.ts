@@ -16,10 +16,14 @@ import { API_BASE, request } from '../client';
  * - `cache_price`：缓存价（CNY / 百万 token，可缺）。
  * - `count_price`：按次价（CNY / 次，可缺）。模型可同时有按量价与按次价，
  *   实际用哪套由客户当前套餐的计费类型（`user_billing_mode`）决定。
+ * - `effective_count_price`：count 套餐下的真实按次扣费依据（有 count_price→同值；
+ *   未配→null，真实扣全局固定额度，界面显示「按固定额度」而非 ¥0）。
  * - `currencies`：USD 基准 1.0，其余为「1 USD = 多少该货币」。
  * - `user_billing_mode`：当前登录用户的计费类型（`token`=按量 / `count`=按次；
  *   缺省按 token）。
- * - `group_ratio`：用户分组倍率（分组价 = 表价 × 倍率；本页只读展示）。
+ * - `user_group` / `user_group_ratio`：当前用户分组名与分组倍率（取不到 → ""/1.0）；
+ *   实付价 = 基准价 × `user_group_ratio`。**整表 `group_ratio` 已下线**（仅 admin 可见于
+ *   /api/ratios，公开定价不再下发）。
  *
  * 类型在端点文件内自持（不进共享的 `types/index.ts`，避免与并行编辑互卷）。
  */
@@ -30,6 +34,13 @@ export interface PublicPricingModel {
   cache_price?: number | null;
   /** 按次价（CNY / 次；null/缺省 = 未配置按次价） */
   count_price?: number | null;
+  /**
+   * 生效按次价（CNY / 次）：count 套餐视角的真实扣费依据。
+   * - 有 `count_price` → 同值；
+   * - count 型但未配 `count_price` → null（真实扣「全局固定额度」，界面应显示
+   *   「按固定额度」而非 ¥0，**不要回退 `input_price`**）。
+   */
+  effective_count_price?: number | null;
   /** token（按量，CNY/百万）| count（按次，CNY/次）| free（免费） */
   price_type?: string;
   /** 能力标签（如 tools / vision） */
@@ -41,9 +52,12 @@ export interface PublicPricingModel {
 export interface PublicPricingData {
   models: PublicPricingModel[];
   currencies: Record<string, number>;
-  group_ratio: Record<string, number>;
   /** 当前登录用户计费类型：token=按量 / count=按次（缺省 token） */
   user_billing_mode?: 'token' | 'count';
+  /** 当前用户所在分组名（取不到为 ""）；用于「本组倍率 ×N」文案 */
+  user_group?: string;
+  /** 当前用户所在分组倍率（取不到为 1.0）；实付价 = 基准价 × 该值 */
+  user_group_ratio?: number;
 }
 
 export const endpoints = {

@@ -408,6 +408,26 @@ fn default_price_type() -> String {
     "token".to_string()
 }
 
+/// 单价上限（CNY / 百万 token 或 CNY/次）：挡住误填天文数字导致的计费溢出。
+const MAX_MODEL_PRICE: f64 = 1_000_000_000.0;
+
+/// 归一不参与计费的字段（纯函数，便于单测；扣费口径不变）：
+/// - `free`：一律免费，input/output 归零、缓存清空；
+/// - `count`：按次计价只读 `input_price`，output 归零、缓存清空；
+/// - `token`：原样保留。
+fn normalize_pricing_fields(
+    price_type: &str,
+    input_price: f64,
+    output_price: f64,
+    cache_price: Option<f64>,
+) -> (f64, f64, Option<f64>) {
+    match price_type {
+        "free" => (0.0, 0.0, None),
+        "count" => (input_price, 0.0, None),
+        _ => (input_price, output_price, cache_price),
+    }
+}
+
 /// POST /api/models/price —— 新增/更新定价（可选同时改模型倍率）。
 pub async fn handle_upsert_model_price(
     State(state): State<AppState>,
@@ -419,11 +439,48 @@ pub async fn handle_upsert_model_price(
     if model.is_empty() {
         return Err(error_response("模型名不能为空", StatusCode::BAD_REQUEST));
     }
-    if body.input_price < 0.0 || body.output_price < 0.0 {
-        return Err(error_response("价格不能为负数", StatusCode::BAD_REQUEST));
+    // 有限性 + 上下界：NaN/∞ 会静默落盘并污染后续计费（NaN 传播成脏账）。
+    for (label, value) in [("输入价", body.input_price), ("输出价", body.output_price)] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(error_response(
+                &format!("{label}必须是非负有限数值"),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        if value > MAX_MODEL_PRICE {
+            return Err(error_response(
+                &format!("{label}超出上限（{MAX_MODEL_PRICE}）"),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
     }
-    if body.count_price.is_some_and(|p| p < 0.0) {
-        return Err(error_response("按次价不能为负数", StatusCode::BAD_REQUEST));
+    if let Some(cache) = body.cache_price {
+        if !cache.is_finite() || cache < 0.0 {
+            return Err(error_response(
+                "缓存价必须是非负有限数值",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        if cache > MAX_MODEL_PRICE {
+            return Err(error_response(
+                &format!("缓存价超出上限（{MAX_MODEL_PRICE}）"),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
+    if let Some(count) = body.count_price {
+        if !count.is_finite() || count < 0.0 {
+            return Err(error_response(
+                "按次价必须是非负有限数值",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        if count > MAX_MODEL_PRICE {
+            return Err(error_response(
+                &format!("按次价超出上限（{MAX_MODEL_PRICE}）"),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
     }
     if !matches!(body.price_type.as_str(), "token" | "count" | "free") {
         return Err(error_response(
@@ -439,15 +496,31 @@ pub async fn handle_upsert_model_price(
             ));
         }
     }
+    // 归一不参与计费的字段，避免界面残留误导（扣费口径不变）：
+    // - free：一律免费，input/output 归零；
+    // - count：按次计价只读 input_price，output/cache 不参与 → 归零/清空。
+    let (input_price, output_price, cache_price) = normalize_pricing_fields(
+        &body.price_type,
+        body.input_price,
+        body.output_price,
+        body.cache_price,
+    );
     let now = chrono::Utc::now().timestamp();
+    // 沿用旧条目创建时间（upsert_price 仅在 created_at == 0 时补 now）。
+    let created_at = state
+        .pricing_store
+        .get_price(model)
+        .map(|p| p.created_at)
+        .filter(|t| *t > 0)
+        .unwrap_or(now);
     let price = ModelPrice {
         model_name: model.to_string(),
-        input_price: body.input_price,
-        output_price: body.output_price,
-        cache_price: body.cache_price,
+        input_price,
+        output_price,
+        cache_price,
         count_price: body.count_price,
         price_type: body.price_type.clone(),
-        created_at: now,
+        created_at,
         updated_at: now,
     };
     if let Err(e) = state.pricing_store.upsert_price(price) {
@@ -485,7 +558,14 @@ pub async fn handle_remove_price(
     if model.is_empty() {
         return Err(error_response("模型名不能为空", StatusCode::BAD_REQUEST));
     }
-    if let Err(e) = state.pricing_store.delete_price(model) {
+    // 大小写不敏感定位实际存储键：get_price 不区分大小写、delete_price 精确删除，
+    // 不归一「配置 GLM-5.3、删除 glm-5.3」就删不掉。倍率键同理沿用同一规范化名。
+    let canonical = state
+        .pricing_store
+        .get_price(model)
+        .map(|p| p.model_name)
+        .unwrap_or_else(|| model.to_string());
+    if let Err(e) = state.pricing_store.delete_price(&canonical) {
         return Err(error_response(
             &format!("删除价格失败：{e}"),
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -493,7 +573,8 @@ pub async fn handle_remove_price(
     }
     // 倍率也一并清掉，否则删完价格还留一条孤儿倍率
     let mut ratios: RatioConfig = state.pricing_store.get_ratios();
-    if ratios.model_ratio.remove(model).is_some() {
+    if ratios.model_ratio.remove(&canonical).is_some() || ratios.model_ratio.remove(model).is_some()
+    {
         if let Err(e) = state.pricing_store.update_ratios(ratios) {
             return Err(error_response(
                 &format!("清理模型倍率失败：{e}"),
@@ -1091,7 +1172,8 @@ pub async fn handle_remove_custom_model(
 mod tests {
     use super::alias_valid;
     use super::{
-        host_row_exists, normalize_reasoning, plan_alias_prefix, valid_capability, ManageView,
+        host_row_exists, normalize_pricing_fields, normalize_reasoning, plan_alias_prefix,
+        valid_capability, ManageView,
     };
     use crate::model::Mapping;
 
@@ -1226,5 +1308,23 @@ mod tests {
             assert!(valid_capability(tag), "{tag} 应合法");
         }
         assert!(!valid_capability("bogus"));
+    }
+
+    /// free 型归零 input/output/cache；count 型归零 output/cache、保留 input；
+    /// token 型原样。
+    #[test]
+    fn pricing_fields_normalized_by_type() {
+        assert_eq!(
+            normalize_pricing_fields("free", 1.5, 2.5, Some(0.3)),
+            (0.0, 0.0, None)
+        );
+        assert_eq!(
+            normalize_pricing_fields("count", 1.5, 2.5, Some(0.3)),
+            (1.5, 0.0, None)
+        );
+        assert_eq!(
+            normalize_pricing_fields("token", 1.5, 2.5, Some(0.3)),
+            (1.5, 2.5, Some(0.3))
+        );
     }
 }

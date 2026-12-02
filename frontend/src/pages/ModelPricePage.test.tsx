@@ -32,6 +32,8 @@ import ModelPricePage, {
   normalizeBillingMode,
   hasCachePrice,
   countPriceOf,
+  normalizeGroupRatio,
+  applyGroupRatio,
 } from './ModelPricePage';
 import { i18nReady } from '../i18n';
 
@@ -104,7 +106,8 @@ const PRICING_DATA = {
     },
   ],
   currencies: { USD: 1, CNY: 2.5 },
-  group_ratio: { default: 1, vip: 2 },
+  user_group_ratio: 1,
+  user_group: 'default',
   user_billing_mode: 'token',
 };
 
@@ -151,14 +154,14 @@ function lastPriceUpsertBody(): Record<string, unknown> | undefined {
   return typeof body === 'string' ? (JSON.parse(body) as Record<string, unknown>) : undefined;
 }
 
-/** 计价类型分段控件（tablist aria-label=计价类型）。 */
-function priceTypeTablist(): HTMLElement {
-  return screen.getByRole('tablist', { name: '计价类型' });
+/** 计价类型分段控件（role=group aria-label=计价类型）。 */
+function priceTypeGroup(): HTMLElement {
+  return screen.getByRole('group', { name: '计价类型' });
 }
 
-/** 缓存价分段控件（tablist aria-label=缓存价筛选）。 */
-function cacheTablist(): HTMLElement {
-  return screen.getByRole('tablist', { name: '缓存价筛选' });
+/** 缓存价分段控件（role=group aria-label=缓存价筛选）。 */
+function cacheGroup(): HTMLElement {
+  return screen.getByRole('group', { name: '缓存价筛选' });
 }
 
 beforeEach(async () => {
@@ -229,12 +232,52 @@ describe('ModelPricePage — 纯函数', () => {
     expect(hasCachePrice({ model_name: 'a' })).toBe(false);
   });
 
-  it('countPriceOf：count_price 优先；旧 count 型回退 input_price；token 未配 → null', () => {
+  it('countPriceOf：effective_count_price 优先；count_price 次之；绝不回退 input_price', () => {
+    // effective 优先
+    expect(
+      countPriceOf({ model_name: 'a', count_price: 0.4, effective_count_price: 0.6 } as never),
+    ).toBe(0.6);
+    // 回退 count_price
     expect(countPriceOf({ model_name: 'a', count_price: 0.4, input_price: 2.5 })).toBe(0.4);
-    expect(countPriceOf({ model_name: 'a', input_price: 0.5, price_type: 'count' })).toBe(0.5);
-    expect(countPriceOf({ model_name: 'a', count_price: 0.9, input_price: 0.5, price_type: 'count' })).toBe(0.9);
+    // count 型无 count_price → null（不再回退 input_price）
+    expect(countPriceOf({ model_name: 'a', input_price: 0.5, price_type: 'count' })).toBeNull();
+    // effective 为 null → 回退 count_price（若也没有则 null）
+    expect(
+      countPriceOf({ model_name: 'a', count_price: 0.9, effective_count_price: null } as never),
+    ).toBe(0.9);
+    expect(
+      countPriceOf({ model_name: 'a', input_price: 0.5, price_type: 'count', effective_count_price: null } as never),
+    ).toBeNull();
+    // token 未配 → null
     expect(countPriceOf({ model_name: 'a', input_price: 2.5, price_type: 'token' })).toBeNull();
     expect(countPriceOf({ model_name: 'a', price_type: 'free' })).toBeNull();
+  });
+
+  it('normalizeGroupRatio / applyGroupRatio：缺省降级 1.0，实付 = 基准 × 倍率', () => {
+    expect(normalizeGroupRatio(undefined)).toBe(1);
+    expect(normalizeGroupRatio(null)).toBe(1);
+    expect(normalizeGroupRatio(NaN)).toBe(1);
+    expect(normalizeGroupRatio(-1)).toBe(1);
+    expect(normalizeGroupRatio(0)).toBe(0);
+    expect(normalizeGroupRatio(1.5)).toBe(1.5);
+    expect(applyGroupRatio(10, 2)).toBe(20);
+    expect(applyGroupRatio(10, 1)).toBe(10);
+    expect(applyGroupRatio(null, 2)).toBeNull();
+  });
+});
+
+describe('pricingUnits — 展示格式', () => {
+  it('formatPriceNumber：极小非零值不显示成 0（科学计数保留量级）', async () => {
+    const { formatPriceNumber } = await import('../lib/pricingUnits');
+    // 常规值
+    expect(formatPriceNumber(2.5)).toBe('2.5');
+    expect(formatPriceNumber(1000)).toBe('1000');
+    expect(formatPriceNumber(0)).toBe('0');
+    expect(formatPriceNumber(null)).toBe('—');
+    // 1K 视图下极小价（|v| < 5e-13）12 位小数会舍成 0 —— 必须保留量级、绝不显示 0
+    expect(formatPriceNumber(4e-13)).not.toBe('0');
+    expect(formatPriceNumber(4e-13)).toContain('e-13');
+    expect(formatPriceNumber(1e-13)).not.toBe('0');
   });
 });
 
@@ -277,24 +320,24 @@ describe('ModelPricePage — 价格换算与展示', () => {
     expect(pricingFetchCount()).toBe(1);
   });
 
-  it('按次价不随单位切换缩放（1M / 1K 恒为 ¥0.5）', async () => {
+  it('按次价不随单位切换缩放（1M / 1K 恒为 ¥0.4）', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
-    await waitFor(() => expect(screen.getByText('gpt-image-1')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    let row = rowOf('gpt-image-1');
-    expect(within(row).getByText('¥0.5')).toBeTruthy();
+    let row = rowOf('gpt-4o-mini');
+    expect(within(row).getByText('¥0.4')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
     await waitFor(() =>
       expect(screen.getByRole('columnheader', { name: '按量价（¥/千 Token）' })).toBeTruthy(),
     );
 
-    row = rowOf('gpt-image-1');
-    expect(within(row).getByText('¥0.5')).toBeTruthy();
-    expect(within(row).queryByText('¥500')).toBeNull();
-    expect(within(row).queryByText('¥0.0005')).toBeNull();
+    row = rowOf('gpt-4o-mini');
+    expect(within(row).getByText('¥0.4')).toBeTruthy();
+    expect(within(row).queryByText('¥400')).toBeNull();
+    expect(within(row).queryByText('¥0.0004')).toBeNull();
   });
 
   it('切到 USD：CNY ÷ 汇率（2.5）展示，按次价只做货币换算，不重新请求', async () => {
@@ -311,11 +354,9 @@ describe('ModelPricePage — 价格换算与展示', () => {
       expect(within(row).getByText('$1')).toBeTruthy();
       expect(within(row).getByText('$4')).toBeTruthy();
       expect(within(row).getByText('$0.5')).toBeTruthy();
-      // count_price：0.4/2.5=0.16
+    // count_price：0.4/2.5=0.16
       expect(within(row).getByText('$0.16')).toBeTruthy();
     });
-    // count 模型每次价 0.5/2.5=0.2
-    expect(within(rowOf('gpt-image-1')).getByText('$0.2')).toBeTruthy();
     expect(pricingFetchCount()).toBe(1);
   });
 
@@ -324,7 +365,6 @@ describe('ModelPricePage — 价格换算与展示', () => {
     stubPricingApi({
       models: [{ model_name: 'm1', input_price: 7.3, output_price: 14.6, price_type: 'token' }],
       currencies: { USD: 1, CNY: 0 },
-      group_ratio: {},
       user_billing_mode: 'token',
     });
     renderPage();
@@ -368,7 +408,7 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
     expect(cacheLine.textContent).toContain('—');
   });
 
-  it('count 型：按量价「—」（hover 说明按次计费），按次价显示每次价', async () => {
+  it('count 型无 count_price：按量价「—」，按次价「按固定额度」（不回退 input_price、不显示 0）', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
@@ -376,8 +416,13 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
 
     const row = rowOf('gpt-image-1');
     expect(within(row).getByTitle('该模型按次计费，无按量价')).toBeTruthy();
-    expect(within(row).getByText('¥0.5')).toBeTruthy();
-    expect(within(row).queryByText('¥10')).toBeNull();
+    expect(within(row).getByText('按固定额度')).toBeTruthy();
+    expect(
+      within(row).getByTitle('未配置按次价：按次套餐按全局固定额度扣费'),
+    ).toBeTruthy();
+    // 不再把 input_price(0.5) 当每次价展示
+    expect(within(row).queryByText('¥0.5')).toBeNull();
+    expect(within(row).queryByText('¥0')).toBeNull();
   });
 
   it('free：按量价整格「免费」，按次价「—」（hover：免费模型不产生费用），绝不显示 0', async () => {
@@ -401,6 +446,26 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
 
     expect(within(rowOf('gpt-4o-mini')).getByText('¥0.4')).toBeTruthy();
     expect(within(rowOf('glm-4-plus')).getByTitle('未配置按次价')).toBeTruthy();
+  });
+
+  it('cache_price=0：与「有缓存价」筛选同口径，单元格显示「—」而非 ¥0', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        { model_name: 'zero-cache', input_price: 2, output_price: 4, cache_price: 0, price_type: 'token' },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_group_ratio: 1,
+      user_group: 'default',
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('zero-cache')).toBeTruthy());
+
+    const row = rowOf('zero-cache');
+    // 缓存行 hover 提示未配置，且不显示 ¥0
+    expect(within(row).getByTitle('未配置缓存价')).toBeTruthy();
+    expect(within(row).queryByText('¥0')).toBeNull();
   });
 });
 
@@ -435,7 +500,7 @@ describe('ModelPricePage — 筛选栏', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(within(priceTypeTablist()).getByRole('button', { name: '按次' }));
+    fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按次' }));
 
     await waitFor(() => {
       expect(screen.getByText('gpt-image-1')).toBeTruthy();
@@ -450,7 +515,7 @@ describe('ModelPricePage — 筛选栏', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(within(cacheTablist()).getByRole('button', { name: '有缓存价' }));
+    fireEvent.click(within(cacheGroup()).getByRole('button', { name: '有缓存价' }));
 
     await waitFor(() => {
       expect(screen.getByText('gpt-4o-mini')).toBeTruthy();
@@ -480,7 +545,7 @@ describe('ModelPricePage — 筛选栏', () => {
 
   it('空态：后端清单为空 → 暂无可展示的模型（无清除按钮）', async () => {
     setAdmin();
-    stubPricingApi({ models: [], currencies: { USD: 1, CNY: 2.5 }, group_ratio: {}, user_billing_mode: 'token' });
+    stubPricingApi({ models: [], currencies: { USD: 1, CNY: 2.5 }, user_billing_mode: 'token' });
     renderPage();
     await waitFor(() => expect(screen.getByText('暂无可展示的模型')).toBeTruthy());
     expect(screen.queryByRole('button', { name: '清除搜索与筛选' })).toBeNull();
@@ -510,7 +575,7 @@ describe('ModelPricePage — 排序', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(within(priceTypeTablist()).getByRole('button', { name: '按量' }));
+    fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按量' }));
 
     // 2.5（gpt-4o-mini）< 10（glm-4-plus）
     await waitFor(() => expect(modelOrder()).toEqual(['gpt-4o-mini', 'glm-4-plus']));
@@ -536,7 +601,6 @@ describe('ModelPricePage — 排序', () => {
         { model_name: 'c-cheap', input_price: 2, output_price: 20, price_type: 'token' },
       ],
       currencies: { USD: 1, CNY: 2.5 },
-      group_ratio: {},
       user_billing_mode: 'token',
     });
     renderPage();
@@ -558,8 +622,8 @@ describe('ModelPricePage — 管理端行内改价', () => {
     expect(tds).toHaveLength(5);
     expect(tds[0].getAttribute('data-col')).toBe('模型');
     expect(tds[1].getAttribute('data-col')).toBe('计价类型');
-    expect(tds[2].getAttribute('data-col')).toBe('按量价');
-    expect(tds[3].getAttribute('data-col')).toBe('按次价');
+    expect(tds[2].getAttribute('data-col')).toBe('按量价（¥/百万 Token）');
+    expect(tds[3].getAttribute('data-col')).toBe('按次价（¥/次）');
     expect(tds[4].getAttribute('data-col')).toBe('操作');
   });
 
@@ -574,8 +638,8 @@ describe('ModelPricePage — 管理端行内改价', () => {
     const tds = rowOf('gpt-4o-mini').querySelectorAll('td');
     expect(tds).toHaveLength(3);
     expect(tds[0].getAttribute('data-col')).toBe('模型');
-    expect(tds[1].getAttribute('data-col')).toBe('按量价');
-    expect(tds[2].getAttribute('data-col')).toBe('按次价');
+    expect(tds[1].getAttribute('data-col')).toBe('按量价（¥/百万 Token）');
+    expect(tds[2].getAttribute('data-col')).toBe('按次价（¥/次）');
     // 用户端也能直接看到缓存价（不再藏进详情）
     expect(within(rowOf('gpt-4o-mini')).getByText('¥1.25')).toBeTruthy();
   });
@@ -620,7 +684,35 @@ describe('ModelPricePage — 管理端行内改价', () => {
     expect(lastPriceUpsertBody()).toMatchObject({ model: 'gpt-4o-mini', count_price: null });
   });
 
-  it('设为免费：传 price_type=free、input/output 归 0，不传 count_price', async () => {
+  it('设为免费：需二次确认，确认后传 price_type=free、input/output 归 0、显式清空缓存/按次价', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
+    await waitFor(() => expect(screen.getByText('设为免费')).toBeTruthy());
+
+    // 点击「设为免费」不立即提交，先弹确认框
+    fireEvent.click(screen.getByText('设为免费'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    expect(screen.getByText('确认设为免费？')).toBeTruthy();
+    expect(lastPriceUpsertBody()).toBeUndefined();
+
+    // 确认后才提交
+    fireEvent.click(screen.getByRole('button', { name: '确认设为免费' }));
+    await waitFor(() => expect(lastPriceUpsertBody()).toBeTruthy());
+    expect(lastPriceUpsertBody()).toMatchObject({
+      model: 'gpt-4o-mini',
+      input_price: 0,
+      output_price: 0,
+      price_type: 'free',
+      cache_price: null,
+      count_price: null,
+    });
+  });
+
+  it('设为免费弹窗取消：不提交任何请求', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
@@ -629,7 +721,34 @@ describe('ModelPricePage — 管理端行内改价', () => {
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByText('设为免费')).toBeTruthy());
     fireEvent.click(screen.getByText('设为免费'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
 
+    // 弹窗底部「取消」
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(lastPriceUpsertBody()).toBeUndefined();
+  });
+
+  it('编辑区切 free 后保存：输入框隐藏但仍强制 input=0（不吃残留 editInput）', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
+    await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
+
+    // 先改输入价为 3，再把计价方式切成 free（输入框消失）
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 Token）'), {
+      target: { value: '3' },
+    });
+    fireEvent.change(screen.getByLabelText('计价方式'), { target: { value: 'free' } });
+    await waitFor(() =>
+      expect(screen.queryByLabelText('输入价格（元 / 百万 Token）')).toBeNull(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(lastPriceUpsertBody()).toBeTruthy());
     expect(lastPriceUpsertBody()).toMatchObject({
       model: 'gpt-4o-mini',
@@ -637,7 +756,37 @@ describe('ModelPricePage — 管理端行内改价', () => {
       output_price: 0,
       price_type: 'free',
     });
-    expect(lastPriceUpsertBody()?.count_price).toBeUndefined();
+  });
+
+  it('保存中禁止切行：保存期间点其它行「编辑价格」不打开新编辑器', async () => {
+    setAdmin();
+    // 让保存请求挂起，观察保存中的交互
+    let resolvePost: (v: Response) => void = () => {};
+    const pending = new Promise<Response>((r) => {
+      resolvePost = r;
+    });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('/api/models/price')) return pending;
+      if (String(url).includes('/api/pricing/public')) {
+        return jsonResponse({ success: true, data: PRICING_DATA });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
+    await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    // 保存中：其它行的「编辑价格」按钮被禁用
+    await waitFor(() => {
+      const editBtns = screen.getAllByText('编辑价格');
+      // 至少有一个（非当前编辑行的）按钮 disabled
+      expect(editBtns.some((b) => (b.closest('button') as HTMLButtonElement).disabled)).toBe(true);
+    });
+    // 收尾：放行保存请求，避免悬挂
+    resolvePost(jsonResponse({ success: true, data: {} }));
+    await waitFor(() => expect(screen.getByText('价格已保存')).toBeTruthy());
   });
 
   it('保存成功后提示「价格已保存」并 invalidate 重新拉取公开定价', async () => {
@@ -730,20 +879,43 @@ describe('ModelPricePage — 展示偏好持久化', () => {
 });
 
 describe('ModelPricePage — 提示、详情与错误态', () => {
-  it('group_ratio 非空时显示基准价结算说明', async () => {
+  it('user_group_ratio=1：不显示倍率说明，只显示基准价（不双显）', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
-    expect(screen.getByText('表价为基准价；实际账单按您所在用户组倍率结算')).toBeTruthy();
+    expect(screen.queryByText(/下表已按本组倍率换算实付价/)).toBeNull();
+    // 倍率 1：价格就是基准价
+    expect(within(rowOf('gpt-4o-mini')).getByText('¥2.5')).toBeTruthy();
   });
 
-  it('group_ratio 为空时不显示基准价说明', async () => {
+  it('user_group_ratio=2：显示倍率说明，价格换算为实付价（基准×2）', async () => {
     setAdmin();
-    stubPricingApi({ ...PRICING_DATA, group_ratio: {} });
+    stubPricingApi({ ...PRICING_DATA, user_group_ratio: 2, user_group: 'vip' });
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
-    expect(screen.queryByText('表价为基准价；实际账单按您所在用户组倍率结算')).toBeNull();
+
+    expect(screen.getByText(/你所在用户组「vip」倍率 ×2/)).toBeTruthy();
+    const row = rowOf('gpt-4o-mini');
+    // 输入 2.5×2=5；输出 10×2=20；缓存 1.25×2=2.5；按次价 0.4×2=0.8
+    expect(within(row).getByText('¥5')).toBeTruthy();
+    expect(within(row).getByText('¥20')).toBeTruthy();
+    expect(within(row).getByText('¥2.5')).toBeTruthy();
+    expect(within(row).getByText('¥0.8')).toBeTruthy();
+    // 实付价小字标注
+    expect(within(row).getByText('实付价 · vip ×2')).toBeTruthy();
+  });
+
+  it('旧后端缺 user_group_ratio：降级 ratio=1，不报错、只显示基准价', async () => {
+    setAdmin();
+    const legacy = { ...PRICING_DATA } as Record<string, unknown>;
+    delete legacy.user_group_ratio;
+    delete legacy.user_group;
+    stubPricingApi(legacy);
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    expect(within(rowOf('gpt-4o-mini')).getByText('¥2.5')).toBeTruthy();
+    expect(screen.queryByText(/下表已按本组倍率换算实付价/)).toBeNull();
   });
 
   it('点击模型名展开详情行：上下文长度 / 能力标签', async () => {
@@ -762,7 +934,7 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     expect(screen.getByRole('button', { name: /gpt-4o-mini/ }).getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('接口失败：渲染错误提示条，不静默显示空表', async () => {
+  it('接口失败：渲染错误提示条 + 行内重试按钮，不静默显示空表', async () => {
     setAdmin();
     fetchMock.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/pricing/public')) {
@@ -772,6 +944,22 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     });
     renderPage();
     await waitFor(() => expect(screen.getByText('pricing unavailable')).toBeTruthy());
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
     expect(screen.queryByText('暂无可展示的模型')).toBeNull();
+  });
+
+  it('副标题跟随货币/单位：切 USD + 1K 后文案更新', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    expect(screen.getByText('单价 ¥/百万 Token；按次模型显示每次价')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('combobox', { name: '货币' }), { target: { value: 'USD' } });
+    fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
+    await waitFor(() =>
+      expect(screen.getByText('单价 $/千 Token；按次模型显示每次价')).toBeTruthy(),
+    );
   });
 });

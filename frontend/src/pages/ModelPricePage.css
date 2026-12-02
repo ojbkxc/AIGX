@@ -157,7 +157,9 @@
 /* ── 表格（对齐 .mm-table：12.5px / fixed / sticky 表头） ── */
 .mpg-table-wrap {
   overflow: auto;
-  max-height: calc(100vh - 300px);
+  /* 对齐模型管理：再扣掉底部常驻状态条（.statusline fixed 26px）的高度，
+     最后一行才能滚到状态条上方点得到。 */
+  max-height: calc(100vh - 250px - 26px);
   overflow-anchor: none;
   /* 底部常驻状态条 .statusline 是 fixed 26px：给滚动内容留出高度，最后一行不被压住 */
   padding-bottom: 34px;
@@ -236,6 +238,34 @@
 .mpg-price-cache {
   color: var(--text-muted);
   font-weight: 500;
+}
+
+/* 实付价说明小字（本组倍率 ≠1 时出现在三行价格下方） */
+.mpg-price-ratio {
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--accent-color, #2f6fed);
+  white-space: nowrap;
+}
+
+/* 错误态：一行文字 + 行内重试按钮 */
+.mpg-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mpg-error-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 设为免费确认弹窗正文 */
+.mpg-confirm-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-main);
 }
 
 /* 按次价：主数字略大，一列只有一个数字，便于扫读 */
