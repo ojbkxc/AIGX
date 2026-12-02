@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage } from 'lucide-react';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -35,6 +35,7 @@ import {
   buildGroupGreeting,
   deleteCharacterOnServer,
   filterCharacters,
+  filterFavorites,
   fromCharacterCard,
   loadCharacters,
   loadCharactersFromServer,
@@ -43,7 +44,10 @@ import {
   pushCharacterToServer,
   saveCharacters,
   saveSessionBinding,
+  setDefaultOnServer,
   toCharacterCardV2,
+  toggleFavorite,
+  duplicateCharacter,
   type CharacterBook,
   type DreamCharacter,
   type LoreEntry,
@@ -73,6 +77,10 @@ export default function Dreamland(): JSX.Element {
   const [characters, setCharacters] = useState<DreamCharacter[]>([]);
   const [query, setQuery] = useState('');
   const [activeTag, setActiveTag] = useState('');
+  /** 只看收藏（A6）。 */
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  /** 服务端默认角色 id（A6 消费 default_id）：置顶 + 默认徽标 + 设为默认。 */
+  const [defaultId, setDefaultId] = useState('');
   const [editing, setEditing] = useState<DreamCharacter | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [modalOpen, setModalOpen] = useState(false);
@@ -102,9 +110,10 @@ export default function Dreamland(): JSX.Element {
     }
     // 服务端权威对齐：端点可用则覆盖缓存；不可用（404/失败）保留本机缓存，不炸页
     let cancelled = false;
-    void loadCharactersFromServer(api).then(({ available, items }) => {
+    void loadCharactersFromServer(api).then(({ available, items, defaultId: serverDefaultId }) => {
       if (cancelled || !available) return;
       setCharacters(items);
+      if (serverDefaultId) setDefaultId(serverDefaultId);
     });
     return () => { cancelled = true; };
   }, []);
@@ -158,7 +167,33 @@ export default function Dreamland(): JSX.Element {
   };
 
   const tags = useMemo(() => collectTags(characters), [characters]);
-  const visible = useMemo(() => filterCharacters(characters, query, activeTag), [characters, query, activeTag]);
+  const visible = useMemo(() => {
+    let list = filterCharacters(characters, query, activeTag);
+    if (onlyFavorites) list = filterFavorites(list);
+    // 默认角色置顶（其余保持原序）
+    if (defaultId) {
+      list = [...list].sort((a, b) => (b.id === defaultId ? 1 : 0) - (a.id === defaultId ? 1 : 0));
+    }
+    return list;
+  }, [characters, query, activeTag, onlyFavorites, defaultId]);
+
+  /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
+  const onToggleFavorite = (c: DreamCharacter): void => {
+    persist(toggleFavorite(characters, c.id));
+  };
+
+  const duplicate = (c: DreamCharacter): void => {
+    const copy = duplicateCharacter(c);
+    persist([copy, ...characters]);
+    void pushCharacterToServer(api, copy);
+    addToast(t('已复制角色'));
+  };
+
+  const setDefault = (c: DreamCharacter): void => {
+    setDefaultId(c.id);
+    void setDefaultOnServer(api, c.id);
+    addToast(t('已设为默认角色'));
+  };
 
   /* ── 新建 / 编辑 ── */
   const openCreate = (): void => {
@@ -581,6 +616,15 @@ export default function Dreamland(): JSX.Element {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className={`dreamland-fav-toggle${onlyFavorites ? ' is-active' : ''}`}
+          onClick={() => setOnlyFavorites((v) => !v)}
+          aria-pressed={onlyFavorites}
+          title={t('只看收藏')}
+        >
+          <Star size={14} fill={onlyFavorites ? 'currentColor' : 'none'} /> {t('只看收藏')}
+        </button>
       </div>
 
       {/* 组队多选条：勾了人出现；≥2 才能开聊 */}
@@ -655,9 +699,22 @@ export default function Dreamland(): JSX.Element {
                   )}
                 </div>
                 <div className="dreamland-card-title">
-                  <h3>{c.name}</h3>
+                  <h3>
+                    {c.name}
+                    {c.id === defaultId && <span className="dreamland-default-badge">{t('默认')}</span>}
+                  </h3>
                   {c.tagline && <p>{c.tagline}</p>}
                 </div>
+                <button
+                  type="button"
+                  className={`dreamland-star${c.favorite ? ' is-on' : ''}`}
+                  onClick={() => onToggleFavorite(c)}
+                  title={c.favorite ? t('取消收藏') : t('收藏')}
+                  aria-label={c.favorite ? t('取消收藏') : t('收藏')}
+                  aria-pressed={c.favorite}
+                >
+                  <Star size={16} fill={c.favorite ? 'currentColor' : 'none'} />
+                </button>
               </header>
 
               {c.description && <p className="dreamland-card-desc">{c.description}</p>}
@@ -691,6 +748,14 @@ export default function Dreamland(): JSX.Element {
                 <Button variant="outline" onClick={() => void exportCard(c, 'png')} title={t('导出 PNG 角色卡')}>
                   <FileImage size={16} />
                 </Button>
+                <Button variant="outline" onClick={() => duplicate(c)} title={t('复制角色')}>
+                  <Copy size={16} />
+                </Button>
+                {c.id !== defaultId && (
+                  <Button variant="outline" onClick={() => setDefault(c)} title={t('设为默认角色')}>
+                    <Pin size={16} />
+                  </Button>
+                )}
                 <Button variant="outline" onClick={() => remove(c)} title={t('删除')}>
                   <Trash2 size={16} />
                 </Button>

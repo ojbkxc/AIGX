@@ -12,7 +12,9 @@ import {
   collectTags,
   composeGroupSystemPrompt,
   composeSystemPrompt,
+  duplicateCharacter,
   filterCharacters,
+  filterFavorites,
   fromCharacterCard,
   injectDepthPrompts,
   loadCharacters,
@@ -35,6 +37,7 @@ import {
   saveSessionBinding,
   selectLoreEntries,
   toCharacterCardV2,
+  toggleFavorite,
   type DreamCharacter,
   type LoreEntry,
   type SessionCharacterBinding,
@@ -1170,5 +1173,55 @@ describe('A5 · nickname', () => {
 
   it('fromCharacterCard: v3 nickname 读取', () => {
     expect(fromCharacterCard({ spec_version: '3.0', data: { name: '丙', nickname: '小丙' } })?.nickname).toBe('小丙');
+  });
+});
+
+/* ─── A6：收藏 / 复制 / 只看收藏 ─────────────────────────── */
+
+describe('A6 · duplicateCharacter', () => {
+  it('新 id、名字加「副本」、其余字段一致、时间戳刷新', () => {
+    const origin = card({
+      id: 'orig',
+      name: '温言',
+      description: '主播',
+      tags: ['陪伴'],
+      createdAt: 100,
+      updatedAt: 100,
+    });
+    const copy = duplicateCharacter(origin);
+    expect(copy.id).not.toBe('orig');
+    expect(copy.name).toBe('温言（副本）');
+    expect(copy.description).toBe('主播');
+    expect(copy.tags).toEqual(['陪伴']);
+    expect(copy.createdAt).toBeGreaterThan(100);
+    expect(copy.updatedAt).toBeGreaterThan(100);
+  });
+
+  it('深拷贝：副本的 characterBook 不共享原卡引用', () => {
+    const origin = card({
+      id: 'orig',
+      name: '温言',
+      characterBook: normalizeCharacterBook({ entries: [{ keys: ['雨'], content: 'x' }] }),
+    });
+    const copy = duplicateCharacter(origin);
+    copy.characterBook!.entries[0].content = '改了';
+    expect(origin.characterBook!.entries[0].content).toBe('x');
+  });
+});
+
+describe('A6 · toggleFavorite / filterFavorites', () => {
+  it('切换布尔并返回新数组（不改原数组）', () => {
+    const items = [card({ id: 'a', name: '甲' }), card({ id: 'b', name: '乙' })];
+    const next = toggleFavorite(items, 'a');
+    expect(next).not.toBe(items);
+    expect(next.find((c) => c.id === 'a')?.favorite).toBe(true);
+    expect(items.find((c) => c.id === 'a')?.favorite).toBe(false); // 原数组不变
+    // 再切一次翻回来
+    expect(toggleFavorite(next, 'a').find((c) => c.id === 'a')?.favorite).toBe(false);
+  });
+
+  it('只看收藏筛选：只保留 favorite=true', () => {
+    const items = [card({ id: 'a', name: '甲', favorite: true }), card({ id: 'b', name: '乙' })];
+    expect(filterFavorites(items).map((c) => c.id)).toEqual(['a']);
   });
 });

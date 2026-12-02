@@ -1277,3 +1277,41 @@ export function collectTags(items: DreamCharacter[]): string[] {
   }
   return out;
 }
+
+/* ─── 卡片管理（A6）：收藏 / 复制 / 只看收藏 ─────────────────── */
+
+/**
+ * 复制一张卡：新 id、名字加「（副本）」、时间戳刷新，其余字段深拷贝（结构不变）。
+ * 深拷贝避免副本与原卡共享 characterBook/数组引用。
+ */
+export function duplicateCharacter(c: DreamCharacter): DreamCharacter {
+  const now = Date.now();
+  const copy: DreamCharacter = JSON.parse(JSON.stringify(c)) as DreamCharacter;
+  return {
+    ...copy,
+    id: newIdLike(),
+    name: `${c.name}（副本）`,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** 本地新 id（与页面 newId 同风格；lib 零依赖，避免反向 import）。 */
+function newIdLike(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {
+    /* 非安全上下文兜底 */
+  }
+  return `card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 翻转某张卡的 favorite，返回新数组（不改原数组）。 */
+export function toggleFavorite(items: DreamCharacter[], id: string): DreamCharacter[] {
+  return items.map((c) => (c.id === id ? { ...c, favorite: !c.favorite } : c));
+}
+
+/** 只看收藏：favorite=true 的卡。 */
+export function filterFavorites(items: DreamCharacter[]): DreamCharacter[] {
+  return items.filter((c) => c.favorite);
+}
