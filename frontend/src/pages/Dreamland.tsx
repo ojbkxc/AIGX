@@ -820,6 +820,72 @@ export default function Dreamland(): JSX.Element {
               </Button>
             </div>
           </div>
+          {/* 群聊专用开场白（v3 group_only_greetings）：群聊开局优先取首条 */}
+          <div className="dreamland-field">
+            <span>{t('群聊专用开场白')}</span>
+            <div className="dreamland-alt-list">
+              {form.groupOnlyGreetings.map((greeting, index) => (
+                <div className="dreamland-alt-item" key={index}>
+                  <Textarea
+                    value={greeting}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        groupOnlyGreetings: form.groupOnlyGreetings.map((g, i) => (i === index ? e.target.value : g)),
+                      })
+                    }
+                    rows={2}
+                    placeholder={t('只在群聊里使用的开场白，群聊开局时优先取第一条')}
+                    aria-label={t('群聊专用开场白')}
+                  />
+                  <button
+                    type="button"
+                    className="dreamland-lore-remove"
+                    onClick={() =>
+                      setForm({ ...form, groupOnlyGreetings: form.groupOnlyGreetings.filter((_, i) => i !== index) })
+                    }
+                    title={t('删除开场白')}
+                    aria-label={t('删除开场白')}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => setForm({ ...form, groupOnlyGreetings: [...form.groupOnlyGreetings, ''] })}
+              >
+                <Plus size={16} /> {t('添加群聊开场白')}
+              </Button>
+            </div>
+          </div>
+          <div className="dreamland-form-row">
+            <label className="dreamland-field dreamland-field-sm">
+              <span>{t('昵称（可选）')}</span>
+              <Input
+                value={form.nickname ?? ''}
+                onChange={(e) => setForm({ ...form, nickname: e.target.value || undefined })}
+                placeholder={t('群聊里用这个称呼代替角色名')}
+              />
+            </label>
+            <label className="dreamland-field dreamland-field-sm">
+              <span>{t('发言倾向')}</span>
+              <div className="dreamland-slider-row">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={form.talkativeness}
+                  onChange={(e) => setForm({ ...form, talkativeness: Number(e.target.value) })}
+                  className="dreamland-slider"
+                  aria-label={t('发言倾向')}
+                />
+                <span className="dreamland-slider-value">{form.talkativeness.toFixed(2)}</span>
+              </div>
+            </label>
+          </div>
           <label className="dreamland-field">
             <span>{t('示例对话')}</span>
             <Textarea

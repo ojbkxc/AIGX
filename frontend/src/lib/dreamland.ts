@@ -810,10 +810,12 @@ export interface PersonaLike {
 /**
  * 宏替换：`{{user}}` → userName（空→「你」），`{{char}}` → charName。
  * 只做这两个 ST 最常见的宏，其余原样保留。大小写不敏感（ST 卡常见大小写混写）。
+ *
+ * A5：`{{char}}` 优先用 nickname（若提供），否则用名字——对齐 v3 nickname 语义。
  */
-export function applyMacros(text: string, names: MacroNames): string {
+export function applyMacros(text: string, names: MacroNames & { nickname?: string }): string {
   const user = names.user.trim() || '你';
-  const char = names.char.trim();
+  const char = (names.nickname?.trim() || names.char).trim();
   return text
     .replace(/\{\{user\}\}/gi, user)
     .replace(/\{\{char\}\}/gi, char);
@@ -966,8 +968,11 @@ export function composeGroupSystemPrompt(
       persona: opts?.persona,
     });
     const name = c.name.trim() || '角色';
+    // A5：发言倾向提示（prompt 提示，不做前端随机选角）。0..1，越高越主动。
+    const hint = `发言倾向：${(Math.round(c.talkativeness * 100) / 100).toFixed(2)}（越高越主动）`;
+    const inner = body ? `${body}\n\n${hint}` : hint;
     // composeSystemPrompt 里已有收口句；群聊用角色名标题包住整段设定
-    blocks.push(body ? `【角色：${name}】\n${body}` : `【角色：${name}】`);
+    blocks.push(`【角色：${name}】\n${inner}`);
   }
   if (!blocks.length) return '';
   blocks.push(
@@ -976,12 +981,14 @@ export function composeGroupSystemPrompt(
   return blocks.join('\n\n');
 }
 
-/** 群聊开场白：每个角色一段，带【name】前缀。 */
+/** 群聊开场白：每个角色一段，带【name】前缀。A5：优先 group_only_greetings 首条。 */
 export function buildGroupGreeting(characters: DreamCharacter[]): string {
   return characters
     .map((c) => {
       const name = c.name.trim() || '角色';
-      return `【${name}】${buildGreeting(c)}`;
+      const groupOnly = c.groupOnlyGreetings.map((g) => g.trim()).find(Boolean);
+      const greeting = groupOnly || buildGreeting(c);
+      return `【${name}】${greeting}`;
     })
     .join('\n\n');
 }

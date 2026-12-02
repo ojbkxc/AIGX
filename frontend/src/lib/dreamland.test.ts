@@ -1115,3 +1115,60 @@ describe('A2 · composeSystemPrompt 宏/人设（R2 字节一致钉）', () => {
     expect(composeSystemPrompt(base, { persona: { name: '小明', description: '  ' } })).toBe(composeSystemPrompt(base));
   });
 });
+
+/* ─── A5：群聊 v3 字段（group_only_greetings / talkativeness / nickname）── */
+
+describe('A5 · group_only_greetings', () => {
+  it('buildGroupGreeting: 有 groupOnlyGreetings 用其首条，无则回退 firstMessage', () => {
+    const a = card({ id: 'a', name: '温言', firstMessage: '主开场', groupOnlyGreetings: ['群聊专属', '第二条'] });
+    const b = card({ id: 'b', name: '沈砚', firstMessage: '穿好' });
+    const text = buildGroupGreeting([a, b]);
+    expect(text).toContain('【温言】群聊专属');
+    expect(text).not.toContain('主开场');
+    expect(text).toContain('【沈砚】穿好');
+  });
+
+  it('空 groupOnlyGreetings 回退 firstMessage', () => {
+    const a = card({ id: 'a', name: '温言', firstMessage: '主开场', groupOnlyGreetings: [] });
+    expect(buildGroupGreeting([a])).toBe('【温言】主开场');
+  });
+
+  it('toCharacterCardV2 group_only_greetings 往返', () => {
+    const out = toCharacterCardV2(card({ name: '甲', groupOnlyGreetings: ['g1', 'g2'] }));
+    expect(out.data?.group_only_greetings).toEqual(['g1', 'g2']);
+    const back = fromCharacterCard(JSON.parse(JSON.stringify(out)));
+    expect(back?.groupOnlyGreetings).toEqual(['g1', 'g2']);
+  });
+});
+
+describe('A5 · talkativeness', () => {
+  it('composeGroupSystemPrompt 每角色段含发言倾向数值', () => {
+    const a = card({ id: 'a', name: '温言', description: '主播', talkativeness: 0.8 });
+    const b = card({ id: 'b', name: '沈砚', description: '搭档', talkativeness: 0.2 });
+    const text = composeGroupSystemPrompt([a, b]);
+    expect(text).toContain('发言倾向：0.80');
+    expect(text).toContain('发言倾向：0.20');
+    // 温言的倾向在其段内、沈砚段之前
+    expect(text.indexOf('发言倾向：0.80')).toBeLessThan(text.indexOf('【角色：沈砚】'));
+  });
+
+  it('normalizeCharacter: talkativeness clamp 到 0..1；缺失默认 0.5', () => {
+    expect(normalizeCharacter({ id: 'x', talkativeness: 5 }).talkativeness).toBe(1);
+    expect(normalizeCharacter({ id: 'x', talkativeness: -1 }).talkativeness).toBe(0);
+    expect(normalizeCharacter({ id: 'x' }).talkativeness).toBe(0.5);
+  });
+});
+
+describe('A5 · nickname', () => {
+  it('applyMacros: nickname 存在时 {{char}}→nickname', () => {
+    expect(applyMacros('我是 {{char}}', { user: '你', char: '温言', nickname: '小温' })).toBe('我是 小温');
+  });
+
+  it('applyMacros: 无 nickname 时 {{char}}→名字', () => {
+    expect(applyMacros('我是 {{char}}', { user: '你', char: '温言' })).toBe('我是 温言');
+  });
+
+  it('fromCharacterCard: v3 nickname 读取', () => {
+    expect(fromCharacterCard({ spec_version: '3.0', data: { name: '丙', nickname: '小丙' } })?.nickname).toBe('小丙');
+  });
+});

@@ -759,7 +759,7 @@ export default function Chat(): JSX.Element {
       .map((m) => (typeof m.content === 'string' ? m.content : ''));
     // A3：当前人设 → {{user}} 用其名（无则「你」），description 注入【用户人设】段
     const activePersona = getActivePersona();
-    const macros = { user: activePersona?.name || '你', char: cards[0]?.name ?? '' };
+    const macros = { user: activePersona?.name || '你', char: cards[0]?.name ?? '', nickname: cards[0]?.nickname };
     const persona = activePersona ? { name: activePersona.name, description: activePersona.description } : undefined;
     let history = wireHistory.slice(0, -1);
     let systemPrompt: string;
