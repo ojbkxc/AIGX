@@ -7517,5 +7517,19 @@
   "Playground 图片": "Playground images",
   "Playground TTS": "Playground TTS",
   "Playground 转写": "Playground transcriptions",
-  "加载失败，请稍后重试": "Failed to load. Please try again later."
+  "加载失败，请稍后重试": "Failed to load. Please try again later.",
+  "清空当前对话？": "Clear the current conversation?",
+  "清空后当前对话内容将从界面移除（服务端会话仍保留作审计）。确定继续吗？": "The current conversation will be removed from the UI (the server-side session is kept for audit). Continue?",
+  "运维指令输入框": "Ops instruction input",
+  "复制失败：当前浏览器不支持剪贴板": "Copy failed: the clipboard is not supported in this browser",
+  "复制失败，请手动选中复制": "Copy failed. Please select the text and copy manually.",
+  "加载角色中…": "Loading characters…",
+  "仍要关闭": "Close anyway",
+  "复制并关闭": "Copy and close",
+  "新密钥尚未复制，关闭后将无法再次查看，确定关闭？": "The new key has not been copied yet. Once closed, it can never be viewed again. Close anyway?",
+  "旧密钥已立即失效，关闭后这把密钥将彻底无法取回。": "The old key has been invalidated immediately. Once closed, this key can never be retrieved again.",
+  "解绑第三方账号？": "Unlink this third-party account?",
+  "解绑后你将无法使用 {{provider}} 登录本账号。确定继续吗？": "After unlinking, you will no longer be able to sign in to this account with {{provider}}. Continue?",
+  "停用两步验证？": "Disable two-factor authentication?",
+  "停用后登录将不再要求二次验证码，账号安全性会降低。确定继续吗？": "After disabling, sign-in will no longer require a verification code and your account security will be reduced. Continue?"
 }
