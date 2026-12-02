@@ -4,11 +4,10 @@ import { useNavigate } from 'react-router-dom';
 import { Search, Plus, Copy, Trash2, Pencil, Upload, Download, BookOpen, Globe, Languages } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Input, Textarea, Badge, EmptyState } from '../components/ui';
+import { Button, Card, Input, Textarea, Badge, EmptyState, FormDialog, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { api, translatePrompts } from '../api';
 import { newId } from '../lib/ids';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import type { PromptSource } from '../types';
 import './Prompts.css';
 
@@ -101,9 +100,7 @@ export default function Prompts(): JSX.Element {
   // 批量翻译进度（已处理英文条数 / 总数），用于按钮上的进度提示。
   const [translateProgress, setTranslateProgress] = useState<{ done: number; total: number } | null>(null);
 
-  // Esc 关闭编辑/公开源弹窗（键盘可达性）
-  useDialogBehavior({ open: showModal, onClose: () => setShowModal(false) });
-  useDialogBehavior({ open: sourceModal, onClose: () => setSourceModal(false) });
+  // Esc / 焦点圈定 / 滚动锁由 FormDialog / Modal 原语接管（迁移自手写 overlay）。
 
   useEffect(() => {
     savePrompts(prompts);
@@ -628,60 +625,53 @@ export default function Prompts(): JSX.Element {
         )}
       </Card>
 
-      {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editingId ? t('编辑提示词') : t('新建提示词')} onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{editingId ? t('编辑提示词') : t('新建提示词')}</h3>
-              <button className="modal-close" onClick={() => setShowModal(false)} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
-              {formError && <div className="error-message">{formError}</div>}
-              <div className="form-group">
-                <label>{t('名称')} *</label>
-                <Input
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder={t('例如：代码审查助手')}
-                  autoFocus
-                />
-              </div>
-              <div className="form-group">
-                <label>{t('内容')} *</label>
-                <Textarea
-                  value={form.content}
-                  onChange={(e) => setForm({ ...form, content: e.target.value })}
-                  placeholder={t('提示词正文，支持多行')}
-                  rows={8}
-                />
-              </div>
-              <div className="form-group">
-                <label>{t('标签（逗号分隔）')}</label>
-                <Input
-                  value={form.tags}
-                  onChange={(e) => setForm({ ...form, tags: e.target.value })}
-                  placeholder={t('例如：编码, 审查, 常用')}
-                />
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setShowModal(false)}>{t('取消')}</button>
-              <button className="btn btn-primary" onClick={handleSave}>{t('保存')}</button>
-            </div>
-          </div>
+      <FormDialog
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        title={editingId ? t('编辑提示词') : t('新建提示词')}
+        onSubmit={handleSave}
+        error={formError}
+        submitLabel={t('保存')}
+        closeOnOverlayClick
+      >
+        <div className="form-group">
+          <label>{t('名称')} *</label>
+          <Input
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder={t('例如：代码审查助手')}
+            autoFocus
+          />
         </div>
-      )}
+        <div className="form-group">
+          <label>{t('内容')} *</label>
+          <Textarea
+            value={form.content}
+            onChange={(e) => setForm({ ...form, content: e.target.value })}
+            placeholder={t('提示词正文，支持多行')}
+            rows={8}
+          />
+        </div>
+        <div className="form-group">
+          <label>{t('标签（逗号分隔）')}</label>
+          <Input
+            value={form.tags}
+            onChange={(e) => setForm({ ...form, tags: e.target.value })}
+            placeholder={t('例如：编码, 审查, 常用')}
+          />
+        </div>
+      </FormDialog>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
-      {sourceModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('拉取公开提示词源')} onClick={() => setSourceModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('拉取公开提示词源')}</h3>
-              <button className="modal-close" onClick={() => setSourceModal(false)} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={sourceModal}
+        onClose={() => setSourceModal(false)}
+        title={t('拉取公开提示词源')}
+        size="lg"
+        closeOnOverlayClick
+        footer={<Button variant="outline" onClick={() => setSourceModal(false)}>{t('关闭')}</Button>}
+      >
               <p className="prompts-source-hint">{t('选择一个公开源，拉取后按名称去重合并到本地提示词库（同名跳过）。')}</p>
               <div className="prompts-translate-row">
                 <div className="prompts-translate-item">
@@ -759,13 +749,7 @@ export default function Prompts(): JSX.Element {
                   ))}
                 </div>
               )}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setSourceModal(false)}>{t('关闭')}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

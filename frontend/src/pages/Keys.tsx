@@ -36,7 +36,6 @@ import DocsApiBrowser from '../components/docs-api-browser';
 import ModelPricingPage from '../components/ModelPricingPage';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { copyText } from '../lib/clipboard';
 import './Keys.css';
 
@@ -549,12 +548,11 @@ function KeysPanel(): JSX.Element {
     setGeneratedKey(null);
   };
 
-  // Esc 关闭编辑弹窗（键盘可达性）。保存中与遮罩口径一致，不响应 Esc。
-  // 轮换密钥弹窗由 Modal 自带 Esc（且未复制前需二次确认，见 RotatedKeyDialog）。
-  useDialogBehavior({ open: showModal, onClose: closeModal, disabled: saving });
+  // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
+  // 轮换密钥弹窗另有 RotatedKeyDialog（未复制前需二次确认）。
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSave = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (!form.name.trim()) {
       addToast(t('密钥名称为必填项'), 'error');
       return;
@@ -1412,17 +1410,23 @@ function KeysPanel(): JSX.Element {
         />
       )}
 
-      {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="keys-edit-title">
-          <form
-            className="modal"
-            onSubmit={handleSave}
-          >
-            <div className="modal-header">
-              <h3 id="keys-edit-title">{editing ? t('编辑令牌') : t('创建 API 令牌')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={showModal}
+        onClose={() => { if (!saving) closeModal(); }}
+        closeOnOverlayClick={false}
+        size="lg"
+        title={editing ? t('编辑令牌') : t('创建 API 令牌')}
+        footer={generatedKey && !editing ? (
+          <Button onClick={closeModal}>{t('完成')}</Button>
+        ) : (
+          <>
+            <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
+            <Button onClick={() => { void handleSave(); }} disabled={saving}>
+              {saving ? t('保存中...') : (editing ? t('保存') : t('创建'))}
+            </Button>
+          </>
+        )}
+      >
               {generatedKey && !editing ? (
                 <div>
                   <div className="success-message">{t('令牌创建成功！')}</div>
@@ -1544,22 +1548,7 @@ function KeysPanel(): JSX.Element {
                   </Select>
                 </>
               )}
-            </div>
-            <div className="modal-footer">
-              {generatedKey && !editing ? (
-                <Button onClick={closeModal}>{t('完成')}</Button>
-              ) : (
-                <>
-                  <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
-                  <Button type="submit" disabled={saving}>
-                    {saving ? t('保存中...') : (editing ? t('保存') : t('创建'))}
-                  </Button>
-                </>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

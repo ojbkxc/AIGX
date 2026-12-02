@@ -1,14 +1,13 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Check, Pencil, Plus, Trash2, Gift } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable } from '../components/ui';
+import { Button, Card, Input, EmptyState, Select, SkeletonTable, FormDialog, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Plans.css';
 
 interface PlanItem {
@@ -185,11 +184,9 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
   };
 
   // Esc 关闭编辑/发 key 弹窗（键盘可达性）
-  useDialogBehavior({ open: showModal, onClose: closeModal });
-  useDialogBehavior({ open: issuedKey !== null, onClose: () => setIssuedKey(null) });
+  // Esc 关闭发 key 弹窗（编辑弹窗由 FormDialog 接管）。
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSave = async (): Promise<void> => {
     if (!form.name.trim()) {
       addToast(t('套餐名称为必填项'), 'error');
       return;
@@ -473,14 +470,16 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       </Card>
 
       {/* 套餐编辑弹窗 */}
-      {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editing ? t('编辑套餐') : t('创建套餐')}>
-          <form className="modal" onSubmit={handleSave}>
-            <div className="modal-header">
-              <h3>{editing ? t('编辑套餐') : t('创建套餐')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
+      <FormDialog
+        open={showModal}
+        onClose={closeModal}
+        title={editing ? t('编辑套餐') : t('创建套餐')}
+        editing={editing}
+        onSubmit={handleSave}
+        saving={saving}
+        error={error}
+        submitLabel={editing ? t('保存') : t('创建')}
+      >
               <Select
                 label={t('套餐类型')}
                 value={form.plan_type}
@@ -672,43 +671,30 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                 <option value="on">{t('上架')}</option>
                 <option value="off">{t('停售')}</option>
               </Select>
-            </div>
-            <div className="modal-footer">
-              <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
-              <Button type="submit" disabled={saving}>
-                {saving ? t('保存中...') : (editing ? t('保存') : t('创建'))}
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      </FormDialog>
 
       {/* 发 key 成功：一次性明文展示（对齐 Keys 页创建成功契约） */}
       {issuedKey && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('密钥已生成')} onClick={() => setIssuedKey(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('密钥已生成')} — {issuedKey.planName}</h3>
-              <button type="button" className="modal-close" onClick={() => setIssuedKey(null)} aria-label={t('关闭')}>&times;</button>
+        <Modal
+          open
+          onClose={() => setIssuedKey(null)}
+          closeOnOverlayClick
+          size="sm"
+          title={`${t('密钥已生成')} — ${issuedKey.planName}`}
+          footer={<Button onClick={() => setIssuedKey(null)}>{t('完成')}</Button>}
+        >
+          <div className="success-message">{t('套餐密钥发放成功！')}</div>
+          <div className="form-group">
+            <label>{t('API 密钥')}</label>
+            <div className="generated-key-box">
+              <code className="generated-key">{issuedKey.key}</code>
             </div>
-            <div className="modal-body">
-              <div className="success-message">{t('套餐密钥发放成功！')}</div>
-              <div className="form-group">
-                <label>{t('API 密钥')}</label>
-                <div className="generated-key-box">
-                  <code className="generated-key">{issuedKey.key}</code>
-                </div>
-                <p className="key-warning">{t('请立即复制交付买家，关闭后可在 API 密钥页通过「查看」取回。')}</p>
-              </div>
-              <Button onClick={() => copyToClipboard(issuedKey.key)} style={{ width: '100%' }}>
-                {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t('已复制') : t('复制到剪贴板')}
-              </Button>
-            </div>
-            <div className="modal-footer">
-              <Button onClick={() => setIssuedKey(null)}>{t('完成')}</Button>
-            </div>
+            <p className="key-warning">{t('请立即复制交付买家，关闭后可在 API 密钥页通过「查看」取回。')}</p>
           </div>
-        </div>
+          <Button onClick={() => copyToClipboard(issuedKey.key)} style={{ width: '100%' }}>
+            {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t('已复制') : t('复制到剪贴板')}
+          </Button>
+        </Modal>
       )}
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />

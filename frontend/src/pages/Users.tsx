@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3 } from 'lucide-react';
 import { api } from '../api';
@@ -18,9 +18,8 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import { Tooltip } from '../components/ui';
-import { Button, Card, Input, ListPage, Select, SkeletonTable } from '../components/ui';
+import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
 import { fmtQuota } from '../lib/utils';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import './Users.css';
 
 interface UserItem {
@@ -239,13 +238,11 @@ export default function Users(): JSX.Element {
     setEditing(null);
   };
 
-  // Esc 关闭新建/编辑用户弹窗（键盘可达性）
-  useDialogBehavior({ open: showModal, onClose: closeModal });
+  // Esc / 焦点圈定 / 滚动锁由 FormDialog 原语接管（迁移自手写 overlay）。
 
   const isValidEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSave = async (): Promise<void> => {
     if (!form.email.trim()) {
       addToast(t('邮箱为必填项'), 'error');
       return;
@@ -607,84 +604,78 @@ export default function Users(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <form className="modal" onSubmit={handleSave}>
-            <div className="modal-header">
-              <h3>{editing ? t('编辑用户') : t('新建用户')}</h3>
-              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
-              <Input
-                label={`${t('邮箱')} *`}
-                placeholder="user@example.com"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                autoFocus
-              />
-              <Input
-                label={t('昵称')}
-                hint={t('(可选)')}
-                placeholder={t('显示名称')}
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-              />
-              <Input
-                label={editing ? `${t('密码')} (${t('留空则不修改')})` : `${t('密码')} *`}
-                type="password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-              />
-              <Select
-                label={t('角色')}
-                value={form.role}
-                onChange={(e) => setForm({ ...form, role: e.target.value })}
-              >
-                <option value="user">{t('普通用户')}</option>
-                <option value="admin">{t('管理员')}</option>
-              </Select>
-              <Select
-                label={t('分组')}
-                value={form.group}
-                onChange={(e) => setForm({ ...form, group: e.target.value })}
-              >
-                <option value="default">default</option>
-                {groups.filter((g) => g.name && g.name !== 'default').map((g) => (
-                  <option key={g.name} value={g.name}>{g.name}</option>
-                ))}
-              </Select>
-              <Input
-                label={t('配额')}
-                type="number"
-                value={form.quota}
-                onChange={(e) => setForm({ ...form, quota: e.target.value })}
-                hint={t('单位：额度')}
-              />
-              <Input
-                label={t('用户备注')}
-                hint={t('(可选)')}
-                placeholder={t('备注')}
-                value={form.remark}
-                onChange={(e) => setForm({ ...form, remark: e.target.value })}
-              />
-              {editing && (
-                <Select
-                  label={t('状态')}
-                  value={form.status}
-                  onChange={(e) => setForm({ ...form, status: e.target.value })}
-                >
-                  <option value="active">{t('启用')}</option>
-                  <option value="disabled">{t('禁用')}</option>
-                </Select>
-              )}
-            </div>
-            <div className="modal-footer">
-              <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
-              <Button type="submit" disabled={saving}>
-                {saving ? t('保存中...') : t('保存')}
-              </Button>
-            </div>
-          </form>
-        </div>
+        <FormDialog
+          open={showModal}
+          onClose={closeModal}
+          title={editing ? t('编辑用户') : t('新建用户')}
+          editing={editing}
+          onSubmit={handleSave}
+          saving={saving}
+          submitLabel={t('保存')}
+        >
+          <Input
+            label={`${t('邮箱')} *`}
+            placeholder="user@example.com"
+            value={form.email}
+            onChange={(e) => setForm({ ...form, email: e.target.value })}
+            autoFocus
+          />
+          <Input
+            label={t('昵称')}
+            hint={t('(可选)')}
+            placeholder={t('显示名称')}
+            value={form.username}
+            onChange={(e) => setForm({ ...form, username: e.target.value })}
+          />
+          <Input
+            label={editing ? `${t('密码')} (${t('留空则不修改')})` : `${t('密码')} *`}
+            type="password"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+          />
+          <Select
+            label={t('角色')}
+            value={form.role}
+            onChange={(e) => setForm({ ...form, role: e.target.value })}
+          >
+            <option value="user">{t('普通用户')}</option>
+            <option value="admin">{t('管理员')}</option>
+          </Select>
+          <Select
+            label={t('分组')}
+            value={form.group}
+            onChange={(e) => setForm({ ...form, group: e.target.value })}
+          >
+            <option value="default">default</option>
+            {groups.filter((g) => g.name && g.name !== 'default').map((g) => (
+              <option key={g.name} value={g.name}>{g.name}</option>
+            ))}
+          </Select>
+          <Input
+            label={t('配额')}
+            type="number"
+            value={form.quota}
+            onChange={(e) => setForm({ ...form, quota: e.target.value })}
+            hint={t('单位：额度')}
+          />
+          <Input
+            label={t('用户备注')}
+            hint={t('(可选)')}
+            placeholder={t('备注')}
+            value={form.remark}
+            onChange={(e) => setForm({ ...form, remark: e.target.value })}
+          />
+          {editing && (
+            <Select
+              label={t('状态')}
+              value={form.status}
+              onChange={(e) => setForm({ ...form, status: e.target.value })}
+            >
+              <option value="active">{t('启用')}</option>
+              <option value="disabled">{t('禁用')}</option>
+            </Select>
+          )}
+        </FormDialog>
       )}
     </div>
   );
