@@ -1107,15 +1107,49 @@ describe('A2 · composeSystemPrompt 宏/人设（R2 字节一致钉）', () => {
     expect(composeSystemPrompt(base, { loreEntries: [] })).toBe(expected);
   });
 
-  it('传 persona 时在「场景」段后追加【用户人设】段', () => {
+  it('传旧 persona（仅 description）时输出与旧基线逐字节一致（兼容钉）', () => {
     const c = card({ name: '温言', scenario: '深夜直播间' });
     const text = composeSystemPrompt(c, { persona: { name: '小明', description: '一名夜班程序员' } });
     expect(text).toContain('【用户人设】\n一名夜班程序员');
     expect(text.indexOf('【场景】')).toBeLessThan(text.indexOf('【用户人设】'));
   });
 
-  it('persona description 为空时不追加段', () => {
-    expect(composeSystemPrompt(base, { persona: { name: '小明', description: '  ' } })).toBe(composeSystemPrompt(base));
+  it('传四段 persona 时输出含各段标题（身份/性格/外貌/关系）', () => {
+    const c = card({ name: '温言', scenario: '深夜直播间' });
+    const text = composeSystemPrompt(c, {
+      persona: {
+        name: '林夏',
+        identity: '插画师',
+        personality: '温柔爱笑',
+        appearance: '长卷发',
+        relationship: '邻居',
+      },
+    });
+    expect(text).toContain(
+      '【用户人设】\n身份：插画师\n性格：温柔爱笑\n外貌：长卷发\n与角色的关系：邻居',
+    );
+    expect(text.indexOf('【场景】')).toBeLessThan(text.indexOf('【用户人设】'));
+  });
+
+  it('四段含空段时跳过该段（不出现空标题）', () => {
+    const c = card({ name: '温言' });
+    const text = composeSystemPrompt(c, {
+      persona: { name: '林夏', identity: '医生', personality: '', appearance: '', relationship: '同事' },
+    });
+    expect(text).toContain('身份：医生\n与角色的关系：同事');
+    expect(text).not.toContain('性格：');
+    expect(text).not.toContain('外貌：');
+  });
+
+  it('persona 四段与 description 全空时不追加段（逐字节=基线，正控）', () => {
+    const empty = composeSystemPrompt(base, {
+      persona: { name: '小明', identity: '', personality: '', appearance: '', relationship: '', description: '  ' },
+    });
+    expect(empty).toBe(composeSystemPrompt(base));
+    // 正控：同结构但填一段 → 确实注入（证明上面的相等不是因为段永远不注入）
+    const filled = composeSystemPrompt(base, { persona: { name: '小明', identity: '医生' } });
+    expect(filled).not.toBe(composeSystemPrompt(base));
+    expect(filled).toContain('【用户人设】\n身份：医生');
   });
 });
 

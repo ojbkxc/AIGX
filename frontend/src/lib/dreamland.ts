@@ -1,3 +1,5 @@
+import { composePersonaBlock, type Persona } from './personas';
+
 /**
  * 心动梦境（Dreamland）——角色卡数据层。
  *
@@ -801,10 +803,48 @@ export interface MacroNames {
   char: string;
 }
 
-/** 用户人设（A3 最小档）：name + description；description 非空才注入。 */
+/**
+ * 用户人设（增强档）：name + 四段正文；四段全空时不注入。
+ *
+ * 兼容旧调用方（只传 `name + description`）：四段字段全部可选，`description`
+ * 缺省时作为 `identity` 的兜底来源（旧数据迁移后 identity 已有值，此处只兜底
+ * 未走 `normalizePersona` 的直接调用）。
+ */
 export interface PersonaLike {
   name: string;
-  description: string;
+  identity?: string;
+  personality?: string;
+  appearance?: string;
+  relationship?: string;
+  /** 【兼容】旧字段；identity 为空时作为身份正文兜底。 */
+  description?: string;
+}
+
+/**
+ * PersonaLike → 【用户人设】段正文。
+ *
+ * - 四段任一非空 → 走 `composePersonaBlock` 结构化输出（身份/性格/外貌/关系）。
+ * - 四段全空、仅旧 `description` 有值 → 原样输出 description（**旧基线逐字节兼容**）。
+ * - 全空 → 空串（不注入）。
+ */
+function personaLikeBody(p: PersonaLike): string {
+  const structured: Persona = {
+    id: '',
+    name: p.name,
+    identity: p.identity ?? '',
+    personality: p.personality ?? '',
+    appearance: p.appearance ?? '',
+    relationship: p.relationship ?? '',
+    description: p.description ?? '',
+  };
+  const hasStructured =
+    structured.identity.trim() ||
+    structured.personality.trim() ||
+    structured.appearance.trim() ||
+    structured.relationship.trim();
+  if (hasStructured) return composePersonaBlock(structured);
+  // 仅旧 description：输出原文，保持与旧版本一致（R2 兼容）。
+  return (p.description ?? '').trim();
 }
 
 /**
@@ -864,8 +904,10 @@ export function composeSystemPrompt(c: DreamCharacter, opts?: ComposeOptions): s
   block('性格', c.personality);
   block('场景', c.scenario);
   // 用户人设：ST IN_PROMPT 位置近似（scenario 之后、示例对话之前）
-  if (persona && persona.description.trim()) {
-    parts.push(`【用户人设】\n${apply(persona.description.trim())}`);
+  // 四段拼结构化正文（身份/性格/外貌/关系，空段跳过）；四段全空不注入。
+  if (persona) {
+    const personaBody = personaLikeBody(persona);
+    if (personaBody) parts.push(`【用户人设】\n${apply(personaBody)}`);
   }
   block('示例对话', c.exampleDialogue);
   block('附加要求', c.systemPrompt);
