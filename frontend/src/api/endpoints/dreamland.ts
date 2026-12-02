@@ -27,6 +27,18 @@ export interface DreamlandCardWire {
   tags: string[];
   alternateGreetings: string[];
   characterBook?: unknown;
+  /* ── 字段保真（A1）：与后端 camelCase 零映射 ── */
+  postHistoryInstructions?: string;
+  creatorNotes?: string;
+  creator?: string;
+  characterVersion?: string;
+  groupOnlyGreetings?: string[];
+  nickname?: string;
+  depthPrompt?: { prompt: string; depth: number; role: 'system' | 'user' | 'assistant' };
+  talkativeness?: number;
+  favorite?: boolean;
+  extensions?: Record<string, unknown>;
+  cardExtras?: Record<string, unknown>;
   createdAt: number;
   updatedAt: number;
 }

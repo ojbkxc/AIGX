@@ -71,7 +71,25 @@ export interface CharacterBook {
   [key: string]: unknown;
 }
 
-/** 一个角色卡（AIGX 侧形态，字段是 v2 的子集 + 展示用元数据）。 */
+/** depth_prompt 的 role 三态（ST `extension_prompt_roles` 子集）。 */
+export type DepthPromptRole = 'system' | 'user' | 'assistant';
+
+/**
+ * 角色级深度注入（ST `data.extensions.depth_prompt`）。
+ *
+ * 以 **IN_CHAT** 方式插入对话历史（不是 system prompt）：`depth` = 距末尾第 N 条
+ * （0=最后一条之后），默认 4；`role` 默认 system。运行时注入见 `injectDepthPrompts`。
+ */
+export interface DepthPrompt {
+  /** 注入正文，默认 '' */
+  prompt: string;
+  /** 距对话末尾第 N 条（0=末尾之后），默认 4 */
+  depth: number;
+  /** 注入身份，默认 'system' */
+  role: DepthPromptRole;
+}
+
+/** 一个角色卡（AIGX 侧形态，字段是 v2/v3 的子集 + 展示用元数据）。 */
 export interface DreamCharacter {
   id: string;
   /** 角色名（v2 `data.name`） */
@@ -91,6 +109,31 @@ export interface DreamCharacter {
   alternateGreetings: string[];
   /** 世界书（v2 `character_book`）：关键词命中时注入设定，见 selectLoreEntries */
   characterBook?: CharacterBook;
+
+  /* ── 字段保真（A1）：全部有默认值，向后兼容 ── */
+  /** v2 `data.post_history_instructions`；导出不再写死 '' */
+  postHistoryInstructions: string;
+  /** v2 `data.creator_notes` */
+  creatorNotes: string;
+  /** v2 `data.creator`；空时导出回落 'AIGX 心动梦境' */
+  creator: string;
+  /** v2 `data.character_version`；空时导出回落 '1.0' */
+  characterVersion: string;
+  /** v3 `data.group_only_greetings`（群聊专用开场白）；v2 卡无此字段→[] */
+  groupOnlyGreetings: string[];
+  /** v3 `data.nickname`：存在时 {{char}} 替换为此值 */
+  nickname?: string;
+  /** ST `data.extensions.depth_prompt` */
+  depthPrompt?: DepthPrompt;
+  /** ST `data.extensions.talkativeness`（0..1）；群聊 prompt 提示用 */
+  talkativeness: number;
+  /** ST `data.extensions.fav`：收藏（仅排序/筛选，不进 prompt） */
+  favorite: boolean;
+  /** `data.extensions` 全量原样（保真未知 ST 私有键：world/regex_scripts/…） */
+  extensions?: Record<string, unknown>;
+  /** `data` 段未知顶层字段原样（保真 v3 source/assets/creator_notes_multilingual/…） */
+  cardExtras?: Record<string, unknown>;
+
   createdAt: number;
   updatedAt: number;
 }
@@ -108,6 +151,13 @@ export const EMPTY_CHARACTER: Omit<DreamCharacter, 'id' | 'createdAt' | 'updated
   systemPrompt: '',
   tags: [],
   alternateGreetings: [],
+  postHistoryInstructions: '',
+  creatorNotes: '',
+  creator: '',
+  characterVersion: '',
+  groupOnlyGreetings: [],
+  talkativeness: 0.5,
+  favorite: false,
 };
 
 /** 内置示例卡：第一次进页面时给一组，避免空白页看不出这个页面能干什么。
@@ -130,6 +180,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     alternateGreetings: [
       '（雨声忽然大了些，你把话筒往前推了推）\n\n刚有位听众点了一首没有名字的歌。……我想，那大概是送给你的。',
     ],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -147,6 +204,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     systemPrompt: '',
     tags: ['搭档', '嘴硬心软'],
     alternateGreetings: [],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -196,6 +260,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
         },
       ],
     },
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -215,6 +286,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     alternateGreetings: [
       '（门铃响了，你去开门，回来时手里多了一封没有寄件人的信）\n\n……案子还没结，新的线头就自己找上门了。',
     ],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -232,6 +310,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     systemPrompt: '',
     tags: ['科幻', 'AI', '太空'],
     alternateGreetings: [],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -251,6 +336,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     alternateGreetings: [
       '（你推门进来时，阿棠正往壶里添水，头也没抬）\n\n「今天比平时晚了半小时。……还是老位置？」',
     ],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -270,6 +362,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     alternateGreetings: [
       '（你醒来时，火已经快灭了，江雪背对着你坐在门口）\n\n「醒了？有追兵。……跟上，别拖后腿。」',
     ],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -287,6 +386,13 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     systemPrompt: '',
     tags: ['学习', '老师', '成长'],
     alternateGreetings: [],
+    postHistoryInstructions: '',
+    creatorNotes: '',
+    creator: '',
+    characterVersion: '',
+    groupOnlyGreetings: [],
+    talkativeness: 0.5,
+    favorite: false,
     createdAt: 0,
     updatedAt: 0,
   },
@@ -488,6 +594,31 @@ export function resolveSessionSystemPrompt(
   return [];
 }
 
+/** 把数字夹到 [0,1]（talkativeness 等概率型字段用）。 */
+function clamp01(n: number): number {
+  return Math.min(1, Math.max(0, n));
+}
+
+/** 非 null、typeof object、非数组。 */
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * 归一 depth_prompt：对象 → `{prompt,depth,role}`，role 仅接受三态否则 'system'，
+ * depth 非有限数字回落 4；非对象 → undefined（等价「无」）。绝不 throw。
+ */
+export function normalizeDepthPrompt(v: unknown): DepthPrompt | undefined {
+  if (!isPlainObject(v)) return undefined;
+  const role: DepthPromptRole =
+    v.role === 'user' || v.role === 'assistant' ? v.role : 'system';
+  return {
+    prompt: typeof v.prompt === 'string' ? v.prompt : '',
+    depth: typeof v.depth === 'number' && Number.isFinite(v.depth) ? v.depth : 4,
+    role,
+  };
+}
+
 /**
  * 归一单条世界书条目（v2 `entries[]` 或 ST UI 形态）。
  *
@@ -571,14 +702,23 @@ export function normalizeCharacterBook(raw: unknown): CharacterBook | undefined 
   return { ...rest, entries };
 }
 
-/** 补齐缺失字段（老数据 / 手工改过的 JSON）。characterBook / alternateGreetings 接受任意形状，内部归一。 */
-export function normalizeCharacter(
-  input: Omit<DreamCharacter, 'characterBook' | 'alternateGreetings'> & {
-    characterBook?: unknown;
-    alternateGreetings?: unknown;
-  },
-): DreamCharacter {
+/** `normalizeCharacter` 的入参：除 id 外全部可缺省，characterBook/alternateGreetings 接受任意形状。 */
+export type CharacterInput = Partial<Omit<DreamCharacter, 'characterBook' | 'alternateGreetings'>> & {
+  id: string;
+  characterBook?: unknown;
+  alternateGreetings?: unknown;
+};
+
+/**
+ * 补齐缺失字段（老数据 / 手工改过的 JSON）。
+ *
+ * **关键**：本函数只挑已知字段重建对象，任何未声明字段读缓存时都会静默丢弃——
+ * 扩 `DreamCharacter` 时必须同步扩这里，否则服务端有、前端读出即丢。新字段
+ * 全部有默认值（talkativeness 0.5 / favorite false / 数组 [] / 字符串 ''）。
+ */
+export function normalizeCharacter(input: CharacterInput): DreamCharacter {
   const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const src = input as Partial<DreamCharacter> & Record<string, unknown>;
   return {
     id: input.id,
     name: str(input.name),
@@ -593,6 +733,17 @@ export function normalizeCharacter(
     tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string') : [],
     alternateGreetings: toStrArray((input as { alternateGreetings?: unknown }).alternateGreetings),
     characterBook: normalizeCharacterBook(input.characterBook),
+    postHistoryInstructions: str(src.postHistoryInstructions),
+    creatorNotes: str(src.creatorNotes),
+    creator: str(src.creator),
+    characterVersion: str(src.characterVersion),
+    groupOnlyGreetings: toStrArray(src.groupOnlyGreetings),
+    ...(typeof src.nickname === 'string' ? { nickname: src.nickname } : {}),
+    depthPrompt: normalizeDepthPrompt(src.depthPrompt),
+    talkativeness: clamp01(typeof src.talkativeness === 'number' && Number.isFinite(src.talkativeness) ? src.talkativeness : 0.5),
+    favorite: src.favorite === true,
+    ...(isPlainObject(src.extensions) ? { extensions: src.extensions } : {}),
+    ...(isPlainObject(src.cardExtras) ? { cardExtras: src.cardExtras } : {}),
     createdAt: typeof input.createdAt === 'number' ? input.createdAt : 0,
     updatedAt: typeof input.updatedAt === 'number' ? input.updatedAt : 0,
   };
@@ -774,7 +925,7 @@ export function matchSpeakingCharacter(
 
 /* ─── SillyTavern character card v2 互转 ──────────────── */
 
-/** v2 卡片的 `data` 段（只声明我们读/写的字段）。 */
+/** v2/v3 卡片的 `data` 段（只声明我们读/写的字段 + 未知键兜底）。 */
 interface CardV2Data {
   name?: string;
   description?: string;
@@ -784,12 +935,20 @@ interface CardV2Data {
   mes_example?: string;
   system_prompt?: string;
   post_history_instructions?: string;
+  creator_notes?: string;
   alternate_greetings?: string[];
   character_book?: unknown;
   tags?: string[];
   creator?: string;
   character_version?: string;
   extensions?: Record<string, unknown>;
+  /** v3 新增 */
+  group_only_greetings?: string[];
+  nickname?: string;
+  depth_prompt?: unknown;
+  assets?: unknown;
+  /** v3 顶层未知字段（source/creation_date/…）原样保真 */
+  [key: string]: unknown;
 }
 
 interface CardV2 {
@@ -805,34 +964,71 @@ interface CardV2 {
   mes_example?: string;
 }
 
-/** 导出成 v2 卡片（可直接拖进 SillyTavern）。 */
+/** `data` 段里我们已显式建模的键；其余键收集进 `cardExtras` 保真。 */
+const CARD_KNOWN_DATA_KEYS = new Set<string>([
+  'name',
+  'description',
+  'personality',
+  'scenario',
+  'first_mes',
+  'mes_example',
+  'system_prompt',
+  'post_history_instructions',
+  'creator_notes',
+  'creator',
+  'character_version',
+  'tags',
+  'alternate_greetings',
+  'character_book',
+  'extensions',
+  'group_only_greetings',
+  'nickname',
+  'depth_prompt',
+]);
+
+/** 导出成 v2 卡片（可直接拖进 SillyTavern）。写真实字段，不再硬编码。 */
 export function toCharacterCardV2(c: DreamCharacter): CardV2 {
-  return {
-    spec: 'chara_card_v2',
-    spec_version: '2.0',
-    data: {
-      name: c.name,
-      description: c.description,
-      personality: c.personality,
-      scenario: c.scenario,
-      first_mes: c.firstMessage,
-      mes_example: c.exampleDialogue,
-      system_prompt: c.systemPrompt,
-      post_history_instructions: '',
-      alternate_greetings: c.alternateGreetings,
-      character_book: c.characterBook,
-      tags: c.tags,
-      creator: 'AIGX 心动梦境',
-      character_version: '1.0',
-      extensions: { dreamland_tagline: c.tagline, dreamland_avatar: c.avatar },
+  // 已知字段先行；未知 v3 顶层字段（cardExtras）以不覆盖已知键的方式回写
+  const data: CardV2Data = {
+    name: c.name,
+    description: c.description,
+    personality: c.personality,
+    scenario: c.scenario,
+    first_mes: c.firstMessage,
+    mes_example: c.exampleDialogue,
+    system_prompt: c.systemPrompt,
+    post_history_instructions: c.postHistoryInstructions,
+    creator_notes: c.creatorNotes,
+    alternate_greetings: c.alternateGreetings,
+    character_book: c.characterBook,
+    tags: c.tags,
+    creator: c.creator || 'AIGX 心动梦境',
+    character_version: c.characterVersion || '1.0',
+    group_only_greetings: c.groupOnlyGreetings,
+    ...(typeof c.nickname === 'string' && c.nickname ? { nickname: c.nickname } : {}),
+    extensions: {
+      ...(c.extensions ?? {}),
+      dreamland_tagline: c.tagline,
+      dreamland_avatar: c.avatar,
+      talkativeness: c.talkativeness,
+      fav: c.favorite,
+      ...(c.depthPrompt ? { depth_prompt: c.depthPrompt } : {}),
     },
   };
+  for (const [key, value] of Object.entries(c.cardExtras ?? {})) {
+    if (!CARD_KNOWN_DATA_KEYS.has(key) && !(key in data)) data[key] = value;
+  }
+  return { spec: 'chara_card_v2', spec_version: '2.0', data };
 }
 
 /**
- * 从任意 JSON 解析角色卡：认 v2（`data` 包裹）、v1（顶层平铺）、
- * 以及 AIGX 自己导出的 `DreamCharacter`。认不出返回 null（调用方提示格式错），
- * 不猜一个空卡出来——空卡导入成功比导入失败更让人困惑。
+ * 从任意 JSON 解析角色卡：认 v2（`data` 包裹）、v3（`spec_version==='3.0'`，
+ * 骨架同 v2）、v1（顶层平铺），以及 AIGX 自己导出的 `DreamCharacter`。
+ *
+ * 读全 v2/v3 字段：`post_history_instructions / creator_notes / creator /
+ * character_version / group_only_greetings / nickname / depth_prompt /
+ * extensions.{talkativeness,fav}`；`extensions` 全量原样保真，`data` 段未知
+ * 顶层键收进 `cardExtras`。认不出（无 name）返回 null，**不造空卡**。
  */
 export function fromCharacterCard(raw: unknown): DreamCharacter | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -843,9 +1039,15 @@ export function fromCharacterCard(raw: unknown): DreamCharacter | null {
   const name = str(data.name);
   if (!name.trim()) return null;
 
-  const ext = (data.extensions && typeof data.extensions === 'object' ? data.extensions : {}) as Record<string, unknown>;
+  const ext = (isPlainObject(data.extensions) ? data.extensions : {}) as Record<string, unknown>;
   const tags = Array.isArray(data.tags) ? data.tags.filter((t): t is string => typeof t === 'string') : [];
   const now = Date.now();
+
+  // data 段未知顶层键 → cardExtras（已知键除外）
+  const extras: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (!CARD_KNOWN_DATA_KEYS.has(key)) extras[key] = value;
+  }
 
   return normalizeCharacter({
     // 优先沿用卡里已有的 AIGX id（重复导入同一张卡 → 覆盖而不是堆两张）
@@ -862,6 +1064,17 @@ export function fromCharacterCard(raw: unknown): DreamCharacter | null {
     tags,
     alternateGreetings: toStrArray((data as { alternate_greetings?: unknown }).alternate_greetings),
     characterBook: data.character_book,
+    postHistoryInstructions: str(data.post_history_instructions),
+    creatorNotes: str(data.creator_notes),
+    creator: str(data.creator),
+    characterVersion: str(data.character_version),
+    groupOnlyGreetings: toStrArray(data.group_only_greetings),
+    ...(typeof data.nickname === 'string' ? { nickname: data.nickname } : {}),
+    depthPrompt: normalizeDepthPrompt(ext.depth_prompt ?? data.depth_prompt),
+    ...(typeof ext.talkativeness === 'number' ? { talkativeness: ext.talkativeness } : {}),
+    favorite: ext.fav === true,
+    ...(Object.keys(ext).length ? { extensions: ext } : {}),
+    ...(Object.keys(extras).length ? { cardExtras: extras } : {}),
     createdAt: now,
     updatedAt: now,
   });

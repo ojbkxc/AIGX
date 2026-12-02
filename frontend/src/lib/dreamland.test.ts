@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DREAMLAND_KEY,
+  EMPTY_CHARACTER,
   SESSION_BINDING_PREFIX,
   buildGreeting,
   buildGroupGreeting,
@@ -15,6 +16,7 @@ import {
   matchSpeakingCharacter,
   normalizeCharacter,
   normalizeCharacterBook,
+  normalizeDepthPrompt,
   normalizeLoreEntry,
   parseReverseEngineeredCard,
   pickGreeting,
@@ -716,5 +718,231 @@ describe('pushCharacterToServer / delete / setDefault', () => {
     const c = card({ id: 'x', name: '甲' });
     await pushCharacterToServer(api, c);
     expect((pushed as DreamCharacter).id).toBe('x');
+  });
+});
+
+/* ─── A1：字段保真（v2 全字段 + extensions 合并 + v3 识别）────── */
+
+describe('A1 · normalizeCharacter 新字段兜底', () => {
+  it('缺新字段时给默认值（talkativeness 0.5 / favorite false / 数组空 / 字符串空）', () => {
+    const c = normalizeCharacter({ id: 'x', name: '甲' });
+    expect(c.postHistoryInstructions).toBe('');
+    expect(c.creatorNotes).toBe('');
+    expect(c.creator).toBe('');
+    expect(c.characterVersion).toBe('');
+    expect(c.groupOnlyGreetings).toEqual([]);
+    expect(c.talkativeness).toBe(0.5);
+    expect(c.favorite).toBe(false);
+    expect(c.nickname).toBeUndefined();
+    expect(c.depthPrompt).toBeUndefined();
+    expect(c.extensions).toBeUndefined();
+    expect(c.cardExtras).toBeUndefined();
+  });
+
+  it('老数据无新字段不 throw', () => {
+    expect(() => normalizeCharacter({ id: 'old', name: '老卡' })).not.toThrow();
+  });
+
+  it('EMPTY_CHARACTER 含新字段默认值', () => {
+    expect(EMPTY_CHARACTER.postHistoryInstructions).toBe('');
+    expect(EMPTY_CHARACTER.creatorNotes).toBe('');
+    expect(EMPTY_CHARACTER.creator).toBe('');
+    expect(EMPTY_CHARACTER.characterVersion).toBe('');
+    expect(EMPTY_CHARACTER.groupOnlyGreetings).toEqual([]);
+    expect(EMPTY_CHARACTER.talkativeness).toBe(0.5);
+    expect(EMPTY_CHARACTER.favorite).toBe(false);
+  });
+
+  it('talkativeness 夹到 [0,1]；非数字回落 0.5', () => {
+    expect(normalizeCharacter({ id: 'x', talkativeness: 1.7 }).talkativeness).toBe(1);
+    expect(normalizeCharacter({ id: 'x', talkativeness: -2 }).talkativeness).toBe(0);
+    expect(normalizeCharacter({ id: 'x', talkativeness: Number.NaN }).talkativeness).toBe(0.5);
+  });
+});
+
+describe('A1 · normalizeDepthPrompt', () => {
+  it('对象归一；role 仅三态否则 system；depth 非数字回落 4', () => {
+    expect(normalizeDepthPrompt({ prompt: 'X', depth: 2, role: 'user' })).toEqual({ prompt: 'X', depth: 2, role: 'user' });
+    expect(normalizeDepthPrompt({ prompt: 'X' })).toEqual({ prompt: 'X', depth: 4, role: 'system' });
+    expect(normalizeDepthPrompt({ prompt: 'X', role: 'bogus' })?.role).toBe('system');
+    expect(normalizeDepthPrompt({ prompt: 'X', depth: Number.NaN })?.depth).toBe(4);
+  });
+
+  it('非对象返回 undefined', () => {
+    expect(normalizeDepthPrompt(null)).toBeUndefined();
+    expect(normalizeDepthPrompt('x')).toBeUndefined();
+    expect(normalizeDepthPrompt(42)).toBeUndefined();
+    expect(normalizeDepthPrompt([])).toBeUndefined();
+  });
+});
+
+describe('A1 · fromCharacterCard 读全字段', () => {
+  it('读 post_history_instructions / creator_notes / creator / character_version', () => {
+    const c = fromCharacterCard({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: '甲',
+        post_history_instructions: '历史后指令',
+        creator_notes: '作者备注',
+        creator: '原作者',
+        character_version: '2.3',
+      },
+    });
+    expect(c?.postHistoryInstructions).toBe('历史后指令');
+    expect(c?.creatorNotes).toBe('作者备注');
+    expect(c?.creator).toBe('原作者');
+    expect(c?.characterVersion).toBe('2.3');
+  });
+
+  it('读 extensions.depth_prompt / talkativeness / fav，其余扩展键保真', () => {
+    const c = fromCharacterCard({
+      data: {
+        name: '乙',
+        extensions: {
+          depth_prompt: { prompt: '深处', depth: 2, role: 'assistant' },
+          talkativeness: 0.8,
+          fav: true,
+          world: '某世界书',
+          regex_scripts: [{ scriptName: 'r' }],
+        },
+      },
+    });
+    expect(c?.depthPrompt).toEqual({ prompt: '深处', depth: 2, role: 'assistant' });
+    expect(c?.talkativeness).toBe(0.8);
+    expect(c?.favorite).toBe(true);
+    expect(c?.extensions?.world).toBe('某世界书');
+    expect(Array.isArray(c?.extensions?.regex_scripts)).toBe(true);
+  });
+
+  it('读 v3 group_only_greetings / nickname，spec_version 3.0 也能读', () => {
+    const c = fromCharacterCard({
+      spec: 'chara_card_v3',
+      spec_version: '3.0',
+      data: {
+        name: '丙',
+        group_only_greetings: ['群聊开场一', '群聊开场二'],
+        nickname: '小丙',
+      },
+    });
+    expect(c?.name).toBe('丙');
+    expect(c?.groupOnlyGreetings).toEqual(['群聊开场一', '群聊开场二']);
+    expect(c?.nickname).toBe('小丙');
+  });
+
+  it('v3 顶层未知字段收进 cardExtras（source/creation_date…）', () => {
+    const c = fromCharacterCard({
+      spec: 'chara_card_v3',
+      spec_version: '3.0',
+      data: { name: '丁', source: ['url'], creation_date: 123, creator_notes_multilingual: { en: 'x' } },
+    });
+    expect(c?.cardExtras?.source).toEqual(['url']);
+    expect(c?.cardExtras?.creation_date).toBe(123);
+    expect(c?.cardExtras?.creator_notes_multilingual).toEqual({ en: 'x' });
+    // 已知字段不进 cardExtras
+    expect(c?.cardExtras?.name).toBeUndefined();
+  });
+
+  it('导入时原卡 creator 有值 → 原样保留（不在导入阶段回落）', () => {
+    const c = fromCharacterCard({ data: { name: '戊', creator: '真作者' } });
+    expect(c?.creator).toBe('真作者');
+  });
+});
+
+describe('A1 · toCharacterCardV2 写真实字段', () => {
+  it('写真实 post_history_instructions / creator_notes / creator / character_version（不再硬编码）', () => {
+    const out = toCharacterCardV2(card({
+      name: '甲',
+      postHistoryInstructions: 'PHI',
+      creatorNotes: '备注',
+      creator: '作者',
+      characterVersion: '3.1',
+    }));
+    expect(out.data?.post_history_instructions).toBe('PHI');
+    expect(out.data?.creator_notes).toBe('备注');
+    expect(out.data?.creator).toBe('作者');
+    expect(out.data?.character_version).toBe('3.1');
+  });
+
+  it('creator / character_version 为空时回落（仅导出阶段）', () => {
+    const out = toCharacterCardV2(card({ name: '甲' }));
+    expect(out.data?.creator).toBe('AIGX 心动梦境');
+    expect(out.data?.character_version).toBe('1.0');
+  });
+
+  it('extensions 合并 dreamland_* 且保留未知键（不整体覆盖）', () => {
+    const out = toCharacterCardV2(card({
+      name: '甲',
+      tagline: '一句话',
+      avatar: '🌙',
+      talkativeness: 0.7,
+      favorite: true,
+      extensions: { world: 'W', custom: { a: 1 } },
+      depthPrompt: { prompt: 'D', depth: 3, role: 'user' },
+    }));
+    const ext = out.data?.extensions as Record<string, unknown>;
+    expect(ext.world).toBe('W');
+    expect(ext.custom).toEqual({ a: 1 });
+    expect(ext.dreamland_tagline).toBe('一句话');
+    expect(ext.dreamland_avatar).toBe('🌙');
+    expect(ext.talkativeness).toBe(0.7);
+    expect(ext.fav).toBe(true);
+    expect(ext.depth_prompt).toEqual({ prompt: 'D', depth: 3, role: 'user' });
+  });
+
+  it('写 group_only_greetings / nickname', () => {
+    const out = toCharacterCardV2(card({ name: '甲', groupOnlyGreetings: ['g1'], nickname: '小甲' }));
+    expect(out.data?.group_only_greetings).toEqual(['g1']);
+    expect(out.data?.nickname).toBe('小甲');
+  });
+});
+
+describe('A1 · 往返保真', () => {
+  it('v2 卡导出再导入，新字段与 extensions 未知键不丢', () => {
+    const origin = card({
+      name: '温言',
+      postHistoryInstructions: 'PHI',
+      creatorNotes: '备注',
+      creator: '作者',
+      characterVersion: '2.0',
+      talkativeness: 0.6,
+      favorite: true,
+      extensions: { world: '某世界', pygmalion_id: 'abc' },
+      depthPrompt: { prompt: '深处', depth: 2, role: 'assistant' },
+    });
+    const back = fromCharacterCard(JSON.parse(JSON.stringify(toCharacterCardV2(origin))));
+    expect(back?.postHistoryInstructions).toBe('PHI');
+    expect(back?.creatorNotes).toBe('备注');
+    expect(back?.creator).toBe('作者');
+    expect(back?.characterVersion).toBe('2.0');
+    expect(back?.talkativeness).toBe(0.6);
+    expect(back?.favorite).toBe(true);
+    expect(back?.extensions?.world).toBe('某世界');
+    expect(back?.extensions?.pygmalion_id).toBe('abc');
+    expect(back?.depthPrompt).toEqual({ prompt: '深处', depth: 2, role: 'assistant' });
+  });
+
+  it('v3 卡（含 group_only_greetings/nickname/cardExtras）导入导出不丢', () => {
+    const back = fromCharacterCard({
+      spec: 'chara_card_v3',
+      spec_version: '3.0',
+      data: {
+        name: '丙',
+        group_only_greetings: ['g1', 'g2'],
+        nickname: '小丙',
+        source: ['https://x'],
+        creation_date: 999,
+      },
+    });
+    expect(back?.groupOnlyGreetings).toEqual(['g1', 'g2']);
+    expect(back?.nickname).toBe('小丙');
+    expect(back?.cardExtras?.source).toEqual(['https://x']);
+    expect(back?.cardExtras?.creation_date).toBe(999);
+    // 再导出 → cardExtras 写回 data 顶层
+    const out = toCharacterCardV2(back as DreamCharacter);
+    expect(out.data?.group_only_greetings).toEqual(['g1', 'g2']);
+    expect(out.data?.nickname).toBe('小丙');
+    expect(out.data?.source).toEqual(['https://x']);
+    expect(out.data?.creation_date).toBe(999);
   });
 });

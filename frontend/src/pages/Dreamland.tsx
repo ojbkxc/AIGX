@@ -126,6 +126,17 @@ export default function Dreamland(): JSX.Element {
       tags: c.tags,
       alternateGreetings: c.alternateGreetings,
       characterBook: c.characterBook,
+      postHistoryInstructions: c.postHistoryInstructions,
+      creatorNotes: c.creatorNotes,
+      creator: c.creator,
+      characterVersion: c.characterVersion,
+      groupOnlyGreetings: c.groupOnlyGreetings,
+      ...(c.nickname !== undefined ? { nickname: c.nickname } : {}),
+      ...(c.depthPrompt ? { depthPrompt: c.depthPrompt } : {}),
+      talkativeness: c.talkativeness,
+      favorite: c.favorite,
+      ...(c.extensions ? { extensions: c.extensions } : {}),
+      ...(c.cardExtras ? { cardExtras: c.cardExtras } : {}),
     });
     setModalOpen(true);
   };
