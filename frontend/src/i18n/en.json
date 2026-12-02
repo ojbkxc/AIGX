@@ -7293,7 +7293,7 @@
   "没认出角色卡格式（需 character card v2 或本页导出的 JSON）": "Unrecognized card format (needs character card v2 or JSON exported from this page)",
   "已导入 {{n}} 个角色": "Imported {{n}} characters",
   "文件不是合法的 JSON": "The file is not valid JSON",
-  "会用两张内置示例卡替换当前全部角色，本机已创建的角色会被清掉。": "Replaces all characters with two built-in samples; characters created on this device will be removed.",
+  "会用内置示例角色替换当前全部角色，本机已创建的角色会被清掉。": "Replaces all characters with the built-in samples; characters created on this device will be removed.",
   "恢复": "Restore",
   "已恢复示例角色": "Sample characters restored",
   "正在进入…": "Entering…",

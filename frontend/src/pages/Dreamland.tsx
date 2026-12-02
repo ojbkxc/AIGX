@@ -76,7 +76,7 @@ export default function Dreamland(): JSX.Element {
   const [pickedIds, setPickedIds] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放两张示例卡 ── */
+  /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放内置示例角色 ── */
   useEffect(() => {
     const stored = loadCharacters();
     if (stored.length) {
@@ -322,7 +322,7 @@ export default function Dreamland(): JSX.Element {
   const resetAll = (): void => {
     setConfirmState({
       title: t('恢复示例角色'),
-      message: t('会用两张内置示例卡替换当前全部角色，本机已创建的角色会被清掉。'),
+      message: t('会用内置示例角色替换当前全部角色，本机已创建的角色会被清掉。'),
       confirmText: t('恢复'),
       danger: true,
       onConfirm: () => {
