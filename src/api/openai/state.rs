@@ -82,6 +82,8 @@ pub struct AppState {
     pub ticket_store: Arc<crate::ticket::TicketStore>,
     /// 聊天会话存储（按用户隔离的对话记录；Agent 会话另在 agent_state 里）
     pub chat_sessions: crate::chat_session::ChatSessionStore,
+    /// 心动梦境角色卡存储（按用户隔离的创作数据；同 chat_sessions 私域模式）
+    pub dreamland_store: crate::dreamland::DreamlandStore,
     /// 限流器（多维度 RPM/TPM）
     pub rate_limiter: Arc<RateLimiter>,
     /// 通知服务（Telegram + SMTP + Slack + Webhook）

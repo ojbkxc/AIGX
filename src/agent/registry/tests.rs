@@ -294,6 +294,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "/api/chat/sessions",
             "用户私域聊天记录，不给运维 Agent（旧裸前缀 `/api/chat` 太宽，本批收窄；`/api/chat/settings` 是欠债，已进 KNOWN_GAPS）",
         ),
+        (
+            "/api/dreamland",
+            "心动梦境角色卡：用户私域创作数据（同 /api/chat/sessions），不给运维 Agent 读写",
+        ),
         ("/api/epay", "支付回调（上游签名校验），不是运维动作"),
         ("/api/stripe", "支付回调（同上）"),
         ("/api/topup", "充值下单/跳转页"),

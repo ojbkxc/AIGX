@@ -65,6 +65,7 @@ mod credential_version;
 mod cron;
 mod debug_traffic;
 mod desktop_launch;
+mod dreamland;
 mod egress;
 mod error_policy;
 mod error_translate;
@@ -585,6 +586,7 @@ async fn main() -> anyhow::Result<()> {
     // 初始化工单存储（用户提交问题 / 管理员回复）
     let ticket_store = Arc::new(TicketStore::new(store.clone()));
     let chat_sessions = crate::chat_session::ChatSessionStore::new(store.clone());
+    let dreamland_store = crate::dreamland::DreamlandStore::new(store.clone());
 
     // 自定义提供商（`custom-*` 运行期记录）：不装时全部读路径返回「没有自定义
     // 家」、数据面 build_bridge 永远走不到 custom 分支 —— 功能整体半死。
@@ -883,6 +885,7 @@ async fn main() -> anyhow::Result<()> {
         subscription_store,
         ticket_store,
         chat_sessions,
+        dreamland_store,
         rate_limiter,
         notify_service,
         alert_evaluator,
@@ -2036,6 +2039,20 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .route(
             "/api/chat/sessions/:id/fork",
             post(crate::chat_session::handle_fork_chat_session),
+        )
+        // 心动梦境角色卡（按用户隔离的创作数据；同 chat_session 私域模式）
+        .route(
+            "/api/dreamland/characters",
+            get(crate::dreamland::handle_list_characters)
+                .post(crate::dreamland::handle_upsert_character),
+        )
+        .route(
+            "/api/dreamland/characters/:id",
+            delete(crate::dreamland::handle_delete_character),
+        )
+        .route(
+            "/api/dreamland/characters/:id/default",
+            put(crate::dreamland::handle_set_default_character),
         )
         // 签到中心（管理员替上游账号签到，与上面的用户签到是两套）
         .route(

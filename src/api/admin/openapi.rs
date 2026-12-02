@@ -41,6 +41,7 @@ pub fn build_openapi_document() -> Value {
     for part in [
         paths_auth(),
         paths_users(),
+        paths_dreamland(),
         paths_channels(),
         paths_tokens(),
         paths_pricing(),
@@ -198,6 +199,21 @@ fn paths_auth() -> Value {
         },
         "/api/auth/oauth/consume": {
             "post": op_pub("认证", "OAuth 一次性 ticket 换会话数据")
+        }
+    })
+}
+
+fn paths_dreamland() -> Value {
+    json!({
+        "/api/dreamland/characters": {
+            "get": op("用户", "列出我的角色卡（按用户隔离）"),
+            "post": op_body("用户", "新建/整份覆盖角色卡", "整份 DreamCharacter JSON（id 可缺省）")
+        },
+        "/api/dreamland/characters/{id}": {
+            "delete": op_params("用户", "删除角色卡", &[path_param("id")])
+        },
+        "/api/dreamland/characters/{id}/default": {
+            "put": op_params("用户", "设为默认开场角色", &[path_param("id")])
         }
     })
 }
@@ -2566,6 +2582,9 @@ mod tests {
         add("/api/chat/sessions/{id}/fork", &["post"]);
         add("/api/chat/sessions/{id}/messages", &["post", "put"]);
         add("/api/chat/sessions/{id}/rename", &["post"]);
+        add("/api/dreamland/characters", &["get", "post"]);
+        add("/api/dreamland/characters/{id}", &["delete"]);
+        add("/api/dreamland/characters/{id}/default", &["put"]);
         add("/api/checkin", &["get", "post"]);
         add("/api/dashboard/cache_savings", &["get"]);
         add("/api/dashboard/channel_health", &["get"]);
