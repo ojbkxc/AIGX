@@ -1,20 +1,26 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DREAMLAND_KEY,
+  SESSION_BINDING_PREFIX,
   buildGreeting,
+  clearSessionBinding,
   collectTags,
   composeSystemPrompt,
   filterCharacters,
   fromCharacterCard,
   loadCharacters,
+  loadSessionBinding,
   normalizeCharacter,
   normalizeCharacterBook,
   normalizeLoreEntry,
+  resolveSessionSystemPrompt,
   saveCharacters,
+  saveSessionBinding,
   selectLoreEntries,
   toCharacterCardV2,
   type DreamCharacter,
   type LoreEntry,
+  type SessionCharacterBinding,
 } from './dreamland';
 
 function card(overrides: Partial<DreamCharacter> = {}): DreamCharacter {
@@ -376,5 +382,75 @@ describe('toCharacterCardV2 世界书往返', () => {
     expect(back?.characterBook?.entries[0].insertion_order).toBe(3);
     expect((back?.characterBook?.entries[0].extensions as Record<string, unknown>)?.depth).toBe(4);
     expect(back?.characterBook?.scan_depth).toBe(2);
+  });
+});
+
+/* ─── 批次 1.5a：会话级角色绑定 ─────────────────────────── */
+
+function binding(overrides: Partial<SessionCharacterBinding> = {}): SessionCharacterBinding {
+  return {
+    sessionId: 's1',
+    characters: [{ id: 'c1', name: '温言', avatar: '🌙' }],
+    systemPrompt: '扮演温言',
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+describe('SessionCharacterBinding 存储', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('save/load 往返保真', () => {
+    saveSessionBinding(binding({ sessionId: 's1', systemPrompt: '甲角色', updatedAt: 42 }));
+    const back = loadSessionBinding('s1');
+    expect(back?.sessionId).toBe('s1');
+    expect(back?.systemPrompt).toBe('甲角色');
+    expect(back?.characters).toEqual([{ id: 'c1', name: '温言', avatar: '🌙' }]);
+    expect(back?.updatedAt).toBe(42);
+  });
+
+  it('坏 JSON 返回 null', () => {
+    localStorage.setItem(`${SESSION_BINDING_PREFIX}s1`, '{oops');
+    expect(loadSessionBinding('s1')).toBeNull();
+  });
+
+  it('两个会话分别绑不同角色，互不串味', () => {
+    saveSessionBinding(binding({ sessionId: 's1', systemPrompt: '温言' }));
+    saveSessionBinding(binding({ sessionId: 's2', systemPrompt: '沈砚' }));
+    expect(loadSessionBinding('s1')?.systemPrompt).toBe('温言');
+    expect(loadSessionBinding('s2')?.systemPrompt).toBe('沈砚');
+  });
+
+  it('clearSessionBinding 后 load 返回 null', () => {
+    saveSessionBinding(binding({ sessionId: 's1' }));
+    clearSessionBinding('s1');
+    expect(loadSessionBinding('s1')).toBeNull();
+  });
+});
+
+describe('resolveSessionSystemPrompt', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('有 binding 时优先用会话级 prompt', () => {
+    saveSessionBinding(binding({ sessionId: 's1', systemPrompt: '会话级' }));
+    expect(resolveSessionSystemPrompt('s1', { enabled: true, prompt: '全局' })).toBe('会话级');
+  });
+
+  it('无 binding 会话回退全局 config', () => {
+    expect(resolveSessionSystemPrompt('s-none', { enabled: true, prompt: '全局' })).toBe('全局');
+  });
+
+  it('无 binding 且全局未启用 → 空串', () => {
+    expect(resolveSessionSystemPrompt('s-none', { enabled: false, prompt: '全局' })).toBe('');
+    expect(resolveSessionSystemPrompt('s-none', { enabled: true, prompt: '   ' })).toBe('');
+  });
+
+  it('binding 的 systemPrompt 为空时回退全局', () => {
+    saveSessionBinding(binding({ sessionId: 's1', systemPrompt: '   ' }));
+    expect(resolveSessionSystemPrompt('s1', { enabled: true, prompt: '全局' })).toBe('全局');
   });
 });

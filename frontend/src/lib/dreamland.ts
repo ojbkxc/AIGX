@@ -172,6 +172,92 @@ export function saveCharacters(items: DreamCharacter[]): void {
   }
 }
 
+/* ─── 会话级角色绑定（R1：角色提示词随 sessionId 走，不污染全局配置）─────
+ *
+ * 为什么单列：旧实现把角色 system prompt 写进全局 AssistantConfig，开过一次梦境
+ * 对话后该浏览器所有会话都被污染。这里改成「按会话存一份绑定」，切会话不串味。
+ * 批 1.5a 只落纯函数；Chat.tsx 的写入/读取接线在 1.5b（等 Chat.tsx 释放）。
+ */
+
+/** 会话绑定存储键前缀。键 = `aigx_dreamland_session:{sessionId}`。 */
+export const SESSION_BINDING_PREFIX = 'aigx_dreamland_session:';
+
+/** 一个会话绑定的角色（会话级，随 sessionId 走）。 */
+export interface SessionCharacterBinding {
+  sessionId: string;
+  /** 绑定角色名册（群聊=多个；单角色=1 个）。用于 UI 展示与重开 */
+  characters: Array<{ id: string; name: string; avatar: string }>;
+  /** 已装配好的会话级 system prompt（单角色=composeSystemPrompt；群聊=composeGroupSystemPrompt） */
+  systemPrompt: string;
+  updatedAt: number;
+}
+
+function bindingKey(sessionId: string): string {
+  return `${SESSION_BINDING_PREFIX}${sessionId}`;
+}
+
+/** 读会话绑定。坏 JSON / 形状非法 → null（调用方回退全局配置）。 */
+export function loadSessionBinding(sessionId: string): SessionCharacterBinding | null {
+  if (!sessionId) return null;
+  try {
+    const raw = localStorage.getItem(bindingKey(sessionId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    const chars = Array.isArray(obj.characters)
+      ? obj.characters
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+          .map((c) => ({
+            id: typeof c.id === 'string' ? c.id : '',
+            name: typeof c.name === 'string' ? c.name : '',
+            avatar: typeof c.avatar === 'string' ? c.avatar : '',
+          }))
+      : [];
+    return {
+      sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : sessionId,
+      characters: chars,
+      systemPrompt: typeof obj.systemPrompt === 'string' ? obj.systemPrompt : '',
+      updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 写会话绑定（隐私模式写不进 localStorage 时静默）。 */
+export function saveSessionBinding(binding: SessionCharacterBinding): void {
+  try {
+    localStorage.setItem(bindingKey(binding.sessionId), JSON.stringify(binding));
+  } catch {
+    /* 配额满/隐私模式：静默，发送时回退全局配置 */
+  }
+}
+
+/** 删会话时清掉绑定（避免 sessionId 复用时读到旧角色）。 */
+export function clearSessionBinding(sessionId: string): void {
+  if (!sessionId) return;
+  try {
+    localStorage.removeItem(bindingKey(sessionId));
+  } catch {
+    /* noop */
+  }
+}
+
+/**
+ * 解析某会话发送时该用的 system prompt：优先会话级绑定；无 binding 才回退全局
+ * 配置（兼容 1.5 之前开过的旧梦境会话 / 非梦境会话）。纯函数，1.5b 的 Chat.tsx
+ * 只换取值来源即可复用。
+ */
+export function resolveSessionSystemPrompt(
+  sessionId: string,
+  fallback: { enabled: boolean; prompt: string },
+): string {
+  const binding = loadSessionBinding(sessionId);
+  if (binding?.systemPrompt.trim()) return binding.systemPrompt.trim();
+  return fallback.enabled && fallback.prompt.trim() ? fallback.prompt.trim() : '';
+}
+
 /** 字符串数组归一：数组过滤非字符串；单字符串 → [s]；其它 → []（ST 兼容两形态）。 */
 function toStrArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
