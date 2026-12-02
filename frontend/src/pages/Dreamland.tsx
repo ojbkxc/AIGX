@@ -179,7 +179,11 @@ export default function Dreamland(): JSX.Element {
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
-    persist(toggleFavorite(characters, c.id));
+    const next = toggleFavorite(characters, c.id);
+    persist(next);
+    // 落服务端：否则下次挂载 loadCharactersFromServer 覆盖本地，收藏丢失。
+    const updated = next.find((item) => item.id === c.id);
+    if (updated) void pushCharacterToServer(api, updated);
   };
 
   const duplicate = (c: DreamCharacter): void => {
@@ -496,6 +500,8 @@ export default function Dreamland(): JSX.Element {
     let sawJsonError = false;
     let sawFormatError = false;
     const byId = new Map(characters.map((c) => [c.id, c]));
+    /** 本次导入的卡（仅新增/覆盖的，不推整个列表）。 */
+    const importedCards: DreamCharacter[] = [];
     for (const file of files) {
       try {
         const { cards, error } = await parseFile(file);
@@ -503,6 +509,7 @@ export default function Dreamland(): JSX.Element {
         else if (error === 'format') sawFormatError = true;
         for (const card of cards) {
           byId.set(card.id, card);
+          importedCards.push(card);
           imported += 1;
         }
       } catch {
@@ -511,6 +518,8 @@ export default function Dreamland(): JSX.Element {
     }
     if (imported) {
       persist([...byId.values()]);
+      // 落服务端：只推本次导入的卡，否则下次挂载被服务端覆盖而丢失。
+      for (const card of importedCards) void pushCharacterToServer(api, card);
       addToast(t('已导入 {{n}} 个角色', { n: imported }));
     }
     if (!imported && sawJsonError) addToast(t('文件不是合法的 JSON'), 'error');
