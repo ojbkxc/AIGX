@@ -23,7 +23,6 @@ import {
   type PresetProvider,
 } from '../lib/channelPresets';
 import { getFilter, setFilter } from '../lib/filterMemory';
-import { useDialogBehavior } from '../lib/useDialogBehavior';
 import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import { getJSON, getString, remove } from '../lib/storage';
 import {
@@ -37,7 +36,7 @@ import {
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
-import { Button, Input, ListPage, Select, SkeletonTable } from '../components/ui';
+import { Button, Input, ListPage, Select, SkeletonTable, Modal } from '../components/ui';
 import './Channels.css';
 
 interface ChannelItem {
@@ -1682,9 +1681,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   };
 
   // Esc 关闭三个弹窗（键盘可达性）。保存/批量执行中与遮罩点击口径一致，不响应 Esc。
-  useDialogBehavior({ open: showModal, onClose: closeModal, disabled: saving });
-  useDialogBehavior({ open: batchOpen, onClose: () => setBatchOpen(false), disabled: batchRunning });
-  useDialogBehavior({ open: showChat, onClose: closeChat });
+  // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
 
   /** 账号池型供应商下钻：切到「账号池」Tab 并按该供应商过滤（?provider=） */
   const goManageAccounts = (ch: ChannelItem): void => {
@@ -2153,21 +2150,36 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         );
       })()}
 
-      {showModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={editChannel ? t('编辑供应商') : t('添加供应商')}>
-          <form className={`modal ${!editChannel && modalStep === 'pick' ? 'modal-wide' : 'modal-form'}`} onSubmit={(e) => { e.preventDefault(); void handleSave(); }}>
-            <div className="modal-header">
-              <h3>
-                {editChannel ? t('编辑供应商') : t('添加供应商')}
-                {!editChannel && (
-                  <span className="ch-wizard-step">
-                    {modalStep === 'pick' ? t('第 1 步 / 2 · 选供应商') : t('第 2 步 / 2 · 填配置')}
-                  </span>
-                )}
-              </h3>
-              <button type="button" className="modal-close" onClick={closeModal} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={showModal}
+        onClose={() => { if (!saving) closeModal(); }}
+        closeOnOverlayClick={false}
+        size={!editChannel && modalStep === 'pick' ? 'xl' : 'lg'}
+        title={(
+          <>
+            {editChannel ? t('编辑供应商') : t('添加供应商')}
+            {!editChannel && (
+              <span className="ch-wizard-step">
+                {modalStep === 'pick' ? t('第 1 步 / 2 · 选供应商') : t('第 2 步 / 2 · 填配置')}
+              </span>
+            )}
+          </>
+        )}
+        footer={(
+          <>
+            <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
+            {!editChannel && modalStep === 'pick' ? (
+              <Button type="button" onClick={() => setModalStep('form')}>
+                {t('自定义供应商')}
+              </Button>
+            ) : (
+              <Button onClick={() => { void handleSave(); }} disabled={saving}>
+                {saving ? t('保存中...') : (editChannel ? t('更新') : t('添加'))}
+              </Button>
+            )}
+          </>
+        )}
+      >
               {/* 错误提示进弹窗 body（页面级 error 会被遮罩盖住） */}
               {error && <div className="error-message" style={{ marginBottom: 12 }}>{error}</div>}
 
@@ -2552,36 +2564,31 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 </div>
                 </div>
               </details>
-            </div>
-            <div className="modal-footer">
-              <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
-              {!editChannel && modalStep === 'pick' ? (
-                <Button type="button" onClick={() => setModalStep('form')}>
-                  {t('自定义供应商')}
-                </Button>
-              ) : (
-                <Button type="submit" disabled={saving}>
-                  {saving ? t('保存中...') : (editChannel ? t('更新') : t('添加'))}
-                </Button>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
+      </Modal>
 
       {/* ── 批量操作弹窗（对齐 ModelManage 批量弹窗：动作单选 + 选中清单 + 失败保留现场） ── */}
-      {batchOpen && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('批量操作')} onClick={() => !batchRunning && setBatchOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>
-                {t('批量操作')} · {t('已选')} {selectedRows.length} {t('个供应商')}
-              </h3>
-              <button className="modal-close" onClick={() => setBatchOpen(false)} disabled={batchRunning} aria-label={t('关闭')}>
-                &times;
-              </button>
-            </div>
-            <div className="modal-body">
+      <Modal
+        open={batchOpen}
+        onClose={() => { if (!batchRunning) setBatchOpen(false); }}
+        closeOnOverlayClick={!batchRunning}
+        title={`${t('批量操作')} · ${t('已选')} ${selectedRows.length} ${t('个供应商')}`}
+        footer={(
+          <>
+            <Button variant="outline" onClick={() => setBatchOpen(false)} disabled={batchRunning}>
+              {t('取消')}
+            </Button>
+            <Button
+              variant={batchAction === 'delete' ? 'danger' : 'primary'}
+              onClick={() => void runBatch()}
+              disabled={batchRunning || selectedRows.length === 0}
+            >
+              {batchRunning
+                ? t('执行中…')
+                : `${t('执行')}${batchAction === 'enable' ? t('启用') : batchAction === 'disable' ? t('停用') : t('删除')}`}
+            </Button>
+          </>
+        )}
+      >
               <div className="ch-batch-models">
                 {selectedRows.map((ch) => (
                   <code key={ch.id} title={ch.base_url || ''}>{ch.name}</code>
@@ -2616,35 +2623,19 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 </>
               )}
               {batchReport && <div className="error-message">{batchReport}</div>}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setBatchOpen(false)} disabled={batchRunning}>
-                {t('取消')}
-              </button>
-              <button
-                className={`btn ${batchAction === 'delete' ? 'btn-danger' : 'btn-primary'}`}
-                onClick={() => void runBatch()}
-                disabled={batchRunning || selectedRows.length === 0}
-              >
-                {batchRunning
-                  ? t('执行中…')
-                  : `${t('执行')}${batchAction === 'enable' ? t('启用') : batchAction === 'disable' ? t('停用') : t('删除')}`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       {showChat && chatChannel && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('对话调试')} onClick={closeChat}>
-          <div className="modal modal-chat" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{t('对话调试')} — {chatChannel.name}</h3>
-              <button className="modal-close" onClick={closeChat} aria-label={t('关闭')}>&times;</button>
-            </div>
-            <div className="modal-body chat-modal-body">
+        <Modal
+          open
+          onClose={closeChat}
+          closeOnOverlayClick
+          size="lg"
+          title={`${t('对话调试')} — ${chatChannel.name}`}
+        >
+              <div className="chat-modal-body">
               <ChatDebugger
                 channelId={String(chatChannel.id)}
                 channelModels={Array.from(new Set([
@@ -2656,9 +2647,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 directUpstream={!chatChannel.api_key ? { base_url: chatChannel.base_url, channel_type: chatChannel.channel_type } : undefined}
                 compact
               />
-            </div>
-          </div>
-        </div>
+              </div>
+        </Modal>
       )}
     </>
   );
