@@ -79,6 +79,13 @@ import {
   uid,
   type PlaygroundSession,
 } from './chat-session';
+import {
+  ACTIVE_SESSION_KEY,
+  DREAMLAND_PROMPT_KEY,
+  clearSessionBinding,
+  resolveSessionSystemPrompt,
+  saveSessionBinding,
+} from '../lib/dreamland';
 import './chat-tokens.css';
 import './Chat.css';
 
@@ -450,7 +457,7 @@ export default function Chat(): JSX.Element {
       }
       if (cancelled) return;
       let active = '';
-      try { active = localStorage.getItem('aigx_playground_active') ?? ''; } catch { /* noop */ }
+      try { active = localStorage.getItem(ACTIVE_SESSION_KEY) ?? ''; } catch { /* noop */ }
       if (!list.some((item) => item.id === active)) active = list[0]?.id ?? '';
       sessionsRef.current = list;
       if (!active) {
@@ -491,20 +498,31 @@ export default function Chat(): JSX.Element {
       // 心动梦境交接：Dreamland 建会话后把角色提示写进 `aigx_dreamland_prompt`，
       // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
       // 会话时，残留的角色提示绝不能糊到无关对话上。
+      // R1：角色提示写**会话级 binding**，绝不再污染全局 AssistantConfig.systemPrompt。
       try {
-        const raw = localStorage.getItem('aigx_dreamland_prompt');
+        const raw = localStorage.getItem(DREAMLAND_PROMPT_KEY);
         if (raw) {
-          const pending = JSON.parse(raw) as { sessionId?: string; prompt?: string };
-          localStorage.removeItem('aigx_dreamland_prompt');
+          const pending = JSON.parse(raw) as {
+            sessionId?: string;
+            prompt?: string;
+            name?: string;
+            characters?: Array<{ id: string; name: string; avatar: string }>;
+          };
+          localStorage.removeItem(DREAMLAND_PROMPT_KEY);
           if (
             pending?.sessionId === active &&
             typeof pending.prompt === 'string' &&
             pending.prompt.trim()
           ) {
-            persistConfig(
-              { ...configRef.current, systemPrompt: pending.prompt, systemPromptEnabled: true },
-              'dreamland',
-            );
+            const characters = Array.isArray(pending.characters) && pending.characters.length
+              ? pending.characters
+              : [{ id: '', name: pending.name ?? '', avatar: '' }];
+            saveSessionBinding({
+              sessionId: active,
+              characters,
+              systemPrompt: pending.prompt,
+              updatedAt: Date.now(),
+            });
           }
         }
       } catch {
@@ -642,7 +660,12 @@ export default function Chat(): JSX.Element {
       stream: true,
     };
     const cfg = configRef.current;
-    if (cfg.systemPromptEnabled && cfg.systemPrompt.trim()) body.system_prompt = cfg.systemPrompt.trim();
+    // R1：优先会话级绑定（梦境角色/群聊），无 binding 才回退全局助手配置。
+    const sessionPrompt = resolveSessionSystemPrompt(activeRef.current, {
+      enabled: cfg.systemPromptEnabled,
+      prompt: cfg.systemPrompt,
+    });
+    if (sessionPrompt) body.system_prompt = sessionPrompt;
     if (cfg.reasoning) body.reasoning_effort = cfg.reasoning;
 
     let started = false;
@@ -770,7 +793,7 @@ export default function Chat(): JSX.Element {
     setDraft('');
     resetAttachments();
     if (model) persistConfig({ ...configRef.current, model, titleModel: configRef.current.titleModel });
-    try { localStorage.setItem('aigx_playground_active', id); } catch { /* noop */ }
+    try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
   }, [guardBusy, persistConfig, resetAttachments, saveActiveNow]);
 
   const newChat = useCallback(async (): Promise<void> => {
@@ -814,6 +837,8 @@ export default function Chat(): JSX.Element {
     } catch {
       /* 已不存在等情况忽略 */
     }
+    // 会话删掉后清掉它的角色绑定，避免 sessionId 复用时读到旧角色（R1）
+    clearSessionBinding(id);
     const rest = sessionsRef.current.filter((item) => item.id !== id);
     persistSessions(rest);
     if (id === activeRef.current) {
@@ -853,6 +878,7 @@ export default function Chat(): JSX.Element {
         } catch {
           /* 单条失败跳过 */
         }
+        clearSessionBinding(item.id);
       }
     } finally {
       persistSessions([]);

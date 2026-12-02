@@ -236,7 +236,15 @@ export default function Dreamland(): JSX.Element {
         updatedAt: Date.now(),
       });
       localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
-      localStorage.setItem(DREAMLAND_PROMPT_KEY, JSON.stringify({ sessionId, prompt, name: c.name }));
+      localStorage.setItem(
+        DREAMLAND_PROMPT_KEY,
+        JSON.stringify({
+          sessionId,
+          prompt,
+          name: c.name,
+          characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
+        }),
+      );
     } catch {
       /* 隐私模式写不进 localStorage：仍可跳转，只是不带角色设定 */
     }

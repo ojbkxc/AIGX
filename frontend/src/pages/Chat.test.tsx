@@ -161,4 +161,44 @@ describe('/chat 对话形态', () => {
     expect(screen.getByText('AIGX 独有项')).toBeTruthy();
     expect(screen.getByText(/打开调试视图（SSE 报文/)).toBeTruthy();
   });
+
+  it('心动梦境交接写会话级 binding，不改全局助手配置（R1）', async () => {
+    // 场景：用户带着一条 Dreamland 交接进入 /chat，活动会话 sess-1 匹配交接 sessionId。
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    // 预置一份全局助手配置（含另一个 systemPrompt）——交接后必须原样不动
+    localStorage.setItem(
+      'aigx_chat_assistant_cfg',
+      JSON.stringify({ systemPrompt: '全局提示词', systemPromptEnabled: true }),
+    );
+    localStorage.setItem(
+      'aigx_dreamland_prompt',
+      JSON.stringify({
+        sessionId: 'sess-1',
+        prompt: '扮演温言',
+        name: '温言',
+        characters: [{ id: 'c1', name: '温言', avatar: '🌙' }],
+      }),
+    );
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '梦境', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+
+    render(<Chat />);
+    await screen.findAllByText('梦境');
+
+    // 交接键消费后删除
+    await waitFor(() => expect(localStorage.getItem('aigx_dreamland_prompt')).toBeNull());
+    // 会话级 binding 落了角色提示与名册
+    const binding = JSON.parse(localStorage.getItem('aigx_dreamland_session:sess-1') ?? 'null') as {
+      systemPrompt?: string;
+      characters?: Array<{ name: string }>;
+    };
+    expect(binding?.systemPrompt).toBe('扮演温言');
+    expect(binding?.characters?.[0]?.name).toBe('温言');
+    // 全局助手配置未被污染（R1 的核心断言）
+    const cfg = JSON.parse(localStorage.getItem('aigx_chat_assistant_cfg') ?? 'null') as {
+      systemPrompt?: string;
+    };
+    expect(cfg?.systemPrompt).toBe('全局提示词');
+  });
 });
