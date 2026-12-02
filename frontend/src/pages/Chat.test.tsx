@@ -439,11 +439,13 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     expect(String(writeText.mock.calls[0][0])).not.toContain('SECRET THINKING');
   });
 
-  it('S-05 Chat.css 用 :has(.asst-layout) 隐藏全局汉堡（不碰 App.css/Sidebar.tsx）', async () => {
+  it('S-05 Chat.css 不隐藏全局汉堡（移动端全站导航入口必须可达）', async () => {
     const { readFileSync } = await import('node:fs');
     const { resolve } = await import('node:path');
     const css = readFileSync(resolve(process.cwd(), 'src/pages/Chat.css'), 'utf-8');
-    // 规则存在性守卫：防止后续改动误删（jsdom 不做布局，只能静态断言）
-    expect(css).toMatch(/body:has\(\.asst-layout\)\s+\.mobile-menu-btn\s*\{[^}]*display:\s*none/);
+    // 反向守卫：全局 .mobile-menu-btn 是移动端全站导航的唯一入口
+    // （smoke.spec「页面可渲染：/chat」要靠它打开导航抽屉）。
+    // 聊天页与它重叠时用 .asst-top 的 padding-left 避让，**不得** display:none 隐藏它。
+    expect(css).not.toMatch(/\.mobile-menu-btn\s*\{[^}]*display:\s*none/);
   });
 });

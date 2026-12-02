@@ -1691,8 +1691,3 @@
   .asst-pill-wrap { min-width: 0; }
   .asst-pill { max-width: 100%; }
 }
-
-/* S-05：聊天页有自己的会话抽屉入口（顶栏 ☰），移动端隐藏全局汉堡避免两个
-   按钮在左上角重叠、含义混淆。用 :has() 限定只在渲染了聊天布局时生效，
-   其他页面保留全站导航入口（不改 App.css / Sidebar.tsx）。 */
-body:has(.asst-layout) .mobile-menu-btn { display: none; }
