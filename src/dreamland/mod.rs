@@ -428,7 +428,7 @@ mod tests {
             "id": "c1",
             "name": "温言",
             "tags": ["温柔"],
-            "updated_at": 10
+            "updatedAt": 10
         });
         let card: DreamCharacterCard = serde_json::from_value(old).expect("旧卡应能反序列化");
         assert_eq!(card.post_history_instructions, "");
@@ -442,6 +442,8 @@ mod tests {
         assert!(!card.favorite);
         assert!(card.extensions.is_none());
         assert!(card.card_extras.is_none());
+        // camelCase 键名生效：updatedAt 被读取（snake_case 会被忽略）
+        assert_eq!(card.updated_at, 10);
     }
 
     #[test]
