@@ -162,6 +162,37 @@ describe('/chat 对话形态', () => {
     expect(screen.getByText(/打开调试视图（SSE 报文/)).toBeTruthy();
   });
 
+  it('群聊/梦境会话：顶栏下显示绑定角色名册（群聊接线 2b）', async () => {
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    localStorage.setItem(
+      'aigx_dreamland_session:sess-1',
+      JSON.stringify({
+        sessionId: 'sess-1',
+        characters: [
+          { id: 'a', name: '温言', avatar: '🌙' },
+          { id: 'b', name: '沈砚', avatar: '' },
+        ],
+        systemPrompt: '群聊提示',
+        updatedAt: 1,
+      }),
+    );
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '群聊', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: { session: { id: 'sess-1', title: '群聊', model: '' }, messages: [] },
+    });
+
+    render(<Chat />);
+    // 名册 chip：两个角色名都渲染（无消息也显示名册——消息为空走空态分支，
+    // 名册在 asst-roster，位于对话视图分支内）
+    expect(await screen.findAllByText('群聊')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText('温言')).toBeTruthy();
+      expect(screen.getByText('沈砚')).toBeTruthy();
+    });
+  });
+
   it('心动梦境交接写会话级 binding，不改全局助手配置（R1）', async () => {
     // 场景：用户带着一条 Dreamland 交接进入 /chat，活动会话 sess-1 匹配交接 sessionId。
     localStorage.setItem('aigx_playground_active', 'sess-1');

@@ -335,6 +335,65 @@
   width: 72px;
 }
 
+/* ── 组队多选 ── */
+
+.dreamland-card.is-picked {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color);
+}
+
+.dreamland-pick {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.dreamland-pick:hover {
+  color: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+.dreamland-pick.is-on {
+  color: var(--accent-color);
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+}
+
+.dreamland-pickbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--accent-color);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-color) 6%, transparent);
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.dreamland-pickbar > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dreamland-pickbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 /* ── 备用开场白 ── */
 
 .dreamland-alt-list {

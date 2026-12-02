@@ -83,6 +83,7 @@ import {
   ACTIVE_SESSION_KEY,
   DREAMLAND_PROMPT_KEY,
   clearSessionBinding,
+  loadSessionBinding,
   resolveSessionSystemPrompt,
   saveSessionBinding,
 } from '../lib/dreamland';
@@ -288,6 +289,8 @@ export default function Chat(): JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  /** 当前会话绑定的角色名册（心动梦境/群聊；只读展示，切会话随 binding 换） */
+  const [roster, setRoster] = useState<Array<{ id: string; name: string; avatar: string }>>([]);
   /** 删除消息的确认弹窗（A2A 删除要二次确认，且提示工具结果一并删除） */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -528,6 +531,8 @@ export default function Chat(): JSX.Element {
       } catch {
         /* 交接数据坏掉就当没发生过，不拦聊天 */
       }
+      // 顶栏名册：会话绑定的角色（梦境单角色/群聊）
+      setRoster(loadSessionBinding(active)?.characters ?? []);
       loadedRef.current = true;
       setLoading(false);
     })();
@@ -792,6 +797,8 @@ export default function Chat(): JSX.Element {
     // 切会话清附件：上一段对话贴的图不该跟着进新会话（A2A 同口径）
     setDraft('');
     resetAttachments();
+    // 名册随会话切换（binding 是会话级）
+    setRoster(loadSessionBinding(id)?.characters ?? []);
     if (model) persistConfig({ ...configRef.current, model, titleModel: configRef.current.titleModel });
     try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
   }, [guardBusy, persistConfig, resetAttachments, saveActiveNow]);
@@ -824,6 +831,7 @@ export default function Chat(): JSX.Element {
     setMessages([]);
     setDraft('');
     resetAttachments();
+    setRoster([]);
   }, [guardBusy, persistSessions, saveActiveNow, resetAttachments]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
@@ -1240,6 +1248,23 @@ export default function Chat(): JSX.Element {
           </div>
         ) : (
           <>
+            {/* 本会话登场角色（心动梦境单角色 / 群聊名册；只读，随 binding 走） */}
+            {roster.length > 0 && (
+              <div className="asst-roster" aria-label={t('登场角色')}>
+                {roster.map((entry) => (
+                  <span className="asst-roster-chip" key={`${entry.id}-${entry.name}`}>
+                    {entry.avatar.trim() ? (
+                      /^(https?:|data:|\/)/.test(entry.avatar.trim()) ? (
+                        <img src={entry.avatar.trim()} alt="" />
+                      ) : (
+                        <em>{entry.avatar.trim()}</em>
+                      )
+                    ) : null}
+                    <b>{entry.name || '角色'}</b>
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="asst-scroll-wrap">
               <div className="asst-scroll" ref={scrollRef}>
                 {loading ? (

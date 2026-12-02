@@ -7419,5 +7419,10 @@
   "新购": "New purchase",
   "续订": "Renewal",
   "已配倍率": "Has ratio",
-  "非 1.0": "Not 1.0"
+  "非 1.0": "Not 1.0",
+  "选入群聊": "Pick for group chat",
+  "已选 {{n}} 位角色": "{{n}} characters selected",
+  "组队开聊": "Start group chat",
+  "登场角色": "Cast",
+  "群聊：{{names}}": "Group: {{names}}"
 }

@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon } from 'lucide-react';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -30,7 +30,9 @@ import {
   EMPTY_CHARACTER,
   SAMPLE_CHARACTERS,
   collectTags,
+  composeGroupSystemPrompt,
   composeSystemPrompt,
+  buildGroupGreeting,
   deleteCharacterOnServer,
   filterCharacters,
   fromCharacterCard,
@@ -70,6 +72,8 @@ export default function Dreamland(): JSX.Element {
   const [startingId, setStartingId] = useState('');
   /** 多开场白选择弹窗：非 null 时显示，选完再 startChat(c, index)。 */
   const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
+  /** 组队多选：卡上勾选的角色 id（≥2 才能组队开聊）。 */
+  const [pickedIds, setPickedIds] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
 
   /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放两张示例卡 ── */
@@ -195,6 +199,11 @@ export default function Dreamland(): JSX.Element {
 
   /* ── 开始对话 ── */
   /** 有多开场白时先弹选择（index 0=主开场白，1..n=备用）。 */
+  /** 卡片勾选（组队多选；勾满即可「组队开聊」）。 */
+  const togglePick = (id: string): void => {
+    setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   const beginChat = (c: DreamCharacter): void => {
     if (c.alternateGreetings.length > 0) {
       setGreetingPick(c);
@@ -207,10 +216,29 @@ export default function Dreamland(): JSX.Element {
     if (startingId) return;
     setStartingId(c.id);
     setGreetingPick(null);
-    const prompt = composeSystemPrompt(c);
+    await launchChat([c], composeSystemPrompt(c), pickGreeting(c, greetingIndex), c.name);
+  };
+
+  /** 组队开聊：≥2 角色合成群聊提示词，开场白每人一段（带【名】前缀）。 */
+  const startGroupChat = async (): Promise<void> => {
+    const picked = characters.filter((c) => pickedIds.includes(c.id));
+    if (picked.length < 2 || startingId) return;
+    setStartingId('group');
+    setPickedIds([]);
+    const title = t('群聊：{{names}}', { names: picked.map((c) => c.name).join('、') });
+    await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
+  };
+
+  /** 建会话 → 写开场白 → 写会话级绑定 + 交接键 → 跳 /chat。单角色与群聊共用。 */
+  const launchChat = async (
+    cast: DreamCharacter[],
+    prompt: string,
+    greeting: string,
+    title: string,
+  ): Promise<void> => {
     let sessionId = '';
     try {
-      const created = await api.createChatSession({ title: c.name });
+      const created = await api.createChatSession({ title });
       sessionId = created.data?.id ?? '';
     } catch {
       addToast(t('会话创建失败，请稍后重试'), 'error');
@@ -223,27 +251,23 @@ export default function Dreamland(): JSX.Element {
       return;
     }
     try {
-      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: pickGreeting(c, greetingIndex) }], false);
+      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: greeting }], false);
     } catch {
       /* 开场白写失败不拦路：进对话后用户开口一样能开始 */
     }
     try {
       // 会话级绑定（1.5b 起 Chat 按此读取，切会话不串味）；同时保留全局交接键兜底
+      const roster = cast.map((c) => ({ id: c.id, name: c.name, avatar: c.avatar }));
       saveSessionBinding({
         sessionId,
-        characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
+        characters: roster,
         systemPrompt: prompt,
         updatedAt: Date.now(),
       });
       localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
       localStorage.setItem(
         DREAMLAND_PROMPT_KEY,
-        JSON.stringify({
-          sessionId,
-          prompt,
-          name: c.name,
-          characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
-        }),
+        JSON.stringify({ sessionId, prompt, name: title, characters: roster }),
       );
     } catch {
       /* 隐私模式写不进 localStorage：仍可跳转，只是不带角色设定 */
@@ -358,6 +382,23 @@ export default function Dreamland(): JSX.Element {
         </div>
       </div>
 
+      {/* 组队多选条：勾了人出现；≥2 才能开聊 */}
+      {pickedIds.length > 0 && (
+        <div className="dreamland-pickbar">
+          <span>
+            <Users size={14} /> {t('已选 {{n}} 位角色', { n: pickedIds.length })}
+          </span>
+          <div className="dreamland-pickbar-actions">
+            <Button variant="outline" onClick={() => setPickedIds([])}>
+              {t('取消选择')}
+            </Button>
+            <Button onClick={() => void startGroupChat()} disabled={pickedIds.length < 2 || Boolean(startingId)}>
+              <Users size={16} /> {t('组队开聊')}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {visible.length === 0 ? (
         <EmptyState
           variant="guide"
@@ -389,8 +430,18 @@ export default function Dreamland(): JSX.Element {
       ) : (
         <div className="dreamland-grid">
           {visible.map((c) => (
-            <article key={c.id} className="dreamland-card">
+            <article key={c.id} className={`dreamland-card${pickedIds.includes(c.id) ? ' is-picked' : ''}`}>
               <header className="dreamland-card-head">
+                <button
+                  type="button"
+                  className={`dreamland-pick${pickedIds.includes(c.id) ? ' is-on' : ''}`}
+                  onClick={() => togglePick(c.id)}
+                  title={t('选入群聊')}
+                  aria-label={t('选入群聊')}
+                  aria-pressed={pickedIds.includes(c.id)}
+                >
+                  {pickedIds.includes(c.id) ? <Check size={13} /> : <Users size={13} />}
+                </button>
                 <div className="dreamland-avatar" aria-hidden="true">
                   {c.avatar.trim() ? (
                     /^(https?:|data:|\/)/.test(c.avatar.trim()) ? (

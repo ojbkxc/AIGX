@@ -727,6 +727,46 @@
   padding-bottom: 10px;
 }
 
+/* 本会话登场角色名册（心动梦境单角色 / 群聊；只读 chip 行） */
+.asst-roster {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 2px 8px;
+}
+
+.asst-roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--accent-color) 7%, transparent);
+  font-size: 12px;
+}
+
+.asst-roster-chip img,
+.asst-roster-chip em {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-style: normal;
+  overflow: hidden;
+}
+
+.asst-roster-chip b {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
 .asst-top {
   flex: none;
   display: flex;
