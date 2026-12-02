@@ -136,7 +136,15 @@ export default function Dreamland(): JSX.Element {
   }, []);
 
   const addPersona = (): void => {
-    setPersonaEditing({ id: newId(), name: '', description: '' });
+    setPersonaEditing({
+      id: newId(),
+      name: '',
+      identity: '',
+      personality: '',
+      appearance: '',
+      relationship: '',
+      description: '',
+    });
   };
 
   const savePersonaDraft = (): void => {
@@ -146,19 +154,33 @@ export default function Dreamland(): JSX.Element {
       addToast(t('先给人设起个名字'), 'warning');
       return;
     }
-    const clean: Persona = { ...personaEditing, name };
+    // 兼容保留的 description 镜像 identity（旧引用不断链；两者语义相同）。
+    const clean: Persona = { ...personaEditing, name, description: personaEditing.identity };
     const exists = personas.some((p) => p.id === clean.id);
     persistPersonas(exists ? personas.map((p) => (p.id === clean.id ? clean : p)) : [clean, ...personas]);
     setPersonaEditing(null);
     addToast(t('人设已保存'));
   };
 
-  const removePersona = (id: string): void => {
-    persistPersonas(personas.filter((p) => p.id !== id));
-    if (activePersonaId === id) {
-      setActivePersonaId('');
-      setActivePersona('');
-    }
+  const removePersona = (p: Persona): void => {
+    // 先关人设面板再弹确认：ConfirmDialog 与 Modal 各自监听 document Escape，
+    // 同时打开会两层一起关/焦点互抢。关面板不丢数据（列表已持久化）。
+    setPersonaPanelOpen(false);
+    setConfirmState({
+      title: t('删除人设'),
+      message: t('确定删除「{{name}}」这个人设吗？', { name: p.name }),
+      confirmText: t('删除'),
+      danger: true,
+      onConfirm: () => {
+        persistPersonas(personas.filter((item) => item.id !== p.id));
+        if (activePersonaId === p.id) {
+          setActivePersonaId('');
+          setActivePersona('');
+        }
+        setConfirmState(null);
+        addToast(t('人设已删除'));
+      },
+    });
   };
 
   const choosePersona = (id: string): void => {
@@ -1174,12 +1196,39 @@ export default function Dreamland(): JSX.Element {
                 />
               </label>
               <label className="dreamland-field">
-                <span>{t('我的设定（可选）')}</span>
+                <span>{t('身份')}</span>
                 <Textarea
-                  value={personaEditing.description}
-                  onChange={(e) => setPersonaEditing({ ...personaEditing, description: e.target.value })}
+                  value={personaEditing.identity}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, identity: e.target.value })}
                   rows={3}
-                  placeholder={t('你的身份、背景、和角色的关系')}
+                  placeholder={t('你是谁？比如职业、背景、来到这个故事里的缘由')}
+                />
+              </label>
+              <label className="dreamland-field">
+                <span>{t('性格')}</span>
+                <Textarea
+                  value={personaEditing.personality}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, personality: e.target.value })}
+                  rows={2}
+                  placeholder={t('你的性格和说话方式，比如温柔、直率、爱开玩笑')}
+                />
+              </label>
+              <label className="dreamland-field">
+                <span>{t('外貌')}</span>
+                <Textarea
+                  value={personaEditing.appearance}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, appearance: e.target.value })}
+                  rows={2}
+                  placeholder={t('你的外貌和形象，比如发型、穿着、气质（可选）')}
+                />
+              </label>
+              <label className="dreamland-field">
+                <span>{t('与角色的关系')}</span>
+                <Textarea
+                  value={personaEditing.relationship}
+                  onChange={(e) => setPersonaEditing({ ...personaEditing, relationship: e.target.value })}
+                  rows={2}
+                  placeholder={t('你和角色的关系，比如青梅竹马、同事、初次相遇')}
                 />
               </label>
               <div className="dreamland-persona-edit-actions">
@@ -1207,14 +1256,18 @@ export default function Dreamland(): JSX.Element {
                       aria-pressed={activePersonaId === p.id}
                     >
                       <span className="dreamland-persona-name">{p.name}</span>
-                      {p.description && <span className="dreamland-persona-desc">{p.description}</span>}
+                      {(p.relationship || p.identity) && (
+                        <span className="dreamland-persona-desc">
+                          {p.relationship || p.identity.split('\n')[0]}
+                        </span>
+                      )}
                       {activePersonaId === p.id && <Check size={14} className="dreamland-persona-check" />}
                     </button>
                     <div className="dreamland-persona-actions">
                       <Button variant="outline" onClick={() => setPersonaEditing(p)} title={t('编辑')}>
                         <Pencil size={14} />
                       </Button>
-                      <Button variant="outline" onClick={() => removePersona(p.id)} title={t('删除')}>
+                      <Button variant="outline" onClick={() => removePersona(p)} title={t('删除')}>
                         <Trash2 size={14} />
                       </Button>
                     </div>
