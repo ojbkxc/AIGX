@@ -1343,7 +1343,9 @@ test('25 · runtime 缺失时页面不崩（零值兜底，header 显示 PID 0�
 
   await expect(page.getByText('出错了')).toHaveCount(0);
   // header 用零值兜底而不是把 null 漏成 TypeError 页
-  await expect(page.locator('.purge-meta')).toContainText('PID 0');
+  // （`.purge-meta` 包装 div 已随 PageHeader 迁移移除；PID 文案现在渲染在
+  //   `.page-header` 的 subtitle <p> 里，按页头容器定位）
+  await expect(page.locator('.page-header')).toContainText('PID 0');
   await expect(page.getByRole('button', { name: '保存' })).toBeVisible();
 });
 
