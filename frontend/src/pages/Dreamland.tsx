@@ -60,6 +60,7 @@ import {
   type Persona,
 } from '../lib/personas';
 import { readCardFromPng, writeCardToPng } from '../lib/png-card';
+import { isCharx, readCardFromCharx } from '../lib/charx';
 import './Dreamland.css';
 
 // 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
@@ -466,8 +467,15 @@ export default function Dreamland(): JSX.Element {
     }
   };
 
-  /** 解析单个文件 → 角色卡数组（PNG 走 chunk、其余走 JSON；都支持单卡/数组）。 */
+  /** 解析单个文件 → 角色卡数组（CHARX 走 zip、PNG 走 chunk、其余走 JSON；都支持单卡/数组）。 */
   const parseFile = async (file: File): Promise<{ cards: DreamCharacter[]; error?: 'json' | 'format' }> => {
+    if (isCharx(file.name, file.type)) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const raw = await readCardFromCharx(buf);
+      if (raw === null) return { cards: [], error: 'format' };
+      const card = fromCharacterCard(raw);
+      return card ? { cards: [card], error: undefined } : { cards: [], error: 'format' };
+    }
     const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
     if (isPng) {
       const buf = new Uint8Array(await file.arrayBuffer());
@@ -524,7 +532,7 @@ export default function Dreamland(): JSX.Element {
     }
     if (!imported && sawJsonError) addToast(t('文件不是合法的 JSON'), 'error');
     else if (!imported && sawFormatError) {
-      addToast(t('没认出角色卡格式（支持 character card v2/v3 的 JSON 或 PNG）'), 'error');
+      addToast(t('没认出角色卡格式（支持 character card v2/v3 的 JSON、PNG 或 CHARX）'), 'error');
     }
   };
 
@@ -585,14 +593,14 @@ export default function Dreamland(): JSX.Element {
       <input
         ref={fileRef}
         type="file"
-        accept="application/json,.json,image/png,.png"
+        accept="application/json,.json,image/png,.png,.charx,application/zip"
         multiple
         hidden
         onChange={importCards}
       />
       {dragging && (
         <div className="dreamland-dropzone" aria-hidden="true">
-          {t('松开导入角色卡（JSON 或 PNG，可多选）')}
+          {t('松开导入角色卡（JSON、PNG 或 CHARX，可多选）')}
         </div>
       )}
 
