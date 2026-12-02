@@ -31,11 +31,14 @@ import {
   SAMPLE_CHARACTERS,
   collectTags,
   composeSystemPrompt,
+  deleteCharacterOnServer,
   filterCharacters,
   fromCharacterCard,
   loadCharacters,
+  loadCharactersFromServer,
   normalizeCharacter,
   pickGreeting,
+  pushCharacterToServer,
   saveCharacters,
   saveSessionBinding,
   toCharacterCardV2,
@@ -69,17 +72,24 @@ export default function Dreamland(): JSX.Element {
   const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  /* ── 首启：读本机卡片；空则放两张示例卡（让人一眼看出这页能干什么）── */
+  /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放两张示例卡 ── */
   useEffect(() => {
     const stored = loadCharacters();
     if (stored.length) {
       setCharacters(stored);
-      return;
+    } else {
+      const now = Date.now();
+      const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
+      setCharacters(seeded);
+      saveCharacters(seeded);
     }
-    const now = Date.now();
-    const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
-    setCharacters(seeded);
-    saveCharacters(seeded);
+    // 服务端权威对齐：端点可用则覆盖缓存；不可用（404/失败）保留本机缓存，不炸页
+    let cancelled = false;
+    void loadCharactersFromServer(api).then(({ available, items }) => {
+      if (cancelled || !available) return;
+      setCharacters(items);
+    });
+    return () => { cancelled = true; };
   }, []);
 
   const persist = useCallback((next: DreamCharacter[]) => {
@@ -163,6 +173,7 @@ export default function Dreamland(): JSX.Element {
       ? characters.map((c) => (c.id === editing.id ? payload : c))
       : [payload, ...characters];
     persist(next);
+    void pushCharacterToServer(api, payload);
     setModalOpen(false);
     addToast(editing ? t('角色已保存') : t('角色已创建'));
   };
@@ -175,6 +186,7 @@ export default function Dreamland(): JSX.Element {
       danger: true,
       onConfirm: () => {
         persist(characters.filter((item) => item.id !== c.id));
+        void deleteCharacterOnServer(api, c.id);
         setConfirmState(null);
         addToast(t('角色已删除'));
       },

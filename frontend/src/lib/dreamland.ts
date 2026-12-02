@@ -177,6 +177,81 @@ export function saveCharacters(items: DreamCharacter[]): void {
   }
 }
 
+/* ─── 服务端权威 + localStorage 首帧缓存（批次 5）───────────────
+ *
+ * 取向与 chat-session 的助手配置一致：库里那份是权威副本，localStorage 只当首帧
+ * 缓存（先渲染、再对齐）。端点未就绪（404 / 测试替身缺方法）→ `available:false`，
+ * 调用方保留缓存（纯本机行为不变）。
+ *
+ * lib 保持零依赖：这里接收一个「API 形状」的注入对象，由页面层传 `api`，避免
+ * lib ↔ api 的循环依赖，也方便单测用桩。
+ */
+
+/** 服务端角色卡接口的最小形状（页面层传 `api`，单测传桩）。
+ *  卡参数用 `DreamCharacter`（真实 api 的入参 `DreamlandCardWire` 与它结构兼容），
+ *  避免 `unknown` 在逆变位置拒绝具体类型。 */
+export interface DreamlandApiLike {
+  listDreamlandCharacters?: () => Promise<{ data?: unknown[]; default_id?: string | null }>;
+  upsertDreamlandCharacter?: (card: DreamCharacter) => Promise<unknown>;
+  deleteDreamlandCharacter?: (id: string) => Promise<unknown>;
+  setDefaultDreamlandCharacter?: (id: string) => Promise<unknown>;
+}
+
+/**
+ * 从服务端拉卡片并对齐缓存。
+ * `available=false` = 端点不存在/请求失败（调用方保留 localStorage 缓存）；
+ * `available=true` = 服务端权威，已把结果覆盖写进 localStorage 缓存。
+ */
+export async function loadCharactersFromServer(
+  apiLike: DreamlandApiLike,
+): Promise<{ available: boolean; items: DreamCharacter[]; defaultId: string }> {
+  const fn = apiLike.listDreamlandCharacters;
+  if (typeof fn !== 'function') return { available: false, items: [], defaultId: '' };
+  try {
+    const res = await fn();
+    const raw = Array.isArray(res?.data) ? res.data : [];
+    const items = raw.filter(isCharacter).map((c) => normalizeCharacter(c as DreamCharacter));
+    saveCharacters(items);
+    const defaultId = typeof res?.default_id === 'string' ? res.default_id : '';
+    return { available: true, items, defaultId };
+  } catch {
+    return { available: false, items: [], defaultId: '' };
+  }
+}
+
+/** 推一张卡到服务端（fire-and-forget；端点未就绪静默）。 */
+export async function pushCharacterToServer(apiLike: DreamlandApiLike, card: DreamCharacter): Promise<void> {
+  const fn = apiLike.upsertDreamlandCharacter;
+  if (typeof fn !== 'function') return;
+  try {
+    await fn(card);
+  } catch {
+    /* 端点未就绪 / 离线：本机缓存仍生效，不回滚 */
+  }
+}
+
+/** 删除服务端的一张卡（fire-and-forget）。 */
+export async function deleteCharacterOnServer(apiLike: DreamlandApiLike, id: string): Promise<void> {
+  const fn = apiLike.deleteDreamlandCharacter;
+  if (typeof fn !== 'function') return;
+  try {
+    await fn(id);
+  } catch {
+    /* 静默 */
+  }
+}
+
+/** 设服务端默认角色（fire-and-forget）。 */
+export async function setDefaultOnServer(apiLike: DreamlandApiLike, id: string): Promise<void> {
+  const fn = apiLike.setDefaultDreamlandCharacter;
+  if (typeof fn !== 'function') return;
+  try {
+    await fn(id);
+  } catch {
+    /* 静默 */
+  }
+}
+
 /* ─── 会话级角色绑定（R1：角色提示词随 sessionId 走，不污染全局配置）─────
  *
  * 为什么单列：旧实现把角色 system prompt 写进全局 AssistantConfig，开过一次梦境
@@ -263,8 +338,7 @@ export function resolveSessionSystemPrompt(
   return fallback.enabled && fallback.prompt.trim() ? fallback.prompt.trim() : '';
 }
 
-/** 字符串数组归一：数组过滤非字符串；单字符串 → [s]；其它 → []（ST 兼容两形态）。 */
-function toStrArray(v: unknown): string[] {
+/** 字符串数组归一：数组过滤非字符串；单字符串 → [s]；其它 → []（ST 兼容两形态）。 */function toStrArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
   if (typeof v === 'string') return [v];
   return [];

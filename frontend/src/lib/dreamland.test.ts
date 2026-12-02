@@ -18,6 +18,11 @@ import {
   pickGreeting,
   restartLinePlan,
   resolveSessionSystemPrompt,
+  loadCharactersFromServer,
+  pushCharacterToServer,
+  deleteCharacterOnServer,
+  setDefaultOnServer,
+  type DreamlandApiLike,
   saveCharacters,
   saveSessionBinding,
   selectLoreEntries,
@@ -540,5 +545,86 @@ describe('restartLinePlan', () => {
     expect(plan.binding.sessionId).toBe('new-session');
     expect(plan.binding.characters).toEqual([{ id: 'c1', name: '温言', avatar: '' }]);
     expect(plan.binding.systemPrompt).toBe(composeSystemPrompt(c));
+  });
+});
+
+/* ─── 批次 5 前端：服务端权威 + 首帧缓存 ─────────────────── */
+
+describe('loadCharactersFromServer', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('端点可用 → 覆盖缓存并返回 items', async () => {
+    const api: DreamlandApiLike = {
+      listDreamlandCharacters: async () => ({
+        data: [{ id: 's1', name: '服务端角色' }],
+        default_id: 's1',
+      }),
+    };
+    const res = await loadCharactersFromServer(api);
+    expect(res.available).toBe(true);
+    expect(res.items.map((c) => c.id)).toEqual(['s1']);
+    expect(res.defaultId).toBe('s1');
+    // 已覆盖 localStorage 缓存
+    expect(loadCharacters().map((c) => c.id)).toEqual(['s1']);
+  });
+
+  it('端点缺失（无方法）→ available:false，缓存保留', async () => {
+    saveCharacters([card({ id: 'local', name: '本机' })]);
+    const res = await loadCharactersFromServer({});
+    expect(res.available).toBe(false);
+    expect(loadCharacters().map((c) => c.id)).toEqual(['local']);
+  });
+
+  it('端点 404/抛错 → available:false，缓存保留', async () => {
+    saveCharacters([card({ id: 'local', name: '本机' })]);
+    const api: DreamlandApiLike = {
+      listDreamlandCharacters: async () => {
+        throw new Error('404');
+      },
+    };
+    const res = await loadCharactersFromServer(api);
+    expect(res.available).toBe(false);
+    expect(loadCharacters().map((c) => c.id)).toEqual(['local']);
+  });
+
+  it('坏记录逐条过滤（无 name 的项被丢弃）', async () => {
+    const api: DreamlandApiLike = {
+      listDreamlandCharacters: async () => ({
+        data: [{ id: 'ok', name: '好' }, { id: 'bad' }, 42],
+      }),
+    };
+    const res = await loadCharactersFromServer(api);
+    expect(res.items.map((c) => c.id)).toEqual(['ok']);
+  });
+});
+
+describe('pushCharacterToServer / delete / setDefault', () => {
+  it('端点缺方法时静默不 throw', async () => {
+    await expect(pushCharacterToServer({}, card({ id: 'x', name: '甲' }))).resolves.toBeUndefined();
+    await expect(deleteCharacterOnServer({}, 'x')).resolves.toBeUndefined();
+    await expect(setDefaultOnServer({}, 'x')).resolves.toBeUndefined();
+  });
+
+  it('端点抛错时静默不 throw（fire-and-forget）', async () => {
+    const api: DreamlandApiLike = {
+      upsertDreamlandCharacter: async () => { throw new Error('boom'); },
+      deleteDreamlandCharacter: async () => { throw new Error('boom'); },
+      setDefaultDreamlandCharacter: async () => { throw new Error('boom'); },
+    };
+    await expect(pushCharacterToServer(api, card({ id: 'x', name: '甲' }))).resolves.toBeUndefined();
+    await expect(deleteCharacterOnServer(api, 'x')).resolves.toBeUndefined();
+    await expect(setDefaultOnServer(api, 'x')).resolves.toBeUndefined();
+  });
+
+  it('端点可用时把卡推上去', async () => {
+    let pushed: unknown = null;
+    const api: DreamlandApiLike = {
+      upsertDreamlandCharacter: async (c) => { pushed = c; return {}; },
+    };
+    const c = card({ id: 'x', name: '甲' });
+    await pushCharacterToServer(api, c);
+    expect((pushed as DreamCharacter).id).toBe('x');
   });
 });
