@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users } from 'lucide-react';
+import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -198,14 +198,15 @@ export default function Dreamland(): JSX.Element {
   };
 
   /* ── 开始对话 ── */
-  /** 有多开场白时先弹选择（index 0=主开场白，1..n=备用）。 */
   /** 卡片勾选（组队多选；勾满即可「组队开聊」）。 */
   const togglePick = (id: string): void => {
     setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const beginChat = (c: DreamCharacter): void => {
-    if (c.alternateGreetings.length > 0) {
+  /** 开始对话：有多开场白时先弹选择。`forcePicker` = 「重开一条线」入口，
+   *  没有备用开场白也要弹（让用户明确选一条线重启，而不是直接进）。 */
+  const beginChat = (c: DreamCharacter, forcePicker = false): void => {
+    if (forcePicker || c.alternateGreetings.length > 0) {
       setGreetingPick(c);
       return;
     }
@@ -472,6 +473,14 @@ export default function Dreamland(): JSX.Element {
               <footer className="dreamland-card-actions">
                 <Button onClick={() => beginChat(c)} disabled={startingId === c.id}>
                   <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => beginChat(c, true)}
+                  title={t('重开一条线：新会话 + 选一条开场白')}
+                  disabled={startingId === c.id}
+                >
+                  <RotateCcw size={16} />
                 </Button>
                 <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')}>
                   <Pencil size={16} />

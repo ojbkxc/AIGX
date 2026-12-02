@@ -546,6 +546,17 @@ describe('restartLinePlan', () => {
     expect(plan.binding.characters).toEqual([{ id: 'c1', name: '温言', avatar: '' }]);
     expect(plan.binding.systemPrompt).toBe(composeSystemPrompt(c));
   });
+
+  it('重开换开场白，角色绑定不变（lead 硬要求：重开后角色不变）', () => {
+    const c = card({ id: 'c1', name: '沈砚', firstMessage: '主', alternateGreetings: ['线二', '线三'] });
+    const first = restartLinePlan(c, 'session-a', 0);
+    const second = restartLinePlan(c, 'session-b', 2);
+    // 两条线的角色名册一致（同一角色），开场白不同
+    expect(second.binding.characters).toEqual(first.binding.characters);
+    expect(first.messages[0].content).toBe('主');
+    expect(second.messages[0].content).toBe('线三');
+    expect(second.binding.systemPrompt).toBe(first.binding.systemPrompt);
+  });
 });
 
 /* ─── 批次 5 前端：服务端权威 + 首帧缓存 ─────────────────── */
