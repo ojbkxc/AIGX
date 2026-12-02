@@ -162,8 +162,7 @@ describe('/chat 对话形态', () => {
     expect(screen.getByText(/打开调试视图（SSE 报文/)).toBeTruthy();
   });
 
-  it('群聊/梦境会话：顶栏下显示绑定角色名册（群聊接线 2b）', async () => {
-    localStorage.setItem('aigx_playground_active', 'sess-1');
+  it('群聊/梦境会话：顶栏下显示绑定角色名册（群聊接线 2b）', async () => {    localStorage.setItem('aigx_playground_active', 'sess-1');
     localStorage.setItem(
       'aigx_dreamland_session:sess-1',
       JSON.stringify({
@@ -191,6 +190,67 @@ describe('/chat 对话形态', () => {
       expect(screen.getByText('温言')).toBeTruthy();
       expect(screen.getByText('沈砚')).toBeTruthy();
     });
+  });
+
+  it('反推角色卡：非流式提取 → 预览 → 存入梦境（批 6）', async () => {
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '梦境', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '梦境', model: 'gpt-4o-mini' },
+        messages: [
+          { role: 'user', content: '你是谁' },
+          { role: 'assistant', content: '我是夜航，这趟深夜航班的机长。' },
+        ],
+      },
+    });
+    apiMock.testChannelChat.mockResolvedValue({
+      data: { content: JSON.stringify({ data: { name: '夜航', description: '深夜航班的机长' } }) },
+    });
+
+    render(<Chat />);
+    await screen.findAllByText('梦境');
+    await waitFor(() => expect(screen.getByText('我是夜航，这趟深夜航班的机长。')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '反推角色卡' }));
+    await waitFor(() => expect(apiMock.testChannelChat).toHaveBeenCalledWith(
+      expect.objectContaining({ stream: false, max_tokens: 800 }),
+    ));
+    // 预览抽屉：卡名渲染（抽屉外层是 aria-hidden 遮罩，按钮走 DOM 查询取）
+    await waitFor(() => expect(screen.getByText('夜航')).toBeTruthy());
+    fireEvent.click(screen.getByText('存入梦境'));
+    await waitFor(() => {
+      const list = JSON.parse(localStorage.getItem('aigx_dreamland_characters') ?? '[]') as Array<{ name: string }>;
+      expect(list.some((c) => c.name === '夜航')).toBe(true);
+    });
+  });
+
+  it('反推角色卡：模型输出不是卡 JSON → 展示原始输出，不造空卡（批 6）', async () => {
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '闲聊', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '闲聊', model: 'gpt-4o-mini' },
+        messages: [
+          { role: 'user', content: '今天天气如何' },
+          { role: 'assistant', content: '晴，微风。' },
+        ],
+      },
+    });
+    apiMock.testChannelChat.mockResolvedValue({ data: { content: '抱歉，我无法完成这个任务。' } });
+
+    render(<Chat />);
+    await screen.findAllByText('闲聊');
+    await waitFor(() => expect(screen.getByText('晴，微风。')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '反推角色卡' }));
+    // 原始输出展示在预览 <pre> 里（标题总结同走了 mock，正文可能也出现在顶栏——
+    // 只断言抽屉里的 pre）；梦境存储没有被写入任何卡
+    await waitFor(() => expect(screen.getByText(/未造空卡/)).toBeTruthy());
+    expect(document.querySelector('pre')?.textContent).toContain('抱歉，我无法完成这个任务。');
+    expect(JSON.parse(localStorage.getItem('aigx_dreamland_characters') ?? '[]')).toEqual([]);
   });
 
   it('心动梦境交接写会话级 binding，不改全局助手配置（R1）', async () => {

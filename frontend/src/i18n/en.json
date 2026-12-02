@@ -7427,5 +7427,13 @@
   "群聊：{{names}}": "Group: {{names}}",
   "重开一条线：新会话 + 选一条开场白": "Restart a line: new session + pick a greeting",
   "导出会话为 Markdown": "Export session as Markdown",
-  "已导出会话 Markdown": "Session exported as Markdown"
+  "已导出会话 Markdown": "Session exported as Markdown",
+  "从这段对话提取角色卡": "Extract a character card from this conversation",
+  "反推角色卡": "Reverse-engineer card",
+  "反推失败": "Reverse-engineering failed",
+  "对话内容太少，先聊几轮再反推": "Not enough conversation yet — chat a few more turns first",
+  "已存入梦境": "Saved to Dreamland",
+  "存入梦境": "Save to Dreamland",
+  "解析成功。确认无误后存入「心动梦境」。": "Parsed successfully. Save it to Dreamland after reviewing.",
+  "模型输出不是角色卡 JSON（未造空卡），以下是原始输出：": "Model output is not a character card JSON (no empty card was fabricated). Raw output:"
 }

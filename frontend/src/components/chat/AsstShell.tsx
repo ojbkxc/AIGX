@@ -275,6 +275,8 @@ export interface AsstTopbarProps {
   debuggerActive: boolean;
   /** 导出会话为 Markdown（可选；批 4 新增，不传不渲染按钮） */
   onExport?: () => void;
+  /** 从对话反推角色卡（可选；批 6 新增，不传不渲染按钮） */
+  onReverseCard?: () => void;
 }
 
 export function AsstTopbar({
@@ -285,6 +287,7 @@ export function AsstTopbar({
   onDebugger,
   debuggerActive,
   onExport,
+  onReverseCard,
 }: AsstTopbarProps): JSX.Element {
   const { t } = useTranslation();
   return (
@@ -318,6 +321,12 @@ export function AsstTopbar({
       {onExport ? (
         <button type="button" className="asst-top-btn" title={t('导出会话为 Markdown')} onClick={onExport}>
           {t('导出')}
+        </button>
+      ) : null}
+      {/* 批 6：从对话反推角色卡（可选入口，调用方不传不渲染） */}
+      {onReverseCard ? (
+        <button type="button" className="asst-top-btn" title={t('从这段对话提取角色卡')} onClick={onReverseCard}>
+          {t('反推角色卡')}
         </button>
       ) : null}
       <button type="button" className="asst-settings-btn" title={t('助手设置')} onClick={onSettings}>

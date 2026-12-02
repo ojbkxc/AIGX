@@ -16,6 +16,7 @@ import {
   normalizeCharacter,
   normalizeCharacterBook,
   normalizeLoreEntry,
+  parseReverseEngineeredCard,
   pickGreeting,
   restartLinePlan,
   resolveSessionSystemPrompt,
@@ -588,6 +589,52 @@ describe('matchSpeakingCharacter（群聊自动归属，批 4）', () => {
   it('空名册/空名字不命中', () => {
     expect(matchSpeakingCharacter('温言：x', [])).toBeNull();
     expect(matchSpeakingCharacter('x', [{ id: '', name: '', avatar: '' }])).toBeNull();
+  });
+});
+
+/* ─── 批次 6：从对话反推角色卡 ─────────────────────────── */
+
+describe('parseReverseEngineeredCard', () => {
+  it('合法 v2 JSON 输出 → 解析成 DreamCharacter', () => {
+    const raw = JSON.stringify({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: '夜航',
+        description: '深夜航班的机长',
+        personality: '沉稳',
+        scenario: '万米高空',
+        first_mes: '系好安全带。',
+        mes_example: '{{user}}: 到哪了 {{char}}: 还有两小时',
+        system_prompt: '短句回答',
+        tags: ['飞行'],
+      },
+    });
+    const card = parseReverseEngineeredCard(raw);
+    expect(card).not.toBeNull();
+    expect(card?.name).toBe('夜航');
+    expect(card?.description).toBe('深夜航班的机长');
+    expect(card?.personality).toBe('沉稳');
+    expect(card?.firstMessage).toBe('系好安全带。');
+    expect(card?.tags).toEqual(['飞行']);
+  });
+
+  it('解析失败返回 null（不造空卡）', () => {
+    expect(parseReverseEngineeredCard('这不是 JSON')).toBeNull();
+    expect(parseReverseEngineeredCard('{"name": ""}')).toBeNull(); // 无名卡 = 认不出
+    expect(parseReverseEngineeredCard('')).toBeNull();
+    expect(parseReverseEngineeredCard('[1,2,3]')).toBeNull();
+  });
+
+  it('模型输出含代码围栏（```json）时剥离后解析', () => {
+    const body = JSON.stringify({ data: { name: '围栏卡', description: 'x' } });
+    expect(parseReverseEngineeredCard(`\`\`\`json\n${body}\n\`\`\``)?.name).toBe('围栏卡');
+  });
+
+  it('输出前后带解释文字时截取大括号内解析', () => {
+    const body = JSON.stringify({ data: { name: '夹带卡' } });
+    const noisy = `好的，这是提取结果：\n${body}\n以上。`;
+    expect(parseReverseEngineeredCard(noisy)?.name).toBe('夹带卡');
   });
 });
 

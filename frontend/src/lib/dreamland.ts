@@ -723,6 +723,44 @@ export function fromCharacterCard(raw: unknown): DreamCharacter | null {
   });
 }
 
+/* ─── 从对话反推角色卡（批 6）─────────────────────────── */
+
+/** 反推卡的 system prompt（喂给 testChannelChat 非流式调用）。 */
+export const REVERSE_CARD_PROMPT =
+  '你是角色卡提取器。根据对话摘录，提取一张 character card v2 的 JSON：' +
+  '顶层 { "spec": "chara_card_v2", "spec_version": "2.0", "data": { "name", "description", ' +
+  '"personality", "scenario", "first_mes", "mes_example", "system_prompt", "tags" } }，' +
+  '字段内容用对话里体现的设定如实填写。只输出 JSON 本身，不要代码围栏、不要任何解释。';
+
+/**
+ * 解析模型反推输出 → DreamCharacter。
+ *
+ * 容忍两种噪声：模型爱加 ```json 围栏（剥掉再 parse）；输出前后可能带解释文字
+ * （截取第一个「{」到最后一个「}」）。剥完仍 parse 失败或认不出 → null，**不造空卡**——
+ * 调用方拿到 null 时展示原始输出让人工判断。
+ */
+export function parseReverseEngineeredCard(raw: string): DreamCharacter | null {
+  const text = (raw ?? '').trim();
+  if (!text) return null;
+  const unfenced = text.replace(/^```[a-zA-Z]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
+  const candidates = [unfenced];
+  const firstBrace = unfenced.indexOf('{');
+  const lastBrace = unfenced.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.unshift(unfenced.slice(firstBrace, lastBrace + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      const card = fromCharacterCard(parsed);
+      if (card) return card;
+    } catch {
+      /* 换下一个候选 */
+    }
+  }
+  return null;
+}
+
 /* ─── 列表筛选 ────────────────────────────────────────── */
 
 /** 按关键字（名字/人设/标签）与标签过滤。空条件返回全量。 */

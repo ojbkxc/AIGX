@@ -40,7 +40,7 @@ import type { Effort } from '../components/chat/EffortPicker';
 import AsstSettingsDrawer from '../components/chat/AsstSettingsDrawer';
 import StreamPhaseIndicator from '../components/chat/StreamPhase';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { MobileDrawer } from '../components/ui';
+import { Button, MobileDrawer } from '../components/ui';
 import { useToast } from '../components/Toast';
 import ChatSettingsPanel from '../components/ChatSettingsPanel';
 import { isAdmin } from '../lib/utils';
@@ -82,11 +82,17 @@ import {
 import {
   ACTIVE_SESSION_KEY,
   DREAMLAND_PROMPT_KEY,
+  REVERSE_CARD_PROMPT,
   clearSessionBinding,
+  loadCharacters,
   loadSessionBinding,
   matchSpeakingCharacter,
+  parseReverseEngineeredCard,
+  pushCharacterToServer,
   resolveSessionSystemPrompt,
+  saveCharacters,
   saveSessionBinding,
+  type DreamCharacter,
 } from '../lib/dreamland';
 import { downloadMarkdown, sessionToMarkdown } from './chat-export';
 import './chat-tokens.css';
@@ -311,6 +317,9 @@ export default function Chat(): JSX.Element {
   const [roster, setRoster] = useState<Array<{ id: string; name: string; avatar: string }>>([]);
   /** 删除消息的确认弹窗（A2A 删除要二次确认，且提示工具结果一并删除） */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  /** 反推角色卡（批 6）：busy 标记 + 结果预览（card=null 时展示原始输出） */
+  const [reverseBusy, setReverseBusy] = useState(false);
+  const [reversePreview, setReversePreview] = useState<{ card: DreamCharacter | null; raw: string } | null>(null);
 
   const persistConfig = useCallback((next: AssistantConfig, note?: string) => {
     setConfig(next);
@@ -595,6 +604,50 @@ export default function Chat(): JSX.Element {
     titledRef.current.add(id);
     saveTitledIds([...titledRef.current]);
   }, []);
+
+  /* ── 从对话反推角色卡（批 6，AIGX 独有；抄 summarizeTitle 的非流式形态）── */
+  const reverseEngineerCard = useCallback(async (): Promise<void> => {
+    if (reverseBusy) return;
+    const excerpts = messagesRef.current
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+      .slice(0, 8)
+      .map((m) => ({ role: m.role, text: m.content.slice(0, 1500) }));
+    if (excerpts.length < 2) {
+      addToast(t('对话内容太少，先聊几轮再反推'), 'warning');
+      return;
+    }
+    setReverseBusy(true);
+    const cfg = configRef.current;
+    try {
+      const res = await api.testChannelChat({
+        channel_id: '',
+        protocol: 'openai',
+        ...(cfg.titleModel ? { model: cfg.titleModel } : {}),
+        system_prompt: REVERSE_CARD_PROMPT,
+        message: JSON.stringify(excerpts),
+        max_tokens: 800,
+        stream: false,
+      });
+      const raw = res?.data?.content ?? (res?.stream ?? []).map((c) => c.content ?? '').join('');
+      // 解析失败不猜：card=null 时预览层展示原始输出，让人工判断
+      setReversePreview({ card: parseReverseEngineeredCard(raw ?? ''), raw: raw ?? '' });
+    } catch (err) {
+      addToast(`${t('反推失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setReverseBusy(false);
+    }
+  }, [reverseBusy, addToast, t]);
+
+  /** 把反推出的卡存进梦境（本机 + 服务端 fire-and-forget；同 id 覆盖）。 */
+  const saveReversedCard = useCallback((card: DreamCharacter): void => {
+    const list = loadCharacters();
+    const byId = new Map(list.map((c) => [c.id, c]));
+    byId.set(card.id, card);
+    saveCharacters([...byId.values()]);
+    void pushCharacterToServer(api, card);
+    setReversePreview(null);
+    addToast(t('已存入梦境'));
+  }, [addToast, t]);
 
   /* ── 附件收集（判据全在 `asst-attach.ts`：上限、类型、读取中占额度）── */
   /** 已添加张数/个数的 ref 镜像：连续拖两次时 state 还没刷新，闭包里读到的是旧值 */
@@ -1276,6 +1329,7 @@ export default function Chat(): JSX.Element {
           onDebugger={() => setDebugOpen((open) => !open)}
           debuggerActive={debugOpen}
           onExport={exportMarkdown}
+          onReverseCard={reverseBusy ? undefined : reverseEngineerCard}
         />
 
         {debugOpen ? (
@@ -1454,6 +1508,64 @@ export default function Chat(): JSX.Element {
         >
           <div style={{ padding: 16 }}>
             <ChatSettingsPanel />
+          </div>
+        </MobileDrawer>
+      )}
+
+      {/* 反推角色卡预览（批 6）：成功→预览+存入梦境；失败→展示原始输出，不造空卡 */}
+      {reversePreview && (
+        <MobileDrawer
+          open
+          onClose={() => setReversePreview(null)}
+          width="min(92vw, 520px)"
+          ariaLabel={t('反推角色卡')}
+        >
+          <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {reversePreview.card ? (
+              <>
+                <h3 style={{ margin: 0 }}>{reversePreview.card.name}</h3>
+                {reversePreview.card.tagline && (
+                  <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>{reversePreview.card.tagline}</p>
+                )}
+                {reversePreview.card.description && (
+                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6 }}>{reversePreview.card.description}</p>
+                )}
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                  {t('解析成功。确认无误后存入「心动梦境」。')}
+                </p>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button onClick={() => saveReversedCard(reversePreview.card as DreamCharacter)}>
+                    {t('存入梦境')}
+                  </Button>
+                  <Button variant="outline" onClick={() => setReversePreview(null)}>
+                    {t('取消')}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p style={{ margin: 0, fontSize: 13 }}>
+                  {t('模型输出不是角色卡 JSON（未造空卡），以下是原始输出：')}
+                </p>
+                <pre
+                  style={{
+                    margin: 0,
+                    maxHeight: 260,
+                    overflow: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    fontSize: 12,
+                    border: '1px solid var(--border-color)',
+                    borderRadius: 8,
+                    padding: 10,
+                  }}
+                >
+                  {reversePreview.raw}
+                </pre>
+                <Button variant="outline" onClick={() => setReversePreview(null)}>
+                  {t('关闭')}
+                </Button>
+              </>
+            )}
           </div>
         </MobileDrawer>
       )}
