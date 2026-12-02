@@ -7336,5 +7336,10 @@
   "设定之后": "After character",
   "插入顺序": "Insertion order",
   "添加世界书条目": "Add world book entry",
-  "{{n}} 条条目": "{{n}} entries"
+  "{{n}} 条条目": "{{n}} entries",
+  "备用开场白": "Alternate greetings",
+  "另一条开场白，重开一条线时可选用": "Another greeting, selectable when restarting a line",
+  "删除开场白": "Delete greeting",
+  "添加备用开场白": "Add alternate greeting",
+  "选择开场白": "Choose a greeting"
 }

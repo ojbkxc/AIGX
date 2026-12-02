@@ -87,6 +87,8 @@ export interface DreamCharacter {
   exampleDialogue: string;
   systemPrompt: string;
   tags: string[];
+  /** 备用开场白（v2 `data.alternate_greetings`）：重开一条线时可选 */
+  alternateGreetings: string[];
   /** 世界书（v2 `character_book`）：关键词命中时注入设定，见 selectLoreEntries */
   characterBook?: CharacterBook;
   createdAt: number;
@@ -105,6 +107,7 @@ export const EMPTY_CHARACTER: Omit<DreamCharacter, 'id' | 'createdAt' | 'updated
   exampleDialogue: '',
   systemPrompt: '',
   tags: [],
+  alternateGreetings: [],
 };
 
 /** 内置示例卡：第一次进页面时给两张，避免空白页看不出这个页面能干什么。 */
@@ -122,6 +125,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     exampleDialogue: '',
     systemPrompt: '',
     tags: ['陪伴', '深夜'],
+    alternateGreetings: [],
     createdAt: 0,
     updatedAt: 0,
   },
@@ -138,6 +142,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     exampleDialogue: '',
     systemPrompt: '',
     tags: ['搭档', '嘴硬心软'],
+    alternateGreetings: [],
     createdAt: 0,
     updatedAt: 0,
   },
@@ -348,9 +353,12 @@ export function normalizeCharacterBook(raw: unknown): CharacterBook | undefined 
   return { ...rest, entries };
 }
 
-/** 补齐缺失字段（老数据 / 手工改过的 JSON）。characterBook 接受任意形状，内部归一。 */
+/** 补齐缺失字段（老数据 / 手工改过的 JSON）。characterBook / alternateGreetings 接受任意形状，内部归一。 */
 export function normalizeCharacter(
-  input: Omit<DreamCharacter, 'characterBook'> & { characterBook?: unknown },
+  input: Omit<DreamCharacter, 'characterBook' | 'alternateGreetings'> & {
+    characterBook?: unknown;
+    alternateGreetings?: unknown;
+  },
 ): DreamCharacter {
   const str = (v: unknown): string => (typeof v === 'string' ? v : '');
   return {
@@ -365,6 +373,7 @@ export function normalizeCharacter(
     exampleDialogue: str(input.exampleDialogue),
     systemPrompt: str(input.systemPrompt),
     tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string') : [],
+    alternateGreetings: toStrArray((input as { alternateGreetings?: unknown }).alternateGreetings),
     characterBook: normalizeCharacterBook(input.characterBook),
     createdAt: typeof input.createdAt === 'number' ? input.createdAt : 0,
     updatedAt: typeof input.updatedAt === 'number' ? input.updatedAt : 0,
@@ -486,6 +495,43 @@ export function buildGroupGreeting(characters: DreamCharacter[]): string {
     .join('\n\n');
 }
 
+/**
+ * 取第 index 个开场白：0 = firstMessage（走 buildGreeting 兜底），1..n = 备用开场白。
+ * 越界/空值一律回退 firstMessage——重开时宁可给主开场白，也不给空白对话框。
+ */
+export function pickGreeting(c: DreamCharacter, index: number): string {
+  if (index > 0) {
+    const alt = c.alternateGreetings[index - 1]?.trim();
+    if (alt) return alt;
+  }
+  return buildGreeting(c);
+}
+
+/**
+ * 「重开一条线」的消息计划（纯函数，实际 I/O 在 Dreamland.tsx）。
+ *
+ * 重开 = 干净新会话 + 一条选中开场白（**不用 fork(0)**，避免带上旧会话第 0 条
+ * 旧开场白，R8）。返回恰好一条 assistant 开场白消息 + 对应的会话绑定。
+ */
+export function restartLinePlan(
+  c: DreamCharacter,
+  sessionId: string,
+  greetingIndex: number,
+): {
+  messages: Array<{ role: 'assistant'; content: string }>;
+  binding: SessionCharacterBinding;
+} {
+  return {
+    messages: [{ role: 'assistant', content: pickGreeting(c, greetingIndex) }],
+    binding: {
+      sessionId,
+      characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
+      systemPrompt: composeSystemPrompt(c),
+      updatedAt: Date.now(),
+    },
+  };
+}
+
 /* ─── SillyTavern character card v2 互转 ──────────────── */
 
 /** v2 卡片的 `data` 段（只声明我们读/写的字段）。 */
@@ -533,7 +579,7 @@ export function toCharacterCardV2(c: DreamCharacter): CardV2 {
       mes_example: c.exampleDialogue,
       system_prompt: c.systemPrompt,
       post_history_instructions: '',
-      alternate_greetings: [],
+      alternate_greetings: c.alternateGreetings,
       character_book: c.characterBook,
       tags: c.tags,
       creator: 'AIGX 心动梦境',
@@ -574,6 +620,7 @@ export function fromCharacterCard(raw: unknown): DreamCharacter | null {
     exampleDialogue: str(data.mes_example),
     systemPrompt: str(data.system_prompt),
     tags,
+    alternateGreetings: toStrArray((data as { alternate_greetings?: unknown }).alternate_greetings),
     characterBook: data.character_book,
     createdAt: now,
     updatedAt: now,

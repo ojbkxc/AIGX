@@ -335,6 +335,51 @@
   width: 72px;
 }
 
+/* ── 备用开场白 ── */
+
+.dreamland-alt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dreamland-alt-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dreamland-alt-item > .form-group {
+  flex: 1;
+}
+
+/* ── 开场白选择弹窗 ── */
+
+.dreamland-greeting-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dreamland-greeting-option {
+  text-align: left;
+  white-space: pre-wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dreamland-greeting-option:hover {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
+}
+
 @media (max-width: 640px) {
   .dreamland-grid {
     grid-template-columns: 1fr;

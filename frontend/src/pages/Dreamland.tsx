@@ -29,14 +29,15 @@ import {
   DREAMLAND_PROMPT_KEY,
   EMPTY_CHARACTER,
   SAMPLE_CHARACTERS,
-  buildGreeting,
   collectTags,
   composeSystemPrompt,
   filterCharacters,
   fromCharacterCard,
   loadCharacters,
   normalizeCharacter,
+  pickGreeting,
   saveCharacters,
+  saveSessionBinding,
   toCharacterCardV2,
   type CharacterBook,
   type DreamCharacter,
@@ -64,6 +65,8 @@ export default function Dreamland(): JSX.Element {
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [startingId, setStartingId] = useState('');
+  /** 多开场白选择弹窗：非 null 时显示，选完再 startChat(c, index)。 */
+  const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   /* ── 首启：读本机卡片；空则放两张示例卡（让人一眼看出这页能干什么）── */
@@ -107,6 +110,7 @@ export default function Dreamland(): JSX.Element {
       exampleDialogue: c.exampleDialogue,
       systemPrompt: c.systemPrompt,
       tags: c.tags,
+      alternateGreetings: c.alternateGreetings,
       characterBook: c.characterBook,
     });
     setModalOpen(true);
@@ -178,9 +182,19 @@ export default function Dreamland(): JSX.Element {
   };
 
   /* ── 开始对话 ── */
-  const startChat = async (c: DreamCharacter): Promise<void> => {
+  /** 有多开场白时先弹选择（index 0=主开场白，1..n=备用）。 */
+  const beginChat = (c: DreamCharacter): void => {
+    if (c.alternateGreetings.length > 0) {
+      setGreetingPick(c);
+      return;
+    }
+    void startChat(c, 0);
+  };
+
+  const startChat = async (c: DreamCharacter, greetingIndex = 0): Promise<void> => {
     if (startingId) return;
     setStartingId(c.id);
+    setGreetingPick(null);
     const prompt = composeSystemPrompt(c);
     let sessionId = '';
     try {
@@ -197,11 +211,18 @@ export default function Dreamland(): JSX.Element {
       return;
     }
     try {
-      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: buildGreeting(c) }], false);
+      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: pickGreeting(c, greetingIndex) }], false);
     } catch {
       /* 开场白写失败不拦路：进对话后用户开口一样能开始 */
     }
     try {
+      // 会话级绑定（1.5b 起 Chat 按此读取，切会话不串味）；同时保留全局交接键兜底
+      saveSessionBinding({
+        sessionId,
+        characters: [{ id: c.id, name: c.name, avatar: c.avatar }],
+        systemPrompt: prompt,
+        updatedAt: Date.now(),
+      });
       localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
       localStorage.setItem(DREAMLAND_PROMPT_KEY, JSON.stringify({ sessionId, prompt, name: c.name }));
     } catch {
@@ -378,7 +399,7 @@ export default function Dreamland(): JSX.Element {
               )}
 
               <footer className="dreamland-card-actions">
-                <Button onClick={() => void startChat(c)} disabled={startingId === c.id}>
+                <Button onClick={() => beginChat(c)} disabled={startingId === c.id}>
                   <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
                 </Button>
                 <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')}>
@@ -476,6 +497,46 @@ export default function Dreamland(): JSX.Element {
               placeholder={t('进入对话时角色说的第一句话，动作可以写在括号里')}
             />
           </label>
+          {/* 备用开场白：重开一条线时可选（v2 alternate_greetings） */}
+          <div className="dreamland-field">
+            <span>{t('备用开场白')}</span>
+            <div className="dreamland-alt-list">
+              {form.alternateGreetings.map((greeting, index) => (
+                <div className="dreamland-alt-item" key={index}>
+                  <Textarea
+                    value={greeting}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        alternateGreetings: form.alternateGreetings.map((g, i) => (i === index ? e.target.value : g)),
+                      })
+                    }
+                    rows={2}
+                    placeholder={t('另一条开场白，重开一条线时可选用')}
+                    aria-label={t('备用开场白')}
+                  />
+                  <button
+                    type="button"
+                    className="dreamland-lore-remove"
+                    onClick={() =>
+                      setForm({ ...form, alternateGreetings: form.alternateGreetings.filter((_, i) => i !== index) })
+                    }
+                    title={t('删除开场白')}
+                    aria-label={t('删除开场白')}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => setForm({ ...form, alternateGreetings: [...form.alternateGreetings, ''] })}
+              >
+                <Plus size={16} /> {t('添加备用开场白')}
+              </Button>
+            </div>
+          </div>
           <label className="dreamland-field">
             <span>{t('示例对话')}</span>
             <Textarea
@@ -622,6 +683,38 @@ export default function Dreamland(): JSX.Element {
               </Button>
             </div>
           </details>
+        </div>
+      </Modal>
+
+      {/* 多开场白选择：选一条再进对话 */}
+      <Modal
+        open={greetingPick !== null}
+        onClose={() => setGreetingPick(null)}
+        title={t('选择开场白')}
+        size="md"
+      >
+        <div className="dreamland-greeting-list">
+          {greetingPick && (
+            <>
+              <button
+                type="button"
+                className="dreamland-greeting-option"
+                onClick={() => greetingPick && void startChat(greetingPick, 0)}
+              >
+                {pickGreeting(greetingPick, 0)}
+              </button>
+              {greetingPick.alternateGreetings.map((_, index) => (
+                <button
+                  type="button"
+                  className="dreamland-greeting-option"
+                  key={index}
+                  onClick={() => greetingPick && void startChat(greetingPick, index + 1)}
+                >
+                  {pickGreeting(greetingPick, index + 1)}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </Modal>
 

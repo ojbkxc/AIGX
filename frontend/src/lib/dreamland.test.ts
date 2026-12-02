@@ -15,6 +15,8 @@ import {
   normalizeCharacter,
   normalizeCharacterBook,
   normalizeLoreEntry,
+  pickGreeting,
+  restartLinePlan,
   resolveSessionSystemPrompt,
   saveCharacters,
   saveSessionBinding,
@@ -486,5 +488,57 @@ describe('buildGroupGreeting', () => {
     expect(text).toContain('【温言】还没睡吗');
     expect(text).toContain('【沈砚】穿好');
     expect(text.indexOf('【温言】')).toBeLessThan(text.indexOf('【沈砚】'));
+  });
+});
+
+/* ─── 批次 3a：多开场白 + 重开计划 ─────────────────────── */
+
+describe('alternateGreetings v2 互转', () => {
+  it('导出写数组', () => {
+    const out = toCharacterCardV2(card({ name: '甲', alternateGreetings: ['开场二', '开场三'] }));
+    expect(out.data?.alternate_greetings).toEqual(['开场二', '开场三']);
+  });
+
+  it('fromCharacterCard: alternate_greetings 是 string[] 时读取', () => {
+    const back = fromCharacterCard({ name: '甲', alternate_greetings: ['a', 'b'] });
+    expect(back?.alternateGreetings).toEqual(['a', 'b']);
+  });
+
+  it('fromCharacterCard: alternate_greetings 是单 string 时读取（ST 兼容）', () => {
+    const back = fromCharacterCard({ name: '甲', alternate_greetings: '只有一条' });
+    expect(back?.alternateGreetings).toEqual(['只有一条']);
+  });
+
+  it('normalizeCharacter 缺 alternateGreetings 时兜底为 []', () => {
+    expect(normalizeCharacter({ id: 'x' } as DreamCharacter).alternateGreetings).toEqual([]);
+  });
+});
+
+describe('pickGreeting', () => {
+  it('index 0 取 firstMessage', () => {
+    expect(pickGreeting(card({ name: '甲', firstMessage: '主开场' }), 0)).toBe('主开场');
+  });
+
+  it('index 1..n 取备用开场白', () => {
+    const c = card({ name: '甲', firstMessage: '主', alternateGreetings: ['二', '三'] });
+    expect(pickGreeting(c, 1)).toBe('二');
+    expect(pickGreeting(c, 2)).toBe('三');
+  });
+
+  it('越界回退 firstMessage', () => {
+    const c = card({ name: '甲', firstMessage: '主', alternateGreetings: ['二'] });
+    expect(pickGreeting(c, 99)).toBe('主');
+  });
+});
+
+describe('restartLinePlan', () => {
+  it('返回恰好一条开场白消息 + 正确 binding（不残留旧第 0 条）', () => {
+    const c = card({ id: 'c1', name: '温言', firstMessage: '主', alternateGreetings: ['备选'] });
+    const plan = restartLinePlan(c, 'new-session', 1);
+    expect(plan.messages).toEqual([{ role: 'assistant', content: '备选' }]);
+    expect(plan.messages).toHaveLength(1);
+    expect(plan.binding.sessionId).toBe('new-session');
+    expect(plan.binding.characters).toEqual([{ id: 'c1', name: '温言', avatar: '' }]);
+    expect(plan.binding.systemPrompt).toBe(composeSystemPrompt(c));
   });
 });
