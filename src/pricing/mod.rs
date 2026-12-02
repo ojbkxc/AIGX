@@ -79,6 +79,11 @@ pub const TOOL_IMAGE_GENERATION: &str = "image_generation";
 /// 单位：**CNY（人民币）/ 百万 token**。`price_type == "count"` 时 `input_price`
 /// 是每次调用的 CNY 价（`output_price`/`cache_price` 不参与计费）。
 ///
+/// 双计价：`count_price` 是「客户套餐按次计费时」使用的 CNY/次 单价，与
+/// `price_type` 正交——一个模型可以同时有 token 价（`input/output_price`）与
+/// 按次价（`count_price`）。客户走哪套由**其当前套餐 `billing_mode`** 决定：
+/// count 套餐且 `count_price` 已配 → 按次价；否则回退全局固定额度。
+///
 /// 历史：2026-12 前是「USD / 1K token」。重标定由启动迁移 `×1000` 完成
 /// （见 [`MIGRATION_FLAG_KEY`]），绝对扣费不变。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +99,14 @@ pub struct ModelPrice {
     /// 缓存 token 每百万价格（可选，CNY）
     #[serde(default)]
     pub cache_price: Option<f64>,
+    /// 按次价：**CNY / 次**（可选）。`None` = 未配置按次价。
+    ///
+    /// 仅用于「客户当前套餐 `billing_mode=count`」的扣费：有值则按
+    /// `count_price × model_ratio × group_ratio × quota_per_yuan()` 扣，
+    /// 无值则回退全局 `billing_flat_quota()`（保持改造前行为）。
+    /// **token 套餐计费完全不受本字段影响**（向后兼容铁律）。
+    #[serde(default)]
+    pub count_price: Option<f64>,
     /// 计价类型：token（按量）或 count（按次）
     #[serde(default = "default_price_type")]
     pub price_type: String,
@@ -115,6 +128,7 @@ impl ModelPrice {
             input_price,
             output_price,
             cache_price: None,
+            count_price: None,
             price_type: "token".to_string(),
             created_at: now,
             updated_at: now,
@@ -1013,6 +1027,41 @@ mod tests {
         // 按次计价：input_price = 0.04
         let cost = s.calculate_cost("dall-e", 0, 0, "default").unwrap();
         assert!((cost - 0.04).abs() < 1e-9);
+    }
+
+    /// 向后兼容铁律：token 套餐计费与 `count_price` 是否配置无关。
+    #[test]
+    fn token_billing_unchanged() {
+        let s = store();
+        // 不配 count_price
+        s.upsert_price(ModelPrice::new("m1", 30.0, 60.0)).unwrap();
+        // 配 count_price
+        let mut p = ModelPrice::new("m2", 30.0, 60.0);
+        p.count_price = Some(99.0);
+        s.upsert_price(p).unwrap();
+        let c1 = s.calculate_cost("m1", 1000, 500, "default").unwrap();
+        let c2 = s.calculate_cost("m2", 1000, 500, "default").unwrap();
+        assert!((c1 - 0.06).abs() < 1e-9);
+        assert!(
+            (c1 - c2).abs() < 1e-12,
+            "token 扣费不得受 count_price 影响：{c1} vs {c2}"
+        );
+        assert_eq!(
+            s.calculate_cost_quoted("m1", 1000, 500, "default").unwrap(),
+            s.calculate_cost_quoted("m2", 1000, 500, "default").unwrap(),
+        );
+    }
+
+    /// count_price 默认 None：旧数据反序列化即 None，且 new 置 None。
+    #[test]
+    fn count_price_defaults_to_none() {
+        assert!(ModelPrice::new("x", 1.0, 2.0).count_price.is_none());
+        // 旧 JSON（无 count_price 字段）反序列化 → None
+        let legacy: ModelPrice = serde_json::from_str(
+            r#"{"model_name":"x","input_price":1.0,"output_price":2.0,"price_type":"token"}"#,
+        )
+        .unwrap();
+        assert!(legacy.count_price.is_none());
     }
 
     #[test]

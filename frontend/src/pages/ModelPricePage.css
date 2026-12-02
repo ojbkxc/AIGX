@@ -1,139 +1,246 @@
-/* ModelPricePage —— 客户视角「模型价格」页（列表 + 货币/单位换算 + 展开详情） */
+/* ModelPricePage —— 「模型价格」页
+   视觉范式对齐「模型管理」（.mm-filters / .mm-seg / .mm-mini-select / .mm-table）：
+   标题 20px、副标题 13px、筛选控件 h30/font12、表格 12.5px、表头 10.5px/600。 */
 
-.mpg-toolbar {
+/* ── 计费方式提示条（来自 user_billing_mode） ── */
+.mpg-billing {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-bg, #f8f9fb);
+  font-size: 12.5px;
+  color: var(--text-main);
 }
 
-.mpg-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--card-bg, #fff);
+.mpg-billing-tag {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mpg-billing-token {
+  border-color: rgba(47, 111, 237, 0.35);
+  background: rgba(47, 111, 237, 0.06);
+}
+
+.mpg-billing-token .mpg-billing-tag {
+  background: rgba(47, 111, 237, 0.14);
+  color: var(--accent-color, #2f6fed);
+}
+
+.mpg-billing-count {
+  border-color: rgba(217, 119, 6, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.mpg-billing-count .mpg-billing-tag {
+  background: rgba(245, 158, 11, 0.18);
+  color: #a16207;
+}
+
+.mpg-billing-text {
   color: var(--text-muted);
 }
 
-.mpg-search input {
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text-main);
-  font-size: 12.5px;
-  width: 180px;
+/* ── 基准价说明 ── */
+.mpg-hints {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
-.mpg-unit-toggle {
+.mpg-hints p {
+  margin: 0;
+}
+
+/* ── 面板（筛选行 + 表格） ── */
+.mpg-panel {
+  min-width: 0;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: visible;
+}
+
+/* ── 筛选行（对齐 .mm-filters） ── */
+.mpg-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* 分段控件（对齐 .mm-seg） */
+.mpg-seg {
   display: inline-flex;
-  gap: 4px;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 8px;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+}
+
+.mpg-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+
+.mpg-seg-btn:hover {
+  color: var(--text-main);
+}
+
+.mpg-seg-btn.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* 搜索框（对齐 .mm-search：h30 / font12 / 图标内嵌） */
+.mpg-search {
+  position: relative;
+  flex: 1;
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.mpg-search .models-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.mpg-search .form-input {
+  width: 100%;
+  padding-left: 28px;
+  height: 30px;
+  font-size: 12px;
+}
+
+/* 下拉（对齐 .mm-mini-select：h30 / font12） */
+.mpg-mini-select {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 6px;
+  max-width: 128px;
+  flex-shrink: 0;
+}
+
+/* ── 骨架 / 空态容器 ── */
+.mpg-skeleton {
+  padding: 12px 14px;
+}
+
+.mpg-panel .empty-state {
+  padding: 32px 14px;
+}
+
+/* ── 表格（对齐 .mm-table：12.5px / fixed / sticky 表头） ── */
+.mpg-table-wrap {
+  overflow: auto;
+  max-height: calc(100vh - 300px);
+  overflow-anchor: none;
+  /* 底部常驻状态条 .statusline 是 fixed 26px：给滚动内容留出高度，最后一行不被压住 */
+  padding-bottom: 34px;
 }
 
 .mpg-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12.5px;
 }
 
-.mpg-table thead th {
+.mpg-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   text-align: left;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
-  font-size: 12px;
+  background: var(--table-header-bg, var(--surface-bg));
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-color);
   white-space: nowrap;
-}
-
-/* 可排序表头（P2-1）：真正的按钮（键盘可达），样式重置成表头文字 */
-.mpg-sort-btn {
-  display: inline-flex;
-  align-items: center;
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  font-weight: 600;
-  color: inherit;
-  cursor: pointer;
   user-select: none;
-  white-space: nowrap;
 }
 
-.mpg-sort-btn:hover {
-  color: var(--text-main);
-}
-
-.mpg-sort-btn:focus-visible {
-  outline: 2px solid var(--accent-color, #2f6fed);
-  outline-offset: 2px;
-}
-
-/* 混合计价视图下价格列排序禁用（P1-3）：量纲不可比，点击无效果 */
-.mpg-sort-btn[aria-disabled="true"] {
-  cursor: not-allowed;
-  opacity: 0.75;
-}
-
-.mpg-table tbody td {
+.mpg-table td {
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-color);
   color: var(--text-main);
   vertical-align: middle;
+  overflow: hidden;
 }
 
-.mpg-table tbody tr:hover {
-  background: var(--row-hover, rgba(0, 0, 0, 0.02));
+.mpg-table tbody tr:hover td {
+  background: var(--hover-bg, rgba(128, 128, 128, 0.05));
 }
 
 .mpg-table .ta-right {
   text-align: right;
 }
 
-/* 价格主数字（P1-4）：放大 + 半粗 + 等宽字体，与 11.5px 的单位标注拉开层次 */
-.mpg-price {
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 600;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-}
-
-.mpg-unit {
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-/* 用户端极简三列：价格更醒目（16px/700），与 11.5px 单位小字拉开层次。
-   新增类，不覆盖管理端沿用的 .mpg-price。 */
-.mpg-price-lg {
-  font-size: 16px;
-  font-weight: 700;
-}
-
-/* 用户端极简三列表格：仅 3 列，行高略放松，数字更易扫读。 */
-.mpg-table-simple tbody td {
-  padding: 10px 12px;
-}
-
-/* 用户端极简三列的单位小字（每 1M/1K Token、每次）：弱色、小字号。 */
-.mpg-unit-sm {
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 400;
-}
-
-/* 用户端极简三列：模型列左对齐（默认），价格列右对齐（沿用 .ta-right），
-   显式声明避免 admin 追加的列样式波及。 */
-.mpg-table-simple td[data-col="模型"],
-.mpg-table-simple th:first-child {
+/* ── 按量价：输入 / 输出 / 缓存 三行小布局 ── */
+.mpg-price-stack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
   text-align: left;
+  min-width: 0;
 }
 
-.mpg-table-simple .ta-right {
+.mpg-price-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.mpg-price-label {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  min-width: 24px;
   text-align: right;
+}
+
+/* 价格数字：等宽 + 半粗，与 10.5px 的标签小字拉开层次 */
+.mpg-price {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 缓存价：弱化色但保持可读（用户核心诉求：看得到、看得清） */
+.mpg-price-cache {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* 按次价：主数字略大，一列只有一个数字，便于扫读 */
+.mpg-price-count {
+  font-size: 13px;
 }
 
 .mpg-muted {
@@ -147,42 +254,12 @@
   white-space: nowrap;
 }
 
-/* 免费模型的输出/缓存列（P2-5）：同文案更轻的样式（输入价列保持 mpg-free） */
-.mpg-free-soft {
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-/* 表格上方提示区（P0-3 基准价说明 + P1-5 计价类型图例） */
-.mpg-hints {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.mpg-hints p {
-  margin: 0;
-}
-
-.mpg-legend {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mpg-legend-sep {
-  color: var(--text-muted);
-  opacity: 0.7;
-}
-
+/* ── 模型列（展开详情） ── */
 .mpg-model-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   background: none;
   border: none;
   padding: 0;
@@ -196,6 +273,10 @@
 }
 
 .mpg-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
 }
@@ -259,4 +340,37 @@
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+/* ── 用户端极简表：行高略放松，价格更易扫读 ── */
+.mpg-table-simple td {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+/* ── 移动端（≤767px）：表格卡片化由 App.css .table-wrapper 接管，
+   这里只把 sticky 表头 / 固定布局 / 内滚高度还原，避免与卡片布局打架 ── */
+@media (max-width: 767px) {
+  .mpg-filters {
+    padding: 8px 12px 10px;
+  }
+
+  .mpg-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .mpg-table {
+    table-layout: auto;
+  }
+
+  .mpg-table th {
+    position: static;
+    z-index: auto;
+  }
+
+  .mpg-table-wrap {
+    max-height: none;
+    padding-bottom: 0;
+  }
 }

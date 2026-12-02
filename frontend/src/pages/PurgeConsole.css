@@ -8,28 +8,38 @@
 }
 
 .purge-console .page-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  /* 标题区改用公共 PageHeader（App.css `.page-header`：h1 20px / p 13px muted）。
+     这里只补纵向节奏：副标题（PID/uptime/上游）与右侧动作区在窄屏可换行。 */
+  align-items: flex-start;
   gap: 8px 16px;
   flex-wrap: wrap;
 }
 
-/* 运行信息（PID · 运行时长 · 上游）：弱化文字、可换行，窄屏不与标题互挤 */
-.purge-meta {
-  color: var(--text-muted);
-  font-size: 12px;
-  min-width: 0;
-  overflow-wrap: anywhere;
+/* 标题右侧动作区（刷新 / 复制现状快照 / 问 AI / 快捷键提示）：与模型管理
+   `.mm-head-actions` 同尺度（gap8、size sm 按钮）。 */
+.purge-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-/* 总开关关闭提示：紧跟标题下方独立成行——page-header 本身是横向 flex，
-   不占满整行会被挤到元信息后面 */
-.purge-console .page-header .purge-off-notice {
-  flex: 1 1 100%;
-  margin: 4px 0 0;
+/* 标题下方提示组：草稿备份 / 总开关关闭 / 作用域说明 / 出厂差异。
+   统一纵向间距（比分区之间更紧），让它们读起来属于标题区而不是独立分区。 */
+.purge-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 总开关关闭提示（及「死区改写/同义词开关关着」等门控提示）：弱化说明文字，
+   独立成行。原来靠 `.page-header .purge-off-notice` 命中，改用 PageHeader 后
+   这些提示落在标题下方的提示组里，这里给出统一的基样式。 */
+.purge-off-notice {
+  margin: 0;
   color: var(--text-muted);
   font-size: 13px;
+  line-height: 1.6;
 }
 
 .purge-hint {
@@ -565,11 +575,15 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
+  min-height: 28px;
   border: 1px solid var(--border-color);
-  border-radius: 999px;
+  /* 圆角向模型管理分段控件 `.mm-seg` 靠拢（8px），不再用胶囊 999px：
+     与全站筛选控件的视觉尺度一致，交互与配色保持不变。 */
+  border-radius: 8px;
   background: transparent;
   color: var(--text-2);
   font-size: 12px;
+  line-height: 1;
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s, background 0.15s;
 }

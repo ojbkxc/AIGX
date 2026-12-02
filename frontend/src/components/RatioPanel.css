@@ -47,6 +47,146 @@
   line-height: 1.5;
 }
 
+/* ── 分区（每张表一个 card 视觉单元，尺寸对齐 ModelManage 筛选行） ── */
+.ratio-section {
+  min-width: 0;
+}
+
+.ratio-section .ratio-panel-head label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* 搜索 + 分段 + 批量：与 ModelManage .mm-filters 同口径（h30 / font12 / gap8） */
+.ratio-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.ratio-search {
+  position: relative;
+  flex: 1;
+  min-width: 140px;
+  max-width: 240px;
+}
+
+.ratio-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.ratio-search .form-input {
+  width: 100%;
+  padding-left: 28px;
+  height: 30px;
+  font-size: 12px;
+}
+
+/* 分段控件（对齐 ModelManage .mm-seg） */
+.ratio-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 8px;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+}
+
+.ratio-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+
+.ratio-seg-btn:hover {
+  color: var(--text-main);
+}
+
+.ratio-seg-btn.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.ratio-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── 表格：紧凑密度（12.5px，与 ModelManage .mm-table 同口径） ── */
+.ratio-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.ratio-table th {
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--table-header-bg, var(--surface-bg));
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+.ratio-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.ratio-table tbody tr:hover td {
+  background: var(--hover-bg, rgba(128, 128, 128, 0.05));
+}
+
+/* 倍率输入框：压到 30px 与工具栏同高，避免表格行被撑高 */
+.ratio-value-input {
+  height: 30px;
+  font-size: 12px;
+}
+
+/* 只读上下文列（计费类型 / 单价） */
+.ratio-ctx-cell {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ratio-muted {
+  color: var(--text-muted);
+}
+
+.ratio-price {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+}
+
+.ratio-unit {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 @media (max-width: 900px) {
   .ratio-grid {
     grid-template-columns: 1fr;

@@ -1,5 +1,33 @@
 /* Dashboard 页面样式 - open-webui 风格 */
 
+/* 页面容器：与模型管理页（mm-panel）同尺度——标题 20px/副标题 13px 由
+   PageHeader + App.css `.page-header` 统一给出，这里只负责整页纵向节奏。 */
+.dashboard-page {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 标题右侧工具栏：时间窗说明 + RangeSwitcher + 自动刷新 + 导出/刷新。
+   与模型管理 `.mm-filters` 同一条筛选行尺度（h30 控件、gap8、字号 12）。 */
+.dashboard-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dashboard-toolbar .report-date-caption {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-toolbar .btn-sm {
+  height: 30px;
+  font-size: 12px;
+}
+
 .quick-actions {
   display: flex;
   gap: 12px;
@@ -105,7 +133,7 @@
   width: 100%;
   min-width: 720px;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .ch-table th,
@@ -114,6 +142,12 @@
   text-align: left;
   white-space: nowrap;
   border-bottom: 1px solid var(--border-color);
+}
+
+/* 表头字号对齐模型管理 `.mm-table th`（10.5px）；底色沿用全局 `table th` */
+.ch-table th {
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .ch-table th.num,
@@ -237,7 +271,33 @@
   transition: width 0.25s ease;
 }
 
-/* 榜表：数字列右对齐 + 占比小字提示 */
+/* 榜表：数字列右对齐 + 占比小字提示。
+   字号/行距向模型管理 `.mm-table` 对齐（表格 12.5px、表头 10.5px、行 padding 8/10）；
+   表头沿用 App.css 全局 `table th` 的底色，只收紧字号与内距，不改数据逻辑。
+   注：榜表位于 `.section-card`（overflow:hidden）内、随页面整体滚动，没有内部
+   滚动容器，故 sticky 表头在此不生效也不必要。 */
+.top-rank-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.top-rank-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 8px 10px;
+  white-space: nowrap;
+  background: var(--table-header-bg, var(--surface-bg));
+}
+
+.top-rank-table td {
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+
 .top-rank-table td.num,
 .top-rank-table th.num {
   text-align: right;

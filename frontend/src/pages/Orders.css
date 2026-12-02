@@ -1,0 +1,198 @@
+/**
+ * 订单管理（admin）/ 我的订单（user）共用样式（.ord-*）。
+ *
+ * 尺寸口径对齐模型管理：筛选行 h30 / 字号 12px，表格走全局 .dense-table
+ * （12.5px 正文 + 10.5px 表头，见 styles/density.css）。
+ */
+
+/* 卡片体去内边距：筛选行 / 表格 / 页脚各自控制留白（模型管理同款「满宽」观感） */
+.ord-body {
+  padding: 0;
+}
+
+/* ── 筛选行（对齐 .mm-filters） ── */
+.ord-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* 分段控件（对齐 .mm-seg） */
+.ord-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 8px;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+}
+
+.ord-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+
+.ord-seg-btn:hover {
+  color: var(--text-main);
+}
+
+.ord-seg-btn.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* 搜索框（h30 / 12px，对齐 .mm-search） */
+.ord-search {
+  position: relative;
+  flex: 1;
+  min-width: 160px;
+  max-width: 260px;
+}
+
+.ord-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.ord-search .form-input {
+  width: 100%;
+  padding-left: 28px;
+  height: 30px;
+  font-size: 12px;
+}
+
+/* 筛选行内小号下拉（h30 / 12px） */
+.ord-mini-select {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 6px;
+  max-width: 140px;
+  flex-shrink: 0;
+}
+
+.ord-count {
+  margin-left: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 订单号高亮（主色 / 加粗 / 可点） ── */
+.ord-no {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary-color);
+  font-weight: 650;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.ord-no:hover {
+  text-decoration: underline;
+}
+
+.ord-no:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 表格内辅助文本 */
+.ord-muted {
+  color: var(--text-muted);
+}
+
+.ord-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+/* 骨架 / 空态留白 */
+.ord-skel,
+.ord-empty {
+  padding: 14px;
+}
+
+/* 页脚留白（.tbl-foot 自带 padding-top，这里补左右/底部） */
+.ord-foot {
+  padding: 0 14px 12px;
+}
+
+/* ── 详情弹窗字段表 ── */
+.ord-detail-grid {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px 14px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ord-detail-grid dt {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.ord-detail-grid dd {
+  margin: 0;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+/* ── 我的订单：当前套餐概览 ── */
+.ord-overview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.ord-overview-chip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--card-bg);
+  font-size: 12px;
+}
+
+.ord-overview-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-main);
+}
+
+.ord-overview-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}

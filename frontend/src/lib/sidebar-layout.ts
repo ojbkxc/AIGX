@@ -27,6 +27,7 @@ import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
   Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock, Sparkles,
+  Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -79,6 +80,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 不再作为顶级菜单（旧路由在 App.tsx 以 Navigate 兼容）。
   // 管理 · 运营
   { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true },
+  { key: '/orders-admin', labelKey: '订单管理', icon: Receipt, adminOnly: true },
   { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true },
   // 管理 · 系统（系统设置放在系统段首位，避免被埋到最末）
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
@@ -88,6 +90,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
   // 个人
   { key: '/wallet', labelKey: '钱包', icon: Wallet },
+  { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList },
   { key: '/tickets', labelKey: '工单', icon: Headphones },
   { key: '/profile', labelKey: '个人中心', icon: UserRound },
 ];
@@ -261,7 +264,7 @@ function defaultGroupsPlaceholder(): unknown[] {
   return [
     { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/pricing', '/chat', '/dreamland', '/prompts', '/keys', '/logs'] },
     { id: 'g-admin', label: '管理', custom: false, hidden: false, items: MENU_KEYS.filter((k) => menuOf(k)?.adminOnly) },
-    { id: 'g-personal', label: '个人', custom: false, hidden: false, items: ['/wallet', '/tickets', '/profile'] },
+    { id: 'g-personal', label: '个人', custom: false, hidden: false, items: ['/wallet', '/my-orders', '/tickets', '/profile'] },
   ];
 }
 

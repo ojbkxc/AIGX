@@ -838,6 +838,15 @@ fn paths_payment() -> Value {
         },
         "/api/subscription/admin/subscriptions/{id}/cancel": {
             "post": op_params("订阅", "管理端取消订阅（写操作）", &[path_param("id")])
+        },
+        "/api/admin/subscription-orders": {
+            "get": op("支付", "列出订阅订单（管理员，分页+筛选）")
+        },
+        "/api/admin/subscription-orders/{order_no}": {
+            "get": op_params("支付", "订阅订单详情", &[path_param("order_no")])
+        },
+        "/api/subscription-orders/me": {
+            "get": op("支付", "列出本人订阅订单")
         }
     })
 }
@@ -2784,6 +2793,10 @@ mod tests {
         add("/api/subscription/balance/pay", &["post"]);
         add("/api/subscription/plans", &["get"]);
         add("/api/subscription/self", &["get"]);
+        // 订阅订单（管理端列表/详情 + 用户端我的订阅订单）
+        add("/api/admin/subscription-orders", &["get"]);
+        add("/api/admin/subscription-orders/{order_no}", &["get"]);
+        add("/api/subscription-orders/me", &["get"]);
         // 云同步（对齐 Agent2API v3.5.0 non-plugin 段）
         add("/api/admin/sync/config", &["get", "put"]);
         add("/api/admin/sync/now", &["post"]);

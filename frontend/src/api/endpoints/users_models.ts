@@ -69,6 +69,8 @@ export const endpoints = {
     input_price: number;
     output_price: number;
     cache_price?: number | null;
+    /** 按次价（CNY / 次；2026-12 双计价新增，可空 = 未配置） */
+    count_price?: number | null;
     price_type?: string;
     model_ratio?: number;
   }): Promise<ApiResponse<ManageView>> =>

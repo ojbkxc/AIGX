@@ -209,10 +209,19 @@ const MODEL_META = {
 // **单位**：token 型 input/output/cache 是 **CNY / 百万 token**，count 型
 // input_price 是 **CNY / 次**（后端 2026-12 重标定）。下面数值取「迁移后」口径
 // （原 USD/1K 桩值 ×1000）：glm 原 0.001/1K → 1.0/百万。
+//
+// 2026-12 双计价：每模型可带 `count_price`（CNY / 次，与 token 价正交）；
+// 顶层 `user_billing_mode`（token / count）决定顶部「按哪种扣」提示条。
+// 桩值设计：
+// - glm：token 型且配置 count_price → 按量价三行 + 按次价同时可见；
+// - wb-coder：token 型无 count_price → 按次价「—」（未配置）；
+// - per-call：count 型且 count_price 优先于旧 input_price（0.25 vs 0.5）；
+// - free：免费模型两列都显示「—/免费」。
 const PUBLIC_PRICING = {
   models: [
     {
       model_name: 'glm-4.7-flash', input_price: 1.0, output_price: 2.0, cache_price: 0.5,
+      count_price: 0.02,
       price_type: 'token', capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
     },
     {
@@ -221,6 +230,7 @@ const PUBLIC_PRICING = {
     },
     {
       model_name: 'per-call-model', input_price: 0.5, output_price: null, cache_price: null,
+      count_price: 0.25,
       price_type: 'count', capabilities: [], context_length: null,
     },
     {
@@ -230,6 +240,7 @@ const PUBLIC_PRICING = {
   ],
   currencies: { USD: 1, CNY: 7.3 },
   group_ratio: { default: 1, vip: 0.9 },
+  user_billing_mode: 'token',
 };
 
 // ── 账号供应商目录（含 category 三值，形状对齐 src/account_session/registry.rs 的

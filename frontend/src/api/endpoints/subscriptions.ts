@@ -7,10 +7,12 @@
 
 import type {
   ApiResponse,
+  PagedList,
   PlanItem,
+  SubscriptionOrderItem,
   UserSubscriptionItem,
 } from '@/types';
-import { API_BASE, request } from '../client';
+import { API_BASE, buildQuery, request } from '../client';
 
 export const endpoints = {
   // ==================== 订阅（#85 套餐订阅化，对齐 new-api subscription） ====================
@@ -32,4 +34,22 @@ export const endpoints = {
   /** 管理员取消订阅并回退分组 */
   adminCancelSubscription: (id: string): Promise<ApiResponse<UserSubscriptionItem>> =>
     request<ApiResponse<UserSubscriptionItem>>('POST', `${API_BASE}/subscription/admin/subscriptions/${encodeURIComponent(id)}/cancel`),
+
+  // ==================== 订阅订单（旁路账本；追加于末尾，避免与并行编辑冲突） ====================
+  /**
+   * 管理端订阅订单列表（分页 + 筛选）。
+   * 查询参数：page / page_size / keyword / order_type(new|renew|change) / status；
+   * keyword 匹配 order_no / user_id / plan_id / plan_name，按 create_time 倒序。
+   */
+  adminListSubscriptionOrders: (params: Record<string, string | number> = {}): Promise<PagedList<SubscriptionOrderItem>> =>
+    request<PagedList<SubscriptionOrderItem>>(
+      'GET',
+      `${API_BASE}/admin/subscription-orders${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`,
+    ),
+  /** 管理端订阅订单详情（不存在时 404 {success:false,error}） */
+  adminGetSubscriptionOrder: (orderNo: string): Promise<ApiResponse<SubscriptionOrderItem>> =>
+    request<ApiResponse<SubscriptionOrderItem>>('GET', `${API_BASE}/admin/subscription-orders/${encodeURIComponent(orderNo)}`),
+  /** 当前用户全部订阅订单（无分页，create_time 倒序） */
+  mySubscriptionOrders: (): Promise<ApiResponse<SubscriptionOrderItem[]>> =>
+    request<ApiResponse<SubscriptionOrderItem[]>>('GET', `${API_BASE}/subscription-orders/me`),
 };

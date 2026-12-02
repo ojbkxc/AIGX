@@ -14,6 +14,7 @@ use super::super::openai::AppState;
 use super::common::{error_response, verify_admin, verify_user};
 
 // 这里需要引用主 crate 的订单相关类型
+use crate::payment::subscription_order::SubscriptionOrder;
 use crate::payment::{EpayConfig, TopUpOrder};
 use crate::user::new_trade_no;
 
@@ -197,11 +198,12 @@ fn page_params(params: &std::collections::HashMap<String, String>) -> (usize, us
     (page, page_size)
 }
 
-/// GET /api/orders - 管理端订单列表（分页 + 关键字搜索）。
+/// GET /api/orders - 管理端订单列表（分页 + 关键字搜索 + 状态筛选）。
 ///
-/// 对齐 new-api GetAllTopUps：`?p=&page_size=&keyword=`，返回
+/// 对齐 new-api GetAllTopUps：`?p=&page_size=&keyword=&status=`，返回
 /// `{ items, total, page, page_size }`（PageInfo 契约），同时保留
-/// `data` 同值兼容旧前端。
+/// `data` 同值兼容旧前端。status 精确匹配 pending/paid/expired，空/缺省=全部；
+/// total 为过滤后总数（前端分页不失真）。
 pub async fn handle_list_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -210,7 +212,10 @@ pub async fn handle_list_orders(
     let _config = verify_admin(&state, &headers).await?;
     let (page, page_size) = page_params(&params);
     let keyword = params.get("keyword").map(|s| s.as_str());
-    let (orders, total) = state.order_store.list_paged(keyword, page, page_size);
+    let status = params.get("status").map(|s| s.as_str());
+    let (orders, total) = state
+        .order_store
+        .list_paged(keyword, status, page, page_size);
     let items: Vec<Value> = orders.iter().map(order_json).collect();
     Ok(Json(json!({
         "success": true,
@@ -347,6 +352,81 @@ pub async fn handle_topup_amount(
             "quota": quota,
         }
     })))
+}
+
+/// 订阅订单 JSON 形状（列表/详情共用）。
+fn subscription_order_json(o: &SubscriptionOrder) -> Value {
+    json!({
+        "order_no": o.order_no,
+        "user_id": o.user_id,
+        "order_type": o.order_type,
+        "plan_id": o.plan_id,
+        "plan_name": o.plan_name,
+        "period": o.period,
+        "amount": o.amount,
+        "status": o.status,
+        "create_time": o.create_time,
+        "paid_time": o.paid_time,
+    })
+}
+
+/// GET /api/admin/subscription-orders - 管理端订阅订单列表（分页 + 筛选）。
+///
+/// 查询参数：`page`/`page_size`/`keyword`/`order_type`/`status`。
+/// 返回与 `/api/orders` 同形：`{ success, data, items, total, page, page_size }`。
+pub async fn handle_list_subscription_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let (page, page_size) = page_params(&params);
+    let keyword = params.get("keyword").map(|s| s.as_str());
+    let order_type = params.get("order_type").map(|s| s.as_str());
+    let status = params.get("status").map(|s| s.as_str());
+    let (orders, total) = state
+        .subscription_order_store
+        .list_paged(keyword, order_type, status, page, page_size);
+    let items: Vec<Value> = orders.iter().map(subscription_order_json).collect();
+    Ok(Json(json!({
+        "success": true,
+        "data": items,
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
+}
+
+/// GET /api/admin/subscription-orders/:order_no - 订阅订单详情。
+pub async fn handle_get_subscription_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_no): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    if let Some(order) = state.subscription_order_store.get(&order_no) {
+        Ok(Json(json!({
+            "success": true,
+            "data": subscription_order_json(&order),
+        })))
+    } else {
+        Err(error_response(
+            "Subscription order not found",
+            StatusCode::NOT_FOUND,
+        ))
+    }
+}
+
+/// GET /api/subscription-orders/me - 当前用户全部订阅订单（按时间倒序）。
+pub async fn handle_my_subscription_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let user = verify_user(&state, &headers).await?;
+    let orders = state.subscription_order_store.list_by_user(&user.id);
+    let items: Vec<Value> = orders.iter().map(subscription_order_json).collect();
+    Ok(Json(json!({ "success": true, "data": items })))
 }
 
 #[cfg(test)]

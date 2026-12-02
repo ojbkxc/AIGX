@@ -1,0 +1,415 @@
+/**
+ * 我的订单（登录用户）：充值订单 + 订阅订单 双 Tab。
+ *
+ * 数据口径：
+ * - 充值订单 `GET /api/orders/me` → `{ data: [TopUpOrder] }`（全量，时间倒序）。
+ * - 订阅订单 `GET /api/subscription-orders/me` → `{ data: [SubscriptionOrder] }`（全量倒序）。
+ * - 顶部套餐概览：`GET /api/subscription/self`（有活跃订阅才显示，失败静默）。
+ *
+ * 订单号主色加粗可点（与「查看」按钮同效）→ 详情弹窗；用户端没有订单详情接口，
+ * 弹窗直接用列表行数据（后端列表已返回完整字段）。
+ */
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import PageHeader from '../components/PageHeader';
+import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
+import { api } from '../api';
+import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
+import './Orders.css';
+
+type MyOrderTab = 'topup' | 'subscription';
+
+const STATUS_META: Record<string, { cls: string; label: string }> = {
+  paid: { cls: 'badge badge-success', label: '已支付' },
+  pending: { cls: 'badge badge-warning', label: '待支付' },
+  cancelled: { cls: 'badge badge-neutral', label: '已取消' },
+  expired: { cls: 'badge badge-neutral', label: '已过期' },
+};
+
+const ORDER_TYPE_LABEL: Record<string, string> = {
+  new: '新购',
+  renew: '续订',
+  change: '变更',
+};
+
+const PAY_METHOD_LABEL: Record<string, string> = {
+  wxpay: '微信支付',
+  alipay: '支付宝',
+};
+
+/** 状态徽标（未知状态原样展示，不臆造文案）。 */
+function StatusBadge({ status }: { status?: string }): JSX.Element {
+  const { t } = useTranslation();
+  const meta = status ? STATUS_META[status] : undefined;
+  if (!meta) return <span className="badge badge-neutral">{status || '—'}</span>;
+  return <span className={meta.cls}>{t(meta.label)}</span>;
+}
+
+/** ¥ 金额（两位小数 + 千分位）。 */
+function fmtMoney(n?: number | null): string {
+  const v = Number(n);
+  if (n == null || !Number.isFinite(v)) return '—';
+  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** 额度数（整数 + 千分位）。 */
+function fmtQuota(n?: number | null): string {
+  const v = Number(n);
+  if (n == null || !Number.isFinite(v)) return '—';
+  return Math.round(v).toLocaleString('zh-CN');
+}
+
+/** unix 秒 → 本地时间；空值显示 —。 */
+function fmtTime(ts?: number | null): string {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+/** 支付方式展示文案（未知值原样展示）。 */
+function payMethodLabel(method?: string): string {
+  if (!method) return '—';
+  return PAY_METHOD_LABEL[method] ?? method;
+}
+
+/* ────────────────────────── 当前套餐概览 ────────────────────────── */
+
+function SubscriptionOverview(): JSX.Element | null {
+  const { t } = useTranslation();
+  const [subs, setSubs] = useState<UserSubscriptionItem[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await api.subscriptionSelf();
+        if (alive && Array.isArray(res.data)) setSubs(res.data);
+      } catch {
+        // 概览是附加信息：接口不可用时静默隐藏，不影响订单主流程
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const active = subs.filter((s) => s.status === 'active');
+  if (active.length === 0) return null;
+
+  return (
+    <div className="ord-overview" aria-label={t('当前套餐')}>
+      {active.map((s) => (
+        <div key={s.id} className="ord-overview-chip">
+          <span className="ord-overview-name">{s.plan_name || s.plan_id}</span>
+          <span className="ord-overview-meta">
+            {t('额度')} {fmtQuota(s.amount_used)} /{' '}
+            {Number(s.amount_total) > 0 ? fmtQuota(s.amount_total) : t('不限')}
+            {' · '}
+            {t('到期')} {fmtTime(s.end_time)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ────────────────────────── 充值订单 Tab ────────────────────────── */
+
+function MyTopUpPanel(): JSX.Element {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<OrderItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState<OrderItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await api.myOrders();
+        if (alive) setRows(Array.isArray(res.data) ? res.data : []);
+      } catch (err) {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const openDetail = (row: OrderItem): void => {
+    setDetail(row);
+    setDetailOpen(true);
+  };
+
+  return (
+    <>
+      <Card
+        title={
+          <>
+            {t('充值订单')}
+            <span className="ord-count">({rows.length})</span>
+          </>
+        }
+        bodyClassName="ord-body"
+      >
+        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {loading ? (
+          <div className="ord-skel">
+            <SkeletonTable columns={6} rows={6} />
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="ord-empty">
+            <EmptyState message={t('暂无充值订单')} />
+          </div>
+        ) : (
+          <div className="table-wrapper">
+            <table className="dense-table">
+              <thead>
+                <tr>
+                  <th>{t('订单号')}</th>
+                  <th className="ta-right">{t('面值')}</th>
+                  <th className="ta-right">{t('实付')}</th>
+                  <th className="ta-center">{t('状态')}</th>
+                  <th>{t('创建时间')}</th>
+                  <th className="ta-center">{t('操作')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((o, i) => (
+                  <tr key={o.trade_no ?? o.id ?? i}>
+                    <td>
+                      <button
+                        type="button"
+                        className="ord-no"
+                        title={o.trade_no}
+                        onClick={() => openDetail(o)}
+                      >
+                        {o.trade_no || '—'}
+                      </button>
+                    </td>
+                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-right">{fmtMoney(o.money)}</td>
+                    <td className="ta-center">
+                      <StatusBadge status={o.status} />
+                    </td>
+                    <td>{fmtTime(o.create_time)}</td>
+                    <td className="ta-center">
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => openDetail(o)}
+                      >
+                        {t('查看')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Modal
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={t('充值订单详情')}
+        size="md"
+      >
+        {detail && (
+          <dl className="ord-detail-grid">
+            <dt>{t('订单号')}</dt>
+            <dd className="ord-mono">{detail.trade_no || '—'}</dd>
+            <dt>{t('面值')}</dt>
+            <dd>{fmtMoney(detail.amount)}</dd>
+            <dt>{t('实付')}</dt>
+            <dd>{fmtMoney(detail.money)}</dd>
+            <dt>{t('到账额度')}</dt>
+            <dd>{fmtQuota(detail.quota)}</dd>
+            <dt>{t('支付方式')}</dt>
+            <dd>{payMethodLabel(detail.payment_method)}</dd>
+            <dt>{t('状态')}</dt>
+            <dd>
+              <StatusBadge status={detail.status} />
+            </dd>
+            <dt>{t('创建时间')}</dt>
+            <dd>{fmtTime(detail.create_time)}</dd>
+            <dt>{t('支付时间')}</dt>
+            <dd>{fmtTime(detail.paid_time)}</dd>
+          </dl>
+        )}
+      </Modal>
+    </>
+  );
+}
+
+/* ────────────────────────── 订阅订单 Tab ────────────────────────── */
+
+function MySubscriptionPanel(): JSX.Element {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await api.mySubscriptionOrders();
+        if (alive) setRows(Array.isArray(res.data) ? res.data : []);
+      } catch (err) {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const openDetail = (row: SubscriptionOrderItem): void => {
+    setDetail(row);
+    setDetailOpen(true);
+  };
+
+  return (
+    <>
+      <Card
+        title={
+          <>
+            {t('订阅订单')}
+            <span className="ord-count">({rows.length})</span>
+          </>
+        }
+        bodyClassName="ord-body"
+      >
+        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {loading ? (
+          <div className="ord-skel">
+            <SkeletonTable columns={6} rows={6} />
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="ord-empty">
+            <EmptyState message={t('暂无订阅订单')} />
+          </div>
+        ) : (
+          <div className="table-wrapper">
+            <table className="dense-table">
+              <thead>
+                <tr>
+                  <th>{t('订单号')}</th>
+                  <th>{t('周期')}</th>
+                  <th className="ta-right">{t('订单金额')}</th>
+                  <th className="ta-center">{t('订单状态')}</th>
+                  <th>{t('创建时间')}</th>
+                  <th className="ta-center">{t('操作')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((o, i) => (
+                  <tr key={o.order_no ?? i}>
+                    <td>
+                      <button
+                        type="button"
+                        className="ord-no"
+                        title={o.order_no}
+                        onClick={() => openDetail(o)}
+                      >
+                        {o.order_no || '—'}
+                      </button>
+                    </td>
+                    <td>{o.period || '—'}</td>
+                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-center">
+                      <StatusBadge status={o.status} />
+                    </td>
+                    <td>{fmtTime(o.create_time)}</td>
+                    <td className="ta-center">
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => openDetail(o)}
+                      >
+                        {t('查看')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Modal
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={t('订阅订单详情')}
+        size="md"
+      >
+        {detail && (
+          <dl className="ord-detail-grid">
+            <dt>{t('订单号')}</dt>
+            <dd className="ord-mono">{detail.order_no || '—'}</dd>
+            <dt>{t('订单类型')}</dt>
+            <dd>{t(ORDER_TYPE_LABEL[detail.order_type] ?? detail.order_type ?? '—')}</dd>
+            <dt>{t('订阅计划')}</dt>
+            <dd>{detail.plan_name || '—'}</dd>
+            <dt>{t('周期')}</dt>
+            <dd>{detail.period || '—'}</dd>
+            <dt>{t('订单金额')}</dt>
+            <dd>{fmtMoney(detail.amount)}</dd>
+            <dt>{t('订单状态')}</dt>
+            <dd>
+              <StatusBadge status={detail.status} />
+            </dd>
+            <dt>{t('创建时间')}</dt>
+            <dd>{fmtTime(detail.create_time)}</dd>
+            <dt>{t('支付时间')}</dt>
+            <dd>{fmtTime(detail.paid_time)}</dd>
+          </dl>
+        )}
+      </Modal>
+    </>
+  );
+}
+
+/* ────────────────────────── 页面 ────────────────────────── */
+
+export default function MyOrders(): JSX.Element {
+  const { t } = useTranslation();
+
+  return (
+    <div>
+      <PageHeader
+        title={t('我的订单')}
+        subtitle={t('查看我的充值订单与订阅订单记录，点击订单号查看完整字段。')}
+      />
+
+      <SubscriptionOverview />
+
+      <TabPageShell<MyOrderTab>
+        ariaLabel={t('我的订单')}
+        defaultKey="topup"
+        items={[
+          { key: 'topup', label: t('充值订单') },
+          { key: 'subscription', label: t('订阅订单') },
+        ]}
+        panels={{
+          topup: <MyTopUpPanel />,
+          subscription: <MySubscriptionPanel />,
+        }}
+      />
+    </div>
+  );
+}

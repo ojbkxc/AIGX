@@ -394,6 +394,9 @@ pub struct PriceBody {
     /// 缓存价：**CNY / 百万 token**（可选）。
     #[serde(default)]
     pub cache_price: Option<f64>,
+    /// 按次价：**CNY / 次**（可选；count 套餐客户计费用）。None = 未配置。
+    #[serde(default)]
+    pub count_price: Option<f64>,
     #[serde(default = "default_price_type")]
     pub price_type: String,
     /// 模型倍率；`None` = 不动（与价格共用一条接口时避免误清倍率）。
@@ -419,6 +422,9 @@ pub async fn handle_upsert_model_price(
     if body.input_price < 0.0 || body.output_price < 0.0 {
         return Err(error_response("价格不能为负数", StatusCode::BAD_REQUEST));
     }
+    if body.count_price.is_some_and(|p| p < 0.0) {
+        return Err(error_response("按次价不能为负数", StatusCode::BAD_REQUEST));
+    }
     if !matches!(body.price_type.as_str(), "token" | "count" | "free") {
         return Err(error_response(
             "计价方式必须是 token、count 或 free",
@@ -439,6 +445,7 @@ pub async fn handle_upsert_model_price(
         input_price: body.input_price,
         output_price: body.output_price,
         cache_price: body.cache_price,
+        count_price: body.count_price,
         price_type: body.price_type.clone(),
         created_at: now,
         updated_at: now,

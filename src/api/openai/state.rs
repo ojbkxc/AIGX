@@ -43,6 +43,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     pub user_store: Arc<UserStore>,
     pub order_store: Arc<OrderStore>,
+    /// 订阅订单存储（用户购订阅的旁路账本，供订单管理页/我的订单展示）
+    pub subscription_order_store: Arc<crate::payment::subscription_order::SubscriptionOrderStore>,
     /// 签到存储（每日签到送配额，对齐 new-api checkin）
     pub checkin_store: Arc<crate::user::checkin::CheckinStore>,
     /// 签到中心存储（替**上游账号**每日领额度，与上面的用户签到是两套）

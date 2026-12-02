@@ -22,6 +22,7 @@ use tracing::{debug, info, warn};
 
 pub mod order_store;
 pub mod stripe;
+pub mod subscription_order;
 
 /// 易支付配置
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

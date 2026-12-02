@@ -558,49 +558,110 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('价格页（管理员）：6 列含操作列、可编辑、CNY/百万口径、无供应商列', async ({
+  test('价格页（管理员）：5 列双计价、按量三行含缓存价、可编辑、CNY/百万口径', async ({
     page,
     pageErrors,
   }) => {
     // 先挂响应监听再导航：捕获页面直打的 /api/pricing/public（static-server 桩）
     const pricingRes = page
       .waitForResponse((r) => r.url().includes('/api/pricing/public'))
-      .then((r) => r.json() as Promise<{ data: { models: Array<Record<string, unknown>> } }>);
+      .then((r) =>
+        r.json() as Promise<{
+          data: { models: Array<Record<string, unknown>>; user_billing_mode?: string };
+        }>,
+      );
     await page.goto('/pricing');
     // 路由落地在价格页本身，不再被重定向到 /model-manage?tab=ratio
     await expect(page).toHaveURL(/\/pricing$/);
     // 模型管理倍率面板不应出现（那是 /model-manage 的内容）
     await expect(page.locator('.ratio-panel')).toHaveCount(0);
 
-    // ── 管理员视角：6 列（模型 | 计价类型 | 输入价 | 输出价 | 缓存价 | 操作）──
+    // 顶部计费方式提示条（来自 user_billing_mode，桩为 token）
+    const billing = page.locator('.mpg-billing');
+    await expect(billing).toBeVisible();
+    await expect(billing).toContainText('按量计费');
+
+    // ── 管理员视角：5 列（模型 | 计价类型 | 按量价 | 按次价 | 操作）──
     const table = page.locator('.mpg-table');
     await expect(table).toBeVisible();
     const headers = table.locator('thead th');
-    await expect(headers).toHaveCount(6);
+    await expect(headers).toHaveCount(5);
     await expect(headers.nth(0)).toHaveText('模型');
     await expect(headers.nth(1)).toHaveText('计价类型');
-    await expect(headers.nth(2)).toContainText('输入价');
-    await expect(headers.nth(3)).toContainText('输出价');
-    await expect(headers.nth(4)).toHaveText('缓存价');
-    await expect(headers.nth(5)).toHaveText('操作');
-    // 供应商列已删：表头不得再出现「供应商」
+    await expect(headers.nth(2)).toContainText('按量价');
+    await expect(headers.nth(2)).toContainText('百万 Token');
+    await expect(headers.nth(3)).toContainText('按次价');
+    await expect(headers.nth(3)).toContainText('次');
+    await expect(headers.nth(4)).toHaveText('操作');
+    // 供应商列已删；旧「输入价 / 输出价 / 缓存价」分列已合并进按量价单元格
     await expect(table.locator('thead')).not.toContainText('供应商');
+    await expect(table.locator('thead')).not.toContainText('输入价');
+    await expect(table.locator('thead')).not.toContainText('缓存价');
 
     // 数据行 = 映射聚合名；桩给 4 个已定价模型全渲染（三态齐）
     await expect(table.locator('tbody tr')).toHaveCount(4);
     for (const name of ['glm-4.7-flash', 'wb-coder', 'per-call-model', 'free-model']) {
       await expect(table).toContainText(name);
     }
-    // 计价类型三态徽标 + 价格单元格（CNY/百万；默认币种 CNY、单位 1M）：
-    // 桩 glm input 1.0/百万 → ¥1；count 0.5/次 → ¥0.5；free → 免费
-    await expect(table).toContainText('按 Token 计价');
+    // 计价类型三态徽标
+    await expect(table).toContainText('按量');
     await expect(table).toContainText('按次');
     await expect(table).toContainText('免费');
-    await expect(table).toContainText('¥1');
-    await expect(table).toContainText('每 1M Token');
-    // 操作列：每行都有「编辑价格」入口（管理员可改价）
+
+    // 按量价单元格：输入/输出/缓存三行小布局（CNY/百万；默认币种 CNY、单位 1M）
+    const glmRow = table.locator('tbody tr').filter({ hasText: 'glm-4.7-flash' });
+    const glmVolume = glmRow.locator('td').nth(2);
+    await expect(glmVolume).toContainText('输入');
+    await expect(glmVolume).toContainText('输出');
+    await expect(glmVolume).toContainText('缓存');
+    await expect(glmVolume).toContainText('¥1');
+    await expect(glmVolume).toContainText('¥2');
+    await expect(glmVolume).toContainText('¥0.5');
+
+    // 未配置缓存价：wb-coder 的缓存行「—」+ hover 提示（不再藏起来）
+    const wbRow = table.locator('tbody tr').filter({ hasText: 'wb-coder' });
+    await expect(wbRow.locator('.mpg-price-line[title="未配置缓存价"]')).toHaveCount(1);
+
+    // 双计价：count_price 优先（per-call 桩 0.25；旧 input_price 0.5 不显示）
+    const callRow = table.locator('tbody tr').filter({ hasText: 'per-call-model' });
+    await expect(callRow.locator('td').nth(3)).toContainText('¥0.25');
+    // count 型模型无按量价 → 「—」
+    await expect(callRow.locator('td').nth(2)).toContainText('—');
+
+    // free：按量价整格「免费」（绝不显示 0），按次价「—」
+    const freeRow = table.locator('tbody tr').filter({ hasText: 'free-model' });
+    await expect(freeRow.locator('td').nth(2)).toContainText('免费');
+    await expect(freeRow.locator('td').nth(3)).toContainText('—');
+
+    // 筛选：计价类型「按次」只剩 per-call-model
+    await page.locator('.mpg-seg-btn', { hasText: '按次' }).click();
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await expect(table).toContainText('per-call-model');
+    await page.locator('.mpg-seg-btn', { hasText: '全部' }).first().click();
+    await expect(table.locator('tbody tr')).toHaveCount(4);
+    // 「有缓存价」只剩 glm（缓存价 > 0）
+    await page.locator('.mpg-seg-btn', { hasText: '有缓存价' }).click();
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await expect(table).toContainText('glm-4.7-flash');
+    await page.locator('.mpg-seg-btn', { hasText: '全部' }).first().click();
+    await expect(table.locator('tbody tr')).toHaveCount(4);
+
+    // 搜索真的过滤
+    const search = page.locator('.mpg-search input.form-input');
+    await search.fill('glm');
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await search.fill('');
+    await expect(table.locator('tbody tr')).toHaveCount(4);
+
+    // 操作列：每行「编辑价格」入口；点开行内编辑区含「按次价」字段
     await expect(table.locator('.mpg-actions-cell')).toHaveCount(4);
-    await expect(table.getByRole('button', { name: '编辑价格' }).first()).toBeVisible();
+    await glmRow.getByRole('button', { name: '编辑价格' }).click();
+    const editRow = table.locator('.mpg-edit-row');
+    await expect(editRow).toHaveCount(1);
+    await expect(editRow).toContainText('输入价格（元 / 百万 Token）');
+    await expect(editRow).toContainText('按次价（元 / 次，可空）');
+    await editRow.getByRole('button', { name: '取消' }).click();
+    await expect(table.locator('.mpg-edit-row')).toHaveCount(0);
 
     // 契约锁（R3 断形状，防桩回退）：公开定价不再暴露上游供应商名
     const payload = await pricingRes;
@@ -608,11 +669,13 @@ test.describe('模型管理', () => {
     for (const m of payload.data.models) {
       expect(m).not.toHaveProperty('owned_by');
     }
+    // 双计价契约：顶层下发用户计费方式
+    expect(payload.data.user_billing_mode).toBe('token');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('价格页（普通用户）：极简 3 列、无操作列、CNY/百万、免费显示免费', async ({
+  test('价格页（普通用户）：极简 3 列双计价、无操作列、免费显示免费', async ({
     page,
     pageErrors,
   }) => {
@@ -620,25 +683,30 @@ test.describe('模型管理', () => {
     await page.goto('/pricing');
     await expect(page).toHaveURL(/\/pricing$/);
 
-    // 用户端极简三列：模型 | 输入价 | 输出价（无计价类型 / 缓存价 / 操作）
+    // 顶部计费方式提示条对普通用户同样可见（知道自己是哪种扣费）
+    await expect(page.locator('.mpg-billing')).toContainText('按量计费');
+
+    // 用户端极简三列：模型 | 按量价 | 按次价（无计价类型 / 操作）
     const table = page.locator('.mpg-table');
     await expect(table).toBeVisible();
     const headers = table.locator('thead th');
     await expect(headers).toHaveCount(3);
     await expect(headers.nth(0)).toHaveText('模型');
-    await expect(headers.nth(1)).toContainText('输入价');
-    await expect(headers.nth(2)).toContainText('输出价');
-    // 用户端不得出现管理端专属的「操作 / 编辑价格 / 缓存价 / 计价类型」列头
+    await expect(headers.nth(1)).toContainText('按量价');
+    await expect(headers.nth(2)).toContainText('按次价');
+    // 用户端不得出现管理端专属的「操作 / 编辑价格 / 计价类型」列
     await expect(table.locator('thead')).not.toContainText('操作');
-    await expect(table.locator('thead')).not.toContainText('缓存价');
+    await expect(table.locator('thead')).not.toContainText('计价类型');
     await expect(table.getByRole('button', { name: '编辑价格' })).toHaveCount(0);
     await expect(table.locator('.mpg-actions-cell')).toHaveCount(0);
 
-    // 价格：CNY 原值；默认 1M → glm ¥1/百万；free 显示「免费」（非 0）
-    await expect(table).toContainText('glm-4.7-flash');
-    await expect(table).toContainText('¥1');
+    // 价格：CNY 原值；默认 1M → glm ¥1/百万；缓存价直接可见；free 显示「免费」
+    const glmRow = table.locator('tbody tr').filter({ hasText: 'glm-4.7-flash' });
+    await expect(glmRow).toContainText('¥1');
+    await expect(glmRow).toContainText('缓存');
+    await expect(glmRow).toContainText('¥0.5');
     await expect(table).toContainText('免费');
-    // 用户端不显示计价类型图例块
+    // 用户端不显示计价类型图例块（图例已整体移除）
     await expect(page.locator('.mpg-legend')).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);

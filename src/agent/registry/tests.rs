@@ -467,6 +467,13 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
 /// 那样半年后没人记得某条为什么被豁免。
 const KNOWN_GAPS: &[(&str, &[&str])] = &[
         (
+            "订阅订单管理面（只读投影：订单列表/详情；AI 运维面暂无订阅订单工具，先欠着）",
+            &[
+                "/api/admin/subscription-orders",
+                "/api/admin/subscription-orders/{order_no}",
+            ],
+        ),
+        (
             "批 2·写侧资源族（单对象增删改；可逆且作用域受限的才逐条论证降 LowRisk）",
             &[
                 "/api/channels/{id}/patch",
@@ -550,6 +557,7 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/aff",
                 "/api/users/me",
                 "/api/orders/me",
+                "/api/subscription-orders/me",
                 "/api/session",
                 "/api/session/refresh",
             ],

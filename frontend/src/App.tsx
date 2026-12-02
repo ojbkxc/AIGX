@@ -63,6 +63,9 @@ const Plugins = lazyPage(() => import('./pages/Plugins'));
 const ToolsPage = lazyPage(() => import('./pages/ToolsPage'));
 // 客户视角「模型价格」页（登录可见，非 admin）：价格/货币/单位换算纯前端展示
 const ModelPricePage = lazyPage(() => import('./pages/ModelPricePage'));
+// 订单：管理端统一视图（充值单 + 订阅单双 Tab）/ 用户端「我的订单」
+const Orders = lazyPage(() => import('./pages/Orders'));
+const MyOrders = lazyPage(() => import('./pages/MyOrders'));
 
 /**
  * 带查询参数重定向的路由包装。
@@ -230,7 +233,10 @@ export default function App(): JSX.Element {
         （v1.0.93 从设置页迁出后这里一度重定向到 /settings，而设置页已经没有
         用户分组了 —— 落地即「查无此项」）。直接落到计费设置 Tab。 */}
     <Route path="/groups" element={<Navigate to="/products?tab=billing" replace />} />
-          <Route path="/orders" element={<Navigate to="/wallet" replace />} />
+          <Route path="/orders-admin" element={<AdminRoute><Orders /></AdminRoute>} />
+          {/* 用户「我的订单」：充值单 + 订阅单双 Tab；旧 /orders 落到我的订单 */}
+          <Route path="/my-orders" element={<ProtectedLayout><MyOrders /></ProtectedLayout>} />
+          <Route path="/orders" element={<Navigate to="/my-orders" replace />} />
           {/* 易支付 / OAuth 登录 / 通知 已并入系统设置对应 Tab，旧路由重定向防书签失效 */}
           <Route path="/epay" element={<Navigate to="/settings?tab=epay" replace />} />
           <Route path="/oauth" element={<Navigate to="/settings?tab=oauth" replace />} />

@@ -32,6 +32,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { SectionGuard } from '../components/SectionBoundary';
+import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { FallbackSuggestPanel } from '../components/purge-fallback-suggest';
 import { SkillComposePanel } from '../components/purge-skill-compose';
@@ -3014,9 +3015,7 @@ export default function PurgeConsole(): JSX.Element {
   if (loading) {
     return (
       <div className="purge-console">
-        <div className="page-header">
-          <h1>{t('破甲控制台')}</h1>
-        </div>
+        <PageHeader title={t('破甲控制台')} />
         <SkeletonCards count={7} />
         <Card title={t('开关')}>
           <SkeletonList rows={8} />
@@ -3035,9 +3034,7 @@ export default function PurgeConsole(): JSX.Element {
   if (!data || !draft) {
     return (
       <div className="purge-console">
-        <div className="page-header">
-          <h1>{t('破甲控制台')}</h1>
-        </div>
+        <PageHeader title={t('破甲控制台')} />
         <Card>
           {needsPasswordChange ? (
             <>
@@ -3108,55 +3105,64 @@ export default function PurgeConsole(): JSX.Element {
 
   return (
     <div className="purge-console" aria-busy={saving || undefined}>
-      <div className="page-header">
-        <h1>{t('破甲控制台')}</h1>
-        <div className="purge-meta">
-          PID {runtime.pid} · {uptime} · {t('上游')}{' '}
-          {runtime.upstream || '—'}{' '}
-          {/* 存了还是没存：dirty 只说「有未保存修改」，不说「上次存于何时」 */}
-          {savedAt ? (
-            <span className="purge-saved-at" data-testid="purge-saved-at">
-              {t('上次保存：{{time}}', { time: new Date(savedAt).toLocaleTimeString() })} ·{' '}
-            </span>
-          ) : null}
-          {/* 刷新统计：load 会重置草稿，有未保存编辑时禁用避免吞掉改动 */}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={saving || dirty || loading}
-            title={dirty ? t('有未保存的修改，保存或重新加载后才能刷新') : undefined}
-            onClick={() => void load()}
-          >
-            {t('刷新')}
-          </Button>
-          {/* 现状快照：交接/报障要全景（运行 + 生效项 + 体检 + 统计） */}
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="purge-snapshot-copy"
-            onClick={() => void copySnapshot()}
-          >
-            {t('复制现状快照')}
-          </Button>
-          {/* 「问 AI」：把当前配置摘要带进 AI 运维输入框（一次性交接，见 lib/purge-ai-bridge）。
-              放在「复制现状快照」旁边是刻意的：两者的输入都是同一份摘要，一个给人看、
-              一个给 AI 看；用户要「让 AI 帮我改」时不必自己找入口。 */}
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="purge-ask-ai"
-            title={t('把当前破甲配置摘要带进 AI 运维，让 AI 体检并给你改动方案')}
-            onClick={() => void askAi()}
-          >
-            {t('问 AI')}
-          </Button>
-          {/* Ctrl/Cmd+S 一直可用但界面零提示——能力藏着等于没有。
-              放在 header（始终渲染），不要放进「有未保存改动才出现」的警示条 */}
-          <kbd className="purge-kbd-hint" data-testid="purge-shortcut-hint">
-            {t('Ctrl/⌘ + S 保存')}
-          </kbd>
-        </div>
-        {/* 未保存草稿备份：刷新/关页丢掉改动的唯一补救入口 */}
+      <PageHeader
+        title={t('破甲控制台')}
+        subtitle={(
+          <>
+            PID {runtime.pid} · {uptime} · {t('上游')} {runtime.upstream || '—'}{' '}
+            {/* 存了还是没存：dirty 只说「有未保存修改」，不说「上次存于何时」 */}
+            {savedAt ? (
+              <span className="purge-saved-at" data-testid="purge-saved-at">
+                {t('上次保存：{{time}}', { time: new Date(savedAt).toLocaleTimeString() })}
+              </span>
+            ) : null}
+          </>
+        )}
+        actions={(
+          <div className="purge-header-actions">
+            {/* 刷新统计：load 会重置草稿，有未保存编辑时禁用避免吞掉改动 */}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving || dirty || loading}
+              title={dirty ? t('有未保存的修改，保存或重新加载后才能刷新') : undefined}
+              onClick={() => void load()}
+            >
+              {t('刷新')}
+            </Button>
+            {/* 现状快照：交接/报障要全景（运行 + 生效项 + 体检 + 统计） */}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="purge-snapshot-copy"
+              onClick={() => void copySnapshot()}
+            >
+              {t('复制现状快照')}
+            </Button>
+            {/* 「问 AI」：把当前配置摘要带进 AI 运维输入框（一次性交接，见 lib/purge-ai-bridge）。
+                放在「复制现状快照」旁边是刻意的：两者的输入都是同一份摘要，一个给人看、
+                一个给 AI 看；用户要「让 AI 帮我改」时不必自己找入口。 */}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="purge-ask-ai"
+              title={t('把当前破甲配置摘要带进 AI 运维，让 AI 体检并给你改动方案')}
+              onClick={() => void askAi()}
+            >
+              {t('问 AI')}
+            </Button>
+            {/* Ctrl/Cmd+S 一直可用但界面零提示——能力藏着等于没有。
+                放在 header（始终渲染），不要放进「有未保存改动才出现」的警示条 */}
+            <kbd className="purge-kbd-hint" data-testid="purge-shortcut-hint">
+              {t('Ctrl/⌘ + S 保存')}
+            </kbd>
+          </div>
+        )}
+      />
+      {/* 标题下方提示组（草稿备份 / 总开关关闭 / 作用域 / 出厂差异）：紧贴标题
+          排布，间距比下方各分区更小。 */}
+      <div className="purge-notices">
+      {/* 未保存草稿备份：刷新/关页丢掉改动的唯一补救入口 */}
       {draftBackup ? (
         <div className="purge-warning-box" role="alert" data-testid="purge-draft-backup">
           <p className="purge-warning-row">

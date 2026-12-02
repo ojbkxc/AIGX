@@ -140,28 +140,36 @@ impl OrderStore {
         list
     }
 
-    /// 分页 + 关键字搜索（管理端全量订单）。
+    /// 分页 + 关键字/状态筛选（管理端全量订单）。
     ///
-    /// 对齐 new-api PageInfo：返回 (items, total)；keyword 匹配 trade_no/user_id/支付方式。
+    /// 对齐 new-api PageInfo：返回 (items, total)；keyword 匹配 trade_no/user_id/支付方式，
+    /// status 精确匹配（pending/paid/expired，空/None = 不过滤）。total 为过滤后总数。
     pub fn list_paged(
         &self,
         keyword: Option<&str>,
+        status: Option<&str>,
         page: usize,
         page_size: usize,
     ) -> (Vec<TopUpOrder>, usize) {
         let all = self.list_all();
         let kw = keyword.unwrap_or("").trim().to_lowercase();
-        let filtered: Vec<TopUpOrder> = if kw.is_empty() {
-            all
-        } else {
-            all.into_iter()
-                .filter(|o| {
-                    o.trade_no.to_lowercase().contains(&kw)
+        let st = status.unwrap_or("").trim().to_lowercase();
+        let filtered: Vec<TopUpOrder> = all
+            .into_iter()
+            .filter(|o| {
+                if !kw.is_empty()
+                    && !(o.trade_no.to_lowercase().contains(&kw)
                         || o.user_id.to_lowercase().contains(&kw)
-                        || o.payment_method.to_lowercase().contains(&kw)
-                })
-                .collect()
-        };
+                        || o.payment_method.to_lowercase().contains(&kw))
+                {
+                    return false;
+                }
+                if !st.is_empty() && o.status.to_lowercase() != st {
+                    return false;
+                }
+                true
+            })
+            .collect();
         let total = filtered.len();
         let page = page.max(1);
         let page_size = page_size.max(1);
@@ -325,25 +333,75 @@ mod tests {
         }
 
         // 无关键字：按 create_time 倒序
-        let (items, total) = s.list_paged(None, 1, 10);
+        let (items, total) = s.list_paged(None, None, 1, 10);
         assert_eq!(total, 5);
         let nos: Vec<_> = items.iter().map(|o| o.trade_no.as_str()).collect();
         assert_eq!(nos, ["t5", "t4", "t3", "t2", "t1"]);
 
         // 关键字按 user_id 过滤（大小写不敏感）
-        let (items, total) = s.list_paged(Some("U1"), 1, 10);
+        let (items, total) = s.list_paged(Some("U1"), None, 1, 10);
         assert_eq!(total, 3);
         assert!(items.iter().all(|o| o.user_id == "u1"));
 
         // 分页：size=2
-        let (p1, total) = s.list_paged(None, 1, 2);
+        let (p1, total) = s.list_paged(None, None, 1, 2);
         assert_eq!((p1.len(), total), (2, 5));
         assert_eq!(p1[0].trade_no, "t5");
-        let (p3, _) = s.list_paged(None, 3, 2);
+        let (p3, _) = s.list_paged(None, None, 3, 2);
         assert_eq!(p3.len(), 1);
         assert_eq!(p3[0].trade_no, "t1");
-        let (p4, _) = s.list_paged(None, 4, 2);
+        let (p4, _) = s.list_paged(None, None, 4, 2);
         assert!(p4.is_empty());
+    }
+
+    /// 状态筛选：只返回匹配 status 的订单，且 total 按过滤后计算（不是当前页）。
+    #[test]
+    fn list_paged_filters_by_status_with_correct_total() {
+        let dir = TempDir::new().unwrap();
+        let s = store(&dir);
+        for (i, (no, status)) in [
+            ("t1", "pending"),
+            ("t2", "paid"),
+            ("t3", "paid"),
+            ("t4", "expired"),
+            ("t5", "paid"),
+            ("t6", "pending"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.insert(&order(no, "u1", status, (i as i64 + 1) * 10))
+                .unwrap();
+        }
+
+        // status=paid：3 条，倒序
+        let (items, total) = s.list_paged(None, Some("paid"), 1, 10);
+        assert_eq!(total, 3);
+        let nos: Vec<_> = items.iter().map(|o| o.trade_no.as_str()).collect();
+        assert_eq!(nos, ["t5", "t3", "t2"]);
+
+        // 分页 total 为过滤后总数（不是当前页条数）
+        let (p1, total) = s.list_paged(None, Some("paid"), 1, 2);
+        assert_eq!((p1.len(), total), (2, 3));
+        assert_eq!(p1[0].trade_no, "t5");
+        let (p2, total) = s.list_paged(None, Some("paid"), 2, 2);
+        assert_eq!((p2.len(), total), (1, 3));
+        assert_eq!(p2[0].trade_no, "t2");
+
+        // 大小写不敏感
+        let (_, total) = s.list_paged(None, Some("PAID"), 1, 10);
+        assert_eq!(total, 3);
+
+        // 空串/None = 不过滤
+        let (_, total) = s.list_paged(None, Some(""), 1, 10);
+        assert_eq!(total, 6);
+        let (_, total) = s.list_paged(None, None, 1, 10);
+        assert_eq!(total, 6);
+
+        // 关键字 + 状态组合
+        let (items, total) = s.list_paged(Some("u1"), Some("pending"), 1, 10);
+        assert_eq!(total, 2);
+        assert!(items.iter().all(|o| o.status == "pending"));
     }
 
     #[test]

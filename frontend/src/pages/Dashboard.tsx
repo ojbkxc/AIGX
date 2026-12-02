@@ -199,14 +199,13 @@ export default function Dashboard(): JSX.Element {
       title={t('仪表盘')}
       subtitle={admin ? t('AI 网关使用概览') : t('我的用量概览')}
       actions={(
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div className="dashboard-toolbar">
           {/* 时间窗口径说明（对齐 A2A report-page 的 `.report-date-caption` + TIP_RANGE 问号）：
               窗口本身（RangeSwitcher）不在本波改动面，但「这段数字到底覆盖哪几天」这层口径
               必须写在页面上 —— A2A 的原话：「近 N 天」含今天在内往前数，不是「不含今天的 N 天」。 */}
           <span
             className="report-date-caption"
             title={t('时间范围。「今天」是本地自然日今天 0 点到现在；「近 7 日 / 近 30 日」含今天在内往前数，不是「不含今天的 7 / 30 天」。')}
-            style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
           >
             {win.start && win.end ? `${win.start} — ${win.end}` : t(rLabel)}
           </span>
@@ -246,7 +245,7 @@ export default function Dashboard(): JSX.Element {
 
   if (admin && view === 'settings') {
     return (
-      <div>
+      <div className="dashboard-page">
         <PageHeader
           forceLeftWrapper
           title={t('仪表盘')}
@@ -266,7 +265,7 @@ export default function Dashboard(): JSX.Element {
     : (overviewQ.isPending && meQ.isPending);
   if (firstLoad) {
     return (
-      <div>
+      <div className="dashboard-page">
         {header}
         <SkeletonCards count={6} />
       </div>
@@ -325,7 +324,7 @@ export default function Dashboard(): JSX.Element {
   // ── 普通用户个人视图（快捷操作同样置顶，其余顺序不变）──
   if (!admin) {
     return (
-      <div>
+      <div className="dashboard-page">
         {header}
         {quickActions}
         <QuotaCards monthlyUsed={monthlyUsed} monthlyLimit={monthlyLimit} lang={lang} />
@@ -347,7 +346,7 @@ export default function Dashboard(): JSX.Element {
 
   // ── 管理员全局视图（顺序见规格 §12.2）──
   return (
-    <div>
+    <div className="dashboard-page">
       {header}
       {viewTabs}
 

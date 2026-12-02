@@ -370,6 +370,11 @@ async fn main() -> anyhow::Result<()> {
     // 初始化订单存储
     let order_store = Arc::new(OrderStore::new(store.clone()));
 
+    // 初始化订阅订单存储（用户购订阅的旁路账本）
+    let subscription_order_store = Arc::new(
+        payment::subscription_order::SubscriptionOrderStore::new(store.clone()),
+    );
+
     // 初始化签到存储（对齐 new-api 签到送配额）
     let checkin_store = Arc::new(crate::user::checkin::CheckinStore::new(store.clone()));
 
@@ -857,6 +862,7 @@ async fn main() -> anyhow::Result<()> {
         hub,
         user_store,
         order_store,
+        subscription_order_store,
         checkin_store,
         upstream_checkin,
         epay_client,
@@ -3001,6 +3007,19 @@ fn build_router(state: AppState, config: &config::AppConfig) -> Router {
         .route(
             "/api/subscription/admin/subscriptions/:id/cancel",
             post(api::admin::handle_subscription_admin_cancel),
+        )
+        // 订阅订单（管理端列表/详情 + 用户端我的订阅订单）
+        .route(
+            "/api/admin/subscription-orders",
+            get(api::admin::handle_list_subscription_orders),
+        )
+        .route(
+            "/api/admin/subscription-orders/:order_no",
+            get(api::admin::handle_get_subscription_order),
+        )
+        .route(
+            "/api/subscription-orders/me",
+            get(api::admin::handle_my_subscription_orders),
         )
         // 限流配置
         .route(

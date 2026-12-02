@@ -548,6 +548,8 @@ pub async fn handle_available_models(
                 // `Option<f64>` 直接进 json!：未配置缓存价时序列化为 null，
                 // 与「缓存价 = 0（免费）」区分开。
                 "price_cache": price.as_ref().and_then(|p| p.cache_price),
+                // 按次价（CNY/次，count 套餐客户计费用）：未配置为 null。
+                "count_price": price.as_ref().and_then(|p| p.count_price),
                 "price_type": price.as_ref().map(|p| p.price_type.as_str()).unwrap_or("token"),
             })
         })

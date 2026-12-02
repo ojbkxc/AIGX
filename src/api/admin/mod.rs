@@ -142,7 +142,8 @@ pub use checkin_center::{
 };
 
 pub use orders::{
-    handle_complete_order, handle_delete_order, handle_get_order, handle_list_orders,
+    handle_complete_order, handle_delete_order, handle_get_order, handle_get_subscription_order,
+    handle_list_orders, handle_list_subscription_orders, handle_my_subscription_orders,
     handle_topup_amount, handle_topup_request,
 };
 

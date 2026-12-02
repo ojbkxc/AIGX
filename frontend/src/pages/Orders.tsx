@@ -1,0 +1,542 @@
+/**
+ * 订单管理（管理员）：充值订单 + 订阅订单 双 Tab。
+ *
+ * 数据口径：
+ * - 充值订单 `GET /api/orders?page&page_size&keyword`（verify_admin）→
+ *   `{ data, items, total, page, page_size }`；keyword 匹配订单号 / 用户 ID / 支付方式。
+ * - 订阅订单 `GET /api/admin/subscription-orders?page&page_size&keyword&order_type&status`
+ *   → 同形；keyword 匹配 order_no / user_id / plan_id / plan_name，create_time 倒序。
+ * - 详情：`GET /api/orders/:trade_no` / `GET /api/admin/subscription-orders/:order_no`；
+ *   打开弹窗先展示列表行数据，详情接口返回后原地替换（接口失败保留行数据兜底）。
+ *
+ * 交互：订单号主色加粗可点 → 详情弹窗；筛选栏尺寸对齐模型管理（h30 / 12px），
+ * 表格走全局 .dense-table（12.5px 正文 / 10.5px 表头）。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Search } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
+import { TablePaginationFooter, useServerPaging } from '../components/ui/TableShell';
+import { tablePageSizeKey } from '../lib/storage-keys';
+import { api } from '../api';
+import type { OrderItem, SubscriptionOrderItem } from '../types';
+import './Orders.css';
+
+type OrderTab = 'topup' | 'subscription';
+
+/** 后端 page_size 上限 100：档位表不提供 >100（避免「选了 200 实际只回 100」的错位）。 */
+const ORDER_PAGE_SIZES = [10, 20, 50, 100] as const;
+
+const STATUS_META: Record<string, { cls: string; label: string }> = {
+  paid: { cls: 'badge badge-success', label: '已支付' },
+  pending: { cls: 'badge badge-warning', label: '待支付' },
+  cancelled: { cls: 'badge badge-neutral', label: '已取消' },
+  expired: { cls: 'badge badge-neutral', label: '已过期' },
+};
+
+const ORDER_TYPE_LABEL: Record<string, string> = {
+  new: '新购',
+  renew: '续订',
+  change: '变更',
+};
+
+const PAY_METHOD_LABEL: Record<string, string> = {
+  wxpay: '微信支付',
+  alipay: '支付宝',
+};
+
+/** 状态徽标（未知状态原样展示，不臆造文案）。 */
+function StatusBadge({ status }: { status?: string }): JSX.Element {
+  const { t } = useTranslation();
+  const meta = status ? STATUS_META[status] : undefined;
+  if (!meta) return <span className="badge badge-neutral">{status || '—'}</span>;
+  return <span className={meta.cls}>{t(meta.label)}</span>;
+}
+
+/** ¥ 金额（两位小数 + 千分位）。 */
+function fmtMoney(n?: number | null): string {
+  const v = Number(n);
+  if (n == null || !Number.isFinite(v)) return '—';
+  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** 额度数（整数 + 千分位）。 */
+function fmtQuota(n?: number | null): string {
+  const v = Number(n);
+  if (n == null || !Number.isFinite(v)) return '—';
+  return Math.round(v).toLocaleString('zh-CN');
+}
+
+/** unix 秒 → 本地时间；空值显示 —。 */
+function fmtTime(ts?: number | null): string {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+/** 支付方式展示文案（未知值原样展示）。 */
+function payMethodLabel(method?: string): string {
+  if (!method) return '—';
+  return PAY_METHOD_LABEL[method] ?? method;
+}
+
+/* ────────────────────────── 充值订单 Tab ────────────────────────── */
+
+function TopUpOrdersPanel(): JSX.Element {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<OrderItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [keyword, setKeyword] = useState('');
+  // 充值单状态筛选（后端 GET /api/orders 可选 status：pending|paid|expired，缺省全部）
+  const [statusFilter, setStatusFilter] = useState('');
+  const [detail, setDetail] = useState<OrderItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const detailReqRef = useRef('');
+
+  // 服务端分页：keyword / 状态变化自动回第 1 页（后端按过滤后集合计算 total）
+  const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
+    key: tablePageSizeKey('orders-admin-topup'),
+    sizes: ORDER_PAGE_SIZES,
+    fallback: 20,
+    resetDeps: [keyword, statusFilter],
+  });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.listOrders({
+        page,
+        page_size: size,
+        keyword,
+        status: statusFilter,
+      });
+      // 后端 PageInfo 契约：items 与 data 同值（items 优先，data 兼容旧形状）
+      const list = (res as { items?: OrderItem[] }).items ?? (Array.isArray(res.data) ? res.data : []);
+      setRows(list);
+      setTotal(typeof res.total === 'number' ? res.total : list.length);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, size, keyword, statusFilter, setTotal]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // 搜索防抖：本地输入立即响应，停顿 300ms 后触发后端 keyword 查询
+  useEffect(() => {
+    const timer = window.setTimeout(() => setKeyword(query.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const openDetail = useCallback(async (row: OrderItem) => {
+    const no = row.trade_no ?? '';
+    detailReqRef.current = no;
+    setDetail(row);
+    setDetailOpen(true);
+    if (!no) return;
+    try {
+      const res = await api.getOrderDetail(no);
+      // 快速连点不同行时只认最后一次请求
+      if (detailReqRef.current === no && res?.data) setDetail(res.data);
+    } catch {
+      // 详情接口失败：保留列表行数据兜底（列表已含完整字段）
+    }
+  }, []);
+
+  return (
+    <>
+      <Card
+        title={
+          <>
+            {t('充值订单')}
+            <span className="ord-count">({total})</span>
+          </>
+        }
+        bodyClassName="ord-body"
+      >
+        <div className="ord-filters">
+          <div className="ord-search">
+            <Search size={13} className="ord-search-icon" />
+            <input
+              className="form-input"
+              placeholder={t('搜索订单号 / 用户 ID / 支付方式…')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label={t('搜索充值订单')}
+            />
+          </div>
+          <select
+            className="form-input ord-mini-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label={t('充值订单状态筛选')}
+          >
+            <option value="">{t('全部状态')}</option>
+            <option value="pending">{t('待支付')}</option>
+            <option value="paid">{t('已支付')}</option>
+            <option value="expired">{t('已过期')}</option>
+          </select>
+        </div>
+        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {loading && rows.length === 0 ? (
+          <div className="ord-skel">
+            <SkeletonTable columns={7} rows={6} />
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="ord-empty">
+            <EmptyState message={query || statusFilter ? t('没有匹配的充值订单') : t('暂无充值订单')} />
+          </div>
+        ) : (
+          <div className="table-wrapper table-wrapper-scroll">
+            <table className="dense-table">
+              <thead>
+                <tr>
+                  <th>{t('订单号')}</th>
+                  <th className="ta-right">{t('面值')}</th>
+                  <th className="ta-right">{t('实付')}</th>
+                  <th className="ta-right">{t('到账额度')}</th>
+                  <th>{t('支付方式')}</th>
+                  <th className="ta-center">{t('状态')}</th>
+                  <th>{t('创建时间')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((o, i) => (
+                  <tr key={o.trade_no ?? o.id ?? i}>
+                    <td>
+                      <button
+                        type="button"
+                        className="ord-no"
+                        title={o.trade_no}
+                        onClick={() => void openDetail(o)}
+                      >
+                        {o.trade_no || '—'}
+                      </button>
+                    </td>
+                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-right">{fmtMoney(o.money)}</td>
+                    <td className="ta-right">{fmtQuota(o.quota)}</td>
+                    <td>{payMethodLabel(o.payment_method)}</td>
+                    <td className="ta-center">
+                      <StatusBadge status={o.status} />
+                    </td>
+                    <td>{fmtTime(o.create_time)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="ord-foot">
+          <TablePaginationFooter
+            total={total}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            sizes={ORDER_PAGE_SIZES}
+            onSizeChange={setSize}
+            onPageChange={setPage}
+          />
+        </div>
+      </Card>
+
+      <Modal
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={t('充值订单详情')}
+        size="md"
+      >
+        {detail && (
+          <dl className="ord-detail-grid">
+            <dt>{t('订单号')}</dt>
+            <dd className="ord-mono">{detail.trade_no || '—'}</dd>
+            <dt>{t('用户 ID')}</dt>
+            <dd className="ord-mono">{detail.user_id || '—'}</dd>
+            <dt>{t('面值')}</dt>
+            <dd>{fmtMoney(detail.amount)}</dd>
+            <dt>{t('实付')}</dt>
+            <dd>{fmtMoney(detail.money)}</dd>
+            <dt>{t('到账额度')}</dt>
+            <dd>{fmtQuota(detail.quota)}</dd>
+            <dt>{t('支付方式')}</dt>
+            <dd>{payMethodLabel(detail.payment_method)}</dd>
+            <dt>{t('状态')}</dt>
+            <dd>
+              <StatusBadge status={detail.status} />
+            </dd>
+            <dt>{t('创建时间')}</dt>
+            <dd>{fmtTime(detail.create_time)}</dd>
+            <dt>{t('支付时间')}</dt>
+            <dd>{fmtTime(detail.paid_time)}</dd>
+          </dl>
+        )}
+      </Modal>
+    </>
+  );
+}
+
+/* ────────────────────────── 订阅订单 Tab ────────────────────────── */
+
+const TYPE_FILTERS: Array<[string, string]> = [
+  ['', '全部'],
+  ['new', '新购'],
+  ['renew', '续订'],
+  ['change', '变更'],
+];
+
+const STATUS_FILTERS: Array<[string, string]> = [
+  ['', '全部'],
+  ['pending', '待支付'],
+  ['paid', '已支付'],
+  ['cancelled', '已取消'],
+  ['expired', '已过期'],
+];
+
+function SubscriptionOrdersPanel(): JSX.Element {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const detailReqRef = useRef('');
+
+  const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
+    key: tablePageSizeKey('orders-admin-subscription'),
+    sizes: ORDER_PAGE_SIZES,
+    fallback: 20,
+    resetDeps: [keyword, typeFilter, statusFilter],
+  });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.adminListSubscriptionOrders({
+        page,
+        page_size: size,
+        keyword,
+        order_type: typeFilter,
+        status: statusFilter,
+      });
+      const list = res.items ?? (Array.isArray(res.data) ? res.data : []);
+      setRows(list);
+      setTotal(typeof res.total === 'number' ? res.total : list.length);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, size, keyword, typeFilter, statusFilter, setTotal]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setKeyword(query.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const openDetail = useCallback(async (row: SubscriptionOrderItem) => {
+    const no = row.order_no ?? '';
+    detailReqRef.current = no;
+    setDetail(row);
+    setDetailOpen(true);
+    if (!no) return;
+    try {
+      const res = await api.adminGetSubscriptionOrder(no);
+      if (detailReqRef.current === no && res?.data) setDetail(res.data);
+    } catch {
+      // 详情接口失败：保留列表行数据兜底
+    }
+  }, []);
+
+  return (
+    <>
+      <Card
+        title={
+          <>
+            {t('订阅订单')}
+            <span className="ord-count">({total})</span>
+          </>
+        }
+        bodyClassName="ord-body"
+      >
+        <div className="ord-filters">
+          <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
+            {TYPE_FILTERS.map(([value, label]) => (
+              <button
+                key={value || 'all'}
+                type="button"
+                className={`ord-seg-btn${typeFilter === value ? ' active' : ''}`}
+                onClick={() => setTypeFilter(value)}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
+          <div className="ord-seg" role="tablist" aria-label={t('订单状态筛选')}>
+            {STATUS_FILTERS.map(([value, label]) => (
+              <button
+                key={value || 'all'}
+                type="button"
+                className={`ord-seg-btn${statusFilter === value ? ' active' : ''}`}
+                onClick={() => setStatusFilter(value)}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
+          <div className="ord-search">
+            <Search size={13} className="ord-search-icon" />
+            <input
+              className="form-input"
+              placeholder={t('搜索订单号 / 用户 / 计划…')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label={t('搜索订阅订单')}
+            />
+          </div>
+        </div>
+        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {loading && rows.length === 0 ? (
+          <div className="ord-skel">
+            <SkeletonTable columns={7} rows={6} />
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="ord-empty">
+            <EmptyState message={query ? t('没有匹配的订阅订单') : t('暂无订阅订单')} />
+          </div>
+        ) : (
+          <div className="table-wrapper table-wrapper-scroll">
+            <table className="dense-table">
+              <thead>
+                <tr>
+                  <th>{t('订单号')}</th>
+                  <th>{t('类型')}</th>
+                  <th>{t('订阅计划')}</th>
+                  <th>{t('周期')}</th>
+                  <th className="ta-right">{t('支付金额')}</th>
+                  <th className="ta-center">{t('状态')}</th>
+                  <th>{t('创建时间')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((o, i) => (
+                  <tr key={o.order_no ?? i}>
+                    <td>
+                      <button
+                        type="button"
+                        className="ord-no"
+                        title={o.order_no}
+                        onClick={() => void openDetail(o)}
+                      >
+                        {o.order_no || '—'}
+                      </button>
+                    </td>
+                    <td>{t(ORDER_TYPE_LABEL[o.order_type] ?? o.order_type ?? '—')}</td>
+                    <td title={o.plan_id}>
+                      {o.plan_name || <span className="ord-mono ord-muted">{o.plan_id || '—'}</span>}
+                    </td>
+                    <td>{o.period || '—'}</td>
+                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-center">
+                      <StatusBadge status={o.status} />
+                    </td>
+                    <td>{fmtTime(o.create_time)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="ord-foot">
+          <TablePaginationFooter
+            total={total}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            sizes={ORDER_PAGE_SIZES}
+            onSizeChange={setSize}
+            onPageChange={setPage}
+          />
+        </div>
+      </Card>
+
+      <Modal
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={t('订阅订单详情')}
+        size="md"
+      >
+        {detail && (
+          <dl className="ord-detail-grid">
+            <dt>{t('订单号')}</dt>
+            <dd className="ord-mono">{detail.order_no || '—'}</dd>
+            <dt>{t('用户 ID')}</dt>
+            <dd className="ord-mono">{detail.user_id || '—'}</dd>
+            <dt>{t('订单类型')}</dt>
+            <dd>{t(ORDER_TYPE_LABEL[detail.order_type] ?? detail.order_type ?? '—')}</dd>
+            <dt>{t('订阅计划')}</dt>
+            <dd>{detail.plan_name || '—'}</dd>
+            <dt>{t('计划 ID')}</dt>
+            <dd className="ord-mono">{detail.plan_id || '—'}</dd>
+            <dt>{t('周期')}</dt>
+            <dd>{detail.period || '—'}</dd>
+            <dt>{t('支付金额')}</dt>
+            <dd>{fmtMoney(detail.amount)}</dd>
+            <dt>{t('状态')}</dt>
+            <dd>
+              <StatusBadge status={detail.status} />
+            </dd>
+            <dt>{t('创建时间')}</dt>
+            <dd>{fmtTime(detail.create_time)}</dd>
+            <dt>{t('支付时间')}</dt>
+            <dd>{fmtTime(detail.paid_time)}</dd>
+          </dl>
+        )}
+      </Modal>
+    </>
+  );
+}
+
+/* ────────────────────────── 页面 ────────────────────────── */
+
+export default function Orders(): JSX.Element {
+  const { t } = useTranslation();
+
+  return (
+    <div>
+      <PageHeader
+        title={t('订单管理')}
+        subtitle={t(
+          '查询充值订单与订阅订单：支持搜索、筛选与分页，点击订单号查看完整字段。'
+        )}
+      />
+
+      <TabPageShell<OrderTab>
+        ariaLabel={t('订单管理')}
+        defaultKey="topup"
+        items={[
+          { key: 'topup', label: t('充值订单') },
+          { key: 'subscription', label: t('订阅订单') },
+        ]}
+        panels={{
+          topup: <TopUpOrdersPanel />,
+          subscription: <SubscriptionOrdersPanel />,
+        }}
+      />
+    </div>
+  );
+}

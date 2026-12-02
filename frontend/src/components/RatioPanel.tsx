@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2 } from 'lucide-react';
+import { Download, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import { Button, Combobox, SkeletonList } from '../components/ui';
-import type { ManageView, GroupItem } from '../types';
+import { Badge, Button, Combobox, SkeletonList } from '../components/ui';
+import { formatPriceNumber } from '../lib/pricingUnits';
+import type { ManageView, GroupItem, ManagedModelPrice } from '../types';
 import './RatioPanel.css';
 
 /**
@@ -18,6 +19,14 @@ import './RatioPanel.css';
  * JSON 调既有 ratios 接口 —— 后端零改动。JSON 文本框保留为「高级模式」，
  * 供批量粘贴大批量倍率时使用。
  *
+ * 2026-12 重设计（对齐「模型管理」的筛选/表格范式）：
+ * - 模型倍率表加搜索（按名称）+ 分段筛选（已配倍率 / 非 1.0）；
+ * - 只读展示每个模型的「计费类型（按量/按次/免费）」与「单价」上下文 ——
+ *   单价取自 `listManageModels` 里每条模型记录的 `price`（CNY/百万 token，
+ *   按次为 CNY/次），让管理员改倍率时看得见对应价格，不再与改价割裂；
+ * - 分组倍率表加搜索（用户数接口不存在，故不臆造该列）；
+ * - 批量：一键归 1.0 + 导出 JSON（导入仍走 JSON 高级模式）。
+ *
  * 候选来源：模型目录 ∪ 全局别名 ∪ 价格目录 ∪ 已配置倍率键（大小写不敏感去重）。
  */
 
@@ -30,6 +39,13 @@ interface RatiosState {
 interface RatioRow {
   key: string;
   value: string;
+}
+
+/** 模型的只读定价上下文（用于「计费类型 / 单价」两列） */
+interface PriceInfo {
+  type: 'token' | 'count' | 'free';
+  input: number;
+  output: number;
 }
 
 const toRows = (map: Record<string, number>): RatioRow[] =>
@@ -49,6 +65,20 @@ const fromRows = (rows: RatioRow[]): Record<string, number> => {
   return out;
 };
 
+/** 归一计价类型：未知/缺省按 token（与后端默认一致）。 */
+const priceTypeOf = (raw: string | undefined | null): PriceInfo['type'] => {
+  if (raw === 'count') return 'count';
+  if (raw === 'free') return 'free';
+  return 'token';
+};
+
+/** 一条额外的只读列（模型倍率表用：计费类型 / 单价） */
+interface ExtraCol {
+  header: ReactNode;
+  width: number;
+  render: (row: RatioRow) => ReactNode;
+}
+
 interface RatioTableProps {
   title: string;
   namePlaceholder: string;
@@ -59,9 +89,19 @@ interface RatioTableProps {
   onChange: (index: number, patch: Partial<RatioRow>) => void;
   onAdd: () => void;
   onRemove: (index: number) => void;
+  /** 搜索词（按名称，大小写不敏感） */
+  query: string;
+  onQueryChange: (value: string) => void;
+  /** 搜索之外的附加筛选（如「只看非 1.0」） */
+  matches?: (row: RatioRow) => boolean;
+  /** 只读附加列（模型倍率表：计费类型 / 单价） */
+  extraCols?: ExtraCol[];
+  /** 工具栏右侧附加控件（分段筛选 / 一键归 1.0） */
+  toolbar?: ReactNode;
+  emptyHint?: string;
 }
 
-/** 表格编辑区（模型/分组共用） */
+/** 表格编辑区（模型/分组共用，模型表多两列只读上下文） */
 function RatioTable({
   title,
   namePlaceholder,
@@ -72,32 +112,75 @@ function RatioTable({
   onChange,
   onAdd,
   onRemove,
+  query,
+  onQueryChange,
+  matches,
+  extraCols,
+  toolbar,
+  emptyHint,
 }: RatioTableProps): JSX.Element {
   const { t } = useTranslation();
+
+  const q = query.trim().toLowerCase();
+  const visible = rows
+    .map((row, i) => ({ row, i }))
+    .filter(({ row }) => {
+      if (q && !row.key.toLowerCase().includes(q)) return false;
+      if (matches && !matches(row)) return false;
+      return true;
+    });
+
   return (
-    <div className="form-group">
+    <div className="form-group ratio-section">
       <div className="ratio-panel-head">
         <label>{title}</label>
         <Button variant="outline" size="sm" onClick={onAdd} style={{ gap: 4 }}>
           <Plus size={12} /> {t('新增')}
         </Button>
       </div>
+
+      <div className="ratio-toolbar">
+        <div className="ratio-search">
+          <Search size={13} className="ratio-search-icon" />
+          <input
+            className="form-input"
+            placeholder={t('搜索名称…')}
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            aria-label={t('搜索名称')}
+          />
+        </div>
+        {toolbar}
+        <span className="ratio-count">
+          {t('显示 {{shown}} / {{total}}', { shown: visible.length, total: rows.length })}
+        </span>
+      </div>
+
       {rows.length === 0 ? (
         <p className="ratio-hint ratio-panel-empty">
-          {t('暂无条目，点「新增」添加。缺省倍率为 1.0。')}
+          {emptyHint ?? t('暂无条目，点「新增」添加。缺省倍率为 1.0。')}
         </p>
+      ) : visible.length === 0 ? (
+        <p className="ratio-hint ratio-panel-empty">{t('没有匹配的条目。')}</p>
       ) : (
         <div className="table-wrapper ratio-panel-table">
-          <table>
+          <table className="ratio-table">
+            <colgroup>
+              <col />
+              <col style={{ width: 120 }} />
+              {extraCols?.map((col) => <col key={String(col.header)} style={{ width: col.width }} />)}
+              <col style={{ width: 56 }} />
+            </colgroup>
             <thead>
               <tr>
                 <th>{t('名称')}</th>
-                <th style={{ width: 140 }}>{t('倍率')}</th>
-                <th style={{ width: 60 }} />
+                <th>{t('倍率')}</th>
+                {extraCols?.map((col) => <th key={String(col.header)}>{col.header}</th>)}
+                <th />
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, i) => (
+              {visible.map(({ row, i }) => (
                 <tr key={i}>
                   <td>
                     <Combobox
@@ -113,13 +196,18 @@ function RatioTable({
                   </td>
                   <td>
                     <input
-                      className="form-input"
+                      className="form-input ratio-value-input"
                       value={row.value}
                       inputMode="decimal"
                       style={err ? { borderColor: 'rgb(239,68,68)' } : undefined}
                       onChange={(e) => onChange(i, { value: e.target.value })}
                     />
                   </td>
+                  {extraCols?.map((col) => (
+                    <td key={String(col.header)} className="ratio-ctx-cell">
+                      {col.render(row)}
+                    </td>
+                  ))}
                   <td>
                     <Button
                       variant="danger"
@@ -137,9 +225,7 @@ function RatioTable({
         </div>
       )}
       <span className="form-hint">{hint}</span>
-      {err && (
-        <span className="form-hint ratio-panel-err">{err}</span>
-      )}
+      {err && <span className="form-hint ratio-panel-err">{err}</span>}
     </div>
   );
 }
@@ -158,12 +244,17 @@ export default function RatioPanel(): JSX.Element {
   const [modelError, setModelError] = useState<string | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
 
+  // 搜索 / 筛选
+  const [modelQuery, setModelQuery] = useState('');
+  const [groupQuery, setGroupQuery] = useState('');
+  const [modelFilter, setModelFilter] = useState<'configured' | 'nonOne'>('configured');
+
   // 高级模式：JSON 文本
   const [advanced, setAdvanced] = useState(false);
   const [ratioText, setRatioText] = useState('{}');
   const [groupRatioText, setGroupRatioText] = useState('{}');
 
-  // 候选数据：模型目录视图（含别名映射）、价格目录、用户分组
+  // 候选数据：模型目录视图（含别名映射 / 定价）、价格目录、用户分组
   const [manageView, setManageView] = useState<ManageView | null>(null);
   const [priceKeys, setPriceKeys] = useState<string[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
@@ -237,6 +328,15 @@ export default function RatioPanel(): JSX.Element {
     );
   };
 
+  /** 批量：把某张表所有行的倍率归 1.0（仅改本地，保存后生效） */
+  const resetToOne = (which: 'model' | 'group'): void => {
+    (which === 'model' ? setModelRows : setGroupRows)((rows) =>
+      rows.map((row) => ({ ...row, value: '1' })),
+    );
+    if (which === 'model') setModelError(null);
+    else setGroupError(null);
+  };
+
   /**
    * 模型倍率候选：模型目录 ∪ 全局别名 ∪ 价格目录 ∪ 已配置倍率键（大小写不敏感去重）
    *
@@ -282,6 +382,68 @@ export default function RatioPanel(): JSX.Element {
     groupRows.forEach((r) => push(r.key));
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
   }, [groups, groupRows]);
+
+  /**
+   * 模型名/别名 → 只读定价上下文（计费类型 + 单价）。
+   *
+   * 来源是 `listManageModels` 每条记录上的 `price`（后端 CNY/百万 token，
+   * 按次为 CNY/次）。同名模型可能有多个 provider，优先保留带定价的那条；
+   * 别名与原始 ID 都登记进表，保证按别名配置的倍率行也能看到单价。
+   */
+  const priceByKey = useMemo(() => {
+    const map = new Map<string, PriceInfo>();
+    const put = (name: string | undefined, price: ManagedModelPrice | null | undefined) => {
+      const n = name?.trim();
+      if (!n || !price) return;
+      const k = n.toLowerCase();
+      if (!k || map.has(k)) return;
+      map.set(k, {
+        type: priceTypeOf(price.price_type),
+        input: price.input_price,
+        output: price.output_price,
+      });
+    };
+    manageView?.models.forEach((m) => {
+      put(m.id, m.price);
+      m.aliases.forEach((a) => put(a, m.price));
+    });
+    return map;
+  }, [manageView]);
+
+  /** 按 key 渲染计费类型徽章 */
+  const renderTypeCell = (row: RatioRow): ReactNode => {
+    const info = priceByKey.get(row.key.trim().toLowerCase());
+    if (!info) return <span className="ratio-muted">—</span>;
+    if (info.type === 'free') return <Badge tone="success">{t('免费')}</Badge>;
+    if (info.type === 'count') return <Badge tone="info">{t('按次')}</Badge>;
+    return <Badge tone="neutral">{t('按量')}</Badge>;
+  };
+
+  /** 按 key 渲染单价（token → CNY/百万；count → CNY/次；free → 免费） */
+  const renderPriceCell = (row: RatioRow): ReactNode => {
+    const info = priceByKey.get(row.key.trim().toLowerCase());
+    if (!info) return <span className="ratio-muted">—</span>;
+    if (info.type === 'free') return <span className="ratio-muted">{t('免费')}</span>;
+    if (info.type === 'count') {
+      return (
+        <span className="ratio-price">
+          ¥{formatPriceNumber(info.input)}
+          <span className="ratio-unit"> /{t('次')}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="ratio-price">
+        ¥{formatPriceNumber(info.input)} / ¥{formatPriceNumber(info.output)}
+        <span className="ratio-unit"> /{t('百万')}</span>
+      </span>
+    );
+  };
+
+  const modelExtraCols: ExtraCol[] = [
+    { header: t('计费类型'), width: 96, render: renderTypeCell },
+    { header: t('单价'), width: 176, render: renderPriceCell },
+  ];
 
   /** 校验一行：key 非空且不重复（大小写不敏感）、value 是正数 */
   const validate = (which: 'model' | 'group', rows: RatioRow[]): boolean => {
@@ -341,6 +503,21 @@ export default function RatioPanel(): JSX.Element {
     }
   };
 
+  /** 导出当前表格（模型 + 分组）为 JSON 文件（导入走 JSON 高级模式粘贴） */
+  const exportJson = (): void => {
+    const payload = {
+      model_ratio: fromRows(modelRows),
+      group_ratio: fromRows(groupRows),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ratios.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   /** 切到高级模式时，用当前表格内容刷新 JSON 文本 */
   const enterAdvanced = (): void => {
     setRatioText(JSON.stringify(fromRows(modelRows), null, 2));
@@ -382,6 +559,15 @@ export default function RatioPanel(): JSX.Element {
           </span>
         </div>
         <div className="mm-head-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={exportJson}
+            title={t('把当前表格导出为 JSON 文件（导入请用 JSON 高级模式粘贴）')}
+            style={{ gap: 4 }}
+          >
+            <Download size={13} /> {t('导出')}
+          </Button>
           <Button variant="outline" size="sm" onClick={advanced ? leaveAdvanced : enterAdvanced}>
             {advanced ? t('切换到表格模式') : t('JSON 高级模式')}
           </Button>
@@ -440,6 +626,44 @@ export default function RatioPanel(): JSX.Element {
             onChange={(i, patch) => updateRow('model', i, patch)}
             onAdd={() => addRow('model')}
             onRemove={(i) => removeRow('model', i)}
+            query={modelQuery}
+            onQueryChange={setModelQuery}
+            matches={
+              modelFilter === 'nonOne'
+                ? (row) => Number(row.value) !== 1
+                : undefined
+            }
+            extraCols={modelExtraCols}
+            toolbar={
+              <>
+                <div className="ratio-seg" role="tablist" aria-label={t('倍率筛选')}>
+                  {(
+                    [
+                      ['configured', '已配倍率'],
+                      ['nonOne', '非 1.0'],
+                    ] as Array<['configured' | 'nonOne', string]>
+                  ).map(([v, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={`ratio-seg-btn${modelFilter === v ? ' active' : ''}`}
+                      onClick={() => setModelFilter(v)}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => resetToOne('model')}
+                  title={t('把模型倍率表全部归为 1.0（保存后生效）')}
+                  style={{ gap: 4 }}
+                >
+                  <RotateCcw size={12} /> {t('一键归 1.0')}
+                </Button>
+              </>
+            }
           />
           <RatioTable
             title={t('分组倍率')}
@@ -451,6 +675,19 @@ export default function RatioPanel(): JSX.Element {
             onChange={(i, patch) => updateRow('group', i, patch)}
             onAdd={() => addRow('group')}
             onRemove={(i) => removeRow('group', i)}
+            query={groupQuery}
+            onQueryChange={setGroupQuery}
+            toolbar={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => resetToOne('group')}
+                title={t('把分组倍率表全部归为 1.0（保存后生效）')}
+                style={{ gap: 4 }}
+              >
+                <RotateCcw size={12} /> {t('一键归 1.0')}
+              </Button>
+            }
           />
         </div>
       )}

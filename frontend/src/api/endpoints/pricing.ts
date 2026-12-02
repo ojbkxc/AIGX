@@ -10,13 +10,16 @@ import { API_BASE, request } from '../client';
 /**
  * 公开定价接口（`GET /api/pricing/public`，登录可见）—— 客户视角「模型价格」页。
  *
- * 后端契约（对齐 new-api 定价展示口径）：
- * - `input_price` / `output_price`：**每 1K token** 的 USD 价格（USD 为基准）。
- *   `price_type = count` 时 `input_price` 为**每次调用**的 USD 价；
- *   `price_type = free` 免费（不参与计费）。
- * - `cache_price`：缓存价（每 1K，可缺）。
+ * 后端契约（2026-12 重标定：CNY 基准）：
+ * - `input_price` / `output_price`：token 型为 **CNY / 百万 token**；count 型
+ *   `input_price` 为 **CNY / 次**；free 型免费（不参与计费）。
+ * - `cache_price`：缓存价（CNY / 百万 token，可缺）。
+ * - `count_price`：按次价（CNY / 次，可缺）。模型可同时有按量价与按次价，
+ *   实际用哪套由客户当前套餐的计费类型（`user_billing_mode`）决定。
  * - `currencies`：USD 基准 1.0，其余为「1 USD = 多少该货币」。
- * - `group_ratio`：用户分组倍率（分组价 = 表价 × 倍率；本页只读展示，不做分组详情表）。
+ * - `user_billing_mode`：当前登录用户的计费类型（`token`=按量 / `count`=按次；
+ *   缺省按 token）。
+ * - `group_ratio`：用户分组倍率（分组价 = 表价 × 倍率；本页只读展示）。
  *
  * 类型在端点文件内自持（不进共享的 `types/index.ts`，避免与并行编辑互卷）。
  */
@@ -25,7 +28,9 @@ export interface PublicPricingModel {
   input_price?: number | null;
   output_price?: number | null;
   cache_price?: number | null;
-  /** token（按量，每 1K）| count（按次，USD/次）| free（免费） */
+  /** 按次价（CNY / 次；null/缺省 = 未配置按次价） */
+  count_price?: number | null;
+  /** token（按量，CNY/百万）| count（按次，CNY/次）| free（免费） */
   price_type?: string;
   /** 能力标签（如 tools / vision） */
   capabilities?: string[];
@@ -37,6 +42,8 @@ export interface PublicPricingData {
   models: PublicPricingModel[];
   currencies: Record<string, number>;
   group_ratio: Record<string, number>;
+  /** 当前登录用户计费类型：token=按量 / count=按次（缺省 token） */
+  user_billing_mode?: 'token' | 'count';
 }
 
 export const endpoints = {

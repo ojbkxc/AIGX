@@ -60,6 +60,44 @@ pub(crate) fn is_count_billing(state: &AppState, api_key: &crate::api::auth::Api
         })
         .unwrap_or(false)
 }
+
+/// count 套餐（`billing_mode=count`）下的额度裁决。
+///
+/// 双计价：模型配了 `count_price`（CNY/次）→
+/// `count_price × model_ratio × group_ratio × quota_per_yuan()`（向上取整，
+/// 与 token 路径同构）；未配置 → 回退全局 `billing_flat_quota()`（改造前行为）。
+///
+/// - free 模型优先返回 0（与 token 路径一致，任何套餐下免费）。
+/// - 计价键双名感知（对外名优先、上游名兜底），与 token 路径查价口径一致。
+pub(crate) fn resolve_count_billing_quota(
+    state: &AppState,
+    requested_model: &str,
+    model: &str,
+    group: &str,
+) -> i64 {
+    let Some(name) = state
+        .pricing_store
+        .resolve_priced_name(requested_model, model)
+    else {
+        // 未定价：保持改造前行为（固定额度）。
+        return crate::config::billing_flat_quota();
+    };
+    let Some(price) = state.pricing_store.get_price(&name) else {
+        return crate::config::billing_flat_quota();
+    };
+    // free 优先：免费模型任何套餐下都是 0。
+    if price.is_free() {
+        return 0;
+    }
+    let Some(count_price) = price.count_price else {
+        // 未配按次价 → 回退全局固定额度（向后兼容铁律）。
+        return crate::config::billing_flat_quota();
+    };
+    let ratios = state.pricing_store.get_ratios();
+    let model_ratio = ratios.model_ratio(&name);
+    let group_ratio = ratios.group_ratio(group);
+    crate::pricing::cny_cost_to_quota(count_price * model_ratio * group_ratio).max(0)
+}
 /// 计费额度裁决（销售侧，与渠道成本无关）。
 ///
 /// 活跃订阅为 `billing_mode=count` 时，每次请求固定扣全局
@@ -80,9 +118,11 @@ pub(crate) fn resolve_billing_quota(
     cached_tokens: u64,
     tool_calls: Option<&crate::pricing::ToolCallCounts>,
 ) -> i64 {
-    // 按次订阅：固定扣额度，不再叠加缓存读/token 差异化计费
+    // 按次订阅：固定扣额度，不再叠加缓存读/token 差异化计费。
+    // 双计价：若该模型配置了 `count_price`，按 `count_price × 倍率 × 兑换率`
+    // 扣（与 token 路径同构）；未配置则回退全局固定额度（改造前行为）。
     if is_count_billing(state, api_key) {
-        return crate::config::billing_flat_quota();
+        return resolve_count_billing_quota(state, requested_model, model, group);
     }
 
     // 计价键双名感知：定价目录按对外名配置，model 为映射后上游名——
@@ -145,8 +185,12 @@ pub(crate) fn compute_channel_cost(
     // 成本价与销售价共用同一倍率表（model_ratio/group_ratio），只换单价来源；
     // 模型倍率双名查找（对外名优先、上游名兜底），与销售侧计费口径一致。
     // 单价单位 CNY / 百万 token：token 计费 /1e6，count 计费直接取每次价。
+    // 双计价：成本条目若配了 `count_price` 则优先按次价，否则维持原逻辑
+    // （count 型取 input_price，token 型按量）。
     let ratios = state.pricing_store.get_ratios();
-    let base = if cp.price_type == "count" {
+    let base = if let Some(count_price) = cp.count_price {
+        count_price
+    } else if cp.price_type == "count" {
         cp.input_price
     } else {
         (prompt_tokens as f64 * cp.input_price + completion_tokens as f64 * cp.output_price)
@@ -279,6 +323,8 @@ pub(crate) fn charge_usage_with_tools(
 pub(crate) struct PriceSnapshot {
     /// 按次订阅固定扣额（count billing 模式）；None = token 计费
     pub count_flat: Option<i64>,
+    /// count billing 时冻结的模型按次价（CNY/次）；Some 时优先于 `count_flat`。
+    pub count_price: Option<f64>,
     /// token 计费：模型单价条目（input/output/cache_price + price_type）
     pub price: Option<crate::pricing::ModelPrice>,
     /// 模型倍率（计价键已解析后的命中值）
@@ -294,6 +340,7 @@ impl PriceSnapshot {
     fn empty() -> Self {
         Self {
             count_flat: None,
+            count_price: None,
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
@@ -316,8 +363,46 @@ fn capture_price_snapshot(
     group: &str,
 ) -> PriceSnapshot {
     if is_count_billing(state, api_key) {
+        // 双计价：模型配了 count_price 则冻结按次价（含倍率/兑换率），
+        // 否则冻结全局固定额度（改造前行为）。
+        let priced_name = state
+            .pricing_store
+            .resolve_priced_name(requested_model, model);
+        let price = priced_name
+            .as_ref()
+            .and_then(|n| state.pricing_store.get_price(n));
+        // free 优先：免费模型任何套餐下都是 0（冻结为 0 的固定额）。
+        if let Some(p) = &price {
+            if p.is_free() {
+                return PriceSnapshot {
+                    count_flat: Some(0),
+                    count_price: None,
+                    price: None,
+                    model_ratio: 1.0,
+                    group_ratio: 1.0,
+                    quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+                };
+            }
+        }
+        if let Some(cp) = price.as_ref().and_then(|p| p.count_price) {
+            let ratios = state.pricing_store.get_ratios();
+            let model_ratio = priced_name
+                .as_ref()
+                .map(|n| ratios.model_ratio(n))
+                .unwrap_or(1.0);
+            let group_ratio = ratios.group_ratio(group);
+            return PriceSnapshot {
+                count_flat: None,
+                count_price: Some(cp),
+                price: None,
+                model_ratio,
+                group_ratio,
+                quota_rate: crate::pricing::quota_per_yuan(),
+            };
+        }
         return PriceSnapshot {
             count_flat: Some(crate::config::billing_flat_quota()),
+            count_price: None,
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
@@ -338,6 +423,7 @@ fn capture_price_snapshot(
     let group_ratio = ratios.group_ratio(group);
     PriceSnapshot {
         count_flat: None,
+        count_price: None,
         price,
         model_ratio,
         group_ratio,
@@ -352,7 +438,14 @@ fn compute_cost_from_snapshot_pure(
     completion_tokens: u64,
     cached_tokens: u64,
 ) -> i64 {
-    // 按次订阅：固定扣额，不随 token/工具变化
+    // 按次订阅：优先模型冻结的按次价（× 倍率 × 兑换率），否则固定扣额。
+    // 注意：count_price 分支不随 token/工具变化。
+    if let Some(count_price) = snapshot.count_price {
+        let quota =
+            (count_price * snapshot.model_ratio * snapshot.group_ratio * snapshot.quota_rate
+                + 0.999999) as i64;
+        return quota.max(0);
+    }
     if let Some(flat) = snapshot.count_flat {
         return flat;
     }
@@ -760,6 +853,7 @@ pub(crate) fn settle_usage(
     // 改价导致实扣额与预留冻结价漂移（实扣额 ≠ 预留额）。快照为空（Reservation
     // 未携带快照的异常路径）时回退实时查价，保持与旧行为一致、避免误记 0 扣费。
     let actual_cost = if reservation.price_snapshot.count_flat.is_none()
+        && reservation.price_snapshot.count_price.is_none()
         && reservation.price_snapshot.price.is_none()
     {
         resolve_billing_quota(
@@ -1669,6 +1763,7 @@ mod price_snapshot_tests {
         p.cache_price = cache;
         PriceSnapshot {
             count_flat: None,
+            count_price: None,
             price: Some(p),
             model_ratio,
             group_ratio,
@@ -1681,6 +1776,7 @@ mod price_snapshot_tests {
     fn count_flat_freezes_flat_quota() {
         let snap = PriceSnapshot {
             count_flat: Some(42),
+            count_price: None,
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
@@ -1713,6 +1809,7 @@ mod price_snapshot_tests {
     fn empty_snapshot_returns_zero() {
         let snap = PriceSnapshot {
             count_flat: None,
+            count_price: None,
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
@@ -1755,6 +1852,7 @@ mod price_snapshot_tests {
         p.price_type = "count".to_string();
         let snap = PriceSnapshot {
             count_flat: None,
+            count_price: None,
             price: Some(p),
             model_ratio: 1.0,
             group_ratio: 1.0,
@@ -1762,6 +1860,84 @@ mod price_snapshot_tests {
         };
         // count 型：base = input_price = 0.04 CNY/次 → ×200 = 8 额度
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 999, 0, 999), 8);
+    }
+
+    // 9. 双计价：count 套餐冻结模型 count_price 时，按次价 × 倍率 × 兑换率
+    #[test]
+    fn count_price_used_when_configured() {
+        // count_price = 0.5 CNY/次，倍率全 1，1 元 = 200 额度 → 0.5×200 = 100
+        let snap = PriceSnapshot {
+            count_flat: None,
+            count_price: Some(0.5),
+            price: None,
+            model_ratio: 1.0,
+            group_ratio: 1.0,
+            quota_rate: 200.0,
+        };
+        assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 100);
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&snap, 99999, 88888, 1234),
+            100,
+            "count_price 分支不随 token 量变化"
+        );
+        // 倍率参与：0.5 × 2 × 0.5 × 200 = 100
+        let snap = PriceSnapshot {
+            count_flat: None,
+            count_price: Some(0.5),
+            price: None,
+            model_ratio: 2.0,
+            group_ratio: 0.5,
+            quota_rate: 200.0,
+        };
+        assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 100);
+    }
+
+    // 10. 双计价：count_price 未配 → 回退固定额度（改造前行为）
+    #[test]
+    fn count_falls_back_to_flat_when_none() {
+        let snap = PriceSnapshot {
+            count_flat: Some(7),
+            count_price: None,
+            price: None,
+            model_ratio: 1.0,
+            group_ratio: 1.0,
+            quota_rate: 200.0,
+        };
+        assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 7);
+        assert_eq!(compute_cost_from_snapshot_pure(&snap, 5000, 5000, 0), 7);
+    }
+
+    // 11. 双计价：free 模型两种套餐下都恒 0
+    #[test]
+    fn free_model_zero_both_modes() {
+        // count 套餐：capture 冻结 count_flat=Some(0)
+        let snap = PriceSnapshot {
+            count_flat: Some(0),
+            count_price: None,
+            price: None,
+            model_ratio: 3.0,
+            group_ratio: 2.0,
+            quota_rate: 200.0,
+        };
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&snap, 1_000_000, 1_000_000, 0),
+            0
+        );
+        // token 套餐：free 条目价格字段被忽略，恒 0（与 pricing 单测同口径）
+        let mut p = ModelPrice::new("m", 500.0, 900.0);
+        p.price_type = "free".to_string();
+        let snap = PriceSnapshot {
+            count_flat: None,
+            count_price: None,
+            price: Some(p),
+            model_ratio: 3.0,
+            group_ratio: 2.0,
+            quota_rate: 200.0,
+        };
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&snap, 1_000_000, 1_000_000, 0),
+            0
+        );
     }
     /// #47 单测盲区补齐（lead 复核）：499 日志写入的字段断言——
     /// Drop→write_499 的日志级行为由此钉住；估算结算走 E1/E2 行为级验证。

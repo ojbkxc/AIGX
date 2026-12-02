@@ -21,6 +21,7 @@ use super::common::{
     admin_id_from_session, error_response, record_audit, verify_admin, verify_user,
 };
 
+use crate::payment::subscription_order::{period_from_duration, SubscriptionOrder};
 use crate::plan::subscription::{
     calc_next_reset, calc_plan_end, downgrade_user_group, UserSubscription,
 };
@@ -152,6 +153,15 @@ pub async fn handle_subscription_balance_pay(
         .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;
     let next_reset = calc_next_reset(now, &plan, end_time);
 
+    // 订单类型：该用户此前无该套餐的活跃订阅 → new，否则 renew。
+    // （在创建新订阅之前判定，避免把刚建的这条算进去。）
+    let had_active_same_plan = state
+        .subscription_store
+        .find_active(&user.id, now)
+        .iter()
+        .any(|s| s.plan_id == plan.id);
+    let order_type = if had_active_same_plan { "renew" } else { "new" };
+
     // 升级分组：先记 prev 快照再改（当前分组已是目标分组时不记快照）
     let upgrade_group = plan.upgrade_group.trim().to_string();
     let mut prev_user_group = String::new();
@@ -221,6 +231,27 @@ pub async fn handle_subscription_balance_pay(
                 required_quota,
                 end_time
             );
+            // 旁路记录订阅订单（best-effort：失败只记日志，不影响订阅本身）。
+            let order_no = crate::user::new_trade_no("SUB", &user.id);
+            let order = SubscriptionOrder {
+                order_no,
+                user_id: user.id.clone(),
+                order_type: order_type.to_string(),
+                plan_id: plan.id.clone(),
+                plan_name: plan.name.clone(),
+                period: period_from_duration(&plan.duration_unit, plan.duration_value),
+                amount: plan.price,
+                status: "paid".into(),
+                create_time: now,
+                paid_time: Some(now),
+            };
+            if let Err(e) = state.subscription_order_store.create(order) {
+                tracing::error!(
+                    "Failed to record subscription order for user {} plan {}: {e}",
+                    user.id,
+                    plan.id
+                );
+            }
             Ok(Json(json!({
                 "success": true,
                 "data": sub_json(&created, Some(&plan)),

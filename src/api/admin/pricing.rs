@@ -31,6 +31,9 @@ pub struct PriceRequest {
     /// 缓存价：**CNY / 百万 token**（可选）。
     #[serde(default)]
     pub cache_price: Option<f64>,
+    /// 按次价：**CNY / 次**（可选；count 套餐客户计费用）。None = 未配置。
+    #[serde(default)]
+    pub count_price: Option<f64>,
     #[serde(default = "default_price_type")]
     pub price_type: String,
 }
@@ -47,6 +50,7 @@ impl PriceRequest {
             input_price: self.input_price,
             output_price: self.output_price,
             cache_price: self.cache_price,
+            count_price: self.count_price,
             price_type: self.price_type.clone(),
             created_at: now,
             updated_at: now,
@@ -70,6 +74,7 @@ pub async fn handle_list_pricing(
                 "input_price": p.input_price,
                 "output_price": p.output_price,
                 "cache_price": p.cache_price,
+                "count_price": p.count_price,
                 "price_type": p.price_type,
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
@@ -98,7 +103,9 @@ pub async fn handle_public_pricing(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // 登录可见（非 admin）：与 /api/pricing/estimate 同级别鉴权。
-    let _user = verify_user(&state, &headers).await?;
+    let user = verify_user(&state, &headers).await?;
+    // 当前用户的计费类型：任一活跃订阅为 count 套餐即 count，否则 token。
+    let user_billing_mode = user_billing_mode_of(&state, &user.id);
     // 聚合（启用渠道/账号的映射对外名）→ 剔除未定价。async 部分留在 handler，
     // 纯组装交给同步函数以保留可单测性。
     let models = super::super::openai::retain_priced_models(
@@ -110,7 +117,23 @@ pub async fn handle_public_pricing(
         &state.model_metadata,
         &state.exchange_rate,
         models,
+        user_billing_mode,
     )))
+}
+
+/// 当前用户的计费类型（`"token"` / `"count"`）：任一活跃订阅按次计费即 count。
+fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
+    let now = chrono::Utc::now().timestamp();
+    if state
+        .subscription_store
+        .find_active(user_id, now)
+        .iter()
+        .any(|s| s.is_count_billing())
+    {
+        "count"
+    } else {
+        "token"
+    }
 }
 
 /// 聚合公开定价目录（纯逻辑，供 handler 与单测复用）。
@@ -138,6 +161,7 @@ pub(crate) fn build_public_pricing(
     metadata: &ModelMetadataRegistry,
     exchange: &ExchangeRateService,
     mut models: Vec<(String, Option<&'static str>)>,
+    user_billing_mode: &str,
 ) -> Value {
     // 稳定排序：collect 的产出顺序依渠道遍历而定，不稳定；公开清单按名升序。
     models.sort_by(|a, b| a.0.cmp(&b.0));
@@ -166,6 +190,7 @@ pub(crate) fn build_public_pricing(
                 "input_price": price.input_price,
                 "output_price": price.output_price,
                 "cache_price": price.cache_price,
+                "count_price": price.count_price,
                 "price_type": price.price_type,
                 "capabilities": if meta.capabilities.is_empty() {
                     Value::Null
@@ -208,6 +233,7 @@ pub(crate) fn build_public_pricing(
             "models": model_items,
             "currencies": currencies,
             "group_ratio": pricing.get_ratios().group_ratio,
+            "user_billing_mode": user_billing_mode,
         }
     })
 }
@@ -236,6 +262,9 @@ pub async fn handle_add_pricing(
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
+    if body.count_price.is_some_and(|p| p < 0.0) {
+        return Err(error_response("按次价不能为负数", StatusCode::BAD_REQUEST));
+    }
     let mp = body.to_model_price();
     match state.pricing_store.upsert_price(mp.clone()) {
         Ok(_) => Ok(Json(json!({
@@ -245,6 +274,7 @@ pub async fn handle_add_pricing(
                 "input_price": mp.input_price,
                 "output_price": mp.output_price,
                 "cache_price": mp.cache_price,
+                "count_price": mp.count_price,
                 "price_type": mp.price_type,
                 "created_at": mp.created_at,
                 "updated_at": mp.updated_at,
@@ -740,7 +770,7 @@ mod tests {
             ("pub-shown", None),
             ("pub-unpriced", None),
         ]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
         let out = payload["data"]["models"].as_array().unwrap();
         let names: Vec<&str> = out
             .iter()
@@ -786,7 +816,7 @@ mod tests {
 
         // collect 只返回启用渠道的模型（disabled-model 不在其中）
         let models = aggregated(&[("enabled-model", Some("openai"))]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
         let names: Vec<&str> = payload["data"]["models"]
             .as_array()
             .unwrap()
@@ -819,7 +849,7 @@ mod tests {
             ("dup-model", Some("openai")),
             ("dup-model", Some("anthropic")),
         ]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
         let out = payload["data"]["models"].as_array().unwrap();
         let count = out
             .iter()
@@ -849,7 +879,7 @@ mod tests {
 
         // 输入乱序：验证输出按 model_name 升序稳定排序
         let models = aggregated(&[("z-model", None), ("a-model", None)]);
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, models);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "token");
         assert_eq!(payload["success"], json!(true));
 
         let out = payload["data"]["models"].as_array().unwrap();
@@ -868,6 +898,7 @@ mod tests {
         assert_eq!(a["input_price"], json!(0.1));
         assert_eq!(a["output_price"], json!(0.2));
         assert_eq!(a["cache_price"], Value::Null);
+        assert_eq!(a["count_price"], Value::Null, "未配按次价 → null");
         assert_eq!(a["price_type"], json!("token"));
         // 元信息从 model_metadata.get 带出（覆盖项优先）
         assert_eq!(a["capabilities"], json!(["chat"]));
@@ -888,9 +919,42 @@ mod tests {
         assert_eq!(z["context_length"], Value::Null);
         assert!(z.get("owned_by").is_none());
 
-        // 顶层结构：currencies / group_ratio 齐备
+        // 顶层结构：currencies / group_ratio / user_billing_mode 齐备
         assert!(payload["data"]["currencies"].is_object());
         assert!(payload["data"]["group_ratio"].is_object());
+        assert_eq!(payload["data"]["user_billing_mode"], json!("token"));
+    }
+
+    /// 双计价契约：公开清单下发每模型 `count_price`（未配 null）与顶层
+    /// `user_billing_mode`（token/count）。
+    #[test]
+    fn public_pricing_exposes_count_price_and_user_billing_mode() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        let mut p = ModelPrice::new("dual-model", 1.0, 2.0);
+        p.count_price = Some(0.5);
+        pricing.upsert_price(p).unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("token-only", 1.0, 2.0))
+            .unwrap();
+
+        let models = aggregated(&[("dual-model", None), ("token-only", None)]);
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, models, "count");
+        assert_eq!(payload["data"]["user_billing_mode"], json!("count"));
+
+        let out = payload["data"]["models"].as_array().unwrap();
+        let dual = out
+            .iter()
+            .find(|m| m["model_name"] == json!("dual-model"))
+            .unwrap();
+        assert_eq!(dual["count_price"], json!(0.5));
+        let tok = out
+            .iter()
+            .find(|m| m["model_name"] == json!("token-only"))
+            .unwrap();
+        assert_eq!(tok["count_price"], Value::Null);
     }
 
     #[test]
@@ -900,7 +964,7 @@ mod tests {
         let exchange = ExchangeRateService::new();
         exchange.set_rate(Currency::Usd, Currency::Cny, 7.2);
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new());
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token");
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         assert_eq!(currencies.get("USD"), Some(&json!(1.0)));
         assert_eq!(currencies.get("CNY"), Some(&json!(7.2)));
@@ -926,6 +990,7 @@ mod tests {
             &public_metadata_registry(),
             &exchange,
             Vec::new(),
+            "token",
         );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         let cny = currencies["CNY"].as_f64().unwrap();
@@ -945,7 +1010,7 @@ mod tests {
         ratios.group_ratio.insert("default".to_string(), 1.0);
         pricing.update_ratios(ratios).unwrap();
 
-        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new());
+        let payload = build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token");
         let group_ratio = payload["data"]["group_ratio"].as_object().unwrap();
         assert_eq!(group_ratio.get("vip"), Some(&json!(0.5)));
         assert_eq!(group_ratio.get("default"), Some(&json!(1.0)));

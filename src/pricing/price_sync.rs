@@ -110,6 +110,7 @@ impl RemoteModelPrice {
             input_price: self.input_price,
             output_price: self.output_price,
             cache_price: self.cache_price,
+            count_price: None,
             price_type: self.price_type.clone(),
             created_at: 0,
             updated_at: 0,

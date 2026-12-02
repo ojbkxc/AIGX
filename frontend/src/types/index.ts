@@ -3372,3 +3372,45 @@ export type {
   OauthConfigUpdate,
   OauthCallbackShape,
 } from './oauth';
+
+// ============================================================================
+// 订单（订阅订单 / 分页列表契约；追加于文件末尾，避免与并行编辑冲突）
+// ============================================================================
+
+/**
+ * 订阅订单（后端 payment::SubscriptionOrder，旁路账本）。
+ *
+ * 字段与 `GET /api/admin/subscription-orders` / `GET /api/subscription-orders/me`
+ * 严格一致（全部 snake_case）；金额单位「元」，时间为 unix 秒。
+ */
+export interface SubscriptionOrderItem {
+  /** 订单号（SUB<user_id>NO<rand><ts>） */
+  order_no: string;
+  user_id: string;
+  /** new 新购 / renew 续订 / change 变更（枚举保留，暂不自动产生 change） */
+  order_type: string;
+  /** 订阅计划 ID */
+  plan_id: string;
+  /** 订阅计划名（下单时快照） */
+  plan_name: string;
+  /** 订阅周期描述（如「月」「2年」） */
+  period: string;
+  /** 订单金额（元） */
+  amount: number;
+  /** pending | paid | cancelled | expired */
+  status: string;
+  /** 创建时间（unix 秒） */
+  create_time: number;
+  /** 支付时间（unix 秒；未支付为 null） */
+  paid_time?: number | null;
+  [key: string]: unknown;
+}
+
+/**
+ * 分页列表响应（后端 PageInfo 契约）：`data` 与 `items` 同值，
+ * 分页元信息为 `total` / `page` / `page_size`（兼容 `size`）。
+ */
+export type PagedList<T> = ApiList<T> & {
+  items?: T[];
+  page_size?: number;
+};
