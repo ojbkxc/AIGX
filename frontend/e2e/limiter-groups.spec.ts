@@ -78,7 +78,7 @@ async function openEditDialog(page: import('@playwright/test').Page, name: strin
   await expect(page.locator('.as-table')).toBeVisible({ timeout: 10000 });
   const row = page.locator('.as-table tbody tr').filter({ hasText: name });
   await row.locator('button[aria-label="编辑"]').click();
-  await expect(page.locator('.modal-header h3').first()).toContainText('账号设置');
+  await expect(page.locator('.modal-header h3, .ui-modal-header h2').first()).toContainText('账号设置');
   await page.locator('.as-dlg-nav', { hasText: '限制器' }).click();
   await expect(page.locator('.as-lg-title')).toBeVisible();
 }

@@ -87,6 +87,10 @@ test.describe('OAuth 登录与绑定', () => {
     const card = page.locator('.card', { hasText: '第三方账号' }).first();
     await expect(card.getByText('已绑定', { exact: true })).toHaveCount(1);
     await card.getByRole('button', { name: '解绑' }).click();
+    // 解绑走 ConfirmDialog 二次确认：弹窗内再点一次「解绑」
+    const confirm = page.getByRole('dialog').filter({ hasText: '解绑第三方账号' });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: '解绑', exact: true }).click();
     await expect(card.getByText('已绑定', { exact: true })).toHaveCount(0, { timeout: 5000 });
     await expect(card.getByText('未绑定', { exact: true })).toHaveCount(3);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);

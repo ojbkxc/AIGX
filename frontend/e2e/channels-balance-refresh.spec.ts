@@ -227,7 +227,11 @@ async function saveModal(page: Page) {
   const refetch = page.waitForResponse(
     (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/channels',
   );
-  await page.locator('.modal-footer button[type="submit"]').click();
+  // 编辑弹窗已迁 ui/Modal：footer 的保存钮是 type=button（「更新」），不是 submit
+  await page
+    .locator('.ui-modal-footer, .modal-footer')
+    .getByRole('button', { name: /更新|添加|保存/ })
+    .click();
   const res = await putResp;
   await refetch;
   return res;

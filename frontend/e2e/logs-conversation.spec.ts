@@ -94,7 +94,7 @@ test.describe('请求日志对话浏览', () => {
     await page.locator('tbody tr').first().click();
     await expect(page.getByRole('tab', { name: '原始报文' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '概览' })).toBeVisible();
-    await page.locator('.modal-close').click();
+    await page.locator('.modal-close, .ui-modal-close').click();
 
     // 第三条带 debug → 多出「原始报文」Tab，内容完整
     await page.locator('tbody tr').nth(2).click();
@@ -152,7 +152,7 @@ test.describe('安全边界（前端侧）', () => {
 
     await page.goto('/channels');
     await page.getByRole('button', { name: '添加供应商' }).click();
-    const modal = page.locator('.modal');
+    const modal = page.locator('.modal, .ui-modal-panel');
     await expect(modal).toBeVisible();
     // 第 1 步是选预置，直接跳自定义表单
     await modal.getByRole('button', { name: '自定义供应商（跳过预置）' }).click();

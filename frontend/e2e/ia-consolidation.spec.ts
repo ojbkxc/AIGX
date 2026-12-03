@@ -270,9 +270,9 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     await expect(page).toHaveURL(/\/model-manage\?tab=catalog/);
     await expect(page.getByRole('tab', { name: '模型目录' })).toHaveAttribute('aria-selected', 'true');
 
-    // 「覆盖管理」入口存在且能打开弹窗
+    // 「覆盖管理」入口存在且能打开弹窗（弹窗已迁 ui/Modal，用对话框语义定位）
     await page.getByRole('button', { name: '覆盖管理' }).click();
-    await expect(page.locator('.mm-overrides-modal')).toBeVisible();
+    await expect(page.getByRole('dialog').filter({ hasText: '元信息覆盖' })).toBeVisible();
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

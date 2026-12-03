@@ -191,7 +191,7 @@ test.describe('模型管理', () => {
 
     // 点「+ 映射」打开弹窗，且带实时预览区
     await cell.locator('.mm-alias-add').click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
     const preview = modal.locator('.mm-alias-preview');
     await expect(preview).toBeVisible();
@@ -297,9 +297,9 @@ test.describe('模型管理', () => {
     });
 
     await page.getByRole('button', { name: '获取模型' }).click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
-    await expect(modal.locator('h3')).toContainText('获取模型');
+    await expect(modal.locator('h3, h2')).toContainText('获取模型');
 
     // ch-4 legacy-zero-interval（启用 + 唯一名）→ 点它的「拉取」
     const fetchRow = modal.locator('.mm-fetch-row', { hasText: 'legacy-zero-interval' });
@@ -329,7 +329,7 @@ test.describe('模型管理', () => {
     );
 
     await page.getByRole('button', { name: '获取模型' }).click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
 
     const fetchRow = modal.locator('.mm-fetch-row', { hasText: 'legacy-zero-interval' });
@@ -385,7 +385,7 @@ test.describe('模型管理', () => {
     await expect(page.locator('.mm-batch-chip')).toContainText('已选');
 
     await page.locator('.mm-batch-chip .btn', { hasText: '批量操作' }).click();
-    const modal = page.locator('.modal-overlay .modal').last();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').last();
     await expect(modal).toBeVisible();
     await expect(modal).toContainText('批量操作');
     await expect(modal.locator('.mm-batch-models code')).toHaveCount(1);
@@ -519,7 +519,7 @@ test.describe('模型管理', () => {
     await expect(page.getByRole('tab', { name: '元信息覆盖' })).toHaveCount(0);
 
     await page.getByRole('button', { name: '覆盖管理' }).click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
     await expect(modal).toContainText('元信息覆盖');
 
@@ -537,7 +537,7 @@ test.describe('模型管理', () => {
 
     // 关闭后回到目录，Tab 仍只有两个（目录 / 定价倍率）
     //（× 关闭钮与页脚「关闭」按钮同名「关闭」，用 .modal-close 精确定位）
-    await modal.locator('.modal-close').click();
+    await modal.locator('.modal-close, .ui-modal-close').click();
     await expect(modal).toHaveCount(0);
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(page.locator('.mm-layout')).toBeVisible();
@@ -728,7 +728,7 @@ test.describe('模型管理 · 思考等级下拉与悬空映射', () => {
     // unpriced-model 行的「+ 映射」入口打开弹窗（无声明 → 兜底表候选）
     const row = dataRows(page).filter({ hasText: 'unpriced-model' });
     await row.locator('.mm-alias-add').click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
 
     // 等级下拉存在且带「不覆盖」空档（弹窗内唯一原生 select）
@@ -751,7 +751,7 @@ test.describe('模型管理 · 思考等级下拉与悬空映射', () => {
     // 声明档位的模型用别名弹窗的目标框切换验证）
     const row = dataRows(page).filter({ hasText: 'unpriced-model' });
     await row.locator('.mm-alias-add').click();
-    const modal = page.locator('.modal-overlay .modal').first();
+    const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
 
     // 把目标模型切成有声明的 glm-4.7-flash：候选应换成声明的 low/medium/high

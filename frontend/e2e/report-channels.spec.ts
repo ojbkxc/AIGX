@@ -91,7 +91,7 @@ test.describe('渠道页模型摘要', () => {
     await expect(menu).toBeVisible();
     await menu.getByRole('button', { name: '编辑供应商' }).click();
 
-    const modal = page.locator('.modal');
+    const modal = page.locator('.modal, .ui-modal-panel');
     await expect(modal).toBeVisible();
     // 摘要区：计数 + 模型 chip
     const summary = modal.locator('.ch-model-summary');
