@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { SkeletonList, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { getThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
@@ -281,9 +280,6 @@ export default function Settings() {
   const [emailWlText, setEmailWlText] = useState('');
   const [emailWlLoading, setEmailWlLoading] = useState(false);
   const [emailWlSaving, setEmailWlSaving] = useState(false);
-
-  // ── 通用确认弹窗（用于清空缓存等危险操作）──
-  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   // ── 汇率（USD 基准，CNY 可编辑）──
   const [fxRate, setFxRate] = useState('');
@@ -1036,7 +1032,6 @@ export default function Settings() {
         </>
       )}
 
-      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
         </div>
       </div>
     </div>

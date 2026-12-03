@@ -389,7 +389,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     {visibleKeySet.has('act') && (
                     <td>
                       {r.status === 1 && (
-                        <button className="btn btn-outline btn-sm" style={{ color: 'rgb(239,68,68)' }} onClick={() => handleDelete(r.id)}>{t('删除')}</button>
+                        <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger-color)' }} onClick={() => handleDelete(r.id)}>{t('删除')}</button>
                       )}
                     </td>
                     )}

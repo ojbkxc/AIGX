@@ -102,6 +102,13 @@
   opacity: 1;
 }
 
+.tbl-colset-grip:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--primary-color, #6366f1);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
 .tbl-colset-name {
   min-width: 0;
   overflow: hidden;

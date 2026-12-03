@@ -106,6 +106,24 @@ export default function TableColumnSettings({
     onChange(items.map((i) => (i.key === key ? { ...i, align } : i)), true);
   };
 
+  /** 键盘重排：指针拖拽之外的无障碍路径（上下方向键移动列，Home/End 移到首尾） */
+  const moveByKeyboard = (key: string, delta: number | 'home' | 'end'): void => {
+    const cur = itemsRef.current;
+    const from = cur.findIndex((c) => c.key === key);
+    if (from < 0) return;
+    const to = delta === 'home' ? 0 : delta === 'end' ? cur.length - 1 : from + delta;
+    if (to < 0 || to >= cur.length || to === from) return;
+    const next = [...cur];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    onChange(next, true);
+    // 焦点跟随被移动的把手，否则连续按键会落到原来的行上
+    window.requestAnimationFrame(() => {
+      const grip = rowsRef.current?.querySelector<HTMLElement>(`[data-col-key="${key}"] .tbl-colset-grip`);
+      grip?.focus();
+    });
+  };
+
   /** 拖动排序：指针事件；每跨一行重排不落盘，松手（pointerup）落盘 */
   const startDrag = (key: string, e: React.PointerEvent<HTMLElement>): void => {
     e.preventDefault();
@@ -166,8 +184,16 @@ export default function TableColumnSettings({
             >
               <span
                 className="tbl-colset-grip"
+                role="button"
+                tabIndex={0}
                 onPointerDown={(e) => startDrag(item.key, e)}
-                title={t('拖动调整顺序')}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp') { e.preventDefault(); moveByKeyboard(item.key, -1); }
+                  else if (e.key === 'ArrowDown') { e.preventDefault(); moveByKeyboard(item.key, 1); }
+                  else if (e.key === 'Home') { e.preventDefault(); moveByKeyboard(item.key, 'home'); }
+                  else if (e.key === 'End') { e.preventDefault(); moveByKeyboard(item.key, 'end'); }
+                }}
+                title={t('拖动调整顺序（或聚焦后按上下方向键）')}
                 aria-label={`${t('拖动调整顺序')}：${labelOf(item.key)}`}
               >
                 <GripVertical size={14} />

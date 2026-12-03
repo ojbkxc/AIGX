@@ -241,7 +241,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
             {errors && errors.total_failures === 0 ? (
               <EmptyState icon="✅" message={t('近 24 小时无失败请求')} />
             ) : (
-              <table className="dx-table">
+              <div className="table-wrapper"><table className="dx-table">
                 <thead>
                   <tr>
                     <th style={{ width: 110 }}>{t('HTTP 状态码')}</th>
@@ -260,7 +260,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             )}
           </Card>
 
@@ -298,7 +298,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                 {probes.channels.length === 0 ? (
                   <EmptyState message={t('没有启用的供应商可探测')} />
                 ) : (
-                  <table className="dx-table">
+                  <div className="table-wrapper"><table className="dx-table">
                     <thead>
                       <tr>
                         <th>{t('供应商')}</th>
@@ -321,7 +321,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </table></div>
                 )}
               </>
             )}
@@ -346,7 +346,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                       })}
                     </span>
                   </div>
-                  <table className="dx-table">
+                  <div className="table-wrapper"><table className="dx-table">
                     <thead>
                       <tr>
                         <th>{t('供应商')}</th>
@@ -377,7 +377,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </table></div>
                 </>
               )
             )}

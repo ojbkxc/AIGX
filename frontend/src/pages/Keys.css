@@ -509,3 +509,12 @@
   line-height: 1.5;
   color: var(--text-muted);
 }
+
+/* 加载失败态：错误横幅 + 重试，替代「错误 + 暂无令牌」同时出现的自相矛盾 */
+.keys-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0 24px;
+}

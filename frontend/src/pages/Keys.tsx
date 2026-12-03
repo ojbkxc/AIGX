@@ -976,7 +976,6 @@ function KeysPanel(): JSX.Element {
   return (
     <div>
       {error && <div className="error-message">{error}</div>}
-
       <Card
         title={`${viewAll ? t('全部令牌') : t('我的令牌')} (${tokens.length})`}
         actions={
@@ -1022,7 +1021,12 @@ function KeysPanel(): JSX.Element {
           </div>
         }
       >
-        {tokens.length === 0 ? (
+        {error ? (
+          <div className="keys-load-error">
+            <div className="error-message">{error}</div>
+            <Button variant="outline" size="sm" onClick={() => void load(viewAll)}>{t('重试')}</Button>
+          </div>
+        ) : tokens.length === 0 ? (
           <EmptyState message={t('暂无 API 令牌')} icon="🔑" action={<Button onClick={openCreate}>{t('创建第一个令牌')}</Button>} />
         ) : (
           <>

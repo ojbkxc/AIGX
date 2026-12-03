@@ -522,8 +522,12 @@ export default function Users(): JSX.Element {
                     )}
                     {visibleKeySet.has('status') && (
                     <td>
-                      <span className={u.status === 'active' ? 'badge badge-success' : 'badge badge-danger'}>
-                        {u.status === 'active' ? t('启用') : t('禁用')}
+                      <span className={
+                        u.status === 'active' ? 'badge badge-success'
+                          : u.status === 'disabled' ? 'badge badge-danger'
+                            : 'badge'
+                      }>
+                        {u.status === 'active' ? t('启用') : u.status === 'disabled' ? t('禁用') : (u.status || '—')}
                       </span>
                     </td>
                     )}

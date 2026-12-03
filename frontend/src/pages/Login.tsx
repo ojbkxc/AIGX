@@ -433,11 +433,11 @@ export default function Login(): JSX.Element {
         </div>
 
         {error && (
-          <div className="error-message">{error}</div>
+          <div className="error-message" role="alert" aria-live="assertive">{error}</div>
         )}
 
         {success && !totpPending && (
-          <div className="success-message">{success}</div>
+          <div className="success-message" role="status" aria-live="polite">{success}</div>
         )}
 
         {/* 2FA/TOTP 二次验证：密码/验证码通过后进入此步骤 */}
@@ -504,7 +504,7 @@ export default function Login(): JSX.Element {
         )}
 
         {/* 登录方式切换：密码 / 邮箱验证码 */}
-        <div className="login-tabs">
+        <div className="login-tabs" role="tablist" aria-label={t('登录方式')}>
           {[
             { key: 'password' as const, label: t('密码登录') },
             { key: 'code' as const, label: t('验证码登录') },
@@ -512,6 +512,10 @@ export default function Login(): JSX.Element {
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              aria-selected={loginMode === tab.key}
+              aria-controls={`login-panel-${tab.key}`}
+              id={`login-tab-${tab.key}`}
               onClick={() => { setLoginMode(tab.key); setError(''); setSuccess(''); }}
               className={`login-tab${loginMode === tab.key ? ' is-on' : ''}`}
             >
@@ -521,6 +525,7 @@ export default function Login(): JSX.Element {
         </div>
 
         {loginMode === 'password' ? (
+          <div role="tabpanel" id="login-panel-password" aria-labelledby="login-tab-password">
           <>
             <form onSubmit={handleSubmit} className="login-form">
               <div className="form-group">
@@ -580,7 +585,9 @@ export default function Login(): JSX.Element {
               </button>
             </div>
           </>
+          </div>
         ) : (
+          <div role="tabpanel" id="login-panel-code" aria-labelledby="login-tab-code">
           <form onSubmit={handleCodeSubmit} className="login-form">
             <div className="form-group">
               <label htmlFor="code-email">{t('邮箱')}</label>
@@ -627,6 +634,7 @@ export default function Login(): JSX.Element {
               {loading ? t('验证中...') : t('验证码登录')}
             </button>
           </form>
+          </div>
         )}
         </>
         )}

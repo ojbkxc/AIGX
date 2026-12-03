@@ -848,8 +848,8 @@ export default function Logs(): JSX.Element {
               <g key={hour} data-hour={hour}>
                 <title>{`${label} — ${t('成功')} ${b.ok} / ${t('失败')} ${b.fail}`}</title>
                 <rect x={x} y={PAD_T + plotH - totalH} width={barW} height={totalH} rx={2} fill="rgba(47,111,237,0.25)" />
-                <rect x={x} y={PAD_T + plotH - okH} width={barW} height={okH} rx={2} fill="#34d399" />
-                {b.fail > 0 && <rect x={x} y={PAD_T + plotH - totalH} width={barW} height={failH} rx={2} fill="rgba(239,68,68,0.8)" />}
+                <rect x={x} y={PAD_T + plotH - okH} width={barW} height={okH} rx={2} fill="var(--success-color)" />
+                {b.fail > 0 && <rect x={x} y={PAD_T + plotH - totalH} width={barW} height={failH} rx={2} fill="var(--danger-color)" fillOpacity={0.8} />}
                 {buckets.length <= 14 && (
                   <text x={x + barW / 2} y={H - PAD_B + 12} fontSize={8} fill="var(--text-2)" textAnchor="middle">{label}</text>
                 )}

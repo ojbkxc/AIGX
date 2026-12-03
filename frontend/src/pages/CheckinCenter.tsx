@@ -365,6 +365,8 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
       if (chain.length === 0) return;
       setAutoChaining(true);
       setAutoChainProgress({ total: chain.length, done: 0, action: '', stopped: false });
+      let stopped = false;
+      let doneCount = 0;
       try {
         for (let i = 0; i < chain.length; i++) {
           const { row, action } = chain[i];
@@ -372,9 +374,12 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
           const res = await api.runCheckinBenefit(row.account_id, action);
           const result = res?.data;
           if (result && !result.ok) {
+            doneCount = i + 1;
             setAutoChainProgress({ total: chain.length, done: i + 1, action, stopped: true });
+            stopped = true;
             break;
           }
+          doneCount = i + 1;
           // workbuddy-intl 保活+领取成功后回写台账（保活标记）
           if (action === 'keepalive_claim' && result?.ok) {
             try {
@@ -385,7 +390,16 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
           }
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
-        addToast(t('自动链完成'), 'success');
+        // 被某个环节中断时不能报「完成」：那会让用户以为后续权益都已领取
+        addToast(
+          stopped
+            ? t('自动链已中断：第 {{done}}/{{total}} 步未成功，后续步骤已跳过', {
+                done: doneCount,
+                total: chain.length,
+              })
+            : t('自动链完成'),
+          stopped ? 'error' : 'success',
+        );
       } catch {
         // 自动链失败不拖垮签到结果展示
       } finally {

@@ -789,28 +789,29 @@ export default function Dreamland(): JSX.Element {
                   variant="outline"
                   onClick={() => beginChat(c, true)}
                   title={t('重开一条线：新会话 + 选一条开场白')}
+                  aria-label={t('重开一条线：新会话 + 选一条开场白')}
                   disabled={startingId === c.id}
                 >
                   <RotateCcw size={16} />
                 </Button>
-                <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')}>
+                <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')} aria-label={t('编辑')}>
                   <Pencil size={16} />
                 </Button>
-                <Button variant="outline" onClick={() => void exportCard(c, 'json')} title={t('导出 JSON 角色卡')}>
+                <Button variant="outline" onClick={() => void exportCard(c, 'json')} title={t('导出 JSON 角色卡')} aria-label={t('导出 JSON 角色卡')}>
                   <Download size={16} />
                 </Button>
-                <Button variant="outline" onClick={() => void exportCard(c, 'png')} title={t('导出 PNG 角色卡')}>
+                <Button variant="outline" onClick={() => void exportCard(c, 'png')} title={t('导出 PNG 角色卡')} aria-label={t('导出 PNG 角色卡')}>
                   <FileImage size={16} />
                 </Button>
-                <Button variant="outline" onClick={() => duplicate(c)} title={t('复制角色')}>
+                <Button variant="outline" onClick={() => duplicate(c)} title={t('复制角色')} aria-label={t('复制角色')}>
                   <Copy size={16} />
                 </Button>
                 {c.id !== defaultId && (
-                  <Button variant="outline" onClick={() => setDefault(c)} title={t('设为默认角色')}>
+                  <Button variant="outline" onClick={() => setDefault(c)} title={t('设为默认角色')} aria-label={t('设为默认角色')}>
                     <Pin size={16} />
                   </Button>
                 )}
-                <Button variant="outline" onClick={() => remove(c)} title={t('删除')}>
+                <Button variant="outline" onClick={() => remove(c)} title={t('删除')} aria-label={t('删除')}>
                   <Trash2 size={16} />
                 </Button>
               </footer>

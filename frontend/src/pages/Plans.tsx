@@ -456,10 +456,10 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                   <Button variant="outline" size="sm" onClick={() => handleToggleEnabled(p)}>
                     {p.enabled !== false ? t('停售') : t('上架')}
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => openEdit(p)}>
+                  <Button variant="outline" size="sm" onClick={() => openEdit(p)} aria-label={t('编辑套餐')} title={t('编辑套餐')}>
                     <Pencil size={14} />
                   </Button>
-                  <Button variant="danger" size="sm" onClick={() => handleDelete(p)}>
+                  <Button variant="danger" size="sm" onClick={() => handleDelete(p)} aria-label={t('删除套餐')} title={t('删除套餐')}>
                     <Trash2 size={14} />
                   </Button>
                 </div>
