@@ -1007,6 +1007,56 @@
 }
 .asst-empty-warn.bad { border-color: var(--danger-color); color: var(--danger-text); }
 
+/* ─── 会话读取失败态（P0-1）───
+   读取失败不得静默成「空对话」：错误态 + 重试是持久化路径被暂停的唯一可见信号。 */
+.asst-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 100%;
+  padding: 32px 16px;
+  text-align: center;
+}
+.asst-load-error-title {
+  margin: 0;
+  color: var(--danger-text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.asst-load-error-desc {
+  max-width: 420px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.asst-load-error-msg {
+  max-width: 420px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+/* ─── 编辑态提示条（P1-1）─── */
+.asst-edit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 840px;
+  width: calc(100% - 32px);
+  margin: 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--hover-bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
 /* ─── 输入区 ───
    结构与消息列同宽居中（840px / 左右 2px 内边距），否则宽屏下上下边缘对不齐，
    看起来像两块不同的东西拼在一起。改这里的 max-width 必须同步改 .asst-flow。

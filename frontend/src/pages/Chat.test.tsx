@@ -449,3 +449,116 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     expect(css).not.toMatch(/\.mobile-menu-btn\s*\{[^}]*display:\s*none/);
   });
 });
+
+describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1）', () => {
+  const EMPTY_PUT_WINDOW_MS = 650; // > 500ms debounce
+
+  it('首启 GET 会话失败：不发出任何消息 PUT，展示错误态与重试', async () => {
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '重要对话', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockRejectedValue(new Error('HTTP 500'));
+
+    render(<Chat />);
+
+    // 错误态 + 重试入口可见（不是静默空对话）
+    expect(await screen.findByText('会话读取失败，历史未加载')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+
+    // 等超过 debounce 窗口：持久化路径必须完全静默——
+    // 一次瞬时 5xx 不得演变成 PUT {"messages":[]} 整表覆盖历史。
+    await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS));
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+  });
+
+  it('读取失败后点「重试」：成功加载并恢复消息', async () => {
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '重要对话', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession
+      .mockRejectedValueOnce(new Error('HTTP 500'))
+      .mockResolvedValueOnce({
+        data: {
+          session: { id: 'sess-1', title: '重要对话', model: 'gpt-4o-mini' },
+          messages: [
+            { role: 'user', content: '原问题' },
+            { role: 'assistant', content: '原回答' },
+          ],
+        },
+      });
+
+    render(<Chat />);
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
+
+    await waitFor(() => expect(screen.getByText('原回答')).toBeTruthy());
+    // 恢复后可正常持久化（loadedRef 重新置 true）：再等一个 debounce 窗口，
+    // 应出现一次带真实消息的 PUT（而不是空表）。
+    await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS));
+    const puts = apiMock.replaceChatMessages.mock.calls.map((call) => call[1] as unknown[]);
+    expect(puts.length).toBeGreaterThan(0);
+    for (const body of puts) expect(body.length).toBeGreaterThan(0);
+  });
+
+  it('切换会话 GET 失败：不改写任一服务端历史（无空表 PUT），显示错误态', async () => {
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [
+        { id: 'sess-1', title: '会话A', model: 'gpt-4o-mini', updated_at: 1 },
+        { id: 'sess-2', title: '会话B', model: 'gpt-4o-mini', updated_at: 2 },
+      ],
+    });
+    apiMock.getChatSession.mockImplementation((id: string) => (
+      id === 'sess-2'
+        ? Promise.reject(new Error('HTTP 502'))
+        : Promise.resolve({
+          data: {
+            session: { id: 'sess-1', title: '会话A', model: 'gpt-4o-mini' },
+            messages: [
+              { role: 'user', content: 'A 的问题' },
+              { role: 'assistant', content: 'A 的回答' },
+            ],
+          },
+        })
+    ));
+
+    render(<Chat />);
+    await waitFor(() => expect(screen.getByText('A 的回答')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: /会话B/ }));
+    expect(await screen.findByRole('button', { name: '重试' })).toBeTruthy();
+
+    await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS));
+    const emptyPuts = apiMock.replaceChatMessages.mock.calls.filter(
+      (call) => Array.isArray(call[1]) && (call[1] as unknown[]).length === 0,
+    );
+    expect(emptyPuts.length).toBe(0);
+  });
+
+  it('P1-1 编辑态有可见提示与「取消编辑」入口', async () => {
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '问答', model: 'gpt-4o-mini', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '问答', model: 'gpt-4o-mini' },
+        messages: [
+          { role: 'user', content: '我的问题' },
+          { role: 'assistant', content: '回复A' },
+        ],
+      },
+    });
+
+    render(<Chat />);
+    await waitFor(() => expect(screen.getByText('回复A')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑并重发' }));
+    expect(screen.getByText(/正在编辑消息/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消编辑' }));
+    expect(screen.queryByText(/正在编辑消息/)).toBeNull();
+    // 取消编辑=退出编辑态：原对话仍在，不截断
+    expect(screen.getByText('回复A')).toBeTruthy();
+  });
+});

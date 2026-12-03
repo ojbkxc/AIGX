@@ -235,6 +235,74 @@ function isTransient(text: string | undefined): boolean {
   return s === '' || s === '…' || s.startsWith('⚠️') || s.startsWith('⏹');
 }
 
+/**
+ * 拉取会话详情（P0-1）。
+ *
+ * **读取失败 ≠ 空会话**：失败必须走 `ok:false` 分支，绝不能返回空消息表让调用方
+ * 当作正常数据 `setMessages([])` —— 那样 debounce / saveActiveNow 会把
+ * `PUT {"messages":[]}` 写回服务端，一次瞬时 5xx 就永久清空该会话历史
+ * （见 docs/ui/UI-AUDIT-2.md P0-1 的运行时实证）。
+ */
+async function fetchSessionDetail(id: string): Promise<{
+  ok: boolean;
+  msgs: DebugMessage[];
+  model: string;
+  error: string;
+}> {
+  try {
+    const detail = await api.getChatSession(id);
+    return {
+      ok: true,
+      msgs: tagCharacterOnLoad(
+        (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
+        id,
+      ),
+      model: detail.data?.session.model ?? '',
+      error: '',
+    };
+  } catch (err) {
+    return { ok: false, msgs: [], model: '', error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** 消费 Dreamland → /chat 的一次性角色提示交接（写会话级 binding，只认 sessionId 匹配）。
+ *  首启与「读取失败后重试」成功后都调用（重试不应丢交接）。 */
+function consumeDreamlandHandoff(active: string): void {
+  try {
+    const raw = localStorage.getItem(DREAMLAND_PROMPT_KEY);
+    if (!raw) return;
+    const pending = JSON.parse(raw) as {
+      sessionId?: string;
+      prompt?: string;
+      name?: string;
+      characters?: Array<{ id: string; name: string; avatar: string }>;
+      characterIds?: string[];
+    };
+    localStorage.removeItem(DREAMLAND_PROMPT_KEY);
+    if (
+      pending?.sessionId === active &&
+      typeof pending.prompt === 'string' &&
+      pending.prompt.trim()
+    ) {
+      const characters = Array.isArray(pending.characters) && pending.characters.length
+        ? pending.characters
+        : [{ id: '', name: pending.name ?? '', avatar: '' }];
+      const characterIds = Array.isArray(pending.characterIds)
+        ? pending.characterIds.filter((x): x is string => typeof x === 'string')
+        : characters.map((c) => c.id).filter(Boolean);
+      saveSessionBinding({
+        sessionId: active,
+        characters,
+        characterIds,
+        systemPrompt: pending.prompt,
+        updatedAt: Date.now(),
+      });
+    }
+  } catch {
+    /* 交接数据坏掉就当没发生过，不拦聊天 */
+  }
+}
+
 /** 会话消息载入后的归属补标（批 4）：群聊开场白等以【角色名】开头的消息
  *  在落库时还没打 character，读回时按 roster 补上；未命中不动，不猜测。 */
 function tagCharacterOnLoad(msgs: DebugMessage[], sessionId: string): DebugMessage[] {
@@ -290,6 +358,12 @@ export default function Chat(): JSX.Element {
   const activeRef = useRef('');
   const messagesRef = useRef<DebugMessage[]>([]);
   const loadedRef = useRef(false);
+  /** 会话详情读取失败（P0-1）：{ id, message }。非空时 `loadedRef` 保持 false，
+   *  debounce / saveActiveNow 全部跳过（**不得**把空消息表写回服务端），
+   *  消息列渲染错误态 + 重试。 */
+  const [loadError, setLoadError] = useState<{ id: string; message: string } | null>(null);
+  /** 打开会话的请求代次（P2-25）：慢网络下连续切换会话，只认最后一次的响应。 */
+  const openSeqRef = useRef(0);
   const saveTimer = useRef<number | null>(null);
   const titledRef = useRef<Set<string>>(new Set(loadTitledIds()));
 
@@ -527,63 +601,30 @@ export default function Chat(): JSX.Element {
         setLoading(false);
         return;
       }
-      let msgs: DebugMessage[] = [];
-      let model = '';
-      try {
-        const detail = await api.getChatSession(active);
-        msgs = tagCharacterOnLoad(
-          (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
-          active,
-        );
-        model = detail.data?.session.model ?? '';
-      } catch {
-        msgs = [];
-      }
+      const detail = await fetchSessionDetail(active);
       if (cancelled) return;
       activeRef.current = active;
-      messagesRef.current = msgs;
       persistSessions(list);
       setActiveId(active);
-      setMessages(msgs);
-      if (model && !configRef.current.model) persistConfig({ ...configRef.current, model });
+      if (!detail.ok) {
+        // P0-1：读取失败**不进入持久化路径**。保持 loadedRef=false（debounce /
+        // saveActiveNow 均跳过），消息列显示错误态 + 重试；绝不 set 空表落库。
+        messagesRef.current = [];
+        setMessages([]);
+        setLoadError({ id: active, message: detail.error });
+        loadedRef.current = false;
+        setLoading(false);
+        return;
+      }
+      setLoadError(null);
+      messagesRef.current = detail.msgs;
+      setMessages(detail.msgs);
+      if (detail.model && !configRef.current.model) persistConfig({ ...configRef.current, model: detail.model });
       // 心动梦境交接：Dreamland 建会话后把角色提示写进 `aigx_dreamland_prompt`，
       // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
       // 会话时，残留的角色提示绝不能糊到无关对话上。
       // R1：角色提示写**会话级 binding**，绝不再污染全局 AssistantConfig.systemPrompt。
-      try {
-        const raw = localStorage.getItem(DREAMLAND_PROMPT_KEY);
-        if (raw) {
-          const pending = JSON.parse(raw) as {
-            sessionId?: string;
-            prompt?: string;
-            name?: string;
-            characters?: Array<{ id: string; name: string; avatar: string }>;
-            characterIds?: string[];
-          };
-          localStorage.removeItem(DREAMLAND_PROMPT_KEY);
-          if (
-            pending?.sessionId === active &&
-            typeof pending.prompt === 'string' &&
-            pending.prompt.trim()
-          ) {
-            const characters = Array.isArray(pending.characters) && pending.characters.length
-              ? pending.characters
-              : [{ id: '', name: pending.name ?? '', avatar: '' }];
-            const characterIds = Array.isArray(pending.characterIds)
-              ? pending.characterIds.filter((x): x is string => typeof x === 'string')
-              : characters.map((c) => c.id).filter(Boolean);
-            saveSessionBinding({
-              sessionId: active,
-              characters,
-              characterIds,
-              systemPrompt: pending.prompt,
-              updatedAt: Date.now(),
-            });
-          }
-        }
-      } catch {
-        /* 交接数据坏掉就当没发生过，不拦聊天 */
-      }
+      consumeDreamlandHandoff(active);
       // 顶栏名册：会话绑定的角色（梦境单角色/群聊）
       setRoster(loadSessionBinding(active)?.characters ?? []);
       loadedRef.current = true;
@@ -710,6 +751,12 @@ export default function Chat(): JSX.Element {
     extraFiles: AsstTextFile[],
     base?: DebugMessage[],
   ): Promise<void> => {
+    // P0-1 / P2-24：会话未就绪（首启加载中 / 详情读取失败）时禁止发送 ——
+    // 失败态下发送会把「新消息 + 空历史」整表 PUT，同样覆盖服务端历史。
+    if (!loadedRef.current) {
+      addToast(t('会话尚未加载完成，请稍后重试'), 'error');
+      return;
+    }
     // 正则预设·send：发送前改写用户输入（真正发出去/落库的内容）。
     const content = applyRegexPresets(text.trim(), 'send');
     if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
@@ -831,6 +878,9 @@ export default function Chat(): JSX.Element {
     if (cfg.reasoning) body.reasoning_effort = cfg.reasoning;
 
     let started = false;
+    /** P2-26：本轮是否收到过错误帧。收尾时若为 true，保持 toolState='error'，
+     *  不能被「无条件 done」改成完成（否则失败轮次显示绿色完成、重试入口消失）。 */
+    let sawError = false;
     const patchLast = (patch: (last: DebugMessage) => DebugMessage): void => {
       setMessages((prev) => {
         const next = prev.slice();
@@ -864,9 +914,10 @@ export default function Chat(): JSX.Element {
             } else if (delta.kind === 'usage' && delta.usage) {
               next.usage = delta.usage;
             } else if (delta.kind === 'error' && delta.isEnd) {
+              sawError = true;
               const base = last.content === '…' ? '' : last.content;
               next.content = base ? `${base}\n\n⚠️ ${delta.content}` : `⚠️ ${delta.content}`;
-              if (next.toolCalls?.length) next.toolState = 'error';
+              next.toolState = 'error';
             } else {
               const base = last.content === '…' ? '' : last.content;
               // 正则预设·receive：流式结束时对**完整累积串**跑一次（逐帧改写会破坏
@@ -880,7 +931,10 @@ export default function Chat(): JSX.Element {
       );
       patchLast((last) => {
         let done: DebugMessage;
-        if (last.toolCalls?.length) done = { ...last, toolState: 'done' };
+        if (sawError) {
+          // P2-26：错误帧优先于一切收尾判定（含带工具调用的轮次）
+          done = { ...last, toolState: 'error' };
+        } else if (last.toolCalls?.length) done = { ...last, toolState: 'done' };
         else if (!last.reasoning && (last.content === '…' || !last.content.trim())) {
           done = { ...last, content: `⏹ ${t('没有收到回复内容')}`, toolState: 'error' };
         } else {
@@ -967,22 +1021,15 @@ export default function Chat(): JSX.Element {
       saveTimer.current = null;
     }
     await saveActiveNow();
-    let msgs: DebugMessage[] = [];
-    let model = '';
-    try {
-      const detail = await api.getChatSession(id);
-      msgs = tagCharacterOnLoad(
-        (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
-        id,
-      );
-      model = detail.data?.session.model ?? '';
-    } catch {
-      msgs = [];
-    }
+    // P2-25：请求代次 —— 慢网络下连续切换/连点，只接受最后一次的响应，
+    // 过期响应直接丢弃（否则高亮与内容错位）。
+    const seq = ++openSeqRef.current;
+    const detail = await fetchSessionDetail(id);
+    if (seq !== openSeqRef.current) return;
     activeRef.current = id;
-    messagesRef.current = msgs;
+    messagesRef.current = detail.msgs;
     setActiveId(id);
-    setMessages(msgs);
+    setMessages(detail.msgs);
     // 切会话清附件 + 退出编辑态：上一段对话贴的图/编辑中的截断点不该跟着进新会话
     setDraft('');
     setEditingIndex(null);
@@ -992,13 +1039,44 @@ export default function Chat(): JSX.Element {
     resetAttachments();
     // 名册随会话切换（binding 是会话级）
     setRoster(loadSessionBinding(id)?.characters ?? []);
-    if (model) persistConfig({ ...configRef.current, model, titleModel: configRef.current.titleModel });
+    if (detail.ok) {
+      setLoadError(null);
+      loadedRef.current = true;
+      if (detail.model) persistConfig({ ...configRef.current, model: detail.model, titleModel: configRef.current.titleModel });
+    } else {
+      // P0-1：读取失败 → 该会话不可持久化（loadedRef=false），显示错误态 + 重试
+      setLoadError({ id, message: detail.error });
+      loadedRef.current = false;
+    }
     try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
   }, [guardBusy, persistConfig, resetAttachments, saveActiveNow]);
 
+  /** 会话读取失败后的「重试」：重新拉取当前活动会话详情（P0-1 错误态入口）。 */
+  const retryLoadSession = useCallback(async (): Promise<void> => {
+    const id = activeRef.current;
+    if (!id) return;
+    setLoading(true);
+    const seq = ++openSeqRef.current;
+    const detail = await fetchSessionDetail(id);
+    if (seq !== openSeqRef.current) return;
+    setLoading(false);
+    if (!detail.ok) {
+      setLoadError({ id, message: detail.error });
+      return;
+    }
+    setLoadError(null);
+    loadedRef.current = true;
+    messagesRef.current = detail.msgs;
+    setMessages(detail.msgs);
+    consumeDreamlandHandoff(id);
+    setRoster(loadSessionBinding(id)?.characters ?? []);
+    if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
+  }, [persistConfig]);
+
   const newChat = useCallback(async (): Promise<void> => {
     setSidebarOpen(false);
-    if (guardBusy()) return;
+    // P2-24：首启加载期间不允许新建（否则首启结果返回会整体覆盖用户操作）
+    if (loading || guardBusy()) return;
     if (saveTimer.current !== null) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -1026,11 +1104,15 @@ export default function Chat(): JSX.Element {
     setEditingIndex(null);
     resetAttachments();
     setRoster([]);
+    // 新会话服务端已知为空（刚创建/本地临时），不存在「覆盖历史」风险：
+    // 清掉读取错误并恢复持久化路径
+    setLoadError(null);
+    loadedRef.current = true;
     // S-01：把活动会话指针落到新会话（否则刷新后读回旧 key → 落回旧会话，
     // 新对话「看似丢失」）。与 openSession 的同一行对齐，三入口（新建/Ctrl+K/
     // 删空后新建）都走这里。
     try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
-  }, [guardBusy, persistSessions, saveActiveNow, resetAttachments]);
+  }, [guardBusy, loading, persistSessions, saveActiveNow, resetAttachments]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
   newChatRef.current = () => { void newChat(); };
@@ -1392,7 +1474,12 @@ export default function Chat(): JSX.Element {
   const suggestions = useMemo(() => {
     const custom = loadSuggestionPrompts();
     if (custom.length) return custom;
-    return DEFAULT_SUGGESTS.map((item) => ({ ...item, sub: t('提示词') }));
+    // P2-38：建议卡文案走 i18n（英文界面不得整屏中文，点击后也不该把中文原样发出）
+    return DEFAULT_SUGGESTS.map((item) => ({
+      title: t(item.title),
+      content: t(item.content),
+      sub: t('提示词'),
+    }));
   }, [t]);
 
   const modelQuestionable = !modelsLoading && models.length === 0;
@@ -1501,7 +1588,7 @@ export default function Chat(): JSX.Element {
       <AsstSidebar
         sessions={sessionItems}
         activeId={activeId}
-        disabled={busy || historyBusy}
+        disabled={busy || historyBusy || loading}
         onNew={() => void newChat()}
         onOpen={(id) => void openSession(id)}
         onRemove={removeSession}
@@ -1567,6 +1654,17 @@ export default function Chat(): JSX.Element {
                   <div className="asst-loading" role="status" aria-busy="true" aria-label={t('加载中…')}>
                     <SkeletonList rows={4} />
                   </div>
+                ) : loadError ? (
+                  // P0-1：读取失败 → 错误态 + 重试。loadedRef 保持 false，
+                  // 不会把空消息表写回服务端。
+                  <div className="asst-load-error" role="alert">
+                    <p className="asst-load-error-title">{t('会话读取失败，历史未加载')}</p>
+                    <p className="asst-load-error-desc">
+                      {t('为避免覆盖服务端记录，本次不会自动保存。请检查网络后重试。')}
+                    </p>
+                    {loadError.message && <p className="asst-load-error-msg">{loadError.message}</p>}
+                    <Button onClick={() => void retryLoadSession()}>{t('重试')}</Button>
+                  </div>
                 ) : messages.length === 0 ? (
                   <AsstEmpty
                     suggestions={suggestions}
@@ -1612,6 +1710,25 @@ export default function Chat(): JSX.Element {
               )}
             </div>
 
+            {/* P1-1：编辑态必须有可见标识与取消入口 —— 否则「点编辑后改发新消息」
+                会按旧截断点静默丢弃其后全部回复。 */}
+            {editingIndex !== null && !loadError && (
+              <div className="asst-edit-bar" role="status">
+                <span>{t('正在编辑消息：发送后将替换该消息及其后的全部回复')}</span>
+                <button
+                  type="button"
+                  className="asst-link-btn"
+                  onClick={() => {
+                    setEditingIndex(null);
+                    setDraft('');
+                    resetAttachments();
+                  }}
+                >
+                  {t('取消编辑')}
+                </button>
+              </div>
+            )}
+
             <AsstComposer
               draft={draft}
               onDraftChange={setDraft}
@@ -1636,7 +1753,7 @@ export default function Chat(): JSX.Element {
               onPickEffort={pickEffort}
               busy={busy}
               awaiting={false}
-              canSend={!busy && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
+              canSend={!busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
               onSend={sendDraft}
               onStop={stop}
               modelAvailable={availability.available}
@@ -1677,7 +1794,7 @@ export default function Chat(): JSX.Element {
           <AsstSidebar
             sessions={sessionItems}
             activeId={activeId}
-            disabled={busy || historyBusy}
+            disabled={busy || historyBusy || loading}
             onNew={() => void newChat()}
             onOpen={(id) => void openSession(id)}
             onRemove={removeSession}
