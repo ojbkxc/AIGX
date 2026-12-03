@@ -14,7 +14,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import i18n from 'i18next';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 const apiMock = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -54,6 +54,10 @@ function primeAllSuccess(): void {
 }
 
 beforeEach(async () => {
+  // 等应用 i18n 初始化完成再切语言：`../i18n` 的 init 是异步的，
+  // 若在 init 之前 changeLanguage，init 结束时会把语言改回自动检测值
+  // （jsdom 下为 en），断言中文文案就会随机失败。
+  await i18nReady;
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
   toastAdd.mockReset();

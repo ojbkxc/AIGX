@@ -236,8 +236,8 @@ fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
 ///   - 有定价 & `listed=true` → 正常上架；
 ///   - 有定价 & `listed=false` → 显式下架；
 ///   - 无定价 → 未上架 / 待配价。
-///   普通用户（`include_unlisted=false`）只看「有定价且上架」；管理员看全集（每行
-///   带 `priced` / `listed` 标记，无定价行价格字段为 `null`）。
+///     普通用户（`include_unlisted=false`）只看「有定价且上架」；管理员看全集（每行
+///     带 `priced` / `listed` 标记，无定价行价格字段为 `null`）。
 /// - `capabilities` / `context_length` 从 [`ModelMetadataRegistry::get`] 带出；
 /// - **不再输出 `owned_by`**（不向上游供应商名暴露）；
 /// - 文件名去重（同名多来源只保留一条）后按 `model_name` 升序输出（排序稳定）。
