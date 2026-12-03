@@ -42,6 +42,18 @@ const FOCUSABLE_SELECTOR =
 /** 模块级打开计数：z-index 按打开顺序叠加，与 Esc 栈同序 */
 let modalDepth = 0;
 
+/**
+ * 供**非栈内**遮罩（如 ConfirmDialog，自绘 `.modal-overlay`）使用的层级：
+ * 始终压在当前已打开的 ui Modal 之上（栈顶 +1）。
+ *
+ * 背景（UI-AUDIT-2 P1-5）：ui Modal 的内联层从 1000+depth（≥1001）起算，
+ * 而 ConfirmDialog 的固定 z-index 是 1000 —— 从 Modal 内部触发的删除确认
+ * 永远被渲染在弹窗遮罩之后，用户看不到也点不到（模型管理→覆盖管理→删除）。
+ */
+export function overlayAboveModalsZIndex(): number {
+  return 1000 + modalDepth + 1;
+}
+
 export default function Modal({
   open,
   onClose,

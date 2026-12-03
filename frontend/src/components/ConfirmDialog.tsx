@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
+import { overlayAboveModalsZIndex } from './ui/Modal';
 
 export interface ConfirmState {
   message: React.ReactNode;
@@ -40,6 +41,9 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
   const confirmingRef = useRef(false);
   confirmingRef.current = confirming;
   const dialogRef = useRef<HTMLDivElement>(null);
+  /** 遮罩层级（P1-5）：在 open 的 effect 里按当前 ui Modal 栈顶分配，
+   *  否则从 Modal 内部触发的确认框会被压在弹窗遮罩下（看不见/点不到）。 */
+  const [overlayZ, setOverlayZ] = useState(1000);
   /** 打开前的焦点元素：关闭时还原，避免键盘用户"丢失位置" */
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // useId 生成 aria-labelledby / 密码字段关联 id：固定 id 在嵌套弹窗时会撞，
@@ -55,6 +59,9 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
       setConfirming(false);
       setPassword('');
       setPasswordError('');
+      // P1-5：跟随当前已打开的 ui Modal 层级（栈顶 +1）；effect 在 Modal 的
+      // open effect 之后执行，同帧内多层也能拿到正确的 depth。
+      setOverlayZ(overlayAboveModalsZIndex());
       // 记录当前焦点，关闭后还原
       restoreFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -153,6 +160,7 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
     <div
       className="modal-overlay"
       onClick={handleClose}
+      style={{ zIndex: overlayZ }}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}

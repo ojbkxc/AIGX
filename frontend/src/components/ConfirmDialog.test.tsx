@@ -13,6 +13,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, fireEvent, screen, act } from '@testing-library/react';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
+import Modal from './ui/Modal';
 import '../i18n';
 
 const CONFIRM_TEXT = '确认执行';
@@ -79,5 +80,35 @@ describe('ConfirmDialog onConfirm 失败路径', () => {
 
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ConfirmDialog 与 ui Modal 的层级（UI-AUDIT-2 P1-5）', () => {
+  it('Modal 内打开的确认框压在弹窗遮罩之上（「删除点了没反应」回归）', async () => {
+    render(
+      <>
+        <Modal open onClose={() => undefined} title="覆盖管理">
+          <div>弹窗内容</div>
+        </Modal>
+        <ConfirmDialog
+          state={{ message: '要删除吗', confirmText: CONFIRM_TEXT }}
+          onClose={vi.fn()}
+        />
+      </>,
+    );
+
+    // Modal 的 depth 与 ConfirmDialog 的层级都在 open 的 effect 里分配，等落定
+    await act(async () => { await Promise.resolve(); });
+
+    const modalOverlay = document.querySelector<HTMLElement>('.ui-modal-overlay');
+    const confirmOverlay = document.querySelector<HTMLElement>('.modal-overlay');
+    expect(modalOverlay).not.toBeNull();
+    expect(confirmOverlay).not.toBeNull();
+    const modalZ = Number(modalOverlay?.style.zIndex ?? '0');
+    const confirmZ = Number(confirmOverlay?.style.zIndex ?? '0');
+    // 旧实现：Modal ≥1001（1000+depth），确认框固定 1000 → 被压在下面
+    expect(confirmZ).toBeGreaterThan(modalZ);
+    // 且确认框仍低于 Toast（z 9999），不抢全局提示
+    expect(confirmZ).toBeLessThan(9999);
   });
 });
