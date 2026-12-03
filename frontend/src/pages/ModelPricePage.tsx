@@ -1076,6 +1076,11 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
                                 variant={isDelisted(row) ? 'primary' : 'outline'}
                                 onClick={() => void toggleListing(row)}
                                 disabled={savingModel !== null || listingModel !== null}
+                                title={
+                                  isDelisted(row)
+                                    ? t('上架后模型重新出现在客户清单、可被调用')
+                                    : t('下架后模型从客户清单移除，客户调用会被拒绝（403）')
+                                }
                               >
                                 {listingModel === row.model_name
                                   ? t('处理中...')

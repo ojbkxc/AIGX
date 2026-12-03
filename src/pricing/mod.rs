@@ -535,6 +535,17 @@ impl PricingStore {
             .cloned()
     }
 
+    /// 客户可用判定：**有定价条目且 `listed=true`**（未定价 / 已下架都 false）。
+    ///
+    /// 数据面门禁（`ensure_model_priced`）与客户清单过滤
+    /// （`retain_available_models`）共用这一个判据，保证「清单看不到 =
+    /// 调用被拒」两侧不漂移。`listed` 语义见 [`ModelPrice::listed`]：
+    /// 价格页下架（`listed=false`）= 从客户视角彻底关死（调用 403），
+    /// 与模型管理里 per-provider 的家级开关（`model_rules`）是两个独立维度。
+    pub fn is_available(&self, model: &str) -> bool {
+        self.get_price(model).is_some_and(|p| p.listed)
+    }
+
     /// 解析计价键：对外请求名优先，映射后上游名兜底。
     ///
     /// 定价目录按「对外模型名」全局唯一配置（模型管理页），但计费时模型名可能
@@ -1107,6 +1118,29 @@ mod tests {
         assert!(legacy.official_output_price.is_none());
         assert!(legacy.official_cache_price.is_none());
         assert!(legacy.listed, "缺 listed 键 → 默认上架（向后兼容）");
+    }
+
+    /// 客户可用判定：有价上架 true / 有价下架 false / 无价 false / 大小写兜底。
+    #[test]
+    fn is_available_joins_priced_and_listed() {
+        let s = store();
+        s.upsert_price(ModelPrice::new("listed-model", 1.0, 2.0))
+            .unwrap();
+        let mut delisted = ModelPrice::new("delisted-model", 1.0, 2.0);
+        delisted.listed = false;
+        s.upsert_price(delisted).unwrap();
+
+        assert!(s.is_available("listed-model"), "有价且上架 → 可用");
+        assert!(
+            !s.is_available("delisted-model"),
+            "有价但下架 → 不可用（调用 403）"
+        );
+        assert!(!s.is_available("unpriced-model"), "未定价 → 不可用");
+        // 清单聚合输出 lowercase，定价键大小写不敏感兜底必须同样适用于 listed 判定
+        assert!(
+            s.is_available("LISTED-MODEL"),
+            "大小写变体命中同一条（含 listed）"
+        );
     }
 
     #[test]

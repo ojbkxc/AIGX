@@ -526,8 +526,8 @@ pub async fn handle_available_models(
     let allow_set = group_allow.unwrap_or_default();
 
     // 聚合 = 与 /v1/models 同一实现（渠道/账号模型 + 懒发现 + 全局别名 + 自定义模型），
-    // 同样剔除未定价条目（retain_priced_models 与数据面门禁同判据）。
-    let models = super::super::openai::retain_priced_models(
+    // 同样剔除未定价 / 已下架条目（retain_available_models 与数据面门禁同判据）。
+    let models = super::super::openai::retain_available_models(
         &state,
         super::super::openai::collect_available_models(&state).await,
     );

@@ -191,7 +191,7 @@ pub async fn handle_public_pricing(
     let models = if user.is_admin() {
         available
     } else {
-        super::super::openai::retain_priced_models(&state, available)
+        super::super::openai::retain_available_models(&state, available)
     };
     // 分组白名单收窄（与 `/v1/models`、数据面 `check_group_model_permission`
     // 同判据）：受限分组看不到自己调不通的模型。None / Some(空) = 不限。

@@ -935,18 +935,30 @@ pub(crate) fn check_group_model_permission(
 /// 免费模型仍可用：它在定价目录里有 `price_type = "free"` 条目（0 计费），
 /// `get_price` 命中即放行。管理员要放开一个模型，正确做法是在模型管理里
 /// 给它配价（哪怕配成免费），而不是让渠道声明替它兜底。
+///
+/// ── 口径（下架 = 彻底关死，2026-12）──────────────────────────
+/// 价格页点「下架」（`listed=false`）与「未定价」同拦：调用 403
+/// `model_not_listed`、清单（`retain_available_models`）同步剔除。
+/// 错误码与未定价分开，客户端能区分「找管理员配价」与「等服务恢复」。
+/// 注意这一刀与模型管理的 per-provider 家级开关是**两个独立维度**：
+/// 家级开关关的是「哪家供应商不承载」，下架关的是「这个模型名整体不可用」。
 pub(crate) fn ensure_model_priced(
     state: &AppState,
     model: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if state.pricing_store.get_price(model).is_none() {
-        return Err(openai_error_response(
+    match state.pricing_store.get_price(model) {
+        None => Err(openai_error_response(
             "model_not_priced",
             &format!("Model '{model}' has no price configured, contact admin"),
             StatusCode::FORBIDDEN,
-        ));
+        )),
+        Some(p) if !p.listed => Err(openai_error_response(
+            "model_not_listed",
+            &format!("Model '{model}' is currently delisted, contact admin"),
+            StatusCode::FORBIDDEN,
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// 脱敏规则的 provider 作用域标识（对齐 Agent2API `sanitize.applies_to(provider_id)`）。
