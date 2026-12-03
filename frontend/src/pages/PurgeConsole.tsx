@@ -2186,6 +2186,10 @@ export default function PurgeConsole(): JSX.Element {
     const input = inputOverride ?? previewInput;
     const parsed = parsePreviewMessages(input);
     if (parsed.length === 0) {
+      // P1-11（UI-AUDIT-2）：这个早退分支在锁**之后**、try/finally **之前** ——
+      // 不复位的话，一次空样例输入就会让 previewingRef 永久为 true，
+      // 本页生命周期内所有预览/「试」都会被并发判据静默拦掉。
+      previewingRef.current = false;
       addToast(t('请输入预览样例'), 'warning');
       return;
     }

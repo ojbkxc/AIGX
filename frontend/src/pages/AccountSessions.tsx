@@ -998,6 +998,10 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
   const [rotationError, setRotationError] = useState('');
 
   const [showBulk, setShowBulk] = useState(false);
+  /** 弹窗内错误（P1-10 UI-AUDIT-2）：账号设置/批量导入的校验与请求失败渲染在
+   *  弹窗 body 内；页面级 error 只属于列表加载（弹窗遮罩会把它整个挡住）。 */
+  const [saveModalError, setSaveModalError] = useState('');
+  const [bulkModalError, setBulkModalError] = useState('');
   const [bulk, setBulk] = useState<BulkFormState>(EMPTY_BULK);
 
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -1361,6 +1365,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     setLimiterError('');
     setLgEditor(null);
     setRawHeaders('');
+    setSaveModalError('');
     setShowModal(true);
   };
 
@@ -1370,6 +1375,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     setSaving(false);
     setLimiterEditor(null);
     setLgEditor(null);
+    setSaveModalError('');
   };
 
   const openBulk = (): void => {
@@ -1377,6 +1383,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       ...EMPTY_BULK,
       channel_id: channelFilter || accountChannels[0]?.id || '',
     });
+    setBulkModalError('');
     setShowBulk(true);
   };
 
@@ -1490,17 +1497,17 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
   const handleSave = async (e?: FormEvent): Promise<void> => {
     e?.preventDefault();
-    setError('');
+    setSaveModalError('');
     // 登录态型 / 自填地址型供应商必须提供上游地址
     if (!editing && selectedProvider?.requires_base_url && !form.base_url.trim()) {
-      setError(t('该供应商需要填写上游地址'));
+      setSaveModalError(t('该供应商需要填写上游地址'));
       return;
     }
     // 余额不足处理：skip / disable 档必须给出 > 0 的阈值（后端同样校验）
     if (form.low_balance_mode === 'skip' || form.low_balance_mode === 'disable') {
       const threshold = Number(form.low_balance_threshold);
       if (!Number.isFinite(threshold) || threshold <= 0) {
-        setError(t('余额阈值必须是大于 0 的数字'));
+        setSaveModalError(t('余额阈值必须是大于 0 的数字'));
         return;
       }
     }
@@ -1607,7 +1614,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       closeModal();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setSaveModalError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -1615,13 +1622,13 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
   const handleBulk = async (e?: FormEvent): Promise<void> => {
     e?.preventDefault();
-    setError('');
+    setBulkModalError('');
     if (!bulk.channel_id) {
-      setError(t('请选择供应商'));
+      setBulkModalError(t('请选择供应商'));
       return;
     }
     if (!bulk.credentials.trim()) {
-      setError(t('请粘贴至少一条凭证'));
+      setBulkModalError(t('请粘贴至少一条凭证'));
       return;
     }
     setSaving(true);
@@ -1647,7 +1654,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       setShowBulk(false);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setBulkModalError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -4752,6 +4759,9 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
           </>
         )}
       >
+        {saveModalError ? (
+          <div className="error-message" role="alert" style={{ margin: '0 16px 10px' }}>{saveModalError}</div>
+        ) : null}
             <div className="as-dlg-body">
               <nav className="as-dlg-rail" aria-label={t('设置分组')}>
                 {DLG_SEGS.map((seg) => (
@@ -5415,6 +5425,9 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
           </>
         )}
       >
+              {bulkModalError ? (
+                <div className="error-message" role="alert" style={{ marginBottom: 10 }}>{bulkModalError}</div>
+              ) : null}
               <Select
                 label={t('供应商')}
                 value={bulk.channel_id}

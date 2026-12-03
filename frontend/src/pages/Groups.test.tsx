@@ -157,4 +157,45 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     expect(lastUpsertBody().name).toBe('vip-pro');
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
   });
+
+  it('P1-8 倍率读取失败：编辑保存被拒绝，不写分组也不删倍率', async () => {
+    // 倍率表 GET 失败（分组列表正常）——旧实现会静默成空表、回填 ×1，
+    // 保存时把服务端真实的 vip=×2 倍率 delete 掉（计费口径静默损坏）。
+    fetchMock.mockImplementation(async (url: string, options: RequestInit = {}) => {
+      const method = options.method ?? 'GET';
+      if (url.endsWith('/api/groups') && method === 'GET') {
+        return jsonResponse({ success: true, data: GROUPS });
+      }
+      if (url.endsWith('/api/ratios') && method === 'GET') {
+        return jsonResponse({ error: 'ratios unavailable' }, 500);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    });
+
+    renderGroups();
+    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    // 失败必须可见 + 可重试（不是静默空表）
+    await waitFor(() => expect(screen.getByText(/分组倍率读取失败/)).toBeTruthy());
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    // 倍率原值未知：字段锁住且不得回填成 1
+    const ratioInput = screen.getByPlaceholderText('1.0') as HTMLInputElement;
+    expect(ratioInput.value).toBe('');
+    expect(ratioInput.disabled).toBe(true);
+
+    fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'vip-renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(document.body.querySelector(ERROR_BAR)?.textContent).toContain('倍率尚未成功读取');
+    });
+    // 关键断言：没有任何写请求（尤其没有 PUT /api/ratios 删倍率），弹窗不关
+    const writes = fetchMock.mock.calls.filter((c) => {
+      const method = (c[1] as RequestInit | undefined)?.method;
+      return method === 'POST' || method === 'PUT';
+    });
+    expect(writes.length).toBe(0);
+    expect(screen.getByRole('heading', { name: '编辑分组' })).toBeTruthy();
+  });
 });

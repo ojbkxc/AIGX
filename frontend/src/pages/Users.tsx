@@ -215,6 +215,7 @@ export default function Users(): JSX.Element {
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY_FORM);
+    setError('');
     setShowModal(true);
   };
 
@@ -230,12 +231,14 @@ export default function Users(): JSX.Element {
       group: u.group || 'default',
       remark: u.remark || '',
     });
+    setError('');
     setShowModal(true);
   };
 
   const closeModal = () => {
     setShowModal(false);
     setEditing(null);
+    setError('');
   };
 
   // Esc / 焦点圈定 / 滚动锁由 FormDialog 原语接管（迁移自手写 overlay）。
@@ -615,6 +618,8 @@ export default function Users(): JSX.Element {
           editing={editing}
           onSubmit={handleSave}
           saving={saving}
+          // P1-6：把保存失败渲染进弹窗（页面级错误条会被遮罩挡住，用户看不到）
+          error={error || undefined}
           submitLabel={t('保存')}
         >
           <Input

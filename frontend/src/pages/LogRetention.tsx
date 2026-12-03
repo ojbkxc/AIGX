@@ -73,13 +73,32 @@ export default function LogRetention(): JSX.Element {
     || dailyDays !== saved.dailyDays
   );
 
+  // P1-7：字段级校验（空串 = 各字段的「不限/默认/跟随」语义，合法）。
+  // 禁止静默兜底：0/负数/非整数必须显式报错，而不是被改成「1 天」后台自动删日志。
+  const fieldError = (raw: string, min: number): string | null => {
+    const trimmed = raw.trim();
+    if (trimmed === '') return null;
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed)) || Number(trimmed) < min) {
+      return t('必须是 ≥{{min}} 的整数', { min });
+    }
+    return null;
+  };
+  const daysErr = fieldError(days, 1);
+  const capErr = fieldError(capacity, 1000);
+  const auditErr = fieldError(auditDays, 1);
+  const dailyErr = fieldError(dailyDays, 1);
+  const formInvalid = Boolean(daysErr || capErr || auditErr || dailyErr);
+
   const save = async (): Promise<void> => {
+    // P1-7（UI-AUDIT-2）：非空值必须是 ≥min 的整数，禁止 `Math.max(1,…)` 静默
+    // 兜底 —— 否则输入 0/负数会被悄悄改成「保留 1 天」，随后每日自动删日志。
+    if (formInvalid) return;
     setSaving(true);
     try {
-      const daysVal = days.trim() === '' ? undefined : Math.max(1, parseInt(days) || 0);
-      const capVal = capacity.trim() === '' ? undefined : Math.max(1000, parseInt(capacity) || 0);
-      const auditVal = auditDays.trim() === '' ? 0 : Math.max(1, parseInt(auditDays) || 0);
-      const dailyVal = dailyDays.trim() === '' ? undefined : Math.max(1, parseInt(dailyDays) || 0);
+      const daysVal = days.trim() === '' ? undefined : Number(days.trim());
+      const capVal = capacity.trim() === '' ? undefined : Number(capacity.trim());
+      const auditVal = auditDays.trim() === '' ? 0 : Number(auditDays.trim());
+      const dailyVal = dailyDays.trim() === '' ? undefined : Number(dailyDays.trim());
       // 0 = 清除独立天数（回到跟随请求日志）；undefined 会被后端当缺省不修改
       const res = await api.updateLogRetention({
         max_age_days: daysVal,
@@ -179,10 +198,12 @@ export default function LogRetention(): JSX.Element {
               min={1}
               max={3650}
               value={days}
+              aria-invalid={Boolean(daysErr)}
               onChange={(e) => setDays(e.target.value)}
               placeholder={t('留空 = 不按天数清理')}
             />
             <div className="form-hint">{t('例：90 = 自动删除 90 天前的日志')}</div>
+            {daysErr && <div className="form-hint" style={{ color: 'var(--danger-text)' }}>{daysErr}</div>}
           </div>
           <div className="form-group">
             <label>{t('容量上限（条）')}</label>
@@ -192,10 +213,12 @@ export default function LogRetention(): JSX.Element {
               min={1000}
               max={1000000}
               value={capacity}
+              aria-invalid={Boolean(capErr)}
               onChange={(e) => setCapacity(e.target.value)}
               placeholder={t('留空 = 默认 100000')}
             />
             <div className="form-hint">{t('请求日志超过上限时自动清理最旧的一批（默认 10 万条）')}</div>
+            {capErr && <div className="form-hint" style={{ color: 'var(--danger-text)' }}>{capErr}</div>}
           </div>
           <div className="form-group">
             <label>{t('审计日志保留天数（天）')}</label>
@@ -205,10 +228,12 @@ export default function LogRetention(): JSX.Element {
               min={1}
               max={3650}
               value={auditDays}
+              aria-invalid={Boolean(auditErr)}
               onChange={(e) => setAuditDays(e.target.value)}
               placeholder={t('留空 = 跟随请求日志天数')}
             />
             <div className="form-hint">{t('审计日志（登录/配置变更/高危操作）单独保留窗口，留空则与请求日志一致')}</div>
+            {auditErr && <div className="form-hint" style={{ color: 'var(--danger-text)' }}>{auditErr}</div>}
           </div>
           <div className="form-group">
             <label>{t('日聚合保留天数（天）')}</label>
@@ -218,15 +243,17 @@ export default function LogRetention(): JSX.Element {
               min={1}
               max={36500}
               value={dailyDays}
+              aria-invalid={Boolean(dailyErr)}
               onChange={(e) => setDailyDays(e.target.value)}
               placeholder={t('留空 = 永久保留')}
             />
             <div className="form-hint">
               {t('按天聚合行是报表数据源（一天一行，量极小），寿命独立于明细日志；N = 含今天在内的 N 个自然日。')}
             </div>
+            {dailyErr && <div className="form-hint" style={{ color: 'var(--danger-text)' }}>{dailyErr}</div>}
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving || formInvalid}>
               {saving ? t('保存中…') : t('保存配置')}
             </button>
             <button

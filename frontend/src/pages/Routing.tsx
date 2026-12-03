@@ -289,7 +289,14 @@ export default function Routing(): JSX.Element {
     };
   }, []);
 
-  const applyPolicy = useCallback((p: RoutingPolicyWithProfiles): void => {
+  const applyPolicy = useCallback((p: RoutingPolicyWithProfiles, opts?: { keepLocalProfiles?: boolean }): void => {
+    if (opts?.keepLocalProfiles) {
+      // P1-9（UI-AUDIT-2）：总开关的 PUT 返回的是服务端已保存的完整快照。本地有
+      // 未保存的分层档案草稿时只同步标量字段（enabled 等），profiles 保持本地——
+      // 否则草稿被静默整体替换、dirty 黄标直接消失。
+      setPolicy((prev) => ({ ...p, profiles: prev?.profiles ?? p.profiles }));
+      return;
+    }
     setPolicy(p);
     if (p.profiles) {
       setProfiles(p.profiles);
@@ -442,7 +449,8 @@ export default function Routing(): JSX.Element {
     setEnabledBusy(true);
     try {
       const res = await api.saveRoutingEnabled(next);
-      if (res?.data) applyPolicy(res.data as RoutingPolicyWithProfiles);
+      // P1-9：有未保存的档案草稿时，响应里的 profiles 是服务端快照，不得覆盖本地
+      if (res?.data) applyPolicy(res.data as RoutingPolicyWithProfiles, { keepLocalProfiles: dirty });
       addToast(
         next
           ? t('多规则已启用：下一请求即按档案选路')

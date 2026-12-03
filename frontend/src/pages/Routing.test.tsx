@@ -250,6 +250,43 @@ describe('Routing 页冒烟', () => {
     expect(screen.queryAllByText('预演').length).toBe(0);
   });
 
+  it('P1-9 总开关：有未保存档案草稿时只同步标量，不覆盖本地 profiles', async () => {
+    // 服务端返回的快照与本地草稿不同（全局策略被改成 ranked）：
+    // 旧实现无条件 applyPolicy → profiles/savedProfiles 都被替换，草稿与 dirty 消失。
+    apiMock.saveRoutingEnabled.mockResolvedValue({
+      success: true,
+      data: {
+        ...POLICY.data,
+        enabled: false,
+        profiles: {
+          ...POLICY.data.profiles,
+          global: { ...POLICY.data.profiles.global, strategy: 'ranked' },
+        },
+      },
+    });
+    const { container } = render(<Routing /> as ReactElement);
+    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+
+    // 制造未保存草稿：点进模型级层，清空一个三态字段
+    const modelEntries = screen.getAllByText('gpt-4o');
+    fireEvent.click(modelEntries[0]);
+    await waitFor(() => expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(6));
+    const clearBtns = Array.from(container.querySelectorAll('.rt-seg button')).filter(
+      (b) => b.textContent === '清空',
+    );
+    expect(clearBtns.length).toBeGreaterThan(0);
+    fireEvent.click(clearBtns[0]);
+    await waitFor(() => expect(container.textContent).toContain('有未保存的修改'));
+
+    // 拨总开关：响应里的 profiles 是服务端快照，不得覆盖本地草稿
+    fireEvent.click(screen.getByRole('switch', { name: '多规则路由总开关' }));
+    await waitFor(() => expect(apiMock.saveRoutingEnabled).toHaveBeenCalledWith(false));
+    // 标量已同步（徽标走「未启用」分支）
+    await waitFor(() => expect(container.textContent).toContain('未启用'));
+    // 关键断言：本地草稿仍在（dirty 未消失）
+    expect(container.textContent).toContain('有未保存的修改');
+  });
+
   it('回放模式：进入拉最近请求列表；空态提示 + 选中请求后不回退空态', async () => {
     apiMock.getRouteReplay.mockClear();
     const { container } = render(<Routing /> as ReactElement);

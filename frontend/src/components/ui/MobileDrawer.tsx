@@ -82,7 +82,10 @@ export default function MobileDrawer({
   if (!open) return null;
 
   return (
-    <div className="mobile-drawer-overlay" onClick={onClose} aria-hidden="true">
+    // P1-13（UI-AUDIT-2）：遮罩上**不得**加 aria-hidden —— 它作用于整棵子树，
+    // 会把里面的 role="dialog" 抽屉从无障碍树里移除（焦点虽移入，读屏读不到
+    // 任何内容）。纯背景装饰层与抽屉内容在同一容器，故仅保留点击关闭。
+    <div className="mobile-drawer-overlay" onClick={onClose}>
       <aside
         ref={asideRef}
         role="dialog"

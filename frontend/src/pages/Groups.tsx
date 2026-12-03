@@ -129,21 +129,29 @@ export default function Groups(): JSX.Element {
   const [saving, setSaving] = useState(false);
   // 弹窗内错误：渲染在表单顶部，避免页面顶部错误被遮罩挡住看不见
   const [modalError, setModalError] = useState<ModalError>('');
+  /** P1-8：倍率表未成功读取时锁住倍率编辑/保存 —— 「没读到原值」不得回填成 1，
+   *  否则用户只改描述点保存会把真实倍率（如 ×2）静默删掉（计费口径损坏）。 */
+  const [ratioLocked, setRatioLocked] = useState(false);
 
   const openAdd = () => {
     setEditing(null);
     setForm({ name: '', ratio: '1', allowed_models: '', description: '' });
     setModalError('');
+    setRatioLocked(false);
     setShowModal(true);
   };
 
   const openEdit = (g: GroupItem) => {
     setEditing(g);
     setModalError('');
+    // P1-8：倍率表没成功读到过（loading/失败）时，原值未知 —— 不回填成 1，
+    // 而是锁住倍率字段与保存，等用户重试加载成功后再编辑。
+    const ratiosKnown = ratiosQuery.data !== undefined;
+    setRatioLocked(!ratiosKnown);
     setForm({
       name: g.name || '',
       // 展示计费口径的倍率（RatioConfig），不回退到分组条目上那份不生效的旧值
-      ratio: String(groupRatios[g.name] != null ? groupRatios[g.name] : 1),
+      ratio: ratiosKnown ? String(groupRatios[g.name] != null ? groupRatios[g.name] : 1) : '',
       allowed_models: Array.isArray(g.allowed_models)
         ? g.allowed_models.join(', ')
         : (g.allowed_models || ''),
@@ -179,6 +187,11 @@ export default function Groups(): JSX.Element {
       setModalError(t('分组名称为必填项'));
       return;
     }
+    if (ratioLocked) {
+      // P1-8：没读到原倍率时保存会删掉真实倍率；拒绝并给出可操作的提示。
+      setModalError(t('分组倍率尚未成功读取，无法安全保存；请关闭弹窗后重试加载倍率'));
+      return;
+    }
     setSaving(true);
     setModalError('');
     try {
@@ -188,8 +201,13 @@ export default function Groups(): JSX.Element {
         .filter(Boolean);
       // 倍率 0 是合法值（0 = 该分组不收费），不能用 `Number(x) || 1`：
       // 那会把用户填的 0 静默改成 1（免费组变成原价），而输入框 min="0" 明明允许 0。
+      // 非法输入同样不得静默兜底成 1：显式报错。
       const ratioNum = form.ratio.trim() === '' ? 1 : Number(form.ratio);
-      const ratio = Number.isFinite(ratioNum) ? ratioNum : 1;
+      if (!Number.isFinite(ratioNum) || ratioNum < 0) {
+        setModalError(t('计费倍率必须是不小于 0 的数字'));
+        return;
+      }
+      const ratio = ratioNum;
       const payload = {
         name: form.name.trim(),
         ratio,
@@ -239,6 +257,18 @@ export default function Groups(): JSX.Element {
     <div className="groups-shell">
       {/* 嵌入 Settings billing 子标签使用，无独立路由；标题由外层 Tabs 提供 */}
       {error && <div className="error-message">{error}</div>}
+      {/* P1-8：倍率表失败不能静默成空表（否则编辑保存会删真实倍率） */}
+      {ratiosQuery.isError && (
+        <div className="error-message" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span>
+            {t('分组倍率读取失败：')}
+            {ratiosQuery.error instanceof Error ? ratiosQuery.error.message : String(ratiosQuery.error)}
+          </span>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void ratiosQuery.refetch()}>
+            {t('重试')}
+          </button>
+        </div>
+      )}
 
       <div className="groups-content">
         {loading ? (
@@ -403,9 +433,14 @@ export default function Groups(): JSX.Element {
             min="0"
             placeholder="1.0"
             value={form.ratio}
+            disabled={ratioLocked}
             onChange={(e) => setForm({ ...form, ratio: e.target.value })}
           />
-          <span className="form-hint">{t('最终费用 = 基础费用 × 模型倍率 × 分组倍率')}</span>
+          <span className="form-hint">
+            {ratioLocked
+              ? t('倍率表读取失败，倍率暂不可编辑；请关闭弹窗后重试加载倍率')
+              : t('最终费用 = 基础费用 × 模型倍率 × 分组倍率')}
+          </span>
         </div>
         <div className="form-group">
           <label>{t('允许模型')}</label>
