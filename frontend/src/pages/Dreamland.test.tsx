@@ -33,10 +33,10 @@ vi.mock('../components/Toast', () => ({
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => () => undefined }));
 
-import Dreamland from './Dreamland';
+import Dreamland, { dreamlandAvatarHue } from './Dreamland';
 import { DREAMLAND_KEY } from '../lib/dreamland';
 
-function seedOneCard(): void {
+function seedOneCard(overrides: Record<string, unknown> = {}): void {
   localStorage.setItem(
     DREAMLAND_KEY,
     JSON.stringify([
@@ -62,6 +62,7 @@ function seedOneCard(): void {
         favorite: false,
         createdAt: 0,
         updatedAt: 0,
+        ...overrides,
       },
     ]),
   );
@@ -151,5 +152,159 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
     expect(await screen.findByText('服务端角色')).toBeTruthy();
     expect(screen.queryByText('温言')).toBeNull();
     expect(apiMock.upsertDreamlandCharacter).not.toHaveBeenCalled();
+  });
+});
+
+/* ────────────────────────────────────────────────────────────────
+ * 视觉结构断言（CARD-DESIGN.md 落地）：
+ * 头像占位 / 信息区整块可点 / 动作区主按钮+图标行 / 标签折叠 / 收藏角标。
+ * jsdom 不算样式，这里钉的是 DOM 结构与 aria 语义不被后续改版破坏。
+ * ──────────────────────────────────────────────────────────────── */
+
+describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
+  it('dreamlandAvatarHue：同名同色、范围 0–359、空名回落 210、同字异序错开', () => {
+    expect(dreamlandAvatarHue('温言')).toBe(dreamlandAvatarHue('温言'));
+    for (const name of ['温言', '言温', 'Marek', 'らん', '🙂']) {
+      const h = dreamlandAvatarHue(name);
+      expect(Number.isInteger(h)).toBe(true);
+      expect(h).toBeGreaterThanOrEqual(0);
+      expect(h).toBeLessThan(360);
+    }
+    expect(dreamlandAvatarHue('')).toBe(210);
+    expect(dreamlandAvatarHue('   ')).toBe(210);
+    // FNV-1a：同字异序不撞色
+    expect(dreamlandAvatarHue('温言')).not.toBe(dreamlandAvatarHue('言温'));
+  });
+
+  it('无图头像挂 is-placeholder + --dl-hue（值=名字哈希），emoji 文本保留', () => {
+    seedOneCard();
+    const { container } = render(<Dreamland />);
+
+    const avatar = container.querySelector('.dreamland-avatar') as HTMLElement | null;
+    expect(avatar).toBeTruthy();
+    expect(avatar?.classList.contains('is-placeholder')).toBe(true);
+    expect(avatar?.querySelector('span')?.textContent).toBe('🌙');
+    const hue = Number(avatar?.style.getPropertyValue('--dl-hue'));
+    expect(hue).toBe(dreamlandAvatarHue('温言'));
+  });
+
+  it('图片头像（URL/data URI/站内路径）不挂占位样式，img 正常渲染', () => {
+    for (const avatar of ['https://example.com/a.png', 'data:image/png;base64,xxx', '/static/a.png']) {
+      seedOneCard({ avatar });
+      const { container, unmount } = render(<Dreamland />);
+
+      const el = container.querySelector('.dreamland-avatar');
+      expect(el?.classList.contains('is-placeholder')).toBe(false);
+      expect(el?.querySelector('img')?.getAttribute('src')).toBe(avatar);
+      unmount();
+    }
+  });
+
+  it('空头像占位显示名字首字，拉丁字母转大写', () => {
+    seedOneCard({ avatar: '', name: 'Marek' });
+    const { container } = render(<Dreamland />);
+
+    expect(container.querySelector('.dreamland-avatar span')?.textContent).toBe('M');
+  });
+});
+
+describe('心动梦境 · 整卡可点（信息区 button）', () => {
+  it('点击头像/标题区（dreamland-card-open）→ 建会话开始对话', async () => {
+    seedOneCard();
+    render(<Dreamland />);
+
+    const open = await screen.findByRole('button', { name: '温言' });
+    fireEvent.click(open);
+    await waitFor(() => expect(apiMock.createChatSession).toHaveBeenCalledTimes(1));
+    const created = apiMock.createChatSession.mock.calls[0] as unknown as [{ title?: string }];
+    expect(created[0]?.title).toBe('温言');
+  });
+});
+
+describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
+  it('图标行 7 个 ghost 按钮全带 aria-label，删除挂 is-danger，主按钮唯一实心', async () => {
+    seedOneCard();
+    const { container } = render(<Dreamland />);
+    await screen.findByRole('button', { name: '收藏' });
+
+    const more = container.querySelector('.dreamland-card-actions-more');
+    expect(more).toBeTruthy();
+    const iconBtns = more?.querySelectorAll('.dreamland-icon-btn') ?? [];
+    expect(iconBtns.length).toBe(7); // 重开/编辑/导出JSON/导出PNG/复制/设为默认/删除
+    for (const btn of Array.from(iconBtns)) {
+      expect(btn.getAttribute('aria-label')).toBeTruthy();
+    }
+    // 删除按钮是唯一的 danger 图标
+    expect(more?.querySelectorAll('.dreamland-icon-btn.is-danger').length).toBe(1);
+
+    // 可访问性回归：原有 aria-label 语义全保留
+    for (const label of [
+      '重开一条线：新会话 + 选一条开场白',
+      '编辑',
+      '导出 JSON 角色卡',
+      '导出 PNG 角色卡',
+      '复制角色',
+      '设为默认角色',
+      '删除',
+      '选入群聊',
+    ]) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
+
+    // 主按钮仍是唯一实心开始对话
+    const start = screen.getByRole('button', { name: '开始对话' });
+    expect(start.className).toContain('btn-primary');
+  });
+});
+
+describe('心动梦境 · 标签折叠与收藏角标', () => {
+  it('标签最多显示 3 个，其余折叠为 +N', () => {
+    seedOneCard({ tags: ['a', 'b', 'c', 'd', 'e'] });
+    const { container } = render(<Dreamland />);
+
+    const badges = container.querySelectorAll('.dreamland-card-tags .badge');
+    expect(badges.length).toBe(3);
+    expect(container.querySelector('.dreamland-card-tags')?.textContent).toContain('+2');
+  });
+
+  it('点星收藏 → 卡片挂 is-fav、星标挂 is-on；再点取消', async () => {
+    seedOneCard();
+    const { container } = render(<Dreamland />);
+
+    const card = container.querySelector('article.dreamland-card') as HTMLElement;
+    expect(card.classList.contains('is-fav')).toBe(false);
+
+    fireEvent.click(await screen.findByRole('button', { name: '收藏' }));
+    await waitFor(() => {
+      expect(card.classList.contains('is-fav')).toBe(true);
+      expect(container.querySelector('.dreamland-star')?.classList.contains('is-on')).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '取消收藏' }));
+    await waitFor(() => {
+      expect(card.classList.contains('is-fav')).toBe(false);
+      expect(container.querySelector('.dreamland-star')?.classList.contains('is-on')).toBe(false);
+    });
+  });
+
+  it('默认角色卡片带默认徽标', async () => {
+    apiMock.listDreamlandCharacters.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'srv-1',
+          name: '服务端角色',
+          avatar: '🙂',
+          tags: [],
+        },
+      ],
+      default_id: 'srv-1',
+    });
+    const { container } = render(<Dreamland />);
+
+    await screen.findByText('服务端角色');
+    expect(container.querySelector('.dreamland-default-badge')?.textContent).toBe('默认');
+    // 已是默认角色 → 「设为默认」图标按钮不再渲染
+    expect(screen.queryByRole('button', { name: '设为默认角色' })).toBeNull();
   });
 });

@@ -68,6 +68,29 @@ import './Dreamland.css';
 // 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
 export { DREAMLAND_PROMPT_KEY };
 
+/* ── 无图头像的渐变占位：名字哈希 → 色相（纯函数，实时算，不持久化）── */
+
+/** FNV-1a 32 位哈希名字 → 0–359 色相。同名同色、改名才换色、同字异序大概率错开。 */
+export function dreamlandAvatarHue(name: string): number {
+  const key = name.trim();
+  if (!key) return 210; // 空名字回落蓝，避免全黑或 NaN
+  let h = 2166136261; // FNV-1a offset basis
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h) % 360;
+}
+
+/** 头像串是否是图片地址（URL / data URI / 站内路径）。 */
+const isAvatarUrl = (s: string): boolean => /^(https?:|data:|\/)/.test(s);
+
+/** 无图无字时取名字首字，拉丁字母转大写。 */
+const firstCharOf = (name: string): string => {
+  const ch = Array.from(name.trim())[0] ?? '?';
+  return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
+};
+
 type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
 
 const EMPTY_FORM: FormState = { ...EMPTY_CHARACTER };
@@ -760,95 +783,152 @@ export default function Dreamland(): JSX.Element {
         />
       ) : (
         <div className="dreamland-grid">
-          {visible.map((c) => (
-            <article key={c.id} className={`dreamland-card${pickedIds.includes(c.id) ? ' is-picked' : ''}`}>
-              <header className="dreamland-card-head">
+          {visible.map((c) => {
+            const avatarRaw = c.avatar.trim();
+            const hasImage = Boolean(avatarRaw) && isAvatarUrl(avatarRaw);
+            const picked = pickedIds.includes(c.id);
+            const hue = dreamlandAvatarHue(c.name);
+            return (
+              <article
+                key={c.id}
+                className={`dreamland-card${picked ? ' is-picked' : ''}${c.favorite ? ' is-fav' : ''}`}
+              >
+                {/* 组队多选：左上角浮动（不与头像抢布局位） */}
                 <button
                   type="button"
-                  className={`dreamland-pick${pickedIds.includes(c.id) ? ' is-on' : ''}`}
-                  onClick={() => togglePick(c.id)}
+                  className={`dreamland-pick${picked ? ' is-on' : ''}`}
+                  onClick={(e) => { e.stopPropagation(); togglePick(c.id); }}
                   title={t('选入群聊')}
                   aria-label={t('选入群聊')}
-                  aria-pressed={pickedIds.includes(c.id)}
+                  aria-pressed={picked}
                 >
-                  {pickedIds.includes(c.id) ? <Check size={13} /> : <Users size={13} />}
+                  {picked ? <Check size={13} /> : <Users size={13} />}
                 </button>
-                <div className="dreamland-avatar" aria-hidden="true">
-                  {c.avatar.trim() ? (
-                    /^(https?:|data:|\/)/.test(c.avatar.trim()) ? (
-                      <img src={c.avatar.trim()} alt="" />
-                    ) : (
-                      <span>{c.avatar.trim()}</span>
-                    )
-                  ) : (
-                    <span>{(c.name || '?').slice(0, 1)}</span>
-                  )}
-                </div>
-                <div className="dreamland-card-title">
-                  <h3>
-                    {c.name}
-                    {c.id === defaultId && <span className="dreamland-default-badge">{t('默认')}</span>}
-                  </h3>
-                  {c.tagline && <p>{c.tagline}</p>}
-                </div>
-                <button
-                  type="button"
-                  className={`dreamland-star${c.favorite ? ' is-on' : ''}`}
-                  onClick={() => onToggleFavorite(c)}
-                  title={c.favorite ? t('取消收藏') : t('收藏')}
-                  aria-label={c.favorite ? t('取消收藏') : t('收藏')}
-                  aria-pressed={c.favorite}
-                >
-                  <Star size={16} fill={c.favorite ? 'currentColor' : 'none'} />
-                </button>
-              </header>
 
-              {c.description && <p className="dreamland-card-desc">{c.description}</p>}
+                <header className="dreamland-card-head">
+                  {/* 信息区整块可点 = 进入对话（方案 A：真实 button，无嵌套交互） */}
+                  <button type="button" className="dreamland-card-open" onClick={() => beginChat(c)}>
+                    <div
+                      className={`dreamland-avatar${hasImage ? '' : ' is-placeholder'}`}
+                      style={{ '--dl-hue': hue } as React.CSSProperties}
+                      aria-hidden="true"
+                    >
+                      {hasImage ? (
+                        <img src={avatarRaw} alt="" />
+                      ) : (
+                        <span>{avatarRaw || firstCharOf(c.name)}</span>
+                      )}
+                    </div>
+                    <div className="dreamland-card-title">
+                      <h3>
+                        {c.name}
+                        {c.id === defaultId && <span className="dreamland-default-badge">{t('默认')}</span>}
+                      </h3>
+                      {c.tagline && <p>{c.tagline}</p>}
+                    </div>
+                  </button>
 
-              {c.tags.length > 0 && (
-                <div className="dreamland-card-tags">
-                  {c.tags.map((tag) => (
-                    <Badge key={tag}>{tag}</Badge>
-                  ))}
-                </div>
-              )}
+                  {/* 收藏星：右上角角标 */}
+                  <button
+                    type="button"
+                    className={`dreamland-star${c.favorite ? ' is-on' : ''}`}
+                    onClick={(e) => { e.stopPropagation(); onToggleFavorite(c); }}
+                    title={c.favorite ? t('取消收藏') : t('收藏')}
+                    aria-label={c.favorite ? t('取消收藏') : t('收藏')}
+                    aria-pressed={c.favorite}
+                  >
+                    <Star size={16} fill={c.favorite ? 'currentColor' : 'none'} />
+                  </button>
+                </header>
 
-              <footer className="dreamland-card-actions">
-                <Button onClick={() => beginChat(c)} disabled={startingId === c.id}>
-                  <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => beginChat(c, true)}
-                  title={t('重开一条线：新会话 + 选一条开场白')}
-                  aria-label={t('重开一条线：新会话 + 选一条开场白')}
-                  disabled={startingId === c.id}
-                >
-                  <RotateCcw size={16} />
-                </Button>
-                <Button variant="outline" onClick={() => openEdit(c)} title={t('编辑')} aria-label={t('编辑')}>
-                  <Pencil size={16} />
-                </Button>
-                <Button variant="outline" onClick={() => void exportCard(c, 'json')} title={t('导出 JSON 角色卡')} aria-label={t('导出 JSON 角色卡')}>
-                  <Download size={16} />
-                </Button>
-                <Button variant="outline" onClick={() => void exportCard(c, 'png')} title={t('导出 PNG 角色卡')} aria-label={t('导出 PNG 角色卡')}>
-                  <FileImage size={16} />
-                </Button>
-                <Button variant="outline" onClick={() => duplicate(c)} title={t('复制角色')} aria-label={t('复制角色')}>
-                  <Copy size={16} />
-                </Button>
-                {c.id !== defaultId && (
-                  <Button variant="outline" onClick={() => setDefault(c)} title={t('设为默认角色')} aria-label={t('设为默认角色')}>
-                    <Pin size={16} />
-                  </Button>
+                {c.description && <p className="dreamland-card-desc">{c.description}</p>}
+
+                {c.tags.length > 0 && (
+                  <div className="dreamland-card-tags">
+                    {c.tags.slice(0, 3).map((tag) => (
+                      <Badge key={tag}>{tag}</Badge>
+                    ))}
+                    {c.tags.length > 3 && <span>+{c.tags.length - 3}</span>}
+                  </div>
                 )}
-                <Button variant="outline" onClick={() => remove(c)} title={t('删除')} aria-label={t('删除')}>
-                  <Trash2 size={16} />
-                </Button>
-              </footer>
-            </article>
-          ))}
+
+                <footer className="dreamland-card-actions">
+                  <Button onClick={() => beginChat(c)} disabled={startingId === c.id}>
+                    <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
+                  </Button>
+
+                  <div className="dreamland-card-actions-more">
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn"
+                      onClick={() => beginChat(c, true)}
+                      title={t('重开一条线：新会话 + 选一条开场白')}
+                      aria-label={t('重开一条线：新会话 + 选一条开场白')}
+                      disabled={startingId === c.id}
+                    >
+                      <RotateCcw size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn"
+                      onClick={() => openEdit(c)}
+                      title={t('编辑')}
+                      aria-label={t('编辑')}
+                    >
+                      <Pencil size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn"
+                      onClick={() => void exportCard(c, 'json')}
+                      title={t('导出 JSON 角色卡')}
+                      aria-label={t('导出 JSON 角色卡')}
+                    >
+                      <Download size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn"
+                      onClick={() => void exportCard(c, 'png')}
+                      title={t('导出 PNG 角色卡')}
+                      aria-label={t('导出 PNG 角色卡')}
+                    >
+                      <FileImage size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn"
+                      onClick={() => duplicate(c)}
+                      title={t('复制角色')}
+                      aria-label={t('复制角色')}
+                    >
+                      <Copy size={16} />
+                    </button>
+                    {c.id !== defaultId && (
+                      <button
+                        type="button"
+                        className="dreamland-icon-btn"
+                        onClick={() => setDefault(c)}
+                        title={t('设为默认角色')}
+                        aria-label={t('设为默认角色')}
+                      >
+                        <Pin size={16} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dreamland-icon-btn is-danger"
+                      onClick={() => remove(c)}
+                      title={t('删除')}
+                      aria-label={t('删除')}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </footer>
+              </article>
+            );
+          })}
         </div>
       )}
 
