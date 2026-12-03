@@ -418,7 +418,10 @@ function KeysPanel(): JSX.Element {
     };
   }, []);
 
+  /** P2-23：加载代次 —— 「查看全部/只看自己」快速切换时只认最后一次响应 */
+  const loadSeqRef = useRef(0);
   const load = async (all = false) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -426,6 +429,7 @@ function KeysPanel(): JSX.Element {
         api.listTokens(all),
         isAdmin() ? api.listGroups().catch(() => null) : Promise.resolve(null),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setTokens(Array.isArray(tokenRes?.data) ? (tokenRes.data as unknown as TokenItem[]) : []);
       // 候选表（后端 GET /api/tokens 顶层附 providers / modelsByProvider）：
       // 让「可用提供商 / 可用模型」白名单选择器不烤死清单。取不到就留空——
@@ -450,9 +454,10 @@ function KeysPanel(): JSX.Element {
       }
       if (groupRes) setGroups(Array.isArray(groupRes?.data) ? groupRes.data : []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 

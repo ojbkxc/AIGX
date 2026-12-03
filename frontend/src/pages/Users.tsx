@@ -85,6 +85,8 @@ export default function Users(): JSX.Element {
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [me, setMe] = useState<UserItem | null>(null);
   const [loading, setLoading] = useState(true);
+  /** P2-22：列表请求代次 —— 慢网络下快速翻页/筛选时丢弃过期响应 */
+  const loadSeqRef = useRef(0);
   // 首屏整页骨架 / 之后局部骨架的分流由 ListPage 原语内部收敛：首屏无数据时
   // 不渲染工具栏，首次加载结束后翻页/搜索只做局部骨架，工具栏保持挂载
   // （搜索框焦点与输入值不丢）。本页不再自维护 firstLoadRef。
@@ -193,6 +195,7 @@ export default function Users(): JSX.Element {
   }, [query]);
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -201,14 +204,17 @@ export default function Users(): JSX.Element {
         api.getMe().catch(() => null),
         api.listGroups().catch(() => null),
       ]);
+      // P2-22：过期响应直接丢弃（否则分页器显示第 3 页、内容是第 2 页）
+      if (seq !== loadSeqRef.current) return;
       setUsers(Array.isArray(listRes?.data) ? (listRes.data as unknown as UserItem[]) : []);
       setTotal(typeof listRes?.total === 'number' ? (listRes.total as number) : 0);
       if (meRes) setMe(meRes.data as UserItem | null);
       if (groupRes) setGroups(Array.isArray(groupRes?.data) ? groupRes.data : []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 

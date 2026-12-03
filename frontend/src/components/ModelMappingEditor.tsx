@@ -13,6 +13,8 @@ interface MappingRow {
 interface ModelMappingEditorProps {
   value: Record<string, string> | null;
   onChange: (value: Record<string, string>) => void;
+  /** 有效性回调（P2-18）：重复源或空目标时必须禁用保存（传 setState 即可） */
+  onValidityChange?: (valid: boolean) => void;
   sourceModelOptions?: string[];
   targetModelOptions?: string[];
   disabled?: boolean;
@@ -26,6 +28,16 @@ export default function ModelMappingEditor(props: ModelMappingEditorProps): JSX.
   const [jsonError, setJsonError] = useState<string | null>(null);
   const nextId = useState({ current: 0 })[0];
   const duplicateSources = useMemo(() => getDuplicateSources(rows), [rows]);
+  /** 有源模型但没填目标的行数（P2-18：空目标同样会落成 ''，必须拦） */
+  const emptyTargetCount = useMemo(
+    () => rows.filter((r) => r.from.trim() && !r.to.trim()).length,
+    [rows],
+  );
+  const mappingInvalid = duplicateSources.length > 0 || emptyTargetCount > 0;
+  const { onValidityChange } = props;
+  useEffect(() => {
+    onValidityChange?.(!mappingInvalid);
+  }, [mappingInvalid, onValidityChange]);
 
   function getDuplicateSources(rows: MappingRow[]): string[] {
     const seen = new Set<string>();
@@ -99,9 +111,16 @@ export default function ModelMappingEditor(props: ModelMappingEditorProps): JSX.
     try {
       const obj = text.trim() ? JSON.parse(text) : {};
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        // P2-18：空目标 / 非字符串值不得写入（JSON 模式同一口径）
+        const bad = Object.entries(obj as Record<string, unknown>)
+          .filter(([, v]) => typeof v !== 'string' || !(v as string).trim()).length;
+        if (bad > 0) {
+          setJsonError(t('有 {{n}} 项目标模型为空', { n: bad }));
+          return;
+        }
         setJsonError(null);
-        props.onChange(obj);
-        setRows(objToRows(obj));
+        props.onChange(obj as Record<string, string>);
+        setRows(objToRows(obj as Record<string, string>));
       } else {
         setJsonError(t('必须是 JSON 对象'));
       }
@@ -160,6 +179,11 @@ export default function ModelMappingEditor(props: ModelMappingEditorProps): JSX.
       {duplicateSources.length > 0 && (
         <div className="mme-warn">
           {t('源模型重复：')} {duplicateSources.join(', ')}
+        </div>
+      )}
+      {emptyTargetCount > 0 && (
+        <div className="mme-error">
+          {t('有 {{n}} 行未填目标模型（保存已禁用）', { n: emptyTargetCount })}
         </div>
       )}
 

@@ -782,6 +782,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [editChannel, setEditChannel] = useState<ChannelItem | null>(null);
   const [form, setForm] = useState<ChannelFormState>(defaultForm());
   const [saving, setSaving] = useState(false);
+  /** 模型映射存在重复源/空目标（P2-18）：保存禁用，避免后者覆盖前者 */
+  const [mappingInvalid, setMappingInvalid] = useState(false);
   const [testingId, setTestingId] = useState<string | number | null>(null);
   // 全部测试进行中标记（批量测试期间禁用菜单入口，结束后单条汇总提示）
   const [testingAll, setTestingAll] = useState(false);
@@ -1516,8 +1518,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       name: form.name,
       channel_type: form.channel_type,
       base_url: form.base_url,
-      priority: parseInt(String(form.priority), 10) || 0,
-      weight: parseInt(String(form.weight), 10) || 1,
+      priority: parseInt(String(form.priority), 10),
+      weight: parseInt(String(form.weight), 10),
       status: form.status,
       models: form.models.split(',').map((s) => s.trim()).filter(Boolean),
       account_id: form.account_id,
@@ -1587,6 +1589,18 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       !form.base_url
     ) {
       setError(t('非 Cloudflare 供应商需填写 Base URL'));
+      return;
+    }
+    // P2-17：权重/优先级显式校验 —— 禁止 `parseInt || 默认值` 静默兜底：
+    // 想设权重 0（摘流）会被改成 1，负数被原样下发触发后端 422。
+    const priorityNum = parseInt(String(form.priority), 10);
+    const weightNum = parseInt(String(form.weight), 10);
+    if (!Number.isInteger(priorityNum)) {
+      setError(t('优先级必须是整数'));
+      return;
+    }
+    if (!Number.isInteger(weightNum) || weightNum < 0) {
+      setError(t('权重必须是 ≥0 的整数（0 = 摘流）'));
       return;
     }
     setSaving(true);
@@ -1739,8 +1753,12 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   // ── 内联编辑处理 ──
   // PATCH 部分更新：PUT 端点要求全量字段（name 必填），单字段提交会 422
   const handleInlineUpdate = async (id: string | number, field: 'priority' | 'weight', value: number): Promise<void> => {
-    if (isNaN(value)) {
-      addToast(t('请输入有效的数字'), 'error');
+    // P2-17：非整数一律拒绝；权重下限 0（0 = 摘流），负数不得下发
+    if (!Number.isInteger(value) || (field === 'weight' && value < 0)) {
+      addToast(
+        field === 'weight' ? t('权重必须是 ≥0 的整数') : t('优先级必须是整数'),
+        'error',
+      );
       return;
     }
     try {
@@ -2173,7 +2191,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 {t('自定义供应商')}
               </Button>
             ) : (
-              <Button onClick={() => { void handleSave(); }} disabled={saving}>
+              <Button onClick={() => { void handleSave(); }} disabled={saving || mappingInvalid}>
                 {saving ? t('保存中...') : (editChannel ? t('更新') : t('添加'))}
               </Button>
             )}
@@ -2417,6 +2435,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     <ModelMappingEditor
                       value={form.model_mapping}
                       onChange={(mapping) => setForm((f) => ({ ...f, model_mapping: mapping }))}
+                      onValidityChange={setMappingInvalid}
                       sourceModelOptions={mappingModelOptions}
                       targetModelOptions={mappingModelOptions}
                       disabled={saving}

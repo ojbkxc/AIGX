@@ -209,12 +209,25 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
     );
   };
 
+  /** 遮罩 mousedown 起点判定（P2-19）：从内容里拖选文本到遮罩上时不关窗 */
+  const overlayDownRef = useRef(false);
   const doneCount = slots?.filter((s) => !s.running).length ?? 0;
   const okCount = slots?.filter((s) => s.result?.ok).length ?? 0;
   const failCount = slots ? doneCount - okCount : 0;
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t('测试模型')} onClick={onClose}>
+    <div
+      className="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('测试模型')}
+      onMouseDown={(e) => { overlayDownRef.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        // P2-19：运行中不可关（关闭按钮此时也是 disabled）；只认「从遮罩按下又松开」
+        if (running || e.target !== e.currentTarget || !overlayDownRef.current) return;
+        onClose();
+      }}
+    >
       <div className="modal mt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3>

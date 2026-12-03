@@ -190,6 +190,15 @@ export default function Register() {
       setError(t('两次密码输入不一致'));
       return;
     }
+    // P2-15：用户名已占用 / 仍在检查时不允许提交（不然白填一遍表单才失败）
+    if (usernameStatus === 'taken') {
+      setError(t('用户名已被占用，请换一个'));
+      return;
+    }
+    if (usernameStatus === 'checking') {
+      setError(t('正在检查用户名可用性，请稍候…'));
+      return;
+    }
     if (altcha.state === 'error') {
       setError(t('机器人校验失败，请点击校验块重试'));
       return;
