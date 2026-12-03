@@ -20,6 +20,17 @@
   height: var(--row-h);
   vertical-align: middle;
 }
+/* ≤767px 表格卡片化后（App.css 把 .table-wrapper 的行拆成卡片），`height`
+   从「最小行高」变成**固定高度**：两行以上内容（时间+徽标、多徽标、TOKENS
+   输入/输出）会溢出自己的格子压到下一格（UI-AUDIT-2 P1-3，Logs 实测）。
+   卡片化布局下高度必须交给内容。 */
+@media (max-width: 767px) {
+  .dense-table th,
+  .dense-table td {
+    height: auto;
+    min-height: 0;
+  }
+}
 .dense-table th {
   font-size: var(--font-size-xs);
   font-weight: 600;

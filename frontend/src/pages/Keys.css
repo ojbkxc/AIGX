@@ -100,6 +100,45 @@
   white-space: nowrap;
 }
 
+/* ≤767px（UI-AUDIT-2 P1-4）：不套用 .table-wrapper 的通用卡片化 ——
+   14 列每行一张「竖排 465px 卡片」的 50 行页面超过两万像素高，且 colgroup
+   固定列宽在卡片化后仍作用于单元格、右缘被 overflow:hidden 裁掉。
+   这里恢复紧凑表格 + 横向滚动（列宽交给 colgroup，滚动可达全部列）。 */
+@media (max-width: 767px) {
+  .table-wrapper.keys-table-wrap {
+    overflow-x: auto !important;
+  }
+  .table-wrapper table.keys-table {
+    display: table;
+    table-layout: fixed;
+    width: 1220px;
+    min-width: 1220px !important;
+  }
+  .table-wrapper table.keys-table thead {
+    display: table-header-group;
+  }
+  .table-wrapper table.keys-table tbody {
+    display: table-row-group;
+  }
+  .table-wrapper table.keys-table tr {
+    display: table-row;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+  }
+  .table-wrapper table.keys-table td {
+    display: table-cell;
+    width: auto;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .table-wrapper table.keys-table td::before {
+    content: none;
+  }
+}
+
 .keys-table .col-select { width: 32px; padding-left: 8px; padding-right: 4px; }
 .keys-table .col-name { width: 150px; }
 .keys-table .col-user { width: 170px; }

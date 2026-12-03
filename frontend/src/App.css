@@ -1064,7 +1064,9 @@ code {
 @media (max-width: 767px) {
   .main-content {
     margin-left: 0;
-    padding: 16px;
+    /* P1-2（UI-AUDIT-2）：顶部让位固定汉堡按钮（top:12 + 40px 高）——
+       否则全站每页 <h1> 的前 2~3 个字被按钮盖住（12 页截图实测重叠）。 */
+    padding: 64px 16px 16px;
   }
 
   /* 移动端同样保持全高布局：padding 必须归零，否则同特异性下
