@@ -16,17 +16,17 @@
  * 本页做**纯前端**展示换算：
  * 1. 货币：CNY 视图恒原值；USD 视图 = CNY ÷ 汇率（1 USD = ? CNY，
  *    取 `currencies.CNY`，后端为 0/缺失时兜底 7.3）；
- * 2. 单位：token 价 1M 原样 / 1K ÷1000（`unitScaleFromMillion`）；
+ * 2. 单位：token 价**恒为每百万 Token**（后端原口径，原样展示）；
  *    count 价（按次价 / count 型每次价）与单位无关（不缩放）。
  *
- * **换算不触发重新请求**：整份快照一次拉取，显示货币/单位是纯展示维度，
- * queryKey 固定 `['pricing', 'public']`，切换货币/单位零网络开销。
+ * **换算不触发重新请求**：整份快照一次拉取，显示货币是纯展示维度，
+ * queryKey 固定 `['pricing', 'public']`，切换货币零网络开销。
  *
  * ## 布局（对齐「模型管理」范式）
  *
  * 标题用 PageHeader（h1 20px/700、副标题 13px muted、右侧刷新按钮）；
  * 筛选行仿 `.mm-filters`：搜索 + 计价类型分段（全部/按量/按次/免费）+
- * 「有缓存价」分段 + 货币（只 CNY/USD）+ 单位（1K/1M）+ 排序下拉；
+ * 「有缓存价」分段 + 货币（只 CNY/USD）+ 排序下拉；
  * 控件统一 h30 / font12；表格仿 `.mm-table`（12.5px、fixed 布局、sticky 表头
  * 10.5px/600、td padding 8/10）。
  *
@@ -301,18 +301,20 @@ const PRICE_TYPE_OPTIONS: Array<['all' | PriceType, string]> = [
 ];
 
 /**
- * 读持久化的展示偏好：JSON 解析失败 / 形状不对 / 非法值一律回落缺省（CNY / 1M）。
- * 币种是否在后端下发的汇率表内由组件在数据到位后收敛，这里只做形状与枚举校验。
+ * 读持久化的展示偏好：JSON 解析失败 / 形状不对 / 非法值一律回落缺省（CNY）。
+ *
+ * **单位恒为 1M（每百万 Token）**：按量价口径统一为「元 / 百万 Token」，
+ * 不再提供 1K 视图（旧版本存过 `unit:"1k"` 也一律忽略，避免用户看到 ÷1000 的价）。
  */
 function readPersistedDisplay(): { currency: string; unit: TokenUnit } {
   const fallback = { currency: 'CNY', unit: '1m' as TokenUnit };
   try {
     const raw = localStorage.getItem(DISPLAY_STORE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { currency?: unknown; unit?: unknown };
+    const parsed = JSON.parse(raw) as { currency?: unknown };
     return {
       currency: typeof parsed.currency === 'string' && parsed.currency !== '' ? parsed.currency : 'CNY',
-      unit: parsed.unit === '1k' || parsed.unit === '1m' ? parsed.unit : '1m',
+      unit: '1m',
     };
   } catch {
     return fallback;
@@ -482,10 +484,10 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
   // 管理员保留完整 5 列表格（编辑能力在管理端叠加）；非管理员走极简三列。
   const admin = isAdmin();
 
-  // 展示偏好持久化（P2-2）：初始从 localStorage 读，缺省 CNY / 每 1M。
+  // 展示偏好持久化（P2-2）：初始从 localStorage 读币种；**单位恒为每百万 Token**。
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
-  const [unit, setUnit] = useState<TokenUnit>(persistedDisplay.unit);
+  const unit: TokenUnit = '1m';
   const [query, setQuery] = useState('');
   const [priceType, setPriceType] = useState<'all' | PriceType>('all');
   // 「有缓存价」筛选：只显示 cache_price > 0 的模型（用户核心诉求：缓存价要好找）
@@ -728,14 +730,14 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
     setCurrency('CNY');
   }
 
-  // P2-2 写回：货币/单位变化即持久化；写入失败（隐私模式等）静默降级为不持久化。
+  // P2-2 写回：币种变化即持久化（单位恒 1m）；写入失败（隐私模式等）静默降级为不持久化。
   useEffect(() => {
     try {
-      localStorage.setItem(DISPLAY_STORE_KEY, JSON.stringify({ currency, unit }));
+      localStorage.setItem(DISPLAY_STORE_KEY, JSON.stringify({ currency, unit: '1m' }));
     } catch {
       /* 不影响本次会话内的展示 */
     }
-  }, [currency, unit]);
+  }, [currency]);
 
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
   const visibleRows = useMemo(() => {
@@ -810,7 +812,7 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
   };
 
   const symbol = currencySymbol(currency);
-  const unitLabel = unit === '1m' ? t('百万 Token') : t('千 Token');
+  const unitLabel = t('百万 Token');
   /** 表头动态单位：按量价（¥/百万 Token）、按次价（¥/次）—— 货币/单位切换即更新。 */
   const volumeHeader = `${t('按量价')}（${symbol}/${unitLabel}）`;
   const countHeader = `${t('按次价')}（${symbol}/${t('次')}）`;
@@ -945,24 +947,6 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
               </option>
             ))}
           </select>
-          <div className="mpg-seg" role="group" aria-label={t('单位')}>
-            <button
-              type="button"
-              className={`mpg-seg-btn${unit === '1k' ? ' active' : ''}`}
-              aria-pressed={unit === '1k'}
-              onClick={() => setUnit('1k')}
-            >
-              {t('每 1K')}
-            </button>
-            <button
-              type="button"
-              className={`mpg-seg-btn${unit === '1m' ? ' active' : ''}`}
-              aria-pressed={unit === '1m'}
-              onClick={() => setUnit('1m')}
-            >
-              {t('每 1M')}
-            </button>
-          </div>
           <select
             className="form-input mpg-mini-select"
             value={sortValue}

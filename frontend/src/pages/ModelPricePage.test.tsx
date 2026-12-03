@@ -345,39 +345,32 @@ describe('ModelPricePage — 价格换算与展示', () => {
     expect(within(row).getByTitle('命中上下文缓存时的输入价（通常远低于常规输入价）')).toBeTruthy();
   });
 
-  it('切换 1K：按量价 ÷1000，表头单位随动，不重新请求接口', async () => {
+  it('按量价固定为每百万 Token：无 1K 单位切换，价格不被 ÷1000', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
-
-    await waitFor(() => {
-      expect(screen.getByRole('columnheader', { name: '按量价（¥/千 Token）' })).toBeTruthy();
-      const row = rowOf('gpt-4o-mini');
-      expect(within(row).getByText('¥0.0025')).toBeTruthy();
-      expect(within(row).getByText('¥0.01')).toBeTruthy();
-      expect(within(row).getByText('¥0.00125')).toBeTruthy();
-    });
+    // 单位切换已移除（按量价统一「元 / 百万 Token」）
+    expect(screen.queryByRole('button', { name: '每 1K' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '每 1M' })).toBeNull();
+    expect(screen.getByRole('columnheader', { name: '按量价（¥/百万 Token）' })).toBeTruthy();
+    const row = rowOf('gpt-4o-mini');
+    expect(within(row).getByText('¥2.5')).toBeTruthy();
+    expect(within(row).getByText('¥10')).toBeTruthy();
+    expect(within(row).getByText('¥1.25')).toBeTruthy();
+    // 绝不出现 ÷1000 后的值
+    expect(within(row).queryByText('¥0.0025')).toBeNull();
     expect(pricingFetchCount()).toBe(1);
   });
 
-  it('按次价不随单位切换缩放（1M / 1K 恒为 ¥0.4）', async () => {
+  it('按次价恒为 ¥/次，不随按量单位变化', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    let row = rowOf('gpt-4o-mini');
-    expect(within(row).getByText('¥0.4')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
-    await waitFor(() =>
-      expect(screen.getByRole('columnheader', { name: '按量价（¥/千 Token）' })).toBeTruthy(),
-    );
-
-    row = rowOf('gpt-4o-mini');
+    const row = rowOf('gpt-4o-mini');
     expect(within(row).getByText('¥0.4')).toBeTruthy();
     expect(within(row).queryByText('¥400')).toBeNull();
     expect(within(row).queryByText('¥0.0004')).toBeNull();
@@ -990,17 +983,17 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
 });
 
 describe('ModelPricePage — 展示偏好持久化', () => {
-  it('初始读 localStorage：{currency:USD, unit:1k} 生效（$ + 每 1K）', async () => {
+  it('旧持久化 unit:1k 被忽略：币种生效，单位仍为每百万 Token', async () => {
     setAdmin();
     localStorage.setItem('mpg:display', JSON.stringify({ currency: 'USD', unit: '1k' }));
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    // USD 视图 2.5/2.5=1 @1M，@1K = 0.001
+    // USD 视图 2.5/2.5=1（每百万原口径，不再 ÷1000）
     const row = rowOf('gpt-4o-mini');
-    expect(within(row).getByText('$0.001')).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '按量价（$/千 Token）' })).toBeTruthy();
+    expect(within(row).getByText('$1')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按量价（$/百万 Token）' })).toBeTruthy();
     expect((screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).value).toBe('USD');
   });
 
@@ -1024,20 +1017,12 @@ describe('ModelPricePage — 展示偏好持久化', () => {
     });
   });
 
-  it('切换单位后写回 localStorage；缺省币种为 CNY', async () => {
+  it('写回 localStorage 恒为 unit:1m；缺省币种为 CNY', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
-    await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({
-        currency: 'CNY',
-        unit: '1k',
-      });
-    });
-    fireEvent.click(screen.getByRole('button', { name: '每 1M' }));
     await waitFor(() => {
       expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({
         currency: 'CNY',
@@ -1132,7 +1117,7 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     expect(screen.queryByText('暂无可展示的模型')).toBeNull();
   });
 
-  it('副标题跟随货币/单位：切 USD + 1K 后文案更新', async () => {
+  it('副标题跟随货币：切 USD 后文案更新，单位恒为每百万 Token', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
@@ -1141,9 +1126,8 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     expect(screen.getByText('单价 ¥/百万 Token；按次模型显示每次价')).toBeTruthy();
 
     fireEvent.change(screen.getByRole('combobox', { name: '货币' }), { target: { value: 'USD' } });
-    fireEvent.click(screen.getByRole('button', { name: '每 1K' }));
     await waitFor(() =>
-      expect(screen.getByText('单价 $/千 Token；按次模型显示每次价')).toBeTruthy(),
+      expect(screen.getByText('单价 $/百万 Token；按次模型显示每次价')).toBeTruthy(),
     );
   });
 });
