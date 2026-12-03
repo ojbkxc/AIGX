@@ -192,4 +192,72 @@ describe('签到中心分区 · 并发加载态', () => {
     await waitFor(() => expect(bulkButton().textContent).toBe('全部查询'));
     expect(bulkButton().disabled).toBe(false);
   });
+
+  it('P1-12 逐条领取不覆盖任务树：树仍在、徽标不误报「全部完成」', async () => {
+    // 成长任务分区：一个账号、两件任务。
+    const growthCenter = center();
+    (growthCenter.extras.growth as unknown[]).push({ id: 'acc-g', name: '成长账号', provider: 'codearts' });
+
+    render(
+      <CheckinCenterSections
+        section="growth"
+        center={growthCenter}
+        busyKey={null}
+        onSignOne={() => undefined}
+        onRunAll={() => undefined}
+        onOpenBenefits={() => undefined}
+        onReload={() => undefined}
+      />,
+    );
+
+    // 1) 查询任务树（key：acc-g:growth）
+    fireEvent.click(queryButton('成长账号'));
+    pending.get('acc-g:growth')?.resolve({
+      data: {
+        ok: true,
+        outcome: 'done',
+        message: '任务树',
+        data: {
+          tasks: [
+            { code: 't1', title: '任务一', done: false },
+            { code: 't2', title: '任务二', done: false },
+          ],
+        },
+      },
+    });
+    await waitFor(() => expect(screen.getByText('任务一')).toBeTruthy());
+    expect(screen.getByText('任务二')).toBeTruthy();
+    // 文案模板未初始化 i18n 时保留占位符（本套测试的既有约定），只断言句式存在
+    expect(screen.getByText(/项任务/)).toBeTruthy();
+
+    // 2) 领取任务一：claim 响应**不含** tasks（后端原样透传上游 claim body）
+    const claimButtons = screen.getAllByRole('button', { name: '领取' });
+    fireEvent.click(claimButtons[0]);
+    await waitFor(() => expect(apiMock.runCheckinBenefit.mock.calls.length).toBe(2));
+    pending.get('acc-g:growth')?.resolve({
+      data: { ok: true, outcome: 'done', message: '任务 t1 已领取' },
+    });
+
+    // 3) 领取成功后自动重查任务树（第 3 次调用）→ 回填 t1.done
+    await waitFor(() => expect(apiMock.runCheckinBenefit.mock.calls.length).toBe(3));
+    pending.get('acc-g:growth')?.resolve({
+      data: {
+        ok: true,
+        outcome: 'done',
+        message: '任务树',
+        data: {
+          tasks: [
+            { code: 't1', title: '任务一', done: true },
+            { code: 't2', title: '任务二', done: false },
+          ],
+        },
+      },
+    });
+
+    // 关键断言（旧实现：claim 结果覆盖查询键 → 树消失 + 误报「全部完成」）：
+    await waitFor(() => expect(screen.getByText(/项任务/)).toBeTruthy());
+    expect(screen.getByText('任务一')).toBeTruthy();
+    expect(screen.getByText('任务二')).toBeTruthy();
+    expect(screen.queryByText('全部完成')).toBeNull();
+  });
 });

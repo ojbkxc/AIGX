@@ -212,11 +212,14 @@ export default function CheckinCenterSections({
       params?: Record<string, unknown>,
       /** 逐条动作的忙碌键（默认 `${accountId}:${action}`；批量/逐任务共用同一结果键时传各自的键） */
       busyKey?: string,
+      /** 结果落盘的键（默认 `${accountId}:${action}`）。逐任务领取必须传独立键 ——
+       *  领取响应（上游 claim body）不含任务树，落到查询键上会把整棵树覆盖没（P1-12）。 */
+      resultKey?: string,
     ): Promise<BenefitResult | undefined> => {
-      // 结果键与忙碌键分开：结果永远落在 `${accountId}:${action}`（各判据都按它读），
+      // 结果键与忙碌键分开：结果默认落在 `${accountId}:${action}`（各判据都按它读），
       // 忙碌键只用于「这颗按钮在不在跑」，逐任务领取因此可以各自独立。
-      const key = `${accountId}:${action}`;
-      const busy = busyKey ?? key;
+      const key = resultKey ?? `${accountId}:${action}`;
+      const busy = busyKey ?? `${accountId}:${action}`;
       beginRunning(busy);
       setError('');
       try {
@@ -536,7 +539,19 @@ export default function CheckinCenterSections({
                     || task.locked === true
                     || isRunning(`${id}:growth:${code}`)
                   }
-                  onClick={() => void runBenefit(id, 'growth', { code }, `${id}:growth:${code}`)}
+                  onClick={() => {
+                    // P1-12：领取结果用**独立键**（不覆盖 `${id}:growth` 的任务树）；
+                    // 领取成功后重查任务树，让 done/pending 徽标回到真实状态。
+                    void runBenefit(
+                      id,
+                      'growth',
+                      { code },
+                      `${id}:growth:${code}`,
+                      `${id}:growth:claim:${code}`,
+                    ).then((claimed) => {
+                      if (claimed) void runBenefit(id, 'growth');
+                    });
+                  }}
                 >
                   {isRunning(`${id}:growth:${code}`) ? t('领取中…') : t('领取')}
                 </Button>
