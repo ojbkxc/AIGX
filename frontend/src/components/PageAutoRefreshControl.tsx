@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { Switch } from './ui';
+import { useToast } from './Toast';
 import type { ScheduledTaskItem } from '../types';
 
 interface PageAutoRefreshControlProps {
@@ -21,6 +22,7 @@ interface PageAutoRefreshControlProps {
 
 export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshControlProps): JSX.Element | null {
   const { t } = useTranslation();
+  const addToast = useToast();
   const [task, setTask] = useState<ScheduledTaskItem | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -63,8 +65,12 @@ export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshContro
         setTask(res.data);
         setDraft(String(res.data.interval));
       }
-    } catch {
-      // 保存失败保留旧值，用户可再试。
+    } catch (err) {
+      // P2-35：保存失败不能静默（开关会弹回、无解释，用户只会反复点）
+      addToast(
+        `${t('自动刷新设置保存失败')}：${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
     } finally {
       if (mounted.current) setSaving(false);
     }
@@ -74,6 +80,8 @@ export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshContro
   const commitInterval = (): void => {
     const parsed = Number.parseInt(draft, 10);
     if (!draft || Number.isNaN(parsed) || parsed < task.min || parsed > task.max) {
+      // P2-35：越界不能静默回滚 —— 说明合法范围，用户才知道该填什么
+      addToast(t('自动刷新间隔必须在 {{min}}~{{max}} 之间', { min: task.min, max: task.max }), 'error');
       setDraft(String(task.interval));
       return;
     }

@@ -400,6 +400,8 @@ export default function Agent(): JSX.Element {
   const send = useCallback(async (override?: string) => {
     const text = (override ?? input).trim();
     if (!text || busy) return;
+    // P2-31：记下被清空的草稿 —— 会话创建失败时退还，长指令不白写
+    const restoreDraft = input;
     setInput('');
     setBusy(true);
     setError('');
@@ -420,6 +422,7 @@ export default function Agent(): JSX.Element {
       } catch (e) {
         setBusy(false);
         setError(e instanceof Error ? e.message : String(e));
+        setInput(restoreDraft);
         return;
       }
     }

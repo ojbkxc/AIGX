@@ -73,6 +73,16 @@ export function useListKeyboard(
       }
       // Enter：非输入态且已有高亮行才触发（inInput 已在上面统一早退，此处仅高亮行校验）
       if (e.key === 'Enter' && activeIndex >= 0) {
+        // P2-29：焦点在行内按钮/链接上时，Enter 属于该控件本身 ——
+        // 不能被列表快捷键劫持成「打开编辑」（鼠标悬停高亮后再用键盘会踩中）。
+        const target = e.target as HTMLElement | null;
+        if (
+          target
+          && (target.tagName === 'BUTTON'
+            || target.tagName === 'A'
+            || target.getAttribute('role') === 'button'
+            || target.closest('button, a, [role="button"]'))
+        ) return;
         e.preventDefault();
         onEnterRef.current(activeIndex);
       }

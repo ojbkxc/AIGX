@@ -59,7 +59,8 @@ export default function ChatBubble({
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // P2-27：IME 组词回车（中文选词）不是提交，与 AsstComposer 同一判据
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       onCommitEdit();
     }

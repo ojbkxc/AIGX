@@ -2551,7 +2551,7 @@ export default function ModelManage(): JSX.Element {
                 icon="📦"
                 message={
                   query
-                    ? t('没有匹配「') + query + t('」的模型')
+                    ? t('没有匹配「{{q}}」的模型', { q: query })
                     : stateFilter !== 'all' || priceFilter !== 'all' || navKey !== 'all'
                       ? t('没有匹配的模型')
                       : t('暂无模型。请先在供应商或账号池里配置上游。')

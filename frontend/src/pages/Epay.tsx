@@ -101,6 +101,18 @@ export default function Epay() {
 
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault();
+    // P2-16：price / min_topup 必须为正数 —— 清空或非法输入不能被 Number('') = 0
+    // 落库（price=0 会让全站额度↔元折算失真），字段级报错并中断保存。
+    const price = Number(cfg.price);
+    const minTopup = Number(cfg.min_topup);
+    if (!Number.isFinite(price) || price <= 0) {
+      setError(t('兑换倍率必须是大于 0 的数字'));
+      return;
+    }
+    if (!Number.isFinite(minTopup) || minTopup <= 0) {
+      setError(t('最低充值金额必须是大于 0 的数字'));
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -108,8 +120,8 @@ export default function Epay() {
         pay_address: cfg.pay_address,
         epay_id: cfg.epay_id,
         pay_methods: cfg.pay_methods,
-        price: Number(cfg.price),
-        min_topup: Number(cfg.min_topup),
+        price,
+        min_topup: minTopup,
         amount_discount: Object.fromEntries(
           cfg.amount_discount
             .map((tier) => [tier.amount.trim(), tier.discount.trim()])
@@ -237,7 +249,7 @@ export default function Epay() {
                   autoComplete="new-password"
                   value={cfg.epay_key}
                   onChange={(e) => setCfg({ ...cfg, epay_key: e.target.value })} />
-                <button className="btn btn-outline" onClick={() => setShowKey(!showKey)}
+                <button type="button" className="btn btn-outline" onClick={() => setShowKey(!showKey)}
                   aria-label={showKey ? t('隐藏商户密钥') : t('显示商户密钥')}
                   aria-pressed={showKey}
                   title={showKey ? t('隐藏商户密钥') : t('显示商户密钥')}>

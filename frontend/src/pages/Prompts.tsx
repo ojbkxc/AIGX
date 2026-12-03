@@ -632,7 +632,6 @@ export default function Prompts(): JSX.Element {
         onSubmit={handleSave}
         error={formError}
         submitLabel={t('保存')}
-        closeOnOverlayClick
       >
         <div className="form-group">
           <label>{t('名称')} *</label>
@@ -669,7 +668,6 @@ export default function Prompts(): JSX.Element {
         onClose={() => setSourceModal(false)}
         title={t('拉取公开提示词源')}
         size="lg"
-        closeOnOverlayClick
         footer={<Button variant="outline" onClick={() => setSourceModal(false)}>{t('关闭')}</Button>}
       >
               <p className="prompts-source-hint">{t('选择一个公开源，拉取后按名称去重合并到本地提示词库（同名跳过）。')}</p>

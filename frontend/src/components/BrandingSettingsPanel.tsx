@@ -38,7 +38,8 @@ export default function BrandingSettingsPanel(): JSX.Element {
       try {
         const res = await api.getBranding();
         const d = res?.data;
-        if (!d) return;
+        // P2-40：畸形响应（版本错配/代理返回空数组等）不能把 JS 异常原文抛给用户
+        if (!d || !d.current) throw new Error(t('品牌配置加载失败（响应缺少 current 字段）'));
         setPanelName(d.current.panel_name || 'AIGX');
         setCurrentLogoUrl(d.current.logo_url || '/logo.png');
         setLogoUploaded(Boolean(d.current.logo_uploaded));
@@ -56,7 +57,7 @@ export default function BrandingSettingsPanel(): JSX.Element {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [t]);
 
   const pickLogo = (selected?: File): void => {
     if (!selected) return;

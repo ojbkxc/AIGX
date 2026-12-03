@@ -373,7 +373,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
 
       <Card
         title={`${t('套餐列表')} (${plans.length})`}
-        actions={<Button onClick={openCreate}><Plus size={14} /> {t('+ 创建套餐')}</Button>}
+        actions={<Button onClick={openCreate}><Plus size={14} /> {t('创建套餐')}</Button>}
       >
         {plans.length === 0 ? (
           <EmptyState
