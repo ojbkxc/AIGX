@@ -1652,23 +1652,6 @@ export default function AddAccountDialog({
                     value={advanced.base_url}
                     onChange={(e) => { setAdvanced({ ...advanced, base_url: e.target.value }); setDupAck(false); }}
                   />
-                  {/* 重复提供商检测警告条（#22）：customNew + 同协议同地址已有
-                      账号时出现；「仍要新建」置 dupAck 放行提交。命中时 base_url
-                      变更会因 dupAck 已置位跳过再检——重置由输入变化触发 */}
-                  {customNew && dupInfo ? (
-                    <div className="add-dup-warn" role="alert">
-                      <span>
-                        {t('已存在同协议、同上游地址的账号：账号池「{{name}}」（{{n}} 个账号）。本次添加会自动并入该账号池，不会重复建池。', { name: dupInfo.channelName, n: dupInfo.count })}
-                      </span>
-                      {dupAck ? (
-                        <span className="form-hint">{t('已确认并入，可继续提交')}</span>
-                      ) : (
-                        <Button type="button" variant="outline" size="sm" onClick={() => setDupAck(true)}>
-                          {t('仍要新建')}
-                        </Button>
-                      )}
-                    </div>
-                  ) : null}
                   <Input
                     label={t('对话路径（可选，默认 /chat/completions）')}
                     placeholder={selectedProvider?.chat_path || '/api/chat'}
@@ -1732,6 +1715,23 @@ export default function AddAccountDialog({
                   </Select>
                 </div>
               </details>
+
+              {/* P2-21：重复提供商警告条（#22）移到提交区 —— 此前藏在默认折叠的
+                  「账号设置」里，错误文案让用户点「上方仍要新建」却找不到按钮。 */}
+              {customNew && dupInfo ? (
+                <div className="add-dup-warn" role="alert">
+                  <span>
+                    {t('已存在同协议、同上游地址的账号：账号池「{{name}}」（{{n}} 个账号）。本次添加会自动并入该账号池，不会重复建池。', { name: dupInfo.channelName, n: dupInfo.count })}
+                  </span>
+                  {dupAck ? (
+                    <span className="form-hint">{t('已确认并入，可继续提交')}</span>
+                  ) : (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setDupAck(true)}>
+                      {t('仍要新建')}
+                    </Button>
+                  )}
+                </div>
+              ) : null}
 
               {error ? <div className="error-message">{error}</div> : null}
             </div>

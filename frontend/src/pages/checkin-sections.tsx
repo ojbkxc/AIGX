@@ -380,7 +380,11 @@ export default function CheckinCenterSections({
         : section === 'plans'
           ? extras.plans.filter((row) => scoped(row.provider)).length
           : extras.growth.filter((row) => scoped(row.provider)).length;
-  const sectionDone = railOptions.reduce((sum, option) => sum + (option.done ?? 0), 0);
+  // P2-34：完成数必须与总数同口径（同样按当前供应商限定）——
+  // 否则会出现「已签到 10 > 全部 2」的自相矛盾计数。
+  const sectionDone = railOptions
+    .filter((option) => scoped(option.id))
+    .reduce((sum, option) => sum + (option.done ?? 0), 0);
   const counts = filterCounts(sectionTotal, sectionDone);
 
   const summary =

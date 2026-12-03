@@ -400,8 +400,14 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
             : t('自动链完成'),
           stopped ? 'error' : 'success',
         );
-      } catch {
-        // 自动链失败不拖垮签到结果展示
+      } catch (err) {
+        // P2-33：异常不能空吞 —— 进度条停在「已停止」并说明原因，
+        // 否则中途 500/断网后界面留下静止进度条，既不显示停止也无原因。
+        setAutoChainProgress({ total: chain.length, done: doneCount, action: '', stopped: true });
+        addToast(
+          `${t('自动链已停止')}：${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
       } finally {
         setAutoChaining(false);
       }

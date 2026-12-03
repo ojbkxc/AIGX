@@ -29,6 +29,7 @@ import {
 } from '../../pages/chat-icons';
 import type { AssistantConfig } from '../../pages/chat-state';
 import { DEFAULT_SYSTEM_PROMPT, REASONING_LEVELS } from '../../pages/chat-state';
+import ConfirmDialog from '../ConfirmDialog';
 
 export interface AsstAgentTool {
   name: string;
@@ -97,6 +98,9 @@ export default function AsstSettingsDrawer({
   const { t } = useTranslation();
   const [promptOpen, setPromptOpen] = useState(false);
   const [promptDraft, setPromptDraft] = useState('');
+  /** P2-28：提示词弹层有未保存修改时，遮罩/Esc 关闭需二次确认（不再静默丢草稿） */
+  const [promptCloseConfirm, setPromptCloseConfirm] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [tools, setTools] = useState<AsstAgentTool[] | null>(null);
   const [toolsNote, setToolsNote] = useState('');
   const [titleDraft, setTitleDraft] = useState({ model: titleModel, prompt: titlePrompt });
@@ -143,13 +147,54 @@ export default function AsstSettingsDrawer({
     onSave({ ...config, tools: { ...config.tools, [id]: on } });
   }, [config, onSave]);
 
+  const promptDirty = (() => {
+    const saved = promptDraft.trim() === DEFAULT_SYSTEM_PROMPT.trim() ? '' : promptDraft;
+    return saved !== (config.systemPrompt ?? '');
+  })();
+  const requestPromptClose = (): void => {
+    if (promptDirty) setPromptCloseConfirm(true);
+    else setPromptOpen(false);
+  };
+
+  // P2-28：Esc 关闭 + Tab 焦点圈定（此前 role=dialog 无键盘处理：
+  // Tab 会跑到背景页、Esc 关不掉）。
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        if (promptOpen) { requestPromptClose(); return; }
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && rootRef.current) {
+        const focusable = rootRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+    // requestPromptClose 依赖 promptDirty；promptOpen 决定 Esc 的目标层
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, promptOpen, promptDirty, onClose]);
+
   if (!open) return null;
 
   const promptEnabled = config.systemPromptEnabled !== false;
   const customPrompt = Boolean(config.systemPrompt?.trim());
 
   return (
-    <div className="asst-sheet-root" role="presentation">
+    <div className="asst-sheet-root" role="presentation" ref={rootRef}>
       <div className="asst-sheet-mask" onClick={onClose} />
       <aside className="asst-drawer" role="dialog" aria-modal="true" aria-label={t('助手设置')}>
         <div className="asst-drawer-head">
@@ -355,7 +400,7 @@ export default function AsstSettingsDrawer({
 
       {/* 系统提示词编辑弹层 */}
       {promptOpen && (
-        <div className="asst-dialog-mask" onClick={() => setPromptOpen(false)}>
+        <div className="asst-dialog-mask" onClick={requestPromptClose}>
           <div className="asst-dialog" onClick={(event) => event.stopPropagation()}>
             <div className="asst-dialog-head">
               <h3>{t('编辑系统提示词')}</h3>
@@ -394,6 +439,18 @@ export default function AsstSettingsDrawer({
           </div>
         </div>
       )}
+
+      {/* P2-28：提示词草稿有修改时，遮罩/Esc 关闭先确认 */}
+      <ConfirmDialog
+        state={promptCloseConfirm ? {
+          title: t('放弃修改'),
+          message: t('系统提示词有未保存的修改，关闭会丢弃。确定关闭？'),
+          confirmText: t('放弃并关闭'),
+          danger: true,
+          onConfirm: () => { setPromptCloseConfirm(false); setPromptOpen(false); },
+        } : null}
+        onClose={() => setPromptCloseConfirm(false)}
+      />
     </div>
   );
 }

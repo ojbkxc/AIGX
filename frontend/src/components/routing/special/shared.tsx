@@ -8,10 +8,11 @@
  * 视觉口径走 AIGX 自有令牌（Routing.css 的 .rt-* / App.css 的 .card 体系），
  * 不引入第二套设计语言。
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { Button, Switch } from '../../ui';
+import ConfirmDialog from '../../ConfirmDialog';
 import type { SpecialEditorState } from './useSpecialRouteEditor';
 
 /** 模型下拉项 */
@@ -38,6 +39,12 @@ export function RulePanel<T, V extends { config?: Partial<T> | null; revision?: 
   const { t } = useTranslation();
   const { draft, loading, saving, dirty, error, conflict, notReady, update, save, reload, discard } = editor;
   const blockedByServerError = Boolean(serverError);
+  /** P2-37：右侧「重新读取」在 dirty 时先确认（与 Routing 页 reloadWithConfirm 同口径） */
+  const [confirmReload, setConfirmReload] = useState(false);
+  const requestReload = (): void => {
+    if (dirty) setConfirmReload(true);
+    else void reload();
+  };
 
   if (notReady) {
     return (
@@ -124,7 +131,7 @@ export function RulePanel<T, V extends { config?: Partial<T> | null; revision?: 
       <footer className="rt-savebar rt-special-foot">
         <span className="rt-special-foot-state">{dirty ? t('有未保存的修改') : t('已保存')}</span>
         <div className="rt-special-foot-actions">
-          <Button variant="secondary" size="sm" disabled={loading || saving} onClick={() => void reload()}>
+          <Button variant="secondary" size="sm" disabled={loading || saving} onClick={requestReload}>
             {t('重新读取')}
           </Button>
           <Button variant="secondary" size="sm" onClick={discard} disabled={!dirty || saving}>
@@ -141,6 +148,18 @@ export function RulePanel<T, V extends { config?: Partial<T> | null; revision?: 
           </Button>
         </div>
       </footer>
+
+      {/* P2-37：dirty 时重新读取的二次确认（避免整页草稿被静默丢弃） */}
+      <ConfirmDialog
+        state={confirmReload ? {
+          title: t('重新读取'),
+          message: t('有未保存的修改，重新读取会丢弃当前草稿。确定继续？'),
+          confirmText: t('重新读取'),
+          danger: true,
+          onConfirm: () => { setConfirmReload(false); void reload(); },
+        } : null}
+        onClose={() => setConfirmReload(false)}
+      />
     </section>
   );
 }

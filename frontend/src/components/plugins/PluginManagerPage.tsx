@@ -805,7 +805,10 @@ export default function PluginManagerPage(): JSX.Element {
   const pollBatchUntilDone = async (watched: PluginOperation[]): Promise<void> => {
     const ids = new Set(watched.map((op) => op.id));
     let latest = watched;
-    for (let i = 0; i < 300; i += 1) {
+    // P2-32：空批次不空转（此前 300 × 1.5s ≈ 7.5 分钟才解锁确认框）；
+    // 离开页面后立即停止轮询（不再持续请求）。
+    for (let i = 0; watched.length > 0 && i < 300; i += 1) {
+      if (!mounted.current) return;
       const res = await api.getPluginProgress();
       const ops = res?.data?.operations ?? [];
       latest = ops.filter((op) => ids.has(op.id));
@@ -813,6 +816,7 @@ export default function PluginManagerPage(): JSX.Element {
       if (latest.length > 0 && latest.every((op) => !op.active)) break;
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
+    if (!mounted.current) return;
     setBatchRunning(false);
     setBusyId(null);
     await load();
