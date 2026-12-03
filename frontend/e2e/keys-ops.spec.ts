@@ -71,7 +71,7 @@ async function openRowMenu(page: Page, name: string): Promise<void> {
 
 /** 确认弹窗（role="dialog" 挂在 .modal-overlay 上） */
 function dialog(page: Page, title: string) {
-  return page.locator('.modal-overlay[role="dialog"]', { hasText: title });
+  return page.locator('.modal-overlay[role="dialog"], .ui-modal-overlay[role="dialog"]', { hasText: title });
 }
 
 /**
@@ -82,7 +82,7 @@ function dialog(page: Page, title: string) {
  * 「这个弹窗缺 dialog 语义」这件事暴露在测试里（无障碍回归应另做，不在本轮面）。
  */
 function rotatedDialog(page: Page) {
-  return page.locator('.modal-overlay', { hasText: '令牌已轮换' });
+  return page.locator('.modal-overlay, .ui-modal-overlay', { hasText: '令牌已轮换' });
 }
 
 /** 勾选若干行（返回勾选数量，便于断言「真的勾上了」） */
@@ -194,7 +194,7 @@ test.describe('API 密钥 · 轮换与重置已用', () => {
     expect(rotates, '轮换请求没发出去').toHaveLength(1);
 
     // 关闭后：弹窗与明文都必须消失（页面别处也不许再出现这串）
-    await rotated.getByRole('button', { name: '我已保存' }).click();
+    await rotated.getByRole('button', { name: '复制并关闭' }).click();
     await expect(rotated).toBeHidden();
     await expect(page.locator('code.generated-key')).toHaveCount(0);
     await expect(page.getByText(newKey, { exact: true })).toHaveCount(0);

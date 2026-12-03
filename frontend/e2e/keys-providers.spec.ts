@@ -23,7 +23,7 @@ import type { Page, Request } from '@playwright/test';
 /** 打开「创建令牌」弹窗 */
 async function openCreate(page: Page): Promise<void> {
   await page.getByRole('button', { name: '+ 创建令牌' }).click();
-  await expect(page.locator('.modal')).toBeVisible();
+  await expect(page.locator('.modal, .ui-modal-panel')).toBeVisible();
 }
 
 /** 弹窗里按标签取 MultiSelect（可用提供商 / 模型白名单两个同构控件） */
@@ -100,7 +100,7 @@ test.describe('API 密钥 · 提供商白名单', () => {
     await page.keyboard.press('Escape');
 
     // 填名称并提交，抓 POST body
-    await page.locator('.modal input[placeholder="例如：开发环境令牌"]').fill('E2E 白名单令牌');
+    await page.locator('.modal, .ui-modal-panel').locator('input[placeholder="例如：开发环境令牌"]').fill('E2E 白名单令牌');
     const [post] = await Promise.all([
       page.waitForRequest((r: Request) => r.url().endsWith('/api/tokens') && r.method() === 'POST'),
       page.getByRole('button', { name: '创建', exact: true }).click(),
@@ -119,7 +119,7 @@ test.describe('API 密钥 · 提供商白名单', () => {
     await page.goto('/keys');
     const row = page.locator('tbody tr', { hasText: 'CrewAI 生产' }).first();
     await row.locator('button[title="编辑令牌"]').click();
-    await expect(page.locator('.modal')).toBeVisible();
+    await expect(page.locator('.modal, .ui-modal-panel')).toBeVisible();
 
     const providers = multiSelectByLabel(page, /可用提供商/);
     // 回读到原白名单两家
@@ -160,16 +160,16 @@ test.describe('API 密钥 · 提供商白名单', () => {
     });
 
     await openCreate(page);
-    await page.locator('.modal input[placeholder="例如：开发环境令牌"]').fill('短密钥令牌');
+    await page.locator('.modal, .ui-modal-panel').locator('input[placeholder="例如：开发环境令牌"]').fill('短密钥令牌');
     // 标签里写明「至少 8 个字符」；这里填 7 个字符
-    const keyInput = page.locator('.modal input[placeholder="sk-..."]');
+    const keyInput = page.locator('.modal, .ui-modal-panel').locator('input[placeholder="sk-..."]');
     await expect(keyInput).toBeVisible();
     await keyInput.fill('sk-1234');
     await page.getByRole('button', { name: '创建', exact: true }).click();
 
     await expect(page.locator('.toast', { hasText: '密钥值至少需要 8 个字符' })).toBeVisible();
     // 弹窗留着（用户可以改），且没有请求发出
-    await expect(page.locator('.modal')).toBeVisible();
+    await expect(page.locator('.modal, .ui-modal-panel')).toBeVisible();
     expect(posts, '短密钥被拦住了却仍然发了 POST').toEqual([]);
 
     // 反例对照：改成 8 个字符就能发出（证明拦住的是长度，不是把创建整个弄坏了）
