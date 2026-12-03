@@ -40,6 +40,12 @@
   font-size: 13px;
 }
 
+/* P2-4：记录表约 950px 宽，外层 .card 是 overflow:hidden —— 移动端右侧列
+   会被直接裁掉。包一层滚动容器，横向滑动可达全部列。 */
+.ck-table-scroll {
+  overflow-x: auto;
+}
+
 .ck-table th {
   text-align: left;
   font-size: 11.5px;

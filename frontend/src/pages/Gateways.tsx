@@ -84,6 +84,7 @@ export default function Gateways(): JSX.Element {
     <div>
       <PageHeader
         className="gw-header"
+        forceLeftWrapper
         title={t('供应商')}
         subtitle={t(
           'API Key 型供应商保存 Key / 模型映射 / 成本价；账号池型供应商管理登录态账号的多凭证轮换。账号池 Tab 查看各供应商的账号明细，健康页承接体检、测活与熔断器快照，签到页为账号池账号领取每日额度。'

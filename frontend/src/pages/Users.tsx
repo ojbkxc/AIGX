@@ -424,12 +424,12 @@ export default function Users(): JSX.Element {
         )}
         listTitle={`${t('所有用户')} (${total})`}
         toolbar={
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <Input
               placeholder={t('搜索邮箱 / 昵称 / 备注…')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 220 }}
+              style={{ width: 220, maxWidth: '100%' }}
             />
             <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
               <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>

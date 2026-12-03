@@ -325,7 +325,16 @@
     overflow-x: auto;
   }
 
+  /* P2-3：390px 容器放不下 6 列 —— 隐藏次要列（消费/Token），
+     核心三列（模型/占比/请求数）完整可见；桌面端不受影响。 */
   .top-rank-table {
-    min-width: 520px;
+    min-width: 0;
+  }
+
+  .top-rank-table th:nth-child(5),
+  .top-rank-table td:nth-child(5),
+  .top-rank-table th:nth-child(6),
+  .top-rank-table td:nth-child(6) {
+    display: none;
   }
 }

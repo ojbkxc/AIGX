@@ -442,6 +442,7 @@ export default function CheckinRecordsView({
         />
       ) : (
         <>
+          <div className="ck-table-scroll">
           <table className="ck-table">
             <colgroup>
               {appliedCols.map((column) => (
@@ -518,6 +519,7 @@ export default function CheckinRecordsView({
               ))}
             </tbody>
           </table>
+          </div>
           <div className="ck-pager">
             <span className="ck-pager-info">
               {t('共 {{n}} 条 · 第 {{page}}/{{pages}} 页', { n: total, page, pages: totalPages })}

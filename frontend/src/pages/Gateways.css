@@ -5,19 +5,11 @@
   margin-bottom: 12px;
 }
 
-/* 标题区：h1「供应商」短，避免被长副标题挤成竖排（换行改为副标题整行） */
-.gw-header {
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-
+/* 标题区（P2-2）：PageHeader 用 forceLeftWrapper 让 h1 与长副标题竖排 ——
+   此前 h1/p 作为 flex 兄弟同行、零间距贴字；且 ≤767px 列方向下
+   `flex: 1 1 320px` 的 basis 变成高度，副标题被撑成 320px 空白。 */
 .gw-header h1 {
-  flex: 0 0 auto;
   white-space: nowrap;
-}
-
-.gw-header p {
-  flex: 1 1 320px;
 }
 
 /* ── 网关运行参数折叠条（原 Tab「网关」降级为供应商 Tab 顶部的只读信息条）── */
