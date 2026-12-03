@@ -285,10 +285,20 @@
 }
 
 /* ── 模型列（展开详情） ── */
+.mpg-model-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .mpg-model-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   max-width: 100%;
   background: none;
   border: none;
@@ -309,6 +319,64 @@
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
+}
+
+/* 官方价 1 折徽标：主色底 + 白字 + 加粗，醒目（免费模型不渲染） */
+.mpg-official-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-color, #2f6fed);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+/* 已下架标记：灰底描边，配合整行灰显 */
+.mpg-delisted-tag {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-subtle, #f1f2f4);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+/* 未定价标记：警示色描边（供应商新增、尚未配价，仅管理员可见） */
+.mpg-unpriced-tag {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(217, 119, 6, 0.5);
+  background: rgba(245, 158, 11, 0.12);
+  color: #a16207;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+/* 下架行灰显（管理端仍可见并可重新上架） */
+.mpg-table tbody tr.mpg-row-delisted td {
+  opacity: 0.55;
+}
+
+.mpg-table tbody tr.mpg-row-delisted .mpg-official-badge {
+  opacity: 0.9;
+}
+
+/* 操作列：编辑 + 上下架按钮横排 */
+.mpg-actions {
+  display: inline-flex;
+  gap: 6px;
+  justify-content: flex-end;
 }
 
 .mpg-detail-row td {

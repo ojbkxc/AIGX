@@ -47,6 +47,24 @@ export interface PublicPricingModel {
   capabilities?: string[];
   /** 上下文长度（token 数） */
   context_length?: number | null;
+  /**
+   * 官方基准价（CNY / 百万 token，可缺）：管理员登记的参考价，仅用于展示折扣，
+   * **不参与计费**。缺失 = 未登记官方价。
+   */
+  official_input_price?: number | null;
+  official_output_price?: number | null;
+  official_cache_price?: number | null;
+  /**
+   * 上架状态（管理端视角）：`false` = 已下架。
+   * 公开定价对普通用户过滤掉 `listed=false` 的模型；管理员仍能看到并带该字段。
+   * 旧后端不下发时按 `true` 处理（兼容）。
+   */
+  listed?: boolean;
+  /**
+   * 是否已配价：`false` = 未定价（供应商新增模型自动生成、尚未配价，仅管理员可见）。
+   * 缺省时前端按「无计价类型且价格全空」回退判断。
+   */
+  priced?: boolean;
 }
 
 export interface PublicPricingData {

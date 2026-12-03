@@ -34,6 +34,9 @@ import ModelPricePage, {
   countPriceOf,
   normalizeGroupRatio,
   applyGroupRatio,
+  isDelisted,
+  officialDealOf,
+  isUnpriced,
 } from './ModelPricePage';
 import { i18nReady } from '../i18n';
 
@@ -82,6 +85,10 @@ const PRICING_DATA = {
       price_type: 'token',
       capabilities: ['tools'],
       context_length: 128000,
+      official_input_price: 25,
+      official_output_price: 100,
+      official_cache_price: 12.5,
+      listed: true,
     },
     {
       model_name: 'glm-4-plus',
@@ -263,6 +270,42 @@ describe('ModelPricePage — 纯函数', () => {
     expect(applyGroupRatio(10, 2)).toBe(20);
     expect(applyGroupRatio(10, 1)).toBe(10);
     expect(applyGroupRatio(null, 2)).toBeNull();
+  });
+
+  it('isDelisted：仅 listed===false 视为下架；缺省/true 视为上架', () => {
+    expect(isDelisted({ model_name: 'a', listed: false })).toBe(true);
+    expect(isDelisted({ model_name: 'a', listed: true })).toBe(false);
+    expect(isDelisted({ model_name: 'a' })).toBe(false);
+  });
+
+  it('isUnpriced：priced===false 即未定价；缺省按无价回退判据', () => {
+    expect(isUnpriced({ model_name: 'a', priced: false })).toBe(true);
+    expect(isUnpriced({ model_name: 'a', priced: true, input_price: 2 })).toBe(false);
+    // 无 price_type 且价格全空 → 未定价
+    expect(isUnpriced({ model_name: 'a' })).toBe(true);
+    expect(isUnpriced({ model_name: 'a', price_type: 'token', input_price: 2 })).toBe(false);
+  });
+
+  it('officialDealOf：售价 ≈ 官方价 ×0.1（±0.005）命中，输出「1 折」；免费不显示', () => {
+    // 输入 2.5 / 官方 25 = 0.1 → 1 折
+    expect(officialDealOf({ model_name: 'a', input_price: 2.5, official_input_price: 25 })).toEqual({
+      ratio: 0.1,
+      label: '1 折',
+    });
+    // 输出命中：10 / 100 = 0.1
+    expect(
+      officialDealOf({ model_name: 'a', input_price: 5, output_price: 10, official_output_price: 100 }),
+    ).toEqual({ ratio: 0.1, label: '1 折' });
+    // 容差内（0.104）仍算 1 折
+    expect(officialDealOf({ model_name: 'a', input_price: 2.6, official_input_price: 25 })).not.toBeNull();
+    // 超出容差（0.12 → 约 1.2 折）不算
+    expect(officialDealOf({ model_name: 'a', input_price: 3, official_input_price: 25 })).toBeNull();
+    // 无官方价 → null
+    expect(officialDealOf({ model_name: 'a', input_price: 2.5 })).toBeNull();
+    // 免费模型恒不显示（即便价格碰巧命中）
+    expect(
+      officialDealOf({ model_name: 'a', price_type: 'free', input_price: 2.5, official_input_price: 25 }),
+    ).toBeNull();
   });
 });
 
@@ -802,6 +845,147 @@ describe('ModelPricePage — 管理端行内改价', () => {
 
     await waitFor(() => expect(screen.getByText('价格已保存')).toBeTruthy());
     await waitFor(() => expect(pricingFetchCount()).toBeGreaterThan(before));
+  });
+});
+
+describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => {
+  it('命中官方价 1 折：模型行显示「官方价 1 折」醒目徽标', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    const row = rowOf('gpt-4o-mini');
+    const badge = within(row).getByText('官方价 1 折');
+    expect(badge).toBeTruthy();
+    expect(badge.className).toContain('mpg-official-badge');
+    // 无官方价的模型不显示徽标
+    expect(within(rowOf('glm-4-plus')).queryByText(/官方价/)).toBeNull();
+  });
+
+  it('免费模型：即使价格命中折扣也不显示官方价徽标', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        {
+          model_name: 'free-hit',
+          input_price: 2.5,
+          output_price: 0,
+          price_type: 'free',
+          official_input_price: 25,
+        },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('free-hit')).toBeTruthy());
+    expect(within(rowOf('free-hit')).queryByText(/官方价/)).toBeNull();
+  });
+
+  it('免费模型默认置顶（混合计价视图按模型名排序时仍排第一）', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    // 默认混合视图退化为模型名升序；free-demo 排首位
+    expect(modelOrder()[0]).toBe('free-demo');
+  });
+
+  it('管理员每行有「下架」按钮；点击后 POST listed:false', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    const row = rowOf('gpt-4o-mini');
+    const btn = within(row).getByRole('button', { name: '下架' });
+    fireEvent.click(btn);
+
+    await waitFor(() => expect(lastPriceUpsertBody()).toBeTruthy());
+    expect(lastPriceUpsertBody()).toMatchObject({
+      model: 'gpt-4o-mini',
+      listed: false,
+      input_price: 2.5,
+      output_price: 10,
+      price_type: 'token',
+    });
+  });
+
+  it('已下架行（listed=false）：灰显 + 「已下架」标记 + 按钮为「上架」（POST listed:true）', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        {
+          model_name: 'off-model',
+          input_price: 3,
+          output_price: 6,
+          price_type: 'token',
+          listed: false,
+        },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('off-model')).toBeTruthy());
+
+    const row = rowOf('off-model');
+    expect(row.className).toContain('mpg-row-delisted');
+    expect(within(row).getByText('已下架')).toBeTruthy();
+
+    const btn = within(row).getByRole('button', { name: '上架' });
+    fireEvent.click(btn);
+    await waitFor(() => expect(lastPriceUpsertBody()).toBeTruthy());
+    expect(lastPriceUpsertBody()).toMatchObject({ model: 'off-model', listed: true });
+  });
+
+  it('未定价行（priced=false）：标「未定价」+ 价格列「—」+「去配价」入口，无上下架按钮', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        { model_name: 'new-model', priced: false, listed: false },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('new-model')).toBeTruthy());
+
+    const row = rowOf('new-model');
+    // 模型名旁标「未定价」+ 计价类型徽章也是「未定价」
+    expect(within(row).getAllByText('未定价').length).toBeGreaterThanOrEqual(1);
+    // 价格列显示「—」（未配价 hover 说明；按量价 + 按次价两格都显示）
+    expect(within(row).getAllByTitle('该模型尚未配置价格').length).toBeGreaterThanOrEqual(1);
+    // 提供「去配价」入口，不显示「已下架」/「上架」按钮
+    expect(within(row).getByRole('button', { name: '去配价' })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: '上架' })).toBeNull();
+    expect(within(row).queryByText('已下架')).toBeNull();
+  });
+
+  it('未定价行点「去配价」保存后：POST 带 listed:true（保存即上架）', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [{ model_name: 'new-model', priced: false }],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('new-model')).toBeTruthy());
+
+    fireEvent.click(within(rowOf('new-model')).getByRole('button', { name: '去配价' }));
+    await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 Token）'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(lastPriceUpsertBody()).toBeTruthy());
+    expect(lastPriceUpsertBody()).toMatchObject({
+      model: 'new-model',
+      input_price: 2,
+      price_type: 'token',
+      listed: true,
+    });
   });
 });
 

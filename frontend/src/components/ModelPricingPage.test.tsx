@@ -63,13 +63,13 @@ describe('ModelPricingPage — CNY/百万 口径（原值直出）', () => {
     expect(screen.queryByText('300')).toBeNull();
   });
 
-  it('官方价 3.0 对 0.3 → 显示「1 折」；官方价显示为 3 而不是 3000（不二次换算）', async () => {
-    // 种子表里有 deepseek-v4.1-flash 的官方输入价 3.0
+  it('官方价 1.0 对 0.1 → 显示「1 折」；官方价显示为 1（不二次换算）', async () => {
+    // 种子表有 deepseek-v4.1-flash 官网空闲档官方价 1.0/4.0/0.02
     fetchMock.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/user/models')) {
         return jsonResponse({
           success: true,
-          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.3, output_price: 0.6 }],
+          data: [{ model: 'deepseek-v4.1-flash', input_price: 0.1, output_price: 0.4 }],
         });
       }
       throw new Error('unexpected');
@@ -77,7 +77,7 @@ describe('ModelPricingPage — CNY/百万 口径（原值直出）', () => {
 
     render(<ModelPricingPage />);
     await waitFor(() => expect(screen.getByText('1 折')).toBeTruthy());
-    expect(screen.getByText('3')).toBeTruthy();
+    expect(screen.getByText('1')).toBeTruthy();
   });
 
   it('未定价模型标「未定价（不可用）」，不显示成 0 元', async () => {

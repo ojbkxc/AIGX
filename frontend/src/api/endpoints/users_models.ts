@@ -73,6 +73,8 @@ export const endpoints = {
     count_price?: number | null;
     price_type?: string;
     model_ratio?: number;
+    /** 上架状态：true=上架 / false=下架（缺省不动；管理端行内切换用） */
+    listed?: boolean;
   }): Promise<ApiResponse<ManageView>> =>
     request<ApiResponse<ManageView>>('POST', `${API_BASE}/models/price`, data),
   removeModelPrice: (model: string): Promise<ApiResponse<ManageView>> =>

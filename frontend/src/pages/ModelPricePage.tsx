@@ -48,10 +48,17 @@
  *
  * ## 表格与交互
  *
+ * - **模型名单元格**：箭头 + 名称（ellipsis，title 全名，列宽收窄以免 USD 视图过长）
+ *   + 「官方价 1 折」醒目徽标（售价 ≈ 官方价 ×0.1，容差 0.005；免费模型不显示）
+ *   + 已下架标记。
+ * - **免费置顶**：默认排序下 `price_type==='free'` 恒排第一（任意排序均置顶）。
  * - **管理员**（`isAdmin()`）：5 列 —— 模型 | 计价类型 | 按量价 | 按次价 | 操作；
  *   每行「编辑价格」行内展开编辑区（计价方式 / 输入 / 输出 / 缓存 / 按次价 /
  *   倍率 + 设为免费 + 保存），保存调 `api.upsertModelPrice`（CNY 原值直传，
  *   含 `count_price`）成功后 `invalidateQueries(['pricing','public'])`。
+ *   每行另有「上架/下架」按钮（调 `upsertModelPrice` 传 `listed`）；下架行灰显 +
+ *   标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false` 的模型仍下发
+ *   且带 `listed` 字段（普通用户视角已被后端过滤）。
  * - **非管理员**：极简三列 —— 模型 | 按量价 | 按次价（缓存价直接可见，不再藏进
  *   详情）；点模型名展开详情看上下文 / 能力 / 计价类型。
  *
@@ -68,7 +75,7 @@ import type { PublicPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
-import { formatPriceNumber, PER_MILLION_SCALE } from '../lib/pricingUnits';
+import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
 import './ModelPricePage.css';
 
@@ -134,6 +141,97 @@ export function normalizeGroupRatio(raw: number | null | undefined): number {
 export function applyGroupRatio(base: number | null, ratio: number): number | null {
   if (base == null || !Number.isFinite(base)) return null;
   return base * ratio;
+}
+
+/** 「官方价 1 折」判定目标比率与容差：售价 / 官方价 ≈ 0.1（±0.005 → 1 折）。 */
+const OFFICIAL_DEAL_RATIO = 0.1;
+const OFFICIAL_DEAL_TOLERANCE = 0.005;
+
+/** 行是否已下架（`listed===false`；旧后端不下发该字段按上架处理）。 */
+export function isDelisted(row: PublicPricingModel): boolean {
+  return row.listed === false;
+}
+
+/**
+ * 行是否「未定价」：供应商新增模型自动生成的同名默认映射、尚未配价（仅管理员可见）。
+ * 优先认后端 `priced===false`；旧后端无该字段时回退判据 —— 无计价类型且三项价全空。
+ */
+export function isUnpriced(row: PublicPricingModel): boolean {
+  if (row.priced === false) return true;
+  if (row.priced === true) return false;
+  return (
+    row.price_type == null &&
+    row.input_price == null &&
+    row.output_price == null &&
+    row.count_price == null
+  );
+}
+
+/**
+ * 官方价「1 折」徽标数据：售价 ≈ 官方价 × 0.1 时返回 `{ ratio, label }`，
+ * 否则 null。免费模型恒不显示（免费不是折扣）。依次比对输入 / 输出 / 缓存价，
+ * 任一命中即返回对应折扣（如「1 折」）。
+ */
+export function officialDealOf(
+  row: PublicPricingModel,
+): { ratio: number; label: string } | null {
+  if (priceTypeOf(row.price_type) === 'free') return null;
+  const pairs: Array<[number | null | undefined, number | null | undefined]> = [
+    [row.input_price, row.official_input_price],
+    [row.output_price, row.official_output_price],
+    [row.cache_price, row.official_cache_price],
+  ];
+  for (const [our, official] of pairs) {
+    const ratio = discountRatio(our, official);
+    if (ratio == null) continue;
+    if (Math.abs(ratio - OFFICIAL_DEAL_RATIO) <= OFFICIAL_DEAL_TOLERANCE) {
+      return { ratio, label: formatDiscount(ratio) };
+    }
+  }
+  return null;
+}
+
+/**
+ * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
+ * - 官方价 1 折徽标（醒目，仅 token/count 且命中折扣时）；
+ * - 已下架标记（行灰显的辅助文字）。
+ */
+function renderModelCell(
+  row: PublicPricingModel,
+  isOpen: boolean,
+  onToggle: () => void,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): ReactNode {
+  const deal = officialDealOf(row);
+  const delisted = isDelisted(row);
+  const unpriced = isUnpriced(row);
+  return (
+    <div className="mpg-model-cell">
+      <button
+        type="button"
+        className="mpg-model-toggle"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+      >
+        {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        <span className="mpg-model" title={row.model_name}>
+          {row.model_name}
+        </span>
+      </button>
+      {deal && (
+        <span
+          className="mpg-official-badge"
+          title={t('售价约为官方价 ×{{ratio}}', {
+            ratio: formatPriceNumber(deal.ratio),
+          })}
+        >
+          {t('官方价 {{discount}}', { discount: deal.label })}
+        </span>
+      )}
+      {unpriced && <span className="mpg-unpriced-tag">{t('未定价')}</span>}
+      {!unpriced && delisted && <span className="mpg-delisted-tag">{t('已下架')}</span>}
+    </div>
+  );
 }
 
 /**
@@ -240,6 +338,13 @@ function renderVolumePriceCell(
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
   const pt = priceTypeOf(row.price_type);
+  if (isUnpriced(row)) {
+    return (
+      <span className="mpg-muted" title={t('该模型尚未配置价格')}>
+        —
+      </span>
+    );
+  }
   if (pt === 'free') return <span className="mpg-free">{t('免费')}</span>;
   if (pt === 'count') {
     return (
@@ -325,6 +430,13 @@ function renderCountPriceCell(
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
   const pt = priceTypeOf(row.price_type);
+  if (isUnpriced(row)) {
+    return (
+      <span className="mpg-muted" title={t('该模型尚未配置价格')}>
+        —
+      </span>
+    );
+  }
   if (pt === 'free') {
     return (
       <span className="mpg-muted" title={t('免费模型不产生费用')}>
@@ -365,8 +477,7 @@ function renderCountPriceCell(
   );
 }
 
-export default function ModelPricePage(): JSX.Element {
-  const { t } = useTranslation();
+export default function ModelPricePage(): JSX.Element {  const { t } = useTranslation();
   const addToast = useToast();
   // 管理员保留完整 5 列表格（编辑能力在管理端叠加）；非管理员走极简三列。
   const admin = isAdmin();
@@ -393,6 +504,8 @@ export default function ModelPricePage(): JSX.Element {
   const [editCountPrice, setEditCountPrice] = useState('');
   const [editRatio, setEditRatio] = useState('');
   const [savingModel, setSavingModel] = useState<string | null>(null);
+  // 上架/下架请求进行中的模型（按钮禁用 + 文案「处理中…」）
+  const [listingModel, setListingModel] = useState<string | null>(null);
   // P0：「设为免费」二次确认弹窗的目标行（非空 = 弹窗打开）。不可撤销操作不裸提交。
   const [confirmFreeModel, setConfirmFreeModel] = useState<string | null>(null);
 
@@ -402,7 +515,8 @@ export default function ModelPricePage(): JSX.Element {
     if (savingModel !== null) return;
     const pt = priceTypeOf(row.price_type);
     setEditingModel(row.model_name);
-    setEditType(pt);
+    // 未定价行（无 price_type / 无价）：默认按量编辑，管理员填价即可上架。
+    setEditType(isUnpriced(row) ? 'token' : pt);
     setEditInput(row.input_price != null ? String(row.input_price) : '');
     setEditOutput(row.output_price != null ? String(row.output_price) : '');
     setEditCache(row.cache_price != null ? String(row.cache_price) : '');
@@ -486,6 +600,8 @@ export default function ModelPricePage(): JSX.Element {
       price_type: editType,
       ...(countPrice === undefined ? {} : { count_price: countPrice }),
       ...(ratio === undefined ? {} : { model_ratio: ratio }),
+      // 未定价行（供应商新增、尚未配价）：保存即上架，显式传 listed:true。
+      ...(isUnpriced(row) ? { listed: true } : {}),
     });
   };
 
@@ -520,6 +636,7 @@ export default function ModelPricePage(): JSX.Element {
       count_price?: number | null;
       price_type?: string;
       model_ratio?: number;
+      listed?: boolean;
     },
   ): Promise<void> => {
     setSavingModel(model);
@@ -538,8 +655,34 @@ export default function ModelPricePage(): JSX.Element {
     }
   };
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['pricing', 'public'],
+  /**
+   * 上架 / 下架：调 `upsertModelPrice` 传 `listed`（后端整条 upsert，故需带齐现有价格
+   * 字段，避免把价格写空）。成功后 invalidate 公开定价重新拉取（管理端视角会重新带出该行）。
+   */
+  const toggleListing = async (row: PublicPricingModel): Promise<void> => {
+    if (listingModel !== null || savingModel !== null) return;
+    const nextListed = isDelisted(row);
+    setListingModel(row.model_name);
+    try {
+      await api.upsertModelPrice({
+        model: row.model_name,
+        input_price: row.input_price ?? 0,
+        output_price: row.output_price ?? 0,
+        cache_price: row.cache_price ?? null,
+        count_price: row.count_price ?? null,
+        price_type: row.price_type,
+        listed: nextListed,
+      });
+      await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+      addToast(nextListed ? t('已上架') : t('已下架'), 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : t('操作失败'), 'error');
+    } finally {
+      setListingModel(null);
+    }
+  };
+
+  const { data, isLoading, isError, error, refetch } = useQuery({    queryKey: ['pricing', 'public'],
     queryFn: () => api.getPublicPricing(),
   });
 
@@ -619,10 +762,14 @@ export default function ModelPricePage(): JSX.Element {
     [priceSortDisabled, sort],
   );
 
-  /** 排序（模型名 / 输入价 / 输出价；缺失价恒排最后）。 */
+  /** 排序（免费置顶 → 模型名 / 输入价 / 输出价；缺失价恒排最后）。 */
   const filtered = useMemo(() => {
     const dir = effectiveSort.dir === 'asc' ? 1 : -1;
     const sorted = [...visibleRows].sort((a, b) => {
+      // 免费模型恒置顶（默认及任意排序下都优先展示，符合「免费引流」诉求）。
+      const aFree = priceTypeOf(a.price_type) === 'free';
+      const bFree = priceTypeOf(b.price_type) === 'free';
+      if (aFree !== bFree) return aFree ? -1 : 1;
       if (effectiveSort.key === 'model') return a.model_name.localeCompare(b.model_name) * dir;
       // 数值列：缺失价（null / 非有限值）恒排最后，升降序都落尾
       const av = effectiveSort.key === 'input' ? a.input_price : a.output_price;
@@ -863,11 +1010,11 @@ export default function ModelPricePage(): JSX.Element {
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table">
               <colgroup>
-                <col />
+                <col style={{ width: '30%' }} />
                 <col style={{ width: 92 }} />
                 <col style={{ width: 250 }} />
                 <col style={{ width: 132 }} />
-                <col style={{ width: 112 }} />
+                <col style={{ width: 200 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -891,24 +1038,34 @@ export default function ModelPricePage(): JSX.Element {
               <tbody>
                 {filtered.map((row) => {
                   const isOpen = expanded === row.model_name;
+                  const unpriced = isUnpriced(row);
                   const pt = priceTypeOf(row.price_type);
-                  const typeTone = pt === 'free' ? 'success' : pt === 'count' ? 'warning' : 'info';
-                  const typeLabel = pt === 'token' ? t('按量') : pt === 'count' ? t('按次') : t('免费');
+                  const typeTone = unpriced
+                    ? 'neutral'
+                    : pt === 'free'
+                      ? 'success'
+                      : pt === 'count'
+                        ? 'warning'
+                        : 'info';
+                  const typeLabel = unpriced
+                    ? t('未定价')
+                    : pt === 'token'
+                      ? t('按量')
+                      : pt === 'count'
+                        ? t('按次')
+                        : t('免费');
                   return (
                     <Fragment key={row.model_name}>
-                      <tr className={isOpen ? 'mpg-row-open' : undefined}>
+                      <tr
+                        className={[
+                          isOpen ? 'mpg-row-open' : '',
+                          isDelisted(row) ? 'mpg-row-delisted' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
                         <td data-col={t('模型')}>
-                          <button
-                            type="button"
-                            className="mpg-model-toggle"
-                            onClick={() => toggleDetail(row.model_name)}
-                            aria-expanded={isOpen}
-                          >
-                            {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                            <span className="mpg-model" title={row.model_name}>
-                              {row.model_name}
-                            </span>
-                          </button>
+                          {renderModelCell(row, isOpen, () => toggleDetail(row.model_name), t)}
                         </td>
                         <td data-col={t('计价类型')}>
                           <Badge tone={typeTone}>{typeLabel}</Badge>
@@ -920,14 +1077,30 @@ export default function ModelPricePage(): JSX.Element {
                           {renderCountPriceCell(row, fx, currency, groupRatio, t)}
                         </td>
                         <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => startEdit(row)}
-                            disabled={savingModel !== null}
-                          >
-                            {t('编辑价格')}
-                          </Button>
+                          <div className="mpg-actions">
+                            <Button
+                              size="sm"
+                              variant={unpriced ? 'primary' : 'outline'}
+                              onClick={() => startEdit(row)}
+                              disabled={savingModel !== null || listingModel !== null}
+                            >
+                              {unpriced ? t('去配价') : t('编辑价格')}
+                            </Button>
+                            {!unpriced && (
+                              <Button
+                                size="sm"
+                                variant={isDelisted(row) ? 'primary' : 'outline'}
+                                onClick={() => void toggleListing(row)}
+                                disabled={savingModel !== null || listingModel !== null}
+                              >
+                                {listingModel === row.model_name
+                                  ? t('处理中...')
+                                  : isDelisted(row)
+                                    ? t('上架')
+                                    : t('下架')}
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       {isOpen && (
@@ -1100,7 +1273,7 @@ export default function ModelPricePage(): JSX.Element {
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table mpg-table-simple">
               <colgroup>
-                <col />
+                <col style={{ width: '38%' }} />
                 <col style={{ width: 250 }} />
                 <col style={{ width: 132 }} />
               </colgroup>
@@ -1126,19 +1299,16 @@ export default function ModelPricePage(): JSX.Element {
                   const isOpen = expanded === row.model_name;
                   return (
                     <Fragment key={row.model_name}>
-                      <tr className={isOpen ? 'mpg-row-open' : undefined}>
+                      <tr
+                        className={[
+                          isOpen ? 'mpg-row-open' : '',
+                          isDelisted(row) ? 'mpg-row-delisted' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
                         <td data-col={t('模型')}>
-                          <button
-                            type="button"
-                            className="mpg-model-toggle"
-                            onClick={() => toggleDetail(row.model_name)}
-                            aria-expanded={isOpen}
-                          >
-                            {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                            <span className="mpg-model" title={row.model_name}>
-                              {row.model_name}
-                            </span>
-                          </button>
+                          {renderModelCell(row, isOpen, () => toggleDetail(row.model_name), t)}
                         </td>
                         <td className="ta-right" data-col={volumeHeader}>
                           {renderVolumePriceCell(row, fx, unit, currency, groupRatio, groupName, t)}

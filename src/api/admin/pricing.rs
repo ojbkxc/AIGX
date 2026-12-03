@@ -36,6 +36,18 @@ pub struct PriceRequest {
     pub count_price: Option<f64>,
     #[serde(default = "default_price_type")]
     pub price_type: String,
+    /// 官方输入价：**CNY / 百万 token**（可选，仅展示，不参与扣费）。
+    #[serde(default)]
+    pub official_input_price: Option<f64>,
+    /// 官方输出价：**CNY / 百万 token**（可选，仅展示）。
+    #[serde(default)]
+    pub official_output_price: Option<f64>,
+    /// 官方缓存价：**CNY / 百万 token**（可选，仅展示）。
+    #[serde(default)]
+    pub official_cache_price: Option<f64>,
+    /// 上下架：`None` = 不动（保留旧条目现值，新建默认 true）；`Some(false)` = 下架。
+    #[serde(default)]
+    pub listed: Option<bool>,
 }
 
 fn default_price_type() -> String {
@@ -55,6 +67,11 @@ impl PriceRequest {
             cache_price: self.cache_price,
             count_price: self.count_price,
             price_type: self.price_type.clone(),
+            official_input_price: self.official_input_price,
+            official_output_price: self.official_output_price,
+            official_cache_price: self.official_cache_price,
+            // None = 不动：调用方（handle_add_pricing）会用旧条目值覆盖；新建默认 true。
+            listed: self.listed.unwrap_or(true),
             created_at: now,
             updated_at: now,
         }
@@ -96,6 +113,21 @@ impl PriceRequest {
                 return Err(format!("按次价超出上限（{MAX_MODEL_PRICE}）"));
             }
         }
+        // 官方价：仅展示字段，校验口径与其它单价一致（非负 / 有限 / 有上限）。
+        for (label, value) in [
+            ("官方输入价", self.official_input_price),
+            ("官方输出价", self.official_output_price),
+            ("官方缓存价", self.official_cache_price),
+        ] {
+            if let Some(v) = value {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(format!("{label}必须是非负有限数值"));
+                }
+                if v > MAX_MODEL_PRICE {
+                    return Err(format!("{label}超出上限（{MAX_MODEL_PRICE}）"));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -118,6 +150,10 @@ pub async fn handle_list_pricing(
                 "cache_price": p.cache_price,
                 "count_price": p.count_price,
                 "price_type": p.price_type,
+                "official_input_price": p.official_input_price,
+                "official_output_price": p.official_output_price,
+                "official_cache_price": p.official_cache_price,
+                "listed": p.listed,
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
             })
@@ -129,17 +165,18 @@ pub async fn handle_list_pricing(
 /// GET /api/pricing/public - 客户视角公开定价目录（登录可见）
 ///
 /// 口径（客户视角「模型价格」页，与数据面保持一致）：
-/// - **只列调用 API 能拉取到的模型**：数据源为
-///   [`collect_available_models`](crate::api::openai::collect_available_models)
-///   —— 遍历「启用渠道 + 启用账号」聚合出对外**映射名**（含懒发现 / 全局别名 /
-///   自定义模型，已去重、统一小写口径），绝不暴露上游供应商名；
-/// - **只列已定价的模型**：再经
-///   [`retain_priced_models`](crate::api::openai::retain_priced_models) 剔除
-///   未定价条目（数据面会以 `model_not_priced` 拒绝，清单里留着就是「能看不能调」）；
+/// - **数据源 = 聚合可用模型**：`collect_available_models` 遍历「启用渠道 + 启用账号」
+///   聚合出对外**映射名**（含懒发现 / 全局别名 / 自定义模型，已去重、小写口径），
+///   绝不暴露上游供应商名；
+/// - **普通用户**：只列「有定价条目 且 `listed != false`」的模型。无定价（新供应商
+///   自动同名映射，待配价）与显式下架（`listed=false`）一律不可见 —— 数据面会以
+///   `model_not_priced` 拒绝，清单里留着就是「能看不能调」；
+/// - **管理员**：列「全部聚合模型」，每行带 `priced`（是否有定价）与 `listed` 标记，
+///   以便在价格页区分「正常上架 / 已下架 / 未定价」并就地配价 / 上下架。无定价行
+///   价格字段为 `null`（`input_price` 等）。
 /// - 元信息覆盖 `visibility == hidden` 的仍排除（`shown` / 无判据保留）。
 ///
 /// 走登录态鉴权（非 admin），客户无需再单独调管理员专属的汇率接口。
-/// 管理端模型管理页读全量视图，**不受**本口径影响（仍能看到未定价/未启用/上游名）。
 pub async fn handle_public_pricing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -148,12 +185,14 @@ pub async fn handle_public_pricing(
     let user = verify_user(&state, &headers).await?;
     // 当前用户的计费类型：任一活跃订阅为 count 套餐即 count，否则 token。
     let user_billing_mode = user_billing_mode_of(&state, &user.id);
-    // 聚合（启用渠道/账号的映射对外名）→ 剔除未定价。async 部分留在 handler，
-    // 纯组装交给同步函数以保留可单测性。
-    let models = super::super::openai::retain_priced_models(
-        &state,
-        super::super::openai::collect_available_models(&state).await,
-    );
+    // 聚合（启用渠道/账号的映射对外名）。普通用户在此剔除未定价（与数据面同门禁）；
+    // 管理员保留全集（含未定价 / 下架），供价格页配置。
+    let available = super::super::openai::collect_available_models(&state).await;
+    let models = if user.is_admin() {
+        available
+    } else {
+        super::super::openai::retain_priced_models(&state, available)
+    };
     // 分组白名单收窄（与 `/v1/models`、数据面 `check_group_model_permission`
     // 同判据）：受限分组看不到自己调不通的模型。None / Some(空) = 不限。
     let models: Vec<_> = models
@@ -167,6 +206,8 @@ pub async fn handle_public_pricing(
         models,
         user_billing_mode,
         &user.group,
+        // 管理员：含未定价 / 下架行（带 priced/listed 标记）；普通用户：仅上架有价。
+        user.is_admin(),
     )))
 }
 
@@ -189,20 +230,26 @@ fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
 ///
 /// 输入 `models` 是
 /// [`collect_available_models`](crate::api::openai::collect_available_models)
-/// 聚合出的 `(映射对外名, 渠道归属)` 列表（已去重、小写口径），handler 侧再经
-/// `retain_priced_models` 预过滤。本函数负责纯组装：
-/// - 对每个模型按大小写不敏感口径查定价条目（[`PricingStore::get_price`]），
-///   查不到即跳过（无需输出价格，也不再暴露未定价模型——防御性双重门禁）；
+/// 聚合出的 `(映射对外名, 渠道归属)` 列表（已去重、小写口径）。本函数负责纯组装：
+/// - 对每个模型按大小写不敏感口径查定价条目（[`PricingStore::get_price`]）；
+/// - 三态过滤（`priced` + `listed` 组合表达）：
+///   - 有定价 & `listed=true` → 正常上架；
+///   - 有定价 & `listed=false` → 显式下架；
+///   - 无定价 → 未上架 / 待配价。
+///   普通用户（`include_unlisted=false`）只看「有定价且上架」；管理员看全集（每行
+///   带 `priced` / `listed` 标记，无定价行价格字段为 `null`）。
 /// - `capabilities` / `context_length` 从 [`ModelMetadataRegistry::get`] 带出；
 /// - **不再输出 `owned_by`**（不向上游供应商名暴露）；
 /// - 文件名去重（同名多来源只保留一条）后按 `model_name` 升序输出（排序稳定）。
 ///
 /// 返回三部分：
-/// - `models`：`{ model_name, input_price, output_price, cache_price, count_price,
-///   effective_count_price, price_type, capabilities, context_length }`。**价格单位 =
+/// - `models`：`{ model_name, priced, listed, input_price, output_price, cache_price,
+///   count_price, effective_count_price, official_input_price, official_output_price,
+///   official_cache_price, price_type, capabilities, context_length }`。**价格单位 =
 ///   CNY / 百万 token**（重标定后），与数据面计费同口径；`count` 型为 CNY/次；
 ///   `effective_count_price` = count 套餐视角实付按次价（有 `count_price` → 该值；
-///   无 → `null`，前端显示「按固定额度」）；
+///   无 → `null`，前端显示「按固定额度」）；`official_*` = 官方基准价（仅展示）；
+///   `priced=false` 的行价格字段全为 `null`；
 /// - `currencies`：受支持币种相对 **USD** 的汇率（USD=1.0，其余为 1 USD = 多少该货币；
 ///   直接汇率优先、反向汇率取倒数兜底；CNY 未配置时兜底为进程级展示汇率 7.3）。
 ///   价格本身是 CNY：前端换算 USD 视图 = `price / currencies.CNY`，CNY 视图 = `price`；
@@ -216,6 +263,7 @@ pub(crate) fn build_public_pricing(
     mut models: Vec<(String, Option<&'static str>)>,
     user_billing_mode: &str,
     user_group: &str,
+    include_unlisted: bool,
 ) -> Value {
     // 稳定排序：collect 的产出顺序依渠道遍历而定，不稳定；公开清单按名升序。
     models.sort_by(|a, b| a.0.cmp(&b.0));
@@ -235,26 +283,68 @@ pub(crate) fn build_public_pricing(
             if override_meta.and_then(|m| m.visibility.as_deref()) == Some(VISIBILITY_HIDDEN) {
                 return None;
             }
-            // 定价条目（大小写不敏感，与 get_price 同口径）。无条目 → 跳过：
-            // 客户视角不展示未定价模型，也无法输出价格字段。
-            let price = pricing.get_price(name)?;
+            // 定价条目（大小写不敏感，与 get_price 同口径）。
+            //
+            // 三态语义（用 priced + listed 组合表达）：
+            // - 有定价 & listed=true  → 正常上架；
+            // - 有定价 & listed=false → 显式下架（仅管理员可见）；
+            // - 无定价               → 未上架 / 待配价（仅管理员可见，价格字段为 null）。
+            //
+            // 普通用户（include_unlisted=false）：无定价或无上架的都不展示 ——
+            // 数据面会拒绝这类调用，清单里留着就是「能看不能调」。
+            let price = pricing.get_price(name);
+            let priced = price.is_some();
+            let listed = price.as_ref().map(|p| p.listed).unwrap_or(false);
+            if !include_unlisted && !(priced && listed) {
+                return None;
+            }
             let meta = metadata.get(name, *channel_owned_by);
-            Some(json!({
-                "model_name": name,
-                "input_price": price.input_price,
-                "output_price": price.output_price,
-                "cache_price": price.cache_price,
-                "count_price": price.count_price,
-                // count 套餐视角实付按次价：有则原值、无则 null（前端显示「按固定额度」）。
-                "effective_count_price": price.count_price,
-                "price_type": price.price_type,
-                "capabilities": if meta.capabilities.is_empty() {
-                    Value::Null
-                } else {
-                    json!(meta.capabilities)
-                },
-                "context_length": meta.context_length,
-            }))
+            // 无定价行（管理员视角）价格字段输出 null，其余字段（capabilities /
+            // context_length）照常带出，便于前端渲染「未定价」行。
+            Some(match price {
+                Some(p) => json!({
+                    "model_name": name,
+                    "priced": true,
+                    "listed": p.listed,
+                    "input_price": p.input_price,
+                    "output_price": p.output_price,
+                    "cache_price": p.cache_price,
+                    "count_price": p.count_price,
+                    // count 套餐视角实付按次价：有则原值、无则 null（前端显示「按固定额度」）。
+                    "effective_count_price": p.count_price,
+                    // 官方价：仅展示用（CNY/百万 token），缺失为 null（前端不显示折扣）。
+                    "official_input_price": p.official_input_price,
+                    "official_output_price": p.official_output_price,
+                    "official_cache_price": p.official_cache_price,
+                    "price_type": p.price_type,
+                    "capabilities": if meta.capabilities.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(meta.capabilities)
+                    },
+                    "context_length": meta.context_length,
+                }),
+                None => json!({
+                    "model_name": name,
+                    "priced": false,
+                    "listed": false,
+                    "input_price": Value::Null,
+                    "output_price": Value::Null,
+                    "cache_price": Value::Null,
+                    "count_price": Value::Null,
+                    "effective_count_price": Value::Null,
+                    "official_input_price": Value::Null,
+                    "official_output_price": Value::Null,
+                    "official_cache_price": Value::Null,
+                    "price_type": Value::Null,
+                    "capabilities": if meta.capabilities.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(meta.capabilities)
+                    },
+                    "context_length": meta.context_length,
+                }),
+            })
         })
         .collect();
 
@@ -331,6 +421,10 @@ pub async fn handle_add_pricing(
         if existing.created_at > 0 {
             mp.created_at = existing.created_at;
         }
+        // listed 三态：请求未带该键（None）→ 保留旧条目的上下架状态，不静默上架。
+        if body.listed.is_none() {
+            mp.listed = existing.listed;
+        }
     }
     match state.pricing_store.upsert_price(mp.clone()) {
         Ok(_) => Ok(Json(json!({
@@ -342,6 +436,10 @@ pub async fn handle_add_pricing(
                 "cache_price": mp.cache_price,
                 "count_price": mp.count_price,
                 "price_type": mp.price_type,
+                "official_input_price": mp.official_input_price,
+                "official_output_price": mp.official_output_price,
+                "official_cache_price": mp.official_cache_price,
+                "listed": mp.listed,
                 "created_at": mp.created_at,
                 "updated_at": mp.updated_at,
             })
@@ -699,6 +797,10 @@ mod tests {
             cache_price: None,
             count_price: None,
             price_type: "token".to_string(),
+            official_input_price: None,
+            official_output_price: None,
+            official_cache_price: None,
+            listed: None,
         }
     }
 
@@ -882,8 +984,9 @@ mod tests {
             ("pub-shown", None),
             ("pub-unpriced", None),
         ]);
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", false,
+        );
         let out = payload["data"]["models"].as_array().unwrap();
         let names: Vec<&str> = out
             .iter()
@@ -929,8 +1032,9 @@ mod tests {
 
         // collect 只返回启用渠道的模型（disabled-model 不在其中）
         let models = aggregated(&[("enabled-model", Some("openai"))]);
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", false,
+        );
         let names: Vec<&str> = payload["data"]["models"]
             .as_array()
             .unwrap()
@@ -963,8 +1067,9 @@ mod tests {
             ("dup-model", Some("openai")),
             ("dup-model", Some("anthropic")),
         ]);
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", false,
+        );
         let out = payload["data"]["models"].as_array().unwrap();
         let count = out
             .iter()
@@ -994,8 +1099,9 @@ mod tests {
 
         // 输入乱序：验证输出按 model_name 升序稳定排序
         let models = aggregated(&[("z-model", None), ("a-model", None)]);
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, models, "token", "default");
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", false,
+        );
         assert_eq!(payload["success"], json!(true));
 
         let out = payload["data"]["models"].as_array().unwrap();
@@ -1063,8 +1169,9 @@ mod tests {
             .unwrap();
 
         let models = aggregated(&[("dual-model", None), ("token-only", None)]);
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, models, "count", "default");
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "count", "default", false,
+        );
         assert_eq!(payload["data"]["user_billing_mode"], json!("count"));
 
         let out = payload["data"]["models"].as_array().unwrap();
@@ -1098,6 +1205,7 @@ mod tests {
             Vec::new(),
             "token",
             "default",
+            false,
         );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         assert_eq!(currencies.get("USD"), Some(&json!(1.0)));
@@ -1126,6 +1234,7 @@ mod tests {
             Vec::new(),
             "token",
             "default",
+            false,
         );
         let currencies = payload["data"]["currencies"].as_object().unwrap();
         let cny = currencies["CNY"].as_f64().unwrap();
@@ -1146,8 +1255,15 @@ mod tests {
         pricing.update_ratios(ratios).unwrap();
 
         // 当前用户属于 vip → 只拿到 vip 的倍率，不下发整张表
-        let payload =
-            build_public_pricing(&pricing, &metadata, &exchange, Vec::new(), "token", "vip");
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            Vec::new(),
+            "token",
+            "vip",
+            false,
+        );
         assert_eq!(payload["data"]["user_group"], json!("vip"));
         assert_eq!(payload["data"]["user_group_ratio"], json!(0.5));
         assert!(
@@ -1163,8 +1279,159 @@ mod tests {
             Vec::new(),
             "token",
             "ghost-group",
+            false,
         );
         assert_eq!(payload["data"]["user_group"], json!("ghost-group"));
         assert_eq!(payload["data"]["user_group_ratio"], json!(1.0));
+    }
+
+    /// listed 过滤：普通用户（include_unlisted=false）看不到下架模型；
+    /// 管理员（true）仍能看到（带 listed:false，便于重新上架）。每模型始终带 listed。
+    #[test]
+    fn public_pricing_filters_unlisted_for_non_admin_only() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        pricing
+            .upsert_price(ModelPrice::new("listed-model", 1.0, 2.0))
+            .unwrap();
+        let mut unlisted = ModelPrice::new("unlisted-model", 1.0, 2.0);
+        unlisted.listed = false;
+        pricing.upsert_price(unlisted).unwrap();
+
+        let models = aggregated(&[("listed-model", None), ("unlisted-model", None)]);
+
+        // 普通用户：下架模型剔除
+        let user_view = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            models.clone(),
+            "token",
+            "default",
+            false,
+        );
+        let user_names: Vec<&str> = user_view["data"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["model_name"].as_str().unwrap())
+            .collect();
+        assert!(user_names.contains(&"listed-model"), "{user_names:?}");
+        assert!(
+            !user_names.contains(&"unlisted-model"),
+            "普通用户不得看到下架模型: {user_names:?}"
+        );
+
+        // 管理员：下架模型保留，且带 listed=false
+        let admin_view = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", true,
+        );
+        let admin_out = admin_view["data"]["models"].as_array().unwrap();
+        let unlisted_item = admin_out
+            .iter()
+            .find(|m| m["model_name"] == json!("unlisted-model"))
+            .expect("管理员应能看到下架模型");
+        assert_eq!(unlisted_item["listed"], json!(false));
+        assert_eq!(unlisted_item["priced"], json!(true));
+        // 每模型始终带 listed 字段（上架模型为 true）
+        let listed_item = admin_out
+            .iter()
+            .find(|m| m["model_name"] == json!("listed-model"))
+            .unwrap();
+        assert_eq!(listed_item["listed"], json!(true));
+        assert_eq!(listed_item["priced"], json!(true));
+    }
+
+    /// 未定价模型（新供应商自动同名映射）：普通用户不可见；管理员可见并标
+    /// `priced=false`，价格字段为 null，供前端渲染「未定价」行 + 去配价入口。
+    #[test]
+    fn public_pricing_unpriced_visible_to_admin_only() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        // 只有 priced-model 有定价；new-model 无定价（待配价）。
+        pricing
+            .upsert_price(ModelPrice::new("priced-model", 1.0, 2.0))
+            .unwrap();
+        let models = aggregated(&[("priced-model", None), ("new-model", None)]);
+
+        // 普通用户：未定价不可见
+        let user_view = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            models.clone(),
+            "token",
+            "default",
+            false,
+        );
+        let user_names: Vec<&str> = user_view["data"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["model_name"].as_str().unwrap())
+            .collect();
+        assert!(user_names.contains(&"priced-model"), "{user_names:?}");
+        assert!(
+            !user_names.contains(&"new-model"),
+            "普通用户不得看到未定价模型: {user_names:?}"
+        );
+
+        // 管理员：未定价模型保留，priced=false / listed=false，价格字段为 null
+        let admin_view = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", true,
+        );
+        let admin_out = admin_view["data"]["models"].as_array().unwrap();
+        let new_item = admin_out
+            .iter()
+            .find(|m| m["model_name"] == json!("new-model"))
+            .expect("管理员应能看到未定价模型");
+        assert_eq!(new_item["priced"], json!(false));
+        assert_eq!(new_item["listed"], json!(false));
+        assert_eq!(new_item["input_price"], Value::Null);
+        assert_eq!(new_item["output_price"], Value::Null);
+        assert_eq!(new_item["official_input_price"], Value::Null);
+    }
+
+    /// 公开定价每模型下发 official_* 三字段（未配为 null），供前端展示折扣。
+    #[test]
+    fn public_pricing_exposes_official_prices() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        let mut with_official = ModelPrice::new("off-model", 0.5, 0.8);
+        with_official.official_input_price = Some(2.0);
+        with_official.official_output_price = Some(4.0);
+        with_official.official_cache_price = Some(0.2);
+        pricing.upsert_price(with_official).unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("no-off-model", 0.5, 0.8))
+            .unwrap();
+
+        let models = aggregated(&[("off-model", None), ("no-off-model", None)]);
+        let payload = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", false,
+        );
+        let out = payload["data"]["models"].as_array().unwrap();
+
+        let off = out
+            .iter()
+            .find(|m| m["model_name"] == json!("off-model"))
+            .unwrap();
+        assert_eq!(off["official_input_price"], json!(2.0));
+        assert_eq!(off["official_output_price"], json!(4.0));
+        assert_eq!(off["official_cache_price"], json!(0.2));
+
+        let none = out
+            .iter()
+            .find(|m| m["model_name"] == json!("no-off-model"))
+            .unwrap();
+        assert_eq!(none["official_input_price"], Value::Null);
+        assert_eq!(none["official_output_price"], Value::Null);
+        assert_eq!(none["official_cache_price"], Value::Null);
     }
 }

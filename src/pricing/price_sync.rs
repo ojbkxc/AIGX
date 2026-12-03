@@ -141,6 +141,12 @@ impl RemoteModelPrice {
                 .clone()
                 .or_else(|| local.map(|l| l.price_type.clone()))
                 .unwrap_or_else(default_price_type),
+            // 官方价与上下架是管理员本地维护的展示/运营字段，远程价格同步不覆盖：
+            // 本地有则保留，新模型用 None / 默认上架兜底。
+            official_input_price: local.and_then(|l| l.official_input_price),
+            official_output_price: local.and_then(|l| l.official_output_price),
+            official_cache_price: local.and_then(|l| l.official_cache_price),
+            listed: local.map(|l| l.listed).unwrap_or(true),
             created_at: local.map(|l| l.created_at).unwrap_or(0),
             updated_at: 0,
         }

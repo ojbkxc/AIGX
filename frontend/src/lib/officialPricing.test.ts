@@ -31,19 +31,21 @@ describe('内置种子', () => {
     localStorage.clear();
   });
 
-  it('deepseek-v4.1-flash 的官方输入价是 3.0（用户口径：官方 ¥3.00，我们 1 折）', () => {
+  it('deepseek-v4.1-flash 的官方价 = DeepSeek 官网空闲档 1.0/4.0/0.02', () => {
     const entry = getOfficialPrice('deepseek-v4.1-flash');
-    expect(entry?.input).toBe(3.0);
+    expect(entry?.input).toBe(1.0);
+    expect(entry?.output).toBe(4.0);
+    expect(entry?.cache).toBe(0.02);
   });
 
   it('大小写变体命中同一条种子', () => {
-    expect(getOfficialPrice('DeepSeek-V4.1-Flash')?.input).toBe(3.0);
+    expect(getOfficialPrice('DeepSeek-V4.1-Flash')?.input).toBe(1.0);
   });
 
-  it('种子不臆造未给的维度：输出与缓存读是 null', () => {
+  it('种子登记了官网全三维价（输入/输出/缓存都有值）', () => {
     const entry = getOfficialPrice('deepseek-v4.1-flash');
-    expect(entry?.output).toBeNull();
-    expect(entry?.cache).toBeNull();
+    expect(entry?.output).toBe(4.0);
+    expect(entry?.cache).toBe(0.02);
   });
 
   it('未登记的模型返回 null（界面显示「未登记」，不显示成 0 元）', () => {
@@ -89,7 +91,7 @@ describe('本机覆盖表', () => {
 
   it('存盘坏 JSON 时回落种子，不抛', () => {
     localStorage.setItem(OFFICIAL_PRICE_STORAGE_KEY, '{not json');
-    expect(getOfficialPrice('deepseek-v4.1-flash')?.input).toBe(3.0);
+    expect(getOfficialPrice('deepseek-v4.1-flash')?.input).toBe(1.0);
     expect(getLocalOverrides()).toEqual({});
   });
 

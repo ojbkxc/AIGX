@@ -110,6 +110,22 @@ pub struct ModelPrice {
     /// 计价类型：token（按量）或 count（按次）
     #[serde(default = "default_price_type")]
     pub price_type: String,
+    /// 官方输入价：**CNY / 百万 token**（可选）。仅用于客户视角「官方价 vs 本站价」
+    /// 对比展示（如折扣徽标）；**不参与任何扣费**。`None` = 未配置官方价。
+    #[serde(default)]
+    pub official_input_price: Option<f64>,
+    /// 官方输出价：**CNY / 百万 token**（可选，同上仅展示）。
+    #[serde(default)]
+    pub official_output_price: Option<f64>,
+    /// 官方缓存价：**CNY / 百万 token**（可选，同上仅展示）。
+    #[serde(default)]
+    pub official_cache_price: Option<f64>,
+    /// 是否上架：`false` = 下架（不对外展示、不可用）。默认 `true`，旧数据全视为上架。
+    ///
+    /// 向后兼容：反序列化缺该键 → `true`。**不影响 token/count 计费逻辑**，
+    /// 仅在公开定价出口做「下架不展示」过滤。
+    #[serde(default = "default_true")]
+    pub listed: bool,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -118,6 +134,11 @@ pub struct ModelPrice {
 
 fn default_price_type() -> String {
     "token".to_string()
+}
+
+/// `listed` 缺省值：旧数据（无该字段）一律视为上架。
+fn default_true() -> bool {
+    true
 }
 
 impl ModelPrice {
@@ -130,6 +151,10 @@ impl ModelPrice {
             cache_price: None,
             count_price: None,
             price_type: "token".to_string(),
+            official_input_price: None,
+            official_output_price: None,
+            official_cache_price: None,
+            listed: true,
             created_at: now,
             updated_at: now,
         }
@@ -1062,6 +1087,26 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.count_price.is_none());
+    }
+
+    /// 官方价与 listed 的向后兼容：旧 JSON（无这些键）反序列化 → None / true。
+    #[test]
+    fn official_and_listed_defaults_backward_compatible() {
+        // new 的默认值
+        let p = ModelPrice::new("x", 1.0, 2.0);
+        assert!(p.official_input_price.is_none());
+        assert!(p.official_output_price.is_none());
+        assert!(p.official_cache_price.is_none());
+        assert!(p.listed, "新建默认上架");
+        // 旧 JSON 反序列化：缺键 → None / listed=true（旧数据全视为上架）
+        let legacy: ModelPrice = serde_json::from_str(
+            r#"{"model_name":"x","input_price":1.0,"output_price":2.0,"price_type":"token"}"#,
+        )
+        .unwrap();
+        assert!(legacy.official_input_price.is_none());
+        assert!(legacy.official_output_price.is_none());
+        assert!(legacy.official_cache_price.is_none());
+        assert!(legacy.listed, "缺 listed 键 → 默认上架（向后兼容）");
     }
 
     #[test]

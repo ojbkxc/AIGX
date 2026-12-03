@@ -1,5 +1,5 @@
 /**
- * 官方参考价 —— 用户侧价格页的「官方 ¥3.00 · 我们 1 折」对照数据源。
+ * 官方参考价 —— 用户侧价格页的「官方 ¥1.00 · 我们 1 折」对照数据源。
  *
  * **后端没有这个字段。** 证据（排查记录，勿重探）：
  * - `src/pricing/mod.rs::ModelPrice` 只有 `input_price` / `output_price` /
@@ -15,8 +15,8 @@
  * 填了才显示折扣，没填显示「未登记」，绝不凭空造数。
  *
  * 已知的一批（线上实测基准，与后端每 1K 值换算后一致）：
- * - `deepseek-v4.1-flash` / `DeepSeek-V4.1-Flash`：官方输入 ¥3.00 / 百万，我们 ¥0.30 / 百万 → 1 折。
- * 输出与缓存读官方价未给，留空（不臆造）。
+ * - `deepseek-v4.1-flash` / `DeepSeek-V4.1-Flash`：官方输入 ¥1.00 / 百万（DeepSeek 官网
+ *   空闲档，2026-12-03 核实），我们 ¥0.10 / 百万 → 1 折。输出与缓存同源官网（4.0/0.02）。
  */
 
 /** 一份官方参考价（单位：元 / 百万 Token）。`null` = 该项未登记，不参与折扣。 */
@@ -28,7 +28,7 @@ export interface OfficialPrice {
 
 /** 内置默认表：只登记**有实测依据**的条目，其余留空等管理员补。 */
 export const OFFICIAL_PRICE_SEED: Record<string, OfficialPrice> = {
-  'deepseek-v4.1-flash': { input: 3.0, output: null, cache: null },
+  'deepseek-v4.1-flash': { input: 1.0, output: 4.0, cache: 0.02 },
 };
 
 /** localStorage 键：管理员在本机维护的官方参考价覆盖表。 */

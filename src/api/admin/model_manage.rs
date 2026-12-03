@@ -402,6 +402,18 @@ pub struct PriceBody {
     /// 模型倍率；`None` = 不动（与价格共用一条接口时避免误清倍率）。
     #[serde(default)]
     pub model_ratio: Option<f64>,
+    /// 官方输入价：**CNY / 百万 token**（可选，仅展示，不参与扣费）。
+    #[serde(default)]
+    pub official_input_price: Option<f64>,
+    /// 官方输出价：**CNY / 百万 token**（可选，仅展示）。
+    #[serde(default)]
+    pub official_output_price: Option<f64>,
+    /// 官方缓存价：**CNY / 百万 token**（可选，仅展示）。
+    #[serde(default)]
+    pub official_cache_price: Option<f64>,
+    /// 上下架：`None` = 不动（保留旧条目现值，新建默认 true）；`Some(false)` = 下架。
+    #[serde(default)]
+    pub listed: Option<bool>,
 }
 
 fn default_price_type() -> String {
@@ -496,6 +508,27 @@ pub async fn handle_upsert_model_price(
             ));
         }
     }
+    // 官方价：仅展示字段，校验口径与其它单价一致（非负 / 有限 / 有上限）。
+    for (label, value) in [
+        ("官方输入价", body.official_input_price),
+        ("官方输出价", body.official_output_price),
+        ("官方缓存价", body.official_cache_price),
+    ] {
+        if let Some(v) = value {
+            if !v.is_finite() || v < 0.0 {
+                return Err(error_response(
+                    &format!("{label}必须是非负有限数值"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if v > MAX_MODEL_PRICE {
+                return Err(error_response(
+                    &format!("{label}超出上限（{MAX_MODEL_PRICE}）"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        }
+    }
     // 归一不参与计费的字段，避免界面残留误导（扣费口径不变）：
     // - free：一律免费，input/output 归零；
     // - count：按次计价只读 input_price，output/cache 不参与 → 归零/清空。
@@ -507,12 +540,17 @@ pub async fn handle_upsert_model_price(
     );
     let now = chrono::Utc::now().timestamp();
     // 沿用旧条目创建时间（upsert_price 仅在 created_at == 0 时补 now）。
-    let created_at = state
-        .pricing_store
-        .get_price(model)
+    let existing = state.pricing_store.get_price(model);
+    let created_at = existing
+        .as_ref()
         .map(|p| p.created_at)
         .filter(|t| *t > 0)
         .unwrap_or(now);
+    // listed 三态：请求未带该键（None）→ 保留旧条目上下架状态；新建默认上架。
+    let listed = body
+        .listed
+        .or_else(|| existing.as_ref().map(|p| p.listed))
+        .unwrap_or(true);
     let price = ModelPrice {
         model_name: model.to_string(),
         input_price,
@@ -520,6 +558,10 @@ pub async fn handle_upsert_model_price(
         cache_price,
         count_price: body.count_price,
         price_type: body.price_type.clone(),
+        official_input_price: body.official_input_price,
+        official_output_price: body.official_output_price,
+        official_cache_price: body.official_cache_price,
+        listed,
         created_at,
         updated_at: now,
     };
