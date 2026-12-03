@@ -787,7 +787,8 @@
 
 @media (max-width: 640px) {
   .dreamland-grid {
-    grid-template-columns: 1fr;
+    /* minmax(0,1fr)：单列也不许被超长角色名的最小内容宽撑破视口 */
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
