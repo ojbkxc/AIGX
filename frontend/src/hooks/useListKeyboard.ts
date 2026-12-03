@@ -75,7 +75,8 @@ export function useListKeyboard(
       if (e.key === 'Enter' && activeIndex >= 0) {
         // P2-29：焦点在行内按钮/链接上时，Enter 属于该控件本身 ——
         // 不能被列表快捷键劫持成「打开编辑」（鼠标悬停高亮后再用键盘会踩中）。
-        const target = e.target as HTMLElement | null;
+        // 注意 e.target 可能是 Document（无 getAttribute），先做 Element 判定。
+        const target = e.target instanceof Element ? e.target : null;
         if (
           target
           && (target.tagName === 'BUTTON'
