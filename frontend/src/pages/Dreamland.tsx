@@ -37,8 +37,10 @@ import {
   filterCharacters,
   filterFavorites,
   fromCharacterCard,
+  hasSeededSamples,
   loadCharacters,
   loadCharactersFromServer,
+  markSamplesSeeded,
   normalizeCharacter,
   pickGreeting,
   pushCharacterToServer,
@@ -105,20 +107,42 @@ export default function Dreamland(): JSX.Element {
     const stored = loadCharacters();
     if (stored.length) {
       setCharacters(stored);
-    } else {
+    } else if (!hasSeededSamples()) {
       const now = Date.now();
       const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
       setCharacters(seeded);
       saveCharacters(seeded);
+    } else {
+      // 示例已进过体系且本机为空 = 用户主动清空过：不自动复活
+      setCharacters([]);
     }
-    // 服务端权威对齐：端点可用则覆盖缓存；不可用（404/失败）保留本机缓存，不炸页
+    // 服务端权威对齐：端点可用则覆盖缓存；不可用（404/失败）保留本机缓存，不炸页。
+    // 例外：服务端为空列表时不能直接覆盖——后端没有种子数据，首次进入的用户
+    // 会被空列表把内置示例卡抹成空白页（真实线上缺陷）。此时分两支：
+    //   · 未播种过 → 把内置示例推上服务端（多端一致，下次挂载不再空）；
+    //   · 已播种过 → 用户删光了，尊重空列表。
     let cancelled = false;
     void loadCharactersFromServer(api).then(({ available, items, defaultId: serverDefaultId }) => {
       if (cancelled) return;
       setServerChecked(true);
       if (!available) return;
-      setCharacters(items);
-      if (serverDefaultId) setDefaultId(serverDefaultId);
+      if (items.length > 0) {
+        markSamplesSeeded(); // 服务端有卡 = 示例（或用户自己的卡）已进过体系
+        setCharacters(items);
+        if (serverDefaultId) setDefaultId(serverDefaultId);
+        return;
+      }
+      if (hasSeededSamples()) {
+        setCharacters([]);
+        saveCharacters([]);
+        return;
+      }
+      const now = Date.now();
+      const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
+      setCharacters(seeded);
+      saveCharacters(seeded);
+      markSamplesSeeded();
+      for (const c of seeded) void pushCharacterToServer(api, c);
     });
     return () => { cancelled = true; };
   }, []);
@@ -585,7 +609,15 @@ export default function Dreamland(): JSX.Element {
       danger: true,
       onConfirm: () => {
         const now = Date.now();
-        persist(SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now })));
+        const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
+        // 服务端是权威：恢复也必须落服务端，否则下次挂载又被打回原样（半死形态）。
+        // 旧卡不在示例集内的从服务端删掉，示例全部 upsert。
+        for (const old of characters) {
+          if (!seeded.some((s) => s.id === old.id)) void deleteCharacterOnServer(api, old.id);
+        }
+        for (const c of seeded) void pushCharacterToServer(api, c);
+        persist(seeded);
+        markSamplesSeeded();
         setConfirmState(null);
         addToast(t('已恢复示例角色'));
       },

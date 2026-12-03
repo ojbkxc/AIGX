@@ -144,6 +144,8 @@ export const BIZ = {
   /** 心动梦境：用户人设列表 / 当前选中人设 */
   DREAMLAND_PERSONAS: 'aigx_dreamland_personas',
   DREAMLAND_ACTIVE_PERSONA: 'aigx_dreamland_active_persona',
+  /** 心动梦境：内置示例已进过体系（用户清空后不再自动复活） */
+  DREAMLAND_SAMPLES_SEEDED: 'aigx_dreamland_samples_seeded',
 } as const;
 
 /** sessionStorage 键（同标签页生命周期，不跨会话留存） */

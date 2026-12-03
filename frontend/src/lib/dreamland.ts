@@ -19,6 +19,9 @@ import { composePersonaBlock, type Persona } from './personas';
 /** 卡片存储键。与 `aigx_prompts` 同风格：本机 localStorage，不做账号级同步。 */
 export const DREAMLAND_KEY = 'aigx_dreamland_characters';
 
+/** 内置示例「已进过体系」标记键（见 hasSeededSamples）。 */
+const DREAMLAND_SAMPLES_SEEDED_KEY = 'aigx_dreamland_samples_seeded';
+
 /**
  * 心动梦境 → Chat 的「待生效角色提示」交接键。
  *
@@ -418,6 +421,28 @@ export function loadCharacters(): DreamCharacter[] {
     return parsed.filter(isCharacter).map(normalizeCharacter);
   } catch {
     return [];
+  }
+}
+
+/**
+ * 内置示例是否已进过用户体系（本地缓存或服务端出现过任一非空列表）。
+ * 用于区分「首次进入需要播种示例」与「用户主动清空」：
+ * 后者服务端/本机均为空，不自动复活，否则删光了刷新又长回来。
+ */
+export function hasSeededSamples(): boolean {
+  try {
+    return localStorage.getItem(DREAMLAND_SAMPLES_SEEDED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** 标记内置示例已进过体系（见 hasSeededSamples 的说明）。 */
+export function markSamplesSeeded(): void {
+  try {
+    localStorage.setItem(DREAMLAND_SAMPLES_SEEDED_KEY, '1');
+  } catch {
+    /* 写不进去就算了（隐私模式）：最多是下次再播一次，不炸页 */
   }
 }
 
