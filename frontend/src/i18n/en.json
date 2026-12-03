@@ -7531,5 +7531,8 @@
   "解绑第三方账号？": "Unlink this third-party account?",
   "解绑后你将无法使用 {{provider}} 登录本账号。确定继续吗？": "After unlinking, you will no longer be able to sign in to this account with {{provider}}. Continue?",
   "停用两步验证？": "Disable two-factor authentication?",
-  "停用后登录将不再要求二次验证码，账号安全性会降低。确定继续吗？": "After disabling, sign-in will no longer require a verification code and your account security will be reduced. Continue?"
+  "停用后登录将不再要求二次验证码，账号安全性会降低。确定继续吗？": "After disabling, sign-in will no longer require a verification code and your account security will be reduced. Continue?",
+  "登录方式": "Sign-in method",
+  "自动链已中断：第 {{done}}/{{total}} 步未成功，后续步骤已跳过": "Auto chain stopped at step {{done}}/{{total}}; remaining steps were skipped.",
+  "拖动调整顺序（或聚焦后按上下方向键）": "Drag to reorder (or focus and press Up/Down)"
 }
