@@ -31,6 +31,7 @@ import { Button, Switch, Tabs } from './ui';
 import { parsePerMillionInput, toPerMillion } from '../lib/pricingUnits';
 import type { AliasEntry, ManagedModel, ManagedModelPrice, ManageView } from '../types';
 import type { ModelTestTarget } from './ModelTestDialog';
+import ConfirmDialog from './ConfirmDialog';
 
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing';
 
@@ -96,6 +97,8 @@ function MappingTab({
   const [customLevel, setCustomLevel] = useState('');
   const [saving, setSaving] = useState(false);
   const [pendingAlias, setPendingAlias] = useState<string | null>(null);
+  /** P2-20：删除映射需二次确认（与列表页删除同口径） */
+  const [confirmAlias, setConfirmAlias] = useState<string | null>(null);
 
   const candidates = reasoningCandidates(model);
   const defaultOn = model.default_enabled ?? model.enabled;
@@ -186,7 +189,7 @@ function MappingTab({
             <span className="mmd-arrow">→</span>
             <code className="mmd-bind-target">{entry.target}</code>
             {entry.reasoning_effort ? <span className="mmd-level-chip">{entry.reasoning_effort}</span> : null}
-            <button type="button" className="mmd-icon-btn danger" title={t('删除映射')} onClick={() => void removeAlias(entry.alias)}>
+            <button type="button" className="mmd-icon-btn danger" title={t('删除映射')} onClick={() => setConfirmAlias(entry.alias)}>
               <Trash2 size={12} />
             </button>
           </div>
@@ -247,6 +250,22 @@ function MappingTab({
           </div>
         </div>
       </section>
+
+      {/* P2-20：删除映射二次确认 */}
+      <ConfirmDialog
+        state={confirmAlias ? {
+          title: t('删除映射'),
+          message: `${t('确定删除对外映射')}「${confirmAlias}」？`,
+          confirmText: t('删除'),
+          danger: true,
+          onConfirm: () => {
+            const alias = confirmAlias;
+            setConfirmAlias(null);
+            if (alias) void removeAlias(alias);
+          },
+        } : null}
+        onClose={() => setConfirmAlias(null)}
+      />
     </div>
   );
 }
@@ -407,6 +426,9 @@ function PricingTab({
   const [priceType, setPriceType] = useState('token');
   const [ratio, setRatio] = useState('');
   const [saving, setSaving] = useState(false);
+  /** P2-20：删除定价/移除自定义登记需二次确认 */
+  const [confirmDeletePrice, setConfirmDeletePrice] = useState(false);
+  const [confirmRemoveCustom, setConfirmRemoveCustom] = useState(false);
 
   useEffect(() => {
     const p = model.price as PricedModel | null;
@@ -533,7 +555,7 @@ function PricingTab({
           ) : null}
           <div className="mmd-form-foot">
             {model.price ? (
-              <Button variant="outline" size="sm" disabled={saving} onClick={() => void removePrice()}>
+              <Button variant="outline" size="sm" disabled={saving} onClick={() => setConfirmDeletePrice(true)}>
                 {t('删除定价')}
               </Button>
             ) : <span />}
@@ -562,10 +584,32 @@ function PricingTab({
               <div className="mmd-danger-title">{t('移除此模型登记')}</div>
               <div className="mmd-hint">{t('移除后不再出现在接口列表，请求也会被拒绝')}</div>
             </div>
-            <Button variant="danger" size="sm" onClick={onRemoved}>{t('移除')}</Button>
+            <Button variant="danger" size="sm" onClick={() => setConfirmRemoveCustom(true)}>{t('移除')}</Button>
           </div>
         </section>
       ) : null}
+
+      {/* P2-20：删除定价 / 移除自定义登记二次确认 */}
+      <ConfirmDialog
+        state={confirmDeletePrice ? {
+          title: t('删除定价'),
+          message: `${t('确定删除')}「${model.id}」${t('的自定义定价？删除后按默认计价。')}`,
+          confirmText: t('删除'),
+          danger: true,
+          onConfirm: () => { setConfirmDeletePrice(false); void removePrice(); },
+        } : null}
+        onClose={() => setConfirmDeletePrice(false)}
+      />
+      <ConfirmDialog
+        state={confirmRemoveCustom ? {
+          title: t('移除此模型登记'),
+          message: t('移除后不再出现在接口列表，请求也会被拒绝。确定移除？'),
+          confirmText: t('移除'),
+          danger: true,
+          onConfirm: () => { setConfirmRemoveCustom(false); onRemoved(); },
+        } : null}
+        onClose={() => setConfirmRemoveCustom(false)}
+      />
     </div>
   );
 }
@@ -668,11 +712,17 @@ export default function ModelDrawer({
         </header>
 
         <div className="mmd-body">
-          {tab === 'mapping' ? <MappingTab model={model} onChanged={onChanged} /> : null}
-          {tab === 'caps' ? <CapabilitiesTab model={model} onChanged={onChanged} /> : null}
-          {tab === 'pricing' ? (
+          {/* P2-20：三个 Tab 保持挂载（仅隐藏）—— 切 Tab 不再丢弃未保存的
+              计价/别名草稿；各 Tab 均无挂载时请求，多挂两个不产生额外流量。 */}
+          <div style={{ display: tab === 'mapping' ? undefined : 'none' }}>
+            <MappingTab model={model} onChanged={onChanged} />
+          </div>
+          <div style={{ display: tab === 'caps' ? undefined : 'none' }}>
+            <CapabilitiesTab model={model} onChanged={onChanged} />
+          </div>
+          <div style={{ display: tab === 'pricing' ? undefined : 'none' }}>
             <PricingTab model={model} onChanged={onChanged} onRemoved={() => onRemoveCustom(model)} />
-          ) : null}
+          </div>
         </div>
 
         <footer className="mmd-foot">
