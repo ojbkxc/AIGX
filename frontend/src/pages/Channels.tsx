@@ -2435,7 +2435,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     <ModelMappingEditor
                       value={form.model_mapping}
                       onChange={(mapping) => setForm((f) => ({ ...f, model_mapping: mapping }))}
-                      onValidityChange={setMappingInvalid}
+                      onValidityChange={(valid) => setMappingInvalid(!valid)}
                       sourceModelOptions={mappingModelOptions}
                       targetModelOptions={mappingModelOptions}
                       disabled={saving}
