@@ -707,6 +707,26 @@ impl ModelMetadataRegistry {
     pub fn all_overrides(&self) -> HashMap<String, ModelMetadata> {
         self.overrides.read().clone()
     }
+
+    /// 可见性判据：该模型是否被管理员/上游标记为 `hidden`。
+    ///
+    /// 单一判据点：`/api/pricing/public`、`/v1/models`、`/api/models/available`
+    /// 与非管理员 `/api/models/manage` 共用它，避免「只在价格页生效、客户端
+    /// 仍能看到」的口径分裂（2026-12 客户视角审计）。
+    ///
+    /// 查找口径与 [`Self::get`] / `PricingStore::get_price` 一致：精确键优先，
+    /// 未命中做一次大小写不敏感兜底 —— 清单统一输出小写、覆盖键可能保留
+    /// 原始大小写（`GLM-5.3-Flash`），只做精确匹配会把同一个模型判成两套。
+    pub fn is_hidden(&self, model: &str) -> bool {
+        let overrides = self.overrides.read();
+        let hit = overrides.get(model).or_else(|| {
+            overrides
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(model))
+                .map(|(_, meta)| meta)
+        });
+        hit.and_then(|meta| meta.visibility.as_deref()) == Some(VISIBILITY_HIDDEN)
+    }
 }
 
 #[cfg(test)]
@@ -759,6 +779,43 @@ mod tests {
         assert_eq!(normalize_visibility(Some("visible")), None);
         assert_eq!(normalize_visibility(Some("")), None);
         assert_eq!(normalize_visibility(None), None);
+    }
+
+    /// 客户可见判据查询：hidden 命中（含大小写变体）、shown / 无判据 /
+    /// 未覆盖一律不隐藏。`is_hidden` 是 `/v1/models`、`/api/models/available`、
+    /// `/api/pricing/public` 与非管理员 manage 共用的单点判据。
+    #[test]
+    fn is_hidden_matches_case_insensitively() {
+        let reg = temp_registry("is-hidden");
+        assert!(!reg.is_hidden("not-covered"), "无覆盖 = 没有判据，不隐藏");
+
+        let meta_with = |visibility: Option<&str>| ModelMetadata {
+            owned_by: "acme".into(),
+            context_length: None,
+            max_output_tokens: None,
+            capabilities: Vec::new(),
+            reasoning_levels: Vec::new(),
+            reasoning_default_level: None,
+            reasoning_fixed_level: None,
+            reasoning_source: None,
+            tool_calling_mode: None,
+            visibility: visibility.map(str::to_string),
+        };
+        reg.set_override("GLM-5.3-Pro".into(), meta_with(Some(VISIBILITY_HIDDEN)))
+            .unwrap();
+        assert!(reg.is_hidden("GLM-5.3-Pro"), "精确键命中");
+        assert!(
+            reg.is_hidden("glm-5.3-pro"),
+            "大小写不敏感兜底（清单 lowercase vs 覆盖键原始大小写）"
+        );
+        assert!(!reg.is_hidden("glm-5.3-flash"), "未覆盖的模型不隐藏");
+
+        reg.set_override("shown-model".into(), meta_with(Some(VISIBILITY_SHOWN)))
+            .unwrap();
+        assert!(!reg.is_hidden("shown-model"), "shown 不隐藏");
+        reg.set_override("bare-model".into(), meta_with(None))
+            .unwrap();
+        assert!(!reg.is_hidden("bare-model"), "无判据（None）不隐藏");
     }
 
     #[test]

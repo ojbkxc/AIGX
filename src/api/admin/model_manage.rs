@@ -44,7 +44,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::super::openai::AppState;
-use super::common::{error_response, verify_admin, verify_user};
+use super::common::{
+    deserialize_tri_state, error_response, merge_tri_state, verify_admin, verify_user,
+};
 use crate::model::capability_overrides;
 use crate::model::manage::{build_view, view_json, ManageView};
 use crate::pricing::{ModelPrice, RatioConfig};
@@ -99,19 +101,15 @@ pub async fn handle_manage_view(
     if !is_admin {
         // 非管理员走普通登录校验：未登录 / 禁用用户同样被拒
         let user = verify_user(&state, &headers).await?;
-        // 客户只看得到「已启用 + 自己分组允许」的模型，且不带来源信息
-        let allow: Option<Vec<String>> = state
-            .user_group_store
-            .get(&user.group)
-            .and_then(|g| g.allowed_models);
-        let unrestricted = match &allow {
-            None => true,
-            Some(list) => list.is_empty(),
-        };
-        let allow_set = allow.unwrap_or_default();
+        // 客户视图：启用 + 与 `/v1/models` 同一可见判据（有价且上架、非
+        // `hidden`、分组白名单大小写不敏感）。未定价 / 已下架 / 隐藏模型在
+        // 这里整行不可见（含其价格对象）；保留下来的客户可见行仍带价格字段
+        // —— 与公开定价页同口径，价格本就是对客户展示的。管理员要全集请走
+        // admin 分支。
         let mut view = current_view(&state);
-        view.models
-            .retain(|m| m.enabled && (unrestricted || allow_set.iter().any(|a| a == &m.id)));
+        view.models.retain(|m| {
+            m.enabled && super::super::openai::customer_visible(&state, &user.group, &m.id)
+        });
         for model in view.models.iter_mut() {
             model.sources.clear();
         }
@@ -403,14 +401,18 @@ pub struct PriceBody {
     #[serde(default)]
     pub model_ratio: Option<f64>,
     /// 官方输入价：**CNY / 百万 token**（可选，仅展示，不参与扣费）。
-    #[serde(default)]
-    pub official_input_price: Option<f64>,
-    /// 官方输出价：**CNY / 百万 token**（可选，仅展示）。
-    #[serde(default)]
-    pub official_output_price: Option<f64>,
-    /// 官方缓存价：**CNY / 百万 token**（可选，仅展示）。
-    #[serde(default)]
-    pub official_cache_price: Option<f64>,
+    ///
+    /// 三态：键缺失 = 保留旧值；显式 `null` = 清空；有值 = 覆盖。前端保存 /
+    /// 上下架不携带该字段时**不得**清空（审计 must-fix #4：缺省写 null 会把
+    /// 官方基准价静默清空）。
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub official_input_price: Option<Option<f64>>,
+    /// 官方输出价：**CNY / 百万 token**（可选，仅展示）。三态同上。
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub official_output_price: Option<Option<f64>>,
+    /// 官方缓存价：**CNY / 百万 token**（可选，仅展示）。三态同上。
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub official_cache_price: Option<Option<f64>>,
     /// 上下架：`None` = 不动（保留旧条目现值，新建默认 true）；`Some(false)` = 下架。
     #[serde(default)]
     pub listed: Option<bool>,
@@ -509,10 +511,11 @@ pub async fn handle_upsert_model_price(
         }
     }
     // 官方价：仅展示字段，校验口径与其它单价一致（非负 / 有限 / 有上限）。
+    // 三态：键缺失（外层 None）与显式 null（`Some(None)`）不参与数值校验。
     for (label, value) in [
-        ("官方输入价", body.official_input_price),
-        ("官方输出价", body.official_output_price),
-        ("官方缓存价", body.official_cache_price),
+        ("官方输入价", body.official_input_price.flatten()),
+        ("官方输出价", body.official_output_price.flatten()),
+        ("官方缓存价", body.official_cache_price.flatten()),
     ] {
         if let Some(v) = value {
             if !v.is_finite() || v < 0.0 {
@@ -539,8 +542,13 @@ pub async fn handle_upsert_model_price(
         body.cache_price,
     );
     let now = chrono::Utc::now().timestamp();
+    // 写入口归一（审计 must-fix #3）：大小写不敏感命中已有条目 → 沿用首次
+    // 写入的存储键。否则「配置 GLM-5.3-Flash、在 /pricing 用 lowercase 下架」
+    // 会新建一条小写副本：下架只下架副本、原条目仍 listed=true 可调用，
+    // 同一模型出现双价。
+    let canonical = state.pricing_store.canonical_name(model);
     // 沿用旧条目创建时间（upsert_price 仅在 created_at == 0 时补 now）。
-    let existing = state.pricing_store.get_price(model);
+    let existing = state.pricing_store.get_price(&canonical);
     let created_at = existing
         .as_ref()
         .map(|p| p.created_at)
@@ -552,15 +560,25 @@ pub async fn handle_upsert_model_price(
         .or_else(|| existing.as_ref().map(|p| p.listed))
         .unwrap_or(true);
     let price = ModelPrice {
-        model_name: model.to_string(),
+        model_name: canonical.clone(),
         input_price,
         output_price,
         cache_price,
         count_price: body.count_price,
         price_type: body.price_type.clone(),
-        official_input_price: body.official_input_price,
-        official_output_price: body.official_output_price,
-        official_cache_price: body.official_cache_price,
+        // 官方价三态：键缺失 = 保留旧值；显式 null = 清空；有值 = 覆盖。
+        official_input_price: merge_tri_state(
+            existing.as_ref().and_then(|p| p.official_input_price),
+            body.official_input_price,
+        ),
+        official_output_price: merge_tri_state(
+            existing.as_ref().and_then(|p| p.official_output_price),
+            body.official_output_price,
+        ),
+        official_cache_price: merge_tri_state(
+            existing.as_ref().and_then(|p| p.official_cache_price),
+            body.official_cache_price,
+        ),
         listed,
         created_at,
         updated_at: now,
@@ -573,7 +591,9 @@ pub async fn handle_upsert_model_price(
     }
     if let Some(ratio) = body.model_ratio {
         let mut ratios: RatioConfig = state.pricing_store.get_ratios();
-        ratios.model_ratio.insert(model.to_string(), ratio);
+        // 倍率键同样用归一后的存储键：否则大小写变体下倍率查不到（读侧虽
+        // 有大小写兜底，但会留下孤儿键）。
+        ratios.model_ratio.insert(canonical.clone(), ratio);
         if let Err(e) = state.pricing_store.update_ratios(ratios) {
             return Err(error_response(
                 &format!("保存模型倍率失败：{e}"),
@@ -1368,5 +1388,31 @@ mod tests {
             normalize_pricing_fields("token", 1.5, 2.5, Some(0.3)),
             (1.5, 2.5, Some(0.3))
         );
+    }
+
+    /// `PriceBody` 的 official_* 三态：缺键 / 显式 null / 有值必须可区分。
+    /// 「缺键 = 写 null」是官方基准价被 UI 保存静默清空的根因（审计 must-fix #4）。
+    #[test]
+    fn price_body_official_fields_are_tri_state() {
+        let base = serde_json::json!({
+            "model": "m", "input_price": 1.0, "output_price": 2.0
+        });
+        let missing: super::PriceBody = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(missing.official_input_price, None, "缺键 = 保留旧值");
+
+        let mut cleared_json = base.clone();
+        cleared_json["official_output_price"] = serde_json::Value::Null;
+        let cleared: super::PriceBody = serde_json::from_value(cleared_json).unwrap();
+        assert_eq!(
+            cleared.official_output_price,
+            Some(None),
+            "显式 null = 清空"
+        );
+
+        let mut set_json = base;
+        set_json["official_cache_price"] = serde_json::json!(0.3);
+        let set: super::PriceBody = serde_json::from_value(set_json).unwrap();
+        assert_eq!(set.official_cache_price, Some(Some(0.3)), "有值 = 覆盖");
+        assert_eq!(set.official_input_price, None, "未带的字段不受影响");
     }
 }

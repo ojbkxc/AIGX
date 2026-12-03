@@ -12,9 +12,10 @@
  *    真实可售清单 —— 未定价的模型不显示，也**绝不替它编价格**。
  * 2. **免费模型是「有定价、按 0 计费」**（`price_type = "free"`），与「未定价」不同：
  *    它会出现在清单里，价格列显示「免费」而不是 0 —— 0 会让用户以为「填错了」。
- * 3. **按次计价**（`price_type = "count"`）时 `input_price` 是**每次调用价**，
- *    `output_price` 不参与计费。这时不能把两个数并排当「输入/输出单价」展示，
- *    否则用户会按 token 单价心算，算出来的数跟账单差几个数量级。
+ *    token 型但输入/输出全 0 且无缓存价的模型同样按 0 计费，也显示「免费」。
+ * 3. **按次计价**（`price_type = "count"`）时以 `count_price`（CNY/次）为准；
+ *    未配置时显示「按固定额度」（与 /pricing 同口径，不回退 `input_price`）。
+ *    `output_price` 不参与计费，不能把两个数并排当「输入/输出单价」展示。
  *
  * ## 单位（2026-12 重标定后）
  *
@@ -40,6 +41,8 @@ interface PricedModel extends ModelInfo {
   price_input?: number;
   price_output?: number;
   price_cache?: number | null;
+  /** 按次价（CNY / 次）：count 型模型按次套餐的真实计费依据；未配置为 null */
+  count_price?: number | null;
   price_type?: string;
 }
 
@@ -77,26 +80,47 @@ export function priceRowOf(
     return { type, currency, input: '0', output: '0', cache: null, perCall: null, free: true };
   }
   if (type === 'count') {
-    // 按次：input_price 即每次价格（CNY/次），与 token 单位无关
+    // 按次：以 `count_price`（CNY/次）为准（与 /pricing 同口径）。未配置 → null，
+    // 界面显示「按固定额度」；**不回退 `price_input`** —— 按量套餐下它才是每次价，
+    // 把它当按次价展示会让按次客户看到与实际扣费不一致的数。
+    const cp = m.count_price;
+    const perCall =
+      cp != null && Number.isFinite(Number(cp)) && Number(cp) >= 0
+        ? formatPriceNumber(Number(cp))
+        : null;
     return {
       type,
       currency,
       input: '',
       output: '',
       cache: null,
-      perCall: formatPriceNumber(Number(m.price_input ?? 0)),
+      perCall,
       free: false,
     };
   }
+  const inputNum = Number(m.price_input ?? 0);
+  const outputNum = Number(m.price_output ?? 0);
+  // 缓存价与 /pricing 同口径：null 与 0 都视为「未配置」（显示「—」），不显示 ¥0。
+  const cacheNum = m.price_cache == null ? null : Number(m.price_cache);
+  const cache =
+    cacheNum != null && Number.isFinite(cacheNum) && cacheNum > 0
+      ? formatPriceNumber(cacheNum)
+      : null;
+  // token 型输入/输出全 0 且无缓存价 = 实际按 0 计费（有定价条目、价格为零）。
+  // 展示为「免费」而不是 ¥0，避免客户误以为价格填错或模型不可用。
+  // **双计价例外**：token 价全 0 但配了正按次价（count_price > 0）的模型不是
+  // 免费 —— 按次套餐仍会扣费，标「免费」会误导客户。
+  const countNum = m.count_price == null ? 0 : Number(m.count_price);
+  const free =
+    inputNum === 0 && outputNum === 0 && cache == null && !(Number.isFinite(countNum) && countNum > 0);
   return {
     type,
     currency,
-    input: formatPriceNumber(Number(m.price_input ?? 0)),
-    output: formatPriceNumber(Number(m.price_output ?? 0)),
-    // `cache` 未配置 → null（不是 0）：0 是「缓存读免费」，null 是「没有这个价目」。
-    cache: m.price_cache == null ? null : formatPriceNumber(Number(m.price_cache)),
+    input: formatPriceNumber(inputNum),
+    output: formatPriceNumber(outputNum),
+    cache,
     perCall: null,
-    free: false,
+    free,
   };
 }
 
@@ -192,9 +216,15 @@ export default function ModelPriceTable(): JSX.Element {
                     {p.type === 'count' ? (
                       <>
                         <td className="num" colSpan={2}>
-                          {p.currency}
-                          {p.perCall}
-                          <span className="pct-hint"> /{t('次')}</span>
+                          {p.perCall == null ? (
+                            <span>{t('按固定额度')}</span>
+                          ) : (
+                            <>
+                              {p.currency}
+                              {p.perCall}
+                              <span className="pct-hint"> /{t('次')}</span>
+                            </>
+                          )}
                         </td>
                         <td className="num">—</td>
                       </>
@@ -215,7 +245,7 @@ export default function ModelPriceTable(): JSX.Element {
                         <td className="num">{p.cache == null ? '—' : `${p.currency}${p.cache}`}</td>
                       </>
                     )}
-                    <td>{t(modelPriceTagLabel(p.type))}</td>
+                    <td>{t(p.free && p.type !== 'free' ? '免费' : modelPriceTagLabel(p.type))}</td>
                   </tr>
                 );
               })}

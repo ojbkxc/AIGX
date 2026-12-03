@@ -87,7 +87,6 @@ export const TABLE_COLUMNS = {
     'security',
     'redemptions',
     'users',
-    'model-pricing',
     'checkin',
   ] as const,
   /**

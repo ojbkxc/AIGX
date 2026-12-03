@@ -493,7 +493,8 @@ pub async fn handle_list_channels(
 /// 下拉里一定选得到」以及反过来都成立。
 ///
 /// 本端点在此之上只多做三件事：
-/// 1. 按用户分组 `allowed_models` 白名单收窄（None/空 = 不限）；
+/// 1. 按用户分组 `allowed_models` 白名单收窄（None/空 = 不限，**大小写不敏感**，
+///    与数据面 `allows_model` 同判据）；
 /// 2. 附加价格字段（`price_input` / `price_output` / `price_cache` /
 ///    `price_type`），供控制台展示 —— 客户端清单不含价格；
 /// 3. 附加换算口径（`price_unit` / `fx_usd_cny`），供用户端价格页把
@@ -507,34 +508,26 @@ pub async fn handle_list_channels(
 /// `price_*` 原值。`price_unit` 下发 `cny_per_million` 供前端判别，前端**不得**
 /// 再做 ×1000 的 1K→百万换算（存储已是每百万）。
 ///
-/// 与 `/v1/models` 一样剔除未定价模型：下拉能选到的模型必须调得通。
-/// 管理员要给未定价模型配价，走模型管理页的全量视图（不走本端点）。
+/// 与 `/v1/models` 一样剔除未定价 / 已下架 / hidden / 分组受限模型：下拉能
+/// 选到的模型必须调得通。管理员要给未定价模型配价，走模型管理页的全量视图
+/// （不走本端点）。
 pub async fn handle_available_models(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
-    // 组白名单：None 与 Some(空) 均表示不限
-    let group_allow: Option<Vec<String>> = state
-        .user_group_store
-        .get(&user.group)
-        .and_then(|g| g.allowed_models);
-    let unrestricted = match &group_allow {
-        None => true,
-        Some(list) => list.is_empty(),
-    };
-    let allow_set = group_allow.unwrap_or_default();
 
     // 聚合 = 与 /v1/models 同一实现（渠道/账号模型 + 懒发现 + 全局别名 + 自定义模型），
-    // 同样剔除未定价 / 已下架条目（retain_available_models 与数据面门禁同判据）。
-    let models = super::super::openai::retain_available_models(
+    // 过滤也共用同一客户可见谓词（有价上架 + 非 hidden + 分组白名单，
+    // 分组匹配大小写不敏感，与数据面 allows_model 同判据）。
+    let models = super::super::openai::retain_customer_models(
         &state,
+        &user.group,
         super::super::openai::collect_available_models(&state).await,
     );
 
     let data: Vec<Value> = models
         .into_iter()
-        .filter(|(m, _)| unrestricted || allow_set.iter().any(|a| a == m))
         .map(|(m, owned_by)| {
             let meta = state.model_metadata.get(&m, owned_by);
             let price = state.pricing_store.get_price(&m);

@@ -10,7 +10,7 @@
  *      <div className="page-header"><h1/><p/></div>
  *    用于 Users / Logs / Settings / Keys / Wallet / Tickets(列表) /
  *    Channels / AccountSessions / Plans / Redemptions / Products /
- *    Profile / ModelPricingPage 等仅需要标题+副标题的页面。
+ *    Profile / ModelPricePage 等仅需要标题+副标题的页面。
  *
  * 2) 左侧 wrapper + 右侧 actions：
  *      <div className="page-header"><div><h1/><p/></div>{actions}</div>

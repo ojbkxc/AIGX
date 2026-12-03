@@ -581,9 +581,21 @@ test.describe('模型管理', () => {
     await expect(billing).toBeVisible();
     await expect(billing).toContainText('按量计费');
 
-    // ── 管理员视角：5 列（模型 | 计价类型 | 按量价 | 按次价 | 操作）──
+    // ── 默认客户视图（管理员也一样）：3 列、无操作列、计数只算客户可见行 ──
     const table = page.locator('.mpg-table');
     await expect(table).toBeVisible();
+    await expect(table.locator('thead th')).toHaveCount(3);
+    await expect(table.locator('.mpg-actions-cell')).toHaveCount(0);
+    await expect(page.locator('.mpg-count')).toContainText('共 4 个模型');
+    // 开关关（默认）：未定价 / 已下架行对管理员也不渲染
+    await expect(table.locator('tbody tr')).toHaveCount(4);
+    await expect(
+      table.locator('tbody tr').filter({ hasText: 'unpriced-new-model' }),
+    ).toHaveCount(0);
+    await expect(table.locator('tbody tr').filter({ hasText: 'delisted-model' })).toHaveCount(0);
+
+    // 打开「显示未定价 / 已下架」→ 管理视图 5 列（模型 | 计价类型 | 按量价 | 按次价 | 操作）
+    await page.getByRole('switch', { name: '显示未定价 / 已下架' }).click();
     const headers = table.locator('thead th');
     await expect(headers).toHaveCount(5);
     await expect(headers.nth(0)).toHaveText('模型');
@@ -598,15 +610,32 @@ test.describe('模型管理', () => {
     await expect(table.locator('thead')).not.toContainText('输入价');
     await expect(table.locator('thead')).not.toContainText('缓存价');
 
-    // 数据行 = 映射聚合名；桩给 4 个已定价模型全渲染（三态齐）
-    await expect(table.locator('tbody tr')).toHaveCount(4);
-    for (const name of ['glm-4.7-flash', 'wb-coder', 'per-call-model', 'free-model']) {
+    // 数据行 = 映射聚合名；桩给 4 行客户可见 + 2 行不可见（已下架 / 未定价），
+    // 管理视图必须全部渲染（客户视图见下一条用例：那两行**不得**出现）。
+    await expect(table.locator('tbody tr')).toHaveCount(6);
+    for (const name of [
+      'glm-4.7-flash',
+      'wb-coder',
+      'per-call-model',
+      'free-model',
+      'delisted-model',
+      'unpriced-new-model',
+    ]) {
       await expect(table).toContainText(name);
     }
-    // 计价类型三态徽标
+    // 计价类型三态徽标 + 管理端可见性标记（未定价 / 已下架只在全集视图出现）
     await expect(table).toContainText('按量');
     await expect(table).toContainText('按次');
     await expect(table).toContainText('免费');
+    const unpricedRow = table.locator('tbody tr').filter({ hasText: 'unpriced-new-model' });
+    await expect(unpricedRow).toContainText('未定价');
+    const delistedRow = table.locator('tbody tr').filter({ hasText: 'delisted-model' });
+    await expect(delistedRow).toContainText('已下架');
+    // 管理端开关打开后能看到并能操作不可见行：未定价 →「去配价」；已下架 →「上架」
+    await expect(unpricedRow.getByRole('button', { name: '去配价' })).toBeVisible();
+    await expect(delistedRow.getByRole('button', { name: '上架' })).toBeVisible();
+    // 计数：可见 4（有价且上架）/ 共 6（全集，含未定价与已下架）
+    await expect(page.locator('.mpg-count')).toContainText('可见 4 / 共 6 个模型');
 
     // 按量价单元格：输入/输出/缓存三行小布局（CNY/百万；默认币种 CNY、单位 1M）
     const glmRow = table.locator('tbody tr').filter({ hasText: 'glm-4.7-flash' });
@@ -642,23 +671,23 @@ test.describe('模型管理', () => {
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('per-call-model');
     await typeSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
-    await expect(table.locator('tbody tr')).toHaveCount(4);
+    await expect(table.locator('tbody tr')).toHaveCount(6);
     // 「有缓存价」只剩 glm（缓存价 > 0）
     await cacheSeg.locator('.mpg-seg-btn', { hasText: '有缓存价' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('glm-4.7-flash');
     await cacheSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
-    await expect(table.locator('tbody tr')).toHaveCount(4);
+    await expect(table.locator('tbody tr')).toHaveCount(6);
 
     // 搜索真的过滤
     const search = page.locator('.mpg-search input.form-input');
     await search.fill('glm');
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await search.fill('');
-    await expect(table.locator('tbody tr')).toHaveCount(4);
+    await expect(table.locator('tbody tr')).toHaveCount(6);
 
     // 操作列：每行「编辑价格」入口；点开行内编辑区含「按次价」字段
-    await expect(table.locator('.mpg-actions-cell')).toHaveCount(4);
+    await expect(table.locator('.mpg-actions-cell')).toHaveCount(6);
     await glmRow.getByRole('button', { name: '编辑价格' }).click();
     const editRow = table.locator('.mpg-edit-row');
     await expect(editRow).toHaveCount(1);
@@ -669,7 +698,9 @@ test.describe('模型管理', () => {
 
     // 契约锁（R3 断形状，防桩回退）：公开定价不再暴露上游供应商名
     const payload = await pricingRes;
-    expect(payload.data.models.length).toBe(4);
+    // 桩对管理员/普通用户返回同一份 6 行（4 可见 + 2 不可见）；真实后端对普通
+    // 用户会在 `build_public_pricing` 里先滤掉不可见行 —— 前端防御层见下一条用例。
+    expect(payload.data.models.length).toBe(6);
     for (const m of payload.data.models) {
       expect(m).not.toHaveProperty('owned_by');
     }
@@ -683,12 +714,33 @@ test.describe('模型管理', () => {
     page,
     pageErrors,
   }) => {
+    // 捕获普通用户拿到的公开定价原文：桩故意含 2 行 listed=false（泄漏形态），
+    // 用来证明「不渲染」是前端防御过滤的结果，而不是桩根本没下发。
+    const pricingRes = page
+      .waitForResponse((r) => r.url().includes('/api/pricing/public'))
+      .then((r) => r.json() as Promise<{ data: { models: Array<Record<string, unknown>> } }>);
     await loginAsUser(page);
     await page.goto('/pricing');
     await expect(page).toHaveURL(/\/pricing$/);
 
     // 顶部计费方式提示条对普通用户同样可见（知道自己是哪种扣费）
     await expect(page.locator('.mpg-billing')).toContainText('按量计费');
+    // 计数只算客户可见（已定价且上架）的模型
+    await expect(page.locator('.mpg-count')).toContainText('共 4 个模型');
+
+    // ── 客户可见性（前端防御层）──
+    // 桩**故意**对普通用户也下发 priced=false（未定价）与 listed=false（已下架）
+    // 两行，模拟旧后端 / 后端回归的泄漏形态；前端必须防御过滤、不渲染这两行，
+    // 也不出现「未定价 / 已下架」标记。
+    const simpleTable = page.locator('.mpg-table');
+    await expect(simpleTable.locator('tbody tr')).toHaveCount(4);
+    await expect(
+      simpleTable.locator('tbody tr').filter({ hasText: 'unpriced-new-model' }),
+    ).toHaveCount(0);
+    await expect(simpleTable.locator('tbody tr').filter({ hasText: 'delisted-model' })).toHaveCount(0);
+    await expect(simpleTable.locator('.mpg-unpriced-tag, .mpg-delisted-tag')).toHaveCount(0);
+    // 免费模型置顶：默认排序下第一行必须是 free-model
+    await expect(simpleTable.locator('tbody tr').first()).toContainText('free-model');
 
     // 用户端极简三列：模型 | 按量价 | 按次价（无计价类型 / 操作）
     const table = page.locator('.mpg-table');
@@ -710,6 +762,19 @@ test.describe('模型管理', () => {
     await expect(glmRow).toContainText('缓存');
     await expect(glmRow).toContainText('¥0.5');
     await expect(table).toContainText('免费');
+    // 官方价折扣徽标：glm 售价 1.0 / 官方 10.0 = ×0.1 → 必须渲染「官方价 1 折」；
+    // 免费模型（同样带 official_input_price）在客户视图**不得**出现折扣徽标。
+    const freeRow = table.locator('tbody tr').filter({ hasText: 'free-model' });
+    await expect(glmRow.locator('.mpg-official-badge')).toHaveCount(1);
+    await expect(glmRow.locator('.mpg-official-badge')).toContainText('官方价 1 折');
+    await expect(freeRow.locator('.mpg-official-badge')).toHaveCount(0);
+    // 桩原文确认：6 行里有 2 行 listed=false、1 行 priced=false。客户页只渲染
+    // 4 行是**前端防御过滤**的结果，而不是桩没下发（R3 不许桩自证：断的是页面
+    // 对真实下发数据的过滤行为）。
+    const customerPayload = await pricingRes;
+    expect(customerPayload.data.models.length).toBe(6);
+    expect(customerPayload.data.models.filter((m) => m.listed === false).length).toBe(2);
+    expect(customerPayload.data.models.filter((m) => m.priced === false).length).toBe(1);
     // 用户端不显示计价类型图例块（图例已整体移除）
     await expect(page.locator('.mpg-legend')).toHaveCount(0);
 

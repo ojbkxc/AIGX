@@ -60,6 +60,29 @@
   margin: 0;
 }
 
+/* ── 计数 + 管理端视图开关（「显示未定价 / 已下架」） ── */
+.mpg-viewbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mpg-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.mpg-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
 /* ── 面板（筛选行 + 表格） ── */
 .mpg-panel {
   min-width: 0;

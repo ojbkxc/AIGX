@@ -202,9 +202,9 @@ const MODEL_META = {
 // ── 公开定价快照（GET /api/pricing/public，登录可见）—— 客户视角「模型价格」页 ──
 // 2026-12 定价口径重构后的契约（形状对齐 src/api/admin/pricing.rs 的
 // build_public_pricing）：models[] 每项**不再含 owned_by**（上游供应商名不暴露），
-// model_name 即映射聚合名（启用 + 已定价才出现，同名多来源只出一条）；
-// 顶层 currencies / group_ratio 保留。四条覆盖 price_type 三态
-// （token 带缓存价 / token 无缓存价 / count / free）。
+// model_name 即映射聚合名（同名多来源只出一条）；顶层 currencies / group_ratio 保留。
+// 六条覆盖 price_type 三态（token 带缓存价 / token 无缓存价 / count / free）
+// 与客户可见性两态（已下架 / 未定价，见下）。
 //
 // **单位**：token 型 input/output/cache 是 **CNY / 百万 token**，count 型
 // input_price 是 **CNY / 次**（后端 2026-12 重标定）。下面数值取「迁移后」口径
@@ -213,29 +213,54 @@ const MODEL_META = {
 // 2026-12 双计价：每模型可带 `count_price`（CNY / 次，与 token 价正交）；
 // 顶层 `user_billing_mode`（token / count）决定顶部「按哪种扣」提示条。
 // 桩值设计：
-// - glm：token 型且配置 count_price → 按量价三行 + 按次价同时可见；
+// - glm：token 型且配置 count_price → 按量价三行 + 按次价同时可见；带
+//   official_input_price（售价 1.0 / 官方 10.0 = ×0.1）→ 渲染「官方价 1 折」徽标；
 // - wb-coder：token 型无 count_price → 按次价「—」（未配置）；
 // - per-call：count 型且 count_price 优先于旧 input_price（0.25 vs 0.5）；
-// - free：免费模型两列都显示「—/免费」。
+// - free：免费模型两列都显示「—/免费」；也带官方价，用于断言免费**不显示**
+//   折扣徽标（官方折扣展示只对非免费模型生效）；
+// - delisted-model / unpriced-new-model：**客户视图不可见**的两态（已下架 /
+//   未定价）。真实后端对普通用户本应过滤（`build_public_pricing` 非管理员分支
+//   `is_available`），这里故意下发给「普通用户」会话，让 e2e 验证前端防御层
+//   （`isCustomerVisible`）真的生效；管理端「显示未定价 / 已下架」开关打开后
+//   必须能看到这两行并带「去配价 / 上架」操作。
 const PUBLIC_PRICING = {
   models: [
     {
       model_name: 'glm-4.7-flash', input_price: 1.0, output_price: 2.0, cache_price: 0.5,
       count_price: 0.02,
-      price_type: 'token', capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
+      official_input_price: 10.0, official_output_price: 20.0, official_cache_price: 5.0,
+      price_type: 'token', priced: true, listed: true,
+      capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
     },
     {
       model_name: 'wb-coder', input_price: 0.5, output_price: 1.0, cache_price: null,
-      price_type: 'token', capabilities: ['tool'], context_length: 64000,
+      price_type: 'token', priced: true, listed: true,
+      capabilities: ['tool'], context_length: 64000,
     },
     {
       model_name: 'per-call-model', input_price: 0.5, output_price: null, cache_price: null,
       count_price: 0.25,
-      price_type: 'count', capabilities: [], context_length: null,
+      price_type: 'count', priced: true, listed: true,
+      capabilities: [], context_length: null,
     },
     {
       model_name: 'free-model', input_price: null, output_price: null, cache_price: null,
-      price_type: 'free', capabilities: [], context_length: null,
+      official_input_price: 10.0,
+      price_type: 'free', priced: true, listed: true,
+      capabilities: [], context_length: null,
+    },
+    {
+      model_name: 'delisted-model', input_price: 3.0, output_price: 6.0, cache_price: null,
+      count_price: null,
+      price_type: 'token', priced: true, listed: false,
+      capabilities: [], context_length: null,
+    },
+    {
+      model_name: 'unpriced-new-model', input_price: null, output_price: null, cache_price: null,
+      count_price: null,
+      price_type: null, priced: false, listed: false,
+      capabilities: [], context_length: null,
     },
   ],
   currencies: { USD: 1, CNY: 7.3 },

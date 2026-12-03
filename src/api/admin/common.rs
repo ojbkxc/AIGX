@@ -16,6 +16,7 @@
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::AppConfig;
@@ -41,6 +42,27 @@ pub fn error_response(message: &str, status: StatusCode) -> (StatusCode, Json<Va
             "error": message
         })),
     )
+}
+
+/// 可选字段的三态反序列化（`Option<Option<T>>`）：键缺失 = `None`（不动）；
+/// 显式 `null` = `Some(None)`（清空）；有值 = `Some(Some(v))`（覆盖）。
+///
+/// 不能直接用 `#[serde(default)] Option<Option<T>>`：serde 把 `null` 也映射
+/// 成外层 `None`，「缺键」与「显式清空」分不开。价格写接口的 `official_*`
+/// 因此会在前端保存 / 上下架（不携带该字段）时被静默清成 null
+/// （2026-12 客户视角审计 must-fix #4）。
+pub fn deserialize_tri_state<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// 三态合并：缺省（外层 `None`）= 保留旧值；显式 `null`（`Some(None)`）=
+/// 清空；有值（`Some(Some(v))`）= 覆盖。与 [`deserialize_tri_state`] 配套。
+pub fn merge_tri_state<T: Clone>(old: Option<T>, patch: Option<Option<T>>) -> Option<T> {
+    patch.unwrap_or(old)
 }
 
 /// 强制改密门禁（纯函数，便于单测）。
@@ -309,6 +331,39 @@ pub fn default_size() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 三态反序列化探针（字段形状与 `PriceBody` / `PriceRequest` 的
+    /// `official_*` 一致）。
+    #[derive(serde::Deserialize)]
+    struct TriStateProbe {
+        #[serde(default, deserialize_with = "deserialize_tri_state")]
+        value: Option<Option<f64>>,
+    }
+
+    /// 缺键 / 显式 null / 有值三种形态必须可区分：把「缺键」也当成清空
+    /// 就是官方价被 UI 保存静默清空的根因。
+    #[test]
+    fn tri_state_deserializer_distinguishes_missing_null_and_value() {
+        let missing: TriStateProbe = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.value, None, "缺键 = 不动");
+        let cleared: TriStateProbe = serde_json::from_str(r#"{"value":null}"#).unwrap();
+        assert_eq!(cleared.value, Some(None), "显式 null = 清空");
+        let set: TriStateProbe = serde_json::from_str(r#"{"value":3.5}"#).unwrap();
+        assert_eq!(set.value, Some(Some(3.5)), "有值 = 覆盖");
+    }
+
+    /// 合并语义：缺键保留旧值、显式 null 清空、有值覆盖。
+    #[test]
+    fn tri_state_merge_keeps_old_value_when_key_missing() {
+        assert_eq!(merge_tri_state(Some(2.0), None), Some(2.0), "缺键保留旧值");
+        assert_eq!(
+            merge_tri_state(Some(2.0), Some(None)),
+            None,
+            "显式 null 清空"
+        );
+        assert_eq!(merge_tri_state(Some(2.0), Some(Some(4.0))), Some(4.0));
+        assert_eq!(merge_tri_state::<f64>(None, None), None);
+    }
 
     #[test]
     fn gate_opens_when_no_password_change_required() {

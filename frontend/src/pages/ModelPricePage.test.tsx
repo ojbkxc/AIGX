@@ -15,6 +15,10 @@
  *    混合计价视图下价格排序禁用并退化为模型名升序。
  * 5. **管理端行内改价**：保存 CNY 原值直传（含 count_price，空 = null）；
  *    设为免费；非 admin 三列极简表、无编辑入口。
+ * 6. **客户可见性**（2026-12）：非管理员前端防御过滤 priced=false / listed=false；
+ *    管理员默认客户视图 + 「显示未定价 / 已下架」开关；计数与空态归因；
+ *    保存 / 上下架 / 设为免费都必须回传 official_*（否则后端整条 upsert 会清空官方价）。
+ * 7. **embedded**：Keys 价格 tab 复用本页时隐藏自身 PageHeader。
  *
  * 接口按 request 层真实路径打桩（GET `/api/pricing/public`，POST `/api/models/price`）。
  * 语言钉死 zh。
@@ -37,16 +41,17 @@ import ModelPricePage, {
   isDelisted,
   officialDealOf,
   isUnpriced,
+  isCustomerVisible,
 } from './ModelPricePage';
 import { i18nReady } from '../i18n';
 
 /** 每个用例独立 QueryClient（retry=false 让失败即时可见） */
-function renderPage(): ReturnType<typeof render> {
+function renderPage(props: { embedded?: boolean } = {}): ReturnType<typeof render> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <ModelPricePage />
+        <ModelPricePage {...props} />
       </ToastProvider>
     </QueryClientProvider>,
   );
@@ -64,6 +69,20 @@ function jsonResponse(body: unknown, status = 200): Response {
 /** 设为管理员（isAdmin 读 localStorage 'role'）。 */
 function setAdmin(): void {
   localStorage.setItem('role', 'admin');
+}
+
+/** 管理端「显示未定价 / 已下架」开关（默认关 = 客户视图）。 */
+function showAllSwitch(): HTMLElement {
+  return screen.getByRole('switch', { name: '显示未定价 / 已下架' });
+}
+
+/**
+ * 打开管理端全集视图：管理员默认是客户视图（3 列、无行内操作），
+ * 需要编辑价格 / 上下架 / 看到未定价与已下架行的用例先调它。
+ */
+async function enableShowAll(): Promise<void> {
+  fireEvent.click(await screen.findByRole('switch', { name: '显示未定价 / 已下架' }));
+  await waitFor(() => expect(showAllSwitch().getAttribute('aria-checked')).toBe('true'));
 }
 
 /**
@@ -284,6 +303,17 @@ describe('ModelPricePage — 纯函数', () => {
     // 无 price_type 且价格全空 → 未定价
     expect(isUnpriced({ model_name: 'a' })).toBe(true);
     expect(isUnpriced({ model_name: 'a', price_type: 'token', input_price: 2 })).toBe(false);
+  });
+
+  it('isCustomerVisible：有价且上架才可见；未定价/已下架均不可见', () => {
+    expect(isCustomerVisible({ model_name: 'a', priced: true, listed: true, input_price: 2 })).toBe(true);
+    expect(isCustomerVisible({ model_name: 'a', priced: false, listed: true })).toBe(false);
+    expect(isCustomerVisible({ model_name: 'a', priced: true, listed: false, input_price: 2 })).toBe(false);
+    // 旧后端缺 priced/listed：按兼容判据视为可见（不误伤客户）
+    expect(isCustomerVisible({ model_name: 'a', price_type: 'token', input_price: 2 })).toBe(true);
+    expect(isCustomerVisible({ model_name: 'a', price_type: 'free', input_price: 0 })).toBe(true);
+    // 无价无类型（旧后端）→ 未定价 → 不可见（防御）
+    expect(isCustomerVisible({ model_name: 'a' })).toBe(false);
   });
 
   it('officialDealOf：售价 ≈ 官方价 ×0.1（±0.005）命中，输出「1 折」；免费不显示', () => {
@@ -652,6 +682,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     expect(screen.getAllByText('编辑价格').length).toBeGreaterThanOrEqual(1);
     const tds = rowOf('gpt-4o-mini').querySelectorAll('td');
@@ -685,6 +716,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
@@ -701,6 +733,10 @@ describe('ModelPricePage — 管理端行内改价', () => {
       cache_price: 1.25,
       price_type: 'token',
       count_price: 0.8,
+      // 官方价必须随保存回传（否则后端整条 upsert 会把它清空、1 折徽标消失）
+      official_input_price: 25,
+      official_output_price: 100,
+      official_cache_price: 12.5,
     });
   });
 
@@ -709,6 +745,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByLabelText('按次价（元 / 次，可空）')).toBeTruthy());
@@ -725,6 +762,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByText('设为免费')).toBeTruthy());
@@ -745,6 +783,10 @@ describe('ModelPricePage — 管理端行内改价', () => {
       price_type: 'free',
       cache_price: null,
       count_price: null,
+      // 官方价同样必须回传（设为免费不改变官方基准价）
+      official_input_price: 25,
+      official_output_price: 100,
+      official_cache_price: 12.5,
     });
   });
 
@@ -753,6 +795,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByText('设为免费')).toBeTruthy());
@@ -771,6 +814,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
@@ -791,6 +835,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
       input_price: 0,
       output_price: 0,
       price_type: 'free',
+      official_input_price: 25,
     });
   });
 
@@ -810,6 +855,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     });
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
     await waitFor(() => expect(screen.getByLabelText('输入价格（元 / 百万 Token）')).toBeTruthy());
@@ -830,6 +876,7 @@ describe('ModelPricePage — 管理端行内改价', () => {
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
     const before = pricingFetchCount();
 
     fireEvent.click(within(rowOf('gpt-4o-mini')).getByText('编辑价格'));
@@ -891,6 +938,7 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
 
     const row = rowOf('gpt-4o-mini');
     const btn = within(row).getByRole('button', { name: '下架' });
@@ -903,6 +951,10 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
       input_price: 2.5,
       output_price: 10,
       price_type: 'token',
+      // 上下架同样回传官方价，避免整条 upsert 清空 official_*
+      official_input_price: 25,
+      official_output_price: 100,
+      official_cache_price: 12.5,
     });
   });
 
@@ -922,6 +974,7 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
       user_billing_mode: 'token',
     });
     renderPage();
+    await enableShowAll();
     await waitFor(() => expect(screen.getByText('off-model')).toBeTruthy());
 
     const row = rowOf('off-model');
@@ -944,6 +997,7 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
       user_billing_mode: 'token',
     });
     renderPage();
+    await enableShowAll();
     await waitFor(() => expect(screen.getByText('new-model')).toBeTruthy());
 
     const row = rowOf('new-model');
@@ -965,6 +1019,7 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
       user_billing_mode: 'token',
     });
     renderPage();
+    await enableShowAll();
     await waitFor(() => expect(screen.getByText('new-model')).toBeTruthy());
 
     fireEvent.click(within(rowOf('new-model')).getByRole('button', { name: '去配价' }));
@@ -978,7 +1033,136 @@ describe('ModelPricePage — 官方价徽标 / 免费置顶 / 上下架', () => 
       input_price: 2,
       price_type: 'token',
       listed: true,
+      official_input_price: null,
+      official_output_price: null,
+      official_cache_price: null,
     });
+  });
+});
+
+describe('ModelPricePage — 客户可见性（priced/listed 过滤）', () => {
+  /** 一行可见 + 未定价 + 已下架 的混合快照（后端对普通用户本应已过滤）。 */
+  const MIXED = {
+    models: [
+      {
+        model_name: 'visible-token',
+        input_price: 1,
+        output_price: 2,
+        price_type: 'token',
+        priced: true,
+        listed: true,
+      },
+      { model_name: 'hidden-unpriced', priced: false, listed: false },
+      {
+        model_name: 'hidden-delisted',
+        input_price: 3,
+        output_price: 6,
+        price_type: 'token',
+        priced: true,
+        listed: false,
+      },
+    ],
+    currencies: { USD: 1, CNY: 2.5 },
+    user_billing_mode: 'token',
+  };
+
+  it('非管理员：priced=false / listed=false 行即使后端误下发也不渲染', async () => {
+    stubPricingApi(MIXED);
+    renderPage();
+    await waitFor(() => expect(screen.getByText('visible-token')).toBeTruthy());
+
+    expect(screen.queryByText('hidden-unpriced')).toBeNull();
+    expect(screen.queryByText('hidden-delisted')).toBeNull();
+    // 计数只算客户可见行
+    expect(screen.getByText('共 1 个模型')).toBeTruthy();
+    // 客户视图不应出现未定价/已下架标记与行内操作
+    expect(screen.queryByText('未定价')).toBeNull();
+    expect(screen.queryByText('已下架')).toBeNull();
+    expect(screen.queryByText('编辑价格')).toBeNull();
+  });
+
+  it('管理员默认客户视图：不可见行不渲染、3 列无操作；打开开关后显示全集与操作，计数为可见/全集', async () => {
+    setAdmin();
+    stubPricingApi(MIXED);
+    renderPage();
+    await waitFor(() => expect(screen.getByText('visible-token')).toBeTruthy());
+
+    // 默认（开关关）= 客户视图
+    expect(showAllSwitch().getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('hidden-unpriced')).toBeNull();
+    expect(screen.queryByText('hidden-delisted')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: '操作' })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: '计价类型' })).toBeNull();
+    expect(screen.queryByText('编辑价格')).toBeNull();
+    expect(screen.getByText('共 1 个模型')).toBeTruthy();
+
+    // 开关打开 = 全集 + 行内操作
+    await enableShowAll();
+    await waitFor(() => {
+      expect(screen.getByText('hidden-unpriced')).toBeTruthy();
+      expect(screen.getByText('hidden-delisted')).toBeTruthy();
+    });
+    expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
+    expect(screen.getByText('可见 1 / 共 3 个模型')).toBeTruthy();
+    // 未定价行可「去配价」；已下架行可编辑/上架
+    expect(within(rowOf('hidden-unpriced')).getByRole('button', { name: '去配价' })).toBeTruthy();
+    expect(within(rowOf('hidden-delisted')).getByRole('button', { name: '编辑价格' })).toBeTruthy();
+    expect(within(rowOf('hidden-delisted')).getByRole('button', { name: '上架' })).toBeTruthy();
+  });
+
+  it('管理员且全部不可见：空态「暂无客户可见的模型」+ 一键显示全部', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [{ model_name: 'only-unpriced', priced: false }],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('暂无客户可见的模型')).toBeTruthy());
+    expect(screen.queryByText('only-unpriced')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '显示全部模型' }));
+    await waitFor(() => expect(screen.getByText('only-unpriced')).toBeTruthy());
+  });
+
+  it('非管理员且后端只下发不可见行：防御过滤为空 →「暂无可展示的模型」，无操作按钮', async () => {
+    stubPricingApi({
+      models: [
+        { model_name: 'only-unpriced', priced: false },
+        { model_name: 'only-delisted', input_price: 1, output_price: 2, listed: false },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('暂无可展示的模型')).toBeTruthy());
+    expect(screen.queryByText('only-unpriced')).toBeNull();
+    expect(screen.queryByText('only-delisted')).toBeNull();
+    expect(screen.queryByRole('button', { name: '显示全部模型' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除搜索与筛选' })).toBeNull();
+  });
+
+  it('免费模型：仍置顶、显示「免费」、无官方价徽标（客户视图过滤不改变展示规则）', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('free-demo')).toBeTruthy());
+
+    expect(modelOrder()[0]).toBe('free-demo');
+    const row = rowOf('free-demo');
+    expect(within(row).getByText('免费', { selector: '.mpg-free' })).toBeTruthy();
+    expect(within(row).queryByText(/官方价/)).toBeNull();
+  });
+
+  it('embedded：隐藏自身 PageHeader（Keys tab 复用时宿主页已有标题）', async () => {
+    stubPricingApi();
+    renderPage({ embedded: true });
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    // 刷新入口保留（PageHeader 隐藏后按钮移到筛选行）
+    expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();
+    // 内容仍在：计数 + 表格
+    expect(screen.getByText('共 4 个模型')).toBeTruthy();
   });
 });
 

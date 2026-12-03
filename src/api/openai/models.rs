@@ -221,24 +221,42 @@ pub(crate) async fn collect_available_models(
     model_list
 }
 
-/// 客户端/普通用户视角的可用模型：剔除「未定价 / 已下架」条目。
+/// 客户可见谓词（所有客户出口共用）：有定价且上架（`is_available`）、
+/// 未被元信息判据标记 `hidden`、且当前计费分组允许（大小写不敏感）。
 ///
-/// 判据与数据面一致：`resolve::ensure_model_priced` 对无价（403
-/// `model_not_priced`）与下架（403 `model_not_listed`）同拦，若清单仍展示
-/// 这些模型，用户会看到「下拉能选、调用报错」的错位，因此客户端
-/// `/v1/models` 与控制台下拉 `/api/models/available` 都要先过这里。
-/// 判定走 [`PricingStore::is_available`]（有价且 `listed=true`）。
+/// 判据与数据面一致：
+/// - 无价 / 下架 → `resolve::ensure_model_priced` 拒绝（403 `model_not_priced`
+///   / `model_not_listed`）；
+/// - 分组白名单 → `resolve::check_group_model_permission` 拒绝（403
+///   `model_not_allowed`）；
+/// - `hidden` → 运营层面「不对外展示」，所有客户清单/详情一致隐藏。
+///
+/// 清单侧若不同步收窄，用户会看到「下拉能选、调用报错」的错位；反过来
+/// 「调得通但清单看不到」同样错位。判定拆成三步纯查询
+/// （[`PricingStore::is_available`] / [`ModelMetadataRegistry::is_hidden`] /
+/// [`UserGroupStore::allows_model`]），各自有单测钉住。
 ///
 /// **管理面模型管理页不走本函数**：它读全量管理视图，未定价/下架模型必须
 /// 留在那里，否则管理员无从配价/重新上架。免费模型（`price_type = "free"`）
 /// 有定价条目、只是按 0 计费，`listed=true` 即保留可见。
-pub(crate) fn retain_available_models(
+pub(crate) fn customer_visible(state: &AppState, group: &str, model: &str) -> bool {
+    state.pricing_store.is_available(model)
+        && !state.model_metadata.is_hidden(model)
+        && state.user_group_store.allows_model(group, model)
+}
+
+/// 客户清单过滤：对聚合结果逐条应用 [`customer_visible`]。
+///
+/// `/v1/models`、`/api/models/available`、`/api/models/manage` 非管理员分支
+/// 共用。管理面全量视图**不得**调用本函数。
+pub(crate) fn retain_customer_models(
     state: &AppState,
+    group: &str,
     models: Vec<(String, Option<&'static str>)>,
 ) -> Vec<(String, Option<&'static str>)> {
     models
         .into_iter()
-        .filter(|(name, _)| state.pricing_store.is_available(name))
+        .filter(|(name, _)| customer_visible(state, group, name))
         .collect()
 }
 
@@ -577,7 +595,10 @@ pub(crate) async fn handle_list_models(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    verify_api_key_listing(&state, &headers)?;
+    let key = verify_api_key_listing(&state, &headers)?;
+    // 计费分组：与数据面 `check_group_model_permission` 同一解析（用户 group
+    // 优先、回落 key.group）。受限分组不应在清单里看到自己调不通的模型。
+    let group = resolve_billing_group(&state, &key);
 
     // 被动触发一次模型目录刷新（source=passive）：先在后台排队，绝不阻塞本次
     // 响应。是否真的执行由「任务开关 + maintenance 的租约/最短间隔」决定。
@@ -585,12 +606,12 @@ pub(crate) async fn handle_list_models(
 
     // 聚合走与控制台下拉同一个函数（见 collect_available_models 的说明）：
     // 客户端能调到的模型，控制台就能选到，反之亦然。
-    // 未定价 / 已下架模型剔除：数据面会以 403（no price configured /
-    // is currently delisted）拒绝调用，清单里保留只会让客户端选到
-    // 必然失败的模型（见 retain_available_models）。
+    // 未定价 / 已下架 / hidden / 分组受限模型剔除（见 retain_customer_models
+    // 与 customer_visible）：数据面会分别以 403 拒绝这类调用，清单里保留只会
+    // 让客户端选到必然失败的模型。
     let owners = model_owner_index(&state);
     let aggregated = collect_available_models(&state).await;
-    let data: Vec<Value> = retain_available_models(&state, aggregated)
+    let data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
         .into_iter()
         .map(|(name, channel_owned_by)| {
             // provider 先取出来再解析元信息：插件目录的上限申报是按 provider
@@ -635,7 +656,7 @@ pub(crate) async fn handle_get_model(
     Path(model): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // 模型详情有具体 model：走完整校验（含模型白名单），与对话端点口径一致
-    verify_api_key_full(&state, &headers, &model)?;
+    let key = verify_api_key_full(&state, &headers, &model)?;
 
     // 通用语义：渠道声明或映射可解析即认为存在
     // （models 非空 = 白名单；空 = 全部时以发现快照为准）
@@ -650,6 +671,17 @@ pub(crate) async fn handle_get_model(
     // 调用时却按未配别名透传。
     let mapped = state.model_mapper.is_active(&model);
     if in_channels || mapped {
+        // 客户出口统一判据（与 /v1/models、/api/models/available 同源）：
+        // 未定价 / 已下架 / hidden / 分组受限的模型不提供详情，按「不存在」
+        // 处理 —— 否则详情 200 会比清单多泄漏一层存在性与元信息。
+        let group = resolve_billing_group(&state, &key);
+        if !customer_visible(&state, &group, &model) {
+            return Err(openai_error_response(
+                "model_not_found",
+                &format!("Model '{model}' not found"),
+                StatusCode::NOT_FOUND,
+            ));
+        }
         let owners = model_owner_index(&state);
         let resolved = owners.get(&model.to_ascii_lowercase()).cloned();
         let (provider, refreshed_at) = resolved
@@ -699,6 +731,8 @@ mod shared_catalog_tests {
 
     const MODELS_SRC: &str = include_str!("models.rs");
     const CHANNELS_SRC: &str = include_str!("../admin/channels.rs");
+    const PRICING_SRC: &str = include_str!("../admin/pricing.rs");
+    const ADMIN_MANAGE_SRC: &str = include_str!("../admin/model_manage.rs");
     const MANAGE_SRC: &str = include_str!("../../model/manage.rs");
 
     // ── 本模块所有「针对某文件不得/必须含 X」的针尖都走 `concat!` 拆写 ────────
@@ -797,9 +831,9 @@ mod shared_catalog_tests {
     #[test]
     fn client_lists_apply_pricing_gate_but_manage_view_does_not() {
         // 针尖逐段拆写：`MODELS_SRC` 会把本测试源码整段读入，写全就恒真。
-        let list_gate = concat!("retain_available_", "models(&state, aggregated)");
-        let label_gate = concat!("openai::retain_available_", "models(");
-        let any_gate = concat!("retain_available_", "models(");
+        let list_gate = concat!("retain_customer_", "models(&state, &group, aggregated)");
+        let label_gate = concat!("openai::retain_customer_", "models(");
+        let any_gate = concat!("retain_customer_", "models(");
         assert!(
             MODELS_SRC.contains(list_gate),
             "/v1/models 必须对聚合结果应用定价门禁"
@@ -811,6 +845,62 @@ mod shared_catalog_tests {
         assert!(
             !MANAGE_SRC.contains(any_gate),
             "模型管理视图不得过滤未定价/已下架模型（否则管理员无法配价/重新上架）"
+        );
+    }
+
+    /// 客户可见判据必须**只有一份**（2026-12 客户视角审计的根因修复）：
+    /// `/v1/models`（列表 + 详情）、`/api/models/available`、非管理员
+    /// `/api/models/manage` 走 [`customer_visible`] / [`retain_customer_models`]；
+    /// `/api/pricing/public` 的纯函数构建器走等价三步（`is_available` +
+    /// `is_hidden` + `allow_list_allows`）。
+    ///
+    /// 审计实测的缺陷形态：`hidden` 只在价格页生效、分组白名单三处口径不一
+    /// （两处大小写敏感、`/v1/models` 完全不过滤）、manage/estimate 完全不过
+    /// 定价门禁。四个出口各写一份判据是根因 —— 本针钉住「共用」，删掉任何
+    /// 一处接线都会先在这里红。
+    #[test]
+    fn customer_visibility_predicate_is_shared_by_all_customer_exits() {
+        // `/v1/models` 列表与详情
+        assert!(
+            MODELS_SRC.contains(concat!(
+                "retain_customer_models(&state, &gr",
+                "oup, aggregated)"
+            )),
+            "/v1/models 必须走统一客户过滤（含 hidden 与分组）"
+        );
+        assert!(
+            MODELS_SRC.contains(concat!("customer_visible(&state, &gro", "up, &model)")),
+            "/v1/models/{{model}} 必须走统一客户可见判据（不得泄漏存在性）"
+        );
+        // 控制台下拉
+        assert!(
+            CHANNELS_SRC.contains(concat!("openai::retain_customer_", "models(")),
+            "/api/models/available 必须走统一客户过滤"
+        );
+        // 非管理员 manage 视图
+        assert!(
+            ADMIN_MANAGE_SRC.contains(concat!("customer_visible(&state, &user.gr", "oup, &m.id)")),
+            "非管理员 /api/models/manage 必须走统一客户可见判据"
+        );
+        // 公开定价页：handler 只取分组白名单，三步判据在可单测的纯函数构建器里。
+        for needle in [
+            concat!("pricing.is_avail", "able(name)"),
+            concat!("metadata.is_hid", "den(name)"),
+            concat!("allow_list_all", "ows(group_allow, name)"),
+        ] {
+            assert!(
+                PRICING_SRC.contains(needle),
+                "/api/pricing/public 构建器缺少统一判据：`{needle}`"
+            );
+        }
+        // 管理面全量视图（model::manage 的构建器）不得过滤 —— 管理员要看全集。
+        assert!(
+            !MANAGE_SRC.contains(concat!("customer_vis", "ible(")),
+            "模型管理全量视图不得过滤（管理员要看到未定价/已下架行）"
+        );
+        assert!(
+            !MANAGE_SRC.contains(concat!("retain_customer_", "models(")),
+            "模型管理全量视图不得过滤（管理员要看到未定价/已下架行）"
         );
     }
 

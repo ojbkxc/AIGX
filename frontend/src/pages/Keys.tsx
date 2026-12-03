@@ -33,7 +33,10 @@ import UsageLimitEditor, {
 import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
 import DocsApiBrowser from '../components/docs-api-browser';
-import ModelPricingPage from '../components/ModelPricingPage';
+// 价格 tab 复用 /pricing 的同一实现（embedded 隐藏其 PageHeader）：
+// 旧 ModelPricingPage（/api/user/models 404 回落 + localStorage 官方价）已删除，
+// 全站只保留一套客户价格规则，避免两个入口展示口径分叉。
+import ModelPricePage from './ModelPricePage';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { copyText } from '../lib/clipboard';
@@ -1593,7 +1596,7 @@ export default function Keys(): JSX.Element {
           keys: <KeysPanel />,
           docs: <KeysDocsPanel />,
           api: <DocsApiBrowser />,
-          pricing: <ModelPricingPage />,
+          pricing: <ModelPricePage embedded />,
         }}
       />
     </div>

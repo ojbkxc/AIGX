@@ -75,6 +75,13 @@ export const endpoints = {
     model_ratio?: number;
     /** 上架状态：true=上架 / false=下架（缺省不动；管理端行内切换用） */
     listed?: boolean;
+    /**
+     * 官方基准价（CNY / 百万 token；仅展示折扣，不参与计费）。
+     * 后端 upsert 是整条替换 —— 改价/上下架时必须原样回传，否则会被清空。
+     */
+    official_input_price?: number | null;
+    official_output_price?: number | null;
+    official_cache_price?: number | null;
   }): Promise<ApiResponse<ManageView>> =>
     request<ApiResponse<ManageView>>('POST', `${API_BASE}/models/price`, data),
   removeModelPrice: (model: string): Promise<ApiResponse<ManageView>> =>

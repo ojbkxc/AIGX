@@ -36,11 +36,16 @@ import ConfirmDialog from './ConfirmDialog';
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing';
 
 /**
- * 定价条目 + 按次价。后端 `ModelPrice` 已下发 `count_price`（CNY / 次，
- * 与 `price_type` 正交），但共享类型 `ManagedModelPrice` 尚未声明该字段；
- * 本抽屉独占文件内就地收窄，避免改共享 types（由价格页批次补）。
+ * 定价条目 + 按次价 + 官方基准价。后端 `ModelPrice` 已下发 `count_price`（CNY / 次，
+ * 与 `price_type` 正交）和 `official_*`（CNY / 百万，仅展示折扣、不参与计费），但共享
+ * 类型 `ManagedModelPrice` 尚未声明这些字段；本抽屉独占文件内就地收窄，避免改共享 types。
  */
-type PricedModel = ManagedModelPrice & { count_price?: number | null };
+type PricedModel = ManagedModelPrice & {
+  count_price?: number | null;
+  official_input_price?: number | null;
+  official_output_price?: number | null;
+  official_cache_price?: number | null;
+};
 
 /** 一条映射能绑的候选等级（三级回落，对齐 A2A `levels()`） */
 const FALLBACK_REASONING_LEVELS: readonly string[] = [
@@ -466,6 +471,9 @@ function PricingTab({
     }
     setSaving(true);
     try {
+      // 官方基准价必须原样回传：后端 upsert 是整条替换（未传 = 写 null），
+      // 不回传会把管理员登记的 official_* 静默清空、价格页「官方价」徽标消失。
+      const p = (model.price ?? null) as PricedModel | null;
       const res = await api.upsertModelPrice({
         model: model.id,
         input_price: inVal,
@@ -474,6 +482,9 @@ function PricingTab({
         count_price: countVal,
         price_type: priceType,
         model_ratio: ratioVal,
+        official_input_price: p?.official_input_price ?? null,
+        official_output_price: p?.official_output_price ?? null,
+        official_cache_price: p?.official_cache_price ?? null,
       });
       onChanged(res?.data);
       addToast(t('价格已保存'));

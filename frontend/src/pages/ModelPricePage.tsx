@@ -46,21 +46,40 @@
  *   （整表 `group_ratio` 已从后端删除，不再读取。）
  * - 顶部提示条：来自 `user_billing_mode` 的「你当前按【按量/按次】计费」。
  *
+ * ## 客户可见性（2026-12 客户视角需求）
+ *
+ * 「客户只能看见有价格的（含免费）与上架的模型」是硬判据（`isCustomerVisible` =
+ * 非未定价 && 非已下架）：
+ * - **非管理员**恒按该判据前端防御过滤 —— 后端已过滤，但旧后端 / 回归时即使误下发
+ *   `priced=false` / `listed=false` 行也不会渲染；
+ * - **管理员**默认也是客户视图（3 列、无行内操作），筛选行右侧的「显示未定价 / 已下架」
+ *   开关打开后才显示全集（含未定价 / 已下架）与行内操作（编辑价格 / 去配价 / 上下架）；
+ * - 计数：客户视图「共 N 个模型」；管理端开关打开后「可见 X / 共 Y 个模型」；
+ * - 空态区分：数据本身为空 / 全被可见性过滤 →「暂无可展示的模型」（管理端可一键
+ *   显示全部）；搜索与筛选无命中 →「无匹配结果」+ 清除引导。
+ *
  * ## 表格与交互
  *
  * - **模型名单元格**：箭头 + 名称（ellipsis，title 全名，列宽收窄以免 USD 视图过长）
  *   + 「官方价 1 折」醒目徽标（售价 ≈ 官方价 ×0.1，容差 0.005；免费模型不显示）
  *   + 已下架标记。
  * - **免费置顶**：默认排序下 `price_type==='free'` 恒排第一（任意排序均置顶）。
- * - **管理员**（`isAdmin()`）：5 列 —— 模型 | 计价类型 | 按量价 | 按次价 | 操作；
- *   每行「编辑价格」行内展开编辑区（计价方式 / 输入 / 输出 / 缓存 / 按次价 /
- *   倍率 + 设为免费 + 保存），保存调 `api.upsertModelPrice`（CNY 原值直传，
- *   含 `count_price`）成功后 `invalidateQueries(['pricing','public'])`。
- *   每行另有「上架/下架」按钮（调 `upsertModelPrice` 传 `listed`）；下架行灰显 +
+ * - **管理员**（`isAdmin()`）：默认客户视图（3 列）；打开「显示未定价 / 已下架」后
+ *   5 列 —— 模型 | 计价类型 | 按量价 | 按次价 | 操作；每行「编辑价格」行内展开编辑区
+ *   （计价方式 / 输入 / 输出 / 缓存 / 按次价 / 倍率 + 设为免费 + 保存），保存调
+ *   `api.upsertModelPrice`（CNY 原值直传，含 `count_price` 与行上 `official_*`
+ *   ——官方价必须随请求回传，否则后端整条 upsert 会把它清空、1 折徽标消失）成功后
+ *   `invalidateQueries(['pricing','public'])`。每行另有「上架/下架」按钮
+ *   （调 `upsertModelPrice` 传 `listed` + 现有价格与 `official_*`）；下架行灰显 +
  *   标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false` 的模型仍下发
  *   且带 `listed` 字段（普通用户视角已被后端过滤）。
  * - **非管理员**：极简三列 —— 模型 | 按量价 | 按次价（缓存价直接可见，不再藏进
  *   详情）；点模型名展开详情看上下文 / 能力 / 计价类型。
+ *
+ * ## 嵌入模式（Keys 页「模型价格」tab 复用）
+ *
+ * `embedded` 为 true 时隐藏自身 PageHeader（宿主页已有标题），其余行为不变 ——
+ * 全站只保留这一套客户价格实现，规则/展示不再分叉。
  *
  * 货币/单位选择持久化在 localStorage `mpg:display`（缺省 CNY / 1M）。
  * 排序：默认按输入价升序；混合计价类型视图下价格排序禁用（量纲不可比），
@@ -72,7 +91,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Coins, RefreshCw, Search } from 'lucide-react';
 import { api } from '../api';
 import type { PublicPricingModel } from '../api/endpoints/pricing';
-import { Badge, Button, EmptyState, Modal, SkeletonTable } from '../components/ui';
+import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
 import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
@@ -168,6 +187,17 @@ export function isUnpriced(row: PublicPricingModel): boolean {
 }
 
 /**
+ * 客户可见判据（前端防御层）：**已定价且已上架**。
+ *
+ * 后端公开定价对普通用户已按同一判据过滤；这里再兜一层，防止旧后端 / 后端回归
+ * 把 `priced=false`（未定价）或 `listed=false`（已下架）的行下发给客户。旧后端
+ * 不下发这两字段时 `isUnpriced` / `isDelisted` 的兼容判据按「可见」处理，不会误伤。
+ */
+export function isCustomerVisible(row: PublicPricingModel): boolean {
+  return !isUnpriced(row) && !isDelisted(row);
+}
+
+/**
  * 官方价「1 折」徽标数据：售价 ≈ 官方价 × 0.1 时返回 `{ ratio, label }`，
  * 否则 null。免费模型恒不显示（免费不是折扣）。依次比对输入 / 输出 / 缓存价，
  * 任一命中即返回对应折扣（如「1 折」）。
@@ -189,6 +219,23 @@ export function officialDealOf(
     }
   }
   return null;
+}
+
+/**
+ * 行上的官方价三字段（原值回传；缺失 = null）。
+ * 后端 `upsertModelPrice` 是整条替换（未传 = 写 null），因此所有价格写入
+ * （编辑保存 / 设为免费 / 上下架）都必须带上，否则官方价会被静默清空。
+ */
+function officialPayloadOf(row: PublicPricingModel): {
+  official_input_price: number | null;
+  official_output_price: number | null;
+  official_cache_price: number | null;
+} {
+  return {
+    official_input_price: row.official_input_price ?? null,
+    official_output_price: row.official_output_price ?? null,
+    official_cache_price: row.official_cache_price ?? null,
+  };
 }
 
 /**
@@ -479,10 +526,19 @@ function renderCountPriceCell(
   );
 }
 
-export default function ModelPricePage(): JSX.Element {  const { t } = useTranslation();
+export interface ModelPricePageProps {
+  /** 嵌入宿主页（Keys「模型价格」tab）时为 true：隐藏自身 PageHeader，只渲染内容。 */
+  embedded?: boolean;
+}
+
+export default function ModelPricePage({ embedded = false }: ModelPricePageProps = {}): JSX.Element {
+  const { t } = useTranslation();
   const addToast = useToast();
-  // 管理员保留完整 5 列表格（编辑能力在管理端叠加）；非管理员走极简三列。
+  // 管理员默认也是客户视图（3 列）；打开「显示未定价 / 已下架」后叠加 5 列编辑能力。
+  // 非管理员恒为极简三列。
   const admin = isAdmin();
+  // 管理端「显示未定价 / 已下架」开关：默认关 = 客户视图（只有有价且上架的行）。
+  const [showAll, setShowAll] = useState(false);
 
   // 展示偏好持久化（P2-2）：初始从 localStorage 读币种；**单位恒为每百万 Token**。
   const [persistedDisplay] = useState(readPersistedDisplay);
@@ -509,7 +565,7 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
   // 上架/下架请求进行中的模型（按钮禁用 + 文案「处理中…」）
   const [listingModel, setListingModel] = useState<string | null>(null);
   // P0：「设为免费」二次确认弹窗的目标行（非空 = 弹窗打开）。不可撤销操作不裸提交。
-  const [confirmFreeModel, setConfirmFreeModel] = useState<string | null>(null);
+  const [confirmFreeRow, setConfirmFreeRow] = useState<PublicPricingModel | null>(null);
 
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
   const startEdit = (row: PublicPricingModel): void => {
@@ -602,6 +658,9 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
       price_type: editType,
       ...(countPrice === undefined ? {} : { count_price: countPrice }),
       ...(ratio === undefined ? {} : { model_ratio: ratio }),
+      // 官方价必须原样回传：后端 upsert 是整条替换（缺省 = 写 null），
+      // 不回传会把管理员登记的 official_* 静默清空、「官方价 1 折」徽标消失。
+      ...officialPayloadOf(row),
       // 未定价行（供应商新增、尚未配价）：保存即上架，显式传 listed:true。
       ...(isUnpriced(row) ? { listed: true } : {}),
     });
@@ -610,21 +669,22 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
   /** 一键设为免费：需二次确认（不可撤销）。确认后 input/output 归 0、显式清空缓存/按次价。 */
   const requestSetFree = (row: PublicPricingModel): void => {
     if (savingModel !== null) return;
-    setConfirmFreeModel(row.model_name);
+    setConfirmFreeRow(row);
   };
 
   const confirmSetFree = async (): Promise<void> => {
-    const model = confirmFreeModel;
-    if (!model) return;
-    setConfirmFreeModel(null);
+    const row = confirmFreeRow;
+    if (!row) return;
+    setConfirmFreeRow(null);
     // 显式传 cache_price/count_price = null：后端 upsert 是整条替换，Option 默认 None
     // 会把未传字段写空；这里写明意图，避免「残留缓存价/按次价」的歧义（都会归 null）。
-    await persistPrice(model, {
+    await persistPrice(row.model_name, {
       input_price: 0,
       output_price: 0,
       cache_price: null,
       count_price: null,
       price_type: 'free',
+      ...officialPayloadOf(row),
     });
   };
 
@@ -639,6 +699,9 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
       price_type?: string;
       model_ratio?: number;
       listed?: boolean;
+      official_input_price?: number | null;
+      official_output_price?: number | null;
+      official_cache_price?: number | null;
     },
   ): Promise<void> => {
     setSavingModel(model);
@@ -674,6 +737,7 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
         count_price: row.count_price ?? null,
         price_type: row.price_type,
         listed: nextListed,
+        ...officialPayloadOf(row),
       });
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
       addToast(nextListed ? t('已上架') : t('已下架'), 'success');
@@ -739,16 +803,23 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
     }
   }, [currency]);
 
+  // 客户可见行（前端防御层）：非管理员恒过滤；管理员开关关（默认）也是客户视图。
+  // 开关打开后才使用全集（未定价 / 已下架行 + 行内操作）。
+  const baseRows = useMemo(
+    () => (admin && showAll ? models : models.filter(isCustomerVisible)),
+    [models, admin, showAll],
+  );
+
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return models.filter((m) => {
+    return baseRows.filter((m) => {
       if (q && !m.model_name.toLowerCase().includes(q)) return false;
       if (priceType !== 'all' && priceTypeOf(m.price_type) !== priceType) return false;
       if (cacheFilter === 'has' && !hasCachePrice(m)) return false;
       return true;
     });
-  }, [models, query, priceType, cacheFilter]);
+  }, [baseRows, query, priceType, cacheFilter]);
 
   /**
    * 混合计价视图（P1-3）：未筛选计价类型且可见行跨多种计价类型时，价格排序禁用
@@ -795,6 +866,35 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
     setCacheFilter('all');
   };
 
+  // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
+  // 「可见 X / 共 Y 个模型」（X = 当前结果里客户可见的行数）。
+  const visibleInFiltered = filtered.filter(isCustomerVisible).length;
+  const countText =
+    admin && showAll
+      ? t('可见 {{visible}} / 共 {{total}} 个模型', {
+          visible: visibleInFiltered,
+          total: filtered.length,
+        })
+      : t('共 {{n}} 个模型', { n: filtered.length });
+
+  // 空态归因：筛选前就没有行（数据为空 / 客户可见性过滤后为空）→「暂无可展示的模型」；
+  // 有行但搜索/筛选无命中 →「无匹配结果」（可一键清除筛选）。
+  const baseRowsEmpty = baseRows.length === 0;
+  const emptyMessage = !baseRowsEmpty
+    ? t('无匹配结果')
+    : admin && !showAll && models.length > 0
+      ? t('暂无客户可见的模型')
+      : t('暂无可展示的模型');
+  const emptyAction = !baseRowsEmpty ? (
+    <Button variant="outline" size="sm" onClick={resetFilters}>
+      {t('清除搜索与筛选')}
+    </Button>
+  ) : admin && !showAll && models.length > 0 ? (
+    <Button variant="outline" size="sm" onClick={() => setShowAll(true)}>
+      {t('显示全部模型')}
+    </Button>
+  ) : undefined;
+
   /** 排序下拉 → sort 状态；混合视图下价格档位被禁用（option disabled）。 */
   const changeSort = (value: string): void => {
     if (value === 'model') {
@@ -823,6 +923,7 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
     <div className="mpg-page">
       <PageHeader
         title={t('模型价格')}
+        hidden={embedded}
         subtitle={t('单价 {{symbol}}/{{unit}}；按次模型显示每次价', {
           symbol,
           unit: unitLabel,
@@ -887,6 +988,24 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
                   ratio: formatPriceNumber(groupRatio),
                 })}
           </p>
+        </div>
+      )}
+
+      {/* 计数 + 管理端「显示未定价 / 已下架」开关（默认关 = 客户视图） */}
+      {data && (
+        <div className="mpg-viewbar">
+          <span className="mpg-count">{countText}</span>
+          {admin && (
+            <span className="mpg-view-toggle">
+              <Switch
+                checked={showAll}
+                onChange={setShowAll}
+                ariaLabel={t('显示未定价 / 已下架')}
+                title={t('显示未定价 / 已下架')}
+              />
+              <span>{t('显示未定价 / 已下架')}</span>
+            </span>
+          )}
         </div>
       )}
 
@@ -972,25 +1091,32 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
               {t('输出价降序')}
             </option>
           </select>
+          {/* 嵌入模式隐藏了 PageHeader（刷新按钮随标题一起消失），这里补回刷新入口 */}
+          {embedded && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetch()}
+              disabled={isLoading}
+              style={{ gap: 6 }}
+            >
+              <RefreshCw size={13} />
+              {t('刷新')}
+            </Button>
+          )}
         </div>
 
         {isLoading && !data ? (
           <div className="mpg-skeleton">
-            <SkeletonTable columns={admin ? 5 : 3} rows={6} />
+            <SkeletonTable columns={admin && showAll ? 5 : 3} rows={6} />
           </div>
         ) : !data ? null : isEmpty ? (
           <EmptyState
-            message={models.length === 0 ? t('暂无可展示的模型') : t('无匹配结果')}
+            message={emptyMessage}
             icon={<Coins size={32} strokeWidth={1.6} aria-hidden="true" />}
-            action={
-              models.length > 0 ? (
-                <Button variant="outline" size="sm" onClick={resetFilters}>
-                  {t('清除搜索与筛选')}
-                </Button>
-              ) : undefined
-            }
+            action={emptyAction}
           />
-        ) : admin ? (
+        ) : admin && showAll ? (
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table">
               <colgroup>
@@ -1353,13 +1479,13 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
 
       {/* P0：「设为免费」二次确认（不可撤销，且会清空缓存价与按次价） */}
       <Modal
-        open={confirmFreeModel !== null}
-        onClose={() => setConfirmFreeModel(null)}
+        open={confirmFreeRow !== null}
+        onClose={() => setConfirmFreeRow(null)}
         title={t('确认设为免费？')}
         size="sm"
         footer={
           <>
-            <Button variant="outline" size="sm" onClick={() => setConfirmFreeModel(null)}>
+            <Button variant="outline" size="sm" onClick={() => setConfirmFreeRow(null)}>
               {t('取消')}
             </Button>
             <Button
@@ -1375,7 +1501,7 @@ export default function ModelPricePage(): JSX.Element {  const { t } = useTransl
       >
         <p className="mpg-confirm-text">
           {t('将把「{{model}}」的输入价、输出价归零，并清空缓存价与按次价（不可撤销）。', {
-            model: confirmFreeModel ?? '',
+            model: confirmFreeRow?.model_name ?? '',
           })}
         </p>
       </Modal>

@@ -535,10 +535,23 @@ impl PricingStore {
             .cloned()
     }
 
+    /// 写入口规范化：返回该模型在定价目录里的**实际存储键**（精确优先，
+    /// 大小写不敏感兜底），未命中返回输入原名。
+    ///
+    /// 读侧 `get_price` / `is_available` 是大小写不敏感的，但存储键保留首次
+    /// 写入的原始大小写。写入口（新增 / 更新 / 下架 / 删除）若直接用请求里的
+    /// 名字，会给已有条目造出一个小写副本：下架只下架副本、原条目仍可调用
+    /// 仍按旧价扣费，同一模型还会出现双价。所有写入口先过本函数。
+    pub fn canonical_name(&self, model: &str) -> String {
+        self.get_price(model)
+            .map(|p| p.model_name)
+            .unwrap_or_else(|| model.to_string())
+    }
+
     /// 客户可用判定：**有定价条目且 `listed=true`**（未定价 / 已下架都 false）。
     ///
     /// 数据面门禁（`ensure_model_priced`）与客户清单过滤
-    /// （`retain_available_models`）共用这一个判据，保证「清单看不到 =
+    /// （`retain_customer_models` / `customer_visible`）共用这一个判据，保证「清单看不到 =
     /// 调用被拒」两侧不漂移。`listed` 语义见 [`ModelPrice::listed`]：
     /// 价格页下架（`listed=false`）= 从客户视角彻底关死（调用 403），
     /// 与模型管理里 per-provider 的家级开关（`model_rules`）是两个独立维度。
@@ -1140,6 +1153,45 @@ mod tests {
         assert!(
             s.is_available("LISTED-MODEL"),
             "大小写变体命中同一条（含 listed）"
+        );
+    }
+
+    /// 写入口归一：大小写变体命中已存在条目时返回实际存储键；按归一后的键
+    /// 写入不会产生第二条（审计 must-fix #3 的存储层不变量 —— 下架必须对
+    /// 全部大小写变体生效，同一模型不得双价）。
+    #[test]
+    fn canonical_name_prevents_duplicate_case_variants() {
+        let s = store();
+        s.upsert_price(ModelPrice::new("GLM-5.3-Flash", 1.0, 2.0))
+            .unwrap();
+        assert_eq!(s.canonical_name("glm-5.3-flash"), "GLM-5.3-Flash");
+        assert_eq!(s.canonical_name("GLM-5.3-Flash"), "GLM-5.3-Flash");
+        assert_eq!(
+            s.canonical_name("never-seen"),
+            "never-seen",
+            "未命中保留请求原名（新建条目不改变大小写）"
+        );
+        // 模拟写入口（下架）先过 canonical：只更新原条目，不制造副本。
+        let mut delisted = s.get_price("glm-5.3-flash").unwrap();
+        delisted.model_name = s.canonical_name("glm-5.3-flash");
+        delisted.listed = false;
+        s.upsert_price(delisted).unwrap();
+        // 存储里该模型只能有一条（store 可能在空库时种子默认价，故按名过滤
+        // 而不是断言全表长度）。
+        let prices = s.list_prices();
+        let variants: Vec<&str> = prices
+            .iter()
+            .filter(|p| p.model_name.eq_ignore_ascii_case("glm-5.3-flash"))
+            .map(|p| p.model_name.as_str())
+            .collect();
+        assert_eq!(
+            variants,
+            vec!["GLM-5.3-Flash"],
+            "不得出现大小写副本双价（同一条目只保留首次写入的键）"
+        );
+        assert!(
+            !s.is_available("GLM-5.3-Flash") && !s.is_available("glm-5.3-flash"),
+            "下架必须对全部大小写变体生效"
         );
     }
 

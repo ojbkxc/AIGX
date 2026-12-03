@@ -938,7 +938,7 @@ pub(crate) fn check_group_model_permission(
 ///
 /// ── 口径（下架 = 彻底关死，2026-12）──────────────────────────
 /// 价格页点「下架」（`listed=false`）与「未定价」同拦：调用 403
-/// `model_not_listed`、清单（`retain_available_models`）同步剔除。
+/// `model_not_listed`、清单（`retain_customer_models` / `customer_visible`）同步剔除。
 /// 错误码与未定价分开，客户端能区分「找管理员配价」与「等服务恢复」。
 /// 注意这一刀与模型管理的 per-provider 家级开关是**两个独立维度**：
 /// 家级开关关的是「哪家供应商不承载」，下架关的是「这个模型名整体不可用」。
@@ -1029,7 +1029,9 @@ pub(crate) fn model_declared_by_channel(state: &AppState, model: &str) -> bool {
         !state
             .model_rules
             .is_disabled(c.channel_type.as_str(), model)
-            && c.effective_models().iter().any(|m| m == model)
+            && c.effective_models()
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(model))
     })
 }
 

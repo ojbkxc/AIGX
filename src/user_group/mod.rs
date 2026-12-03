@@ -54,12 +54,24 @@ impl UserGroup {
 
     /// 组内是否允许使用指定模型。
     ///
-    /// `None` 与 `Some(vec![])` 均表示不限（对齐 new-api：空列表 = 全部放行）。
+    /// 判据统一走 [`allow_list_allows`]：`None` 与 `Some(vec![])` 均表示不限
+    /// （对齐 new-api：空列表 = 全部放行），列表匹配大小写不敏感。
     pub fn allows_model(&self, model: &str) -> bool {
-        match &self.allowed_models {
-            None => true,
-            Some(list) => list.is_empty() || list.iter().any(|m| m.eq_ignore_ascii_case(model)),
-        }
+        allow_list_allows(self.allowed_models.as_deref(), model)
+    }
+}
+
+/// 组白名单判据（纯函数，客户出口共用）。
+///
+/// `None` 与空列表表示不限；否则**大小写不敏感**匹配。历史上
+/// `/api/models/available` 与 `/api/models/manage` 各自写过大小写敏感的
+/// `a == m`，与数据面 `allows_model` 口径不一致 —— 管理员在白名单里写
+/// `GLM-4` 时价格页可见、数据面可调，但下拉/manage 视图看不到。所有出口
+/// 只走本函数，禁止再内联比较。
+pub fn allow_list_allows(list: Option<&[String]>, model: &str) -> bool {
+    match list {
+        None => true,
+        Some(items) => items.is_empty() || items.iter().any(|m| m.eq_ignore_ascii_case(model)),
     }
 }
 
@@ -225,5 +237,30 @@ mod tests {
         let saved = s.upsert(g).unwrap();
         assert!(saved.allowed_models.is_none());
         assert!(s.allows_model("normalized", "gpt-4"));
+    }
+
+    /// 白名单纯判据（客户出口共用）：None / 空 = 不限；非空时大小写不敏感。
+    /// 历史上 channels.rs / model_manage.rs 各写过大小写敏感的 `==`，
+    /// 与数据面 `allows_model` 口径分裂（2026-12 审计）。
+    #[test]
+    fn allow_list_allows_is_case_insensitive() {
+        assert!(allow_list_allows(None, "anything"));
+        let empty: Vec<String> = Vec::new();
+        assert!(allow_list_allows(Some(&empty), "anything"));
+        let list = vec!["GLM-4".to_string()];
+        assert!(
+            allow_list_allows(Some(&list), "glm-4"),
+            "大小写变体必须命中（清单输出小写、白名单保留原始大小写）"
+        );
+        assert!(!allow_list_allows(Some(&list), "gpt-4o"));
+    }
+
+    /// `UserGroup::allows_model` 与纯函数同判据。
+    #[test]
+    fn group_allows_model_is_case_insensitive() {
+        let mut g = UserGroup::new("vip", 1.0);
+        g.allowed_models = Some(vec!["GLM-4".to_string()]);
+        assert!(g.allows_model("glm-4"));
+        assert!(!g.allows_model("gpt-4o"));
     }
 }
