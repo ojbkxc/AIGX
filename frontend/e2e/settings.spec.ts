@@ -18,7 +18,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
 /** 设置左栏分类导航 */
 const nav = (page: import('@playwright/test').Page) => page.locator('.settings-nav');
 
-test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 = 16）', () => {
+test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 正则预设 = 17）', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/settings');
@@ -27,16 +27,16 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 = 
 
   test('左栏渲染终态分类，默认落在通用', async ({ page, pageErrors }) => {
     await expect(nav(page)).toBeVisible();
-    // 16 个分类全在，且导航项总数恰为 16（多一个少一个都要红）
+    // 17 个分类全在，且导航项总数恰为 17（多一个少一个都要红）
     // 原 13 项（A2A 十二分类 + OAuth 登录）之外，本轮把顶级页网络代理 / 限流 /
     // 易支付 收敛回设置页，位置与 Settings 左栏（SETTINGS_CATEGORIES）逐项一致。
     for (const label of [
       '账户', '通知', '通用', '显示', '网关', '网络代理', '提供商', '超时',
-      '限流', '安全', 'OAuth 登录', '易支付', '数据', '反馈与需求', '版本信息', '更新',
+      '限流', '安全', 'OAuth 登录', '易支付', '数据', '正则预设', '反馈与需求', '版本信息', '更新',
     ]) {
       await expect(nav(page).locator('.settings-nav-item', { hasText: label })).toHaveCount(1);
     }
-    await expect(nav(page).locator('.settings-nav-item')).toHaveCount(16);
+    await expect(nav(page).locator('.settings-nav-item')).toHaveCount(17);
     // 仍然迁走的分类不出现在设置左栏
     for (const gone of ['AI 助手', '聊天', '报表', '重试', '限流与缓存', '计费', '系统信息']) {
       await expect(nav(page).locator('.settings-nav-item', { hasText: gone })).toHaveCount(0);
