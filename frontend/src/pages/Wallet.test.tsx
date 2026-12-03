@@ -72,8 +72,10 @@ describe('Wallet 失败态（C 组 P1）', () => {
     apiMock.getMe.mockReturnValue(Promise.reject(new Error('网络连接失败')));
     render(<Wallet />);
 
-    await waitFor(() => expect(screen.getByText('重试')).toBeTruthy());
-    expect(screen.getByText(/钱包数据加载失败/)).toBeTruthy();
+    // load 依赖 t，i18n 资源异步就绪后 t 变化会触发一次重载（短暂回骨架屏）；
+    // 用 waitFor 等最终错误态，而不是抓到中间态就断言。
+    await waitFor(() => expect(screen.getByText(/钱包数据加载失败/)).toBeTruthy());
+    expect(screen.getByText('重试')).toBeTruthy();
     // 关键：不能把失败误报成「未配置易支付」
     expect(screen.queryByText(/管理员尚未配置易支付/)).toBeNull();
   });
@@ -83,7 +85,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
     apiMock.getEpayInfo.mockReturnValue(Promise.reject(new Error('500')));
     render(<Wallet />);
 
-    await waitFor(() => expect(screen.getByText('重试')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/钱包数据加载失败/)).toBeTruthy());
     expect(screen.queryByText(/管理员尚未配置易支付/)).toBeNull();
   });
 

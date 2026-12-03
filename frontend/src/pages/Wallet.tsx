@@ -162,6 +162,11 @@ export default function Wallet(): JSX.Element {
   const [orderPage, setOrderPage] = useState(1);
   const addToast = useToast();
   const { t, i18n } = useTranslation();
+  // 翻译函数引用在语言切换/资源异步就绪时会变；load 若直接依赖 t，会因 t 变化
+  // 被重建、进而触发 effect 重跑（整页 7 个请求重发 + 骨架屏闪烁，测试里表现为
+  // 错误态与骨架屏竞态）。用 ref 取最新 t，让 load 在语言变化时保持稳定。
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // 邀请返利
   const [affCode, setAffCode] = useState('');
@@ -224,7 +229,7 @@ export default function Wallet(): JSX.Element {
     const criticalFailed = criticalErrors.length > 0;
     setEpayFailed(epayR.status === 'rejected');
     if (criticalFailed) {
-      setError(criticalErrors[0] || t('加载失败，请稍后重试'));
+      setError(criticalErrors[0] || tRef.current('加载失败，请稍后重试'));
     }
 
     if (meR.status === 'fulfilled') setMe(meR.value.data as WalletUser | null);
@@ -257,11 +262,11 @@ export default function Wallet(): JSX.Element {
       setCheckin(cr.success ? ((cr.data ?? null) as CheckinState | null) : null);
     }
     if (optionalFailures.length > 0 && !silent) {
-      addToast(t('部分数据加载失败，请刷新重试'), 'error');
+      addToast(tRef.current('部分数据加载失败，请刷新重试'), 'error');
     }
 
     if (!silent) setLoading(false);
-  }, [addToast, t]);
+  }, [addToast]);
 
   useEffect(() => {
     void load();
