@@ -49,26 +49,40 @@ export default function ToolsPage(): JSX.Element {
   const [notReady, setNotReady] = useState(false);
   const [error, setError] = useState('');
   const [toggling, setToggling] = useState<string | null>(null);
-  const [targets, setTargets] = useState<Record<string, ToolInstallTarget[]>>({});
+  /** 每服务一份安装目标；**null = 探测失败**（与「空数组 = 未安装」必须可区分）。
+   *  P2-14：此前失败一律落空数组 → 已安装服务显示「安装」、卸载永久禁用且无说明。 */
+  const [targets, setTargets] = useState<Record<string, ToolInstallTarget[] | null>>({});
   /** 详情态：存 service.key，列表 reload 后从新对象派生，避免快照陈旧 */
   const [detailKey, setDetailKey] = useState<string | null>(null);
   /** 安装/卸载弹窗：{service, mode} */
   const [installTarget, setInstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
 
-  const loadTargets = async (rows: ToolServiceItem[]): Promise<void> => {
-    const entries = await Promise.all(
+  const loadTargetEntries = useCallback(async (
+    rows: ToolServiceItem[],
+  ): Promise<Array<readonly [string, ToolInstallTarget[] | null]>> => (
+    Promise.all(
       rows.map(async (row) => {
         try {
           const res = await api.getToolInstallTargets(row.id, row.protocol === 'skill' ? 'skill' : 'mcp');
           return [row.key, toolPayload<{ targets: ToolInstallTarget[] }>(res)?.targets ?? []] as const;
         } catch {
-          return [row.key, []] as const;
+          // P2-14：探测失败用 null 标记，调用方据此显示「重试」而不是「安装」
+          return [row.key, null] as const;
         }
       }),
-    );
-    setTargets(Object.fromEntries(entries));
-  };
+    )
+  ), []);
+
+  const loadTargets = useCallback(async (rows: ToolServiceItem[]): Promise<void> => {
+    setTargets(Object.fromEntries(await loadTargetEntries(rows)));
+  }, [loadTargetEntries]);
+
+  /** 单行重试：只替换该服务那份，不重扫其它行 */
+  const retryTargets = useCallback(async (row: ToolServiceItem): Promise<void> => {
+    const entries = await loadTargetEntries([row]);
+    setTargets((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+  }, [loadTargetEntries]);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -93,7 +107,7 @@ export default function ToolsPage(): JSX.Element {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadTargets]);
 
   useEffect(() => {
     void load();
@@ -199,8 +213,9 @@ export default function ToolsPage(): JSX.Element {
                   </thead>
                   <tbody>
                     {visible.map((service) => {
-                      const serviceTargets = targets[service.key] ?? [];
-                      const installed = serviceTargets.filter((tgt) => tgt.installed).length;
+                      const serviceTargets = targets[service.key];
+                      const probeFailed = serviceTargets === null;
+                      const installed = (serviceTargets ?? []).filter((tgt) => tgt.installed).length;
                       const busy = toggling === service.key;
                       return (
                         <tr key={service.key}>
@@ -243,6 +258,20 @@ export default function ToolsPage(): JSX.Element {
                           </td>
                           <td data-col={t('本机接入')}>
                             <div className="tp-install-actions">
+                              {probeFailed ? (
+                                <>
+                                  <span className="form-hint">{t('探测失败')}</span>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => void retryTargets(service)}
+                                  >
+                                    {t('重试')}
+                                  </Button>
+                                </>
+                              ) : (
+                                <>
                               <Tooltip label={t('安装 / 更新到本机客户端目录（选客户端与网关 Key）')}>
                                 <Button
                                   variant="outline"
@@ -279,6 +308,8 @@ export default function ToolsPage(): JSX.Element {
                                   {installed}
                                 </span>
                               ) : null}
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>

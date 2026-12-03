@@ -9,10 +9,35 @@ interface Props {
   monthlyUsed: number;
   monthlyLimit: number | null | undefined;
   lang?: string;
+  /** /users/me 读取中（P2-8：加载中不得把配额显示成 0） */
+  loading?: boolean;
+  /** /users/me 读取失败：显示错误 + 重试，与「真实配额为 0」可区分 */
+  error?: boolean;
+  onRetry?: () => void;
 }
 
-export default function QuotaCards({ monthlyUsed, monthlyLimit }: Props): JSX.Element {
+export default function QuotaCards({ monthlyUsed, monthlyLimit, loading, error, onRetry }: Props): JSX.Element {
   const { t } = useTranslation();
+  // P2-8：接口故障时的「已用 0 / 未设限额」与真实数据不可区分，必须显式报错。
+  if (error) {
+    return (
+      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
+        <div className="stat-card">
+          <div className="stat-card-top">
+            <div className="stat-title">{t('配额信息读取失败')}</div>
+          </div>
+          <div className="stat-desc" style={{ fontSize: '11.5px' }}>
+            {t('已用配额与限额暂时不可用，请稍后重试。')}
+          </div>
+          {onRetry && (
+            <button type="button" className="btn btn-outline btn-sm" style={{ marginTop: 8 }} onClick={onRetry}>
+              {t('重试')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
   const pct = monthlyLimit != null && monthlyLimit > 0 ? Math.min(100, (monthlyUsed / monthlyLimit) * 100) : null;
   return (
     <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
@@ -33,7 +58,7 @@ export default function QuotaCards({ monthlyUsed, monthlyLimit }: Props): JSX.El
           </div>
         </div>
         <div className="stat-value" style={{ fontSize: '26px' }}>
-          {fmtQuota(monthlyUsed)}
+          {loading ? '—' : fmtQuota(monthlyUsed)}
           {pct != null && (
             <span style={{ fontSize: 13, marginLeft: 8, color: 'var(--text-muted)' }}>
               {pct.toFixed(1)}% {t('已消耗')}

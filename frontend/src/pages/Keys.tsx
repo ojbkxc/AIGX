@@ -975,7 +975,6 @@ function KeysPanel(): JSX.Element {
 
   return (
     <div>
-      {error && <div className="error-message">{error}</div>}
       <Card
         title={`${viewAll ? t('全部令牌') : t('我的令牌')} (${tokens.length})`}
         actions={

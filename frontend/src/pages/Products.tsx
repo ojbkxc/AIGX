@@ -28,6 +28,9 @@ interface PriceSyncConfig {
   interval_secs?: number | null;
 }
 
+/** P2-13：价格同步未配置时的默认表单值（未配置也要能直接编辑保存） */
+const DEFAULT_PRICE_SYNC: PriceSyncConfig = { enabled: false, sync_url: '', interval_secs: null };
+
 /** 「计费设置」Tab：用户分组 + 按次计费 + 价格同步（易支付已收敛回「系统设置 ▸ 易支付」）。 */
 function BillingSettings(): JSX.Element {
   const { t } = useTranslation();
@@ -40,6 +43,8 @@ function BillingSettings(): JSX.Element {
   // 价格同步
   const [priceSync, setPriceSync] = useState<PriceSyncConfig | null>(null);
   const [priceSyncLoading, setPriceSyncLoading] = useState(false);
+  /** P2-13：加载失败必须与「未启用」区分（失败给重试，不假装未配置） */
+  const [priceSyncError, setPriceSyncError] = useState('');
   const [priceSyncSaving, setPriceSyncSaving] = useState(false);
   const [priceSyncTriggering, setPriceSyncTriggering] = useState(false);
 
@@ -65,13 +70,15 @@ function BillingSettings(): JSX.Element {
 
   const loadPriceSync = async (): Promise<void> => {
     setPriceSyncLoading(true);
+    setPriceSyncError('');
     try {
       const res = (await api.getPriceSyncConfig()) as
         | { data?: PriceSyncConfig }
         | PriceSyncConfig;
       setPriceSync((res as { data?: PriceSyncConfig }).data ?? (res as PriceSyncConfig));
-    } catch {
-      // 价格同步可能未启用，静默处理
+    } catch (err) {
+      // P2-13：失败不再静默当成「未启用」——错误可见且可重试
+      setPriceSyncError(err instanceof Error ? err.message : String(err));
     } finally {
       setPriceSyncLoading(false);
     }
@@ -101,7 +108,7 @@ function BillingSettings(): JSX.Element {
   const savePriceSync = async (): Promise<void> => {
     setPriceSyncSaving(true);
     try {
-      await api.updatePriceSyncConfig(priceSync as unknown as Record<string, unknown>);
+      await api.updatePriceSyncConfig((priceSync ?? DEFAULT_PRICE_SYNC) as unknown as Record<string, unknown>);
       addToast(t('价格同步配置已更新'));
       await loadPriceSync();
     } catch (err) {
@@ -165,14 +172,26 @@ function BillingSettings(): JSX.Element {
         <div className="card-body">
           {priceSyncLoading && !priceSync ? (
             <p className="form-hint">{t('加载中...')}</p>
-          ) : priceSync ? (
+          ) : priceSyncError ? (
+            <div className="error-message">
+              {t('价格同步配置加载失败：')}{priceSyncError}
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                style={{ marginLeft: 8 }}
+                onClick={() => void loadPriceSync()}
+              >
+                {t('重试')}
+              </button>
+            </div>
+          ) : (
             <div className="settings-form">
               <div className="form-group">
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <input
                     type="checkbox"
-                    checked={Boolean(priceSync.enabled)}
-                    onChange={(e) => setPriceSync({ ...priceSync, enabled: e.target.checked })}
+                    checked={Boolean((priceSync ?? DEFAULT_PRICE_SYNC).enabled)}
+                    onChange={(e) => setPriceSync({ ...(priceSync ?? DEFAULT_PRICE_SYNC), enabled: e.target.checked })}
                   />
                   {t('启用自动同步')}
                 </label>
@@ -183,8 +202,8 @@ function BillingSettings(): JSX.Element {
                 <input
                   className="form-input"
                   placeholder="https://example.com/prices.json"
-                  value={priceSync.sync_url || ''}
-                  onChange={(e) => setPriceSync({ ...priceSync, sync_url: e.target.value })}
+                  value={(priceSync ?? DEFAULT_PRICE_SYNC).sync_url || ''}
+                  onChange={(e) => setPriceSync({ ...(priceSync ?? DEFAULT_PRICE_SYNC), sync_url: e.target.value })}
                 />
                 <span className="form-hint">{t('价格数据源的 JSON URL')}</span>
               </div>
@@ -195,9 +214,9 @@ function BillingSettings(): JSX.Element {
                   type="number"
                   min="60"
                   placeholder="3600"
-                  value={priceSync.interval_secs ?? ''}
+                  value={(priceSync ?? DEFAULT_PRICE_SYNC).interval_secs ?? ''}
                   onChange={(e) =>
-                    setPriceSync({ ...priceSync, interval_secs: e.target.value === '' ? null : Number(e.target.value) })
+                    setPriceSync({ ...(priceSync ?? DEFAULT_PRICE_SYNC), interval_secs: e.target.value === '' ? null : Number(e.target.value) })
                   }
                 />
                 <span className="form-hint">{t('自动同步间隔，建议 >= 300 秒')}</span>
@@ -210,10 +229,6 @@ function BillingSettings(): JSX.Element {
                   {priceSyncTriggering ? t('同步中...') : t('立即同步')}
                 </button>
               </div>
-            </div>
-          ) : (
-            <div className="empty-state">
-              <p>{t('价格同步未启用或加载失败')}</p>
             </div>
           )}
         </div>

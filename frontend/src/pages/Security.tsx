@@ -120,8 +120,6 @@ export default function Security(): JSX.Element {
     lockedKeys: new Set(SEC_COL_DEFS.filter((d) => d.locked).map((d) => d.key)),
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
-  const [error, setError] = useState('');
-
   // 筛选条件
   const [timeRange, setTimeRange] = useState('24h');
   const [eventType, setEventType] = useState('');
@@ -170,18 +168,13 @@ export default function Security(): JSX.Element {
     if (eventsQuery.data) setTotal(eventsQuery.data.total);
   }, [eventsQuery.data, setTotal]);
   const loading = eventsQuery.isPending;
-  // 读取失败：写入页面级 error（与原 load 失败口径一致；概览失败不阻塞事件列表）
-  useEffect(() => {
-    if (eventsQuery.isError) {
-      setError(eventsQuery.error instanceof Error ? eventsQuery.error.message : String(eventsQuery.error));
-    }
-  }, [eventsQuery.isError, eventsQuery.error]);
-  useEffect(() => {
-    if (overviewQuery.isError) {
-      setError(overviewQuery.error instanceof Error ? overviewQuery.error.message : String(overviewQuery.error));
-    }
-  }, [overviewQuery.isError, overviewQuery.error]);
-
+  // P2-11：错误从查询状态派生 —— 任一查询成功后自动消失，
+  // 不再「网络抖一次后永久挂着错误 + 有数据」的矛盾界面。
+  const error = eventsQuery.isError
+    ? (eventsQuery.error instanceof Error ? eventsQuery.error.message : String(eventsQuery.error))
+    : overviewQuery.isError
+      ? (overviewQuery.error instanceof Error ? overviewQuery.error.message : String(overviewQuery.error))
+      : '';
   // 查询按钮：筛选条件变化时显式触发（page 非 1 时先回第 1 页）
   const handleSearch = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();

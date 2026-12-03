@@ -103,6 +103,8 @@ export default function SystemMonitorPanel() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
+  /** P2-12：读取失败不再「整块消失」——保留上次数据 + 错误横幅 + 重试 */
+  const [error, setError] = useState('');
   const [currentTime, setCurrentTime] = useState(new Date());
 
   useEffect(() => {
@@ -115,9 +117,13 @@ export default function SystemMonitorPanel() {
     try {
       setLoading(true);
       const res = await networkApi.getNetworkMetrics();
-      if (res.data) setMetrics(toMetrics(res.data));
-    } catch (error) {
-      console.error('Failed to fetch metrics:', error);
+      if (res.data) {
+        setMetrics(toMetrics(res.data));
+        setError('');
+      }
+    } catch (err) {
+      // P2-12：失败保留上次数据；首次失败进入错误态（不再 return null 永久空白）。
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -146,7 +152,28 @@ export default function SystemMonitorPanel() {
   }
 
   if (!metrics) {
-    return null;
+    if (!error) return null;
+    return (
+      <div className="system-monitor-panel">
+        <div className="panel-header">
+          <div className="header-left">
+            <Activity className="panel-icon" />
+            <h2>{t('系统监控')}</h2>
+          </div>
+        </div>
+        <div className="error-message" style={{ margin: 16 }}>
+          {t('系统指标读取失败：')}{error}
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            style={{ marginLeft: 8 }}
+            onClick={() => void fetchMetrics()}
+          >
+            {t('重试')}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -168,6 +195,20 @@ export default function SystemMonitorPanel() {
         </div>
       </div>
 
+      {error && (
+        <div className="error-message" style={{ margin: '0 16px 12px' }}>
+          {t('系统指标读取失败：')}{error}
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            style={{ marginLeft: 8 }}
+            onClick={() => void fetchMetrics()}
+          >
+            {t('重试')}
+          </button>
+        </div>
+      )}
+
       <div className="panel-content">
         {/* CPU & Memory */}
         <div className="metric-row">
@@ -176,7 +217,7 @@ export default function SystemMonitorPanel() {
               title={t('CPU 使用率')}
               value={`${metrics.cpuUsage}%`}
               color={metrics.cpuUsage > 80 ? '#ef4444' : metrics.cpuUsage > 50 ? '#f59e0b' : '#22c55e'}
-              extra={`${t('运行时间')}: ${formatDuration(metrics.uptime)}`}
+              extra={`${t('上次检查')}: ${formatCheckTime(metrics.uptime)}`}
             />
           </div>
           <div className="metric-row-middle">
@@ -319,20 +360,11 @@ export default function SystemMonitorPanel() {
   );
 }
 
-function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || isNaN(seconds)) {
-    return '0s';
-  }
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-
-  const parts = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-
-  return parts.length > 0 ? parts.join(' ') : '0s';
+/** P2-7：last_check_at 是 unix 秒（巡检时间戳），不是 uptime —— 按时间点展示。 */
+function formatCheckTime(ts: number | null | undefined): string {
+  if (ts === null || ts === undefined || isNaN(ts) || ts <= 0) return '—';
+  const ms = ts > 1e12 ? ts : ts * 1000;
+  return new Date(ms).toLocaleString();
 }
 
 function formatLatency(ms: number | null | undefined): string {

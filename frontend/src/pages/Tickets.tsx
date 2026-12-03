@@ -170,12 +170,15 @@ export default function Tickets(): JSX.Element {
     if (listQuery.data) setTotal(listQuery.data.total);
   }, [listQuery.data, setTotal]);
   const loading = listQuery.isPending;
-  // 读取失败：写入页面级 error（与原 loadList 失败口径一致）
+  // 读取失败：写入页面级 error（与原 loadList 失败口径一致）；
+  // P2-9：列表恢复成功后清空该错误，避免「出错 + 有数据」永驻。
   useEffect(() => {
     if (listQuery.isError) {
       setError(listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error));
+    } else if (listQuery.isSuccess) {
+      setError('');
     }
-  }, [listQuery.isError, listQuery.error]);
+  }, [listQuery.isError, listQuery.isSuccess, listQuery.error]);
 
   const openDetail = async (id: string) => {
     setError('');
@@ -291,7 +294,7 @@ export default function Tickets(): JSX.Element {
           <p>{t('工单')} #{String(detail.id).slice(0, 8)}</p>
         </div>
 
-        {error && <div className="error-message">{error}</div>}
+        {error && !listQuery.isError && <div className="error-message">{error}</div>}
 
         <Card
           title={
@@ -459,6 +462,17 @@ export default function Tickets(): JSX.Element {
       >
         {loading ? (
           <SkeletonTable columns={admin ? 8 : 7} rows={6} />
+        ) : listQuery.isError ? (
+          // P2-9：失败时单独渲染错误态（带重试），不与「暂无工单」空态同现
+          <div className="keys-load-error">
+            <div className="error-message">
+              {t('工单列表加载失败：')}
+              {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
+              {t('重试')}
+            </Button>
+          </div>
         ) : visibleTickets.length === 0 ? (
           <EmptyState message={t('暂无工单')} icon="🎫" />
         ) : (

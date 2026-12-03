@@ -327,7 +327,14 @@ export default function Dashboard(): JSX.Element {
       <div className="dashboard-page">
         {header}
         {quickActions}
-        <QuotaCards monthlyUsed={monthlyUsed} monthlyLimit={monthlyLimit} lang={lang} />
+        <QuotaCards
+          monthlyUsed={monthlyUsed}
+          monthlyLimit={monthlyLimit}
+          lang={lang}
+          loading={meQ.isPending}
+          error={meQ.isError}
+          onRetry={() => void meQ.refetch()}
+        />
         <div style={{ marginTop: 16 }} />
         {statCardsBlock}
 
