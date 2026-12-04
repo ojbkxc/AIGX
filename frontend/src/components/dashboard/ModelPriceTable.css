@@ -1,0 +1,51 @@
+/* 用户侧模型价格表（ModelPriceTable，接入文档页复用）：
+   超长模型名 / 供应商名曾把后续价格列挤出卡片（审计 2026-12-04，keys-docs-390）。
+   修法：固定表布局 + px 列宽 + 单行 ellipsis + title=全名；
+   ≤767px 交给全局 .table-wrapper 卡片化（App.css + useMobileColumns 注入 data-col），
+   这里只补卡片内的两条微调。 */
+
+.mpt-table {
+  table-layout: fixed;
+  min-width: 716px; /* 240+150+80+80+90+76；窄于此时桌面横向滚动，不互相挤压 */
+}
+
+.mpt-col-model {
+  width: 240px;
+}
+
+.mpt-col-supplier {
+  width: 150px;
+}
+
+.mpt-col-price {
+  width: 80px;
+}
+
+.mpt-col-cache {
+  width: 90px;
+}
+
+.mpt-col-mode {
+  width: 76px;
+}
+
+/* 固定布局下 td 宽度由 colgroup 决定，这两类长名单元格单行截断、悬停看全名 */
+.mpt-table td.mpt-c-model,
+.mpt-table td.mpt-c-supplier {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  /* 卡片化后 colgroup 失效（table display:block），模型名占整行，
+     避免半宽卡片里再截一次把可读名截得太短 */
+  .table-wrapper.mpt-wrap td.mpt-c-model {
+    grid-column: 1 / -1;
+  }
+
+  /* 卡片里的「标签 + 值」统一左对齐，数字列不再右对齐到卡片边缘 */
+  .table-wrapper.mpt-wrap td.num {
+    text-align: left;
+  }
+}

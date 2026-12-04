@@ -223,8 +223,8 @@ export default function KeysDocsPanel(): JSX.Element {
             <div className="docs-model-grid">
               {models.map((m) => (
                 <div key={m.id} className="docs-model-item">
-                  <span className="docs-model-name">{m.id}</span>
-                  {m.owned_by && <span className="docs-model-owner">{m.owned_by}</span>}
+                  <span className="docs-model-name" title={m.id}>{m.id}</span>
+                  {m.owned_by && <span className="docs-model-owner" title={m.owned_by}>{m.owned_by}</span>}
                   <Button
                     variant="outline"
                     size="sm"

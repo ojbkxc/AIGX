@@ -32,6 +32,7 @@ import { api } from '../../api';
 import { Button, EmptyState, Loading } from '../ui';
 import { formatPriceNumber } from '../../lib/pricingUnits';
 import type { ModelInfo } from '../../types';
+import './ModelPriceTable.css';
 
 /** 价格条目的计价方式（后端 `price_type` 的三态，`ModelPrice::is_free` 同源） */
 type PriceType = 'token' | 'count' | 'free';
@@ -222,71 +223,89 @@ export default function ModelPriceTable(): JSX.Element {
           <p className="docs-note" style={{ marginTop: 0 }}>
             {t('只列出已定价的模型 —— 未定价的模型调用会被拒绝（错误码 model_not_priced），因此不在此表且不提供报价。')}
           </p>
-          <table className="top-rank-table" style={{ width: '100%' }}>
-            <thead>
-              <tr>
-                <th>{t('模型')}</th>
-                <th>{t('供应商')}</th>
-                <th className="num">{t('输入价')}</th>
-                <th className="num">{t('输出价')}</th>
-                <th className="num">{t('缓存读价')}</th>
-                <th>{t('计价方式')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((m) => {
-                const p = priceRowOf(m, 1, billingMode);
-                return (
-                  <tr key={m.id}>
-                    <td
-                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260 }}
-                      title={m.id}
-                    >
-                      {m.id}
-                    </td>
-                    <td style={{ color: 'var(--text-muted)' }}>{m.owned_by || '—'}</td>
-                    {p.type === 'count' ? (
-                      <>
-                        <td className="num" colSpan={2}>
-                          {p.perCallEffective == null ? (
-                            <span>{t('按固定额度')}</span>
-                          ) : (
-                            <>
-                              {p.currency}
-                              {p.perCallEffective}
-                              <span className="pct-hint"> /{t('次')}</span>
-                            </>
-                          )}
-                          <span className="pct-hint">
-                            {' '}
-                            · {billingMode === 'count' ? t('按次套餐') : t('按量套餐')}
-                          </span>
-                        </td>
-                        <td className="num">—</td>
-                      </>
-                    ) : p.free ? (
-                      <td className="num" colSpan={3}>
-                        {t('免费')}
+          <div className="table-wrapper mpt-wrap">
+            <table className="top-rank-table mpt-table" style={{ width: '100%' }}>
+              <colgroup>
+                <col className="mpt-col-model" />
+                <col className="mpt-col-supplier" />
+                <col className="mpt-col-price" />
+                <col className="mpt-col-price" />
+                <col className="mpt-col-cache" />
+                <col className="mpt-col-mode" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>{t('模型')}</th>
+                  <th>{t('供应商')}</th>
+                  <th className="num">{t('输入价')}</th>
+                  <th className="num">{t('输出价')}</th>
+                  <th className="num">{t('缓存读价')}</th>
+                  <th>{t('计价方式')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((m) => {
+                  const p = priceRowOf(m, 1, billingMode);
+                  return (
+                    <tr key={m.id}>
+                      <td className="mpt-c-model" data-col={t('模型')} title={m.id}>
+                        {m.id}
                       </td>
-                    ) : (
-                      <>
-                        <td className="num">
-                          {p.currency}
-                          {p.input}
+                      <td
+                        className="mpt-c-supplier"
+                        data-col={t('供应商')}
+                        title={m.owned_by || undefined}
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {m.owned_by || '—'}
+                      </td>
+                      {p.type === 'count' ? (
+                        <>
+                          <td className="num" colSpan={2} data-col={`${t('输入价')} / ${t('输出价')}`}>
+                            {p.perCallEffective == null ? (
+                              <span>{t('按固定额度')}</span>
+                            ) : (
+                              <>
+                                {p.currency}
+                                {p.perCallEffective}
+                                <span className="pct-hint"> /{t('次')}</span>
+                              </>
+                            )}
+                            <span className="pct-hint">
+                              {' '}
+                              · {billingMode === 'count' ? t('按次套餐') : t('按量套餐')}
+                            </span>
+                          </td>
+                          <td className="num" data-col={t('缓存读价')}>—</td>
+                        </>
+                      ) : p.free ? (
+                        <td className="num" colSpan={3} data-col={`${t('输入价')} / ${t('输出价')}`}>
+                          {t('免费')}
                         </td>
-                        <td className="num">
-                          {p.currency}
-                          {p.output}
-                        </td>
-                        <td className="num">{p.cache == null ? '—' : `${p.currency}${p.cache}`}</td>
-                      </>
-                    )}
-                    <td>{t(p.free && p.type !== 'free' ? '免费' : modelPriceTagLabel(p.type))}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      ) : (
+                        <>
+                          <td className="num" data-col={t('输入价')}>
+                            {p.currency}
+                            {p.input}
+                          </td>
+                          <td className="num" data-col={t('输出价')}>
+                            {p.currency}
+                            {p.output}
+                          </td>
+                          <td className="num" data-col={t('缓存读价')}>
+                            {p.cache == null ? '—' : `${p.currency}${p.cache}`}
+                          </td>
+                        </>
+                      )}
+                      <td data-col={t('计价方式')}>
+                        {t(p.free && p.type !== 'free' ? '免费' : modelPriceTagLabel(p.type))}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
           <p className="docs-note">
             {t('行数为 {{n}}：这份清单与网关实际可调用的模型一致（同一判据剔除未定价项）。', {
               n: filtered.length,

@@ -80,18 +80,26 @@
   border: 1px solid var(--border-color);
   border-radius: 8px;
   background: var(--card-bg);
+  /* 长 owner + 长模型名时允许内部换行，不再把名字压成一列竖排（2026-12 审计） */
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .docs-model-name {
   font-size: 13px;
   font-weight: 500;
   word-break: break-all;
+  min-width: 0;
 }
 
 .docs-model-owner {
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 刷新按钮旋转动画（复用全局 spin 关键帧） */

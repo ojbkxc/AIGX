@@ -253,6 +253,16 @@
   color: var(--text-2);
 }
 
+/* 模型列副行（上游真名）：单行截断并收敛在 td 的 max-width 内，
+   完整上游 ID 由副行自身的 title 提供；长 ID 不再撑行 */
+.lg-cell-model .lg-subtext {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 审计操作名 code 片 */
 .lg-code-chip {
   background: var(--card-bg);

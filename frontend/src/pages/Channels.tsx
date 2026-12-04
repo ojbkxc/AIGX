@@ -437,7 +437,7 @@ interface ChannelRowProps {
  * 行级 props 除 t/colVisible/colAlign 外全部 primitive——任一行状态变化
  * 不波及其余行；pageRows 切片保持 ch 对象身份，筛选后未变行 memo 命中跳过。
  */
-const ChannelRow = memo(function ChannelRow({
+export const ChannelRow = memo(function ChannelRow({
   ch,
   index,
   t,
@@ -478,11 +478,17 @@ const ChannelRow = memo(function ChannelRow({
         {ch.seq ?? String(ch.id).slice(0, 8)}
       </td>
       <td className={`col-name${colCls('name')} ta-${colAlign.name}`}>
-        <div className="ch-name ch-copy" title={t('点击复制名称')} onClick={() => callbacks.current.copyText(ch.name)}>{ch.name}</div>
+        <div
+          className="ch-name ch-copy"
+          title={`${ch.name}\n${t('点击复制名称')}`}
+          onClick={() => callbacks.current.copyText(ch.name)}
+        >
+          {ch.name}
+        </div>
         {(ch.base_url || ch.account_id) && (
           <div
             className="ch-sub ch-copy"
-            title={t('点击复制地址')}
+            title={`${ch.base_url || ch.account_id}\n${t('点击复制地址')}`}
             onClick={() => callbacks.current.copyText(ch.base_url || ch.account_id || '')}
           >
             {ch.base_url || ch.account_id}
@@ -528,7 +534,7 @@ const ChannelRow = memo(function ChannelRow({
                   key={m}
                   className="ch-model-badge ch-copy"
                   style={{ color: modelBadgeColor(m), borderColor: modelBadgeColor(m) }}
-                  title={t('点击复制模型名')}
+                  title={`${m}\n${t('点击复制模型名')}`}
                   onClick={() => callbacks.current.copyText(m)}
                 >
                   {m}

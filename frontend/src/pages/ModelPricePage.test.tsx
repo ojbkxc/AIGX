@@ -1708,3 +1708,109 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     );
   });
 });
+
+/**
+ * 列宽/长名回归（价格页布局审计 2026-12）：
+ * - 模型列不再用大百分比挤压定宽价格列：客户 28%、管理 27%、showAll 24%；
+ * - 价格/按次/操作列保持定宽，表级 min-width 由 .mpg-table-simple(-4col) /
+ *   .mpg-table-wide 提供（窄屏横滚，不压列）；
+ * - 长名 ellipsis 之外仍保留两条完整名出口：span[title] + 展开详情行。
+ */
+describe('ModelPricePage — 列宽与长名布局（回归）', () => {
+  const LONG_NAME = 'vendor/extremely-long-model-identifier-with-version-2026-12-04-abcdef';
+
+  function mainTable(): HTMLElement {
+    const table = document.querySelector('.mpg-table');
+    expect(table).toBeTruthy();
+    return table as HTMLElement;
+  }
+
+  /** colgroup 声明的列宽（jsdom 不做布局，只钉住声明值防回归）。 */
+  function colWidths(table: HTMLElement): string[] {
+    return Array.from(table.querySelectorAll('colgroup > col')).map(
+      (col) => (col as HTMLElement).style.width,
+    );
+  }
+
+  it('客户视图三列：模型 28% + 按量价 250px + 按次价 132px，无操作列', async () => {
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    const table = mainTable();
+    expect(table.className).toContain('mpg-table-simple');
+    expect(table.className).not.toContain('mpg-table-4col');
+    expect(table.className).not.toContain('mpg-table-wide');
+    expect(colWidths(table)).toEqual(['28%', '250px', '132px']);
+    expect(screen.getByRole('columnheader', { name: '按量价（¥/百万 Token）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按次价（¥/次）' })).toBeTruthy();
+    expect(screen.queryByRole('columnheader', { name: '操作' })).toBeNull();
+  });
+
+  it('管理员客户视图四列：模型 27% + 250px + 132px + 操作 120px（带 4col 下限类）', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+
+    const table = mainTable();
+    expect(table.className).toContain('mpg-table-simple');
+    expect(table.className).toContain('mpg-table-4col');
+    expect(table.className).not.toContain('mpg-table-wide');
+    expect(colWidths(table)).toEqual(['27%', '250px', '132px', '120px']);
+    expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
+  });
+
+  it('管理端 showAll 五列：模型 24% + 类型/按量/按次/操作定宽，表带 mpg-table-wide', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
+    await enableShowAll();
+
+    const table = mainTable();
+    expect(table.className).toContain('mpg-table-wide');
+    expect(table.className).not.toContain('mpg-table-simple');
+    expect(colWidths(table)).toEqual(['24%', '92px', '250px', '132px', '200px']);
+    expect(screen.getByRole('columnheader', { name: '计价类型' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
+  });
+
+  it('长名：title 保留完整名，展开详情显示完整名，官方价/已下架徽标不被挤掉', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        {
+          model_name: LONG_NAME,
+          input_price: 2,
+          output_price: 4,
+          price_type: 'token',
+          official_input_price: 20, // 2 / 20 = 1 折
+          listed: false,
+        },
+      ],
+      currencies: { USD: 1, CNY: 7.3 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await enableShowAll();
+    await waitFor(() => expect(screen.getByText(LONG_NAME)).toBeTruthy());
+
+    const name = document.querySelector('.mpg-model') as HTMLElement;
+    expect(name.textContent).toBe(LONG_NAME);
+    expect(name.getAttribute('title')).toBe(LONG_NAME);
+    // 徽标保留真实节点与样式类（不被挤掉/截断的回归锚点）
+    const row = rowOf(LONG_NAME);
+    const deal = within(row).getByText('官方价 1 折');
+    expect(deal.className).toContain('mpg-official-badge');
+    expect(within(row).getByText('已下架').className).toContain('mpg-delisted-tag');
+
+    // 展开详情：完整模型名第二个出口（长名不依赖 title 也可见）
+    fireEvent.click(name.closest('button') as HTMLButtonElement);
+    await waitFor(() => {
+      const detail = document.querySelector('.mpg-detail-model');
+      expect(detail).toBeTruthy();
+      expect(detail?.textContent).toContain(LONG_NAME);
+    });
+  });
+});

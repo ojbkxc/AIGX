@@ -66,7 +66,9 @@
  *
  * ## 表格与交互
  *
- * - **模型名单元格**：箭头 + 名称（ellipsis，title 全名，列宽收窄以免 USD 视图过长）
+ * - **模型名单元格**：箭头 + 名称（ellipsis，title 全名，展开详情也保留完整名；
+ *   列宽有稳定上限：客户 28% / 管理 27% / 管理全集 24%，价格/按次/操作列定宽，
+ *   窄容器由表级 min-width 转容器内横滚，不再挤压后续列）
  *   + 官方价折扣徽标（**任意**有效折扣都显示「官方价 N 折」，≈1 折保留醒目实心
  *   样式、其余用描边样式；免费 / count 型 / 不打折不显示）
  *   + 无渠道承载 / 未定价 / 已下架标记。
@@ -1289,6 +1291,10 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
     <tr className="mpg-detail-row">
       <td colSpan={colSpan}>
         <div className="mpg-detail">
+          {/* 长名兜底：模型列 ellipsis 截断后，展开详情仍能看到完整模型名（title 之外的第二出口） */}
+          <span className="mpg-detail-item mpg-detail-model">
+            <span className="mpg-detail-label">{t('模型')}</span>：{row.model_name}
+          </span>
           <span className="mpg-detail-item">
             <span className="mpg-detail-label">{t('上下文长度')}</span>：
             {row.context_length != null && Number.isFinite(row.context_length) ? (
@@ -1742,9 +1748,11 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
           />
         ) : admin && showAll ? (
           <div className="mpg-table-wrap table-wrapper">
-            <table className="mpg-table">
+            <table className="mpg-table mpg-table-wide">
               <colgroup>
-                <col style={{ width: '30%' }} />
+                {/* 模型列百分比只作为宽屏占比；表级 min-width（.mpg-table-wide）
+                    保证窄容器下模型列不被定宽价格列吃到 0 —— 窄屏改为容器内横滚。 */}
+                <col style={{ width: '24%' }} />
                 <col style={{ width: 92 }} />
                 <col style={{ width: 250 }} />
                 <col style={{ width: 132 }} />
@@ -1883,9 +1891,11 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
              管理员在客户视图也保留行内「编辑价格」（PP-07：改在售模型价格不必先开
              「显示未定价 / 已下架」开关），因此多一列「操作」。 */
           <div className="mpg-table-wrap table-wrapper">
-            <table className="mpg-table mpg-table-simple">
+            <table className={`mpg-table mpg-table-simple${admin ? ' mpg-table-4col' : ''}`}>
               <colgroup>
-                <col style={{ width: admin ? '32%' : '38%' }} />
+                {/* 模型列留出稳定上限（1440 桌面约 340/328px）；min-width 见 CSS，
+                    窄容器横滚而不是把模型列压到放不下名称/徽标。 */}
+                <col style={{ width: admin ? '27%' : '28%' }} />
                 <col style={{ width: 250 }} />
                 <col style={{ width: 132 }} />
                 {admin && <col style={{ width: 120 }} />}

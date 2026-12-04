@@ -246,6 +246,48 @@ describe('ModelPriceTable — 渲染与取数', () => {
     expect(nameCells()).toEqual(['bbb-model']);
   });
 
+  it('长模型名/供应商名：全名进 title，列宽固定不挤后续列；合并列有卡片化 data-col', async () => {
+    const longId = 'sn-sensenova-6-8-flash-lite-very-long-name';
+    const longOwner = 'deepseek-ai-platform-very-long-org-name';
+    vi.spyOn(api, 'listModels').mockResolvedValue({
+      success: true,
+      data: [
+        { id: longId, owned_by: longOwner, price_input: 1, price_output: 2, price_type: 'token' },
+        { id: 'sdxl', owned_by: 'flux', price_input: 0.5, price_type: 'count' },
+      ],
+    } as never);
+
+    const { container } = renderWith();
+    await waitFor(() => expect(container.textContent).toContain(longId));
+
+    // 桌面窄容器用横向滚动兜底；≤767px 必须走全局 .table-wrapper 卡片化（不能漏包）
+    const table = container.querySelector('table');
+    expect(table?.parentElement?.classList.contains('table-wrapper')).toBe(true);
+
+    // 关键列都在（表头）
+    const headers = [...container.querySelectorAll('thead th')].map((th) => th.textContent);
+    expect(headers).toEqual(['模型', '供应商', '输入价', '输出价', '缓存读价', '计价方式']);
+
+    // 长名单元格：全名 title + 文本仍是全名（截断只发生在视觉层）
+    const rows = [...container.querySelectorAll('tbody tr')] as HTMLElement[];
+    const tokenRow = rows.find((tr) => (tr.textContent ?? '').includes(longId)) as HTMLElement;
+    const modelTd = tokenRow.querySelector('td[data-col="模型"]') as HTMLElement;
+    const supplierTd = tokenRow.querySelector('td[data-col="供应商"]') as HTMLElement;
+    expect(modelTd.getAttribute('title')).toBe(longId);
+    expect(modelTd.textContent).toBe(longId);
+    expect(supplierTd.getAttribute('title')).toBe(longOwner);
+    expect(supplierTd.textContent).toBe(longOwner);
+
+    // 卡片化标签按列对齐：token 行 6 格各就各位
+    const tokenLabels = [...tokenRow.querySelectorAll('td')].map((td) => td.getAttribute('data-col'));
+    expect(tokenLabels).toEqual(['模型', '供应商', '输入价', '输出价', '缓存读价', '计价方式']);
+
+    // 按次行有 colSpan 合并列：后续缓存/计价列不能被 hook 按序号错标
+    const countRow = rows.find((tr) => (tr.textContent ?? '').includes('sdxl')) as HTMLElement;
+    const countLabels = [...countRow.querySelectorAll('td')].map((td) => td.getAttribute('data-col'));
+    expect(countLabels).toEqual(['模型', '供应商', '输入价 / 输出价', '缓存读价', '计价方式']);
+  });
+
   it('清单为空时给「暂无可用」而不是空白表格', async () => {
     vi.spyOn(api, 'listModels').mockResolvedValue({ success: true, data: [], fx_usd_cny: 1 } as never);
     const { container } = renderWith();

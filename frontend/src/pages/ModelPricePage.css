@@ -200,6 +200,21 @@
   font-size: 12.5px;
 }
 
+/* 表级下限：模型列是百分比、价格/操作列是定宽，窄容器下若没有下限，
+   定宽列会把模型列压到 0（768 及以下实测）。给表一个「列和」下限后，
+   窄屏由 .mpg-table-wrap（overflow:auto）横向滚动，不再挤压任何列。 */
+.mpg-table-simple {
+  min-width: 860px;
+}
+
+.mpg-table-simple.mpg-table-4col {
+  min-width: 900px;
+}
+
+.mpg-table-wide {
+  min-width: 1020px;
+}
+
 .mpg-table th {
   position: sticky;
   top: 0;
@@ -457,6 +472,12 @@
   margin-right: 6px;
 }
 
+/* 详情里的完整模型名：长名允许任意位置折行，不撑破详情行 */
+.mpg-detail-model {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 /* 详情里的「本站实付约为官方价 N 折」：强调折扣信息 */
 .mpg-detail-deal {
   color: var(--accent-color, #2f6fed);
@@ -526,6 +547,20 @@
 
   .mpg-table {
     table-layout: auto;
+  }
+
+  /* 卡片化（App.css 接管）不需要表级下限：保留 min-width 会把页面撑出横向滚动 */
+  .mpg-table,
+  .mpg-table-simple,
+  .mpg-table-simple.mpg-table-4col,
+  .mpg-table-wide {
+    min-width: 0;
+  }
+
+  /* 长名 + 多个徽标时允许换行，徽标不被 overflow:hidden 裁掉 */
+  .mpg-model-cell {
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
 
   .mpg-table th {

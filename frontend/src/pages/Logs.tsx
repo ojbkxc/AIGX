@@ -329,6 +329,28 @@ function rangeBounds(range: string, now = new Date()): { start: string; end: str
   }
 }
 
+/**
+ * 请求日志「模型」单元格：模型名单行截断（td 带全名 title）；
+ * 上游实际模型名（origin_model）作弱化副行，仅 admin 可见——后端已对普通用户
+ * 把 model 重写为请求侧原名并剥离 origin_model，这里再兜一层，
+ * 避免普通用户看穿实际被哪个上游模型服务。
+ * 副行同样单行截断（Logs.css），title 给全名，长上游 ID 不撑行也不丢信息。
+ */
+export function ModelCell({ model, originModel, admin }: {
+  model?: string;
+  originModel?: string;
+  admin: boolean;
+}): JSX.Element {
+  return (
+    <td className="lg-cell-model" title={model || ''}>
+      {model || '—'}
+      {admin && originModel && originModel !== model && (
+        <div className="lg-subtext" title={originModel}>← {originModel}</div>
+      )}
+    </td>
+  );
+}
+
 export default function Logs(): JSX.Element {
   const admin = isAdmin();
   const { t, i18n } = useTranslation();
@@ -1369,15 +1391,7 @@ export default function Logs(): JSX.Element {
                         </td>
                       )}
                       {visibleKeySet.has('model') && (
-                        <td className="lg-cell-model" title={l.model || ''}>
-                          {l.model || '—'}
-                          {/* 上游实际模型名（origin_model）仅 admin 可见：后端已对普通用户
-                              把 model 重写为请求侧原名并剥离 origin_model，这里再兜一层，
-                              避免普通用户看穿实际被哪个上游模型服务。 */}
-                          {admin && l.origin_model && l.origin_model !== l.model && (
-                            <div className="lg-subtext">← {l.origin_model}</div>
-                          )}
-                        </td>
+                        <ModelCell model={l.model} originModel={l.origin_model} admin={admin} />
                       )}
                       {visibleKeySet.has('client') && (
                         <td className="lg-cell-client"

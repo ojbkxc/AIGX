@@ -1596,7 +1596,7 @@ export default function ModelManage(): JSX.Element {
           <td key={col} className={`mm-c-model ta-${colAlign.model}`}>
             <span
               className="mm-mid"
-              title={t('点击打开模型详情；复制 ID 请用右键或详情抽屉')}
+              title={`${row.id}\n${t('点击打开模型详情；复制 ID 请用右键或详情抽屉')}`}
               onClick={() => setDrawerTarget(row)}
               role="button"
               tabIndex={0}
@@ -2719,7 +2719,7 @@ export default function ModelManage(): JSX.Element {
                       {Object.entries(overrides).map(([model, o]) => (
                         <tr key={model}>
                           <td>
-                            <span className="mm-mid">{model}</span>
+                            <span className="mm-mid" title={model}>{model}</span>
                           </td>
                           <td>{o.owned_by}</td>
                           <td>{o.context_length ?? '—'}</td>
