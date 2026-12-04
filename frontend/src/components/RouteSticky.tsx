@@ -50,12 +50,12 @@ function splitStickyId(id: string): { session: string; model: string } {
  * 剩余时长人话化（对齐上游 routing-ui `formatDuration` 的口径）：
  * 秒 → `x 秒` / `x 分 y 秒` / `x 时 y 分`。用于「后过期」那一格。
  */
-function formatDuration(ms: number | null): string {
+function formatDuration(ms: number | null, t: TFunction): string {
   if (ms == null || !Number.isFinite(ms)) return '—';
   const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s} 秒`;
-  if (s < 3600) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
-  return `${Math.floor(s / 3600)} 时 ${Math.floor((s % 3600) / 60)} 分`;
+  if (s < 60) return t('{{n}} 秒', { n: s });
+  if (s < 3600) return t('{{m}} 分 {{s}} 秒', { m: Math.floor(s / 60), s: s % 60 });
+  return t('{{h}} 小时 {{m}} 分', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
 }
 
 /**
@@ -378,7 +378,7 @@ export default function RouteSticky(): JSX.Element {
                   )}
                   {remainMs != null ? (
                     <span className="rs-remain" title={t('距硬过期剩余')}>
-                      {formatDuration(remainMs)}
+                      {formatDuration(remainMs, t)}
                     </span>
                   ) : null}
                   <button

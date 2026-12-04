@@ -7766,5 +7766,6 @@
   "每分钟请求数超过该值时告警": "Alert when requests per minute exceed this value",
   "成本异常": "Cost anomaly",
   "成本较基线涨幅超过该百分比时告警": "Alert when cost rises above the baseline by more than this percentage",
-  "AIGX 测试告警": "AIGX test alert"
+  "AIGX 测试告警": "AIGX test alert",
+  "{{m}} 分 {{s}} 秒": "{{m}}m {{s}}s"
 }

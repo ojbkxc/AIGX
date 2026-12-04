@@ -1688,12 +1688,16 @@
 
 /* ─── 窄屏（≤900px）：左栏收起，顶栏 ☰ 打开抽屉 ─── */
 @media (max-width: 900px) {
-  .asst-layout { height: calc(100vh - 32px); }
+  /* 高度必须扣掉 .main-content 的**实际**上下内边距（App.css）：
+     768–900px 走桌面档 28+28=56px；≤767px 另有 64+16=80px 覆盖（见下块）。
+     dvh 兜底移动浏览器地址栏伸缩。 */
+  .asst-layout { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
   /* B-01：底部 26px 固定状态条会压住输入区（发送键下半截不可见）。
      状态条只在 admin 下渲染，用 :has 精确扣高；与 App.css 中
      `.app-container:has(> .statusline) .main-content` 的 padding 同口径。 */
   .app-container:has(> .statusline) .asst-layout {
-    height: calc(100vh - 32px - 26px);
+    height: calc(100vh - 56px - 26px);
+    height: calc(100dvh - 56px - 26px);
   }
   .asst-layout > .asst-side { display: none; }
   /* 抽屉里的同一组件必须撑满抽屉高度：`.asst-side` 是 flex column，列表靠
@@ -1715,6 +1719,17 @@
   .asst-title { max-width: 40%; }
   .asst-top-model { display: none; }
   .asst-side-acts { opacity: 1; }
+}
+
+/* ≤767px：App.css 给 .main-content 加了 64px 顶部让位（汉堡按钮），
+   上下内边距变成 64+16=80px —— 必须覆盖上面 ≤900px 的 56px 口径，
+   否则输入区整体下坠 24px、发送键重新被状态条压住（收口复核实测）。 */
+@media (max-width: 767px) {
+  .asst-layout { height: calc(100vh - 80px); height: calc(100dvh - 80px); }
+  .app-container:has(> .statusline) .asst-layout {
+    height: calc(100vh - 80px - 26px);
+    height: calc(100dvh - 80px - 26px);
+  }
 }
 
 @media (max-width: 640px) {
