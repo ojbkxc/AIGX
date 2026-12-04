@@ -188,6 +188,7 @@
 
 .mtp-row-ops {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

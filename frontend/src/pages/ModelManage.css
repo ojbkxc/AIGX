@@ -211,6 +211,7 @@
 /* 分段控件（对齐 Agent2API SegmentedControl） */
 .mm-seg {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: 2px;
   gap: 1px;
   border-radius: 8px;
@@ -984,7 +985,10 @@
 }
 
 .mm-act-btn.icon-only {
-  padding: 3px 6px;
+  padding: 4px 6px;
+  min-width: 28px;
+  min-height: 28px;
+  justify-content: center;
 }
 
 /* ── 结果徽标 ── */

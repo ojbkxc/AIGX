@@ -572,6 +572,7 @@
 
 .agent-input-shell {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -591,6 +592,7 @@
 
 .agent-input {
   width: 100%;
+  min-width: 0;
   resize: none;
   border: none;
   background: transparent;

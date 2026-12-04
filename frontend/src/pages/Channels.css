@@ -225,7 +225,8 @@
 
 .ch-status-badge.ok {
   background: rgba(16, 185, 129, 0.12);
-  color: var(--success-color, #10b981);
+  /* S-05：浅绿底上的 #10b981 不达 AA，改深绿前景 */
+  color: var(--success-text, #047857);
 }
 
 .ch-status-badge.bad {
@@ -301,12 +302,12 @@
 
 .ch-balance-badge.v-success {
   background: rgba(16, 185, 129, 0.12);
-  color: var(--success-color, #10b981);
+  color: var(--success-text, #047857);
 }
 
 .ch-balance-badge.v-warning {
   background: rgba(245, 158, 11, 0.15);
-  color: var(--warning-color, #f59e0b);
+  color: var(--warning-text, #b45309);
 }
 
 .ch-balance-badge.v-danger {
@@ -346,12 +347,12 @@
 }
 
 .ch-balance-refresh.s-ok {
-  color: var(--success-color, #10b981);
+  color: var(--success-text, #047857);
   background: rgba(16, 185, 129, 0.12);
 }
 
 .ch-balance-refresh.s-error {
-  color: var(--warning-color, #f59e0b);
+  color: var(--warning-text, #b45309);
   background: rgba(245, 158, 11, 0.15);
 }
 
@@ -1179,6 +1180,14 @@ table tbody td input[type="checkbox"] {
   opacity: 0.5;
 }
 
+/* A-03：sticky 操作列不能跟着整行压淡——半透明后下层「响应」徽标会从
+   操作图标间透出。该列保持不透明背景，仅其余单元格压淡。 */
+.channels-table tr.ch-off td.col-actions,
+.channels-table tr.ch-off:hover td.col-actions {
+  opacity: 1;
+  background: var(--card-bg);
+}
+
 .channels-table tr.ch-off:hover td {
   opacity: 0.75;
 }
@@ -1368,6 +1377,18 @@ body.ch-colset-dragging {
 @media (max-width: 767px) {
   .ch-filters {
     padding: 6px 10px 10px;
+  }
+  /* A-01：工具栏四子项总宽超卡片，「+ 添加供应商」被压成竖排并裁出右缘。
+     窄屏改为整行工具栏 + 搜索框独占一行，按钮按自然宽度换行。 */
+  .channels-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+  .channels-search {
+    flex: 1 1 100%;
+    min-width: 0;
   }
 }
 

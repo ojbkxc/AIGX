@@ -17,6 +17,7 @@
 /* 分段控件（全部 / 成功 / 失败） */
 .lg-seg {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: 2px;
   gap: 1px;
   border-radius: 8px;

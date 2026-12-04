@@ -216,7 +216,8 @@
 
 .tk-status-badge.ok {
   background: rgba(16, 185, 129, 0.12);
-  color: var(--success-color, #10b981);
+  /* S-05：#10b981 在浅绿底上仅 2.27:1，改用 AA 达标的深绿 */
+  color: var(--success-text, #047857);
 }
 
 .tk-status-badge.bad {
@@ -226,7 +227,7 @@
 
 .tk-status-badge.warn {
   background: rgba(245, 158, 11, 0.15);
-  color: var(--warning-color, #f59e0b);
+  color: var(--warning-text, #b45309);
 }
 
 /* 密钥列：脱敏码 + 查看/复制图标按钮（new-api ApiKeyCell） */
@@ -556,4 +557,19 @@
   align-items: flex-start;
   gap: 12px;
   padding: 8px 0 24px;
+}
+
+/* A-16：窄屏工具栏不换行，「+ 创建令牌」被压成竖排并裁出右缘。
+   整行工具栏 + 搜索框独占一行，开关/按钮按自然宽度换行。 */
+@media (max-width: 767px) {
+  .keys-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+  .keys-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
 }

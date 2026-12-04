@@ -15,6 +15,7 @@
 
 .pl-filter-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -27,6 +28,8 @@
 
 .pl-seg {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 2px;
   gap: 2px;
   border-radius: 8px;

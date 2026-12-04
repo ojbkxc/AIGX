@@ -170,7 +170,7 @@
   --surface-3: #ffffff;   /* 卡片/弹窗/浮层背景 */
   --text-1: #000000;      /* 主文本 */
   --text-2: #525252;      /* 次要文本（#525252 白底≈4.6:1，满足 WCAG AA 正文级） */
-  --text-3: #b0b0b0;      /* 弱化文本 */
+  --text-3: #767676;      /* 弱化文本（S-05：#767676 白底≈4.5:1，原 #b0b0b0 仅 2.17） */
   --control-bg: #ffffff;      /* 输入控件背景 */
   --control-border: #d4d4d4;  /* 输入控件描边 */
   --control-hover: #f0f0f0;   /* 输入控件悬停背景 */
@@ -701,6 +701,10 @@ table tr:hover td {
   font-size: 36px;
   margin-bottom: 16px;
   opacity: 0.5;
+  /* S-02：Tailwind preflight 让 svg{display:block}，text-align:center 管不到
+     block 子元素，lucide 图标整体左偏。这里用 flex 居中。 */
+  display: flex;
+  justify-content: center;
 }
 
 /* Loading */
@@ -815,6 +819,19 @@ table tr:hover td {
   border-radius: 8px;
   font-size: 12px;
   margin-bottom: 14px;
+}
+
+/* ListPage 错误态（错误条 + 重试）：错误与空态互斥，重试按钮紧随错误条 */
+.list-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.list-error .error-message {
+  margin-bottom: 0;
 }
 
 .success-message {
@@ -1515,6 +1532,23 @@ code {
   gap: 8px;
   overflow-y: auto;
   overflow-x: hidden;
+  /* A-02：菜单超出视口时可滚但默认看不见滚动条（hover 才显形），用户不知道
+     下面还有 6 项。常显细滚动条，给出可滚提示。 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong, rgba(128, 128, 128, 0.4)) transparent;
+}
+
+.sidebar-nav::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar-nav::-webkit-scrollbar-thumb {
+  background: var(--line-strong, rgba(128, 128, 128, 0.4));
+  border-radius: 3px;
+}
+
+.sidebar-nav::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* 菜单项（展开/收缩共用一套，收缩态只藏文字） */
@@ -2060,6 +2094,7 @@ code {
 /* Tabs */
 .ui-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   background: var(--btn-secondary-bg);
@@ -3012,8 +3047,9 @@ td.align-right, th.align-right { text-align: right; }
     gap: 8px;
   }
 
-  /* 触控目标放大 */
-  .btn, button {
+  /* 触控目标放大（开关除外：它有自己的 44×24 胶囊尺寸，被 min-height:36
+     撑成椭圆是 A-19） */
+  .btn, button:not(.glass-switch) {
     min-height: 36px;
   }
 
@@ -3021,6 +3057,15 @@ td.align-right, th.align-right { text-align: right; }
   body {
     overflow-x: hidden;
   }
+}
+
+/* ── 全局键盘焦点环（S-06）─────────────────────────────────────
+ * 暗色下浏览器默认 outline 与背景几乎同色（≈1.1:1），键盘 Tab 焦点不可见。
+ * accent 在亮色=黑、暗色=白，两套主题下都有足够对比。已自带 focus-visible
+ * 样式的控件（输入框/开关）按各自特异性覆盖即可。 */
+:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 /* ── 版本握手提示条（旧 JS 仍在前台时）─────────────────────────

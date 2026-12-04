@@ -124,8 +124,35 @@
   gap: 8px;
 }
 
+/* A-14：筛选栏（搜索 / 协议 / 状态 / 清空）原是 grid，却在子项上写 flex 属性
+   （死属性）。这里单独用 flex 让 flex:1 1 220px / 320px 真正生效并允许换行，
+   表单区仍保持上面的两列 grid。 */
+.proxy-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.proxy-filter-row > * {
+  min-width: 0;
+}
+
+/* 状态筛选 Tabs 在窄屏允许换行（原 inline-flex 不换行导致「已禁用」不可达） */
+.proxy-filter-row .ui-tabs {
+  flex-wrap: wrap;
+}
+
 @media (max-width: 640px) {
   .proxy-form-row {
     grid-template-columns: 1fr;
+  }
+  .proxy-filter-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .proxy-filter-row > label,
+  .proxy-filter-row > .form-group {
+    width: 100%;
   }
 }
