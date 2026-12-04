@@ -61,4 +61,39 @@ describe('useListKeyboard', () => {
     fireEvent.keyDown(input, { key: 'Enter', bubbles: true });
     expect(onEnter).not.toHaveBeenCalled();
   });
+
+  it('悬停高亮不滚动、键盘导航才滚动（移动端卡片 hover 位移回归）', () => {
+    function Harness2(): JSX.Element {
+      const { rowRefs, activeIndex, setActiveIndex } = useListKeyboard(2, () => {});
+      return (
+        <div>
+          <button data-testid="hover" onClick={() => setActiveIndex(1)}>hover</button>
+          <button data-testid="kbd" onClick={() => setActiveIndex(1, { scroll: true })}>kbd</button>
+          <table>
+            <tbody>
+              <tr ref={(el) => { rowRefs.current[0] = el; }} />
+              <tr ref={(el) => { rowRefs.current[1] = el; }} />
+            </tbody>
+          </table>
+          <span data-testid="idx">{activeIndex}</span>
+        </div>
+      );
+    }
+    const scrollSpy = vi.fn();
+    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
+    const original = proto.scrollIntoView;
+    proto.scrollIntoView = scrollSpy;
+    try {
+      const { getByTestId } = render(<Harness2 />);
+      // 悬停路径：设置高亮但不得滚动（否则移动端卡片在 mousedown 前被滚走）
+      fireEvent.click(getByTestId('hover'));
+      expect(getByTestId('idx').textContent).toBe('1');
+      expect(scrollSpy).not.toHaveBeenCalled();
+      // 键盘路径：仍然滚动跟随
+      fireEvent.click(getByTestId('kbd'));
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      proto.scrollIntoView = original;
+    }
+  });
 });

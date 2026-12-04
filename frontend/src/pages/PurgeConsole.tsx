@@ -1532,8 +1532,14 @@ export default function PurgeConsole(): JSX.Element {
     try {
       const res = await api.getPurge();
       if (!res.success || !res.data) throw new Error('load failed');
+      // 数据形状显式校验：mock/旧后端可能给出无 settings 的响应，直接读
+      // settings.rewrite_rules 会抛 TypeError（原始 JS 异常会污染 console 与错误文案）。
+      const settings = (res.data as { settings?: unknown }).settings;
+      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        throw new Error(t('响应缺少配置数据（settings）'));
+      }
       setData(res.data);
-      setDraft(normalizeSettingsArrays(res.data.settings));
+      setDraft(normalizeSettingsArrays(settings as PurgeData['settings']));
       setNumRaw(numRawOf(res.data.settings));
       setNumErrors({});
       setConfigWarnings(res.data.config_warnings ?? []);

@@ -19,7 +19,7 @@ export function useListKeyboard(
   searchRef: React.RefObject<HTMLInputElement>;
   rowRefs: React.MutableRefObject<(HTMLTableRowElement | null)[]>;
   activeIndex: number;
-  setActiveIndex: (i: number) => void;
+  setActiveIndex: (i: number, opts?: { scroll?: boolean }) => void;
 } {
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
@@ -28,8 +28,14 @@ export function useListKeyboard(
   const onEnterRef = useRef(onEnter);
   onEnterRef.current = onEnter;
 
-  const setActiveIndex = (i: number): void => {
+  /**
+   * `scroll` 只在键盘导航时开启：悬停也会设置高亮行，但移动端卡片化后
+   * 单行可能比可视区还高，hover 触发的 scrollIntoView 会把卡片滚走
+   * （实测渠道页卡片 235px 位移，点击目标在 mousedown 前被换掉）。
+   */
+  const setActiveIndex = (i: number, opts: { scroll?: boolean } = {}): void => {
     setActiveIndexState(i);
+    if (!opts.scroll) return;
     // 行到视口边缘时滚动跟随
     const el = rowRefs.current[i];
     if (el) el.scrollIntoView({ block: 'nearest' });
@@ -63,12 +69,12 @@ export function useListKeyboard(
 
       if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault();
-        setActiveIndex(activeIndex <= 0 ? total - 1 : activeIndex - 1);
+        setActiveIndex(activeIndex <= 0 ? total - 1 : activeIndex - 1, { scroll: true });
         return;
       }
       if (e.key === 'ArrowDown' || e.key === 'j') {
         e.preventDefault();
-        setActiveIndex(activeIndex >= total - 1 ? 0 : activeIndex + 1);
+        setActiveIndex(activeIndex >= total - 1 ? 0 : activeIndex + 1, { scroll: true });
         return;
       }
       // Enter：非输入态且已有高亮行才触发（inInput 已在上面统一早退，此处仅高亮行校验）
