@@ -441,7 +441,7 @@ export default function Wallet(): JSX.Element {
     const link = affCode ? `${base}?aff=${encodeURIComponent(affCode)}` : base;
     void navigator.clipboard.writeText(link).then(
       () => addToast(t('邀请链接已复制')),
-      () => addToast(t('复制失败，请手动复制邀请码')),
+      () => addToast(t('复制失败，请手动复制邀请码'), 'error'),
     );
   };
 
