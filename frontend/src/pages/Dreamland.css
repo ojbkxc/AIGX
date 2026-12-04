@@ -785,6 +785,31 @@
   }
 }
 
+/* B-02：页头三个动作收进一行。PageHeader 在窄屏是 column，若按钮是直接子元素
+   会各占一行（实测 header 高 193px）；包一层 flex 容器后整组只占一行。 */
+.dreamland-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .dreamland-header-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .dreamland-header-actions .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 640px) {
   .dreamland-grid {
     /* minmax(0,1fr)：单列也不许被超长角色名的最小内容宽撑破视口 */

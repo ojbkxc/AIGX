@@ -125,6 +125,15 @@ export default function Dreamland(): JSX.Element {
   const [personaEditing, setPersonaEditing] = useState<Persona | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  /* R-03：角色被删除/重置/服务端刷新后，清洗已不存在的勾选，避免
+     「已选 N 位角色」虚高、组队按钮可点但实际不足 2 位。 */
+  useEffect(() => {
+    setPickedIds((prev) => {
+      const next = prev.filter((id) => characters.some((c) => c.id === id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [characters]);
+
   /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放内置示例角色 ── */
   useEffect(() => {
     const stored = loadCharacters();
@@ -403,7 +412,12 @@ export default function Dreamland(): JSX.Element {
   /** 组队开聊：≥2 角色合成群聊提示词，开场白每人一段（带【名】前缀）。 */
   const startGroupChat = async (): Promise<void> => {
     const picked = characters.filter((c) => pickedIds.includes(c.id));
-    if (picked.length < 2 || startingId) return;
+    if (startingId) return;
+    if (picked.length < 2) {
+      // R-03：勾选的角色已被删除/重置时不再静默 return，明确提示。
+      addToast(t('请至少选择 2 位角色'), 'warning');
+      return;
+    }
     setStartingId('group');
     setPickedIds([]);
     const title = t('群聊：{{names}}', { names: picked.map((c) => c.name).join('、') });
@@ -658,7 +672,7 @@ export default function Dreamland(): JSX.Element {
         title={t('心动梦境')}
         subtitle={t('挑一个角色，开始一段对话')}
         actions={
-          <>
+          <div className="dreamland-header-actions">
             <Button variant="outline" onClick={() => setPersonaPanelOpen(true)}>
               <UserRound size={16} /> {t('我的人设')}
             </Button>
@@ -668,7 +682,7 @@ export default function Dreamland(): JSX.Element {
             <Button onClick={openCreate}>
               <Plus size={16} /> {t('新建角色')}
             </Button>
-          </>
+          </div>
         }
       />
       <input
