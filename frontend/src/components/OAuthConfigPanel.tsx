@@ -29,6 +29,7 @@ import {
   type OauthProviderMeta,
 } from '../api/endpoints/oauth';
 import { copyText } from '../lib/clipboard';
+import { friendlyErrorMessage } from '../lib/utils';
 import { useToast } from './Toast';
 import ConfirmDialog from './ConfirmDialog';
 import type {
@@ -65,9 +66,12 @@ function defaultSiteOrigin(): string {
  */
 
 /** 任一 provider 反推出的站点根（按 github → google → linuxdo 的顺序取第一个可用的） */
-function deriveSiteOriginAny(server: OauthConfig): string | null {
-  for (const key of ['github', 'google', 'linuxdo'] as OauthProviderKey[]) {
-    const derived = deriveSiteOrigin(server[key].redirect_uri, key);
+function deriveSiteOriginAny(server: OauthConfig | null | undefined): string | null {
+  for (const key of PROVIDER_KEYS) {
+    // A-12：旧代理/空数组响应缺 provider 时 `server[key].redirect_uri` 会抛
+    // TypeError 让整页 ErrorBoundary；这里判空回退。
+    const redirect = server?.[key]?.redirect_uri;
+    const derived = deriveSiteOrigin(typeof redirect === 'string' ? redirect : '', key);
     if (derived) return derived;
   }
   return null;
@@ -115,8 +119,16 @@ export default function OAuthConfigPanel(): JSX.Element {
   const [siteOrigin, setSiteOrigin] = useState<string>(() => defaultSiteOrigin());
 
   const applyServer = useCallback((data: OauthConfig) => {
-    setServer(data);
-    setDrafts(initialDrafts(data));
+    // A-12：响应可能缺 provider（空数组 / 旧版本代理）。补全为完整结构，
+    // 避免后续 server[key] 取到 undefined 抛错接管整页。
+    const base = emptyServerConfig();
+    const normalized: OauthConfig = {
+      github: { ...base.github, ...(data?.github ?? {}) },
+      google: { ...base.google, ...(data?.google ?? {}) },
+      linuxdo: { ...base.linuxdo, ...(data?.linuxdo ?? {}) },
+    };
+    setServer(normalized);
+    setDrafts(initialDrafts(normalized));
     setClearSecret(new Set());
     // 站点根优先取「配置里那串」反推出来的：这样「当前实际会用」才会落在用户
     // 真的登记过的那条上。用户手动填过的地址（localStorage 有值）优先级更高——
@@ -128,7 +140,7 @@ export default function OAuthConfigPanel(): JSX.Element {
       remembered = null;
     }
     if (remembered && remembered.trim()) return;
-    const derived = deriveSiteOriginAny(data);
+    const derived = deriveSiteOriginAny(normalized);
     if (derived) setSiteOrigin(derived);
   }, []);
 
@@ -163,7 +175,7 @@ export default function OAuthConfigPanel(): JSX.Element {
 
   const copy = async (text: string, okMsg: string): Promise<void> => {
     const ok = await copyText(text);
-    addToast(ok ? okMsg : t('复制失败：浏览器拒绝了剪贴板访问，请手动选中复制'));
+    addToast(ok ? okMsg : t('复制失败：浏览器拒绝了剪贴板访问，请手动选中复制'), ok ? 'success' : 'error');
   };
 
   const onSiteOriginChange = (value: string): void => {
@@ -214,7 +226,11 @@ export default function OAuthConfigPanel(): JSX.Element {
 
   return (
     <div className="oauth-panel">
-      {error && <div className="error-message">{error}</div>}
+      {error && (
+        <div className="error-message">
+          {friendlyErrorMessage(error, t('OAuth 配置加载失败，请稍后重试'))}
+        </div>
+      )}
 
       {/* ── 顶部：站点地址 + 两套回调路径的总说明 ── */}
       <div className="card">

@@ -18,6 +18,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatDateTime } from '../lib/format';
+import i18n from 'i18next';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { api } from '../api';
@@ -303,7 +305,7 @@ function hasFailures(run: MaintenanceRunView): boolean {
 function fmtTime(value: number | null | undefined): string {
   if (!value || !Number.isFinite(value)) return '—';
   try {
-    return new Date(value).toLocaleString();
+    return formatDateTime(value, i18n.language);
   } catch {
     return '—';
   }
@@ -775,8 +777,8 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
       {overview ? (
         <div className="mtp-retention">
           {t('维护记录保留 {{days}} 天，最多 {{count}} 次；仅保存结果，不保存密钥或令牌。', {
-            days: overview.retentionDays,
-            count: overview.maxRecords,
+            days: overview.retentionDays ?? '—',
+            count: overview.maxRecords ?? '—',
           })}
         </div>
       ) : null}

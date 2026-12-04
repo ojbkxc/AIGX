@@ -4,7 +4,7 @@ import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
 import { sourceLabel } from '../pages/Logs';
 import { Tabs } from './ui';
 import { RouteReplayView } from './RouteReplay';
-import { fmtCost } from '../lib/format';
+import { fmtCost, formatDateTime } from '../lib/format';
 
 /** 详情弹窗的视图分档：概览 / 对话 / 路由 / 原始报文 */
 type DetailTab = 'overview' | 'conversation' | 'route' | 'raw';
@@ -28,7 +28,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const src = sourceLabel(log.key_id);
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: t('请求 ID'), value: String(log.id), mono: true },
-    { label: t('时间'), value: log.created_at ? new Date(log.created_at * 1000).toLocaleString() : '—' },
+    { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
     ...(admin ? [{ label: t('用户'), value: log.user_email || log.user_id || '—' }] : []),
     ...(admin && src ? [{ label: t('来源'), value: src }] : []),
     // 非 admin 下 `log.model` 已是后端重写后的「请求侧模型名」（上游实际模型
@@ -249,7 +249,7 @@ export function AuditLogDetail({ log, onClose }: {
   log: AuditLogItem;
   onClose: () => void;
 }): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
@@ -293,7 +293,7 @@ export function AuditLogDetail({ log, onClose }: {
   return (
     <LogDetailShell title={t('审计日志详情')} onClose={onClose}>
       <div className="log-detail-grid">
-        <div className="log-detail-row"><span className="log-detail-label">{t('时间')}</span><span className="log-detail-value">{log.created_at ? new Date(log.created_at * 1000).toLocaleString() : '—'}</span></div>
+        <div className="log-detail-row"><span className="log-detail-label">{t('时间')}</span><span className="log-detail-value">{log.created_at ? formatDateTime(log.created_at, i18n.language) : '—'}</span></div>
         <div className="log-detail-row"><span className="log-detail-label">{t('管理员')}</span><span className="log-detail-value">{log.admin_email || log.admin_id || '—'}</span></div>
         <div className="log-detail-row"><span className="log-detail-label">{t('操作')}</span><span className="log-detail-value"><code style={{ background: 'var(--card-bg)', padding: '2px 6px', borderRadius: 4 }}>{log.action}</code></span></div>
         <div className="log-detail-row"><span className="log-detail-label">{t('目标')}</span><span className="log-detail-value log-detail-mono">{log.target || '—'}</span></div>

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as networkApi from '../api/network';
+import { friendlyErrorMessage } from '../lib/utils';
 import type { Metrics, NetworkStatusRaw } from '../types/network';
 import './SystemMonitorPanel.css';
 import { Signal, Activity, Server, Database, Zap } from 'lucide-react';
@@ -111,19 +112,32 @@ export default function SystemMonitorPanel() {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     fetchMetrics();
     return () => clearInterval(timer);
+    // 挂载即拉一次，之后由 1s 定时只更新 currentTime（不重取指标）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchMetrics = async () => {
     try {
       setLoading(true);
       const res = await networkApi.getNetworkMetrics();
-      if (res.data) {
-        setMetrics(toMetrics(res.data));
-        setError('');
+      const data = res.data;
+      // A-11：旧代理/桩可能缺 connection_pool 等字段，直接 toMetrics 会抛
+      // TypeError 并把原始异常渲染给用户。先判形状，缺字段按「读取失败」处理。
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        !data.connection_pool ||
+        !data.account_pool ||
+        !data.session_pool
+      ) {
+        throw new Error(t('系统指标读取失败，请稍后重试'));
       }
+      setMetrics(toMetrics(data));
+      setError('');
     } catch (err) {
       // P2-12：失败保留上次数据；首次失败进入错误态（不再 return null 永久空白）。
-      setError(err instanceof Error ? err.message : String(err));
+      // A-11：原始 JS 异常不直接展示，统一回落友好文案。
+      setError(friendlyErrorMessage(err, t('系统指标读取失败，请稍后重试')));
     } finally {
       setLoading(false);
     }
@@ -162,7 +176,7 @@ export default function SystemMonitorPanel() {
           </div>
         </div>
         <div className="error-message" style={{ margin: 16 }}>
-          {t('系统指标读取失败：')}{error}
+          {error}
           <button
             type="button"
             className="btn btn-outline btn-sm"
@@ -197,7 +211,7 @@ export default function SystemMonitorPanel() {
 
       {error && (
         <div className="error-message" style={{ margin: '0 16px 12px' }}>
-          {t('系统指标读取失败：')}{error}
+          {error}
           <button
             type="button"
             className="btn btn-outline btn-sm"

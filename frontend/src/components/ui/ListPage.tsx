@@ -46,6 +46,7 @@
  * 供 Channels 等嵌入宿主页（如 Gateways 的供应商 Tab）的场景使用）。
  */
 import { isValidElement, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
 import PageHeader from '../PageHeader';
 import Card from './Card';
@@ -68,6 +69,8 @@ export interface ListPageProps {
   loading?: boolean;
   /** 错误信息：非空时在内容区上方渲染错误提示条 */
   error?: string;
+  /** 错误态重试回调：传入时错误条附带「重试」按钮（错误与空态互斥） */
+  onRetry?: () => void;
   /** 列表卡片标题（如「所有用户 (total)」）；不传则卡片无标题行 */
   listTitle?: ReactNode;
   /** 工具栏：搜索/筛选/列设置/操作按钮，渲染在卡片头部右侧；加载时保持挂载 */
@@ -105,6 +108,7 @@ export default function ListPage({
   hidden = false,
   loading = false,
   error,
+  onRetry,
   listTitle,
   toolbar,
   extra,
@@ -117,6 +121,7 @@ export default function ListPage({
   cardClassName,
   children,
 }: ListPageProps): JSX.Element {
+  const { t } = useTranslation();
   // 首屏骨架只在「从未结束过加载」时出现：loading 从 true 变 false 即结束一次加载。
   // render 期派生状态收敛（同 useServerPaging 的钳位模式，不依赖 effect，避免
   // 「加载刚结束、下一次加载已开始」的竞态把首屏骨架再显示一次）。
@@ -127,6 +132,18 @@ export default function ListPage({
   const firstScreen = loading && !everLoaded;
 
   const skeletonNode = skeleton ?? <SkeletonTable columns={6} rows={6} />;
+
+  // 错误条：可重试。错误与空态互斥（有错误时不再叠「暂无数据」）。
+  const errorNode = error ? (
+    <div className="list-error">
+      <div className="error-message">{error}</div>
+      {onRetry && (
+        <button type="button" className="btn btn-outline btn-sm" onClick={onRetry}>
+          {t('重试')}
+        </button>
+      )}
+    </div>
+  ) : null;
 
   const renderEmptyNode = (): ReactNode => {
     if (empty == null || empty === false) return null;
@@ -144,18 +161,19 @@ export default function ListPage({
     return (
       <div className={cn('list-page', className)}>
         <PageHeader title={title} subtitle={subtitle} actions={headerActions} hidden={hidden} />
-        {error && <div className="error-message">{error}</div>}
+        {errorNode}
         {skeletonNode}
       </div>
     );
   }
 
-  const content = loading ? skeletonNode : isEmpty ? renderEmptyNode() : children;
+  // 错误优先于空态：请求失败时只显示错误+重试，不再同时渲染「暂无数据」。
+  const content = loading ? skeletonNode : error ? null : isEmpty ? renderEmptyNode() : children;
 
   return (
     <div className={cn('list-page', className)}>
       <PageHeader title={title} subtitle={subtitle} actions={headerActions} hidden={hidden} />
-      {error && <div className="error-message">{error}</div>}
+      {errorNode}
       {extra}
       <Card title={listTitle} actions={toolbar} className={cardClassName}>
         {content}

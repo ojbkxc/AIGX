@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { formatDateTime } from '../lib/format';
 import { EmptyState, Loading } from './ui';
 import type {
   AccountSkipGroup,
@@ -212,7 +213,7 @@ export function RouteReplayView({
   /** 清空当前选中，回到「粘贴请求 ID」的回放面板（默认无入口，由页面传入）。 */
   onReset?: () => void;
 }): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [errStatus, setErrStatus] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState('');
@@ -404,7 +405,7 @@ export function RouteReplayView({
               {(snap?.status_code ?? 0) >= 400 ? t('失败') : t('成功')}
             </span>
             {captured != null ? (
-              <time title={new Date(captured).toLocaleString()}>
+              <time title={formatDateTime(captured, i18n.language)}>
                 {new Date(captured).toLocaleTimeString()}
               </time>
             ) : null}
@@ -621,7 +622,7 @@ export function RouteReplayView({
           ) : null;
         })()}
         {captured != null ? (
-          <p className="rr-note">{t('请求时间 {{time}}', { time: new Date(captured).toLocaleString() })}</p>
+          <p className="rr-note">{t('请求时间 {{time}}', { time: formatDateTime(captured, i18n.language) })}</p>
         ) : null}
       </section>
       {cfgDialogOpen ? (

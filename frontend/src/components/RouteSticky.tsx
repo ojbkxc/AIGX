@@ -18,8 +18,10 @@
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { RefreshCw, Search } from 'lucide-react';
 import { api } from '../api';
+import { formatDateTime } from '../lib/format';
 import { useToast } from './Toast';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { Badge, EmptyState, Loading } from './ui';
@@ -60,9 +62,9 @@ function formatDuration(ms: number | null): string {
  * 时间戳 → 本地可读串（对齐上游 `timeText`）。缺值返回空串（调用处再回落占位）。
  * 秒/毫秒自适应：`ts < 1e11` 视为 unix 秒。
  */
-function timeText(ts: number | undefined | null): string {
+function timeText(ts: number | undefined | null, lang?: string): string {
   if (ts == null || !Number.isFinite(ts)) return '';
-  return new Date(ts < 1e11 ? ts * 1000 : ts).toLocaleString();
+  return formatDateTime(ts, lang);
 }
 
 /**
@@ -71,10 +73,10 @@ function timeText(ts: number | undefined | null): string {
  * **不返回 `source` 字段**（结构性缺口，需后端补来源维度），故无值时显式标
  * 「后端未记录」，绝不按 session 形状臆测成「内容哈希」。
  */
-function stickySourceLabel(source: string | undefined): string {
-  if (source === 'content-hash') return '内容哈希';
+function stickySourceLabel(source: string | undefined, t: TFunction): string {
+  if (source === 'content-hash') return t('内容哈希');
   if (source) return source;
-  return '会话来源：后端未记录';
+  return t('会话来源：后端未记录');
 }
 
 /**
@@ -99,7 +101,7 @@ function entriesReducer(
 }
 
 export default function RouteSticky(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
   const [entries, setEntries] = useReducer(entriesReducer, [] as RouteStickyList['entries']);
   const [stickyMode, setStickyMode] = useState('');
@@ -324,7 +326,7 @@ export default function RouteSticky(): JSX.Element {
               const { session, model } = splitStickyId(e.id);
               // G1「最近使用」：上游用 entry.lastSeen；AIGX 后端未单列 last_seen 时
               // 回落 updated_at（粘滞条目在最后成功请求时写入，updated_at≈最近使用）。
-              const lastUsed = timeText(e.last_seen ?? e.updated_at);
+              const lastUsed = timeText(e.last_seen ?? e.updated_at, i18n.language);
               // 剩余时长：优先后端 hard_remaining_secs，否则用 expires_at - now 推算。
               const remainMs =
                 e.hard_remaining_secs != null
@@ -351,7 +353,7 @@ export default function RouteSticky(): JSX.Element {
                   {/* ── G1：会话来源 / 键预览 / 命中次数（对齐上游 sticky 行字段集） ──
                       后端当前不返回 source/key_preview/hits，故命中这些分支会落到
                       「后端未记录」标注，不编造数值。后端补齐后这些分支自动生效。 */}
-                  <Badge tone="neutral">{stickySourceLabel(e.source)}</Badge>
+                  <Badge tone="neutral">{stickySourceLabel(e.source, t)}</Badge>
                   {e.key_preview ? (
                     <code className="rs-key" title={e.key_preview}>
                       {e.key_preview}

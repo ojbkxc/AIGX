@@ -163,11 +163,11 @@ export default function UpdatePanel(): JSX.Element {
         setCheckIntervalDraft(String(res.data.interval));
         addToast(t('设置已保存'));
       } else {
-        addToast(res?.error?.message || t('保存失败'));
+        addToast(res?.error?.message || t('保存失败'), 'error');
         await loadCheckPlan();
       }
     } catch (e) {
-      addToast(e instanceof Error ? e.message : t('保存失败'));
+      addToast(e instanceof Error ? e.message : t('保存失败'), 'error');
       await loadCheckPlan();
     } finally {
       setCheckBusy(false);

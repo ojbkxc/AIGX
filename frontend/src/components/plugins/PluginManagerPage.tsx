@@ -19,6 +19,8 @@ import {
   ArrowDownToLine, Download, Loader2, MoreHorizontal, RotateCcw, Search, Settings2, Trash2,
 } from 'lucide-react';
 import { api } from '../../api';
+import { formatNumber } from '../../lib/format';
+import i18n from 'i18next';
 import ScriptPluginsPanel from './ScriptPluginsPanel';
 import ProviderSettingsDialog from './ProviderSettingsDialog';
 import FileInstallDialog from './FileInstallDialog';
@@ -78,7 +80,7 @@ function fmtDownloads(count?: number | null): string | null {
     const k = value / 1000;
     return `${(value >= 1_000_000 ? k.toFixed(0) : k.toFixed(1)).replace(/\.0$/, '')}k`;
   }
-  return value.toLocaleString();
+  return formatNumber(value, i18n.language);
 }
 
 /** 下载量小徽标（图标 + 缩写；精确值进 title/aria-label）。 */
@@ -86,7 +88,7 @@ function DownloadCount({ downloads }: { downloads?: number | null }): JSX.Elemen
   const { t } = useTranslation();
   const formatted = fmtDownloads(downloads);
   if (!formatted || !downloads) return null;
-  const exact = Math.floor(downloads).toLocaleString();
+  const exact = formatNumber(Math.floor(downloads), i18n.language);
   const label = t('{{total}} 次下载', { total: exact });
   return (
     <span className="pl-downloads" title={label} aria-label={label}>

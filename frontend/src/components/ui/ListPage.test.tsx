@@ -11,8 +11,8 @@
  *
  * i18n 不初始化：断言走类名与自定义节点，不比对翻译文案。
  */
-import { describe, expect, it } from 'vitest';
-import { render } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render } from '@testing-library/react';
 import ListPage from './ListPage';
 
 const HEADER = '列表页标题';
@@ -140,6 +140,24 @@ describe('ListPage 内容态', () => {
     expect(container.querySelector('.error-message')?.textContent).toBe('出错了');
     rerender(<ListPage title={HEADER} />);
     expect(container.querySelector('.error-message')).toBeNull();
+  });
+
+  it('错误与空态互斥：有错误时不再渲染空态', () => {
+    const { container } = render(
+      <ListPage title={HEADER} error="出错了" isEmpty empty={{ message: '暂无用户' }}>
+        <div>{CONTENT}</div>
+      </ListPage>,
+    );
+    expect(container.querySelector('.error-message')?.textContent).toBe('出错了');
+    expect(container.querySelector('.empty-state')).toBeNull();
+    expect(container.textContent).not.toContain('暂无用户');
+  });
+
+  it('onRetry 传入时错误条附重试按钮，点击触发回调', () => {
+    const onRetry = vi.fn();
+    const { getByText } = render(<ListPage title={HEADER} error="出错了" onRetry={onRetry} />);
+    fireEvent.click(getByText('重试'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   it('hidden=true → 页头不渲染（embedded 模式），内容照常', () => {

@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download, ExternalLink, Loader2, RefreshCw, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
 import { api } from '../../api';
+import { formatDateTime, formatNumber } from '../../lib/format';
+import i18n from 'i18next';
 import { useToast } from '../Toast';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
 import PluginIcon from './PluginIcon';
@@ -39,7 +41,7 @@ const MAX_OPTIONS_BYTES = 256 * 1024;
 /** unix 秒 → 日期（目录时间戳展示用） */
 function fmtUnix(value: number | null | undefined): string {
   if (!value || value <= 0) return '—';
-  return new Date(value * 1000).toLocaleString();
+  return formatDateTime(value, i18n.language);
 }
 
 /** 下载量缩写（对齐 A2A `formatPluginDownloads`：≥10 万用 k，≥100 万取整）。 */
@@ -50,7 +52,7 @@ function fmtDownloads(count?: number | null): string | null {
     const k = value / 1000;
     return `${(value >= 1_000_000 ? k.toFixed(0) : k.toFixed(1)).replace(/\.0$/, '')}k`;
   }
-  return value.toLocaleString();
+  return formatNumber(value, i18n.language);
 }
 
 /** 下载量徽标（图标 + 缩写；精确值进 title/aria-label）。 */
@@ -58,7 +60,7 @@ function DownloadBadge({ downloads }: { downloads?: number | null }): JSX.Elemen
   const { t } = useTranslation();
   const formatted = fmtDownloads(downloads);
   if (!formatted || !downloads) return null;
-  const exact = Math.floor(downloads).toLocaleString();
+  const exact = formatNumber(Math.floor(downloads), i18n.language);
   const label = t('{{total}} 次下载', { total: exact });
   return (
     <span className="pls-downloads" title={label} aria-label={label}>

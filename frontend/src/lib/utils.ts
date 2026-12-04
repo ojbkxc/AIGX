@@ -59,3 +59,17 @@ export function fmtQuota(val: number | null | undefined): string {
 export function isAdmin(): boolean {
   return getString(AUTH.ROLE) === 'admin';
 }
+
+/**
+ * 把异常转成可展示文案（UI-AUDIT-3 A-11）：原始 JS 运行时异常
+ * （TypeError 的「Cannot read properties…」「is not a function」等）
+ * 不直接渲染给用户，统一回落友好文案；业务/网络错误保留原文。
+ */
+export function friendlyErrorMessage(err: unknown, fallback: string): string {
+  const raw = (err instanceof Error ? err.message : String(err ?? '')).trim();
+  if (!raw) return fallback;
+  if (/Cannot read propert|Cannot set propert|is not a function|undefined is not an object|reading '[^']*'/.test(raw)) {
+    return fallback;
+  }
+  return raw;
+}
