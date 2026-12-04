@@ -8,6 +8,7 @@ import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { getString } from './storage';
 import { STORAGE_KEYS } from './storage-keys';
+import { fmtTokens } from './format';
 
 const { AUTH } = STORAGE_KEYS;
 
@@ -20,28 +21,19 @@ export function cn(...inputs: (string | boolean | undefined | null)[]): string {
   return twMerge(clsx(inputs));
 }
 
-/** 除以单位后保留有效位数并去掉小数末尾多余的 0（1.50 → 1.5，120 → 120）。 */
-function scaled(n: number, unit: number): string {
-  const value = n / unit;
-  const digits = Math.abs(value) >= 100 ? 0 : 2;
-  const fixed = value.toFixed(digits);
-  if (!fixed.includes('.')) return fixed;
-  return fixed.replace(/0+$/, '').replace(/\.$/, '');
-}
-
 /**
- * 格式化大数字，使用中文单位（亿 / 万），供统计卡片与额度展示使用
- * @param {number|null} val - 数值
- * @returns {string} 格式化结果，null 显示 —
+ * 格式化大数字，供统计卡片与额度展示使用。
+ * 口径统一收敛到 `format.ts` 的 `fmtTokens`：中文「万/亿」⇄ 英文 k/M 随界面语言联动
+ * （此前硬编码 万/亿 + zh-CN，英文界面会显示「12.8万」，见 UI-AUDIT-3 S-03）。
+ * @param val - 数值
+ * @param lang - 界面语言（缺省中文；调用方传 i18n.language）
+ * @returns 格式化结果，null/非法值显示 —
  */
-export function fmtCompact(val: number | null | undefined): string {
+export function fmtCompact(val: number | null | undefined, lang?: string): string {
   if (val == null) return '—';
   const n = Number(val);
   if (!Number.isFinite(n)) return '—';
-  const abs = Math.abs(n);
-  if (abs >= 1e8) return scaled(n, 1e8) + '亿';
-  if (abs >= 1e4) return scaled(n, 1e4) + '万';
-  return n.toLocaleString('zh-CN');
+  return fmtTokens(n, lang);
 }
 
 /**

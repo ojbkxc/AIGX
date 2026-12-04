@@ -139,7 +139,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
     onForkMessage,
     toolCallMode = 'auto',
   } = props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [messages, setMessages] = useState<DebugMessage[]>(initialMessages);
   const [input, setInput] = useState('');
@@ -1359,7 +1359,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
                 </div>
               ) : (
                 <div className="chat-debugger-context" title={t('上下文 ≈')}>
-                  {t('上下文 ≈')} {fmtCompact(contextEstimate)} tokens
+                  {t('上下文 ≈')} {fmtCompact(contextEstimate, i18n.language)} tokens
                 </div>
               )}
             </div>

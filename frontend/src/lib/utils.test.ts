@@ -41,6 +41,12 @@ describe('fmtCompact', () => {
     expect(fmtCompact(9999)).toBe('9,999');
     expect(fmtCompact(999)).toBe('999');
   });
+
+  it('随界面语言切换（英文用 k/M，不再残留 万/亿）', () => {
+    expect(fmtCompact(12_800, 'en')).toBe('12.8k');
+    expect(fmtCompact(2_500_000, 'en')).toBe('2.5M');
+    expect(fmtCompact(12_800, 'zh')).toBe('1.3万');
+  });
 });
 
 describe('fmtQuota', () => {

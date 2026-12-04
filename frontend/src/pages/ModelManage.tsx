@@ -427,7 +427,7 @@ const MmRow = memo(function MmRow({ row, visibleCols, isSelected, callbacks }: M
 });
 
 export default function ModelManage(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
 
   const [view, setView] = useState<ManageView | null>(null);
@@ -1600,7 +1600,7 @@ export default function ModelManage(): JSX.Element {
             </span>
             <span className="mm-model-sub">
               {row.provider_label}
-              {row.context_length ? ` · ${fmtCompact(row.context_length)}` : ''}
+              {row.context_length ? ` · ${fmtCompact(row.context_length, i18n.language)}` : ''}
             </span>
           </td>
         );
@@ -1785,11 +1785,11 @@ export default function ModelManage(): JSX.Element {
                   onClick={() => openDrawer(row, 'caps')}
                 >
                   <span className={`mm-cap-ctx${inTok == null ? '' : ' filled'}${ctxSrc === 'modelsdev' ? ' from-modelsdev' : ''}${ctxSrc === 'plugin' ? ' from-plugin' : ''}`}>
-                    {inTok != null ? fmtCompact(inTok) : '—'}
+                    {inTok != null ? fmtCompact(inTok, i18n.language) : '—'}
                   </span>
                   <span className="mm-cap-ctx">/</span>
                   <span className={`mm-cap-ctx${outTok == null ? '' : ' filled'}${outSrc === 'plugin' ? ' from-plugin' : ''}`}>
-                    {outTok != null ? fmtCompact(outTok) : '—'}
+                    {outTok != null ? fmtCompact(outTok, i18n.language) : '—'}
                   </span>
                 </button>
               );

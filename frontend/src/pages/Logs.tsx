@@ -1385,9 +1385,9 @@ export default function Logs(): JSX.Element {
                       )}
                       {visibleKeySet.has('tokens') && (
                         <td className="lg-cell-tokens">
-                          <span>{fmtCompact(l.input_tokens ?? 0)}</span>
+                          <span>{fmtCompact(l.input_tokens ?? 0, lang)}</span>
                           <span className="lg-muted"> / </span>
-                          <span>{fmtCompact(l.output_tokens ?? 0)}</span>
+                          <span>{fmtCompact(l.output_tokens ?? 0, lang)}</span>
                         </td>
                       )}
                       {visibleKeySet.has('cost') && (

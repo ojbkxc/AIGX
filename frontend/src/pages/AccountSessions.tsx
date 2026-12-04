@@ -9,6 +9,8 @@ import { api } from '../api';
 import { providerIcon, providerMonogram } from '../lib/providerIcons';
 import { addConfigOf, cardKindOf, isCardHidden } from '../lib/addAccountConfigs';
 import { fmtCompact } from '../lib/utils';
+import { formatNumber } from '../lib/format';
+import i18n from '../i18n';
 import { balanceWalletOf } from '../lib/balanceWallet';
 import { CHECKIN_PROVIDERS } from '../lib/checkinProviders';
 import { useToast } from '../components/Toast';
@@ -214,8 +216,8 @@ function fmtAmount(val: number | null | undefined): string {
   if (val == null) return '—';
   const n = Number(val);
   if (!Number.isFinite(n)) return '—';
-  if (Math.abs(n) >= 1e4) return fmtCompact(n);
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  if (Math.abs(n) >= 1e4) return fmtCompact(n, i18n.language);
+  return formatNumber(n, i18n.language, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 }
 
 /* ══ 余额主额度桶（对齐 Agent2API .usage-pool 两行形态：套餐名 + 进度条 + 读数） ══ */
