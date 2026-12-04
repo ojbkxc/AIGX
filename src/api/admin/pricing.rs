@@ -12,10 +12,12 @@ use serde_json::{json, Value};
 
 use super::super::openai::AppState;
 use super::common::{
-    deserialize_tri_state, error_response, merge_tri_state, verify_admin, verify_user,
+    admin_id_from_session, deserialize_tri_state, error_response, merge_tri_state, record_audit,
+    verify_admin, verify_user,
 };
 
 // 定价目录 / 倍率 / 汇率 / 元信息（公开定价聚合用）
+use crate::api::openai::customer_visible_from_flags;
 use crate::model::metadata::ModelMetadataRegistry;
 use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
 use crate::pricing::{ModelPrice, PricingStore};
@@ -73,11 +75,12 @@ impl PriceRequest {
             count_price: self.count_price,
             price_type: self.price_type.clone(),
             // 官方价三态：`flatten()` 把「缺键 / 显式 null」都先落成 None，
-            // 缺键的「保留旧值」由 handler 用旧条目补回（见 handle_add_pricing）。
+            // 缺键的「保留旧值」由共享合并函数补回（见 apply_price_request /
+            // merge_price_entry）。
             official_input_price: self.official_input_price.flatten(),
             official_output_price: self.official_output_price.flatten(),
             official_cache_price: self.official_cache_price.flatten(),
-            // None = 不动：调用方（handle_add_pricing）会用旧条目值覆盖；新建默认 true。
+            // None = 不动：共享合并函数会用旧条目值覆盖；新建默认 true。
             listed: self.listed.unwrap_or(true),
             created_at: now,
             updated_at: now,
@@ -138,6 +141,79 @@ impl PriceRequest {
         }
         Ok(())
     }
+}
+
+/// 定价写入口的**单一合并逻辑**（审计 PP-03）：所有 `PriceRequest` 写入口
+/// （`POST /api/pricing` 与 legacy `/api/prices` 的两个 PUT/POST）共用。
+///
+/// 历史缺陷：legacy `/api/prices` 直接 `body.to_model_price() + upsert_price`，
+/// 绕过了 canonical 归一 / 数值校验 / `official_*` 三态 / `listed` 与
+/// `created_at` 保留 —— 缺键 `listed` 会把已下架模型静默重新上架、缺键
+/// `official_*` 会清空官方基准价、大小写变体造双价。
+///
+/// 返回 `Err(message)` 由调用方转 400（与旧 handler 的校验错误同形）。
+pub(crate) fn apply_price_request(
+    store: &PricingStore,
+    body: &PriceRequest,
+) -> Result<ModelPrice, String> {
+    body.validate()?;
+    // 写入口归一：大小写不敏感命中已有条目 → 沿用首次写入的存储键。
+    let canonical = store.canonical_name(&body.model_name);
+    let existing = store.get_price(&canonical);
+    let mut price = body.to_model_price();
+    price.model_name = canonical;
+    Ok(merge_price_entry(
+        price,
+        existing.as_ref(),
+        body.official_input_price,
+        body.official_output_price,
+        body.official_cache_price,
+        body.listed,
+    ))
+}
+
+/// 合并已有条目的「非本次请求」字段（纯函数，供三个写入口共用）：
+/// - `created_at`：沿用首次创建时间（审计失真问题；`upsert_price` 仅补 0）；
+/// - `listed` 三态：请求未带该键（`None`）→ 保留旧条目上下架状态，不静默上架；
+/// - `official_*` 三态：缺键 = 保留旧值；显式 `null` = 清空；有值 = 覆盖。
+///
+/// 新建条目（`existing = None`）时 `PriceRequest::to_model_price` 已把三态
+/// 落成终值（缺键/显式 null → None，有值 → Some），本函数原样返回。
+pub(crate) fn merge_price_entry(
+    mut price: ModelPrice,
+    existing: Option<&ModelPrice>,
+    official_input: Option<Option<f64>>,
+    official_output: Option<Option<f64>>,
+    official_cache: Option<Option<f64>>,
+    listed: Option<bool>,
+) -> ModelPrice {
+    if let Some(existing) = existing {
+        if existing.created_at > 0 {
+            price.created_at = existing.created_at;
+        }
+        if listed.is_none() {
+            price.listed = existing.listed;
+        }
+        price.official_input_price = merge_tri_state(existing.official_input_price, official_input);
+        price.official_output_price =
+            merge_tri_state(existing.official_output_price, official_output);
+        price.official_cache_price = merge_tri_state(existing.official_cache_price, official_cache);
+    }
+    price
+}
+
+/// 两条定价的「价格内容」是否相同（忽略时间戳与上下架）：用于把纯上下架
+/// 操作识别成 `price.listed` 审计动作，而不是笼统的 `price.upsert`。
+pub(crate) fn price_payload_equal(a: &ModelPrice, b: &ModelPrice) -> bool {
+    a.model_name.eq_ignore_ascii_case(&b.model_name)
+        && a.input_price == b.input_price
+        && a.output_price == b.output_price
+        && a.cache_price == b.cache_price
+        && a.count_price == b.count_price
+        && a.price_type == b.price_type
+        && a.official_input_price == b.official_input_price
+        && a.official_output_price == b.official_output_price
+        && a.official_cache_price == b.official_cache_price
 }
 
 /// 列出所有模型定价
@@ -217,7 +293,10 @@ pub async fn handle_public_pricing(
 }
 
 /// 当前用户的计费类型（`"token"` / `"count"`）：任一活跃订阅按次计费即 count。
-fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
+///
+/// 与 `/api/pricing/public`、`/api/models/available` 共用同一判据（审计 PP-02：
+/// 文档价格表需要知道该用户走哪套口径）。
+pub(crate) fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
     let now = chrono::Utc::now().timestamp();
     if state
         .subscription_store
@@ -245,26 +324,31 @@ fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static str {
 ///     （[`PricingStore::is_available`]）；管理员看全集（每行带 `priced` /
 ///     `listed` 标记，无定价行价格字段为 `null`）。
 /// - `group_allow`（组白名单，`None` / 空 = 不限）与 `visibility == hidden`
-///   在这里一并剔除 —— 客户可见判据的三步（`is_available` / `is_hidden` /
-///   `allow_list_allows`）都在本纯函数内，handler 只负责取数据，便于单测钉住
-///   「分组外不可见」「hidden 不可见」。
+///   在这里一并剔除 —— 客户可见判据走与 `/v1/models` 共用的纯谓词
+///   [`customer_visible_from_flags`]（`is_available` / `is_hidden` /
+///   `allow_list_allows` 三步），便于单测钉住「分组外不可见」「hidden 不可见」。
 /// - `capabilities` / `context_length` 从 [`ModelMetadataRegistry::get`] 带出；
 /// - **不再输出 `owned_by`**（不向上游供应商名暴露）；
 /// - 文件名去重（同名多来源只保留一条）后按 `model_name` 升序输出（排序稳定）。
 ///
 /// 返回三部分：
 /// - `models`：`{ model_name, priced, listed, input_price, output_price, cache_price,
-///   count_price, effective_count_price, official_input_price, official_output_price,
-///   official_cache_price, price_type, capabilities, context_length }`。**价格单位 =
-///   CNY / 百万 token**（重标定后），与数据面计费同口径；`count` 型为 CNY/次；
-///   `effective_count_price` = count 套餐视角实付按次价（有 `count_price` → 该值；
-///   无 → `null`，前端显示「按固定额度」）；`official_*` = 官方基准价（仅展示）；
+///   count_price, effective_count_price, model_ratio, official_input_price,
+///   official_output_price, official_cache_price, price_type, capabilities,
+///   context_length }`。**价格单位 = CNY / 百万 token**（重标定后），与数据面计费
+///   同口径；`count` 型为 CNY/次；`effective_count_price` = count 套餐视角实付
+///   按次价（有 `count_price` → 该值；无 → `null`，前端显示「按固定额度」）；
+///   `model_ratio` = 模型倍率（实付价 = 表价 × `model_ratio` × `user_group_ratio`，
+///   未配置缺省 1.0；未定价行为 `null`）；`official_*` = 官方基准价（仅展示）；
 ///   `priced=false` 的行价格字段全为 `null`；
 /// - `currencies`：受支持币种相对 **USD** 的汇率（USD=1.0，其余为 1 USD = 多少该货币；
 ///   直接汇率优先、反向汇率取倒数兜底；CNY 未配置时兜底为进程级展示汇率 7.3）。
 ///   价格本身是 CNY：前端换算 USD 视图 = `price / currencies.CNY`，CNY 视图 = `price`；
-/// - `user_group` / `user_group_ratio`：**当前用户**所在分组名与其倍率（实付价 =
-///   表价 × 本组倍率）。**不再下发整张 `group_ratio` 表**：`/api/ratios` 是 admin-only，
+///   `currencies_configured`：同形对象（币种 → bool），false = 上面是兜底值而非
+///   显式配置（Settings / 价格页据此判断汇率状态，不再靠数值猜）；
+/// - `user_group` / `user_group_ratio` / `user_billing_mode`：**当前用户**所在分组名、
+///   组倍率（实付价 = 表价 × 模型倍率 × 本组倍率）与计费模式（token/count）。
+///   **不再下发整张 `group_ratio` 表**：`/api/ratios` 是 admin-only，
 ///   向任意登录用户下发全表等于泄露各组倍率（lead 定口径 A）。
 #[allow(clippy::too_many_arguments)] // 纯组装函数：数据源 + 三个判据参数平铺，比再包结构体直白
 pub(crate) fn build_public_pricing(
@@ -281,6 +365,9 @@ pub(crate) fn build_public_pricing(
     models.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // 倍率快照：每行带 `model_ratio`（实付价 = 表价 × 模型倍率 × 组倍率），
+    // 与计费公式 `base × model_ratio × group_ratio` 同源（审计 PP-01）。
+    let ratios = pricing.get_ratios();
 
     let model_items: Vec<Value> = models
         .iter()
@@ -289,29 +376,20 @@ pub(crate) fn build_public_pricing(
             if !seen.insert(name.to_ascii_lowercase()) {
                 return None;
             }
-            // 可见性：仅 hidden 排除；shown / 无判据（None）保留。判据与
-            // `/v1/models`、`/api/models/available`、非管理员 manage 同一实现
-            // （大小写不敏感对齐，见 ModelMetadataRegistry::is_hidden）。
-            if metadata.is_hidden(name) {
-                return None;
-            }
-            // 分组白名单（None / 空 = 不限，大小写不敏感）：受限分组看不到
-            // 自己调不通的模型（数据面 403 `model_not_allowed`）。
-            if !allow_list_allows(group_allow, name) {
-                return None;
-            }
-            // 定价条目（大小写不敏感，与 get_price 同口径）。
-            //
-            // 三态语义（用 priced + listed 组合表达）：
-            // - 有定价 & listed=true  → 正常上架；
-            // - 有定价 & listed=false → 显式下架（仅管理员可见）；
-            // - 无定价               → 未上架 / 待配价（仅管理员可见，价格字段为 null）。
-            //
-            // 普通用户（include_unlisted=false）：无定价或下架的都不展示 ——
-            // 数据面会拒绝这类调用，清单里留着就是「能看不能调」。判定走
-            // [`PricingStore::is_available`]（有价且 listed），与客户清单同判据。
+            // 客户可见判据：与 `/v1/models`、`/api/models/available`、非管理员
+            // manage 共用同一纯谓词 `customer_visible_from_flags` ——
+            // hidden 排除（shown / 无判据保留，大小写不敏感对齐）、分组白名单
+            // 收窄（None / 空 = 不限），普通用户还需「有定价且上架」
+            // （[`PricingStore::is_available`]，与数据面 `ensure_model_priced`
+            // 同判据）；管理员（include_unlisted=true）保留未定价 / 下架行，
+            // 带 `priced` / `listed` 标记以便配价 / 重新上架。
             let price = pricing.get_price(name);
-            if !include_unlisted && !pricing.is_available(name) {
+            let available = include_unlisted || pricing.is_available(name);
+            if !customer_visible_from_flags(
+                available,
+                metadata.is_hidden(name),
+                allow_list_allows(group_allow, name),
+            ) {
                 return None;
             }
             let meta = metadata.get(name, *channel_owned_by);
@@ -328,6 +406,8 @@ pub(crate) fn build_public_pricing(
                     "count_price": p.count_price,
                     // count 套餐视角实付按次价：有则原值、无则 null（前端显示「按固定额度」）。
                     "effective_count_price": p.count_price,
+                    // 模型倍率（实付价 = 基准 × 本倍率 × 组倍率；缺省 1.0）。
+                    "model_ratio": ratios.model_ratio(name),
                     // 官方价：仅展示用（CNY/百万 token），缺失为 null（前端不显示折扣）。
                     "official_input_price": p.official_input_price,
                     "official_output_price": p.official_output_price,
@@ -349,6 +429,8 @@ pub(crate) fn build_public_pricing(
                     "cache_price": Value::Null,
                     "count_price": Value::Null,
                     "effective_count_price": Value::Null,
+                    // 无价可算：模型倍率给 null（前端按 1.0 降级）。
+                    "model_ratio": Value::Null,
                     "official_input_price": Value::Null,
                     "official_output_price": Value::Null,
                     "official_cache_price": Value::Null,
@@ -365,37 +447,45 @@ pub(crate) fn build_public_pricing(
         .collect();
 
     let mut currencies = serde_json::Map::new();
+    let mut currencies_configured = serde_json::Map::new();
     for cur in SUPPORTED_CURRENCIES {
+        let code = cur.code();
         if cur == Currency::Usd {
-            currencies.insert("USD".to_string(), json!(1.0));
+            currencies.insert(code.to_string(), json!(1.0));
+            currencies_configured.insert(code.to_string(), json!(true));
             continue;
         }
-        let rate = exchange
-            .get_rate(Currency::Usd, cur)
-            .or_else(|| {
-                exchange
-                    .get_rate(cur, Currency::Usd)
-                    .filter(|r| *r > 0.0)
-                    .map(|r| 1.0 / r)
-            })
-            .unwrap_or_else(|| {
-                // CNY 未配置 → 兜底为进程级展示汇率 7.3（价格是 CNY，前端据此折算 USD 视图）。
-                if cur == Currency::Cny {
-                    crate::pricing::exchange_rate::usd_to_cny_rate()
-                } else {
-                    0.0
-                }
-            });
-        currencies.insert(cur.code().to_string(), json!(rate));
+        // 直接汇率优先、反向汇率取倒数兜底（与 `/api/pricing/exchange-rates`
+        // 同口径）。`currencies_configured` 区分「显式配置」与「7.3 兜底」
+        // （审计 PP-10）：Settings / 价格页不再靠 `rate > 0` 猜是否配过。
+        let direct = exchange.get_rate(Currency::Usd, cur);
+        let reverse = exchange
+            .get_rate(cur, Currency::Usd)
+            .filter(|r| *r > 0.0)
+            .map(|r| 1.0 / r);
+        let configured = direct.is_some() || reverse.is_some();
+        let rate = direct.or(reverse).unwrap_or_else(|| {
+            // CNY 未配置 → 兜底为进程级展示汇率 7.3（价格是 CNY，前端据此折算 USD 视图）。
+            if cur == Currency::Cny {
+                crate::pricing::exchange_rate::usd_to_cny_rate()
+            } else {
+                0.0
+            }
+        });
+        currencies.insert(code.to_string(), json!(rate));
+        currencies_configured.insert(code.to_string(), json!(configured));
     }
 
     // 当前用户组倍率：取不到组 → 1.0（未知组按原价，与 `RatioConfig::group_ratio` 一致）。
-    let user_group_ratio = pricing.get_ratios().group_ratio(user_group);
+    let user_group_ratio = ratios.group_ratio(user_group);
     json!({
         "success": true,
         "data": {
             "models": model_items,
             "currencies": currencies,
+            // 各币种汇率是否为「显式配置」（false = currencies 里是兜底值，
+            // 例如未配置时 CNY 的 7.3）。
+            "currencies_configured": currencies_configured,
             "user_group": user_group,
             "user_group_ratio": user_group_ratio,
             "user_billing_mode": user_billing_mode,
@@ -410,49 +500,44 @@ pub async fn handle_add_pricing(
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    if let Err(msg) = body.validate() {
-        return Err(error_response(&msg, StatusCode::BAD_REQUEST));
-    }
-    let mut mp = body.to_model_price();
-    // 写入口归一（审计 must-fix #3）：大小写不敏感命中已有条目 → 沿用首次
-    // 写入的存储键，避免制造 lowercase 副本（下架只下架副本、同一模型双价）。
-    mp.model_name = state.pricing_store.canonical_name(&mp.model_name);
-    // 沿用旧条目的创建时间：每次保存都用 now 会覆盖首次创建时间（审计失真）。
-    // `upsert_price` 仅在 created_at == 0 时补 now，故这里显式读旧值。
-    if let Some(existing) = state.pricing_store.get_price(&mp.model_name) {
-        if existing.created_at > 0 {
-            mp.created_at = existing.created_at;
-        }
-        // listed 三态：请求未带该键（None）→ 保留旧条目的上下架状态，不静默上架。
-        if body.listed.is_none() {
-            mp.listed = existing.listed;
-        }
-        // 官方价三态：键缺失 = 保留旧值；显式 null = 清空；有值 = 覆盖。
-        mp.official_input_price =
-            merge_tri_state(existing.official_input_price, body.official_input_price);
-        mp.official_output_price =
-            merge_tri_state(existing.official_output_price, body.official_output_price);
-        mp.official_cache_price =
-            merge_tri_state(existing.official_cache_price, body.official_cache_price);
-    }
+    // 改动前快照（审计 PP-08）：写价是资金敏感配置，必须留 before/after。
+    let before = state
+        .pricing_store
+        .get_price(&body.model_name)
+        .and_then(|p| serde_json::to_value(p).ok());
+    // 校验 + canonical 归一 + official 三态 + listed/created_at 保留，
+    // 与 legacy `/api/prices`、`/api/models/price` 共用同一合并逻辑。
+    let mp = apply_price_request(&state.pricing_store, &body)
+        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
     match state.pricing_store.upsert_price(mp.clone()) {
-        Ok(_) => Ok(Json(json!({
-            "success": true,
-            "data": json!({
-                "model_name": mp.model_name,
-                "input_price": mp.input_price,
-                "output_price": mp.output_price,
-                "cache_price": mp.cache_price,
-                "count_price": mp.count_price,
-                "price_type": mp.price_type,
-                "official_input_price": mp.official_input_price,
-                "official_output_price": mp.official_output_price,
-                "official_cache_price": mp.official_cache_price,
-                "listed": mp.listed,
-                "created_at": mp.created_at,
-                "updated_at": mp.updated_at,
-            })
-        }))),
+        Ok(_) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "price.upsert",
+                &mp.model_name,
+                before,
+                serde_json::to_value(&mp).ok(),
+            );
+            Ok(Json(json!({
+                "success": true,
+                "data": json!({
+                    "model_name": mp.model_name,
+                    "input_price": mp.input_price,
+                    "output_price": mp.output_price,
+                    "cache_price": mp.cache_price,
+                    "count_price": mp.count_price,
+                    "price_type": mp.price_type,
+                    "official_input_price": mp.official_input_price,
+                    "official_output_price": mp.official_output_price,
+                    "official_cache_price": mp.official_cache_price,
+                    "listed": mp.listed,
+                    "created_at": mp.created_at,
+                    "updated_at": mp.updated_at,
+                })
+            })))
+        }
         Err(e) => Err(error_response(
             &format!("Failed to add pricing: {e}"),
             StatusCode::BAD_REQUEST,
@@ -475,8 +560,16 @@ pub async fn handle_delete_pricing(
         .get_price(&model_name)
         .map(|p| p.model_name)
         .unwrap_or(model_name);
+    let before = state
+        .pricing_store
+        .get_price(&canonical)
+        .and_then(|p| serde_json::to_value(p).ok());
     match state.pricing_store.delete_price(&canonical) {
-        Ok(_) => Ok(Json(json!({ "success": true, "data": null }))),
+        Ok(_) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
+            Ok(Json(json!({ "success": true, "data": null })))
+        }
         Err(e) => Err(error_response(
             &format!("Failed to delete pricing: {e}"),
             StatusCode::BAD_REQUEST,
@@ -552,6 +645,49 @@ fn resolve_estimate_tokens(body: &CostEstimateRequest) -> Result<(u64, u64, &'st
     }
 }
 
+/// 试算门禁的拒绝原因（纯判定结果；HTTP 状态/文案映射在 handler）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EstimateGateRejection {
+    /// 运营隐藏（按「不存在」处理，不泄漏存在性与价格）。
+    Hidden,
+    /// 分组白名单不允许。
+    NotAllowed,
+    /// 无定价条目（数据面 403 `model_not_priced`）。
+    NotPriced,
+    /// 已下架（数据面 403 `model_not_listed`）。
+    NotListed,
+    /// 有价但无渠道/别名承载（悬空定价，不报价）。
+    NotDeclared,
+}
+
+/// 试算门禁纯函数（审计 PP-12）：入参是各步查询结果，判定顺序与数据面一致
+/// （hidden → 分组 → 定价/上架 → 承载），`None` = 全部通过。
+///
+/// `listed`：`None` = 无定价条目；`Some(bool)` = 有定价条目的上下架状态。
+/// 抽成不依赖 `AppState` 的纯函数后，组合语义可单测穷举，不再只有源码断言。
+pub(crate) fn estimate_gate_rejection(
+    hidden: bool,
+    allowed: bool,
+    listed: Option<bool>,
+    declared: bool,
+) -> Option<EstimateGateRejection> {
+    if hidden {
+        return Some(EstimateGateRejection::Hidden);
+    }
+    if !allowed {
+        return Some(EstimateGateRejection::NotAllowed);
+    }
+    match listed {
+        None => return Some(EstimateGateRejection::NotPriced),
+        Some(false) => return Some(EstimateGateRejection::NotListed),
+        Some(true) => {}
+    }
+    if !declared {
+        return Some(EstimateGateRejection::NotDeclared);
+    }
+    None
+}
+
 /// POST /api/pricing/estimate - 成本预估器（P1）
 ///
 /// 根据模型、token 数量和用户分组预估请求成本。
@@ -577,47 +713,57 @@ pub async fn handle_cost_estimate(
         }
     };
 
-    // ── 试算门禁（审计 must-fix #2）─────────────────────────────────
-    // 与数据面同判据，已下架 / 悬空定价 / 组外模型不再报价：
-    // 0) 运营隐藏（hidden）：与清单/详情一致按「不存在」处理，不泄漏存在性与价格；
-    if state.model_metadata.is_hidden(&body.model) {
-        return Err(error_response(
-            &format!("Model '{}' not found in pricing catalog", body.model),
-            StatusCode::NOT_FOUND,
-        ));
-    }
-    // 1) 分组白名单（大小写不敏感，与 check_group_model_permission 同判据）：
-    //    受限分组不能试算组外模型，也拿不到价格回显；
-    if !state
-        .user_group_store
-        .allows_model(&body.group, &body.model)
-    {
-        return Err(error_response(
-            &format!(
-                "Model '{}' is not allowed for group '{}'",
-                body.model, body.group
-            ),
-            StatusCode::FORBIDDEN,
-        ));
-    }
-    // 2) 定价门禁：未定价 403 `model_not_priced`、已下架 403 `model_not_listed`
-    //    （`ensure_model_priced` 与数据面调用入口同一实现，错误码一致）；
-    super::super::openai::ensure_model_priced(&state, &body.model)?;
-    // 3) 承载判定：配了价但没有任何启用渠道/账号承载、也不是生效别名 ——
-    //    悬空定价不报价（数据面调不通，报出来的价是误导）。
-    if !super::super::openai::model_declared_by_channel(&state, &body.model)
-        && !state.model_mapper.is_active(&body.model)
-    {
-        return Err(error_response(
-            &format!("Model '{}' not found in pricing catalog", body.model),
-            StatusCode::NOT_FOUND,
-        ));
+    // ── 试算门禁（审计 must-fix #2 / PP-12）─────────────────────────
+    // 与数据面同判据，已下架 / 悬空定价 / 组外模型不再报价。判定顺序：
+    // hidden（按「不存在」处理，不泄漏存在性）→ 分组白名单 → 定价/上下架
+    // → 承载。组合语义抽在纯函数 `estimate_gate_rejection` 里，单测穷举。
+    let price_entry = state.pricing_store.get_price(&body.model);
+    let declared = super::super::openai::model_declared_by_channel(&state, &body.model)
+        || state.model_mapper.is_active(&body.model);
+    let rejection = estimate_gate_rejection(
+        state.model_metadata.is_hidden(&body.model),
+        state
+            .user_group_store
+            .allows_model(&body.group, &body.model),
+        price_entry.as_ref().map(|p| p.listed),
+        declared,
+    );
+    match rejection {
+        None => {}
+        // hidden / 悬空：与清单/详情一致按「不存在」处理，不泄漏存在性与价格。
+        Some(EstimateGateRejection::Hidden | EstimateGateRejection::NotDeclared) => {
+            return Err(error_response(
+                &format!("Model '{}' not found in pricing catalog", body.model),
+                StatusCode::NOT_FOUND,
+            ));
+        }
+        Some(EstimateGateRejection::NotAllowed) => {
+            return Err(error_response(
+                &format!(
+                    "Model '{}' is not allowed for group '{}'",
+                    body.model, body.group
+                ),
+                StatusCode::FORBIDDEN,
+            ));
+        }
+        // 定价门禁：未定价 403 `model_not_priced`、已下架 403 `model_not_listed`
+        // （复用数据面同一错误构造，状态码与错误码逐字一致）。两次查询之间
+        // 无竞态窗口；即便管理面并发改价，也按数据面同款错误拒绝。
+        Some(EstimateGateRejection::NotPriced | EstimateGateRejection::NotListed) => {
+            return match super::super::openai::ensure_model_priced(&state, &body.model) {
+                Err(err) => Err(err),
+                Ok(()) => Err(error_response(
+                    &format!("Model '{}' is not available for pricing", body.model),
+                    StatusCode::FORBIDDEN,
+                )),
+            };
+        }
     }
 
-    let price = match state.pricing_store.get_price(&body.model) {
+    let price = match price_entry {
         Some(p) => p,
         None => {
-            // 门禁 2 已保证有价；保留防御分支，防止未来门禁被改动后直接 panic。
+            // 门禁已保证有价；保留防御分支，防止未来门禁被改动后直接 panic。
             return Err(error_response(
                 &format!("Model '{}' not found in pricing catalog", body.model),
                 StatusCode::NOT_FOUND,
@@ -1170,6 +1316,8 @@ mod tests {
         assert_eq!(a["cache_price"], Value::Null);
         assert_eq!(a["count_price"], Value::Null, "未配按次价 → null");
         assert_eq!(a["price_type"], json!("token"));
+        // PP-01：每行携带模型倍率（未配置 → 1.0，实付价 = 基准 × 倍率 × 组倍率）。
+        assert_eq!(a["model_ratio"], json!(1.0));
         // 元信息从 model_metadata.get 带出（覆盖项优先）
         assert_eq!(a["capabilities"], json!(["chat"]));
         assert_eq!(a["context_length"], json!(128_000));
@@ -1189,8 +1337,13 @@ mod tests {
         assert_eq!(z["context_length"], Value::Null);
         assert!(z.get("owned_by").is_none());
 
-        // 顶层结构：currencies / user_group / user_group_ratio / user_billing_mode 齐备
+        // 顶层结构：currencies / currencies_configured / user_group /
+        // user_group_ratio / user_billing_mode 齐备
         assert!(payload["data"]["currencies"].is_object());
+        assert!(
+            payload["data"]["currencies_configured"].is_object(),
+            "PP-10：必须下发汇率的「已配置」标记"
+        );
         assert_eq!(payload["data"]["user_group"], json!("default"));
         assert_eq!(payload["data"]["user_group_ratio"], json!(1.0));
         // 不再下发整张 group_ratio 表（admin-only 口径）
@@ -1718,10 +1871,13 @@ mod tests {
 
     /// 定价写入口必须归一大小写（源码级不变量）：否则 `/pricing` 页用
     /// lowercase 下架只会下架副本、原条目仍可调用（审计 must-fix #3）。
+    /// PP-03：legacy `/api/prices` 也必须走共享合并函数，不得直落
+    /// `to_model_price()`（绕过 canonical / validate / official 三态 / listed）。
     #[test]
     fn pricing_write_entrances_use_canonical_name() {
         const SRC: &str = include_str!("pricing.rs");
         const MANAGE_SRC: &str = include_str!("model_manage.rs");
+        const LEGACY_SRC: &str = include_str!("legacy.rs");
         let needle = concat!("canonical_na", "me(");
         assert!(
             SRC.contains(needle),
@@ -1731,14 +1887,31 @@ mod tests {
             MANAGE_SRC.contains(needle),
             "POST /api/models/price 写入口必须归一存储键（大小写不敏感命中）"
         );
+        // legacy 三个写入口：必须走共享合并函数（内部含 canonical / validate /
+        // official 三态 / listed 与 created_at 保留），且不再直接构造落盘条目。
+        assert!(
+            LEGACY_SRC.contains(concat!("apply_price_", "request(")),
+            "legacy /api/prices 写入口必须走共享 apply_price_request"
+        );
+        assert!(
+            !LEGACY_SRC.contains(concat!("to_model_", "price()")),
+            "legacy /api/prices 不得绕过共享合并逻辑直接 to_model_price()"
+        );
     }
 
-    /// 官方价三态接线：两个写入口都必须用三态反序列化 + 三态合并
+    /// 官方价三态接线：所有写入口都必须用三态反序列化 + 三态合并
     /// （缺键保留旧值、显式 null 清空）。
+    ///
+    /// `admin/pricing.rs` 的 `merge_price_entry` 同时服务 `/api/pricing`、
+    /// legacy `/api/prices` 与 `/api/models/price`，因此 model_manage 侧只需
+    /// 出现共享合并调用（三态逻辑收口在 pricing.rs，不重复实现）；legacy 复用
+    /// `PriceRequest`（三态反序列化在 pricing.rs），只要求走共享合并。
     #[test]
     fn official_price_fields_are_tri_state_on_both_write_entrances() {
         const SRC: &str = include_str!("pricing.rs");
         const MANAGE_SRC: &str = include_str!("model_manage.rs");
+        const LEGACY_SRC: &str = include_str!("legacy.rs");
+        // 请求体定义处必须三态反序列化（legacy 复用 pricing.rs 的 PriceRequest）。
         for (name, src) in [
             ("admin/pricing.rs", SRC),
             ("admin/model_manage.rs", MANAGE_SRC),
@@ -1747,10 +1920,270 @@ mod tests {
                 src.contains(concat!("deserialize_with = \"deserialize_tri_", "state\"")),
                 "{name}: official_* 必须用三态反序列化（缺键 ≠ 清空）"
             );
+        }
+        assert!(
+            SRC.contains(concat!("merge_tri_", "state(")),
+            "admin/pricing.rs: 共享合并函数必须做三态合并（缺键保留旧值）"
+        );
+        for (name, src) in [
+            ("admin/model_manage.rs", MANAGE_SRC),
+            ("admin/legacy.rs", LEGACY_SRC),
+        ] {
             assert!(
-                src.contains(concat!("merge_tri_", "state(")),
-                "{name}: official_* 必须走三态合并（缺键保留旧值）"
+                src.contains(concat!("merge_price_", "entry("))
+                    || src.contains(concat!("apply_price_", "request(")),
+                "{name}: official_* 必须走共享三态合并（merge_price_entry / apply_price_request）"
             );
         }
+    }
+
+    /// PP-01 行为级契约：每行必须携带 `model_ratio`（实付价 = 基准 × 模型
+    /// 倍率 × 组倍率）。计费侧 `calculate_cost` 乘的是同一个值，页面与实扣
+    /// 对齐的最低要求就是把它下发出去。
+    #[test]
+    fn public_pricing_exposes_model_ratio_for_effective_price() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+        let mut ratios = RatioConfig::default();
+        ratios.model_ratio.insert("ratio-2".to_string(), 2.0);
+        pricing.update_ratios(ratios).unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("ratio-2", 1.0, 2.0))
+            .unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("ratio-default", 1.0, 2.0))
+            .unwrap();
+
+        let models = aggregated(&[("ratio-2", None), ("ratio-default", None)]);
+        // 普通用户 + 管理员两个视角都下发（管理员据此在编辑表单预填倍率）。
+        for include_unlisted in [false, true] {
+            let payload = build_public_pricing(
+                &pricing,
+                &metadata,
+                &exchange,
+                models.clone(),
+                "token",
+                "default",
+                None,
+                include_unlisted,
+            );
+            let out = payload["data"]["models"].as_array().unwrap();
+            let row = |name: &str| out.iter().find(|m| m["model_name"] == json!(name)).unwrap();
+            assert_eq!(
+                row("ratio-2")["model_ratio"],
+                json!(2.0),
+                "倍率 2 必须原样下发（否则客户看到实付价差 2 倍）"
+            );
+            assert_eq!(
+                row("ratio-default")["model_ratio"],
+                json!(1.0),
+                "未配置倍率 → 缺省 1.0"
+            );
+        }
+
+        // 未定价行（管理员视角）：无价可算 → null（前端按 1.0 降级）。
+        let admin = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            aggregated(&[("ratio-unpriced", None)]),
+            "token",
+            "default",
+            None,
+            true,
+        );
+        assert_eq!(
+            admin["data"]["models"][0]["model_ratio"],
+            Value::Null,
+            "未定价行没有可算的实付价 → model_ratio = null"
+        );
+    }
+
+    /// PP-02 数据用例（与 fe 的桩对齐）：count 型模型在 **token 套餐**用户
+    /// 视角仍是同一份数据，但顶层 `user_billing_mode = "token"` 必须准确 ——
+    /// 前端据此把「按次价」标注为不适用，避免把 count_price 当成 token 用户
+    /// 的实付价（e2e 桩 `per-call-model` 的反例）。
+    #[test]
+    fn public_pricing_count_model_for_token_user_keeps_both_prices() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        let mut count_model = ModelPrice::new("per-call-model", 0.5, 0.0);
+        count_model.price_type = "count".to_string();
+        count_model.count_price = Some(0.25);
+        pricing.upsert_price(count_model).unwrap();
+
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            aggregated(&[("per-call-model", None)]),
+            "token",
+            "default",
+            None,
+            false,
+        );
+        assert_eq!(payload["data"]["user_billing_mode"], json!("token"));
+        let row = &payload["data"]["models"][0];
+        // token 套餐用户按 input_price/次 扣费 → 按量价必须可见且非零。
+        assert_eq!(row["price_type"], json!("count"));
+        assert_eq!(row["input_price"], json!(0.5));
+        // 按次套餐价同时下发（前端对 token 用户标注「按次价不适用」）。
+        assert_eq!(row["count_price"], json!(0.25));
+        assert_eq!(row["effective_count_price"], json!(0.25));
+    }
+
+    /// PP-10：`currencies_configured` 区分「显式配置」与「7.3 兜底」——
+    /// 新部署 Settings 不再把兜底值误判成已配置。
+    #[test]
+    fn public_pricing_currencies_configured_flags() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        // 未配置任何汇率：CNY 走 7.3 兜底 → configured = false；USD 恒 true。
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            Vec::new(),
+            "token",
+            "default",
+            None,
+            false,
+        );
+        let configured = payload["data"]["currencies_configured"]
+            .as_object()
+            .unwrap();
+        assert_eq!(configured.get("USD"), Some(&json!(true)));
+        assert_eq!(
+            configured.get("CNY"),
+            Some(&json!(false)),
+            "未配置时 CNY 是兜底值，不得标为已配置"
+        );
+        assert_eq!(configured.get("EUR"), Some(&json!(false)));
+        // 兜底值本身仍按旧契约下发（7.3），不破坏现有消费者。
+        assert!(payload["data"]["currencies"]["CNY"].as_f64().unwrap() > 0.0);
+
+        // 显式配置后 → true。
+        exchange.set_rate(Currency::Usd, Currency::Cny, 7.2);
+        let payload = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            Vec::new(),
+            "token",
+            "default",
+            None,
+            false,
+        );
+        assert_eq!(payload["data"]["currencies_configured"]["CNY"], json!(true));
+        assert_eq!(payload["data"]["currencies"]["CNY"], json!(7.2));
+    }
+
+    /// PP-03 行为级回归：legacy `/api/prices` 的请求体（`PriceRequest`）经
+    /// 共享合并后 —— 缺键 `listed` 不得把已下架模型重新上架、缺键
+    /// `official_*` 不得清空、`created_at` 保留、大小写变体归一。
+    #[test]
+    fn apply_price_request_preserves_legacy_protections() {
+        let pricing = public_pricing_store();
+        let mut old = ModelPrice::new("GLM-5.3", 1.0, 2.0);
+        old.listed = false;
+        old.created_at = 1_700_000_000;
+        old.official_input_price = Some(8.0);
+        old.official_output_price = Some(16.0);
+        pricing.upsert_price(old).unwrap();
+
+        // legacy 客户端常见形态：只带价格，不带 listed / official。
+        let body: PriceRequest = serde_json::from_value(json!({
+            "model_name": "glm-5.3",
+            "input_price": 1.5,
+            "output_price": 3.0,
+        }))
+        .unwrap();
+        let merged = apply_price_request(&pricing, &body).unwrap();
+        assert_eq!(merged.model_name, "GLM-5.3", "大小写变体沿用首次存储键");
+        assert!(!merged.listed, "缺键 listed 不得把已下架模型重新上架");
+        assert_eq!(
+            merged.official_input_price,
+            Some(8.0),
+            "缺键 official 保留旧值"
+        );
+        assert_eq!(merged.official_output_price, Some(16.0));
+        assert_eq!(merged.created_at, 1_700_000_000, "创建时间不得重置");
+        assert_eq!(merged.input_price, 1.5);
+
+        // 显式 null 仍然清空（三态语义不被合并函数破坏）。
+        let cleared: PriceRequest = serde_json::from_value(json!({
+            "model_name": "GLM-5.3",
+            "input_price": 1.5,
+            "output_price": 3.0,
+            "official_input_price": null,
+            "listed": true,
+        }))
+        .unwrap();
+        let merged = apply_price_request(&pricing, &cleared).unwrap();
+        assert_eq!(merged.official_input_price, None, "显式 null = 清空");
+        assert!(merged.listed, "显式 listed=true = 重新上架");
+
+        // 非法价格在 legacy 入口同样被拒（此前可静默落盘负数/NaN）。
+        let invalid: PriceRequest = serde_json::from_value(json!({
+            "model_name": "glm-5.3",
+            "input_price": -1.0,
+            "output_price": 3.0,
+        }))
+        .unwrap();
+        assert!(
+            apply_price_request(&pricing, &invalid).is_err(),
+            "legacy 写入口必须做数值校验"
+        );
+    }
+
+    /// PP-12：试算门禁纯函数的顺序与组合语义（hidden 最先，避免泄漏存在性；
+    /// 定价/上架先于承载，错误码与数据面一致）。
+    #[test]
+    fn estimate_gate_rejection_orders_customer_checks() {
+        use EstimateGateRejection::*;
+        // 全通过
+        assert_eq!(estimate_gate_rejection(false, true, Some(true), true), None);
+        // 各单点拒绝
+        assert_eq!(
+            estimate_gate_rejection(true, true, Some(true), true),
+            Some(Hidden)
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, false, Some(true), true),
+            Some(NotAllowed)
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, true, None, true),
+            Some(NotPriced)
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, true, Some(false), true),
+            Some(NotListed)
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, true, Some(true), false),
+            Some(NotDeclared)
+        );
+        // 顺序：hidden > 分组 > 定价 > 承载
+        assert_eq!(
+            estimate_gate_rejection(true, false, None, false),
+            Some(Hidden),
+            "hidden 必须最先判定（不泄漏存在性）"
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, false, None, false),
+            Some(NotAllowed),
+            "分组先于定价"
+        );
+        assert_eq!(
+            estimate_gate_rejection(false, true, Some(false), false),
+            Some(NotListed),
+            "定价/上架先于承载"
+        );
     }
 }

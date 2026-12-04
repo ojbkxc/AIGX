@@ -45,8 +45,11 @@ use serde_json::{json, Map, Value};
 
 use super::super::openai::AppState;
 use super::common::{
-    deserialize_tri_state, error_response, merge_tri_state, verify_admin, verify_user,
+    admin_id_from_session, deserialize_tri_state, error_response, record_audit, verify_admin,
+    verify_user,
 };
+// 定价写入口的共享合并逻辑（canonical / created_at / listed / official 三态）
+use super::pricing::{merge_price_entry, price_payload_equal};
 use crate::model::capability_overrides;
 use crate::model::manage::{build_view, view_json, ManageView};
 use crate::pricing::{ModelPrice, RatioConfig};
@@ -547,43 +550,31 @@ pub async fn handle_upsert_model_price(
     // 会新建一条小写副本：下架只下架副本、原条目仍 listed=true 可调用，
     // 同一模型出现双价。
     let canonical = state.pricing_store.canonical_name(model);
-    // 沿用旧条目创建时间（upsert_price 仅在 created_at == 0 时补 now）。
     let existing = state.pricing_store.get_price(&canonical);
-    let created_at = existing
-        .as_ref()
-        .map(|p| p.created_at)
-        .filter(|t| *t > 0)
-        .unwrap_or(now);
-    // listed 三态：请求未带该键（None）→ 保留旧条目上下架状态；新建默认上架。
-    let listed = body
-        .listed
-        .or_else(|| existing.as_ref().map(|p| p.listed))
-        .unwrap_or(true);
-    let price = ModelPrice {
-        model_name: canonical.clone(),
-        input_price,
-        output_price,
-        cache_price,
-        count_price: body.count_price,
-        price_type: body.price_type.clone(),
-        // 官方价三态：键缺失 = 保留旧值；显式 null = 清空；有值 = 覆盖。
-        official_input_price: merge_tri_state(
-            existing.as_ref().and_then(|p| p.official_input_price),
-            body.official_input_price,
-        ),
-        official_output_price: merge_tri_state(
-            existing.as_ref().and_then(|p| p.official_output_price),
-            body.official_output_price,
-        ),
-        official_cache_price: merge_tri_state(
-            existing.as_ref().and_then(|p| p.official_cache_price),
-            body.official_cache_price,
-        ),
-        listed,
-        created_at,
-        updated_at: now,
-    };
-    if let Err(e) = state.pricing_store.upsert_price(price) {
+    // created_at 保留 / listed 三态 / official_* 三态：与 `/api/pricing`、
+    // legacy `/api/prices` 共用同一合并逻辑（审计 PP-03），不再本地重写一遍。
+    let price = merge_price_entry(
+        ModelPrice {
+            model_name: canonical.clone(),
+            input_price,
+            output_price,
+            cache_price,
+            count_price: body.count_price,
+            price_type: body.price_type.clone(),
+            official_input_price: body.official_input_price.flatten(),
+            official_output_price: body.official_output_price.flatten(),
+            official_cache_price: body.official_cache_price.flatten(),
+            listed: body.listed.unwrap_or(true),
+            created_at: now,
+            updated_at: now,
+        },
+        existing.as_ref(),
+        body.official_input_price,
+        body.official_output_price,
+        body.official_cache_price,
+        body.listed,
+    );
+    if let Err(e) = state.pricing_store.upsert_price(price.clone()) {
         return Err(error_response(
             &format!("保存价格失败：{e}"),
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -601,6 +592,28 @@ pub async fn handle_upsert_model_price(
             ));
         }
     }
+    // 审计（PP-08）：改价是资金敏感配置，记录 before/after。纯上下架
+    // （价格内容不变、只有 listed 变化）记为 `price.listed`，其余 `price.upsert`；
+    // 同请求携带 model_ratio 时一并写进 after 快照。
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    let action = match existing.as_ref() {
+        Some(old) if old.listed != price.listed && price_payload_equal(old, &price) => {
+            "price.listed"
+        }
+        _ => "price.upsert",
+    };
+    let mut after = serde_json::to_value(&price).unwrap_or(Value::Null);
+    if let (Some(ratio), Some(obj)) = (body.model_ratio, after.as_object_mut()) {
+        obj.insert("model_ratio".to_string(), json!(ratio));
+    }
+    record_audit(
+        &state,
+        &admin_id,
+        action,
+        &price.model_name,
+        existing.as_ref().and_then(|p| serde_json::to_value(p).ok()),
+        Some(after),
+    );
     Ok(ok_view(&current_view(&state)))
 }
 
@@ -627,6 +640,10 @@ pub async fn handle_remove_price(
         .get_price(model)
         .map(|p| p.model_name)
         .unwrap_or_else(|| model.to_string());
+    let before = state
+        .pricing_store
+        .get_price(&canonical)
+        .and_then(|p| serde_json::to_value(p).ok());
     if let Err(e) = state.pricing_store.delete_price(&canonical) {
         return Err(error_response(
             &format!("删除价格失败：{e}"),
@@ -635,8 +652,9 @@ pub async fn handle_remove_price(
     }
     // 倍率也一并清掉，否则删完价格还留一条孤儿倍率
     let mut ratios: RatioConfig = state.pricing_store.get_ratios();
-    if ratios.model_ratio.remove(&canonical).is_some() || ratios.model_ratio.remove(model).is_some()
-    {
+    let removed_ratio = ratios.model_ratio.remove(&canonical).is_some()
+        || ratios.model_ratio.remove(model).is_some();
+    if removed_ratio {
         if let Err(e) = state.pricing_store.update_ratios(ratios) {
             return Err(error_response(
                 &format!("清理模型倍率失败：{e}"),
@@ -644,6 +662,9 @@ pub async fn handle_remove_price(
             ));
         }
     }
+    // 审计（PP-08）：删除是资金敏感操作，保留删除前快照。
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
     Ok(ok_view(&current_view(&state)))
 }
 

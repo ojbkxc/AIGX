@@ -115,4 +115,54 @@ describe('ModelDrawer — 计价保存回传官方价', () => {
     expect(body.official_output_price).toBeNull();
     expect(body.official_cache_price).toBeNull();
   });
+
+  it('官方价输入框预填当前值；修改 / 清空后随保存提交（PP-04）', async () => {
+    const spy = vi
+      .spyOn(api, 'upsertModelPrice')
+      .mockResolvedValue({ success: true, data: {} } as never);
+
+    renderDrawer();
+    const officialInput = screen.getByLabelText(
+      '官方输入价（元 / 百万 Token，可空）',
+    ) as HTMLInputElement;
+    expect(officialInput.value).toBe('25');
+    expect(
+      (screen.getByLabelText('官方输出价（元 / 百万 Token，可空）') as HTMLInputElement).value,
+    ).toBe('100');
+    expect(
+      (screen.getByLabelText('官方缓存价（元 / 百万 Token，可空）') as HTMLInputElement).value,
+    ).toBe('12.5');
+
+    fireEvent.change(officialInput, { target: { value: '30' } });
+    // 清空输出价 = 显式清除登记（null）
+    fireEvent.change(screen.getByLabelText('官方输出价（元 / 百万 Token，可空）'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存计价设置' }));
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0][0]).toMatchObject({
+      model: 'gpt-4o-mini',
+      official_input_price: 30,
+      official_output_price: null,
+      official_cache_price: 12.5,
+    });
+  });
+
+  it('官方价非法（负数）：拦截提交并提示', async () => {
+    const spy = vi
+      .spyOn(api, 'upsertModelPrice')
+      .mockResolvedValue({ success: true, data: {} } as never);
+
+    renderDrawer();
+    fireEvent.change(screen.getByLabelText('官方输入价（元 / 百万 Token，可空）'), {
+      target: { value: '-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存计价设置' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('官方价必须是非负数字（留空表示未登记）')).toBeTruthy(),
+    );
+    expect(spy).not.toHaveBeenCalled();
+  });
 });

@@ -50,10 +50,15 @@ interface PricedModel extends ModelInfo {
  *
  * 单位已是 CNY / 百万（count 为 CNY/次），直接展示原值，不做任何换算。
  * `_fx` 参数保留仅为兼容既有调用签名，已不参与计算。
+ *
+ * `billingMode` 决定 count 型模型展示哪套每次价（PP-02）：
+ * - `token`（按量套餐）：数据面对 count 型恒按 `price_input/次` 扣 → 展示按量每次价；
+ * - `count`（按次套餐）：优先 `count_price`，未配置 → 「按固定额度」。
  */
 export function priceRowOf(
   m: PricedModel,
   _fx: number,
+  billingMode: 'token' | 'count' = 'token',
 ): {
   /** 计价方式（未知/缺省按 token，与后端 `default_price_type` 一致） */
   type: PriceType;
@@ -65,8 +70,12 @@ export function priceRowOf(
   output: string;
   /** 缓存读价（每百万 token；未配置为 null —— 不是 0） */
   cache: string | null;
-  /** 按次计价的单价（每次调用） */
+  /** 按次计价的单价（每次调用；count 套餐口径） */
   perCall: string | null;
+  /** count 型在按量套餐下的每次价（= price_input，元/次） */
+  perCallVolume: string | null;
+  /** 当前用户套餐下 count 型实际每次价（null = 按固定额度） */
+  perCallEffective: string | null;
   /** 该行是否按 0 计费（免费） */
   free: boolean;
 } {
@@ -77,17 +86,29 @@ export function priceRowOf(
   const currency = '¥';
 
   if (type === 'free') {
-    return { type, currency, input: '0', output: '0', cache: null, perCall: null, free: true };
+    return {
+      type,
+      currency,
+      input: '0',
+      output: '0',
+      cache: null,
+      perCall: null,
+      perCallVolume: null,
+      perCallEffective: null,
+      free: true,
+    };
   }
   if (type === 'count') {
-    // 按次：以 `count_price`（CNY/次）为准（与 /pricing 同口径）。未配置 → null，
-    // 界面显示「按固定额度」；**不回退 `price_input`** —— 按量套餐下它才是每次价，
-    // 把它当按次价展示会让按次客户看到与实际扣费不一致的数。
+    // 按次：`count_price`（CNY/次）是 count 套餐价；按量套餐则按 `price_input/次` 扣。
     const cp = m.count_price;
     const perCall =
       cp != null && Number.isFinite(Number(cp)) && Number(cp) >= 0
         ? formatPriceNumber(Number(cp))
         : null;
+    const inputNum = Number(m.price_input ?? 0);
+    const perCallVolume = Number.isFinite(inputNum)
+      ? formatPriceNumber(inputNum)
+      : null;
     return {
       type,
       currency,
@@ -95,6 +116,8 @@ export function priceRowOf(
       output: '',
       cache: null,
       perCall,
+      perCallVolume,
+      perCallEffective: billingMode === 'count' ? perCall : perCallVolume,
       free: false,
     };
   }
@@ -120,6 +143,8 @@ export function priceRowOf(
     output: formatPriceNumber(outputNum),
     cache,
     perCall: null,
+    perCallVolume: null,
+    perCallEffective: null,
     free,
   };
 }
@@ -133,12 +158,19 @@ export default function ModelPriceTable(): JSX.Element {
     queryKey: ['models', 'available', 'price-table'],
     queryFn: async () => {
       const res = await api.listModels();
-      return { rows: (Array.isArray(res?.data) ? res.data : []) as PricedModel[] };
+      return {
+        rows: (Array.isArray(res?.data) ? res.data : []) as PricedModel[],
+        // 当前用户计费类型（后端顶层字段；旧后端缺失按按量降级）
+        billingMode: (res?.user_billing_mode === 'count' ? 'count' : 'token') as
+          | 'token'
+          | 'count',
+      };
     },
     staleTime: 60_000,
   });
 
   const rows = useMemo<PricedModel[]>(() => modelsQ.data?.rows ?? [], [modelsQ.data]);
+  const billingMode = modelsQ.data?.billingMode ?? 'token';
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -203,7 +235,7 @@ export default function ModelPriceTable(): JSX.Element {
             </thead>
             <tbody>
               {filtered.map((m) => {
-                const p = priceRowOf(m, 1);
+                const p = priceRowOf(m, 1, billingMode);
                 return (
                   <tr key={m.id}>
                     <td
@@ -216,15 +248,19 @@ export default function ModelPriceTable(): JSX.Element {
                     {p.type === 'count' ? (
                       <>
                         <td className="num" colSpan={2}>
-                          {p.perCall == null ? (
+                          {p.perCallEffective == null ? (
                             <span>{t('按固定额度')}</span>
                           ) : (
                             <>
                               {p.currency}
-                              {p.perCall}
+                              {p.perCallEffective}
                               <span className="pct-hint"> /{t('次')}</span>
                             </>
                           )}
+                          <span className="pct-hint">
+                            {' '}
+                            · {billingMode === 'count' ? t('按次套餐') : t('按量套餐')}
+                          </span>
                         </td>
                         <td className="num">—</td>
                       </>

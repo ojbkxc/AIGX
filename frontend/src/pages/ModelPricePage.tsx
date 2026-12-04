@@ -41,9 +41,12 @@
  * - 「按量价」列：输入 / 输出 / 缓存（CNY / 百万 token，随货币与单位换算）；
  * - 「按次价」列：优先 `effective_count_price`（有则显示每次价，null 表示按全局
  *   固定额度计费 → 显示「按固定额度」，绝不回退 `input_price`、不显示 ¥0）；
- * - 实付价：顶层 `user_group_ratio`（单值，取不到按 1.0）；倍率 ≠1 时价格 = 基准 × 倍率，
- *   并给出「实付价 · 组名 ×N」小字与 hover 公式；倍率 =1 只显示基准价。
- *   （整表 `group_ratio` 已从后端删除，不再读取。）
+ * - **按套餐分支**（PP-02）：按量套餐用户对 count 型模型实际按 `input_price/次` 扣
+ *   （按量价列显示「每次 ¥X」）；按次套餐用户对**任意**未配 `count_price` 的非免费
+ *   模型都按全局固定额度扣（按次价列显示「按固定额度」）。
+ * - 实付价 = 基准价 × **模型倍率** × **本组倍率**（`model_ratio` × `user_group_ratio`，
+ *   与数据面计费同构）；任一倍率 ≠1 时价格已换算、行下给「实付价 · …」小字、
+ *   hover 给完整公式；倍率全 1 只显示基准价。（整表 `group_ratio` 已下线。）
  * - 顶部提示条：来自 `user_billing_mode` 的「你当前按【按量/按次】计费」。
  *
  * ## 客户可见性（2026-12 客户视角需求）
@@ -52,8 +55,11 @@
  * 非未定价 && 非已下架）：
  * - **非管理员**恒按该判据前端防御过滤 —— 后端已过滤，但旧后端 / 回归时即使误下发
  *   `priced=false` / `listed=false` 行也不会渲染；
- * - **管理员**默认也是客户视图（3 列、无行内操作），筛选行右侧的「显示未定价 / 已下架」
- *   开关打开后才显示全集（含未定价 / 已下架）与行内操作（编辑价格 / 去配价 / 上下架）；
+ * - **管理员**默认也是客户视图（但保留行内「编辑价格」，PP-07：改在售模型价格
+ *   不必先开管理开关），筛选行右侧的「显示未定价 / 已下架」开关打开后才显示全集
+ *   （含未定价 / 已下架 / 悬空定价）与全套行内操作（编辑价格 / 去配价 / 上下架 / 删除）；
+ * - **悬空定价**（PP-11）：管理视图合并 `GET /api/pricing` 中不在聚合清单里的条目
+ *   （无渠道承载 / 已隐藏 / 分组受限），标「无渠道承载」，可改价或删除；
  * - 计数：客户视图「共 N 个模型」；管理端开关打开后「可见 X / 共 Y 个模型」；
  * - 空态区分：数据本身为空 / 全被可见性过滤 →「暂无可展示的模型」（管理端可一键
  *   显示全部）；搜索与筛选无命中 →「无匹配结果」+ 清除引导。
@@ -61,20 +67,26 @@
  * ## 表格与交互
  *
  * - **模型名单元格**：箭头 + 名称（ellipsis，title 全名，列宽收窄以免 USD 视图过长）
- *   + 「官方价 1 折」醒目徽标（售价 ≈ 官方价 ×0.1，容差 0.005；免费模型不显示）
- *   + 已下架标记。
+ *   + 官方价折扣徽标（**任意**有效折扣都显示「官方价 N 折」，≈1 折保留醒目实心
+ *   样式、其余用描边样式；免费 / count 型 / 不打折不显示）
+ *   + 无渠道承载 / 未定价 / 已下架标记。
+ * - **详情行**：上下文 / 能力（本地化标签）/ 计价类型 / 官方价对照
+ *   （输入 / 输出 / 缓存 + 「本站实付约为官方价 N 折」；未登记显示「未登记」）。
  * - **免费置顶**：默认排序下 `price_type==='free'` 恒排第一（任意排序均置顶）。
- * - **管理员**（`isAdmin()`）：默认客户视图（3 列）；打开「显示未定价 / 已下架」后
- *   5 列 —— 模型 | 计价类型 | 按量价 | 按次价 | 操作；每行「编辑价格」行内展开编辑区
- *   （计价方式 / 输入 / 输出 / 缓存 / 按次价 / 倍率 + 设为免费 + 保存），保存调
- *   `api.upsertModelPrice`（CNY 原值直传，含 `count_price` 与行上 `official_*`
- *   ——官方价必须随请求回传，否则后端整条 upsert 会把它清空、1 折徽标消失）成功后
- *   `invalidateQueries(['pricing','public'])`。每行另有「上架/下架」按钮
- *   （调 `upsertModelPrice` 传 `listed` + 现有价格与 `official_*`）；下架行灰显 +
- *   标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false` 的模型仍下发
- *   且带 `listed` 字段（普通用户视角已被后端过滤）。
+ * - **管理员**（`isAdmin()`）：默认客户视图 4 列（模型 | 按量价 | 按次价 | 操作）；
+ *   打开「显示未定价 / 已下架」后 5 列 —— 模型 | 计价类型 | 按量价 | 按次价 | 操作；
+ *   每行「编辑价格」行内展开编辑区（计价方式 / 输入 / 输出 / 缓存 / **官方价三字段** /
+ *   按次价 / 倍率 + 设为免费 + 保存），保存调 `api.upsertModelPrice`（CNY 原值直传，
+ *   含 `count_price` 与 `official_*` —— 官方价必须随请求回传，否则后端整条 upsert
+ *   会把它清空、折扣徽标消失）成功后 `invalidateQueries(['pricing','public'])`。
+ *   每行另有「上架/下架」按钮（调 `upsertModelPrice` 传 `listed` + 现有价格与
+ *   `official_*`）；悬空定价行改为「删除定价」（`DELETE /api/pricing/:model`，二次确认）。
+ *   下架行灰显 + 标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false`
+ *   的模型仍下发且带 `listed` 字段（普通用户视角已被后端过滤）。
  * - **非管理员**：极简三列 —— 模型 | 按量价 | 按次价（缓存价直接可见，不再藏进
- *   详情）；点模型名展开详情看上下文 / 能力 / 计价类型。
+ *   详情）；点模型名展开详情看上下文 / 能力 / 计价类型 / 官方价对照。
+ * - **USD 视图汇率风险**（PP-10）：`currencies.CNY ≈ 1` 时显示警示条；后端
+ *   `currencies_configured.CNY === false` 时明确提示「汇率尚未配置」。
  *
  * ## 嵌入模式（Keys 页「模型价格」tab 复用）
  *
@@ -110,6 +122,13 @@ export type SortDir = 'asc' | 'desc';
 
 /** 用户当前订阅的计费方式（公开定价顶层 `user_billing_mode`；缺省按量）。 */
 export type BillingMode = 'token' | 'count';
+
+/**
+ * 价格页行数据 = 公开定价模型 + 前端合成字段：
+ * `no_channel` = 该定价来自 `/api/pricing` 全量目录、但没有渠道承载（悬空定价），
+ * 客户清单不会出现、调用不可达；仅管理视图合并展示，支持改价 / 删除。
+ */
+export type PriceRow = PublicPricingModel & { no_channel?: boolean };
 
 /** 归一计价类型：未知/缺省按 token。 */
 export function priceTypeOf(raw: string | undefined | null): PriceType {
@@ -156,15 +175,107 @@ export function normalizeGroupRatio(raw: number | null | undefined): number {
   return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 1;
 }
 
-/** 分组实付价 = 基准价 × 本组倍率。基准价缺失返回 null（界面显示「—」）。 */
-export function applyGroupRatio(base: number | null, ratio: number): number | null {
-  if (base == null || !Number.isFinite(base)) return null;
-  return base * ratio;
+/**
+ * 模型倍率（每行 `model_ratio`，后端 2026-12 新增）：非有限 / 负数 / 缺失按 1.0。
+ * 未定价行的后端值为 null —— 与「倍率 1」同义（管理员视图没有价格可换算）。
+ */
+export function normalizeModelRatio(raw: number | null | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 1;
 }
 
-/** 「官方价 1 折」判定目标比率与容差：售价 / 官方价 ≈ 0.1（±0.005 → 1 折）。 */
+/** 行模型倍率（缺省 1.0）。 */
+export function rowModelRatio(row: PublicPricingModel): number {
+  return normalizeModelRatio(row.model_ratio);
+}
+
+/**
+ * 实付价 = 基准价 × 模型倍率 × 本组倍率（与数据面计费同构：
+ * `src/pricing/mod.rs` 的 `base * model_ratio * group_ratio`）。
+ * 基准价缺失返回 null（界面显示「—」）。
+ */
+export function applyRatios(
+  base: number | null,
+  modelRatio: number,
+  groupRatio: number,
+): number | null {
+  if (base == null || !Number.isFinite(base)) return null;
+  return base * modelRatio * groupRatio;
+}
+
+/** 分组实付价 = 基准价 × 本组倍率（保留旧签名；等价于模型倍率 = 1）。 */
+export function applyGroupRatio(base: number | null, ratio: number): number | null {
+  return applyRatios(base, 1, ratio);
+}
+
+/** 「官方价 1 折」判定目标比率与容差：售价 / 官方价 ≈ 0.1（±0.005 → 1 折，保留醒目样式）。 */
 const OFFICIAL_DEAL_RATIO = 0.1;
 const OFFICIAL_DEAL_TOLERANCE = 0.005;
+
+/**
+ * 折扣比率 → 当前语言表述（zh「1 折」/ en「10%」）。
+ * 折扣徽标渲染走这里；`pricingUnits.formatDiscount` 仍是中文口径（管理端复用）。
+ */
+export function formatDiscountLabel(ratio: number, language = 'zh'): string {
+  if (language.toLowerCase().startsWith('zh')) return formatDiscount(ratio);
+  const percent = Math.round(ratio * 1000) / 10;
+  return `${formatPriceNumber(percent)}%`;
+}
+
+/** 是否为「1 折」醒目档（0.095–0.105）；其余折扣用普通样式徽标。 */
+export function isOneZheDeal(ratio: number): boolean {
+  return Math.abs(ratio - OFFICIAL_DEAL_RATIO) <= OFFICIAL_DEAL_TOLERANCE;
+}
+
+/**
+ * 官方价折扣徽标数据：**任意有效折扣**（0 < 实付价 / 官方价 < 1）都返回
+ * `{ ratio, label }`，否则 null。
+ *
+ * - 实付价 = 基准价 × 模型倍率 × 本组倍率（与 PP-01 同口径；官方价是参考价，只比实付）；
+ * - 只对 token 型生效：官方价单位是「元 / 百万 token」，count 型（元/次）与 free
+ *   量纲不同 / 免费不是折扣，均不显示；
+ * - 免费、无官方价、不低于官方价（ratio ≥ 1）、0 价（ratio = 0）都不显示；
+ * - 依次比对输入 / 输出 / 缓存价，任一命中即返回；1 折（0.095–0.105）保留醒目样式。
+ */
+export function officialDealOf(
+  row: PublicPricingModel,
+  groupRatio = 1,
+  language = 'zh',
+): { ratio: number; label: string } | null {
+  if (priceTypeOf(row.price_type) !== 'token') return null;
+  const factor = rowModelRatio(row) * normalizeGroupRatio(groupRatio);
+  const pairs: Array<[number | null | undefined, number | null | undefined]> = [
+    [row.input_price, row.official_input_price],
+    [row.output_price, row.official_output_price],
+    [row.cache_price, row.official_cache_price],
+  ];
+  for (const [our, official] of pairs) {
+    const ourEffective = our == null || !Number.isFinite(our) ? null : our * factor;
+    const ratio = discountRatio(ourEffective, official);
+    if (ratio == null) continue;
+    if (ratio > 0 && ratio < 1) {
+      return { ratio, label: formatDiscountLabel(ratio, language) };
+    }
+  }
+  return null;
+}
+
+/**
+ * token 型「实际按 0 计费」判据（PP-13，与 ModelPriceTable / ModelManage 对齐）：
+ * 输入/输出全 0、无缓存价、且未配正的按次价 → 显示「免费」而不是 ¥0。
+ * **双计价例外**：配了正按次价的模型对按次套餐仍收费，不能标免费。
+ */
+export function isZeroTokenPrice(row: PublicPricingModel): boolean {
+  if (priceTypeOf(row.price_type) !== 'token') return false;
+  const input = row.input_price ?? 0;
+  const output = row.output_price ?? 0;
+  const count = countPriceOf(row);
+  return (
+    input === 0 &&
+    output === 0 &&
+    !hasCachePrice(row) &&
+    !(count != null && count > 0)
+  );
+}
 
 /** 行是否已下架（`listed===false`；旧后端不下发该字段按上架处理）。 */
 export function isDelisted(row: PublicPricingModel): boolean {
@@ -198,30 +309,6 @@ export function isCustomerVisible(row: PublicPricingModel): boolean {
 }
 
 /**
- * 官方价「1 折」徽标数据：售价 ≈ 官方价 × 0.1 时返回 `{ ratio, label }`，
- * 否则 null。免费模型恒不显示（免费不是折扣）。依次比对输入 / 输出 / 缓存价，
- * 任一命中即返回对应折扣（如「1 折」）。
- */
-export function officialDealOf(
-  row: PublicPricingModel,
-): { ratio: number; label: string } | null {
-  if (priceTypeOf(row.price_type) === 'free') return null;
-  const pairs: Array<[number | null | undefined, number | null | undefined]> = [
-    [row.input_price, row.official_input_price],
-    [row.output_price, row.official_output_price],
-    [row.cache_price, row.official_cache_price],
-  ];
-  for (const [our, official] of pairs) {
-    const ratio = discountRatio(our, official);
-    if (ratio == null) continue;
-    if (Math.abs(ratio - OFFICIAL_DEAL_RATIO) <= OFFICIAL_DEAL_TOLERANCE) {
-      return { ratio, label: formatDiscount(ratio) };
-    }
-  }
-  return null;
-}
-
-/**
  * 行上的官方价三字段（原值回传；缺失 = null）。
  * 后端 `upsertModelPrice` 是整条替换（未传 = 写 null），因此所有价格写入
  * （编辑保存 / 设为免费 / 上下架）都必须带上，否则官方价会被静默清空。
@@ -240,18 +327,22 @@ function officialPayloadOf(row: PublicPricingModel): {
 
 /**
  * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
- * - 官方价 1 折徽标（醒目，仅 token/count 且命中折扣时）；
- * - 已下架标记（行灰显的辅助文字）。
+ * - 官方价折扣徽标：任意有效折扣（实付价 < 官方价）都显示；≈1 折醒目、其余普通样式；
+ * - 已下架标记（行灰显的辅助文字）；
+ * - 无渠道承载标记（管理端由 `/api/pricing` 差集合成的悬空定价行）。
  */
 function renderModelCell(
   row: PublicPricingModel,
   isOpen: boolean,
   onToggle: () => void,
   t: (key: string, opts?: Record<string, unknown>) => string,
+  groupRatio = 1,
+  language = 'zh',
 ): ReactNode {
-  const deal = officialDealOf(row);
+  const deal = officialDealOf(row, groupRatio, language);
   const delisted = isDelisted(row);
   const unpriced = isUnpriced(row);
+  const noChannel = (row as PriceRow).no_channel === true;
   return (
     <div className="mpg-model-cell">
       <button
@@ -267,7 +358,7 @@ function renderModelCell(
       </button>
       {deal && (
         <span
-          className="mpg-official-badge"
+          className={`mpg-official-badge${isOneZheDeal(deal.ratio) ? '' : ' mpg-official-badge-normal'}`}
           title={t('售价约为官方价 ×{{ratio}}', {
             ratio: formatPriceNumber(deal.ratio),
           })}
@@ -275,6 +366,7 @@ function renderModelCell(
           {t('官方价 {{discount}}', { discount: deal.label })}
         </span>
       )}
+      {noChannel && <span className="mpg-nochannel-tag">{t('无渠道承载')}</span>}
       {unpriced && <span className="mpg-unpriced-tag">{t('未定价')}</span>}
       {!unpriced && delisted && <span className="mpg-delisted-tag">{t('已下架')}</span>}
     </div>
@@ -368,14 +460,82 @@ function readPersistedDisplay(): { currency: string; unit: TokenUnit } {
   }
 }
 
+/** 实付价 hover 公式：只对非 1 的因子出文案（模型倍率 / 本组倍率）。 */
+function priceFormulaTitle(
+  base: number,
+  symbol: string,
+  modelRatio: number,
+  groupRatio: number,
+  effective: number,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  const baseText = `${symbol}${formatPriceNumber(base)}`;
+  const effectiveText = `${symbol}${formatPriceNumber(effective)}`;
+  if (modelRatio !== 1 && groupRatio !== 1) {
+    return t(
+      '基准价 {{base}} × 模型倍率 {{modelRatio}} × 本组倍率 {{groupRatio}} = 实付 {{effective}}',
+      {
+        base: baseText,
+        modelRatio: formatPriceNumber(modelRatio),
+        groupRatio: formatPriceNumber(groupRatio),
+        effective: effectiveText,
+      },
+    );
+  }
+  if (modelRatio !== 1) {
+    return t('基准价 {{base}} × 模型倍率 {{ratio}} = 实付 {{effective}}', {
+      base: baseText,
+      ratio: formatPriceNumber(modelRatio),
+      effective: effectiveText,
+    });
+  }
+  return t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
+    base: baseText,
+    ratio: formatPriceNumber(groupRatio),
+    effective: effectiveText,
+  });
+}
+
+/** 实付价说明小字：模型倍率 / 本组倍率哪个 ≠1 就标哪个。 */
+function ratioNoteText(
+  modelRatio: number,
+  groupRatio: number,
+  groupName: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  if (modelRatio !== 1 && groupRatio !== 1) {
+    return groupName
+      ? t('实付价 · 模型倍率 ×{{modelRatio}} · {{group}} ×{{groupRatio}}', {
+          modelRatio: formatPriceNumber(modelRatio),
+          group: groupName,
+          groupRatio: formatPriceNumber(groupRatio),
+        })
+      : t('实付价 · 模型倍率 ×{{modelRatio}} · 本组 ×{{groupRatio}}', {
+          modelRatio: formatPriceNumber(modelRatio),
+          groupRatio: formatPriceNumber(groupRatio),
+        });
+  }
+  if (modelRatio !== 1) {
+    return t('实付价 · 模型倍率 ×{{ratio}}', { ratio: formatPriceNumber(modelRatio) });
+  }
+  return groupName
+    ? t('实付价 · {{group}} ×{{ratio}}', {
+        group: groupName,
+        ratio: formatPriceNumber(groupRatio),
+      })
+    : t('实付价 · 本组 ×{{ratio}}', { ratio: formatPriceNumber(groupRatio) });
+}
+
 /**
  * 按量价单元格（token 三行小布局）：输入 / 输出 / 缓存。
  *
  * - 缓存价弱化色但可读；未配置显示「—」并 hover 提示「未配置缓存价」；
- * - count 型模型无按量价（按次计费）→ 「—」+ hover 说明；
- * - free 型整格显示「免费」，绝不显示 0；
- * - 本组倍率 ≠ 1 时显示「实付价」并在 hover 里给出「基准价 × 倍率 = 实付」公式；
- *   倍率 = 1 只显示基准价（不双显）。
+ * - **count 型 + 按量套餐**：数据面对 count 型恒按 `input_price/次` 扣
+ *   （`cost_with_name_inner`），显示「每次 ¥X」+「按量套餐按每次价格扣费」；
+ *   按次套餐用户看该列无意义 → 「—」（真实价格在「按次价」列）；
+ * - free 型 / token 全 0（实际零计费）整格显示「免费」，绝不显示 0；
+ * - 实付 = 基准 × 模型倍率 × 本组倍率；任一倍率 ≠1 时 hover 给公式、行下给说明，
+ *   倍率全 1 只显示基准价（不双显）。
  */
 function renderVolumePriceCell(
   row: PublicPricingModel,
@@ -384,9 +544,13 @@ function renderVolumePriceCell(
   currency: string,
   groupRatio: number,
   groupName: string,
+  billingMode: BillingMode,
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
   const pt = priceTypeOf(row.price_type);
+  const symbol = currencySymbol(currency);
+  const modelRatio = rowModelRatio(row);
+  const totalRatio = modelRatio * groupRatio;
   if (isUnpriced(row)) {
     return (
       <span className="mpg-muted" title={t('该模型尚未配置价格')}>
@@ -394,15 +558,59 @@ function renderVolumePriceCell(
       </span>
     );
   }
-  if (pt === 'free') return <span className="mpg-free">{t('免费')}</span>;
+  if (pt === 'free' || isZeroTokenPrice(row)) {
+    return <span className="mpg-free">{t('免费')}</span>;
+  }
   if (pt === 'count') {
+    if (billingMode === 'count') {
+      return (
+        <span
+          className="mpg-muted"
+          title={t('该模型按次计费，无按量价；你按按次计费，见「按次价」列')}
+        >
+          —
+        </span>
+      );
+    }
+    const perCall = toDisplayPrice(row.input_price, fx, '1m', true, currency);
+    const effective = applyRatios(perCall, modelRatio, groupRatio);
+    if (effective == null) {
+      return (
+        <span className="mpg-muted" title={t('该模型按次计费，无按量价')}>
+          —
+        </span>
+      );
+    }
     return (
-      <span className="mpg-muted" title={t('该模型按次计费，无按量价')}>
-        —
-      </span>
+      <div className="mpg-price-stack">
+        <span className="mpg-price-line">
+          <span className="mpg-price-label">{t('每次')}</span>
+          <span
+            className="mpg-price"
+            title={
+              totalRatio !== 1
+                ? priceFormulaTitle(perCall as number, symbol, modelRatio, groupRatio, effective, t)
+                : t('该模型按次计费：按量套餐按每次价格扣费（不适用按次价）')
+            }
+          >
+            {symbol}
+            {formatPriceNumber(effective)}
+          </span>
+        </span>
+        <span
+          className="mpg-price-ratio"
+          title={t('该模型按次计费：按量套餐按每次价格扣费（不适用按次价）')}
+        >
+          {t('按量套餐按每次价格扣费')}
+        </span>
+        {totalRatio !== 1 && (
+          <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 模型倍率 × 本组倍率')}>
+            {ratioNoteText(modelRatio, groupRatio, groupName, t)}
+          </span>
+        )}
+      </div>
     );
   }
-  const symbol = currencySymbol(currency);
   const input = toDisplayPrice(row.input_price, fx, unit, false, currency);
   const output = toDisplayPrice(row.output_price, fx, unit, false, currency);
   // 与「有缓存价」筛选同口径：cache_price 为 0/null/缺失都视为「未配置」（显示「—」），
@@ -411,15 +619,11 @@ function renderVolumePriceCell(
     ? toDisplayPrice(row.cache_price, fx, unit, false, currency)
     : null;
   const amount = (v: number | null, cls = 'mpg-price'): ReactNode => {
-    const effective = applyGroupRatio(v, groupRatio);
+    const effective = applyRatios(v, modelRatio, groupRatio);
     if (effective == null) return <span className="mpg-muted">—</span>;
     const title =
-      groupRatio !== 1 && v != null
-        ? t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
-            base: `${symbol}${formatPriceNumber(v)}`,
-            ratio: formatPriceNumber(groupRatio),
-            effective: `${symbol}${formatPriceNumber(effective)}`,
-          })
+      totalRatio !== 1 && v != null
+        ? priceFormulaTitle(v, symbol, modelRatio, groupRatio, effective, t)
         : undefined;
     return (
       <span className={cls} title={title}>
@@ -449,14 +653,9 @@ function renderVolumePriceCell(
         <span className="mpg-price-label">{t('缓存')}</span>
         {amount(cache, 'mpg-price mpg-price-cache')}
       </span>
-      {groupRatio !== 1 && (
-        <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 本组倍率')}>
-          {groupName
-            ? t('实付价 · {{group}} ×{{ratio}}', {
-                group: groupName,
-                ratio: formatPriceNumber(groupRatio),
-              })
-            : t('实付价 · 本组 ×{{ratio}}', { ratio: formatPriceNumber(groupRatio) })}
+      {totalRatio !== 1 && (
+        <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 模型倍率 × 本组倍率')}>
+          {ratioNoteText(modelRatio, groupRatio, groupName, t)}
         </span>
       )}
     </div>
@@ -466,19 +665,23 @@ function renderVolumePriceCell(
 /**
  * 按次价单元格：`count_price`（CNY/次；与 token 单位无关，不缩放）。
  * - free → 「—」；
- * - count 型但未配 count_price → 「按固定额度」占位（按次套餐真实扣全局固定额度，
- *   **不是** input_price；不再回退展示 input_price 误导客户）；
- * - token 型未配 count_price → 「—」（未配置按次价，该列对按量用户无意义）。
- * 倍率 ≠ 1 时同样换算为实付价。
+ * - 未配 count_price：**按次套餐对任意非免费模型都按全局固定额度扣**
+ *   （token 型也一样，`resolve_count_billing_quota` 的回退）→「按固定额度」；
+ *   count 型 + 按量套餐用户看该列只是信息性说明，同样显示「按固定额度」；
+ * - 其余（按量套餐 + token 型未配）→「—」（该列不适用）。
+ * 实付 = 基准 × 模型倍率 × 本组倍率。
  */
 function renderCountPriceCell(
   row: PublicPricingModel,
   fx: number,
   currency: string,
   groupRatio: number,
+  billingMode: BillingMode,
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): ReactNode {
   const pt = priceTypeOf(row.price_type);
+  const modelRatio = rowModelRatio(row);
+  const totalRatio = modelRatio * groupRatio;
   if (isUnpriced(row)) {
     return (
       <span className="mpg-muted" title={t('该模型尚未配置价格')}>
@@ -496,7 +699,7 @@ function renderCountPriceCell(
   const raw = countPriceOf(row);
   const base = toDisplayPrice(raw, fx, '1m', true, currency);
   if (base == null) {
-    if (pt === 'count') {
+    if (billingMode === 'count' || pt === 'count') {
       return (
         <span className="mpg-muted" title={t('未配置按次价：按次套餐按全局固定额度扣费')}>
           {t('按固定额度')}
@@ -509,18 +712,18 @@ function renderCountPriceCell(
       </span>
     );
   }
-  const effective = applyGroupRatio(base, groupRatio);
+  const effective = applyRatios(base, modelRatio, groupRatio);
+  if (effective == null) return <span className="mpg-muted">—</span>;
+  const symbol = currencySymbol(currency);
   const title =
-    groupRatio !== 1
-      ? t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
-          base: `${currencySymbol(currency)}${formatPriceNumber(base)}`,
-          ratio: formatPriceNumber(groupRatio),
-          effective: `${currencySymbol(currency)}${formatPriceNumber(effective)}`,
-        })
-      : undefined;
+    totalRatio !== 1
+      ? priceFormulaTitle(base, symbol, modelRatio, groupRatio, effective, t)
+      : billingMode === 'token'
+        ? t('按次套餐适用；你当前按按量计费')
+        : undefined;
   return (
     <span className="mpg-price mpg-price-count" title={title}>
-      {currencySymbol(currency)}
+      {symbol}
       {formatPriceNumber(effective)}
     </span>
   );
@@ -531,8 +734,72 @@ export interface ModelPricePageProps {
   embedded?: boolean;
 }
 
+/** 后端能力键 → 本地化标签（PP-36：中文界面不再直出 tools/vision 等英文键）。 */
+const CAPABILITY_LABELS: Record<string, string> = {
+  chat: '对话',
+  vision: '图片识别',
+  video: '视频识别',
+  tools: '工具调用',
+  reasoning: '支持思考',
+  embedding: '向量嵌入',
+  rerank: '重排序',
+  image: '图像生成',
+};
+
+/** 能力标签渲染文案：已知键走 i18n，未知键原样（不吞信息）。 */
+function capabilityLabel(cap: string, t: (key: string) => string): string {
+  const key = CAPABILITY_LABELS[cap];
+  return key ? t(key) : cap;
+}
+
+/**
+ * 展开详情的「官方价」对照行（PP-06）：
+ * - 官方价是 CNY / 百万 token 的参考价，按当前货币换算、**不乘任何倍率**；
+ * - 依次展示已登记的输入 / 输出 / 缓存价；一个都没登记 → 「未登记」；
+ * - 有折扣时附「本站实付约为官方价 N 折」（实付 = 基准 × 模型倍率 × 本组倍率）；
+ * - 仅 token 型展示（count 型量纲是「元/次」，free 无意义）。
+ */
+function renderOfficialDetail(
+  row: PublicPricingModel,
+  fx: number,
+  currency: string,
+  groupRatio: number,
+  language: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): ReactNode {
+  if (priceTypeOf(row.price_type) !== 'token') return null;
+  const symbol = currencySymbol(currency);
+  const parts: string[] = [];
+  const push = (label: string, value: number | null | undefined): void => {
+    const shown = toDisplayPrice(value, fx, '1m', false, currency);
+    if (shown != null) parts.push(`${label} ${symbol}${formatPriceNumber(shown)}`);
+  };
+  push(t('输入'), row.official_input_price);
+  push(t('输出'), row.official_output_price);
+  push(t('缓存'), row.official_cache_price);
+  const deal = officialDealOf(row, groupRatio, language);
+  return (
+    <span className="mpg-detail-item mpg-detail-official">
+      <span className="mpg-detail-label">{t('官方价')}</span>：
+      {parts.length === 0 ? (
+        <span className="mpg-muted">{t('未登记')}</span>
+      ) : (
+        <>
+          {parts.join(' / ')}
+          {deal && (
+            <span className="mpg-detail-deal">
+              {' '}
+              · {t('本站实付约为官方价 {{discount}}', { discount: deal.label })}
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
+}
+
 export default function ModelPricePage({ embedded = false }: ModelPricePageProps = {}): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
   // 管理员默认也是客户视图（3 列）；打开「显示未定价 / 已下架」后叠加 5 列编辑能力。
   // 非管理员恒为极简三列。
@@ -561,11 +828,17 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   const [editCache, setEditCache] = useState('');
   const [editCountPrice, setEditCountPrice] = useState('');
   const [editRatio, setEditRatio] = useState('');
+  // 官方基准价（CNY / 百万 token，仅展示折扣、不参与计费）：空串 = 显式 null（清除登记）。
+  const [editOfficialInput, setEditOfficialInput] = useState('');
+  const [editOfficialOutput, setEditOfficialOutput] = useState('');
+  const [editOfficialCache, setEditOfficialCache] = useState('');
   const [savingModel, setSavingModel] = useState<string | null>(null);
   // 上架/下架请求进行中的模型（按钮禁用 + 文案「处理中…」）
   const [listingModel, setListingModel] = useState<string | null>(null);
   // P0：「设为免费」二次确认弹窗的目标行（非空 = 弹窗打开）。不可撤销操作不裸提交。
   const [confirmFreeRow, setConfirmFreeRow] = useState<PublicPricingModel | null>(null);
+  // 悬空定价（无渠道承载）删除二次确认的目标行。
+  const [confirmDeleteRow, setConfirmDeleteRow] = useState<PublicPricingModel | null>(null);
 
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
   const startEdit = (row: PublicPricingModel): void => {
@@ -579,7 +852,11 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
     setEditOutput(row.output_price != null ? String(row.output_price) : '');
     setEditCache(row.cache_price != null ? String(row.cache_price) : '');
     setEditCountPrice(row.count_price != null ? String(row.count_price) : '');
-    setEditRatio('');
+    // 预填当前模型倍率（后端每行下发；旧后端缺失时留空 = 不修改）。
+    setEditRatio(row.model_ratio != null ? String(row.model_ratio) : '');
+    setEditOfficialInput(row.official_input_price != null ? String(row.official_input_price) : '');
+    setEditOfficialOutput(row.official_output_price != null ? String(row.official_output_price) : '');
+    setEditOfficialCache(row.official_cache_price != null ? String(row.official_cache_price) : '');
   };
 
   const cancelEdit = (): void => {
@@ -592,6 +869,14 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
     if (text === '') return 0;
     const n = Number(text);
     return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  /** 可空非负数字：空串 = null（显式清除）；非法/负数返回 undefined（调用方报错）。 */
+  const parseOptionalNonNeg = (raw: string): number | null | undefined => {
+    const text = raw.trim();
+    if (text === '') return null;
+    const n = Number(text);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
   };
 
   /** 保存编辑：CNY 原值直传（按次只用 input_price；免费全 0；按次价可空）。 */
@@ -651,6 +936,15 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
       }
       ratio = r;
     }
+    // 官方价三态：有值 = 覆盖，空 = 显式 null（清除登记）。输入框仅 token 型渲染，
+    // 但状态始终预填自当前行 —— 切到 count/free 保存时原样回传，不会静默清空。
+    const officialInput = parseOptionalNonNeg(editOfficialInput);
+    const officialOutput = parseOptionalNonNeg(editOfficialOutput);
+    const officialCache = parseOptionalNonNeg(editOfficialCache);
+    if (officialInput === undefined || officialOutput === undefined || officialCache === undefined) {
+      addToast(t('官方价必须是非负数字（留空表示未登记）'), 'error');
+      return;
+    }
     await persistPrice(row.model_name, {
       input_price: input,
       output_price: output,
@@ -659,8 +953,10 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
       ...(countPrice === undefined ? {} : { count_price: countPrice }),
       ...(ratio === undefined ? {} : { model_ratio: ratio }),
       // 官方价必须原样回传：后端 upsert 是整条替换（缺省 = 写 null），
-      // 不回传会把管理员登记的 official_* 静默清空、「官方价 1 折」徽标消失。
-      ...officialPayloadOf(row),
+      // 不回传会把管理员登记的 official_* 静默清空、折扣徽标消失。
+      official_input_price: officialInput,
+      official_output_price: officialOutput,
+      official_cache_price: officialCache,
       // 未定价行（供应商新增、尚未配价）：保存即上架，显式传 listed:true。
       ...(isUnpriced(row) ? { listed: true } : {}),
     });
@@ -711,6 +1007,11 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
       const body = { model, ...payload };
       await api.upsertModelPrice(body);
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+      // 管理视图合并的 `/api/pricing` 目录（悬空定价）同步失效；未启用时无副作用。
+      await queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] });
+      // 文档价格表（Keys / 文档页复用 ModelPriceTable）同步失效，避免改价后
+      // 最多 60s 的旧值窗口（PP-19）。
+      await queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] });
       setEditingModel(null);
       addToast(t('价格已保存'), 'success');
     } catch (err) {
@@ -740,6 +1041,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
         ...officialPayloadOf(row),
       });
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+      await queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] });
       addToast(nextListed ? t('已上架') : t('已下架'), 'success');
     } catch (err) {
       addToast(err instanceof Error ? err.message : t('操作失败'), 'error');
@@ -748,14 +1050,72 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
     }
   };
 
+  /**
+   * 删除悬空定价（无渠道承载）：调 `DELETE /api/pricing/{model}`。
+   * 删除后模型变为「未定价」，客户调用会被拒绝（403）——不可撤销，先二次确认。
+   */
+  const confirmDeletePricing = async (): Promise<void> => {
+    const row = confirmDeleteRow;
+    if (!row) return;
+    setConfirmDeleteRow(null);
+    setSavingModel(row.model_name);
+    try {
+      await api.deletePricing(row.model_name);
+      await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+      await queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] });
+      await queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] });
+      addToast(t('定价已删除'), 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : t('操作失败'), 'error');
+    } finally {
+      setSavingModel(null);
+    }
+  };
+
   const { data, isLoading, isError, error, refetch } = useQuery({    queryKey: ['pricing', 'public'],
     queryFn: () => api.getPublicPricing(),
+  });
+
+  // 管理员定价目录全量（含无渠道承载的悬空条目）：只在「显示未定价 / 已下架」
+  // 管理视图启用（客户视图不需要，非管理员 403）。失败静默 —— 悬空行是附加信息，
+  // 不应影响价格页主数据。
+  const catalogQuery = useQuery({
+    queryKey: ['pricing', 'catalog'],
+    queryFn: () => api.listPricingCatalog(),
+    enabled: admin && showAll,
+    retry: false,
   });
 
   // 稳定化派生数据：`?? []` 的兜底每次渲染都会造新数组，会让下游 useMemo 失效，
   // 故按 data 引用收敛（data 不变则引用不变）。
   const models = useMemo(() => data?.data?.models ?? [], [data]);
   const currencies = useMemo(() => data?.data?.currencies ?? {}, [data]);
+  // 各币种汇率是否已持久化（后端本波新增；旧后端缺失 → undefined，按值启发式判断）。
+  const currenciesConfigured = data?.data?.currencies_configured;
+  // 悬空定价行：定价目录里存在、但当前没有任何渠道承载（聚合清单里没有）。
+  // 客户清单永远不会出现它们（调用不可达）；管理视图合并展示并支持改价 / 删除。
+  const orphanRows = useMemo<PriceRow[]>(() => {
+    if (!admin || !showAll) return [];
+    const catalog = catalogQuery.data?.data;
+    if (!Array.isArray(catalog)) return [];
+    const known = new Set(models.map((m) => m.model_name.toLowerCase()));
+    return catalog
+      .filter((p) => !known.has(String(p.model_name).toLowerCase()))
+      .map((p) => ({
+        model_name: p.model_name,
+        input_price: p.input_price,
+        output_price: p.output_price,
+        cache_price: p.cache_price ?? null,
+        count_price: p.count_price ?? null,
+        price_type: p.price_type,
+        official_input_price: p.official_input_price ?? null,
+        official_output_price: p.official_output_price ?? null,
+        official_cache_price: p.official_cache_price ?? null,
+        listed: p.listed,
+        priced: true,
+        no_channel: true,
+      }));
+  }, [admin, showAll, catalogQuery.data, models]);
   // 当前用户组倍率（顶层 user_group_ratio，取不到按 1.0）+ 组名（用于文案）。
   // 后端已删除整表 `group_ratio`（admin-only，全表下发会泄露分组信息），实付价只用
   // 单个 `user_group_ratio`。字段由 t1 后端新增，前端类型尚未同步 —— 这里局部断言，
@@ -787,6 +1147,11 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
     typeof cnyRate === 'number' && Number.isFinite(cnyRate) && cnyRate > 0
       ? cnyRate
       : DEFAULT_FX_RATE_CNY;
+  // USD 视图误导风险（PP-10）：汇率为 1:1 时 USD 数值与 CNY 相同，只换符号。
+  // 后端新增 `currencies_configured` 区分「已配置 1:1」与「未配置」；旧后端缺失时
+  // 仅按数值启发式提示（不阻塞展示）。
+  const fxIsOne = Math.abs(fx - 1) < 0.01;
+  const cnyConfigured = currenciesConfigured?.CNY;
 
   // P2-2 兜底：持久化的币种不在可选清单（脏值 / 旧版本存了 JPY 等）时收敛回 CNY。
   // render 期派生状态收敛（同 ListPage everLoaded 的钳位模式）：data 到位后收敛一次即停。
@@ -804,10 +1169,10 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   }, [currency]);
 
   // 客户可见行（前端防御层）：非管理员恒过滤；管理员开关关（默认）也是客户视图。
-  // 开关打开后才使用全集（未定价 / 已下架行 + 行内操作）。
+  // 开关打开后才使用全集（未定价 / 已下架行 + 悬空定价 + 行内操作）。
   const baseRows = useMemo(
-    () => (admin && showAll ? models : models.filter(isCustomerVisible)),
-    [models, admin, showAll],
+    () => (admin && showAll ? [...models, ...orphanRows] : models.filter(isCustomerVisible)),
+    [models, admin, showAll, orphanRows],
   );
 
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
@@ -859,6 +1224,12 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
 
   const isEmpty = !isLoading && !isError && data != null && filtered.length === 0;
 
+  /** 当前结果里是否有模型倍率 ≠1 的行（用于顶部公式说明；组倍率提示已覆盖公式）。 */
+  const hasModelRatio = useMemo(
+    () => filtered.some((m) => rowModelRatio(m) !== 1),
+    [filtered],
+  );
+
   /** 搜索/筛选无命中时的空态引导——一键清除搜索与全部筛选。 */
   const resetFilters = (): void => {
     setQuery('');
@@ -867,8 +1238,10 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   };
 
   // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
-  // 「可见 X / 共 Y 个模型」（X = 当前结果里客户可见的行数）。
-  const visibleInFiltered = filtered.filter(isCustomerVisible).length;
+  // 「可见 X / 共 Y 个模型」（X = 当前结果里客户可见的行数；悬空定价不计入）。
+  const visibleInFiltered = filtered.filter(
+    (r) => isCustomerVisible(r) && !(r as PriceRow).no_channel,
+  ).length;
   const countText =
     admin && showAll
       ? t('可见 {{visible}} / 共 {{total}} 个模型', {
@@ -910,6 +1283,230 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   const toggleDetail = (model: string): void => {
     setExpanded((prev) => (prev === model ? null : model));
   };
+
+  /** 展开详情行：上下文 / 能力（本地化）/ 计价类型 / 官方价对照 / 悬空定价说明。 */
+  const renderDetailRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
+    <tr className="mpg-detail-row">
+      <td colSpan={colSpan}>
+        <div className="mpg-detail">
+          <span className="mpg-detail-item">
+            <span className="mpg-detail-label">{t('上下文长度')}</span>：
+            {row.context_length != null && Number.isFinite(row.context_length) ? (
+              row.context_length.toLocaleString()
+            ) : (
+              <span className="mpg-muted">—</span>
+            )}
+          </span>
+          <span className="mpg-detail-item">
+            <span className="mpg-detail-label">{t('模型能力')}</span>：
+            {row.capabilities && row.capabilities.length > 0 ? (
+              row.capabilities.map((cap) => (
+                <Badge key={cap} tone="neutral" className="mpg-cap-badge">
+                  {capabilityLabel(cap, t)}
+                </Badge>
+              ))
+            ) : (
+              <span className="mpg-muted">—</span>
+            )}
+          </span>
+          <span className="mpg-detail-item">
+            <span className="mpg-detail-label">{t('计价类型')}</span>：
+            {priceTypeOf(row.price_type) === 'token'
+              ? t('按量')
+              : priceTypeOf(row.price_type) === 'count'
+                ? t('按次')
+                : t('免费')}
+          </span>
+          {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
+          {(row as PriceRow).no_channel && (
+            <span className="mpg-detail-item">
+              <span className="mpg-detail-label">{t('无渠道承载')}</span>：
+              {t('该定价不在客户清单中（可能无渠道承载、已隐藏或被分组限制），客户无法调用；重新接入同名渠道后会自动生效。')}
+            </span>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+
+  /** 行内编辑区（管理员）：计价方式 / 价格 / 按次价 / 倍率 / 官方价 + 操作按钮。 */
+  const renderEditRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
+    <tr className="mpg-edit-row">
+      <td colSpan={colSpan}>
+        <div className="mpg-edit-form">
+          <div className="mpg-edit-field">
+            <label htmlFor={`mpg-type-${row.model_name}`}>{t('计价方式')}</label>
+            <select
+              id={`mpg-type-${row.model_name}`}
+              className="form-input"
+              value={editType}
+              onChange={(e) => setEditType(e.target.value as PriceType)}
+            >
+              <option value="token">{t('按量计价')}</option>
+              <option value="count">{t('按次计价')}</option>
+              <option value="free">{t('免费')}</option>
+            </select>
+          </div>
+          {editType !== 'free' && (
+            <div className="mpg-edit-field">
+              <label htmlFor={`mpg-input-${row.model_name}`}>
+                {editType === 'count'
+                  ? t('每次价格（元）')
+                  : t('输入价格（元 / 百万 Token）')}
+              </label>
+              <input
+                id={`mpg-input-${row.model_name}`}
+                className="form-input"
+                type="number"
+                min="0"
+                step="any"
+                value={editInput}
+                onChange={(e) => setEditInput(e.target.value)}
+              />
+            </div>
+          )}
+          {editType === 'token' && (
+            <>
+              <div className="mpg-edit-field">
+                <label htmlFor={`mpg-output-${row.model_name}`}>
+                  {t('输出价格（元 / 百万 Token）')}
+                </label>
+                <input
+                  id={`mpg-output-${row.model_name}`}
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editOutput}
+                  onChange={(e) => setEditOutput(e.target.value)}
+                />
+              </div>
+              <div className="mpg-edit-field">
+                <label htmlFor={`mpg-cache-${row.model_name}`}>
+                  {t('缓存价格（元 / 百万 Token）')}
+                </label>
+                <input
+                  id={`mpg-cache-${row.model_name}`}
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editCache}
+                  onChange={(e) => setEditCache(e.target.value)}
+                />
+              </div>
+              {/* 官方基准价（PP-04）：参考价，仅展示折扣；留空 = 显式 null（未登记）。 */}
+              <div className="mpg-edit-field">
+                <label htmlFor={`mpg-official-input-${row.model_name}`}>
+                  {t('官方输入价（元 / 百万 Token，可空）')}
+                </label>
+                <input
+                  id={`mpg-official-input-${row.model_name}`}
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editOfficialInput}
+                  placeholder={t('未登记')}
+                  onChange={(e) => setEditOfficialInput(e.target.value)}
+                />
+              </div>
+              <div className="mpg-edit-field">
+                <label htmlFor={`mpg-official-output-${row.model_name}`}>
+                  {t('官方输出价（元 / 百万 Token，可空）')}
+                </label>
+                <input
+                  id={`mpg-official-output-${row.model_name}`}
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editOfficialOutput}
+                  placeholder={t('未登记')}
+                  onChange={(e) => setEditOfficialOutput(e.target.value)}
+                />
+              </div>
+              <div className="mpg-edit-field">
+                <label htmlFor={`mpg-official-cache-${row.model_name}`}>
+                  {t('官方缓存价（元 / 百万 Token，可空）')}
+                </label>
+                <input
+                  id={`mpg-official-cache-${row.model_name}`}
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editOfficialCache}
+                  placeholder={t('未登记')}
+                  onChange={(e) => setEditOfficialCache(e.target.value)}
+                />
+              </div>
+            </>
+          )}
+          {editType !== 'free' && (
+            <div className="mpg-edit-field">
+              <label htmlFor={`mpg-count-${row.model_name}`}>
+                {t('按次价（元 / 次，可空）')}
+              </label>
+              <input
+                id={`mpg-count-${row.model_name}`}
+                className="form-input"
+                type="number"
+                min="0"
+                step="any"
+                value={editCountPrice}
+                placeholder={t('未配置')}
+                onChange={(e) => setEditCountPrice(e.target.value)}
+              />
+            </div>
+          )}
+          {editType === 'token' && (
+            <div className="mpg-edit-field">
+              <label htmlFor={`mpg-ratio-${row.model_name}`}>
+                {t('模型倍率（缺省 1.0）')}
+              </label>
+              <input
+                id={`mpg-ratio-${row.model_name}`}
+                className="form-input"
+                type="number"
+                min="0"
+                step="any"
+                value={editRatio}
+                placeholder="1.0"
+                onChange={(e) => setEditRatio(e.target.value)}
+              />
+            </div>
+          )}
+          <div className="mpg-edit-actions">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => void saveEdit(row)}
+              disabled={savingModel === row.model_name}
+            >
+              {savingModel === row.model_name ? t('保存中...') : t('保存')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => requestSetFree(row)}
+              disabled={savingModel === row.model_name}
+            >
+              {t('设为免费')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={cancelEdit}
+              disabled={savingModel === row.model_name}
+            >
+              {t('取消')}
+            </Button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
 
   const symbol = currencySymbol(currency);
   const unitLabel = t('百万 Token');
@@ -971,8 +1568,28 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
           <span className="mpg-billing-text">
             {billingMode === 'count'
               ? t('你当前按【按次】计费：每次调用按该模型的「按次价」扣费；未配置按次价的模型按固定额度回退。')
-              : t('你当前按【按量】计费：按输入/输出 Token 用量扣费；按次价不参与你的扣费。')}
+              : t('你当前按【按量】计费：按量模型按输入/输出 Token 用量扣费；按次模型的每次调用按「每次价」扣费。')}
           </span>
+        </div>
+      )}
+
+      {/* USD 视图汇率风险提示（PP-10）：fx=1 时 USD 数值与 CNY 相同，只换符号。 */}
+      {currency === 'USD' && fxIsOne && (
+        <div className="mpg-hints mpg-hints-warn" role="status">
+          <p className="mpg-hint">
+            {cnyConfigured === false
+              ? t('汇率尚未配置（USD 与 CNY 为 1:1），USD 视图数值与 CNY 相同；请管理员在「设置 → 汇率与计价」配置汇率。')
+              : t('当前汇率为 1:1（1 USD = 1 CNY），USD 视图数值与 CNY 相同；如需真实美元报价，请在「设置 → 汇率与计价」调整。')}
+          </p>
+        </div>
+      )}
+      {currency === 'USD' && !fxIsOne && cnyConfigured === false && (
+        <div className="mpg-hints">
+          <p className="mpg-hint">
+            {t('汇率尚未配置，USD 视图按默认汇率 ¥{{rate}} / $ 换算；如需精确报价请管理员配置汇率。', {
+              rate: formatPriceNumber(fx),
+            })}
+          </p>
         </div>
       )}
 
@@ -980,13 +1597,20 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
         <div className="mpg-hints">
           <p className="mpg-hint">
             {groupName
-              ? t('表价为基准价；你所在用户组「{{group}}」倍率 ×{{ratio}}，下表已按本组倍率换算实付价', {
+              ? t('表价为基准价；你所在用户组「{{group}}」倍率 ×{{ratio}}，实付价 = 基准价 × 模型倍率 × 本组倍率（下表已换算）', {
                   group: groupName,
                   ratio: formatPriceNumber(groupRatio),
                 })
-              : t('表价为基准价；你所在用户组倍率 ×{{ratio}}，下表已按本组倍率换算实付价', {
+              : t('表价为基准价；你所在用户组倍率 ×{{ratio}}，实付价 = 基准价 × 模型倍率 × 本组倍率（下表已换算）', {
                   ratio: formatPriceNumber(groupRatio),
                 })}
+          </p>
+        </div>
+      )}
+      {groupRatio === 1 && hasModelRatio && (
+        <div className="mpg-hints">
+          <p className="mpg-hint">
+            {t('部分模型设有模型倍率：实付价 = 基准价 × 模型倍率 × 本组倍率，下表已按实付价显示。')}
           </p>
         </div>
       )}
@@ -1108,7 +1732,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
 
         {isLoading && !data ? (
           <div className="mpg-skeleton">
-            <SkeletonTable columns={admin && showAll ? 5 : 3} rows={6} />
+            <SkeletonTable columns={admin ? (showAll ? 5 : 4) : 3} rows={6} />
           </div>
         ) : !data ? null : isEmpty ? (
           <EmptyState
@@ -1175,16 +1799,32 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                           .join(' ')}
                       >
                         <td data-col={t('模型')}>
-                          {renderModelCell(row, isOpen, () => toggleDetail(row.model_name), t)}
+                          {renderModelCell(
+                            row,
+                            isOpen,
+                            () => toggleDetail(row.model_name),
+                            t,
+                            groupRatio,
+                            i18n.language,
+                          )}
                         </td>
                         <td data-col={t('计价类型')}>
                           <Badge tone={typeTone}>{typeLabel}</Badge>
                         </td>
                         <td className="ta-right" data-col={volumeHeader}>
-                          {renderVolumePriceCell(row, fx, unit, currency, groupRatio, groupName, t)}
+                          {renderVolumePriceCell(
+                            row,
+                            fx,
+                            unit,
+                            currency,
+                            groupRatio,
+                            groupName,
+                            billingMode,
+                            t,
+                          )}
                         </td>
                         <td className="ta-right" data-col={countHeader}>
-                          {renderCountPriceCell(row, fx, currency, groupRatio, t)}
+                          {renderCountPriceCell(row, fx, currency, groupRatio, billingMode, t)}
                         </td>
                         <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
                           <div className="mpg-actions">
@@ -1196,187 +1836,42 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                             >
                               {unpriced ? t('去配价') : t('编辑价格')}
                             </Button>
-                            {!unpriced && (
+                            {(row as PriceRow).no_channel ? (
                               <Button
                                 size="sm"
-                                variant={isDelisted(row) ? 'primary' : 'outline'}
-                                onClick={() => void toggleListing(row)}
+                                variant="danger"
+                                onClick={() => setConfirmDeleteRow(row)}
                                 disabled={savingModel !== null || listingModel !== null}
-                                title={
-                                  isDelisted(row)
-                                    ? t('上架后模型重新出现在客户清单、可被调用')
-                                    : t('下架后模型从客户清单移除，客户调用会被拒绝（403）')
-                                }
+                                title={t('删除后模型变为未定价，客户调用会被拒绝（403）')}
                               >
-                                {listingModel === row.model_name
-                                  ? t('处理中...')
-                                  : isDelisted(row)
-                                    ? t('上架')
-                                    : t('下架')}
+                                {t('删除定价')}
                               </Button>
+                            ) : (
+                              !unpriced && (
+                                <Button
+                                  size="sm"
+                                  variant={isDelisted(row) ? 'primary' : 'outline'}
+                                  onClick={() => void toggleListing(row)}
+                                  disabled={savingModel !== null || listingModel !== null}
+                                  title={
+                                    isDelisted(row)
+                                      ? t('上架后模型重新出现在客户清单、可被调用')
+                                      : t('下架后模型从客户清单移除，客户调用会被拒绝（403）')
+                                  }
+                                >
+                                  {listingModel === row.model_name
+                                    ? t('处理中...')
+                                    : isDelisted(row)
+                                      ? t('上架')
+                                      : t('下架')}
+                                </Button>
+                              )
                             )}
                           </div>
                         </td>
                       </tr>
-                      {isOpen && (
-                        <tr className="mpg-detail-row">
-                          <td colSpan={5}>
-                            <div className="mpg-detail">
-                              <span className="mpg-detail-item">
-                                <span className="mpg-detail-label">{t('上下文长度')}</span>：
-                                {row.context_length != null && Number.isFinite(row.context_length) ? (
-                                  row.context_length.toLocaleString()
-                                ) : (
-                                  <span className="mpg-muted">—</span>
-                                )}
-                              </span>
-                              <span className="mpg-detail-item">
-                                <span className="mpg-detail-label">{t('模型能力')}</span>：
-                                {row.capabilities && row.capabilities.length > 0 ? (
-                                  row.capabilities.map((cap) => (
-                                    <Badge key={cap} tone="neutral" className="mpg-cap-badge">
-                                      {cap}
-                                    </Badge>
-                                  ))
-                                ) : (
-                                  <span className="mpg-muted">—</span>
-                                )}
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                      {editingModel === row.model_name && (
-                        <tr className="mpg-edit-row">
-                          <td colSpan={5}>
-                            <div className="mpg-edit-form">
-                              <div className="mpg-edit-field">
-                                <label htmlFor={`mpg-type-${row.model_name}`}>{t('计价方式')}</label>
-                                <select
-                                  id={`mpg-type-${row.model_name}`}
-                                  className="form-input"
-                                  value={editType}
-                                  onChange={(e) => setEditType(e.target.value as PriceType)}
-                                >
-                                  <option value="token">{t('按量计价')}</option>
-                                  <option value="count">{t('按次计价')}</option>
-                                  <option value="free">{t('免费')}</option>
-                                </select>
-                              </div>
-                              {editType !== 'free' && (
-                                <div className="mpg-edit-field">
-                                  <label htmlFor={`mpg-input-${row.model_name}`}>
-                                    {editType === 'count'
-                                      ? t('每次价格（元）')
-                                      : t('输入价格（元 / 百万 Token）')}
-                                  </label>
-                                  <input
-                                    id={`mpg-input-${row.model_name}`}
-                                    className="form-input"
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={editInput}
-                                    onChange={(e) => setEditInput(e.target.value)}
-                                  />
-                                </div>
-                              )}
-                              {editType === 'token' && (
-                                <>
-                                  <div className="mpg-edit-field">
-                                    <label htmlFor={`mpg-output-${row.model_name}`}>
-                                      {t('输出价格（元 / 百万 Token）')}
-                                    </label>
-                                    <input
-                                      id={`mpg-output-${row.model_name}`}
-                                      className="form-input"
-                                      type="number"
-                                      min="0"
-                                      step="any"
-                                      value={editOutput}
-                                      onChange={(e) => setEditOutput(e.target.value)}
-                                    />
-                                  </div>
-                                  <div className="mpg-edit-field">
-                                    <label htmlFor={`mpg-cache-${row.model_name}`}>
-                                      {t('缓存价格（元 / 百万 Token）')}
-                                    </label>
-                                    <input
-                                      id={`mpg-cache-${row.model_name}`}
-                                      className="form-input"
-                                      type="number"
-                                      min="0"
-                                      step="any"
-                                      value={editCache}
-                                      onChange={(e) => setEditCache(e.target.value)}
-                                    />
-                                  </div>
-                                </>
-                              )}
-                              {editType !== 'free' && (
-                                <div className="mpg-edit-field">
-                                  <label htmlFor={`mpg-count-${row.model_name}`}>
-                                    {t('按次价（元 / 次，可空）')}
-                                  </label>
-                                  <input
-                                    id={`mpg-count-${row.model_name}`}
-                                    className="form-input"
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={editCountPrice}
-                                    placeholder={t('未配置')}
-                                    onChange={(e) => setEditCountPrice(e.target.value)}
-                                  />
-                                </div>
-                              )}
-                              {editType === 'token' && (
-                                <div className="mpg-edit-field">
-                                  <label htmlFor={`mpg-ratio-${row.model_name}`}>
-                                    {t('模型倍率（缺省 1.0）')}
-                                  </label>
-                                  <input
-                                    id={`mpg-ratio-${row.model_name}`}
-                                    className="form-input"
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={editRatio}
-                                    placeholder="1.0"
-                                    onChange={(e) => setEditRatio(e.target.value)}
-                                  />
-                                </div>
-                              )}
-                              <div className="mpg-edit-actions">
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  onClick={() => void saveEdit(row)}
-                                  disabled={savingModel === row.model_name}
-                                >
-                                  {savingModel === row.model_name ? t('保存中...') : t('保存')}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => requestSetFree(row)}
-                                  disabled={savingModel === row.model_name}
-                                >
-                                  {t('设为免费')}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={cancelEdit}
-                                  disabled={savingModel === row.model_name}
-                                >
-                                  {t('取消')}
-                                </Button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
+                      {isOpen && renderDetailRow(row, 5)}
+                      {editingModel === row.model_name && renderEditRow(row, 5)}
                     </Fragment>
                   );
                 })}
@@ -1384,13 +1879,16 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
             </table>
           </div>
         ) : (
-          /* 用户端极简三列：模型 | 按量价（输入/输出/缓存）| 按次价 */
+          /* 客户视图：模型 | 按量价（输入/输出/缓存）| 按次价。
+             管理员在客户视图也保留行内「编辑价格」（PP-07：改在售模型价格不必先开
+             「显示未定价 / 已下架」开关），因此多一列「操作」。 */
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table mpg-table-simple">
               <colgroup>
-                <col style={{ width: '38%' }} />
+                <col style={{ width: admin ? '32%' : '38%' }} />
                 <col style={{ width: 250 }} />
                 <col style={{ width: 132 }} />
+                {admin && <col style={{ width: 120 }} />}
               </colgroup>
               <thead>
                 <tr>
@@ -1407,11 +1905,13 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                   >
                     {countHeader}
                   </th>
+                  {admin && <th className="ta-right">{t('操作')}</th>}
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((row) => {
                   const isOpen = expanded === row.model_name;
+                  const cols = admin ? 4 : 3;
                   return (
                     <Fragment key={row.model_name}>
                       <tr
@@ -1423,51 +1923,47 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                           .join(' ')}
                       >
                         <td data-col={t('模型')}>
-                          {renderModelCell(row, isOpen, () => toggleDetail(row.model_name), t)}
+                          {renderModelCell(
+                            row,
+                            isOpen,
+                            () => toggleDetail(row.model_name),
+                            t,
+                            groupRatio,
+                            i18n.language,
+                          )}
                         </td>
                         <td className="ta-right" data-col={volumeHeader}>
-                          {renderVolumePriceCell(row, fx, unit, currency, groupRatio, groupName, t)}
+                          {renderVolumePriceCell(
+                            row,
+                            fx,
+                            unit,
+                            currency,
+                            groupRatio,
+                            groupName,
+                            billingMode,
+                            t,
+                          )}
                         </td>
                         <td className="ta-right" data-col={countHeader}>
-                          {renderCountPriceCell(row, fx, currency, groupRatio, t)}
+                          {renderCountPriceCell(row, fx, currency, groupRatio, billingMode, t)}
                         </td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="mpg-detail-row">
-                          <td colSpan={3}>
-                            <div className="mpg-detail">
-                              <span className="mpg-detail-item">
-                                <span className="mpg-detail-label">{t('上下文长度')}</span>：
-                                {row.context_length != null && Number.isFinite(row.context_length) ? (
-                                  row.context_length.toLocaleString()
-                                ) : (
-                                  <span className="mpg-muted">—</span>
-                                )}
-                              </span>
-                              <span className="mpg-detail-item">
-                                <span className="mpg-detail-label">{t('模型能力')}</span>：
-                                {row.capabilities && row.capabilities.length > 0 ? (
-                                  row.capabilities.map((cap) => (
-                                    <Badge key={cap} tone="neutral" className="mpg-cap-badge">
-                                      {cap}
-                                    </Badge>
-                                  ))
-                                ) : (
-                                  <span className="mpg-muted">—</span>
-                                )}
-                              </span>
-                              <span className="mpg-detail-item">
-                                <span className="mpg-detail-label">{t('计价类型')}</span>：
-                                {priceTypeOf(row.price_type) === 'token'
-                                  ? t('按量')
-                                  : priceTypeOf(row.price_type) === 'count'
-                                    ? t('按次')
-                                    : t('免费')}
-                              </span>
+                        {admin && (
+                          <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
+                            <div className="mpg-actions">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => startEdit(row)}
+                                disabled={savingModel !== null || listingModel !== null}
+                              >
+                                {t('编辑价格')}
+                              </Button>
                             </div>
                           </td>
-                        </tr>
-                      )}
+                        )}
+                      </tr>
+                      {isOpen && renderDetailRow(row, cols)}
+                      {admin && editingModel === row.model_name && renderEditRow(row, cols)}
                     </Fragment>
                   );
                 })}
@@ -1502,6 +1998,35 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
         <p className="mpg-confirm-text">
           {t('将把「{{model}}」的输入价、输出价归零，并清空缓存价与按次价（不可撤销）。', {
             model: confirmFreeRow?.model_name ?? '',
+          })}
+        </p>
+      </Modal>
+
+      {/* 悬空定价删除二次确认（删除后模型变为未定价，客户调用 403） */}
+      <Modal
+        open={confirmDeleteRow !== null}
+        onClose={() => setConfirmDeleteRow(null)}
+        title={t('确认删除定价？')}
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setConfirmDeleteRow(null)}>
+              {t('取消')}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => void confirmDeletePricing()}
+              disabled={savingModel !== null}
+            >
+              {t('确认删除')}
+            </Button>
+          </>
+        }
+      >
+        <p className="mpg-confirm-text">
+          {t('删除「{{model}}」的定价后，该模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。', {
+            model: confirmDeleteRow?.model_name ?? '',
           })}
         </p>
       </Modal>

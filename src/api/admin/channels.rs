@@ -549,11 +549,14 @@ pub async fn handle_available_models(
         .collect();
     // 价格单位与汇率口径随清单一起下发：用户端价格页据此换算，
     // 不必再单独调一次管理面的 `/api/pricing/exchange-rates`（那需要管理员权限）。
+    // `user_billing_mode`（token/count）与 `/api/pricing/public` 同源：文档价格表
+    // 据此标注「按次价是否适用 / 未配 count_price 时显示按固定额度」（审计 PP-02）。
     Ok(Json(json!({
         "success": true,
         "data": data,
         "price_unit": "cny_per_million",
         "fx_usd_cny": crate::pricing::exchange_rate::usd_to_cny_rate(),
+        "user_billing_mode": super::pricing::user_billing_mode_of(&state, &user.id),
     })))
 }
 

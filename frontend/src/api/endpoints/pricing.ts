@@ -32,6 +32,12 @@ export interface PublicPricingModel {
   input_price?: number | null;
   output_price?: number | null;
   cache_price?: number | null;
+  /**
+   * 模型倍率（实付价 = 基准价 × model_ratio × user_group_ratio；缺省 1.0）。
+   * 后端按定价名大小写不敏感取 `ratios.model_ratio(name)`；未定价行（管理员视图
+   * `priced:false`）为 null —— 前端一律按 1.0 降级。
+   */
+  model_ratio?: number | null;
   /** 按次价（CNY / 次；null/缺省 = 未配置按次价） */
   count_price?: number | null;
   /**
@@ -70,6 +76,11 @@ export interface PublicPricingModel {
 export interface PublicPricingData {
   models: PublicPricingModel[];
   currencies: Record<string, number>;
+  /**
+   * 各币种汇率是否**已持久化**（true=配置过；false=后端兜底值，如 CNY 未配置时的 7.3）。
+   * 后端本波新增；旧后端缺失时前端按值启发式判断。
+   */
+  currencies_configured?: Record<string, boolean>;
   /** 当前登录用户计费类型：token=按量 / count=按次（缺省 token） */
   user_billing_mode?: 'token' | 'count';
   /** 当前用户所在分组名（取不到为 ""）；用于「本组倍率 ×N」文案 */
@@ -78,8 +89,40 @@ export interface PublicPricingData {
   user_group_ratio?: number;
 }
 
+/**
+ * 管理员定价目录条目（`GET /api/pricing`，admin-only）：
+ * 定价存储全量，包含**没有渠道承载**的悬空条目（客户清单里不会出现）。
+ * 价格页管理视图据此合并「有价无渠道」行，支持就地改价 / 删除。
+ */
+export interface PricingCatalogEntry {
+  model_name: string;
+  input_price: number;
+  output_price: number;
+  cache_price?: number | null;
+  count_price?: number | null;
+  price_type?: string;
+  official_input_price?: number | null;
+  official_output_price?: number | null;
+  official_cache_price?: number | null;
+  listed?: boolean;
+  created_at?: number;
+  updated_at?: number;
+}
+
 export const endpoints = {
   /** 公开定价快照：登录可见（request 自动带鉴权头；401 走全局登出单点） */
   getPublicPricing: (): Promise<ApiResponse<PublicPricingData>> =>
     request<ApiResponse<PublicPricingData>>('GET', `${API_BASE}/pricing/public`),
+  /**
+   * 管理员定价目录（全量，含无渠道承载的悬空条目）。
+   * 仅在价格页管理视图（admin + 显示未定价/已下架）启用。
+   */
+  listPricingCatalog: (): Promise<ApiResponse<PricingCatalogEntry[]>> =>
+    request<ApiResponse<PricingCatalogEntry[]>>('GET', `${API_BASE}/pricing`),
+  /**
+   * 删除定价（admin-only）：删除后模型变为「未定价」，客户调用会被拒绝（403）。
+   * 大小写不敏感定位（后端先 normalize 再精确删除）。
+   */
+  deletePricing: (model: string): Promise<ApiResponse<null>> =>
+    request<ApiResponse<null>>('DELETE', `${API_BASE}/pricing/${encodeURIComponent(model)}`),
 };

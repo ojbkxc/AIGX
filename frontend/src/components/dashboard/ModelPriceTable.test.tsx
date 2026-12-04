@@ -95,19 +95,33 @@ describe('priceRowOf — 单位与三态计价（纯函数）', () => {
     expect(missing.free).toBe(true);
   });
 
-  it('按次：以 count_price（CNY/次）为准；未配置为 null（显示「按固定额度」，不回退 input_price）', () => {
-    const p = priceRowOf(
+  it('按次：count 套餐看 count_price，按量套餐看 price_input（双计价口径）', () => {
+    const countPlan = priceRowOf(
+      { id: 'sdxl', price_type: 'count', price_input: 0.5, count_price: 0.04 },
+      7.2,
+      'count',
+    );
+    expect(countPlan.type).toBe('count');
+    expect(countPlan.perCall).toBe('0.04');
+    expect(countPlan.perCallEffective).toBe('0.04');
+    // 按次没有 token 单价：空串（表格据此改走 colSpan 单元格）
+    expect(countPlan.input).toBe('');
+    expect(countPlan.output).toBe('');
+
+    // 按量套餐：数据面对 count 型恒按 price_input/次 扣
+    const tokenPlan = priceRowOf(
       { id: 'sdxl', price_type: 'count', price_input: 0.5, count_price: 0.04 },
       7.2,
     );
-    expect(p.type).toBe('count');
-    expect(p.perCall).toBe('0.04');
-    // 按次没有 token 单价：空串（表格据此改走 colSpan 单元格）
-    expect(p.input).toBe('');
-    expect(p.output).toBe('');
-    // 未配 count_price → null，绝不回退 input_price
-    const missing = priceRowOf({ id: 'sdxl', price_type: 'count', price_input: 0.5 }, 1);
+    expect(tokenPlan.perCallVolume).toBe('0.5');
+    expect(tokenPlan.perCallEffective).toBe('0.5');
+
+    // 未配 count_price → count 套餐下按固定额度（null），绝不回退 input_price
+    const missing = priceRowOf({ id: 'sdxl', price_type: 'count', price_input: 0.5 }, 1, 'count');
     expect(missing.perCall).toBeNull();
+    expect(missing.perCallEffective).toBeNull();
+    // 但按量套餐下仍按 input_price/次
+    expect(missing.perCallVolume).toBe('0.5');
   });
 
   it('未知 price_type 按 token 处理（与后端 default_price_type 一致），不误判成免费', () => {
@@ -139,6 +153,7 @@ describe('ModelPriceTable — 渲染与取数', () => {
       ],
       price_unit: 'cny_per_million',
       fx_usd_cny: 7.2,
+      user_billing_mode: 'count',
     } as never);
 
     const { container } = renderWith();
@@ -152,7 +167,7 @@ describe('ModelPriceTable — 渲染与取数', () => {
     expect(container.textContent).toContain('¥');
     // 直接展示原值（不 ×1000）
     expect(container.textContent).toContain('¥2.5');
-    // 按次价取 count_price，不回退 input_price（0.5 不应成为每次价）
+    // 按次套餐：取 count_price（0.04），不把按量每次价 0.5 当按次价
     expect(container.textContent).toContain('¥0.04');
     // count 型未配 count_price → 「按固定额度」，不显示 ¥0
     expect(container.textContent).toContain('按固定额度');
@@ -170,6 +185,30 @@ describe('ModelPriceTable — 渲染与取数', () => {
     expect(rowOf('sdxl').textContent).not.toContain('¥0.5');
     // 未定价模型不在此表的口径说明必须在（否则用户会以为表是「全量模型」）
     expect(container.textContent).toContain('未定价');
+  });
+
+  it('按量套餐：count 型展示 price_input/次（用户真实扣费口径），不展示 count_price', async () => {
+    vi.spyOn(api, 'listModels').mockResolvedValue({
+      success: true,
+      data: [
+        { id: 'sdxl', owned_by: 'flux', price_input: 0.5, count_price: 0.04, price_type: 'count' },
+        { id: 'flat-only', owned_by: 'flux', price_input: 0.5, price_type: 'count' },
+      ],
+      user_billing_mode: 'token',
+    } as never);
+
+    const { container } = renderWith();
+    await waitFor(() => expect(container.textContent).toContain('sdxl'));
+    const rowOf = (id: string): HTMLElement =>
+      [...container.querySelectorAll('tbody tr')].find((tr) =>
+        (tr.textContent ?? '').includes(id),
+      ) as HTMLElement;
+    // token 用户对 count 型按 input_price/次 扣（0.5），count_price 不适用
+    expect(rowOf('sdxl').textContent).toContain('¥0.5');
+    expect(rowOf('sdxl').textContent).toContain('按量套餐');
+    expect(rowOf('sdxl').textContent).not.toContain('¥0.04');
+    // 未配 count_price 对 token 用户同样按 input_price/次
+    expect(rowOf('flat-only').textContent).toContain('¥0.5');
   });
 
   it('缓存价 0 视为未配置：渲染「—」而不是 ¥0（与 /pricing 一致）', async () => {

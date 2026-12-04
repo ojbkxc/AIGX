@@ -581,11 +581,14 @@ test.describe('模型管理', () => {
     await expect(billing).toBeVisible();
     await expect(billing).toContainText('按量计费');
 
-    // ── 默认客户视图（管理员也一样）：3 列、无操作列、计数只算客户可见行 ──
+    // ── 默认客户视图（管理员也一样）：不可见行不渲染；管理员保留行内「编辑价格」
+    //    （PP-07：改在售模型价格不必先打开「显示未定价 / 已下架」）──
     const table = page.locator('.mpg-table');
     await expect(table).toBeVisible();
-    await expect(table.locator('thead th')).toHaveCount(3);
-    await expect(table.locator('.mpg-actions-cell')).toHaveCount(0);
+    await expect(table.locator('thead th')).toHaveCount(4);
+    await expect(table.locator('thead th').nth(3)).toHaveText('操作');
+    await expect(table.locator('.mpg-actions-cell')).toHaveCount(4);
+    await expect(table.getByRole('button', { name: '编辑价格' })).toHaveCount(4);
     await expect(page.locator('.mpg-count')).toContainText('共 4 个模型');
     // 开关关（默认）：未定价 / 已下架行对管理员也不渲染
     await expect(table.locator('tbody tr')).toHaveCount(4);
@@ -650,12 +653,23 @@ test.describe('模型管理', () => {
     // 未配置缓存价：wb-coder 的缓存行「—」+ hover 提示（不再藏起来）
     const wbRow = table.locator('tbody tr').filter({ hasText: 'wb-coder' });
     await expect(wbRow.locator('.mpg-price-line[title="未配置缓存价"]')).toHaveCount(1);
+    // PP-01：模型倍率 ×2 → 实付价 = 基准 ×2（wb 输入 0.5→1、输出 1→2）
+    const wbVolume = wbRow.locator('td').nth(2);
+    await expect(wbVolume).toContainText('¥1');
+    await expect(wbVolume).toContainText('¥2');
+    await expect(wbRow).toContainText('实付价 · 模型倍率 ×2');
+    // PP-05：有效折扣泛化 —— wb 实付输入 1.0 / 官方 1.25 = 8 折（普通样式徽标）
+    await expect(wbRow.locator('.mpg-official-badge')).toContainText('官方价 8 折');
+    await expect(wbRow.locator('.mpg-official-badge')).toHaveClass(/mpg-official-badge-normal/);
 
-    // 双计价：count_price 优先（per-call 桩 0.25；旧 input_price 0.5 不显示）
+    // PP-02：count 型 + 按量套餐 → 按量价列展示「每次 ¥input_price」
+    // （per-call 桩 input_price 0.5 是 token 套餐真实扣费口径）；按次价列仍展示 count_price 0.25
     const callRow = table.locator('tbody tr').filter({ hasText: 'per-call-model' });
+    const callVolume = callRow.locator('td').nth(2);
+    await expect(callVolume).toContainText('每次');
+    await expect(callVolume).toContainText('¥0.5');
+    await expect(callVolume).toContainText('按量套餐按每次价格扣费');
     await expect(callRow.locator('td').nth(3)).toContainText('¥0.25');
-    // count 型模型无按量价 → 「—」
-    await expect(callRow.locator('td').nth(2)).toContainText('—');
 
     // free：按量价整格「免费」（绝不显示 0），按次价「—」
     const freeRow = table.locator('tbody tr').filter({ hasText: 'free-model' });
@@ -693,6 +707,10 @@ test.describe('模型管理', () => {
     await expect(editRow).toHaveCount(1);
     await expect(editRow).toContainText('输入价格（元 / 百万 Token）');
     await expect(editRow).toContainText('按次价（元 / 次，可空）');
+    // PP-04：官方价编辑入口（仅 token 型展示；glm 官方输入价预填 10）
+    // 模型名含 `.`，不能用 CSS id 选择器（会按 class 解析失败）——用属性选择器。
+    await expect(editRow).toContainText('官方输入价（元 / 百万 Token，可空）');
+    await expect(editRow.locator('[id="mpg-official-input-glm-4.7-flash"]')).toHaveValue('10');
     await editRow.getByRole('button', { name: '取消' }).click();
     await expect(table.locator('.mpg-edit-row')).toHaveCount(0);
 

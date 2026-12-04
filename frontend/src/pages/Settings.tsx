@@ -11,6 +11,7 @@ import {
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { SkeletonList, Switch } from '../components/ui';
+import ConfirmDialog from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import { getThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
 import { getZoom, applyZoom, ZOOM_LEVELS } from '../lib/zoom';
@@ -287,6 +288,10 @@ export default function Settings() {
   const [fxLoading, setFxLoading] = useState(false);
   const [fxSaving, setFxSaving] = useState(false);
   const [fxError, setFxError] = useState('');
+  // 是否已持久化（后端顶层 configured.CNY；旧后端缺失 → undefined，按值降级判断）。
+  const [fxConfigured, setFxConfigured] = useState<boolean | undefined>(undefined);
+  // 保存 1:1 汇率的二次确认（USD 视图会与 CNY 同值，需显式确认）。
+  const [fxConfirmOne, setFxConfirmOne] = useState(false);
 
   const selectTheme = (mode: ThemeMode) => {
     setTheme(mode);
@@ -307,18 +312,27 @@ export default function Settings() {
     void loadExchangeRate();
   }, []);
 
-  /** 读汇率：后端对未配置的币种回 0（「空 = 未配置」），展示层缺省 7.3 */
+  /** 读汇率：后端 `data.CNY` 未配置时仍回 7.3 兜底（旧契约），
+   *  是否已持久化看顶层 `configured.CNY`（本波后端新增；旧后端缺失按值降级）。 */
   const loadExchangeRate = async (): Promise<void> => {
     setFxLoading(true);
     setFxError('');
     try {
       const res = await api.getExchangeRates();
       const rates = (res?.data ?? {}) as ExchangeRatesShape;
-      const configured = typeof rates.CNY === 'number' && rates.CNY > 0;
-      // 已配置 → 用真实值；未配置（0 / 缺失）→ 输入框预填默认 7.3，
-      // 但 fxSaved 留空串，保存按钮仍可点（保存即写回后端）。
-      setFxRate(configured ? String(rates.CNY) : String(DEFAULT_FX_RATE_CNY));
-      setFxSaved(configured ? String(rates.CNY) : '');
+      const configuredMap = (res as { configured?: Record<string, boolean> } | undefined)
+        ?.configured;
+      const configured =
+        configuredMap?.CNY ?? (typeof rates.CNY === 'number' && rates.CNY > 0);
+      setFxConfigured(configured);
+      // 已配置 → 用真实值；未配置 → 展示后端兜底的 7.3，但 fxSaved 留空串
+      // （提示「尚未配置」；保存按钮仍可点，保存即写回后端）。
+      const shown =
+        typeof rates.CNY === 'number' && rates.CNY > 0
+          ? String(rates.CNY)
+          : String(DEFAULT_FX_RATE_CNY);
+      setFxRate(shown);
+      setFxSaved(configured ? shown : '');
     } catch (err) {
       setFxError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -326,21 +340,29 @@ export default function Settings() {
     }
   };
 
-  /** 存汇率：USD 是基准（后端忽略），只提交 CNY；<=0 后端会 400，前端先挡 */
+  /** 存汇率：USD 是基准（后端忽略），只提交 CNY；<=0 后端会 400，前端先挡。
+   *  1:1 需二次确认（USD 视图会与 CNY 同值，容易误以为汇率没生效）。 */
   const handleSaveExchangeRate = async (): Promise<void> => {
     const raw = fxRate.trim();
     if (raw !== '' && (Number.isNaN(Number(raw)) || Number(raw) <= 0)) {
       setFxError(t('汇率必须是大于 0 的数字'));
       return;
     }
+    if (raw !== '' && Number(raw) === 1) {
+      setFxConfirmOne(true);
+      return;
+    }
+    await doSaveExchangeRate(raw);
+  };
+
+  const doSaveExchangeRate = async (raw: string): Promise<void> => {
     setFxSaving(true);
     setFxError('');
     try {
-      const res = await api.updateExchangeRates(raw === '' ? {} : { CNY: Number(raw) });
-      const rates = (res?.data ?? {}) as ExchangeRatesShape;
-      const next = typeof rates.CNY === 'number' && rates.CNY > 0 ? String(rates.CNY) : '';
-      setFxRate(next);
-      setFxSaved(next);
+      await api.updateExchangeRates(raw === '' ? {} : { CNY: Number(raw) });
+      // PUT 只回 { data: null }，不携带汇率与 configured —— 回读 GET 拿到
+      // canonical 值（含「已持久化 / 兜底」标记），避免保存后提示错状态。
+      await loadExchangeRate();
       addToast(t('汇率已保存'));
     } catch (err) {
       setFxError(err instanceof Error ? err.message : String(err));
@@ -608,7 +630,7 @@ export default function Settings() {
             <div className="card-header">
               <h2>{t('汇率与计价')}</h2>
               <p className="card-subtitle">
-                {t('模型价格与账单按美元计价，这里配置 1 美元折算多少人民币，用于人民币口径的展示与结算。')}
+                {t('模型价格以人民币（CNY）为基准；这里配置 1 USD 折算多少 CNY，仅用于 USD 视图的展示换算，不参与计费与结算。')}
               </p>
             </div>
             <div className="card-body">
@@ -628,8 +650,12 @@ export default function Settings() {
                   />
                   <span className="form-hint">
                     {fxSaved
-                      ? t('当前生效：1 USD ≈ ¥{{rate}}', { rate: fxSaved })
-                      : t('尚未配置，已预填默认 7.3；点击保存后生效。')}
+                      ? fxSaved === '1'
+                        ? t('当前为 1:1：USD 视图数值与 CNY 相同（仅展示换算，不影响计费）。')
+                        : t('当前生效：1 USD ≈ ¥{{rate}}', { rate: fxSaved })
+                      : fxConfigured === false
+                        ? t('尚未配置，输入框展示的是默认兜底 7.3；点击保存后生效。')
+                        : t('尚未配置，已预填默认 7.3；点击保存后生效。')}
                   </span>
                 </div>
                 {fxError ? (
@@ -1031,6 +1057,26 @@ export default function Settings() {
           <div style={{ marginTop: 16 }}><IpManagement /></div>
         </>
       )}
+
+      {/* 汇率 1:1 二次确认（USD 视图会与 CNY 同值，避免误以为汇率没生效） */}
+      <ConfirmDialog
+        state={
+          fxConfirmOne
+            ? {
+                title: t('确认保存 1:1 汇率？'),
+                message: t(
+                  '汇率设为 1:1 后，USD 视图的数值将与 CNY 完全相同（仅换货币符号）。确认保存？',
+                ),
+                confirmText: t('确认保存'),
+                onConfirm: async () => {
+                  setFxConfirmOne(false);
+                  await doSaveExchangeRate('1');
+                },
+              }
+            : null
+        }
+        onClose={() => setFxConfirmOne(false)}
+      />
 
         </div>
       </div>

@@ -240,9 +240,21 @@ pub(crate) async fn collect_available_models(
 /// 留在那里，否则管理员无从配价/重新上架。免费模型（`price_type = "free"`）
 /// 有定价条目、只是按 0 计费，`listed=true` 即保留可见。
 pub(crate) fn customer_visible(state: &AppState, group: &str, model: &str) -> bool {
-    state.pricing_store.is_available(model)
-        && !state.model_metadata.is_hidden(model)
-        && state.user_group_store.allows_model(group, model)
+    customer_visible_from_flags(
+        state.pricing_store.is_available(model),
+        state.model_metadata.is_hidden(model),
+        state.user_group_store.allows_model(group, model),
+    )
+}
+
+/// 客户可见判据的**纯谓词**（不依赖 `AppState`）：入参是三步查询结果
+/// （有价且上架 / 是否 hidden / 分组是否允许），三真才可见。
+///
+/// 抽出来的目的：行为级单测可以直接穷举组合语义，不必构造完整 `AppState`
+/// （审计 PP-12：此前只有 `include_str!` 源码断言，删实现留字符串仍可通过）。
+/// `/api/pricing/public` 的纯函数构建器也复用本谓词，保证「一份判据」。
+pub(crate) fn customer_visible_from_flags(available: bool, hidden: bool, allowed: bool) -> bool {
+    available && !hidden && allowed
 }
 
 /// 客户清单过滤：对聚合结果逐条应用 [`customer_visible`]。
@@ -729,6 +741,8 @@ mod shared_catalog_tests {
     //! 纯文本断言（不构造 AppState）：构造完整 AppState 需要 DB/渠道/密钥等
     //! 一大票依赖，成本远高于它要防的那个回归。
 
+    use super::customer_visible_from_flags;
+
     const MODELS_SRC: &str = include_str!("models.rs");
     const CHANNELS_SRC: &str = include_str!("../admin/channels.rs");
     const PRICING_SRC: &str = include_str!("../admin/pricing.rs");
@@ -882,7 +896,12 @@ mod shared_catalog_tests {
             ADMIN_MANAGE_SRC.contains(concat!("customer_visible(&state, &user.gr", "oup, &m.id)")),
             "非管理员 /api/models/manage 必须走统一客户可见判据"
         );
-        // 公开定价页：handler 只取分组白名单，三步判据在可单测的纯函数构建器里。
+        // 公开定价页：handler 只取分组白名单，三步判据在可单测的纯函数构建器里，
+        // 且必须复用同一个纯谓词（PP-12：判据只有一份）。
+        assert!(
+            PRICING_SRC.contains(concat!("customer_visible_from_", "flags(")),
+            "/api/pricing/public 必须复用统一客户可见纯谓词"
+        );
         for needle in [
             concat!("pricing.is_avail", "able(name)"),
             concat!("metadata.is_hid", "den(name)"),
@@ -902,6 +921,40 @@ mod shared_catalog_tests {
             !MANAGE_SRC.contains(concat!("retain_customer_", "models(")),
             "模型管理全量视图不得过滤（管理员要看到未定价/已下架行）"
         );
+    }
+
+    /// 客户可见纯谓词的行为级单测（审计 PP-12）：入参是三步查询结果，
+    /// 三真才可见。此前只有源码级字符串断言，删掉实现留字符串仍可能通过。
+    #[test]
+    fn customer_visible_requires_available_listed_and_allowed() {
+        assert!(
+            customer_visible_from_flags(true, false, true),
+            "有价上架 + 非 hidden + 分组允许 → 可见"
+        );
+        assert!(
+            !customer_visible_from_flags(false, false, true),
+            "未定价 / 已下架（is_available=false）→ 不可见"
+        );
+        assert!(
+            !customer_visible_from_flags(true, true, true),
+            "hidden → 不可见"
+        );
+        assert!(
+            !customer_visible_from_flags(true, false, false),
+            "分组白名单外 → 不可见"
+        );
+        // 穷举 8 种组合：只有「全真」一种可见（防止判据被改成 or / 取反）。
+        let mut visible = Vec::new();
+        for available in [false, true] {
+            for hidden in [false, true] {
+                for allowed in [false, true] {
+                    if customer_visible_from_flags(available, hidden, allowed) {
+                        visible.push((available, hidden, allowed));
+                    }
+                }
+            }
+        }
+        assert_eq!(visible, vec![(true, false, true)], "8 种组合里只有全真可见");
     }
 
     /// 缺口 3：`/v1/models` 返回前必须异步触发一次 passive 模型刷新，且整段

@@ -364,14 +364,14 @@ fn paths_pricing() -> Value {
             "post": op_body("定价", "费用试算", "model/input_tokens/output_tokens 等估算字段")
         },
         "/api/pricing/exchange-rates": {
-            "get": op("定价", "查询多币种汇率"),
+            "get": op("定价", "查询多币种汇率（顶层 configured 区分显式配置与兜底值）"),
             "put": op_body("定价", "更新汇率", "rates: object（币种代码 → 汇率）")
         },
         "/api/pricing/missing-models": {
             "get": op("定价", "启用渠道模型 vs 定价目录差集（缺失定价检测）")
         },
         "/api/pricing/public": {
-            "get": op("定价", "客户视角公开定价目录（登录可见：可见模型价格 + 元信息 + 汇率 + 分组倍率）")
+            "get": op("定价", "客户视角公开定价目录（登录可见：可见模型价格 + 元信息 + 汇率 + currencies_configured + 每行 model_ratio + 分组/计费模式）")
         },
         "/api/pricing/sync": {
             "post": op("定价", "触发多源定价同步")

@@ -215,8 +215,10 @@ const MODEL_META = {
 // 桩值设计：
 // - glm：token 型且配置 count_price → 按量价三行 + 按次价同时可见；带
 //   official_input_price（售价 1.0 / 官方 10.0 = ×0.1）→ 渲染「官方价 1 折」徽标；
-// - wb-coder：token 型无 count_price → 按次价「—」（未配置）；
-// - per-call：count 型且 count_price 优先于旧 input_price（0.25 vs 0.5）；
+// - wb-coder：token 型无 count_price → 按次价「—」（未配置）；`model_ratio: 2`
+//   → 实付价 = 基准 ×2；官方 1.25 / 实付 1.0 = 8 折（普通样式徽标，PP-01/PP-05）；
+// - per-call：count 型；`user_billing_mode=token` 下按量价列展示 input_price/次
+//   （0.5，按量套餐真实扣费口径，PP-02），按次价列展示 count_price（0.25）；
 // - free：免费模型两列都显示「—/免费」；也带官方价，用于断言免费**不显示**
 //   折扣徽标（官方折扣展示只对非免费模型生效）；
 // - delisted-model / unpriced-new-model：**客户视图不可见**的两态（已下架 /
@@ -228,19 +230,20 @@ const PUBLIC_PRICING = {
   models: [
     {
       model_name: 'glm-4.7-flash', input_price: 1.0, output_price: 2.0, cache_price: 0.5,
-      count_price: 0.02,
+      count_price: 0.02, model_ratio: 1,
       official_input_price: 10.0, official_output_price: 20.0, official_cache_price: 5.0,
       price_type: 'token', priced: true, listed: true,
       capabilities: ['chat', 'tool', 'vision'], context_length: 128000,
     },
     {
       model_name: 'wb-coder', input_price: 0.5, output_price: 1.0, cache_price: null,
+      model_ratio: 2, official_input_price: 1.25,
       price_type: 'token', priced: true, listed: true,
       capabilities: ['tool'], context_length: 64000,
     },
     {
       model_name: 'per-call-model', input_price: 0.5, output_price: null, cache_price: null,
-      count_price: 0.25,
+      count_price: 0.25, model_ratio: 1,
       price_type: 'count', priced: true, listed: true,
       capabilities: [], context_length: null,
     },
@@ -252,18 +255,19 @@ const PUBLIC_PRICING = {
     },
     {
       model_name: 'delisted-model', input_price: 3.0, output_price: 6.0, cache_price: null,
-      count_price: null,
+      count_price: null, model_ratio: 1,
       price_type: 'token', priced: true, listed: false,
       capabilities: [], context_length: null,
     },
     {
       model_name: 'unpriced-new-model', input_price: null, output_price: null, cache_price: null,
-      count_price: null,
+      count_price: null, model_ratio: null,
       price_type: null, priced: false, listed: false,
       capabilities: [], context_length: null,
     },
   ],
   currencies: { USD: 1, CNY: 7.3 },
+  currencies_configured: { USD: true, CNY: true },
   group_ratio: { default: 1, vip: 0.9 },
   user_billing_mode: 'token',
 };
@@ -1487,6 +1491,12 @@ function handle(req, res, p, bodyText) {
     // 公开定价快照（读端点，页面自身直打 → R1 由价格页用例覆盖，不经 page.route）
     if (p === '/api/pricing/public' && req.method === 'GET') {
       return sendJson(res, { success: true, data: PUBLIC_PRICING });
+    }
+
+    // 管理员定价目录全量（价格页管理视图据此合并「无渠道承载」悬空定价）。
+    // 本桩返回空数组：悬空行场景由单测覆盖，e2e 保持 6 行计数稳定。
+    if (p === '/api/pricing' && req.method === 'GET') {
+      return sendJson(res, { success: true, data: [] });
     }
 
     // 统一模型管理

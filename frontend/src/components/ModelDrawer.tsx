@@ -430,6 +430,10 @@ function PricingTab({
   const [countPrice, setCountPrice] = useState('');
   const [priceType, setPriceType] = useState('token');
   const [ratio, setRatio] = useState('');
+  // 官方基准价（CNY / 百万 token，仅展示折扣、不参与计费）：空串 = 未登记（显式 null）。
+  const [officialInput, setOfficialInput] = useState('');
+  const [officialOutput, setOfficialOutput] = useState('');
+  const [officialCache, setOfficialCache] = useState('');
   const [saving, setSaving] = useState(false);
   /** P2-20：删除定价/移除自定义登记需二次确认 */
   const [confirmDeletePrice, setConfirmDeletePrice] = useState(false);
@@ -444,7 +448,15 @@ function PricingTab({
     // 不预填 → 保存时不回传 → 后端 full-overwrite 会把已有按次价抹成 None。
     setCountPrice(p && p.count_price != null ? String(p.count_price) : '');
     setPriceType(p?.price_type || 'token');
-    setRatio(model.model_ratio !== 1 ? String(model.model_ratio) : '');
+    setRatio(
+      typeof model.model_ratio === 'number' && model.model_ratio !== 1
+        ? String(model.model_ratio)
+        : '',
+    );
+    // 官方价预填：保存时原样回传（空 = 显式 null），否则后端整条 upsert 会清空登记。
+    setOfficialInput(p?.official_input_price != null ? String(p.official_input_price) : '');
+    setOfficialOutput(p?.official_output_price != null ? String(p.official_output_price) : '');
+    setOfficialCache(p?.official_cache_price != null ? String(p.official_cache_price) : '');
   }, [model]);
 
   async function save(): Promise<void> {
@@ -469,11 +481,24 @@ function PricingTab({
       addToast(t('模型倍率必须是非负数字'), 'error');
       return;
     }
+    // 官方价：空 = 未登记（显式 null）；非法 / 负数报错。
+    const parseOptionalNonNeg = (raw: string): number | null | undefined => {
+      const text = raw.trim();
+      if (text === '') return null;
+      const n = Number(text);
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
+    const officialIn = parseOptionalNonNeg(officialInput);
+    const officialOut = parseOptionalNonNeg(officialOutput);
+    const officialCacheVal = parseOptionalNonNeg(officialCache);
+    if (officialIn === undefined || officialOut === undefined || officialCacheVal === undefined) {
+      addToast(t('官方价必须是非负数字（留空表示未登记）'), 'error');
+      return;
+    }
     setSaving(true);
     try {
-      // 官方基准价必须原样回传：后端 upsert 是整条替换（未传 = 写 null），
+      // 官方基准价随请求回传：后端 upsert 是整条替换（未传 = 写 null），
       // 不回传会把管理员登记的 official_* 静默清空、价格页「官方价」徽标消失。
-      const p = (model.price ?? null) as PricedModel | null;
       const res = await api.upsertModelPrice({
         model: model.id,
         input_price: inVal,
@@ -482,9 +507,9 @@ function PricingTab({
         count_price: countVal,
         price_type: priceType,
         model_ratio: ratioVal,
-        official_input_price: p?.official_input_price ?? null,
-        official_output_price: p?.official_output_price ?? null,
-        official_cache_price: p?.official_cache_price ?? null,
+        official_input_price: officialIn,
+        official_output_price: officialOut,
+        official_cache_price: officialCacheVal,
       });
       onChanged(res?.data);
       addToast(t('价格已保存'));
@@ -551,6 +576,19 @@ function PricingTab({
                   <div>
                     <label className="mmd-label">{t('缓存价格（元 / 百万 Token）')}</label>
                     <input className="form-input" type="number" min={0} step="any" value={cache} disabled={saving} onChange={(e) => setCache(e.target.value)} />
+                  </div>
+                  {/* 官方基准价（PP-04）：仅 token 型（单位元/百万）；留空 = 未登记（null）。 */}
+                  <div>
+                    <label className="mmd-label" htmlFor="mmd-official-input">{t('官方输入价（元 / 百万 Token，可空）')}</label>
+                    <input id="mmd-official-input" className="form-input" type="number" min={0} step="any" value={officialInput} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialInput(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="mmd-label" htmlFor="mmd-official-output">{t('官方输出价（元 / 百万 Token，可空）')}</label>
+                    <input id="mmd-official-output" className="form-input" type="number" min={0} step="any" value={officialOutput} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialOutput(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="mmd-label" htmlFor="mmd-official-cache">{t('官方缓存价（元 / 百万 Token，可空）')}</label>
+                    <input id="mmd-official-cache" className="form-input" type="number" min={0} step="any" value={officialCache} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialCache(e.target.value)} />
                   </div>
                 </>
               ) : null}

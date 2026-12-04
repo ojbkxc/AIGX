@@ -60,6 +60,11 @@
   margin: 0;
 }
 
+/* 汇率风险提示（USD 视图 1:1 / 未配置）：警示色，不抢主内容但可辨识 */
+.mpg-hints-warn {
+  color: #b45309;
+}
+
 /* ── 计数 + 管理端视图开关（「显示未定价 / 已下架」） ── */
 .mpg-viewbar {
   display: flex;
@@ -369,6 +374,13 @@
   line-height: 1.5;
 }
 
+/* 非 1 折的普通折扣徽标：描边弱化，避免与「1 折」抢视觉 */
+.mpg-official-badge-normal {
+  background: transparent;
+  color: var(--accent-color, #2f6fed);
+  border: 1px solid var(--accent-color, #2f6fed);
+}
+
 /* 已下架标记：灰底描边，配合整行灰显 */
 .mpg-delisted-tag {
   flex-shrink: 0;
@@ -391,6 +403,20 @@
   border: 1px solid rgba(217, 119, 6, 0.5);
   background: rgba(245, 158, 11, 0.12);
   color: #a16207;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+/* 无渠道承载（悬空定价）：灰蓝虚线描边，仅管理视图出现 */
+.mpg-nochannel-tag {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-color);
+  background: var(--surface-subtle, #f1f2f4);
+  color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -429,6 +455,12 @@
 .mpg-detail-label {
   color: var(--text-muted);
   margin-right: 6px;
+}
+
+/* 详情里的「本站实付约为官方价 N 折」：强调折扣信息 */
+.mpg-detail-deal {
+  color: var(--accent-color, #2f6fed);
+  font-weight: 600;
 }
 
 .mpg-cap-badge {

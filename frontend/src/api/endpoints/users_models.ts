@@ -284,8 +284,12 @@ export const endpoints = {
   runScheduledTask: (id: string): Promise<ApiResponse<ScheduledTaskRunResult>> =>
     request('POST', `${API_BASE}/scheduled-tasks/${id}/run`, {}),
 
-  listModels: async (): Promise<ApiResponse<ModelInfo[]>> => {
-    const res = await request<ApiResponse<unknown[]>>('GET', `${API_BASE}/models/available`);
+  listModels: async (): Promise<
+    ApiResponse<ModelInfo[]> & { user_billing_mode?: 'token' | 'count' }
+  > => {
+    const res = await request<
+      ApiResponse<unknown[]> & { user_billing_mode?: 'token' | 'count' }
+    >('GET', `${API_BASE}/models/available`);
     const list: unknown[] = Array.isArray(res?.data) ? res.data : [];
     return {
       success: true,
@@ -294,6 +298,9 @@ export const endpoints = {
           ? { id: item, object: 'model', owned_by: 'aigx' }
           : item as ModelInfo,
       ),
+      // 当前用户计费类型（后端 2026-12 新增，顶层字段）：token=按量 / count=按次。
+      // 旧后端缺失 → 不传该键（调用方按 token 降级）。
+      ...(res?.user_billing_mode ? { user_billing_mode: res.user_billing_mode } : {}),
     };
   },
 

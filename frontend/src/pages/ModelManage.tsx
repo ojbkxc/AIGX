@@ -281,12 +281,20 @@ function fmtPerMillion(storage: number | null | undefined): string {
   return formatPerMillion(storage);
 }
 
-/** 定价条目是否全 0（免费模型）——与「未定价」（price 为 null）区分开展示 */
-function isFreePrice(p: { input_price: number; output_price: number; cache_price?: number | null; price_type: string }): boolean {
+/** 定价条目是否全 0（免费模型）——与「未定价」（price 为 null）区分开展示。
+ *  **双计价例外**（PP-38，与 ModelPriceTable / 价格页同口径）：配了正按次价的
+ *  模型不是免费 —— 按次套餐仍会扣费，标「免费」会误导客户。 */
+function isFreePrice(p: { input_price: number; output_price: number; cache_price?: number | null; count_price?: number | null; price_type: string }): boolean {
   // 计价方式=免费是显式第三态，与「价格恰好为 0」等价展示
   if (p.price_type === 'free') return true;
-  if (p.price_type === 'count') return p.input_price === 0;
-  return p.input_price === 0 && p.output_price === 0 && (p.cache_price == null || p.cache_price === 0);
+  const countPositive = p.count_price != null && Number.isFinite(p.count_price) && p.count_price > 0;
+  if (p.price_type === 'count') return p.input_price === 0 && !countPositive;
+  return (
+    p.input_price === 0 &&
+    p.output_price === 0 &&
+    (p.cache_price == null || p.cache_price === 0) &&
+    !countPositive
+  );
 }
 
 /** provider 单调色（Agent2API monogram：哈希取色相，首尾字母做字形） */
@@ -3325,7 +3333,9 @@ export default function ModelManage(): JSX.Element {
                 ))}
               </div>
               {batchAction === 'remove-price' && (
-                <p className="mm-dialog-note">{t('未定价的模型会被跳过；删除后按 0 计费。')}</p>
+                <p className="mm-dialog-note">
+                  {t('未定价的模型会被跳过；删除后模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。')}
+                </p>
               )}
               {batchAction === 'remove-custom' && (
                 <p className="mm-dialog-note">{t('仅删除自定义 / 手动登记的行，内置与远程目录模型会被跳过；此操作不可撤销。')}</p>

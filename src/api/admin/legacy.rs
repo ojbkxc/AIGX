@@ -35,7 +35,7 @@ use super::common::{
 
 use super::channels::mask_channel;
 use super::dashboard::{resolve_window, DashboardQuery};
-use super::pricing::PriceRequest;
+use super::pricing::{apply_price_request, PriceRequest};
 use super::users::mask_user;
 
 /// 账号请求（测试连接 / 探针 account-test 共用）
@@ -1837,20 +1837,49 @@ pub async fn handle_list_prices(
     Ok(Json(serde_json::json!({ "success": true, "data": prices })))
 }
 
+/// legacy 写入口的共享实现（POST `/api/prices` 与 PUT `/api/prices/:model`）：
+/// 走 `apply_price_request`（canonical 归一 / 数值校验 / official 三态 /
+/// listed 与 created_at 保留），与主入口 `/api/pricing`、`/api/models/price`
+/// 同逻辑（审计 PP-03：此前直接 `body.to_model_price` 后落盘，四类防护全绕过）。
+async fn legacy_upsert_price(
+    state: AppState,
+    headers: HeaderMap,
+    body: PriceRequest,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // 改动前快照（审计 PP-08）。
+    let before = state
+        .pricing_store
+        .get_price(&body.model_name)
+        .and_then(|p| serde_json::to_value(p).ok());
+    let price = apply_price_request(&state.pricing_store, &body)
+        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
+    match state.pricing_store.upsert_price(price) {
+        Ok(p) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "price.upsert",
+                &p.model_name,
+                before,
+                serde_json::to_value(&p).ok(),
+            );
+            Ok(Json(serde_json::json!({ "success": true, "data": p })))
+        }
+        Err(e) => Err(error_response(
+            &format!("Failed to save price: {e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )),
+    }
+}
+
 pub async fn handle_upsert_price(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let price = body.to_model_price();
-    match state.pricing_store.upsert_price(price) {
-        Ok(p) => Ok(Json(serde_json::json!({ "success": true, "data": p }))),
-        Err(e) => Err(error_response(
-            &format!("Failed to save price: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )),
-    }
+    legacy_upsert_price(state, headers, body).await
 }
 
 pub async fn handle_upsert_price_by_model(
@@ -1861,14 +1890,7 @@ pub async fn handle_upsert_price_by_model(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     body.model_name = model;
-    let price = body.to_model_price();
-    match state.pricing_store.upsert_price(price) {
-        Ok(p) => Ok(Json(serde_json::json!({ "success": true, "data": p }))),
-        Err(e) => Err(error_response(
-            &format!("Failed to save price: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )),
-    }
+    legacy_upsert_price(state, headers, body).await
 }
 
 pub async fn handle_delete_price(
@@ -1877,8 +1899,23 @@ pub async fn handle_delete_price(
     Path(model): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    match state.pricing_store.delete_price(&model) {
-        Ok(_) => Ok(Json(serde_json::json!({ "success": true, "data": null }))),
+    // 与主入口同口径：大小写不敏感定位实际存储键后再精确删除
+    // （`get_price` 不区分大小写、`delete_price` 精确删除）。
+    let canonical = state
+        .pricing_store
+        .get_price(&model)
+        .map(|p| p.model_name)
+        .unwrap_or(model);
+    let before = state
+        .pricing_store
+        .get_price(&canonical)
+        .and_then(|p| serde_json::to_value(p).ok());
+    match state.pricing_store.delete_price(&canonical) {
+        Ok(_) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
+            Ok(Json(serde_json::json!({ "success": true, "data": null })))
+        }
         Err(e) => Err(error_response(
             &format!("Failed to delete price: {e}"),
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1901,8 +1938,21 @@ pub async fn handle_update_ratios(
     Json(body): Json<RatioConfig>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
+    // 审计（PP-08）：倍率变更直接影响实付价，留 before/after 快照。
+    let before = serde_json::to_value(state.pricing_store.get_ratios()).ok();
     match state.pricing_store.update_ratios(body) {
-        Ok(r) => Ok(Json(serde_json::json!({ "success": true, "data": r }))),
+        Ok(r) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "ratio.update",
+                "ratio_config",
+                before,
+                serde_json::to_value(&r).ok(),
+            );
+            Ok(Json(serde_json::json!({ "success": true, "data": r })))
+        }
         Err(e) => Err(error_response(
             &format!("Failed to update ratios: {e}"),
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3156,6 +3206,10 @@ pub async fn handle_trigger_price_sync(
 /// 返回**受支持币种全集**（未配置的给 0，前端按「空 = 未配置」渲染）。
 /// 旧实现只回显「存过的币种」：生产从未写过汇率时，页面只有 USD 一行、
 /// 没有任何可编辑输入框，等于没法配置任何汇率。
+///
+/// 顶层 `configured` 与 `data` 平级：`{CNY: true/false, ...}`，区分「显式
+/// 配置」与「7.3 兜底」（审计 PP-10）。`data` 的形状保持旧契约不变 ——
+/// 未配置的 CNY 仍回 7.3，消费方判断「是否配过」必须看 `configured`。
 pub async fn handle_get_exchange_rates(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3163,33 +3217,36 @@ pub async fn handle_get_exchange_rates(
     let _ = verify_admin(&state, &headers).await?;
     use crate::pricing::exchange_rate::{Currency, SUPPORTED_CURRENCIES};
     let mut map = serde_json::Map::new();
+    let mut configured = serde_json::Map::new();
     for cur in SUPPORTED_CURRENCIES {
+        let code = cur.code();
         if cur == Currency::Usd {
-            map.insert("USD".to_string(), serde_json::json!(1.0));
+            map.insert(code.to_string(), serde_json::json!(1.0));
+            configured.insert(code.to_string(), serde_json::json!(true));
             continue;
         }
         // 直接汇率优先，其次取反向汇率的倒数（1 CNY = x USD ⇒ 1 USD = 1/x CNY）。
         // 未配置时：CNY 兜底为进程级展示汇率 7.3（`usd_to_cny_rate()`），其余币种给 0。
-        let rate = state
+        let direct = state.exchange_rate.get_rate(Currency::Usd, cur);
+        let reverse = state
             .exchange_rate
-            .get_rate(Currency::Usd, cur)
-            .or_else(|| {
-                state
-                    .exchange_rate
-                    .get_rate(cur, Currency::Usd)
-                    .filter(|r| *r > 0.0)
-                    .map(|r| 1.0 / r)
-            })
-            .unwrap_or_else(|| {
-                if cur == Currency::Cny {
-                    crate::pricing::exchange_rate::usd_to_cny_rate()
-                } else {
-                    0.0
-                }
-            });
-        map.insert(cur.code().to_string(), serde_json::json!(rate));
+            .get_rate(cur, Currency::Usd)
+            .filter(|r| *r > 0.0)
+            .map(|r| 1.0 / r);
+        let is_configured = direct.is_some() || reverse.is_some();
+        let rate = direct.or(reverse).unwrap_or_else(|| {
+            if cur == Currency::Cny {
+                crate::pricing::exchange_rate::usd_to_cny_rate()
+            } else {
+                0.0
+            }
+        });
+        map.insert(code.to_string(), serde_json::json!(rate));
+        configured.insert(code.to_string(), serde_json::json!(is_configured));
     }
-    Ok(Json(serde_json::json!({ "success": true, "data": map })))
+    Ok(Json(
+        serde_json::json!({ "success": true, "data": map, "configured": configured }),
+    ))
 }
 
 /// PUT /api/pricing/exchange-rates - 更新汇率（扁平对象：{CNY: 7.2, ...}）
@@ -6666,5 +6723,34 @@ mod tests {
             kept["choices"][0]["message"]["content"],
             serde_json::json!(output)
         );
+    }
+
+    /// PP-03：legacy `/api/prices` 三个写入口必须走共享合并逻辑（不得再
+    /// 直接 `to_model_price` 后落盘，绕过 canonical / validate / official
+    /// 三态 / listed 保留）；写路径同时要有审计（PP-08）。
+    ///
+    /// 针尖用 `concat!` 拆写：`include_str!("legacy.rs")` 会把本测试源码读入，
+    /// 写全会恒真（负向断言则恒假）。
+    #[test]
+    fn legacy_price_writes_use_shared_merge_and_audit() {
+        const SRC: &str = include_str!("legacy.rs");
+        assert!(
+            SRC.contains(concat!("apply_price_", "request(")),
+            "legacy 写入口必须走共享 apply_price_request"
+        );
+        assert!(
+            !SRC.contains(concat!("to_model_", "price()")),
+            "legacy 写入口不得绕过共享合并直接构造落盘条目"
+        );
+        for action in [
+            concat!("price.", "upsert"),
+            concat!("price.", "remove"),
+            concat!("ratio.", "update"),
+        ] {
+            assert!(
+                SRC.contains(action),
+                "legacy 写入口缺少审计动作：`{action}`"
+            );
+        }
     }
 }
