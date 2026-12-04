@@ -69,7 +69,7 @@ export default function Dashboard(): JSX.Element {
   // 「报表面板 / 报表设置」两视图（报表设置迁自「系统设置 → 报表」，仅管理员）。
   const [view, setView] = useState<'report' | 'settings'>('report');
   const win = useMemo(() => windowOf(range, custom), [range, custom]);
-  const rLabel = rangeLabelOf(range, custom);
+  const rLabel = rangeLabelOf(range, custom, t);
 
   // 环比上期窗口：与当前窗口等长、紧贴其前一段（StatCards prev 用，#11 趋势接线）。
   // {days:N} 视为「含今天的 N 天」，上期 = [today-2N+1, today-N]；custom 档整段

@@ -144,7 +144,7 @@ export default function StatCards({ overview, lang, rangeLabel, prev, series, pe
       key="streak"
       title={t('当前连续天数')}
       value={fmtInt(o.streak, lang)}
-      desc={t('含今天在内往前数')}
+      desc={t('含今天在内连续有请求的天数')}
     />,
   ];
   return (

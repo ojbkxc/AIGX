@@ -37,9 +37,16 @@ export function windowOf(key: RangeKey, custom: CustomRange): ReportWindow {
   return { days: Number(key) };
 }
 
-/** range → 展示标签（标题插值用；custom 显示实际起止） */
-export function rangeLabel(key: RangeKey, custom: CustomRange): string {
-  return key === 'custom' ? `${custom.start} ~ ${custom.end}` : LABEL_KEYS[key];
+/** range → 展示标签（标题插值用；custom 显示实际起止）。
+ *  B-05：传入 t 时对档位标签做翻译，避免英文界面出现「Range: 近 30 日」。 */
+export function rangeLabel(
+  key: RangeKey,
+  custom: CustomRange,
+  t?: (label: string) => string,
+): string {
+  if (key === 'custom') return `${custom.start} ~ ${custom.end}`;
+  const label = LABEL_KEYS[key];
+  return t ? t(label) : label;
 }
 
 export default function RangeSwitcher({

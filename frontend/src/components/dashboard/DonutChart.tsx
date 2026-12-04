@@ -222,7 +222,7 @@ export default function DonutChart({
             <div
               key={`${i}-${d.name}`}
               className="donut-legend-row"
-              style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', borderRadius: 4, padding: '2px 4px' }}
+              style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'default', borderRadius: 4, padding: '2px 4px' }}
               onMouseEnter={() => { setHover(sliceIdxOf(i)); setTip(null); }}
             >
               <span style={{ width: 12, height: 12, borderRadius: 3, background: colors.get(d.name) ?? '#9aa0a6', flexShrink: 0 }} />
