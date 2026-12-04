@@ -278,7 +278,7 @@ export default function Profile(): JSX.Element {
                 <Input value={usernameEdit} onChange={(e) => setUsernameEdit(e.target.value)} />
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary btn-sm"
                   style={{ whiteSpace: 'nowrap' }}
                   disabled={usernameSaving}
                   onClick={() => void handleUpdateUsername()}

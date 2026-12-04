@@ -331,6 +331,17 @@
   cursor: pointer;
 }
 
+/* B-07：触屏下把展开箭头热区撑到 ≥32（padding 撑高、负 margin 抵消，
+   不改变行高与视觉位置）。 */
+@media (hover: none) {
+  .mpg-model-toggle {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    margin-top: -8px;
+    margin-bottom: -8px;
+  }
+}
+
 .mpg-model-toggle:hover {
   color: var(--accent-color, #2f6fed);
 }
