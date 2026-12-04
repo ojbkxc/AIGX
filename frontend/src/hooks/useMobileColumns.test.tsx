@@ -67,4 +67,23 @@ describe('useMobileColumns — 按需绑定具体表格（#18）', () => {
     render(<Harness />);
     expect(document.querySelector('tbody td')?.getAttribute('data-col')).toBeNull();
   });
+
+  it('整表一次性插入（路由懒加载）后补注入列名', async () => {
+    // 复现 S-01：hook 先挂载（空容器），表格随后整块插入——
+    // 变更记录的 target 是容器而不是表格，旧实现漏判，卡片全程无列名。
+    function LazyHarness(): JSX.Element {
+      useMobileColumns();
+      return <div data-testid="host" />;
+    }
+    const { getByTestId } = render(<LazyHarness />);
+    const host = getByTestId('host');
+    host.innerHTML =
+      '<div class="table-wrapper"><table><thead><tr><th>模型</th><th>请求数</th></tr></thead>' +
+      '<tbody><tr><td>gpt-4</td><td>10</td></tr></tbody></table></div>';
+    await waitFor(() => {
+      const tds = host.querySelectorAll('tbody td');
+      expect(tds[0]?.getAttribute('data-col')).toBe('模型');
+      expect(tds[1]?.getAttribute('data-col')).toBe('请求数');
+    });
+  });
 });

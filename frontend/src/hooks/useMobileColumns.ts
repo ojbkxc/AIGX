@@ -105,14 +105,32 @@ export function useMobileColumns(): void {
     // React 重渲染后 tbody 里的行会重建（data-col 属性被清掉）
     // 用 MutationObserver 圈出受影响的表格，60ms 合并后只重绘这些表
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const observer = new MutationObserver((records) => {
-      const dirty = new Set<HTMLTableElement>();
-      for (const record of records) {
-        const target = record.target as Element | null;
-        if (!target || target.nodeType !== Node.ELEMENT_NODE) continue;
+    /** 从一次变更里圈出受影响的表格：既看变更所在节点（tbody 重建），
+     *  也看新增节点（路由懒加载时整张 .table-wrapper/table 一次性插入，
+     *  此时 record.target 是容器而非表格——旧实现只认 target.closest('table')
+     *  会漏判，导致移动端卡片全程没有列名标签）。 */
+    function collectDirty(record: MutationRecord, dirty: Set<HTMLTableElement>): void {
+      const target = record.target as Element | null;
+      if (target && target.nodeType === Node.ELEMENT_NODE) {
         const table = target.tagName === 'TABLE' ? target : target.closest?.('table');
         if (table && table.closest('.table-wrapper')) dirty.add(table as HTMLTableElement);
       }
+      // 新增子树里可能带整表（懒加载/条件渲染）
+      record.addedNodes.forEach((node) => {
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node as Element;
+        if (el.tagName === 'TABLE' && el.closest('.table-wrapper')) {
+          dirty.add(el as HTMLTableElement);
+        }
+        el.querySelectorAll?.('.table-wrapper table').forEach((t) =>
+          dirty.add(t as HTMLTableElement)
+        );
+      });
+    }
+
+    const observer = new MutationObserver((records) => {
+      const dirty = new Set<HTMLTableElement>();
+      for (const record of records) collectDirty(record, dirty);
       if (!dirty.size) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => runDirty(dirty), 60);
