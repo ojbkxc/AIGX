@@ -701,6 +701,12 @@
 .asst-side-act:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
 .asst-side-act.del:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger-color); }
 .asst-side-act:disabled { opacity: 0.35; cursor: not-allowed; }
+/* B-07：触屏下把 18×18 的图标按钮热区扩到 32×32（图标视觉尺寸不变）。
+   三个动作相邻，用伪元素横向扩会互相覆盖误触，故直接放大按钮盒并留间距。 */
+@media (hover: none) {
+  .asst-side-acts { gap: 2px; }
+  .asst-side-act { width: 32px; height: 32px; font-size: 12px; }
+}
 
 .asst-side-foot {
   flex: none;
@@ -828,6 +834,8 @@
 }
 
 .asst-title {
+  /* S-07：会话标题用 h1 提供页面语义，清零浏览器默认外边距 */
+  margin: 0;
   max-width: 46%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1681,6 +1689,12 @@
 /* ─── 窄屏（≤900px）：左栏收起，顶栏 ☰ 打开抽屉 ─── */
 @media (max-width: 900px) {
   .asst-layout { height: calc(100vh - 32px); }
+  /* B-01：底部 26px 固定状态条会压住输入区（发送键下半截不可见）。
+     状态条只在 admin 下渲染，用 :has 精确扣高；与 App.css 中
+     `.app-container:has(> .statusline) .main-content` 的 padding 同口径。 */
+  .app-container:has(> .statusline) .asst-layout {
+    height: calc(100vh - 32px - 26px);
+  }
   .asst-layout > .asst-side { display: none; }
   /* 抽屉里的同一组件必须撑满抽屉高度：`.asst-side` 是 flex column，列表靠
      `flex: 1 1 auto` 拿高度；不给确定高度时它按内容撑开，列表就没有可滚动

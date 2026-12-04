@@ -272,6 +272,7 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
           rows={1}
           value={draft}
           disabled={disabled}
+          aria-label={t('聊天输入框')}
           placeholder={disabled
             ? t('等这一轮跑完…')
             : t('发消息或做任务…（Enter 发送，Shift+Enter 换行，可粘贴图片）')}

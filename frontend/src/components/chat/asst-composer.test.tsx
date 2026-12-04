@@ -145,3 +145,10 @@ describe('AsstComposer — 粘贴分流', () => {
     expect((onAddImages.mock.calls[0][0] as File[])[0].name).toBe('shot.png');
   });
 });
+
+describe('AsstComposer — 可访问名（R-04）', () => {
+  it('主输入 textarea 有 aria-label（不只靠 placeholder）', () => {
+    render(<AsstComposer {...baseProps()} />);
+    expect(screen.getByRole('textbox').getAttribute('aria-label')).toBe('聊天输入框');
+  });
+});

@@ -167,6 +167,12 @@
 .asst-flow .asst-msg-act:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
 .asst-flow .asst-msg-act:disabled { opacity: 0.35; cursor: not-allowed; }
 .asst-flow .asst-msg-act:focus-visible { outline: 2px solid var(--accent-color, #2563eb); outline-offset: 1px; }
+/* B-07：触屏下把 24×24 的消息操作按钮热区扩到 32×32（图标视觉尺寸不变）。
+   相邻按钮用伪元素扩会互相覆盖误触，故直接放大按钮盒并留间距。 */
+@media (hover: none) {
+  .asst-flow .asst-msg-acts { gap: 4px; }
+  .asst-flow .asst-msg-act { width: 32px; height: 32px; }
+}
 
 /* ── 错误态内联 notice + 重试（缺口 23）──────────────────── */
 .asst-flow .asst-msg-notice {

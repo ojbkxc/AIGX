@@ -14,6 +14,7 @@
  */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PanelLeft } from 'lucide-react';
 import {
   ChatChevronIcon,
   ChatLayersIcon,
@@ -311,13 +312,14 @@ export function AsstTopbar({
       <button
         type="button"
         className="asst-menu"
-        title={t('历史对话')}
-        aria-label={t('历史对话')}
+        title={t('会话列表')}
+        aria-label={t('会话列表')}
         onClick={onHistory}
       >
-        ☰
+        {/* B-03：与全局导航汉堡区分——会话列表用 PanelLeft 图标 */}
+        <PanelLeft size={15} />
       </button>
-      <span className="asst-title" title={title}>{title}</span>
+      <h1 className="asst-title" title={title}>{title}</h1>
       <span className="spacer" />
       <span className="asst-top-model" title={modelLabel}>
         <ChatLayersIcon size={12} />
