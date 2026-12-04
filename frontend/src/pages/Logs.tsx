@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
@@ -332,11 +333,16 @@ export default function Logs(): JSX.Element {
   const admin = isAdmin();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
-  const [tab, setTab] = useState<LogTab>('requests');
-  const [view, setView] = useState<LogView>('table');
+  // A-21：tab/view/range/status/page 同步进 URL，刷新/分享后保持视图与筛选。
+  const [params, setParams] = useSearchParams();
+  const [tab, setTab] = useState<LogTab>(() => (params.get('tab') === 'audits' ? 'audits' : 'requests'));
+  const [view, setView] = useState<LogView>(() => (params.get('view') === 'timeline' ? 'timeline' : 'table'));
   const [logs, setLogs] = useState<LogItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => {
+    const p = Number(params.get('page'));
+    return Number.isInteger(p) && p > 1 ? p : 1;
+  });
   // 每页条数走公共 usePageSize（SERVER 档位：服务端真分页无「全部」档，绝不退化全量取数）
   const [pageSize, setPageSize] = usePageSize(LS_PSZ, SERVER_PAGE_SIZES, 20);
   const size = typeof pageSize === 'number' ? pageSize : 20;
@@ -365,6 +371,18 @@ export default function Logs(): JSX.Element {
       ? saved.range
       : (saved.start || saved.end ? 'custom' : 'all');
     const kept: Filters = { ...saved, range };
+    // A-21：URL 显式给了 range/status 时以 URL 为准（深链分享），否则用记忆值。
+    const urlRange = params.get('range');
+    if (urlRange && RANGE_OPTIONS.some(([v]) => v === urlRange)) {
+      kept.range = urlRange;
+      if (urlRange !== 'custom') {
+        const derived = rangeBounds(urlRange);
+        kept.start = derived.start;
+        kept.end = derived.end;
+      }
+    }
+    const urlStatus = params.get('status');
+    if (urlStatus === 'ok' || urlStatus === 'error') kept.status = urlStatus;
     // user / channel 是管理员专属筛选维度：非管理员界面不渲染这两个输入，
     // 记忆里残留的旧值会让列表被看不见的筛选悄悄过滤（服务端照单全收），恢复时清掉
     return admin ? kept : { ...kept, user: '', channel: '' };
@@ -372,6 +390,22 @@ export default function Logs(): JSX.Element {
   useEffect(() => {
     setFilter(LS_LOGS_FILTERS, filters);
   }, [filters]);
+
+  // A-21：视图/档位/状态/页码变化写回 URL（replace，避免每次点击都压历史）。
+  useEffect(() => {
+    const next = new URLSearchParams(params);
+    if (tab === 'audits') next.set('tab', 'audits');
+    else next.delete('tab');
+    if (view === 'timeline') next.set('view', 'timeline');
+    else next.delete('view');
+    if (filters.range && filters.range !== 'all') next.set('range', filters.range);
+    else next.delete('range');
+    if (filters.status) next.set('status', filters.status);
+    else next.delete('status');
+    if (page > 1) next.set('page', String(page));
+    else next.delete('page');
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+  }, [tab, view, filters.range, filters.status, page, params, setParams]);
 
   // 列设置已迁公共层（tableColumns v2）。两个 Tab 列集不同 → 各自一份键；
   // defs 含管理员专属列（check/user/channel），登录态变化时读回走演进/插回，

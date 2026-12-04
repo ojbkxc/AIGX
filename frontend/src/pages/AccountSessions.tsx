@@ -1,5 +1,6 @@
 import { cloneElement, Fragment, isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import {
   ArrowUpDown, ChevronsDownUp, ChevronsUpDown, Columns3, Download, Eye, EyeOff, FlaskConical, Gift, Globe, GripVertical,
   KeyRound, ListChecks, Loader2, MoreHorizontal, Package, Pencil, Plus, Power, RefreshCcw, RotateCcw, SlidersHorizontal,
@@ -10,7 +11,7 @@ import { providerIcon, providerMonogram } from '../lib/providerIcons';
 import { addConfigOf, cardKindOf, isCardHidden } from '../lib/addAccountConfigs';
 import { fmtCompact } from '../lib/utils';
 import { formatNumber } from '../lib/format';
-import i18n from '../i18n';
+import i18n from 'i18next';
 import { balanceWalletOf } from '../lib/balanceWallet';
 import { CHECKIN_PROVIDERS } from '../lib/checkinProviders';
 import { useToast } from '../components/Toast';
@@ -268,10 +269,10 @@ function expiryMillis(value: unknown): number | null {
 }
 
 /** 距离到期的人话文案（「30 分钟后 / 5 小时后 / 3 天后」；完整时刻留给 title） */
-function expiryLeftText(leftMs: number): string {
-  if (leftMs < 3600_000) return `${Math.max(1, Math.round(leftMs / 60_000))} 分钟后`;
-  if (leftMs < 48 * 3600_000) return `${(leftMs / 3600_000).toFixed(1)} 小时后`;
-  return `${Math.floor(leftMs / (24 * 3600_000))} 天后`;
+function expiryLeftText(leftMs: number, t: TFunction): string {
+  if (leftMs < 3600_000) return t('{{n}} 分钟后', { n: Math.max(1, Math.round(leftMs / 60_000)) });
+  if (leftMs < 48 * 3600_000) return t('{{n}} 小时后', { n: (leftMs / 3600_000).toFixed(1) });
+  return t('{{n}} 天后', { n: Math.floor(leftMs / (24 * 3600_000)) });
 }
 
 /** 账号的最早到期毫秒（凭证 expires_at 优先，缺省再看余额快照的套餐到期）。 */
@@ -434,7 +435,7 @@ const AS_COLS: Array<{
     key: 'conn',
     label: '连接数',
     title: '此刻正在使用这个账号的请求数（含还在下发内容的流式请求）；为 0 时不显示',
-    w: 56,
+    w: 72,
   },
   { key: 'status', label: '状态', w: 80, lock: true },
   {
@@ -3311,9 +3312,9 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
             ) : left != null ? (
               <span
                 className={`as-expiry-left${left < 48 * 3600_000 ? ' soon' : ''}`}
-                title={`${expiryLeftText(left)}过期（${new Date(exp.at as number).toLocaleString()}）${exp.source === 'plan' ? ` · ${t('套餐到期，非凭证到期')}` : ''}\n${credentialLines}`}
+                title={`${expiryLeftText(left, t)}过期（${new Date(exp.at as number).toLocaleString()}）${exp.source === 'plan' ? ` · ${t('套餐到期，非凭证到期')}` : ''}\n${credentialLines}`}
               >
-                {expiryLeftText(left)}
+                {expiryLeftText(left, t)}
               </span>
             ) : null}
             {pending.length > 0 && (

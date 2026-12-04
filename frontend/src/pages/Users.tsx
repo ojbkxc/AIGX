@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -93,6 +94,9 @@ export default function Users(): JSX.Element {
   const [error, setError] = useState('');
   const addToast = useToast();
   const { t } = useTranslation();
+  // A-21：搜索关键字与页码同步进 URL，刷新/分享后保持。
+  const [params, setParams] = useSearchParams();
+  const initialQuery = params.get('q') ?? '';
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -101,8 +105,8 @@ export default function Users(): JSX.Element {
   const [form, setForm] = useState<UserFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   // 搜索关键字（邮箱/昵称/备注，走后端 keyword 过滤以覆盖全量数据）
-  const [query, setQuery] = useState('');
-  const [keyword, setKeyword] = useState('');
+  const [query, setQuery] = useState(initialQuery);
+  const [keyword, setKeyword] = useState(initialQuery.trim());
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页 /
   // 关键词变化回第 1 页；page/size 发后端，total 由响应回带。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
@@ -193,6 +197,30 @@ export default function Users(): JSX.Element {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [query]);
+
+  // A-21：URL 里的页码要等首屏总数回来后再设置（useServerPaging 在 total=0 时
+  // 会把页码钳到 1，提前设置会被吃掉）。
+  const wantedPageRef = useRef<number | null>(null);
+  if (wantedPageRef.current === null) {
+    const p = Number(params.get('page'));
+    wantedPageRef.current = Number.isInteger(p) && p > 1 ? p : 0;
+  }
+  useEffect(() => {
+    const wanted = wantedPageRef.current;
+    if (!wanted || loading || total <= 0) return;
+    wantedPageRef.current = 0;
+    setPage(wanted);
+  }, [loading, total, setPage]);
+
+  // A-21：搜索词/页码变化写回 URL（replace，避免每次输入都压历史）。
+  useEffect(() => {
+    const next = new URLSearchParams(params);
+    if (query.trim()) next.set('q', query.trim());
+    else next.delete('q');
+    if (page > 1) next.set('page', String(page));
+    else next.delete('page');
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+  }, [query, page, params, setParams]);
 
   const load = async () => {
     const seq = ++loadSeqRef.current;
@@ -401,6 +429,7 @@ export default function Users(): JSX.Element {
         subtitle={t('管理系统用户、角色与配额')}
         loading={loading}
         error={error}
+        onRetry={() => void load()}
         extra={me && (
         <Card bodyClassName="">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -416,7 +445,7 @@ export default function Users(): JSX.Element {
               </div>
               <div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('剩余配额')}</div>
-                <div style={{ fontWeight: 600 }}>{fmtQuota((me.quota || 0) - (me.used_quota || 0))}</div>
+                <div style={{ fontWeight: 600 }}>{me.quota == null ? '∞' : fmtQuota(me.quota - (me.used_quota || 0))}</div>
               </div>
             </div>
           </div>

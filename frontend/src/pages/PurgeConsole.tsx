@@ -1571,7 +1571,14 @@ export default function PurgeConsole(): JSX.Element {
         const parts: string[] = [];
         if (typeof err?.status === 'number') parts.push(`HTTP ${err.status}`);
         const msg = (err?.message ?? '').trim();
-        if (msg && !/^Request failed with status/i.test(msg)) parts.push(msg.slice(0, 120));
+        // A-11：原始 JS 运行时异常（TypeError 等）不直接渲染给用户——记到 console
+        // 供排查，页面上只保留 HTTP 状态与业务文案。
+        const isJsError = /Cannot read propert|Cannot set propert|is not a function|undefined is not an object|reading '[^']*'/.test(msg);
+        if (isJsError) {
+          console.error('[purge-console] 加载失败（原始异常已隐藏）:', error);
+        } else if (msg && !/^Request failed with status/i.test(msg)) {
+          parts.push(msg.slice(0, 120));
+        }
         setLoadErrorDetail(parts.join(' · '));
         addToast(t('加载失败'), 'error');
       }

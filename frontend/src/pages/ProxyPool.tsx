@@ -390,7 +390,7 @@ export default function ProxyPool(): JSX.Element {
       {/* 筛选栏（A2A 代理池页：搜索 / 协议 / 状态 三段；纯前端派生，接口不变） */}
       {!loading && items.length > 0 ? (
         <Card className="proxy-form-card">
-          <div className="proxy-form-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="proxy-form-row proxy-filter-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <label className="form-group" style={{ minWidth: 220, flex: '1 1 220px' }}>
               <span>{t('搜索代理')}</span>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -586,11 +586,11 @@ export default function ProxyPool(): JSX.Element {
                     pool:{entry.id.slice(0, 10)}…
                   </Button>
                   {fromClash ? null : (
-                    <Button variant="secondary" size="sm" onClick={() => openEdit(entry)}>
+                    <Button variant="secondary" size="sm" onClick={() => openEdit(entry)} aria-label={t('编辑代理')} title={t('编辑代理')}>
                       <Pencil size={14} />
                     </Button>
                   )}
-                  <Button variant="danger" size="sm" onClick={() => removeEntry(entry)}>
+                  <Button variant="danger" size="sm" onClick={() => removeEntry(entry)} aria-label={t('删除代理')} title={t('删除代理')}>
                     <Trash2 size={14} />
                   </Button>
                 </div>

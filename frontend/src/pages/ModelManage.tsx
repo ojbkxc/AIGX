@@ -2725,12 +2725,12 @@ export default function ModelManage(): JSX.Element {
                           <td>
                             <div className="mm-actions">
                               <Tooltip label={t('编辑')}>
-                                <button type="button" className="mm-act-btn" onClick={() => openMetaEdit(model)}>
+                                <button type="button" className="mm-act-btn" aria-label={t('编辑')} onClick={() => openMetaEdit(model)}>
                                   <Pencil size={11} />
                                 </button>
                               </Tooltip>
                               <Tooltip label={t('删除')}>
-                                <button type="button" className="mm-act-btn danger icon-only" onClick={() => removeMeta(model)}>
+                                <button type="button" className="mm-act-btn danger icon-only" aria-label={t('删除')} onClick={() => removeMeta(model)}>
                                   <Trash2 size={11} />
                                 </button>
                               </Tooltip>

@@ -1653,10 +1653,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       const data = res.data || {};
       addToast(data.success
         ? `${t('连通')}: ${data.message || ''} (${data.latency_ms || 0}ms)`
-        : `${t('失败')}: ${data.message || ''}`);
+        : `${t('失败')}: ${data.message || ''}`, data.success ? 'success' : 'error');
       loadChannels();
     } catch (err) {
-      addToast(`${t('测试失败')}: ${err instanceof Error ? err.message : String(err)}`);
+      addToast(`${t('测试失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
       setTestingId(null);
     }
@@ -1879,6 +1879,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         subtitle={t('管理上游 AI 供应商（API Key 型 + 账号池型；支持混用 Cloudflare + 第三方 OpenAI 兼容上游）')}
         loading={loading}
         error={error}
+        onRetry={() => void loadChannels()}
         listTitle={`${t('所有供应商')} (${channels.length})`}
         toolbar={
           <div className="channels-toolbar">
@@ -1923,7 +1924,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
             {/* "更多"下拉 */}
             <div className="channels-more" ref={moreRef}>
-              <Button variant="outline" size="sm" onClick={() => setMoreOpen((v) => !v)}>
+              <Button variant="outline" size="sm" onClick={() => setMoreOpen((v) => !v)} aria-label={t('更多操作')} title={t('更多操作')}>
                 <MoreHorizontal size={13} />
               </Button>
               {moreOpen && (

@@ -582,6 +582,8 @@ export default function Agent(): JSX.Element {
 
       {/* open-webui 居中 58rem 消息流（对齐聊天页 chat-debugger-messages） */}
       <div className="agent-main">
+        {/* S-07：本页可见标题是纯样式 div，读屏/文档大纲缺 h1；补一个仅屏幕阅读器可读的页标题。 */}
+        <h1 className="sr-only">{t('AI 运维工作台')}</h1>
         <div className="agent-messages">
           {messages.length === 0 && (
             <div className="agent-empty">

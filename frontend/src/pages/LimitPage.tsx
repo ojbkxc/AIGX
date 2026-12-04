@@ -81,8 +81,12 @@ export default function LimitPage(): JSX.Element {
   const cacheStatsQuery = useQuery({
     queryKey: ['limit', 'cacheStats'],
     queryFn: async (): Promise<CacheStats | null> => {
-      const res = (await api.getCacheStats()) as { data?: CacheStats };
-      return res.data ?? null;
+      const res = (await api.getCacheStats()) as { data?: CacheStats | unknown };
+      const data = res.data;
+      // A-10：后端/代理返回数组形状时 `data.entries` 会命中 Array.prototype.entries
+      // （函数），Number(fn) = NaN。非对象一律按「未启用」处理，不再渲染 NaN。
+      if (data == null || typeof data !== 'object' || Array.isArray(data)) return null;
+      return data as CacheStats;
     },
   });
 
