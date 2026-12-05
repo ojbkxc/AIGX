@@ -9,11 +9,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Globe, Loader2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Copy, Globe, Loader2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, EmptyState, Input, Loading, Select, Switch, Tabs } from '../components/ui';
+import { Button, EmptyState, Input, Loading, Modal, Select, Switch } from '../components/ui';
 import type { ProxyPoolItem, ProxyTestResult } from '../types';
 import './ProxyPool.css';
 
@@ -332,273 +332,403 @@ export default function ProxyPool(): JSX.Element {
 
   return (
     <div className="proxy-panel">
-      {/* 嵌入系统设置「网络代理」分类：标题由外层分类提供，这里只保留用途说明 + 面板工具行 */}
-      <p className="proxy-panel-desc">
-        {t('集中管理出口代理：账号池的代理字段填 pool:<id> 引用单条，或填 rotate / rotate:<id>,<id> 轮询换出口 IP')}
-      </p>
-      <div className="proxy-toolbar">
-        <Button variant="secondary" onClick={openSettings}>
-          <SlidersHorizontal size={16} /> {t('连通性测试设置')}
-        </Button>
-        <Button variant="secondary" onClick={() => syncClash()} disabled={syncClashMutation.isPending}>
-          {syncClashMutation.isPending ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {t('同步 EasyClash')}
-        </Button>
-        <Button variant="secondary" onClick={() => void proxyQuery.refetch()}>
-          <RefreshCw size={16} /> {t('刷新')}
-        </Button>
-        <Button onClick={openCreate}>
-          <Plus size={16} /> {t('新建代理')}
-        </Button>
+      <div className="proxy-titlebar">
+        <div className="proxy-title">
+          <span className="proxy-title-name">{t('网络代理')}</span>
+          <span className="proxy-panel-desc">
+            {t('集中管理出口代理：账号池的代理字段填 pool:<id> 引用单条，或填 rotate / rotate:<id>,<id> 轮询换出口 IP')}
+          </span>
+          <span className="proxy-meta">
+            {t('共 {{n}} 条', { n: items.length })}
+            {' · '}
+            {t('可用')} {stateCounts.ok}
+            {' · '}
+            {t('失败')} {stateCounts.fail}
+            {' · '}
+            {t('未检测')} {stateCounts.none}
+            {' · '}
+            {t('已禁用')} {stateCounts.off}
+          </span>
+        </div>
+        <div className="proxy-head-actions proxy-toolbar">
+          <Button variant="primary" size="sm" onClick={openCreate} style={{ gap: 6 }}>
+            <Plus size={13} /> {t('新建代理')}
+          </Button>
+          <Button variant="outline" size="sm" onClick={openSettings} style={{ gap: 6 }}>
+            <SlidersHorizontal size={13} /> {t('连通性测试设置')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => syncClash()}
+            disabled={syncClashMutation.isPending}
+            style={{ gap: 6 }}
+          >
+            {syncClashMutation.isPending ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+            {t('同步 EasyClash')}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void proxyQuery.refetch()} style={{ gap: 6 }}>
+            <RefreshCw size={13} /> {t('刷新')}
+          </Button>
+        </div>
       </div>
 
-      {settingsOpen && (
-        <Card className="proxy-form-card">
-          <h2 className="proxy-form-title">{t('连通性测试设置')}</h2>
-          <form onSubmit={saveSettings} className="proxy-form">
-            <Input
-              label={t('测试目标网址')}
-              placeholder={settingsDefault}
-              value={settingsUrl}
-              onChange={(e) => setSettingsUrl(e.target.value)}
-            />
-            <span className="form-hint">
-              {t('通过代理访问该网址，检查是否能收到 HTTP 响应。留空沿用网关默认值。')}
-            </span>
-            {settingsError && (
-              <span className="form-hint" style={{ color: 'var(--danger, #dc2626)' }}>❌ {settingsError}</span>
-            )}
-            <div className="proxy-form-actions">
-              <Button
-                type="button"
-                variant="secondary"
-                style={{ marginRight: 'auto' }}
-                onClick={() => { setSettingsUrl(''); setSettingsError(''); }}
-              >
-                {t('恢复默认')}
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setSettingsOpen(false)}>
-                {t('取消')}
-              </Button>
-              <Button type="submit" disabled={saveSettingsMutation.isPending}>
-                {saveSettingsMutation.isPending && <Loader2 size={16} className="spin" />} {t('保存设置')}
-              </Button>
-            </div>
-          </form>
-        </Card>
-      )}
-
-      {/* 筛选栏（A2A 代理池页：搜索 / 协议 / 状态 三段；纯前端派生，接口不变） */}
       {!loading && items.length > 0 ? (
-        <Card className="proxy-form-card">
-          <div className="proxy-form-row proxy-filter-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-            <label className="form-group" style={{ minWidth: 220, flex: '1 1 220px' }}>
-              <span>{t('搜索代理')}</span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Search size={14} aria-hidden="true" />
-                <input
-                  className="form-input"
-                  type="search"
-                  value={keyword}
-                  placeholder={t('搜索名称 / 地址 / 端口')}
-                  aria-label={t('搜索代理')}
-                  onChange={(e) => setKeyword(e.target.value)}
-                />
-              </span>
-            </label>
-            <div className="form-group" style={{ minWidth: 140 }}>
-              <label htmlFor="proxyProtocolFilter">{t('按协议筛选')}</label>
-              <Select
-                id="proxyProtocolFilter"
-                value={protocolFilter}
-                onChange={(e) => setProtocolFilter(e.target.value)}
+        <div className="proxy-filters">
+          <div className="proxy-seg" role="tablist" aria-label={t('按状态筛选')}>
+            {stateOptions.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`proxy-seg-btn${stateFilter === option.value ? ' active' : ''}`}
+                onClick={() => setStateFilter(option.value)}
               >
-                <option value="all">{t('全部协议')}</option>
-                {protocols.map((protocol) => (
-                  <option key={protocol} value={protocol}>
-                    {protocol.toUpperCase()}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="form-group" style={{ flex: '1 1 320px' }}>
-              <label>{t('按状态筛选')}</label>
-              <Tabs<ProxyStateFilter>
-                ariaLabel={t('按状态筛选')}
-                items={stateOptions.map((option) => ({
-                  key: option.value,
-                  label: `${option.label}（${option.count}）`,
-                }))}
-                active={stateFilter}
-                onChange={(key) => setStateFilter(key)}
-              />
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!filtersActive}
-              onClick={clearFilters}
-            >
-              {t('清空筛选')}
-            </Button>
+                {option.label}（{option.count}）
+              </button>
+            ))}
           </div>
-        </Card>
+          <select
+            className="form-input proxy-mini-select"
+            value={protocolFilter}
+            onChange={(e) => setProtocolFilter(e.target.value)}
+            aria-label={t('按协议筛选')}
+          >
+            <option value="all">{t('全部协议')}</option>
+            {protocols.map((protocol) => (
+              <option key={protocol} value={protocol}>
+                {protocol.toUpperCase()}
+              </option>
+            ))}
+          </select>
+          <div className="proxy-search">
+            <Search size={13} className="proxy-search-icon" />
+            <input
+              className="form-input"
+              type="search"
+              value={keyword}
+              placeholder={t('搜索名称 / 地址 / 端口')}
+              aria-label={t('搜索代理')}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!filtersActive}
+            onClick={clearFilters}
+          >
+            {t('清空筛选')}
+          </Button>
+        </div>
       ) : null}
 
-      {showForm && (
-        <Card className="proxy-form-card">
-          <h2 className="proxy-form-title">{form.id ? t('编辑代理') : t('新建代理')}</h2>
-          <form onSubmit={submit} className="proxy-form">
-            <div className="proxy-form-row">
-              <Input
-                label={t('名称')}
-                placeholder={t('如：香港节点')}
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                required
-              />
-              <div className="form-group">
-                <label>{t('协议')}</label>
-                <Select
-                  value={form.protocol}
-                  onChange={(e) => setForm({ ...form, protocol: e.target.value })}
-                >
-                  <option value="http">http</option>
-                  <option value="https">https</option>
-                  <option value="socks5">socks5</option>
-                  <option value="socks5h">socks5h</option>
-                </Select>
-                <span className="form-hint">
-                  {t('socks5 与 socks5h 均可：socks5 会按 socks5h（DNS 在代理端解析）处理')}
-                </span>
-              </div>
-            </div>
-            <div className="proxy-form-row">
-              <Input
-                label={t('主机')}
-                placeholder="127.0.0.1"
-                value={form.host}
-                onChange={(e) => setForm({ ...form, host: e.target.value })}
-                required
-              />
-              <Input
-                label={t('端口')}
-                placeholder="8080"
-                type="number"
-                min={1}
-                max={65535}
-                value={form.port}
-                onChange={(e) => setForm({ ...form, port: e.target.value })}
-                required
-              />
-            </div>
-            <div className="proxy-form-row">
-              <Input
-                label={t('用户名（可选）')}
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-              />
-              <Input
-                label={t('密码（可选）')}
-                type="password"
-                hint={form.id ? t('留空保留当前密码') : undefined}
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-              />
-            </div>
-            <div className="proxy-form-actions">
-              <Button type="button" variant="secondary" onClick={() => setShowForm(false)}>
-                {t('取消')}
-              </Button>
-              <Button type="submit" disabled={submitMutation.isPending}>
-                {submitMutation.isPending && <Loader2 size={16} className="spin" />} {t('保存')}
-              </Button>
-            </div>
-          </form>
-        </Card>
-      )}
-
       {loading ? (
-        <Loading />
+        <div className="proxy-body">
+          <Loading />
+        </div>
       ) : items.length === 0 ? (
-        <EmptyState
-          icon="🌐"
-          message={t('还没有代理')}
-        />
+        <div className="proxy-body">
+          <EmptyState icon="🌐" message={t('还没有代理')} />
+        </div>
       ) : shown.length === 0 ? (
-        <EmptyState
-          icon="🌐"
-          message={t('没有匹配当前筛选的出口')}
-          action={
-            <Button variant="secondary" size="sm" onClick={clearFilters}>
-              {t('清空筛选')}
-            </Button>
-          }
-        />
+        <div className="proxy-body">
+          <EmptyState
+            icon="🌐"
+            message={t('没有匹配当前筛选的出口')}
+            action={
+              <Button variant="secondary" size="sm" onClick={clearFilters}>
+                {t('清空筛选')}
+              </Button>
+            }
+          />
+        </div>
       ) : (
-        <div className="proxy-grid">
-          {shown.map((entry) => {
-            const last = entry.lastTest ?? null;
-            const fromClash = entry.source === 'clash';
-            return (
-              <Card key={entry.id} className={`proxy-card${entry.enabled ? '' : ' proxy-card-disabled'}`}>
-                <div className="proxy-card-head">
-                  <div className="proxy-card-title">
-                    <span className="proxy-card-name">{entry.name}</span>
-                    <span className="proxy-card-addr">
-                      {entry.protocol}://{entry.host}:{entry.port}
-                      {entry.username && ` · ${entry.username}`}
-                    </span>
-                    {fromClash ? <span className="proxy-usedby">{t('只读：在 EasyClash 里改')}</span> : null}
-                  </div>
-                  <Switch
-                    checked={entry.enabled}
-                    onChange={() => toggleEnabled(entry)}
-                    ariaLabel={t('启用 {{name}}', { name: entry.name })}
-                  />
-                </div>
-                {/* 最近检测：时间 + 耗时 + 出口 IP / 失败原因分开显示。
-                    时间永远在前——长失败原因不该把「什么时候测的」挤掉。 */}
-                {last && last.tested_at ? (
-                  <div className={`proxy-test-result${last.success ? ' ok' : ' bad'}`}>
-                    <span>
-                      {last.success
-                        ? `✅ ${t('可用')} ${last.ip || '—'} · ${last.duration_ms}ms`
-                        : `❌ ${t('失败')}：${last.error ?? t('连接失败')}`}
-                    </span>
-                    <span className="proxy-card-addr">{t('检测于 {{time}}', { time: fmtTestedAt(last.tested_at) })}</span>
-                  </div>
-                ) : (
-                  <div className="proxy-test-result">
-                    {t('未检测')}
-                  </div>
-                )}
-                {entry.usedBy && entry.usedBy.length > 0 && (
-                  <div className="proxy-usedby">
-                    {t('{{count}} 个账号引用', { count: entry.usedBy.length })}
-                  </div>
-                )}
-                <div className="proxy-card-actions">
-                  <Button variant="secondary" size="sm" onClick={() => testEntry(entry)} disabled={testing(entry.id)}>
-                    {testing(entry.id) ? <Loader2 size={14} className="spin" /> : <Globe size={14} />} {t('测试')}
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => copyReference(entry)}>
-                    pool:{entry.id.slice(0, 10)}…
-                  </Button>
-                  {fromClash ? null : (
-                    <Button variant="secondary" size="sm" onClick={() => openEdit(entry)} aria-label={t('编辑代理')} title={t('编辑代理')}>
-                      <Pencil size={14} />
-                    </Button>
-                  )}
-                  <Button variant="danger" size="sm" onClick={() => removeEntry(entry)} aria-label={t('删除代理')} title={t('删除代理')}>
-                    <Trash2 size={14} />
-                  </Button>
-                </div>
-              </Card>
-            );
-          })}
+        <div className="proxy-table-wrap">
+          <table className="proxy-table">
+            <colgroup>
+              <col style={{ width: '21%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '23%' }} />
+              <col style={{ width: '9%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '15%' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>{t('名称')}</th>
+                <th>{t('协议')}</th>
+                <th>{t('主机')}</th>
+                <th>{t('用户名')}</th>
+                <th>{t('启用')}</th>
+                <th>{t('状态')}</th>
+                <th className="ta-right">{t('操作')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((entry) => {
+                const last = entry.lastTest ?? null;
+                const fromClash = entry.source === 'clash';
+                const tested = Boolean(last && last.tested_at);
+                const statusLabel = !entry.enabled
+                  ? t('已禁用')
+                  : tested
+                    ? (last?.success ? t('可用') : t('失败'))
+                    : t('未检测');
+                const statusClass = !entry.enabled
+                  ? 'off'
+                  : tested
+                    ? (last?.success ? 'ok' : 'bad')
+                    : 'none';
+                const testedAt = tested ? fmtTestedAt(last?.tested_at) : '';
+                const statusDetail = tested
+                  ? last?.success
+                    ? `${last?.ip || '—'} · ${last?.duration_ms ?? 0}ms · ${t('检测于 {{time}}', { time: testedAt })}`
+                    : `${t('测试失败')}：${last?.error || t('连接失败')} · ${t('检测于 {{time}}', { time: testedAt })}`
+                  : t('未检测');
+                return (
+                  <tr key={entry.id} className={`proxy-row${entry.enabled ? '' : ' proxy-off'}`}>
+                    <td>
+                      <div className="proxy-name">
+                        <span className="proxy-name-text">{entry.name}</span>
+                        <span className="proxy-name-sub">
+                          {fromClash ? <span className="proxy-src-tag">{t('只读：在 EasyClash 里改')}</span> : null}
+                          {entry.usedBy && entry.usedBy.length > 0 ? (
+                            <span className="proxy-usedby">
+                              {t('{{count}} 个账号引用', { count: entry.usedBy.length })}
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <span className="proxy-proto">{(entry.protocol || 'http').toUpperCase()}</span>
+                    </td>
+                    <td>
+                      <span className="proxy-addr">
+                        {entry.protocol}://{entry.host}:{entry.port}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="proxy-user">
+                        {entry.username || '—'}
+                        {entry.has_password ? (
+                          <span className="proxy-auth-flag" title={t('密码')}>
+                            •••
+                          </span>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td>
+                      <Switch
+                        checked={entry.enabled}
+                        onChange={() => toggleEnabled(entry)}
+                        ariaLabel={t('启用 {{name}}', { name: entry.name })}
+                      />
+                    </td>
+                    <td>
+                      <div className="proxy-status-cell">
+                        <span className={`proxy-badge ${statusClass}`}>{statusLabel}</span>
+                        {tested ? (
+                          <span className="proxy-status-sub" title={statusDetail}>
+                            {statusDetail}
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="proxy-actions">
+                        <button
+                          type="button"
+                          className="proxy-act-btn icon-only"
+                          onClick={() => testEntry(entry)}
+                          disabled={testing(entry.id)}
+                          title={t('测试')}
+                          aria-label={t('测试')}
+                        >
+                          {testing(entry.id) ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <Globe size={12} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="proxy-act-btn icon-only"
+                          onClick={() => copyReference(entry)}
+                          title={t('复制')}
+                          aria-label={t('复制')}
+                        >
+                          <Copy size={12} />
+                        </button>
+                        {fromClash ? null : (
+                          <button
+                            type="button"
+                            className="proxy-act-btn icon-only"
+                            onClick={() => openEdit(entry)}
+                            title={t('编辑代理')}
+                            aria-label={t('编辑代理')}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="proxy-act-btn danger icon-only"
+                          onClick={() => removeEntry(entry)}
+                          title={t('删除代理')}
+                          aria-label={t('删除代理')}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
+
+      <Modal
+        open={settingsOpen}
+        onClose={() => {
+          if (!saveSettingsMutation.isPending) setSettingsOpen(false);
+        }}
+        closeOnOverlayClick={!saveSettingsMutation.isPending}
+        size="md"
+        title={t('连通性测试设置')}
+        footer={(
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              style={{ marginRight: 'auto' }}
+              onClick={() => {
+                setSettingsUrl('');
+                setSettingsError('');
+              }}
+            >
+              {t('恢复默认')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSettingsOpen(false)}
+              disabled={saveSettingsMutation.isPending}
+            >
+              {t('取消')}
+            </Button>
+            <Button
+              type="submit"
+              form="proxy-settings-form"
+              disabled={saveSettingsMutation.isPending}
+            >
+              {saveSettingsMutation.isPending && <Loader2 size={14} className="spin" />} {t('保存设置')}
+            </Button>
+          </>
+        )}
+      >
+        <form id="proxy-settings-form" onSubmit={saveSettings} className="proxy-form">
+          <Input
+            label={t('测试目标网址')}
+            placeholder={settingsDefault}
+            value={settingsUrl}
+            onChange={(e) => setSettingsUrl(e.target.value)}
+          />
+          <span className="form-hint">
+            {t('通过代理访问该网址，检查是否能收到 HTTP 响应。留空沿用网关默认值。')}
+          </span>
+          {settingsError && <span className="form-hint proxy-form-error">❌ {settingsError}</span>}
+        </form>
+      </Modal>
+
+      <Modal
+        open={showForm}
+        onClose={() => {
+          if (!submitMutation.isPending) setShowForm(false);
+        }}
+        closeOnOverlayClick={!submitMutation.isPending}
+        size="md"
+        title={form.id ? t('编辑代理') : t('新建代理')}
+        footer={(
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowForm(false)}
+              disabled={submitMutation.isPending}
+            >
+              {t('取消')}
+            </Button>
+            <Button type="submit" form="proxy-entry-form" disabled={submitMutation.isPending}>
+              {submitMutation.isPending && <Loader2 size={14} className="spin" />} {t('保存')}
+            </Button>
+          </>
+        )}
+      >
+        <form id="proxy-entry-form" onSubmit={submit} className="proxy-form">
+          <div className="proxy-form-row">
+            <Input
+              label={t('名称')}
+              placeholder={t('如：香港节点')}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              required
+            />
+            <div className="form-group">
+              <label>{t('协议')}</label>
+              <Select
+                value={form.protocol}
+                onChange={(e) => setForm({ ...form, protocol: e.target.value })}
+              >
+                <option value="http">http</option>
+                <option value="https">https</option>
+                <option value="socks5">socks5</option>
+                <option value="socks5h">socks5h</option>
+              </Select>
+              <span className="form-hint">
+                {t('socks5 与 socks5h 均可：socks5 会按 socks5h（DNS 在代理端解析）处理')}
+              </span>
+            </div>
+          </div>
+          <div className="proxy-form-row">
+            <Input
+              label={t('主机')}
+              placeholder="127.0.0.1"
+              value={form.host}
+              onChange={(e) => setForm({ ...form, host: e.target.value })}
+              required
+            />
+            <Input
+              label={t('端口')}
+              placeholder="8080"
+              type="number"
+              min={1}
+              max={65535}
+              value={form.port}
+              onChange={(e) => setForm({ ...form, port: e.target.value })}
+              required
+            />
+          </div>
+          <div className="proxy-form-row">
+            <Input
+              label={t('用户名（可选）')}
+              value={form.username}
+              onChange={(e) => setForm({ ...form, username: e.target.value })}
+            />
+            <Input
+              label={t('密码（可选）')}
+              type="password"
+              hint={form.id ? t('留空保留当前密码') : undefined}
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+            />
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>

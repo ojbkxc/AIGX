@@ -28,22 +28,18 @@ test.describe('网络代理', () => {
 
   test('列表渲染预置两条代理', async ({ page, pageErrors }) => {
     // 香港节点（启用）+ 日本节点（禁用）
-    await expect(page.locator('.proxy-card')).toHaveCount(2);
-    await expect(page.locator('.proxy-card-name', { hasText: '香港节点' })).toBeVisible();
-    await expect(page.locator('.proxy-card-name', { hasText: '日本节点' })).toBeVisible();
+    await expect(page.locator('.proxy-row')).toHaveCount(2);
+    await expect(page.locator('.proxy-name-text', { hasText: '香港节点' })).toBeVisible();
+    await expect(page.locator('.proxy-name-text', { hasText: '日本节点' })).toBeVisible();
     // 地址展示
-    await expect(page.locator('.proxy-card-addr', { hasText: 'socks5://127.0.0.1:1080' })).toBeVisible();
+    await expect(page.locator('.proxy-addr', { hasText: 'socks5://127.0.0.1:1080' })).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
   test('新建代理', async ({ page, pageErrors }) => {
     await page.getByRole('button', { name: '新建代理' }).click();
-    // v3.5.1 新增筛选栏（搜索 / 协议筛选 / 状态 Tabs），它渲染在建表表单**之前**，
-    // 且搜索框也是 input.form-input、协议筛选也是 <select>：继续用全局
-    // input[placeholder].first() / select.first() / input.form-input.nth() 会全部
-    // 错位到筛选栏（名称写进搜索框、协议选到筛选器、端口永远空 → required 拦提交）。
-    // 故一律按标题限定到「新建代理」这张表单卡内部。
-    const form = page.locator('.proxy-form-card').filter({
+    // 表单收进 Modal：筛选项与表单不再混在同一文档层，直接按弹窗标题限定。
+    const form = page.locator('[role="dialog"]').filter({
       has: page.getByRole('heading', { name: '新建代理' }),
     });
     await expect(form).toBeVisible();
@@ -57,37 +53,37 @@ test.describe('网络代理', () => {
     await form.getByRole('button', { name: '保存', exact: true }).click();
 
     // 列表出现新条目
-    await expect(page.locator('.proxy-card-name', { hasText: '测试节点' })).toBeVisible();
-    await expect(page.locator('.proxy-card-addr', { hasText: 'socks5://10.0.0.1:9999' })).toBeVisible();
+    await expect(page.locator('.proxy-name-text', { hasText: '测试节点' })).toBeVisible();
+    await expect(page.locator('.proxy-addr', { hasText: 'socks5://10.0.0.1:9999' })).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
   test('启用/禁用开关可切', async ({ page, pageErrors }) => {
     // 日本节点初始禁用 → 点开关启用
-    const card = page.locator('.proxy-card', { hasText: '日本节点' });
-    const sw = card.locator('button[role="switch"], .switch').first();
+    const row = page.locator('.proxy-row', { hasText: '日本节点' });
+    const sw = row.locator('button[role="switch"], .switch').first();
     await sw.click();
     // mock 回整份列表，开关应反映新状态（不报错即通过）
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
   test('连通性测试返回出口 IP', async ({ page, pageErrors }) => {
-    const card = page.locator('.proxy-card', { hasText: '香港节点' });
-    await card.getByRole('button', { name: '测试' }).click();
+    const row = page.locator('.proxy-row', { hasText: '香港节点' });
+    await row.getByRole('button', { name: '测试' }).click();
     // mock 返回 ip=203.0.113.42，toast 或测试结果区显示
     await expect(page.locator('text=203.0.113.42')).toBeVisible({ timeout: 5000 });
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
   test('删除代理走确认弹窗', async ({ page, pageErrors }) => {
-    const card = page.locator('.proxy-card', { hasText: '香港节点' });
-    await card.getByRole('button').filter({ has: page.locator('svg') }).last().click();
+    const row = page.locator('.proxy-row', { hasText: '香港节点' });
+    await row.getByRole('button', { name: '删除代理' }).click();
     // 确认弹窗
     const dlg = page.locator('[role="dialog"], .confirm-dialog').filter({ hasText: '删除代理' }).first();
     await expect(dlg).toBeVisible();
     await dlg.getByRole('button', { name: '删除' }).click();
     // 香港节点消失
-    await expect(page.locator('.proxy-card-name', { hasText: '香港节点' })).toHaveCount(0);
+    await expect(page.locator('.proxy-name-text', { hasText: '香港节点' })).toHaveCount(0);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
