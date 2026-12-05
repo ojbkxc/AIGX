@@ -1777,9 +1777,9 @@ impl ChannelStore {
                 ));
                 let probe_model = ch
                     .effective_models()
-                    .into_iter()
+                    .iter()
                     .find(|m| !m.trim().is_empty())
-                    .and_then(|m| ch.resolve_channel_mapping(&m).or(Some(m.clone())))
+                    .and_then(|m| ch.resolve_channel_mapping(m).or(Some(m.clone())))
                     .unwrap_or_else(|| "claude-3-5-sonnet-20241022".to_string());
                 let body = serde_json::json!({
                     "model": probe_model,
