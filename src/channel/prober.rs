@@ -91,14 +91,12 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                     ch.quirks.clone(),
                 )
             }
-            crate::channel::ChannelType::Gemini => {
-                crate::bridge::gemini::make_bridge_with_quirks(
-                    &ch.base_url,
-                    &key,
-                    http,
-                    ch.quirks.clone(),
-                )
-            }
+            crate::channel::ChannelType::Gemini => crate::bridge::gemini::make_bridge_with_quirks(
+                &ch.base_url,
+                &key,
+                http,
+                ch.quirks.clone(),
+            ),
             crate::channel::ChannelType::Zai => crate::bridge::zai::make_bridge_with_quirks(
                 &ch.base_url,
                 &key,

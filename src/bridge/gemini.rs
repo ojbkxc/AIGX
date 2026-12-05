@@ -228,6 +228,7 @@ impl GeminiBridge {
     ///
     /// `_stream` 仅为兼容既有调用签名：Gemini 的流式由 URL 决定，body 里
     /// **不能**出现 `stream` 字段（直连 Google 会报 `Unknown name "stream"`）。
+    #[cfg(test)]
     fn build_body(&self, req: &ChatFormat, _stream: bool) -> Value {
         self.build_body_for_model(req, &req.model)
     }
@@ -280,12 +281,11 @@ impl GeminiBridge {
                         .and_then(|last| {
                             let is_user_fn_resp =
                                 last.get("role").and_then(Value::as_str) == Some("user")
-                                    && last
-                                        .get("parts")
-                                        .and_then(Value::as_array)
-                                        .is_some_and(|arr| {
+                                    && last.get("parts").and_then(Value::as_array).is_some_and(
+                                        |arr| {
                                             arr.iter().any(|p| p.get("functionResponse").is_some())
-                                        });
+                                        },
+                                    );
                             if !is_user_fn_resp {
                                 return None;
                             }
@@ -1345,26 +1345,6 @@ pub fn make_bridge_with_quirks(
     quirks: crate::channel::ChannelQuirks,
 ) -> Arc<dyn Bridge> {
     Arc::new(GeminiBridge::with_client(base_url, api_key, client.clone()).with_quirks(quirks))
-}
-
-/// 构造 Vertex 渠道的 Bridge（服务账号 JSON → OAuth）。
-///
-/// 解析失败返回 `Err(message)`，由调用方转成渠道配置错误（不进入候选）。
-pub fn make_vertex_bridge(
-    base_url: &str,
-    project: &str,
-    location: &str,
-    credentials_json: &str,
-    client: &reqwest::Client,
-) -> Result<Arc<dyn Bridge>, String> {
-    let credentials = vertex_auth::parse_service_account(credentials_json)?;
-    Ok(Arc::new(GeminiBridge::with_vertex(
-        base_url,
-        project,
-        location,
-        credentials,
-        client.clone(),
-    )))
 }
 
 /// 构造带渠道特判的 Vertex Bridge。

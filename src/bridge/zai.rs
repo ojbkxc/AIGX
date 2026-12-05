@@ -725,11 +725,6 @@ fn parse_stream_event(
     None
 }
 
-/// 构造一个智谱 AI Bridge 的 `Arc` 实例（供 ChannelStore/Hub 调度使用）。
-pub fn make_bridge(base_url: &str, api_key: &str, client: &reqwest::Client) -> Arc<dyn Bridge> {
-    Arc::new(ZaiBridge::with_client(base_url, api_key, client.clone()))
-}
-
 /// 带渠道级特判的构造（Z.ai Coding 预置卡用）。
 pub fn make_bridge_with_quirks(
     base_url: &str,

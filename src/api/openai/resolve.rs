@@ -1068,12 +1068,14 @@ pub(crate) fn build_channel_bridge_at(
                 ch.quirks.clone(),
             ))
         }
-        crate::channel::ChannelType::Gemini => Some(crate::bridge::gemini::make_bridge_with_quirks(
-            base_url,
-            &key,
-            client,
-            ch.quirks.clone(),
-        )),
+        crate::channel::ChannelType::Gemini => {
+            Some(crate::bridge::gemini::make_bridge_with_quirks(
+                base_url,
+                &key,
+                client,
+                ch.quirks.clone(),
+            ))
+        }
         crate::channel::ChannelType::Zai => Some(crate::bridge::zai::make_bridge_with_quirks(
             base_url,
             &key,
@@ -1082,15 +1084,17 @@ pub(crate) fn build_channel_bridge_at(
         )),
         // Vertex：服务账号 JSON 存在 api_key；项目/区域在 quirks。
         // 解析失败返回 None（渠道不进入候选，管理面保存时已做同样校验）。
-        crate::channel::ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge_with_quirks(
-            base_url,
-            &ch.quirks.vertex_project,
-            &ch.quirks.vertex_location,
-            &key,
-            client,
-            ch.quirks.clone(),
-        )
-        .ok(),
+        crate::channel::ChannelType::Vertex => {
+            crate::bridge::gemini::make_vertex_bridge_with_quirks(
+                base_url,
+                &ch.quirks.vertex_project,
+                &ch.quirks.vertex_location,
+                &key,
+                client,
+                ch.quirks.clone(),
+            )
+            .ok()
+        }
         _ => None,
     }
 }

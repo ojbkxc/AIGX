@@ -38,10 +38,6 @@ pub struct AntigravityBridge {
 }
 
 impl AntigravityBridge {
-    pub fn new(base: impl Into<String>, token: impl Into<String>, client: reqwest::Client) -> Self {
-        Self::with_headers(base, token, Vec::new(), client)
-    }
-
     pub fn with_headers(
         base: impl Into<String>,
         token: impl Into<String>,
@@ -70,7 +66,11 @@ impl AntigravityBridge {
             .filter(|v| !v.is_empty())
     }
 
-    async fn send(&self, body: &Value, ctx: &BridgeContext) -> Result<reqwest::Response, BridgeError> {
+    async fn send(
+        &self,
+        body: &Value,
+        ctx: &BridgeContext,
+    ) -> Result<reqwest::Response, BridgeError> {
         let mut req = self
             .client
             .post(self.chat_url())
@@ -617,8 +617,8 @@ pub fn build_envelope(req: &ChatFormat) -> Value {
                             .and_then(|id| tool_name_by_id.get(id).copied())
                     })
                     .unwrap_or("");
-                let response: Value = serde_json::from_str(text)
-                    .unwrap_or_else(|_| json!({ "result": text }));
+                let response: Value =
+                    serde_json::from_str(text).unwrap_or_else(|_| json!({ "result": text }));
                 let mut fn_resp = json!({ "name": name, "response": response });
                 if let Some(call_id) = message.tool_call_id.as_deref().filter(|s| !s.is_empty()) {
                     fn_resp["id"] = json!(call_id);
