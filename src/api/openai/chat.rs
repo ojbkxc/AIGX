@@ -2,7 +2,10 @@ use super::*;
 // attempt_provider（attempt 明细的 provider 回退）与 provider_of_channel_id
 // （请求日志 provider 列的反查）都定义在 resolve，chat 的 failover 16 处调用
 // 点里有 8 处在这——不带这条 mod 级 use 就是 E0425。
-use super::resolve::{attempt_provider, provider_of_channel_id, verify_api_key_for_call};
+use super::resolve::{
+    attempt_provider, provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
+    verify_api_key_for_call,
+};
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
 use crate::channel::ChannelStore;
@@ -518,6 +521,12 @@ pub(crate) async fn handle_chat_completions(
         // 连接稳定性：failover 预算（候选数 + 总时间上限），与 anthropic 面同口径
         let mut failover_budget = crate::api::failover::FailoverBudget::new();
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
+        // 失败终态归因：可重试失败分支不写 used_channel_id，需单独记「最后一次
+        // 实际尝试」的渠道与 bridge 自报 provider；失败尝试明细在 route_replay
+        // 关闭时也做有界采集（生产默认关闭，否则失败行 attempt_details 恒 null）。
+        let mut last_attempt_channel_id: Option<String> = None;
+        let mut last_attempt_provider: Option<String> = None;
+        let mut failure_attempts: Vec<crate::log::AttemptDetail> = Vec::new();
         // auto-continue：留住成功轮的桥与（映射后）请求，续写轮复用同一渠道
         let mut cont_bridge: Option<Arc<dyn Bridge>> = None;
         let mut cont_req: Option<Arc<ChatFormat>> = None;
@@ -640,6 +649,11 @@ pub(crate) async fn handle_chat_completions(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 记录「最后一次实际尝试」：可重试失败/终态失败时，顶层日志用它
+            // 保留真实承载者（渠道型 = 渠道/provider，Hub 兜底 = hub:cloudflare）。
+            last_attempt_channel_id = cid.clone();
+            last_attempt_provider =
+                Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
             // R4：本轮请求体 Arc 共享给守卫（499 兜底估算只读），
             // 不再为守卫整包深拷贝
             attempt_guard.chat_req = Arc::clone(&attempt_req);
@@ -845,26 +859,27 @@ pub(crate) async fn handle_chat_completions(
                             session_id.as_deref(),
                         );
                     }
-                    // #32 路由回放：失败轮明细（含不可重试的终态轮）
+                    // #32 路由回放：失败轮明细（含不可重试的终态轮）。
+                    // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
+                    let failure_detail = crate::log::AttemptDetail {
+                        response_at: None,
+                        index: attempt_index,
+                        channel_id: cid.clone().unwrap_or_default(),
+                        channel_name: ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+                        provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
+                        account: String::new(),
+                        model: upstream.clone(),
+                        sticky_hit,
+                        started_at: attempt_started_at,
+                        finished_at: Some(chrono::Utc::now().timestamp()),
+                        status: Some(e.http_status()),
+                        error: Some(e.to_string()),
+                        notice: None,
+                    };
                     if let Some(capture) = route_capture.as_mut() {
-                        capture.push_attempt(crate::log::AttemptDetail {
-                            response_at: None,
-                            index: attempt_index,
-                            channel_id: cid.clone().unwrap_or_default(),
-                            channel_name: ch_ref
-                                .as_ref()
-                                .map(|c| c.name.clone())
-                                .unwrap_or_default(),
-                            provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
-                            account: String::new(),
-                            model: upstream.clone(),
-                            sticky_hit,
-                            started_at: attempt_started_at,
-                            finished_at: Some(chrono::Utc::now().timestamp()),
-                            status: Some(e.http_status()),
-                            error: Some(e.to_string()),
-                            notice: None,
-                        });
+                        capture.push_attempt(failure_detail);
+                    } else {
+                        crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
                     }
                     if !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -926,14 +941,24 @@ pub(crate) async fn handle_chat_completions(
                 log.special_route = special_route.clone();
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
+                // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
+                // 实际尝试的渠道，避免 404/405/5xx 行丢失 channel/selected 归因。
+                used_channel_id = resolve_failure_channel_id(
+                    used_channel_id.as_deref(),
+                    last_attempt_channel_id.as_deref(),
+                );
                 log.channel_id = used_channel_id.clone();
                 log.channel_name = used_channel_id
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone());
-                log.provider = used_channel_id
-                    .as_deref()
-                    .and_then(|cid| provider_of_channel_id(&state, cid));
+                // provider：渠道反查优先；无渠道（Hub 兜底）回落 hub:cloudflare。
+                log.provider = resolve_log_provider(
+                    used_channel_id
+                        .as_deref()
+                        .and_then(|cid| provider_of_channel_id(&state, cid)),
+                    last_attempt_provider.as_deref(),
+                );
                 log.model = used_upstream.clone().unwrap_or_else(|| model.clone());
                 log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                     None
@@ -963,6 +988,12 @@ pub(crate) async fn handle_chat_completions(
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                 }
+                // route_replay 关闭时：用失败路径的兜底采集补齐 attempt_details，
+                // 让「试了谁、为何失败」在生产默认配置下也可查。
+                if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
+                    log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                log.attempts = attempt_counter.max(1);
                 // log_body：失败路径快照——上游原始错误信息进 response_body
                 if debug_request_body.is_some() {
                     log.debug = crate::log::LogDebugSnapshot::new(
@@ -1261,6 +1292,8 @@ pub(crate) async fn handle_chat_completions(
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone()),
+                // Hub 兜底成功（无渠道 id）时也要自报 provider，不再留空。
+                provider: last_attempt_provider.clone(),
                 client: client.clone(),
                 candidate_channels: candidate_channel_ids.clone(),
                 filtered_channels: filtered_channels.clone(),
@@ -1523,6 +1556,11 @@ pub(crate) async fn handle_chat_completions(
         // 连接稳定性：failover 预算（候选数 + 总时间上限），与 anthropic 面同口径
         let mut failover_budget = crate::api::failover::FailoverBudget::new();
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
+        // 失败终态归因（同流式分支）：保留最后一次实际尝试的渠道/provider，
+        // 并在 route_replay 关闭时也有界采集失败尝试明细。
+        let mut last_attempt_channel_id: Option<String> = None;
+        let mut last_attempt_provider: Option<String> = None;
+        let mut failure_attempts: Vec<crate::log::AttemptDetail> = Vec::new();
         // auto-continue：留住成功轮的桥与（映射后）请求，续写轮复用同一渠道
         let mut cont_bridge: Option<Arc<dyn Bridge>> = None;
         let mut cont_req: Option<Arc<ChatFormat>> = None;
@@ -1636,6 +1674,10 @@ pub(crate) async fn handle_chat_completions(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 记录「最后一次实际尝试」：失败终态用它保留真实承载者。
+            last_attempt_channel_id = cid.clone();
+            last_attempt_provider =
+                Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
             // R4：Arc 共享给守卫（同流式路径），避免每轮第二次整包深拷贝
             attempt_guard.chat_req = Arc::clone(&attempt_req);
             match bridge.chat_with_model(&attempt_req, &upstream, &ctx).await {
@@ -1827,26 +1869,27 @@ pub(crate) async fn handle_chat_completions(
                             session_id.as_deref(),
                         );
                     }
-                    // #32 路由回放：失败轮明细（含不可重试的终态轮）
+                    // #32 路由回放：失败轮明细（含不可重试的终态轮）。
+                    // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
+                    let failure_detail = crate::log::AttemptDetail {
+                        response_at: None,
+                        index: attempt_index,
+                        channel_id: cid.clone().unwrap_or_default(),
+                        channel_name: ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+                        provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
+                        account: String::new(),
+                        model: upstream.clone(),
+                        sticky_hit,
+                        started_at: attempt_started_at,
+                        finished_at: Some(chrono::Utc::now().timestamp()),
+                        status: Some(e.http_status()),
+                        error: Some(e.to_string()),
+                        notice: None,
+                    };
                     if let Some(capture) = route_capture.as_mut() {
-                        capture.push_attempt(crate::log::AttemptDetail {
-                            response_at: None,
-                            index: attempt_index,
-                            channel_id: cid.clone().unwrap_or_default(),
-                            channel_name: ch_ref
-                                .as_ref()
-                                .map(|c| c.name.clone())
-                                .unwrap_or_default(),
-                            provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
-                            account: String::new(),
-                            model: upstream.clone(),
-                            sticky_hit,
-                            started_at: attempt_started_at,
-                            finished_at: Some(chrono::Utc::now().timestamp()),
-                            status: Some(e.http_status()),
-                            error: Some(e.to_string()),
-                            notice: None,
-                        });
+                        capture.push_attempt(failure_detail);
+                    } else {
+                        crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
                     }
                     if !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -1910,14 +1953,24 @@ pub(crate) async fn handle_chat_completions(
                 log.special_route = special_route.clone();
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
+                // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
+                // 实际尝试的渠道，避免 404/405/5xx 行丢失 channel/selected 归因。
+                used_channel_id = resolve_failure_channel_id(
+                    used_channel_id.as_deref(),
+                    last_attempt_channel_id.as_deref(),
+                );
                 log.channel_id = used_channel_id.clone();
                 log.channel_name = used_channel_id
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone());
-                log.provider = used_channel_id
-                    .as_deref()
-                    .and_then(|cid| provider_of_channel_id(&state, cid));
+                // provider：渠道反查优先；无渠道（Hub 兜底）回落 hub:cloudflare。
+                log.provider = resolve_log_provider(
+                    used_channel_id
+                        .as_deref()
+                        .and_then(|cid| provider_of_channel_id(&state, cid)),
+                    last_attempt_provider.as_deref(),
+                );
                 log.model = used_upstream.clone().unwrap_or_else(|| model.clone());
                 log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                     None
@@ -1948,6 +2001,12 @@ pub(crate) async fn handle_chat_completions(
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                 }
+                // route_replay 关闭时：用失败路径的兜底采集补齐 attempt_details，
+                // 让「试了谁、为何失败」在生产默认配置下也可查。
+                if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
+                    log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                log.attempts = attempt_counter.max(1);
                 // log_body：失败路径快照——上游原始错误信息进 response_body
                 if debug_request_body.is_some() {
                     log.debug = crate::log::LogDebugSnapshot::new(
@@ -2069,9 +2128,12 @@ pub(crate) async fn handle_chat_completions(
                 .as_ref()
                 .and_then(|cid| state.channel_store.get(cid))
                 .map(|c| c.name.clone());
-            log.provider = used_channel_id
-                .as_deref()
-                .and_then(|cid| provider_of_channel_id(&state, cid));
+            log.provider = resolve_log_provider(
+                used_channel_id
+                    .as_deref()
+                    .and_then(|cid| provider_of_channel_id(&state, cid)),
+                last_attempt_provider.as_deref(),
+            );
             log.model = billing_model.to_string();
             log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                 None

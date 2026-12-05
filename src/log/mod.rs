@@ -680,6 +680,24 @@ impl AccountSkipGroup {
 /// 几十条明细；超出转 `attempt_details_truncated` 计数，不静默丢。
 pub const ROUTE_REPLAY_MAX_ATTEMPTS: usize = 64;
 
+/// 采集一条**失败尝试**明细到请求级缓冲（`route_replay` 关闭时的兜底路径）。
+///
+/// 为什么失败路径不再受 `route_replay` 开关约束：生产该开关默认关闭，导致
+/// 全失败请求的 `attempt_details` 恒为 null，404/405/5xx 行无法解释「到底试了
+/// 谁」。失败请求次数远少于成功，只对失败尝试做有界采集，存储放大可控。
+/// 错误摘要截断 300 字符（与 [`RouteCapture::push_attempt`] 同口径），
+/// 行数超 [`ROUTE_REPLAY_MAX_ATTEMPTS`] 时静默停止追加（失败排障只求可解释）。
+pub(crate) fn push_failure_attempt(buf: &mut Vec<AttemptDetail>, detail: AttemptDetail) {
+    if buf.len() >= ROUTE_REPLAY_MAX_ATTEMPTS {
+        return;
+    }
+    let mut detail = detail;
+    if let Some(err) = detail.error.take() {
+        detail.error = Some(err.chars().take(300).collect());
+    }
+    buf.push(detail);
+}
+
 /// 逐次上游尝试明细（#32 路由回放「执行时间线」数据源）。
 ///
 /// 字段与上游 `request_stats/record.rs AttemptDetail` 对齐后按 AIGX 现实

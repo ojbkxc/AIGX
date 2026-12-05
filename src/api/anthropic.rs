@@ -26,7 +26,9 @@ use super::common::extract_api_key_xapi_first as extract_api_key;
 use super::common::extract_client_ip;
 // attempt_provider 定义在 openai::resolve（AttemptDetail.provider 的兜底）；
 // provider_of_channel_id 是同模块的「按 channel_id 反查供应商」（请求日志 provider 列）。
-use super::openai::resolve::{attempt_provider, provider_of_channel_id};
+use super::openai::resolve::{
+    attempt_provider, provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
+};
 
 /// 鉴权结果：API Key 本体 + 可选的用量限额租约（须随请求生命周期持有）。
 type VerifiedKeyWithLease = (
@@ -828,6 +830,12 @@ pub async fn handle_messages(
             .filter_map(|(_, cid, _)| cid.clone())
             .collect();
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
+        // 失败终态归因：可重试失败分支不写 used_channel_id，需单独记「最后一次
+        // 实际尝试」的渠道与 bridge 自报 provider；失败尝试明细在 route_replay
+        // 关闭时也做有界采集（生产默认关闭，否则失败行 attempt_details 恒 null）。
+        let mut last_attempt_channel_id: Option<String> = None;
+        let mut last_attempt_provider: Option<String> = None;
+        let mut failure_attempts: Vec<crate::log::AttemptDetail> = Vec::new();
         // #32 路由回放：真实上游调用计数 + 亲和命中判定（同 resolve 口径）
 
         // #47：AttemptStart 级守卫（同 openai 面；首事件前断开实测漏记漏计费）
@@ -941,6 +949,10 @@ pub async fn handle_messages(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 记录「最后一次实际尝试」：失败终态用它保留真实承载者。
+            last_attempt_channel_id = cid.clone();
+            last_attempt_provider =
+                Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
             // R4：本轮请求体 Arc 共享给守卫（499 兜底估算只读）
             attempt_guard.chat_req = std::sync::Arc::clone(&attempt_req);
             let attempt_index = attempt_counter;
@@ -1142,26 +1154,26 @@ pub async fn handle_messages(
                             session_id.as_deref(),
                         );
                     }
-                    // #32 路由回放：失败轮明细
+                    // #32 路由回放：失败轮明细（route_replay 关闭时改入 failure_attempts）
+                    let failure_detail = crate::log::AttemptDetail {
+                        response_at: None,
+                        index: attempt_index,
+                        channel_id: cid.clone().unwrap_or_default(),
+                        channel_name: ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+                        provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
+                        account: String::new(),
+                        model: upstream.clone(),
+                        sticky_hit,
+                        started_at: attempt_started_at,
+                        finished_at: Some(chrono::Utc::now().timestamp()),
+                        status: Some(e.http_status()),
+                        error: Some(e.to_string()),
+                        notice: None,
+                    };
                     if let Some(capture) = route_capture.as_mut() {
-                        capture.push_attempt(crate::log::AttemptDetail {
-                            response_at: None,
-                            index: attempt_index,
-                            channel_id: cid.clone().unwrap_or_default(),
-                            channel_name: ch_ref
-                                .as_ref()
-                                .map(|c| c.name.clone())
-                                .unwrap_or_default(),
-                            provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
-                            account: String::new(),
-                            model: upstream.clone(),
-                            sticky_hit,
-                            started_at: attempt_started_at,
-                            finished_at: Some(chrono::Utc::now().timestamp()),
-                            status: Some(e.http_status()),
-                            error: Some(e.to_string()),
-                            notice: None,
-                        });
+                        capture.push_attempt(failure_detail);
+                    } else {
+                        crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -1218,14 +1230,24 @@ pub async fn handle_messages(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
+                // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
+                // 实际尝试的渠道，避免 404/405/5xx 行丢失 channel/selected 归因。
+                used_channel_id = resolve_failure_channel_id(
+                    used_channel_id.as_deref(),
+                    last_attempt_channel_id.as_deref(),
+                );
                 log.channel_id = used_channel_id.clone();
                 log.channel_name = used_channel_id
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone());
-                log.provider = used_channel_id
-                    .as_deref()
-                    .and_then(|cid| provider_of_channel_id(&state, cid));
+                // provider：渠道反查优先；无渠道（Hub 兜底）回落 hub:cloudflare。
+                log.provider = resolve_log_provider(
+                    used_channel_id
+                        .as_deref()
+                        .and_then(|cid| provider_of_channel_id(&state, cid)),
+                    last_attempt_provider.as_deref(),
+                );
                 log.model = used_upstream.clone().unwrap_or_else(|| model.clone());
                 log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                     None
@@ -1256,6 +1278,11 @@ pub async fn handle_messages(
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                 }
+                // route_replay 关闭时：用失败路径的兜底采集补齐 attempt_details。
+                if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
+                    log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                log.attempts = attempt_counter.max(1);
                 log.first_response_ms = ctx.first_response_ms.lock().ok().and_then(|g| *g);
                 crate::api::client_id::attach(&mut log, &client);
                 state.log_store.record_request(log);
@@ -1656,6 +1683,8 @@ pub async fn handle_messages(
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone()),
+                // Hub 兜底成功（无渠道 id）时也要自报 provider，不再留空。
+                provider: last_attempt_provider.clone(),
                 candidate_channels: candidate_channel_ids.clone(),
                 filtered_channels: filtered_channels.clone(),
                 route_config,
@@ -1857,6 +1886,12 @@ pub async fn handle_messages(
             .filter_map(|(_, cid, _)| cid.clone())
             .collect();
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
+        // 失败终态归因：可重试失败分支不写 used_channel_id，需单独记「最后一次
+        // 实际尝试」的渠道与 bridge 自报 provider；失败尝试明细在 route_replay
+        // 关闭时也做有界采集（生产默认关闭，否则失败行 attempt_details 恒 null）。
+        let mut last_attempt_channel_id: Option<String> = None;
+        let mut last_attempt_provider: Option<String> = None;
+        let mut failure_attempts: Vec<crate::log::AttemptDetail> = Vec::new();
         // #32 路由回放：真实上游调用计数 + 亲和命中判定（同 resolve 口径）
 
         // #47：AttemptStart 级守卫（同 openai 面；首事件前断开实测漏记漏计费）
@@ -1965,6 +2000,10 @@ pub async fn handle_messages(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 记录「最后一次实际尝试」：失败终态用它保留真实承载者。
+            last_attempt_channel_id = cid.clone();
+            last_attempt_provider =
+                Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
             // R4：本轮请求体 Arc 共享给守卫（499 兜底估算只读）
             attempt_guard.chat_req = std::sync::Arc::clone(&attempt_req);
             let attempt_index = attempt_counter;
@@ -2160,26 +2199,26 @@ pub async fn handle_messages(
                             session_id.as_deref(),
                         );
                     }
-                    // #32 路由回放：失败轮明细
+                    // #32 路由回放：失败轮明细（route_replay 关闭时改入 failure_attempts）
+                    let failure_detail = crate::log::AttemptDetail {
+                        response_at: None,
+                        index: attempt_index,
+                        channel_id: cid.clone().unwrap_or_default(),
+                        channel_name: ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+                        provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
+                        account: String::new(),
+                        model: upstream.clone(),
+                        sticky_hit,
+                        started_at: attempt_started_at,
+                        finished_at: Some(chrono::Utc::now().timestamp()),
+                        status: Some(e.http_status()),
+                        error: Some(e.to_string()),
+                        notice: None,
+                    };
                     if let Some(capture) = route_capture.as_mut() {
-                        capture.push_attempt(crate::log::AttemptDetail {
-                            response_at: None,
-                            index: attempt_index,
-                            channel_id: cid.clone().unwrap_or_default(),
-                            channel_name: ch_ref
-                                .as_ref()
-                                .map(|c| c.name.clone())
-                                .unwrap_or_default(),
-                            provider: attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()),
-                            account: String::new(),
-                            model: upstream.clone(),
-                            sticky_hit,
-                            started_at: attempt_started_at,
-                            finished_at: Some(chrono::Utc::now().timestamp()),
-                            status: Some(e.http_status()),
-                            error: Some(e.to_string()),
-                            notice: None,
-                        });
+                        capture.push_attempt(failure_detail);
+                    } else {
+                        crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -2243,14 +2282,24 @@ pub async fn handle_messages(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
+                // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
+                // 实际尝试的渠道，避免 404/405/5xx 行丢失 channel/selected 归因。
+                used_channel_id = resolve_failure_channel_id(
+                    used_channel_id.as_deref(),
+                    last_attempt_channel_id.as_deref(),
+                );
                 log.channel_id = used_channel_id.clone();
                 log.channel_name = used_channel_id
                     .as_ref()
                     .and_then(|cid| state.channel_store.get(cid))
                     .map(|c| c.name.clone());
-                log.provider = used_channel_id
-                    .as_deref()
-                    .and_then(|cid| provider_of_channel_id(&state, cid));
+                // provider：渠道反查优先；无渠道（Hub 兜底）回落 hub:cloudflare。
+                log.provider = resolve_log_provider(
+                    used_channel_id
+                        .as_deref()
+                        .and_then(|cid| provider_of_channel_id(&state, cid)),
+                    last_attempt_provider.as_deref(),
+                );
                 log.model = used_upstream.clone().unwrap_or_else(|| model.clone());
                 log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                     None
@@ -2266,6 +2315,26 @@ pub async fn handle_messages(
                 log.candidate_channels = candidate_channel_ids.clone();
                 log.filtered_channels = filtered_channels.clone();
                 log.selected_channel = used_channel_id.clone();
+                // Phase1-B 路由回放：并入 resolve 层过滤原因与策略快照。
+                // 此前非流式失败路径漏记这些字段，attempt_details 恒 null；
+                // route_replay 关闭时再用失败路径兜底采集补齐。
+                if let Some(capture) = route_capture.as_mut() {
+                    log.filtered_channels
+                        .extend(capture.filtered.iter().cloned());
+                    log.route_config = capture.config.clone();
+                    log.route_truncated = capture.filtered_truncated;
+                    log.attempt_details = std::mem::take(&mut capture.attempts);
+                    log.attempt_details_truncated = capture.attempts_truncated;
+                    log.account_skips = capture
+                        .account_buf
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                }
+                if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
+                    log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                log.attempts = attempt_counter.max(1);
                 // 失败路径也记对话快照：管理员能看到「用户问了什么导致失败」，
                 // 比只有一句 error_msg 有用得多。
                 {
@@ -2392,9 +2461,12 @@ pub async fn handle_messages(
                 .as_ref()
                 .and_then(|cid| state.channel_store.get(cid))
                 .map(|c| c.name.clone());
-            log.provider = used_channel_id
-                .as_deref()
-                .and_then(|cid| provider_of_channel_id(&state, cid));
+            log.provider = resolve_log_provider(
+                used_channel_id
+                    .as_deref()
+                    .and_then(|cid| provider_of_channel_id(&state, cid)),
+                last_attempt_provider.as_deref(),
+            );
             log.model = billing_model.to_string();
             log.origin_model = if used_upstream.as_deref() == Some(model.as_str()) {
                 None

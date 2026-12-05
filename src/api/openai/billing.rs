@@ -981,6 +981,10 @@ pub(crate) struct StreamBillingState {
     pub(crate) channel_id: Option<String>,
     /// 渠道名（admin 排查用）
     pub(crate) channel_name: Option<String>,
+    /// 最后一次实际尝试的 provider（无渠道的 Hub 兜底 = `hub:cloudflare`）。
+    /// 成功流式请求若走的是 Hub 兜底（channel_id=None），仍能自报 provider，
+    /// 请求日志不再留空。有渠道时与 `provider_of_channel_id` 同口径。
+    pub(crate) provider: Option<String>,
     /// 客户端识别结果（handlers 入口 identify 后传入）
     pub(crate) client: crate::api::client_id::ClientIdentity,
     /// P1-7：调度决策回放（流式路径补全）
@@ -1112,10 +1116,12 @@ impl StreamBillingState {
         log.key_id = Some(self.api_key.id.clone());
         log.channel_id = self.channel_id.clone();
         log.channel_name = self.channel_name.clone();
+        // provider：渠道反查优先；无渠道（Hub 兜底成功）用最后一次尝试自报身份。
         log.provider = self
             .channel_id
             .as_deref()
-            .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(&self.state, cid));
+            .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(&self.state, cid))
+            .or_else(|| self.provider.clone());
         log.model = self.model.clone();
         log.origin_model = self.origin_model.clone();
         log.channel_cost = self.compute_channel_cost(prompt_tokens, completion_tokens, cost);

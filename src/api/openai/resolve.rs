@@ -25,6 +25,12 @@ use std::sync::Arc;
 /// chat/anthropic 记录点已有的人类可读文案，两者键空间不重叠）
 pub const REASON_MODEL_RULES_DISABLED: &str = "model_rules_disabled";
 pub const REASON_KEY_PROVIDER_NOT_ALLOWED: &str = "key_provider_not_allowed";
+/// Hub 兜底（`hub:<provider>`）被 Key 的 provider 白名单明确排除。
+///
+/// 第一级渠道候选已按 `allowed_providers` 过滤，兜底若绕过它，就会把 Key
+/// 明确不要的供应商（如 cloudflare）悄悄打上去——这是白名单绕过，不是
+/// 「紧急放行」。此原因码让被压下的兜底在 route_replay 回放里可解释。
+pub const REASON_HUB_PROVIDER_NOT_ALLOWED: &str = "hub_provider_not_allowed";
 
 /// 一次转发的路由捕获（`route_replay` 开关开启时才有实例）。
 #[derive(Default)]
@@ -397,7 +403,49 @@ pub(crate) fn channel_matches_allowed_providers(
     }
 }
 
-/// 无亲和性版本（既有端点沿用：embeddings/images/audio 等无会话语义的请求）。
+/// Hub 兜底（无渠道的 `hub:<provider>`，目前仅 `cloudflare`）是否允许。
+///
+/// 两道门禁，与第一级渠道过滤同口径（见 [`resolve_bridges_needs`]）：
+/// - **Key provider 白名单**：`Some` 时必须显式包含 `cloudflare`；否则 Keys
+///   明确排除的供应商不得被兜底绕过（真 bug，不是紧急放行）。
+/// - **统一模型管理**：该 provider 对该模型未被禁用。
+///
+/// 纯判据（不碰状态），供选路与单测共用。
+pub(crate) fn hub_fallback_allowed(
+    allowed_providers: Option<&[String]>,
+    cloudflare_model_disabled: bool,
+) -> bool {
+    if cloudflare_model_disabled {
+        return false;
+    }
+    allowed_providers.is_none_or(|allowed| allowed.iter().any(|p| p == "cloudflare"))
+}
+
+/// 失败终态的渠道归因：优先本轮成功的渠道，否则退回**最后一次实际尝试**的渠道。
+///
+/// 「可重试失败」分支（502/超时/429/…）按设计不写 `used_channel_id`（它表示
+/// 「成功承载者」）；若全部候选可重试失败，顶层 channel 归因会整体落空，
+/// 而 `filtered_channels` 里明明有渠道 id。最后一次尝试才是真实承载者，
+/// 必须保留，否则 404/405/5xx 行会丢失 channel/provider/selected_channel。
+pub(crate) fn resolve_failure_channel_id(
+    used: Option<&str>,
+    last_attempted: Option<&str>,
+) -> Option<String> {
+    used.or(last_attempted).map(str::to_string)
+}
+
+/// 请求日志 `provider` 的最终取值：有渠道按渠道反查；无渠道（Hub 兜底）
+/// 回落最后一次尝试的 bridge 自报身份（如 `hub:cloudflare`）。
+///
+/// 口径单点仍是 [`provider_of_channel_id`] / [`attempt_provider`]，这里只做
+/// 「渠道优先、Hub 身份兜底」的择一，绝不出现空 provider。
+pub(crate) fn resolve_log_provider(
+    channel_provider: Option<String>,
+    last_attempt_provider: Option<&str>,
+) -> Option<String> {
+    channel_provider.or_else(|| last_attempt_provider.map(str::to_string))
+}
+
 ///
 /// #40 §1：本函数 = [`resolve_bridges_needs`] 传
 /// `RequestNeeds::default()`（无需求 = 不做能力过滤，与历史逐字节等价）。
@@ -644,7 +692,22 @@ pub(crate) fn resolve_bridges_needs(
     if result.is_empty()
         && (model_declared_by_channel(state, model) || state.model_mapper.is_active(model))
     {
-        if let Some(b) = state.hub.get_specialized("cloudflare") {
+        // 门禁：Key 的 provider 白名单与统一模型管理必须放行兜底供应商，否则
+        // **不追加** hub 候选（第一级已按同一白名单过滤，兜底不能再绕过去）。
+        // 被压下时：route_replay 开启则记一条可解释原因；无论开关如何，空结果
+        // 会让调用方按 `no_bridge`（503）明确拒绝，而不是悄悄打到一个 401 空 Hub。
+        let cloudflare_model_disabled = state.model_rules.is_disabled("cloudflare", model);
+        if !hub_fallback_allowed(allowed_providers, cloudflare_model_disabled) {
+            let reason = if cloudflare_model_disabled {
+                REASON_MODEL_RULES_DISABLED
+            } else {
+                REASON_HUB_PROVIDER_NOT_ALLOWED
+            };
+            if let Some(c) = capture.as_mut() {
+                c.push_filtered("hub:cloudflare", reason);
+            }
+            tracing::warn!("hub fallback suppressed for model {model}: {reason}");
+        } else if let Some(b) = state.hub.get_specialized("cloudflare") {
             // 兜底候选必须带上可自述的身份（`hub:cloudflare`）：
             // 不包装时它是 `(bridge, None, None)`，上层日志打出
             // `channel None failed: …`、请求日志 provider 列为空——
@@ -1402,5 +1465,67 @@ mod tests {
             "kiro",
             &["plugin".to_string()]
         ));
+    }
+
+    /// Hub 兜底门禁：Key 明确排除 cloudflare 时**不得**兜底；显式包含才放行；
+    /// 统一模型禁用同样拦下。这三格是「不得把 key 排除的供应商悄悄打上去」的钉子。
+    #[test]
+    fn hub_fallback_respects_key_provider_filter_and_model_rules() {
+        let none: Option<&[String]> = None;
+        assert!(
+            super::hub_fallback_allowed(none, false),
+            "Key 不限 provider（None）→ 允许兜底"
+        );
+        let allows_cf = vec!["cloudflare".to_string(), "anthropic".to_string()];
+        assert!(
+            super::hub_fallback_allowed(Some(&allows_cf), false),
+            "白名单显式含 cloudflare → 允许兜底"
+        );
+        let excludes_cf = vec!["anthropic".to_string()];
+        assert!(
+            !super::hub_fallback_allowed(Some(&excludes_cf), false),
+            "Key 明确排除 cloudflare → 必须拒绝兜底（白名单绕过是真 bug）"
+        );
+        assert!(
+            !super::hub_fallback_allowed(Some(&allows_cf), true),
+            "统一模型管理禁用该 provider 模型 → 拒绝兜底"
+        );
+    }
+
+    /// 失败终态归因：可重试失败不写 used_channel_id，必须退回最后一次实际尝试
+    /// 的渠道（这是 404/405/5xx 行丢归因的根因）。
+    #[test]
+    fn failure_attribution_keeps_last_attempted_channel() {
+        assert_eq!(
+            super::resolve_failure_channel_id(Some("ok"), Some("last")).as_deref(),
+            Some("ok"),
+            "成功渠道优先"
+        );
+        assert_eq!(
+            super::resolve_failure_channel_id(None, Some("last-502")).as_deref(),
+            Some("last-502"),
+            "可重试失败终态必须保留最后尝试渠道"
+        );
+        assert_eq!(
+            super::resolve_failure_channel_id(None, None),
+            None,
+            "确实没有渠道（Hub 兜底）时如实留空 id"
+        );
+    }
+
+    /// 日志 provider：渠道反查优先；无渠道（Hub 兜底）回落 bridge 自报身份。
+    #[test]
+    fn log_provider_falls_back_to_hub_identity() {
+        assert_eq!(
+            super::resolve_log_provider(Some("gemini".into()), Some("hub:cloudflare")).as_deref(),
+            Some("gemini"),
+            "有渠道时按渠道口径，不写 hub 身份"
+        );
+        assert_eq!(
+            super::resolve_log_provider(None, Some("hub:cloudflare")).as_deref(),
+            Some("hub:cloudflare"),
+            "无渠道 Hub 兜底必须自报身份，不能再出现空 provider"
+        );
+        assert_eq!(super::resolve_log_provider(None, None), None);
     }
 }
