@@ -1,4 +1,4 @@
-use super::redact_url_credentials;
+use super::io::redact_url_credentials;
 use super::SecurityPolicyConfig;
 
 /// v3.5.1：换账号上限口径 = 默认 32 / 上界 100，且进程快照按上界钳制
@@ -13,9 +13,9 @@ fn retry_switch_count_defaults_and_clamps_to_v351_bounds() {
     assert_eq!(cfg.usage.retry_switch_count, 32);
 
     super::set_retry_switch_count(101);
-    assert_eq!(super::retry_switch_count(), 100, "超上界钳到 100");
+    assert_eq!(super::runtime::retry_switch_count(), 100, "超上界钳到 100");
     super::set_retry_switch_count(7);
-    assert_eq!(super::retry_switch_count(), 7, "界内保留原值");
+    assert_eq!(super::runtime::retry_switch_count(), 7, "界内保留原值");
     super::set_retry_switch_count(super::DEFAULT_RETRY_SWITCH_COUNT);
 }
 
@@ -87,7 +87,7 @@ fn cline_overrides_merge_case_insensitively_and_can_drop_headers() {
         // 覆盖表里没有的键 = 新增自定义头
         ("x-custom".to_string(), "1".to_string()),
     ];
-    let merged = super::merge_cline_header_overrides(base, &overrides);
+    let merged = super::runtime::merge_cline_header_overrides(base, &overrides);
     let ua: Vec<&(String, String)> = merged
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
@@ -111,7 +111,7 @@ fn cline_overrides_cannot_replace_fixed_headers() {
         ("Authorization".to_string(), "Bearer stolen".to_string()),
         ("content-type".to_string(), "text/plain".to_string()),
     ];
-    let merged = super::merge_cline_header_overrides(base, &overrides);
+    let merged = super::runtime::merge_cline_header_overrides(base, &overrides);
     assert_eq!(merged.len(), 1, "固定头不会被覆盖表写入");
     assert_eq!(merged[0].0, "x-title");
 }
