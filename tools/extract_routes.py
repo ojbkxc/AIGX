@@ -17,17 +17,17 @@ axum 0.7 没有运行时枚举全部路由的 API，静态提取是唯一能拿�
 
 任一越界 → 打印差异并 exit 1（CI 闸门）。这补上了单测
 `covers_all_real_admin_routes` 管不到的那一段：单测只保证「文档 ↔ 清单」
-相等，管不到「清单 ↔ main.rs 真实路由」——两边一起漏登时断言仍绿。
+相等，管不到「清单 ↔ src/app/router.rs 真实路由」——两边一起漏登时断言仍绿。
 同理，工具 covers 的「必须命中真实路由」原先只有单测
 `tool_covers_point_at_real_routes` 在盯，跳过 cargo test 就没人管（批1 的
 `/api/keys` 幽灵就是这么活下来的）；本脚本把它升级为 CI 硬闸门。
 
 提取范围：
-  - src/main.rs      （含 admin_routes / epay / stripe / openai / anthropic 等 merge 进来的 router）
-  - src/agent/api.rs （agent 域独立 router，main.rs 里 .merge(crate::agent::api::router())）
+  - src/app/router.rs （含 admin_routes / epay / stripe / openai / anthropic 等 merge 进来的 router）
+  - src/agent/api.rs （agent 域独立 router，src/app/router.rs 里 .merge(crate::agent::api::router())）
   - ROUTE_FILES 里其余「子模块 router」（plugin_* / tools / maintenance / checkin_* /
     admin/agents.rs 本机 Agent 接入 / admin/aliases.rs A2A 兼容别名）；这些模块的
-    `pub fn router()` 都由 main.rs `.merge(...)` 接入 —— 静态提取不逐文件扫就看不见。
+    `pub fn router()` 都由 src/app/router.rs `.merge(...)` 接入 —— 静态提取不逐文件扫就看不见。
   - src/agent/registry/*.rs （工具声明；仅 `mod.rs` / `tests.rs` 除外。见 extract_covers）
 
 用法：
@@ -47,10 +47,10 @@ from pathlib import Path
 HTTP_METHODS = ("get", "post", "put", "delete", "patch", "head", "options")
 
 ROUTE_FILES = [
-    "src/main.rs",
+    "src/app/router.rs",
     "src/agent/api.rs",
     # ── 子模块 router（A2A 对齐波 v1.0.63 起）───────────────────────
-    # 这些模块的 `pub fn router()` 由 main.rs `.merge(...)` 接进主 Router。
+    # 这些模块的 `pub fn router()` 由 src/app/router.rs `.merge(...)` 接进主 Router。
     # 静态提取必须逐文件扫，否则「真实路由」侧会漏掉它们 —— 那会让这些
     # 路由**既不进闸门也不进文档核对**，等于静默失去保护。
     "src/api/admin/plugin_provider_settings.rs",
@@ -61,7 +61,7 @@ ROUTE_FILES = [
     "src/api/admin/plugin_tasks.rs",
     "src/api/admin/plugin_helpers.rs",
     # plugins.rs 的 `router()` 只装**新增**的 startup/settings/reload 三条；
-    # 老的平铺 `/api/plugins*` 仍在 main.rs（两边路由不重叠）
+    # 老的平铺 `/api/plugins*` 仍在 src/app/router.rs（两边路由不重叠）
     "src/api/admin/plugins.rs",
     # ── 工具服务 / 维护（T7 交付）─────────────────────────────────
     # 之前漏登记：这些 router() 的 25 条 /api 路由既不进「真实」侧也不进
@@ -103,7 +103,7 @@ ROUTE_FILES = [
 #   但都是空 `Router::new()`（T0 占位入口，真实管理面在 api/admin/tools.rs 与
 #   api/admin/maintenance.rs），登记只会让白名单躺两个永空文件。
 # - `src/api/admin/account_sessions.rs` 目前**没有** `pub fn router()`（handler 是
-#   裸函数，11 条路由在 main.rs 平铺注册），故无需登记。**若将来把路由挪进
+#   裸函数，11 条路由在 src/app/router.rs 平铺注册），故无需登记。**若将来把路由挪进
 #   account_sessions::router()，必须同步加进本白名单**，否则那 11 条账号路由
 #   会立刻失明；check_router_coverage() 会自动挡住这种遗漏。
 
@@ -263,7 +263,7 @@ def extract_repo(root: Path) -> dict[str, set[str]]:
 #
 # 两类假阳性需排除：
 #   ① 空 router（函数体只有 `Router::new()`，无 `.route(`）——T0 占位入口
-#   ② 主文件（main.rs 无 router()，按 `.route()` 直接扫）
+#   ② 主文件（src/app/router.rs 无 router()，按 `.route()` 直接扫）
 _ROUTER_DEF_RE = re.compile(r"pub\s+fn\s+router\s*\(\s*\)\s*->\s*[^{]+\{")
 _ROUTE_CALL_RE = re.compile(r"\.route\s*\(")
 
@@ -593,7 +593,7 @@ def main() -> int:
             print(f"    {rel}", file=sys.stderr)
         print(
             "  修法：把上述文件加进 tools/extract_routes.py 的 ROUTE_FILES。\n"
-            "        空 router（只有 Router::new()）与 main.rs 不会被计入。",
+            "        空 router（只有 Router::new()）与 src/app/router.rs 不会被计入。",
             file=sys.stderr,
         )
 

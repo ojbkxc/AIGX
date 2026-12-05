@@ -11,6 +11,8 @@ use crate::channel::ChannelStore;
 use crate::config;
 use crate::config::ConfigManager;
 use crate::cron;
+#[cfg(feature = "sea-orm")]
+use crate::db;
 use crate::health::{HealthTracker, LivezState};
 use crate::hub::Hub;
 use crate::ip::IpFilterStore;
