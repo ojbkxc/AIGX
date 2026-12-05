@@ -7814,5 +7814,8 @@
   "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。": "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。",
   "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写": "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写",
   "Vertex": "Vertex",
-  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）"
+  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）",
+  "保存失败，请稍后重试": "保存失败，请稍后重试",
+  "清空失败，请稍后重试": "清空失败，请稍后重试",
+  "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta": "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta"
 }

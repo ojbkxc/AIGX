@@ -44,8 +44,8 @@ pub fn build(
         "orcaterm" => Some(Arc::new(orcaterm::OrcaTermBridge::new(
             base, credential, client,
         ))),
-        "antigravity" => Some(Arc::new(antigravity::AntigravityBridge::new(
-            base, credential, client,
+        "antigravity" => Some(Arc::new(antigravity::AntigravityBridge::with_headers(
+            base, credential, headers, client,
         ))),
         // 拆家的地区变体复用同一套私有协议 Bridge（协议相同，只是站点不同）
         "accio" | "accio-cn" => Some(Arc::new(accio::AccioBridge::new(base, credential, client))),

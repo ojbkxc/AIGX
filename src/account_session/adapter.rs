@@ -228,6 +228,17 @@ pub fn build_bridge_with_client(
                             headers.push(("x-aigx-trae-variant".to_string(), "solo".to_string()));
                         }
                     }
+                    if spec.kind == "antigravity" {
+                        let project = session.credential.field_plain("projectId");
+                        let project = project.trim();
+                        if !project.is_empty()
+                            && !headers
+                                .iter()
+                                .any(|(name, _)| name.eq_ignore_ascii_case("x-goog-user-project"))
+                        {
+                            headers.push(("x-goog-user-project".to_string(), project.to_string()));
+                        }
+                    }
                     if let Some(bridge) = crate::bridge::session::build(
                         spec.kind,
                         &base,

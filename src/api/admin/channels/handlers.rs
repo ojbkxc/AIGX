@@ -1,0 +1,1087 @@
+//! 渠道管理：PATCH / 连通性测试 / 余额查询 / 模型发现 / 健康 / 熔断重置。
+//!
+//! 自 `legacy.rs` move-only 迁入（函数体逐字不变，仅调整可见性与 use 路径）。
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+
+use crate::channel::{Channel, ChannelType};
+
+use super::super::common::{error_response, verify_admin};
+use super::super::dashboard::{resolve_window, DashboardQuery};
+use super::mask_channel;
+use crate::api::openai::AppState;
+
+/// 拉取渠道模型请求
+#[derive(Debug, Deserialize)]
+pub struct FetchModelsRequest {
+    #[serde(default)]
+    pub channel_type: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub channel_id: String,
+    /// 拉取成功后顺带清理失效映射（缺省 true；与账号池目录同步同口径，
+    /// 前端 ModelManage「获取模型」按钮消费 removed_mappings）。
+    #[serde(default = "default_cleanup")]
+    pub cleanup: bool,
+}
+
+fn default_cleanup() -> bool {
+    true
+}
+
+// ============================================================
+// 通用渠道管理（功能 2 - 核心数据层）
+// ============================================================
+
+/// `balance_query_interval_secs` 的 PATCH **三态**语义：
+/// - `None`（键不存在）= 保持原值不动；
+/// - `Some(Value::Null)`（显式 `null`）= 关闭周期巡检；`0` 同样归一成关闭
+///   （消费侧 `channel::balance_refresh` 的到期判定里 `None` = 不参与巡检，`0` 若原样入库
+///   会被前端读成「每 0 秒查一次」）；
+/// - `Some(数值)` = 定频秒数，上限 30 天（照账号侧 `usage_query_interval_secs` 同款口径，
+///   防误填巨大值把「下次查询」推到永远）。
+///
+/// 入参用 `Option<&Value>` 而不是调用方先 `match`：三态必须**都在函数内**才谈得上都在函数内被测。
+/// 这里不能"简化"成 `body.get(..).and_then(|v| v.as_u64())`——裸 `Value` 上「键不存在」与
+/// 「显式 null」会塌成同一个 `None`，那样**关不掉**定频（账号侧同名三态走强类型
+/// `Option<u64>` body，JSON `null` 反序列化即 `None` = 缺省保持，所以那边天然不需要这个分支）。
+/// 形状照本文件 `api_key` 三态臂（已有先例，非新发明）。
+///
+/// 返回 `()` 而非 `Result`：非法类型（字符串/负数/对象）沿用 `api_key` 臂既有口径
+/// 「忽略、不改动」，不新增 400 语义——那是行为变化，不在 #32 面。
+fn apply_interval_patch(slot: &mut Option<u64>, patch: Option<&Value>) {
+    match patch {
+        None => {}
+        Some(Value::Null) => *slot = None,
+        Some(v) => {
+            if let Some(secs) = v.as_u64() {
+                *slot = if secs == 0 {
+                    None
+                } else {
+                    Some(secs.min(30 * 86_400))
+                };
+            }
+        }
+    }
+}
+
+pub async fn handle_patch_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let config = verify_admin(&state, &headers).await?;
+    let mut ch = state
+        .channel_store
+        .get(&id)
+        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+
+    // 逐字段部分更新：仅在 JSON 中出现该 key 时更新
+    if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
+        ch.name = name.to_string();
+    }
+    if let Some(channel_type) = body.get("channel_type").and_then(|v| v.as_str()) {
+        ch.channel_type = ChannelType::from_str_lossy(channel_type);
+    }
+    // 插件渠道接管的 provider（plugin_provider 分支缺失时 PATCH 传它会静默忽略）：
+    // 出现即更新（空串 = 清空，渠道会被数据面跳过）
+    if let Some(pp) = body.get("plugin_provider").and_then(|v| v.as_str()) {
+        ch.plugin_provider = pp.to_string();
+    }
+    if let Some(base_url) = body.get("base_url").and_then(|v| v.as_str()) {
+        // SSRF 防护：PATCH 只改 URL 的路径同样要校验（与 PUT/新增同口径）
+        if !base_url.trim().is_empty() {
+            if let Err(rej) = crate::net_guard::validate_outbound_url(
+                base_url,
+                config.usage.allow_internal_upstream,
+            ) {
+                return Err(error_response(&rej.message(), StatusCode::BAD_REQUEST));
+            }
+        }
+        ch.base_url = base_url.to_string();
+    }
+    // api_key 三态：缺省/空串 → 保留现有（避免脱敏值覆盖真实密钥）；
+    // 显式 null → 清除密钥（无密钥渠道）；非空串 → 设置新密钥
+    match body.get("api_key") {
+        None => {}
+        Some(Value::Null) => ch.api_key = String::new(),
+        Some(v) => {
+            if let Some(api_key) = v.as_str() {
+                if !api_key.is_empty() {
+                    ch.api_key = api_key.to_string();
+                }
+            }
+        }
+    }
+    if let Some(priority) = body.get("priority").and_then(|v| v.as_i64()) {
+        ch.priority = priority;
+    }
+    if let Some(weight) = body.get("weight").and_then(|v| v.as_u64()) {
+        ch.weight = weight as u32;
+    }
+    if let Some(status) = body.get("status").and_then(|v| v.as_str()) {
+        ch.status = status.to_string();
+    }
+    if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
+        ch.models = models
+            .iter()
+            .filter_map(|m| m.as_str().map(|s| s.to_string()))
+            .collect();
+    }
+    if let Some(account_id) = body.get("account_id").and_then(|v| v.as_str()) {
+        ch.account_id = account_id.to_string();
+    }
+    // 兼容布尔 enabled 字段：true → "enabled"，false → "disabled"
+    if let Some(enabled) = body.get("enabled").and_then(|v| v.as_bool()) {
+        ch.status = if enabled {
+            "enabled".to_string()
+        } else {
+            "disabled".to_string()
+        };
+    }
+    // 上游特判：提交了才覆盖（`{}` = 清空）；反序列化失败按「不涉及」跳过
+    if let Some(quirks) = body.get("quirks") {
+        if let Ok(mut parsed) =
+            serde_json::from_value::<crate::channel::ChannelQuirks>(quirks.clone())
+        {
+            // 敏感头被脱敏成 `****` 后原样提交回来：保留原值
+            for (name, value) in parsed.headers.iter_mut() {
+                if value == "****" {
+                    if let Some(original) = ch.quirks.headers.get(name) {
+                        *value = original.clone();
+                    }
+                }
+            }
+            ch.quirks = parsed;
+        }
+    }
+    // 余额方案：只认合法值，未知值按空（= 回落 OpenAI 计费端点）
+    if let Some(scheme) = body.get("balance_scheme").and_then(|v| v.as_str()) {
+        let trimmed = scheme.trim();
+        ch.balance_scheme = if crate::channel::balance::SCHEMES.contains(&trimmed) {
+            trimmed.to_string()
+        } else {
+            String::new()
+        };
+    }
+    // #32 PR2：渠道型周期余额查询间隔。三态语义与「不能和式取值」的理由见 `apply_interval_patch`。
+    // `balance_last_query_at` / `balance_last_error` 是巡检写回的**运行态**，刻意**不接受 PATCH 写入**
+    // （写了等于造假：界面显示一次从未发生过的查询）。
+    apply_interval_patch(
+        &mut ch.balance_query_interval_secs,
+        body.get("balance_query_interval_secs"),
+    );
+
+    match state.channel_store.update(&id, ch) {
+        Ok(c) => Ok(Json(
+            serde_json::json!({ "success": true, "data": mask_channel(&c, None) }),
+        )),
+        Err(e) => Err(error_response(
+            &format!("Failed to patch channel: {e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )),
+    }
+}
+
+pub async fn handle_test_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let ch = state
+        .channel_store
+        .get(&id)
+        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    let result = if ch.channel_type == crate::channel::ChannelType::Account {
+        // 账号型渠道：逐号探活（走账号自己的出口 Client / 凭证）
+        crate::api::admin::account_sessions::probe_channel(&state, &ch).await
+    } else {
+        state.channel_store.test(&ch).await
+    };
+    // 持久化测试结果（无论成败都记录延迟与时间，前端表格展示用）
+    state.channel_store.save_test_result(&id, result.latency_ms);
+    if result.success {
+        state.channel_store.mark_healthy(&id);
+    } else if ch.channel_type != crate::channel::ChannelType::Account {
+        // 账号型渠道失败往往只是「当前无可用账号」（全部冷却/未添加），
+        // 不应据此停用整条渠道——账号级冷却由账号池自行恢复
+        // 排障原文（未脱敏）留调用方日志；mark_unhealthy 落库前已 sanitize。
+        tracing::warn!("channel test failed for {id}: {}", result.message);
+        state
+            .channel_store
+            .mark_unhealthy(&id, result.message.clone());
+    }
+    Ok(Json(serde_json::json!({ "success": true, "data": result })))
+}
+
+/// 查询渠道上游真实余额（GET /api/channels/:id/balance）。
+///
+/// 按渠道记录的 `balance_scheme` 分派（见 `channel::balance`）：空方案回落
+/// OpenAI 计费端点（历史行为）；预置供应商卡片写入方案后可查 DeepSeek /
+/// NewAPI / 智谱 / 商汤 / OpenCode 等。查询成功后写回渠道记录，前端表格即显示。
+pub async fn handle_get_channel_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let ch = state
+        .channel_store
+        .get(&id)
+        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    // 账号型渠道没有渠道级凭证，余额由账号池逐号查询
+    if ch.channel_type == crate::channel::ChannelType::Account {
+        return Err(error_response(
+            "账号型渠道的余额请到「账号池」逐号查询",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    match state
+        .channel_store
+        .query_balance(&ch, &state.http_client)
+        .await
+    {
+        Ok(reading) => {
+            // 写回历史字段：available → balance，unit 一并持久化（前端按单位渲染）
+            state.channel_store.save_balance_with_unit(
+                &id,
+                reading.available,
+                None,
+                Some(&reading.unit),
+            );
+            Ok(Json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "balance": reading.available,
+                    "credit": null,
+                    "unit": reading.unit,
+                    "wallets": reading.wallets,
+                    "scheme": ch.balance_scheme,
+                }
+            })))
+        }
+        Err(message) => Err(error_response(&message, StatusCode::BAD_GATEWAY)),
+    }
+}
+
+/// 「获取模型」的目标解析（**纯函数**，SPEC §6.4）。
+///
+/// body 显式值优先；空则回落存储渠道；两者都给不出 `channel_type` 时拒绝 ——
+/// 不让空串流进 [`ChannelType::from_str_lossy`] 的 `_ => Cloudflare` 兜底（那正是
+/// 线上「获取模型」400/68 字节事故的放大器）。`Err` 文案直接作为 400 的 message。
+///
+/// 抽成纯函数是为了能在单测里钉住根因回归（axum handler 不好测，见 SPEC §6.4）。
+fn resolve_fetch_target(
+    body_channel_type: &str,
+    body_base_url: &str,
+    stored: Option<&Channel>,
+) -> Result<(ChannelType, String), &'static str> {
+    let channel_type = if !body_channel_type.trim().is_empty() {
+        ChannelType::from_str_lossy(body_channel_type)
+    } else if let Some(channel) = stored {
+        channel.channel_type
+    } else {
+        return Err("channel_type is required");
+    };
+    let base_url = if !body_base_url.trim().is_empty() {
+        body_base_url.to_string()
+    } else {
+        stored
+            .map(|channel| channel.base_url.clone())
+            .unwrap_or_default()
+    };
+    Ok((channel_type, base_url))
+}
+
+/// 账号池型渠道的模型发现（「模型管理 → 获取模型」对 `channel_type = account`）。
+///
+/// 账号型渠道没有渠道级凭证（`base_url` / `api_key` 留空，凭证在账号上），
+/// 目录端点也按家特判（[`crate::account_session::catalog::spec_for`]）——
+/// 因此不能走 [`fetch_upstream_models`]。这里逐账号跑账号池那条链
+/// （回源 → 旧缓存 → 静态兜底；与「账号池 → 拉取模型」**同一条**），
+/// 把并集作为本次发现结果返回，由调用方写进渠道的「上游发现」快照。
+///
+/// **不写账号白名单**：与上游 Agent2API 对齐 —— A2A 的账号没有模型字段
+/// （账号设置里写明「模型清单与映射在『模型管理』中维护」），刷新只更新目录；
+/// AIGX 的账号白名单是本地扩展，写回只由「账号池 → 拉取模型」里显式勾选触发。
+///
+/// 修的是「模型管理 → 获取模型」对账号池渠道**恒 400** 的缺陷：修复前账号型
+/// 渠道落到 `fetch_upstream_models` 的 Account 分支，直接报
+/// "account channel has no channel-level credential"（生产实测 WorkBuddy /
+/// Z.ai Coding 两条账号池渠道都如此）。
+async fn fetch_account_channel_models(
+    state: &AppState,
+    ids: &[&str],
+) -> Result<(String, Vec<String>), (StatusCode, Json<Value>)> {
+    let sessions = &state.account_sessions;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut models: Vec<String> = Vec::new();
+    let mut enabled_accounts = 0usize;
+    let mut last_error: Option<String> = None;
+
+    for &cid in ids {
+        for account in sessions.for_channel(cid) {
+            if account.status != "enabled" {
+                continue;
+            }
+            enabled_accounts += 1;
+            match crate::account_session::catalog::sync_account_catalog(sessions, &account, true)
+                .await
+            {
+                Ok(snapshot) => {
+                    for entry in snapshot.models {
+                        if seen.insert(entry.id.clone()) {
+                            models.push(entry.id);
+                        }
+                    }
+                }
+                Err(err) => last_error = Some(err),
+            }
+        }
+    }
+
+    if enabled_accounts == 0 {
+        return Err(error_response(
+            "账号池型渠道暂无启用账号：请先到「账号池」为该供应商添加或启用账号",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if models.is_empty() {
+        return Err(error_response(
+            &format!(
+                "账号池目录拉取未取到模型：{}",
+                last_error.unwrap_or_else(|| "该供应商没有可用的目录端点".to_string())
+            ),
+            StatusCode::BAD_GATEWAY,
+        ));
+    }
+    // 并集按字典序返回：多账号/多渠道时结果稳定，避免每次刷新顺序抖动。
+    models.sort();
+    Ok((String::new(), models))
+}
+
+pub async fn handle_fetch_channel_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<FetchModelsRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let config = verify_admin(&state, &headers).await?;
+
+    // 支持逗号分隔的多渠道 ID（批量拉取）；逐个 trim 后再查/写，
+    // 否则 `"ch1, ch2"` 里带空格的 ID 会静默查不到。
+    let ids: Vec<&str> = body
+        .channel_id
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    // 存储渠道兜底源（批量拉取取首个 id）：body 里空着的字段从这里补齐。
+    let stored_channel = ids.first().and_then(|cid| state.channel_store.get(cid));
+
+    // 密钥：body 明文优先，空则从存储渠道解码。
+    let api_key = if !body.api_key.is_empty() {
+        body.api_key.clone()
+    } else {
+        stored_channel
+            .as_ref()
+            .map(|ch| ch.decode_api_key())
+            .unwrap_or_default()
+    };
+    // 类型 / 地址：body 显式值优先，空则从存储渠道兜底；两者都给不出类型则 400
+    // （`resolve_fetch_target` 的单测是本事故的根因回归护栏，见 SPEC §6.4）。
+    let (channel_type, base_url) =
+        resolve_fetch_target(&body.channel_type, &body.base_url, stored_channel.as_ref())
+            .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
+
+    // SSRF 防护（#17-① 收口）：本端点接受 body 任意 base_url 且会真实发起
+    // 上游请求——是六面里最后一个没盖住的入口（渠道 save 时校验过，但这里
+    // 的 body.base_url 可绕过渠道存储直连任意内网地址）。与新增/更新渠道
+    // 同口径：默认拒绝内网/环回/元数据，allow_internal_upstream 显式放行。
+    // **兜底后的地址同样要过守卫**（不能因从存储渠道兜底就绕过 SSRF 防护）。
+    if !base_url.trim().is_empty() {
+        if let Err(rej) =
+            crate::net_guard::validate_outbound_url(&base_url, config.usage.allow_internal_upstream)
+        {
+            return Err(error_response(&rej.message(), StatusCode::BAD_REQUEST));
+        }
+    }
+
+    let quirks = stored_channel
+        .as_ref()
+        .map(|ch| ch.quirks.clone())
+        .unwrap_or_default();
+    // 账号池型渠道：凭证与目录端点都在账号上，走账号池那条链（见下函数文档）。
+    let (url, models) = if matches!(channel_type, crate::channel::ChannelType::Account) {
+        fetch_account_channel_models(&state, &ids).await?
+    } else {
+        fetch_upstream_models(&state, channel_type, &base_url, &api_key, &quirks).await?
+    };
+
+    for cid in &ids {
+        if state.channel_store.get(cid).is_some() {
+            if let Err(e) = state
+                .channel_store
+                .save_discovered_models(cid, models.clone())
+            {
+                tracing::error!("Failed to persist discovered models for channel {cid}: {e}");
+            }
+        }
+    }
+
+    // ── 失效映射自动清理（与账号池目录同步同一条链，三重闸门）────────
+    // 1. 请求方显式允许（cleanup，缺省 true）；
+    // 2. 本轮**真实回源**拿到非空目录（fetch_upstream_models 失败在前面
+    //    已经 Err 返回，能走到这里就是回源成功）；
+    // 3. 存活集非空（冷启动态不清）。
+    // 前端 ModelManage 已消费 removed_mappings 字段，此前后端缺省 0。
+    let mut removed_mappings: Vec<(String, String)> = Vec::new();
+    let cleanup_ran = body.cleanup && !models.is_empty();
+    if cleanup_ran {
+        let fresh: std::collections::HashSet<String> = models.iter().cloned().collect();
+        let alive = crate::api::admin::account_sessions::stale_mapping_alive_set(&state, &fresh);
+        if !alive.is_empty() {
+            match state.model_mapper.prune_stale_mappings(&alive) {
+                Ok(removed) if !removed.is_empty() => {
+                    tracing::info!(
+                        "渠道模型拉取后自动清理失效映射：{} 条 → {:?}",
+                        removed.len(),
+                        removed
+                            .iter()
+                            .map(|(a, t)| format!("{a}→{t}"))
+                            .collect::<Vec<_>>()
+                    );
+                    removed_mappings = removed;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::error!("失效映射清理落盘失败：{e}");
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": {
+            "url": url,
+            "models": models,
+            "count": models.len(),
+            // 自动清理结果（前端「获取模型」弹窗展示；cleanup_ran=false 表示闸门未通过）
+            "removed_mappings": removed_mappings
+                .iter()
+                .map(|(alias, target)| serde_json::json!({ "alias": alias, "target": target }))
+                .collect::<Vec<_>>(),
+            "removed_mapping_count": removed_mappings.len(),
+            "cleanup_ran": cleanup_ran,
+        }
+    })))
+}
+
+/// 拉取上游模型列表（按渠道类型走对应协议）。
+///
+/// 抽自 `handle_fetch_channel_models` 供 `handle_available_models` 懒加载复用：
+/// 当渠道 `models` 与 `discovered_models` 均为空时，聊天页 /api/models/available
+/// 会调此函数主动发现上游模型，写回 `discovered_models` 缓存，避免"留空=全部"
+/// 渠道在聊天页一个模型都拉不到。
+///
+/// 返回 `(url, models)` 或 `Err(error_response)`。
+pub async fn fetch_upstream_models(
+    state: &AppState,
+    channel_type: ChannelType,
+    base_url: &str,
+    api_key: &str,
+    quirks: &crate::channel::ChannelQuirks,
+) -> Result<(String, Vec<String>), (StatusCode, Json<Value>)> {
+    // 复用 AppState 共享 http_client，避免每次新建 Client（连接池复用 + 减少开销）
+    let client = state.http_client.clone();
+    let (url, models) = match channel_type {
+        crate::channel::ChannelType::OpenaiCompatible => {
+            let raw_base = base_url.trim().trim_end_matches('/');
+            if raw_base.is_empty() {
+                return Err(error_response(
+                    "base_url is required",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            // 与数据面（bridge::openai）同规则归一化：裸 host 自动补 /v1，
+            // 否则 cf-ai-gw 这类 SPA 站点 /models 命中 fallback 返回 200 HTML，
+            // 永远走不到 404 回退，模型拉取误报"non-JSON response"。
+            let base = crate::bridge::openai::normalize_base_url(raw_base.to_string());
+            let mut url = quirks.append_suffix(&format!("{base}/models"));
+            let mut req = quirks.apply_headers(client.get(&url).bearer_auth(api_key));
+            // 部分上游（如 OpenRouter /api 前缀）要求额外 /v1，若 /models 404 再试
+            let resp = req.send().await;
+            let resp = match resp {
+                Ok(r) if r.status().as_u16() == 404 => {
+                    url = quirks.append_suffix(&format!("{raw_base}/v1/models"));
+                    req = quirks.apply_headers(client.get(&url).bearer_auth(api_key));
+                    req.send().await.map_err(|e| {
+                        error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                    })?
+                }
+                Ok(r) => r,
+                Err(e) => {
+                    return Err(error_response(
+                        &format!("Request failed: {e}"),
+                        StatusCode::BAD_GATEWAY,
+                    ));
+                }
+            };
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            let models: Vec<String> = json
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
+        crate::channel::ChannelType::Anthropic => {
+            let base = base_url.trim().trim_end_matches('/');
+            if base.is_empty() {
+                return Err(error_response(
+                    "base_url is required",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            let url = quirks.append_suffix(&format!("{base}/v1/models"));
+            let resp = quirks
+                .apply_headers(
+                    client
+                        .get(&url)
+                        .header("x-api-key", api_key)
+                        .header("anthropic-version", "2023-06-01"),
+                )
+                .send()
+                .await
+                .map_err(|e| {
+                    error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            let models: Vec<String> = json
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
+        crate::channel::ChannelType::Cloudflare => {
+            // Cloudflare 渠道：走 cf-ai-gw Worker（Binding 架构）
+            let worker_url = if !base_url.trim().is_empty() {
+                base_url.trim().trim_end_matches('/').to_string()
+            } else {
+                state
+                    .config_manager
+                    .get()
+                    .await
+                    .cf_binding_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
+            };
+            let url = format!("{worker_url}/v1/models");
+            let mut req = client.get(&url);
+            if !api_key.is_empty() {
+                req = req.bearer_auth(api_key);
+            }
+            let resp = req.send().await.map_err(|e| {
+                error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+            })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            let models: Vec<String> = json
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
+        crate::channel::ChannelType::Gemini => {
+            // Google Gemini 模型发现：GET {base_url}/models，用 x-goog-api-key 鉴权
+            // 响应格式：{models: [{name: "models/gemini-pro", ...}]}
+            let base = base_url.trim().trim_end_matches('/');
+            let base = if base.is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta"
+            } else {
+                base
+            };
+            let url = format!("{base}/models");
+            let resp = client
+                .get(&url)
+                .header("x-goog-api-key", api_key)
+                .send()
+                .await
+                .map_err(|e| {
+                    error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            // Gemini 响应：{models: [{name: "models/gemini-pro", ...}]}
+            // 提取 name 字段并去掉 "models/" 前缀
+            let models: Vec<String> = json
+                .get("models")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            m.get("name")
+                                .and_then(|i| i.as_str())
+                                .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
+        crate::channel::ChannelType::Vertex => {
+            // Vertex AI：服务账号 JSON → OAuth，再列 publisher models。
+            // 端点：GET {api_base}/publishers/google/models?pageSize=100
+            // 响应：{publisherModels: [{name: "publishers/google/models/gemini-2.5-flash", ...}]}
+            let creds =
+                crate::bridge::vertex_auth::parse_service_account(api_key).map_err(|e| {
+                    error_response(&format!("Vertex 渠道：{e}"), StatusCode::BAD_REQUEST)
+                })?;
+            let project = if quirks.vertex_project.trim().is_empty() {
+                creds.project_id.trim().to_string()
+            } else {
+                quirks.vertex_project.trim().to_string()
+            };
+            if project.is_empty() {
+                return Err(error_response(
+                    "Vertex 渠道需要 Project ID（表单或服务账号 JSON 的 project_id）",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            let token = crate::bridge::vertex_auth::access_token(&creds, &client)
+                .await
+                .map_err(|e| error_response(&e, StatusCode::BAD_GATEWAY))?;
+            let base =
+                crate::bridge::vertex_auth::api_base(base_url, &project, &quirks.vertex_location);
+            let url = format!("{base}/publishers/google/models?pageSize=100");
+            let resp = client
+                .get(&url)
+                .bearer_auth(&token)
+                .header("x-goog-user-project", &project)
+                .send()
+                .await
+                .map_err(|e| {
+                    error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid service account / project?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            let models: Vec<String> = json
+                .get("publisherModels")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            m.get("name").and_then(|n| n.as_str()).map(|s| {
+                                s.rsplit_once("/models/")
+                                    .map(|(_, model)| model.to_string())
+                                    .unwrap_or_else(|| s.to_string())
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
+        crate::channel::ChannelType::Zai => {
+            // 智谱 AI（Z.AI）模型发现：智谱 AI 无公开 models 列表端点，
+            // 返回常见 GLM 模型作为候选列表（管理员可手动调整）。
+            let base = base_url.trim().trim_end_matches('/');
+            let base = if base.is_empty() {
+                "https://api.z.ai/api/v2"
+            } else {
+                base
+            };
+            let url = format!("{base}/models");
+            // 智谱 AI 常见模型列表（无上游 API 可拉取，硬编码候选）
+            let models: Vec<String> = vec![
+                "glm-4-plus".to_string(),
+                "glm-4-flash".to_string(),
+                "glm-4-long".to_string(),
+                "glm-4-air".to_string(),
+                "glm-4-airx".to_string(),
+                "glm-5".to_string(),
+            ];
+            (url, models)
+        }
+        crate::channel::ChannelType::Account => {
+            // 账号型渠道无渠道级凭证：模型由渠道显式声明，逐号发现走账号测试端点
+            return Err(error_response(
+                "account channel has no channel-level credential; declare models instead",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        crate::channel::ChannelType::Plugin => {
+            // 插件渠道的模型发现经插件 RPC（models.list），渠道级直拉不适用：
+            // 模型需管理员显式声明
+            return Err(error_response(
+                "plugin channel has no channel-level model discovery; declare models instead",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    };
+    Ok((url, models))
+}
+
+pub async fn handle_channel_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DashboardQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let (from, to, from_ts) = resolve_window(q.days, q.start.as_deref(), q.end.as_deref());
+    let to_ts_end = crate::api::admin::dashboard::date_start_ts(&to) + 86_400 - 1;
+    let channels = state.channel_store.list();
+    let mut by_channel: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    if state.log_store.daily.agg_available() {
+        let rows = state.log_store.daily.load_range(&from, &to);
+        for c in crate::log::daily_agg::merge_channels(&rows) {
+            // channel_id=None 的流量归 __other__，无法 join 渠道表——跳过
+            //（与现口径一致：现算路径本就只统计 Some(channel_id)）。
+            if c.id == crate::log::daily_agg::OTHER {
+                continue;
+            }
+            by_channel.insert(c.id, (c.count, c.successful, c.latency_sum));
+        }
+    } else {
+        let logs = state.log_store.requests.list_all();
+        for l in &logs {
+            if l.created_at < from_ts || l.created_at > to_ts_end {
+                continue;
+            }
+            if let Some(cid) = &l.channel_id {
+                let entry = by_channel.entry(cid.clone()).or_insert((0, 0, 0));
+                entry.0 += 1;
+                if l.status_code < 400 {
+                    entry.1 += 1;
+                }
+                entry.2 += l.latency_ms;
+            }
+        }
+    }
+    // 批次6：补充断路器状态与健康追踪快照（巡检同款信号源）
+    let cb = state.channel_store.circuit_breaker();
+    let data: Vec<Value> = channels
+        .iter()
+        .map(|ch| {
+            let (total, success, total_latency) =
+                by_channel.get(&ch.id).copied().unwrap_or((0, 0, 0));
+            let success_rate = if total > 0 {
+                (success as f64 / total as f64) * 100.0
+            } else {
+                0.0
+            };
+            let avg_latency = total_latency.checked_div(total).unwrap_or(0);
+            let breaker = cb.get_state(&ch.id);
+            let health = state
+                .channel_store
+                .health_tracker()
+                .get_health(&ch.id)
+                .map(|h| {
+                    serde_json::json!({
+                        "error_rate": h.overall_error_rate,
+                        "avg_latency_ms": h.overall_avg_latency_ms,
+                        "auth_ok": h.auth_ok,
+                        "last_error": h.last_error,
+                    })
+                })
+                .unwrap_or(serde_json::Value::Null);
+            serde_json::json!({
+                "id": ch.id,
+                "name": ch.name,
+                "status": ch.status,
+                "last_error": ch.last_error,
+                "total_requests": total,
+                "success_rate": success_rate,
+                "avg_latency_ms": avg_latency,
+                "circuit_breaker": breaker,
+                "health": health,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "success": true, "data": data })))
+}
+
+/// POST /api/channels/:id/reset-circuit - 手动重置渠道断路器（管理面用）
+pub async fn handle_reset_channel_circuit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    if state.channel_store.get(&id).is_none() {
+        return Err(error_response("Channel not found", StatusCode::NOT_FOUND));
+    }
+    state.channel_store.circuit_breaker().reset(&id);
+    // 一并重置健康追踪状态，让渠道恢复后重新统计
+    state.channel_store.health_tracker().reset(&id);
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": { "message": "Circuit breaker reset" }
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 造一个最小可用的 `Channel`（只为 `resolve_fetch_target` 单测）。
+    fn test_channel(channel_type: ChannelType, base_url: &str) -> Channel {
+        Channel {
+            id: "ch-test".to_string(),
+            name: "测试渠道".to_string(),
+            channel_type,
+            base_url: base_url.to_string(),
+            backup_base_urls: Vec::new(),
+            api_key: String::new(),
+            priority: 0,
+            weight: 1,
+            status: "enabled".to_string(),
+            models: Vec::new(),
+            model_mapping: HashMap::new(),
+            cost_pricing: HashMap::new(),
+            account_id: String::new(),
+            plugin_provider: String::new(),
+            response_time: None,
+            test_time: None,
+            balance: None,
+            credit: None,
+            quirks: Default::default(),
+            balance_scheme: String::new(),
+            balance_unit: String::new(),
+            balance_query_interval_secs: None,
+            balance_last_query_at: None,
+            balance_last_error: None,
+            last_error: None,
+            last_used_at: None,
+            discovered_models: Vec::new(),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    /// SPEC §6.4 护栏①：body 的 type/base_url 都空 + stored 存在 → 取存储值。
+    /// **这条就是「获取模型」400 事故的根因回归护栏。**
+    #[test]
+    fn resolve_fetch_target_falls_back_to_stored_channel() {
+        let stored = test_channel(ChannelType::Anthropic, "https://stored.example.com");
+        let (channel_type, base_url) =
+            resolve_fetch_target("", "", Some(&stored)).expect("应从存储渠道兜底");
+        assert_eq!(channel_type, ChannelType::Anthropic);
+        assert_eq!(base_url, "https://stored.example.com");
+    }
+
+    /// SPEC §6.4 护栏②：都空 + stored 为 None → Err（边界闸，不再落 Cloudflare）。
+    #[test]
+    fn resolve_fetch_target_rejects_missing_channel_type() {
+        assert_eq!(
+            resolve_fetch_target("", "", None).err(),
+            Some("channel_type is required")
+        );
+        // 空 body 类型、给了 base_url，但无 stored 类型来源 → 仍拒绝
+        assert!(resolve_fetch_target("", "https://x.example.com", None).is_err());
+    }
+
+    /// SPEC §6.4 护栏③（**方向性**）：body 显式给值 → body 优先，不得被存储值
+    /// 覆盖。body 与 stored 用**不同**的 type/url，写反了这两条断言就会失败。
+    #[test]
+    fn resolve_fetch_target_prefers_body_over_stored() {
+        let stored = test_channel(ChannelType::Anthropic, "https://stored.example.com");
+        let (channel_type, base_url) = resolve_fetch_target(
+            "openai_compatible",
+            "https://body.example.com",
+            Some(&stored),
+        )
+        .expect("body 显式值应被采纳");
+        // 若实现改成“存储优先”，这里会变成 Anthropic / stored.example.com
+        assert_eq!(channel_type, ChannelType::OpenaiCompatible);
+        assert_eq!(base_url, "https://body.example.com");
+    }
+
+    // ==== #32 PR2：渠道余额定频间隔的 PATCH 三态 ====
+
+    /// 三态之「缺省」：请求体不带该键时，无论原值是设过还是关着，都不得改动。
+    /// 钉的是 PATCH 的部分更新契约——改个渠道名不能顺手把定频关掉（也不能凭空打开）。
+    #[test]
+    fn interval_patch_absent_key_keeps_current_value() {
+        let mut on = Some(600);
+        apply_interval_patch(&mut on, None);
+        assert_eq!(on, Some(600), "缺省键不得改动已设的间隔");
+
+        let mut off = None;
+        apply_interval_patch(&mut off, None);
+        assert_eq!(off, None, "缺省键不得凭空打开定频");
+    }
+
+    /// 三态之「关闭」：显式 `null` 与 `0` 都要能把**已设的值**关掉。
+    /// 这条就是 #32 的真实缺口：若写成 `body.get(..).and_then(as_u64)`，
+    /// `null` 会被读成「缺省」⇒ 前端点「关闭」永远关不掉周期巡检。
+    /// `0` 归一成关闭而非原样入库，否则界面把它读成「每 0 秒查一次」。
+    #[test]
+    fn interval_patch_null_and_zero_close_an_existing_interval() {
+        for patch in [serde_json::Value::Null, serde_json::json!(0)] {
+            let mut slot = Some(600);
+            apply_interval_patch(&mut slot, Some(&patch));
+            assert_eq!(slot, None, "关闭态必须落 None: {patch}");
+        }
+    }
+
+    /// 三态之「设值」：正常值原样写入、超过 30 天夹到上限；
+    /// 非法类型（字符串/负数/小数/对象/数组）一律忽略不改动——沿用本文件 `api_key`
+    /// 三态臂的既有口径，不新增 400 语义（那属行为变化，不在 #32 面）。
+    #[test]
+    fn interval_patch_number_sets_and_ignores_bad_types() {
+        let mut slot = None;
+        apply_interval_patch(&mut slot, Some(&serde_json::json!(3600)));
+        assert_eq!(slot, Some(3600));
+
+        apply_interval_patch(&mut slot, Some(&serde_json::json!(30 * 86_400 + 999)));
+        assert_eq!(slot, Some(30 * 86_400), "必须夹到 30 天上限");
+
+        apply_interval_patch(&mut slot, Some(&serde_json::json!(u64::MAX)));
+        assert_eq!(slot, Some(30 * 86_400), "极大值不得把下次查询推到永远");
+
+        for bad in [
+            serde_json::json!("3600"),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!({ "secs": 60 }),
+            serde_json::json!([60]),
+        ] {
+            apply_interval_patch(&mut slot, Some(&bad));
+            assert_eq!(slot, Some(30 * 86_400), "非法类型不得改动原值: {bad}");
+        }
+    }
+
+    /// 三态里最易塌缩的一对差异，钉成单点断言：同一份原值 `Some(600)`，
+    /// 「不带键」与「显式 null」必须得出**不同**结果。
+    /// 谁将来把三态"简化"成和式取值，这条先红（`interval_patch` 的函数文档写了为什么）。
+    #[test]
+    fn interval_patch_distinguishes_absent_from_explicit_null() {
+        let mut kept = Some(600);
+        apply_interval_patch(&mut kept, None);
+        let mut closed = Some(600);
+        apply_interval_patch(&mut closed, Some(&serde_json::Value::Null));
+        assert_eq!(kept, Some(600), "不带键 ⇒ 保持");
+        assert_eq!(closed, None, "显式 null ⇒ 关闭");
+        assert_ne!(kept, closed, "两个状态塌成同一个就没法关定频了");
+    }
+}

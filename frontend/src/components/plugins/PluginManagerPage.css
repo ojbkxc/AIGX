@@ -18,6 +18,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pl-filter-label {
@@ -73,10 +75,14 @@
   align-items: center;
   gap: 6px;
   color: var(--text-2);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pl-search-wrap .pl-search {
   width: 220px;
+  max-width: 100%;
+  min-width: 0;
   padding: 6px 10px;
   font-size: 12.5px;
 }
@@ -88,6 +94,24 @@
   gap: 6px;
   margin-left: auto;
   color: var(--text-2);
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .pl-search-wrap {
+    flex: 1 1 100%;
+  }
+  .pl-search-wrap .pl-search {
+    flex: 1;
+    width: 100%;
+  }
+  .pl-sort-wrap {
+    margin-left: 0;
+    width: 100%;
+  }
+  .pl-sort-wrap .pl-sort {
+    flex: 1;
+  }
 }
 
 .pl-sort-wrap .pl-sort {

@@ -18,7 +18,7 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::vertex_auth::{self, VertexCredentials};
@@ -52,6 +52,7 @@ pub struct GeminiBridge {
     api_key: String,
     client: reqwest::Client,
     auth: GeminiAuth,
+    quirks: crate::channel::ChannelQuirks,
 }
 
 impl GeminiBridge {
@@ -72,7 +73,14 @@ impl GeminiBridge {
             api_key: api_key.into(),
             client,
             auth: GeminiAuth::ApiKey,
+            quirks: crate::channel::ChannelQuirks::default(),
         }
+    }
+
+    /// 附加渠道级上游特判（额外请求头与 URL 查询后缀）。
+    pub fn with_quirks(mut self, quirks: crate::channel::ChannelQuirks) -> Self {
+        self.quirks = quirks;
+        self
     }
 
     /// 构造 Vertex 模式 Bridge：服务账号 OAuth + `publishers/google` 端点。
@@ -112,6 +120,7 @@ impl GeminiBridge {
                 project,
                 location,
             },
+            quirks: crate::channel::ChannelQuirks::default(),
         }
     }
 
@@ -119,7 +128,7 @@ impl GeminiBridge {
     /// - API key 模式：`{base_url}/models/{model}:generateContent`
     /// - Vertex 模式：`{api_base}/publishers/google/models/{model}:generateContent`
     fn generate_url(&self, model: &str) -> String {
-        match &self.auth {
+        let url = match &self.auth {
             GeminiAuth::ApiKey => format!(
                 "{}/models/{}:generateContent",
                 self.base_url.trim_end_matches('/'),
@@ -135,7 +144,8 @@ impl GeminiBridge {
                 model,
                 "generateContent",
             ),
-        }
+        };
+        self.quirks.append_suffix(&url)
     }
 
     /// 流式端点：`...:streamGenerateContent?alt=sse`。
@@ -143,7 +153,7 @@ impl GeminiBridge {
     /// `alt=sse` 让 Gemini 返回标准 SSE 格式（`data: {...}\n\n`），
     /// 否则返回 JSON 数组流（每帧是数组元素，非 SSE）。
     fn stream_url(&self, model: &str) -> String {
-        match &self.auth {
+        let url = match &self.auth {
             GeminiAuth::ApiKey => format!(
                 "{}/models/{}:streamGenerateContent?alt=sse",
                 self.base_url.trim_end_matches('/'),
@@ -159,7 +169,8 @@ impl GeminiBridge {
                 model,
                 "streamGenerateContent?alt=sse",
             ),
-        }
+        };
+        self.quirks.append_suffix(&url)
     }
 
     /// 本次请求的鉴权头：
@@ -202,7 +213,7 @@ impl GeminiBridge {
         for (name, value) in headers {
             req = req.header(*name, value);
         }
-        req
+        self.quirks.apply_headers(req)
     }
 
     /// 将归一化 `ChatFormat` 转为 Gemini `generateContent` 请求体。
@@ -210,41 +221,94 @@ impl GeminiBridge {
     /// 参照 burncloud `GeminiAdaptor::convert_request` + Gemini 官方文档：
     /// - `system` 消息提升为顶层 `systemInstruction`（Gemini 1.5+）
     /// - `assistant` → `model`，其他角色 → `user`
-    /// - `content` → `parts: [{text}]`
+    /// - `content` / `content_blocks` → `parts: [{text} | {inlineData} | {fileData}]`
     /// - `temperature`/`max_tokens` → `generationConfig`（camelCase）
     /// - `tools` → `functionDeclarations`；assistant `tool_calls` →
     ///   `functionCall` parts；tool 角色消息 → `functionResponse` part
     ///
-    /// `_stream` 仅为兼容既有调用签名：Gemini 的流式由 URL 决定，body 里
-    /// **不能**出现 `stream` 字段（直连 Google 会报 `Unknown name "stream"`）。
-    fn build_body(&self, req: &ChatFormat, _stream: bool) -> Value {
+    /// Gemini 的流式由 URL 决定，body 里**不能**出现 `stream` 字段
+    /// （直连 Google 会报 `Unknown name "stream"`）。
+    fn build_body_for_model(&self, req: &ChatFormat, model: &str) -> Value {
         let mut system_parts: Vec<String> = Vec::new();
         let mut contents: Vec<Value> = Vec::new();
+        let mut tool_name_by_id: HashMap<&str, &str> = HashMap::new();
+        for m in &req.messages {
+            if let Some(tool_calls) = &m.tool_calls {
+                for tc in tool_calls {
+                    if !tc.id.is_empty() && !tc.function_name.is_empty() {
+                        tool_name_by_id.insert(tc.id.as_str(), tc.function_name.as_str());
+                    }
+                }
+            }
+        }
 
         for m in &req.messages {
             match m.role {
                 Role::System => {
                     // 系统消息合并为顶层 systemInstruction
-                    system_parts.push(m.content_str().to_string());
+                    let s = m.content_str();
+                    if !s.is_empty() {
+                        system_parts.push(s.to_string());
+                    }
                 }
-                Role::User | Role::Assistant | Role::Tool => {
-                    // Gemini 角色：assistant → model，其他 → user
+                Role::Tool => {
+                    // OpenAI 客户端的 tool 消息经常只传 tool_call_id 不带 name；
+                    // Gemini 要求 functionResponse.name 不能为空，否则直接 400。
+                    let name = m
+                        .name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            m.tool_call_id
+                                .as_deref()
+                                .and_then(|id| tool_name_by_id.get(id).copied())
+                        })
+                        .unwrap_or("");
+                    let response: Value = serde_json::from_str(m.content_str())
+                        .unwrap_or_else(|_| serde_json::json!({ "result": m.content_str() }));
+                    let fn_resp_part = serde_json::json!({
+                        "functionResponse": { "name": name, "response": response }
+                    });
+                    // 并行工具调用会产生连续多条 Role::Tool，合并进同一 user turn 的 parts，
+                    // 避免连续两个 role=user 破坏 Gemini 对话轮次交替校验。
+                    let merged_into_prev = contents
+                        .last_mut()
+                        .and_then(|last| {
+                            let is_user_fn_resp =
+                                last.get("role").and_then(Value::as_str) == Some("user")
+                                    && last.get("parts").and_then(Value::as_array).is_some_and(
+                                        |arr| {
+                                            arr.iter().any(|p| p.get("functionResponse").is_some())
+                                        },
+                                    );
+                            if !is_user_fn_resp {
+                                return None;
+                            }
+                            last.get_mut("parts").and_then(Value::as_array_mut)
+                        })
+                        .map(|arr| {
+                            arr.push(fn_resp_part.clone());
+                        })
+                        .is_some();
+                    if !merged_into_prev {
+                        contents.push(serde_json::json!({
+                            "role": "user",
+                            "parts": [fn_resp_part],
+                        }));
+                    }
+                }
+                Role::User | Role::Assistant => {
+                    // Gemini 角色：assistant → model，user → user
                     let role = if matches!(m.role, Role::Assistant) {
                         "model"
                     } else {
                         "user"
                     };
                     let mut parts: Vec<Value> = Vec::new();
-                    // tool 角色消息 → functionResponse part（content 是工具结果，
-                    // 不作为纯文本 part）
-                    if matches!(m.role, Role::Tool) {
-                        let name = m.name.as_deref().unwrap_or("");
-                        let response: Value = serde_json::from_str(m.content_str())
-                            .unwrap_or_else(|_| serde_json::json!({ "result": m.content_str() }));
-                        parts.push(serde_json::json!({
-                            "functionResponse": { "name": name, "response": response }
-                        }));
-                    } else {
+                    if let Some(blocks) = &m.content_blocks {
+                        append_gemini_content_parts(&mut parts, blocks);
+                    }
+                    if parts.is_empty() {
                         let text = m.content_str();
                         if !text.is_empty() {
                             parts.push(serde_json::json!({ "text": text }));
@@ -296,6 +360,9 @@ impl GeminiBridge {
         if let Some(stop) = &req.stop {
             gen_config.insert("stopSequences".into(), serde_json::json!(stop));
         }
+        if let Some(effort) = req.reasoning_effort.as_deref() {
+            apply_thinking_config(&mut gen_config, model, effort);
+        }
         // OpenAI 透传字段：只映射 Gemini generationConfig 支持的部分；
         // 其余（stream_options / parallel_tool_calls / logit_bias / service_tier …）
         // 直接丢弃。以前整包 merge 到 body 顶层，Gemini 会报
@@ -323,6 +390,87 @@ impl GeminiBridge {
 
         body
     }
+}
+
+/// 将 `content_blocks`（OpenAI / Responses 多模态数组）转为 Gemini `parts`。
+pub(crate) fn append_gemini_content_parts(parts: &mut Vec<Value>, blocks: &[Value]) {
+    for b in blocks {
+        match b.get("type").and_then(Value::as_str) {
+            Some("text") | Some("input_text") | Some("output_text") => {
+                if let Some(t) = b
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(serde_json::json!({ "text": t }));
+                }
+            }
+            Some("image_url") | Some("input_image") => {
+                let url = b.get("image_url").and_then(|u| {
+                    u.as_str()
+                        .map(String::from)
+                        .or_else(|| u.get("url").and_then(Value::as_str).map(String::from))
+                });
+                if let Some(url) = url {
+                    if let Some((mime, data)) = parse_gemini_data_uri(&url) {
+                        parts.push(serde_json::json!({
+                            "inlineData": { "mimeType": mime, "data": data }
+                        }));
+                    } else if url.starts_with("gs://") || url.starts_with("https://") {
+                        parts.push(serde_json::json!({
+                            "fileData": { "fileUri": url }
+                        }));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_gemini_data_uri(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("data:")?;
+    let comma = rest.find(',')?;
+    let meta = &rest[..comma];
+    let payload = &rest[comma + 1..];
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    let mime = meta.trim_end_matches(";base64").to_string();
+    if mime.is_empty() || payload.is_empty() {
+        return None;
+    }
+    Some((mime, payload.to_string()))
+}
+
+/// OpenAI `reasoning_effort` → Gemini `thinkingConfig`（仅限 Gemini 2.5 / 3 / thinking 系列，
+/// 旧版 Gemini 1.5/2.0 对未知字段会直接 400）。
+fn apply_thinking_config(
+    gen_config: &mut serde_json::Map<String, Value>,
+    model: &str,
+    effort: &str,
+) {
+    let lower_model = model.to_ascii_lowercase();
+    let supports_thinking = lower_model.contains("2.5")
+        || lower_model.contains("gemini-3")
+        || lower_model.contains("thinking");
+    if !supports_thinking {
+        return;
+    }
+    let budget: i64 = match effort.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" => 0,
+        "minimal" | "low" => 1024,
+        "medium" => 8192,
+        "high" | "xhigh" => 24576,
+        _ => return,
+    };
+    gen_config.insert(
+        "thinkingConfig".into(),
+        serde_json::json!({
+            "thinkingBudget": budget,
+            "includeThoughts": budget > 0,
+        }),
+    );
 }
 
 /// OpenAI 透传字段 → Gemini `generationConfig` 的受支持子集。
@@ -591,7 +739,7 @@ fn sanitize_schema_node(
 /// OpenAI 形状 tools → Gemini `functionDeclarations` 形状：
 /// `{type:"function",function:{name,description,parameters}}`
 /// → `{name, description?, parameters?}`
-fn translate_tools(tools: &[Value]) -> Vec<Value> {
+pub(crate) fn translate_tools(tools: &[Value]) -> Vec<Value> {
     tools
         .iter()
         .filter_map(|t| {
@@ -642,7 +790,7 @@ impl GeminiBridge {
         ctx: &BridgeContext,
     ) -> Result<ChatResponse, BridgeError> {
         self.ensure_vertex_model_supported(model)?;
-        let body = self.build_body(req, false);
+        let body = self.build_body_for_model(req, model);
         let url = self.generate_url(model);
         let headers = self.auth_headers().await?;
         let resp = crate::debug_traffic::traced(
@@ -682,7 +830,7 @@ impl GeminiBridge {
         ctx: &BridgeContext,
     ) -> Result<ChatChunkStream, BridgeError> {
         self.ensure_vertex_model_supported(model)?;
-        let body = self.build_body(req, true);
+        let body = self.build_body_for_model(req, model);
         let url = self.stream_url(model);
         let headers = self.auth_headers().await?;
         // 流式请求放宽总超时（共享 client 的 300s 是累计上限，会掐断长流）；
@@ -728,11 +876,11 @@ impl GeminiBridge {
             |(mut byte_stream, mut decoder, mut state, id, model, mut pending)| async move {
                 use futures::StreamExt;
                 loop {
-                    // 优先吐出上一批积压的 chunk。用 VecDeque 从头部弹出：
-                    // 单批解析出 N 帧时 `Vec::remove(0)` 每次都 O(N) 搬移，整批
-                    // 吐出是 O(N²)；pop_front 是 O(1)。吐出顺序与积压顺序一致。
                     if let Some(first) = pending.pop_front() {
                         return Some((first, (byte_stream, decoder, state, id, model, pending)));
+                    }
+                    if state.ended {
+                        return None;
                     }
                     match byte_stream.next().await {
                         Some(Ok(bytes)) => {
@@ -745,39 +893,46 @@ impl GeminiBridge {
                                         {
                                             match chunk {
                                                 Ok(c) => pending.push_back(Ok(c)),
-                                                Err(e) => pending.push_back(Err(e)),
+                                                Err(e) => {
+                                                    state.ended = true;
+                                                    pending.push_back(Err(e));
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
                                     crate::sse::SseEvent::Done => {
-                                        // 流结束：产出带 finish_reason=Stop 的终帧
-                                        // （若尚未发过 finish_reason）
                                         if !state.sent_finish {
+                                            state.sent_finish = true;
+                                            let reason = if state.saw_tool_calls {
+                                                FinishReason::ToolCalls
+                                            } else {
+                                                FinishReason::Stop
+                                            };
                                             pending.push_back(Ok(ChatChunk {
                                                 id: state.id.clone(),
                                                 model: state.model.clone(),
                                                 delta: ChatDelta::default(),
-                                                finish_reason: Some(FinishReason::Stop),
+                                                finish_reason: Some(reason),
                                                 usage: None,
                                             }));
                                         }
+                                        state.ended = true;
                                     }
                                     crate::sse::SseEvent::Error(msg) => {
-                                        return Some((
-                                            Err(BridgeError::UpstreamDecode(msg)),
-                                            (byte_stream, decoder, state, id, model, pending),
-                                        ));
+                                        state.ended = true;
+                                        pending.push_back(Err(BridgeError::UpstreamDecode(msg)));
+                                        break;
                                     }
                                 }
                             }
                         }
                         Some(Err(e)) => {
-                            return Some((
-                                Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, decoder, state, id, model, pending),
-                            ));
+                            state.ended = true;
+                            pending.push_back(Err(BridgeError::Transport(e.to_string())));
                         }
                         None => {
+                            let mut decode_errored = false;
                             // 流结束：补解析缓冲区里没有尾随空行的最后一帧
                             // （部分上游省略最后的 `\n\n`，直接丢弃会丢 usage）。
                             match decoder.finish() {
@@ -785,21 +940,39 @@ impl GeminiBridge {
                                     if let Some(chunk) =
                                         parse_stream_event(&payload, &id, &model, &mut state)
                                     {
-                                        return Some((
-                                            chunk,
-                                            (byte_stream, decoder, state, id, model, pending),
-                                        ));
+                                        match chunk {
+                                            Ok(c) => pending.push_back(Ok(c)),
+                                            Err(e) => {
+                                                decode_errored = true;
+                                                pending.push_back(Err(e));
+                                            }
+                                        }
                                     }
                                 }
                                 Some(crate::sse::SseEvent::Error(msg)) => {
-                                    return Some((
-                                        Err(BridgeError::UpstreamDecode(msg)),
-                                        (byte_stream, decoder, state, id, model, pending),
-                                    ));
+                                    decode_errored = true;
+                                    pending.push_back(Err(BridgeError::UpstreamDecode(msg)));
                                 }
                                 _ => {}
                             }
-                            return None;
+                            // Gemini SSE 默认不发 [DONE]；若上游正常收尾却漏了 finishReason，
+                            // 在非错误路径下补发终帧，防止客户端永久等待。
+                            if !decode_errored && !state.sent_finish {
+                                state.sent_finish = true;
+                                let reason = if state.saw_tool_calls {
+                                    FinishReason::ToolCalls
+                                } else {
+                                    FinishReason::Stop
+                                };
+                                pending.push_back(Ok(ChatChunk {
+                                    id: state.id.clone(),
+                                    model: state.model.clone(),
+                                    delta: ChatDelta::default(),
+                                    finish_reason: Some(reason),
+                                    usage: None,
+                                }));
+                            }
+                            state.ended = true;
                         }
                     }
                 }
@@ -860,6 +1033,12 @@ struct StreamState {
     model: String,
     /// 是否已发送 finish_reason（避免 [DONE] 时重复发）
     sent_finish: bool,
+    /// 本流是否已经触发了至少一次 tool_calls（Gemini 工具调用仍回 finishReason="STOP"）
+    saw_tool_calls: bool,
+    /// 流是否已经终止（EOF 或流错误后停止轮询）
+    ended: bool,
+    /// 独占一个 part/帧的 thoughtSignature，留给紧随其后的 functionCall 消费
+    pending_signature: Option<String>,
     /// 已产出的工具调用累计数（跨帧递增）。
     ///
     /// Gemini 的 `functionCall` 每帧从 0 开始给 parts，不能直接用帧内下标当
@@ -887,46 +1066,20 @@ fn parse_finish_reason(s: &str) -> FinishReason {
 }
 
 /// 从 Gemini 响应解析 usage（usageMetadata）
-///
-/// Gemini 字段：`promptTokenCount` / `candidatesTokenCount` / `totalTokenCount`
-/// （camelCase，与 OpenAI 的 snake_case 不同）。
 fn parse_usage(json: &Value) -> UsageStats {
-    let u = json.get("usageMetadata");
-    let prompt = u
-        .and_then(|u| u.get("promptTokenCount"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let completion = u
-        .and_then(|u| u.get("candidatesTokenCount"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total = u
-        .and_then(|u| u.get("totalTokenCount"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(prompt + completion);
-    UsageStats {
-        prompt_tokens: prompt,
-        completion_tokens: completion,
-        total_tokens: total,
-        cached_prompt_tokens: 0,
-        cache_creation_tokens: 0,
-        cache_read_tokens: 0,
-    }
+    json.get("usageMetadata")
+        .map(parse_usage_from_value)
+        .unwrap_or_default()
 }
 
 /// 解析 Gemini 非流式响应为 `ChatResponse`。
-///
-/// 参照 burncloud `GeminiAdaptor::convert_response`：
-/// - `candidates[0].content.parts[*].text` 拼接为 message.content
-/// - `candidates[0].finishReason` → FinishReason
-/// - `usageMetadata` → UsageStats
-/// - 错误响应 `{error: {code, message, status}}` → BridgeError（由调用方处理）
 fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
     // 错误响应由 capture_upstream_error_http 处理，此处仅解析成功响应
     let candidate = json.get("candidates").and_then(|c| c.get(0));
 
-    // 拼接所有 parts 的 text（多 part 情况），同时收集 functionCall（工具调用）
+    // 拼接所有 parts 的 text（区分 thought: true 思考块与正文），同时收集 functionCall（工具调用）
     let mut text = String::new();
+    let mut reasoning = String::new();
     let mut tool_calls: Vec<super::ToolCall> = Vec::new();
     if let Some(parts) = candidate
         .and_then(|c| c.get("content"))
@@ -935,7 +1088,11 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
     {
         for p in parts {
             if let Some(t) = p.get("text").and_then(|t| t.as_str()) {
-                text.push_str(t);
+                if p.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+                    reasoning.push_str(t);
+                } else {
+                    text.push_str(t);
+                }
             }
             if let Some(fc) = p.get("functionCall") {
                 let name = fc.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -949,15 +1106,21 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
         }
     }
 
-    let finish_reason = candidate
+    let mut finish_reason = candidate
         .and_then(|c| c.get("finishReason"))
         .and_then(|s| s.as_str())
         .map(parse_finish_reason)
         .unwrap_or(FinishReason::Stop);
+    if !tool_calls.is_empty() && finish_reason == FinishReason::Stop {
+        finish_reason = FinishReason::ToolCalls;
+    }
 
     let usage = parse_usage(json);
 
     let mut msg = ChatMessage::assistant(text);
+    if !reasoning.is_empty() {
+        msg.reasoning = Some(reasoning);
+    }
     if !tool_calls.is_empty() {
         msg.tool_calls = Some(tool_calls);
     }
@@ -975,7 +1138,7 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
 ///
 /// Gemini 错误形状与 Vertex AI 一致（`status` 为 gRPC 规范码字符串，
 /// 如 `INVALID_ARGUMENT`、`PERMISSION_DENIED`）。
-fn parse_gemini_error(body: &[u8]) -> Option<UpstreamErrorView> {
+pub(crate) fn parse_gemini_error(body: &[u8]) -> Option<UpstreamErrorView> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let err = v.get("error")?;
     Some(UpstreamErrorView {
@@ -1032,8 +1195,9 @@ fn parse_stream_event(
 
     let candidate = v.get("candidates").and_then(|c| c.get(0));
 
-    // 提取文本增量与 functionCall（工具调用，通常单帧完整到达）
+    // 提取文本增量、思考增量（thought: true）与 functionCall（工具调用）
     let mut text: Option<String> = None;
+    let mut reasoning: Option<String> = None;
     let mut tool_calls: Vec<super::ToolCallDelta> = Vec::new();
     if let Some(parts) = candidate
         .and_then(|c| c.get("content"))
@@ -1041,42 +1205,65 @@ fn parse_stream_event(
         .and_then(|p| p.as_array())
     {
         for p in parts {
+            let sig = p
+                .get("thoughtSignature")
+                .or_else(|| p.get("thought_signature"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(sig) = sig {
+                state.pending_signature = Some(sig);
+            }
             if let Some(t) = p.get("text").and_then(|t| t.as_str()) {
-                text = Some(match text.take() {
-                    Some(prev) => format!("{}{}", prev, t),
-                    None => t.to_string(),
-                });
+                if p.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+                    reasoning = Some(match reasoning.take() {
+                        Some(prev) => format!("{prev}{t}"),
+                        None => t.to_string(),
+                    });
+                } else {
+                    text = Some(match text.take() {
+                        Some(prev) => format!("{prev}{t}"),
+                        None => t.to_string(),
+                    });
+                }
             }
             if let Some(fc) = p.get("functionCall") {
                 let name = fc.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let args = fc.get("args").cloned().unwrap_or(serde_json::json!({}));
-                // 跨帧递增：每帧的 parts 从 0 重排，直接用帧内下标会让不同帧
-                // 的多个工具调用撞到同一个 index，客户端按 index 合并参数时
-                // 会把两份 JSON 拼坏。用累计计数保证全局唯一。
                 let index = state.tool_call_count;
                 state.tool_call_count += 1;
+                state.saw_tool_calls = true;
                 tool_calls.push(super::ToolCallDelta {
                     index,
                     id: Some(format!("call_{}", uuid::Uuid::new_v4().simple())),
                     function_name: Some(name.to_string()),
                     arguments: Some(args.to_string()),
-                    signature: None,
+                    signature: state.pending_signature.take(),
                 });
             }
         }
     }
 
     // 提取 finishReason
-    let finish = candidate
+    let mut finish = candidate
         .and_then(|c| c.get("finishReason"))
         .and_then(|s| s.as_str())
         .map(parse_finish_reason);
+    if finish == Some(FinishReason::Stop) && state.saw_tool_calls {
+        finish = Some(FinishReason::ToolCalls);
+    }
 
     // 提取 usageMetadata（终帧携带）
     let usage = v.get("usageMetadata").map(parse_usage_from_value);
 
-    // 跳过空帧（无文本、无 finish、无 usage、无工具调用）
-    if text.is_none() && finish.is_none() && usage.is_none() && tool_calls.is_empty() {
+    // 跳过空帧（无文本、无思考、无 finish、无 usage、无工具调用）
+    if text.is_none()
+        && reasoning.is_none()
+        && finish.is_none()
+        && usage.is_none()
+        && tool_calls.is_empty()
+    {
         return None;
     }
 
@@ -1095,32 +1282,49 @@ fn parse_stream_event(
             } else {
                 Some(tool_calls)
             },
-            reasoning: None,
+            reasoning,
         },
         finish_reason: finish,
         usage,
     }))
 }
 
-/// 从 usageMetadata 子对象解析（流式终帧）
+/// 从 usageMetadata 子对象解析（非流式/流式共用）
 fn parse_usage_from_value(u: &Value) -> UsageStats {
     let prompt = u
         .get("promptTokenCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let completion = u
+    let thoughts = u
+        .get("thoughtsTokenCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let mut candidates = u
         .get("candidatesTokenCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     let total = u
         .get("totalTokenCount")
         .and_then(|v| v.as_u64())
-        .unwrap_or(prompt + completion);
+        .unwrap_or(0);
+    if candidates == 0 && total > prompt + thoughts {
+        candidates = total - prompt - thoughts;
+    }
+    let completion = candidates.saturating_add(thoughts);
+    let total = if total > 0 {
+        total
+    } else {
+        prompt.saturating_add(completion)
+    };
+    let cached = u
+        .get("cachedContentTokenCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     UsageStats {
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,
-        cached_prompt_tokens: 0,
+        cached_prompt_tokens: cached,
         cache_creation_tokens: 0,
         cache_read_tokens: 0,
     }
@@ -1131,24 +1335,30 @@ pub fn make_bridge(base_url: &str, api_key: &str, client: &reqwest::Client) -> A
     Arc::new(GeminiBridge::with_client(base_url, api_key, client.clone()))
 }
 
-/// 构造 Vertex 渠道的 Bridge（服务账号 JSON → OAuth）。
-///
-/// 解析失败返回 `Err(message)`，由调用方转成渠道配置错误（不进入候选）。
-pub fn make_vertex_bridge(
+/// 构造带渠道特判（headers / url_suffix）的 Gemini Bridge。
+pub fn make_bridge_with_quirks(
+    base_url: &str,
+    api_key: &str,
+    client: &reqwest::Client,
+    quirks: crate::channel::ChannelQuirks,
+) -> Arc<dyn Bridge> {
+    Arc::new(GeminiBridge::with_client(base_url, api_key, client.clone()).with_quirks(quirks))
+}
+
+/// 构造带渠道特判的 Vertex Bridge。
+pub fn make_vertex_bridge_with_quirks(
     base_url: &str,
     project: &str,
     location: &str,
     credentials_json: &str,
     client: &reqwest::Client,
+    quirks: crate::channel::ChannelQuirks,
 ) -> Result<Arc<dyn Bridge>, String> {
     let credentials = vertex_auth::parse_service_account(credentials_json)?;
-    Ok(Arc::new(GeminiBridge::with_vertex(
-        base_url,
-        project,
-        location,
-        credentials,
-        client.clone(),
-    )))
+    Ok(Arc::new(
+        GeminiBridge::with_vertex(base_url, project, location, credentials, client.clone())
+            .with_quirks(quirks),
+    ))
 }
 
 #[cfg(test)]
@@ -1205,7 +1415,7 @@ mod tests {
         };
 
         let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
-        let body = bridge.build_body(&req, false);
+        let body = bridge.build_body_for_model(&req, &req.model);
 
         // 系统消息提升为 systemInstruction
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Be helpful");
@@ -1358,7 +1568,7 @@ mod tests {
         };
 
         let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
-        let body = bridge.build_body(&req, false);
+        let body = bridge.build_body_for_model(&req, &req.model);
 
         // 工具定义翻译为 functionDeclarations
         assert_eq!(
@@ -1416,7 +1626,7 @@ mod tests {
             })),
         };
         let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
-        let body = bridge.build_body(&req, true);
+        let body = bridge.build_body_for_model(&req, &req.model);
 
         // Gemini 原生接口不接受 body 里的 stream（流式由 URL 决定）
         assert!(body.get("stream").is_none(), "body 不得含 stream: {body}");
@@ -1489,7 +1699,7 @@ mod tests {
             extra: None,
         };
         let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
-        let body = bridge.build_body(&req, false);
+        let body = bridge.build_body_for_model(&req, &req.model);
         let params = &body["tools"][0]["functionDeclarations"][0]["parameters"];
 
         assert!(params.get("$schema").is_none(), "params={params}");
@@ -1563,7 +1773,7 @@ mod tests {
             })),
         };
         let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
-        let body = bridge.build_body(&req, false);
+        let body = bridge.build_body_for_model(&req, &req.model);
         let params = &body["tools"][0]["functionDeclarations"][0]["parameters"];
         assert_eq!(params["properties"]["a"]["type"], "string");
         assert_eq!(params["properties"]["b"]["type"], "integer");
@@ -1701,5 +1911,95 @@ mod tests {
             crate::test_http_client(),
         );
         assert_eq!(bridge.base_url, "https://custom.example.com/v1beta");
+    }
+
+    #[test]
+    fn parse_stream_event_splits_thought_into_reasoning_and_maps_tool_finish() {
+        let mut state = StreamState::default();
+        let p1 = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"think..."},{"text":"answer"}]}}]}"#;
+        let c1 = parse_stream_event(p1, "id", "gemini-2.5-pro", &mut state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c1.delta.reasoning.as_deref(), Some("think..."));
+        assert_eq!(c1.delta.content.as_deref(), Some("answer"));
+
+        let p2 = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}},"thoughtSignature":"sig-1"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"thoughtsTokenCount":3,"cachedContentTokenCount":4}}"#;
+        let c2 = parse_stream_event(p2, "id", "gemini-2.5-pro", &mut state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c2.finish_reason, Some(FinishReason::ToolCalls));
+        let tc = c2.delta.tool_calls.unwrap();
+        assert_eq!(tc[0].signature.as_deref(), Some("sig-1"));
+        let usage = c2.usage.unwrap();
+        assert_eq!(usage.completion_tokens, 8);
+        assert_eq!(usage.cached_prompt_tokens, 4);
+    }
+
+    #[test]
+    fn build_body_recovers_tool_name_from_previous_assistant_call_and_maps_image() {
+        let req = ChatFormat {
+            model: "gemini-2.5-flash".to_string(),
+            messages: vec![
+                ChatMessage {
+                    role: Role::User,
+                    content: None,
+                    content_blocks: Some(vec![
+                        json!({"type": "text", "text": "look"}),
+                        json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}),
+                    ]),
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    reasoning: None,
+                },
+                ChatMessage {
+                    role: Role::Assistant,
+                    content: None,
+                    content_blocks: None,
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: Some(vec![ToolCall {
+                        id: "call_abc".to_string(),
+                        function_name: "inspect".to_string(),
+                        arguments: "{}".to_string(),
+                    }]),
+                    reasoning: None,
+                },
+                ChatMessage {
+                    role: Role::Tool,
+                    content: Some(r#"{"ok":true}"#.to_string()),
+                    content_blocks: None,
+                    name: None,
+                    tool_call_id: Some("call_abc".to_string()),
+                    tool_calls: None,
+                    reasoning: None,
+                },
+            ],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: Some("low".to_string()),
+            web_search_options: None,
+            extra: None,
+        };
+        let bridge = GeminiBridge::with_client("", "k", crate::test_http_client());
+        let body = bridge.build_body_for_model(&req, &req.model);
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+            "image/png"
+        );
+        assert_eq!(
+            body["contents"][2]["parts"][0]["functionResponse"]["name"],
+            "inspect"
+        );
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            1024
+        );
     }
 }

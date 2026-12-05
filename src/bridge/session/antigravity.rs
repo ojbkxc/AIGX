@@ -12,35 +12,44 @@
 //! 响应是 SSE，每帧真正的 Gemini 响应在 `response` 键下（缺省回退顶层），
 //! `candidates[0].content.parts` 里 `thought == true` 的文本是思考内容。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::bridge::{
-    Bridge, BridgeContext, BridgeError, ChatChunk, ChatChunkStream, ChatDelta, ChatFormat,
-    ChatMessage, ChatResponse, FinishReason, Role, ToolCall, ToolCallDelta, UsageStats,
+    capture_upstream_error_http, Bridge, BridgeContext, BridgeError, ChatChunk, ChatChunkStream,
+    ChatDelta, ChatFormat, ChatMessage, ChatResponse, FinishReason, Role, ToolCall, ToolCallDelta,
+    UpstreamWire, UsageStats,
 };
 use crate::sse::{SseDecoder, SseEvent};
 
 /// 推理路径（`{base}/v1internal:streamGenerateContent?alt=sse`）。
 const CHAT_PATH: &str = "/v1internal:streamGenerateContent?alt=sse";
-const USER_AGENT: &str = "antigravity/1.0";
+/// 出站 UA 必须含 `antigravity` 且版本 ≥ 4.3.0，否则上游直接 403（见 registry.rs）。
+const DEFAULT_USER_AGENT: &str = "vscode/1.X.X (Antigravity/4.3.0)";
 
 pub struct AntigravityBridge {
     base: String,
     token: String,
+    headers: Vec<(String, String)>,
     client: reqwest::Client,
 }
 
 impl AntigravityBridge {
-    pub fn new(base: impl Into<String>, token: impl Into<String>, client: reqwest::Client) -> Self {
+    pub fn with_headers(
+        base: impl Into<String>,
+        token: impl Into<String>,
+        headers: Vec<(String, String)>,
+        client: reqwest::Client,
+    ) -> Self {
         let token = token.into();
         let token = super::normalize_credential(&token, &["authorization:", "bearer"]);
         Self {
             base: base.into().trim_end_matches('/').to_string(),
             token: token.to_string(),
+            headers,
             client,
         }
     }
@@ -49,25 +58,61 @@ impl AntigravityBridge {
         format!("{}{CHAT_PATH}", self.base)
     }
 
-    async fn send(&self, body: &Value) -> Result<reqwest::Response, BridgeError> {
-        let resp = self
+    fn project_from_headers(&self) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-goog-user-project"))
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    }
+
+    async fn send(
+        &self,
+        body: &Value,
+        ctx: &BridgeContext,
+    ) -> Result<reqwest::Response, BridgeError> {
+        let mut req = self
             .client
             .post(self.chat_url())
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .header("User-Agent", USER_AGENT)
+            .header("Accept", "text/event-stream");
+        let mut has_ua = false;
+        for (name, value) in &self.headers {
+            let trimmed_name = name.trim();
+            if trimmed_name.is_empty()
+                || value.is_empty()
+                || trimmed_name.eq_ignore_ascii_case("authorization")
+                || trimmed_name.eq_ignore_ascii_case("content-type")
+                || trimmed_name.eq_ignore_ascii_case("accept")
+            {
+                continue;
+            }
+            if trimmed_name.eq_ignore_ascii_case("user-agent") {
+                has_ua = true;
+            }
+            req = req.header(trimmed_name, value.as_str());
+        }
+        if !has_ua {
+            req = req.header("User-Agent", DEFAULT_USER_AGENT);
+        }
+        let req = req
             .json(body)
+            .timeout(crate::bridge::stream_request_timeout());
+        let resp = crate::debug_traffic::traced(req, ctx)
             .send()
             .await
             .map_err(|e| BridgeError::Transport(e.to_string()))?;
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(BridgeError::upstream_status(
-                status,
-                format!("Antigravity 返回 HTTP {status}：{}", head(&text)),
-            ));
+        crate::debug_traffic::traced_response(&resp, ctx);
+        if !resp.status().is_success() {
+            return Err(capture_upstream_error_http(
+                ctx,
+                resp.status(),
+                resp,
+                UpstreamWire::Vertex,
+                crate::bridge::gemini::parse_gemini_error,
+            )
+            .await);
         }
         Ok(resp)
     }
@@ -132,10 +177,15 @@ impl Bridge for AntigravityBridge {
     async fn chat_stream(
         &self,
         req: &ChatFormat,
-        _ctx: &BridgeContext,
+        ctx: &BridgeContext,
     ) -> Result<ChatChunkStream, BridgeError> {
-        let body = build_envelope(req);
-        let resp = self.send(&body).await?;
+        let mut body = build_envelope(req);
+        if body.get("project").is_none() {
+            if let Some(project) = self.project_from_headers() {
+                body["project"] = json!(project);
+            }
+        }
+        let resp = self.send(&body, ctx).await?;
 
         let id = format!("antigravity-{}", uuid::Uuid::new_v4());
         let model = req.model.clone();
@@ -159,6 +209,8 @@ impl Bridge for AntigravityBridge {
                     model,
                     session,
                     pending_signature: None,
+                    tool_call_count: 0,
+                    saw_tool_calls: false,
                     ended: false,
                 },
             ),
@@ -174,38 +226,17 @@ impl Bridge for AntigravityBridge {
                         Some(Ok(chunk)) => {
                             let events = decoder.feed(chunk.as_ref());
                             for event in events {
-                                match decode_event(
+                                let decoded = decode_event_with_state(
                                     &event,
                                     &flow.id,
                                     &flow.model,
                                     &flow.session,
                                     &mut flow.pending_signature,
-                                ) {
-                                    Decoded::Nothing => {}
-                                    Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
-                                    Decoded::Usage(usage) => {
-                                        pending.push_back(Ok(ChatChunk {
-                                            id: flow.id.clone(),
-                                            model: flow.model.clone(),
-                                            delta: ChatDelta::default(),
-                                            finish_reason: None,
-                                            usage: Some(usage),
-                                        }));
-                                    }
-                                    Decoded::Done(reason, usage) => {
-                                        pending.push_back(Ok(ChatChunk {
-                                            id: flow.id.clone(),
-                                            model: flow.model.clone(),
-                                            delta: ChatDelta::default(),
-                                            finish_reason: Some(reason),
-                                            usage,
-                                        }));
-                                        flow.ended = true;
-                                    }
-                                    Decoded::Err(err) => {
-                                        pending.push_back(Err(err));
-                                        flow.ended = true;
-                                    }
+                                    &mut flow.tool_call_count,
+                                );
+                                push_decoded(decoded, &mut flow, &mut pending);
+                                if flow.ended {
+                                    break;
                                 }
                             }
                         }
@@ -215,29 +246,28 @@ impl Bridge for AntigravityBridge {
                         }
                         None => {
                             if let Some(event) = decoder.finish() {
-                                match decode_event(
+                                let decoded = decode_event_with_state(
                                     &event,
                                     &flow.id,
                                     &flow.model,
                                     &flow.session,
                                     &mut flow.pending_signature,
-                                ) {
-                                    Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
-                                    Decoded::Err(err) => {
-                                        pending.push_back(Err(err));
-                                        flow.ended = true;
-                                    }
-                                    _ => {}
-                                }
+                                    &mut flow.tool_call_count,
+                                );
+                                push_decoded(decoded, &mut flow, &mut pending);
                             }
-                            // 已因解码错误终止时不再补「正常结束」帧：
-                            // 错误后紧跟一个 Stop 帧会让上层把畸形流误判为完成
+                            // 已因解码错误或终帧结束时不再补 Stop 帧；正常 EOF 缺失终帧时补发
                             if !flow.ended {
+                                let reason = if flow.saw_tool_calls {
+                                    FinishReason::ToolCalls
+                                } else {
+                                    FinishReason::Stop
+                                };
                                 pending.push_back(Ok(ChatChunk {
                                     id: flow.id.clone(),
                                     model: flow.model.clone(),
                                     delta: ChatDelta::default(),
-                                    finish_reason: Some(FinishReason::Stop),
+                                    finish_reason: Some(reason),
                                     usage: None,
                                 }));
                                 flow.ended = true;
@@ -261,6 +291,10 @@ struct Flow {
     /// 独占一个 part / 事件、留给紧随其后 `functionCall` 的签名
     /// （上游/9router 的 `pendingThoughtSignature` 同款语义）。
     pending_signature: Option<String>,
+    /// 跨帧累计的工具调用数（保证 OpenAI `tool_calls[].index` 全局递增不撞车）
+    tool_call_count: usize,
+    /// 本流是否产生过工具调用（用于把上游 `STOP` 规范化为 `FinishReason::ToolCalls`）
+    saw_tool_calls: bool,
     ended: bool,
 }
 
@@ -268,10 +302,67 @@ enum Decoded {
     Nothing,
     Chunk(ChatChunk),
     Usage(UsageStats),
-    Done(FinishReason, Option<UsageStats>),
+    Done(Option<ChatDelta>, FinishReason, Option<UsageStats>),
     Err(BridgeError),
 }
 
+fn push_decoded(
+    decoded: Decoded,
+    flow: &mut Flow,
+    pending: &mut VecDeque<Result<ChatChunk, BridgeError>>,
+) {
+    match decoded {
+        Decoded::Nothing => {}
+        Decoded::Chunk(chunk) => {
+            if chunk.delta.tool_calls.is_some() {
+                flow.saw_tool_calls = true;
+            }
+            pending.push_back(Ok(chunk));
+        }
+        Decoded::Usage(usage) => {
+            pending.push_back(Ok(ChatChunk {
+                id: flow.id.clone(),
+                model: flow.model.clone(),
+                delta: ChatDelta::default(),
+                finish_reason: None,
+                usage: Some(usage),
+            }));
+        }
+        Decoded::Done(maybe_delta, reason, usage) => {
+            if let Some(delta) = maybe_delta {
+                if delta.tool_calls.is_some() {
+                    flow.saw_tool_calls = true;
+                }
+                pending.push_back(Ok(ChatChunk {
+                    id: flow.id.clone(),
+                    model: flow.model.clone(),
+                    delta,
+                    finish_reason: None,
+                    usage: None,
+                }));
+            }
+            let final_reason = if reason == FinishReason::Stop && flow.saw_tool_calls {
+                FinishReason::ToolCalls
+            } else {
+                reason
+            };
+            pending.push_back(Ok(ChatChunk {
+                id: flow.id.clone(),
+                model: flow.model.clone(),
+                delta: ChatDelta::default(),
+                finish_reason: Some(final_reason),
+                usage,
+            }));
+            flow.ended = true;
+        }
+        Decoded::Err(err) => {
+            pending.push_back(Err(err));
+            flow.ended = true;
+        }
+    }
+}
+
+#[cfg(test)]
 fn decode_event(
     event: &SseEvent,
     id: &str,
@@ -279,13 +370,46 @@ fn decode_event(
     session: &str,
     pending_signature: &mut Option<String>,
 ) -> Decoded {
+    let mut tool_call_count = 0usize;
+    decode_event_with_state(
+        event,
+        id,
+        model,
+        session,
+        pending_signature,
+        &mut tool_call_count,
+    )
+}
+
+fn decode_event_with_state(
+    event: &SseEvent,
+    id: &str,
+    model: &str,
+    session: &str,
+    pending_signature: &mut Option<String>,
+    tool_call_count: &mut usize,
+) -> Decoded {
     match event {
-        SseEvent::Done => Decoded::Done(FinishReason::Stop, None),
+        SseEvent::Done => Decoded::Done(None, FinishReason::Stop, None),
         SseEvent::Error(msg) => Decoded::Err(BridgeError::UpstreamDecode(msg.clone())),
         SseEvent::Data(payload) => {
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 return Decoded::Nothing;
             };
+            if let Some(err) = value.get("error") {
+                let message = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Antigravity upstream stream error")
+                    .to_string();
+                return Decoded::Err(BridgeError::UpstreamStatus {
+                    status: 502,
+                    message,
+                    parsed: None,
+                    wire: UpstreamWire::Vertex,
+                    retry_after: None,
+                });
+            }
             let response = value.get("response").unwrap_or(&value);
             let usage = response.get("usageMetadata").map(usage_from);
             let candidate = response
@@ -306,10 +430,6 @@ fn decode_event(
                 let mut calls: Vec<ToolCallDelta> = Vec::new();
                 let (mut text, mut thought) = (String::new(), String::new());
                 for part in parts {
-                    // 签名可能是独占一个 part / 事件的（9router 的
-                    // `pendingThoughtSignature` 同款）：先记住，留给紧随其后的
-                    // functionCall 消费；同一 part 里的签名也走这条路径。
-                    // 字段位置容忍 camelCase / snake_case（上游同口径）。
                     let signature = part
                         .get("thoughtSignature")
                         .or_else(|| part.get("thought_signature"))
@@ -328,8 +448,6 @@ fn decode_event(
                             .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
                         let name = fc.get("name").and_then(Value::as_str).map(str::to_string);
                         let signature = pending_signature.take();
-                        // 写侧（响应→缓存）：两档键都按本次信封的 session 隔离，
-                        // 客户端下一轮不回带非标字段时由请求侧按同键回填。
                         if let (Some(call_id), Some(signature)) = (&call_id, &signature) {
                             super::antigravity_signature_cache::remember_call(
                                 session, call_id, signature,
@@ -340,8 +458,10 @@ fn decode_event(
                                 );
                             }
                         }
+                        let index = *tool_call_count;
+                        *tool_call_count += 1;
                         calls.push(ToolCallDelta {
-                            index: calls.len(),
+                            index,
                             id: call_id,
                             function_name: name,
                             arguments: fc.get("args").map(|a| a.to_string()),
@@ -375,7 +495,7 @@ fn decode_event(
             let has_delta =
                 delta.content.is_some() || delta.reasoning.is_some() || delta.tool_calls.is_some();
             if let Some(reason) = finish {
-                return Decoded::Done(reason, usage);
+                return Decoded::Done(has_delta.then_some(delta), reason, usage);
             }
             if has_delta {
                 return Decoded::Chunk(ChatChunk {
@@ -431,28 +551,39 @@ fn usage_from(usage: &Value) -> UsageStats {
 pub fn build_envelope(req: &ChatFormat) -> Value {
     let mut system = String::new();
     let mut contents: Vec<Value> = Vec::new();
+    let mut tool_name_by_id: HashMap<&str, &str> = HashMap::new();
+    for m in &req.messages {
+        if let Some(calls) = &m.tool_calls {
+            for call in calls {
+                if !call.id.is_empty() && !call.function_name.is_empty() {
+                    tool_name_by_id.insert(call.id.as_str(), call.function_name.as_str());
+                }
+            }
+        }
+    }
+
     for message in &req.messages {
         let text = message.content_str();
-        if text.trim().is_empty() {
-            continue;
-        }
         match message.role {
             Role::System => {
-                if !system.is_empty() {
-                    system.push_str("\n\n");
+                if !text.trim().is_empty() {
+                    if !system.is_empty() {
+                        system.push_str("\n\n");
+                    }
+                    system.push_str(text);
                 }
-                system.push_str(text);
             }
             Role::Assistant => {
+                let mut parts: Vec<Value> = Vec::new();
+                if let Some(blocks) = &message.content_blocks {
+                    crate::bridge::gemini::append_gemini_content_parts(&mut parts, blocks);
+                }
+                if parts.is_empty() && !text.trim().is_empty() {
+                    parts.push(json!({ "text": text }));
+                }
                 if let Some(calls) = &message.tool_calls {
                     // model 轮的工具调用：text part + 每个 functionCall 一个 part。
                     // thoughtSignature 是 part 层级字段（Gemini Part 形态）。
-                    // 客户端带回的签名最优先（最忠实的一份，位置容忍三种写法），
-                    // 没带时留给信封组装末尾的 fill_cached 按缓存回填。
-                    let mut parts: Vec<Value> = Vec::new();
-                    if !text.trim().is_empty() {
-                        parts.push(json!({ "text": text }));
-                    }
                     for call in calls {
                         let signature = client_brought_signature(call);
                         let mut fc = json!({
@@ -469,18 +600,65 @@ pub fn build_envelope(req: &ChatFormat) -> Value {
                         }
                         parts.push(part);
                     }
+                }
+                if !parts.is_empty() {
                     contents.push(json!({ "role": "model", "parts": parts }));
-                } else {
-                    contents.push(json!({
-                        "role": "model",
-                        "parts": [{ "text": text }],
-                    }));
                 }
             }
-            _ => contents.push(json!({
-                "role": "user",
-                "parts": [{ "text": text }],
-            })),
+            Role::Tool => {
+                let name = message
+                    .name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        message
+                            .tool_call_id
+                            .as_deref()
+                            .and_then(|id| tool_name_by_id.get(id).copied())
+                    })
+                    .unwrap_or("");
+                let response: Value =
+                    serde_json::from_str(text).unwrap_or_else(|_| json!({ "result": text }));
+                let mut fn_resp = json!({ "name": name, "response": response });
+                if let Some(call_id) = message.tool_call_id.as_deref().filter(|s| !s.is_empty()) {
+                    fn_resp["id"] = json!(call_id);
+                }
+                let fn_resp_part = json!({ "functionResponse": fn_resp });
+                let merged = contents
+                    .last_mut()
+                    .and_then(|last| {
+                        let is_user_fn = last.get("role").and_then(Value::as_str) == Some("user")
+                            && last
+                                .get("parts")
+                                .and_then(Value::as_array)
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|p| p.get("functionResponse").is_some())
+                                });
+                        if !is_user_fn {
+                            return None;
+                        }
+                        last.get_mut("parts").and_then(Value::as_array_mut)
+                    })
+                    .map(|arr| {
+                        arr.push(fn_resp_part.clone());
+                    })
+                    .is_some();
+                if !merged {
+                    contents.push(json!({ "role": "user", "parts": [fn_resp_part] }));
+                }
+            }
+            Role::User => {
+                let mut parts: Vec<Value> = Vec::new();
+                if let Some(blocks) = &message.content_blocks {
+                    crate::bridge::gemini::append_gemini_content_parts(&mut parts, blocks);
+                }
+                if parts.is_empty() && !text.trim().is_empty() {
+                    parts.push(json!({ "text": text }));
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "user", "parts": parts }));
+                }
+            }
         }
     }
     // `contents` 必须以 user 结尾（上游硬要求），末尾是 model 时补一条续写提示
@@ -509,6 +687,9 @@ pub fn build_envelope(req: &ChatFormat) -> Value {
     if let Some(value) = req.max_tokens {
         generation.insert("maxOutputTokens".to_string(), json!(value));
     }
+    if let Some(stop) = &req.stop {
+        generation.insert("stopSequences".to_string(), json!(stop));
+    }
 
     let mut request = Map::new();
     // sessionId：会话稳定键（缓存兜底档的写入/读取键，见 antigravity_signature_cache）
@@ -522,6 +703,15 @@ pub fn build_envelope(req: &ChatFormat) -> Value {
     }
     if !generation.is_empty() {
         request.insert("generationConfig".to_string(), Value::Object(generation));
+    }
+    if let Some(tools) = &req.tools {
+        let declarations = crate::bridge::gemini::translate_tools(tools);
+        if !declarations.is_empty() {
+            request.insert(
+                "tools".to_string(),
+                json!([{ "functionDeclarations": declarations }]),
+            );
+        }
     }
 
     let mut envelope = Map::new();
@@ -566,10 +756,6 @@ pub fn build_envelope(req: &ChatFormat) -> Value {
 /// 阶段未保留 —— 返回 None，回填走服务端缓存（主键档已覆盖绝大多数客户端）。
 fn client_brought_signature(_call: &crate::bridge::ToolCall) -> Option<String> {
     None
-}
-
-fn head(text: &str) -> String {
-    text.chars().take(240).collect()
 }
 
 /// 会话稳定键：同一会话的多轮请求派生出同一个 id（签名缓存兜底档的键）。
@@ -751,5 +937,47 @@ mod tests {
         let parts = &envelope["request"]["contents"][1]["parts"];
         // parts[0] 是 text part，parts[1] 是带签名的 functionCall part
         assert_eq!(parts[1]["thoughtSignature"], "sig-fill-1");
+    }
+
+    #[test]
+    fn decode_done_frame_preserves_trailing_delta_and_maps_tool_finish() {
+        let mut flow = Flow {
+            id: "id".into(),
+            model: "gemini-2.5-pro".into(),
+            session: "sess-1".into(),
+            pending_signature: None,
+            tool_call_count: 0,
+            saw_tool_calls: false,
+            ended: false,
+        };
+        let mut pending = VecDeque::new();
+        let d = decode_event_with_state(
+            &SseEvent::Data(
+                serde_json::json!({
+                    "candidates": [{
+                        "content": { "parts": [
+                            { "text": "tail" },
+                            { "functionCall": { "id": "c1", "name": "fn1", "args": {} } }
+                        ]},
+                        "finishReason": "STOP"
+                    }],
+                    "usageMetadata": { "promptTokenCount": 3, "candidatesTokenCount": 2 }
+                })
+                .to_string(),
+            ),
+            &flow.id,
+            &flow.model,
+            &flow.session,
+            &mut flow.pending_signature,
+            &mut flow.tool_call_count,
+        );
+        push_decoded(d, &mut flow, &mut pending);
+        assert_eq!(pending.len(), 2, "同帧的 delta 与终帧必须分开且都不丢失");
+        let first = pending.pop_front().unwrap().unwrap();
+        assert_eq!(first.delta.content.as_deref(), Some("tail"));
+        assert!(first.finish_reason.is_none());
+        let last = pending.pop_front().unwrap().unwrap();
+        assert_eq!(last.finish_reason, Some(FinishReason::ToolCalls));
+        assert!(last.usage.is_some());
     }
 }

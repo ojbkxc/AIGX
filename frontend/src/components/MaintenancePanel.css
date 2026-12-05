@@ -33,7 +33,7 @@
 
 .mtp-tasks {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -89,8 +89,19 @@
 }
 
 .mtp-filters .form-group {
-  min-width: 140px;
-  flex: 0 0 auto;
+  min-width: min(140px, 100%);
+  flex: 1 1 140px;
+}
+
+@media (max-width: 480px) {
+  .mtp-task {
+    flex-direction: column;
+  }
+  .mtp-task-ops {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+  }
 }
 
 .mtp-loading {

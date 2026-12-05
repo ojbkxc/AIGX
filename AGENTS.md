@@ -151,7 +151,7 @@ Rust(axum 0.7 + Tokio)后端 + React 18 + TypeScript + Vite 前端,默认 SQLite
 ## 7. 参考文件
 
 - 开发者总览与迁移计划:`CLAUDE.md`
-- 架构:`ARCHITECTURE-HORIZON-2100.md`;后端 API:`API-ARCHITECTURE-2100.md`;
-  前端演进:`FRONTEND-EVOLUTION-V3.md`;TS 迁移:`frontend/TYPESCRIPT-MIGRATION-PLAN.md`
+- 架构:`docs/archive/ARCHITECTURE-HORIZON-2100.md`;后端 API:`docs/archive/API-ARCHITECTURE-2100.md`;
+  前端演进:`docs/archive/FRONTEND-EVOLUTION-V3.md`;TS 迁移:`frontend/TYPESCRIPT-MIGRATION-PLAN.md`
 - 功能对标(本机):`C:\GitHub\rustapi\new-api-main`(用户中心/充值/权限)、
   `C:\GitHub\rustapi\open-webui-main`(UI 审美基准)、`C:\GitHub\v2board`(账户/找回密码)

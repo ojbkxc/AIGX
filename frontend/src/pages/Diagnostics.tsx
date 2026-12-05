@@ -7,6 +7,7 @@ import { useToast } from '../components/Toast';
 import { Badge, Button, Card, EmptyState, Loading } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { isAdmin } from '../lib/utils';
+import { formatNumber } from '../lib/format';
 import type {
   DiagnosticsBreaker,
   DiagnosticsChannelProbes,
@@ -70,7 +71,7 @@ function fmtUptime(secs: number): string {
  * 标题区（宿主页的 Tab 已表达层级），数据逻辑不变。
  */
 export default function Diagnostics({ embedded = false }: { embedded?: boolean }): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const admin = isAdmin();
   const addToast = useToast();
 
@@ -198,7 +199,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
             <Card title={t('今日用量')}>
               <div className="dx-stat-grid">
                 <div className="dx-stat">
-                  <div className="dx-stat-value">{usage?.requests ?? 0}</div>
+                  <div className="dx-stat-value">{formatNumber(usage?.requests ?? 0, i18n.language)}</div>
                   <div className="dx-stat-label">{t('请求数')}</div>
                 </div>
                 <div className="dx-stat">
@@ -207,7 +208,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                 </div>
                 <div className="dx-stat">
                   <div className="dx-stat-value">
-                    {((usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0)).toLocaleString()}
+                    {formatNumber((usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0), i18n.language)}
                   </div>
                   <div className="dx-stat-label">{t('Tokens')}</div>
                 </div>

@@ -91,9 +91,12 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                     ch.quirks.clone(),
                 )
             }
-            crate::channel::ChannelType::Gemini => {
-                crate::bridge::gemini::make_bridge(&ch.base_url, &key, http)
-            }
+            crate::channel::ChannelType::Gemini => crate::bridge::gemini::make_bridge_with_quirks(
+                &ch.base_url,
+                &key,
+                http,
+                ch.quirks.clone(),
+            ),
             crate::channel::ChannelType::Zai => crate::bridge::zai::make_bridge_with_quirks(
                 &ch.base_url,
                 &key,
@@ -101,12 +104,13 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                 ch.quirks.clone(),
             ),
             crate::channel::ChannelType::Vertex => {
-                match crate::bridge::gemini::make_vertex_bridge(
+                match crate::bridge::gemini::make_vertex_bridge_with_quirks(
                     &ch.base_url,
                     &ch.quirks.vertex_project,
                     &ch.quirks.vertex_location,
                     &key,
                     http,
+                    ch.quirks.clone(),
                 ) {
                     Ok(bridge) => bridge,
                     Err(e) => {

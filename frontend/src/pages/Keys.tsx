@@ -8,6 +8,7 @@ import {
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { fmtQuota, isAdmin } from '../lib/utils';
+import { formatDateTime, formatNumber } from '../lib/format';
 import {
   applyTableColumns,
   readTableColumns,
@@ -283,7 +284,7 @@ function KeysPanel(): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const addToast = useToast();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -1218,7 +1219,7 @@ function KeysPanel(): JSX.Element {
                             const usedValue = snap
                               ? (ul.metric === 'tokens' ? snap[periodKey].tokens : snap[periodKey].requests)
                               : 0;
-                            const fmt = (n: number): string => n.toLocaleString('en-US');
+                            const fmt = (n: number): string => formatNumber(n, i18n.language);
                             const metricLabel = ul.metric === 'tokens' ? t('Token') : t('次');
                             return (
                               <div
@@ -1289,10 +1290,10 @@ function KeysPanel(): JSX.Element {
                           {tk.expires_at
                             ? (
                               <span
-                                title={new Date(tk.expires_at * 1000).toLocaleString()}
-                                style={expired ? { color: 'var(--danger-color, #ef4444)' } : undefined}
+                                title={formatDateTime(tk.expires_at, i18n.language)}
+                                style={expired ? { color: 'var(--danger-text, #dc2626)' } : undefined}
                               >
-                                {new Date(tk.expires_at * 1000).toLocaleDateString()}
+                                {formatDateTime(tk.expires_at, i18n.language, { year: 'numeric', month: '2-digit', day: '2-digit' })}
                               </span>
                             )
                             : <span className="tk-never">{t('永不过期')}</span>}
@@ -1303,7 +1304,7 @@ function KeysPanel(): JSX.Element {
                           {tk.created_at
                             ? (
                               <span
-                                title={new Date(tk.created_at > 1e12 ? tk.created_at : tk.created_at * 1000).toLocaleString()}
+                                title={formatDateTime(tk.created_at, i18n.language)}
                               >
                                 {formatRelativeTime(tk.created_at > 1e12 ? Math.floor(tk.created_at / 1000) : tk.created_at)}
                               </span>

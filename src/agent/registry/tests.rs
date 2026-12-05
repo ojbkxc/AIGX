@@ -1,6 +1,6 @@
 //! 路由覆盖率闸门与注册表防漂移测试（#35 批2 拆模块：从 registry.rs 的 `mod tests` 机械切出，模块名仍为 `tests`）。
 //!
-//! 两处 `include_str!` 相对路径已随目录下沉修正：`../../main.rs`（= src/main.rs）、
+//! 两处 `include_str!` 相对路径已随目录下沉修正：`../../app/router.rs`（= src/app/router.rs）、
 //! `../api.rs`（= src/agent/api.rs）、`mod.rs`（同目录 `registry/mod.rs`，锚定
 //! `exec_tool`/`exec_user_tool` 所在文件；注意是本目录而非 `../`）。
 
@@ -16,7 +16,7 @@ use super::*;
 //   · 清单里的 `/api/keys` 根本没注册过路由，工具的 covers 也跟着写了幽灵
 //     `/api/keys`，闸门一路绿；
 //   · 301 条 /api 路由里真正被工具 owns 的只有 60 条（20%），闸门照样绿。
-// 新闸门把唯一数据源换成路由注册源码：`main.rs` + `agent/api.rs` 里每条
+// 新闸门把唯一数据源换成路由注册源码：`src/app/router.rs` + `agent/api.rs` 里每条
 // `.route("…")` 都是必须被登记的对象，登记去向只有三个：
 //   工具 covers（有工具）／ EXEMPT_PREFIXES（有意不给）／ KNOWN_GAPS（有意欠着，带理由与归属批次）。
 // 三处都不落 → 红（A）；落了但理由已失效 → 也红（B/C/D/E）。
@@ -24,7 +24,7 @@ use super::*;
 // 台账行时同样变红——台账跟着实现走，而不是实现跟着台账躺。
 //
 // ── 与 CI 提取器 tools/extract_routes.py 的口径对齐（逐条）──
-//   文件集合  ROUTE_FILES = [src/main.rs, src/agent/api.rs]   ←→ ROUTE_SOURCES（include_str! 编译期内联，不依赖 cwd，也不依赖 CI 镜像里有没有 python）
+//   文件集合  ROUTE_FILES = [src/app/router.rs, src/agent/api.rs]   ←→ ROUTE_SOURCES（include_str! 编译期内联，不依赖 cwd，也不依赖 CI 镜像里有没有 python）
 //   触发写法  正则 `\.route\s*\(`                             ←→ 找 `.route` 后「只允许空白再跟 (」；`.route_layer(` / `set_route_replay` 一律不算
 //   路径实参  第一个顶层实参里第一个字符串字面量，须以 / 开头  ←→ 同；**有意不同**：CI 对不合状的静默跳过，本测试 panic（宁可红得难看，不许悄悄少算一条）
 //   规范化    `:id` / `:id<正则>` → `{id}`、去结尾 /          ←→ norm_route_path 逐字符同逻辑
@@ -67,7 +67,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 口径：本测试管「AI 工具面 vs 真实管理面路由」，闸门管「真实路由 vs 文档∪豁免」。
 /// 两个面不重合的文件只登记在闸门一侧。**若将来给它们加了工具/covers，或把某条别名
 /// 变成唯一入口**，就要把它们加进这里并重跑 `every_real_route_is_registered`。
-const ROUTE_SOURCES: [&str; 2] = [include_str!("../../main.rs"), include_str!("../api.rs")];
+const ROUTE_SOURCES: [&str; 2] = [
+    include_str!("../../app/router.rs"),
+    include_str!("../api.rs"),
+];
 
 /// 写方法：路径有它们、owns 它的工具却全是 ReadOnly ⇒ 方法级欠债。
 const WRITE_VERBS: [&str; 4] = ["post", "put", "patch", "delete"];

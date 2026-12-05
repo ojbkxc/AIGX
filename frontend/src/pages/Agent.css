@@ -1276,10 +1276,24 @@
 
   .agent-input-actions {
     margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
   }
 
   .agent-input-actions .model-picker {
-    min-width: 120px;
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .agent-page {
+    padding: 10px;
+  }
+
+  .agent-input-left {
+    flex-wrap: wrap;
   }
 }
 
