@@ -346,6 +346,7 @@ pub async fn handle_update_limits(
     crate::bridge::set_sse_first_event_deadline(std::time::Duration::from_secs(
         usage.headers_timeout_secs,
     ));
+    crate::bridge::set_stream_idle_deadline(std::time::Duration::from_secs(usage.stream_idle_secs));
     crate::config::set_log_body(usage.log_body);
     crate::config::set_route_replay(usage.route_replay);
     crate::config::set_assistant_tools(usage.assistant_tools);

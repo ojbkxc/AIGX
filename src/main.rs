@@ -612,11 +612,14 @@ async fn main() -> anyhow::Result<()> {
     // 共享 HTTP 客户端（性能热点 H5/H6）。
     // 全应用复用同一个 reqwest::Client，避免每次请求新建客户端（连接池/TLS 握手开销）。
     // 超时 300s 覆盖大多数上游推理时长；连接池由 reqwest 内部管理。
-    // 强制 HTTP/1.1（参照 rust-tunnel upstream 客户端策略）：reqwest 的
-    // read_timeout 按每个 HTTP 帧重置，HTTP/2 的 PING 帧会持续重置读超时，
-    // 挂连接将永远检测不到空闲超时——后续若把超时策略收紧为 read_timeout
-    // 空闲检测，h2 下挂连接无法检出；且部分上游网关对 h2 连接有激进空闲
-    // 超时，连接被静默关闭后复用会批量失败。HTTP/1.1 无此两类风险。
+    // **不设 read_timeout**：reqwest 的 read_timeout 是单一计时器，从请求发出
+    // 就开始计时——它会把「等响应头」也压到 stream_idle（默认 30s），令
+    // headers_timeout（默认 60s）永远无法生效，大请求首字节慢于 30s 即被掐断
+    // （线上 Gemini 流式 502 即此形态）。响应头等待与流空闲分别由
+    // `bridge::send_stream_request` / `bridge::idle_timeout_stream` 显式约束；
+    // 非流式请求由请求级总超时兜底。
+    // 强制 HTTP/1.1（参照 rust-tunnel upstream 客户端策略）：部分上游网关对
+    // h2 连接有激进空闲超时，连接被静默关闭后复用会批量失败；HTTP/1.1 无此风险。
     let http_client = Arc::new(
         reqwest::Client::builder()
             .http1_only()
@@ -624,7 +627,6 @@ async fn main() -> anyhow::Result<()> {
             .connect_timeout(Duration::from_secs(
                 config.usage.connect_timeout_secs.max(1),
             ))
-            .read_timeout(Duration::from_secs(config.usage.stream_idle_secs.max(1)))
             // 连接池/TCP 调优：空闲连接 30s 回收，单 host 保留至多 16 条复用连接；
             // TCP keepalive 60s 探活挂连接，nodelay 关闭 Nagle 合并降低小包时延。
             .tcp_keepalive(Duration::from_secs(60))
@@ -637,6 +639,10 @@ async fn main() -> anyhow::Result<()> {
     // SSE 首事件守卫上限随「响应头等待」配置生效（保存设置时也会实时更新）
     crate::bridge::set_sse_first_event_deadline(Duration::from_secs(
         config.usage.headers_timeout_secs.max(1),
+    ));
+    // 流式响应体空闲上限随「流空闲超时」配置生效（保存设置时也会实时更新）
+    crate::bridge::set_stream_idle_deadline(Duration::from_secs(
+        config.usage.stream_idle_secs.max(1),
     ));
 
     // 插件宿主（外置插件包的安装/启停/崩溃退避，对齐 Agent2API provider-protocol）：

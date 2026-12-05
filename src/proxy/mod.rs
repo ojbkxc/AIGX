@@ -490,12 +490,13 @@ impl CfApiClient {
             req = req.bearer_auth(api_key);
         }
 
-        // 流式请求放宽总超时：共享 client 的累计上限会掐断长流，
-        // 空闲兜底由 read_timeout 负责（详见 `bridge::stream_request_timeout`）。
-        let resp = match req
-            .timeout(crate::bridge::stream_request_timeout())
-            .send()
-            .await
+        // 流式请求放宽总超时：共享 client 的累计上限会掐断长流；
+        // 响应头等待由 `send_stream_request` 的显式上限约束（body 空闲由
+        // API 层首事件守卫后的 `idle_timeout_stream` 兜底）。
+        let resp = match crate::bridge::send_stream_request(
+            req.timeout(crate::bridge::stream_request_timeout()),
+        )
+        .await
         {
             Ok(r) => r,
             Err(e) => return Err(CfError::NetworkError(format!("Connection error: {e}"))),

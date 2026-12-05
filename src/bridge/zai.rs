@@ -228,10 +228,15 @@ impl ZaiBridge {
         ctx: &BridgeContext,
     ) -> Result<ChatChunkStream, BridgeError> {
         let body = self.build_body(req, true, model);
-        let resp = crate::debug_traffic::traced(self.post(&self.messages_url(), &body), ctx)
-            .send()
-            .await
-            .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        // 流式请求放宽总超时（共享 client 的 300s 是累计上限，会掐断长流）；
+        // 响应头等待与 body 空闲分别由 `send_stream_request` /
+        // `idle_timeout_stream` 约束。
+        let resp = crate::bridge::send_stream_request(crate::debug_traffic::traced(
+            self.post(&self.messages_url(), &body)
+                .timeout(crate::bridge::stream_request_timeout()),
+            ctx,
+        ))
+        .await?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {

@@ -937,6 +937,38 @@ pub fn set_sse_first_event_deadline(deadline: Duration) {
     SSE_FIRST_EVENT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 响应头等待上限。与 SSE 首事件守卫共用 `headers_timeout_secs` 这一个配置项
+/// （「响应头等待上限（秒）——同时用作 SSE 首事件守卫」）：流式请求的 `send()`
+/// 阶段与「响应头已到、首事件未到」阶段各自受它约束。
+pub fn headers_deadline() -> Duration {
+    sse_first_event_deadline()
+}
+
+/// 流式响应体的空闲上限（默认 30s，配置项 `stream_idle_secs`）。
+///
+/// **为什么不能交给 reqwest 的 `read_timeout`**：reqwest 的 `read_timeout`
+/// 是**单一计时器**，从请求发出开始计时——它既管「等响应头」也管「读 body」。
+/// 于是 `stream_idle_secs`（默认 30s）会把「等响应头」也压到 30s，令
+/// `headers_timeout_secs`（默认 60s）永远无法生效：上游只要首字节慢于 30s，
+/// 请求就在 `send()` 阶段被掐断（表现为 `error sending request for url (...)`，
+/// 线上 Gemini 大请求即此形态）。reqwest 也不支持请求级覆盖 read_timeout。
+///
+/// 因此共享 client 不再设 `read_timeout`：响应头等待由 [`headers_deadline`]
+/// 显式约束，响应体空闲由本函数在流消费层逐 chunk 约束（见
+/// [`idle_timeout_stream`]），两个配置项各归其位。
+static STREAM_IDLE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30_000);
+
+/// 当前流空闲上限。
+pub fn stream_idle_deadline() -> Duration {
+    Duration::from_millis(STREAM_IDLE_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// 设置流空闲上限（启动时与设置保存时调用，实时生效）。
+pub fn set_stream_idle_deadline(deadline: Duration) {
+    let ms = deadline.as_millis().clamp(1, 600_000) as u64;
+    STREAM_IDLE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 流式请求的总超时（从发起建连到响应体读完）。
 ///
 /// **为什么不能沿用共享 client 的 `api_timeout`**：reqwest 的
@@ -945,15 +977,86 @@ pub fn set_sse_first_event_deadline(deadline: Duration) {
 /// 模型很容易超过——超时后 reqwest 直接掐断 body 流，表现为转发到一半突然
 /// 断开，客户端只看到 `error decoding response body` 或被截断的流。
 ///
-/// 流式请求的正确兜底是**空闲**超时（`read_timeout`，默认 30s，配置项
-/// `stream_idle_secs`）：它只在上游长时间不吐字节时触发，长流不会误伤。
-/// 但 reqwest 没有「清除请求级 timeout」的 API（`RequestBuilder::timeout`
-/// 只能设置、不能清除），所以给流式请求显式设一个远大于任何合理对话的
-/// 上限，把实际掐断交给 `read_timeout` 与首事件守卫。
+/// 流式请求给一个远大于任何合理对话的总上限（24h），把实际掐断交给
+/// [`headers_deadline`]（响应头）、[`stream_idle_deadline`]（body 空闲）
+/// 与首事件守卫。共享 client 不设 `read_timeout`，原因见
+/// [`stream_idle_deadline`] 的文档。
 ///
 /// 24 小时：足以覆盖最长的 agent 任务；超过仍会断开，避免连接泄漏。
 pub fn stream_request_timeout() -> Duration {
     Duration::from_secs(24 * 3600)
+}
+
+/// 发起流式请求：`send()` 阶段受 [`headers_deadline`] 约束。
+///
+/// 上游迟迟不返回响应头时判 `BridgeError::Timeout`（可重试错误），让调度
+/// 循环照常熔断记账并切换候选，而不是把连接挂到 24h 总超时。
+pub async fn send_stream_request(
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, BridgeError> {
+    let deadline = headers_deadline();
+    match tokio::time::timeout(deadline, req.send()).await {
+        Ok(Ok(resp)) => Ok(resp),
+        Ok(Err(e)) => Err(transport_error(&e)),
+        Err(_) => Err(BridgeError::Timeout {
+            elapsed_ms: deadline.as_millis() as u64,
+            cause: "上游响应头未在等待上限内到达".into(),
+        }),
+    }
+}
+
+/// reqwest 传输错误 → `BridgeError::Transport`，保留完整 source 链。
+///
+/// `reqwest::Error` 的 `Display` 只有「error sending request for url (...)」，
+/// 真正的根因（connection reset / timed out / TLS 失败）在 `source()` 链里。
+/// 只记 Display 会让线上日志无法区分连接被重置与上游挂起（v1.0.149 的
+/// Gemini 502 排障就卡在这里），因此把 source 链一并拼进消息。
+pub fn transport_error(e: &reqwest::Error) -> BridgeError {
+    let mut msg = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        let text = s.to_string();
+        if !text.is_empty() && !msg.contains(&text) {
+            msg.push_str(": ");
+            msg.push_str(&text);
+        }
+        source = s.source();
+    }
+    BridgeError::Transport(msg)
+}
+
+/// 给流式响应体加「逐 chunk 空闲超时」：每次等下一个元素超过
+/// [`stream_idle_deadline`] 就产出 `BridgeError::Timeout` 并终止该流。
+///
+/// 放在首事件守卫之后统一施加，覆盖所有经 `first_event_or_timeout` 的模型流
+/// （chat / messages / responses，含各 bridge 的协议流），替代共享 client
+/// 原先的 `read_timeout`。超时后流终止：上游已停止发送数据，继续等待没有
+/// 意义，交由下游按失败收尾。
+pub fn idle_timeout_stream<T>(
+    stream: BoxStream<'static, Result<T, BridgeError>>,
+) -> BoxStream<'static, Result<T, BridgeError>>
+where
+    T: Send + 'static,
+{
+    use futures::StreamExt;
+    let idle = stream_idle_deadline();
+    Box::pin(futures::stream::unfold(
+        Some(stream),
+        move |state| async move {
+            let mut stream = state?;
+            match tokio::time::timeout(idle, stream.next()).await {
+                Ok(Some(item)) => Some((item, Some(stream))),
+                Ok(None) => None,
+                Err(_) => Some((
+                    Err(BridgeError::Timeout {
+                        elapsed_ms: idle.as_millis() as u64,
+                        cause: "流式响应空闲超过上限（上游停止发送数据）".into(),
+                    }),
+                    None,
+                )),
+            }
+        },
+    ))
 }
 
 /// 非流式请求的响应体总超时（配置项 `body_timeout_secs`，默认 300s）。
@@ -987,6 +1090,10 @@ pub const SSE_KEEPALIVE_TEXT: &str = "keepalive";
 /// 首 chunk 本身是 Err（上游 200 后立刻断流）时原样返回该错误，让调用方
 /// 按失败处理（熔断记账 + failover）——此时尚未开始转发，仍可换渠道救回。
 /// 上游直接正常关闭（空流）时原样返回空流，交由下游空响应机制处理。
+///
+/// 首事件之后，返回的流会套上 [`idle_timeout_stream`]：相邻两个事件之间
+/// 的静默超过 `stream_idle_secs` 即判超时并终止，防止上游半途挂起后连接
+/// 一直占到 24h 总超时。
 pub async fn first_event_or_timeout<T>(
     stream: BoxStream<'static, Result<T, BridgeError>>,
 ) -> Result<BoxStream<'static, Result<T, BridgeError>>, BridgeError>
@@ -998,11 +1105,13 @@ where
     match tokio::time::timeout(deadline, stream.into_future()).await {
         // 首事件到达：iter + chain 重组，顺序与原流一致
         // （首元素已解包为 T，iter 的 Item 与 rest 同为 Result<T, BridgeError>）
-        Ok((Some(Ok(first)), rest)) => Ok(Box::pin(futures::stream::iter([Ok(first)]).chain(rest))),
+        Ok((Some(Ok(first)), rest)) => Ok(Box::pin(
+            futures::stream::iter([Ok(first)]).chain(idle_timeout_stream(rest)),
+        )),
         // 首事件即错误：短路为失败，走熔断 + failover
         Ok((Some(Err(e)), _rest)) => Err(e),
         // 上游 200 后直接正常关闭（空流）：原样返回空流
-        Ok((None, rest)) => Ok(rest),
+        Ok((None, rest)) => Ok(idle_timeout_stream(rest)),
         // 首事件未到：判上游挂起
         Err(_) => Err(BridgeError::Timeout {
             elapsed_ms: deadline.as_millis() as u64,
@@ -1390,6 +1499,42 @@ mod tests {
             BridgeError::Timeout { elapsed_ms, .. } => {
                 assert_eq!(elapsed_ms, sse_first_event_deadline().as_millis() as u64);
             }
+            other => panic!("应为 Timeout 变体，实际 {other:?}"),
+        }
+    }
+
+    /// 首事件之后相邻事件静默超过 `stream_idle_deadline()`：产出 Timeout 并
+    /// 终止该流（替代共享 client 的 read_timeout；start_paused 自动推进时间）。
+    #[tokio::test(start_paused = true)]
+    async fn idle_timeout_stream_terminates_after_silence() {
+        let hung: BoxStream<'static, Result<u32, BridgeError>> =
+            Box::pin(futures::stream::iter([Ok(1u32)]).chain(futures::stream::pending()));
+        let mut stream = idle_timeout_stream(hung);
+        assert_eq!(
+            stream.next().await.expect("首元素应到达").expect("应为 Ok"),
+            1
+        );
+        match stream.next().await.expect("应产出超时错误") {
+            Err(BridgeError::Timeout { elapsed_ms, .. }) => {
+                assert_eq!(elapsed_ms, stream_idle_deadline().as_millis() as u64);
+            }
+            other => panic!("应为 Timeout 变体，实际 {other:?}"),
+        }
+        assert!(stream.next().await.is_none(), "超时后流应终止");
+    }
+
+    /// 首事件守卫之后的流同样套用空闲超时：首事件照常放行，后续静默判超时。
+    #[tokio::test(start_paused = true)]
+    async fn first_event_guard_applies_idle_timeout_to_rest() {
+        let hung: BoxStream<'static, Result<u32, BridgeError>> =
+            Box::pin(futures::stream::iter([Ok(7u32)]).chain(futures::stream::pending()));
+        let mut stream = first_event_or_timeout(hung).await.expect("首事件应放行");
+        assert_eq!(
+            stream.next().await.expect("首元素应到达").expect("应为 Ok"),
+            7
+        );
+        match stream.next().await.expect("应产出超时错误") {
+            Err(BridgeError::Timeout { .. }) => {}
             other => panic!("应为 Timeout 变体，实际 {other:?}"),
         }
     }

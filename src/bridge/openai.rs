@@ -634,17 +634,16 @@ impl OpenaiCompatibleBridge {
         ensure_include_usage(&mut body);
 
         let (request, body) = self.apply_emulation(body);
-        // 流式请求改用宽松的总超时（详见 `Bridge::stream_request_timeout`）：
-        // 共享 client 的 300s 是累计上限，会掐断长流；空闲兜底交给 read_timeout。
-        let resp = crate::debug_traffic::traced(
+        // 流式请求改用宽松的总超时（详见 `bridge::stream_request_timeout`）：
+        // 共享 client 的 300s 是累计上限，会掐断长流；响应头等待与 body 空闲
+        // 分别由 `send_stream_request` / `idle_timeout_stream` 约束。
+        let resp = crate::bridge::send_stream_request(crate::debug_traffic::traced(
             request
                 .timeout(crate::bridge::stream_request_timeout())
                 .json(&body),
             ctx,
-        )
-        .send()
-        .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        ))
+        .await?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         // B-07 兜底：个别老 vLLM/自建网关不识别 `stream_options` 直接 400。
@@ -661,13 +660,12 @@ impl OpenaiCompatibleBridge {
             // 重新走 emulation（模拟头/会话与 body 整形可能依赖字段），保证
             // 重试请求与首请求除 stream_options 外完全一致。
             let (retry_req, retry_body) = self.apply_emulation(stripped);
-            match crate::debug_traffic::traced(
+            match crate::bridge::send_stream_request(crate::debug_traffic::traced(
                 retry_req
                     .timeout(crate::bridge::stream_request_timeout())
                     .json(&retry_body),
                 ctx,
-            )
-            .send()
+            ))
             .await
             {
                 Ok(retry) => {
