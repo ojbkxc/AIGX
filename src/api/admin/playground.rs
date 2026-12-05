@@ -340,7 +340,7 @@ pub async fn handle_playground_tts(
     let upstream = ch
         .resolve_channel_mapping(&model)
         .unwrap_or_else(|| model.clone());
-    let api_key = ch.decode_api_key();
+    let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/speech");
 
@@ -543,7 +543,7 @@ pub async fn handle_playground_transcriptions(
     } else {
         model
     };
-    let api_key = ch.decode_api_key();
+    let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/transcriptions");
 

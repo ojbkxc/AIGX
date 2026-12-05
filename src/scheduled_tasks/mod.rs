@@ -603,7 +603,7 @@ pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
                 ));
                 continue;
             }
-            let api_key = ch.decode_api_key();
+            let api_key = crate::api::openai::first_usable_key(&ch);
             match crate::api::admin::fetch_upstream_models(
                 state,
                 ch.channel_type,

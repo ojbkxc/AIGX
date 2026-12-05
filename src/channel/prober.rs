@@ -68,7 +68,7 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
             continue;
         };
 
-        let key = ch.decode_api_key();
+        let key = crate::api::openai::first_usable_key(&ch);
         if key.is_empty() && ch.channel_type != crate::channel::ChannelType::Cloudflare {
             tracing::debug!(channel = %ch.id, "prober skip: no api key");
             continue;

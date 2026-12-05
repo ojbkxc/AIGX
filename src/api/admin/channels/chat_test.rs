@@ -746,7 +746,7 @@ async fn chat_test_attempt_once(
         with_system_message(&messages, system_prompt.as_deref())
     };
 
-    let api_key = ch.decode_api_key();
+    let api_key = crate::api::openai::first_usable_key(&ch);
 
     // 构造上游 URL
     let base = if is_anthropic {
@@ -785,28 +785,32 @@ async fn chat_test_attempt_once(
         // 上游不发 usage 终帧，导致尾帧只能自报估算。OpenAI 兼容 bridge 的
         // 流式入口（chat_stream_impl）已统一注入 include_usage（见 bridge/openai.rs），
         // 这里无需额外塞 extra。
-        let bridge: std::sync::Arc<dyn crate::bridge::Bridge> = if ch.channel_type
-            == ChannelType::Account
-        {
-            std::sync::Arc::new(
-                crate::bridge::account::AccountBridge::new(
-                    ch.id.clone(),
-                    state.account_sessions.clone(),
+        let bridge: std::sync::Arc<dyn crate::bridge::Bridge> =
+            if ch.channel_type == ChannelType::Account {
+                std::sync::Arc::new(
+                    crate::bridge::account::AccountBridge::new(
+                        ch.id.clone(),
+                        state.account_sessions.clone(),
+                    )
+                    .with_rules(state.model_rules.clone())
+                    .with_plugin_disabled(state.provider_gates.clone()),
                 )
-                .with_rules(state.model_rules.clone())
-                .with_plugin_disabled(state.provider_gates.clone()),
-            )
-        } else {
-            match crate::api::openai::resolve::build_channel_bridge_at(&state, &ch, &ch.base_url) {
-                Some(b) => b,
-                None => {
-                    return Err(ChatTestAttemptError::from_transport(format!(
-                        "渠道 '{}' 不支持原生协议归一化",
-                        ch.name
-                    )))
+            } else {
+                match crate::api::openai::resolve::build_channel_bridge_at_with_key(
+                    &state,
+                    &ch,
+                    &ch.base_url,
+                    &api_key,
+                ) {
+                    Some(b) => b,
+                    None => {
+                        return Err(ChatTestAttemptError::from_transport(format!(
+                            "渠道 '{}' 不支持原生协议归一化",
+                            ch.name
+                        )))
+                    }
                 }
-            }
-        };
+            };
         // 记账用请求体快照（与既有透传路径口径一致：含 model + messages；
         // 带上 system 头以反映真实发往上游的消息序列）
         let payload_for_log = serde_json::json!({

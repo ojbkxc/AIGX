@@ -160,7 +160,7 @@ pub(crate) async fn collect_available_models(
             {
                 continue;
             }
-            let key = ch.decode_api_key();
+            let key = crate::api::openai::first_usable_key(ch);
             if ch.base_url.trim().is_empty()
                 && ch.channel_type != crate::channel::ChannelType::Cloudflare
                 && ch.channel_type != crate::channel::ChannelType::Gemini

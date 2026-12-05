@@ -1036,6 +1036,176 @@ pub(crate) fn model_declared_by_channel(state: &AppState, model: &str) -> bool {
     })
 }
 
+/// 进程级 Key 轮询游标：按 `channel.id` 稳定映射到 `active_keys()` 下标。
+///
+/// 每渠道一个递增计数器，取模当前可用 Key 数。**进程级轮询**而非每请求随机
+/// ——避免同渠道多 Key 抖动，也让负载在 Key 间均匀分布。`Mutex<HashMap>` 只在
+/// 选 Key 的瞬间持有，条目数 = 有请求过的渠道数。
+fn next_key_cursor(channel_id: &str, len: usize) -> usize {
+    use std::sync::{Mutex, OnceLock};
+    static CURSORS: OnceLock<Mutex<std::collections::HashMap<String, usize>>> = OnceLock::new();
+    let cursors = CURSORS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cursors.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = guard.entry(channel_id.to_string()).or_insert(0);
+    let idx = if len == 0 { 0 } else { *slot % len };
+    *slot = (*slot).wrapping_add(1);
+    idx
+}
+
+/// 数据面选 Key：多 Key 渠道按进程级轮询取一把**明文 Key**，无可用 Key 返回
+/// `None`（调用方回落 legacy 单 Key）。
+pub(crate) fn select_data_plane_key(ch: &crate::channel::Channel) -> Option<String> {
+    let keys = ch.active_keys();
+    if keys.is_empty() {
+        return None;
+    }
+    let idx = next_key_cursor(&ch.id, keys.len());
+    Some(ch.decode_key(keys[idx]))
+}
+
+/// 管理面取一把 Key 的明文。
+///
+/// 口径：优先 `active_keys()` 第一把（健康、未冷却）；多 Key 渠道全部冷却/停用
+/// 时仍取 `api_keys[0]`（legacy `api_key` 在多 Key 写入时已被清空，回落 legacy
+/// 只会拿到空串）；`api_keys` 为空才走 legacy [`crate::channel::Channel::decode_api_key`]。
+pub(crate) fn first_usable_key(ch: &crate::channel::Channel) -> String {
+    if let Some(k) = ch.active_keys().first() {
+        return ch.decode_key(k);
+    }
+    if let Some(k) = ch.api_keys.first() {
+        return ch.decode_key(k);
+    }
+    ch.decode_api_key()
+}
+
+/// 是否为「换一把 Key 可能恢复」的认证 / 额度失败。
+///
+/// 只认 401/403（凭据失效）、402 与上游显式「额度不足」类 code —— **5xx /
+/// 超时 / 流中断不在内**：那些换 Key 可能重复计费，应交由渠道级 failover
+/// 处理而非同渠道内部重试。
+pub(crate) fn is_key_auth_failure(e: &crate::bridge::BridgeError) -> bool {
+    use crate::bridge::BridgeError;
+    match e {
+        BridgeError::AuthError(_) | BridgeError::InvalidUpstreamCredentials(_) => true,
+        BridgeError::UpstreamStatus {
+            status,
+            parsed,
+            message,
+            ..
+        } => {
+            if matches!(*status, 401 | 402 | 403) {
+                return true;
+            }
+            // 5xx 一律不换 Key：请求可能已被上游受理，换 Key 重发会重复计费，
+            // 应交给渠道级 failover（其中的 5xx 语义保持不变）。
+            if *status >= 500 {
+                return false;
+            }
+            let code = parsed
+                .as_ref()
+                .and_then(|p| p.code.as_deref())
+                .unwrap_or("");
+            let text = parsed
+                .as_ref()
+                .and_then(|p| p.message.as_deref())
+                .unwrap_or(message)
+                .to_ascii_lowercase();
+            matches!(
+                code,
+                "insufficient_quota"
+                    | "quota_exceeded"
+                    | "billing_hard_limit_reached"
+                    | "insufficient_user_quota"
+            ) || text.contains("insufficient quota")
+                || text.contains("quota exceeded")
+                || text.contains("insufficient balance")
+        }
+        _ => false,
+    }
+}
+
+/// chat 数据面专用 Key 轮询游标：与 [`next_key_cursor`] 分开维护，保证每个
+/// chat 请求对同一渠道**只推进一次**（plan 阶段构造的 bridge 会用主游标选一把，
+/// 但 chat 会按本游标显式重选并记录 Key id，用于认证失败的精确归因）。
+fn chat_key_cursor(channel_id: &str, len: usize) -> usize {
+    use std::sync::{Mutex, OnceLock};
+    static CHAT_CURSORS: OnceLock<Mutex<std::collections::HashMap<String, usize>>> =
+        OnceLock::new();
+    let cursors = CHAT_CURSORS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cursors.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = guard.entry(channel_id.to_string()).or_insert(0);
+    let idx = if len == 0 { 0 } else { *slot % len };
+    *slot = (*slot).wrapping_add(1);
+    idx
+}
+
+/// chat 数据面选 Key 并用它重建渠道级 bridge，返回 `(key_id, bridge)`。
+///
+/// 仅多 Key 渠道（`active_keys().len() >= 2`）生效；单 Key / legacy 渠道返回
+/// `None`，调用方沿用 plan 阶段构造的 bridge。每个 chat 请求对同一渠道按
+/// [`chat_key_cursor`] 推进一次 → Key 间轮询。选中即把 id 计入本轮「已尝试」，
+/// 认证失败时据此精确归因（不会误伤下一把 Key）。
+pub(crate) fn select_chat_key_bridge(
+    state: &AppState,
+    ch: &crate::channel::Channel,
+) -> Option<(String, Arc<dyn Bridge>)> {
+    let keys = ch.active_keys();
+    if keys.len() < 2 {
+        return None;
+    }
+    let idx = chat_key_cursor(&ch.id, keys.len());
+    let key = keys[idx];
+    let bridge = build_channel_bridge_at_with_key(state, ch, &ch.base_url, &ch.decode_key(key))?;
+    Some((key.id.clone(), bridge))
+}
+
+/// 同渠道认证失败后换下一把 Key：返回第一把**本轮尚未尝试过**的可用 Key 及其
+/// 重建的 bridge；全部尝试过返回 `None`。
+///
+/// 仅渠道级 `base_url` 类型可重建（账号/插件/CF 无渠道级凭证，`active_keys`
+/// 也为空 → 直接 `None`）。
+pub(crate) fn next_key_bridge(
+    state: &AppState,
+    ch: &crate::channel::Channel,
+    tried: &[String],
+) -> Option<(String, Arc<dyn Bridge>)> {
+    let keys = ch.active_keys();
+    if keys.len() < 2 {
+        return None;
+    }
+    for key in keys {
+        if tried.iter().any(|id| id == &key.id) {
+            continue;
+        }
+        // 个别 Key 可能无法构造 bridge（如 Vertex 服务账号 JSON 解析失败）：
+        // 跳过该把，继续找下一把可用 Key，而不是整轮直接放弃。
+        let Some(bridge) =
+            build_channel_bridge_at_with_key(state, ch, &ch.base_url, &ch.decode_key(key))
+        else {
+            continue;
+        };
+        return Some((key.id.clone(), bridge));
+    }
+    None
+}
+
+/// Key 认证失败短冷却秒数（仅认证/额度失败写入，避免每请求写盘）。
+const KEY_AUTH_COOLDOWN_SECS: i64 = 60;
+
+/// 回写 Key 级失败：`last_error` + 短冷却（刷新后该 Key 在冷却期内不参与选路）。
+///
+/// 只在认证类失败时调用；写盘失败仅记日志（不阻断 failover）。
+pub(crate) fn persist_key_failure(state: &AppState, channel_id: &str, key_id: &str, error: &str) {
+    let Some(mut ch) = state.channel_store.get(channel_id) else {
+        return;
+    };
+    let until = chrono::Utc::now().timestamp() + KEY_AUTH_COOLDOWN_SECS;
+    ch.record_key_failure(key_id, error, Some(until));
+    if let Err(e) = state.channel_store.update(channel_id, ch) {
+        tracing::warn!("记录 Key 失败写盘失败 channel={channel_id} key={key_id}: {e}");
+    }
+}
+
 /// 渠道级 `base_url` 的 bridge 构造（**主入口与备用入口共用同一口径**）。
 ///
 /// 只覆盖有渠道级地址的四种类型；账号型渠道的上游地址由账号的 `base_url`
@@ -1049,13 +1219,30 @@ pub(crate) fn build_channel_bridge_at(
     ch: &crate::channel::Channel,
     base_url: &str,
 ) -> Option<Arc<dyn Bridge>> {
-    let key = ch.decode_api_key();
+    // 多 Key 渠道按进程级轮询选一把；无可用 Key 回落 legacy 单 Key。
+    let key = match select_data_plane_key(ch) {
+        Some(k) => k,
+        None => ch.decode_api_key(),
+    };
+    build_channel_bridge_at_with_key(state, ch, base_url, &key)
+}
+
+/// 用**显式明文 Key** 构造渠道级 bridge。
+///
+/// 数据面正常选路走 [`build_channel_bridge_at`]（内部轮询选 Key）；chat 的
+/// 认证失败换 Key 路径用它按指定的下一把 Key 重建同一渠道的 bridge。
+pub(crate) fn build_channel_bridge_at_with_key(
+    state: &AppState,
+    ch: &crate::channel::Channel,
+    base_url: &str,
+    key: &str,
+) -> Option<Arc<dyn Bridge>> {
     let client = &state.http_client;
     match ch.channel_type {
         crate::channel::ChannelType::OpenaiCompatible => {
             Some(crate::bridge::openai::make_bridge_with_quirks(
                 base_url,
-                &key,
+                key,
                 client,
                 ch.quirks.clone(),
             ))
@@ -1063,7 +1250,7 @@ pub(crate) fn build_channel_bridge_at(
         crate::channel::ChannelType::Anthropic => {
             Some(crate::bridge::anthropic::make_bridge_with_quirks(
                 base_url,
-                &key,
+                key,
                 client,
                 ch.quirks.clone(),
             ))
@@ -1071,14 +1258,14 @@ pub(crate) fn build_channel_bridge_at(
         crate::channel::ChannelType::Gemini => {
             Some(crate::bridge::gemini::make_bridge_with_quirks(
                 base_url,
-                &key,
+                key,
                 client,
                 ch.quirks.clone(),
             ))
         }
         crate::channel::ChannelType::Zai => Some(crate::bridge::zai::make_bridge_with_quirks(
             base_url,
-            &key,
+            key,
             client,
             ch.quirks.clone(),
         )),
@@ -1089,7 +1276,7 @@ pub(crate) fn build_channel_bridge_at(
                 base_url,
                 &ch.quirks.vertex_project,
                 &ch.quirks.vertex_location,
-                &key,
+                key,
                 client,
                 ch.quirks.clone(),
             )
