@@ -3716,6 +3716,8 @@ pub async fn handle_run_import(
             // 导入的条目不带备用入口（导入源是端点清单，无该语义）
             backup_base_urls: None,
             api_key: Some(api_key.to_string()),
+            // 导入源是单 Key 端点条目，不产生多 Key
+            api_keys: None,
             priority: 0,
             weight: 1,
             status: body.status.clone().unwrap_or_else(|| "enabled".to_string()),
