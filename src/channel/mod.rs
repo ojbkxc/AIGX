@@ -535,18 +535,6 @@ impl Channel {
         Self::decode_key_secret(&key.secret)
     }
 
-    /// 渠道是否配置了任何凭证（多 Key 或 legacy 单 Key）。
-    pub fn has_any_key(&self) -> bool {
-        !self.api_keys.is_empty() || !self.api_key.is_empty()
-    }
-
-    /// 给指定 Key 写冷却截止时间（数据面认证/额度失败时调用）。
-    pub fn set_key_cooldown(&mut self, id: &str, until: i64) {
-        if let Some(k) = self.api_keys.iter_mut().find(|k| k.id == id) {
-            k.cooldown_until = Some(until);
-        }
-    }
-
     /// 记录 Key 级失败（错误文案 + 可选冷却），供数据面与管理面共用。
     pub fn record_key_failure(&mut self, id: &str, error: &str, cooldown_until: Option<i64>) {
         if let Some(k) = self.api_keys.iter_mut().find(|k| k.id == id) {
