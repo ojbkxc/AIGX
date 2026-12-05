@@ -214,7 +214,10 @@ impl GeminiBridge {
     /// - `temperature`/`max_tokens` → `generationConfig`（camelCase）
     /// - `tools` → `functionDeclarations`；assistant `tool_calls` →
     ///   `functionCall` parts；tool 角色消息 → `functionResponse` part
-    fn build_body(&self, req: &ChatFormat, stream: bool) -> Value {
+    ///
+    /// `_stream` 仅为兼容既有调用签名：Gemini 的流式由 URL 决定，body 里
+    /// **不能**出现 `stream` 字段（直连 Google 会报 `Unknown name "stream"`）。
+    fn build_body(&self, req: &ChatFormat, _stream: bool) -> Value {
         let mut system_parts: Vec<String> = Vec::new();
         let mut contents: Vec<Value> = Vec::new();
 
@@ -293,6 +296,13 @@ impl GeminiBridge {
         if let Some(stop) = &req.stop {
             gen_config.insert("stopSequences".into(), serde_json::json!(stop));
         }
+        // OpenAI 透传字段：只映射 Gemini generationConfig 支持的部分；
+        // 其余（stream_options / parallel_tool_calls / logit_bias / service_tier …）
+        // 直接丢弃。以前整包 merge 到 body 顶层，Gemini 会报
+        // `Unknown name "presence_penalty"/"seed"/"stream_options"`。
+        if let Some(extra) = &req.extra {
+            apply_openai_extra(&mut gen_config, extra);
+        }
         if !gen_config.is_empty() {
             body["generationConfig"] = Value::Object(gen_config);
         }
@@ -305,22 +315,277 @@ impl GeminiBridge {
             }
         }
 
-        // 流式标志（Gemini 用 URL 区分，但部分代理需要 body 中 stream=true）
-        if stream {
-            body["stream"] = serde_json::json!(true);
-        }
-
-        // 透传额外字段
-        if let Some(extra) = &req.extra {
-            if let Some(obj) = extra.as_object() {
-                for (k, v) in obj {
-                    body[k] = v.clone();
-                }
-            }
-        }
+        // 注意：Gemini 原生接口**不接受** body 里的 `stream` 字段
+        //（流式由 URL 的 `:streamGenerateContent` 决定）。曾经为兼容
+        // 「部分代理」加过 `stream:true`，结果直连 Google 报
+        // `Unknown name "stream"`，已删除；需要 body 流式标志的代理请走
+        // OpenAI 兼容渠道。
 
         body
     }
+}
+
+/// OpenAI 透传字段 → Gemini `generationConfig` 的受支持子集。
+///
+/// 只映射有明确对应关系的字段；未知字段一律丢弃（Gemini 对未知字段报错，
+/// 不像 OpenAI 那样忽略）。`max_completion_tokens` 仅在调用方没给
+/// `max_tokens` 时生效（后者已先写入 `maxOutputTokens`）。
+fn apply_openai_extra(gen_config: &mut serde_json::Map<String, Value>, extra: &Value) {
+    let Some(obj) = extra.as_object() else {
+        return;
+    };
+    if let Some(seed) = obj.get("seed").and_then(Value::as_i64) {
+        gen_config.insert("seed".into(), serde_json::json!(seed));
+    }
+    for (src, dst) in [
+        ("presence_penalty", "presencePenalty"),
+        ("frequency_penalty", "frequencyPenalty"),
+    ] {
+        if let Some(v) = obj.get(src).and_then(Value::as_f64) {
+            gen_config.insert(dst.into(), serde_json::json!(v));
+        }
+    }
+    if !gen_config.contains_key("maxOutputTokens") {
+        if let Some(v) = obj.get("max_completion_tokens").and_then(Value::as_i64) {
+            gen_config.insert("maxOutputTokens".into(), serde_json::json!(v));
+        }
+    }
+    if let Some(n) = obj.get("n").and_then(Value::as_i64) {
+        if (2..=8).contains(&n) {
+            gen_config.insert("candidateCount".into(), serde_json::json!(n));
+        }
+    }
+    if let Some(rf) = obj.get("response_format") {
+        apply_response_format(gen_config, rf);
+    }
+}
+
+/// OpenAI `response_format` → Gemini `responseMimeType` / `responseSchema`。
+fn apply_response_format(gen_config: &mut serde_json::Map<String, Value>, rf: &Value) {
+    match rf.get("type").and_then(Value::as_str).unwrap_or("") {
+        "json_object" => {
+            gen_config.insert(
+                "responseMimeType".into(),
+                serde_json::json!("application/json"),
+            );
+        }
+        "json_schema" => {
+            gen_config.insert(
+                "responseMimeType".into(),
+                serde_json::json!("application/json"),
+            );
+            if let Some(schema) = rf.pointer("/json_schema/schema") {
+                if let Some(sanitized) = sanitize_gemini_schema(schema) {
+                    gen_config.insert("responseSchema".into(), sanitized);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// OpenAI/JSON Schema → Gemini `Schema` 支持的子集。
+///
+/// Gemini 对未知字段直接报错（`Unknown name "$schema"/"additionalProperties"`），
+/// 因此这里做递归白名单清洗：
+/// - 删除 `$schema` / `$id` / `$comment` / `additionalProperties` /
+///   `definitions` / `$defs` / `patternProperties` / `if/then/else` / `not` /
+///   `exclusiveMinimum` / `exclusiveMaximum` / `multipleOf` / `uniqueItems` 等；
+/// - `$ref` 就地内联（`$defs` / `definitions` 根表），递归有深度上限；
+/// - `allOf` 合并（properties 并集 + required 并集）；
+/// - `oneOf` → `anyOf`（Gemini 只认 anyOf）；`const` → `enum:[值]`；
+/// - `type: ["string","null"]` → `type:"string" + nullable:true`；
+/// - `format` 只保留 Gemini 认识的值。
+fn sanitize_gemini_schema(schema: &Value) -> Option<Value> {
+    let defs = collect_schema_defs(schema);
+    sanitize_schema_node(schema, &defs, 0)
+}
+
+fn collect_schema_defs(root: &Value) -> serde_json::Map<String, Value> {
+    let mut defs = serde_json::Map::new();
+    for key in ["definitions", "$defs"] {
+        if let Some(obj) = root.get(key).and_then(Value::as_object) {
+            for (k, v) in obj {
+                defs.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    defs
+}
+
+fn sanitize_schema_node(
+    node: &Value,
+    defs: &serde_json::Map<String, Value>,
+    depth: usize,
+) -> Option<Value> {
+    if depth > 16 {
+        return None;
+    }
+    let obj = node.as_object()?;
+    if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
+        let key = reference.rsplit('/').next().unwrap_or("");
+        return defs
+            .get(key)
+            .and_then(|target| sanitize_schema_node(target, defs, depth + 1));
+    }
+    // allOf：合并各分支的对象约束（properties / required 取并集）
+    if let Some(all) = obj.get("allOf").and_then(Value::as_array) {
+        let mut merged = serde_json::Map::new();
+        for item in all {
+            let Some(sanitized) = sanitize_schema_node(item, defs, depth + 1) else {
+                continue;
+            };
+            let Some(part) = sanitized.as_object() else {
+                continue;
+            };
+            for (k, v) in part {
+                match k.as_str() {
+                    "properties" => {
+                        let dst = merged
+                            .entry("properties")
+                            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                        if let (Some(dst), Some(src)) = (dst.as_object_mut(), v.as_object()) {
+                            for (pk, pv) in src {
+                                dst.insert(pk.clone(), pv.clone());
+                            }
+                        }
+                    }
+                    "required" => {
+                        let dst = merged
+                            .entry("required")
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let (Some(dst), Some(src)) = (dst.as_array_mut(), v.as_array()) {
+                            for item in src {
+                                if !dst.contains(item) {
+                                    dst.push(item.clone());
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        return Some(Value::Object(merged));
+    }
+
+    let mut out = serde_json::Map::new();
+    for (k, v) in obj {
+        match k.as_str() {
+            "$schema"
+            | "$id"
+            | "$comment"
+            | "$ref"
+            | "$anchor"
+            | "$dynamicRef"
+            | "$recursiveRef"
+            | "definitions"
+            | "$defs"
+            | "additionalProperties"
+            | "patternProperties"
+            | "propertyNames"
+            | "unevaluatedProperties"
+            | "dependentSchemas"
+            | "dependentRequired"
+            | "if"
+            | "then"
+            | "else"
+            | "not"
+            | "exclusiveMinimum"
+            | "exclusiveMaximum"
+            | "multipleOf"
+            | "uniqueItems"
+            | "contains"
+            | "minContains"
+            | "maxContains"
+            | "contentMediaType"
+            | "contentEncoding"
+            | "examples"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "discriminator"
+            | "xml"
+            | "externalDocs" => {}
+            "oneOf" | "anyOf" => {
+                if let Some(arr) = v.as_array() {
+                    let items: Vec<Value> = arr
+                        .iter()
+                        .filter_map(|item| sanitize_schema_node(item, defs, depth + 1))
+                        .collect();
+                    if !items.is_empty() {
+                        out.insert("anyOf".into(), Value::Array(items));
+                    }
+                }
+            }
+            "const" => {
+                out.insert("enum".into(), Value::Array(vec![v.clone()]));
+            }
+            "type" => {
+                if let Some(arr) = v.as_array() {
+                    let mut nullable = false;
+                    let mut types: Vec<String> = Vec::new();
+                    for t in arr {
+                        match t.as_str() {
+                            Some("null") => nullable = true,
+                            Some(other) => types.push(other.to_string()),
+                            None => {}
+                        }
+                    }
+                    if types.len() == 1 {
+                        out.insert("type".into(), serde_json::json!(types[0]));
+                        if nullable {
+                            out.insert("nullable".into(), serde_json::json!(true));
+                        }
+                    } else if types.len() > 1 {
+                        let any: Vec<Value> = types
+                            .iter()
+                            .map(|t| serde_json::json!({ "type": t }))
+                            .collect();
+                        out.insert("anyOf".into(), Value::Array(any));
+                        if nullable {
+                            out.insert("nullable".into(), serde_json::json!(true));
+                        }
+                    }
+                } else {
+                    out.insert("type".into(), v.clone());
+                }
+            }
+            "properties" => {
+                if let Some(props) = v.as_object() {
+                    let mut cleaned = serde_json::Map::new();
+                    for (name, prop) in props {
+                        if let Some(sanitized) = sanitize_schema_node(prop, defs, depth + 1) {
+                            cleaned.insert(name.clone(), sanitized);
+                        }
+                    }
+                    out.insert("properties".into(), Value::Object(cleaned));
+                }
+            }
+            "items" => {
+                if let Some(sanitized) = sanitize_schema_node(v, defs, depth + 1) {
+                    out.insert("items".into(), sanitized);
+                }
+            }
+            "format" => {
+                let f = v.as_str().unwrap_or("");
+                if matches!(
+                    f,
+                    "enum" | "date-time" | "int32" | "int64" | "float" | "double" | "byte"
+                ) {
+                    out.insert("format".into(), v.clone());
+                }
+            }
+            // 其余（description/title/default/enum/required/min*/max*/pattern/
+            // minimum/maximum/propertyOrdering/example）都是 Gemini 支持的原样保留。
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Some(Value::Object(out))
 }
 
 /// OpenAI 形状 tools → Gemini `functionDeclarations` 形状：
@@ -341,7 +606,11 @@ fn translate_tools(tools: &[Value]) -> Vec<Value> {
                 tool.insert("description".into(), desc.clone());
             }
             if let Some(params) = function.get("parameters") {
-                tool.insert("parameters".into(), params.clone());
+                // Gemini 的 Schema 是 JSON Schema 子集：`$schema` /
+                // `additionalProperties` / `$defs` 等会直接报错，必须先清洗。
+                if let Some(sanitized) = sanitize_gemini_schema(params) {
+                    tool.insert("parameters".into(), sanitized);
+                }
             }
             Some(Value::Object(tool))
         })
@@ -1107,6 +1376,203 @@ mod tests {
             body["contents"][2]["parts"][0]["functionResponse"]["response"]["temp"],
             25
         );
+    }
+
+    #[test]
+    fn build_body_omits_stream_flag_and_maps_openai_extra() {
+        let req = ChatFormat {
+            model: "gemini-pro".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: Some("hi".to_string()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: None,
+            max_tokens: Some(100),
+            temperature: None,
+            top_p: None,
+            stream: true,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: Some(json!({
+                "presence_penalty": 0.5,
+                "frequency_penalty": 0.25,
+                "seed": 42,
+                "n": 2,
+                "max_completion_tokens": 64,
+                "service_tier": "auto",
+                "stream_options": {"include_usage": true},
+                "response_format": {"type": "json_object"}
+            })),
+        };
+        let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
+        let body = bridge.build_body(&req, true);
+
+        // Gemini 原生接口不接受 body 里的 stream（流式由 URL 决定）
+        assert!(body.get("stream").is_none(), "body 不得含 stream: {body}");
+        // 支持的字段映射进 generationConfig
+        assert_eq!(body["generationConfig"]["presencePenalty"], 0.5);
+        assert_eq!(body["generationConfig"]["frequencyPenalty"], 0.25);
+        assert_eq!(body["generationConfig"]["seed"], 42);
+        assert_eq!(body["generationConfig"]["candidateCount"], 2);
+        assert_eq!(
+            body["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        // max_tokens 优先于 max_completion_tokens
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 100);
+        // 不支持的 OpenAI 字段不得出现在顶层
+        for key in [
+            "presence_penalty",
+            "frequency_penalty",
+            "seed",
+            "n",
+            "service_tier",
+            "stream_options",
+        ] {
+            assert!(body.get(key).is_none(), "顶层不得含 {key}: {body}");
+        }
+    }
+
+    #[test]
+    fn build_body_sanitizes_tool_schemas_for_gemini() {
+        let req = ChatFormat {
+            model: "gemini-pro".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: Some("hi".to_string()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: Some(vec![json!({
+                "type": "function",
+                "function": {
+                    "name": "search",
+                    "parameters": {
+                        "$schema": "http://json-schema.org/draft-07/schema#",
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "q": {"type": ["string", "null"], "description": "query"},
+                            "kind": {"oneOf": [{"type": "string"}, {"const": "auto"}]},
+                            "obj": {"$ref": "#/$defs/Obj"}
+                        },
+                        "required": ["q"],
+                        "$defs": {
+                            "Obj": {"type": "object", "properties": {"x": {"type": "integer"}}}
+                        }
+                    }
+                }
+            })]),
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
+        let body = bridge.build_body(&req, false);
+        let params = &body["tools"][0]["functionDeclarations"][0]["parameters"];
+
+        assert!(params.get("$schema").is_none(), "params={params}");
+        assert!(
+            params.get("additionalProperties").is_none(),
+            "params={params}"
+        );
+        assert!(params.get("$defs").is_none(), "params={params}");
+        // type 数组 → type + nullable
+        assert_eq!(params["properties"]["q"]["type"], "string");
+        assert_eq!(params["properties"]["q"]["nullable"], true);
+        // oneOf → anyOf；const → enum
+        assert_eq!(params["properties"]["kind"]["anyOf"][0]["type"], "string");
+        assert_eq!(params["properties"]["kind"]["anyOf"][1]["enum"][0], "auto");
+        // $ref 就地内联
+        assert_eq!(params["properties"]["obj"]["type"], "object");
+        assert_eq!(
+            params["properties"]["obj"]["properties"]["x"]["type"],
+            "integer"
+        );
+        // 合法字段保留
+        assert_eq!(params["required"][0], "q");
+    }
+
+    #[test]
+    fn build_body_sanitizes_response_schema_and_merges_all_of() {
+        let req = ChatFormat {
+            model: "gemini-pro".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: Some("hi".to_string()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: Some(vec![json!({
+                "type": "function",
+                "function": {
+                    "name": "f",
+                    "parameters": {
+                        "allOf": [
+                            {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+                            {"properties": {"b": {"type": "integer"}}, "required": ["b"]}
+                        ]
+                    }
+                }
+            })]),
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: Some(json!({
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "out",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {"ok": {"type": "boolean"}}
+                        }
+                    }
+                }
+            })),
+        };
+        let bridge = GeminiBridge::with_client("", "test-key", crate::test_http_client());
+        let body = bridge.build_body(&req, false);
+        let params = &body["tools"][0]["functionDeclarations"][0]["parameters"];
+        assert_eq!(params["properties"]["a"]["type"], "string");
+        assert_eq!(params["properties"]["b"]["type"], "integer");
+        assert_eq!(params["required"], json!(["a", "b"]));
+
+        let schema = &body["generationConfig"]["responseSchema"];
+        assert_eq!(
+            body["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        assert!(schema.get("additionalProperties").is_none());
+        assert_eq!(schema["properties"]["ok"]["type"], "boolean");
     }
 
     #[test]
