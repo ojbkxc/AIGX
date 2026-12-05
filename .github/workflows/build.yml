@@ -110,11 +110,15 @@ jobs:
 
     steps:
       # 依赖 + aarch64 交叉工具链在容器内一次装齐（debian:12 无 sudo，root 直接跑）。
+      # `--no-install-recommends` 会跳过 gcc-aarch64-linux-gnu 的 Recommends，
+      # 必须显式装 libc6-dev-arm64-cross，否则交叉 gcc 找不到
+      # /usr/aarch64-linux-gnu/include/bits/libc-header-start.h（ring 编译即失败）。
       - name: Install build dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            git curl ca-certificates build-essential pkg-config zstd gcc-aarch64-linux-gnu
+            git curl ca-certificates build-essential pkg-config zstd \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Checkout code
         uses: actions/checkout@v4
