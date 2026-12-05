@@ -1052,7 +1052,7 @@ mod tests {
     /// `include_str!` 编译期内联（不依赖 cwd，也不依赖 CI 镜像里装了什么），
     /// 先例＝`agent::registry.rs` 的 `ROUTE_SOURCES`。
     fn declared_channel_fields() -> BTreeSet<String> {
-        const SRC: &str = include_str!("../../channel/mod.rs");
+        const SRC: &str = include_str!("../../../channel/mod.rs");
         const MARK: &str = "pub struct Channel {";
         let hits = SRC.matches(MARK).count();
         assert_eq!(

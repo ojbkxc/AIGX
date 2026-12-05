@@ -745,7 +745,7 @@ mod shared_catalog_tests {
     use super::customer_visible_from_flags;
 
     const MODELS_SRC: &str = include_str!("models.rs");
-    const CHANNELS_SRC: &str = include_str!("../admin/channels.rs");
+    const CHANNELS_SRC: &str = include_str!("../admin/channels/mod.rs");
     const PRICING_SRC: &str = include_str!("../admin/pricing.rs");
     const ADMIN_MANAGE_SRC: &str = include_str!("../admin/model_manage.rs");
     const MANAGE_SRC: &str = include_str!("../../model/manage.rs");
