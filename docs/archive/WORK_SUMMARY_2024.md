@@ -1028,7 +1028,7 @@ cargo run -- migrate
 
 - [AIGX 项目 README](../../README.md)
 - [前端开发指南](./Workspace_F60DAB.md)
-- [API 文档](../../API-ARCHITECTURE-2100.md)
+- [API 文档](API-ARCHITECTURE-2100.md)
 
 ### 10.2 设计参考
 

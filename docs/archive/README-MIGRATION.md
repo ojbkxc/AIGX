@@ -298,8 +298,8 @@ if (FEATURE_FLAGS.realTimeMonitoring) {
 
 ### 内部引用
 - `[UI全面分析](uic-analysis-final-2026-09-05.md)` - 详细分析报告
-- `[架构路线2100](../../ARCHITECTURE-HORIZON-2100.md)` - 长期架构
-- `[API架构2100](../../API-ARCHITECTURE-2100.md)` - 后端Rust架构
+- `[架构路线2100](ARCHITECTURE-HORIZON-2100.md)` - 长期架构
+- `[API架构2100](API-ARCHITECTURE-2100.md)` - 后端Rust架构
 
 ### 外部参考（经过验证）
 - [rustapi/new-api-web](../rustapi/new-api-main/new-api-main/web) - 最先进的实现参照
