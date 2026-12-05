@@ -13,7 +13,7 @@
 | `PROJECT-FINAL-STATUS-2026-09-05.md` | `/` | 2026-09-05 "100% 完成"报告，同上 |
 | `IMPLEMENTATION-START.md` | `/` | 一次性 5 天启动清单（前端现代化），计划早已执行完毕 |
 | `AI-UPGRADE-PROMPT.md` | `/` | 一次性喂给 AI 的全量重构提示词，规则已固化进 `AGENTS.md` / `CLAUDE.md` |
-| `README-MIGRATION.md` | `/` | UI 技术栈迁移路线，已被 `docs/FRONTEND-EVOLUTION-PLAN.md` + `FRONTEND-EVOLUTION-V3.md` 取代 |
+| `README-MIGRATION.md` | `/` | UI 技术栈迁移路线，已被 `docs/FRONTEND-EVOLUTION-PLAN.md` + `FRONTEND-EVOLUTION-V3.md`（本目录）取代 |
 | `RUST_BACKEND_INTEGRATION.md` | `/` | 早期"Rust 内嵌前端"集成指南，落地后已由 `README.md`「从源码构建」+ `build-binaries.sh` 覆盖；仅被 `IMPLEMENTATION-START.md` 引用 |
 | `说明.txt` | `/` | 2026-08-08 项目原始需求与进度笔记（唯一信息源，含参照项目清单），保留备查 |
 | `ARCHITECTURE-HORIZON-2100.md` | `/` | 2026 年「100 年架构」愿景稿，属设计蓝图而非现行实现说明；现行架构见 `README.md` / `AGENTS.md` |

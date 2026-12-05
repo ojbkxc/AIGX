@@ -320,8 +320,8 @@ git push origin feature/frontend-modernization
 ## 📌 重要提醒
 
 ### 重要文档位置
-- **技术方案**: `docs/archive/FRONTEND-EVOLUTION-V3.md`
-- **100年架构**: `docs/archive/ARCHITECTURE-HORIZON-2100.md`  
+- **技术方案**: `FRONTEND-EVOLUTION-V3.md`（本目录）
+- **100年架构**: `ARCHITECTURE-HORIZON-2100.md`（本目录）
 - **Rust集成**: `RUST_BACKEND_INTEGRATION.md`
 - **实施方案**: `IMPLEMENTATION-START.md` (本文件)
 
