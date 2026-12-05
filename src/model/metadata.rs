@@ -200,6 +200,7 @@ pub fn owned_by_for_channel_type(ct: &str) -> Option<&'static str> {
         "cloudflare" => Some("cloudflare"),
         "anthropic" => Some("anthropic"),
         "gemini" => Some("google"),
+        "vertex" => Some("google"),
         "zai" => Some("zhipu"),
         // openai_compatible 渠道上游混杂（DeepSeek/OpenRouter/…），
         // 不能一概归 openai——回落到模型名推断

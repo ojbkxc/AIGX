@@ -1783,6 +1783,77 @@ pub async fn fetch_upstream_models(
                 .unwrap_or_default();
             (url, models)
         }
+        crate::channel::ChannelType::Vertex => {
+            // Vertex AI：服务账号 JSON → OAuth，再列 publisher models。
+            // 端点：GET {api_base}/publishers/google/models?pageSize=100
+            // 响应：{publisherModels: [{name: "publishers/google/models/gemini-2.5-flash", ...}]}
+            let creds =
+                crate::bridge::vertex_auth::parse_service_account(api_key).map_err(|e| {
+                    error_response(&format!("Vertex 渠道：{e}"), StatusCode::BAD_REQUEST)
+                })?;
+            let project = if quirks.vertex_project.trim().is_empty() {
+                creds.project_id.trim().to_string()
+            } else {
+                quirks.vertex_project.trim().to_string()
+            };
+            if project.is_empty() {
+                return Err(error_response(
+                    "Vertex 渠道需要 Project ID（表单或服务账号 JSON 的 project_id）",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            let token = crate::bridge::vertex_auth::access_token(&creds, &client)
+                .await
+                .map_err(|e| error_response(&e, StatusCode::BAD_GATEWAY))?;
+            let base =
+                crate::bridge::vertex_auth::api_base(base_url, &project, &quirks.vertex_location);
+            let url = format!("{base}/publishers/google/models?pageSize=100");
+            let resp = client
+                .get(&url)
+                .bearer_auth(&token)
+                .header("x-goog-user-project", &project)
+                .send()
+                .await
+                .map_err(|e| {
+                    error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 {
+                return Err(error_response(
+                    &format!("Auth failed: HTTP {status} (invalid service account / project?)"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(error_response(
+                    &format!("Upstream returned HTTP {status}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                error_response(
+                    "Upstream returned non-JSON response",
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
+            let models: Vec<String> = json
+                .get("publisherModels")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            m.get("name").and_then(|n| n.as_str()).map(|s| {
+                                s.rsplit_once("/models/")
+                                    .map(|(_, model)| model.to_string())
+                                    .unwrap_or_else(|| s.to_string())
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (url, models)
+        }
         crate::channel::ChannelType::Zai => {
             // 智谱 AI（Z.AI）模型发现：智谱 AI 无公开 models 列表端点，
             // 返回常见 GLM 模型作为候选列表（管理员可手动调整）。

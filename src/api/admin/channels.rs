@@ -81,6 +81,10 @@ const KNOWN_CHANNEL_TYPE_FILTERS: &[&str] = &[
     "accounts",
     "account_pool",
     "account_session",
+    "vertex",
+    "vertex-ai",
+    "vertex_ai",
+    "google_vertex",
 ];
 
 /// 渠道创建请求
@@ -248,9 +252,10 @@ fn validate_channel_endpoints(
                     | ChannelType::Anthropic
                     | ChannelType::Gemini
                     | ChannelType::Zai
+                    | ChannelType::Vertex
             ) {
                 return Err(
-                    "备用入口仅适用于渠道级 base_url 的类型（openai_compatible / anthropic / gemini / zai）；账号型渠道请在账号上配置地址".to_string(),
+                    "备用入口仅适用于渠道级 base_url 的类型（openai_compatible / anthropic / gemini / zai / vertex）；账号型渠道请在账号上配置地址".to_string(),
                 );
             }
             for url in normalized {
@@ -260,6 +265,40 @@ fn validate_channel_endpoints(
         }
     }
     body.backup_base_urls = normalized;
+    Ok(())
+}
+
+/// Vertex 渠道校验（新增 / 更新合并后调用）：
+/// - `api_key` 必须是可解析的服务账号 JSON（含 client_email/private_key）；
+/// - 项目 ID：`quirks.vertex_project` 优先，空则取服务账号 JSON 的 project_id；
+/// - Location 为空 = global；非空只允许小写字母/数字/连字符。
+fn validate_vertex_channel(ch: &Channel) -> Result<(), String> {
+    if ch.channel_type != ChannelType::Vertex {
+        return Ok(());
+    }
+    let creds = crate::bridge::vertex_auth::parse_service_account(&ch.decode_api_key())
+        .map_err(|e| format!("Vertex 渠道：{e}"))?;
+    let project = if ch.quirks.vertex_project.trim().is_empty() {
+        creds.project_id.trim()
+    } else {
+        ch.quirks.vertex_project.trim()
+    };
+    if project.is_empty() {
+        return Err(
+            "Vertex 渠道需要 Project ID：请填写「项目 ID」或使用带 project_id 的服务账号 JSON"
+                .to_string(),
+        );
+    }
+    let location = ch.quirks.vertex_location.trim();
+    if !location.is_empty()
+        && !location
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(
+            "Vertex Location 只能包含小写字母、数字和连字符（如 global / us-central1）".to_string(),
+        );
+    }
     Ok(())
 }
 
@@ -581,6 +620,7 @@ pub async fn handle_add_channel(
         ));
     }
     let ch = body.to_channel(String::new());
+    validate_vertex_channel(&ch).map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.add(ch) {
         Ok(c) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
@@ -691,6 +731,7 @@ pub async fn handle_update_channel(
             ch.backup_base_urls = prev.backup_base_urls.clone();
         }
     }
+    validate_vertex_channel(&ch).map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.update(&id, ch) {
         Ok(c) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
@@ -1182,5 +1223,47 @@ mod tests {
                 "余额巡检三键之一 `{key}` 不在回填名单里：PUT 又会把它清零了"
             );
         }
+    }
+
+    #[test]
+    fn vertex_channel_type_parses_and_roundtrips() {
+        for raw in ["vertex", "vertex-ai", "vertex_ai", "google_vertex"] {
+            assert_eq!(ChannelType::from_str_lossy(raw), ChannelType::Vertex);
+        }
+        assert_eq!(ChannelType::Vertex.as_str(), "vertex");
+    }
+
+    #[test]
+    fn vertex_channel_validation_requires_credentials_and_project() {
+        let mut ch = channel_for_mask();
+        ch.channel_type = ChannelType::Vertex;
+
+        ch.api_key =
+            r#"{"client_email":"svc@example.com","private_key":"pk","project_id":"p1"}"#.into();
+        assert!(validate_vertex_channel(&ch).is_ok());
+
+        // 表单里的 Project ID 优先于 JSON
+        ch.quirks.vertex_project = "p2".into();
+        assert!(validate_vertex_channel(&ch).is_ok());
+
+        // JSON 与表单都没有 project → 400
+        ch.quirks.vertex_project.clear();
+        ch.api_key = r#"{"client_email":"svc@example.com","private_key":"pk"}"#.into();
+        assert!(validate_vertex_channel(&ch).is_err());
+
+        // 非法 location → 400
+        ch.api_key =
+            r#"{"client_email":"svc@example.com","private_key":"pk","project_id":"p1"}"#.into();
+        ch.quirks.vertex_location = "US Central".into();
+        assert!(validate_vertex_channel(&ch).is_err());
+
+        // 空 location = global
+        ch.quirks.vertex_location.clear();
+        assert!(validate_vertex_channel(&ch).is_ok());
+
+        // 非 Vertex 渠道不走这套校验
+        ch.channel_type = ChannelType::Gemini;
+        ch.api_key = "plain-key".into();
+        assert!(validate_vertex_channel(&ch).is_ok());
     }
 }

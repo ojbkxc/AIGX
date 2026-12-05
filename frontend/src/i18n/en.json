@@ -7805,5 +7805,14 @@
   "未定价的模型会被跳过；删除后模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。": "Unpriced models are skipped; after deletion models become unpriced and customer calls will be rejected (403). To make a model free, use \"Set as free\" instead.",
   "无渠道承载": "No channel",
   "该定价不在客户清单中（可能无渠道承载、已隐藏或被分组限制），客户无法调用；重新接入同名渠道后会自动生效。": "This price is not in the customer catalog (it may have no channel, be hidden, or be restricted to another group), so customers cannot call it; it takes effect automatically once a channel with the same model is connected again.",
-  "响应缺少配置数据（settings）": "Response is missing the configuration data (settings)"
+  "响应缺少配置数据（settings）": "Response is missing the configuration data (settings)",
+  "服务账号 JSON": "Service account JSON",
+  "留空 = global": "Blank = global",
+  "留空则使用服务账号 JSON 里的 project_id": "Leave blank to use project_id from the service account JSON",
+  "区域（Location）": "Region (Location)",
+  "项目 ID": "Project ID",
+  "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。": "Paste the Google Cloud service account key JSON (client_email / private_key). Credentials are encrypted at rest and only used to obtain OAuth tokens.",
+  "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写": "Vertex: leave blank to use {location}-aiplatform.googleapis.com; only set this for a private gateway/test endpoint",
+  "Vertex": "Vertex",
+  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "Auth: service account JSON (paste a Google Cloud service account key; Project ID may be left blank to use project_id from the JSON)"
 }

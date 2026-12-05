@@ -667,6 +667,14 @@ fn make_channel_bridge(
         ),
         ChannelType::Gemini => crate::bridge::gemini::make_bridge(&ch.base_url, &key, &client),
         ChannelType::Zai => crate::bridge::zai::make_bridge(&ch.base_url, &key, &client),
+        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+            &ch.base_url,
+            &ch.quirks.vertex_project,
+            &ch.quirks.vertex_location,
+            &key,
+            &client,
+        )
+        .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?,
         ChannelType::Account | ChannelType::Cloudflare => {
             return Err(error_response(
                 "该渠道类型不支持聊天助手（账号型请到账号池；CF 走数据面）",

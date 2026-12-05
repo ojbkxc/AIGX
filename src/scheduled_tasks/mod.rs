@@ -589,7 +589,10 @@ pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
             let provider = ch.name.as_str();
             let elapsed_ms = || started.elapsed().as_millis().min(i64::MAX as u128) as i64;
             // 启用但没配上游地址：不是失败，但也没拉到东西 —— 如实记 skipped。
-            if ch.base_url.trim().is_empty() {
+            // Vertex 的地址由 location 推导（base_url 可空），不在此列。
+            if ch.base_url.trim().is_empty()
+                && ch.channel_type != crate::channel::ChannelType::Vertex
+            {
                 results.push(model_refresh_row(
                     provider,
                     &ch.name,

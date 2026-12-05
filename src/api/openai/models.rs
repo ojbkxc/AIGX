@@ -165,6 +165,7 @@ pub(crate) async fn collect_available_models(
                 && ch.channel_type != crate::channel::ChannelType::Cloudflare
                 && ch.channel_type != crate::channel::ChannelType::Gemini
                 && ch.channel_type != crate::channel::ChannelType::Zai
+                && ch.channel_type != crate::channel::ChannelType::Vertex
             {
                 continue;
             }

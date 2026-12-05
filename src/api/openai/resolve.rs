@@ -549,7 +549,8 @@ pub(crate) fn resolve_bridges_needs(
             crate::channel::ChannelType::OpenaiCompatible
             | crate::channel::ChannelType::Anthropic
             | crate::channel::ChannelType::Gemini
-            | crate::channel::ChannelType::Zai => {
+            | crate::channel::ChannelType::Zai
+            | crate::channel::ChannelType::Vertex => {
                 if let Some(bridge) = build_channel_bridge_at(state, ch, &ch.base_url) {
                     result.push((bridge, Some(ch.id.clone()), Some((**ch).clone())));
                 }
@@ -1076,6 +1077,16 @@ pub(crate) fn build_channel_bridge_at(
             client,
             ch.quirks.clone(),
         )),
+        // Vertex：服务账号 JSON 存在 api_key；项目/区域在 quirks。
+        // 解析失败返回 None（渠道不进入候选，管理面保存时已做同样校验）。
+        crate::channel::ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+            base_url,
+            &ch.quirks.vertex_project,
+            &ch.quirks.vertex_location,
+            &key,
+            client,
+        )
+        .ok(),
         _ => None,
     }
 }

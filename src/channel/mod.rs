@@ -76,6 +76,10 @@ pub enum ChannelType {
     /// 转换、不实现上游伪装头/签名）；渠道需配置 `plugin_provider`
     /// 指明用插件里的哪一家。
     Plugin,
+    /// Google Vertex AI（服务账号 JSON → OAuth；`publishers/google` 端点）。
+    /// `api_key` 存服务账号 JSON，项目/区域在 `quirks.vertex_project` /
+    /// `quirks.vertex_location`（缺省 global）。
+    Vertex,
 }
 
 impl ChannelType {
@@ -88,6 +92,7 @@ impl ChannelType {
             "zai" | "z_ai" | "zhipu" | "glm" => Self::Zai,
             "account" | "accounts" | "account_pool" | "account_session" => Self::Account,
             "plugin" => Self::Plugin,
+            "vertex" | "vertex-ai" | "vertex_ai" | "google_vertex" => Self::Vertex,
             _ => Self::Cloudflare,
         }
     }
@@ -102,6 +107,7 @@ impl ChannelType {
             Self::Zai => "zai",
             Self::Account => "account",
             Self::Plugin => "plugin",
+            Self::Vertex => "vertex",
         }
     }
 }
@@ -134,6 +140,12 @@ pub struct ChannelQuirks {
     /// （见 [`crate::channel::emulation`]：匿名凭证 + 四个会话头 + 请求体桩工具）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client_emulation: String,
+    /// Vertex AI 项目 ID（`channel_type=vertex`；空 = 取服务账号 JSON 的 project_id）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vertex_project: String,
+    /// Vertex AI 区域（`channel_type=vertex`；空 = global）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vertex_location: String,
 }
 
 /// `client_emulation` 的合法取值：OpenCode 官方客户端形态
@@ -206,6 +218,8 @@ impl ChannelQuirks {
             && self.headers.is_empty()
             && self.anthropic_tool_type.is_empty()
             && self.client_emulation.is_empty()
+            && self.vertex_project.is_empty()
+            && self.vertex_location.is_empty()
     }
 
     /// 是否启用 OpenCode 客户端伪装
@@ -1874,6 +1888,77 @@ impl ChannelStore {
                         if s == 401 || s == 403 {
                             (false, format!("Auth failed: HTTP {s} (invalid api key?)"))
                         } else if s == 200 || s == 400 {
+                            (true, "Channel reachable".to_string())
+                        } else {
+                            (false, format!("Channel returned HTTP {s}"))
+                        }
+                    }
+                    Err(e) => {
+                        return ChannelTestResult {
+                            success: false,
+                            message: format!("Request failed: {e}"),
+                            latency_ms: start.elapsed().as_millis() as u64,
+                        }
+                    }
+                }
+            }
+            ChannelType::Vertex => {
+                // Vertex：服务账号换 token → 列 publisher models（pageSize=1 仅探活）
+                let creds = match crate::bridge::vertex_auth::parse_service_account(&key) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return ChannelTestResult {
+                            success: false,
+                            message: e,
+                            latency_ms: start.elapsed().as_millis() as u64,
+                        }
+                    }
+                };
+                let project = if ch.quirks.vertex_project.trim().is_empty() {
+                    creds.project_id.trim().to_string()
+                } else {
+                    ch.quirks.vertex_project.trim().to_string()
+                };
+                if project.is_empty() {
+                    return ChannelTestResult {
+                        success: false,
+                        message: "Vertex 渠道需要 Project ID（表单或服务账号 JSON）".to_string(),
+                        latency_ms: start.elapsed().as_millis() as u64,
+                    };
+                }
+                let token = match crate::bridge::vertex_auth::access_token(&creds, &client).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return ChannelTestResult {
+                            success: false,
+                            message: e,
+                            latency_ms: start.elapsed().as_millis() as u64,
+                        }
+                    }
+                };
+                let base = crate::bridge::vertex_auth::api_base(
+                    &ch.base_url,
+                    &project,
+                    &ch.quirks.vertex_location,
+                );
+                let url = format!("{base}/publishers/google/models?pageSize=1");
+                let resp = client
+                    .get(&url)
+                    .bearer_auth(&token)
+                    .header("x-goog-user-project", &project)
+                    .send()
+                    .await;
+                match resp {
+                    Ok(r) => {
+                        let s = r.status().as_u16();
+                        if s == 401 || s == 403 {
+                            (
+                                false,
+                                format!(
+                                    "Auth failed: HTTP {s} (invalid service account / project?)"
+                                ),
+                            )
+                        } else if (200..300).contains(&s) {
                             (true, "Channel reachable".to_string())
                         } else {
                             (false, format!("Channel returned HTTP {s}"))

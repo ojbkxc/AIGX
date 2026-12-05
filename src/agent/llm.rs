@@ -276,6 +276,14 @@ fn make_bridge_for_channel(
             client,
             ch.quirks.clone(),
         )),
+        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+            &ch.base_url,
+            &ch.quirks.vertex_project,
+            &ch.quirks.vertex_location,
+            key,
+            client,
+        )
+        .ok(),
         // 账号型渠道无渠道级凭证：AccountBridge 在调用时按账号池选号
         ChannelType::Account => Some(Arc::new(
             crate::bridge::account::AccountBridge::new(

@@ -100,6 +100,21 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                 http,
                 ch.quirks.clone(),
             ),
+            crate::channel::ChannelType::Vertex => {
+                match crate::bridge::gemini::make_vertex_bridge(
+                    &ch.base_url,
+                    &ch.quirks.vertex_project,
+                    &ch.quirks.vertex_location,
+                    &key,
+                    http,
+                ) {
+                    Ok(bridge) => bridge,
+                    Err(e) => {
+                        tracing::warn!(channel = %ch.id, "prober skip vertex: {e}");
+                        continue;
+                    }
+                }
+            }
             // 账号型渠道没有渠道级凭证，探活由账号池逐号探测
             crate::channel::ChannelType::Account => continue,
             crate::channel::ChannelType::Cloudflare => continue, // CF 走 quota_monitor

@@ -35,6 +35,8 @@ pub mod reachability;
 pub mod session;
 /// 工具调用健壮解析（借鉴 ds-free-api tool_parser 的归一化/修复思路，独立实现）
 pub mod tool_repair;
+/// Vertex AI 服务账号鉴权（RS256 JWT → OAuth token 缓存 + publisher 端点）
+pub mod vertex_auth;
 /// 智谱 AI（Z.AI）bridge — Anthropic 兼容协议 + Bearer 鉴权
 pub mod zai;
 

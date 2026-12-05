@@ -17,13 +17,17 @@
  * sub2api / new_api / deepseek / opencode / sensenova / zhipu / zhipu_zai
  */
 
-export type ChannelProtocol = 'openai_compatible' | 'anthropic' | 'zai' | 'gemini';
+export type ChannelProtocol = 'openai_compatible' | 'anthropic' | 'zai' | 'gemini' | 'vertex';
 
 export interface ChannelQuirks {
   url_suffix?: string;
   headers?: Record<string, string>;
   anthropic_tool_type?: string;
   client_emulation?: string;
+  /** Vertex AI 项目 ID（空 = 取服务账号 JSON 的 project_id） */
+  vertex_project?: string;
+  /** Vertex AI 区域（空 = global） */
+  vertex_location?: string;
 }
 
 export interface PresetProvider {

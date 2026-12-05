@@ -737,6 +737,13 @@ fn pick_channel(
             http.as_ref(),
             channel.quirks.clone(),
         ),
+        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+            &channel.base_url,
+            &channel.quirks.vertex_project,
+            &channel.quirks.vertex_location,
+            &key,
+            http.as_ref(),
+        )?,
         // Cloudflare 走 quota_monitor 专项；Account 已在上方分流到账号
         other => return Err(format!("渠道类型 {} 暂不支持对话测试", other.as_str())),
     };

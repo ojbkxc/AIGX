@@ -21,6 +21,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::vertex_auth::{self, VertexCredentials};
 use super::{
     capture_upstream_error_http, is_length_finish, Bridge, BridgeContext, BridgeError, ChatChunk,
     ChatChunkStream, ChatDelta, ChatFormat, ChatMessage, ChatResponse, FinishReason, Role,
@@ -30,6 +31,18 @@ use super::{
 /// Gemini 默认 base_url（含 `/v1beta` 版本前缀）。
 const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
+/// 鉴权形态：AI Studio API key（默认）或 Vertex 服务账号。
+enum GeminiAuth {
+    /// `x-goog-api-key` + `{base}/models/{model}:...`（AI Studio / Express）
+    ApiKey,
+    /// OAuth Bearer + `projects/{project}/locations/{location}/publishers/google/models/...`
+    Vertex {
+        credentials: VertexCredentials,
+        project: String,
+        location: String,
+    },
+}
+
 /// Gemini 原生上游 Bridge。
 ///
 /// 持有上游 base_url 与 api_key，将归一化 `ChatFormat` 转为 Gemini
@@ -38,6 +51,7 @@ pub struct GeminiBridge {
     base_url: String,
     api_key: String,
     client: reqwest::Client,
+    auth: GeminiAuth,
 }
 
 impl GeminiBridge {
@@ -57,35 +71,136 @@ impl GeminiBridge {
             base_url,
             api_key: api_key.into(),
             client,
+            auth: GeminiAuth::ApiKey,
         }
     }
 
-    /// 非流式端点：`{base_url}/models/{model}:generateContent`
-    fn generate_url(&self, model: &str) -> String {
-        format!(
-            "{}/models/{}:generateContent",
-            self.base_url.trim_end_matches('/'),
-            model
-        )
+    /// 构造 Vertex 模式 Bridge：服务账号 OAuth + `publishers/google` 端点。
+    ///
+    /// `project` 为空时回落到服务账号 JSON 的 `project_id`；`location` 为空
+    /// 视为 `global`。`base_url` 为空时按 location 选 Google 官方 host。
+    pub fn with_vertex(
+        base_url: impl Into<String>,
+        project: impl Into<String>,
+        location: impl Into<String>,
+        credentials: VertexCredentials,
+        client: reqwest::Client,
+    ) -> Self {
+        let project = {
+            let p = project.into();
+            if p.trim().is_empty() {
+                credentials.project_id.clone()
+            } else {
+                p.trim().to_string()
+            }
+        };
+        let location = {
+            let l = location.into();
+            let l = l.trim();
+            if l.is_empty() {
+                "global".to_string()
+            } else {
+                l.to_ascii_lowercase()
+            }
+        };
+        Self {
+            base_url: base_url.into().trim().trim_end_matches('/').to_string(),
+            api_key: String::new(),
+            client,
+            auth: GeminiAuth::Vertex {
+                credentials,
+                project,
+                location,
+            },
+        }
     }
 
-    /// 流式端点：`{base_url}/models/{model}:streamGenerateContent?alt=sse`
+    /// 非流式端点：
+    /// - API key 模式：`{base_url}/models/{model}:generateContent`
+    /// - Vertex 模式：`{api_base}/publishers/google/models/{model}:generateContent`
+    fn generate_url(&self, model: &str) -> String {
+        match &self.auth {
+            GeminiAuth::ApiKey => format!(
+                "{}/models/{}:generateContent",
+                self.base_url.trim_end_matches('/'),
+                model
+            ),
+            GeminiAuth::Vertex {
+                project, location, ..
+            } => vertex_auth::publisher_model_url(
+                &self.base_url,
+                project,
+                location,
+                "google",
+                model,
+                "generateContent",
+            ),
+        }
+    }
+
+    /// 流式端点：`...:streamGenerateContent?alt=sse`。
     ///
     /// `alt=sse` 让 Gemini 返回标准 SSE 格式（`data: {...}\n\n`），
     /// 否则返回 JSON 数组流（每帧是数组元素，非 SSE）。
     fn stream_url(&self, model: &str) -> String {
-        format!(
-            "{}/models/{}:streamGenerateContent?alt=sse",
-            self.base_url.trim_end_matches('/'),
-            model
-        )
+        match &self.auth {
+            GeminiAuth::ApiKey => format!(
+                "{}/models/{}:streamGenerateContent?alt=sse",
+                self.base_url.trim_end_matches('/'),
+                model
+            ),
+            GeminiAuth::Vertex {
+                project, location, ..
+            } => vertex_auth::publisher_model_url(
+                &self.base_url,
+                project,
+                location,
+                "google",
+                model,
+                "streamGenerateContent?alt=sse",
+            ),
+        }
     }
 
-    /// 构建带鉴权头的 POST 请求（`x-goog-api-key`）。
-    fn post(&self, url: &str, body: &Value) -> reqwest::RequestBuilder {
+    /// 本次请求的鉴权头：
+    /// - API key：`x-goog-api-key`（空 key 不发，兼容免鉴权上游）
+    /// - Vertex：`Authorization: Bearer <access token>` + `x-goog-user-project`
+    async fn auth_headers(&self) -> Result<Vec<(&'static str, String)>, BridgeError> {
+        match &self.auth {
+            GeminiAuth::ApiKey => {
+                if self.api_key.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![("x-goog-api-key", self.api_key.clone())])
+                }
+            }
+            GeminiAuth::Vertex {
+                credentials,
+                project,
+                ..
+            } => {
+                let token = vertex_auth::access_token(credentials, &self.client)
+                    .await
+                    .map_err(BridgeError::AuthError)?;
+                let mut headers = vec![("authorization", format!("Bearer {token}"))];
+                if !project.trim().is_empty() {
+                    headers.push(("x-goog-user-project", project.clone()));
+                }
+                Ok(headers)
+            }
+        }
+    }
+
+    /// 构建带鉴权头的 POST 请求。
+    fn post(
+        &self,
+        url: &str,
+        body: &Value,
+        headers: &[(&'static str, String)],
+    ) -> reqwest::RequestBuilder {
         let mut req = self.client.post(url).json(body);
-        if !self.api_key.is_empty() {
-            req = req.header("x-goog-api-key", &self.api_key);
+        for (name, value) in headers {
+            req = req.header(*name, value);
         }
         req
     }
@@ -234,6 +349,22 @@ fn translate_tools(tools: &[Value]) -> Vec<Value> {
 }
 
 impl GeminiBridge {
+    /// Vertex 模式目前只实现 `publishers/google`（Gemini）端点；Claude 在 Vertex
+    /// 走 `publishers/anthropic/...:rawPredict`，请求体是 Anthropic Messages，
+    /// 不是本 Bridge 的 Gemini 形状 —— 明确报错，避免被拼成 google 路径后 404。
+    fn ensure_vertex_model_supported(&self, model: &str) -> Result<(), BridgeError> {
+        if matches!(&self.auth, GeminiAuth::Vertex { .. }) {
+            let lower = model.to_ascii_lowercase();
+            if lower.starts_with("claude") || lower.starts_with("anthropic/") {
+                return Err(BridgeError::Config(
+                    "Vertex Claude 模型暂不支持（当前仅支持 publishers/google 的 Gemini 模型）"
+                        .into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// chat 的实际实现；`model` 为上游模型名（failover 可覆盖），消息体按引用共享。
     async fn chat_impl(
         &self,
@@ -241,10 +372,12 @@ impl GeminiBridge {
         model: &str,
         ctx: &BridgeContext,
     ) -> Result<ChatResponse, BridgeError> {
+        self.ensure_vertex_model_supported(model)?;
         let body = self.build_body(req, false);
         let url = self.generate_url(model);
+        let headers = self.auth_headers().await?;
         let resp = crate::debug_traffic::traced(
-            self.post(&url, &body)
+            self.post(&url, &body, &headers)
                 .timeout(crate::bridge::nonstream_request_timeout()),
             ctx,
         )
@@ -279,9 +412,11 @@ impl GeminiBridge {
         model: &str,
         ctx: &BridgeContext,
     ) -> Result<ChatChunkStream, BridgeError> {
+        self.ensure_vertex_model_supported(model)?;
         let body = self.build_body(req, true);
         let url = self.stream_url(model);
-        let resp = crate::debug_traffic::traced(self.post(&url, &body), ctx)
+        let headers = self.auth_headers().await?;
+        let resp = crate::debug_traffic::traced(self.post(&url, &body, &headers), ctx)
             // 流式请求放宽总超时（共享 client 的 300s 是累计上限，会掐断长流）
             .timeout(crate::bridge::stream_request_timeout())
             .send()
@@ -406,7 +541,10 @@ impl GeminiBridge {
 #[async_trait]
 impl Bridge for GeminiBridge {
     fn name(&self) -> &'static str {
-        "gemini"
+        match &self.auth {
+            GeminiAuth::ApiKey => "gemini",
+            GeminiAuth::Vertex { .. } => "vertex",
+        }
     }
 
     async fn chat(
@@ -721,9 +859,30 @@ pub fn make_bridge(base_url: &str, api_key: &str, client: &reqwest::Client) -> A
     Arc::new(GeminiBridge::with_client(base_url, api_key, client.clone()))
 }
 
+/// 构造 Vertex 渠道的 Bridge（服务账号 JSON → OAuth）。
+///
+/// 解析失败返回 `Err(message)`，由调用方转成渠道配置错误（不进入候选）。
+pub fn make_vertex_bridge(
+    base_url: &str,
+    project: &str,
+    location: &str,
+    credentials_json: &str,
+    client: &reqwest::Client,
+) -> Result<Arc<dyn Bridge>, String> {
+    let credentials = vertex_auth::parse_service_account(credentials_json)?;
+    Ok(Arc::new(GeminiBridge::with_vertex(
+        base_url,
+        project,
+        location,
+        credentials,
+        client.clone(),
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::vertex_auth;
     use crate::bridge::ToolCall;
     use serde_json::json;
 
@@ -1017,6 +1176,52 @@ mod tests {
             bridge.base_url,
             "https://generativelanguage.googleapis.com/v1beta"
         );
+    }
+
+    #[test]
+    fn vertex_mode_uses_publisher_urls_and_bearer_name() {
+        let creds = vertex_auth::parse_service_account(
+            r#"{"client_email":"svc@example.com","private_key":"pk","project_id":"p1"}"#,
+        )
+        .unwrap();
+        let bridge =
+            GeminiBridge::with_vertex("", "", "us-central1", creds, crate::test_http_client());
+        assert_eq!(bridge.name(), "vertex");
+        assert_eq!(
+            bridge.generate_url("gemini-2.5-flash"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+        );
+        assert_eq!(
+            bridge.stream_url("gemini-2.5-flash"),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        );
+
+        // 表单 Project ID 覆盖 JSON 的 project_id
+        let creds = vertex_auth::parse_service_account(
+            r#"{"client_email":"svc@example.com","private_key":"pk","project_id":"ignored"}"#,
+        )
+        .unwrap();
+        let bridge =
+            GeminiBridge::with_vertex("", "form-project", "", creds, crate::test_http_client());
+        assert!(bridge
+            .generate_url("m")
+            .contains("/projects/form-project/locations/global/"));
+    }
+
+    #[test]
+    fn vertex_mode_rejects_claude_models_explicitly() {
+        let creds = vertex_auth::parse_service_account(
+            r#"{"client_email":"svc@example.com","private_key":"pk","project_id":"p1"}"#,
+        )
+        .unwrap();
+        let bridge = GeminiBridge::with_vertex("", "", "", creds, crate::test_http_client());
+        assert!(bridge
+            .ensure_vertex_model_supported("gemini-2.5-flash")
+            .is_ok());
+        assert!(matches!(
+            bridge.ensure_vertex_model_supported("claude-sonnet-4@20250514"),
+            Err(BridgeError::Config(_))
+        ));
     }
 
     #[test]

@@ -7805,5 +7805,14 @@
   "未定价的模型会被跳过；删除后模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。": "未定价的模型会被跳过；删除后模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。",
   "无渠道承载": "无渠道承载",
   "该定价不在客户清单中（可能无渠道承载、已隐藏或被分组限制），客户无法调用；重新接入同名渠道后会自动生效。": "该定价不在客户清单中（可能无渠道承载、已隐藏或被分组限制），客户无法调用；重新接入同名渠道后会自动生效。",
-  "响应缺少配置数据（settings）": "响应缺少配置数据（settings）"
+  "响应缺少配置数据（settings）": "响应缺少配置数据（settings）",
+  "服务账号 JSON": "服务账号 JSON",
+  "留空 = global": "留空 = global",
+  "留空则使用服务账号 JSON 里的 project_id": "留空则使用服务账号 JSON 里的 project_id",
+  "区域（Location）": "区域（Location）",
+  "项目 ID": "项目 ID",
+  "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。": "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。",
+  "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写": "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写",
+  "Vertex": "Vertex",
+  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）"
 }

@@ -180,6 +180,10 @@ interface ChannelQuirksForm {
   headers: string;
   anthropic_tool_type: string;
   client_emulation: string;
+  /** Vertex AI 项目 ID（空 = 取服务账号 JSON 的 project_id） */
+  vertex_project: string;
+  /** Vertex AI 区域（空 = global） */
+  vertex_location: string;
 }
 
 // 渠道类型选项 — 与后端 ChannelType 枚举对齐（snake_case）。
@@ -190,6 +194,7 @@ const CHANNEL_TYPES = [
   { value: 'openai_compatible', labelKey: 'OpenAI 兼容 (DeepSeek/OpenRouter/...)' },
   { value: 'anthropic', labelKey: 'Anthropic 兼容' },
   { value: 'gemini', labelKey: 'Gemini (Google AI)', isRaw: true },
+  { value: 'vertex', labelKey: 'Google Vertex AI', isRaw: true },
   { value: 'zai', labelKey: 'Zai (智谱AI)', isRaw: true },
   { value: 'plugin', labelKey: '插件渠道' },
 ];
@@ -203,6 +208,7 @@ const DEFAULT_BASE_URL = {
 // 各渠道类型的鉴权方式提示
 const AUTH_HINT = {
   gemini: '鉴权方式：x-goog-api-key（在 API Key 字段填入 Google AI Studio 密钥）',
+  vertex: '鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）',
   zai: '鉴权方式：Bearer token（在 API Key 字段填入智谱 API Key）',
 };
 
@@ -212,6 +218,7 @@ const TYPE_ICONS: Record<string, typeof Cloud> = {
   openai_compatible: Sparkles,
   anthropic: BrainCircuit,
   gemini: Gem,
+  vertex: Gem,
   zai: Sparkles,
   plugin: Puzzle,
 };
@@ -251,7 +258,7 @@ const LS_PSZ = tablePageSizeKey('channels');
 const PAGE_SIZES = [20, 50, 100];
 
 type ChStateFilter = 'all' | 'on' | 'off';
-type ChTypeFilter = 'all' | 'cloudflare' | 'openai_compatible' | 'anthropic' | 'gemini' | 'zai' | 'plugin';
+type ChTypeFilter = 'all' | 'cloudflare' | 'openai_compatible' | 'anthropic' | 'gemini' | 'vertex' | 'zai' | 'plugin';
 /** 形态筛选（供应商列表新增维度：API Key 型 / 账号池型） */
 type ChKindFilter = 'all' | 'key' | 'account';
 /** 排序档位（方向即档位语义，同 ModelManage 倍率升/降分开的做法取常用向） */
@@ -274,6 +281,7 @@ const CH_TYPE_OPTIONS: Array<[ChTypeFilter, string]> = [
   ['openai_compatible', 'OpenAI 兼容'],
   ['anthropic', 'Anthropic'],
   ['gemini', 'Gemini'],
+  ['vertex', 'Vertex'],
   ['zai', 'Z.ai'],
   ['cloudflare', 'CF'],
   ['plugin', '插件'],
@@ -990,7 +998,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       account_id: '',
       model_mapping: {},
       cost_pricing: {},
-      quirks: { url_suffix: '', headers: '', anthropic_tool_type: '', client_emulation: '' },
+      quirks: { url_suffix: '', headers: '', anthropic_tool_type: '', client_emulation: '', vertex_project: '', vertex_location: '' },
       balance_scheme: '',
       balance_query_interval_secs: '0',
       balance_fields: {},
@@ -1011,6 +1019,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         .join('\n'),
       anthropic_tool_type: quirks?.anthropic_tool_type || '',
       client_emulation: quirks?.client_emulation || '',
+      vertex_project: quirks?.vertex_project || '',
+      vertex_location: quirks?.vertex_location || '',
     };
   }
 
@@ -1043,6 +1053,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     if (Object.keys(headers).length > 0) quirks.headers = headers;
     if (form.anthropic_tool_type.trim()) quirks.anthropic_tool_type = form.anthropic_tool_type.trim();
     if (form.client_emulation.trim()) quirks.client_emulation = form.client_emulation.trim();
+    if (form.vertex_project.trim()) quirks.vertex_project = form.vertex_project.trim();
+    if (form.vertex_location.trim()) quirks.vertex_location = form.vertex_location.trim();
     return Object.keys(quirks).length > 0 ? quirks : undefined;
   }
 
@@ -2296,7 +2308,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   setForm({
                     ...form,
                     channel_type: newType,
-                    base_url: isUsingDefault ? (DEFAULT_BASE_URL[newType as keyof typeof DEFAULT_BASE_URL] || '') : form.base_url,
+                    // Vertex 的地址由 Project/Location 推导：切换过去时清空自定义地址，
+                    // 避免把上一家的 base_url 带进 Vertex 请求。
+                    base_url:
+                      newType === 'vertex'
+                        ? ''
+                        : isUsingDefault
+                          ? (DEFAULT_BASE_URL[newType as keyof typeof DEFAULT_BASE_URL] || '')
+                          : form.base_url,
                   });
                 }}
               >
@@ -2338,8 +2357,40 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   placeholder={t('https://cf-ai-gw.pages.dev 或 https://api.deepseek.com/v1')}
                   value={form.base_url}
                   onChange={(e) => setForm({ ...form, base_url: e.target.value })}
-                  hint={t('未带 /v1 时会自动补齐')}
+                  hint={
+                    form.channel_type === 'vertex'
+                      ? t('Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写')
+                      : t('未带 /v1 时会自动补齐')
+                  }
                 />
+              )}
+              {form.channel_type === 'vertex' && (
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <Input
+                    label={t('项目 ID')}
+                    placeholder="my-gcp-project"
+                    value={form.quirks.vertex_project}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        quirks: { ...form.quirks, vertex_project: e.target.value },
+                      })
+                    }
+                    hint={t('留空则使用服务账号 JSON 里的 project_id')}
+                  />
+                  <Input
+                    label={t('区域（Location）')}
+                    placeholder="global / us-central1"
+                    value={form.quirks.vertex_location}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        quirks: { ...form.quirks, vertex_location: e.target.value },
+                      })
+                    }
+                    hint={t('留空 = global')}
+                  />
+                </div>
               )}
               {/* 备用入口：主入口连接失败时按顺序改用的备用 base_url（账号池 /
                   Cloudflare / 插件渠道不适用——上游地址由账号或插件包决定）。
@@ -2360,7 +2411,26 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   </div>
                 </div>
               )}
-              {form.channel_type !== 'plugin' && (
+              {form.channel_type === 'vertex' && (
+                <div className="form-group">
+                  <label>
+                    {t('服务账号 JSON')}
+                    {editChannel && !form.api_key && t('（留空则保持不变）')}
+                  </label>
+                  <textarea
+                    className="form-input"
+                    rows={7}
+                    placeholder={'{\n  "type": "service_account",\n  "project_id": "my-gcp-project",\n  "private_key": "-----BEGIN PRIVATE KEY-----\\n...",\n  "client_email": "..."\n}'}
+                    value={form.api_key}
+                    onChange={(e) => setForm({ ...form, api_key: e.target.value })}
+                    style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 12 }}
+                  />
+                  <div className="form-hint">
+                    {t('粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。')}
+                  </div>
+                </div>
+              )}
+              {form.channel_type !== 'plugin' && form.channel_type !== 'vertex' && (
                 <div className="form-group">
                 <label>API Key {editChannel && !form.no_key && t('（留空则保持不变）')}</label>
                 <label className="no-key-row" title={t('勾选后转发请求不带鉴权头，适用于免鉴权上游或网关侧 IP 白名单')}>
