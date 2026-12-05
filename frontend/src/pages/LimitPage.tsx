@@ -6,6 +6,8 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { SkeletonList } from '../components/ui';
 import RuntimeCapacityPanel from '../components/RuntimeCapacityPanel';
+import { formatNumber } from '../lib/format';
+import { friendlyErrorMessage } from '../lib/utils';
 
 /**
  * 限流面板（嵌入系统设置分类，标题由外层分类提供）。
@@ -63,7 +65,7 @@ function fmtBytes(n: number): string {
 }
 
 export default function LimitPage(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
 
   const queryClient = useQueryClient();
@@ -112,7 +114,7 @@ export default function LimitPage(): JSX.Element {
       void queryClient.invalidateQueries({ queryKey: ['limit', 'rateLimit'] });
     },
     onError: (err) => {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyErrorMessage(err, t('保存失败，请稍后重试')));
     },
   });
 
@@ -124,7 +126,7 @@ export default function LimitPage(): JSX.Element {
       void queryClient.invalidateQueries({ queryKey: ['limit', 'cacheStats'] });
     },
     onError: (err) => {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyErrorMessage(err, t('保存失败，请稍后重试')));
     },
   });
 
@@ -164,7 +166,7 @@ export default function LimitPage(): JSX.Element {
           // 不改为 ConfirmDialog 的「失败保留弹窗」语义。
           await clearCacheMutation.mutateAsync();
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(friendlyErrorMessage(err, t('清空失败，请稍后重试')));
         }
       },
     });
@@ -245,7 +247,14 @@ export default function LimitPage(): JSX.Element {
                 <div className="form-group">
                   <label>{t('缓存条目数')}</label>
                   <div style={{ fontSize: 20, fontWeight: 600, color: 'var(--text-main)' }}>
-                    {Number(cacheStats.entries || cacheStats.count || 0).toLocaleString()}
+                    {formatNumber(
+                      typeof cacheStats.entries === 'number'
+                        ? cacheStats.entries
+                        : typeof cacheStats.count === 'number'
+                          ? cacheStats.count
+                          : 0,
+                      i18n.language,
+                    )}
                   </div>
                 </div>
                 <div className="form-group">

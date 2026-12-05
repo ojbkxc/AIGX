@@ -286,7 +286,7 @@ export default function Profile(): JSX.Element {
                   {usernameSaving ? t('保存中...') : t('保存')}
                 </button>
               </div>
-              {usernameError && <span className="form-hint" style={{ color: 'rgb(239,68,68)' }}>{usernameError}</span>}
+              {usernameError && <span className="form-hint" style={{ color: 'var(--danger-text, #dc2626)' }}>{usernameError}</span>}
             </div>
             <div className="form-group">
               <label>{t('角色')}</label>

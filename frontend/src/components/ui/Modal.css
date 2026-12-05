@@ -89,8 +89,8 @@
   /* 滚动渐隐：顶部/底部内容被折线切住时给出「下面还有」的视觉提示
      （local 图层随内容滚动，scroll 图层固定在边缘）。 */
   background:
-    linear-gradient(var(--card-bg), rgba(255, 255, 255, 0)) top / 100% 16px no-repeat local,
-    linear-gradient(rgba(255, 255, 255, 0), var(--card-bg)) bottom / 100% 16px no-repeat local,
+    linear-gradient(var(--card-bg), color-mix(in srgb, var(--card-bg) 0%, transparent)) top / 100% 16px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--card-bg) 0%, transparent), var(--card-bg)) bottom / 100% 16px no-repeat local,
     radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.16), transparent) top / 100% 8px no-repeat scroll,
     radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.16), transparent) bottom / 100% 8px no-repeat scroll;
 }

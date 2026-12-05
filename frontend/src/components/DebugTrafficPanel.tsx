@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { BoundedPre, isStaleResponse } from './chat/debug-traffic-view';
+import { formatDateTime } from '../lib/format';
 import type {
   DebugTrafficDetail,
   DebugTrafficEntry,
@@ -22,7 +23,7 @@ import type {
  * 缓冲在进程内（FileStore 持久化最近条目），关闭开关时后端会顺手清空。
  */
 export default function DebugTrafficPanel(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addToast = useToast();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -225,7 +226,7 @@ export default function DebugTrafficPanel(): JSX.Element {
                   >
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                       <span style={{ fontSize: 12, opacity: 0.65 }}>
-                        {new Date(entry.ts).toLocaleString()}
+                        {formatDateTime(entry.ts, i18n.language)}
                       </span>
                       <span className="badge">{entry.method}</span>
                       <span style={{ wordBreak: 'break-all' }}>{entry.url}</span>
@@ -258,7 +259,7 @@ export default function DebugTrafficPanel(): JSX.Element {
           <div className="modal log-detail-modal">
             <div className="modal-header">
               <h3>{t('原始报文详情')}</h3>
-              <button type="button" className="modal-close" onClick={closeDetail} aria-label="×">
+              <button type="button" className="modal-close" onClick={closeDetail} aria-label={t('关闭')}>
                 ×
               </button>
             </div>
@@ -275,7 +276,7 @@ export default function DebugTrafficPanel(): JSX.Element {
                     <div className="log-detail-row">
                       <span className="log-detail-label">{t('时间')}</span>
                       <span className="log-detail-value">
-                        {detail.ts ? new Date(detail.ts).toLocaleString() : '—'}
+                        {formatDateTime(detail.ts, i18n.language)}
                       </span>
                     </div>
                     <div className="log-detail-row">

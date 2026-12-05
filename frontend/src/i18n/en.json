@@ -7814,5 +7814,8 @@
   "粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。": "Paste the Google Cloud service account key JSON (client_email / private_key). Credentials are encrypted at rest and only used to obtain OAuth tokens.",
   "Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写": "Vertex: leave blank to use {location}-aiplatform.googleapis.com; only set this for a private gateway/test endpoint",
   "Vertex": "Vertex",
-  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "Auth: service account JSON (paste a Google Cloud service account key; Project ID may be left blank to use project_id from the JSON)"
+  "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "Auth: service account JSON (paste a Google Cloud service account key; Project ID may be left blank to use project_id from the JSON)",
+  "保存失败，请稍后重试": "Save failed, please try again later",
+  "清空失败，请稍后重试": "Clear failed, please try again later",
+  "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta": "Optional for Gemini: defaults to https://generativelanguage.googleapis.com/v1beta"
 }

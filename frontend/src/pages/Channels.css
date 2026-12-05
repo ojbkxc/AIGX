@@ -589,6 +589,18 @@
   gap: 8px;
 }
 
+@media (max-width: 767px) {
+  .channels-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .channels-toolbar .channels-search {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+}
+
 .channels-search {
   display: inline-flex;
   align-items: center;

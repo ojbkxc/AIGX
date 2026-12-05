@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3 } from 'lucide-react';
+import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, Users as UsersIcon } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -21,6 +21,7 @@ import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../co
 import { Tooltip } from '../components/ui';
 import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
 import { fmtQuota } from '../lib/utils';
+import { formatDateTime } from '../lib/format';
 import './Users.css';
 
 interface UserItem {
@@ -93,7 +94,7 @@ export default function Users(): JSX.Element {
   // （搜索框焦点与输入值不丢）。本页不再自维护 firstLoadRef。
   const [error, setError] = useState('');
   const addToast = useToast();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // A-21：搜索关键字与页码同步进 URL，刷新/分享后保持。
   const [params, setParams] = useSearchParams();
   const initialQuery = params.get('q') ?? '';
@@ -487,7 +488,7 @@ export default function Users(): JSX.Element {
           </div>
         }
         isEmpty={visibleUsers.length === 0}
-        empty={{ message: q ? t('没有匹配的用户') : t('暂无用户'), icon: '👥' }}
+        empty={{ message: q ? t('没有匹配的用户') : t('暂无用户'), icon: <UsersIcon size={32} strokeWidth={1.6} aria-hidden="true" /> }}
         skeleton={<SkeletonTable columns={6} rows={5} />}
         footer={
           <TablePaginationFooter
@@ -550,13 +551,13 @@ export default function Users(): JSX.Element {
                     <td>{u.group || 'default'}</td>
                     )}
                     {visibleKeySet.has('quota') && (
-                    <td>{fmtQuota(u.quota)}</td>
+                    <td>{u.quota == null ? '∞' : fmtQuota(u.quota)}</td>
                     )}
                     {visibleKeySet.has('used') && (
                     <td>{fmtQuota(u.used_quota)}</td>
                     )}
                     {visibleKeySet.has('remain') && (
-                    <td>{fmtQuota((u.quota || 0) - (u.used_quota || 0))}</td>
+                    <td>{u.quota == null ? '∞' : fmtQuota(u.quota - (u.used_quota || 0))}</td>
                     )}
                     {visibleKeySet.has('status') && (
                     <td>
@@ -570,7 +571,7 @@ export default function Users(): JSX.Element {
                     </td>
                     )}
                     {visibleKeySet.has('created') && (
-                    <td>{u.created_at ? new Date(u.created_at > 1e12 ? u.created_at : u.created_at * 1000).toLocaleString() : '—'}</td>
+                    <td>{formatDateTime(u.created_at, i18n.language)}</td>
                     )}
                     {visibleKeySet.has('act') && (
                     <td>

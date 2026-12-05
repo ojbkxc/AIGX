@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { isAdmin } from '../lib/utils';
+import { formatNumber } from '../lib/format';
 import './StatusLine.css';
 
 /** 后端 /api/dashboard/realtime + channel_health + tokens/today 的最小结构 */
@@ -63,7 +64,7 @@ function errorRateOf(c: ChannelHealth): number {
   return 0;
 }
 export default function StatusLine(): JSX.Element | null {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [data, setData] = useState<StatusData>({ realtime: null, channels: null, today: null });
   const [failed, setFailed] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -133,7 +134,7 @@ export default function StatusLine(): JSX.Element | null {
   return (
     <div className="statusline" role="status" aria-label={t('网关状态')}>
       <span className="statusline-dot" aria-hidden="true" />
-      <span className={cls(false)}>{t('今日请求')} {todayRequests.toLocaleString()}</span>
+      <span className={cls(false)}>{t('今日请求')} {formatNumber(todayRequests, i18n.language)}</span>
       <span className={cls(errorBad)}>
         {t('错误率')} {(errorRate * 100).toFixed(1)}%
       </span>

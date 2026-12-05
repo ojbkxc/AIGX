@@ -130,10 +130,8 @@ describe('MessageViewer — R7 完成态自动收起', () => {
 
 describe('MessageViewer — R8 超宽块级公式横向滚动', () => {
   it('MessageViewer.css 给 .katex-display 加了 overflow-x:auto（防整列横向滚动）', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    // vitest 以 frontend/ 为 cwd 运行
-    const css = readFileSync(resolve(process.cwd(), 'src/components/MessageViewer.css'), 'utf-8');
+    const fs = process.getBuiltinModule('fs');
+    const css = fs.readFileSync('src/components/MessageViewer.css', 'utf-8');
     // 规则存在性守卫：防止后续改动误删（jsdom 不做布局，只能静态断言）
     expect(css).toMatch(/\.katex-display\s*\{[^}]*overflow-x:\s*auto/);
   });

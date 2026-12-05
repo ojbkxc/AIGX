@@ -665,14 +665,25 @@ fn make_channel_bridge(
             &client,
             ch.quirks.clone(),
         ),
-        ChannelType::Gemini => crate::bridge::gemini::make_bridge(&ch.base_url, &key, &client),
-        ChannelType::Zai => crate::bridge::zai::make_bridge(&ch.base_url, &key, &client),
-        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+        ChannelType::Gemini => crate::bridge::gemini::make_bridge_with_quirks(
+            &ch.base_url,
+            &key,
+            &client,
+            ch.quirks.clone(),
+        ),
+        ChannelType::Zai => crate::bridge::zai::make_bridge_with_quirks(
+            &ch.base_url,
+            &key,
+            &client,
+            ch.quirks.clone(),
+        ),
+        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge_with_quirks(
             &ch.base_url,
             &ch.quirks.vertex_project,
             &ch.quirks.vertex_location,
             &key,
             &client,
+            ch.quirks.clone(),
         )
         .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?,
         ChannelType::Account | ChannelType::Cloudflare => {

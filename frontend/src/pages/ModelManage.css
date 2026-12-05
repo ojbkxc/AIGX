@@ -212,6 +212,7 @@
 .mm-seg {
   display: inline-flex;
   flex-wrap: wrap;
+  max-width: 100%;
   padding: 2px;
   gap: 1px;
   border-radius: 8px;
@@ -244,9 +245,16 @@
 
 .mm-search {
   position: relative;
-  flex: 1;
-  min-width: 150px;
+  flex: 1 1 150px;
+  min-width: 0;
   max-width: 240px;
+}
+
+@media (max-width: 767px) {
+  .mm-search {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
 }
 
 .mm-search .models-search-icon {
@@ -491,7 +499,7 @@
 }
 
 .mm-price-empty {
-  color: var(--warning-color, #f59e0b);
+  color: var(--warning-text, #b45309);
   font-size: 11.5px;
 }
 

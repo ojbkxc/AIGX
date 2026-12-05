@@ -36,6 +36,18 @@
   gap: 8px;
 }
 
+@media (max-width: 767px) {
+  .keys-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .keys-toolbar .keys-search {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+}
+
 .keys-search {
   display: inline-flex;
   align-items: center;

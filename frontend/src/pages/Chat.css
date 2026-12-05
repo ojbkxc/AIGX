@@ -496,8 +496,21 @@
   position: relative;
   display: flex;
   flex-direction: row;
-  height: calc(100vh - 56px);
+  height: calc(100dvh - 56px);
   min-height: 420px;
+}
+
+.main-content:has(.statusline) .asst-layout {
+  height: calc(100dvh - 56px - 26px);
+}
+
+@media (max-width: 767px) {
+  .asst-layout {
+    height: calc(100dvh - 32px);
+  }
+  .main-content:has(.statusline) .asst-layout {
+    height: calc(100dvh - 32px - 26px);
+  }
 }
 
 /* ─── 左栏：历史会话 ───

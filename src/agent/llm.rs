@@ -265,10 +265,11 @@ fn make_bridge_for_channel(
             client,
             ch.quirks.clone(),
         )),
-        ChannelType::Gemini => Some(crate::bridge::gemini::make_bridge(
+        ChannelType::Gemini => Some(crate::bridge::gemini::make_bridge_with_quirks(
             &ch.base_url,
             key,
             client,
+            ch.quirks.clone(),
         )),
         ChannelType::Zai => Some(crate::bridge::zai::make_bridge_with_quirks(
             &ch.base_url,
@@ -276,12 +277,13 @@ fn make_bridge_for_channel(
             client,
             ch.quirks.clone(),
         )),
-        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge(
+        ChannelType::Vertex => crate::bridge::gemini::make_vertex_bridge_with_quirks(
             &ch.base_url,
             &ch.quirks.vertex_project,
             &ch.quirks.vertex_location,
             key,
             client,
+            ch.quirks.clone(),
         )
         .ok(),
         // 账号型渠道无渠道级凭证：AccountBridge 在调用时按账号池选号

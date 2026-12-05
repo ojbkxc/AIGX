@@ -2,7 +2,7 @@
 
 .pl-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -299,7 +299,7 @@
 
 .pl-toolbar-err {
   font-size: 11.5px;
-  max-width: 420px;
+  max-width: min(420px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

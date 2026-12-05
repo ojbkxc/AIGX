@@ -5,7 +5,7 @@ import {
   Eye, EyeOff, ArrowLeftRight, MoreHorizontal, Search,
   Pencil, Gauge, Power, PowerOff, Loader2, MessageSquare, RotateCcw, Trash2,
   DollarSign, Cloud, Sparkles, Gem, BrainCircuit, Settings2, Plus,
-  Timer, AlertTriangle, Users, KeyRound, Puzzle,
+  Timer, AlertTriangle, Users, KeyRound, Puzzle, Server,
 } from 'lucide-react';
 import { api } from '../api';
 import { useListKeyboard } from '../hooks/useListKeyboard';
@@ -37,6 +37,7 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
 import { Button, Input, ListPage, Select, SkeletonTable, Modal } from '../components/ui';
+import { formatDateTime } from '../lib/format';
 import './Channels.css';
 
 interface ChannelItem {
@@ -424,6 +425,7 @@ interface ChannelRowProps {
   ch: ChannelItem;
   index: number;
   t: (key: string) => string;
+  lang?: string;
   colVisible: Record<ChColKey, boolean>;
   colAlign: Record<ChColKey, ChAlign>;
   isSelected: boolean;
@@ -449,6 +451,7 @@ export const ChannelRow = memo(function ChannelRow({
   ch,
   index,
   t,
+  lang,
   colVisible,
   colAlign,
   isSelected,
@@ -683,7 +686,7 @@ export const ChannelRow = memo(function ChannelRow({
       </td>
       <td className={`col-testtime${colCls('testtime')} ta-${colAlign.testtime}`}>
         {ch.test_time ? (
-          <span title={new Date(ch.test_time * 1000).toLocaleString()}>
+          <span title={formatDateTime(ch.test_time, lang)}>
             {formatRelativeTime(ch.test_time * 1000, t)}
           </span>
         ) : '—'}
@@ -789,7 +792,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const addToast = useToast();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
 
   const [showModal, setShowModal] = useState(false);
@@ -1962,7 +1965,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         isEmpty={channels.length === 0}
         empty={{
           message: t('暂无供应商'),
-          icon: '🛰️',
+          icon: <Server size={32} strokeWidth={1.6} aria-hidden="true" />,
           action: <Button onClick={openAdd}>{t('添加第一个供应商')}</Button>,
         }}
         skeleton={<SkeletonTable columns={6} rows={6} />}
@@ -2115,6 +2118,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     ch={ch}
                     index={i}
                     t={t}
+                    lang={i18n.language}
                     colVisible={colVisible}
                     colAlign={colAlign}
                     isSelected={selected.has(ch.id)}
@@ -2354,13 +2358,19 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               ) : (
                 <Input
                   label="Base URL"
-                  placeholder={t('https://cf-ai-gw.pages.dev 或 https://api.deepseek.com/v1')}
+                  placeholder={
+                    form.channel_type === 'gemini'
+                      ? 'https://generativelanguage.googleapis.com/v1beta'
+                      : t('https://cf-ai-gw.pages.dev 或 https://api.deepseek.com/v1')
+                  }
                   value={form.base_url}
                   onChange={(e) => setForm({ ...form, base_url: e.target.value })}
                   hint={
                     form.channel_type === 'vertex'
                       ? t('Vertex 可留空：自动使用 {location}-aiplatform.googleapis.com；仅私有网关/测试端点需要填写')
-                      : t('未带 /v1 时会自动补齐')
+                      : form.channel_type === 'gemini'
+                        ? t('Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta')
+                        : t('未带 /v1 时会自动补齐')
                   }
                 />
               )}

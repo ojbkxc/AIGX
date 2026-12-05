@@ -110,6 +110,7 @@ import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
 import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
+import { formatNumber } from '../lib/format';
 import './ModelPricePage.css';
 
 /** 计价方式三态（后端 `price_type`，未知/缺省按 token，与后端默认一致）。 */
@@ -1298,7 +1299,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
           <span className="mpg-detail-item">
             <span className="mpg-detail-label">{t('上下文长度')}</span>：
             {row.context_length != null && Number.isFinite(row.context_length) ? (
-              row.context_length.toLocaleString()
+              formatNumber(row.context_length, i18n.language)
             ) : (
               <span className="mpg-muted">—</span>
             )}

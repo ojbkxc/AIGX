@@ -18,6 +18,7 @@
 .lg-seg {
   display: inline-flex;
   flex-wrap: wrap;
+  max-width: 100%;
   padding: 2px;
   gap: 1px;
   border-radius: 8px;
@@ -111,6 +112,12 @@
   .lg-search,
   .lg-time {
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .lg-hint {
+    white-space: normal;
   }
 }
 

@@ -1775,8 +1775,14 @@ impl ChannelStore {
                     "{}/v1/messages",
                     ch.base_url.trim_end_matches('/')
                 ));
+                let probe_model = ch
+                    .effective_models()
+                    .into_iter()
+                    .find(|m| !m.trim().is_empty())
+                    .and_then(|m| ch.resolve_channel_mapping(&m).or(Some(m)))
+                    .unwrap_or_else(|| "claude-3-5-sonnet-20241022".to_string());
                 let body = serde_json::json!({
-                    "model": "claude-3-5-sonnet-20241022",
+                    "model": probe_model,
                     "max_tokens": 1,
                     "messages": [{"role": "user", "content": "ping"}]
                 });
@@ -1829,15 +1835,20 @@ impl ChannelStore {
                 };
             }
             ChannelType::Gemini => {
-                // Gemini 健康检查：GET {base_url}/models，用 x-goog-api-key 鉴权
-                let base = ch.base_url.trim_end_matches('/');
+                // Gemini 健康检查：GET {base_url}/models，用 x-goog-api-key 鉴权（应用 quirks）
+                let base = ch.base_url.trim().trim_end_matches('/');
                 let base = if base.is_empty() {
                     "https://generativelanguage.googleapis.com/v1beta"
                 } else {
                     base
                 };
-                let url = format!("{base}/models");
-                let resp = client.get(&url).header("x-goog-api-key", &key).send().await;
+                let url = ch.quirks.append_suffix(&format!("{base}/models"));
+                let req = if key.is_empty() {
+                    client.get(&url)
+                } else {
+                    client.get(&url).header("x-goog-api-key", &key)
+                };
+                let resp = ch.quirks.apply_headers(req).send().await;
                 match resp {
                     Ok(r) => {
                         let s = r.status().as_u16();

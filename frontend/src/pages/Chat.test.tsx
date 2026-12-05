@@ -440,9 +440,8 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
   });
 
   it('S-05 Chat.css 不隐藏全局汉堡（移动端全站导航入口必须可达）', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const css = readFileSync(resolve(process.cwd(), 'src/pages/Chat.css'), 'utf-8');
+    const fs = process.getBuiltinModule('fs');
+    const css = fs.readFileSync('src/pages/Chat.css', 'utf-8');
     // 反向守卫：全局 .mobile-menu-btn 是移动端全站导航的唯一入口
     // （smoke.spec「页面可渲染：/chat」要靠它打开导航抽屉）。
     // 聊天页与它重叠时用 .asst-top 的 padding-left 避让，**不得** display:none 隐藏它。

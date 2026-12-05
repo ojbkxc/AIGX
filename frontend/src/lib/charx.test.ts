@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { isCharx, readCardFromCharx } from './charx';

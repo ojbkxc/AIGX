@@ -22,7 +22,7 @@
 }
 
 .ratio-panel-err {
-  color: rgb(239, 68, 68);
+  color: var(--danger-text, #dc2626);
 }
 
 .ratio-hint {

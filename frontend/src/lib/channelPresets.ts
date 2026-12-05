@@ -63,6 +63,16 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     quirks: { headers: { ...ANTHROPIC_BETA_HEADERS } },
   },
   {
+    key: 'google-gemini', name: 'Google Gemini',
+    protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    hint: 'Google AI Studio 原生协议（x-goog-api-key 鉴权；Base URL 含 /v1beta）',
+  },
+  {
+    key: 'google-vertex', name: 'Google Vertex AI',
+    protocol: 'vertex', baseUrl: '',
+    hint: '粘贴 Google Cloud 服务账号 JSON，地址按区域（global / us-central1 等）自动推导',
+  },
+  {
     key: 'openrouter', name: 'OpenRouter', icon: 'openrouter.png',
     protocol: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1',
     hint: '一个 Key 用遍多家模型，模型名用「厂商/模型」全称（如 deepseek/deepseek-chat）',
