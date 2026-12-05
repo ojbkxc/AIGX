@@ -66,12 +66,14 @@ const CH = {
   cost_pricing: {},
 };
 
-function renderRow(): ReturnType<typeof render> {
+type RowChannel = ComponentProps<typeof ChannelRow>['ch'];
+
+function renderRow(ch: RowChannel = CH): ReturnType<typeof render> {
   return render(
     <table>
       <tbody>
         <ChannelRow
-          ch={CH}
+          ch={ch}
           index={0}
           t={(k: string) => k}
           colVisible={ALL_COLS}
@@ -116,5 +118,30 @@ describe('ChannelRow — 长名布局', () => {
     for (const sel of ['td.col-name', 'td.col-models', 'td.col-kind', 'td.col-status', 'td.col-actions']) {
       expect(container.querySelector(sel)).toBeTruthy();
     }
+  });
+});
+
+describe('ChannelRow — 多 Key 形态列', () => {
+  it('key_count > 0 时显示「API Key ×N」', () => {
+    const { container } = renderRow({
+      ...CH,
+      key_count: 3,
+      api_keys: [
+        { id: 'k1', key_hint: 'sk-aaa...1111' },
+        { id: 'k2', key_hint: 'sk-bbb...2222' },
+        { id: 'k3', key_hint: 'sk-ccc...3333' },
+      ],
+    });
+    expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('API Key ×3');
+  });
+
+  it('没有 Key 时保持原「API Key」显示', () => {
+    const { container } = renderRow({ ...CH, key_count: 0, api_keys: [] });
+    expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('API Key');
+  });
+
+  it('账号池型仍显示「账号池」', () => {
+    const { container } = renderRow({ ...CH, channel_type: 'account', key_count: 2 });
+    expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('账号池');
   });
 });

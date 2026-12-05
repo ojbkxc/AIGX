@@ -263,6 +263,35 @@ export interface ChannelUsage {
   status: string;
 }
 
+/**
+ * 渠道下的一把 API Key（管理面 `mask_channel` 出口形态）。
+ *
+ * 后端只出口脱敏后的 `key_hint`（首 8 + 末 4），**绝不含明文**；编辑时新密钥
+ * 由请求体 `api_keys` 单独提交（见 `ChannelKeyInputItem`）。
+ */
+export interface ChannelKeyItem {
+  /// 稳定 id（新增时后端生成；编辑时按 id 定位，留空/无 key = 保持原密钥）
+  id: string;
+  /// 明文脱敏提示（如 `sk-abc...wxyz`），用于界面区分是哪把
+  key_hint: string;
+  /// enabled / disabled
+  status?: string;
+  /// 冷却截止时间（unix 秒）；null / 已过期 = 可用
+  cooldown_until?: number | null;
+  /// 最近一次失败原因（出口侧已脱敏）
+  last_error?: string | null;
+}
+
+/** 多 Key 编辑输入（请求体 `api_keys` 的一项，三态语义见后端 `ChannelKeyInput`） */
+export interface ChannelKeyInputItem {
+  /// 有 id 有 key = 替换；有 id 无 key = 保持（只改 enabled）；无 id 有 key = 新增
+  id?: string;
+  key?: string;
+  enabled?: boolean;
+  /// true = 删除该 id 的 Key
+  delete?: boolean;
+}
+
 export interface ChannelItem {
   id: string;
   /** 展示用短编号（列表接口按创建顺序注入 1..N） */
@@ -279,8 +308,14 @@ export interface ChannelItem {
   status?: string;
   priority?: number;
   weight?: number;
-  /** 脱敏后的密钥；空字符串 = 无密钥渠道（免鉴权上游） */
+  /** 脱敏后的密钥；空字符串 = 无密钥渠道（免鉴权上游）。
+   *  多 Key 渠道该字段通常为空串，以 `api_keys` 为权威。 */
   api_key?: string;
+  /** 多 API Key（脱敏形态：id + key_hint + status + 冷却/最近失败；不含明文）。
+   *  缺省 / 空数组 = 未配置多 Key（可能回落 legacy `api_key`）。 */
+  api_keys?: ChannelKeyItem[];
+  /** 多 Key 数量（= api_keys 长度；legacy 单 Key 渠道为 0） */
+  key_count?: number;
   model_mapping?: Record<string, string>;
   cost_pricing?: Record<string, { input_price?: number; output_price?: number; price_type?: string }>;
   /// Cloudflare account_id（仅 channel_type=cloudflare 时有值）

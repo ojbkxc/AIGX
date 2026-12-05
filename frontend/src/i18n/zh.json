@@ -7817,5 +7817,15 @@
   "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）": "鉴权方式：服务账号 JSON（粘贴 Google Cloud 服务账号密钥；Project ID 可留空以使用 JSON 内的 project_id）",
   "保存失败，请稍后重试": "保存失败，请稍后重试",
   "清空失败，请稍后重试": "清空失败，请稍后重试",
-  "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta": "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta"
+  "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta": "Gemini 可留空：默认使用 https://generativelanguage.googleapis.com/v1beta",
+  "多 API Key": "多 API Key",
+  "新增一把 Key": "新增一把 Key",
+  "撤销": "撤销",
+  "冷却至": "冷却至",
+  "更换密钥（留空保持）": "更换密钥（留空保持）",
+  "新 Key（留空不添加）": "新 Key（留空不添加）",
+  "暂无 Key，点「新增一把 Key」添加": "暂无 Key，点「新增一把 Key」添加",
+  "已标记删除，保存后生效": "已标记删除，保存后生效",
+  "新增行填写后保存即添加；已有行留空表示保持原密钥，填写则替换。": "新增行填写后保存即添加；已有行留空表示保持原密钥，填写则替换。",
+  "该 Key 是否参与调度": "该 Key 是否参与调度"
 }
