@@ -630,6 +630,7 @@ fn ensure_channel(
         base_url: String::new(),
         backup_base_urls: Vec::new(),
         api_key: String::new(),
+        api_keys: Vec::new(),
         priority: 0,
         weight: 1,
         status: "enabled".to_string(),

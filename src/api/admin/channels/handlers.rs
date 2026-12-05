@@ -952,6 +952,7 @@ mod tests {
             base_url: base_url.to_string(),
             backup_base_urls: Vec::new(),
             api_key: String::new(),
+            api_keys: Vec::new(),
             priority: 0,
             weight: 1,
             status: "enabled".to_string(),

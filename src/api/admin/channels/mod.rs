@@ -99,6 +99,24 @@ const KNOWN_CHANNEL_TYPE_FILTERS: &[&str] = &[
     "google_vertex",
 ];
 
+/// 多 Key 编辑输入（三态见 [`ChannelRequest::api_keys`]）。
+///
+/// - `id` + `key`：替换该 Key 的密钥（id 必须属于该渠道）
+/// - `id` + 无 key / 空 key：保持该 Key 现有密钥（只改 `enabled`）
+/// - 无 `id` + `key`：新增一把 Key
+/// - `delete: true`：删除该 id 的 Key
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct ChannelKeyInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub delete: bool,
+}
+
 /// 渠道创建请求
 ///
 /// `api_key` 三态语义（对齐 cf-ai-gw expiresAt 的 undefined/null/值 模式）：
@@ -126,6 +144,17 @@ pub struct ChannelRequest {
     pub backup_base_urls: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_string")]
     pub api_key: Option<String>,
+    /// 多 API Key 列表。
+    ///
+    /// **三态**（与 `api_key` 同口径，防止旧前端/脚本的整表单 PUT 静默清空）：
+    /// - 缺省（`None`）= 更新时保持原值；新增时无多 Key；
+    /// - `[]` = 显式清空（同时清空 legacy `api_key`）；
+    /// - 有值 = 按列表应用（语义见 [`ChannelKeyInput`]）。
+    ///
+    /// 与 legacy `api_key` 的权威性：本字段提交后结果非空时 `api_keys` 为唯一
+    /// 权威，`api_key` 被清空；缺省时沿用 legacy `api_key`（旧前端零改动）。
+    #[serde(default)]
+    pub api_keys: Option<Vec<ChannelKeyInput>>,
     #[serde(default)]
     pub priority: i64,
     #[serde(default = "default_weight")]
@@ -187,6 +216,8 @@ impl ChannelRequest {
             // 三态归一：None/Some("") → 空密钥；Some(key) → 密钥
             // （新增时 None = 空密钥渠道；更新时 handler 先按 prev 保持原值再应用 Some）
             api_key: self.api_key.clone().unwrap_or_default(),
+            // 多 Key 由 handler 应用（新增/更新语义不同），构造器只给空列表。
+            api_keys: Vec::new(),
             priority: self.priority,
             weight: self.weight,
             status: self.status.clone(),
@@ -219,8 +250,75 @@ impl ChannelRequest {
     }
 }
 
-/// 校验余额方案：只认 `channel::balance::SCHEMES` 里的值，未知值归一为空
-/// （= 回落 OpenAI 计费端点）。与 `client_emulation` 的读侧容错同一取向：
+/// 由明文生成一把新 Key（稳定 id + 加密 secret + 明文脱敏提示）。
+fn new_channel_key(plain: &str) -> crate::channel::ChannelKey {
+    let now = chrono::Utc::now().timestamp();
+    crate::channel::ChannelKey {
+        id: format!("key-{}", uuid::Uuid::new_v4().simple()),
+        secret: crate::account_session::secret::seal_or_keep(
+            plain,
+            &crate::account_session::secret::data_dir(),
+        ),
+        key_hint: mask_secret(plain),
+        status: "enabled".to_string(),
+        cooldown_until: None,
+        last_error: None,
+        last_used_at: None,
+        added_at: Some(now),
+    }
+}
+
+/// 把请求中的多 Key 列表应用到渠道（纯函数，便于单测）。
+///
+/// `prev`：更新时为已存渠道（按 id 定位旧 Key 以「留空保持」）；新增时为 `None`。
+/// 返回结果是否非空（非空 ⇒ `api_keys` 为权威，调用方应清空 legacy `api_key`）。
+fn apply_api_keys(ch: &mut Channel, prev: Option<&Channel>, inputs: &[ChannelKeyInput]) -> bool {
+    let mut next: Vec<crate::channel::ChannelKey> = Vec::new();
+    for input in inputs {
+        if input.delete {
+            continue;
+        }
+        let plain = input.key.as_deref().map(str::trim).unwrap_or("");
+        let existing = input
+            .id
+            .as_deref()
+            .and_then(|id| prev.and_then(|p| p.key_by_id(id)))
+            .cloned();
+        match existing {
+            Some(mut key) => {
+                // 留空 = 保持原密钥；有值 = 替换（重新加密 + 更新 hint、清冷却）
+                if !plain.is_empty() {
+                    key.secret = crate::account_session::secret::seal_or_keep(
+                        plain,
+                        &crate::account_session::secret::data_dir(),
+                    );
+                    key.key_hint = mask_secret(plain);
+                    key.last_error = None;
+                    key.cooldown_until = None;
+                }
+                if let Some(enabled) = input.enabled {
+                    key.status = if enabled { "enabled" } else { "disabled" }.to_string();
+                }
+                next.push(key);
+            }
+            None => {
+                // 未知 id 且无 key：忽略（不制造空 Key）；无 id + 有 key：新增
+                if !plain.is_empty() {
+                    let mut key = new_channel_key(plain);
+                    if let Some(enabled) = input.enabled {
+                        key.status = if enabled { "enabled" } else { "disabled" }.to_string();
+                    }
+                    next.push(key);
+                }
+            }
+        }
+    }
+    let non_empty = !next.is_empty();
+    ch.api_keys = next;
+    non_empty
+}
+
+/// 校验余额方案：只认 `channel::balance::SCHEMES` 里的值，未知值归一为空/// （= 回落 OpenAI 计费端点）。与 `client_emulation` 的读侧容错同一取向：
 /// 手改坏的值不该让整条渠道记录写不进去。
 fn validate_balance_scheme(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -382,6 +480,21 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
         // 备用入口（非机密，原样回显供编辑表单）
         "backup_base_urls": ch.backup_base_urls,
         "api_key": masked_key,
+        // 多 Key：只回 id + 明文脱敏提示 + 状态（secret 绝不出口）
+        "api_keys": ch
+            .api_keys
+            .iter()
+            .map(|k| {
+                json!({
+                    "id": k.id,
+                    "key_hint": k.key_hint,
+                    "status": k.status,
+                    "cooldown_until": k.cooldown_until,
+                    "last_error": mask_error_text(k.last_error.as_deref()),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "key_count": ch.api_keys.len(),
         "priority": ch.priority,
         "weight": ch.weight,
         "status": ch.status,
@@ -631,7 +744,13 @@ pub async fn handle_add_channel(
             StatusCode::BAD_REQUEST,
         ));
     }
-    let ch = body.to_channel(String::new());
+    let mut ch = body.to_channel(String::new());
+    if let Some(inputs) = body.api_keys.as_deref() {
+        // 新增：无 prev；结果非空时多 Key 为权威，清空 legacy api_key。
+        if apply_api_keys(&mut ch, None, inputs) {
+            ch.api_key = String::new();
+        }
+    }
     validate_vertex_channel(&ch).map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.add(ch) {
         Ok(c) => {
@@ -732,10 +851,22 @@ pub async fn handle_update_channel(
         if body.balance_scheme.is_none() {
             ch.balance_scheme = prev.balance_scheme.clone();
         }
-        // api_key 三态：None（前端未动密钥）→ 保持原值；Some("") → 清除；Some(key) → 设置
-        match body.api_key {
-            None => ch.api_key = prev.api_key,
-            Some(ref k) => ch.api_key = k.clone(),
+        // 多 Key 三态：缺省（未提交）→ 保持原值；提交了 → 按列表应用。
+        // 结果非空时 api_keys 为唯一权威，清空 legacy api_key；提交空列表同样清 legacy。
+        match body.api_keys.as_deref() {
+            None => ch.api_keys = prev.api_keys.clone(),
+            Some(inputs) => {
+                apply_api_keys(&mut ch, Some(&prev), inputs);
+                ch.api_key = String::new();
+            }
+        }
+        // 未提交多 Key 时，legacy api_key 按原三态处理（旧前端零改动）：
+        // None（前端未动密钥）→ 保持原值；Some("") → 清除；Some(key) → 设置
+        if body.api_keys.is_none() {
+            match body.api_key {
+                None => ch.api_key = prev.api_key,
+                Some(ref k) => ch.api_key = k.clone(),
+            }
         }
         // 备用入口三态：None（前端未提交该字段）→ 保持原值；Some([]/null) → 清空；
         // 有值 → 覆盖（validate_channel_endpoints 已归一化 + 逐条校验）。
@@ -930,6 +1061,154 @@ mod tests {
             v["balance_last_error"].as_str().unwrap(),
             r#"余额查询失败：Authorization: Bearer ***"#
         );
+    }
+
+    /// 多 Key 测试用的隔离数据目录（与 channel 模块的 with_secret_dir 同口径：
+    /// 全局 test_lock + 临时目录，避免真实加密落到仓库根目录）。
+    fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let _guard = crate::account_session::secret::test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "aigx-admin-channel-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::account_session::secret::set_data_dir(&dir);
+        f()
+    }
+
+    /// 多 Key 新增：应用两把、hint 来自明文、落盘非明文、掩码响应不含明文。
+    #[test]
+    fn multi_keys_apply_mask_and_decode() {
+        with_secret_dir("multi-mask", || {
+            let req: ChannelRequest = serde_json::from_value(json!({
+                "name": "multi-key-test",
+                "api_keys": [
+                    { "key": "sk-aaaa1111bbbb2222" },
+                    { "key": "sk-cccc3333dddd4444" }
+                ]
+            }))
+            .expect("多 Key 请求可反序列化");
+            let mut ch = req.to_channel("ch-multi".to_string());
+            assert!(apply_api_keys(
+                &mut ch,
+                None,
+                req.api_keys.as_deref().unwrap_or_default()
+            ));
+            assert_eq!(ch.api_keys.len(), 2);
+            assert_eq!(ch.api_keys[0].key_hint, mask_secret("sk-aaaa1111bbbb2222"));
+            for key in &ch.api_keys {
+                assert!(!key.secret.contains("sk-aaaa1111bbbb2222"));
+                assert!(!key.secret.contains("sk-cccc3333dddd4444"));
+                let plain = Channel::decode_key_secret(&key.secret);
+                assert!(plain.starts_with("sk-"), "解密应还原明文，实得 {plain}");
+            }
+            let masked = mask_channel(&ch, None);
+            assert_eq!(masked["key_count"], 2);
+            assert_eq!(masked["api_keys"].as_array().map(Vec::len), Some(2));
+            let text = masked.to_string();
+            assert!(
+                !text.contains("sk-aaaa1111bbbb2222"),
+                "响应不得含明文: {text}"
+            );
+            assert!(
+                !text.contains("sk-cccc3333dddd4444"),
+                "响应不得含明文: {text}"
+            );
+        });
+    }
+
+    /// 多 Key 更新三态：留空保持 / 替换并清冷却 / 删除 / 无 id 新增。
+    #[test]
+    fn multi_keys_update_three_state() {
+        with_secret_dir("multi-state", || {
+            let req: ChannelRequest = serde_json::from_value(json!({
+                "name": "multi",
+                "api_keys": [
+                    { "key": "sk-old-111111111111" },
+                    { "key": "sk-old-222222222222" }
+                ]
+            }))
+            .expect("请求可反序列化");
+            let mut prev = req.to_channel("ch-multi".to_string());
+            apply_api_keys(&mut prev, None, req.api_keys.as_deref().unwrap_or_default());
+            let (id0, id1) = (prev.api_keys[0].id.clone(), prev.api_keys[1].id.clone());
+            let secret0 = prev.api_keys[0].secret.clone();
+
+            // 1) 有 id 无 key：保持密钥，只改 enabled
+            let mut ch = req.to_channel("ch-multi".to_string());
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id0.clone()),
+                key: None,
+                enabled: Some(false),
+                delete: false,
+            }];
+            assert!(apply_api_keys(&mut ch, Some(&prev), &inputs));
+            assert_eq!(ch.api_keys.len(), 1);
+            assert_eq!(ch.api_keys[0].secret, secret0);
+            assert_eq!(ch.api_keys[0].status, "disabled");
+
+            // 2) 有 id 有 key：替换密钥并清冷却
+            let mut prev_cool = prev.clone();
+            prev_cool.api_keys[1].cooldown_until = Some(9_999_999_999);
+            let mut ch = req.to_channel("ch-multi".to_string());
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id1.clone()),
+                key: Some("sk-new-333333333333".to_string()),
+                enabled: None,
+                delete: false,
+            }];
+            assert!(apply_api_keys(&mut ch, Some(&prev_cool), &inputs));
+            assert_eq!(ch.api_keys.len(), 1);
+            assert_ne!(ch.api_keys[0].secret, prev_cool.api_keys[1].secret);
+            assert_eq!(ch.api_keys[0].cooldown_until, None);
+            assert_eq!(ch.api_keys[0].key_hint, mask_secret("sk-new-333333333333"));
+
+            // 3) delete 指定 id：删掉后为空（返回 false）
+            let mut ch = req.to_channel("ch-multi".to_string());
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id0),
+                key: None,
+                enabled: None,
+                delete: true,
+            }];
+            assert!(!apply_api_keys(&mut ch, Some(&prev), &inputs));
+            assert!(ch.api_keys.is_empty());
+
+            // 4) 无 id 有 key：新增
+            let mut ch = req.to_channel("ch-multi".to_string());
+            let inputs = vec![ChannelKeyInput {
+                id: None,
+                key: Some("sk-added-444444444444".to_string()),
+                enabled: None,
+                delete: false,
+            }];
+            assert!(apply_api_keys(&mut ch, Some(&prev), &inputs));
+            assert_eq!(ch.api_keys.len(), 1);
+            assert_eq!(
+                ch.api_keys[0].key_hint,
+                mask_secret("sk-added-444444444444")
+            );
+        });
+    }
+
+    /// 旧前端（只提交 api_key）不产生多 Key；to_channel 默认空 api_keys。
+    #[test]
+    fn legacy_api_key_request_has_no_multi_keys() {
+        let req: ChannelRequest = serde_json::from_value(json!({
+            "name": "legacy",
+            "api_key": "sk-legacy-0000000000"
+        }))
+        .expect("旧请求可反序列化");
+        assert!(req.api_keys.is_none());
+        let ch = req.to_channel("ch-legacy".to_string());
+        assert!(ch.api_keys.is_empty());
+        assert_eq!(ch.api_key, "sk-legacy-0000000000");
     }
 
     /// 两键为 `None` 时必须序列化出 `null`，而不是 `"****"` / `""`——
@@ -1132,6 +1411,16 @@ mod tests {
         ch.balance_query_interval_secs = Some(3600);
         ch.balance_last_query_at = Some(1_700_000_000);
         ch.balance_last_error = Some("sentinel-balance-error".to_string());
+        ch.api_keys = vec![crate::channel::ChannelKey {
+            id: "key-sentinel".to_string(),
+            secret: "enc:sentinel-key".to_string(),
+            key_hint: "sentinel-hint".to_string(),
+            status: "enabled".to_string(),
+            cooldown_until: Some(444),
+            last_error: Some("sentinel-key-error".to_string()),
+            last_used_at: Some(555),
+            added_at: Some(666),
+        }];
         ch
     }
 
