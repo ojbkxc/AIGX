@@ -22,6 +22,18 @@ use super::common::{
 // 这里需要引用主 crate 的 Channel 和相关类型
 use crate::channel::{Channel, ChannelType};
 
+// ── 渠道域子模块（自 legacy.rs move-only 迁入）────────────────────────
+// handler 按域分文件；对外仍以 `api::admin::handle_xxx` 暴露（见 admin/mod.rs 的 re-export）。
+pub(crate) mod chat_test;
+pub(crate) mod handlers;
+
+pub use chat_test::handle_channel_chat_test;
+pub use handlers::{
+    fetch_upstream_models, handle_channel_health, handle_fetch_channel_models,
+    handle_get_channel_balance, handle_patch_channel, handle_reset_channel_circuit,
+    handle_test_channel,
+};
+
 /// GET /api/channels/:id/health-archive — 渠道健康档案（C1）。
 ///
 /// 返回该渠道最近 N 天（默认 30，上限 30）的健康趋势：

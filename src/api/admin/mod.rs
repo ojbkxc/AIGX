@@ -107,8 +107,10 @@ pub use logs::{
 };
 
 pub use channels::{
-    handle_add_channel, handle_available_models, handle_channel_health_archive,
-    handle_delete_channel, handle_list_channels, handle_update_channel,
+    handle_add_channel, handle_available_models, handle_channel_chat_test, handle_channel_health,
+    handle_channel_health_archive, handle_delete_channel, handle_fetch_channel_models,
+    handle_get_channel_balance, handle_list_channels, handle_patch_channel,
+    handle_reset_channel_circuit, handle_test_channel, handle_update_channel,
 };
 
 pub use tokens::{
@@ -265,18 +267,17 @@ pub mod legacy;
 pub use legacy::{
     handle_add_ip_blacklist, handle_add_ip_whitelist, handle_alert_resolve,
     handle_alert_rules_list, handle_alert_rules_update, handle_alert_test, handle_alerts_active,
-    handle_alerts_history, handle_channel_chat_test, handle_channel_health, handle_delete_group,
-    handle_delete_price, handle_epay_notify, handle_epay_return, handle_fetch_channel_models,
-    handle_get_channel_balance, handle_get_exchange_rates, handle_get_ip_filter,
+    handle_alerts_history, handle_delete_group, handle_delete_price, handle_epay_notify,
+    handle_epay_return, handle_get_exchange_rates, handle_get_ip_filter,
     handle_get_price_sync_config, handle_get_ratelimit_config, handle_list_accounts,
-    handle_list_groups, handle_list_prices, handle_openapi_json, handle_patch_channel,
-    handle_realtime, handle_refresh_usage, handle_remove_ip_blacklist, handle_remove_ip_whitelist,
-    handle_reset_channel_circuit, handle_rotate_token, handle_stripe_topup, handle_stripe_webhook,
-    handle_swagger_ui, handle_test_account, handle_test_bark, handle_test_channel,
-    handle_test_email, handle_test_slack, handle_test_telegram, handle_test_webhook,
-    handle_tokens_today, handle_update_ip_filter, handle_update_price_sync_config,
-    handle_update_ratelimit_config, handle_upsert_group, handle_upsert_price_by_model,
-    handle_usage_models, handle_usage_summary, handle_usage_trend, handle_user_ranking,
+    handle_list_groups, handle_list_prices, handle_openapi_json, handle_realtime,
+    handle_refresh_usage, handle_remove_ip_blacklist, handle_remove_ip_whitelist,
+    handle_rotate_token, handle_stripe_topup, handle_stripe_webhook, handle_swagger_ui,
+    handle_test_account, handle_test_bark, handle_test_email, handle_test_slack,
+    handle_test_telegram, handle_test_webhook, handle_tokens_today, handle_update_ip_filter,
+    handle_update_price_sync_config, handle_update_ratelimit_config, handle_upsert_group,
+    handle_upsert_price_by_model, handle_usage_models, handle_usage_summary, handle_usage_trend,
+    handle_user_ranking,
 };
 
 // 用户侧端点与未迁移端点（main.rs 恢复路由时需要）
@@ -292,7 +293,7 @@ pub use legacy::{
 pub use legacy::handle_checkin_status;
 
 // 上游模型发现（供 openai::handle_list_models 懒加载复用）
-pub use legacy::fetch_upstream_models;
+pub use channels::fetch_upstream_models;
 
 // 网络层管理（main.rs /api/network/* 路由；gate/load 供数据面闸门内部使用）
 pub use network::{
