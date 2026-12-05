@@ -1093,7 +1093,7 @@ pub(crate) fn is_key_auth_failure(e: &crate::bridge::BridgeError) -> bool {
             message,
             ..
         } => {
-            if matches!(*status, 401 | 402 | 403) {
+            if matches!(*status, 401..=403) {
                 return true;
             }
             // 5xx 一律不换 Key：请求可能已被上游受理，换 Key 重发会重复计费，
