@@ -703,7 +703,7 @@ fn pick_channel(
             channel.name
         ));
     }
-    let key = channel.decode_api_key();
+    let key = crate::api::openai::first_usable_key(channel);
     let http: Arc<reqwest::Client> = match client_override {
         Some(client) => client,
         None => Arc::new(

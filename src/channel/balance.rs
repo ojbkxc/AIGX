@@ -138,7 +138,7 @@ pub async fn query(
             "未知的余额查询方案 {scheme}（渠道记录可能被手改过）"
         ));
     }
-    let key = ch.decode_api_key();
+    let key = crate::api::openai::first_usable_key(ch);
     let base = ch.base_url.trim_end_matches('/').to_string();
     let timeout = std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS);
     let client = client.clone();
@@ -209,7 +209,7 @@ async fn query_openai_billing(
     if base.is_empty() {
         return Err("渠道没有填写 Base URL".to_string());
     }
-    let key = ch.decode_api_key();
+    let key = crate::api::openai::first_usable_key(ch);
     let endpoints = [
         format!("{base}/dashboard/billing/subscription"),
         format!("{base}/v1/dashboard/billing/subscription"),

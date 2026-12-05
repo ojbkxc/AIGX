@@ -396,7 +396,7 @@ pub async fn handle_fetch_channel_models(
     } else {
         stored_channel
             .as_ref()
-            .map(|ch| ch.decode_api_key())
+            .map(crate::api::openai::first_usable_key)
             .unwrap_or_default()
     };
     // 类型 / 地址：body 显式值优先，空则从存储渠道兜底；两者都给不出类型则 400
@@ -952,6 +952,7 @@ mod tests {
             base_url: base_url.to_string(),
             backup_base_urls: Vec::new(),
             api_key: String::new(),
+            api_keys: Vec::new(),
             priority: 0,
             weight: 1,
             status: "enabled".to_string(),

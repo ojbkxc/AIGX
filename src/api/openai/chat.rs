@@ -3,8 +3,9 @@ use super::*;
 // （请求日志 provider 列的反查）都定义在 resolve，chat 的 failover 16 处调用
 // 点里有 8 处在这——不带这条 mod 级 use 就是 E0425。
 use super::resolve::{
-    attempt_provider, provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
-    verify_api_key_for_call,
+    attempt_provider, is_key_auth_failure, next_key_bridge, persist_key_failure,
+    provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
+    select_chat_key_bridge, verify_api_key_for_call,
 };
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
@@ -659,13 +660,58 @@ pub(crate) async fn handle_chat_completions(
             attempt_guard.chat_req = Arc::clone(&attempt_req);
             // T2：SSE 首事件守卫——建流成功后等第一个事件（30s 上限），
             // 上游挂起/建流后立刻断流 → 按失败处理（熔断记账 + failover）
-            let attempt = match bridge
-                .chat_stream_with_model(&attempt_req, &upstream, &ctx)
-                .await
-            {
-                Ok(s) => crate::bridge::first_event_or_timeout(s).await,
-                Err(e) => Err(e),
+            //
+            // 渠道多 Key：认证/额度失败（401/403/402 与 explicit 额度 code）在
+            // **同一渠道内换下一把 Key 重试**；5xx/超时/流中断不换 Key（避免
+            // 重复计费），原样交给渠道级 failover。全部 Key 失败才返回最后一个
+            // 错误，由外层既有的 record_channel_failure / mark_cooldown 收口。
+            //
+            // 初始 Key 由 plan 阶段轮询选中但无法反查其 id——这里对多 Key 渠道
+            // 按 chat 专用游标显式重选并重建 bridge（每个请求同一渠道只推进一次），
+            // 把选中 id 计入 `key_tried`，认证失败时才能精确归因到「刚刚失败的
+            // 那把」，而不会误伤准备切换到的下一把。单 Key / legacy 渠道保持
+            // plan 阶段 bridge 不变。
+            let mut attempt_bridge = bridge;
+            let mut cur_key_id: Option<String> = None;
+            let mut key_tried: Vec<String> = Vec::new();
+            if let Some(ch) = ch_ref.as_ref() {
+                if let Some((key_id, next_bridge)) = select_chat_key_bridge(&state, ch) {
+                    cur_key_id = Some(key_id.clone());
+                    key_tried.push(key_id);
+                    attempt_bridge = next_bridge;
+                }
+            }
+            let attempt = loop {
+                let res = match attempt_bridge
+                    .chat_stream_with_model(&attempt_req, &upstream, &ctx)
+                    .await
+                {
+                    Ok(s) => crate::bridge::first_event_or_timeout(s).await,
+                    Err(e) => Err(e),
+                };
+                let Err(e) = &res else { break res };
+                let Some(ch) = ch_ref.as_ref() else { break res };
+                if !is_key_auth_failure(e)
+                    || ch.active_keys().len() < 2
+                    || key_tried.len() >= ch.active_keys().len()
+                {
+                    break res;
+                }
+                let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                    break res;
+                };
+                // 失败归因到「刚刚失败的这一把」（`cur_key_id`），不是下一把。
+                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
+                    persist_key_failure(&state, cid, failed_id, &e.to_string());
+                }
+                tracing::warn!(
+                    "chat_stream key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                );
+                key_tried.push(next_id.clone());
+                cur_key_id = Some(next_id);
+                attempt_bridge = next;
             };
+            let bridge = attempt_bridge;
             match attempt {
                 Ok(s) => {
                     // 护栏（HTTP 200 假答复门控，默认关闭）：有些上游把内容
@@ -1680,7 +1726,45 @@ pub(crate) async fn handle_chat_completions(
                 Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
             // R4：Arc 共享给守卫（同流式路径），避免每轮第二次整包深拷贝
             attempt_guard.chat_req = Arc::clone(&attempt_req);
-            match bridge.chat_with_model(&attempt_req, &upstream, &ctx).await {
+            // 渠道多 Key：同渠道认证/额度失败换下一把 Key 重试（口径同流式侧；
+            // 5xx/超时/流中断不换 Key）。初始 Key 显式重选并记录 id 以便精确归因。
+            let mut attempt_bridge = bridge;
+            let mut cur_key_id: Option<String> = None;
+            let mut key_tried: Vec<String> = Vec::new();
+            if let Some(ch) = ch_ref.as_ref() {
+                if let Some((key_id, next_bridge)) = select_chat_key_bridge(&state, ch) {
+                    cur_key_id = Some(key_id.clone());
+                    key_tried.push(key_id);
+                    attempt_bridge = next_bridge;
+                }
+            }
+            let chat_result = loop {
+                let res = attempt_bridge
+                    .chat_with_model(&attempt_req, &upstream, &ctx)
+                    .await;
+                let Err(e) = &res else { break res };
+                let Some(ch) = ch_ref.as_ref() else { break res };
+                if !is_key_auth_failure(e)
+                    || ch.active_keys().len() < 2
+                    || key_tried.len() >= ch.active_keys().len()
+                {
+                    break res;
+                }
+                let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                    break res;
+                };
+                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
+                    persist_key_failure(&state, cid, failed_id, &e.to_string());
+                }
+                tracing::warn!(
+                    "chat key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                );
+                key_tried.push(next_id.clone());
+                cur_key_id = Some(next_id);
+                attempt_bridge = next;
+            };
+            let bridge = attempt_bridge;
+            match chat_result {
                 Ok(resp) => {
                     // #47：响应已收 → 计费接管点（下方 settle_usage 记账）
                     attempt_guard.handoff();

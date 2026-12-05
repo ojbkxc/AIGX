@@ -650,7 +650,7 @@ fn make_channel_bridge(
     ch: &crate::channel::Channel,
 ) -> Result<Arc<dyn Bridge>, (StatusCode, Json<Value>)> {
     use crate::channel::ChannelType;
-    let key = ch.decode_api_key();
+    let key = crate::api::openai::first_usable_key(ch);
     let client = state.http_client.clone();
     let bridge: Arc<dyn Bridge> = match ch.channel_type {
         ChannelType::OpenaiCompatible => crate::bridge::openai::make_bridge_with_quirks(

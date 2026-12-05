@@ -50,6 +50,16 @@ interface ChannelItem {
   /** 备用入口（同一上游的备用 base_url 列表，仅可信 HTTPS；按顺序尝试） */
   backup_base_urls?: string[];
   api_key?: string;
+  /** 多 API Key（脱敏形态：id + key_hint + status + 冷却/最近失败；不含明文） */
+  api_keys?: Array<{
+    id: string;
+    key_hint: string;
+    status?: string;
+    cooldown_until?: number | null;
+    last_error?: string | null;
+  }>;
+  /** 多 Key 数量（= api_keys 长度；legacy 单 Key 渠道为 0） */
+  key_count?: number;
   priority: number;
   weight: number;
   status: string;
@@ -136,11 +146,45 @@ function normalizeIntervalSecs(value?: number | null): number | null {
   return typeof value === 'number' && value > 0 ? value : null;
 }
 
+/**
+ * 多 API Key 编辑行（表单形态）。
+ *
+ * - `id` 有值 = 已存在的 Key（回填 hint/status/冷却）；留空 `key` = 保持原密钥。
+ * - `id` 缺省 = 新增行；只有 `key` 非空才会提交。
+ * - `deleted` 仅对已存在行有意义：标记删除（可撤销），提交 `{id, delete:true}`。
+ * - `origEnabled` 记录回填时的启停态，用于判断用户是否真的改过（未改不提交）。
+ */
+interface ChannelKeyForm {
+  id?: string;
+  key: string;
+  enabled: boolean;
+  deleted: boolean;
+  origEnabled?: boolean;
+  hint?: string;
+  status?: string;
+  cooldown_until?: number | null;
+  last_error?: string | null;
+}
+
+/**
+ * 不支持多 Key 编辑器的渠道类型：插件（无密钥）、Vertex（服务账号 JSON）、
+ * Cloudflare（账号 ID + 单 token）、账号池（凭证在账号上）。其余 API Key 型
+ * 供应商（openai_compatible / anthropic / gemini / zai）走多 Key 编辑器。
+ */
+const NO_MULTI_KEY_TYPES = new Set(['plugin', 'vertex', 'cloudflare', 'account']);
+
+/** 新建一个空的多 Key 行 */
+function emptyKeyRow(): ChannelKeyForm {
+  return { key: '', enabled: true, deleted: false };
+}
+
 interface ChannelFormState {
   name: string;
   channel_type: string;
   base_url: string;
   api_key: string;
+  /** 多 API Key 编辑行（仅 API Key 型供应商、且未勾选无密钥时渲染/提交） */
+  api_keys: ChannelKeyForm[];
   /** 无密钥模式（参照 cf-ai-gw「永久」复选框思路）：勾选后 API Key 输入框置灰，提交 api_key=null */
   no_key: boolean;
   priority: number | string;
@@ -470,6 +514,9 @@ export const ChannelRow = memo(function ChannelRow({
   const mappingEntries = Object.entries(ch.model_mapping || {});
   const TypeIcon = TYPE_ICONS[ch.channel_type] || Sparkles;
   const models = ch.models || [];
+  // 形态列显示「API Key ×N」：N = 非删除 Key 数（后端 key_count 优先，回退 api_keys 长度）。
+  // 没有 Key（legacy 单 Key 渠道 key_count=0）时保持原「API Key」显示。
+  const keyCount = ch.key_count ?? (ch.api_keys?.length ?? 0);
 
   return (
     <tr
@@ -510,7 +557,9 @@ export const ChannelRow = memo(function ChannelRow({
       <td className={`col-kind${colCls('kind')} ta-${colAlign.kind}`}>
         <span className={`ch-kind-badge ${ch.channel_type === 'account' ? 'is-account' : 'is-key'}`}>
           {ch.channel_type === 'account' ? <Users size={12} /> : <KeyRound size={12} />}
-          {ch.channel_type === 'account' ? t('账号池') : t('API Key')}
+          {ch.channel_type === 'account'
+            ? t('账号池')
+            : `${t('API Key')}${keyCount > 0 ? ` ×${keyCount}` : ''}`}
         </span>
       </td>
       {/* 账号数（仅账号池型有值：enabled/total，来自 stats；失败降级 —） */}
@@ -858,6 +907,27 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     });
   };
 
+  // ── 多 API Key 编辑行操作（行级不可变更新，避免整表重建时丢输入） ──
+  const addKeyRow = (): void => {
+    setForm((f) => ({ ...f, api_keys: [...f.api_keys, emptyKeyRow()] }));
+  };
+  const updateKeyRow = (index: number, patch: Partial<ChannelKeyForm>): void => {
+    setForm((f) => ({
+      ...f,
+      api_keys: f.api_keys.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    }));
+  };
+  const removeKeyRow = (index: number): void => {
+    setForm((f) => ({ ...f, api_keys: f.api_keys.filter((_, i) => i !== index) }));
+  };
+  /** 已存在行的删除/撤销（删除时清掉可能已填的替换值，撤销后恢复原行） */
+  const toggleKeyDeleted = (index: number, deleted: boolean): void => {
+    updateKeyRow(index, deleted ? { deleted: true, key: '' } : { deleted: false });
+  };
+
+  /** 当前渠道类型是否走多 Key 编辑器（与提交口径一致；还要叠加 !no_key 才渲染） */
+  const multiKeyType = !NO_MULTI_KEY_TYPES.has(form.channel_type);
+
   // ── 确认弹窗状态 ──
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -993,6 +1063,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       channel_type: 'openai_compatible',
       base_url: '',
       api_key: '',
+      api_keys: [],
       no_key: false,
       priority: 0,
       weight: 1,
@@ -1475,7 +1546,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   const openAdd = (): void => {
     setEditChannel(null);
-    setForm(defaultForm());
+    // 新增时先给一行空的 Key 输入；非多 Key 类型的表单项不渲染它，也不提交。
+    setForm({ ...defaultForm(), api_keys: [emptyKeyRow()] });
     setActivePreset(null);
     setPresetQuery('');
     // 新增走两步向导：先选供应商（可跳过直接自定义）
@@ -1491,8 +1563,21 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       channel_type: ch.channel_type || 'openai_compatible',
       base_url: ch.base_url || '',
       api_key: '',
-      // 渠道当前为空密钥 → 默认勾选「无密钥」；有密钥 → 不勾（留空=保持不变）
-      no_key: !ch.api_key,
+      // 多 Key 回填：只回脱敏 hint + 状态 + 冷却；明文永远留空（留空 = 保持原密钥）
+      api_keys: (ch.api_keys || []).map((k) => ({
+        id: k.id,
+        key: '',
+        enabled: k.status !== 'disabled',
+        origEnabled: k.status !== 'disabled',
+        deleted: false,
+        hint: k.key_hint,
+        status: k.status,
+        cooldown_until: k.cooldown_until ?? null,
+        last_error: k.last_error ?? null,
+      })),
+      // 渠道当前既无 legacy 单密钥也无多 Key → 默认勾选「无密钥」；否则留空=保持。
+      // 只看 ch.api_key 会把多 Key 渠道误判成无密钥（多 Key 提交后 legacy 字段被清空）。
+      no_key: !ch.api_key && !(ch.api_keys?.length) && !(ch.key_count && ch.key_count > 0),
       priority: ch.priority ?? 0,
       weight: ch.weight ?? 1,
       status: ch.status || 'enabled',
@@ -1526,6 +1611,43 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setShowModal(false);
     setEditChannel(null);
     setForm(defaultForm());
+  };
+
+  /**
+   * 构造请求体 `api_keys`（三态，与后端 `ChannelRequest.api_keys` 对齐）：
+   * - `undefined` = 不提交（新增无 Key / 编辑未改动 = 保持原值）
+   * - `[]` = 显式清空（勾选「无密钥」时清掉全部多 Key）
+   * - 有值 = 按列表应用：已有行有 id 无 key=保持、有 id 有 key=替换、无 id 有 key=新增、
+   *   `delete:true` = 删除。
+   *
+   * 关键点（与后端 `apply_api_keys` 的一致性）：提交列表会**整体替换** api_keys，
+   * 所以未删除的已有行必须全部带上（否则会被当成删除）；只有完全没改动时才省略字段。
+   */
+  const buildApiKeysPayload = (multiKey: boolean): Array<Record<string, unknown>> | undefined => {
+    if (!multiKey) return undefined;
+    if (form.no_key) return [];
+    const rows = form.api_keys;
+    const changed = rows.some((r) =>
+      r.id
+        ? r.deleted || r.key.trim() !== '' || r.enabled !== r.origEnabled
+        : r.key.trim() !== '',
+    );
+    if (!changed) return undefined;
+    const out: Array<Record<string, unknown>> = [];
+    for (const r of rows) {
+      if (!r.id) {
+        const key = r.key.trim();
+        if (key) out.push({ key, enabled: r.enabled });
+        continue;
+      }
+      if (r.deleted) {
+        out.push({ id: r.id, delete: true });
+        continue;
+      }
+      const key = r.key.trim();
+      out.push({ id: r.id, enabled: r.enabled, ...(key ? { key } : {}) });
+    }
+    return out;
   };
 
   // 构建请求 payload — 与后端 ChannelRequest 对齐
@@ -1565,10 +1687,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 写在 payload 里更是个陷阱：下一个人会以为 PUT 能改它。唯一写路径是 PATCH，
       // 见 `persistIntervalIfNeeded`。
     };
+    const multiKey = !NO_MULTI_KEY_TYPES.has(form.channel_type);
+    const apiKeys = buildApiKeysPayload(multiKey);
+    if (apiKeys !== undefined) payload.api_keys = apiKeys;
     if (form.no_key) {
-      payload.api_key = null; // 显式清除
-    } else if (form.api_key) {
-      payload.api_key = form.api_key; // 设置新密钥
+      payload.api_key = null; // 显式清除（多 Key 另由 api_keys=[] 一并清空）
+    } else if (!multiKey && form.api_key) {
+      // 仅非多 Key 类型走 legacy 单密钥（Vertex 服务账号 JSON / Cloudflare / 账号池）
+      payload.api_key = form.api_key;
     }
     // 否则不带 api_key 字段 = 不涉及
     return payload;
@@ -2442,7 +2568,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               )}
               {form.channel_type !== 'plugin' && form.channel_type !== 'vertex' && (
                 <div className="form-group">
-                <label>API Key {editChannel && !form.no_key && t('（留空则保持不变）')}</label>
+                <label>
+                  {multiKeyType ? t('多 API Key') : 'API Key'}
+                  {!multiKeyType && editChannel && !form.no_key && t('（留空则保持不变）')}
+                </label>
                 <label className="no-key-row" title={t('勾选后转发请求不带鉴权头，适用于免鉴权上游或网关侧 IP 白名单')}>
                   <input
                     type="checkbox"
@@ -2451,6 +2580,86 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   />
                   {t('无密钥（免鉴权上游）')}
                 </label>
+                {multiKeyType ? (
+                  form.no_key ? null : (
+                    <div className="multi-key-editor">
+                      <div className="mk-editor-toolbar">
+                        <span className="mk-editor-hint">
+                          {t('新增行填写后保存即添加；已有行留空表示保持原密钥，填写则替换。')}
+                        </span>
+                        <button
+                          type="button"
+                          className="mk-vis-toggle"
+                          onClick={() => setShowApiKey((v) => !v)}
+                          title={showApiKey ? t('隐藏') : t('显示')}
+                          aria-label={showApiKey ? t('隐藏') : t('显示')}
+                        >
+                          {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                      {form.api_keys.length === 0 && (
+                        <div className="mk-empty">{t('暂无 Key，点「新增一把 Key」添加')}</div>
+                      )}
+                      {form.api_keys.map((row, idx) => (
+                        <div key={row.id ?? `new-${idx}`} className={`mk-row${row.deleted ? ' is-deleted' : ''}`}>
+                          <div className="mk-row-main">
+                            {row.id && (
+                              <span className="mk-hint" title={row.last_error || undefined}>
+                                <KeyRound size={13} />
+                                <code>{row.hint || '••••'}</code>
+                              </span>
+                            )}
+                            <input
+                              className="form-input mk-key-input"
+                              type={showApiKey ? 'text' : 'password'}
+                              autoComplete="off"
+                              spellCheck={false}
+                              disabled={row.deleted}
+                              placeholder={row.id ? t('更换密钥（留空保持）') : t('新 Key（留空不添加）')}
+                              value={row.key}
+                              onChange={(e) => updateKeyRow(idx, { key: e.target.value })}
+                            />
+                            <label className="mk-enable" title={t('该 Key 是否参与调度')}>
+                              <input
+                                type="checkbox"
+                                checked={row.enabled}
+                                disabled={row.deleted}
+                                onChange={(e) => updateKeyRow(idx, { enabled: e.target.checked })}
+                              />
+                              {row.enabled ? t('启用') : t('停用')}
+                            </label>
+                            <button
+                              type="button"
+                              className="mk-delete-btn"
+                              onClick={() => (row.id ? toggleKeyDeleted(idx, !row.deleted) : removeKeyRow(idx))}
+                            >
+                              {row.id && row.deleted ? t('撤销') : t('删除')}
+                            </button>
+                          </div>
+                          {row.id && (
+                            <div className="mk-row-meta">
+                              <span className={`mk-badge ${row.enabled && !row.deleted ? 'on' : 'off'}`}>
+                                {row.enabled && !row.deleted ? t('启用') : t('已停用')}
+                              </span>
+                              {!row.deleted && row.cooldown_until != null && row.cooldown_until * 1000 > Date.now() && (
+                                <span className="mk-badge cooldown">
+                                  {t('冷却至')} {formatDateTime(row.cooldown_until)}
+                                </span>
+                              )}
+                              {row.deleted && (
+                                <span className="mk-badge del">{t('已标记删除，保存后生效')}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      <button type="button" className="mk-add-btn" onClick={addKeyRow}>
+                        <Plus size={14} />
+                        {t('新增一把 Key')}
+                      </button>
+                    </div>
+                  )
+                ) : (
                 <div className="password-input-wrap">
                   <input
                     className="form-input password-input"
@@ -2472,6 +2681,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
+                )}
               </div>
               )}
               {/* 模型清单（白名单）统一收敛到「模型管理」页（/model-manage），

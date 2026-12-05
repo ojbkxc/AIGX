@@ -286,6 +286,14 @@ pub struct Channel {
     /// 编码后的 api_key（`enc:` 前缀 + base64）
     #[serde(default)]
     pub api_key: String,
+    /// 多 API Key：同一渠道下的多把凭证，支持密钥级轮换与认证失败切换。
+    ///
+    /// 权威性约定：`api_keys` 非空时它是唯一权威，`api_key` 退化为旧数据/旧前端
+    /// 的 legacy 兜底；两者不应双写（管理面写入多 Key 时会清空 `api_key`）。
+    /// 每把 [`ChannelKey::secret`] 与 `api_key` 同口径加密（`enc1:` AES-256-GCM）；
+    /// [`ChannelKey::key_hint`] 是**明文脱敏提示**，只用于列表/编辑界面展示。
+    #[serde(default)]
+    pub api_keys: Vec<ChannelKey>,
     /// 优先级（数值越大越优先）
     #[serde(default)]
     pub priority: i64,
@@ -376,6 +384,60 @@ fn default_status() -> String {
     "enabled".to_string()
 }
 
+fn default_key_status() -> String {
+    "enabled".to_string()
+}
+
+/// 渠道下的一把 API Key。
+///
+/// 设计对齐 `tool_services::provider_keys`（多 Key 的成熟参考实现）：
+/// 稳定 `id` + 加密 `secret` + 明文脱敏 `key_hint` + 健康状态。
+/// - `secret` 落盘前经 `account_session::secret::seal_or_keep`（`enc1:`）；
+/// - `key_hint` 由**明文**生成（首 8 + 末 4），便于用户在编辑界面区分是哪把；
+/// - `cooldown_until` 由数据面在认证/额度失败时写入（unix 秒），到期前不参与选 key。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelKey {
+    /// 稳定 id（新增时管理面生成；编辑时按 id 定位）
+    pub id: String,
+    /// 加密后的密钥（`enc1:` / `enc:` / 存量明文）
+    #[serde(default)]
+    pub secret: String,
+    /// 明文脱敏提示（如 `sk-abc...wxyz`），**绝不含完整明文**
+    #[serde(default)]
+    pub key_hint: String,
+    /// enabled / disabled
+    #[serde(default = "default_key_status")]
+    pub status: String,
+    /// 冷却截止时间（unix 秒）；`None` 或已过期 = 可用
+    #[serde(default)]
+    pub cooldown_until: Option<i64>,
+    /// 最近一次失败原因（管理面出口前脱敏）
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// 最近使用时间戳（unix 秒）
+    #[serde(default)]
+    pub last_used_at: Option<i64>,
+    /// 加入时间（unix 秒）
+    #[serde(default)]
+    pub added_at: Option<i64>,
+}
+
+/// 写入前把渠道的明文密钥统一封成 `enc1:`（`api_key` 与多 Key 的 secret 同口径）。
+///
+/// 已带 `enc:` / `enc1:` 前缀的值原样保留（避免二次加密）；空值跳过。
+fn seal_channel_secrets(ch: &mut Channel) {
+    let data_dir = crate::account_session::secret::data_dir();
+    if !ch.api_key.is_empty() && !ch.api_key.starts_with("enc:") && !ch.api_key.starts_with("enc1:")
+    {
+        ch.api_key = crate::account_session::secret::seal_or_keep(&ch.api_key, &data_dir);
+    }
+    for k in &mut ch.api_keys {
+        if !k.secret.is_empty() && !k.secret.starts_with("enc:") && !k.secret.starts_with("enc1:") {
+            k.secret = crate::account_session::secret::seal_or_keep(&k.secret, &data_dir);
+        }
+    }
+}
+
 /// 备用入口条数上限。
 pub const MAX_BACKUP_BASE_URLS: usize = 8;
 
@@ -441,6 +503,47 @@ impl Channel {
     /// 是否启用
     pub fn is_enabled(&self) -> bool {
         self.status == "enabled"
+    }
+
+    /// 当前可用（enabled 且不在冷却期）的 Key 列表。
+    ///
+    /// 多 Key 渠道据此选 key；`api_keys` 为空时返回空列表，调用方应回落
+    /// legacy 单 Key（[`Self::decode_api_key`]）。
+    pub fn active_keys(&self) -> Vec<&ChannelKey> {
+        let now = chrono::Utc::now().timestamp();
+        self.api_keys
+            .iter()
+            .filter(|k| k.status == "enabled" && k.cooldown_until.map(|t| t <= now).unwrap_or(true))
+            .collect()
+    }
+
+    /// 按稳定 id 查找一把 Key。
+    pub fn key_by_id(&self, id: &str) -> Option<&ChannelKey> {
+        self.api_keys.iter().find(|k| k.id == id)
+    }
+
+    /// 解密一把 Key 的存储值（认 `enc1:` / `enc:` / 存量明文）。
+    pub fn decode_key_secret(stored: &str) -> String {
+        crate::account_session::secret::open_secret(
+            stored,
+            &crate::account_session::secret::data_dir(),
+        )
+    }
+
+    /// 解密指定 Key 的明文凭证。
+    pub fn decode_key(&self, key: &ChannelKey) -> String {
+        Self::decode_key_secret(&key.secret)
+    }
+
+    /// 记录 Key 级失败（错误文案 + 可选冷却），供数据面与管理面共用。
+    pub fn record_key_failure(&mut self, id: &str, error: &str, cooldown_until: Option<i64>) {
+        if let Some(k) = self.api_keys.iter_mut().find(|k| k.id == id) {
+            k.last_error = Some(error.to_string());
+            k.last_used_at = Some(chrono::Utc::now().timestamp());
+            if let Some(until) = cooldown_until {
+                k.cooldown_until = Some(until);
+            }
+        }
     }
 
     /// 运行期生效的备用入口（已过滤：仅可信 HTTPS、去重、排除与主入口相同者）。
@@ -1004,15 +1107,8 @@ impl ChannelStore {
         }
         ch.updated_at = now;
         // 编码明文 api_key（enc:/enc1: 已编码值原样保留，明文升级 enc1:）
-        if !ch.api_key.is_empty()
-            && !ch.api_key.starts_with("enc:")
-            && !ch.api_key.starts_with("enc1:")
-        {
-            ch.api_key = crate::account_session::secret::seal_or_keep(
-                &ch.api_key,
-                &crate::account_session::secret::data_dir(),
-            );
-        }
+        // 多 Key 的 secret 走同一道封装。
+        seal_channel_secrets(&mut ch);
         self.persist(&ch)?;
         let mut channels = self.channels.write();
         channels.push(ch.clone());
@@ -1030,15 +1126,7 @@ impl ChannelStore {
     pub fn update(&self, id: &str, mut ch: Channel) -> anyhow::Result<Channel> {
         ch.id = id.to_string();
         ch.updated_at = chrono::Utc::now().timestamp();
-        if !ch.api_key.is_empty()
-            && !ch.api_key.starts_with("enc:")
-            && !ch.api_key.starts_with("enc1:")
-        {
-            ch.api_key = crate::account_session::secret::seal_or_keep(
-                &ch.api_key,
-                &crate::account_session::secret::data_dir(),
-            );
-        }
+        seal_channel_secrets(&mut ch);
         self.persist(&ch)?;
         {
             let mut channels = self.channels.write();
@@ -2576,6 +2664,7 @@ mod tests {
             base_url: "https://api.deepseek.com".to_string(),
             backup_base_urls: Vec::new(),
             api_key: "sk-test".to_string(),
+            api_keys: Vec::new(),
             priority: prio,
             weight: 1,
             status: "enabled".to_string(),

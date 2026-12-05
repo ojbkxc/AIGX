@@ -179,7 +179,7 @@ fn resolve_candidates(
         let Some(ch) = state.channel_store.get(config.channel.trim()) else {
             return Err(AgentLlmError::NoBridge);
         };
-        let key = ch.decode_api_key();
+        let key = crate::api::openai::first_usable_key(&ch);
         let bridge = make_bridge_for_channel(&ch, &key, &state.http_client, state, model);
         let bridge = match bridge {
             Some(b) => b,

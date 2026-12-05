@@ -50,7 +50,7 @@ pub fn is_due(ch: &Channel, now: i64) -> bool {
 /// 里约定的控制台凭证非空（对照账号池 `supports_balance` 的过滤口径；
 /// 凭证约定见 `balance::credential_field`）。
 fn has_balance_credentials(ch: &Channel) -> bool {
-    if !ch.api_key.trim().is_empty() {
+    if !crate::api::openai::first_usable_key(ch).trim().is_empty() {
         return true;
     }
     balance::credential_field(ch.balance_scheme.trim()).is_some_and(|field| {
@@ -129,6 +129,7 @@ mod tests {
             base_url: base_url.to_string(),
             backup_base_urls: Vec::new(),
             api_key: Channel::encode_api_key("sk-test"),
+            api_keys: Vec::new(),
             priority: 10,
             weight: 1,
             status: "enabled".to_string(),

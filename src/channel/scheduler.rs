@@ -903,6 +903,7 @@ mod scheduler_trait_tests {
                 base_url: format!("https://ch{id}.example.com"),
                 backup_base_urls: Vec::new(),
                 api_key: String::new(),
+                api_keys: Vec::new(),
                 priority: 0,
                 weight,
                 status: "enabled".to_string(),
