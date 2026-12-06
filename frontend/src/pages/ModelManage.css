@@ -1225,6 +1225,17 @@ body.mm-colset-dragging {
   white-space: nowrap;
 }
 
+/* 多 Key 健康度（获取模型弹窗）：Key ×N · 可用 M */
+.mm-key-health {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mm-key-health.is-bad {
+  color: var(--danger-color);
+  font-weight: 600;
+}
+
 /* 「模型来源账号」下拉 + 按账号拉取（账号池型渠道） */
 .mm-fetch-acct {
   display: flex;

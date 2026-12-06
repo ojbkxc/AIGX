@@ -8,7 +8,8 @@
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
-import { ChannelRow } from './Channels';
+import { ChannelRow, buildApiKeysPayload, emptyKeyRow, legacyKeyRow, LEGACY_KEY_ID } from './Channels';
+import type { ChannelKeyForm } from './Channels';
 import '../i18n';
 
 const LONG_NAME = '主力-OpenAI-兼容渠道-very-long-provider-name-2026';
@@ -143,5 +144,57 @@ describe('ChannelRow — 多 Key 形态列', () => {
   it('账号池型仍显示「账号池」', () => {
     const { container } = renderRow({ ...CH, channel_type: 'account', key_count: 2 });
     expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('账号池');
+  });
+});
+
+describe('buildApiKeysPayload — 旧版单 Key 合成行 / 备注', () => {
+  it('旧版单 Key 合成行：存在即提交 sentinel（留空 key = 保持，note 带入）', () => {
+    const rows = [legacyKeyRow('sk-****abcd')];
+    expect(rows[0].id).toBe(LEGACY_KEY_ID);
+    expect(rows[0].legacy).toBe(true);
+    expect(rows[0].hint).toBe('sk-****abcd');
+    expect(buildApiKeysPayload(rows, { multiKey: true, noKey: false })).toEqual([
+      { id: LEGACY_KEY_ID, enabled: true, note: '' },
+    ]);
+  });
+
+  it('旧版单 Key 填了新明文 → 按替换提交 key 与备注', () => {
+    const rows = [legacyKeyRow('sk-****abcd')];
+    rows[0].key = 'sk-new-123';
+    rows[0].note = '主账号';
+    expect(buildApiKeysPayload(rows, { multiKey: true, noKey: false })).toEqual([
+      { id: LEGACY_KEY_ID, enabled: true, note: '主账号', key: 'sk-new-123' },
+    ]);
+  });
+
+  it('删除旧版单 Key 行 → 不提交该行（空列表 = 清空旧 Key）', () => {
+    const rows = [legacyKeyRow('sk-****abcd')];
+    rows[0].deleted = true;
+    expect(buildApiKeysPayload(rows, { multiKey: true, noKey: false })).toEqual([]);
+  });
+
+  it('备注进 payload（已有行空串 = 清除）', () => {
+    const row: ChannelKeyForm = {
+      id: 'k1', key: '', enabled: true, deleted: false, note: '', origEnabled: true, origNote: 'old',
+    };
+    expect(buildApiKeysPayload([row], { multiKey: true, noKey: false })).toEqual([
+      { id: 'k1', enabled: true, note: '' },
+    ]);
+  });
+
+  it('未改动 → 不提交；noKey → 空列表；非多 Key 类型 → 不提交', () => {
+    const row: ChannelKeyForm = {
+      id: 'k1', key: '', enabled: true, deleted: false, note: 'n', origEnabled: true, origNote: 'n',
+    };
+    expect(buildApiKeysPayload([row], { multiKey: true, noKey: false })).toBeUndefined();
+    expect(buildApiKeysPayload([row], { multiKey: true, noKey: true })).toEqual([]);
+    expect(buildApiKeysPayload([row], { multiKey: false, noKey: false })).toBeUndefined();
+  });
+
+  it('新行 key 与备注一起提交', () => {
+    const row = { ...emptyKeyRow(), key: 'sk-abc', note: '备用' };
+    expect(buildApiKeysPayload([row], { multiKey: true, noKey: false })).toEqual([
+      { key: 'sk-abc', enabled: true, note: '备用' },
+    ]);
   });
 });

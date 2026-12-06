@@ -57,6 +57,8 @@ interface ChannelItem {
     status?: string;
     cooldown_until?: number | null;
     last_error?: string | null;
+    /** 用户备注（可选） */
+    note?: string;
   }>;
   /** 多 Key 数量（= api_keys 长度；legacy 单 Key 渠道为 0） */
   key_count?: number;
@@ -152,14 +154,20 @@ function normalizeIntervalSecs(value?: number | null): number | null {
  * - `id` 有值 = 已存在的 Key（回填 hint/status/冷却）；留空 `key` = 保持原密钥。
  * - `id` 缺省 = 新增行；只有 `key` 非空才会提交。
  * - `deleted` 仅对已存在行有意义：标记删除（可撤销），提交 `{id, delete:true}`。
- * - `origEnabled` 记录回填时的启停态，用于判断用户是否真的改过（未改不提交）。
+ * - `legacy` = 旧版单 Key 的合成行（id 固定 `__legacy__`，hint 为后端掩码串）；
+ *   存在即提交以让后端纳入多 Key，删除该行 = 显式清掉旧 Key。
+ * - `note` = 用户备注（可选，≤100 字，空串 = 清除）。
+ * - `origEnabled` / `origNote` 记录回填值，用于判断用户是否真的改过（未改不提交）。
  */
-interface ChannelKeyForm {
+export interface ChannelKeyForm {
   id?: string;
   key: string;
   enabled: boolean;
   deleted: boolean;
+  legacy?: boolean;
+  note: string;
   origEnabled?: boolean;
+  origNote?: string;
   hint?: string;
   status?: string;
   cooldown_until?: number | null;
@@ -173,9 +181,78 @@ interface ChannelKeyForm {
  */
 const NO_MULTI_KEY_TYPES = new Set(['plugin', 'vertex', 'cloudflare', 'account']);
 
+/** 旧版单 Key 合成行的 sentinel id（后端契约） */
+export const LEGACY_KEY_ID = '__legacy__';
+
 /** 新建一个空的多 Key 行 */
-function emptyKeyRow(): ChannelKeyForm {
-  return { key: '', enabled: true, deleted: false };
+export function emptyKeyRow(): ChannelKeyForm {
+  return { key: '', enabled: true, deleted: false, note: '' };
+}
+
+/** 由后端回显的掩码 `api_key` 生成「旧版单 Key」合成行（编辑旧渠道时用） */
+export function legacyKeyRow(maskedApiKey: string): ChannelKeyForm {
+  return {
+    id: LEGACY_KEY_ID,
+    key: '',
+    enabled: true,
+    deleted: false,
+    legacy: true,
+    note: '',
+    hint: maskedApiKey,
+  };
+}
+
+/**
+ * 构造请求体 `api_keys`（三态，与后端 `ChannelRequest.api_keys` 对齐）：
+ * - `undefined` = 不提交（新增无 Key / 编辑未改动 = 保持原值）
+ * - `[]` = 显式清空（勾选「无密钥」时清掉全部多 Key；或仅删除了旧版单 Key）
+ * - 有值 = 按列表应用：已有行有 id 无 key=保持、有 id 有 key=替换、无 id 有 key=新增、
+ *   `delete:true` = 删除、`id:'__legacy__'` = 把旧版单 Key 纳入多 Key。
+ *
+ * 关键点（与后端 `apply_api_keys` 的一致性）：提交列表会**整体替换** api_keys，
+ * 所以未删除的已有行必须全部带上（否则会被当成删除）；只有完全没改动时才省略字段。
+ * 旧版单 Key 行只要存在（未删除）就提交——让后端把它纳入多 Key；删除该行则跳过，
+ * 配合非空列表/空列表语义清掉旧 Key。
+ */
+export function buildApiKeysPayload(
+  rows: ChannelKeyForm[],
+  opts: { multiKey: boolean; noKey: boolean },
+): Array<Record<string, unknown>> | undefined {
+  if (!opts.multiKey) return undefined;
+  if (opts.noKey) return [];
+  const changed = rows.some((r) => {
+    if (r.legacy) return true; // 旧版单 Key 行存在即提交（迁移或删除清空）
+    if (!r.id) return r.key.trim() !== '';
+    return (
+      r.deleted ||
+      r.key.trim() !== '' ||
+      r.enabled !== r.origEnabled ||
+      r.note !== (r.origNote ?? '')
+    );
+  });
+  if (!changed) return undefined;
+  const out: Array<Record<string, unknown>> = [];
+  for (const r of rows) {
+    const note = r.note.trim();
+    if (r.legacy) {
+      if (r.deleted) continue; // 不提交 = 显式清掉旧 Key
+      const key = r.key.trim();
+      out.push({ id: r.id, enabled: r.enabled, note, ...(key ? { key } : {}) });
+      continue;
+    }
+    if (!r.id) {
+      const key = r.key.trim();
+      if (key) out.push({ key, enabled: r.enabled, note });
+      continue;
+    }
+    if (r.deleted) {
+      out.push({ id: r.id, delete: true });
+      continue;
+    }
+    const key = r.key.trim();
+    out.push({ id: r.id, enabled: r.enabled, note, ...(key ? { key } : {}) });
+  }
+  return out;
 }
 
 interface ChannelFormState {
@@ -855,6 +932,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [testingAll, setTestingAll] = useState(false);
   // API Key 输入明文切换（防输错无法核对）
   const [showApiKey, setShowApiKey] = useState(false);
+  /**
+   * 已查看的完整 Key 明文（keyId → 明文）。仅存组件内存、只读展示；
+   * **绝不写入表单 `key` 输入**（否则保存时会把原 Key 当成「替换」重写）。
+   * 关闭弹窗 / 切换编辑对象时清空（见 closeModal / openEdit / openAdd）。
+   */
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, string>>({});
+  /** 正在拉取明文的 keyId（按钮 loading 态） */
+  const [revealingKeyId, setRevealingKeyId] = useState<string | null>(null);
   /** 当前选中的预置供应商 key（仅新增时；编辑回填 null） */
   const [activePreset, setActivePreset] = useState<string | null>(null);
   /** 向导步骤：pick = 选供应商（新增时的第 1 步）；form = 填配置 */
@@ -923,6 +1008,35 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   /** 已存在行的删除/撤销（删除时清掉可能已填的替换值，撤销后恢复原行） */
   const toggleKeyDeleted = (index: number, deleted: boolean): void => {
     updateKeyRow(index, deleted ? { deleted: true, key: '' } : { deleted: false });
+  };
+
+  /**
+   * 查看 / 隐藏某把 Key 的完整明文。明文只进 `revealedKeys`（组件内存），
+   * 只读展示；**绝不写入表单 `key` 输入**（否则保存会被当成替换重写原 Key）。
+   * 旧版单 Key 合成行（id `__legacy__`）调后端 sentinel `legacy`。
+   */
+  const toggleRevealKey = async (keyId: string): Promise<void> => {
+    if (revealedKeys[keyId]) {
+      setRevealedKeys((prev) => {
+        const next = { ...prev };
+        delete next[keyId];
+        return next;
+      });
+      return;
+    }
+    if (!editChannel) return;
+    const apiKeyId = keyId === LEGACY_KEY_ID ? 'legacy' : keyId;
+    setRevealingKeyId(keyId);
+    setError('');
+    try {
+      const res = await api.revealChannelKey(editChannel.id, apiKeyId);
+      const plain = res.data?.key || '';
+      if (plain) setRevealedKeys((prev) => ({ ...prev, [keyId]: plain }));
+    } catch (err) {
+      addToast(`${t('失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setRevealingKeyId(null);
+    }
   };
 
   /** 当前渠道类型是否走多 Key 编辑器（与提交口径一致；还要叠加 !no_key 才渲染） */
@@ -1546,6 +1660,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   const openAdd = (): void => {
     setEditChannel(null);
+    setRevealedKeys({});
+    setRevealingKeyId(null);
     // 新增时先给一行空的 Key 输入；非多 Key 类型的表单项不渲染它，也不提交。
     setForm({ ...defaultForm(), api_keys: [emptyKeyRow()] });
     setActivePreset(null);
@@ -1558,23 +1674,34 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const openEdit = (ch: ChannelItem): void => {
     setEditChannel(ch);
     setActivePreset(null);
+    // 查看完整 Key 的明文只属于当前编辑对象，切换时清空
+    setRevealedKeys({});
+    setRevealingKeyId(null);
+    // 多 Key 回填：只回脱敏 hint + 状态 + 冷却 + 备注；明文永远留空（留空 = 保持原密钥）
+    const keyRows: ChannelKeyForm[] = (ch.api_keys || []).map((k) => ({
+      id: k.id,
+      key: '',
+      enabled: k.status !== 'disabled',
+      origEnabled: k.status !== 'disabled',
+      deleted: false,
+      note: k.note || '',
+      origNote: k.note || '',
+      hint: k.key_hint,
+      status: k.status,
+      cooldown_until: k.cooldown_until ?? null,
+      last_error: k.last_error ?? null,
+    }));
+    // 旧版单 Key 渠道（api_keys 为空但 legacy api_key 非空）：合成一行「旧版单 Key」，
+    // hint 用后端回显的掩码串。保存时提交 sentinel 让后端把它纳入多 Key。
+    if (keyRows.length === 0 && ch.api_key) {
+      keyRows.push(legacyKeyRow(ch.api_key));
+    }
     setForm({
       name: ch.name || '',
       channel_type: ch.channel_type || 'openai_compatible',
       base_url: ch.base_url || '',
       api_key: '',
-      // 多 Key 回填：只回脱敏 hint + 状态 + 冷却；明文永远留空（留空 = 保持原密钥）
-      api_keys: (ch.api_keys || []).map((k) => ({
-        id: k.id,
-        key: '',
-        enabled: k.status !== 'disabled',
-        origEnabled: k.status !== 'disabled',
-        deleted: false,
-        hint: k.key_hint,
-        status: k.status,
-        cooldown_until: k.cooldown_until ?? null,
-        last_error: k.last_error ?? null,
-      })),
+      api_keys: keyRows,
       // 渠道当前既无 legacy 单密钥也无多 Key → 默认勾选「无密钥」；否则留空=保持。
       // 只看 ch.api_key 会把多 Key 渠道误判成无密钥（多 Key 提交后 legacy 字段被清空）。
       no_key: !ch.api_key && !(ch.api_keys?.length) && !(ch.key_count && ch.key_count > 0),
@@ -1611,43 +1738,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setShowModal(false);
     setEditChannel(null);
     setForm(defaultForm());
-  };
-
-  /**
-   * 构造请求体 `api_keys`（三态，与后端 `ChannelRequest.api_keys` 对齐）：
-   * - `undefined` = 不提交（新增无 Key / 编辑未改动 = 保持原值）
-   * - `[]` = 显式清空（勾选「无密钥」时清掉全部多 Key）
-   * - 有值 = 按列表应用：已有行有 id 无 key=保持、有 id 有 key=替换、无 id 有 key=新增、
-   *   `delete:true` = 删除。
-   *
-   * 关键点（与后端 `apply_api_keys` 的一致性）：提交列表会**整体替换** api_keys，
-   * 所以未删除的已有行必须全部带上（否则会被当成删除）；只有完全没改动时才省略字段。
-   */
-  const buildApiKeysPayload = (multiKey: boolean): Array<Record<string, unknown>> | undefined => {
-    if (!multiKey) return undefined;
-    if (form.no_key) return [];
-    const rows = form.api_keys;
-    const changed = rows.some((r) =>
-      r.id
-        ? r.deleted || r.key.trim() !== '' || r.enabled !== r.origEnabled
-        : r.key.trim() !== '',
-    );
-    if (!changed) return undefined;
-    const out: Array<Record<string, unknown>> = [];
-    for (const r of rows) {
-      if (!r.id) {
-        const key = r.key.trim();
-        if (key) out.push({ key, enabled: r.enabled });
-        continue;
-      }
-      if (r.deleted) {
-        out.push({ id: r.id, delete: true });
-        continue;
-      }
-      const key = r.key.trim();
-      out.push({ id: r.id, enabled: r.enabled, ...(key ? { key } : {}) });
-    }
-    return out;
+    setRevealedKeys({});
   };
 
   // 构建请求 payload — 与后端 ChannelRequest 对齐
@@ -1688,7 +1779,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 见 `persistIntervalIfNeeded`。
     };
     const multiKey = !NO_MULTI_KEY_TYPES.has(form.channel_type);
-    const apiKeys = buildApiKeysPayload(multiKey);
+    const apiKeys = buildApiKeysPayload(form.api_keys, { multiKey, noKey: form.no_key });
     if (apiKeys !== undefined) payload.api_keys = apiKeys;
     if (form.no_key) {
       payload.api_key = null; // 显式清除（多 Key 另由 api_keys=[] 一并清空）
@@ -2564,6 +2655,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   <div className="form-hint">
                     {t('粘贴 Google Cloud 服务账号密钥 JSON（含 client_email / private_key）。凭证加密存储，仅用于换取 OAuth token。')}
                   </div>
+                  {editChannel && editChannel.api_key && (
+                    <div className="form-hint">{t('当前已保存：')}{editChannel.api_key}</div>
+                  )}
                 </div>
               )}
               {form.channel_type !== 'plugin' && form.channel_type !== 'vertex' && (
@@ -2600,59 +2694,106 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                       {form.api_keys.length === 0 && (
                         <div className="mk-empty">{t('暂无 Key，点「新增一把 Key」添加')}</div>
                       )}
-                      {form.api_keys.map((row, idx) => (
-                        <div key={row.id ?? `new-${idx}`} className={`mk-row${row.deleted ? ' is-deleted' : ''}`}>
-                          <div className="mk-row-main">
-                            {row.id && (
-                              <span className="mk-hint" title={row.last_error || undefined}>
-                                <KeyRound size={13} />
-                                <code>{row.hint || '••••'}</code>
-                              </span>
-                            )}
-                            <input
-                              className="form-input mk-key-input"
-                              type={showApiKey ? 'text' : 'password'}
-                              autoComplete="off"
-                              spellCheck={false}
-                              disabled={row.deleted}
-                              placeholder={row.id ? t('更换密钥（留空保持）') : t('新 Key（留空不添加）')}
-                              value={row.key}
-                              onChange={(e) => updateKeyRow(idx, { key: e.target.value })}
-                            />
-                            <label className="mk-enable" title={t('该 Key 是否参与调度')}>
-                              <input
-                                type="checkbox"
-                                checked={row.enabled}
-                                disabled={row.deleted}
-                                onChange={(e) => updateKeyRow(idx, { enabled: e.target.checked })}
-                              />
-                              {row.enabled ? t('启用') : t('停用')}
-                            </label>
-                            <button
-                              type="button"
-                              className="mk-delete-btn"
-                              onClick={() => (row.id ? toggleKeyDeleted(idx, !row.deleted) : removeKeyRow(idx))}
-                            >
-                              {row.id && row.deleted ? t('撤销') : t('删除')}
-                            </button>
-                          </div>
-                          {row.id && (
-                            <div className="mk-row-meta">
-                              <span className={`mk-badge ${row.enabled && !row.deleted ? 'on' : 'off'}`}>
-                                {row.enabled && !row.deleted ? t('启用') : t('已停用')}
-                              </span>
-                              {!row.deleted && row.cooldown_until != null && row.cooldown_until * 1000 > Date.now() && (
-                                <span className="mk-badge cooldown">
-                                  {t('冷却至')} {formatDateTime(row.cooldown_until)}
+                      {form.api_keys.map((row, idx) => {
+                        const revealed = row.id ? revealedKeys[row.id] : undefined;
+                        return (
+                          <div
+                            key={row.id ?? `new-${idx}`}
+                            className={`mk-row${row.deleted ? ' is-deleted' : ''}${row.legacy ? ' is-legacy' : ''}`}
+                          >
+                            <div className="mk-row-main">
+                              {row.id && (
+                                <span className="mk-hint" title={row.last_error || undefined}>
+                                  <KeyRound size={13} />
+                                  <code>{row.hint || '••••'}</code>
+                                  {row.legacy && <span className="mk-badge legacy">{t('旧版单 Key')}</span>}
                                 </span>
                               )}
-                              {row.deleted && (
-                                <span className="mk-badge del">{t('已标记删除，保存后生效')}</span>
+                              <input
+                                className="form-input mk-key-input"
+                                type={showApiKey ? 'text' : 'password'}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={row.deleted}
+                                placeholder={row.id ? t('更换密钥（留空保持）') : t('新 Key（留空不添加）')}
+                                value={row.key}
+                                onChange={(e) => updateKeyRow(idx, { key: e.target.value })}
+                              />
+                              <label className="mk-enable" title={t('该 Key 是否参与调度')}>
+                                <input
+                                  type="checkbox"
+                                  checked={row.enabled}
+                                  disabled={row.deleted}
+                                  onChange={(e) => updateKeyRow(idx, { enabled: e.target.checked })}
+                                />
+                                {row.enabled ? t('启用') : t('停用')}
+                              </label>
+                              {editChannel && row.id && (
+                                <button
+                                  type="button"
+                                  className="mk-icon-btn"
+                                  disabled={row.deleted || revealingKeyId === row.id}
+                                  onClick={() => { void toggleRevealKey(row.id!); }}
+                                  title={revealed ? t('隐藏完整 Key') : t('查看完整 Key')}
+                                  aria-label={revealed ? t('隐藏完整 Key') : t('查看完整 Key')}
+                                >
+                                  {revealingKeyId === row.id
+                                    ? <Loader2 size={14} className="animate-spin" />
+                                    : revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                                </button>
                               )}
+                              <button
+                                type="button"
+                                className="mk-delete-btn"
+                                onClick={() => (row.id ? toggleKeyDeleted(idx, !row.deleted) : removeKeyRow(idx))}
+                              >
+                                {row.id && row.deleted ? t('撤销') : t('删除')}
+                              </button>
                             </div>
-                          )}
-                        </div>
-                      ))}
+                            <input
+                              className="form-input mk-note-input"
+                              type="text"
+                              maxLength={100}
+                              disabled={row.deleted}
+                              placeholder={t('备注（可选）')}
+                              value={row.note}
+                              onChange={(e) => updateKeyRow(idx, { note: e.target.value })}
+                            />
+                            {revealed && (
+                              <div className="mk-revealed">
+                                <code>{revealed}</code>
+                                <button
+                                  type="button"
+                                  className="mk-copy-btn"
+                                  onClick={() => copyText(revealed)}
+                                >
+                                  {t('复制')}
+                                </button>
+                              </div>
+                            )}
+                            {row.id && (
+                              <div className="mk-row-meta">
+                                <span className={`mk-badge ${row.enabled && !row.deleted ? 'on' : 'off'}`}>
+                                  {row.enabled && !row.deleted ? t('启用') : t('已停用')}
+                                </span>
+                                {!row.deleted && row.cooldown_until != null && row.cooldown_until * 1000 > Date.now() && (
+                                  <span className="mk-badge cooldown">
+                                    {t('冷却至')} {formatDateTime(row.cooldown_until)}
+                                  </span>
+                                )}
+                                {row.note.trim() && (
+                                  <span className="mk-note" title={row.note.trim()}>
+                                    {t('备注')}: {row.note.trim()}
+                                  </span>
+                                )}
+                                {row.deleted && (
+                                  <span className="mk-badge del">{t('已标记删除，保存后生效')}</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                       <button type="button" className="mk-add-btn" onClick={addKeyRow}>
                         <Plus size={14} />
                         {t('新增一把 Key')}
@@ -2660,6 +2801,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     </div>
                   )
                 ) : (
+                <>
                 <div className="password-input-wrap">
                   <input
                     className="form-input password-input"
@@ -2681,6 +2823,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
+                {editChannel && editChannel.api_key && (
+                  <div className="form-hint">{t('当前已保存：')}{editChannel.api_key}</div>
+                )}
+                </>
                 )}
               </div>
               )}

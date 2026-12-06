@@ -193,6 +193,9 @@ export const endpoints = {
     request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/channels/${id}/test`),
   resetChannelCircuit: (id: string | number): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/channels/${id}/reset-circuit`),
+  /** 查看某把 Key 的完整明文（管理面鉴权；仅用于编辑弹窗内只读展示，绝不回写表单） */
+  revealChannelKey: (id: string | number, keyId: string): Promise<ApiResponse<{ id?: string; key?: string }>> =>
+    request<ApiResponse<{ id?: string; key?: string }>>('POST', `${API_BASE}/channels/${id}/keys/${encodeURIComponent(keyId)}/reveal`),
   /** 拉取上游模型清单；removed_mappings = 本次同步顺带清理的失效映射条数（旧后端不带该字段） */
   fetchChannelModels: (data: Record<string, unknown>): Promise<ApiResponse<{ models?: string[]; removed_mappings?: number }>> =>
     request<ApiResponse<{ models?: string[]; removed_mappings?: number }>>('POST', `${API_BASE}/channels/fetch_models`, data),

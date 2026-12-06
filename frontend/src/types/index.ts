@@ -280,6 +280,8 @@ export interface ChannelKeyItem {
   cooldown_until?: number | null;
   /// 最近一次失败原因（出口侧已脱敏）
   last_error?: string | null;
+  /// 用户备注（可选，≤100 字；用于区分同一渠道下的多把 Key）
+  note?: string;
 }
 
 /** 多 Key 编辑输入（请求体 `api_keys` 的一项，三态语义见后端 `ChannelKeyInput`） */
@@ -288,6 +290,8 @@ export interface ChannelKeyInputItem {
   id?: string;
   key?: string;
   enabled?: boolean;
+  /// 用户备注（可选，≤100 字；空串 = 清除备注）
+  note?: string;
   /// true = 删除该 id 的 Key
   delete?: boolean;
 }

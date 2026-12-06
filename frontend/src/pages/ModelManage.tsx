@@ -3144,6 +3144,15 @@ export default function ModelManage(): JSX.Element {
                         ? fetchAccounts.filter((a) => a.channel_id === cid)
                         : [];
                       const accPick = fetchAccountPick[cid] ?? '';
+                      // 多 Key 健康度：非账号渠道且已配置多 Key 时展示「Key ×N · 可用 M」
+                      // M = enabled 且不在冷却期的 Key 数；M=0 用警示色提示「全部 Key 不可用」。
+                      // 不改拉取逻辑（后端会按 Key 顺序重试）。
+                      const keyTotal = ch.key_count ?? (ch.api_keys?.length ?? 0);
+                      const keyUsable = (ch.api_keys ?? []).filter(
+                        (k) => k.status === 'enabled'
+                          && (k.cooldown_until == null || k.cooldown_until * 1000 <= Date.now()),
+                      ).length;
+                      const showKeyHealth = ch.channel_type !== 'account' && keyTotal > 0;
                       return (
                         <div key={cid} className="mm-fetch-row">
                           <div className="mm-fetch-info">
@@ -3151,6 +3160,13 @@ export default function ModelManage(): JSX.Element {
                             <span className="mm-model-sub">
                               {ch.channel_type === 'account' ? t('账号池') : ch.channel_type} · {t('已发现')} {(ch.discovered_models ?? []).length}
                             </span>
+                            {showKeyHealth && (
+                              <span className={`mm-key-health${keyUsable === 0 ? ' is-bad' : ''}`}>
+                                {keyUsable === 0
+                                  ? `Key ×${keyTotal} · ${t('全部 Key 不可用')}`
+                                  : `Key ×${keyTotal} · ${t('可用')} ${keyUsable}`}
+                              </span>
+                            )}
                             {accs.length > 0 && (
                               <div className="mm-fetch-acct">
                                 <select

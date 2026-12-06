@@ -7827,5 +7827,11 @@
   "暂无 Key，点「新增一把 Key」添加": "No keys yet. Click \"Add a Key\" to add one.",
   "已标记删除，保存后生效": "Marked for deletion; applies on save",
   "新增行填写后保存即添加；已有行留空表示保持原密钥，填写则替换。": "Fill a new row to add it on save; leave an existing row blank to keep its key, or type to replace it.",
-  "该 Key 是否参与调度": "Whether this key is used for scheduling"
+  "该 Key 是否参与调度": "Whether this key is used for scheduling",
+  "旧版单 Key": "Legacy single key",
+  "查看完整 Key": "Reveal full key",
+  "隐藏完整 Key": "Hide full key",
+  "备注（可选）": "Note (optional)",
+  "当前已保存：": "Currently saved: ",
+  "全部 Key 不可用": "All keys unavailable"
 }
