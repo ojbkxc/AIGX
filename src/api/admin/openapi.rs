@@ -302,6 +302,13 @@ fn paths_channels() -> Value {
         "/api/channels/{id}/reset-circuit": {
             "post": op_params("渠道", "手动重置渠道断路器（写操作）", &[path_param("id")])
         },
+        "/api/channels/{id}/keys/{key_id}/reveal": {
+            "post": op_params(
+                "渠道",
+                "查看某把 API Key 的完整明文（管理员 + 审计；明文只回本次响应体，不进列表/日志）",
+                &[path_param("id"), path_param("key_id")]
+            )
+        },
         "/api/channels/fetch_models": {
             "post": op_body("渠道", "拉取上游模型列表（自动发现）", "channel_id/channel_type/base_url/api_key: string")
         },
@@ -2575,6 +2582,7 @@ mod tests {
         add("/api/channels/{id}/health-archive", &["get"]);
         add("/api/channels/{id}/patch", &["patch"]);
         add("/api/channels/{id}/reset-circuit", &["post"]);
+        add("/api/channels/{id}/keys/{key_id}/reveal", &["post"]);
         add("/api/channels/{id}/test", &["post"]);
         add("/api/chat/settings", &["get", "put"]);
         add("/api/chat/sessions", &["get", "post"]);

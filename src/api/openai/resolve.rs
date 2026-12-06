@@ -1128,17 +1128,10 @@ pub(crate) fn select_data_plane_key(ch: &crate::channel::Channel) -> Option<Stri
 
 /// 管理面取一把 Key 的明文。
 ///
-/// 口径：优先 `active_keys()` 第一把（健康、未冷却）；多 Key 渠道全部冷却/停用
-/// 时仍取 `api_keys[0]`（legacy `api_key` 在多 Key 写入时已被清空，回落 legacy
-/// 只会拿到空串）；`api_keys` 为空才走 legacy [`crate::channel::Channel::decode_api_key`]。
+/// 委托 [`crate::channel::Channel::primary_key`]（单一口径）：active 第一把 →
+/// 其余 `api_keys` 第一把 → legacy `decode_api_key`（`api_keys` 为空时）。
 pub(crate) fn first_usable_key(ch: &crate::channel::Channel) -> String {
-    if let Some(k) = ch.active_keys().first() {
-        return ch.decode_key(k);
-    }
-    if let Some(k) = ch.api_keys.first() {
-        return ch.decode_key(k);
-    }
-    ch.decode_api_key()
+    ch.primary_key()
 }
 
 /// 是否为「换一把 Key 可能恢复」的认证 / 额度失败。
@@ -1257,16 +1250,14 @@ const KEY_AUTH_COOLDOWN_SECS: i64 = 60;
 
 /// 回写 Key 级失败：`last_error` + 短冷却（刷新后该 Key 在冷却期内不参与选路）。
 ///
-/// 只在认证类失败时调用；写盘失败仅记日志（不阻断 failover）。
+/// 只在认证类失败时调用；写盘走 [`crate::channel::ChannelStore::record_key_failure`]
+/// 的锁内原地更新（避免 `get → update` 整条替换在并发管理编辑时互相覆盖），
+/// 写盘失败仅记日志（不阻断 failover）。
 pub(crate) fn persist_key_failure(state: &AppState, channel_id: &str, key_id: &str, error: &str) {
-    let Some(mut ch) = state.channel_store.get(channel_id) else {
-        return;
-    };
     let until = chrono::Utc::now().timestamp() + KEY_AUTH_COOLDOWN_SECS;
-    ch.record_key_failure(key_id, error, Some(until));
-    if let Err(e) = state.channel_store.update(channel_id, ch) {
-        tracing::warn!("记录 Key 失败写盘失败 channel={channel_id} key={key_id}: {e}");
-    }
+    state
+        .channel_store
+        .record_key_failure(channel_id, key_id, error, Some(until));
 }
 
 /// 渠道级 `base_url` 的 bridge 构造（**主入口与备用入口共用同一口径**）。
@@ -1470,6 +1461,88 @@ mod tests {
         let mut ch = sample(id, priority);
         ch.status = "disabled".to_string();
         ch
+    }
+
+    /// 认证/额度失败分类：401/402/403 与额度文案换 Key；5xx / 429 不换。
+    #[test]
+    fn key_auth_failure_classification() {
+        use crate::bridge::BridgeError;
+        assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
+            401, "nope"
+        )));
+        assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
+            402, "pay"
+        )));
+        assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
+            403,
+            "forbidden"
+        )));
+        // 5xx 一律不换 Key（可能已受理，换 Key 重发会重复计费）。
+        assert!(!super::is_key_auth_failure(&BridgeError::upstream_status(
+            500,
+            "insufficient quota"
+        )));
+        assert!(!super::is_key_auth_failure(&BridgeError::upstream_status(
+            503,
+            "unavailable"
+        )));
+        // 429 限流不是认证失败。
+        assert!(!super::is_key_auth_failure(&BridgeError::upstream_status(
+            429,
+            "slow down"
+        )));
+        // 4xx + 额度文案（无显式 code）也算可换 Key。
+        assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
+            400,
+            "insufficient balance"
+        )));
+        assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
+            400,
+            "quota exceeded"
+        )));
+        // 显式 code 形态（parsed.code）。
+        let parsed = crate::bridge::UpstreamErrorView {
+            kind: None,
+            message: None,
+            code: Some("insufficient_quota".to_string()),
+            param: None,
+        };
+        let with_code = BridgeError::UpstreamStatus {
+            status: 400,
+            message: "x".to_string(),
+            parsed: Some(Box::new(parsed)),
+            wire: crate::bridge::UpstreamWire::OpenAI,
+            retry_after: None,
+        };
+        assert!(super::is_key_auth_failure(&with_code));
+    }
+
+    /// 数据面选 Key：连续两次对同一渠道轮询到不同 Key（唯一渠道 id 隔离游标）。
+    #[test]
+    fn select_data_plane_key_round_robins() {
+        let mut ch = sample("rotate-key-unique-7f3a", 0);
+        let mk = |id: &str, secret: &str| crate::channel::ChannelKey {
+            id: id.to_string(),
+            secret: secret.to_string(),
+            key_hint: id.to_string(),
+            note: String::new(),
+            status: "enabled".to_string(),
+            cooldown_until: None,
+            last_error: None,
+            last_used_at: None,
+            added_at: None,
+        };
+        ch.api_keys = vec![mk("a", "sk-a"), mk("b", "sk-b")];
+        let first = super::select_data_plane_key(&ch).expect("有可用 Key");
+        let second = super::select_data_plane_key(&ch).expect("有可用 Key");
+        assert_ne!(
+            first, second,
+            "连续两次应轮询到不同 Key，实得 {first}/{second}"
+        );
+        // 无可用 Key → None（调用方回落 legacy）。
+        let mut none = sample("rotate-key-none-7f3a", 0);
+        none.api_keys.clear();
+        assert!(super::select_data_plane_key(&none).is_none());
     }
 
     /// ★本次口径：候选池 = **全部**渠道，disabled 也在池内（只是排最后）。

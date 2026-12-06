@@ -405,6 +405,9 @@ pub struct ChannelKey {
     /// 明文脱敏提示（如 `sk-abc...wxyz`），**绝不含完整明文**
     #[serde(default)]
     pub key_hint: String,
+    /// 用户可读备注（最多 100 字符；仅展示，不含密钥明文）
+    #[serde(default)]
+    pub note: String,
     /// enabled / disabled
     #[serde(default = "default_key_status")]
     pub status: String,
@@ -544,6 +547,42 @@ impl Channel {
                 k.cooldown_until = Some(until);
             }
         }
+    }
+
+    /// 管理面「按 Key 逐个尝试」的候选列表：`(key_id, 明文)`。
+    ///
+    /// 顺序：`active_keys()`（启用且未冷却）在前，其余 `api_keys`（停用/冷却中）
+    /// 在后，均按 `api_keys` 原始顺序去重。`api_keys` 为空时回落 legacy 单 Key：
+    /// 返回唯一候选 `("legacy", decode_api_key())`——**即便明文为空也返回**
+    /// （免鉴权上游 / 无 Key 渠道仍需一次探测，保持历史测试行为）。
+    pub fn key_candidates(&self) -> Vec<(String, String)> {
+        if self.api_keys.is_empty() {
+            return vec![("legacy".to_string(), self.decode_api_key())];
+        }
+        let active = self.active_keys();
+        let mut seen = std::collections::HashSet::with_capacity(self.api_keys.len());
+        let mut out = Vec::with_capacity(self.api_keys.len());
+        for k in active {
+            if seen.insert(k.id.clone()) {
+                out.push((k.id.clone(), self.decode_key(k)));
+            }
+        }
+        for k in &self.api_keys {
+            if seen.insert(k.id.clone()) {
+                out.push((k.id.clone(), self.decode_key(k)));
+            }
+        }
+        out
+    }
+
+    /// 管理面默认取用的明文 Key：候选列表第一把（active 优先 → 其余 → legacy）。
+    /// 无候选（理论上不会，legacy 恒有一条）返回空串。
+    pub fn primary_key(&self) -> String {
+        self.key_candidates()
+            .into_iter()
+            .next()
+            .map(|(_, plain)| plain)
+            .unwrap_or_default()
     }
 
     /// 运行期生效的备用入口（已过滤：仅可信 HTTPS、去重、排除与主入口相同者）。
@@ -1562,6 +1601,45 @@ impl ChannelStore {
         self.publish_snapshot(&channels);
     }
 
+    /// 在 `channels` 写锁内原地记录 Key 级失败（脱敏后写 `last_error` + 可选冷却）。
+    ///
+    /// 数据面认证失败回写走这里，替代 `get → 改 → update` 整条替换的读改写路径
+    /// （并发管理编辑同一渠道时后者会互相覆盖）。写入前统一
+    /// [`crate::error_translate::sanitize_error_message`] 脱敏——Key 级错误同样
+    /// 可能回显凭证，且该字段经 `mask_channel` 出界面。
+    pub fn record_key_failure(
+        &self,
+        channel_id: &str,
+        key_id: &str,
+        error: &str,
+        cooldown_until: Option<i64>,
+    ) {
+        let sanitized = crate::error_translate::sanitize_error_message(error);
+        let mut channels = self.channels.write();
+        if let Some(ch) = channels.iter_mut().find(|c| c.id == channel_id) {
+            ch.record_key_failure(key_id, &sanitized, cooldown_until);
+            ch.updated_at = chrono::Utc::now().timestamp();
+            self.persist_async(ch);
+        }
+        self.publish_snapshot(&channels);
+    }
+
+    /// 渠道测试失败：只写脱敏后的 `last_error` + `updated_at`，**不改 status**。
+    ///
+    /// 多 Key 渠道「全部 Key 都失败」时不能像 legacy 那样 `mark_unhealthy` 置
+    /// `disabled`——否则一把坏 Key 会让整条渠道永久下线、prober 也不再探活自愈。
+    /// 这里保留渠道启用态，仅记录失败文案供界面与排障。
+    pub fn record_test_failure(&self, id: &str, message: &str) {
+        let sanitized = crate::error_translate::sanitize_error_message(message);
+        let mut channels = self.channels.write();
+        if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
+            ch.last_error = Some(sanitized);
+            ch.updated_at = chrono::Utc::now().timestamp();
+            self.persist_async(ch);
+        }
+        self.publish_snapshot(&channels);
+    }
+
     /// 标记渠道已使用
     ///
     /// 热路径（每请求调用）：先用**无锁**的 `last_used_throttle` 做 60s 节流判定，
@@ -1795,7 +1873,65 @@ impl ChannelStore {
     /// - OpenAI 兼容：GET {base_url}/models
     /// - Anthropic 兼容：POST {base_url}/v1/messages（最小请求，仅验证 401/403 而非 404）
     /// - Cloudflare：委托 AccountPool::test（调用方处理），此处返回 NotSupported
+    /// 单渠道连通性测试（管理面「测试」/「全部测试」）。
+    ///
+    /// **多 Key 渠道逐候选测试**：任一 Key 成功即返回成功（消息附成功 Key 的
+    /// 脱敏 hint）；全部失败才返回失败（汇总最后一把的错误）。认证失败
+    /// （401/403）的 Key 记 60s 短冷却，避免后续测试/数据面继续撞坏 Key。
+    /// legacy / 无 Key 渠道退化为单候选，行为与历史一致（不产生 `All N` 文案）。
     pub async fn test(&self, ch: &Channel) -> ChannelTestResult {
+        let start = std::time::Instant::now();
+        let candidates = ch.key_candidates();
+        let multi = !ch.api_keys.is_empty();
+        let total = candidates.len();
+        let mut last_message = String::new();
+        for (key_id, plain) in &candidates {
+            // 复用单 Key 探测：临时渠道把 legacy `api_key` 置为该候选明文
+            // （`decode_api_key` 对明文原样返回），其余字段保持不变。
+            let mut probe = ch.clone();
+            probe.api_key = plain.clone();
+            probe.api_keys.clear();
+            let result = self.test_single_key(&probe).await;
+            if result.success {
+                let message = if multi {
+                    match ch
+                        .key_by_id(key_id)
+                        .map(|k| k.key_hint.clone())
+                        .filter(|hint| !hint.is_empty())
+                    {
+                        Some(hint) => format!("{} (key {hint})", result.message),
+                        None => result.message,
+                    }
+                } else {
+                    result.message
+                };
+                return ChannelTestResult {
+                    success: true,
+                    message,
+                    latency_ms: result.latency_ms,
+                };
+            }
+            // 认证失败：Key 级短冷却（仅多 Key 渠道；legacy 保持历史无记录行为）。
+            if multi && result.message.starts_with("Auth failed") {
+                let until = chrono::Utc::now().timestamp() + 60;
+                self.record_key_failure(&ch.id, key_id, &result.message, Some(until));
+            }
+            last_message = result.message;
+        }
+        let message = if multi && total > 1 {
+            format!("All {total} keys failed: {last_message}")
+        } else {
+            last_message
+        };
+        ChannelTestResult {
+            success: false,
+            message,
+            latency_ms: start.elapsed().as_millis() as u64,
+        }
+    }
+
+    /// 单 Key 探测（由 [`Self::test`] 逐候选调用；`ch.api_key` 已是待测明文）。
+    async fn test_single_key(&self, ch: &Channel) -> ChannelTestResult {
         let start = std::time::Instant::now();
         let client = match reqwest::Client::builder()
             // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
@@ -2654,6 +2790,91 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::account_session::secret::set_data_dir(&dir);
         f()
+    }
+
+    /// key_candidates：active 优先、停用/冷却回落、legacy 回落、全空仍有一条。
+    #[test]
+    fn key_candidates_order_and_legacy_fallback() {
+        let mut ch = sample("kc", 1, vec![]);
+        ch.api_keys = vec![
+            ChannelKey {
+                id: "k-off".into(),
+                secret: String::new(),
+                key_hint: "off".into(),
+                note: String::new(),
+                status: "disabled".into(),
+                cooldown_until: None,
+                last_error: None,
+                last_used_at: None,
+                added_at: None,
+            },
+            ChannelKey {
+                id: "k-on".into(),
+                secret: String::new(),
+                key_hint: "on".into(),
+                note: String::new(),
+                status: "enabled".into(),
+                cooldown_until: None,
+                last_error: None,
+                last_used_at: None,
+                added_at: None,
+            },
+        ];
+        let cands = ch.key_candidates();
+        assert_eq!(
+            cands.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["k-on", "k-off"],
+            "active 优先、其余按原顺序"
+        );
+        // 全部停用：active 为空 → 仍返回全部（原顺序），primary 取第一把。
+        for k in &mut ch.api_keys {
+            k.status = "disabled".into();
+        }
+        let cands = ch.key_candidates();
+        assert_eq!(cands.len(), 2);
+        assert_eq!(ch.primary_key(), cands[0].1);
+        // api_keys 为空 → legacy 回落（含空 api_key 也返回一条空明文候选）。
+        let mut legacy = sample("legacy-kc", 1, vec![]);
+        legacy.api_key = "sk-legacy-plain".into();
+        legacy.api_keys.clear();
+        assert_eq!(
+            legacy.key_candidates(),
+            vec![("legacy".to_string(), "sk-legacy-plain".to_string())]
+        );
+        assert_eq!(legacy.primary_key(), "sk-legacy-plain");
+        legacy.api_key = String::new();
+        assert_eq!(
+            legacy.key_candidates(),
+            vec![("legacy".to_string(), String::new())],
+            "空 api_key 也保留一条候选（免鉴权测试）"
+        );
+    }
+
+    /// Channel::record_key_failure：写 last_error / 冷却 / 最近使用；未知 id 无副作用。
+    #[test]
+    fn record_key_failure_updates_named_key_only() {
+        let mut ch = sample("rkf", 1, vec![]);
+        ch.api_keys = vec![ChannelKey {
+            id: "k1".into(),
+            secret: String::new(),
+            key_hint: "h1".into(),
+            note: String::new(),
+            status: "enabled".into(),
+            cooldown_until: None,
+            last_error: None,
+            last_used_at: None,
+            added_at: None,
+        }];
+        ch.record_key_failure("k1", "boom", Some(1234));
+        assert_eq!(ch.api_keys[0].last_error.as_deref(), Some("boom"));
+        assert_eq!(ch.api_keys[0].cooldown_until, Some(1234));
+        assert!(ch.api_keys[0].last_used_at.is_some());
+        ch.record_key_failure("missing", "x", Some(9));
+        assert_eq!(
+            ch.api_keys[0].last_error.as_deref(),
+            Some("boom"),
+            "未知 id 不改已有 Key"
+        );
     }
 
     fn sample(id: &str, prio: i64, models: Vec<&str>) -> Channel {

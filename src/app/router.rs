@@ -326,6 +326,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/channels/:id",
             delete(api::admin::handle_delete_channel),
         )
+        // 查看某把渠道 Key 的完整明文（管理员 + 审计；明文只回本次响应体）
+        .route(
+            "/api/channels/:id/keys/:key_id/reveal",
+            post(api::admin::handle_reveal_channel_key),
+        )
         // 令牌管理
         .route("/api/tokens", get(api::admin::handle_list_tokens))
         .route("/api/tokens", post(api::admin::handle_add_token))

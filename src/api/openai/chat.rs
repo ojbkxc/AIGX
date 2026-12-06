@@ -691,19 +691,21 @@ pub(crate) async fn handle_chat_completions(
                 };
                 let Err(e) = &res else { break res };
                 let Some(ch) = ch_ref.as_ref() else { break res };
-                if !is_key_auth_failure(e)
-                    || ch.active_keys().len() < 2
-                    || key_tried.len() >= ch.active_keys().len()
-                {
+                if !is_key_auth_failure(e) {
+                    break res;
+                }
+                // 失败归因到「刚刚失败的这一把」（`cur_key_id`），且**在判断是否
+                // 还有下一把之前**就记账——否则全 Key 都失败时最后一把坏 Key
+                // 永远拿不到 last_error / 冷却。
+                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
+                    persist_key_failure(&state, cid, failed_id, &e.to_string());
+                }
+                if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
                     break res;
                 }
                 let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
                     break res;
                 };
-                // 失败归因到「刚刚失败的这一把」（`cur_key_id`），不是下一把。
-                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
-                    persist_key_failure(&state, cid, failed_id, &e.to_string());
-                }
                 tracing::warn!(
                     "chat_stream key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
                 );
@@ -1744,18 +1746,20 @@ pub(crate) async fn handle_chat_completions(
                     .await;
                 let Err(e) = &res else { break res };
                 let Some(ch) = ch_ref.as_ref() else { break res };
-                if !is_key_auth_failure(e)
-                    || ch.active_keys().len() < 2
-                    || key_tried.len() >= ch.active_keys().len()
-                {
+                if !is_key_auth_failure(e) {
+                    break res;
+                }
+                // 先归因「刚失败的这把」再判断是否有下一把：全 Key 失败时最后
+                // 一把坏 Key 也要拿到 last_error / 冷却。
+                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
+                    persist_key_failure(&state, cid, failed_id, &e.to_string());
+                }
+                if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
                     break res;
                 }
                 let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
                     break res;
                 };
-                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
-                    persist_key_failure(&state, cid, failed_id, &e.to_string());
-                }
                 tracing::warn!(
                     "chat key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
                 );

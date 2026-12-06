@@ -31,7 +31,7 @@ pub use chat_test::handle_channel_chat_test;
 pub use handlers::{
     fetch_upstream_models, handle_channel_health, handle_fetch_channel_models,
     handle_get_channel_balance, handle_patch_channel, handle_reset_channel_circuit,
-    handle_test_channel,
+    handle_reveal_channel_key, handle_test_channel,
 };
 
 /// GET /api/channels/:id/health-archive — 渠道健康档案（C1）。
@@ -113,6 +113,10 @@ pub struct ChannelKeyInput {
     pub key: Option<String>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// 备注三态：缺省（`None`）= 保持原值；`Some("")` = 清除；有值 = 设置
+    /// （trim + 最多 100 字符）。
+    #[serde(default)]
+    pub note: Option<String>,
     #[serde(default)]
     pub delete: bool,
 }
@@ -250,8 +254,8 @@ impl ChannelRequest {
     }
 }
 
-/// 由明文生成一把新 Key（稳定 id + 加密 secret + 明文脱敏提示）。
-fn new_channel_key(plain: &str) -> crate::channel::ChannelKey {
+/// 由明文生成一把新 Key（稳定 id + 加密 secret + 明文脱敏提示 + 备注）。
+fn new_channel_key(plain: &str, note: &str) -> crate::channel::ChannelKey {
     let now = chrono::Utc::now().timestamp();
     crate::channel::ChannelKey {
         id: format!("key-{}", uuid::Uuid::new_v4().simple()),
@@ -260,6 +264,7 @@ fn new_channel_key(plain: &str) -> crate::channel::ChannelKey {
             &crate::account_session::secret::data_dir(),
         ),
         key_hint: mask_secret(plain),
+        note: note.to_string(),
         status: "enabled".to_string(),
         cooldown_until: None,
         last_error: None,
@@ -268,14 +273,58 @@ fn new_channel_key(plain: &str) -> crate::channel::ChannelKey {
     }
 }
 
+/// Key 备注归一：trim + 最多 100 字符（按字符而非字节截断，防切坏多字节）。
+fn sanitize_note(raw: &str) -> String {
+    raw.trim().chars().take(100).collect()
+}
+
 /// 把请求中的多 Key 列表应用到渠道（纯函数，便于单测）。
 ///
 /// `prev`：更新时为已存渠道（按 id 定位旧 Key 以「留空保持」）；新增时为 `None`。
 /// 返回结果是否非空（非空 ⇒ `api_keys` 为权威，调用方应清空 legacy `api_key`）。
-fn apply_api_keys(ch: &mut Channel, prev: Option<&Channel>, inputs: &[ChannelKeyInput]) -> bool {
+///
+/// `id == "__legacy__"` 为旧 Key 迁移哨兵：把渠道现有 legacy `api_key` 复制成
+/// 一把真实 Key（用户在该行填了新明文则按替换处理）；`prev` 无 legacy 则跳过。
+pub(super) fn apply_api_keys(
+    ch: &mut Channel,
+    prev: Option<&Channel>,
+    inputs: &[ChannelKeyInput],
+) -> bool {
     let mut next: Vec<crate::channel::ChannelKey> = Vec::new();
     for input in inputs {
         if input.delete {
+            continue;
+        }
+        // 旧 Key 迁移哨兵。
+        if input.id.as_deref() == Some("__legacy__") {
+            let Some(prev) = prev else { continue };
+            if prev.api_key.is_empty() {
+                continue;
+            }
+            let plain = input.key.as_deref().map(str::trim).unwrap_or("");
+            let mut key = if plain.is_empty() {
+                // 复制 legacy 密文 + 明文脱敏 hint（secret 仍加密存储）。
+                crate::channel::ChannelKey {
+                    id: format!("key-{}", uuid::Uuid::new_v4().simple()),
+                    secret: prev.api_key.clone(),
+                    key_hint: mask_secret(&prev.decode_api_key()),
+                    note: String::new(),
+                    status: "enabled".to_string(),
+                    cooldown_until: None,
+                    last_error: None,
+                    last_used_at: None,
+                    added_at: Some(chrono::Utc::now().timestamp()),
+                }
+            } else {
+                new_channel_key(plain, "")
+            };
+            if let Some(enabled) = input.enabled {
+                key.status = if enabled { "enabled" } else { "disabled" }.to_string();
+            }
+            if let Some(note) = &input.note {
+                key.note = sanitize_note(note);
+            }
+            next.push(key);
             continue;
         }
         let plain = input.key.as_deref().map(str::trim).unwrap_or("");
@@ -299,12 +348,17 @@ fn apply_api_keys(ch: &mut Channel, prev: Option<&Channel>, inputs: &[ChannelKey
                 if let Some(enabled) = input.enabled {
                     key.status = if enabled { "enabled" } else { "disabled" }.to_string();
                 }
+                // 备注三态：缺省保持、空串清除、有值设置。
+                if let Some(note) = &input.note {
+                    key.note = sanitize_note(note);
+                }
                 next.push(key);
             }
             None => {
                 // 未知 id 且无 key：忽略（不制造空 Key）；无 id + 有 key：新增
                 if !plain.is_empty() {
-                    let mut key = new_channel_key(plain);
+                    let note = input.note.as_deref().map(sanitize_note).unwrap_or_default();
+                    let mut key = new_channel_key(plain, &note);
                     if let Some(enabled) = input.enabled {
                         key.status = if enabled { "enabled" } else { "disabled" }.to_string();
                     }
@@ -488,6 +542,7 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
                 json!({
                     "id": k.id,
                     "key_hint": k.key_hint,
+                    "note": k.note,
                     "status": k.status,
                     "cooldown_until": k.cooldown_until,
                     "last_error": mask_error_text(k.last_error.as_deref()),
@@ -1146,6 +1201,7 @@ mod tests {
                 id: Some(id0.clone()),
                 key: None,
                 enabled: Some(false),
+                note: None,
                 delete: false,
             }];
             assert!(apply_api_keys(&mut ch, Some(&prev), &inputs));
@@ -1161,6 +1217,7 @@ mod tests {
                 id: Some(id1.clone()),
                 key: Some("sk-new-333333333333".to_string()),
                 enabled: None,
+                note: None,
                 delete: false,
             }];
             assert!(apply_api_keys(&mut ch, Some(&prev_cool), &inputs));
@@ -1175,6 +1232,7 @@ mod tests {
                 id: Some(id0),
                 key: None,
                 enabled: None,
+                note: None,
                 delete: true,
             }];
             assert!(!apply_api_keys(&mut ch, Some(&prev), &inputs));
@@ -1186,6 +1244,7 @@ mod tests {
                 id: None,
                 key: Some("sk-added-444444444444".to_string()),
                 enabled: None,
+                note: None,
                 delete: false,
             }];
             assert!(apply_api_keys(&mut ch, Some(&prev), &inputs));
@@ -1194,6 +1253,112 @@ mod tests {
                 ch.api_keys[0].key_hint,
                 mask_secret("sk-added-444444444444")
             );
+        });
+    }
+
+    /// Key 备注三态：缺省保持 / 空串清除 / 有值设置（trim + 最多 100 字符）。
+    #[test]
+    fn multi_keys_note_three_state() {
+        with_secret_dir("multi-note", || {
+            let req: ChannelRequest = serde_json::from_value(json!({
+                "name": "n",
+                "api_keys": [{ "key": "sk-note-111111111111", "note": "  主力  " }]
+            }))
+            .unwrap();
+            let mut prev = req.to_channel("ch-note".to_string());
+            apply_api_keys(&mut prev, None, req.api_keys.as_deref().unwrap_or_default());
+            assert_eq!(prev.api_keys[0].note, "主力", "新 Key 备注 trim");
+            let id = prev.api_keys[0].id.clone();
+
+            // 缺省 note（None）→ 保持原值
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id.clone()),
+                key: None,
+                enabled: None,
+                note: None,
+                delete: false,
+            }];
+            let mut ch = req.to_channel("ch-note".to_string());
+            apply_api_keys(&mut ch, Some(&prev), &inputs);
+            assert_eq!(ch.api_keys[0].note, "主力");
+
+            // 空串 → 清除
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id.clone()),
+                key: None,
+                enabled: None,
+                note: Some(String::new()),
+                delete: false,
+            }];
+            let mut ch = req.to_channel("ch-note".to_string());
+            apply_api_keys(&mut ch, Some(&prev), &inputs);
+            assert_eq!(ch.api_keys[0].note, "");
+
+            // 有值 → 设置，超 100 字符截断
+            let inputs = vec![ChannelKeyInput {
+                id: Some(id),
+                key: None,
+                enabled: None,
+                note: Some("x".repeat(150)),
+                delete: false,
+            }];
+            let mut ch = req.to_channel("ch-note".to_string());
+            apply_api_keys(&mut ch, Some(&prev), &inputs);
+            assert_eq!(ch.api_keys[0].note.chars().count(), 100);
+
+            // 掩码响应含 note、不含明文
+            let masked = mask_channel(&prev, None);
+            assert_eq!(masked["api_keys"][0]["note"], "主力");
+            assert!(!masked.to_string().contains("sk-note-111111111111"));
+        });
+    }
+
+    /// 旧 Key 迁移哨兵 `__legacy__`：复制 legacy 密文/hint；无 legacy 则跳过；
+    /// delete 该行等同删除 legacy（返回空 → 调用方随后清空 api_key）。
+    #[test]
+    fn apply_api_keys_migrates_legacy_sentinel() {
+        with_secret_dir("multi-legacy", || {
+            let req: ChannelRequest = serde_json::from_value(json!({
+                "name": "l",
+                "api_key": "sk-legacy-999999999999"
+            }))
+            .unwrap();
+            let prev = req.to_channel("ch-legacy".to_string());
+            let inputs = vec![ChannelKeyInput {
+                id: Some("__legacy__".to_string()),
+                key: None,
+                enabled: None,
+                note: Some("旧 Key".to_string()),
+                delete: false,
+            }];
+            let mut ch = req.to_channel("ch-legacy".to_string());
+            assert!(apply_api_keys(&mut ch, Some(&prev), &inputs));
+            assert_eq!(ch.api_keys.len(), 1);
+            assert_eq!(ch.api_keys[0].secret, prev.api_key, "legacy 密文原样复制");
+            assert_eq!(
+                ch.api_keys[0].key_hint,
+                mask_secret("sk-legacy-999999999999")
+            );
+            assert_eq!(ch.api_keys[0].note, "旧 Key");
+
+            // prev 无 legacy → 跳过（返回 false）。
+            let mut empty = req.to_channel("ch-legacy".to_string());
+            empty.api_key = String::new();
+            let mut ch2 = req.to_channel("ch-legacy".to_string());
+            assert!(!apply_api_keys(&mut ch2, Some(&empty), &inputs));
+            assert!(ch2.api_keys.is_empty());
+
+            // delete 哨兵行 → 空结果（PUT 空列表语义：调用方随后清空 legacy）。
+            let del = vec![ChannelKeyInput {
+                id: Some("__legacy__".to_string()),
+                key: None,
+                enabled: None,
+                note: None,
+                delete: true,
+            }];
+            let mut ch3 = req.to_channel("ch-legacy".to_string());
+            assert!(!apply_api_keys(&mut ch3, Some(&prev), &del));
+            assert!(ch3.api_keys.is_empty());
         });
     }
 
@@ -1415,6 +1580,7 @@ mod tests {
             id: "key-sentinel".to_string(),
             secret: "enc:sentinel-key".to_string(),
             key_hint: "sentinel-hint".to_string(),
+            note: "sentinel-note".to_string(),
             status: "enabled".to_string(),
             cooldown_until: Some(444),
             last_error: Some("sentinel-key-error".to_string()),

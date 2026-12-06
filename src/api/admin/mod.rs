@@ -110,7 +110,8 @@ pub use channels::{
     handle_add_channel, handle_available_models, handle_channel_chat_test, handle_channel_health,
     handle_channel_health_archive, handle_delete_channel, handle_fetch_channel_models,
     handle_get_channel_balance, handle_list_channels, handle_patch_channel,
-    handle_reset_channel_circuit, handle_test_channel, handle_update_channel,
+    handle_reset_channel_circuit, handle_reveal_channel_key, handle_test_channel,
+    handle_update_channel,
 };
 
 pub use tokens::{

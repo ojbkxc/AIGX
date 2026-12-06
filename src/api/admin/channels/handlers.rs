@@ -13,9 +13,9 @@ use std::collections::HashMap;
 
 use crate::channel::{Channel, ChannelType};
 
-use super::super::common::{error_response, verify_admin};
+use super::super::common::{admin_id_from_session, error_response, record_audit, verify_admin};
 use super::super::dashboard::{resolve_window, DashboardQuery};
-use super::mask_channel;
+use super::{apply_api_keys, mask_channel};
 use crate::api::openai::AppState;
 
 /// 拉取渠道模型请求
@@ -37,6 +37,22 @@ pub struct FetchModelsRequest {
 
 fn default_cleanup() -> bool {
     true
+}
+
+/// 模型拉取失败是否为「换一把 Key 可能恢复」的认证类失败（401/403 或错误文案
+/// 含 invalid api key / unauthorized / authentication）。仅用于多 Key 渠道按
+/// Key 顺序重试时的失败记账，不改变最终返回的错误。
+fn is_fetch_auth_failure(e: &(StatusCode, Json<Value>)) -> bool {
+    let (status, body) = e;
+    if *status == StatusCode::UNAUTHORIZED || *status == StatusCode::FORBIDDEN {
+        return true;
+    }
+    let text = body.0.to_string().to_ascii_lowercase();
+    text.contains("401")
+        || text.contains("403")
+        || text.contains("invalid api key")
+        || text.contains("unauthorized")
+        || text.contains("authentication")
 }
 
 // ============================================================
@@ -86,6 +102,8 @@ pub async fn handle_patch_channel(
         .channel_store
         .get(&id)
         .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    // 多 Key 应用需要「已存渠道」作 prev（按 id 定位旧 Key、迁移 legacy）。
+    let prev = ch.clone();
 
     // 逐字段部分更新：仅在 JSON 中出现该 key 时更新
     if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
@@ -122,6 +140,14 @@ pub async fn handle_patch_channel(
                     ch.api_key = api_key.to_string();
                 }
             }
+        }
+    }
+    // 多 Key 三态：出现即按列表应用（形状非法则忽略，不新增 400 语义）；
+    // 与 `api_key` 同时出现时以 `api_keys` 为准——应用后清空 legacy `api_key`。
+    if let Some(v) = body.get("api_keys") {
+        if let Ok(inputs) = serde_json::from_value::<Vec<super::ChannelKeyInput>>(v.clone()) {
+            apply_api_keys(&mut ch, Some(&prev), &inputs);
+            ch.api_key = String::new();
         }
     }
     if let Some(priority) = body.get("priority").and_then(|v| v.as_i64()) {
@@ -219,11 +245,61 @@ pub async fn handle_test_channel(
         // 不应据此停用整条渠道——账号级冷却由账号池自行恢复
         // 排障原文（未脱敏）留调用方日志；mark_unhealthy 落库前已 sanitize。
         tracing::warn!("channel test failed for {id}: {}", result.message);
-        state
-            .channel_store
-            .mark_unhealthy(&id, result.message.clone());
+        if ch.api_keys.is_empty() {
+            // legacy / 无 Key 渠道：保持历史行为（失败即停用）。
+            state
+                .channel_store
+                .mark_unhealthy(&id, result.message.clone());
+        } else {
+            // 多 Key 渠道：全部 Key 失败也**不自动停用**——否则一把坏 Key 会让
+            // 整条渠道永久 disabled、prober 不再探活自愈。只记脱敏后的
+            // last_error，渠道保持 enabled。
+            state
+                .channel_store
+                .record_test_failure(&id, &result.message);
+        }
     }
     Ok(Json(serde_json::json!({ "success": true, "data": result })))
+}
+
+/// POST /api/channels/:id/keys/:key_id/reveal — 查看某把 Key 的完整明文。
+///
+/// 仅管理员；`key_id` 为真实 Key id 或字面量 `legacy`（渠道 legacy `api_key`）。
+/// 明文**只出现在本次响应体**：不写审计/日志、不进列表/详情响应；POST 不走缓存。
+pub async fn handle_reveal_channel_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let ch = state
+        .channel_store
+        .get(&id)
+        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    let key = if key_id == "legacy" {
+        if ch.api_key.is_empty() {
+            return Err(error_response("Key not found", StatusCode::NOT_FOUND));
+        }
+        ch.decode_api_key()
+    } else {
+        let k = ch
+            .key_by_id(&key_id)
+            .ok_or_else(|| error_response("Key not found", StatusCode::NOT_FOUND))?;
+        ch.decode_key(k)
+    };
+    // 审计只记渠道/Key id，**绝不**把明文写进审计或日志。
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    record_audit(
+        &state,
+        &admin_id,
+        "reveal_channel_key",
+        &format!("id={id} key_id={key_id}"),
+        None,
+        None,
+    );
+    Ok(Json(
+        serde_json::json!({ "success": true, "data": { "id": key_id, "key": key } }),
+    ))
 }
 
 /// 查询渠道上游真实余额（GET /api/channels/:id/balance）。
@@ -425,6 +501,48 @@ pub async fn handle_fetch_channel_models(
     // 账号池型渠道：凭证与目录端点都在账号上，走账号池那条链（见下函数文档）。
     let (url, models) = if matches!(channel_type, crate::channel::ChannelType::Account) {
         fetch_account_channel_models(&state, &ids).await?
+    } else if body.api_key.is_empty()
+        && stored_channel
+            .as_ref()
+            .is_some_and(|c| !c.api_keys.is_empty())
+    {
+        // 多 Key 渠道且请求未显式给 key：按候选顺序最多试 5 把（任一成功即停）。
+        // 认证类失败对该 Key 记短冷却，避免后续继续撞坏 Key；全部失败返回最后一个错误。
+        let cid = ids.first().copied().unwrap_or("");
+        let candidates = stored_channel
+            .as_ref()
+            .map(|c| c.key_candidates())
+            .unwrap_or_default();
+        let mut ok = None;
+        let mut last_err = None;
+        for (key_id, plain) in candidates.iter().take(5) {
+            match fetch_upstream_models(&state, channel_type, &base_url, plain, &quirks).await {
+                Ok(v) => {
+                    ok = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    if !cid.is_empty() && is_fetch_auth_failure(&e) {
+                        let until = chrono::Utc::now().timestamp() + 60;
+                        let msg = serde_json::to_string(&e.1).unwrap_or_default();
+                        state
+                            .channel_store
+                            .record_key_failure(cid, key_id, &msg, Some(until));
+                    }
+                    last_err = Some(e);
+                }
+            }
+        }
+        match (ok, last_err) {
+            (Some(v), _) => v,
+            (None, Some(e)) => return Err(e),
+            (None, None) => {
+                return Err(error_response(
+                    "渠道没有可用的 API Key",
+                    StatusCode::BAD_REQUEST,
+                ))
+            }
+        }
     } else {
         fetch_upstream_models(&state, channel_type, &base_url, &api_key, &quirks).await?
     };
