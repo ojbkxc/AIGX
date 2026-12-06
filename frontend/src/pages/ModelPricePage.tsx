@@ -280,6 +280,85 @@ export function isZeroTokenPrice(row: PublicPricingModel): boolean {
   );
 }
 
+/**
+ * 免费判据（价格单元格与模型名徽标**同口径**）：free 型，或 token 零计费
+ * （`isZeroTokenPrice`）。价格单元格与模型名旁的「免费」徽标都走这里，避免两处
+ * 判定分裂。未定价行由调用方先用 `isUnpriced` 排除（无价 ≠ 免费）。
+ */
+export function isFreeModel(row: PublicPricingModel): boolean {
+  return priceTypeOf(row.price_type) === 'free' || isZeroTokenPrice(row);
+}
+
+/** 管理员行内编辑表单的当前草稿（构造预览行用；全部为输入框原始字符串）。 */
+export interface PriceEditDraft {
+  editType: PriceType;
+  editInput: string;
+  editOutput: string;
+  editCache: string;
+  editCountPrice: string;
+  editRatio: string;
+  editOfficialInput: string;
+  editOfficialOutput: string;
+  editOfficialCache: string;
+}
+
+/** 预览价格：空串按 0（与保存语义一致）；非法 / 负数按 0 容错（仅影响预览）。 */
+function previewPrice(raw: string): number {
+  const text = raw.trim();
+  if (text === '') return 0;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/** 预览可空价格：空串 = null（未登记 / 未配置）；非法 / 负数按 null 容错。 */
+function previewOptionalPrice(raw: string): number | null {
+  const text = raw.trim();
+  if (text === '') return null;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * 由**当前编辑表单值**构造「预览行」，让模型名旁的折扣 / 免费徽标在**未保存**时
+ * 随每次 keystroke 实时更新。规则与 `saveEdit` 保持一致：
+ *
+ * - `price_type` 取 `editType`（`officialDealOf` 只对 token 出折扣 → count/free 不出）；
+ * - 输入 / 输出：空串 = 0；`free` 时输入输出归 0；
+ * - 缓存：空串 = null（未配置）；非 token 恒 null；
+ * - 按次价：空串 = null；`free` 恒 null；清掉 `effective_count_price` 以免旧值覆盖预览；
+ * - 官方价三字段：空串 = null（未登记）；`≤0` 由 `discountRatio` 过滤，不出徽标；
+ * - 模型倍率：空 / 非法回落 `row.model_ratio`（与保存「空 = 不改」同义）。
+ *
+ * 预览行保留原行的 `listed` / `priced` / `no_channel` 等展示标记（仅覆盖价格字段），
+ * 官方价与售价同为 CNY / 百万 token 原值直接比较，不做货币 / 单位换算。
+ */
+export function buildEditPreviewRow(
+  row: PublicPricingModel,
+  draft: PriceEditDraft,
+): PublicPricingModel {
+  const isToken = draft.editType === 'token';
+  const ratioText = draft.editRatio.trim();
+  let ratio = row.model_ratio ?? null;
+  if (ratioText !== '') {
+    const n = Number(ratioText);
+    if (Number.isFinite(n) && n >= 0) ratio = n;
+  }
+  return {
+    ...row,
+    price_type: draft.editType,
+    input_price: draft.editType === 'free' ? 0 : previewPrice(draft.editInput),
+    output_price: isToken ? previewPrice(draft.editOutput) : 0,
+    cache_price: isToken ? previewOptionalPrice(draft.editCache) : null,
+    count_price: draft.editType === 'free' ? null : previewOptionalPrice(draft.editCountPrice),
+    // 预览用编辑后的按次价判定免费，不能被旧的 effective_count_price 覆盖。
+    effective_count_price: undefined,
+    model_ratio: ratio,
+    official_input_price: previewOptionalPrice(draft.editOfficialInput),
+    official_output_price: previewOptionalPrice(draft.editOfficialOutput),
+    official_cache_price: previewOptionalPrice(draft.editOfficialCache),
+  };
+}
+
 /** 行是否已下架（`listed===false`；旧后端不下发该字段按上架处理）。 */
 export function isDelisted(row: PublicPricingModel): boolean {
   return row.listed === false;
@@ -330,9 +409,14 @@ function officialPayloadOf(row: PublicPricingModel): {
 
 /**
  * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
+ * - 免费徽标：醒目实心绿色 pill，判定与价格单元格**同口径**（`isFreeModel`）；
+ *   免费不是折扣 → 同时不渲染折扣徽标（编辑态随表单实时反映）；
  * - 官方价折扣徽标：任意有效折扣（实付价 < 官方价）都显示；≈1 折醒目、其余普通样式；
  * - 已下架标记（行灰显的辅助文字）；
  * - 无渠道承载标记（管理端由 `/api/pricing` 差集合成的悬空定价行）。
+ *
+ * `displayRow` 为「用于计算徽标」的行数据：编辑中的行传入预览行（表单实时值），
+ * 其余行与 `row` 相同；展示标记（未定价 / 已下架 / 无渠道）恒取原 `row`。
  */
 function renderModelCell(
   row: PublicPricingModel,
@@ -341,10 +425,13 @@ function renderModelCell(
   t: (key: string, opts?: Record<string, unknown>) => string,
   groupRatio = 1,
   language = 'zh',
+  displayRow: PublicPricingModel = row,
 ): ReactNode {
-  const deal = officialDealOf(row, groupRatio, language);
-  const delisted = isDelisted(row);
   const unpriced = isUnpriced(row);
+  const free = !unpriced && isFreeModel(displayRow);
+  // 免费不是折扣：免费时不渲染折扣徽标（即便预览行价格碰巧命中）。
+  const deal = free ? null : officialDealOf(displayRow, groupRatio, language);
+  const delisted = isDelisted(row);
   const noChannel = (row as PriceRow).no_channel === true;
   return (
     <div className="mpg-model-cell">
@@ -359,6 +446,7 @@ function renderModelCell(
           {row.model_name}
         </span>
       </button>
+      {free && <span className="mpg-free-badge">{t('免费')}</span>}
       {deal && (
         <span
           className={`mpg-official-badge${isOneZheDeal(deal.ratio) ? '' : ' mpg-official-badge-normal'}`}
@@ -561,7 +649,7 @@ function renderVolumePriceCell(
       </span>
     );
   }
-  if (pt === 'free' || isZeroTokenPrice(row)) {
+  if (isFreeModel(row)) {
     return <span className="mpg-free">{t('免费')}</span>;
   }
   if (pt === 'count') {
@@ -842,6 +930,22 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   const [confirmFreeRow, setConfirmFreeRow] = useState<PublicPricingModel | null>(null);
   // 悬空定价（无渠道承载）删除二次确认的目标行。
   const [confirmDeleteRow, setConfirmDeleteRow] = useState<PublicPricingModel | null>(null);
+
+  /** 行展示用数据：编辑中的行用表单预览行（折扣 / 免费徽标实时反映），否则原行。 */
+  const displayRowOf = (row: PublicPricingModel): PublicPricingModel =>
+    editingModel === row.model_name
+      ? buildEditPreviewRow(row, {
+          editType,
+          editInput,
+          editOutput,
+          editCache,
+          editCountPrice,
+          editRatio,
+          editOfficialInput,
+          editOfficialOutput,
+          editOfficialCache,
+        })
+      : row;
 
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
   const startEdit = (row: PublicPricingModel): void => {
@@ -1815,6 +1919,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                             t,
                             groupRatio,
                             i18n.language,
+                            displayRowOf(row),
                           )}
                         </td>
                         <td data-col={t('计价类型')}>
@@ -1941,6 +2046,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                             t,
                             groupRatio,
                             i18n.language,
+                            displayRowOf(row),
                           )}
                         </td>
                         <td className="ta-right" data-col={volumeHeader}>

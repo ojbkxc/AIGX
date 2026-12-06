@@ -375,6 +375,20 @@
   font-size: 12px;
 }
 
+/* 免费徽标：实心绿色 pill + 白字加粗，醒目（与折扣徽标互斥；免费不是折扣） */
+.mpg-free-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--success-color, #1a7f37);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
 /* 官方价 1 折徽标：主色底 + 白字 + 加粗，醒目（免费模型不渲染） */
 .mpg-official-badge {
   flex-shrink: 0;
