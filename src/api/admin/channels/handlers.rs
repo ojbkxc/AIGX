@@ -534,7 +534,7 @@ pub async fn handle_fetch_channel_models(
                 Err(e) => {
                     if !cid.is_empty() && is_fetch_auth_failure(&e) {
                         let until = chrono::Utc::now().timestamp() + 60;
-                        let msg = serde_json::to_string(&e.1).unwrap_or_default();
+                        let msg = serde_json::to_string(&*e.1).unwrap_or_default();
                         state
                             .channel_store
                             .record_key_failure(cid, key_id, &msg, Some(until));
