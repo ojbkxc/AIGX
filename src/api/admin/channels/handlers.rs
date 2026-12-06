@@ -271,7 +271,7 @@ pub async fn handle_reveal_channel_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((id, key_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<(HeaderMap, Json<Value>), (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let ch = state
         .channel_store
@@ -298,8 +298,17 @@ pub async fn handle_reveal_channel_key(
         None,
         None,
     );
-    Ok(Json(
-        serde_json::json!({ "success": true, "data": { "id": key_id, "key": key } }),
+    Ok((
+        {
+            // 防御纵深：即使有人把 POST 塞进缓存层，也明确禁止缓存明文 Key。
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            resp_headers
+        },
+        Json(serde_json::json!({ "success": true, "data": { "id": key_id, "key": key } })),
     ))
 }
 
