@@ -234,7 +234,8 @@ pub async fn handle_test_channel(
         // 账号型渠道：逐号探活（走账号自己的出口 Client / 凭证）
         crate::api::admin::account_sessions::probe_channel(&state, &ch).await
     } else {
-        state.channel_store.test(&ch).await
+        // 单渠道测试端点允许写副作用（记认证失败的 Key 冷却）。
+        state.channel_store.test_recording(&ch).await
     };
     // 持久化测试结果（无论成败都记录延迟与时间，前端表格展示用）
     state.channel_store.save_test_result(&id, result.latency_ms);

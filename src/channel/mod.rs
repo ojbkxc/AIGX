@@ -1873,13 +1873,27 @@ impl ChannelStore {
     /// - OpenAI 兼容：GET {base_url}/models
     /// - Anthropic 兼容：POST {base_url}/v1/messages（最小请求，仅验证 401/403 而非 404）
     /// - Cloudflare：委托 AccountPool::test（调用方处理），此处返回 NotSupported
-    /// 单渠道连通性测试（管理面「测试」/「全部测试」）。
+    ///
+    /// 单渠道连通性测试，**只读探测**：只发 HTTP 请求返回结果，不写断路器 /
+    /// 不 mark 渠道状态 / 不落库（诊断批量测活的契约，见
+    /// `api::admin::diagnostics::handle_diagnostics_channels`）。
     ///
     /// **多 Key 渠道逐候选测试**：任一 Key 成功即返回成功（消息附成功 Key 的
-    /// 脱敏 hint）；全部失败才返回失败（汇总最后一把的错误）。认证失败
-    /// （401/403）的 Key 记 60s 短冷却，避免后续测试/数据面继续撞坏 Key。
-    /// legacy / 无 Key 渠道退化为单候选，行为与历史一致（不产生 `All N` 文案）。
+    /// 脱敏 hint）；全部失败才返回失败（汇总最后一把的错误）。legacy / 无 Key
+    /// 渠道退化为单候选，行为与历史一致（不产生 `All N` 文案）。
+    /// 需要「认证失败记 Key 冷却」写副作用时用 [`Self::test_recording`]。
     pub async fn test(&self, ch: &Channel) -> ChannelTestResult {
+        self.test_inner(ch, false).await
+    }
+
+    /// 单渠道测试端点专用：与 [`Self::test`] 探测逻辑相同，但对认证失败
+    /// （401/403）的 Key 记 `last_error` + 60s 冷却，避免继续撞坏 Key。
+    /// 诊断批量测活**不要**用这个（会把只读探测变成有副作用）。
+    pub async fn test_recording(&self, ch: &Channel) -> ChannelTestResult {
+        self.test_inner(ch, true).await
+    }
+
+    async fn test_inner(&self, ch: &Channel, record_key_failures: bool) -> ChannelTestResult {
         let start = std::time::Instant::now();
         let candidates = ch.key_candidates();
         let multi = !ch.api_keys.is_empty();
@@ -1911,8 +1925,9 @@ impl ChannelStore {
                     latency_ms: result.latency_ms,
                 };
             }
-            // 认证失败：Key 级短冷却（仅多 Key 渠道；legacy 保持历史无记录行为）。
-            if multi && result.message.starts_with("Auth failed") {
+            // 认证失败：Key 级短冷却（仅「记账版」+ 多 Key 渠道；diagnostics
+            // 只读探测与 legacy 渠道保持无副作用）。
+            if record_key_failures && multi && result.message.starts_with("Auth failed") {
                 let until = chrono::Utc::now().timestamp() + 60;
                 self.record_key_failure(&ch.id, key_id, &result.message, Some(until));
             }
