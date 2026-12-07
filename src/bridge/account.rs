@@ -337,10 +337,16 @@ impl AccountBridge {
     /// should_skip_self_retry 的纯判定核心。
     fn classify_skip(error: &BridgeError) -> bool {
         match error {
-            BridgeError::UpstreamStatus { status, .. } => {
+            BridgeError::UpstreamStatus { status, parsed, .. } => {
+                // 业务码参与自重试判定：429 内嵌 402 / `insufficient_balance`
+                // 会被决策层归为余额类（换号而非原地重发）。
+                let code = parsed
+                    .as_ref()
+                    .and_then(|view| view.code.as_deref())
+                    .unwrap_or("");
                 // 统一错误策略已显式配置时，按规则决定是否原地重发；
                 // 未配置沿用既有「直接换号状态码 + 404 豁免」判定。
-                if let Some(allowed) = crate::error_policy::self_retry_allowed(*status, "") {
+                if let Some(allowed) = crate::error_policy::self_retry_allowed(*status, code) {
                     return !allowed;
                 }
                 crate::config::is_retry_status(*status) || *status == 404
@@ -441,16 +447,34 @@ impl AccountBridge {
     /// 记入一次上游失败；返回是否值得换号重试。
     fn note_failure(&self, lease: &AccountLease, model: &str, error: &BridgeError) -> bool {
         let failure = ChannelStore::classify_bridge_error(error);
-        let status = match error {
-            BridgeError::UpstreamStatus { status, .. } => Some(*status),
-            _ => None,
+        // 上游业务码与正文都要送进决策：429 外壳内嵌 402 / 余额措辞的识别
+        // 依赖 `parsed.code` 与 `parsed.message`（缺失时回落到顶层 `message`）。
+        // 旧实现把 HTTP 状态当 code、code 恒为空串，证据层永远看不到业务码。
+        let (status, code, message) = match error {
+            BridgeError::UpstreamStatus {
+                status,
+                message,
+                parsed,
+                ..
+            } => (
+                Some(*status),
+                parsed
+                    .as_ref()
+                    .and_then(|view| view.code.clone())
+                    .unwrap_or_default(),
+                parsed
+                    .as_ref()
+                    .and_then(|view| view.message.clone())
+                    .unwrap_or_else(|| message.clone()),
+            ),
+            _ => (None, String::new(), String::new()),
         };
         let provider = lease.session().provider.clone();
         // 显式配置了统一错误策略 → 由决策的冷却规则接管；未配置 → 既有轮换冷却。
         let policy = crate::error_policy::snapshot();
-        let decision = status
-            .filter(|_| policy.configured)
-            .map(|code| crate::error_policy::decide(&provider, model, code, ""));
+        let decision = status.filter(|_| policy.configured).map(|status| {
+            crate::error_policy::decide_with_body(&provider, model, status, &code, &message)
+        });
         let secs = match decision.as_ref() {
             // 降权（沉底）：不写硬冷却，只把账号/提供商/模型排到队尾。
             Some(d) if d.deprioritizes() => {
