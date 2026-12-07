@@ -1268,37 +1268,30 @@ async fn collect_responses_json(
 /// 预读**最小必要前缀**判定是 SSE 还是 JSON，并把已读字节原样回放（不多读、
 /// 不丢字节）：SSE 走 [`ResponsesPassthrough::Stream`] 原样透传；JSON 收拢后走
 /// [`ResponsesPassthrough::Json`]。
+///
+/// peek 受现有**首事件超时**约束（`sse_first_event_deadline`）：`responses_passthrough`
+/// 的返回发生在 `first_event_or_timeout` 之前，若不在这里设上限，上游不发任何
+/// 字节时 peek 会一直挂住（外层守卫拿不到流，超时永远不触发）。
 async fn peek_responses_stream(
-    mut stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
+    stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
 ) -> Result<ResponsesPassthrough, BridgeError> {
     const MAX_PEEK: usize = 16 * 1024;
+    let deadline = crate::bridge::sse_first_event_deadline();
     let mut peeked: Vec<bytes::Bytes> = Vec::new();
     let mut prefix: Vec<u8> = Vec::new();
-    let kind = loop {
-        match stream.next().await {
-            Some(Ok(chunk)) => {
-                if chunk.is_empty() {
-                    continue;
-                }
-                let remain = MAX_PEEK.saturating_sub(prefix.len());
-                if remain > 0 {
-                    prefix.extend_from_slice(&chunk[..chunk.len().min(remain)]);
-                }
-                peeked.push(chunk);
-                match classify_responses_prefix(&prefix) {
-                    PrefixKind::Sse => break PrefixKind::Sse,
-                    PrefixKind::Json => break PrefixKind::Json,
-                    PrefixKind::NeedMore => {
-                        if prefix.len() >= MAX_PEEK {
-                            // 前缀足够长仍判不出 SSE：按 JSON 处理（收拢后解析，
-                            // 解析失败会给出明确错误）。
-                            break PrefixKind::Json;
-                        }
-                    }
-                }
-            }
-            // 首块即错误 / 上游空流：原样回放，交给下游（首事件守卫）处理。
-            Some(Err(_)) | None => break PrefixKind::NeedMore,
+    let mut stream = stream;
+    let kind = match tokio::time::timeout(
+        deadline,
+        peek_prefix_loop(&mut stream, &mut peeked, &mut prefix, MAX_PEEK),
+    )
+    .await
+    {
+        Ok(kind) => kind,
+        Err(_) => {
+            return Err(BridgeError::Timeout {
+                elapsed_ms: deadline.as_millis() as u64,
+                cause: "Responses 响应前缀未在等待上限内到达，上游疑似挂起".into(),
+            })
         }
     };
     let replayed = futures::stream::iter(peeked.into_iter().map(Ok)).chain(stream);
@@ -1309,6 +1302,42 @@ async fn peek_responses_stream(
         PrefixKind::Json => {
             let json = collect_responses_json(Box::pin(replayed)).await?;
             Ok(ResponsesPassthrough::Json(json))
+        }
+    }
+}
+
+/// peek 主循环：逐块预读直至前缀可判定、流结束或达到 `MAX_PEEK`。
+async fn peek_prefix_loop(
+    stream: &mut futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
+    peeked: &mut Vec<bytes::Bytes>,
+    prefix: &mut Vec<u8>,
+    max_peek: usize,
+) -> PrefixKind {
+    loop {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let remain = max_peek.saturating_sub(prefix.len());
+                if remain > 0 {
+                    prefix.extend_from_slice(&chunk[..chunk.len().min(remain)]);
+                }
+                peeked.push(chunk);
+                match classify_responses_prefix(prefix) {
+                    PrefixKind::Sse => return PrefixKind::Sse,
+                    PrefixKind::Json => return PrefixKind::Json,
+                    PrefixKind::NeedMore => {
+                        if prefix.len() >= max_peek {
+                            // 前缀足够长仍判不出 SSE：按 JSON 处理（收拢后解析，
+                            // 解析失败会给出明确错误）。
+                            return PrefixKind::Json;
+                        }
+                    }
+                }
+            }
+            // 首块即错误 / 上游空流：原样回放，交给下游（首事件守卫）处理。
+            Some(Err(_)) | None => return PrefixKind::NeedMore,
         }
     }
 }
