@@ -3819,8 +3819,10 @@ mod tests {
     fn classify_bridge_error_429_balance_signal_maps_to_payment_required() {
         use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
         use crate::channel::circuit_breaker::FailureType;
-        let mut parsed = UpstreamErrorView::default();
-        parsed.code = Some("insufficient_balance".into());
+        let parsed = UpstreamErrorView {
+            code: Some("insufficient_balance".into()),
+            ..UpstreamErrorView::default()
+        };
         let balance = BridgeError::UpstreamStatus {
             status: 429,
             message: "upstream returned 429".into(),
