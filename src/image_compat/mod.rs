@@ -46,6 +46,7 @@
 pub mod vision;
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
@@ -423,6 +424,31 @@ impl ImageKind {
     }
 }
 
+/// 解码上限：边长 8192、分配 256 MiB（与 Agent2API 图片压缩同口径）。
+/// 超限的图**原样放行**（不解码），此时尚未分配任何像素缓冲。
+const MAX_DECODE_EDGE: u32 = 8192;
+const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
+
+/// 按上限解码：先建带 `Limits` 的解码器，再只读到尺寸头为止；宽高或像素缓冲
+/// 超限直接返回 `None`（压缩是尽力而为，超限/失败一律原样放行，不报错给用户）。
+fn decode_bounded(input: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(input))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+    // 先读尺寸头：超限在 `into_decoder` / `total_bytes` 处即被拒，不分配像素。
+    let decoder = reader.into_decoder().ok()?;
+    // `Limits` 对部分解码器（如 WebP）只核宽高，这里再按解码缓冲总量兜底。
+    if image::ImageDecoder::total_bytes(&decoder) > MAX_DECODE_ALLOC {
+        return None;
+    }
+    image::DynamicImage::from_decoder(decoder).ok()
+}
+
 /// 压缩单个 data URI；`None` = 保持原样（格式不符/低于阈值/动图/失败/压完更大）。
 fn compress_data_uri(uri: &str, cfg: &ImageCompatConfig) -> Option<String> {
     let (kind, base64_body) = split_data_uri(uri.trim())?;
@@ -439,7 +465,7 @@ fn compress_data_uri(uri: &str, cfg: &ImageCompatConfig) -> Option<String> {
     if input.is_empty() || has_anim_chunk(&input) {
         return None; // 空图 / 动图 WebP：改写会把动图变静帧
     }
-    let decoded = image::load_from_memory(&input).ok()?;
+    let decoded = decode_bounded(&input)?;
     let encoded = encode_image(&decoded, kind, cfg)?;
     if encoded.len() >= input.len() {
         return None; // 压完反而更大：保留原图
@@ -1682,6 +1708,61 @@ mod tests {
         let mut messages = vec![message_with_image("data:image/png;base64,!!!!")];
         let stats = compress_messages(&mut messages, &settings);
         assert_eq!(stats.compressed, 0);
+    }
+
+    /// 构造一张宽 20000 的最小 PNG（尺寸头声明超限，但像素数据极小）。
+    ///
+    /// 只做尺寸头 → IDAT 里放单色行即可；解码上限应在读头后即拒绝，不会
+    /// 真去解出 20000×1 像素。这里用 1 行高，避免测试本身占内存。
+    fn oversized_png_data_uri() -> String {
+        let width: u32 = 20_000;
+        let height: u32 = 1;
+        let mut out: Vec<u8> = Vec::new();
+        {
+            use image::ImageEncoder as _;
+            // 单行纯色即可；PNG 编码器会写入真实 IHDR（宽 20000 > 8192）
+            let img = image::RgbImage::from_pixel(width, height, image::Rgb([10, 20, 30]));
+            image::codecs::png::PngEncoder::new(&mut out)
+                .write_image(&img, width, height, image::ExtendedColorType::Rgb8)
+                .expect("encode oversized png");
+        }
+        format!("data:image/png;base64,{}", DATA_URL_BASE64.encode(&out))
+    }
+
+    /// 解码上限：尺寸头超限的图原样放行（不压缩、不报错）。
+    #[test]
+    fn oversized_dimensions_pass_through_unchanged() {
+        clear_cache();
+        let uri = oversized_png_data_uri();
+        let mut settings = cfg();
+        settings.threshold_kb = 0; // 阈值不拦，专测解码上限
+        let mut messages = vec![message_with_image(&uri)];
+        let stats = compress_messages(&mut messages, &settings);
+        assert_eq!(stats.compressed, 0, "超尺寸图不应被压缩");
+        assert_eq!(uri_of(&messages[0]), uri, "超尺寸图应原样返回");
+
+        // 直接验证 decode_bounded：超限返回 None（原样放行语义）
+        let (_, body) = split_data_uri(&uri).expect("data uri");
+        let bytes = DATA_URL_BASE64.decode(body).expect("base64");
+        assert!(
+            decode_bounded(&bytes).is_none(),
+            "宽 20000 > 8192 应被解码上限拒绝"
+        );
+    }
+
+    /// 正常尺寸的图仍能被解码并压缩（上限不误伤正常图）。
+    #[test]
+    fn normal_dimensions_still_compress() {
+        clear_cache();
+        let uri = png_data_uri(1200, 300);
+        let mut settings = cfg();
+        settings.threshold_kb = 0;
+        let mut messages = vec![message_with_image(&uri)];
+        let stats = compress_messages(&mut messages, &settings);
+        assert_eq!(stats.compressed, 1, "正常图应被压缩");
+        let (_, body) = split_data_uri(&uri_of(&messages[0])).expect("data uri");
+        let bytes = DATA_URL_BASE64.decode(body).expect("base64");
+        assert!(decode_bounded(&bytes).is_some(), "正常图应可解码");
     }
 
     #[test]
