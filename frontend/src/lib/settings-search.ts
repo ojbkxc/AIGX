@@ -1,0 +1,153 @@
+/**
+ * AIGX · 设置页页内搜索索引与跳转工具。
+ *
+ * 背景（对齐 A2A settings-search）：设置项折在 17 个分类 Tab 里，管理员按
+ * 记忆去「系统设置」找某一项，往往先落到一个不含它的 Tab。这里维护一张
+ * 「区块 id + 标题 + 描述 + 所属 Tab」的本地表，并在 Settings.tsx 的渲染处
+ * 给对应区块打上 id 锚点——搜索框据此过滤、点击据此切 Tab 并滚动高亮。
+ *
+ * 索引不是另一份与 UI 脱节的清单：每条的 titleKey 就是该区块在 Settings.tsx
+ * （或其挂载的 Panel）里 `<h2>` 的原文，id 与渲染处一一对应。
+ */
+
+/** 设置区块的搜索条目（title/description 为中文原文 key，经 t() 翻译后展示） */
+export interface SettingsSection {
+  /** 渲染处锚点 id（Settings.tsx 对应区块根节点） */
+  id: string;
+  /** 所属分类 Tab（点击结果时先切到该 Tab 再滚动） */
+  tab: string;
+  /** 区块标题（对应区块 `<h2>` 文案） */
+  titleKey: string;
+  /** 可选补充描述 / 关键词（用于提高命中率） */
+  descKey?: string;
+}
+
+/**
+ * 设置区块索引表。
+ *
+ * 顺序按分类在左栏出现的顺序排列；同一分类内按页面自上而下的渲染顺序。
+ * 新增区块时同步在 Settings.tsx 的渲染处补 `id`。
+ */
+export const SETTINGS_SECTIONS: SettingsSection[] = [
+  // 账户 / 通知
+  { id: 'settings-sec-account', tab: 'account', titleKey: '账户' },
+  { id: 'settings-sec-notify', tab: 'notifications', titleKey: '通知' },
+
+  // 通用
+  { id: 'settings-sec-overview', tab: 'general', titleKey: '配置总览' },
+  { id: 'settings-sec-limits', tab: 'general', titleKey: '使用限额' },
+  { id: 'settings-sec-fx', tab: 'general', titleKey: '汇率与计价' },
+  { id: 'settings-sec-email-wl', tab: 'general', titleKey: '邮箱白名单' },
+  { id: 'settings-sec-branding', tab: 'general', titleKey: '品牌' },
+
+  // 显示
+  { id: 'settings-sec-theme', tab: 'display', titleKey: '主题' },
+  { id: 'settings-sec-language', tab: 'display', titleKey: '语言' },
+
+  // 网关
+  { id: 'settings-sec-gateway', tab: 'gateway', titleKey: '网关' },
+  { id: 'settings-sec-network', tab: 'gateway', titleKey: '网络层' },
+  { id: 'settings-sec-sanitize', tab: 'gateway', titleKey: '指纹脱敏' },
+  { id: 'settings-sec-cline', tab: 'gateway', titleKey: 'Cline 伪装头' },
+  { id: 'settings-sec-clientid', tab: 'gateway', titleKey: '客户端识别' },
+  { id: 'settings-sec-guardrail', tab: 'gateway', titleKey: '内容护栏' },
+  { id: 'settings-sec-zcode', tab: 'gateway', titleKey: 'ZCode 验证码令牌池' },
+  { id: 'settings-sec-prompt', tab: 'gateway', titleKey: '系统提示词' },
+  { id: 'settings-sec-prompt-rules', tab: 'gateway', titleKey: '系统提示词规则' },
+  { id: 'settings-sec-webtools', tab: 'gateway', titleKey: '网页工具调用' },
+  { id: 'settings-sec-debug', tab: 'gateway', titleKey: '调试模式（上游原始报文）' },
+  { id: 'settings-sec-clientcompat', tab: 'gateway', titleKey: '客户端兼容' },
+  { id: 'settings-sec-queue', tab: 'gateway', titleKey: '排队等待' },
+  { id: 'settings-sec-imagecompress', tab: 'gateway', titleKey: '图片压缩' },
+  { id: 'settings-sec-modelmeta', tab: 'gateway', titleKey: 'models.dev 模型元数据' },
+  { id: 'settings-sec-bodylimit', tab: 'gateway', titleKey: '请求体大小上限' },
+
+  // 网络代理 / 提供商 / 超时 / 限流
+  { id: 'settings-sec-proxy-pool', tab: 'proxy-pool', titleKey: '网络代理' },
+  { id: 'settings-sec-providers', tab: 'providers', titleKey: '提供商' },
+  { id: 'settings-sec-timeout', tab: 'timeout', titleKey: '请求超时' },
+  { id: 'settings-sec-limit', tab: 'limit', titleKey: '限流配置' },
+
+  // 安全
+  { id: 'settings-sec-security-policy', tab: 'security', titleKey: '安全策略' },
+  { id: 'settings-sec-security-monitor', tab: 'security', titleKey: '安全监控' },
+  { id: 'settings-sec-ip', tab: 'security', titleKey: 'IP 管理' },
+
+  // OAuth / 易支付
+  { id: 'settings-sec-oauth', tab: 'oauth', titleKey: 'OAuth 登录' },
+  { id: 'settings-sec-epay', tab: 'epay', titleKey: '易支付' },
+
+  // 数据
+  { id: 'settings-sec-data-mgmt', tab: 'data', titleKey: '数据管理' },
+  { id: 'settings-sec-cloudsync', tab: 'data', titleKey: '云同步设置' },
+  { id: 'settings-sec-logretention', tab: 'data', titleKey: '日志保留' },
+
+  // 正则 / 反馈 / 版本 / 更新
+  { id: 'settings-sec-regex', tab: 'regex', titleKey: '正则预设' },
+  { id: 'settings-sec-feedback', tab: 'feedback', titleKey: '反馈与需求' },
+  { id: 'settings-sec-system', tab: 'system', titleKey: '系统信息' },
+  { id: 'settings-sec-update', tab: 'update', titleKey: '更新' },
+];
+
+/** 一条可展示的搜索结果（已翻译文案 + 分类标签） */
+export interface SettingsSearchResult {
+  id: string;
+  tab: string;
+  title: string;
+  description: string;
+  category: string;
+}
+
+/**
+ * 把索引条目翻译成可展示结果，并按查询词过滤。
+ *
+ * - 查询按空白切 token，全部 token 都命中才算匹配（AND）；
+ * - 命中范围 = 标题 + 描述 + 分类标签（都小写比较，大小写不敏感）；
+ * - 空查询返回空数组（不展示「全部」下拉）。
+ *
+ * @param t i18next 翻译函数
+ * @param categoryLabel 分类 key → 翻译后的分类标签（由调用方按 SETTINGS_CATEGORIES 提供）
+ */
+export function searchSettings(
+  sections: SettingsSection[],
+  query: string,
+  t: (key: string) => string,
+  categoryLabel: (tab: string) => string,
+): SettingsSearchResult[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const results: SettingsSearchResult[] = [];
+  for (const sec of sections) {
+    const title = t(sec.titleKey);
+    const description = sec.descKey ? t(sec.descKey) : '';
+    const category = categoryLabel(sec.tab);
+    const hay = `${title} ${description} ${category}`.toLowerCase();
+    if (tokens.every((tok) => hay.includes(tok))) {
+      results.push({ id: sec.id, tab: sec.tab, title, description, category });
+    }
+  }
+  return results;
+}
+
+/** 高亮态 class（Settings.css 定义；jumpToSettingSection 挂 1.6s 后移除） */
+export const SETTINGS_SEARCH_FLASH_CLASS = 'settings-search-flash';
+
+/**
+ * 滚动到指定区块并短暂高亮。
+ *
+ * 返回是否找到目标（找不到时返回 false，调用方无需再兜底）。
+ * scrollIntoView 在 jsdom 等无实现环境里可能不存在——用可选调用保护。
+ */
+export function jumpToSettingSection(id: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.getElementById(id);
+  if (!el) return false;
+  if (typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+  el.classList.add(SETTINGS_SEARCH_FLASH_CLASS);
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => el.classList.remove(SETTINGS_SEARCH_FLASH_CLASS), 1600);
+  }
+  return true;
+}

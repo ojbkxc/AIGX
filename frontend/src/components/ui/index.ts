@@ -34,3 +34,4 @@ export {
 } from './TableShell';
 export type { PageSize, ServerPaging, UseServerPagingOptions } from './TableShell';
 export { default as TableColumnSettings } from './TableColumnSettings';
+export { default as PagedText } from './PagedText';
