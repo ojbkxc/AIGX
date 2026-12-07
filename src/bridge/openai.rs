@@ -1183,11 +1183,13 @@ impl Bridge for OpenaiCompatibleBridge {
             // JSON 解析（对齐 A2A 5b07f27e）。某些上游（Codex 订阅 / 中转代理）
             // 返回 SSE 流却省略或改写了 Content-Type；只信请求的 `stream` 布尔会
             // 把 JSON 当 SSE 透传（客户端解析失败），或把 SSE 当 JSON 缓冲到 EOF。
+            // 先取 Content-Type 判定（`bytes_stream` 按值消费 resp，之后拿不到头）。
+            let kind = responses_stream_kind(resp.headers());
             let byte_stream = resp
                 .bytes_stream()
                 .map(|chunk| chunk.map_err(|e| BridgeError::Transport(e.to_string())))
                 .boxed();
-            match responses_stream_kind(resp.headers()) {
+            match kind {
                 Some(ResponsesStreamKind::Json) => {
                     // 上游声明了非 SSE 的 Content-Type（如 application/json）：
                     // 直接按 JSON 解析返回，不走流式。
