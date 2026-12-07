@@ -1179,12 +1179,30 @@ impl Bridge for OpenaiCompatibleBridge {
         }
 
         if stream {
-            // SSE 原始字节流原样透传（保留 text/event-stream wire 格式），
-            // 调用方旁路解析提取 usage 计费
+            // 上游未声明 `text/event-stream` 时按前缀探测决定按 SSE 回放还是按
+            // JSON 解析（对齐 A2A 5b07f27e）。某些上游（Codex 订阅 / 中转代理）
+            // 返回 SSE 流却省略或改写了 Content-Type；只信请求的 `stream` 布尔会
+            // 把 JSON 当 SSE 透传（客户端解析失败），或把 SSE 当 JSON 缓冲到 EOF。
             let byte_stream = resp
                 .bytes_stream()
-                .map(|chunk| chunk.map_err(|e| BridgeError::Transport(e.to_string())));
-            Ok(ResponsesPassthrough::Stream(Box::pin(byte_stream)))
+                .map(|chunk| chunk.map_err(|e| BridgeError::Transport(e.to_string())))
+                .boxed();
+            match responses_stream_kind(resp.headers()) {
+                Some(ResponsesStreamKind::Json) => {
+                    // 上游声明了非 SSE 的 Content-Type（如 application/json）：
+                    // 直接按 JSON 解析返回，不走流式。
+                    let json = collect_responses_json(byte_stream).await?;
+                    Ok(ResponsesPassthrough::Json(json))
+                }
+                Some(ResponsesStreamKind::Sse) => {
+                    // 上游声明了 SSE：原样透传（保留 wire 格式）。
+                    Ok(ResponsesPassthrough::Stream(byte_stream))
+                }
+                None => {
+                    // 未声明 / 声明不明：peek 前缀判定（不多读不丢字节）。
+                    peek_responses_stream(byte_stream).await
+                }
+            }
         } else {
             let json: Value = resp
                 .json()
@@ -1192,6 +1210,178 @@ impl Bridge for OpenaiCompatibleBridge {
                 .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
             Ok(ResponsesPassthrough::Json(json))
         }
+    }
+}
+
+/// Responses 流式响应的判定类别（由 `Content-Type` 或前缀探测得出）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesStreamKind {
+    Sse,
+    Json,
+}
+
+/// 按上游 `Content-Type` 给出确定判定；未声明/不明返回 `None`（交给前缀探测）。
+fn responses_stream_kind(headers: &reqwest::header::HeaderMap) -> Option<ResponsesStreamKind> {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })?;
+    match content_type.as_str() {
+        "text/event-stream" => Some(ResponsesStreamKind::Sse),
+        // 明确的非 SSE 文本/JSON 类型：按 JSON 处理
+        "application/json" | "text/json" | "application/problem+json" => {
+            Some(ResponsesStreamKind::Json)
+        }
+        _ => None,
+    }
+}
+
+/// 把字节流收拢成 JSON（上游声明了非 SSE 的 Content-Type 但请求要求流式）。
+async fn collect_responses_json(
+    mut stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
+) -> Result<Value, BridgeError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buf.extend_from_slice(&chunk);
+        if buf.len() > crate::sse::MAX_EVENT_BYTES {
+            return Err(BridgeError::UpstreamDecode(format!(
+                "Responses 非 SSE 响应体超过 {} 字节上限",
+                crate::sse::MAX_EVENT_BYTES
+            )));
+        }
+    }
+    serde_json::from_slice::<Value>(&buf).map_err(|e| BridgeError::UpstreamDecode(e.to_string()))
+}
+
+/// 上游未声明 SSE 时的前缀探测（对齐 A2A 5b07f27e `native/sniff.rs`）。
+///
+/// 预读**最小必要前缀**判定是 SSE 还是 JSON，并把已读字节原样回放（不多读、
+/// 不丢字节）：SSE 走 [`ResponsesPassthrough::Stream`] 原样透传；JSON 收拢后走
+/// [`ResponsesPassthrough::Json`]。
+async fn peek_responses_stream(
+    mut stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
+) -> Result<ResponsesPassthrough, BridgeError> {
+    const MAX_PEEK: usize = 16 * 1024;
+    let mut peeked: Vec<bytes::Bytes> = Vec::new();
+    let mut prefix: Vec<u8> = Vec::new();
+    let kind = loop {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let remain = MAX_PEEK.saturating_sub(prefix.len());
+                if remain > 0 {
+                    prefix.extend_from_slice(&chunk[..chunk.len().min(remain)]);
+                }
+                peeked.push(chunk);
+                match classify_responses_prefix(&prefix) {
+                    PrefixKind::Sse => break PrefixKind::Sse,
+                    PrefixKind::Json => break PrefixKind::Json,
+                    PrefixKind::NeedMore => {
+                        if prefix.len() >= MAX_PEEK {
+                            // 前缀足够长仍判不出 SSE：按 JSON 处理（收拢后解析，
+                            // 解析失败会给出明确错误）。
+                            break PrefixKind::Json;
+                        }
+                    }
+                }
+            }
+            // 首块即错误 / 上游空流：原样回放，交给下游（首事件守卫）处理。
+            Some(Err(_)) | None => break PrefixKind::NeedMore,
+        }
+    };
+    let replayed = futures::stream::iter(peeked.into_iter().map(Ok)).chain(stream);
+    match kind {
+        PrefixKind::Sse | PrefixKind::NeedMore => {
+            Ok(ResponsesPassthrough::Stream(Box::pin(replayed)))
+        }
+        PrefixKind::Json => {
+            let json = collect_responses_json(Box::pin(replayed)).await?;
+            Ok(ResponsesPassthrough::Json(json))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrefixKind {
+    Sse,
+    Json,
+    NeedMore,
+}
+
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// 判定 Responses 响应前缀属于 SSE 还是 JSON（纯函数，便于单测）。
+///
+/// 允许前导空行（`\n` / `\r\n`）与 UTF-8 BOM；`event:` / `data:`（后跟 `{`）
+/// 前缀 → SSE；`{` / `[` → JSON；无法判定（前缀不足）→ `NeedMore`。
+fn classify_responses_prefix(buf: &[u8]) -> PrefixKind {
+    if buf.is_empty() {
+        return PrefixKind::NeedMore;
+    }
+    // 前缀可能是半个 BOM
+    if buf.len() < UTF8_BOM.len() && UTF8_BOM.starts_with(buf) {
+        return PrefixKind::NeedMore;
+    }
+    let mut pos = if buf.starts_with(UTF8_BOM) {
+        UTF8_BOM.len()
+    } else {
+        0
+    };
+    loop {
+        // 跳过前导空行（`\n` 或 `\r\n`）
+        while pos < buf.len() {
+            match buf[pos] {
+                b'\n' => pos += 1,
+                b'\r' => {
+                    if pos + 1 >= buf.len() {
+                        return PrefixKind::NeedMore;
+                    }
+                    if buf[pos + 1] == b'\n' {
+                        pos += 2;
+                    } else {
+                        return PrefixKind::Json;
+                    }
+                }
+                b' ' | b'\t' => pos += 1,
+                _ => break,
+            }
+        }
+        if pos >= buf.len() {
+            return PrefixKind::NeedMore;
+        }
+        let rem = &buf[pos..];
+        // SSE 注释行（保活 `: ...`）：跳过整行继续看下一行
+        if rem.starts_with(b":") {
+            if let Some(nl) = rem.iter().position(|&b| b == b'\n') {
+                pos += nl + 1;
+                continue;
+            }
+            return PrefixKind::NeedMore;
+        }
+        if rem.starts_with(b"event:") || rem.starts_with(b"data:") || rem.starts_with(b"id:") {
+            return PrefixKind::Sse;
+        }
+        // 前缀可能是某个关键字的开头（如只读到 `da`）→ 继续等
+        for keyword in [&b"event:"[..], &b"data:"[..], &b"id:"[..], &b":"[..]] {
+            if keyword.starts_with(rem) {
+                return PrefixKind::NeedMore;
+            }
+        }
+        if rem.starts_with(b"{") || rem.starts_with(b"[") {
+            return PrefixKind::Json;
+        }
+        // 其它（HTML 等）：按 JSON 处理，收拢后解析失败给明确错误
+        return PrefixKind::Json;
     }
 }
 
@@ -1577,6 +1767,71 @@ pub fn make_bridge_with_quirks(
 mod tests {
     use super::normalize_base_url;
     use crate::bridge::{RerankDocument, RerankRequest, RerankResult};
+
+    /// 前缀探测：`data:` / `event:` → SSE；`{` / `[` → JSON；不足 → NeedMore。
+    #[test]
+    fn responses_prefix_classification() {
+        use super::{classify_responses_prefix, PrefixKind};
+        assert_eq!(
+            classify_responses_prefix(b"data: {\"type\":\"response.created\"}\n\n"),
+            PrefixKind::Sse
+        );
+        assert_eq!(
+            classify_responses_prefix(b"event: response.created\ndata: {}\n\n"),
+            PrefixKind::Sse
+        );
+        assert_eq!(
+            classify_responses_prefix(b"{\"error\":{\"message\":\"boom\"}}"),
+            PrefixKind::Json
+        );
+        assert_eq!(classify_responses_prefix(b"[1,2,3]"), PrefixKind::Json);
+        // 前导空行（\r\n）与 BOM 处理正确
+        assert_eq!(
+            classify_responses_prefix(b"\r\n\r\ndata: {\"x\":1}\n\n"),
+            PrefixKind::Sse
+        );
+        assert_eq!(
+            classify_responses_prefix(b"\xEF\xBB\xBF\r\ndata: {}\n\n"),
+            PrefixKind::Sse
+        );
+        assert_eq!(
+            classify_responses_prefix(b"\xEF\xBB\xBF{\"id\":\"resp\"}"),
+            PrefixKind::Json
+        );
+        // 前缀不足：半个 BOM / 关键字开头 / 空
+        assert_eq!(classify_responses_prefix(b""), PrefixKind::NeedMore);
+        assert_eq!(classify_responses_prefix(b"\xEF\xBB"), PrefixKind::NeedMore);
+        assert_eq!(classify_responses_prefix(b"da"), PrefixKind::NeedMore);
+        assert_eq!(classify_responses_prefix(b"\r\n"), PrefixKind::NeedMore);
+        // 保活注释行后继续判下一行
+        assert_eq!(
+            classify_responses_prefix(b": keepalive\r\n\r\ndata: {}\r\n\r\n"),
+            PrefixKind::Sse
+        );
+    }
+
+    /// `Content-Type` 判定：text/event-stream → SSE；json → JSON；未声明/不明 → None。
+    #[test]
+    fn responses_stream_kind_from_content_type() {
+        use super::{responses_stream_kind, ResponsesStreamKind};
+        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+        let mut sse = HeaderMap::new();
+        sse.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        assert_eq!(responses_stream_kind(&sse), Some(ResponsesStreamKind::Sse));
+        let mut json = HeaderMap::new();
+        json.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        assert_eq!(
+            responses_stream_kind(&json),
+            Some(ResponsesStreamKind::Json)
+        );
+        assert_eq!(responses_stream_kind(&HeaderMap::new()), None);
+        let mut unknown = HeaderMap::new();
+        unknown.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        assert_eq!(responses_stream_kind(&unknown), None);
+    }
 
     /// 登录态供应商显式给了 `chat_path` 时，base_url 必须**原样使用**：
     /// 补 `/v1` 会拼出 `/v1/v2/chat/completions` 这类不存在的路由（实测
