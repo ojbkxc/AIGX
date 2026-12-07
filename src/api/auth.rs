@@ -72,6 +72,11 @@ pub struct ApiKey {
     /// IP 白名单（None=不限）
     #[serde(default)]
     pub ip_limit: Option<Vec<String>>,
+    /// 每把 Key 的最大并发请求数（None/0 = 不限）。超限数据面返回 429
+    /// `key_concurrency_limit_exceeded`（与用量限额 `key_usage_limit_exceeded`
+    /// 区分）。`#[serde(default)]` 保证旧数据可加载。
+    #[serde(default)]
+    pub max_concurrent: Option<u32>,
     /// 状态：active / disabled（与 is_active 并存，向后兼容）
     #[serde(default = "default_active_status")]
     pub status: String,
@@ -314,6 +319,7 @@ impl ApiKeyStore {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: None,
         })
     }
@@ -365,6 +371,7 @@ impl ApiKeyStore {
             overdraft_quota: 0,
             version: 0,
             ip_limit: normalize_model_list(opts.ip_limit),
+            max_concurrent: opts.max_concurrent.filter(|v| *v > 0),
             status: "active".to_string(),
             updated_at: now,
         };
@@ -748,6 +755,8 @@ pub struct CreateApiKeyOptions {
     pub expires_at: Option<i64>,
     pub quota_limit: Option<i64>,
     pub ip_limit: Option<Vec<String>>,
+    /// 最大并发请求数（None/0 = 不限）。
+    pub max_concurrent: Option<u32>,
     /// 自定义密钥值（cf-ai-gw 同款语义）：非空则用该值，空则随机生成 sk-xxx。
     /// 带不带 `sk-` 前缀均可（validate 兼容两种形态）。
     pub custom_key: Option<String>,
@@ -1112,6 +1121,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: Some("enc1:evil".to_string()),
         };
         assert!(s.generate_with_options(opts).is_err());
@@ -1167,6 +1177,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: Some(100),
             ip_limit: None,
+            max_concurrent: None,
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1253,6 +1264,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1285,6 +1297,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: Some(vec![]),
+            max_concurrent: None,
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1341,6 +1354,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1380,6 +1394,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: Some("my-secret-token".to_string()),
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1402,6 +1417,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: Some(k.key.clone()),
         };
         assert!(s.generate_with_options(opts).is_err());
@@ -1420,6 +1436,7 @@ mod session_registry_tests {
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
+            max_concurrent: None,
             custom_key: Some("   ".to_string()),
         };
         let k = s.generate_with_options(opts).unwrap();

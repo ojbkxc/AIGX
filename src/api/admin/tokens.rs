@@ -48,6 +48,10 @@ pub struct KeyRequest {
     pub quota_limit: Option<i64>,
     #[serde(default)]
     pub ip_limit: Option<Vec<String>>,
+    /// 每把 Key 的最大并发请求数（0/缺省 = 不限；上限见
+    /// `crate::key_usage::MAX_KEY_CONCURRENT`）。
+    #[serde(default)]
+    pub max_concurrent: Option<u32>,
     /// 自定义密钥值（cf-ai-gw 同款语义）：非空则用该值，空则随机生成 sk-xxx
     #[serde(default)]
     pub custom_key: Option<String>,
@@ -64,10 +68,36 @@ pub struct UpdateTokenRequest {
     pub quota_limit: Option<i64>,
     pub ip_limit: Option<Vec<String>>,
     pub status: Option<String>,
+    /// 最大并发（三态）：键缺失 = 不动；`null` 或 0 = 清除；正整数 = 设置。
+    /// `Option<Option<u32>>` 表达「不改 / 清空 / 设置」。
+    #[serde(default, deserialize_with = "deserialize_max_concurrent")]
+    pub max_concurrent: Option<Option<u32>>,
     /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
     /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
     #[serde(default, deserialize_with = "deserialize_usage_limit")]
     pub usage_limit: Option<Option<Value>>,
+}
+
+/// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
+/// 数字 → `Some(Some(n))`（设置）。
+fn deserialize_max_concurrent<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u32>::deserialize(deserializer)?;
+    Ok(Some(value))
+}
+
+/// 校验最大并发值：`None`/0 = 不限（`Ok(None)`）；正整数须 ≤ 上限；其余 400。
+fn validate_max_concurrent(value: Option<u32>) -> Result<Option<u32>, (StatusCode, Json<Value>)> {
+    match value {
+        None | Some(0) => Ok(None),
+        Some(n) if n <= crate::key_usage::MAX_KEY_CONCURRENT => Ok(Some(n)),
+        Some(_) => Err(error_response(
+            &format!("最大并发不能超过 {}", crate::key_usage::MAX_KEY_CONCURRENT),
+            StatusCode::BAD_REQUEST,
+        )),
+    }
 }
 
 /// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
@@ -113,6 +143,7 @@ pub fn mask_token(k: &ApiKey) -> Value {
         "quota_limit": k.quota_limit,
         "used_quota": k.used_quota,
         "ip_limit": k.ip_limit,
+        "max_concurrent": k.max_concurrent,
         "created_at": k.created_at,
         "updated_at": k.updated_at,
         "last_used_at": k.last_used_at,
@@ -140,9 +171,12 @@ pub fn with_usage(
 }
 
 /// 批量：为每条令牌附加 `usageLimit` + `usage`（单次聚合，零 N+1）。
+///
+/// 同时附带 `in_flight`（当前在途并发请求数，管理页展示实时负载用）。
 pub fn with_usage_batch(rows: &mut [Value]) {
     let (bounds, snapshots) = crate::key_usage::snapshots_all();
     let limits = crate::key_usage::list_limits();
+    let in_flight = crate::key_usage::in_flight_all();
     for row in rows.iter_mut() {
         let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
@@ -153,6 +187,12 @@ pub fn with_usage_batch(rows: &mut [Value]) {
             .map(|snap| snap.to_json(limit))
             .unwrap_or_else(|| crate::key_usage::KeyUsageSnapshot::empty(bounds).to_json(limit));
         *row = with_usage(std::mem::take(row), limit, usage);
+        if let Some(map) = row.as_object_mut() {
+            map.insert(
+                "in_flight".to_string(),
+                json!(in_flight.get(&id).copied().unwrap_or(0)),
+            );
+        }
     }
 }
 
@@ -370,6 +410,8 @@ pub async fn handle_add_token(
     } else {
         Some(user.id.clone())
     };
+    // 最大并发（创建时可选）：非法值（超上限）直接 400，不落库。
+    let max_concurrent = validate_max_concurrent(req.max_concurrent)?;
     let opts = CreateApiKeyOptions {
         name: req.name,
         user_id,
@@ -379,6 +421,7 @@ pub async fn handle_add_token(
         expires_at: req.expires_at,
         quota_limit: req.quota_limit,
         ip_limit: req.ip_limit,
+        max_concurrent,
         custom_key: req.custom_key,
     };
     // 用量限额（创建时可选）：先严格校验，非法直接 400，不落库。
@@ -478,6 +521,12 @@ pub async fn handle_update_token(
                 Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
             },
         };
+    // 最大并发（三态）：先校验上限，非法直接 400。None=不动；Some(None)=清空；
+    // Some(Some(n))=设置。
+    let max_concurrent: Option<Option<u32>> = match body.max_concurrent {
+        None => None,
+        Some(value) => Some(validate_max_concurrent(value)?),
+    };
     match state.api_key_store.update(&id, |k| {
         if let Some(n) = &body.name {
             k.name = n.clone();
@@ -504,6 +553,9 @@ pub async fn handle_update_token(
         if let Some(ip) = &body.ip_limit {
             k.ip_limit = Some(ip.clone());
         }
+        if let Some(mc) = max_concurrent {
+            k.max_concurrent = mc;
+        }
         if let Some(s) = &body.status {
             k.status = match s.as_str() {
                 "active" | "enable" | "enabled" => "active",
@@ -523,9 +575,17 @@ pub async fn handle_update_token(
             }
             let limit = crate::key_usage::load_limit(&k.id);
             let usage = crate::key_usage::snapshot_for(&k.id).to_json(limit.as_ref());
+            let in_flight = crate::key_usage::in_flight_all()
+                .get(&k.id)
+                .copied()
+                .unwrap_or(0);
+            let mut data = with_usage(mask_token(&k), limit.as_ref(), usage);
+            if let Some(map) = data.as_object_mut() {
+                map.insert("in_flight".to_string(), json!(in_flight));
+            }
             Ok(Json(json!({
                 "success": true,
-                "data": with_usage(mask_token(&k), limit.as_ref(), usage),
+                "data": data,
             })))
         }
         Err(e) => Err(error_response(
@@ -627,9 +687,17 @@ pub async fn handle_reset_token_usage(
     );
     let limit = crate::key_usage::load_limit(&id);
     let usage = crate::key_usage::snapshot_for(&id).to_json(limit.as_ref());
+    let in_flight = crate::key_usage::in_flight_all()
+        .get(&id)
+        .copied()
+        .unwrap_or(0);
+    let mut data = with_usage(mask_token(&target), limit.as_ref(), usage);
+    if let Some(map) = data.as_object_mut() {
+        map.insert("in_flight".to_string(), json!(in_flight));
+    }
     Ok(Json(json!({
         "success": true,
-        "data": with_usage(mask_token(&target), limit.as_ref(), usage),
+        "data": data,
     })))
 }
 
@@ -637,6 +705,7 @@ pub async fn handle_reset_token_usage(
 mod tests {
     use super::channel_provider_key;
     use crate::channel::{Channel, ChannelType};
+    use axum::http::StatusCode;
 
     fn channel(value: serde_json::Value) -> Channel {
         serde_json::from_value(value).expect("Channel 反序列化")
@@ -677,5 +746,21 @@ mod tests {
             "id": "c4", "name": "acct", "channel_type": "account"
         }));
         assert!(channel_provider_key(&account).is_none());
+    }
+
+    /// 最大并发校验：0/None = 不限；≤ 上限通过；超上限 400。
+    #[test]
+    fn max_concurrent_validation_bounds() {
+        use super::validate_max_concurrent;
+        assert_eq!(validate_max_concurrent(None).unwrap(), None);
+        assert_eq!(validate_max_concurrent(Some(0)).unwrap(), None);
+        assert_eq!(validate_max_concurrent(Some(2)).unwrap(), Some(2));
+        assert_eq!(
+            validate_max_concurrent(Some(crate::key_usage::MAX_KEY_CONCURRENT)).unwrap(),
+            Some(crate::key_usage::MAX_KEY_CONCURRENT)
+        );
+        let err = validate_max_concurrent(Some(crate::key_usage::MAX_KEY_CONCURRENT + 1))
+            .expect_err("超上限应 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 }

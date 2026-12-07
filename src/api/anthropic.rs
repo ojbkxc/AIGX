@@ -92,21 +92,25 @@ fn verify_api_key_for_call(
             StatusCode::UNAUTHORIZED,
         ));
     }
-    let lease = match crate::key_usage::load_limit(&key_obj.id) {
-        Some(limit) => {
-            match crate::key_usage::check_and_reserve(&key_obj.id, &key_obj.name, &limit) {
-                Ok(lease) => Some(lease),
-                // 转成 Anthropic 错误体（OpenAI 形状的 message 复用）
-                Err((status, body)) => {
-                    let message = body.0["error"]["message"]
-                        .as_str()
-                        .unwrap_or("API Key 用量已达上限")
-                        .to_string();
-                    return Err(anthropic_error("rate_limit_error", &message, status));
-                }
+    let lease = {
+        let limit = crate::key_usage::load_limit(&key_obj.id);
+        match crate::key_usage::check_and_reserve(
+            &key_obj.id,
+            &key_obj.name,
+            limit.as_ref(),
+            key_obj.max_concurrent,
+        ) {
+            Ok(lease) => Some(lease),
+            // 转成 Anthropic 错误体（OpenAI 形状的 message 复用；并发与额度
+            // 两类错误码/文案已在 key_usage 内区分，这里只换外壳）
+            Err((status, body)) => {
+                let message = body.0["error"]["message"]
+                    .as_str()
+                    .unwrap_or("API Key 用量已达上限")
+                    .to_string();
+                return Err(anthropic_error("rate_limit_error", &message, status));
             }
         }
-        None => None,
     };
     Ok((key_obj, lease))
 }

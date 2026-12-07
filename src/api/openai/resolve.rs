@@ -232,14 +232,21 @@ fn verify_api_key_full_with_lease(
     Ok((key_obj, lease))
 }
 
-/// 核对并预占 Key 用量限额；返回的租约需随请求持有。
+/// 核对并预占 Key 用量限额与并发上限；返回的租约需随请求持有。
+///
+/// 两个维度都从 `ApiKey` 本体读取：`max_concurrent` 缺省/0 = 不限并发，
+/// 用量限额仍走旁路 KV（`key_usage::load_limit`）。即使两者都未配置，也返回
+/// 一个租约以登记在途并发（管理面实时展示需要），Drop 时成对释放。
 pub(crate) fn check_usage_limit(
     api_key: &crate::api::auth::ApiKey,
 ) -> Result<Option<crate::key_usage::KeyUsageLease>, (StatusCode, Json<Value>)> {
-    let Some(limit) = crate::key_usage::load_limit(&api_key.id) else {
-        return Ok(None);
-    };
-    let lease = crate::key_usage::check_and_reserve(&api_key.id, &api_key.name, &limit)?;
+    let limit = crate::key_usage::load_limit(&api_key.id);
+    let lease = crate::key_usage::check_and_reserve(
+        &api_key.id,
+        &api_key.name,
+        limit.as_ref(),
+        api_key.max_concurrent,
+    )?;
     Ok(Some(lease))
 }
 /// 列举类端点（`/v1/models`）的鉴权：完整校验但跳过模型白名单。

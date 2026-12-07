@@ -33,6 +33,9 @@ use crate::storage::FileStore;
 /// 与 JS `Number.MAX_SAFE_INTEGER` 对齐的上界，避免前后端往返精度丢失。
 pub const MAX_USAGE_LIMIT: i64 = 9_007_199_254_740_991;
 
+/// 每把网关 Key 的最大并发请求上限（与 Agent2API `MAX_KEY_CONCURRENT` 对齐）。
+pub const MAX_KEY_CONCURRENT: u32 = 10_000;
+
 /// 用量限制配置的 KV 键前缀（旁路，不写进 `ApiKey`）。
 const LIMIT_PREFIX: &str = "keyusage_limit:";
 /// KV 降级台账的键前缀。
@@ -479,6 +482,28 @@ impl LimitBreach {
     }
 }
 
+/// 命中「最大并发」上限的 429 错误体（与用量超限区分：错误码/文案都不同）。
+fn concurrency_limit_error(key_name: &str, in_flight: i64, max: u32) -> (StatusCode, Json<Value>) {
+    let prefix = if key_name.trim().is_empty() {
+        "当前 API Key ".to_string()
+    } else {
+        format!("API Key「{}」", key_name.trim())
+    };
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": {
+                "message": format!(
+                    "{prefix}的并发请求已达上限（{in_flight} / {max}），请稍后重试"
+                ),
+                "type": "rate_limit_error",
+                "param": null,
+                "code": "key_concurrency_limit_exceeded",
+            }
+        })),
+    )
+}
+
 fn format_grouped(value: i64) -> String {
     let raw = value.max(0).to_string();
     let bytes = raw.as_bytes();
@@ -576,34 +601,85 @@ impl Drop for KeyUsageLease {
     }
 }
 
-/// 检查 Key 用量上限并在放行时登记一条在途占额。
+/// 读取当前全部网关 Key 的在途并发请求数快照（零 DB 查询）。
+pub fn in_flight_all() -> HashMap<String, i64> {
+    lock_cache().in_flight.clone()
+}
+
+/// 在**同一把锁内**判定并发上限（及可选用量快照）并占一条在途名额。
+///
+/// 并发与用量两个判定必须在同一次持锁里完成，否则两个并发请求可以同时
+/// 读到 `in_flight = max - 1` 而一起放行（TOCTOU 击穿并发上限）。
+fn reserve_under_lock(
+    state: &mut CacheState,
+    key_id: &str,
+    key_name: &str,
+    max_concurrent: Option<u32>,
+    usage_check: Option<(&KeyUsageSnapshot, &KeyUsageLimit, i64)>,
+) -> Result<KeyUsageLease, (StatusCode, Json<Value>)> {
+    let in_flight = *state.in_flight.get(key_id).unwrap_or(&0);
+    if let Some(max) = max_concurrent.filter(|v| *v > 0) {
+        if in_flight >= i64::from(max) {
+            return Err(concurrency_limit_error(key_name, in_flight, max));
+        }
+    }
+    if let Some((snapshot, limit, now)) = usage_check {
+        if let Some(breach) = snapshot.check(limit, in_flight) {
+            return Err(breach.openai_error(key_name, now));
+        }
+    }
+    *state.in_flight.entry(key_id.to_string()).or_insert(0) += 1;
+    Ok(KeyUsageLease {
+        key_id: key_id.to_string(),
+    })
+}
+
+/// 检查 Key 并发上限与用量上限，并在放行时登记一条在途占额。
+///
+/// - `limit`：用量限额（日/周/月/累计，tokens 或 requests 二选一）；`None`
+///   或未激活 = 不限用量。
+/// - `max_concurrent`：最大并发请求数；`None` 或 0 = 不限并发。
+///
+/// 两者都缺省时仍登记在途计数（`in_flight_all` 需要），但不会因任一维度
+/// 被拒。返回的 [`KeyUsageLease`] 必须随请求持有，Drop 时释放名额。
 pub fn check_and_reserve(
     key_id: &str,
     key_name: &str,
-    limit: &KeyUsageLimit,
+    limit: Option<&KeyUsageLimit>,
+    max_concurrent: Option<u32>,
 ) -> Result<KeyUsageLease, (StatusCode, Json<Value>)> {
-    if key_id.is_empty() || !limit.is_active() {
+    if key_id.is_empty() {
         return Ok(KeyUsageLease {
             key_id: String::new(),
         });
     }
+    let active_limit = limit.filter(|l| l.is_active());
+    let active_max = max_concurrent.filter(|v| *v > 0);
+    // 两个维度都不限：不必查库，只登记在途计数（供管理面展示实时并发）。
+    let Some(limit) = active_limit else {
+        let mut state = lock_cache();
+        return reserve_under_lock(&mut state, key_id, key_name, active_max, None);
+    };
+
     let now = now_ms();
     let bounds = PeriodBounds::for_now(now);
 
     // 1. 快速路径：命中同窗口缓存
     let generation_before = {
         let mut state = lock_cache();
-        if let Some(snapshot) = state.snapshots.get(key_id) {
-            if snapshot.bounds == bounds {
-                let in_flight = *state.in_flight.get(key_id).unwrap_or(&0);
-                if let Some(breach) = snapshot.check(limit, in_flight) {
-                    return Err(breach.openai_error(key_name, now));
-                }
-                *state.in_flight.entry(key_id.to_string()).or_insert(0) += 1;
-                return Ok(KeyUsageLease {
-                    key_id: key_id.to_string(),
-                });
-            }
+        if let Some(snapshot) = state
+            .snapshots
+            .get(key_id)
+            .filter(|s| s.bounds == bounds)
+            .cloned()
+        {
+            return reserve_under_lock(
+                &mut state,
+                key_id,
+                key_name,
+                active_max,
+                Some((&snapshot, limit, now)),
+            );
         }
         state.generation
     };
@@ -617,28 +693,26 @@ pub fn check_and_reserve(
     } else if let Some(fresh) = state.snapshots.get(key_id).filter(|s| s.bounds == bounds) {
         fresh.clone()
     } else {
-        // 期间发生了写/重置，重新查一次以确保精确
+        // 期间发生了写/重置，释放锁重新查库后再带锁校验并发与用量
         drop(state);
         let reloaded = query_one(key_id, bounds);
         let mut state = lock_cache();
-        let in_flight = *state.in_flight.get(key_id).unwrap_or(&0);
-        if let Some(breach) = reloaded.check(limit, in_flight) {
-            return Err(breach.openai_error(key_name, now));
-        }
-        *state.in_flight.entry(key_id.to_string()).or_insert(0) += 1;
-        return Ok(KeyUsageLease {
-            key_id: key_id.to_string(),
-        });
+        return reserve_under_lock(
+            &mut state,
+            key_id,
+            key_name,
+            active_max,
+            Some((&reloaded, limit, now)),
+        );
     };
 
-    let in_flight = *state.in_flight.get(key_id).unwrap_or(&0);
-    if let Some(breach) = snapshot.check(limit, in_flight) {
-        return Err(breach.openai_error(key_name, now));
-    }
-    *state.in_flight.entry(key_id.to_string()).or_insert(0) += 1;
-    Ok(KeyUsageLease {
-        key_id: key_id.to_string(),
-    })
+    reserve_under_lock(
+        &mut state,
+        key_id,
+        key_name,
+        active_max,
+        Some((&snapshot, limit, now)),
+    )
 }
 
 /// 记入一条 Key 用量明细（幂等：同一 `request_id` 重复写入只计一次）。
@@ -1222,15 +1296,19 @@ mod tests {
         };
 
         // 并发两次在途占额：前两次放行，第三次被 429 拦下
-        let lease1 = check_and_reserve("k1", "测试 Key", &req_limit).expect("第 1 次应放行");
-        let lease2 = check_and_reserve("k1", "测试 Key", &req_limit).expect("第 2 次应放行");
-        let blocked = check_and_reserve("k1", "测试 Key", &req_limit).expect_err("第 3 次应超限");
+        let lease1 =
+            check_and_reserve("k1", "测试 Key", Some(&req_limit), None).expect("第 1 次应放行");
+        let lease2 =
+            check_and_reserve("k1", "测试 Key", Some(&req_limit), None).expect("第 2 次应放行");
+        let blocked =
+            check_and_reserve("k1", "测试 Key", Some(&req_limit), None).expect_err("第 3 次应超限");
         assert_eq!(blocked.0, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(blocked.1 .0["error"]["code"], "key_usage_limit_exceeded");
 
         // 释放未落账的在途占额后恢复可用
         drop(lease2);
-        let lease3 = check_and_reserve("k1", "测试 Key", &req_limit).expect("释放后应可再放行");
+        let lease3 =
+            check_and_reserve("k1", "测试 Key", Some(&req_limit), None).expect("释放后应可再放行");
         drop(lease1);
         drop(lease3);
 
@@ -1248,7 +1326,7 @@ mod tests {
         assert_eq!(snap.total.tokens, 1100);
 
         // 请求次数与 Token 上限均应拦截
-        assert!(check_and_reserve("k1", "测试 Key", &req_limit).is_err());
+        assert!(check_and_reserve("k1", "测试 Key", Some(&req_limit), None).is_err());
         let tok_limit = KeyUsageLimit {
             metric: UsageLimitMetric::Tokens,
             daily: None,
@@ -1256,13 +1334,94 @@ mod tests {
             monthly: None,
             total: Some(1000),
         };
-        let tok_err = check_and_reserve("k1", "测试 Key", &tok_limit).expect_err("Token 应超限");
+        let tok_err =
+            check_and_reserve("k1", "测试 Key", Some(&tok_limit), None).expect_err("Token 应超限");
         assert_eq!(tok_err.0, StatusCode::TOO_MANY_REQUESTS);
 
         // 手动清零后立刻恢复可用
         clear_key("k1").expect("清零不应失败");
-        assert!(check_and_reserve("k1", "测试 Key", &req_limit).is_ok());
-        assert!(check_and_reserve("k1", "测试 Key", &tok_limit).is_ok());
+        assert!(check_and_reserve("k1", "测试 Key", Some(&req_limit), None).is_ok());
+        assert!(check_and_reserve("k1", "测试 Key", Some(&tok_limit), None).is_ok());
+
+        install(None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 最大并发：缺省不限；达到上限后拒绝，释放后可再进；租约 Drop 后归零。
+    #[test]
+    fn concurrency_limit_rejects_and_releases() {
+        let dir = std::env::temp_dir().join(format!("aigx-key-conc-test-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Arc::new(FileStore::open(dir.clone()).expect("打开测试库失败"));
+        install(Some(store.clone()));
+
+        // max=None：不限并发（用量也不限），连续占额均放行
+        let a = check_and_reserve("kc0", "无限制 Key", None, None).expect("不限并发应放行");
+        let b = check_and_reserve("kc0", "无限制 Key", None, None).expect("不限并发应放行");
+        let c = check_and_reserve("kc0", "无限制 Key", None, None).expect("不限并发应放行");
+        drop(a);
+        drop(b);
+        drop(c);
+
+        // max=2：前两个放行，第三个被并发超限拦下（错误码与用量超限区分）
+        let l1 = check_and_reserve("kc2", "并发 Key", None, Some(2)).expect("第 1 个并发应放行");
+        let l2 = check_and_reserve("kc2", "并发 Key", None, Some(2)).expect("第 2 个并发应放行");
+        let err =
+            check_and_reserve("kc2", "并发 Key", None, Some(2)).expect_err("第 3 个并发应被拦截");
+        assert_eq!(err.0, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(err.1 .0["error"]["code"], "key_concurrency_limit_exceeded");
+        assert!(
+            err.1 .0["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("并发")),
+            "文案应明确指出是并发而非额度：{}",
+            err.1 .0["error"]["message"]
+        );
+
+        // 释放一个名额后可再进
+        drop(l2);
+        let l3 = check_and_reserve("kc2", "并发 Key", None, Some(2)).expect("释放后应可再放行");
+        drop(l1);
+        drop(l3);
+
+        // 全部租约 Drop 后 in_flight 归零（防泄漏永久锁死）
+        assert_eq!(
+            in_flight_all().get("kc2").copied().unwrap_or(0),
+            0,
+            "租约全部释放后 in_flight 必须归零"
+        );
+
+        install(None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 并发上限与用量上限同时配置时互不干扰：用量未超但并发超限仍应拒绝。
+    #[test]
+    fn concurrency_and_usage_limits_are_independent() {
+        let dir = std::env::temp_dir().join(format!("aigx-key-mixed-test-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Arc::new(FileStore::open(dir.clone()).expect("打开测试库失败"));
+        install(Some(store.clone()));
+
+        let tok_limit = KeyUsageLimit {
+            metric: UsageLimitMetric::Tokens,
+            daily: None,
+            weekly: None,
+            monthly: None,
+            total: Some(1_000_000),
+        };
+        let first =
+            check_and_reserve("km", "组合 Key", Some(&tok_limit), Some(1)).expect("首个应放行");
+        let err = check_and_reserve("km", "组合 Key", Some(&tok_limit), Some(1))
+            .expect_err("并发超限应被拦截");
+        assert_eq!(err.1 .0["error"]["code"], "key_concurrency_limit_exceeded");
+        drop(first);
+        assert!(
+            check_and_reserve("km", "组合 Key", Some(&tok_limit), Some(1)).is_ok(),
+            "释放后应可再放行"
+        );
 
         install(None);
         drop(store);
