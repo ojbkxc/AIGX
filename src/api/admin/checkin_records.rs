@@ -116,6 +116,10 @@ fn record_json(record: &CheckinRecord, row_id: usize) -> Value {
 }
 
 /// `kind` 三档筛选（在内存里做，`CheckinStore` 的签名不动）。
+///
+/// 未知 `kind` 值（如移动端下拉里的 keepalive / travel / plugin）返回 `false`：
+/// 它收窄不了结果集，删除路径若把它当成「有效筛选」就会整表删除。护栏
+/// （[`has_filters`]）与过滤链（[`filtered`]）都依赖这一点。
 fn kind_matches(record: &CheckinRecord, kind: &str) -> bool {
     let source = if record.source.is_empty() {
         record.kind.as_str()
@@ -131,8 +135,16 @@ fn kind_matches(record: &CheckinRecord, kind: &str) -> bool {
         }
         // AIGX 扩展档（A2A 只有前三档）：窗口重试轮单列
         "retry" => source == "retry",
-        _ => true,
+        // 未知档：不匹配任何记录（绝不能 `_ => true` —— 删除路径会整表删）
+        _ => false,
     }
+}
+
+/// `kind` 参数是否是**能真正收窄结果集**的合法档位。
+///
+/// 与 [`kind_matches`] 的合法分支同集合；用于删除护栏（未知 kind 不算筛选）。
+fn is_known_kind(kind: &str) -> bool {
+    matches!(kind, "manual" | "schedule" | "makeup" | "retry")
 }
 
 /// 时间区间过滤（闭区间；`ts` 是秒，`start` / `end` 按毫秒传）。
@@ -141,11 +153,39 @@ fn within_range(record: &CheckinRecord, start: Option<i64>, end: Option<i64>) ->
     start.is_none_or(|s| ts_ms >= s) && end.is_none_or(|e| ts_ms <= e)
 }
 
-/// 是否有任一筛选条件（DELETE 的护栏判据）。
+/// 是否有任一**能真正收窄结果集**的筛选条件（DELETE 的护栏判据）。
+///
+/// 只看「参数非空」不够：`?kind=bogus` 这类未知档位、或只解析不出值的
+/// `outcome`/`start`/`end`，都收窄不了结果集，若仍被判为「有筛选」，删除路径
+/// 就会退化成整表删除。故与 [`filtered`] 的实际过滤链保持同一判据。
 fn has_filters(params: &Params) -> bool {
-    ["outcome", "kind", "provider", "keyword", "start", "end"]
-        .iter()
-        .any(|key| params.get(*key).is_some_and(|v| !v.trim().is_empty()))
+    let non_empty = |key: &str| {
+        params
+            .get(key)
+            .map(|v| v.trim())
+            .is_some_and(|v| !v.is_empty())
+    };
+    // provider / keyword 是纯字符串包含/相等匹配：非空即收窄
+    if non_empty("provider") || non_empty("keyword") {
+        return true;
+    }
+    // outcome：只有能解析成合法枚举值才收窄
+    if outcome_of(params.get("outcome")).is_some() {
+        return true;
+    }
+    // kind：只有已知档位才收窄
+    if params
+        .get("kind")
+        .map(|v| v.trim())
+        .is_some_and(is_known_kind)
+    {
+        return true;
+    }
+    // start / end：只有能解析成时间戳才收窄
+    if parse_ms(params.get("start")).is_some() || parse_ms(params.get("end")).is_some() {
+        return true;
+    }
+    false
 }
 
 /// 过滤后的全部记录（查询与删除共用同一份过滤链 —— 「筛出什么就删什么」）。
@@ -345,6 +385,43 @@ mod tests {
         // 窗口重试轮单列（AIGX 扩展档）
         assert!(kind_matches(&rec(1, "retry", "重试"), "retry"));
         assert!(!kind_matches(&rec(1, "manual", ""), "retry"));
+        // 未知档位一律不匹配（绝不能整表命中）
+        assert!(!kind_matches(&rec(1, "manual", ""), "bogus"));
+        assert!(!kind_matches(&rec(1, "schedule", "定时签到"), "keepalive"));
+    }
+
+    /// 删除护栏：未知 kind / outcome / 非法时间戳不算「有筛选」，否则会整表删除。
+    #[test]
+    fn has_filters_ignores_ineffective_params() {
+        let mut p = Params::new();
+        assert!(!has_filters(&p), "空参数不应算有筛选");
+
+        p.insert("kind".into(), "bogus".into());
+        assert!(!has_filters(&p), "未知 kind 收窄不了结果集，不算筛选");
+        p.insert("kind".into(), "manual".into());
+        assert!(has_filters(&p), "合法 kind 应算筛选");
+
+        p.clear();
+        p.insert("outcome".into(), "bogus".into());
+        assert!(!has_filters(&p), "未知 outcome 不算筛选");
+        p.insert("outcome".into(), "success".into());
+        assert!(has_filters(&p));
+
+        p.clear();
+        p.insert("start".into(), "not-a-number".into());
+        assert!(!has_filters(&p), "非法时间戳不算筛选");
+        p.insert("start".into(), "1700000000000".into());
+        assert!(has_filters(&p));
+
+        p.clear();
+        p.insert("provider".into(), "  ".into());
+        assert!(!has_filters(&p), "空白 provider 不算筛选");
+        p.insert("provider".into(), "loomy".into());
+        assert!(has_filters(&p));
+
+        p.clear();
+        p.insert("keyword".into(), "abc".into());
+        assert!(has_filters(&p));
     }
 
     #[test]
