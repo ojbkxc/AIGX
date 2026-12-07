@@ -108,7 +108,11 @@ fn valid_session_id(text: &str) -> bool {
     if rest.len() != 12 + 14 {
         return false;
     }
-    let (hex, tail) = rest.split_at(12);
+    // 按字节下标切片在非 ASCII 输入上会 panic（release 是 panic=abort）：
+    // 用 `get` 取不到（越界或切在多字节中间）一律判不合格。
+    let (Some(hex), Some(tail)) = (rest.get(..12), rest.get(12..)) else {
+        return false;
+    };
     hex.bytes()
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         && tail.bytes().all(|byte| BASE62.contains(&byte))
@@ -341,6 +345,23 @@ mod tests {
     fn low12_floor_rejects_small_values() {
         // 低 12 位 0x100 < 0xFC0 → 拒
         assert!(!is_acceptable_session_id("ses_000000000100AAAAAAAAAAAAAA"));
+    }
+
+    /// 含中文/emoji 的会话 id 不得 panic（按字节切片会切在多字节中间）。
+    #[test]
+    fn non_ascii_session_id_does_not_panic() {
+        // 长度 30（=4+12+14）但含多字节字符：切点落在非字符边界
+        for bad in [
+            "ses_中文测试中文测试中文测试中文测试",
+            "ses_😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "ses_abc中文def中文ghi中文jkl中文mno",
+        ] {
+            assert!(!valid_session_id(bad), "非 ASCII 应判不合格：{bad}");
+            assert!(!is_acceptable_session_id(bad));
+        }
+        // 正常 ASCII 派生值仍合格
+        let good = session_id("seed");
+        assert!(is_acceptable_session_id(&good));
     }
 
     #[test]
