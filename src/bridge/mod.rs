@@ -718,17 +718,26 @@ pub fn parse_retry_after(headers: &http::HeaderMap) -> Option<Duration> {
 }
 
 /// `parse_retry_after` 的字符串版（纯函数，便于单测直接注入头值）。
+///
+/// 上游给的恢复时间夹到 8 天（[`crate::error_policy::UPSTREAM_RESET_MAX_SECS`]，
+/// 与 A2A `UPSTREAM_RESET_MAX_MS` 同口径）：一次离谱的 `Retry-After` 不能把
+/// 账号冷却写到几十年后。
 fn parse_retry_after_str(raw: &str) -> Option<Duration> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
     if let Ok(seconds) = raw.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
+        return Some(Duration::from_secs(
+            seconds.min(crate::error_policy::UPSTREAM_RESET_MAX_SECS),
+        ));
     }
     let when = parse_http_date(raw)?;
     let now = chrono::Utc::now();
-    let secs = (when - now).num_seconds().max(0) as u64;
+    let secs = (when - now)
+        .num_seconds()
+        .max(0)
+        .min(crate::error_policy::UPSTREAM_RESET_MAX_SECS as i64) as u64;
     Some(Duration::from_secs(secs))
 }
 
@@ -1372,6 +1381,29 @@ mod tests {
         assert!(parse_retry_after_str("-5").is_none());
     }
 
+    /// 上游恢复时间夹到 8 天：离谱的 Retry-After 不能把冷却写穿；正常值不变。
+    #[test]
+    fn retry_after_is_clamped_to_eight_days() {
+        let eight_days = Duration::from_secs(8 * 86_400);
+        // 30 天 → 夹到 8 天
+        assert_eq!(parse_retry_after_str("2592000"), Some(eight_days));
+        // u64 极大值同样夹取（不 panic、不溢出）
+        assert_eq!(
+            parse_retry_after_str("18446744073709551615"),
+            Some(eight_days)
+        );
+        // 正常 60 秒不变
+        assert_eq!(parse_retry_after_str("60"), Some(Duration::from_secs(60)));
+        // HTTP-date 形式：未来 30 天 → 夹到 8 天（容差覆盖运行时刻漂移）
+        let future = chrono::Utc::now() + chrono::TimeDelta::days(30);
+        let raw = future.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let d = parse_retry_after(&retry_after_headers(&raw)).expect("RFC 1123 应解析成功");
+        assert!(
+            d <= eight_days && d >= eight_days - Duration::from_secs(60),
+            "期望≈8 天，实际 {d:?}"
+        );
+    }
+
     /// RFC 1123 IMF-fixdate（RFC 9110 首选形式）解析为「距该时刻的秒数」。
     #[test]
     fn retry_after_http_date_rfc1123() {
@@ -1406,11 +1438,13 @@ mod tests {
             .expect("valid time")
             .and_utc();
         let raw = format!("{}, 02-Jan-49 20:00:00 GMT", when.format("%A"));
-        let expected = (when - chrono::Utc::now()).num_seconds();
+        // 日期解析本身精确（远期时刻；`parse_retry_after` 会对返回值做 8 天夹取）
+        assert_eq!(parse_http_date(&raw), Some(when));
         let d = parse_retry_after(&retry_after_headers(&raw)).expect("RFC 850 两位年应解析成功");
-        assert!(
-            (d.as_secs() as i64 - expected).abs() <= 60,
-            "期望≈{expected}s，实际 {d:?}"
+        assert_eq!(
+            d,
+            Duration::from_secs(8 * 86_400),
+            "远期时刻应夹到 8 天上限"
         );
     }
 
@@ -1427,12 +1461,14 @@ mod tests {
             .and_hms_opt(7, 28, 0)
             .expect("valid time")
             .and_utc();
-        let expected = (when - chrono::Utc::now()).num_seconds();
+        // 日期解析本身精确（远期时刻；`parse_retry_after` 会对返回值做 8 天夹取）
+        assert_eq!(parse_http_date("Sun Oct  2 07:28:00 2097"), Some(when));
         let d = parse_retry_after(&retry_after_headers("Sun Oct  2 07:28:00 2097"))
             .expect("asctime 应解析成功");
-        assert!(
-            (d.as_secs() as i64 - expected).abs() <= 60,
-            "期望≈{expected}s，实际 {d:?}"
+        assert_eq!(
+            d,
+            Duration::from_secs(8 * 86_400),
+            "远期时刻应夹到 8 天上限"
         );
     }
 

@@ -472,11 +472,20 @@ pub fn cooldown_floor_seconds(status: u16, code: &str) -> Option<u64> {
         .filter(|secs| *secs > 0)
 }
 
+/// 上游**明确给的**恢复时间（`Retry-After` / resetAt）允许采纳的最大值：8 天。
+///
+/// 对齐 A2A `account_store::policy_cooldowns::UPSTREAM_RESET_MAX_MS`（同为
+/// 8 天）。上游值只做宽松上限，规则自己的兜底另有更低的上限——但一次离谱的
+/// `Retry-After: 2592000` 或错误的 resetAt 就能把账号×模型 / 整号冷却写到
+/// 几十年后，等于永久封号，所以必须夹取。
+pub const UPSTREAM_RESET_MAX_SECS: u64 = 8 * 86_400;
+
 /// 统一策略下的硬冷却时长（秒），对齐 v3.5.1 `account_store::policy_cooldowns::cooldown_entry`：
 /// - `exponential`：`fallback_seconds × 2^(strikes-1)`，封顶 `fallback_cap_seconds`
 /// - 否则：`fallback_seconds`
 /// - 不短于 `floor_seconds`（限流/额度类的最短冷却，见 [`cooldown_floor_seconds`]）
 /// - 上游给了 `Retry-After` 时：`Fixed` 取 `max(上游, fallback)`，其余取 `max(上游, floor)`
+/// - 上游值先夹到 [`UPSTREAM_RESET_MAX_SECS`]（8 天），离谱的恢复时间不能把冷却写穿
 ///
 /// `strikes` 用账号的连续失败次数（AIGX 侧即 `consecutive_errors`），与上游
 /// 「同一冷却键 1800s 内连续失败则 strike+1」等效。
@@ -495,6 +504,8 @@ pub fn policy_cooldown_seconds(
         rule.fallback_seconds
     };
     let fallback = delay.max(floor_seconds);
+    // 上游明确给的恢复时间最多只认到 8 天后（对齐 A2A `UPSTREAM_RESET_MAX_MS`）。
+    let upstream_retry_after = upstream_retry_after.map(|at| at.min(UPSTREAM_RESET_MAX_SECS));
     let secs = match (upstream_retry_after, rule.cooldown) {
         (Some(at), CooldownMode::Fixed) => at.max(fallback),
         (Some(at), _) => at.max(floor_seconds),
@@ -604,5 +615,26 @@ mod tests {
         let near = format!("余额不足 {}", "x".repeat(EVIDENCE_SCAN_MAX_CHARS));
         assert!(balance_message_signal("", &near));
         assert_eq!(decide_msg(429, "", &near).kind, ErrorKind::Balance);
+    }
+
+    /// 上游给的恢复时间夹到 8 天：30 天的 Retry-After → 冷却不超过 8 天；
+    /// 正常 60 秒不变。
+    #[test]
+    fn policy_cooldown_clamps_upstream_reset_to_eight_days() {
+        let rule = crate::error_policy::default_rules()
+            .into_iter()
+            .find(|r| r.kind == ErrorKind::RateLimit)
+            .expect("默认规则含请求限流");
+        let eight_days = 8 * 86_400;
+        assert_eq!(UPSTREAM_RESET_MAX_SECS, eight_days);
+        // 30 天 → 夹到 8 天
+        assert_eq!(
+            policy_cooldown_seconds(&rule, 0, 1, Some(30 * 86_400)),
+            eight_days
+        );
+        // 正常 60 秒不变
+        assert_eq!(policy_cooldown_seconds(&rule, 0, 1, Some(60)), 60);
+        // 未给上游值时走规则兜底（限流规则 fallback 60s）
+        assert_eq!(policy_cooldown_seconds(&rule, 0, 1, None), 60);
     }
 }
