@@ -35,6 +35,7 @@ pub(crate) async fn handle_rerank(
             StatusCode::BAD_REQUEST,
         )
     })?;
+    ensure_model_len(model)?;
     let query = body.get("query").and_then(|q| q.as_str()).ok_or_else(|| {
         openai_error_response(
             "invalid_query",

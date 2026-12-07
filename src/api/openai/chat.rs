@@ -135,6 +135,11 @@ pub(crate) async fn handle_chat_completions(
         },
     };
 
+    // 长度闸门：超长模型名在进日志/报表/近似匹配前挡掉（对齐 A2A MAX_MODEL_CHARS）。
+    if let Err(e) = ensure_model_len(&model) {
+        return e.into_response();
+    }
+
     // 完整鉴权：校验状态/过期/模型白名单/额度/IP（参照 new-api token.go）。
     // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
     let (api_key, mut usage_lease) = match verify_api_key_for_call(&state, &headers, &model) {

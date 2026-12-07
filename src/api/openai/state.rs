@@ -241,9 +241,50 @@ pub(crate) fn openai_error_response(
         })),
     )
 }
+/// 数据面 `model` 字段的最大字符数（对齐 Agent2API `MAX_MODEL_CHARS` = 256）。
+///
+/// 真实模型名远小于此值；超长只可能是探测/攻击。进日志、报表与近似匹配
+/// （O(n·m)）之前必须挡住，否则一个超长模型名可以放大 CPU 与存储开销。
+pub(crate) const MAX_MODEL_CHARS: usize = 256;
+
+/// 校验数据面请求的 `model` 字段长度。超限返回 400（**不回显模型名**，
+/// 避免把攻击载荷原样反射回去）。
+pub(crate) fn ensure_model_len(model: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if model.chars().count() > MAX_MODEL_CHARS {
+        return Err(openai_error_response(
+            "invalid_model",
+            "model name too long",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    Ok(())
+}
+
 /// 当前请求体大小上限（字节）。数据面 audio multipart 接口用 `to_bytes`
 /// 手动消费原始 Body，需显式钳制；其余 JSON 接口由 main.rs 的
 /// `DefaultBodyLimit` 统一兜底。运行期后台修改后每次请求实时生效。
 pub(crate) fn current_body_limit_bytes(state: &AppState) -> usize {
     state.config_manager.max_request_body_mb().max(1) * 1024 * 1024
+}
+
+#[cfg(test)]
+mod model_len_tests {
+    use super::MAX_MODEL_CHARS;
+
+    /// 长度闸门：256 字符通过、257 拒绝；按字符而非字节计数（多字节不误伤）。
+    #[test]
+    fn model_len_boundary_counts_chars() {
+        let ok = "m".repeat(MAX_MODEL_CHARS);
+        assert_eq!(ok.chars().count(), 256);
+        assert!(super::ensure_model_len(&ok).is_ok(), "256 字符应放行");
+        let too_long = "m".repeat(MAX_MODEL_CHARS + 1);
+        assert!(
+            super::ensure_model_len(&too_long).is_err(),
+            "257 字符应拒绝"
+        );
+        // 256 个汉字 = 768 字节：按字节算会误判，按字符必须放行。
+        let cjk = "模".repeat(MAX_MODEL_CHARS);
+        assert_eq!(cjk.len(), MAX_MODEL_CHARS * 3);
+        assert!(super::ensure_model_len(&cjk).is_ok(), "256 个汉字应放行");
+    }
 }
