@@ -1273,13 +1273,12 @@ async fn collect_responses_json(
 /// 的返回发生在 `first_event_or_timeout` 之前，若不在这里设上限，上游不发任何
 /// 字节时 peek 会一直挂住（外层守卫拿不到流，超时永远不触发）。
 async fn peek_responses_stream(
-    stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
+    mut stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>,
 ) -> Result<ResponsesPassthrough, BridgeError> {
     const MAX_PEEK: usize = 16 * 1024;
     let deadline = crate::bridge::sse_first_event_deadline();
     let mut peeked: Vec<bytes::Bytes> = Vec::new();
     let mut prefix: Vec<u8> = Vec::new();
-    let mut stream = stream;
     let kind = match tokio::time::timeout(
         deadline,
         peek_prefix_loop(&mut stream, &mut peeked, &mut prefix, MAX_PEEK),
