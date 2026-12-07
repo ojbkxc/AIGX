@@ -37,6 +37,10 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
+/// JSON-RPC 批量请求的最大条数（对齐 Agent2API `MAX_BATCH_REQUESTS`）。
+/// 超限整批拒绝（一条都不执行），避免单请求放大成无界的工具调用。
+pub const MAX_BATCH_REQUESTS: usize = 8;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum McpServerKind {
     WebSearch,
@@ -450,6 +454,15 @@ pub async fn dispatch(
         ));
     }
     let messages: Vec<&Value> = match body {
+        // 整批按一条无效请求回（JSON-RPC 2.0：批量本身不合法时只回一个错误对象），
+        // 一条都不执行。
+        Value::Array(items) if items.len() > MAX_BATCH_REQUESTS => {
+            return Some(rpc_error(
+                Value::Null,
+                INVALID_REQUEST,
+                format!("A batch must contain at most {MAX_BATCH_REQUESTS} requests"),
+            ));
+        }
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
     };
@@ -663,6 +676,46 @@ mod tests {
         .unwrap();
         assert_eq!(batch.as_array().unwrap().len(), 1);
         assert_eq!(batch[0]["id"], 9);
+    }
+
+    /// 批量条数上限：9 条整批拒绝且一条都不执行；8 条正常。
+    #[tokio::test]
+    async fn batch_over_cap_rejected_without_executing_any() {
+        let harness = Harness::new();
+        let ctx = harness.ctx();
+
+        // 8 条（=上限）：逐条处理，全部响应
+        let at_cap: Vec<Value> = (0..MAX_BATCH_REQUESTS)
+            .map(|i| rpc("ping", json!(i)))
+            .collect();
+        let responses = dispatch(&Value::Array(at_cap), McpServerKind::Vision, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            responses.as_array().unwrap().len(),
+            MAX_BATCH_REQUESTS,
+            "8 条应全部处理"
+        );
+
+        // 9 条（超上限）：整批拒绝，只回一个 INVALID_REQUEST 错误，且没有任何 ping 结果
+        let over_cap: Vec<Value> = (0..MAX_BATCH_REQUESTS + 1)
+            .map(|i| rpc("ping", json!(i)))
+            .collect();
+        let rejected = dispatch(&Value::Array(over_cap), McpServerKind::Vision, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected["error"]["code"], INVALID_REQUEST,
+            "超上限应整批按无效请求拒绝"
+        );
+        assert!(
+            rejected.get("result").is_none(),
+            "整批拒绝不应产生任何 result（一条都没执行）"
+        );
+        assert!(
+            rejected.as_array().is_none(),
+            "整批拒绝应只回一个错误对象，不是响应数组"
+        );
     }
 
     #[tokio::test]
