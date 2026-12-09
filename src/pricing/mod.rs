@@ -985,6 +985,37 @@ mod tests {
         assert_eq!(p.output_price, 60.0);
     }
 
+    /// ★别名映射后的上游 target 未定价时，计费仍按对外 origin 名命中——
+    /// 不会出现「映射到 target 后按 0 计费 = 免费用量」的漏洞。
+    ///
+    /// 数据面双层防线：入口 `ensure_model_priced(origin)` 必须命中；每渠道
+    /// 映射后若 `upstream != plan_model`，各端点还要补查 `ensure_model_priced
+    /// (upstream)`，未定价则跳过该渠道（此处钉住计价键解析口径）。
+    #[test]
+    fn mapped_target_unpriced_still_bills_via_origin_name() {
+        let s = store();
+        s.upsert_price(ModelPrice::new("deepseek-v4.1-flash", 2.0, 4.0))
+            .unwrap();
+        // target 未定价
+        assert!(s.get_price("sn-deepseek-v4-1-flash-1017").is_none());
+        // 计价键：origin 优先（即便 upstream 未定价）
+        assert_eq!(
+            s.resolve_priced_name("deepseek-v4.1-flash", "sn-deepseek-v4-1-flash-1017")
+                .as_deref(),
+            Some("deepseek-v4.1-flash"),
+            "origin 有价时必须按 origin 计费，不能落成 0"
+        );
+        // 反例：两个名字都未定价 → 计价键为空（调用方按未定价处理，不免费放行）
+        assert!(s.resolve_priced_name("alias-x", "target-x").is_none());
+        // target 单独有价（origin 未定价时上游名兜底）
+        s.upsert_price(ModelPrice::new("target-y", 1.0, 1.0))
+            .unwrap();
+        assert_eq!(
+            s.resolve_priced_name("alias-y", "target-y").as_deref(),
+            Some("target-y")
+        );
+    }
+
     #[test]
     fn calculate_token_cost() {
         let s = store();

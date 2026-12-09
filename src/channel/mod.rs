@@ -1350,6 +1350,36 @@ impl ChannelStore {
             .collect()
     }
 
+    /// 只读解释「这个模型为什么候选为空」：返回被过滤渠道的首个命中原因码。
+    ///
+    /// 与 [`Self::collect_candidates`] 的过滤条件同源，但**无副作用**：
+    /// - 冷却判定用 [`Self::is_in_cooldown`]（纯查询），**不**调用
+    ///   [`Self::is_dispatch_allowed`]（后者会占用半开试探名额）；
+    /// - 断路器只看 `get_state() == "open"`，不消耗 `allow_request` 的租约。
+    ///
+    /// 原因码（`&'static str`，前端/日志按码映射文案）：
+    /// `channel_disabled` / `cooldown` / `circuit_open` / `aimd_limited`。
+    /// 只为排障服务：调用方（resolve 在候选为空且开启 route_replay 时）
+    /// 规模 O(渠道数)、零 String 分配（channel_id 克隆一次）。
+    pub fn explain_filtered(&self, model: &str) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        for c in self.channels.read().iter() {
+            if !c.auto_pick_supports(model) {
+                continue;
+            }
+            if !c.is_enabled() {
+                out.push((c.id.clone(), "channel_disabled"));
+            } else if self.is_in_cooldown(&c.id) {
+                out.push((c.id.clone(), "cooldown"));
+            } else if self.circuit_breaker.get_state(&c.id) == "open" {
+                out.push((c.id.clone(), "circuit_open"));
+            } else if !self.aimd_allows(&c.id) {
+                out.push((c.id.clone(), "aimd_limited"));
+            }
+        }
+        out
+    }
+
     /// 顺序优先 / 队首独占（对齐上游 `order`）：priority 降序、同优先级按
     /// 存储顺序（稳定排序）——队首即首挑，后续只作 failover 顺延。
     pub fn select_for_model_order_arc(
@@ -2472,10 +2502,18 @@ impl ChannelStore {
         if let (Some(sid), Some(m)) = (session_id, model) {
             self.affinity_cache.evict_if(sid, m, channel_id);
         }
-        // 客户端请求错误（400/413/422…）：只留排障信息，**不影响渠道健康、
-        // 不记失败归档、不打开断路器、不冷却**（粘性已在上方解绑）。
-        // 渠道本身是健康的。
-        if matches!(failure_type, circuit_breaker::FailureType::ClientError) {
+        // 客户端请求错误（400/413/422…）与**模型级 404**：只留排障信息，
+        // **不影响渠道健康、不记失败归档、不打开断路器、不冷却**（粘性已在
+        // 上方解绑）。渠道本身是健康的。
+        //
+        // 404/ModelNotFound 单独列入的理由（F1）：上游按「请求模型名」拒收
+        // 是**模型级**事实，不是渠道级故障。把它计入断路器会让单个模型下架
+        // 熔断整条渠道（该渠道其它模型全部候选为空 → 喂大 Hub 兜底触发面，
+        // 反过来掩盖真实 404）。健康统计仍记录，便于管理面定位。
+        if matches!(
+            failure_type,
+            circuit_breaker::FailureType::ClientError | circuit_breaker::FailureType::ModelNotFound
+        ) {
             self.circuit_breaker
                 .record_failure(channel_id, failure_type.clone());
             self.health_tracker
@@ -3797,5 +3835,139 @@ mod tests {
         assert!(ch2.auto_pick_supports("deepseek-v4.1-flash"));
         // 不存在的模型仍为 false
         assert!(!ch.supports_model("deepseek-v4.1-flash-max"));
+    }
+
+    // ── 别名 target 选路（P0）：候选管线按 target 名判定 ─────────────────
+
+    /// ★账号池渠道（`models=[]` + discovered `sn-*`）必须能被**映射 target**
+    /// 选中；只声明 origin 的渠道不得出现在 target 的候选里。
+    ///
+    /// 这是线上事故的直接回归：选路用 origin 时账号池永远进不了候选，
+    /// 请求被塞给只认 origin 的渠道 → 上游 404 / 空 Hub 401。
+    #[test]
+    fn account_pool_channel_selected_by_mapped_target() {
+        with_secret_dir("target-select", || {
+            let s = store();
+            // 账号池型渠道：渠道级 models 为空，发现快照里是上游真名（sn-*）
+            let mut pool_ch = sample("acc-pool", 10, vec![]);
+            pool_ch.channel_type = ChannelType::Account;
+            pool_ch.discovered_models = vec!["sn-glm-5-3-flash".to_string()];
+            s.add(pool_ch).unwrap();
+            // 原名渠道：白名单只写了 origin
+            s.add(sample("origin-only", 20, vec!["glm-5.3-flash"]))
+                .unwrap();
+
+            // resolve 内部把 origin 解析成 target 后，用 target 调用本管线
+            let target_ids: Vec<String> = s
+                .select_for_model_filtered_arc("sn-glm-5-3-flash", None)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            assert_eq!(
+                target_ids,
+                vec!["acc-pool".to_string()],
+                "target 只能命中声明 target 的渠道；原名渠道不得入选"
+            );
+
+            // 反向对照：按 origin 选路时原点渠道命中、账号池（快照不含 origin）不命中
+            let origin_ids: Vec<String> = s
+                .select_for_model_filtered_arc("glm-5.3-flash", None)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            assert_eq!(origin_ids, vec!["origin-only".to_string()]);
+        });
+    }
+
+    /// 候选为空时可解释：冷却 / 禁用 / 断路器打开逐条给出原因码。
+    #[test]
+    fn explain_filtered_reports_reasons() {
+        with_secret_dir("explain", || {
+            let s = store();
+            s.add(sample("cool", 5, vec!["m"])).unwrap();
+            s.mark_cooldown("cool", "近期失败".to_string(), 60);
+            let mut off = sample("off", 1, vec!["m"]);
+            off.status = "disabled".to_string();
+            s.add(off).unwrap();
+            s.add(sample("tripped", 1, vec!["m"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "tripped",
+                    Some("m"),
+                    circuit_breaker::FailureType::ServerError,
+                    "boom",
+                    None,
+                );
+            }
+            // 无关模型渠道不应出现
+            s.add(sample("other", 1, vec!["other-model"])).unwrap();
+
+            let reasons = s.explain_filtered("m");
+            let has =
+                |id: &str, reason: &str| reasons.iter().any(|(cid, r)| cid == id && *r == reason);
+            assert!(
+                has("cool", "cooldown"),
+                "冷却渠道必须给出 cooldown 原因：{reasons:?}"
+            );
+            assert!(
+                has("off", "channel_disabled"),
+                "禁用渠道必须给出 channel_disabled：{reasons:?}"
+            );
+            assert!(
+                has("tripped", "circuit_open"),
+                "断路器打开必须给出 circuit_open：{reasons:?}"
+            );
+            assert!(
+                !reasons.iter().any(|(cid, _)| cid == "other"),
+                "不匹配模型的渠道不该出现在解释里：{reasons:?}"
+            );
+        });
+    }
+
+    /// ★模型级 404 **不**计断路器：单个模型下架不得熔断整条渠道（F1）。
+    /// 正对照：同样的失败换成 5xx 必须打开断路器。
+    #[test]
+    fn model_not_found_does_not_trip_circuit_breaker() {
+        with_secret_dir("404-breaker", || {
+            let s = store();
+            s.add(sample("ch-404", 1, vec!["m1", "m2"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "ch-404",
+                    Some("m1"),
+                    circuit_breaker::FailureType::ModelNotFound,
+                    "upstream 404 model gone",
+                    None,
+                );
+            }
+            assert_eq!(
+                s.circuit_breaker().get_state("ch-404"),
+                "closed",
+                "模型级 404 不得打开断路器"
+            );
+            assert!(
+                s.select_for_model_filtered_arc("m2", None)
+                    .iter()
+                    .any(|c| c.id == "ch-404"),
+                "同渠道其它模型必须仍在候选里（不连坐）"
+            );
+
+            // 正对照：5xx 连续失败应当打开断路器（判据没有被整体削弱）
+            s.add(sample("ch-5xx", 1, vec!["m3"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "ch-5xx",
+                    Some("m3"),
+                    circuit_breaker::FailureType::ServerError,
+                    "boom",
+                    None,
+                );
+            }
+            assert_eq!(
+                s.circuit_breaker().get_state("ch-5xx"),
+                "open",
+                "5xx 仍必须按阈值打开断路器"
+            );
+        });
     }
 }

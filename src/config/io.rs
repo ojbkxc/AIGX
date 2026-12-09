@@ -116,6 +116,16 @@ pub(super) fn apply_env_overrides_from(
     if let Some(v) = var("AIGX_CF_BINDING_URL") {
         config.cf_binding_url = v;
     }
+    if let Some(v) = var("AIGX_CF_BINDING_KEY") {
+        config.cf_binding_key = v;
+    }
+    // 匿名兜底调用：只认明确的真值（与验证码开关同款宽容解析），默认关。
+    if let Some(v) = var("AIGX_CF_BINDING_ALLOW_ANONYMOUS") {
+        config.cf_binding_allow_anonymous = matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "on" | "yes"
+        );
+    }
     if let Some(v) = var("AIGX_SERVER_ADDRESS") {
         config.server_address = v;
     }

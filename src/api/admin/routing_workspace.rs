@@ -396,14 +396,25 @@ pub async fn handle_get_routing_workspace(
     })))
 }
 
+/// 工作台 queue 的渠道选择键（P2：与 `/api/routing/queue` 和数据面同口径）。
+///
+/// 全局别名按上游真名选渠道（`alias → target`）——渠道可能只声明 target，
+/// 用原始请求名选会得到空队列。抽成独立函数：单测在此钉住映射，且
+/// `queue_snapshot` 只能从这里取选路键（防止以后有人又传回原始 model）。
+fn queue_scope_model(mapper: &crate::model::ModelMapper, model: &str) -> String {
+    mapper.resolve(model)
+}
+
 /// 工作台候选队列：复用 `/api/routing/queue` 的同一判定序列与投影 helper
 /// （`resolve_profile` → `select_for_model_by_strategy` → `plan_route` →
 /// `queue_projection`），保证工作台看到的队首与真实首挑同口径。
 fn queue_snapshot(state: &AppState, model: &str) -> Value {
     let policy = state.routing_policy.snapshot();
     let profile = resolve_profile(&policy, model, &state.model_mapper, None);
+    // P2：渠道选择键 = 别名解析后的上游真名（display 的 "model" 仍是请求名）。
+    let scope_model = queue_scope_model(&state.model_mapper, model);
     let ordered = state.channel_store.select_for_model_by_strategy(
-        model,
+        &scope_model,
         profile.strategy,
         &state.pricing_store,
     );
@@ -414,6 +425,8 @@ fn queue_snapshot(state: &AppState, model: &str) -> Value {
         "strategy": profile.strategy,
         "sticky": profile.sticky,
         "model": model,
+        // 实际选路键（观测用；与 /api/routing/queue 的判定同口径）
+        "scopeModel": scope_model,
         "pickedId": plan.first().map(|channel| channel.id.clone()),
         "ordered": ordered_json,
         "blocked": blocked_json,
@@ -2200,5 +2213,32 @@ mod tests {
         assert!(value["scope"].is_object());
         // provenance 由工作台顶层提供（见 handle_get_routing_workspace）
         assert!(value.get("provenance").is_none());
+    }
+
+    /// ★P2 回归：工作台 queue 的渠道选择键走全局别名解析（alias → target），
+    /// 与 `/api/routing/queue`、数据面 `resolve_bridges` 同口径——渠道只声明
+    /// target 时，用原始请求名选会得到空队列。
+    #[test]
+    fn queue_scope_model_resolves_global_alias_for_channel_selection() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aigx-ws-queue-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mapper = crate::model::ModelMapper::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir),
+        ));
+        mapper
+            .set_custom("alias-a".into(), "upstream-target".into())
+            .unwrap();
+        assert_eq!(
+            queue_scope_model(&mapper, "alias-a"),
+            "upstream-target",
+            "别名必须按上游真名选渠道（工作台队列与数据面同口径）"
+        );
+        // 非别名原样透传
+        assert_eq!(queue_scope_model(&mapper, "gpt-4o"), "gpt-4o");
+        // 空模型名保持空（工作台无模型上下文时不选渠道）
+        assert_eq!(queue_scope_model(&mapper, ""), "");
     }
 }

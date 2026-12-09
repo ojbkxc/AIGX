@@ -473,8 +473,11 @@ impl CircuitBreaker {
     pub fn record_failure(&self, channel_id: &str, failure_type: FailureType) {
         let mut entry = self.states.entry(channel_id.to_string()).or_default();
 
-        // 客户端请求错误（400/413/422…）：只更新最近失败类型（排障可见），
-        // **不动失败计数、不开断路器、不设冷却、不清试探租约** —— 渠道本身是健康的。
+        // 客户端请求错误（400/413/422…）与**模型级 404**：只更新最近失败类型
+        //（排障可见），**不动失败计数、不开断路器、不设冷却、不清试探租约**。
+        // 404 是「这个模型在这一家不存在/已下架」的模型级事实，不是渠道级故障；
+        // 计入断路器会让单个模型下架熔断整条渠道（连坐其它模型）。
+        //
         // 必须提前 return：否则 Open 期间的 400 会重置 last_failure_time 延长冷却起点、
         // HalfOpen 期间的 400 会清掉在飞试探租约（与 channel/mod.rs 的契约一致）。
         //
@@ -484,7 +487,10 @@ impl CircuitBreaker {
         // 探测窗口整体后推一整轮 cooldown（Open 期同理延长冷却起点）。「最近
         // 失败类型」与「最近失败时刻」在这里没有消费者：健康/排障信息由
         // `health_manager` 的 `last_client_error` / `last_client_error_time` 承载。
-        if matches!(failure_type, FailureType::ClientError) {
+        if matches!(
+            failure_type,
+            FailureType::ClientError | FailureType::ModelNotFound
+        ) {
             entry.failure_type = Some(failure_type);
             return;
         }

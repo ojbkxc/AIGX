@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use crate::api::openai::{
-    model_declared_by_channel, resolve_bridges_with_affinity, resolve_upstream_model, AppState,
+    keep_global_candidate, model_declared_by_channel, resolve_bridges_with_affinity,
+    resolve_upstream_model, AppState,
 };
 use crate::bridge::{BridgeContext, ChatFormat, ChatMessage, ChatResponse, Role};
 use crate::channel::ChannelStore;
@@ -173,6 +174,9 @@ fn resolve_candidates(
     config: &AgentConfig,
     model: &str,
 ) -> Result<Vec<Candidate>, AgentLlmError> {
+    // 选路键 = 全局映射后的上游真名（与数据面 resolve 同口径）；`model`
+    // （origin）继续用于请求上游名解析与日志 origin_model。
+    let routing_model = state.model_mapper.resolve(model);
     if !config.channel.trim().is_empty() {
         // 锁定单渠道：直接从 ChannelStore 构造（与 resolve_bridges 同源逻辑，
         // 含 model_rules 校验与 Account/Cloudflare 桥支持）
@@ -180,7 +184,7 @@ fn resolve_candidates(
             return Err(AgentLlmError::NoBridge);
         };
         let key = crate::api::openai::first_usable_key(&ch);
-        let bridge = make_bridge_for_channel(&ch, &key, &state.http_client, state, model);
+        let bridge = make_bridge_for_channel(&ch, &key, &state.http_client, state, &routing_model);
         let bridge = match bridge {
             Some(b) => b,
             None => return Err(AgentLlmError::NoBridge),
@@ -191,7 +195,11 @@ fn resolve_candidates(
             channel: Some(ch),
         }]);
     }
-    // 运维 Agent 的 LLM 调用无用户 Key（管理面自用），provider 白名单不适用
+    // 运维 Agent 的 LLM 调用无用户 Key（管理面自用），provider 白名单不适用。
+    // **传 origin 而不是预先解析后的 routing_model**：候选/规则门/Hub 门禁的
+    // 解析在 `resolve_bridges_with_affinity` 内部按同一口径完成；若这里先解析，
+    // Hub 门禁的「仅别名暴露」判定看到的是真名（`is_active(target)=false`），
+    // 别名暴露的模型就永远拿不到 Hub 兜底（与下方 Keep 注释的语义相反）。
     let candidates = resolve_bridges_with_affinity(state, model, None, None, None);
     // 全局调度在「真实渠道全不可用」时会把 Hub 专用桥（channel_id = None）作为
     // 兜底候选塞进来。若该模型确由某启用渠道声明，说明它本该由真实渠道服务、
@@ -200,7 +208,8 @@ fn resolve_candidates(
     // 故此时剔除兜底候选，并在落空时给出可读、可操作的 NoChannelAvailable。
     // 模型仅经全局映射暴露（可能确由 Hub 服务）时 `declared=false`，兜底候选
     // 照常保留，语义与改造前一致。
-    let declared = model_declared_by_channel(state, model);
+    let declared = model_declared_by_channel(state, &routing_model)
+        || (routing_model != model && model_declared_by_channel(state, model));
     let candidates: Vec<_> = candidates
         .into_iter()
         .filter(|(_, cid, _)| keep_global_candidate(cid.is_some(), declared))
@@ -224,19 +233,11 @@ fn resolve_candidates(
         .collect())
 }
 
-/// 全局调度下的候选保留规则（纯函数，便于单测）。
-///
-/// 模型由渠道声明时，只保留真实渠道候选（`has_channel=true`），剔除 Hub 兜底
-/// 候选（无渠道）；模型未由任何渠道声明时（仅全局映射，可能确由 Hub 服务），
-/// 兜底候选照常保留。
-fn keep_global_candidate(has_channel: bool, declared_by_channel: bool) -> bool {
-    !declared_by_channel || has_channel
-}
-
 /// 按渠道类型构造 bridge（与 `resolve_bridges` 中的分支一致）。
 ///
 /// 锁渠道路径同样过 `model_rules` 启停校验、支持 Account（账号池选号）与
-/// Cloudflare（Hub 专用桥）——与全局调度口径一致。
+/// Cloudflare（Hub 专用桥）——与全局调度口径一致。`model` 是**选路模型**
+/// （全局映射后的上游真名），由调用方解析后传入。
 fn make_bridge_for_channel(
     ch: &crate::channel::Channel,
     key: &str,
@@ -678,6 +679,7 @@ async fn try_candidates(
                     &req,
                     Some(&resp),
                     start.elapsed().as_millis() as u64,
+                    200,
                     None,
                 );
                 return Ok((resp, upstream, cand.channel_id.clone()));
@@ -704,6 +706,7 @@ async fn try_candidates(
                     &req,
                     None,
                     start.elapsed().as_millis() as u64,
+                    e.http_status(),
                     Some(&msg),
                 );
                 if !crate::api::openai::is_retryable_bridge_error(&e) {
@@ -749,6 +752,9 @@ fn record_agent_request_log(
     req: &ChatFormat,
     resp: Option<&crate::bridge::ChatResponse>,
     latency_ms: u64,
+    // 真实 HTTP 语义状态码（失败时取 `BridgeError::http_status()`，
+    // 不再硬编码 502 —— 旧实现把 404/503 都记成 502，日志失真）。
+    status_code: u16,
     error: Option<&str>,
 ) {
     let input_text: String = req
@@ -782,7 +788,7 @@ fn record_agent_request_log(
         cost: 0,
         channel_cost: 0,
         latency_ms,
-        status_code: if error.is_some() { 502 } else { 200 },
+        status_code,
         error_msg: error.map(|e| e.chars().take(200).collect()),
         ip: None,
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),

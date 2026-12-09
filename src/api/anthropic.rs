@@ -550,15 +550,32 @@ pub async fn handle_messages(
             return e.into_response();
         }
     }
+    let provider_filter = api_key.provider_filter();
     let candidates = super::openai::resolve_bridges_with_affinity_needs(
         &state,
         &model,
         session_id.as_deref(),
-        api_key.provider_filter().as_deref(),
+        provider_filter.as_deref(),
         route_capture.as_mut(),
         body_needs,
     );
     if candidates.is_empty() {
+        // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
+        // 带可解释过滤摘要（explain_failure_filters 不依赖 route_replay）。
+        let routing_model = super::openai::routing_model_for(&state.model_mapper, &model);
+        let log = super::openai::no_bridge_log(
+            &state,
+            &api_key,
+            &model,
+            &routing_model,
+            provider_filter.as_deref(),
+            &request_id,
+            client_ip.as_deref(),
+            &client,
+            request_start,
+            special_route.clone(),
+        );
+        state.log_store.record_request(log);
         return anthropic_error(
             "service_unavailable",
             "No bridge available for the requested model",
@@ -824,11 +841,9 @@ pub async fn handle_messages(
         let mut last_error: Option<crate::bridge::BridgeError> = None;
         // 连接稳定性：failover 总预算（候选上限 + 总时长），与 openai 面同口径
         let mut failover_budget = crate::api::failover::FailoverBudget::new();
-        // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 流式路径对齐）
-        let candidate_channel_ids: Vec<String> = candidates
-            .iter()
-            .filter_map(|(_, cid, _)| cid.clone())
-            .collect();
+        // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 流式路径
+        // 对齐；C5：Hub 兜底候选用 `hub:cloudflare` 占位，不再被静默丢）。
+        let candidate_channel_ids = super::openai::candidate_channel_ids(&candidates);
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
         // 失败终态归因：可重试失败分支不写 used_channel_id，需单独记「最后一次
         // 实际尝试」的渠道与 bridge 自报 provider；失败尝试明细在 route_replay
@@ -856,25 +871,34 @@ pub async fn handle_messages(
             handled: false,
         };
         let mut attempt_counter: u32 = 0;
-        let affinity_hit_id = session_id
-            .as_deref()
-            .and_then(|sid| state.channel_store.affinity_cache().lookup(sid, &model));
+        // 亲和键统一用全局映射后的 routing_model（与写入同键）。
+        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_hit_id = session_id.as_deref().and_then(|sid| {
+            state
+                .channel_store
+                .affinity_cache()
+                .lookup(sid, &affinity_model)
+        });
         // 破甲异源递进：与 chat 端点共用同一计划构建（主模型候选在前，
         // fallback_models 候选在后；未定价的异源模型不进候选）。
         let attempt_plan = super::openai::build_attempt_plan(
             &state,
             &model,
             candidates,
-            api_key.provider_filter().as_deref(),
+            provider_filter.as_deref(),
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
         for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
-                last_error = Some(crate::bridge::BridgeError::Config(
-                    failover_budget.exhausted_reason(),
-                ));
+                // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
+                // 覆盖 5xx/超时（错误语义失真，审计 E3）。
+                let reason = failover_budget.exhausted_reason();
+                tracing::warn!("failover budget exhausted: {reason}");
+                if last_error.is_none() {
+                    last_error = Some(crate::bridge::BridgeError::Config(reason));
+                }
                 break;
             }
             if let Some(c) = &cid {
@@ -964,10 +988,18 @@ pub async fn handle_messages(
             let attempt_start = std::time::Instant::now();
             // T2：SSE 首事件守卫——建流成功后等第一个事件（30s 上限），
             // 上游挂起/建流后立刻断流 → 按失败处理（熔断记账 + failover）
-            let attempt = match bridge
-                .chat_stream_with_model(&attempt_req, &upstream, &ctx)
-                .await
-            {
+            // E1：备用入口接线——主入口 DNS/连接失败时按序改试
+            // `backup_base_urls`（其余错误原样交给既有 failover）。
+            let (attempt, bridge) = crate::api::openai::chat_stream_with_backup_entries(
+                &state,
+                ch_ref.as_ref(),
+                bridge,
+                &attempt_req,
+                &upstream,
+                &ctx,
+            )
+            .await;
+            let attempt = match attempt {
                 Ok(s) => crate::bridge::first_event_or_timeout(s).await,
                 Err(e) => Err(e),
             };
@@ -1093,7 +1125,7 @@ pub async fn handle_messages(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
-                            Some(&upstream),
+                            Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
                             crate::channel::routing_policy::StickyMode::sticky_enabled_from(
@@ -1177,7 +1209,7 @@ pub async fn handle_messages(
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
-                        last_error = Some(e);
+                        super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
                         break;
                     }
@@ -1201,7 +1233,7 @@ pub async fn handle_messages(
                     tracing::warn!("messages stream failover: channel {cid:?} failed: {e}, trying next channel");
                     // #47：计费接管点/记账点（见各分支语义）
                     attempt_guard.handoff();
-                    last_error = Some(e);
+                    super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                 }
             }
         }
@@ -1281,6 +1313,18 @@ pub async fn handle_messages(
                 // route_replay 关闭时：用失败路径的兜底采集补齐 attempt_details。
                 if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
                     log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                // D2：route_replay 关闭时也把「为什么没候选/被跳过」的原因码并入
+                // 失败日志（explain_failure_filters 不依赖开关，O(渠道数)）。
+                if route_capture.is_none() {
+                    let (explained, explained_truncated) = super::openai::explain_failure_filters(
+                        &state,
+                        &model,
+                        &affinity_model,
+                        provider_filter.as_deref(),
+                    );
+                    log.filtered_channels.extend(explained);
+                    log.route_truncated += explained_truncated;
                 }
                 log.attempts = attempt_counter.max(1);
                 log.first_response_ms = ctx.first_response_ms.lock().ok().and_then(|g| *g);
@@ -1880,11 +1924,9 @@ pub async fn handle_messages(
         let mut output_block: Option<String> = None;
         // 连接稳定性：failover 总预算（候选上限 + 总时长），与流式/openai 面同口径
         let mut failover_budget = crate::api::failover::FailoverBudget::new();
-        // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 非流式路径对齐）
-        let candidate_channel_ids: Vec<String> = candidates
-            .iter()
-            .filter_map(|(_, cid, _)| cid.clone())
-            .collect();
+        // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 非流式
+        // 路径对齐；C5：Hub 兜底候选用 `hub:cloudflare` 占位）。
+        let candidate_channel_ids = super::openai::candidate_channel_ids(&candidates);
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
         // 失败终态归因：可重试失败分支不写 used_channel_id，需单独记「最后一次
         // 实际尝试」的渠道与 bridge 自报 provider；失败尝试明细在 route_replay
@@ -1912,24 +1954,33 @@ pub async fn handle_messages(
             handled: false,
         };
         let mut attempt_counter: u32 = 0;
-        let affinity_hit_id = session_id
-            .as_deref()
-            .and_then(|sid| state.channel_store.affinity_cache().lookup(sid, &model));
+        // 亲和键统一用全局映射后的 routing_model（与写入同键）。
+        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_hit_id = session_id.as_deref().and_then(|sid| {
+            state
+                .channel_store
+                .affinity_cache()
+                .lookup(sid, &affinity_model)
+        });
         // 破甲异源递进：与流式/chat 端点共用同一计划构建。
         let attempt_plan = super::openai::build_attempt_plan(
             &state,
             &model,
             candidates,
-            api_key.provider_filter().as_deref(),
+            provider_filter.as_deref(),
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
         for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
-                last_error = Some(crate::bridge::BridgeError::Config(
-                    failover_budget.exhausted_reason(),
-                ));
+                // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
+                // 覆盖 5xx/超时（错误语义失真，审计 E3）。
+                let reason = failover_budget.exhausted_reason();
+                tracing::warn!("failover budget exhausted: {reason}");
+                if last_error.is_none() {
+                    last_error = Some(crate::bridge::BridgeError::Config(reason));
+                }
                 break;
             }
             if let Some(c) = &cid {
@@ -2013,7 +2064,18 @@ pub async fn handle_messages(
             let attempt_started_at = chrono::Utc::now().timestamp();
             let sticky_hit = affinity_hit_id.as_deref() == cid.as_deref();
             let attempt_start = std::time::Instant::now();
-            match bridge.chat_with_model(&attempt_req, &upstream, &ctx).await {
+            // E1：备用入口接线——主入口 DNS/连接失败时按序改试
+            // `backup_base_urls`（其余错误原样交给既有 failover）。
+            let (chat_result, bridge) = crate::api::openai::chat_with_backup_entries(
+                &state,
+                ch_ref.as_ref(),
+                bridge,
+                &attempt_req,
+                &upstream,
+                &ctx,
+            )
+            .await;
+            match chat_result {
                 Ok(resp) => {
                     // #47：计费接管点/记账点（见各分支语义）
                     attempt_guard.handoff();
@@ -2138,7 +2200,7 @@ pub async fn handle_messages(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
-                            Some(&upstream),
+                            Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
                             crate::channel::routing_policy::StickyMode::sticky_enabled_from(
@@ -2222,7 +2284,7 @@ pub async fn handle_messages(
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
-                        last_error = Some(e);
+                        super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
                         break;
                     }
@@ -2248,7 +2310,7 @@ pub async fn handle_messages(
                     );
                     // #47：计费接管点/记账点（见各分支语义）
                     attempt_guard.handoff();
-                    last_error = Some(e);
+                    super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                 }
             }
         }
@@ -2333,6 +2395,18 @@ pub async fn handle_messages(
                 }
                 if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
                     log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                // D2：route_replay 关闭时也把「为什么没候选/被跳过」的原因码并入
+                // 失败日志（explain_failure_filters 不依赖开关，O(渠道数)）。
+                if route_capture.is_none() {
+                    let (explained, explained_truncated) = super::openai::explain_failure_filters(
+                        &state,
+                        &model,
+                        &affinity_model,
+                        provider_filter.as_deref(),
+                    );
+                    log.filtered_channels.extend(explained);
+                    log.route_truncated += explained_truncated;
                 }
                 log.attempts = attempt_counter.max(1);
                 // 失败路径也记对话快照：管理员能看到「用户问了什么导致失败」，

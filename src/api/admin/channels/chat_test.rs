@@ -592,6 +592,9 @@ where
 async fn chat_test_failover<A>(
     candidates: Vec<(Channel, Option<String>)>,
     model: &str,
+    // P2：上游真名解析与数据面同一把刀（`resolve_upstream_model`：渠道级映射
+    // > 全局映射 > 原名）；由调用方注入以便单测不依赖全局 ModelMapper。
+    upstream_of: impl Fn(&Channel, &str) -> String,
     trace: ChatTestTrace,
     provider_of: impl Fn(&str) -> Option<String>,
     mut attempt: A,
@@ -605,9 +608,7 @@ where
         let index = (idx + 1) as u32;
         // 渠道级模型映射：每轮按该轮渠道重算（不跨模型——候选都声明了同一个模型，
         // 只有上游真名可能不同）
-        let upstream = ch
-            .resolve_channel_mapping(model)
-            .unwrap_or_else(|| model.to_string());
+        let upstream = upstream_of(&ch, model);
         let ctx = ChatTestAttemptContext {
             index,
             model: model.to_string(),
@@ -1255,8 +1256,11 @@ pub async fn handle_channel_chat_test(
         // 候选链 = 全部渠道（含 disabled）：健康 → 冷却/断路器/限流 → 已禁用。
         // 调试入口不是生产流量，要的是「这个模型到底能不能用」，所以不继承
         // 生产选路的健康门槛（disabled 那批只排最后，仍然会试）。
+        // P2：分类键与数据面同口径（全局别名 → 上游真名），否则「渠道只声明
+        // target」的别名在调试入口永远无候选。
+        let routing_model = state.model_mapper.resolve(&requested_model);
         let (picks, excluded) =
-            crate::api::openai::resolve::chat_test_candidates(&state, &requested_model);
+            crate::api::openai::resolve::chat_test_candidates(&state, &routing_model);
         if picks.len() > 1 {
             let degraded = picks.iter().filter(|p| p.tier > 0).count();
             if degraded > 0 {
@@ -1448,6 +1452,7 @@ pub async fn handle_channel_chat_test(
     let failover = chat_test_failover(
         candidates,
         &model,
+        |ch, m| crate::api::openai::resolve_upstream_model(m, Some(ch), &state.model_mapper),
         trace,
         |cid: &str| crate::api::openai::resolve::provider_of_channel_id(&provider_state, cid),
         {
@@ -2678,6 +2683,10 @@ mod tests {
         let failover = chat_test_failover(
             candidates,
             "deepseek-chat",
+            |ch: &Channel, m: &str| {
+                ch.resolve_channel_mapping(m)
+                    .unwrap_or_else(|| m.to_string())
+            },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -2729,6 +2738,10 @@ mod tests {
         let failover = chat_test_failover(
             candidates,
             "deepseek-chat",
+            |ch: &Channel, m: &str| {
+                ch.resolve_channel_mapping(m)
+                    .unwrap_or_else(|| m.to_string())
+            },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
             |_ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -2758,6 +2771,10 @@ mod tests {
         let failover = chat_test_failover(
             candidates,
             "deepseek-chat",
+            |ch: &Channel, m: &str| {
+                ch.resolve_channel_mapping(m)
+                    .unwrap_or_else(|| m.to_string())
+            },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
             |ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -2802,6 +2819,10 @@ mod tests {
         let failover = chat_test_failover(
             candidates,
             "deepseek-chat",
+            |ch: &Channel, m: &str| {
+                ch.resolve_channel_mapping(m)
+                    .unwrap_or_else(|| m.to_string())
+            },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {

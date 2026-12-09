@@ -319,8 +319,10 @@ pub async fn handle_routing_queue(
     );
     // 通过筛选的有序候选（与数据面 resolve_bridges 同一口径：按当前路由
     // 策略过滤排序——预演的队首才有「首挑预测」价值）
+    // P2：选路键与数据面一致——全局别名按上游真名选渠道（回显仍用请求名）。
+    let routing_name = state.model_mapper.resolve(scope_name);
     let ordered = state.channel_store.select_for_model_by_strategy(
-        scope_name,
+        &routing_name,
         profile.strategy,
         &state.pricing_store,
     );
@@ -887,7 +889,9 @@ pub async fn handle_routing_preview(
             Some(&capability_gate)
         };
         state.channel_store.select_for_model_by_strategy_filtered(
-            model,
+            // P2：与数据面同键——全局别名按上游真名筛渠道（模型档案沿用
+            // origin 的「请求名优先、映射名兜底」双匹配，见 resolve_profile）。
+            &state.model_mapper.resolve(model),
             profile.strategy,
             &state.pricing_store,
             coarse,

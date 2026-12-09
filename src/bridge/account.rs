@@ -161,6 +161,32 @@ impl AccountBridge {
         self
     }
 
+    /// 统一模型规则门（**alias-aware**，P0 次阻断修复）。
+    ///
+    /// 旧口径是 AND：`!is_disabled(provider, upstream)` **且** alias 未禁用。
+    /// 生产别名映射的 target 在模型管理里是 `default_enabled=false`
+    ///（`is_disabled(provider, target) == true`），仅因别名绑定才被重新暴露；
+    /// AND 会把整条账号池排除，即使选路已按 target 命中账号渠道。
+    ///
+    /// 新口径：
+    /// - target 未禁用 → 放行（旧行为不变）；
+    /// - target 禁用但请求带**已启用的别名**（alias 与 target 不同且未被同
+    ///   provider 禁用）→ 放行（别名绑定即管理员的显式暴露）；
+    /// - 其余（target 禁用且无可用别名）→ 跳过该账号。
+    fn rules_allow_model(
+        rules: &crate::model::manage::ModelRules,
+        provider: &str,
+        upstream_model: &str,
+        alias: Option<&str>,
+    ) -> bool {
+        if !rules.is_disabled(provider, upstream_model) {
+            return true;
+        }
+        alias.is_some_and(|a| {
+            !a.eq_ignore_ascii_case(upstream_model) && !rules.is_disabled(provider, a)
+        })
+    }
+
     /// 选一个可用账号；`model` 是上游真名，`alias` 是用户可见名。
     ///
     /// 规则过滤在这一层做：`(账号 provider, 上游真名)` 与 `(provider, 别名)`
@@ -228,10 +254,7 @@ impl AccountBridge {
                 |provider| {
                     key_allowed(provider)
                         && !plugin_off(provider)
-                        && !rules.is_disabled(provider, model)
-                        && alias
-                            .map(|a| !rules.is_disabled(provider, a))
-                            .unwrap_or(true)
+                        && Self::rules_allow_model(rules, provider, model, alias)
                 },
                 crate::account_session::store::AcquireFilters {
                     gate: Some(&session_gate),
@@ -558,11 +581,52 @@ impl AccountBridge {
         model: &str,
         reasons: &crate::account_session::store::SkipReasons,
     ) -> BridgeError {
-        BridgeError::AllAccountsFailed(format!(
+        let mut msg = format!(
             "channel {} exhausted all accounts for model {model}（{}）",
             self.channel_id,
             reasons.summary()
-        ))
+        );
+        // E2：聚合计数之外补逐账号运行态（有界），否则「为什么是这个池」
+        // 在账号型渠道故障时完全不可见。
+        let pool = self.account_pool_detail(model);
+        if !pool.is_empty() {
+            msg.push_str(" [accounts: ");
+            msg.push_str(&pool);
+            msg.push(']');
+        }
+        BridgeError::AllAccountsFailed(msg)
+    }
+
+    /// 账号池失败归因摘要（E2）：逐账号运行态 + 冷却剩余 + 截断的
+    /// `last_error`，**有界**（最多 5 个账号、每条错误 80 字符，超出转计数）。
+    fn account_pool_detail(&self, model: &str) -> String {
+        const MAX_ACCOUNTS: usize = 5;
+        const MAX_ERR_CHARS: usize = 80;
+        let now = chrono::Utc::now().timestamp();
+        let sessions = self.sessions.for_channel(&self.channel_id);
+        if sessions.is_empty() {
+            return String::new();
+        }
+        let total = sessions.len();
+        let mut parts: Vec<String> = Vec::new();
+        for s in sessions.iter().take(MAX_ACCOUNTS) {
+            let mut part = format!("{}[{}]", s.name, s.runtime_status(now));
+            if let Some(until) = s.cooling_until(model) {
+                let remain = until.saturating_sub(now);
+                if remain > 0 {
+                    part.push_str(&format!(" cooldown {remain}s"));
+                }
+            }
+            if let Some(err) = s.last_error.as_deref() {
+                let truncated: String = err.chars().take(MAX_ERR_CHARS).collect();
+                part.push_str(&format!(": {truncated}"));
+            }
+            parts.push(part);
+        }
+        if total > MAX_ACCOUNTS {
+            parts.push(format!("…(+{} accounts)", total - MAX_ACCOUNTS));
+        }
+        parts.join("; ")
     }
 
     /// 选不出账号时的最终错误：**全忙**报可重试的 [`BridgeError::AccountBusy`]
@@ -916,5 +980,137 @@ mod tests {
             *status = 400;
         }
         assert!(!should_skip(&sessions_err));
+    }
+
+    /// 独立数据目录（密钥编码走全局 data_dir，需持跨模块锁隔离）。
+    fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let _guard = crate::account_session::secret::test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-accbridge-{tag}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::account_session::secret::set_data_dir(&dir);
+        f()
+    }
+
+    /// ★别名绑定启用时，target 的 `default_enabled=false` 不得把账号池整条排除。
+    ///
+    /// 线上形态：`model_rules.is_disabled(xiaohuanxiong, sn-xxx) == true`
+    ///（target 默认关闭），但别名映射 `deepseek-v4.1-flash → sn-xxx` 是启用
+    /// 的。旧 AND 规则门把这条账号池跳过；alias-aware 后应放行。
+    #[test]
+    fn alias_binding_reopens_target_disabled_account_pool() {
+        with_secret_dir("alias-aware", || {
+            let rules_dir = tempfile::TempDir::new().unwrap();
+            let pool_dir = tempfile::TempDir::new().unwrap();
+            let rules =
+                std::sync::Arc::new(crate::model::manage::ModelRules::new(std::sync::Arc::new(
+                    crate::storage::FileStore::new(rules_dir.path().to_path_buf()),
+                )));
+            // target 在模型管理里被关（default_enabled=false 的落盘形态）
+            rules
+                .set_enabled("xiaohuanxiong", "sn-glm-5-3-flash", false)
+                .unwrap();
+
+            let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+                pool_dir.path().to_path_buf(),
+            )));
+            let mut session = crate::account_session::model::AccountSession::new("ch-acc", "rac-1");
+            session.provider = "xiaohuanxiong".to_string();
+            session.models = vec!["sn-glm-5-3-flash".to_string()];
+            session.credential.secret = "sk-rac-1".to_string();
+            pool.upsert(session).unwrap();
+
+            let bridge = AccountBridge::new("ch-acc", pool.clone()).with_rules(rules.clone());
+
+            // ① 别名绑定启用 → target default_disabled 仍可租到账号
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(
+                lease.is_some(),
+                "别名绑定启用时 target default-disabled 必须放行，实得跳过原因：{reasons:?}"
+            );
+            drop(lease);
+
+            // ② 别名本身也被该 provider 禁用 → 双禁用才跳过
+            rules
+                .set_enabled("xiaohuanxiong", "glm-5.3-flash", false)
+                .unwrap();
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(
+                lease.is_none(),
+                "target 与别名均禁用时必须跳过（旧口径的合法拦截）"
+            );
+            assert_eq!(reasons.provider_off, 1, "应计 provider 过滤档：{reasons:?}");
+
+            // ③ 无别名上下文（直接按 target 请求）→ target 禁用仍然跳过
+            let (lease, _) = bridge.pick_account("sn-glm-5-3-flash", None);
+            assert!(lease.is_none(), "无别名时不得绕过 target 禁用");
+
+            // ④ 管理员把 target 重新启用 → 即使别名禁用也放行（target 口径优先）
+            rules
+                .set_enabled("xiaohuanxiong", "sn-glm-5-3-flash", true)
+                .unwrap();
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(lease.is_some(), "target 启用后必须放行：{reasons:?}");
+        });
+    }
+
+    /// ★E2：账号池失败归因带**逐账号运行态**（有界），不再只有聚合计数。
+    ///
+    /// 断言四件事：禁用账号标注 disabled、带错误账号带截断的 last_error、
+    /// 超长错误按 80 字符截断、`all_failed` 文案真的合并了这段摘要。
+    #[test]
+    fn account_pool_failure_detail_lists_per_account_state() {
+        with_secret_dir("pool-detail", || {
+            let pool_dir = tempfile::TempDir::new().unwrap();
+            let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+                pool_dir.path().to_path_buf(),
+            )));
+            let mut disabled =
+                crate::account_session::model::AccountSession::new("ch-e2", "acc-disabled");
+            disabled.provider = "xiaohuanxiong".to_string();
+            disabled.credential.secret = "sk-a".to_string();
+            disabled.status = "disabled".to_string();
+            pool.upsert(disabled).unwrap();
+
+            let mut failed =
+                crate::account_session::model::AccountSession::new("ch-e2", "acc-failed");
+            failed.provider = "xiaohuanxiong".to_string();
+            failed.credential.secret = "sk-b".to_string();
+            // 200 字符错误：必须截断到 80
+            failed.last_error = Some("E".repeat(200));
+            pool.upsert(failed).unwrap();
+
+            let bridge = AccountBridge::new("ch-e2", pool.clone());
+            let detail = bridge.account_pool_detail("some-model");
+            assert!(detail.contains("acc-disabled[disabled]"), "{detail}");
+            assert!(detail.contains("acc-failed[enabled]"), "{detail}");
+            assert!(
+                detail.contains(&"E".repeat(80)),
+                "错误摘要必须保留前 80 字符：{detail}"
+            );
+            assert!(
+                !detail.contains(&"E".repeat(81)),
+                "错误摘要必须截断到 80 字符：{detail}"
+            );
+
+            // 无账号的渠道不编造摘要
+            let empty = AccountBridge::new("ch-empty", pool);
+            assert_eq!(empty.account_pool_detail("m"), "");
+
+            // 摘要合并进 all_failed 的终态错误
+            match bridge.all_failed("m", &SkipReasons::default()) {
+                BridgeError::AllAccountsFailed(msg) => {
+                    assert!(msg.contains("[accounts: "), "{msg}");
+                    assert!(msg.contains("acc-disabled"), "{msg}");
+                    assert!(msg.contains("acc-failed"), "{msg}");
+                }
+                other => panic!("应为 AllAccountsFailed，实际：{other:?}"),
+            }
+        });
     }
 }

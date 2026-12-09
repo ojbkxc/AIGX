@@ -139,6 +139,11 @@ impl AccountPool {
             .collect()
     }
 
+    /// 是否存在活跃账号（Hub 兜底可用性门禁用；不克隆账号表）。
+    pub fn has_active_accounts(&self) -> bool {
+        self.accounts.read().iter().any(|a| a.status == "active")
+    }
+
     /// 获取一个可用账号（空闲最久优先，最大化每次使用间隔，绕免费 API 会话级限速）
     #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     pub fn acquire(&self) -> Option<CfAccount> {
