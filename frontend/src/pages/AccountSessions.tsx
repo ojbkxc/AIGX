@@ -70,6 +70,8 @@ interface SessionFormState {
   priority: string;
   weight: string;
   max_concurrency: string;
+  /** 每分钟请求上限（RPM；0 = 不限，上限 10000） */
+  max_rpm: string;
   models: string;
   /** 额外请求头（每行 `Key: Value`，登录态型供应商补专用头） */
   extra_headers: string;
@@ -83,6 +85,8 @@ interface SessionFormState {
   usage_query_retries: string;
   /** 单次查询超时秒数（A2A usageQuery.timeoutSeconds，15~180） */
   usage_query_timeout_secs: string;
+  /** 余额查询调度模式（global = 跟随全局策略；fixed = 严格按自身间隔） */
+  usage_query_schedule_mode: 'global' | 'fixed';
   /** 余额不足处理档（A2A lowBalance.mode；'' = 缺省，按供应商推导） */
   low_balance_mode: '' | 'off' | 'skip' | 'disable';
   /** 余额不足阈值（skip / disable 档必填，> 0） */
@@ -124,6 +128,7 @@ const EMPTY_FORM: SessionFormState = {  channel_id: '',
   priority: '0',
   weight: '1',
   max_concurrency: '3',
+  max_rpm: '0',
   models: '',
   extra_headers: '',
   allow_route_skip: true,
@@ -131,6 +136,7 @@ const EMPTY_FORM: SessionFormState = {  channel_id: '',
   usage_query_interval_secs: '0',
   usage_query_retries: '3',
   usage_query_timeout_secs: '60',
+  usage_query_schedule_mode: 'global',
   low_balance_mode: '',
   low_balance_threshold: '',
   expires_at: '',
@@ -1371,6 +1377,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       priority: String(session.priority ?? 0),
       weight: String(session.weight ?? 1),
       max_concurrency: String(session.max_concurrency ?? 0),
+      max_rpm: String(session.max_rpm ?? 0),
       models: (session.models || []).join(', '),
       extra_headers: Object.entries(session.extra_headers || {})
         .map(([k, v]) => `${k}: ${v}`)
@@ -1381,6 +1388,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       usage_query_interval_secs: String(session.usage_query_interval_secs ?? 0),
       usage_query_retries: String(session.usage_query?.retries ?? 3),
       usage_query_timeout_secs: String(session.usage_query?.timeout_seconds ?? 60),
+      usage_query_schedule_mode: session.usage_query?.schedule_mode === 'fixed' ? 'fixed' : 'global',
       // low_balance 恒有值（后端按供应商缺省物化）；三态下拉里「缺省」= ''
       low_balance_mode: (session.low_balance?.mode === 'off'
         || session.low_balance?.mode === 'skip'
@@ -1581,6 +1589,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
         // u32 字段：前端先夹紧，避免负数触发后端 422
         weight: Math.max(1, Number(form.weight || 1)),
         max_concurrency: Math.max(0, Number(form.max_concurrency || 0)),
+        // 账号级 RPM（云端 beta #12）：0 = 不限，上限 10000；前端先夹紧
+        max_rpm: Math.min(10000, Math.max(0, Number(form.max_rpm || 0))),
         models: splitModels(form.models),
         extra_headers: parseHeaders(form.extra_headers),
         // A2A allowRouteSkip / userAgent：后端 AccountSession 字段（#50 P2）
@@ -1591,6 +1601,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
         usage_query: {
           retries: Math.min(10, Math.max(0, Number(form.usage_query_retries || 0))),
           timeout_seconds: Math.min(180, Math.max(15, Number(form.usage_query_timeout_secs || 60))),
+          // 余额查询调度模式（云端 beta）：global 跟随全局策略 / fixed 严格按自身间隔
+          schedule_mode: form.usage_query_schedule_mode,
         },
         expires_at: form.expires_at.trim() ? Number(form.expires_at) : null,
       };
@@ -5196,6 +5208,15 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                       onChange={(e) => setForm({ ...form, max_concurrency: e.target.value })}
                     />
                     <Input
+                      label={t('每分钟请求上限（RPM）')}
+                      type="number"
+                      min="0"
+                      max="10000"
+                      hint={t('(0 = 不限，上限 10000)')}
+                      value={form.max_rpm}
+                      onChange={(e) => setForm({ ...form, max_rpm: e.target.value })}
+                    />
+                    <Input
                       label={t('模型白名单（可选，逗号分隔）')}
                       placeholder="deepseek-chat, deepseek-reasoner"
                       value={form.models}
@@ -5212,6 +5233,19 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
                       <option value="21600">{t('每 6 小时')}</option>
                       <option value="43200">{t('每 12 小时')}</option>
                       <option value="86400">{t('每天')}</option>
+                    </Select>
+                    {/* 调度模式（云端 beta）：跟随全局「余额查询调度」策略或严格按自身间隔 */}
+                    <Select
+                      label={t('调度模式')}
+                      hint={t('跟随全局策略 = 按「设置 → 网关 → 余额查询调度」的活跃补查/空闲降频执行；严格按自身间隔 = 忽略全局策略')}
+                      value={form.usage_query_schedule_mode}
+                      onChange={(e) => setForm({
+                        ...form,
+                        usage_query_schedule_mode: e.target.value as SessionFormState['usage_query_schedule_mode'],
+                      })}
+                    >
+                      <option value="global">{t('跟随全局策略')}</option>
+                      <option value="fixed">{t('严格按自身间隔')}</option>
                     </Select>
                     {/* A2A usageQuery.retries / timeoutSeconds：每账号的查询执行参数 */}
                     <Input

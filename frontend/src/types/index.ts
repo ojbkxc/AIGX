@@ -1667,6 +1667,11 @@ export interface AccountSessionItem {
    */
   sort_order?: number;
   max_concurrency?: number;
+  /**
+   * 账号级每分钟请求上限（RPM，云端 beta #12 字段）：0/缺省 = 不限；
+   * 达到上限的账号会被调度跳过，请求转给其它账号。后端上限 10000。
+   */
+  max_rpm?: number;
   models?: string[];
   /**
    * 模型可见性状态（SPEC-1.0.46 §2.2；后端 snake_case 序列化 `models_status`）。
@@ -1706,6 +1711,12 @@ export interface AccountSessionItem {
   usage_query?: {
     retries: number;
     timeout_seconds: number;
+    /**
+     * 余额查询调度模式（云端 beta）：global = 跟随「余额查询调度」全局策略
+     * （默认）；fixed = 严格按账号自身 usage_query_interval_secs 执行。
+     * 后端接受 scheduleMode 别名，但前端统一发 snake_case。
+     */
+    schedule_mode?: 'global' | 'fixed';
   };
   /** 余额不足处理（A2A lowBalance，后端恒物化缺省）：off / skip / disable */
   low_balance?: {
@@ -1827,6 +1838,7 @@ export type AccountBatchOp =
   | 'disable'
   | 'set_proxy'
   | 'set_max_concurrency'
+  | 'set_max_rpm'
   | 'query_settings'
   | 'limiter'
   | 'refresh_token'
@@ -1840,6 +1852,8 @@ export interface AccountBatchRequest {
   proxy?: string;
   /** op=set_max_concurrency：0 = 不限 */
   max_concurrency?: number;
+  /** op=set_max_rpm：0 = 不限（上限 10000） */
+  max_rpm?: number;
   /** op=query_settings：自动查询开关 + 间隔秒（0 = 关闭） */
   usage_query_enabled?: boolean;
   usage_query_interval_secs?: number;

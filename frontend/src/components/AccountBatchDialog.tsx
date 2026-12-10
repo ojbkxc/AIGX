@@ -36,6 +36,7 @@ const BATCH_OPS: Array<{ value: AccountBatchOp; label: string }> = [
   { value: 'refresh_token', label: '刷新 Token' },
   { value: 'set_proxy', label: '修改代理' },
   { value: 'set_max_concurrency', label: '设置并发上限' },
+  { value: 'set_max_rpm', label: '设置 RPM 上限' },
   { value: 'query_settings', label: '查询设置' },
   { value: 'limiter', label: '限制器' },
   { value: 'delete', label: '删除' },
@@ -118,6 +119,7 @@ export default function AccountBatchDialog({
   const [op, setOp] = useState<AccountBatchOp>('enable');
   const [proxy, setProxy] = useState('');
   const [conc, setConc] = useState('0');
+  const [rpm, setRpm] = useState('0');
   const [usageEnabled, setUsageEnabled] = useState(false);
   const [usageMins, setUsageMins] = useState('30');
   const [limMode, setLimMode] = useState<LimiterMode>('append');
@@ -154,6 +156,13 @@ export default function AccountBatchDialog({
       const raw = Number(conc);
       if (!Number.isFinite(raw) || raw < 0) throw new Error(t('并发上限必须是 ≥ 0 的整数（0 = 不限）'));
       req.max_concurrency = Math.round(raw);
+    }
+    if (op === 'set_max_rpm') {
+      const raw = Number(rpm);
+      if (!Number.isInteger(raw) || raw < 0 || raw > 10000) {
+        throw new Error(t('RPM 上限必须是 0~10000 的整数（0 = 不限）'));
+      }
+      req.max_rpm = raw;
     }
     if (op === 'query_settings') {
       req.usage_query_enabled = usageEnabled;
@@ -192,6 +201,9 @@ export default function AccountBatchDialog({
           break;
         case 'set_max_concurrency':
           await api.patchAccountSession(id, { max_concurrency: req.max_concurrency });
+          break;
+        case 'set_max_rpm':
+          await api.patchAccountSession(id, { max_rpm: req.max_rpm });
           break;
         case 'query_settings':
           await api.patchAccountSession(id, { usage_query_interval_secs: req.usage_query_interval_secs ?? 0 });
@@ -324,6 +336,14 @@ export default function AccountBatchDialog({
               <label>{t('并发上限')}</label>
               <Input type="number" min={0} step={1} value={conc} onChange={(e) => setConc(e.target.value)} disabled={running} />
               <span className="form-hint">{t('0 = 不限；达到上限的账号会被跳过、请求转给其他账号')}</span>
+            </div>
+          )}
+
+          {op === 'set_max_rpm' && (
+            <div className="form-group">
+              <label>{t('每分钟请求上限（RPM）')}</label>
+              <Input type="number" min={0} max={10000} step={1} value={rpm} onChange={(e) => setRpm(e.target.value)} disabled={running} />
+              <span className="form-hint">{t('0 = 不限，上限 10000；达到每分钟上限的账号会被跳过、请求转给其他账号')}</span>
             </div>
           )}
 

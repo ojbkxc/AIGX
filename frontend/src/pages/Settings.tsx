@@ -40,6 +40,7 @@ import BrandingSettingsPanel from '../components/BrandingSettingsPanel';
 import DebugTrafficPanel from '../components/DebugTrafficPanel';
 import ClientCompatPanel from '../components/ClientCompatPanel';
 import QueuePanel from '../components/QueuePanel';
+import UsageSchedulePanel from '../components/UsageSchedulePanel';
 import ModelMetadataPanel from '../components/ModelMetadataPanel';
 import SystemInfoPanel from '../components/SystemInfoPanel';
 import DataManagement from '../components/DataManagement';
@@ -1039,6 +1040,10 @@ export default function Settings() {
           </div>
           <div id="settings-sec-queue" style={{ marginTop: 16 }}>
             <QueuePanel />
+          </div>
+          <div id="settings-sec-usage-schedule" style={{ marginTop: 16 }}>
+            {/* 余额查询调度（云端 beta）：活跃补查 / 空闲降频 / 禁用账号策略 / 同出口错峰 */}
+            <UsageSchedulePanel />
           </div>
           <div id="settings-sec-imagecompress" style={{ marginTop: 16 }}>
             {/* 转发前压缩对话内嵌大图（开关 + 长边/质量/阈值；真正的压缩在后端） */}
