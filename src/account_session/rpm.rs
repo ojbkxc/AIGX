@@ -166,7 +166,7 @@ mod tests {
     /// 0 = 不限：永远放行，且不留下任何记录（快照为空）。
     #[test]
     fn zero_limit_always_allows_without_recording() {
-        let limiter = AccountRateLimiter::with_window(Duration::from_millis(50));
+        let limiter = AccountRateLimiter::new();
         assert!(limiter.try_acquire("acc-1", 0).is_ok());
         assert!(limiter.try_acquire("acc-1", 0).is_ok());
         assert!(limiter.used_snapshot().is_empty());
@@ -174,10 +174,13 @@ mod tests {
         assert!(limiter.next_available_for("acc-1", 0).is_none());
     }
 
-    /// 滑窗边界：满额拒绝 → 窗口滑过后放行；快照计数随过期回落。
+    /// 滑窗边界（不涉及时钟）：满额拒绝 + 计数快照 + 释放时刻。
+    ///
+    /// 用默认 60 秒窗口：连续几次 `try_acquire` 之间即使 CI 负载抖动也不会
+    /// 跨窗，断言不受机器快慢影响（过期语义单独用短窗口 + sleep 的用例覆盖）。
     #[test]
-    fn sliding_window_blocks_at_limit_and_releases_after_expiry() {
-        let limiter = AccountRateLimiter::with_window(Duration::from_millis(80));
+    fn sliding_window_blocks_at_limit() {
+        let limiter = AccountRateLimiter::new();
         assert!(limiter.try_acquire("acc-1", 2).is_ok());
         assert!(limiter.try_acquire("acc-1", 2).is_ok());
         let err = limiter
@@ -187,8 +190,18 @@ mod tests {
         assert_eq!(limiter.used_snapshot().get("acc-1").copied(), Some(2));
         assert_eq!(limiter.used_of("acc-1"), 2);
         assert!(limiter.next_available_for("acc-1", 2).is_some());
+    }
 
-        std::thread::sleep(Duration::from_millis(95));
+    /// 窗口滑过后自动放行（唯一依赖真实时钟的用例：300ms 窗口 + 500ms 等待，
+    /// 余量 200ms，CI 慢机上仍稳定；「满额拒绝」由无 sleep 的用例覆盖，
+    /// 这里即使两次占位间发生 >窗口 的停顿也不影响 sleep 后的断言）。
+    #[test]
+    fn sliding_window_releases_after_expiry() {
+        let limiter = AccountRateLimiter::with_window(Duration::from_millis(300));
+        assert!(limiter.try_acquire("acc-1", 2).is_ok());
+        assert!(limiter.try_acquire("acc-1", 2).is_ok());
+
+        std::thread::sleep(Duration::from_millis(500));
         assert!(
             limiter.next_available_for("acc-1", 2).is_none(),
             "窗口滑过后应不再受限"
@@ -201,7 +214,7 @@ mod tests {
     /// 账号之间互不影响。
     #[test]
     fn accounts_are_isolated_from_each_other() {
-        let limiter = AccountRateLimiter::with_window(Duration::from_secs(10));
+        let limiter = AccountRateLimiter::new();
         assert!(limiter.try_acquire("acc-a", 1).is_ok());
         assert!(limiter.try_acquire("acc-a", 1).is_err());
         assert!(limiter.try_acquire("acc-b", 1).is_ok());
@@ -211,7 +224,7 @@ mod tests {
     /// 并发占位不超发：N 个线程同时抢 M 个配额，成功数恒 = M。
     #[test]
     fn concurrent_claims_never_exceed_limit() {
-        let limiter = AccountRateLimiter::with_window(Duration::from_secs(10));
+        let limiter = AccountRateLimiter::new();
         let max_rpm = 5u32;
         let threads = 32usize;
         let barrier = Arc::new(std::sync::Barrier::new(threads));
@@ -239,19 +252,28 @@ mod tests {
         );
     }
 
-    /// 快照计数：多账号 × 各自计数；过期账号从快照中消失。
+    /// 快照计数：多账号 × 各自计数（默认 60s 窗口，不涉及时钟）。
     #[test]
-    fn snapshot_counts_per_account_and_drops_expired() {
-        let limiter = AccountRateLimiter::with_window(Duration::from_millis(60));
+    fn snapshot_counts_per_account() {
+        let limiter = AccountRateLimiter::new();
         assert!(limiter.try_acquire("a", 10).is_ok());
         assert!(limiter.try_acquire("a", 10).is_ok());
         assert!(limiter.try_acquire("b", 10).is_ok());
         let snap = limiter.used_snapshot();
         assert_eq!(snap.get("a").copied(), Some(2));
         assert_eq!(snap.get("b").copied(), Some(1));
+    }
 
-        std::thread::sleep(Duration::from_millis(75));
+    /// 全部记录过期后快照为空、`used_of` 归零（300ms 窗口 + 500ms 等待）。
+    #[test]
+    fn snapshot_drops_expired_accounts() {
+        let limiter = AccountRateLimiter::with_window(Duration::from_millis(300));
+        assert!(limiter.try_acquire("a", 10).is_ok());
+        assert!(limiter.try_acquire("b", 10).is_ok());
+
+        std::thread::sleep(Duration::from_millis(500));
         assert!(limiter.used_snapshot().is_empty(), "全部过期后快照应为空");
         assert_eq!(limiter.used_of("a"), 0);
+        assert_eq!(limiter.used_of("b"), 0);
     }
 }
