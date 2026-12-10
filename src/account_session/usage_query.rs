@@ -744,7 +744,7 @@ mod tests {
         last_call: Option<i64>,
     ) -> AccountSession {
         let mut session = AccountSession::new("ch", id);
-        // 测试断言按 id 匹配派发结果：固定成可读 id（new 默认生成随机 uuid）。
+        // `new` 的第二个参数是展示名；测试断言按 id 定位，这里显式固定 id。
         session.id = id.to_string();
         session.provider = provider.to_string();
         session.usage_query_interval_secs = Some(interval);
