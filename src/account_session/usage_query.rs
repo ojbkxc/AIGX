@@ -978,7 +978,7 @@ mod tests {
         );
     }
 
-    /// 快速补查不突破最短 30 秒。
+    /// 快速补查（调用发生在最近一次查询之后）不突破最短 30 秒。
     #[test]
     fn fast_recheck_respects_minimum_interval() {
         let custom = UsageScheduleSettings {
@@ -986,12 +986,13 @@ mod tests {
             ..UsageScheduleSettings::default()
         };
         let now = 40_000_000i64;
-        // 账号间隔 10s、上次查于 100s 前、调用发生于 200s 前（仍在 10 分窗口内）
+        // 账号间隔 10s、上次查于 100s 前、调用发生于 80s 前（晚于上次查询、
+        // 仍在 10 分窗口内）→ 走快速补查：min(10,60).max(30)=30s。
         let (due, priority) = effective_due_at(
             true,
             10,
             now - 100,
-            Some(now - 200),
+            Some(now - 80),
             1,
             now,
             UsageScheduleMode::Global,
