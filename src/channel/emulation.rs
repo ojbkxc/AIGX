@@ -350,14 +350,22 @@ mod tests {
     /// 含中文/emoji 的会话 id 不得 panic（按字节切片会切在多字节中间）。
     #[test]
     fn non_ascii_session_id_does_not_panic() {
-        // 长度 30（=4+12+14）但含多字节字符：切点落在非字符边界
-        for bad in [
-            "ses_中文测试中文测试中文测试中文测试",
-            "ses_😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
-            "ses_abc中文def中文ghi中文jkl中文mno",
-        ] {
-            assert!(!valid_session_id(bad), "非 ASCII 应判不合格：{bad}");
-            assert!(!is_acceptable_session_id(bad));
+        // 精确构造：`ses_` 后 rest 恰 26 字节（长度检查能过），且第 12 字节
+        // 落在「中」的第三字节上——旧实现用 `&rest[..12]` / `&rest[12..]`
+        // 会 panic；修复后用 `str::get` 取不到即判不合格。
+        let bad = "ses_abcd中中中中中中中x";
+        let rest = bad.strip_prefix("ses_").expect("prefix");
+        assert_eq!(rest.len(), 26, "测试样例必须恰为 26 字节");
+        assert!(
+            !rest.is_char_boundary(12),
+            "第 12 字节必须切在多字节字符中间，否则测不到该回归"
+        );
+        assert!(!valid_session_id(bad), "非 ASCII 应判不合格：{bad}");
+        assert!(!is_acceptable_session_id(bad));
+        // 长度早退分支也须安全（不触及切片路径）
+        for short in ["ses_中文测试中文测试", "ses_😀😀😀😀"] {
+            assert!(!valid_session_id(short), "长度不符应判不合格：{short}");
+            assert!(!is_acceptable_session_id(short));
         }
         // 正常 ASCII 派生值仍合格
         let good = session_id("seed");

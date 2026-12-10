@@ -1772,12 +1772,17 @@ mod tests {
     }
 
     /// 正常尺寸的图仍能被解码并压缩（上限不误伤正常图）。
+    ///
+    /// 1200×300 本身低于默认缩边上限，重编码 PNG（RGB→RGBA）体积不保证更小，
+    /// 故把 max_edge 调到 600 强制缩边——这样「体积必降」由缩放保证，
+    /// 同时仍验证解码上限不会误拒正常尺寸。
     #[test]
     fn normal_dimensions_still_compress() {
         clear_cache();
         let uri = png_data_uri(1200, 300);
         let mut settings = cfg();
         settings.threshold_kb = 0;
+        settings.max_edge = 600;
         let mut messages = vec![message_with_image(&uri)];
         let stats = compress_messages(&mut messages, &settings);
         assert_eq!(stats.compressed, 1, "正常图应被压缩");
