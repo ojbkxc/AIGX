@@ -35,7 +35,7 @@ const RED_COL_DEFS: TableColumnDef[] = [
   { key: 'expires', label: '过期时间', width: 160 },
   { key: 'act', label: '操作', width: 100, locked: true },
 ];
-import { fmtQuota } from '../lib/utils';
+import { asArray, fmtQuota } from '../lib/utils';
 
 interface GenForm {
   count: number;
@@ -117,7 +117,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
     queryFn: async (): Promise<{ items: RedemptionItem[]; total: number }> => {
       const res = await api.listRedemptions({ page: String(page), size: String(size) });
       return {
-        items: Array.isArray(res?.data) ? (res.data as unknown as RedemptionItem[]) : [],
+        items: asArray<RedemptionItem>(res?.data, '兑换码列表'),
         total: res?.total || 0,
       };
     },
@@ -128,10 +128,12 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
     if (listQuery.data) setTotal(listQuery.data.total);
   }, [listQuery.data, setTotal]);
   const loading = listQuery.isPending;
-  // 读取失败：写入页面级 error（与原 load 失败口径一致）
+  // 读取失败：写入页面级 error；恢复成功后清掉旧横幅（FE-17）
   useEffect(() => {
     if (listQuery.isError) {
       setError(listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error));
+    } else {
+      setError('');
     }
   }, [listQuery.isError, listQuery.error]);
 

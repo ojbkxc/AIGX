@@ -32,7 +32,8 @@
 //! ## 其余能力
 //!
 //! embed / rerank / complete / 图片 / Responses 走 [`Bridge`] trait 的
-//! 默认实现（`BridgeError::Config`），插件渠道当前只声明 chat 能力。
+//! 默认实现（`BridgeError::Unsupported`，可重试/跳过该候选），插件渠道
+//! 当前只声明 chat 能力。
 
 use async_trait::async_trait;
 use futures::stream;

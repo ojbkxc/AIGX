@@ -123,10 +123,13 @@ pub struct AppConfig {
     /// 显式开启 [`Self::cf_binding_allow_anonymous`]。
     #[serde(default)]
     pub cf_binding_key: String,
-    /// 允许匿名调用兜底 cf-ai-gw Worker（无凭证的本地调试部署需要显式开启）。
+    /// 允许**全局匿名**调用 cf-ai-gw Worker（兜底 Worker 与账号池空 token 共用）。
     ///
-    /// 默认 `false`：空 key 不再静默匿名调用。仅当 Worker 本身不校验鉴权
-    /// （wrangler dev / 内网网关）时才应打开。
+    /// P2-11 语义澄清：这不是「只管兜底」的开关 —— `CfApiClient::ensure_worker_credential`
+    /// 对**所有** Worker 出口生效，包括账号池里 `api_token` 为空的账号
+    /// （此前被当作合法匿名账号）。默认 `false` 时空凭证一律拒绝（不发网络
+    /// 请求、不静默匿名）；仅当 Worker 本身不校验鉴权（wrangler dev / 内网
+    /// 网关）且确认所有匿名出口都可信时才应打开。
     #[serde(default)]
     pub cf_binding_allow_anonymous: bool,
     /// 数据库配置（多数据库后端支持）

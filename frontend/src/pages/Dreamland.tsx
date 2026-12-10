@@ -949,6 +949,7 @@ export default function Dreamland(): JSX.Element {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
+        closeOnOverlayClick={false}
         title={editing ? t('编辑角色') : t('新建角色')}
         size="lg"
         footer={

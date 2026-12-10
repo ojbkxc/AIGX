@@ -206,6 +206,9 @@ export default function AddAccountDialog({
   const [advanced, setAdvanced] = useState<AdvancedState>({ ...EMPTY_ADVANCED, channel_id: '' });
   const [rawHeaders, setRawHeaders] = useState('');
   const [saving, setSaving] = useState(false);
+  /** FE-08：Esc/×/取消 也受保存中约束（原先只禁底栏提交按钮） */
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
   const [error, setError] = useState('');
   // 「新建自定义提供商」：三张协议卡合成一个协议下拉（对齐上游 add-custom-provider）
   const [customNew, setCustomNew] = useState(false);
@@ -1011,7 +1014,7 @@ export default function AddAccountDialog({
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCloseRef.current();
+        if (!savingRef.current) onCloseRef.current();
         return;
       }
       // 焦点陷阱：Tab 在弹窗内循环，避免焦点跑到背景页
@@ -1054,7 +1057,7 @@ export default function AddAccountDialog({
           <div className="modal add-modal-wide" ref={modalRef}>
             <div className="modal-header">
               <h3>{t('添加账号')}</h3>
-              <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>
+              <button type="button" className="modal-close" onClick={onClose} disabled={saving} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -1145,7 +1148,7 @@ export default function AddAccountDialog({
                       ? t('登录 / 添加 {{name}} 账号', { name: t(label) })
                       : t('添加 {{name}} 账号', { name: t(label) })}
               </h3>
-              <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>
+              <button type="button" className="modal-close" onClick={onClose} disabled={saving} aria-label={t('关闭')}>
                 &times;
               </button>
             </div>
@@ -1736,11 +1739,11 @@ export default function AddAccountDialog({
               {error ? <div className="error-message">{error}</div> : null}
             </div>
             <div className="modal-footer">
-              <Button variant="secondary" type="button" onClick={() => setStep('pick')}>
+              <Button variant="secondary" type="button" onClick={() => setStep('pick')} disabled={saving}>
                 {t('返回')}
               </Button>
               <div style={{ flex: 1 }} />
-              <Button variant="secondary" type="button" onClick={onClose}>
+              <Button variant="secondary" type="button" onClick={onClose} disabled={saving}>
                 {t('取消')}
               </Button>
               <Button type="button" onClick={() => void submit()} disabled={saving}>

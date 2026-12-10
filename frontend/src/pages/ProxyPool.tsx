@@ -11,10 +11,11 @@ import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Globe, Loader2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { proxyPoolItems } from '../api/endpoints/tickets';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, EmptyState, Input, Loading, Modal, Select, Switch } from '../components/ui';
-import type { ProxyPoolItem, ProxyTestResult } from '../types';
+import type { ProxyPoolItem } from '../types';
 import './ProxyPool.css';
 
 /** 新建 / 编辑表单形状 */
@@ -68,12 +69,13 @@ export default function ProxyPool(): JSX.Element {
   const addToast = useToast();
   const queryClient = useQueryClient();
 
-  // 代理池列表（useQuery；data 恒为数组，读取失败沿用原「toast 提示」口径）
+  // 代理池列表（useQuery；data 恒为数组，读取失败渲染错误态 + 重试）
   const proxyQuery = useQuery({
     queryKey: PROXY_KEY,
     queryFn: async (): Promise<ProxyPoolItem[]> => {
       const res = await api.listProxyPool();
-      return (res as { items?: ProxyPoolItem[] })?.items ?? [];
+      // P2-2：扁平 {success, items}（兼容未来 data.items 信封），归一化单点收敛
+      return proxyPoolItems(res);
     },
   });
   useEffect(() => {
@@ -129,7 +131,7 @@ export default function ProxyPool(): JSX.Element {
     mutationFn: (payload: Record<string, unknown>) =>
       payload.id ? api.updateProxyEntry(payload) : api.createProxyEntry(payload),
     onSuccess: (res, payload) => {
-      writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []);
+      writeItems(proxyPoolItems(res));
       setShowForm(false);
       addToast(payload.id ? t('代理已更新') : t('代理已创建'), 'success');
     },
@@ -139,7 +141,7 @@ export default function ProxyPool(): JSX.Element {
   // 启用 / 停用
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => api.enableProxyEntry(id, enabled),
-    onSuccess: (res) => writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []),
+    onSuccess: (res) => writeItems(proxyPoolItems(res)),
     onError: (err) => addToast((err as Error).message || t('操作失败'), 'error'),
   });
 
@@ -147,7 +149,7 @@ export default function ProxyPool(): JSX.Element {
   const removeMutation = useMutation({
     mutationFn: (id: string) => api.removeProxyEntry(id),
     onSuccess: (res) => {
-      writeItems((res as unknown as { items?: ProxyPoolItem[] })?.items ?? []);
+      writeItems(proxyPoolItems(res));
       addToast(t('已删除'), 'success');
     },
     onError: (err) => addToast((err as Error).message || t('删除失败'), 'error'),
@@ -157,7 +159,7 @@ export default function ProxyPool(): JSX.Element {
   const syncClashMutation = useMutation({
     mutationFn: () => api.syncClashProxyPool(),
     onSuccess: (res) => {
-      writeItems(res?.items ?? []);
+      writeItems(proxyPoolItems(res));
       if (res?.syncError) addToast(`${t('同步失败')}：${res.syncError}`, 'error');
       else addToast(t('已同步 {{n}} 条变更', { n: res?.changes ?? 0 }), 'success');
     },
@@ -232,12 +234,11 @@ export default function ProxyPool(): JSX.Element {
     setTestingIds((prev) => new Set(prev).add(entry.id));
     try {
       const res = await api.testProxyEntry(entry.id);
-      const result = res as unknown as ProxyTestResult & { items?: ProxyPoolItem[] };
-      if (result.items) writeItems(result.items);
-      if (result.success) {
-        addToast(t('出口可用') + (result.ip ? `（IP ${result.ip}）` : ''), 'success');
+      if (res.items) writeItems(res.items);
+      if (res.success) {
+        addToast(t('出口可用') + (res.ip ? `（IP ${res.ip}）` : ''), 'success');
       } else {
-        addToast(`${t('测试失败')}：${result.error ?? ''}`, 'error');
+        addToast(`${t('测试失败')}：${res.error ?? ''}`, 'error');
       }
     } catch (err) {
       addToast((err as Error).message || t('测试失败'), 'error');
@@ -426,6 +427,16 @@ export default function ProxyPool(): JSX.Element {
       {loading ? (
         <div className="proxy-body">
           <Loading />
+        </div>
+      ) : proxyQuery.isError ? (
+        /* FE-28：加载失败渲染持久错误态 + 重试（原来只剩 3 秒 toast，随后像「空池」） */
+        <div className="proxy-body" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+          <div className="error-message">
+            {(proxyQuery.error as Error)?.message || t('加载代理池失败')}
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void proxyQuery.refetch()}>
+            {t('重试')}
+          </Button>
         </div>
       ) : items.length === 0 ? (
         <div className="proxy-body">

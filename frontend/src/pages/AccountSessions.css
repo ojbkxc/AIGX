@@ -522,6 +522,15 @@
   outline-offset: -2px;
 }
 
+/* FE-21：?account= 深链目标行高亮（滚动定位由组件负责） */
+.as-table tbody tr.acct-focus td {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+}
+.as-table tbody tr.acct-focus {
+  outline: 2px solid var(--accent-color, #3b82f6);
+  outline-offset: -2px;
+}
+
 tr[draggable="true"] {
   cursor: grab;
 }

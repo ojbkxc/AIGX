@@ -35,6 +35,7 @@ import ModelDrawer from '../components/ModelDrawer';
 import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
 import { formatPerMillion } from '../lib/pricingUnits';
+import { copyText as copyTextShared } from '../lib/clipboard';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import { getJSON, getString, remove } from '../lib/storage';
@@ -730,12 +731,13 @@ export default function ModelManage(): JSX.Element {
     }
   };
 
-  /** 点击复制（模型 id / 映射名，Agent2API data-copy 同款交互） */
+  /** 点击复制（模型 id / 映射名，Agent2API data-copy 同款交互）。
+   *  FE-27：走 lib/clipboard 的 copyText —— 非安全上下文（http://IP 部署）
+   *  navigator.clipboard 不存在，原来的可选链会静默什么都不做。 */
   const copyText = (text: string) => {
-    void navigator.clipboard?.writeText(text).then(
-      () => addToast(t('已复制') + `：${text}`),
-      () => addToast(t('复制失败'), 'error'),
-    );
+    void copyTextShared(text).then((ok) => {
+      addToast(ok ? t('已复制') + `：${text}` : t('复制失败'), ok ? 'success' : 'error');
+    });
   };
 
   const removePrice = (row: ManagedModel) => {
@@ -2151,7 +2153,8 @@ export default function ModelManage(): JSX.Element {
         )}
       />
 
-      {error && <div className="error-message">{error}</div>}
+      {/* 错误条只在已有数据时置顶展示；无数据时下方渲染独立错误态（不显示空态） */}
+      {error && filtered.length > 0 && <div className="error-message">{error}</div>}
 
       <TabPageShell<MainTab>
         defaultKey="catalog"
@@ -2554,6 +2557,12 @@ export default function ModelManage(): JSX.Element {
 
             {loading ? (
               <Loading text={t('加载模型目录')} />
+            ) : error && filtered.length === 0 ? (
+              /* FE-16：加载失败不与「暂无模型」同屏 —— 真实故障不能被空态掩盖 */
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '32px 0' }}>
+                <div className="error-message">{error}</div>
+                <Button variant="outline" size="sm" onClick={() => void load()}>{t('重试')}</Button>
+              </div>
             ) : filtered.length === 0 ? (
               <EmptyState
                 icon="📦"
@@ -2756,7 +2765,8 @@ export default function ModelManage(): JSX.Element {
       <Modal
         open={metaModal}
         onClose={() => { if (!savingMeta) setMetaModal(false); }}
-        closeOnOverlayClick={!savingMeta}
+        closeOnOverlayClick={false}
+        disabledClose={savingMeta}
         title={t('元信息覆盖')}
         footer={(
           <>
@@ -3244,8 +3254,9 @@ export default function ModelManage(): JSX.Element {
       {/* ── 添加自定义模型弹窗 ── */}
       <Modal
         open={addModelOpen}
-        onClose={() => setAddModelOpen(false)}
+        onClose={() => { if (!addingModel) setAddModelOpen(false); }}
         closeOnOverlayClick
+        disabledClose={addingModel}
         title={t('添加自定义模型')}
         footer={(
           <>

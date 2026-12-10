@@ -163,7 +163,10 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
 
 describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
   it('dreamlandAvatarHue：同名同色、范围 0–359、空名回落 210、同字异序错开', () => {
-    expect(dreamlandAvatarHue('温言')).toBe(dreamlandAvatarHue('温言'));
+    // P3-3：原来这里是 dreamlandAvatarHue('温言') 自比较（恒真）。钉住 FNV-1a
+    // 的黄金值才能真正防住「算法被改掉」——同名同色由纯函数性质保证。
+    expect(dreamlandAvatarHue('温言')).toBe(356);
+    expect(dreamlandAvatarHue(' 温言 ')).toBe(356); // trim 后同名同色
     for (const name of ['温言', '言温', 'Marek', 'らん', '🙂']) {
       const h = dreamlandAvatarHue(name);
       expect(Number.isInteger(h)).toBe(true);

@@ -15,6 +15,7 @@ import PageHeader from '../components/PageHeader';
 import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
 import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
 import { api } from '../api';
+import { asArray } from '../lib/utils';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import { tablePageSizeKey } from '../lib/storage-keys';
 import './Orders.css';
@@ -84,7 +85,8 @@ function SubscriptionOverview(): JSX.Element | null {
     void (async () => {
       try {
         const res = await api.subscriptionSelf();
-        if (alive && Array.isArray(res.data)) setSubs(res.data);
+        // P2-5：形状变更不再静默空白（开发态 console.error）
+        if (alive) setSubs(asArray<UserSubscriptionItem>(res.data, '我的订阅概览'));
       } catch {
         // 概览是附加信息：接口不可用时静默隐藏，不影响订单主流程
       }
@@ -133,7 +135,7 @@ function MyTopUpPanel(): JSX.Element {
       setError('');
       try {
         const res = await api.myOrders();
-        if (alive) setRows(Array.isArray(res.data) ? res.data : []);
+        if (alive) setRows(asArray<OrderItem>(res.data, '我的充值订单'));
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -288,7 +290,7 @@ function MySubscriptionPanel(): JSX.Element {
       setError('');
       try {
         const res = await api.mySubscriptionOrders();
-        if (alive) setRows(Array.isArray(res.data) ? res.data : []);
+        if (alive) setRows(asArray<SubscriptionOrderItem>(res.data, '我的订阅订单'));
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : String(err));
       } finally {

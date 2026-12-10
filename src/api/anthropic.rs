@@ -92,6 +92,14 @@ fn verify_api_key_for_call(
             StatusCode::UNAUTHORIZED,
         ));
     }
+    // P1-2：绑定用户余额预检（订阅池/免费模型豁免，与 OpenAI 数据面同口径）。
+    if !crate::api::openai::user_balance_allows_call(state, &key_obj, Some(model)) {
+        return Err(anthropic_error(
+            "authentication_error",
+            &crate::api::auth::ApiKeyError::UserQuotaExhausted.to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
     let lease = match crate::key_usage::load_limit(&key_obj.id) {
         Some(limit) => {
             match crate::key_usage::check_and_reserve(&key_obj.id, &key_obj.name, &limit) {
@@ -1203,13 +1211,25 @@ pub async fn handle_messages(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = crate::channel::ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            crate::channel::ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（与 chat 面同口径），
+                        // 首次建立时按渠道去重告警。
+                        let isolation_model =
+                            super::openai::routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::openai::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（route_replay 关闭时改入 failure_attempts）
                     let failure_detail = crate::log::AttemptDetail {
@@ -1241,7 +1261,18 @@ pub async fn handle_messages(
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），与 chat.rs 面同口径。
                     let retry_after = super::openai::bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：404 只记负缓存不冷却渠道；余额类长隔离
+                    // 已由 note_deterministic_isolation 设置；候选不适用
+                    // （桥不支持该端点）同样不冷却。
+                    let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -2289,13 +2320,25 @@ pub async fn handle_messages(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = crate::channel::ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            crate::channel::ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（与 chat 面同口径），
+                        // 首次建立时按渠道去重告警。
+                        let isolation_model =
+                            super::openai::routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::openai::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（route_replay 关闭时改入 failure_attempts）
                     let failure_detail = crate::log::AttemptDetail {
@@ -2327,7 +2370,18 @@ pub async fn handle_messages(
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），与 chat.rs 面同口径。
                     let retry_after = super::openai::bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：404 只记负缓存不冷却渠道；余额类长隔离
+                    // 已由 note_deterministic_isolation 设置；候选不适用
+                    // （桥不支持该端点）同样不冷却。
+                    let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -2757,11 +2811,11 @@ pub async fn handle_count_tokens(
         }
     };
     let client_ip = extract_client_ip(&headers);
-    match state
+    let key_obj = match state
         .api_key_store
         .validate_listing(&key, client_ip.as_deref())
     {
-        Ok(_) => {}
+        Ok(k) => k,
         Err(e) => {
             let (msg, code) = match &e {
                 crate::api::auth::ApiKeyError::Disabled => {
@@ -2780,6 +2834,15 @@ pub async fn handle_count_tokens(
             };
             return anthropic_error("authentication_error", &msg, code).into_response();
         }
+    };
+    // P1-2：列举/计数入口同样给活跃订阅用户豁免（钱包 0 但有订阅池可用）。
+    if !crate::api::openai::user_balance_allows_call(&state, &key_obj, None) {
+        return anthropic_error(
+            "authentication_error",
+            &crate::api::auth::ApiKeyError::UserQuotaExhausted.to_string(),
+            StatusCode::PAYMENT_REQUIRED,
+        )
+        .into_response();
     }
 
     let mut total_chars: usize = 0;

@@ -104,8 +104,14 @@ describe('logsDrilldown — 报表行 → 请求日志', () => {
     const days7 = drillRangeOf({ days: 7 });
     expect(days7.start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(days7.end).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    // 起止相差 6 天（含今天共 7 天）
-    const diff = (new Date(`${days7.end}T00:00:00`).getTime() - new Date(`${days7.start}T00:00:00`).getTime()) / 86400000;
+    // 起止相差 6 天（含今天共 7 天）。
+    // P2-30：用 Date.UTC 按 Y-M-D 构造 —— 本地 Date 跨夏令时时实际时长是
+    // 143/145 小时，/86400000 会得到 5.958/6.042，在 US/Europe 时区必红。
+    const utcDay = (s: string): number => {
+      const [y, m, d] = s.split('-').map(Number);
+      return Date.UTC(y, m - 1, d);
+    };
+    const diff = (utcDay(days7.end ?? '') - utcDay(days7.start ?? '')) / 86400000;
     expect(diff).toBe(6);
   });
 });

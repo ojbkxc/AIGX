@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 import { api } from '../api';
@@ -36,6 +36,8 @@ export default function Profile(): JSX.Element {
 
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  /** FE-19：账户信息读取失败不能静默降级（否则 OAuth 区块把已绑定误显示为未绑定） */
+  const [loadError, setLoadError] = useState('');
 
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -58,6 +60,7 @@ export default function Profile(): JSX.Element {
 
   useEffect(() => {
     void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── 第三方账号（OAuth）绑定 ──────────────────────────────
@@ -132,20 +135,22 @@ export default function Profile(): JSX.Element {
     });
   };
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.getMe();
       const data = (res?.data ?? null) as Me | null;
       setMe(data);
       setUsernameEdit(data?.username ?? '');
       setTotpEnabled(Boolean(data?.totp_enabled));
-    } catch {
+    } catch (err) {
       setMe(null);
+      setLoadError(err instanceof Error ? err.message : t('无法加载账户信息'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [t]);
 
   const handleCopySecret = async (): Promise<void> => {
     if (!totpSetup?.secret) return;
@@ -308,7 +313,18 @@ export default function Profile(): JSX.Element {
             </div>
           </div>
         ) : (
-          <div className="empty-state"><p>{t('无法加载账户信息')}</p></div>
+          <div className="empty-state">
+            {loadError ? (
+              <>
+                <p className="error-message">{loadError}</p>
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>
+                  {t('重试')}
+                </button>
+              </>
+            ) : (
+              <p>{t('无法加载账户信息')}</p>
+            )}
+          </div>
         )}
       </Card>
 
@@ -350,11 +366,14 @@ export default function Profile(): JSX.Element {
             { key: 'linuxdo', label: 'LinuxDO' },
           ] as const).map((p) => {
             const bound = me?.[`oauth_${p.key}` as keyof Me] === true;
+            // FE-19：账户信息未加载成功时绑定状态未知，显示「—」并禁用操作 ——
+            // 不能把未知状态渲染成「未绑定」（用户会重复发起绑定）。
+            const unknown = me === null;
             return (
               <div key={p.key} className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div>
                   <label style={{ display: 'block' }}>{p.label}</label>
-                  <span className="form-hint">{bound ? t('已绑定') : t('未绑定')}</span>
+                  <span className="form-hint">{unknown ? '—' : bound ? t('已绑定') : t('未绑定')}</span>
                 </div>
                 {bound ? (
                   <button
@@ -371,7 +390,7 @@ export default function Profile(): JSX.Element {
                     type="button"
                     className="btn btn-primary"
                     style={{ whiteSpace: 'nowrap' }}
-                    disabled={oauthBusy !== null}
+                    disabled={oauthBusy !== null || unknown}
                     onClick={() => void handleOAuthBind(p.key)}
                   >
                     {oauthBusy === p.key ? t('跳转中...') : t('绑定')}

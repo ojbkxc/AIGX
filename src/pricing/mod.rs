@@ -226,6 +226,30 @@ impl RatioConfig {
     pub fn group_ratio(&self, group: &str) -> f64 {
         self.group_ratio.get(group).copied().unwrap_or(1.0)
     }
+
+    /// 校验全部倍率值（P2-13：写入口统一把关）。
+    ///
+    /// 拒绝负数 / NaN / ±Inf：负数会让 `cost` 变负、`calculate_cost_quoted*`
+    /// 的 `cost <= 0 → Ok(0)` 把模型变免费；超大值（`1e400` 解析为 inf）会让
+    /// `as i64` 饱和成 `i64::MAX`，所有扣费恒失败。显式 0 允许（运营可明确
+    /// 把某模型/分组设为免费档），但必须是有限值。
+    pub fn validate(&self) -> Result<(), String> {
+        let check = |scope: &str, key: &str, value: f64| -> Result<(), String> {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!(
+                    "{scope}「{key}」的倍率必须是有限非负数，实际 {value}"
+                ));
+            }
+            Ok(())
+        };
+        for (key, value) in &self.model_ratio {
+            check("模型倍率", key, *value)?;
+        }
+        for (key, value) in &self.group_ratio {
+            check("分组倍率", key, *value)?;
+        }
+        Ok(())
+    }
 }
 
 // ── PricingError ────────────────────────────────────────────────────
@@ -626,7 +650,11 @@ impl PricingStore {
     }
 
     /// 更新倍率配置
+    ///
+    /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
+    /// 免费、Inf 会让扣费恒失败；坏值不落盘、不进内存。
     pub fn update_ratios(&self, ratios: RatioConfig) -> anyhow::Result<RatioConfig> {
+        ratios.validate().map_err(anyhow::Error::msg)?;
         self.store.put(RATIO_KEY, &ratios)?;
         *self.ratios.write() = ratios.clone();
         Ok(ratios)
@@ -1096,6 +1124,37 @@ mod tests {
         // 0.06 * 2.0 * 0.5 = 0.06
         let cost = s.calculate_cost("gpt-4", 1000, 500, "vip").unwrap();
         assert!((cost - 0.06).abs() < 1e-9);
+    }
+
+    /// P2-13：倍率写入口拒绝负数/NaN/Inf（负倍率会把模型变免费，Inf 会让
+    /// 扣费恒失败）；显式 0 与正常值放行（反向对照），坏值不落盘。
+    #[test]
+    fn update_ratios_rejects_negative_or_non_finite() {
+        let s = store();
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut ratios = RatioConfig::default();
+            ratios.model_ratio.insert("gpt-4".to_string(), bad);
+            assert!(
+                s.update_ratios(ratios).is_err(),
+                "model_ratio={bad} 必须被拒绝"
+            );
+            let mut ratios = RatioConfig::default();
+            ratios.group_ratio.insert("vip".to_string(), bad);
+            assert!(
+                s.update_ratios(ratios).is_err(),
+                "group_ratio={bad} 必须被拒绝"
+            );
+        }
+        // 反向对照：0（显式免费档）与正常正数放行
+        let mut ok = RatioConfig::default();
+        ok.model_ratio.insert("gpt-4".to_string(), 0.0);
+        ok.group_ratio.insert("vip".to_string(), 1.5);
+        assert!(s.update_ratios(ok).is_ok());
+        // 坏值未落盘：读回仍是上一次合法配置
+        let mut ratios = RatioConfig::default();
+        ratios.model_ratio.insert("gpt-4".to_string(), -2.0);
+        assert!(s.update_ratios(ratios).is_err());
+        assert_eq!(s.get_ratios().model_ratio.get("gpt-4"), Some(&0.0));
     }
 
     #[test]

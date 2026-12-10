@@ -917,6 +917,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /** 弹窗内表单/校验错误（FE-06）：与列表级 error 分开维护 ——
+   *  同一个 error 一义多用会让「取消弹窗」后的校验残留把整张表替换成错误条。 */
+  const [formError, setFormError] = useState('');
   const addToast = useToast();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
@@ -984,8 +987,29 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
   }, [form.models, editChannel, globalModels]);
 
-  // 无密钥复选框联动（同 cf-ai-gw onKeyForeverChange）：勾选 → 输入框置灰清空
+  // 无密钥复选框联动（同 cf-ai-gw onKeyForeverChange）：勾选 → 输入框置灰清空。
+  // FE-07：已保存过 Key 的供应商勾选「无密钥」= 保存时清空全部 Key（不可恢复），
+  // 先二次确认并列出将删除的数量。
   const onNoKeyChange = (): void => {
+    const turningOn = !form.no_key;
+    const multiKey = !NO_MULTI_KEY_TYPES.has(form.channel_type);
+    const savedKeyCount = turningOn
+      ? (multiKey
+        ? form.api_keys.filter((r) => r.id && !r.deleted).length
+        : (editChannel?.api_key ? 1 : 0))
+      : 0;
+    if (turningOn && savedKeyCount > 0) {
+      setConfirmState({
+        title: t('无密钥（免鉴权上游）'),
+        message: t('勾选后保存将清除该供应商已保存的 {{count}} 把 Key，且不可恢复。确定继续？', { count: savedKeyCount }),
+        confirmText: t('继续'),
+        danger: true,
+        onConfirm: () => {
+          setForm((f) => ({ ...f, no_key: true, api_key: '' }));
+        },
+      });
+      return;
+    }
     setForm((f) => {
       const noKey = !f.no_key;
       return { ...f, no_key: noKey, api_key: noKey ? '' : f.api_key };
@@ -1320,6 +1344,21 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     return out;
   }, [channels, search, stateFilter, kindFilter, typeFilter, sortMode]);
 
+  // FE-05：筛选/搜索变化后把选择收敛到仍可见的集合（跨页保留，隐藏行不参与批量操作）
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(filtered.map((ch) => ch.id));
+      let changed = false;
+      const next = new Set<string | number>();
+      for (const id of prev) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [filtered]);
+
   // 客户端分页（PAGE_SIZES 无 'all' 档，窄化为数值口径）
   const pageSizeNum = pageSize === 'all' ? filtered.length || 1 : pageSize;
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSizeNum));
@@ -1452,14 +1491,19 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     !loading && !showModal && !confirmState && !showChat && !moreOpen && rowMenuId === null,
   );
 
-  // 全选/反选（仅当前过滤结果）
+  // 全选/反选（仅当前页行，跨页选择保留：FE-05 —— 原实现整体替换，
+  // 第 1 页勾选后翻到第 2 页点全选，第 1 页的选择被静默丢弃）
   const allSelected = pageRows.length > 0 && pageRows.every((ch) => selected.has(ch.id));
   const toggleAll = (): void => {
-    if (allSelected) {
-      setSelected(new Set());
-    } else {
-      setSelected(new Set(pageRows.map((ch) => ch.id)));
-    }
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const ch of pageRows) next.delete(ch.id);
+      } else {
+        for (const ch of pageRows) next.add(ch.id);
+      }
+      return next;
+    });
   };
   const toggleOne = (id: string | number): void => {
     setSelected((prev) => {
@@ -1662,6 +1706,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setEditChannel(null);
     setRevealedKeys({});
     setRevealingKeyId(null);
+    setFormError('');
     // 新增时先给一行空的 Key 输入；非多 Key 类型的表单项不渲染它，也不提交。
     setForm({ ...defaultForm(), api_keys: [emptyKeyRow()] });
     setActivePreset(null);
@@ -1674,6 +1719,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const openEdit = (ch: ChannelItem): void => {
     setEditChannel(ch);
     setActivePreset(null);
+    setFormError('');
     // 查看完整 Key 的明文只属于当前编辑对象，切换时清空
     setRevealedKeys({});
     setRevealingKeyId(null);
@@ -1739,6 +1785,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setEditChannel(null);
     setForm(defaultForm());
     setRevealedKeys({});
+    setFormError('');
   };
 
   // 构建请求 payload — 与后端 ChannelRequest 对齐
@@ -1813,11 +1860,11 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   };
 
   const handleSave = async (): Promise<void> => {
-    if (!form.name) { setError(t('名称为必填项')); return; }
+    if (!form.name) { setFormError(t('名称为必填项')); return; }
     // 插件渠道不走 base_url（后端 SSRF 校验对空地址合法，转发由插件包接管），
     // 但 plugin_provider 必填（后端 add/update 会 400，数据面按它路由）
     if (form.channel_type === 'plugin') {
-      if (!form.plugin_provider) { setError(t('插件渠道必须选择接管的提供商')); return; }
+      if (!form.plugin_provider) { setFormError(t('插件渠道必须选择接管的提供商')); return; }
     } else if (
       form.channel_type !== 'cloudflare' &&
       // 账号池型供应商的选择器里没有 base_url 这个入口（凭证与上游地址都在账号上，
@@ -1826,7 +1873,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       form.channel_type !== 'account' &&
       !form.base_url
     ) {
-      setError(t('非 Cloudflare 供应商需填写 Base URL'));
+      setFormError(t('非 Cloudflare 供应商需填写 Base URL'));
       return;
     }
     // P2-17：权重/优先级显式校验 —— 禁止 `parseInt || 默认值` 静默兜底：
@@ -1834,15 +1881,15 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     const priorityNum = parseInt(String(form.priority), 10);
     const weightNum = parseInt(String(form.weight), 10);
     if (!Number.isInteger(priorityNum)) {
-      setError(t('优先级必须是整数'));
+      setFormError(t('优先级必须是整数'));
       return;
     }
     if (!Number.isInteger(weightNum) || weightNum < 0) {
-      setError(t('权重必须是 ≥0 的整数（0 = 摘流）'));
+      setFormError(t('权重必须是 ≥0 的整数（0 = 摘流）'));
       return;
     }
     setSaving(true);
-    setError('');
+    setFormError('');
     try {
       const payload = buildPayload();
       // 三态 → 数字（0 = 关闭）；NaN/空串按关闭处理，别让 undefined 变成 PATCH 里的 null 之外形状
@@ -1877,7 +1924,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 刷新（它会清错），再设真实原因。
       const message = err instanceof Error ? err.message : String(err);
       await loadChannels();
-      setError(message);
+      setFormError(message);
     } finally {
       setSaving(false);
     }
@@ -1908,13 +1955,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       confirmText: t('重置'),
       onConfirm: async () => {
         setError('');
-        try {
-          await api.resetChannelCircuit(id);
-          addToast(t('断路器已重置'));
-          loadChannels();
-        } catch (err) {
-          addToast(`${t('重置失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
-        }
+        // FE-31：失败直接向上抛 —— ConfirmDialog 保留弹窗并把错误显示在框内
+        await api.resetChannelCircuit(id);
+        addToast(t('断路器已重置'));
+        loadChannels();
       },
     });
   };
@@ -1977,13 +2021,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       requirePassword: true,
       onConfirm: async (password) => {
         setError('');
-        try {
-          await api.deleteChannel(id, password);
-          addToast(t('供应商已删除'));
-          loadChannels();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：密码错误/权限不足时向上抛，确认框保留，用户能改正密码重试
+        await api.deleteChannel(id, password);
+        addToast(t('供应商已删除'));
+        loadChannels();
       },
     });
   };
@@ -2438,8 +2479,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
           </>
         )}
       >
-              {/* 错误提示进弹窗 body（页面级 error 会被遮罩盖住） */}
-              {error && <div className="error-message" style={{ marginBottom: 12 }}>{error}</div>}
+              {/* 错误提示进弹窗 body（页面级 error 会被遮罩盖住；与列表 error 分开维护） */}
+              {formError && <div className="error-message" style={{ marginBottom: 12 }}>{formError}</div>}
 
               {/* ── 第 1 步：选供应商（新增时；对齐账号池添加账号弹框的卡片网格）── */}
               {!editChannel && modalStep === 'pick' && (
@@ -2477,9 +2518,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                           ) : (
                             <span className="ch-preset-initial">{preset.name.slice(0, 1)}</span>
                           )}
-                          <span className="ch-preset-name">{preset.name}</span>
+                          <span className="ch-preset-name">{t(preset.name)}</span>
                           <span className="ch-preset-url">{preset.baseUrl || t('自填地址')}</span>
-                          {preset.hint && <span className="ch-preset-hint">{preset.hint}</span>}
+                          {/* FE-26：预置提示是中文文案，必须过 t()（英文界面不再残留中文） */}
+                          {preset.hint && <span className="ch-preset-hint">{t(preset.hint)}</span>}
                           <span className="ch-preset-badges">
                             {preset.noAuth && <span className="ch-preset-badge">{t('免密钥')}</span>}
                             {preset.balanceScheme && <span className="ch-preset-badge">{t('余额查询')}</span>}
@@ -2505,7 +2547,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   <span>
                     {t('供应商')}：
                     {activePreset
-                      ? PRESET_PROVIDERS.find((p) => p.key === activePreset)?.name
+                      ? t(PRESET_PROVIDERS.find((p) => p.key === activePreset)?.name ?? activePreset)
                       : t('自定义')}
                   </span>
                   <Button variant="outline" type="button" onClick={() => setModalStep('pick')}>
@@ -2716,6 +2758,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                                 spellCheck={false}
                                 disabled={row.deleted}
                                 placeholder={row.id ? t('更换密钥（留空保持）') : t('新 Key（留空不添加）')}
+                                aria-label={t('第 {{index}} 把 Key', { index: idx + 1 })}
                                 value={row.key}
                                 onChange={(e) => updateKeyRow(idx, { key: e.target.value })}
                               />
@@ -2756,6 +2799,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                               maxLength={100}
                               disabled={row.deleted}
                               placeholder={t('备注（可选）')}
+                              aria-label={t('第 {{index}} 把 Key 的备注', { index: idx + 1 })}
                               value={row.note}
                               onChange={(e) => updateKeyRow(idx, { note: e.target.value })}
                             />
@@ -2978,7 +3022,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     >
                       <option value="">{t('默认（OpenAI 计费端点）')}</option>
                       {Object.entries(BALANCE_SCHEME_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>{label}</option>
+                        <option key={value} value={value}>{t(label)}</option>
                       ))}
                     </Select>
                     {/* #32 PR3 周期余额巡检间隔。档位与账号池页同款；
@@ -3009,8 +3053,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                           {fields.map((field) => (
                             <Input
                               key={field.header}
-                              label={field.label}
-                              placeholder={field.placeholder}
+                              label={t(field.label)}
+                              placeholder={t(field.placeholder)}
                               value={form.balance_fields[field.header] || ''}
                               onChange={(e) =>
                                 setForm((f) => ({

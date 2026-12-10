@@ -189,6 +189,26 @@ pub(crate) async fn handle_embeddings(
                     attempt_started_at,
                     &e,
                 );
+                // P1-3（失败隔离审计）：副端点此前只 mark_cooldown、不记账——
+                // 同一渠道在 chat 上会熔断、在这里却永远健康。统一按 chat
+                // 口径记渠道失败 + 建立确定性失败隔离（404/余额类）。
+                if let Some(c) = cid.as_deref() {
+                    let failure_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                    state.channel_store.record_channel_failure(
+                        c,
+                        Some(&upstream),
+                        failure_type,
+                        &e.to_string(),
+                        None,
+                    );
+                    if let Some(event) =
+                        state
+                            .channel_store
+                            .note_deterministic_isolation(c, &routing_model, &e)
+                    {
+                        super::resolve::notify_isolation_event(&state, c, &event);
+                    }
+                }
                 if !is_retryable_bridge_error(&e) {
                     // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                     // E4：Hub 兜底的次生错误不覆盖真实渠道错误
@@ -196,7 +216,18 @@ pub(crate) async fn handle_embeddings(
                     used_channel_id = cid;
                     break;
                 }
-                if let Some(cid) = &cid {
+                // P2-10/P0-2/P0-1：候选不适用（桥不支持该端点）不冷却；
+                // 404 只记负缓存不冷却渠道；余额类长隔离已由
+                // note_deterministic_isolation 设置。
+                let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                if let Some(cid) = cid.as_deref().filter(|_| {
+                    !e.is_applicability_error()
+                        && !matches!(
+                            cooldown_type,
+                            crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                        )
+                }) {
                     state.channel_store.mark_cooldown(cid, e.to_string(), 60);
                 }
                 tracing::warn!(

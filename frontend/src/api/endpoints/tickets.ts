@@ -281,24 +281,26 @@ export const endpoints = {
   accountProviders: (): Promise<ApiList<AccountProviderItem>> =>
     request<ApiList<AccountProviderItem>>('GET', `${API_BASE}/account-sessions/providers`),
   // 网络代理池（「网络代理」页：集中管理命名代理，账号 proxy 字段用 pool:/rotate 编码引用）
-  listProxyPool: (): Promise<ApiResponse<ProxyPoolResult>> =>
-    request<ApiResponse<ProxyPoolResult>>('GET', `${API_BASE}/proxy-pool`),
-  createProxyEntry: (data: Record<string, unknown>): Promise<ApiResponse<ProxyPoolResult>> =>
-    request<ApiResponse<ProxyPoolResult>>('POST', `${API_BASE}/proxy-pool`, data),
-  updateProxyEntry: (data: Record<string, unknown>): Promise<ApiResponse<ProxyPoolResult>> =>
-    request<ApiResponse<ProxyPoolResult>>('POST', `${API_BASE}/proxy-pool/update`, data),
-  enableProxyEntry: (id: string, enabled: boolean): Promise<ApiResponse<ProxyPoolResult>> =>
-    request<ApiResponse<ProxyPoolResult>>('POST', `${API_BASE}/proxy-pool/enable`, { id, enabled }),
-  removeProxyEntry: (id: string): Promise<ApiResponse<ProxyPoolResult>> =>
-    request<ApiResponse<ProxyPoolResult>>('POST', `${API_BASE}/proxy-pool/remove`, { id }),
-  testProxyEntry: (id: string): Promise<ApiResponse<ProxyTestResult & { items?: ProxyPoolItem[] }>> =>
-    request<ApiResponse<ProxyTestResult & { items?: ProxyPoolItem[] }>>('POST', `${API_BASE}/proxy-pool/test`, { id }),
+  // P2-2：后端 /api/proxy-pool* 返回**扁平 `{success, items, total, ...}`**（不是
+  // `{success,data}` 信封）；类型按真实形状声明，消费方统一走 proxyPoolItems() 归一。
+  listProxyPool: (): Promise<ProxyPoolResult> =>
+    request<ProxyPoolResult>('GET', `${API_BASE}/proxy-pool`),
+  createProxyEntry: (data: Record<string, unknown>): Promise<ProxyPoolResult> =>
+    request<ProxyPoolResult>('POST', `${API_BASE}/proxy-pool`, data),
+  updateProxyEntry: (data: Record<string, unknown>): Promise<ProxyPoolResult> =>
+    request<ProxyPoolResult>('POST', `${API_BASE}/proxy-pool/update`, data),
+  enableProxyEntry: (id: string, enabled: boolean): Promise<ProxyPoolResult> =>
+    request<ProxyPoolResult>('POST', `${API_BASE}/proxy-pool/enable`, { id, enabled }),
+  removeProxyEntry: (id: string): Promise<ProxyPoolResult> =>
+    request<ProxyPoolResult>('POST', `${API_BASE}/proxy-pool/remove`, { id }),
+  testProxyEntry: (id: string): Promise<ProxyTestResult & { items?: ProxyPoolItem[] }> =>
+    request<ProxyTestResult & { items?: ProxyPoolItem[] }>('POST', `${API_BASE}/proxy-pool/test`, { id }),
   /** 手动同步 Clash Verge 出口到池（POST /api/proxy-pool/sync-clash）。
    *  返回最新池列表 + `changes`（本次变更条数）+ `syncError`（Clash 没装/解析失败的说明，null = 成功）。 */
   syncClashProxyPool: (): Promise<ProxyPoolResult & { changes?: number; syncError?: string | null }> =>
     request<ProxyPoolResult & { changes?: number; syncError?: string | null }>('POST', `${API_BASE}/proxy-pool/sync-clash`),
-  testAccountProxy: (data: { account_id?: string; proxy?: string | null }): Promise<ApiResponse<ProxyTestResult>> =>
-    request<ApiResponse<ProxyTestResult>>('POST', `${API_BASE}/proxy-pool/test-account`, data),
+  testAccountProxy: (data: { account_id?: string; proxy?: string | null }): Promise<ProxyTestResult> =>
+    request<ProxyTestResult>('POST', `${API_BASE}/proxy-pool/test-account`, data),
   /** 代理连通性测试设置（A2A `/api/proxies/settings`） */
   proxySettings: (): Promise<ApiResponse<ProxySettings>> =>
     request<ApiResponse<ProxySettings>>('GET', `${API_BASE}/proxies/settings`),
@@ -464,3 +466,16 @@ export const endpoints = {
   }): Promise<ApiResponse<{ cleared: number }>> =>
     request<ApiResponse<{ cleared: number }>>('POST', `${API_BASE}/routing/sticky/clear`, body),
 };
+
+/**
+ * P2-2：代理池列表的单一归一化入口。
+ * 后端 /api/proxy-pool 成功体是扁平的 `{success, items, total, ...}`；
+ * 未来若改成 `{success, data:{items}}` 信封，这里一并兼容，消费方不要各写一套。
+ */
+export function proxyPoolItems(res: unknown): ProxyPoolItem[] {
+  if (!res || typeof res !== 'object') return [];
+  const top = res as { items?: unknown; data?: { items?: unknown } | null };
+  if (Array.isArray(top.items)) return top.items as ProxyPoolItem[];
+  if (top.data && Array.isArray(top.data.items)) return top.data.items as ProxyPoolItem[];
+  return [];
+}

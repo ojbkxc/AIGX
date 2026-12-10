@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
-import { isAdmin, fmtCompact } from '../lib/utils';
+import { asArray, isAdmin, fmtCompact } from '../lib/utils';
 import { fmtCost, formatDateTime, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
@@ -393,6 +393,21 @@ export default function Logs(): JSX.Element {
       ? saved.range
       : (saved.start || saved.end ? 'custom' : 'all');
     const kept: Filters = { ...saved, range };
+    // FE-14：下钻链接的 5 个参数（client/model/channel/start/end）与 page 一样
+    // 以 URL 为准 —— 分享/新标签页打开时链接里的筛选必须真的生效。
+    const urlClient = params.get('client');
+    if (urlClient) kept.client = urlClient;
+    const urlModel = params.get('model');
+    if (urlModel) kept.model = urlModel;
+    const urlChannel = params.get('channel');
+    if (urlChannel) kept.channel = urlChannel;
+    const urlStart = params.get('start');
+    const urlEnd = params.get('end');
+    if (urlStart || urlEnd) {
+      kept.start = urlStart ? `${urlStart}T00:00` : '';
+      kept.end = urlEnd ? `${urlEnd}T23:59` : '';
+      kept.range = 'custom';
+    }
     // A-21：URL 显式给了 range/status 时以 URL 为准（深链分享），否则用记忆值。
     const urlRange = params.get('range');
     if (urlRange && RANGE_OPTIONS.some(([v]) => v === urlRange)) {
@@ -413,8 +428,62 @@ export default function Logs(): JSX.Element {
     setFilter(LS_LOGS_FILTERS, filters);
   }, [filters]);
 
-  // A-21：视图/档位/状态/页码变化写回 URL（replace，避免每次点击都压历史）。
+  /** 上次写入/确认过的 URL（区分「本页写回」与「外部导航改了 URL」） */
+  const lastUrlRef = useRef(params.toString());
+
+  // A-21 + FE-13：URL ↔ 状态双向同步。
+  // - 外部导航（侧栏「用量日志」/ Ctrl+K / 前进后退 / 报表下钻）改了 URL →
+  //   以 URL 为准重置视图；原实现只在首帧读参、随后用旧 state 写回，导航被吞掉。
+  // - 本页状态变化 → 写回 URL（replace，不压历史）。
   useEffect(() => {
+    const curStr = params.toString();
+    if (curStr !== lastUrlRef.current) {
+      // 外部导航：URL 是唯一事实来源
+      lastUrlRef.current = curStr;
+      const nextTab: LogTab = params.get('tab') === 'audits' ? 'audits' : 'requests';
+      const nextView: LogView = params.get('view') === 'timeline' ? 'timeline' : 'table';
+      const p = Number(params.get('page'));
+      const nextPage = Number.isInteger(p) && p > 1 ? p : 1;
+      const nextFilters: Filters = {
+        user: admin ? (params.get('user') ?? '') : '',
+        model: params.get('model') ?? '',
+        channel: admin ? (params.get('channel') ?? '') : '',
+        client: params.get('client') ?? '',
+        keyword: '',
+        status: '',
+        start: '',
+        end: '',
+        range: 'all',
+      };
+      const urlStart = params.get('start');
+      const urlEnd = params.get('end');
+      const urlRange = params.get('range');
+      if (urlStart || urlEnd) {
+        nextFilters.start = urlStart ? `${urlStart}T00:00` : '';
+        nextFilters.end = urlEnd ? `${urlEnd}T23:59` : '';
+        nextFilters.range = 'custom';
+      } else if (urlRange && RANGE_OPTIONS.some(([v]) => v === urlRange)) {
+        nextFilters.range = urlRange;
+        if (urlRange !== 'custom') {
+          const derived = rangeBounds(urlRange);
+          nextFilters.start = derived.start;
+          nextFilters.end = derived.end;
+        }
+      }
+      const urlStatus = params.get('status');
+      if (urlStatus === 'ok' || urlStatus === 'error') nextFilters.status = urlStatus;
+      const tabChanged = nextTab !== tab;
+      const pageChanged = nextPage !== page;
+      if (tabChanged) setTab(nextTab);
+      if (nextView !== view) setView(nextView);
+      if (pageChanged) setPage(nextPage);
+      setFilters(nextFilters);
+      // tab/page 变化由既有 [tab,page,size] effect 用新状态触发加载；
+      // 仅筛选维度变化时这里显式重查（load 支持 override，避开 setState 异步）。
+      if (!tabChanged && !pageChanged) void load(false, nextFilters);
+      return;
+    }
+    // 本页状态变化 → 写回 URL（replace，避免每次点击都压历史）
     const next = new URLSearchParams(params);
     if (tab === 'audits') next.set('tab', 'audits');
     else next.delete('tab');
@@ -426,7 +495,12 @@ export default function Logs(): JSX.Element {
     else next.delete('status');
     if (page > 1) next.set('page', String(page));
     else next.delete('page');
-    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+    const nextStr = next.toString();
+    if (nextStr !== curStr) {
+      lastUrlRef.current = nextStr;
+      setParams(next, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, view, filters.range, filters.status, page, params, setParams]);
 
   // 列设置已迁公共层（tableColumns v2）。两个 Tab 列集不同 → 各自一份键；
@@ -506,6 +580,22 @@ export default function Logs(): JSX.Element {
     setSelected(new Set());
   }, [tab, page]);
 
+  // FE-05：第 1 页内改筛选/分段后，选择收敛到当前可见行 ——
+  // 隐藏行不再被批量删除（原实现选择只在 tab/page 变化时清空）。
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(logs.map((l) => l.id));
+      let changed = false;
+      const next = new Set<string | number>();
+      for (const id of prev) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [logs]);
+
   // 请求序号：快速翻页/切筛选时旧响应晚到不覆盖新数据
   const loadSeq = useRef(0);
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
@@ -532,13 +622,13 @@ export default function Logs(): JSX.Element {
         if (f.end) params.end = Math.floor(new Date(f.end).getTime() / 1000);
         const res = await api.listRequestLogs(params);
         if (seq !== loadSeq.current) return; // 已被更新的请求取代
-        setLogs(Array.isArray(res?.data) ? (res.data as unknown as LogItem[]) : []);
+        setLogs(asArray<LogItem>(res?.data, '请求日志'));
         resTotal = res?.total || 0;
         setTotal(resTotal);
       } else {
         const res = await api.listAuditLogs({ page, size });
         if (seq !== loadSeq.current) return;
-        setLogs(Array.isArray(res?.data) ? (res.data as unknown as LogItem[]) : []);
+        setLogs(asArray<LogItem>(res?.data, '审计日志'));
         resTotal = res?.total || 0;
         setTotal(resTotal);
       }
@@ -688,7 +778,7 @@ export default function Logs(): JSX.Element {
           if (filters.start) params.start = Math.floor(new Date(filters.start).getTime() / 1000);
           if (filters.end) params.end = Math.floor(new Date(filters.end).getTime() / 1000);
           const res = await api.listRequestLogs(params);
-          const chunk = Array.isArray(res?.data) ? (res.data as Record<string, unknown>[]) : [];
+          const chunk = asArray<Record<string, unknown>>(res?.data, '请求日志导出');
           rows.push(...chunk);
           const totalN = Number(res?.total) || 0;
           if (chunk.length === 0 || rows.length >= totalN) break;

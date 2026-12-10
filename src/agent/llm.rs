@@ -165,6 +165,14 @@ pub fn effective_model(state: &AppState, config: &AgentConfig) -> Result<String,
         .ok_or(AgentLlmError::ModelNotConfigured)
 }
 
+/// Agent 推理的选路键：与数据面同口径走**链式**全局映射（A→B→C 追到链尾）。
+///
+/// 多跳时上游名/候选门必须按链尾解析（否则会把中间名 B 发给上游）；抽成
+/// 纯函数便于单测钉住「与数据面同深度 + 环/自环不 panic」。
+fn routing_model_key(mapper: &crate::model::ModelMapper, model: &str) -> String {
+    mapper.resolve_chain(model)
+}
+
 /// 解析 Agent 推理候选渠道。
 ///
 /// - `config.channel` 非空 → 只取该渠道（排障锁定）。
@@ -174,9 +182,10 @@ fn resolve_candidates(
     config: &AgentConfig,
     model: &str,
 ) -> Result<Vec<Candidate>, AgentLlmError> {
-    // 选路键 = 全局映射后的上游真名（与数据面 resolve 同口径）；`model`
-    // （origin）继续用于请求上游名解析与日志 origin_model。
-    let routing_model = state.model_mapper.resolve(model);
+    // 选路键 = 全局映射后的上游真名（与数据面同口径，F3 链式追到链尾）；
+    // `model`（origin）继续用于请求上游名解析与日志 origin_model。
+    // 单跳 `resolve` 在多跳别名下会把中间名 B 发给上游/用于候选门。
+    let routing_model = routing_model_key(&state.model_mapper, model);
     if !config.channel.trim().is_empty() {
         // 锁定单渠道：直接从 ChannelStore 构造（与 resolve_bridges 同源逻辑，
         // 含 model_rules 校验与 Account/Cloudflare 桥支持）
@@ -864,7 +873,7 @@ pub fn system_message(content: String) -> ChatMessage {
 
 #[cfg(test)]
 mod tests {
-    use super::{effort_level, keep_global_candidate, AgentLlmError};
+    use super::{effort_level, keep_global_candidate, routing_model_key, AgentLlmError};
     use crate::config::AgentConfig;
 
     #[test]
@@ -874,6 +883,35 @@ mod tests {
         assert_eq!(effort_level(Some("off")), None);
         assert_eq!(effort_level(Some("")), None);
         assert_eq!(effort_level(None), None);
+    }
+
+    /// F3 同源：Agent 出站名/候选门走链式映射——多跳 A→B→C 追到链尾
+    /// （否则会把中间名 B 发给上游）；反向对照：自环/真环不 panic，
+    /// 与 `ModelMapper::resolve_chain` 同口径。
+    #[test]
+    fn routing_model_key_follows_multi_hop_aliases_and_cycles() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-agent-routing-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mapper = crate::model::ModelMapper::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir),
+        ));
+        mapper.set_custom("hop-a".into(), "hop-b".into()).unwrap();
+        mapper
+            .set_custom("hop-b".into(), "real-model-c".into())
+            .unwrap();
+        assert_eq!(routing_model_key(&mapper, "hop-a"), "real-model-c");
+        assert_eq!(routing_model_key(&mapper, "plain"), "plain");
+        mapper
+            .set_custom("self-loop".into(), "self-loop".into())
+            .unwrap();
+        assert_eq!(routing_model_key(&mapper, "self-loop"), "self-loop");
+        mapper.set_custom("ring-a".into(), "ring-b".into()).unwrap();
+        mapper.set_custom("ring-b".into(), "ring-a".into()).unwrap();
+        assert_eq!(routing_model_key(&mapper, "ring-a"), "ring-b");
     }
 
     /// 渠道声明的模型：Hub 兜底候选（无 channel_id）必须被剔除，真实渠道保留。

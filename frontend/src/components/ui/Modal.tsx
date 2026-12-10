@@ -31,6 +31,10 @@ export interface ModalProps {
   size?: ModalSize;
   /** 点遮罩是否关闭，默认 true */
   closeOnOverlayClick?: boolean;
+  /** 提交/处理进行中时禁止一切关闭通道（Esc / × / 遮罩），默认 false。
+   *  各页面原先只禁底栏按钮，Esc/× 仍能关闭，请求继续跑而失败写到已关闭的
+   *  弹窗里（FE-08）；由调用方把 saving 状态透传到这里统一挡住。 */
+  disabledClose?: boolean;
   /** 无标题时给 dialog 的可访问名称 */
   ariaLabel?: string;
 }
@@ -62,6 +66,7 @@ export default function Modal({
   footer,
   size = 'md',
   closeOnOverlayClick = true,
+  disabledClose = false,
   ariaLabel,
 }: ModalProps): JSX.Element | null {
   const { t } = useTranslation();
@@ -73,7 +78,7 @@ export default function Modal({
   const [depth, setDepth] = useState(0);
 
   // Esc 关闭：交给 useDialogBehavior（模块级弹窗栈，只关栈顶）
-  useDialogBehavior({ open, onClose });
+  useDialogBehavior({ open, onClose, disabled: disabledClose });
 
   // 滚动锁 / Tab 焦点圈定 / 焦点还原 / z-index 分配
   useEffect(() => {
@@ -123,7 +128,7 @@ export default function Modal({
     <div
       className="ui-modal-overlay"
       style={{ zIndex: 1000 + depth }}
-      onClick={closeOnOverlayClick ? onClose : undefined}
+      onClick={closeOnOverlayClick && !disabledClose ? onClose : undefined}
       role="dialog"
       aria-modal="true"
       aria-labelledby={title ? titleId : undefined}
@@ -141,7 +146,7 @@ export default function Modal({
               {title}
             </h2>
           )}
-          <button type="button" className="ui-modal-close" onClick={onClose} aria-label={t('关闭')}>
+          <button type="button" className="ui-modal-close" onClick={onClose} disabled={disabledClose} aria-label={t('关闭')}>
             &times;
           </button>
         </div>

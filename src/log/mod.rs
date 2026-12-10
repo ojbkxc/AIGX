@@ -1862,7 +1862,11 @@ impl RequestLogStore {
             .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
             .filter(|l| match status {
                 Some("ok") => (200..300).contains(&l.status_code),
-                Some("error") => !(200..300).contains(&l.status_code) || l.error_msg.is_some(),
+                // P2-11：缓存命中用 `error_msg="cache_hit"` 做标记（成功 200），
+                // 「仅失败」筛选必须排除它，否则缓存命中会混进失败列表。
+                Some("error") => {
+                    !(200..300).contains(&l.status_code) || (l.error_msg.is_some() && !l.cache_hit)
+                }
                 _ => true,
             })
             .filter(|l| match &client_kw {
@@ -3825,6 +3829,54 @@ mod tests {
             true,
         );
         assert_eq!(total, 1, "管理员仍应能按上游真名筛");
+    }
+
+    /// P2-11：「仅失败」筛选（`status=error`）不得把成功 200 的缓存命中
+    /// （`error_msg="cache_hit"`）算进去；真失败行仍然命中。反向对照：
+    /// 缓存命中在 `status=ok` 里可见（它本来就是成功请求）。
+    #[test]
+    fn error_status_filter_excludes_cache_hits() {
+        let s = store();
+        let mut hit = RequestLog::new();
+        hit.status_code = 200;
+        hit.error_msg = Some("cache_hit".to_string());
+        hit.cache_hit = true;
+        s.requests.add(hit).unwrap();
+        let mut fail = RequestLog::new();
+        fail.status_code = 500;
+        fail.error_msg = Some("boom".to_string());
+        s.requests.add(fail).unwrap();
+
+        let (rows, total) = s.requests.list_with_filter_ext(
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("error"),
+            None,
+            None,
+            1,
+            10,
+            true,
+        );
+        assert_eq!(total, 1, "仅失败：缓存命中不得混入");
+        assert_eq!(rows[0].status_code, 500);
+
+        let (_, ok_total) = s.requests.list_with_filter_ext(
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("ok"),
+            None,
+            None,
+            1,
+            10,
+            true,
+        );
+        assert_eq!(ok_total, 1, "缓存命中仍属成功请求");
     }
 
     /// ★同一条预言机在 `keyword` 上：非管理员不得用渠道名子串把渠道问出来

@@ -20,7 +20,7 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import { Tooltip } from '../components/ui';
 import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
-import { fmtQuota } from '../lib/utils';
+import { asArray, fmtQuota } from '../lib/utils';
 import { formatDateTime } from '../lib/format';
 import './Users.css';
 
@@ -213,14 +213,35 @@ export default function Users(): JSX.Element {
     setPage(wanted);
   }, [loading, total, setPage]);
 
-  // A-21：搜索词/页码变化写回 URL（replace，避免每次输入都压历史）。
+  // A-21 + FE-13：URL ↔ 状态双向同步。
+  // - 外部导航（侧栏/Ctrl+K/前进后退）改了 URL → 以 URL 为准重置搜索与页码；
+  //   原实现只在首帧读参、随后用旧 state 写回，导航被吞掉。
+  // - 本页搜索词/页码变化 → 写回 URL（replace，避免每次输入都压历史）。
+  const lastUrlRef = useRef(params.toString());
   useEffect(() => {
+    const curStr = params.toString();
+    if (curStr !== lastUrlRef.current) {
+      lastUrlRef.current = curStr;
+      const nextQuery = params.get('q') ?? '';
+      const p = Number(params.get('page'));
+      const nextPage = Number.isInteger(p) && p > 1 ? p : 1;
+      setQuery(nextQuery);
+      setKeyword(nextQuery.trim());
+      // 直接设置页码（total 已知时无需再等首屏）；越界由 useServerPaging 钳位
+      setPage(nextPage);
+      return;
+    }
     const next = new URLSearchParams(params);
     if (query.trim()) next.set('q', query.trim());
     else next.delete('q');
     if (page > 1) next.set('page', String(page));
     else next.delete('page');
-    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+    const nextStr = next.toString();
+    if (nextStr !== curStr) {
+      lastUrlRef.current = nextStr;
+      setParams(next, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, page, params, setParams]);
 
   const load = async () => {
@@ -235,10 +256,10 @@ export default function Users(): JSX.Element {
       ]);
       // P2-22：过期响应直接丢弃（否则分页器显示第 3 页、内容是第 2 页）
       if (seq !== loadSeqRef.current) return;
-      setUsers(Array.isArray(listRes?.data) ? (listRes.data as unknown as UserItem[]) : []);
+      setUsers(asArray<UserItem>(listRes?.data, '用户列表'));
       setTotal(typeof listRes?.total === 'number' ? (listRes.total as number) : 0);
       if (meRes) setMe(meRes.data as UserItem | null);
-      if (groupRes) setGroups(Array.isArray(groupRes?.data) ? groupRes.data : []);
+      if (groupRes) setGroups(asArray<GroupItem>(groupRes?.data, '用户分组'));
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -356,13 +377,10 @@ export default function Users(): JSX.Element {
       danger: disabling,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.manageUser(String(u.id), disabling ? 'disable' : 'enable');
-          addToast(disabling ? t('用户已禁用') : t('用户已启用'));
-          await load();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛，确认框保留并显示错误
+        await api.manageUser(String(u.id), disabling ? 'disable' : 'enable');
+        addToast(disabling ? t('用户已禁用') : t('用户已启用'));
+        await load();
       },
     });
   };
@@ -381,13 +399,10 @@ export default function Users(): JSX.Element {
       danger: true,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.adminDisable2FA(String(u.id));
-          addToast(t('两步验证已重置'));
-          await load();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛，确认框保留并显示错误
+        await api.adminDisable2FA(String(u.id));
+        addToast(t('两步验证已重置'));
+        await load();
       },
     });
   };
@@ -409,13 +424,10 @@ export default function Users(): JSX.Element {
       danger: true,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.deleteUser(u.id);
-          addToast(t('用户已删除'));
-          await load();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛，确认框保留并显示错误
+        await api.deleteUser(u.id);
+        addToast(t('用户已删除'));
+        await load();
       },
     });
   };

@@ -800,13 +800,14 @@ pub fn resolve_profile(
     // 档案键查找：请求名优先 → 全局映射名兜底（同 `pricing::resolve_priced_name`
     // 的范式）。映射名同时用于组匹配（下）：管理员按上游 target 名配的
     // per-model 组，在请求走别名时也必须生效。
-    let mapped_model: Option<String> = global_mapper.resolve_with(requested_model, |mapped| {
-        if mapped == requested_model {
-            None
-        } else {
-            Some(mapped.to_string())
-        }
-    });
+    //
+    // F3：映射名取**链式解析后的最终名**（a→b→c 用 c），与数据面选路键
+    // （`routing_model_for`）和出站名（`resolve_upstream_model`）同深度——
+    // 否则链式别名会命中按中间名 b 配的档案/组，而实际请求发的是 c。
+    let mapped_model: Option<String> = {
+        let mapped = global_mapper.resolve_chain(requested_model);
+        (mapped != requested_model).then_some(mapped)
+    };
     let mut model_layer = profiles.models.get(requested_model);
     if model_layer.is_none() {
         if let Some(mapped) = mapped_model.as_deref() {

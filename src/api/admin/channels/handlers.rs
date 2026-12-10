@@ -1072,6 +1072,10 @@ pub async fn handle_reset_channel_circuit(
     state.channel_store.circuit_breaker().reset(&id);
     // 一并重置健康追踪状态，让渠道恢复后重新统计
     state.channel_store.health_tracker().reset(&id);
+    // P0-1/P0-2 恢复阀：管理员 reset 同时清渠道冷却（余额长隔离存于冷却表）
+    // 与模型级负缓存（404 隔离），否则坏状态只能等 TTL 自然过期。
+    state.channel_store.clear_cooldown(&id);
+    state.channel_store.clear_model_isolations(&id);
     Ok(Json(serde_json::json!({
         "success": true,
         "data": { "message": "Circuit breaker reset" }

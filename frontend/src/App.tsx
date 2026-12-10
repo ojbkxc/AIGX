@@ -203,6 +203,18 @@ function CaptchaPoolRunner(): null {
   return null;
 }
 
+/**
+ * FE-21：`/account-sessions?account=<id>` 重定向必须保留 query ——
+ * 原实现 `<Navigate to="/channels?tab=accounts">` 把 `account` 丢了，
+ * 路由页「账号设置」深链永远落不到目标账号。
+ */
+function AccountSessionsRedirect(): JSX.Element {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', 'accounts');
+  return <Navigate to={`/channels?${params.toString()}`} replace />;
+}
+
 export default function App(): JSX.Element {
   useMobileColumns();
   return (
@@ -219,7 +231,7 @@ export default function App(): JSX.Element {
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
           <Route
             path="/account-sessions"
-            element={<Navigate to="/channels?tab=accounts" replace />}
+            element={<AccountSessionsRedirect />}
           />
           {/* 网络代理已并入系统设置「网络代理」Tab，旧路由重定向防书签失效 */}
           <Route path="/proxy-pool" element={<Navigate to="/settings?tab=proxy-pool" replace />} />

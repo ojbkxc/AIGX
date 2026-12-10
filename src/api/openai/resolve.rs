@@ -51,12 +51,16 @@ pub const REASON_VERTEX_SA_INVALID: &str = "vertex_service_account_invalid";
 /// 鉴权、分组、入口计价、billing.requested_model 与 `log.origin_model`
 /// 必须继续使用用户请求的 origin 名，绝不覆写。
 ///
+/// **链式解析（F3）**：`a→b→c` 追到链尾 `c`（带环检测），与渠道级映射
+/// （`resolve_channel_mapping` 的递归链式）同深度；出站名
+/// （`resolve_upstream_model`）走同一方法，保证「选路键 == 实际发送名」。
+///
 /// 仅应用全局条目（`provider = None`）：数据面没有「家」上下文，
 /// `channel_type` 不是 provider id；provider 维度映射（`resolve_for`）
 /// 是管理面能力，本修复**不接线**（生产无真实条目，接线会扩大风险面；
 /// 若将来接线，应在 `AccountBridge` 按账号真实 provider 应用）。
 pub(crate) fn routing_model_for(mapper: &crate::model::ModelMapper, model: &str) -> String {
-    mapper.resolve(model)
+    mapper.resolve_chain(model)
 }
 
 /// 全局调度下的候选保留规则（纯函数，与 `agent/llm.rs` 共用）。
@@ -268,12 +272,69 @@ fn verify_api_key_full_with_lease(
             StatusCode::UNAUTHORIZED,
         ));
     }
+    // P1-2：绑定用户余额预检下沉到此处（本层有订阅库与定价上下文）。
+    // 钱包 > 0、模型免费、活跃订阅池有可用额度三者任一成立即放行——
+    // 旧实现只看钱包，钱包被订阅购买扣光的用户 100% 403，免费模型也 403。
+    if !user_balance_allows_call(state, &key_obj, Some(model)) {
+        return Err(openai_error_response(
+            "auth_error",
+            &crate::api::auth::ApiKeyError::UserQuotaExhausted.to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
     let lease = if enforce_usage {
         check_usage_limit(&key_obj)?
     } else {
         None
     };
     Ok((key_obj, lease))
+}
+
+/// 绑定用户的余额预检（P1-2：带订阅/免费上下文）。
+///
+/// 返回 `true` = 放行。判定顺序：
+/// 1. 未绑定用户 / 用户不存在 / 钱包仍 > 0 → 放行（保持旧行为）；
+/// 2. 指定模型是 `price_type=free` → 放行（计费恒 0，`ensure_model_priced`
+///    另行把关上架状态）；
+/// 3. 有活跃订阅且订阅池仍可用（不限量订阅 `amount_total == 0`，或
+///    `amount_used < amount_total`）→ 放行，由订阅扣费；
+/// 4. 其余（钱包 0 且无订阅可兜）→ 拒绝。
+///
+/// `model = None`（列举/工具入口）只看订阅豁免。
+pub(crate) fn user_balance_allows_call(
+    state: &AppState,
+    api_key: &crate::api::auth::ApiKey,
+    model: Option<&str>,
+) -> bool {
+    if !state.api_key_store.bound_user_balance_exhausted(api_key) {
+        return true;
+    }
+    if let Some(model) = model {
+        // 价格可能配在对外名（origin）或映射后的上游名（target）任一侧：
+        // 与 `resolve_priced_name` 的双名口径一致，任一侧为 free 都算免费。
+        let mapped = state.model_mapper.resolve_chain(model);
+        let free = state
+            .pricing_store
+            .get_price(model)
+            .is_some_and(|price| price.is_free())
+            || (mapped != model
+                && state
+                    .pricing_store
+                    .get_price(&mapped)
+                    .is_some_and(|price| price.is_free()));
+        if free {
+            return true;
+        }
+    }
+    let Some(uid) = api_key.user_id.as_deref() else {
+        return true;
+    };
+    let now = chrono::Utc::now().timestamp();
+    state
+        .subscription_store
+        .find_active(uid, now)
+        .iter()
+        .any(|sub| sub.has_available_pool())
 }
 
 /// 核对并预占 Key 用量限额；返回的租约需随请求持有。
@@ -304,7 +365,7 @@ pub(crate) fn verify_api_key_listing(
             ));
         }
     }
-    state
+    let key_obj = state
         .api_key_store
         .validate_listing(&key, ip.as_deref())
         .map_err(|e| {
@@ -318,7 +379,17 @@ pub(crate) fn verify_api_key_listing(
                 | ApiKeyError::IpNotAllowed(_) => StatusCode::FORBIDDEN,
             };
             openai_error_response("auth_error", &e.to_string(), status)
-        })
+        })?;
+    // P1-2：列举入口同样给订阅用户豁免（钱包 0 但有活跃订阅池可用的用户
+    // 仍应能拉模型清单）。免费模型在此无意义（没有具体 model），只查订阅。
+    if !user_balance_allows_call(state, &key_obj, None) {
+        return Err(openai_error_response(
+            "auth_error",
+            &crate::api::auth::ApiKeyError::UserQuotaExhausted.to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    Ok(key_obj)
 }
 /// 根据模型名解析提供商并获取全部候选 Bridge（B06：渠道 failover）。
 ///
@@ -1331,8 +1402,9 @@ pub(crate) fn order_chat_test_candidates(
 
 /// 把原始模型名解析为上游真实模型名（= 价格表里的名）。
 ///
-/// 优先级：渠道级映射（链式）> 全局映射 > **渠道清单实际写法** > 原名透传。
-/// 仿 new-api ModelMappedHelper：渠道级支持链式重定向 + 循环检测。
+/// 优先级：渠道级映射（链式）\> 全局映射（**链式**，F3）\> 渠道清单实际写法
+/// \> 原名透传。仿 new-api ModelMappedHelper：两条映射都支持链式重定向 +
+/// 循环检测（全局侧与选路键 `routing_model_for` 同深度）。
 ///
 /// 「渠道清单实际写法」这层对齐 A2A `entry_id_in_manifest`：下游请求大小写
 /// 一律接受，但发给上游的名字必须与上游清单一一对应——上游清单是
@@ -1347,7 +1419,7 @@ pub(crate) fn resolve_upstream_model(
             return m;
         }
     }
-    let mapped = global_mapper.resolve(origin);
+    let mapped = global_mapper.resolve_chain(origin);
     if mapped.as_str() != origin {
         // 映射命中：target 即上游真名（配置口径），原样使用
         return mapped;
@@ -1366,10 +1438,19 @@ pub(crate) fn resolve_upstream_model(
 }
 /// 判断桥接错误是否值得切换到下一个渠道重试（B06）。
 ///
-/// 仅对"上游侧可恢复错误"做渠道切换：5xx、超时、网络传输错误、
+/// 仅对「上游侧可恢复错误」做渠道切换：5xx、超时、网络传输错误、
 /// 上游限流（429）、渠道凭证失效（401/403）等——换一个渠道可能成功。
-/// 4xx 客户端错误（上下文超限、参数错误、模型不存在）由请求本身决定，
+/// 4xx 客户端错误（上下文超限、参数错误）由请求本身决定，
 /// 切换渠道大概率同样失败，应直接原样返回给客户端。
+///
+/// 例外（P0-2/P0-1，失败隔离审计）：
+/// - **404/ModelNotFound 可切换**：错误语义是「这家没有」，不是
+///   「模型不存在」——模型由多家承载时，最高优先级渠道的 404 不应阻断
+///   其它家。切换**不打开断路器**（`record_channel_failure` 对
+///   ModelNotFound 早退，保持 v1.0.157 决策）；渠道×模型负缓存由
+///   `note_deterministic_isolation` 建立，后续请求直接跳过该家。
+/// - **带余额/配额证据的 400 可切换**：当前家已判死，别家可能正常；
+///   渠道级长隔离同样由 `note_deterministic_isolation` 执行。
 pub(crate) fn is_retryable_bridge_error(e: &crate::bridge::BridgeError) -> bool {
     use crate::bridge::BridgeError;
     match e {
@@ -1383,21 +1464,73 @@ pub(crate) fn is_retryable_bridge_error(e: &crate::bridge::BridgeError) -> bool 
         | BridgeError::AccountBusy(_)
         | BridgeError::UpstreamDecode(_)
         | BridgeError::AuthError(_)
-        | BridgeError::InvalidUpstreamCredentials(_) => true,
-        BridgeError::UpstreamStatus { status, .. } => {
-            // 内置可重试：5xx / 鉴权 / 限流；408（上游请求超时）与本地 Timeout
-            // 同语义——换渠道可能成功（P2-8）；外加管理员配置的换号/换渠道名单
+        | BridgeError::InvalidUpstreamCredentials(_)
+        // P2-10：桥不支持该端点 = 这个候选不适用（没有发出请求），跳过它
+        // 换下一个候选是安全且必要的；旧实现按 Config 不可重试直接 500。
+        | BridgeError::Unsupported(_)
+        // P0-2：模型级「这家没有」——切下一家，断路器口径不变。
+        | BridgeError::ModelNotFound(_) => true,
+        BridgeError::UpstreamStatus {
+            status,
+            message,
+            parsed,
+            ..
+        } => {
+            // 内置可重试：5xx / 鉴权 / 限流 / 408；404（模型级事实，P0-2）；
+            // 带余额证据的 400（P0-1）；外加管理员配置的换号/换渠道名单。
             *status >= 500
                 || *status == 401
                 || *status == 403
+                || *status == 404
                 || *status == 408
                 || *status == 429
+                || (*status == 400
+                    && crate::channel::text_has_balance_evidence(message, parsed.as_deref()))
                 || crate::config::is_retry_status(*status)
         }
-        BridgeError::Config(_)
-        | BridgeError::InvalidUpstreamConfig(_)
-        | BridgeError::ModelNotFound(_) => false,
+        BridgeError::Config(_) | BridgeError::InvalidUpstreamConfig(_) => false,
     }
+}
+
+/// 隔离事件 → 告警面（`NotifyEvent::ChannelFailure` + 日志，P0-3）。
+///
+/// 只在 [`crate::channel::ChannelStore::note_deterministic_isolation`] 返回
+/// 事件时调用（该函数已按渠道/类别做 10min 去重，热路径不会每请求刷屏）。
+/// 渠道名取真实名称（渠道槽位不应填模型名——审计 P2-5 同类问题）。
+pub(crate) fn notify_isolation_event(
+    state: &AppState,
+    channel_id: &str,
+    event: &crate::channel::IsolationEvent,
+) {
+    use crate::channel::IsolationEvent;
+    let channel_name = state
+        .channel_store
+        .get(channel_id)
+        .map(|c| c.name)
+        .unwrap_or_else(|| channel_id.to_string());
+    let reason = match event {
+        IsolationEvent::ModelIsolated {
+            model,
+            strikes,
+            ttl_secs,
+        } => format!(
+            "渠道 {channel_name} 的模型 `{model}` 被隔离 {ttl_secs}s（第 {strikes} 次确定性失败，\
+             其它渠道/模型不受影响）"
+        ),
+        IsolationEvent::BalanceIsolated { ttl_secs } => format!(
+            "渠道 {channel_name} 余额/配额不足，渠道级隔离 {ttl_secs}s（此类 400 属上游确定性事实）"
+        ),
+        IsolationEvent::AuthFailed => format!(
+            "渠道 {channel_name} 认证失败（凭证可能失效；账号侧已进入长冷却，请检查 Key/账号）"
+        ),
+    };
+    tracing::warn!("isolation alert: {reason}");
+    state
+        .notify_service
+        .notify_spawn(crate::notify::NotifyEvent::ChannelFailure {
+            channel_name,
+            error: reason,
+        });
 }
 /// 解析计费分组：优先取绑定用户的 group，否则用 api_key.group。
 ///
@@ -2439,10 +2572,40 @@ mod tests {
         assert!(matches!(slot, Some(BridgeError::Config(ref m)) if m == "second"));
     }
 
-    /// ★P2：route_special 把请求改写到 target 后，选路键按改写后的名字**重新
-    /// 解析一次**；target 本身是全局别名时得到最终上游真名（渠道只声明最终
-    /// 名字也能命中）。origin 不会被同时二次映射——数据面只有「改写后解析」
-    /// 这一条解析路径。
+    /// ★P2-10：桥「不支持该端点」必须可重试（跳过候选换下一家），而真正的
+    /// 本地配置错误仍不可重试；两者都不计渠道失败（不冷却/不熔断）。
+    #[test]
+    fn unsupported_endpoint_is_retryable_but_local_config_is_not() {
+        use crate::bridge::BridgeError;
+        use crate::channel::circuit_breaker::FailureType;
+        let unsupported =
+            BridgeError::Unsupported("this provider does not support reranking".into());
+        assert!(
+            super::is_retryable_bridge_error(&unsupported),
+            "不支持端点的候选应被跳过并继续 failover（P2-10）"
+        );
+        assert!(
+            matches!(
+                crate::channel::ChannelStore::classify_bridge_error(&unsupported),
+                FailureType::ClientError
+            ),
+            "跳过候选 ≠ 渠道不健康：不得记失败/冷却"
+        );
+        // 反向对照：本地配置错误仍是不可重试（重试只会得到同样错误）
+        assert!(!super::is_retryable_bridge_error(&BridgeError::Config(
+            "missing base_url".into()
+        )));
+    }
+
+    /// ★P2/F3：route_special 把请求改写到 target 后，选路键按改写后的名字
+    /// **重新解析一次**；target 本身是全局别名时得到最终上游真名（渠道只声明
+    /// 最终名字也能命中）。
+    ///
+    /// F3 语义变更：全局映射现在**链式解析到链尾**（`routing_model_for` 走
+    /// `resolve_chain`），所以 `compact-alias → upstream-target → real-model-v2`
+    /// 的选路键是 `real-model-v2`（旧契约只解析一层、得到 `upstream-target`）。
+    /// 改写发生在解析之前，不存在「A 和 B 各映一次」的叠加；单跳映射的
+    /// 契约（上一测试 `routing_model_uses_global_mapping_only`）保持不变。
     #[test]
     fn routing_model_after_special_route_rewrite_follows_alias() {
         let mapper = test_mapper("special-route");
@@ -2452,17 +2615,20 @@ mod tests {
         mapper
             .set_custom("upstream-target".into(), "real-model-v2".into())
             .unwrap();
-        // 改写 A→B 后重新解析：B 是全局别名 → C
+        // 改写 A→B 后重新解析：B 是全局别名 → 追到链尾 C
         assert_eq!(
             super::routing_model_for(&mapper, "upstream-target"),
             "real-model-v2"
         );
-        // 原请求名自身只走一跳（改写发生在解析之前，不存在「A 和 B 各映一次」
-        // 的叠加）
+        // 原请求名自身同样链式到链尾（选路键 == 出站名，F3）
         assert_eq!(
             super::routing_model_for(&mapper, "compact-alias"),
-            "upstream-target"
+            "real-model-v2"
         );
+        // 反向对照：环不会死循环，停在重复命中前的当前名
+        mapper.set_custom("loop-a".into(), "loop-b".into()).unwrap();
+        mapper.set_custom("loop-b".into(), "loop-a".into()).unwrap();
+        assert_eq!(super::routing_model_for(&mapper, "loop-a"), "loop-b");
     }
 
     /// ★A4：Vertex 服务账号解析失败的渠道被显式归因（`vertex_credentials_valid`
@@ -2491,19 +2657,40 @@ mod tests {
         );
     }
 
-    /// P2-8：上游 408 与本地 Timeout 同档（可重试）；反向对照：404 不重试。
+    /// P2-8/P0-2：408 可重试；404 由「不重试」改判**可切换**（模型级事实，
+    /// 别家可能有——负缓存负责避免反复撞同一家）；反向对照：用户请求非法
+    /// 400 不可重试，带余额证据的 400 可切换。
     #[test]
-    fn retryable_bridge_error_includes_408_not_404() {
-        let status = |code: u16| crate::bridge::BridgeError::UpstreamStatus {
+    fn retryable_bridge_error_covers_408_404_and_balance_400_only() {
+        let status = |code: u16, message: &str| crate::bridge::BridgeError::UpstreamStatus {
             status: code,
-            message: "x".into(),
+            message: message.into(),
             parsed: None,
             wire: crate::bridge::UpstreamWire::Unknown,
             retry_after: None,
         };
-        assert!(super::is_retryable_bridge_error(&status(408)));
-        assert!(!super::is_retryable_bridge_error(&status(404)));
+        assert!(super::is_retryable_bridge_error(&status(408, "timeout")));
+        assert!(super::is_retryable_bridge_error(&status(
+            404,
+            "model not found"
+        )));
+        assert!(super::is_retryable_bridge_error(
+            &crate::bridge::BridgeError::ModelNotFound("m".into())
+        ));
         // 既有正对照：5xx 仍可重试
-        assert!(super::is_retryable_bridge_error(&status(503)));
+        assert!(super::is_retryable_bridge_error(&status(503, "boom")));
+        // P0-1：余额证据 400 可切换；用户非法 400 不可切换（误判防护）
+        assert!(super::is_retryable_bridge_error(&status(
+            400,
+            "积分余额不足，请充值"
+        )));
+        assert!(!super::is_retryable_bridge_error(&status(
+            400,
+            "invalid_request_error: context_length_exceeded"
+        )));
+        // 本地配置错误保持不可重试
+        assert!(!super::is_retryable_bridge_error(
+            &crate::bridge::BridgeError::Config("bad".into())
+        ));
     }
 }

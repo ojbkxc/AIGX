@@ -366,7 +366,17 @@ impl AccountBridge {
                 if let Some(allowed) = crate::error_policy::self_retry_allowed(*status, "") {
                     return !allowed;
                 }
-                crate::config::is_retry_status(*status) || *status == 404
+                crate::config::is_retry_status(*status)
+                    || *status == 404
+                    // P1-1（失败隔离审计）：用户请求非法（ClientError）——
+                    // 同账号重发同一份 body 结果确定，纯白等且烧上游配额；
+                    // 余额/配额类（PaymentRequired，含带证据的 400）——
+                    // 重复撞墙不如直接换号。
+                    || matches!(
+                        crate::channel::ChannelStore::classify_bridge_error(error),
+                        crate::channel::circuit_breaker::FailureType::ClientError
+                            | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                    )
             }
             BridgeError::ModelNotFound(_) => true,
             _ => false,
@@ -515,13 +525,25 @@ impl AccountBridge {
                     0
                 }
             },
-            None => self.sessions.record_failure(
-                lease.id(),
-                model,
-                &failure,
-                &error.to_string(),
-                status,
-            ),
+            None => {
+                // P1-1（失败隔离审计）：用户请求本身非法 → 账号**零冷却**，
+                // 不写冷却表（计数器/last_error 仍更新）。旧口径给 base 60s
+                // 冷却会让一个用户的坏请求周期性降低账号池对该模型的可用性。
+                if matches!(
+                    failure,
+                    crate::channel::circuit_breaker::FailureType::ClientError
+                ) {
+                    0
+                } else {
+                    self.sessions.record_failure(
+                        lease.id(),
+                        model,
+                        &failure,
+                        &error.to_string(),
+                        status,
+                    )
+                }
+            }
         };
         tracing::warn!(
             "account {} failed on {} (cooldown {}s): {error}",
@@ -1041,24 +1063,42 @@ mod tests {
         }
     }
 
-    /// 404 是按模型名/路由拒收的确定性失败：跳过同账号重试直接换号
-    /// （对照 Agent2API 814dcf2 / issue #255）。
+    /// 404 / 用户非法 400 / 余额类 400 都跳过同账号重试（P0-2/P1-1）：
+    /// 前两者结果确定，后者换号才有意义；反向对照：瞬态 5xx 仍允许
+    /// 同账号重试一次。
     #[test]
-    fn not_found_skips_self_retry() {
-        let mut sessions_err = BridgeError::UpstreamStatus {
+    fn deterministic_4xx_skips_self_retry_while_transient_5xx_retries() {
+        let mut e = BridgeError::UpstreamStatus {
             status: 404,
             retry_after: None,
             message: "Invalid model.".to_string(),
             parsed: None,
             wire: crate::bridge::UpstreamWire::Unknown,
         };
-        assert!(should_skip(&sessions_err));
+        assert!(should_skip(&e), "404 必须跳过自重试");
 
-        // 反对照：400 语义由上游定，保留原地重发
-        if let BridgeError::UpstreamStatus { status, .. } = &mut sessions_err {
+        if let BridgeError::UpstreamStatus {
+            status, message, ..
+        } = &mut e
+        {
             *status = 400;
+            *message = "invalid_request_error: context_length_exceeded".to_string();
         }
-        assert!(!should_skip(&sessions_err));
+        assert!(should_skip(&e), "用户请求非法 400 必须跳过自重试");
+
+        if let BridgeError::UpstreamStatus { message, .. } = &mut e {
+            *message = "积分余额不足，请充值".to_string();
+        }
+        assert!(should_skip(&e), "余额类 400 必须跳过自重试");
+
+        if let BridgeError::UpstreamStatus {
+            status, message, ..
+        } = &mut e
+        {
+            *status = 500;
+            *message = "upstream unavailable".to_string();
+        }
+        assert!(!should_skip(&e), "瞬态 5xx 保留同账号重试（原口径）");
     }
 
     /// 独立数据目录（密钥编码走全局 data_dir，需持跨模块锁隔离）。

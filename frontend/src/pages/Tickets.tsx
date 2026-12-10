@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import { isAdmin } from '../lib/utils';
+import { asArray, isAdmin } from '../lib/utils';
 import { Button, Card, Input, Select, Textarea, EmptyState, SkeletonTable, Badge } from '../components/ui';
 import { Tooltip } from '../components/ui';
 import {
@@ -152,7 +152,8 @@ export default function Tickets(): JSX.Element {
         if (replyFilter !== '') params.reply_status = Number(replyFilter);
         const res = await api.adminListTickets(params);
         const data = res?.data;
-        const list = Array.isArray(data) ? (data as unknown as TicketItem[]) : [];
+        // P2-5：形状变更不再静默空白（开发态 console.error）
+        const list = asArray<TicketItem>(data, '工单列表');
         return {
           tickets: list,
           total: (res as unknown as { total?: number })?.total ?? list.length,
@@ -160,8 +161,8 @@ export default function Tickets(): JSX.Element {
       }
       const res = await api.listTickets();
       const data = res?.data;
-      const list = Array.isArray(data) ? (data as unknown as TicketItem[]) : [];
-      return { tickets: list, total: Array.isArray(data) ? data.length : 0 };
+      const list = asArray<TicketItem>(data, '我的工单列表');
+      return { tickets: list, total: list.length };
     },
   });
   const tickets = listQuery.data?.tickets ?? [];

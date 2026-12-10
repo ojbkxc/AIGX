@@ -14,7 +14,7 @@
 //
 // 数据与写入仍走既有端点（写接口回读完整视图），组件只负责收集输入与调用。
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -29,6 +29,8 @@ import { api } from '../api';
 import { useToast } from './Toast';
 import { Button, Switch, Tabs } from './ui';
 import { parsePerMillionInput, toPerMillion } from '../lib/pricingUnits';
+import { useDialogBehavior, useFocusTrap } from '../lib/useDialogBehavior';
+import { copyText } from '../lib/clipboard';
 import type { AliasEntry, ManagedModel, ManagedModelPrice, ManageView } from '../types';
 import type { ModelTestTarget } from './ModelTestDialog';
 import ConfirmDialog from './ConfirmDialog';
@@ -698,23 +700,31 @@ export default function ModelDrawer({
     setTab(initialTab);
   }, [model.provider, model.id, initialTab]);
 
+  const drawerRef = useRef<HTMLElement>(null);
+  // FE-23：Esc 走模块级弹窗栈（确认框叠在上层时只关确认框）；
+  // Tab 焦点圈定 + 打开时移入焦点。
+  useDialogBehavior({ open: true, onClose });
+  useFocusTrap(true, drawerRef);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // FE-23：确认框 / 子弹窗打开时冻结抽屉的 ↑↓ 快捷键 ——
+      // 否则焦点在确认框「取消」上按 ↓ 会把背景模型切走，确认文案与上下文错位。
+      // Esc 已交给 useDialogBehavior，不在这里处理。
+      if (document.activeElement?.closest('.modal-overlay, .ui-modal-overlay, .mcd-overlay')) return;
       if (e.key === 'ArrowUp' && index > 0) {
         e.preventDefault();
         onNavigate(shownModels[index - 1]);
       } else if (e.key === 'ArrowDown' && index >= 0 && index < total - 1) {
         e.preventDefault();
         onNavigate(shownModels[index + 1]);
-      } else if (e.key === 'Escape') {
-        onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [index, total, shownModels, onNavigate, onClose]);
+  }, [index, total, shownModels, onNavigate]);
 
   const tabs = useMemo(
     () => [
@@ -726,8 +736,17 @@ export default function ModelDrawer({
   );
 
   return (
-    <div className="mmd-overlay" onClick={onClose}>
-      <aside className="mmd-drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={t('模型配置')}>
+    /* FE-25：抽屉承载「新增对外别名」等大表单草稿，点遮罩不关闭（× / Esc 仍可关） */
+    <div className="mmd-overlay">
+      <aside
+        className="mmd-drawer"
+        ref={drawerRef}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('模型配置')}
+      >
         <header className="mmd-head">
           <div className="mmd-head-top">
             <span className="mmd-provider-tag">{model.provider_label}</span>
@@ -752,10 +771,10 @@ export default function ModelDrawer({
             </button>
           </div>
           <div className="mmd-head-title">
-            <code className="mmd-model-id" title={t('点击复制')} onClick={() => void navigator.clipboard?.writeText(model.id)}>
+            <code className="mmd-model-id" title={t('点击复制')} onClick={() => void copyText(model.id)}>
               {model.id}
             </code>
-            <Copy size={13} className="mmd-copy-icon" onClick={() => void navigator.clipboard?.writeText(model.id)} />
+            <Copy size={13} className="mmd-copy-icon" onClick={() => void copyText(model.id)} />
           </div>
           <Tabs items={tabs} active={tab} onChange={(k) => setTab(k)} ariaLabel={t('配置分类')} />
         </header>

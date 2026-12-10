@@ -89,6 +89,14 @@ impl UserSubscription {
     pub fn is_count_billing(&self) -> bool {
         self.billing_mode == "count"
     }
+
+    /// 订阅池是否仍有可用额度（P1-2 余额预检豁免判据）。
+    ///
+    /// `amount_total == 0` = 不限量订阅（计费路径把全部消费交给它）；
+    /// 否则按「已用 < 总量」判定。活跃性由调用方用 [`is_active_at`] 先行过滤。
+    pub fn has_available_pool(&self) -> bool {
+        self.amount_total == 0 || self.amount_used < self.amount_total
+    }
 }
 
 /// 计算订阅到期时间（对齐 new-api calcPlanEndTime）。
@@ -504,6 +512,42 @@ mod tests {
         SubscriptionStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    /// P1-2：余额预检的订阅豁免判据——不限量订阅恒有额度；定量订阅按
+    /// 已用 < 总量；用尽后不再豁免（反向对照）。
+    #[test]
+    fn subscription_pool_availability_predicate() {
+        let mut sub = UserSubscription {
+            id: "s1".into(),
+            user_id: "u1".into(),
+            plan_id: "p1".into(),
+            amount_total: 0,
+            amount_used: 0,
+            start_time: 0,
+            end_time: 0,
+            status: "active".into(),
+            source: "balance".into(),
+            last_reset_time: 0,
+            next_reset_time: 0,
+            upgrade_group: String::new(),
+            prev_user_group: String::new(),
+            downgrade_group: String::new(),
+            allow_wallet_overflow: true,
+            billing_mode: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        // 不限量订阅：恒有可用池
+        assert!(sub.has_available_pool());
+        // 定量订阅：未用尽 = 有；用尽 = 无
+        sub.amount_total = 100;
+        sub.amount_used = 99;
+        assert!(sub.has_available_pool());
+        sub.amount_used = 100;
+        assert!(!sub.has_available_pool());
+        sub.amount_used = 120;
+        assert!(!sub.has_available_pool());
     }
 
     fn user_store() -> UserStore {

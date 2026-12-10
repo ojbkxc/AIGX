@@ -1067,22 +1067,9 @@ fn paths_settings_ops() -> Value {
         "/api/routing/groups": {
             "get": op("路由", "路由组全量列表（组内容指纹 + 成员候选 provider×model 清单，对照 A2A 3.6.1）")
         },
-        "/api/custom-providers": {
-            "get": op("自定义提供商", "自定义提供商列表（名称 / 基址 / 模型清单，对照 A2A 3.6.1）"),
-            "post": op_body("自定义提供商", "新建自定义提供商（写操作）", "name/base_url/models 等")
-        },
-        "/api/custom-providers/update": {
-            "post": op_body("自定义提供商", "更新自定义提供商（写操作）", "name/base_url 等")
-        },
-        "/api/custom-providers/remove": {
-            "post": op_body("自定义提供商", "删除自定义提供商（写操作）", "name")
-        },
-        "/api/custom-providers/models": {
-            "post": op_body("自定义提供商", "整份设置自定义模型清单（写操作）", "name/models")
-        },
-        "/api/custom-providers/fetch-models": {
-            "post": op_body("自定义提供商", "从自定义提供商基址拉取模型清单并落库（写操作）", "name")
-        },
+        // 自定义提供商五条只在 paths_account（A2A 3.6.1 口径）定义一处。
+        // P2-8：此前这里还有一份旧口径副本，合并时被后写块覆盖，测试比较的
+        // 是去重后的 Map 所以恒绿；重复定义已删除。
         "/api/routing/profiles": {
             "get": op("路由", "读取多规则档案全量（组列表 + 规则）"),
             "put": op_body("路由", "整份写入多规则档案（写操作）", "profiles/version 等档案字段")

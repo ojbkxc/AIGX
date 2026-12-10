@@ -104,7 +104,10 @@ function TopUpOrdersPanel(): JSX.Element {
     resetDeps: [keyword, statusFilter],
   });
 
+  // FE-11：加载代次 —— 快速翻页/切筛选时旧响应晚到不覆盖新数据
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -114,14 +117,16 @@ function TopUpOrdersPanel(): JSX.Element {
         keyword,
         status: statusFilter,
       });
+      if (seq !== loadSeqRef.current) return;
       // 后端 PageInfo 契约：items 与 data 同值（items 优先，data 兼容旧形状）
       const list = (res as { items?: OrderItem[] }).items ?? (Array.isArray(res.data) ? res.data : []);
       setRows(list);
       setTotal(typeof res.total === 'number' ? res.total : list.length);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [page, size, keyword, statusFilter, setTotal]);
 
@@ -184,10 +189,16 @@ function TopUpOrdersPanel(): JSX.Element {
             <option value="expired">{t('已过期')}</option>
           </select>
         </div>
-        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
             <SkeletonTable columns={7} rows={6} />
+          </div>
+        ) : error && rows.length === 0 ? (
+          /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
+          <div className="ord-empty">
+            <div className="error-message" style={{ marginBottom: 10 }}>{error}</div>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>{t('重试')}</button>
           </div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">
@@ -312,6 +323,8 @@ function SubscriptionOrdersPanel(): JSX.Element {
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const detailReqRef = useRef('');
+  /** FE-11：订阅订单列表请求代次 */
+  const loadSeqRef = useRef(0);
 
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: tablePageSizeKey('orders-admin-subscription'),
@@ -321,6 +334,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
   });
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -331,13 +345,15 @@ function SubscriptionOrdersPanel(): JSX.Element {
         order_type: typeFilter,
         status: statusFilter,
       });
+      if (seq !== loadSeqRef.current) return;
       const list = res.items ?? (Array.isArray(res.data) ? res.data : []);
       setRows(list);
       setTotal(typeof res.total === 'number' ? res.total : list.length);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [page, size, keyword, typeFilter, statusFilter, setTotal]);
 
@@ -411,10 +427,16 @@ function SubscriptionOrdersPanel(): JSX.Element {
             />
           </div>
         </div>
-        {error && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
+        {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
             <SkeletonTable columns={7} rows={6} />
+          </div>
+        ) : error && rows.length === 0 ? (
+          /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
+          <div className="ord-empty">
+            <div className="error-message" style={{ marginBottom: 10 }}>{error}</div>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>{t('重试')}</button>
           </div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">

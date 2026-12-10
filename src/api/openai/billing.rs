@@ -5,12 +5,24 @@ use crate::bridge::ChatFormat;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// 配额（额度）→ 微美元：1 分 = 0.01 美元 = 10_000 微美元。
+/// 配额（额度）→ 微美元。
 ///
-/// 内部配额单位改为「分」后，`/metrics` 的 `aigx_cost_usd_total` 仍是美元语义；
-/// 这里做唯一一处换算，避免每个上报点各写一个魔数（写错就是 100 倍漂移）。
+/// P2-10：兑换倍率是**可配置**的（「1 元 = ? 额度」，默认 200），不能写死
+/// 5000。旧实现按 1 额度 = 0.005 美元折算（隐含 quota_per_yuan=200），运营
+/// 把倍率改成 100/400 后 `aigx_cost_usd_total` 会按比例失真。这里统一走
+/// `pricing::quota_per_yuan()`（进程内热更的全局口径），换算口径：
+/// `micro_usd = quota / quota_per_yuan * 1_000_000`。
 fn quota_to_micro_usd(quota: i64) -> u64 {
-    (quota.max(0) as u64).saturating_mul(5_000)
+    quota_to_micro_usd_with_rate(quota, crate::pricing::quota_per_yuan())
+}
+
+/// [`quota_to_micro_usd`] 的显式倍率版本（纯函数，便于单测钉住换算）。
+fn quota_to_micro_usd_with_rate(quota: i64, quota_per_yuan: f64) -> u64 {
+    if quota <= 0 || !quota_per_yuan.is_finite() || quota_per_yuan <= 0.0 {
+        return 0;
+    }
+    let micro = (quota as f64) / quota_per_yuan * 1_000_000.0;
+    micro.round().clamp(0.0, u64::MAX as f64) as u64
 }
 
 /// 执行计费扣减（用户 quota + key used_quota）。
@@ -280,7 +292,12 @@ pub(crate) fn charge_usage_with_tools(
                     }
                     return collected;
                 }
-                let ok = state.user_store.try_charge(uid, remaining);
+                // P0-1：单发计费没有预留兜底，余额不足时 try_charge 会吞单
+                // （不扣钱包、不记 key、cost=0，可无限白嫖）。改走「扣费或
+                // 记欠账」原子入口：全额计入 used_quota，超额部分记
+                // overdraft_quota（与两段式 settle_quota 同口径），
+                // remaining() 归零后入口预检会拦住后续请求。
+                let ok = state.user_store.charge_or_overdraft(uid, remaining);
                 if ok {
                     collected += remaining;
                 }
@@ -302,7 +319,8 @@ pub(crate) fn charge_usage_with_tools(
                         });
                 }
             }
-            // 问题 6：try_charge 失败时跳过 charge_quota，保持计费一致性
+            // 钱包侧已如实记账（P0-1：charge_or_overdraft 余额不足也记
+            // used/overdraft；仅用户不存在时 false），key 侧按实扣同步记账。
             if charged_wallet {
                 let _ = state.api_key_store.charge_quota(&api_key.id, collected);
             }
@@ -1288,6 +1306,10 @@ pub(crate) struct ResponsesBillingState {
     pub(crate) client: crate::api::client_id::ClientIdentity,
     /// 日志快照：客户端请求体（log_body 开关开启时填充，None 时零开销）
     pub(crate) debug_request_body: Option<String>,
+    /// 流中途出错 / 零信号空流标志（Responses→Chat 降级流与端点共享；
+    /// 透传路径没有解析层，恒 false）。finalize 据此把日志 status 记为 500，
+    /// 与 chat 的 `StreamBillingState` 口径一致。
+    pub(crate) errored: Arc<std::sync::atomic::AtomicBool>,
 }
 impl ResponsesBillingState {
     /// 上游 usage 缺失侧的本地估算（纯 CPU BPE）。
@@ -1328,6 +1350,9 @@ impl ResponsesBillingState {
         completion_tokens: u64,
         cached_tokens: u64,
     ) -> (u64, u64) {
+        // 流中途错误 / 零信号空流（端点侧的共享标志）与调用方传入的
+        // errored 取或：任意一处判错，日志都记 error（与 chat 口径一致）。
+        let errored = errored || self.errored.load(std::sync::atomic::Ordering::SeqCst);
         // 累计用量
         self.state
             .usage_tracker
@@ -1607,10 +1632,12 @@ impl Drop for ResponsesStreamGuard {
 /// #47：499 日志写入的可测核心（单测覆盖；估算结算仍由 write_499 走
 /// settle_usage，行为级验证归 E1/E2）。
 /// `provider`：供应商标识（口径同 `RequestLog::provider`；`None` = 渠道已不在库里）。
+/// `user_id`：绑定用户（P2-1：499 行已真实计费，用户索引/用户日聚合不能缺这一笔）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_attempt_499_log(
     log_store: &crate::log::LogStore,
     key_id: &str,
+    user_id: Option<&str>,
     channel_id: &str,
     channel_name: Option<String>,
     provider: Option<String>,
@@ -1622,7 +1649,9 @@ pub(crate) fn write_attempt_499_log(
     client: &crate::api::client_id::ClientIdentity,
 ) {
     let mut log = crate::log::RequestLog::new();
-    log.user_id = None;
+    // P2-1：守卫里本就有 user_id（chat/anthropic 均已赋值），此前从未消费，
+    // 导致 499 行在用户索引/用户筛选/用户日聚合里全部缺失。
+    log.user_id = user_id.map(str::to_string);
     log.key_id = Some(key_id.to_string());
     log.channel_id = Some(channel_id.to_string());
     log.channel_name = channel_name;
@@ -1702,6 +1731,7 @@ fn write_499_settle_and_log(
     write_attempt_499_log(
         &state.log_store,
         &api_key.id,
+        api_key.user_id.as_deref(),
         channel_id,
         state.channel_store.get(channel_id).map(|c| c.name.clone()),
         crate::api::openai::resolve::provider_of_channel_id(state, channel_id),
@@ -1864,6 +1894,23 @@ mod price_snapshot_tests {
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 0);
     }
 
+    /// P2-10：Prometheus 成本换算跟随可配置的 quota_per_yuan，而不是写死
+    /// 5000（旧实现隐含 1 元=200 额度）。反向对照：倍率合法时默认口径不变。
+    #[test]
+    fn quota_to_micro_usd_follows_configurable_rate() {
+        // 默认 1 元 = 200 额度：1 额度 = 0.005 元 = 5000 微元（与旧值一致）
+        assert_eq!(quota_to_micro_usd_with_rate(1, 200.0), 5_000);
+        assert_eq!(quota_to_micro_usd_with_rate(200, 200.0), 1_000_000);
+        // 倍率改成 100/400 后按比例变化（旧实现恒 5000/额度 → 2 倍失真）
+        assert_eq!(quota_to_micro_usd_with_rate(1, 100.0), 10_000);
+        assert_eq!(quota_to_micro_usd_with_rate(1, 400.0), 2_500);
+        // 边界：非正/非有限倍率与负额度 → 0（不上报 NaN/负数）
+        assert_eq!(quota_to_micro_usd_with_rate(0, 200.0), 0);
+        assert_eq!(quota_to_micro_usd_with_rate(-5, 200.0), 0);
+        assert_eq!(quota_to_micro_usd_with_rate(10, 0.0), 0);
+        assert_eq!(quota_to_micro_usd_with_rate(10, f64::NAN), 0);
+    }
+
     // 5. cache_price 未配 → 回退正价（不白送）
     #[test]
     fn cache_price_none_falls_back_to_input_price() {
@@ -2012,6 +2059,7 @@ mod price_snapshot_tests {
         write_attempt_499_log(
             &log_store,
             "key-1",
+            Some("user-1"),
             "ch-9",
             Some("测试渠道".to_string()),
             Some("anthropic".to_string()),
@@ -2028,6 +2076,8 @@ mod price_snapshot_tests {
             .find(|l| l.request_id.as_deref() == Some("req-499"))
             .expect("499 日志应存在");
         assert_eq!(hit.status_code, 499);
+        // P2-1：499 行已真实计费，必须带 user_id（用户索引/筛选可见）
+        assert_eq!(hit.user_id.as_deref(), Some("user-1"));
         assert_eq!(hit.input_tokens, 321);
         assert_eq!(hit.output_tokens, 0);
         assert_eq!(hit.cost, 45);

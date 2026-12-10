@@ -793,16 +793,35 @@ export default function PluginManagerPage(): JSX.Element {
   const anyPackEnabled = selectedPacks.some((p) => p.enabled);
   const anyPackDisabled = selectedPacks.some((p) => !p.enabled);
   const anyUpdatable = selectedPacks.some((p) => !!updateOf(p.id));
-  const selectableKeys = [
-    ...installedRows.map((p) => `pack:${p.id}`),
-    ...storeRows
-      .filter((s) => catalog?.available !== false && s.platforms.some((p) => p.target === target))
-      .map((s) => `store:${s.id}`),
-  ];
+  const selectableKeys = useMemo(
+    () => [
+      ...installedRows.map((p) => `pack:${p.id}`),
+      ...storeRows
+        .filter((s) => catalog?.available !== false && s.platforms.some((p) => p.target === target))
+        .map((s) => `store:${s.id}`),
+    ],
+    [installedRows, storeRows, catalog, target],
+  );
   const allSelected = selectableKeys.length > 0 && selectableKeys.every((key) => selected.has(key));
   const toggleAll = (): void => {
     setSelected(allSelected ? new Set() : new Set(selectableKeys));
   };
+
+  // FE-05：筛选/搜索变化后把选择收敛到当前可见集合 —— 隐藏项不再被批量卸载/停用
+  //（selectedPacks 按全部 packs 取，原实现会作用于筛选后不可见的包）。
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(selectableKeys);
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (visible.has(key)) next.add(key);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [selectableKeys]);
 
   const pollBatchUntilDone = async (watched: PluginOperation[]): Promise<void> => {
     const ids = new Set(watched.map((op) => op.id));

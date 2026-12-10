@@ -188,6 +188,14 @@ export default function LimitPage(): JSX.Element {
         <div className="card-body">
           {rlConfigQuery.isPending ? (
             <SkeletonList rows={4} />
+          ) : rlConfigQuery.isError ? (
+            /* FE-16：加载失败不能误报成「未启用」，给显式重试 */
+            <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              <p className="error-message">{friendlyErrorMessage(rlConfigQuery.error, t('限流配置加载失败'))}</p>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => void rlConfigQuery.refetch()}>
+                {t('重试')}
+              </button>
+            </div>
           ) : rlConfig ? (
             <div className="settings-form">
               <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
@@ -241,6 +249,14 @@ export default function LimitPage(): JSX.Element {
         <div className="card-body">
           {cacheStatsQuery.isPending ? (
             <SkeletonList rows={3} />
+          ) : cacheStatsQuery.isError ? (
+            /* FE-16：加载失败不能误报成「未启用」，给显式重试 */
+            <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              <p className="error-message">{friendlyErrorMessage(cacheStatsQuery.error, t('缓存统计加载失败'))}</p>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => void cacheStatsQuery.refetch()}>
+                {t('重试')}
+              </button>
+            </div>
           ) : cacheStats ? (
             <div className="settings-form">
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 16, marginBottom: 16 }}>

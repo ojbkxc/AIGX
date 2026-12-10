@@ -37,6 +37,8 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
   const listRef = useRef<HTMLDivElement>(null);
   // 打开前记住触发焦点元素，关闭时归还
   const triggerRef = useRef<Element | null>(null);
+  /** FE-15：用户搜索走后端 keyword（原实现只拉默认前 20 个，第 21 个以后永久搜不到） */
+  const userSeqRef = useRef(0);
 
   // 打开时清空 + 聚焦 + 按角色加载实体数据 + 锁 body 滚动
   useEffect(() => {
@@ -44,11 +46,11 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     triggerRef.current = document.activeElement;
     setQuery('');
     setActive(0);
+    setUsers([]);
     document.body.style.overflow = 'hidden';
     const id = window.setTimeout(() => inputRef.current?.focus(), 0);
     if (isAdmin()) {
       api.listChannels().then((res) => setChannels(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
-      api.listUsers().then((res) => setUsers(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
     }
     api.listTokens(isAdmin()).then((res) => setTokens(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
     api.listModels().then((res) => setModels(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
@@ -59,6 +61,27 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
       triggerRef.current = null;
     };
   }, [open]);
+
+  // FE-15：搜索词变化时向后端按 keyword 查用户（防抖；只认最后一次响应）
+  const q0 = query.trim();
+  useEffect(() => {
+    if (!open || !isAdmin() || !q0) {
+      setUsers([]);
+      return undefined;
+    }
+    const seq = ++userSeqRef.current;
+    const timer = window.setTimeout(() => {
+      api.listUsers({ page: 1, page_size: 50, keyword: q0 })
+        .then((res) => {
+          if (seq !== userSeqRef.current) return;
+          setUsers(Array.isArray(res?.data) ? res.data : []);
+        })
+        .catch(() => {
+          if (seq === userSeqRef.current) setUsers([]);
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [open, q0]);
 
   // Ctrl/Cmd+K 打开（由父级 Sidebar 转发 onClose，这里只负责唤起）
   useEffect(() => {
@@ -94,7 +117,9 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     if (!q) return { channel: [], user: [], token: [], model: [] };
     const match = (fields: Array<string | undefined>): boolean => fields.filter(Boolean).join(' ').toLowerCase().includes(q);
     const channel = isAdmin() ? channels.filter((c) => match([c.name, c.base_url])) : [];
-    const user = isAdmin() ? users.filter((u) => match([u.email, u.username, u.role])) : [];
+    // FE-15：users 已由后端按 keyword 过滤（含备注字段），这里不再二次过滤，
+    // 否则备注命中的用户会被本地字段集（无 remark）丢掉。
+    const user = isAdmin() ? users : [];
     const token = tokens.filter((k) => match([k.name, k.key, k.group]));
     const model = models.filter((m) => match([m.id, m.owned_by]));
     return { channel, user, token, model };
@@ -141,14 +166,17 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     // 分组标题挂在每组**第一行**上。空查询时 pageHits 是全部页面、其后没有任何
     // 实体行；此时若仍按「页面有命中」判第一条，配置组标题就再也不会出现。
     // 判据统一成「该组非空且 i 正好落在该组首行」，与各组长度无关地成立。
+    // FE-15：实体组只渲染前 8 条，组起点必须按**截断后**的长度算 ——
+    // 用未截断的命中数会把后续组标题挂到错行或永远不出现。
+    const LIMIT = 8;
     const pStart = 0;
     const pEnd = pStart + pageHits.length;
     const cfgStart = pEnd;
     const cfgEnd = cfgStart + configHits.length;
     const cStart = cfgEnd;
-    const cEnd = cStart + hits.channel.length;
-    const uEnd = cEnd + hits.user.length;
-    const mEnd = uEnd + hits.model.length;
+    const cEnd = cStart + Math.min(hits.channel.length, LIMIT);
+    const uEnd = cEnd + Math.min(hits.user.length, LIMIT);
+    const mEnd = uEnd + Math.min(hits.model.length, LIMIT);
     if (i === pStart && pageHits.length > 0) return t('页面');
     if (i === cfgStart && configHits.length > 0) return t('配置项');
     if (i === cStart && hits.channel.length > 0) return t('供应商');

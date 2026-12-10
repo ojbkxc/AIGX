@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Check, Pencil, Plus, Trash2, Gift } from 'lucide-react';
@@ -123,13 +123,12 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
   const plans = plansQuery.data ?? [];
   const groups = groupsQuery.data ?? [];
   const loading = plansQuery.isPending;
+  /** 套餐列表读取错误（FE-17：直接由 query 派生，成功 refetch 后自动消失；
+   *  error 状态保留给表单/动作失败，不再被列表错误污染） */
+  const listError = plansQuery.isError
+    ? (plansQuery.error instanceof Error ? plansQuery.error.message : String(plansQuery.error))
+    : '';
   const [error, setError] = useState('');
-  // 读取失败：写入页面级 error（与原 load 失败口径一致）
-  useEffect(() => {
-    if (plansQuery.isError) {
-      setError(plansQuery.error instanceof Error ? plansQuery.error.message : String(plansQuery.error));
-    }
-  }, [plansQuery.isError, plansQuery.error]);
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -369,13 +368,20 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         subtitle={t('定义按量套餐模板：买家付款后按套餐发放带额度与有效期的 API 密钥')}
       />
 
-      {error && <div className="error-message">{error}</div>}
+      {/* 列表错误只在已有数据时置顶；无数据时下方渲染独立错误态（FE-16） */}
+      {listError && plans.length > 0 && <div className="error-message">{listError}</div>}
 
       <Card
         title={`${t('套餐列表')} (${plans.length})`}
         actions={<Button onClick={openCreate}><Plus size={14} /> {t('创建套餐')}</Button>}
       >
-        {plans.length === 0 ? (
+        {listError && plans.length === 0 ? (
+          /* FE-16：读取失败不能渲染成「暂无套餐」+ 创建按钮（管理员会误判而重复创建） */
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '32px 0' }}>
+            <div className="error-message">{listError}</div>
+            <Button variant="outline" size="sm" onClick={() => void plansQuery.refetch()}>{t('重试')}</Button>
+          </div>
+        ) : plans.length === 0 ? (
           <EmptyState
             message={t('暂无套餐，创建第一个套餐模板')}
             icon="📦"

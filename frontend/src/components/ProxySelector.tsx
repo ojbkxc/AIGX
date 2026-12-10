@@ -14,6 +14,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { proxyPoolItems } from '../api/endpoints/tickets';
 import type { ProxyPoolItem } from '../types';
 
 type Mode = 'direct' | 'pool' | 'rotateAll' | 'rotateIds' | 'custom' | 'clash';
@@ -77,9 +78,9 @@ export default function ProxySelector({ value, onChange, placeholder, accountId 
       try {
         const res = await api.listProxyPool();
         if (cancelled) return;
-        const r = res as { items?: ProxyPoolItem[]; clash?: ClashInfo };
-        setItems(r?.items ?? []);
-        setClashInfo(r?.clash ?? null);
+        // P2-2：扁平 {success, items, clash}（归一化单点收敛）
+        setItems(proxyPoolItems(res));
+        setClashInfo((res as { clash?: ClashInfo })?.clash ?? null);
       } catch {
         // 池拉失败不阻塞账号表单：退化成自定义串模式
       }
@@ -167,8 +168,7 @@ export default function ProxySelector({ value, onChange, placeholder, accountId 
     setTestBusy(true);
     setTestResult(null);
     try {
-      const res = await api.testAccountProxy({ account_id: accountId, proxy: value || null });
-      const d = res?.data;
+      const d = await api.testAccountProxy({ account_id: accountId, proxy: value || null });
       if (d?.success) {
         const bits = [
           d.ip ? `IP ${d.ip}` : '',

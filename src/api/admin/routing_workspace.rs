@@ -366,9 +366,10 @@ pub async fn handle_get_routing_workspace(
 
     // F4：provider 行的可用性判定与同一响应里的 queue 同口径——用全局
     // 映射后的 target（旧实现用 origin，别名请求会出现「队列里它排第一，
-    // 但提供商列表说它不可用」）。
-    let provider_scope_model: Option<String> =
-        model.as_deref().map(|m| state.model_mapper.resolve(m));
+    // 但提供商列表说它不可用」）。F3 后按**链式**追到链尾，与数据面同深度。
+    let provider_scope_model: Option<String> = model
+        .as_deref()
+        .map(|m| state.model_mapper.resolve_chain(m));
 
     Ok(Json(json!({
         "success": true,
@@ -410,10 +411,11 @@ pub async fn handle_get_routing_workspace(
 /// 工作台 queue 的渠道选择键（P2：与 `/api/routing/queue` 和数据面同口径）。
 ///
 /// 全局别名按上游真名选渠道（`alias → target`）——渠道可能只声明 target，
-/// 用原始请求名选会得到空队列。抽成独立函数：单测在此钉住映射，且
+/// 用原始请求名选会得到空队列。F3 后**链式**追到链尾（A→B→C 选 C），与
+/// 数据面 `routing_model_for` 同深度。抽成独立函数：单测在此钉住映射，且
 /// `queue_snapshot` 只能从这里取选路键（防止以后有人又传回原始 model）。
 fn queue_scope_model(mapper: &crate::model::ModelMapper, model: &str) -> String {
-    mapper.resolve(model)
+    mapper.resolve_chain(model)
 }
 
 /// 工作台候选队列：复用 `/api/routing/queue` 的同一判定序列与投影 helper
@@ -2251,5 +2253,20 @@ mod tests {
         assert_eq!(queue_scope_model(&mapper, "gpt-4o"), "gpt-4o");
         // 空模型名保持空（工作台无模型上下文时不选渠道）
         assert_eq!(queue_scope_model(&mapper, ""), "");
+        // F3 同源：多跳别名 A→B→C 必须追到链尾（与数据面同深度）
+        mapper.set_custom("hop-a".into(), "hop-b".into()).unwrap();
+        mapper
+            .set_custom("hop-b".into(), "real-model-c".into())
+            .unwrap();
+        assert_eq!(queue_scope_model(&mapper, "hop-a"), "real-model-c");
+        // 反向对照：自环视为无映射、真环停在当前名——不 panic，与
+        // ModelMapper::resolve_chain 同口径。
+        mapper
+            .set_custom("self-loop".into(), "self-loop".into())
+            .unwrap();
+        assert_eq!(queue_scope_model(&mapper, "self-loop"), "self-loop");
+        mapper.set_custom("ring-a".into(), "ring-b".into()).unwrap();
+        mapper.set_custom("ring-b".into(), "ring-a".into()).unwrap();
+        assert_eq!(queue_scope_model(&mapper, "ring-a"), "ring-b");
     }
 }

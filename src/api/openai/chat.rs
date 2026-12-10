@@ -928,13 +928,24 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::resolve::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
                     // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
@@ -972,7 +983,19 @@ pub(crate) async fn handle_chat_completions(
                     // 等待时才等，且上限 RETRY_AFTER_WAIT_CAP_SECS 并受
                     // failover 总预算剩余时间约束。
                     let retry_after = bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
+                    // 渠道**（v1.0.157 决策）；余额类长隔离已由
+                    // note_deterministic_isolation 设置；候选不适用（桥不支持
+                    // 该端点）同样不冷却。
+                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -1192,25 +1215,9 @@ pub(crate) async fn handle_chat_completions(
                 Ok(chunk) => {
                     // P1-1：任何有效信号（正文/推理/工具调用/finish/usage）都
                     // 说明上游真的产出了东西，EOF 守卫据此区分「正常完成」与
-                    // 「静默空流」。
-                    if chunk
-                        .delta
-                        .content
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty())
-                        || chunk
-                            .delta
-                            .reasoning
-                            .as_deref()
-                            .is_some_and(|s| !s.is_empty())
-                        || chunk
-                            .delta
-                            .tool_calls
-                            .as_ref()
-                            .is_some_and(|t| !t.is_empty())
-                        || chunk.finish_reason.is_some()
-                        || chunk.usage.is_some()
-                    {
+                    // 「静默空流」。判据与 responses 降级流共用
+                    // `super::chat_chunk_has_output`（同一条流式语义）。
+                    if super::chat_chunk_has_output(&chunk) {
                         stream_output_seen_for_map.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     // 累积内容文本用于事后估算 completion tokens
@@ -2080,13 +2087,24 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::resolve::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
                     // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
@@ -2121,7 +2139,19 @@ pub(crate) async fn handle_chat_completions(
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），同流式侧口径。
                     let retry_after = bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
+                    // 渠道**（v1.0.157 决策）；余额类长隔离已由
+                    // note_deterministic_isolation 设置；候选不适用（桥不支持
+                    // 该端点）同样不冷却。
+                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -2662,6 +2692,17 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
         "frequency_penalty",
         "seed",
         "response_format",
+        // P2-3：以下参数会改变上游输出（或输出条数），缓存键必须区分。
+        // 旧键只认识上面十个字段，导致 5 分钟内「同 messages 改
+        // reasoning_effort / n / logit_bias / max_completion_tokens /
+        // service_tier」命中同一条旧响应。与 build_chat_req 的 extra 白名单
+        // 逐项对齐（stream_options 仅流式，不参与非流式缓存键）。
+        "reasoning_effort",
+        "n",
+        "parallel_tool_calls",
+        "logit_bias",
+        "max_completion_tokens",
+        "service_tier",
     ] {
         let v = body.get(key).unwrap_or(&Value::Null);
         buf.push(b',');
@@ -2834,6 +2875,23 @@ mod tests {
         let mut b = body.clone();
         b["messages"] = serde_json::json!([{"role": "user", "content": "你好吧"}]);
         assert_ne!(k1, super::response_cache_key("key-1", "gpt-4", &b));
+        // P2-3：此前漏进键的生成参数，逐一必须换键（反向对照：同值不换键）
+        for (key, value) in [
+            ("reasoning_effort", serde_json::json!("high")),
+            ("n", serde_json::json!(2)),
+            ("parallel_tool_calls", serde_json::json!(false)),
+            ("logit_bias", serde_json::json!({"50256": -100})),
+            ("max_completion_tokens", serde_json::json!(512)),
+            ("service_tier", serde_json::json!("flex")),
+        ] {
+            let mut b = body.clone();
+            b[key] = value.clone();
+            assert_ne!(
+                k1,
+                super::response_cache_key("key-1", "gpt-4", &b),
+                "参数 {key} 变化必须换缓存键（旧键遗漏 → 命中旧响应）"
+            );
+        }
         assert_ne!(
             k1,
             super::response_cache_key("key-2", "gpt-4", &body),
@@ -2850,7 +2908,9 @@ mod tests {
             "temperature": null, "max_tokens": null, "tools": null,
             "tool_choice": null, "stop": null, "top_p": null,
             "presence_penalty": null, "frequency_penalty": null,
-            "seed": null, "response_format": null
+            "seed": null, "response_format": null,
+            "reasoning_effort": null, "n": null, "parallel_tool_calls": null,
+            "logit_bias": null, "max_completion_tokens": null, "service_tier": null
         });
         assert_eq!(
             super::response_cache_key("key-1", "gpt-4", &partial),

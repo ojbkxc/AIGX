@@ -153,7 +153,13 @@ export const endpoints = {
   runCheckin: (data: {
     account_ids?: string[];
     providers?: string[];
-  }): Promise<ApiResponse<{ results: CheckinRunResult[]; done: number; total: number }>> =>
+  }): Promise<ApiResponse<{
+    results: CheckinRunResult[];
+    /** 无匹配账号时后端只回 message，不带 done/total（FE-20） */
+    done?: number;
+    total?: number;
+    message?: string;
+  }>> =>
     request('POST', `${API_BASE}/checkin-center/run`, data),
   getCheckinRecords: (params: {
     provider?: string;

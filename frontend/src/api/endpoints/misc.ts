@@ -179,22 +179,24 @@ export const endpoints = {
     request<ApiResponse<CheckinCampaignClaimResult>>('POST', `${API_BASE}/accounts/${encodeURIComponent(accountId)}/campaigns/claim`, { campaignId }),
 
   /** 工具服务清单（可按协议过滤：skill / mcp / api） */
-  listToolServices: (protocol?: ToolProtocol): Promise<ApiResponse<ToolServiceItem[]>> =>
-    request<ApiResponse<ToolServiceItem[]>>(
+  /* P2-1：/api/tools/* 后端返回裸数组/裸对象（无 {success,data} 信封），
+     类型按真实形状声明；运行时统一经 toolPayload() 归一（两种形态都接受）。 */
+  listToolServices: (protocol?: ToolProtocol): Promise<ToolServiceItem[]> =>
+    request<ToolServiceItem[]>(
       'GET',
       `${API_BASE}/tools/servers${protocol ? `?protocol=${encodeURIComponent(protocol)}` : ''}`,
     ),
   /** 工具服务启停与超时（PATCH {protocol, enabled?, timeout_seconds?}） */
-  patchToolService: (id: string, body: { protocol: ToolProtocol; enabled?: boolean; timeout_seconds?: number }): Promise<ApiResponse<ToolServiceItem>> =>
-    request<ApiResponse<ToolServiceItem>>('PATCH', `${API_BASE}/tools/servers/${encodeURIComponent(id)}`, body),
+  patchToolService: (id: string, body: { protocol: ToolProtocol; enabled?: boolean; timeout_seconds?: number }): Promise<ToolServiceItem> =>
+    request<ToolServiceItem>('PATCH', `${API_BASE}/tools/servers/${encodeURIComponent(id)}`, body),
   /** 搜索提供商清单（密钥只回 configured / key_hint） */
-  listToolProviders: (): Promise<ApiResponse<ToolProviderRow[]>> =>
-    request<ApiResponse<ToolProviderRow[]>>('GET', `${API_BASE}/tools/providers`),
+  listToolProviders: (): Promise<ToolProviderRow[]> =>
+    request<ToolProviderRow[]>('GET', `${API_BASE}/tools/providers`),
   /** 搜索/抓取提供商选择 */
-  getToolProviderSelection: (): Promise<ApiResponse<ToolProviderSelection>> =>
-    request<ApiResponse<ToolProviderSelection>>('GET', `${API_BASE}/tools/provider-selection`),
-  saveToolProviderSelection: (body: ToolProviderSelection): Promise<ApiResponse<ToolProviderSelection>> =>
-    request<ApiResponse<ToolProviderSelection>>('PUT', `${API_BASE}/tools/provider-selection`, body),
+  getToolProviderSelection: (): Promise<ToolProviderSelection> =>
+    request<ToolProviderSelection>('GET', `${API_BASE}/tools/provider-selection`),
+  saveToolProviderSelection: (body: ToolProviderSelection): Promise<ToolProviderSelection> =>
+    request<ToolProviderSelection>('PUT', `${API_BASE}/tools/provider-selection`, body),
   /** 写一家搜索提供商的密钥 / 启用态 / 账号绑定（api_key 只写不回）。
    *  beta.2 多密钥：`keys` = `{id?, api_key?}[]`（id 缺省新增，留空保持原值，最多 100）。 */
   saveToolProvider: (
@@ -205,68 +207,68 @@ export const endpoints = {
       enabled?: boolean;
       keys?: Array<{ id?: string; api_key?: string }>;
     },
-  ): Promise<ApiResponse<ToolProviderRow>> =>
-    request<ApiResponse<ToolProviderRow>>('PUT', `${API_BASE}/tools/providers/${encodeURIComponent(provider)}`, body),
-  /** 清除一家搜索提供商的密钥 */
-  clearToolProviderKey: (provider: string): Promise<ApiResponse<{ success: boolean }>> =>
-    request<ApiResponse<{ success: boolean }>>('DELETE', `${API_BASE}/tools/providers/${encodeURIComponent(provider)}/key`),
-  /** 连通性测试一家搜索提供商（beta.2：可按 key_id + operation=search|fetch 单密钥检查） */
+  ): Promise<ToolProviderRow> =>
+    request<ToolProviderRow>('PUT', `${API_BASE}/tools/providers/${encodeURIComponent(provider)}`, body),
+  /** 清除一家搜索提供商的密钥 → 裸 `{success}` */
+  clearToolProviderKey: (provider: string): Promise<{ success: boolean }> =>
+    request<{ success: boolean }>('DELETE', `${API_BASE}/tools/providers/${encodeURIComponent(provider)}/key`),
+  /** 连通性测试一家搜索提供商（beta.2：可按 key_id + operation=search|fetch 单密钥检查）→ 裸结果 */
   testToolProvider: (
     provider: string,
     opts: { keyId?: string; operation?: 'search' | 'fetch' } = {},
-  ): Promise<ApiResponse<ToolProviderTestResult>> => {
+  ): Promise<ToolProviderTestResult> => {
     const query = new URLSearchParams();
     if (opts.keyId) query.set('key_id', opts.keyId);
     if (opts.operation) query.set('operation', opts.operation);
     const suffix = query.toString();
-    return request<ApiResponse<ToolProviderTestResult>>(
+    return request<ToolProviderTestResult>(
       'POST',
       `${API_BASE}/tools/providers/${encodeURIComponent(provider)}/test${suffix ? `?${suffix}` : ''}`,
       {},
     );
   },
-  /** 视觉分析绑定（provider / upstream_model / 思考等级 / 内部 Key + 可选 Key 清单） */
-  getToolVisionConfig: (): Promise<ApiResponse<ToolVisionPayload>> =>
-    request<ApiResponse<ToolVisionPayload>>('GET', `${API_BASE}/tools/vision/config`),
+  /** 视觉分析绑定（provider / upstream_model / 思考等级 / 内部 Key + 可选 Key 清单）→ 裸 `{config, keys}` */
+  getToolVisionConfig: (): Promise<ToolVisionPayload> =>
+    request<ToolVisionPayload>('GET', `${API_BASE}/tools/vision/config`),
   saveToolVisionConfig: (body: {
     provider: string;
     upstream_model: string;
     reasoning_effort?: string;
     api_key_id: string;
-  }): Promise<ApiResponse<ToolVisionConfig>> =>
-    request<ApiResponse<ToolVisionConfig>>('PUT', `${API_BASE}/tools/vision/config`, body),
-  clearToolVisionConfig: (): Promise<ApiResponse<{ success: boolean }>> =>
-    request<ApiResponse<{ success: boolean }>>('DELETE', `${API_BASE}/tools/vision/config`),
-  /** 用当前绑定做一次真实视觉调用（走网关内部 Key） */
-  testToolVision: (): Promise<ApiResponse<{ success: boolean; duration_ms?: number; reply?: string; error?: string }>> =>
-    request<ApiResponse<{ success: boolean; duration_ms?: number; reply?: string; error?: string }>>(
+  }): Promise<ToolVisionConfig> =>
+    request<ToolVisionConfig>('PUT', `${API_BASE}/tools/vision/config`, body),
+  clearToolVisionConfig: (): Promise<{ success: boolean }> =>
+    request<{ success: boolean }>('DELETE', `${API_BASE}/tools/vision/config`),
+  /** 用当前绑定做一次真实视觉调用（走网关内部 Key）→ 裸结果 */
+  testToolVision: (): Promise<{ success: boolean; duration_ms?: number; reply?: string; error?: string }> =>
+    request<{ success: boolean; duration_ms?: number; reply?: string; error?: string }>(
       'POST',
       `${API_BASE}/tools/vision/config/test`,
       {},
     ),
-  /** 可用网关 Key（「接入」下拉用；只回 id/name/掩码） */
-  listToolApiKeys: (): Promise<ApiResponse<{ keys: ToolApiKeyOption[] }>> =>
-    request<ApiResponse<{ keys: ToolApiKeyOption[] }>>('GET', `${API_BASE}/tools/api-keys`),
-  /** 安装目标探测（service=web-search&protocol=skill|mcp） */
+  /** 可用网关 Key（「接入」下拉用；只回 id/name/掩码）→ 裸 `{keys}` */
+  listToolApiKeys: (): Promise<{ keys: ToolApiKeyOption[] }> =>
+    request<{ keys: ToolApiKeyOption[] }>('GET', `${API_BASE}/tools/api-keys`),
+  /** 安装目标探测（service=web-search&protocol=skill|mcp）→ 裸 `{targets}` */
   getToolInstallTargets: (
     service: string,
     protocol: 'skill' | 'mcp',
-  ): Promise<ApiResponse<{ targets: ToolInstallTarget[] }>> =>
-    request<ApiResponse<{ targets: ToolInstallTarget[] }>>(
+  ): Promise<{ targets: ToolInstallTarget[] }> =>
+    request<{ targets: ToolInstallTarget[] }>(
       'GET',
       `${API_BASE}/tools/install-targets?service=${encodeURIComponent(service)}&protocol=${encodeURIComponent(protocol)}`,
     ),
-  /** 安装信息（运行时地址 / MCP 端点 / Skill 变体） */
-  getToolInstallInfo: (service: string): Promise<ApiResponse<ToolInstallInfo>> =>
-    request<ApiResponse<ToolInstallInfo>>('GET', `${API_BASE}/tools/install-info?service=${encodeURIComponent(service)}`),
-  /** 安装 Skill 到本机客户端目录 */
+  /** 安装信息（运行时地址 / MCP 端点 / Skill 变体）→ 裸对象 */
+  getToolInstallInfo: (service: string): Promise<ToolInstallInfo> =>
+    request<ToolInstallInfo>('GET', `${API_BASE}/tools/install-info?service=${encodeURIComponent(service)}`),
+  /** 安装 Skill 到本机客户端目录 → 裸 `{results}` */
   installToolSkill: (body: {
     variant: string;
     api_key_id: string;
     clients: string[];
-  }): Promise<ApiResponse<{ results: ToolInstallOutcome[] }>> =>
-    request<ApiResponse<{ results: ToolInstallOutcome[] }>>('POST', `${API_BASE}/tools/install-skill`, body),
-  /** 安装 MCP 配置到本机客户端目录 */
+  }): Promise<{ results: ToolInstallOutcome[] }> =>
+    request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/install-skill`, body),
+  /** 安装 MCP 配置到本机客户端目录 → 裸 `{results}` */
   installToolMcp: (body: {
     service_id: string;
     mode?: string;
@@ -274,14 +276,14 @@ export const endpoints = {
     clients: string[];
     output_directory?: string;
     reference_directories?: string[];
-  }): Promise<ApiResponse<{ results: ToolInstallOutcome[] }>> =>
-    request<ApiResponse<{ results: ToolInstallOutcome[] }>>('POST', `${API_BASE}/tools/install-mcp`, body),
-  /** 卸载 Skill */
-  uninstallToolSkill: (body: { service_id: string; clients: string[] }): Promise<ApiResponse<{ results: ToolInstallOutcome[] }>> =>
-    request<ApiResponse<{ results: ToolInstallOutcome[] }>>('POST', `${API_BASE}/tools/uninstall-skill`, body),
-  /** 卸载 MCP 配置 */
-  uninstallToolMcp: (body: { service_id: string; clients: string[] }): Promise<ApiResponse<{ results: ToolInstallOutcome[] }>> =>
-    request<ApiResponse<{ results: ToolInstallOutcome[] }>>('POST', `${API_BASE}/tools/uninstall-mcp`, body),
+  }): Promise<{ results: ToolInstallOutcome[] }> =>
+    request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/install-mcp`, body),
+  /** 卸载 Skill → 裸 `{results}` */
+  uninstallToolSkill: (body: { service_id: string; clients: string[] }): Promise<{ results: ToolInstallOutcome[] }> =>
+    request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/uninstall-skill`, body),
+  /** 卸载 MCP 配置 → 裸 `{results}` */
+  uninstallToolMcp: (body: { service_id: string; clients: string[] }): Promise<{ results: ToolInstallOutcome[] }> =>
+    request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/uninstall-mcp`, body),
 
   /** 维护任务总览（两类任务 + 最新执行 + 执行记录分页） */
   getMaintenanceOverview: (params: MaintenanceQueryParams = {}): Promise<ApiResponse<MaintenanceOverviewView>> => {

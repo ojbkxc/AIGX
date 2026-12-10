@@ -7,6 +7,7 @@ import {
   Trash2, Upload, User, Wallet, Wrench,
 } from 'lucide-react';
 import { api } from '../api';
+import { proxyPoolItems } from '../api/endpoints/tickets';
 import { providerIcon, providerMonogram } from '../lib/providerIcons';
 import { addConfigOf, cardKindOf, isCardHidden } from '../lib/addAccountConfigs';
 import { fmtCompact } from '../lib/utils';
@@ -793,6 +794,8 @@ interface AccountSessionsProps {
    * 只做初值（无 UI 切换），调度逻辑与内部筛选行为保持原样。
    */
   initialChannelFilter?: string;
+  /** FE-21：`/account-sessions?account=<id>` 深链 —— 打开时滚动并高亮目标账号 */
+  initialAccountId?: string;
 }
 
 /**
@@ -954,7 +957,7 @@ const BalanceDetail = memo(function BalanceDetail({
   );
 });
 
-export default function AccountSessions({ embedded = false, initialChannelFilter }: AccountSessionsProps = {}): JSX.Element {
+export default function AccountSessions({ embedded = false, initialChannelFilter, initialAccountId }: AccountSessionsProps = {}): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
@@ -974,6 +977,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
   /** 目标渠道（新增/导入时的落点）；不再是用户可见的筛选维度。
    *  初值来自 URL `?provider=`（供应商列表「管理账号」下钻），之后不再变化。 */
   const [channelFilter] = useState(initialChannelFilter ?? '');
+  /** FE-21：深链目标账号（只读初值；滚动 + 高亮一次） */
+  const [focusAccountId] = useState(initialAccountId ?? '');
   /** 提供商筛选（对齐 Agent2API 账号页的 provider 下拉）：'' = 全部；偏好落盘（§2.5） */
   const [providerFilter, setProviderFilter] = useState<string>(() => readFilterPrefs().provider);
   const [search, setSearch] = useState('');
@@ -1173,7 +1178,10 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     return p;
   })();
 
+  /** FE-09：加载代次 —— 高级筛选连续输入时旧响应晚到不覆盖新结果 */
+  const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<void> => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -1183,6 +1191,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
         api.accountProviders(),
         api.accountSessionStats(),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setSessions(sessionsRes.data ?? []);
       // 隐藏账号摘要随账号快照下发（A2A list_visible_accounts 的 hiddenAccounts）；
       // 旧后端不带该字段 → 清除，不渲染提示条
@@ -1194,9 +1203,10 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       setProviders(providersRes.data ?? []);
       setStats(statsRes.data?.channels ?? []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -1205,6 +1215,7 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
   }, [load]);
 
   // 服务端扩展筛选项变化 → 重新拉取（首帧跳过，初始 load 已覆盖）。
+  // FE-09：数值输入每键都会变 key，加 300ms 防抖（原实现每次按键 4 路请求）。
   const advFilterKey = `${advReloginOnly}|${advExpiredOnly}|${advExpiryFrom}|${advExpiryTo}|${advUsageMin}|${advUsageMax}`;
   const advMounted = useRef(false);
   useEffect(() => {
@@ -1212,7 +1223,10 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
       advMounted.current = true;
       return;
     }
-    void load();
+    const timer = window.setTimeout(() => {
+      void load();
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [advFilterKey, load]);
 
   // 筛选偏好落盘（§2.5：provider / 状态档 / 限额档；#50 起扩展筛选也落盘；搜索词不落盘）
@@ -1246,11 +1260,38 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
 
   // 失效自愈（§2.5）：存的 provider 在当前 sessions 里已不存在 → 静默回到「全部」。
   // loading / error 期间不动，避免一次网络抖动把偏好清掉。
+  // FE-10：高级服务端筛选生效时 sessions 已不是「该 provider 是否有账号」的全集，
+  // 此时自愈会把用户选择静默清掉 —— 只在没有高级筛选时自愈。
+  const advFiltersActive = Boolean(
+    advReloginOnly || advExpiredOnly || advExpiryFrom || advExpiryTo
+    || advUsageMin !== '' || advUsageMax !== '',
+  );
   useEffect(() => {
-    if (loading || error || !providerFilter) return;
+    if (loading || error || !providerFilter || advFiltersActive) return;
     if (sessions.some((s) => s.provider === providerFilter)) return;
     setProviderFilter('');
-  }, [loading, error, sessions, providerFilter]);
+  }, [loading, error, sessions, providerFilter, advFiltersActive]);
+
+  // FE-21：深链目标账号 —— 数据到位后展开其所在分组并滚动到行（高亮见 renderRow）
+  useEffect(() => {
+    if (!focusAccountId || loading || sessions.length === 0) return;
+    const target = sessions.find((s) => String(s.id) === focusAccountId);
+    if (target?.provider) {
+      setCollapsedGroups((prev) => {
+        if (!prev.has(target.provider)) return prev;
+        const next = new Set(prev);
+        next.delete(target.provider);
+        writeLS(LS_COLLAPSED, [...next]);
+        return next;
+      });
+    }
+    // 下一帧再滚（分组展开后行才挂载）
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-account-id="${focusAccountId}"]`);
+      if (el instanceof HTMLElement) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusAccountId, loading, sessions]);
 
   // 代理池快照（§2.11 行内下拉的来源；失败静默退化为「直连 + 当前值 + 轮询」）
   useEffect(() => {
@@ -1258,10 +1299,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     void (async () => {
       try {
         const res = await api.listProxyPool();
-        // 后端 /api/proxy-pool 的条目在响应顶层（{success, items, total}），
-        // 兼容未来包一层 data 的形态；两种取法都认。
-        const top = res as unknown as { items?: ProxyPoolItem[] };
-        const items = Array.isArray(top.items) ? top.items : (res.data?.items ?? []);
+        // P2-2：扁平 {success, items}（兼容未来 data.items 信封），与 ProxyPool 页共用归一化
+        const items = proxyPoolItems(res);
         if (alive) setProxyPool(items);
       } catch {
         if (alive) setProxyPool([]);
@@ -2031,6 +2070,22 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
     limited: limitScope.filter((s) => s.status === 'enabled' && isLimitedNow(s)).length,
   };
   const visible = scopeBase.filter(matchesStatusSeg).filter(matchesLimitSeg);
+
+  // FE-05：筛选/搜索变化后把批量选择收敛到仍可见的账号 —— 隐藏行不再被
+  // 批量删除/停用（原实现只在手动清空时重置）。
+  useEffect(() => {
+    setPicked((prev) => {
+      if (prev.size === 0) return prev;
+      const visibleIds = new Set(visible.map((s) => s.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visible]);
 
   // 列表排序（纯展示序，不改调度 priority）
   const visibleSorted = useMemo(() => {
@@ -3799,7 +3854,8 @@ export default function AccountSessions({ embedded = false, initialChannelFilter
   const renderRow = (s: AccountSessionItem): JSX.Element => (
     <tr
       key={s.id}
-      className={dragOverId === s.id && dragId !== s.id ? 'drag-over' : ''}
+      data-account-id={String(s.id)}
+      className={`${dragOverId === s.id && dragId !== s.id ? 'drag-over' : ''}${focusAccountId && String(s.id) === focusAccountId ? ' acct-focus' : ''}`}
       draggable={!grouped}
       onDragStart={(e) => {
         // 行内表单控件（代理下拉等）不触发整行拖拽，避免改选择时误拖行

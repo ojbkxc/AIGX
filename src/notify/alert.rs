@@ -163,7 +163,11 @@ impl AlertRule {
                 kind: AlertKind::ChannelFailure {
                     channel_id: "*".into(),
                 },
-                threshold: 10,
+                // H-1（失败隔离审计）：巡检以固定 current=1 评估「断路器打开 /
+                // 渠道冷却」信号；旧默认阈值 10 让 `current < threshold` 恒真
+                // → 断路器真打开也永远不告警。语义是「已到故障信号即告警」，
+                // 去噪交给 silence_period_secs。
+                threshold: 1,
                 silence_period_secs: 600,
                 level: AlertLevel::Critical,
                 enabled: true,
@@ -522,11 +526,42 @@ mod tests {
 
     #[test]
     fn test_rule_evaluation_below_threshold() {
-        let mut ev = AlertRuleEvaluator::new(AlertRule::defaults());
+        // 自定义阈值：验证 `current < threshold` 不触发（与默认规则解耦——
+        // 默认阈值已按 H-1 降为 1，见下方 default_channel_failure_threshold_is_one）
+        let mut ev = AlertRuleEvaluator::new(vec![AlertRule {
+            name: "channel_failure".into(),
+            kind: AlertKind::ChannelFailure {
+                channel_id: "*".into(),
+            },
+            threshold: 10,
+            silence_period_secs: 600,
+            level: AlertLevel::Critical,
+            enabled: true,
+        }]);
         let k = AlertKind::ChannelFailure {
             channel_id: "ch1".into(),
         };
         assert!(ev.evaluate(&k, 3).is_none());
+    }
+
+    /// H-1（失败隔离审计）：默认阈值必须是 1——巡检固定以 current=1 评估
+    /// 「断路器打开 / 渠道冷却」，旧默认 10 会让 `current < threshold` 恒真，
+    /// 断路器真打开也永远不告警。
+    #[test]
+    fn default_channel_failure_threshold_is_one() {
+        let rule = AlertRule::defaults()
+            .into_iter()
+            .find(|r| r.name == "channel_failure")
+            .expect("默认规则应含 channel_failure");
+        assert_eq!(rule.threshold, 1);
+        let mut ev = AlertRuleEvaluator::new(AlertRule::defaults());
+        let k = AlertKind::ChannelFailure {
+            channel_id: "ch1".into(),
+        };
+        assert!(
+            ev.evaluate(&k, 1).is_some(),
+            "current=1（巡检口径）必须触发 channel_failure"
+        );
     }
 
     #[test]

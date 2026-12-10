@@ -664,6 +664,16 @@ pub enum BridgeError {
     /// 「全忙」混进 `all_accounts_failed`，客户端只能看到一个不可重试的耗尽错误。
     #[error("all accounts busy: {0}")]
     AccountBusy(String),
+
+    /// **该桥不支持这个端点**（trait 默认实现）。
+    ///
+    /// P2-10：与 [`Self::Config`]（本地构造失败，重试同样失败）分开：
+    /// 多协议渠道并存时，首个候选可能是不支持 `/v1/embeddings` 等端点的桥，
+    /// 但后面的候选能服务。此变体按「可重试」处理——failover 跳过该候选，
+    /// 而不是直接 500 返回客户端；同时**不计渠道失败**（跳过不是渠道不健康，
+    /// 与 `Config` 同档归 `ClientError`）。
+    #[error("provider does not support this endpoint: {0}")]
+    Unsupported(String),
 }
 
 impl BridgeError {
@@ -724,6 +734,9 @@ impl BridgeError {
             // 全忙 = 可重试：与 `all_accounts_failed` 同为 503，但错误码区分
             // （见变体文档），客户端据此知道「过一会再来」而不是「这条请求死了」。
             BridgeError::AllAccountsFailed(_) | BridgeError::AccountBusy(_) => 503,
+            // P2-10：桥不支持该端点是「候选不适用」，最终浮出时与本地配置
+            // 错误同档（500），但 failover 会先跳过该候选（见 is_retryable）。
+            BridgeError::Unsupported(_) => 500,
         }
     }
 
@@ -743,7 +756,17 @@ impl BridgeError {
             BridgeError::ModelNotFound(_) => "model_not_found",
             BridgeError::AllAccountsFailed(_) => "all_accounts_failed",
             BridgeError::AccountBusy(_) => "account_busy",
+            BridgeError::Unsupported(_) => "unsupported_endpoint",
         }
+    }
+
+    /// 是否属于「该候选不适用」类错误（P2-10）。
+    ///
+    /// 这类错误**没有向上游发出过请求**，也不代表渠道不健康：failover 应
+    /// 跳过该候选继续尝试，但不得给它记冷却/断路器失败（否则一次
+    /// `/v1/embeddings` 就能把一条只会聊天的渠道从聊天轮换里冷却 60s）。
+    pub fn is_applicability_error(&self) -> bool {
+        matches!(self, BridgeError::Unsupported(_))
     }
 }
 
@@ -1252,26 +1275,26 @@ pub trait Bridge: Send + Sync + 'static {
         _req: &EmbeddingRequest,
         _ctx: &BridgeContext,
     ) -> Result<EmbeddingResponse, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support embeddings".into(),
         ))
     }
 
-    /// 重排序调用（`/v1/rerank`）。默认不支持（返回 Config 错误，
-    /// failover 循环会切换到下一渠道）。
+    /// 重排序调用（`/v1/rerank`）。默认不支持（返回 `Unsupported`，
+    /// failover 循环会跳过该候选、切换到下一渠道且不记渠道冷却）。
     async fn rerank(
         &self,
         _req: &RerankRequest,
         _ctx: &BridgeContext,
     ) -> Result<RerankResponse, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support reranking".into(),
         ))
     }
 
     /// 文本补全
     async fn complete(&self, _body: &Value, _ctx: &BridgeContext) -> Result<Value, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support text completions".into(),
         ))
     }
@@ -1282,20 +1305,20 @@ pub trait Bridge: Send + Sync + 'static {
         _body: &Value,
         _ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support image generation".into(),
         ))
     }
 
     /// 图片编辑（`/v1/images/edits`）：把解析好的 multipart 表单项
-    /// 重组为上游请求转发。默认不支持（返回 Config 错误，failover
-    /// 循环会按与 generate_image 相同的语义处理）。
+    /// 重组为上游请求转发。默认不支持（返回 `Unsupported`，failover
+    /// 循环跳过该候选且不记渠道冷却）。
     async fn edit_image(
         &self,
         _parts: &[ImageEditFormPart],
         _ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support image edits".into(),
         ))
     }
@@ -1305,14 +1328,15 @@ pub trait Bridge: Send + Sync + 'static {
     /// 将请求 body 原样转发给上游的 `/v1/responses` 端点，不经过
     /// ChatFormat 协议转换；`stream` 与 body 中的 `stream` 字段一致，
     /// 决定返回完整 JSON 还是 SSE 原始字节流。默认不支持（返回
-    /// Config 错误，failover 循环会切换到下一渠道）。
+    /// `Unsupported`——responses 端点据此降级为 Chat 转换，其它 failover
+    /// 语义与端点其余候选一致）。
     async fn responses_passthrough(
         &self,
         _body: &Value,
         _stream: bool,
         _ctx: &BridgeContext,
     ) -> Result<ResponsesPassthrough, BridgeError> {
-        Err(BridgeError::Config(
+        Err(BridgeError::Unsupported(
             "this provider does not support the Responses API".into(),
         ))
     }

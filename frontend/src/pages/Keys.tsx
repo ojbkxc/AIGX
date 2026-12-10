@@ -283,6 +283,9 @@ function KeysPanel(): JSX.Element {
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /** 弹窗内表单错误（FE-03）：列表级 error 会被 Modal 遮罩挡住，
+   *  保存失败必须渲染在弹窗 body 里才可见。 */
+  const [formError, setFormError] = useState('');
   const addToast = useToast();
   const { t, i18n } = useTranslation();
 
@@ -301,6 +304,9 @@ function KeysPanel(): JSX.Element {
   const [form, setForm] = useState<KeyFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [generatedKey, setGeneratedKey] = useState<GeneratedKeyState | null>(null);
+  /** FE-30：创建成功后的一次性明文是否已复制；未复制前 Esc/×/完成 先走内联确认 */
+  const [generatedCopied, setGeneratedCopied] = useState(false);
+  const [generatedClosing, setGeneratedClosing] = useState(false);
 
   // 令牌轮换后展示的新密钥（一次性显示，提示用户立即保存）
   const [rotatedKey, setRotatedKey] = useState<RotatedKeyState | null>(null);
@@ -485,6 +491,22 @@ function KeysPanel(): JSX.Element {
       || (tk.key || '').toLowerCase().includes(q));
   }, [tokens, q]);
 
+  // FE-05：搜索变化时把选择收敛到仍可见的行 —— 隐藏行不再被批量删除/停用
+  //（批量条也不会出现「已选 1 / 0」这种状态）。
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(filtered.map((tk) => tk.id));
+      let changed = false;
+      const next = new Set<string | number>();
+      for (const id of prev) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [filtered]);
+
   // 客户端分页：'all' 档恒 1 页；其余按每页条数取整（空集也至少 1 页，避免 0 页）。
   // 原实现 'all' 档把总页数算成 filtered.length，会渲染出 N 个页码按钮——一并修正。
   const pageSizeNum = pageSize === 'all' ? Math.max(1, filtered.length) : pageSize;
@@ -524,6 +546,9 @@ function KeysPanel(): JSX.Element {
     setEditing(null);
     setForm(EMPTY_FORM);
     setGeneratedKey(null);
+    setGeneratedCopied(false);
+    setGeneratedClosing(false);
+    setFormError('');
     setShowModal(true);
   };
 
@@ -548,6 +573,9 @@ function KeysPanel(): JSX.Element {
       usage: usageLimitToForm(tk.usageLimit ?? null),
     });
     setGeneratedKey(null);
+    setGeneratedCopied(false);
+    setGeneratedClosing(false);
+    setFormError('');
     setShowModal(true);
   };
 
@@ -555,6 +583,9 @@ function KeysPanel(): JSX.Element {
     setShowModal(false);
     setEditing(null);
     setGeneratedKey(null);
+    setGeneratedCopied(false);
+    setGeneratedClosing(false);
+    setFormError('');
   };
 
   // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
@@ -574,7 +605,7 @@ function KeysPanel(): JSX.Element {
       return;
     }
     setSaving(true);
-    setError('');
+    setFormError('');
     try {
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
@@ -672,6 +703,8 @@ function KeysPanel(): JSX.Element {
         // 契约：创建响应额外返回 plain_key（一次性明文），优先展示明文而非脱敏密钥
         if (created && (created.plain_key || created.key || created.api_key)) {
           setGeneratedKey({ ...created, key: String(created.plain_key || created.key || created.api_key) });
+          setGeneratedCopied(false);
+          setGeneratedClosing(false);
         }
         addToast(t('令牌创建成功'));
       }
@@ -679,7 +712,7 @@ function KeysPanel(): JSX.Element {
       // 编辑保存后关闭弹窗；创建路径保持弹窗以展示一次性密钥
       if (editing) closeModal();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -693,13 +726,11 @@ function KeysPanel(): JSX.Element {
       danger: true,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.deleteToken(id);
-          addToast(t('令牌已删除'));
-          await load(viewAllRef.current);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛 —— ConfirmDialog 保留弹窗并把错误显示在框内
+        //（只 setError 会让弹窗照关、错误退化成列表区文案）。
+        await api.deleteToken(id);
+        addToast(t('令牌已删除'));
+        await load(viewAllRef.current);
       },
     });
   };
@@ -789,13 +820,10 @@ function KeysPanel(): JSX.Element {
         danger: true,
         onConfirm: async () => {
           setError('');
-          try {
-            await api.updateToken(tk.id, { status: newStatus });
-            addToast(t('已禁用'));
-            await load(viewAllRef.current);
-          } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-          }
+          // FE-31：失败向上抛，确认框保留并显示错误
+          await api.updateToken(tk.id, { status: newStatus });
+          addToast(t('已禁用'));
+          await load(viewAllRef.current);
         },
       });
       return;
@@ -820,13 +848,10 @@ function KeysPanel(): JSX.Element {
       danger: false,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.resetTokenUsed(id);
-          addToast(t('已重置已用额度'));
-          await load(viewAllRef.current);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛，确认框保留并显示错误
+        await api.resetTokenUsed(id);
+        addToast(t('已重置已用额度'));
+        await load(viewAllRef.current);
       },
     });
   };
@@ -840,13 +865,10 @@ function KeysPanel(): JSX.Element {
       danger: false,
       onConfirm: async () => {
         setError('');
-        try {
-          await api.resetTokenUsage(id);
-          addToast(t('用量已清零'));
-          await load(viewAllRef.current);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        // FE-31：失败向上抛，确认框保留并显示错误
+        await api.resetTokenUsage(id);
+        addToast(t('用量已清零'));
+        await load(viewAllRef.current);
       },
     });
   };
@@ -860,54 +882,40 @@ function KeysPanel(): JSX.Element {
       danger: true,
       onConfirm: async () => {
         setError('');
-        try {
-          const res = await api.rotateToken(tk.id);
-          const data = (res?.data ?? {}) as unknown as GeneratedKeyState;
-          // 后端返回新密钥明文（plain_key / key / api_key）
-          const newKey = data.plain_key || data.key || data.api_key;
-          if (newKey) {
-            setRotatedKey({ name: tk.name, key: String(newKey) });
-          }
-          addToast(t('令牌已轮换，请立即保存新密钥'));
-          await load(viewAllRef.current);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+        // FE-31：失败向上抛，确认框保留并显示错误
+        const res = await api.rotateToken(tk.id);
+        const data = (res?.data ?? {}) as unknown as GeneratedKeyState;
+        // 后端返回新密钥明文（plain_key / key / api_key）
+        const newKey = data.plain_key || data.key || data.api_key;
+        if (newKey) {
+          setRotatedKey({ name: tk.name, key: String(newKey) });
         }
+        // FE-04：旧明文缓存必须立即失效 —— 否则密钥列继续显示旧明文，
+        // 「复制密钥」把已作废的 key 发出去（误导状态）。
+        setPlainKeys((prev) => {
+          if (!(tk.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[tk.id];
+          return next;
+        });
+        setRevealedKeys((prev) => {
+          if (!(tk.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[tk.id];
+          return next;
+        });
+        addToast(t('令牌已轮换，请立即保存新密钥'));
+        await load(viewAllRef.current);
       },
     });
   };
 
-  const copyToClipboard = (text: string) => {
-    // navigator.clipboard 仅在安全上下文（HTTPS/localhost）可用；AIGX 常以
-    // http://IP:9527 部署，需降级 execCommand 方案，否则复制静默失败。
-    const fallbackCopy = (): boolean => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        return ok;
-      } catch {
-        return false;
-      }
-    };
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => {
-        addToast(t('已复制到剪贴板'));
-      }).catch(() => {
-        if (!fallbackCopy()) addToast(t('复制失败，请手动选择复制'), 'error');
-        else addToast(t('已复制到剪贴板'));
-      });
-    } else if (fallbackCopy()) {
-      addToast(t('已复制到剪贴板'));
-    } else {
-      addToast(t('复制失败，请手动选择复制'), 'error');
-    }
+  // 复制到剪贴板：统一走 lib/clipboard 的 copyText（含非安全上下文
+  // execCommand 降级）；返回是否成功，供「一次性明文」的未复制确认使用。
+  const copyToClipboard = async (text: string): Promise<boolean> => {
+    const ok = await copyText(text);
+    addToast(ok ? t('已复制到剪贴板') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
+    return ok;
   };
 
   // 取回令牌明文：本地已有则直接用；否则请求后端（失败时提示）
@@ -930,9 +938,10 @@ function KeysPanel(): JSX.Element {
 
   // 复制按钮：new-api ApiKeyCell 风格 —— 复制成功后 Copy 图标短暂变绿勾
   const handleCopyKey = (tk: TokenItem): void => {
-    void fetchPlainKey(tk).then((key) => {
+    void fetchPlainKey(tk).then(async (key) => {
       if (!key) return;
-      copyToClipboard(key);
+      const ok = await copyToClipboard(key);
+      if (!ok) return;
       setCopiedKeyId(tk.id);
       window.setTimeout(() => setCopiedKeyId(null), 1500);
     });
@@ -1424,12 +1433,30 @@ function KeysPanel(): JSX.Element {
 
       <Modal
         open={showModal}
-        onClose={() => { if (!saving) closeModal(); }}
+        onClose={() => {
+          if (saving) return;
+          // FE-30：一次性明文未复制前，Esc/× 先走内联确认（与 RotatedKeyDialog 口径一致）
+          if (generatedKey && !editing && !generatedCopied) {
+            setGeneratedClosing(true);
+            return;
+          }
+          closeModal();
+        }}
         closeOnOverlayClick={false}
+        disabledClose={saving}
         size="lg"
         title={editing ? t('编辑令牌') : t('创建 API 令牌')}
         footer={generatedKey && !editing ? (
-          <Button onClick={closeModal}>{t('完成')}</Button>
+          generatedClosing ? (
+            <>
+              <Button variant="outline" onClick={() => setGeneratedClosing(false)}>{t('返回')}</Button>
+              <Button variant="danger" onClick={closeModal}>{t('仍要关闭')}</Button>
+            </>
+          ) : (
+            <Button onClick={() => { if (!generatedCopied) setGeneratedClosing(true); else closeModal(); }}>
+              {t('完成')}
+            </Button>
+          )
         ) : (
           <>
             <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
@@ -1439,19 +1466,37 @@ function KeysPanel(): JSX.Element {
           </>
         )}
       >
+              {/* FE-03：保存失败的错误必须渲染在弹窗 body 内（列表区错误被遮罩挡住） */}
+              {formError && <div className="error-message" style={{ marginBottom: 12 }}>{formError}</div>}
               {generatedKey && !editing ? (
                 <div>
-                  <div className="success-message">{t('令牌创建成功！')}</div>
-                  <div className="form-group">
-                    <label>{t('您的 API 密钥')}</label>
-                    <div className="generated-key-box">
-                      <code className="generated-key">{generatedKey.key || generatedKey.api_key}</code>
-                    </div>
-                    <p className="key-warning">{t('请立即复制此密钥，关闭后将无法再次查看。')}</p>
-                  </div>
-                  <Button onClick={() => copyToClipboard(String(generatedKey.key || generatedKey.api_key))} style={{ width: '100%' }}>
-                    {t('复制到剪贴板')}
-                  </Button>
+                  {generatedClosing ? (
+                    <>
+                      <div className="error-message">{t('新密钥尚未复制，关闭后需通过列表「查看密钥」再次取回。确定关闭？')}</div>
+                      <p className="key-warning">{t('建议先复制并保存到安全位置。')}</p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="success-message">{t('令牌创建成功！')}</div>
+                      <div className="form-group">
+                        <label>{t('您的 API 密钥')}</label>
+                        <div className="generated-key-box">
+                          <code className="generated-key">{generatedKey.key || generatedKey.api_key}</code>
+                        </div>
+                        <p className="key-warning">{t('请立即复制此密钥并妥善保存；关闭后仍可通过列表「查看密钥」再次取回。')}</p>
+                      </div>
+                      <Button
+                        onClick={() => {
+                          void copyToClipboard(String(generatedKey.key || generatedKey.api_key)).then((ok) => {
+                            if (ok) setGeneratedCopied(true);
+                          });
+                        }}
+                        style={{ width: '100%' }}
+                      >
+                        {generatedCopied ? t('已复制，可安全关闭') : t('复制到剪贴板')}
+                      </Button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <>

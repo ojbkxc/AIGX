@@ -68,19 +68,21 @@ async fn patrol_once(
             .map(|s| s == "open")
             .unwrap_or(false);
 
-        // 渠道连续失败（circuit breaker 打开时告警；恢复时自动关闭——
-        // 08-prod P2-5：此前只触发不恢复，断路器合上后告警仍永久 active）
+        // 渠道连续失败（断路器打开 **或渠道处于冷却** 时告警；恢复时自动
+        // 关闭）。H-2（失败隔离审计）：旧实现只看 cb_open —— 余额长隔离 /
+        // 404 负缓存 / 拓扑外冷却在断路器关闭（默认）时完全静默。
         let kind_failure = AlertKind::ChannelFailure {
             channel_id: channel.id.clone(),
         };
-        if cb_open {
+        let in_cooldown = channel_store.is_in_cooldown(&channel.id);
+        if cb_open || in_cooldown {
             // 在独立语句中求值并让 MutexGuard 立即释放，避免 guard 跨 await
             let alert = evaluator.lock().evaluate(&kind_failure, 1);
             if let Some(alert) = alert {
                 dispatch_alert(notify_service, &alert.level, &alert.message).await;
             }
         } else {
-            // 断路器合上 = 故障恢复：活跃的失败告警自动关闭
+            // 断路器合上且无冷却 = 故障恢复：活跃的失败告警自动关闭
             // （先绑定再分支：if let 头部的临时 MutexGuard 寿命会延入 if-let
             // 体，体内 .await 跨 guard 持有 → future 非 Send，tokio::spawn 编译失败）
             let outcome = evaluator.lock().evaluate_with_recovery(&kind_failure, 0);

@@ -66,3 +66,111 @@ pub use responses::*;
 pub use state::*;
 #[allow(unused_imports)]
 pub use stream_refusal::*;
+
+/// 流式 chunk 是否携带**有效产出信号**（正文/推理/工具调用/finish/usage）。
+///
+/// chat 与 responses（Responses→Chat 降级流）共用同一判据：流 EOF 时一个
+/// 信号都没有 = 上游 200 后静默收尾（或错误帧被旧解析吞掉），不得发
+/// `[DONE]` 当成功完成、不得按 200 落账。合法空完成（有 finish_reason 或
+/// usage）不算零信号。
+pub(crate) fn chat_chunk_has_output(chunk: &crate::bridge::ChatChunk) -> bool {
+    chunk
+        .delta
+        .content
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+        || chunk
+            .delta
+            .reasoning
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        || chunk
+            .delta
+            .tool_calls
+            .as_ref()
+            .is_some_and(|t| !t.is_empty())
+        || chunk.finish_reason.is_some()
+        || chunk.usage.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chat_chunk_has_output;
+    use crate::bridge::{ChatChunk, ChatDelta, FinishReason, ToolCallDelta, UsageStats};
+
+    fn chunk(delta: ChatDelta, finish: Option<FinishReason>) -> ChatChunk {
+        ChatChunk {
+            id: "c1".into(),
+            model: "m".into(),
+            delta,
+            finish_reason: finish,
+            usage: None,
+        }
+    }
+
+    /// 零信号守卫判据（chat 与 responses 共用）：只有空 delta、无 finish、
+    /// 无 usage 的帧不算产出；任一有效信号都算（反向对照覆盖每一类）。
+    #[test]
+    fn chat_chunk_has_output_requires_a_real_signal() {
+        // 零信号：空 delta（上游 `{"error":...}` 帧被解析成空 chunk 的形态）
+        assert!(!chat_chunk_has_output(&chunk(ChatDelta::default(), None)));
+        assert!(!chat_chunk_has_output(&chunk(
+            ChatDelta {
+                content: Some(String::new()),
+                ..Default::default()
+            },
+            None
+        )));
+        // 正文 / 推理 / 工具调用 / finish / usage 各自都是一次有效信号
+        assert!(chat_chunk_has_output(&chunk(
+            ChatDelta {
+                content: Some("hi".into()),
+                ..Default::default()
+            },
+            None
+        )));
+        assert!(chat_chunk_has_output(&chunk(
+            ChatDelta {
+                reasoning: Some("think".into()),
+                ..Default::default()
+            },
+            None
+        )));
+        assert!(chat_chunk_has_output(&chunk(
+            ChatDelta {
+                tool_calls: Some(vec![ToolCallDelta {
+                    index: 0,
+                    id: Some("call-1".into()),
+                    function_name: Some("f".into()),
+                    arguments: None,
+                    signature: None,
+                }]),
+                ..Default::default()
+            },
+            None
+        )));
+        assert!(chat_chunk_has_output(&chunk(
+            ChatDelta::default(),
+            Some(FinishReason::Stop)
+        )));
+        // 合法空完成：只有 usage 终帧也算产出（不能误判成静默空流）
+        let mut usage_chunk = chunk(ChatDelta::default(), None);
+        usage_chunk.usage = Some(UsageStats {
+            prompt_tokens: 1,
+            completion_tokens: 0,
+            total_tokens: 1,
+            cached_prompt_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+        });
+        assert!(chat_chunk_has_output(&usage_chunk));
+        // 空工具调用数组不算信号（与旧内联判据同口径）
+        assert!(!chat_chunk_has_output(&chunk(
+            ChatDelta {
+                tool_calls: Some(Vec::new()),
+                ..Default::default()
+            },
+            None
+        )));
+    }
+}

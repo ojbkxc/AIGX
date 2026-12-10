@@ -30,9 +30,11 @@ use crate::model::ModelMapper;
 ///
 /// 每个 cf-ai-gw Worker 对应一个「账号」（账号 = Worker 部署），账号的
 /// `account_id` / `api_token` 字段语义变为：`account_id` = Worker 地址，
-/// `api_token` = 调用该 Worker 时使用的 API Key（cf-ai-gw 管理面板中创建；
-/// 空则匿名调用，需 cf-ai-gw 未启用代理鉴权）。多账号负载均衡与故障切换
-/// 仍在 AIGX 层面按账号池实现。
+/// `api_token` = 调用该 Worker 时使用的 API Key（cf-ai-gw 管理面板中创建）。
+/// **空 `api_token` 自 P2-11 起不再默认匿名**：同样受全局
+/// `cf_binding_allow_anonymous` 门禁约束（默认 false → 未配置凭证的账号直接
+/// 拒绝、不发网络请求；升级后需显式开启匿名或补齐账号 token）。多账号负载
+/// 均衡与故障切换仍在 AIGX 层面按账号池实现。
 pub struct CfApiClient {
     http: Client,
     account_pool: Arc<AccountPool>,
@@ -118,10 +120,16 @@ impl CfApiClient {
     }
 
     /// 空凭证调用闸：不允许匿名时拒绝发请求（不产生任何网络调用）。
+    ///
+    /// P2-11：对**所有** Worker 出口生效 —— 兜底调用与账号池里 `api_token`
+    /// 为空的账号一视同仁；错误文案指向全局匿名开关，避免被误读成「只影响
+    /// 兜底」。
     fn ensure_worker_credential(&self, api_key: &str) -> std::result::Result<(), CfError> {
         if api_key.trim().is_empty() && !self.fallback_allow_anonymous {
             return Err(CfError::AuthError(
-                "cf-ai-gw Worker credential is empty; set AIGX_CF_BINDING_KEY (or explicitly allow anonymous calls)".into(),
+                "cf-ai-gw Worker credential is empty (fallback AIGX_CF_BINDING_KEY or account api_token); \
+                 fill the credential, or explicitly allow anonymous Worker calls (cf_binding_allow_anonymous)"
+                    .into(),
             ));
         }
         Ok(())
@@ -854,12 +862,14 @@ impl CfApiClient {
 
         let status = resp.status();
         if status.is_success() {
-            let content_type = resp
+            let declared_type = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .unwrap_or("audio/wav")
-                .to_string();
+                .map(str::to_string);
+            let content_type = declared_type
+                .clone()
+                .unwrap_or_else(|| "audio/wav".to_string());
             // P2-1：200 也可能是 JSON/文本错误信封（cf-ai-gw 先例）——不得把
             // 错误体原样当音频返回给客户端（旧实现缺 content-type 时默认
             // audio/wav，JSON 错误体会被 base64 成「音频」）。
@@ -892,6 +902,29 @@ impl CfApiClient {
                 return Err(CfError::ServerError {
                     status: status.as_u16(),
                     message: "cf-ai-gw returned an empty audio body".into(),
+                });
+            }
+            // P2-1 边角：**缺 content-type** 时上面的字符串判据看不到 JSON——
+            // 按字节嗅探错误信封（以 { / [ 开头且能被 JSON 解析）。只在没有
+            // 声明为音频时嗅探，合法音频字节不误伤。
+            let declares_audio = declared_type
+                .as_deref()
+                .map(|ct| {
+                    let ct = ct.trim().to_ascii_lowercase();
+                    ct.starts_with("audio/") || ct.starts_with("application/octet-stream")
+                })
+                .unwrap_or(false);
+            if !declares_audio && looks_like_json_error_body(&bytes) {
+                let text = String::from_utf8_lossy(&bytes);
+                let mut truncated: String = text.chars().take(500).collect();
+                if text.chars().count() > 500 {
+                    truncated.push('…');
+                }
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: format!(
+                        "cf-ai-gw returned a JSON body without an audio content-type: {truncated}"
+                    ),
                 });
             }
             Ok(CfAudio {
@@ -1066,6 +1099,22 @@ impl CfApiClient {
 pub struct CfAudio {
     pub content_type: String,
     pub bytes: Vec<u8>,
+}
+
+/// 响应体是否看起来像 JSON 错误信封（P2-1 缺 content-type 的边角判据）。
+///
+/// 只用于 speech 200 成功响应：`{...}` / `[...]` 开头且可被 JSON 解析
+/// → 视为错误体（合法音频不会是这个形状）。仅在响应**没有**声明音频
+/// content-type 时调用，因此不会误伤带正确 MIME 的音频。
+fn looks_like_json_error_body(bytes: &[u8]) -> bool {
+    let Some(start) = bytes.iter().position(|b| !b.is_ascii_whitespace()) else {
+        return false;
+    };
+    let body = &bytes[start..];
+    if !matches!(body.first(), Some(b'{') | Some(b'[')) {
+        return false;
+    }
+    serde_json::from_slice::<Value>(body).is_ok()
 }
 
 /// CF API 响应
@@ -1365,5 +1414,22 @@ mod tests {
         assert!(CfError::AuthError("401".into())
             .to_string()
             .starts_with("Authentication error"));
+    }
+
+    /// P2-1 边角：speech 200 响应**缺 content-type** 时，JSON 错误体不得被
+    /// 当音频返回；真正以 audio/* 声明或二进制音频不受影响。
+    #[test]
+    fn speech_json_error_body_detected_without_content_type() {
+        // 缺 content-type（或声明非音频）时的 JSON 错误信封 → 判错误
+        assert!(looks_like_json_error_body(
+            br#"  {"error":{"message":"model not found"}}"#
+        ));
+        assert!(looks_like_json_error_body(br#"[{"error":"x"}]"#));
+        // 反向对照：合法音频字节（RIFF/WAV 头）与空体不误判
+        assert!(!looks_like_json_error_body(b"RIFF\x24\x00\x00\x00WAVEfmt "));
+        assert!(!looks_like_json_error_body(b""));
+        assert!(!looks_like_json_error_body(b"{not-json"));
+        // 带正确音频 MIME 的响应即使以 { 开头也不会走该判据（调用方只在
+        // 未声明音频时调用）——这里钉住 helper 本身只做形状判断。
     }
 }

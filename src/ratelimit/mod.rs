@@ -202,6 +202,22 @@ impl RateLimiter {
         Ok(cfg)
     }
 
+    /// 从底层 FileStore **只读重载**配置（云同步拉取后调用，P2-7）。
+    ///
+    /// 不写盘、不发布新配置：把远端刚合并进 KV 的 `ratelimit_config` 读回
+    /// 内存快照。旧实现只在启动时读一次，拉取后到重启前内存仍是旧配置；
+    /// 期间任何一次管理面保存都会把旧值整份写回，静默覆盖远端配置。
+    pub fn reload(&self) -> anyhow::Result<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let config = store
+            .get::<RateLimitConfig>(RATELIMIT_CONFIG_KEY)?
+            .unwrap_or_default();
+        *self.config.write() = config;
+        Ok(())
+    }
+
     /// 检查所有维度是否允许通过。
     ///
     /// 参数：

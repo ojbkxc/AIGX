@@ -75,12 +75,19 @@ impl Default for RotationPolicy {
 /// - 限流：优先听上游 `Retry-After`
 /// - 其余（5xx / 超时 / 连接失败 / 空响应）：按连续错误次数指数退避
 /// - 模型不存在：短冷却（换账号大概率同样无该模型，但保留恢复机会）
+/// - **用户请求非法（ClientError）：0 —— 不写冷却表**（P1-1，失败隔离审计：
+///   用户一次坏请求不该让整个账号池对此模型短暂不可用；计数器与
+///   `last_error` 仍由 `record_failure_inner` 更新，供排障）。
 pub fn cooldown_secs(
     policy: &RotationPolicy,
     failure: &FailureType,
     consecutive_errors: u64,
     retry_after: Option<u64>,
 ) -> u64 {
+    // 误判防护核心约束：用户输入/参数错误不是账号问题，**绝不能隔离**。
+    if matches!(failure, FailureType::ClientError) {
+        return 0;
+    }
     let base = policy.base_cooldown_secs.max(1);
     let cap = policy.max_cooldown_secs.max(base);
     let raw = match failure {
@@ -98,8 +105,8 @@ pub fn cooldown_secs(
             let exponent = consecutive_errors.min(u64::from(MAX_BACKOFF_EXPONENT));
             base.saturating_mul(1u64 << exponent)
         }
-        // 客户端请求错误：账号本身没问题，给最短冷却（调用方一般不会走到这里）
-        FailureType::ClientError => base,
+        // 上方已提前返回；此处仅为穷尽 match（防御：语义不变）。
+        FailureType::ClientError => 0,
     };
     raw.clamp(base, cap)
 }
@@ -162,6 +169,20 @@ mod tests {
         assert_eq!(
             cooldown_secs(&p, &FailureType::AuthFailed, 1, None),
             p.auth_cooldown_secs
+        );
+    }
+
+    /// P1-1 误判防护：用户请求非法 → 账号**零冷却**（不写冷却表）；
+    /// 反向对照：瞬态 5xx 仍按指数退避冷却（consecutive=1 → base×2^1）。
+    #[test]
+    fn client_error_cooldown_is_zero_while_server_error_still_cools() {
+        let p = policy();
+        assert_eq!(cooldown_secs(&p, &FailureType::ClientError, 1, None), 0);
+        assert_eq!(cooldown_secs(&p, &FailureType::ClientError, 9, None), 0);
+        assert_eq!(
+            cooldown_secs(&p, &FailureType::ServerError, 1, None),
+            p.base_cooldown_secs.saturating_mul(2),
+            "瞬态 5xx 的退避口径不变（基于连续错误次数）"
         );
     }
 
