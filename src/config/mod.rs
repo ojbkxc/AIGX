@@ -15,6 +15,7 @@ mod runtime;
 mod security;
 mod server;
 mod usage;
+pub mod usage_schedule;
 
 pub use self::channel::{
     AgentConfig, ChannelConfig, ChatConfig, GithubAccessMode, GithubMirror, ReportConfig,
@@ -195,6 +196,13 @@ pub struct AppConfig {
     /// 插件受控任务授权边界（对齐 Agent2API v3.5.0-beta.2 `pluginManagedTaskGrants`）。
     #[serde(default)]
     pub plugin_task_grants: PluginTaskGrantsConfig,
+    /// 余额自动查询调度策略（对齐 Agent2API beta 0d0f00c1 `usageQuerySchedule`）。
+    ///
+    /// 扁平 11 字段（camelCase 键与云端一致）：调用后快速补查、空闲降频、
+    /// 已禁用账号策略、同出口错峰；进程内快照见
+    /// [`usage_schedule::usage_schedule_settings`]。
+    #[serde(default)]
+    pub usage_schedule: usage_schedule::UsageScheduleSettings,
 }
 
 /// [`ConfigManager::try_update`] 的错误。
@@ -296,6 +304,12 @@ impl ConfigManager {
             let initial = apply_env_overrides_from(AppConfig::default(), var);
             *manager.config.write().await = initial;
             let _ = manager.save().await;
+        }
+        // 余额自动查询调度策略快照（usage_query::sweep 同步读取；启动加载后安装，
+        // 之后每次配置落盘由 `save_with` 刷新 —— 管理面 PUT 热生效）。
+        {
+            let config = manager.config.read().await;
+            usage_schedule::install_usage_schedule(config.usage_schedule);
         }
 
         manager
@@ -519,6 +533,8 @@ impl ConfigManager {
         // 兑换倍率（1 元 = ? 额度）是计费/充值/展示的全局口径：
         // 任何配置保存路径都同步一次，热生效（默认 200）。
         crate::pricing::set_quota_per_yuan(config.epay.quota_per_yuan());
+        // 余额自动查询调度策略快照（管理面 PUT 经 try_update → save_with 热生效）。
+        usage_schedule::install_usage_schedule(config.usage_schedule);
         Ok(())
     }
 
