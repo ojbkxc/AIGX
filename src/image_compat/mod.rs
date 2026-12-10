@@ -1786,7 +1786,8 @@ mod tests {
         let mut messages = vec![message_with_image(&uri)];
         let stats = compress_messages(&mut messages, &settings);
         assert_eq!(stats.compressed, 1, "正常图应被压缩");
-        let (_, body) = split_data_uri(&uri_of(&messages[0])).expect("data uri");
+        let compressed = uri_of(&messages[0]);
+        let (_, body) = split_data_uri(&compressed).expect("data uri");
         let bytes = DATA_URL_BASE64.decode(body).expect("base64");
         assert!(decode_bounded(&bytes).is_some(), "正常图应可解码");
     }

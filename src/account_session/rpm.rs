@@ -239,7 +239,8 @@ mod tests {
         }
         let granted = handles
             .into_iter()
-            .filter(|h| h.join().expect("线程不应 panic"))
+            .map(|h| h.join().expect("线程不应 panic"))
+            .filter(|ok| *ok)
             .count();
         assert_eq!(
             granted, max_rpm as usize,

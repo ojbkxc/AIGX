@@ -211,7 +211,7 @@ mod tests {
 
         // 空对象 = 无字段（调用方据此幂等回显）
         assert_eq!(
-            patch_from(Map::new()).unwrap(),
+            patch_from(&Map::new()).unwrap(),
             UsageSchedulePatch::default()
         );
     }
