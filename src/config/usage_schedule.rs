@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// 云端配置键（A2A `KEY_USAGE_SCHEDULE`；AIGX 侧仅作审计/文档标识）。
+#[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
 pub const KEY_USAGE_SCHEDULE: &str = "usageQuerySchedule";
 
 // ── 默认值（对齐当前云端 beta 调小版）────────────────────────────────
@@ -62,6 +63,7 @@ pub enum DisabledAccountScheduleMode {
 }
 
 impl DisabledAccountScheduleMode {
+    #[allow(dead_code)] // 预留/线表符号：前端文案与审计展示用（见 main.rs 债务清单）
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Throttle => "throttle",
@@ -334,6 +336,7 @@ impl UsageScheduleSettings {
 ///
 /// AIGX 的持久化是 `config.toml` 强类型段；本函数留给「A2A 账号/配置导入」
 /// 与单测复用（与云端 `from_raw` 同口径）。
+#[allow(dead_code)] // 预留/线表符号：A2A 配置导入接线前仅单测使用（见 main.rs 债务清单）
 pub fn from_raw(raw: &Map<String, Value>) -> UsageScheduleSettings {
     let Some(obj) = raw.get(KEY_USAGE_SCHEDULE).and_then(Value::as_object) else {
         return UsageScheduleSettings::default();
@@ -342,6 +345,7 @@ pub fn from_raw(raw: &Map<String, Value>) -> UsageScheduleSettings {
 }
 
 /// 从扁平 camelCase JSON 对象容错读取（[`from_raw`] 的内层）。
+#[allow(dead_code)] // 同上（from_raw 的配套解析）
 pub fn from_object(obj: &Map<String, Value>) -> UsageScheduleSettings {
     let default = UsageScheduleSettings::default;
     let int_or = |key: &str, min: i64, max: i64, fallback: i64| {

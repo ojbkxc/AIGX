@@ -128,6 +128,7 @@ pub enum UsageScheduleMode {
 }
 
 impl UsageScheduleMode {
+    #[allow(dead_code)] // 预留/线表符号：前端契约/审计展示用（见 main.rs 债务清单）
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Global => "global",
@@ -135,6 +136,7 @@ impl UsageScheduleMode {
         }
     }
 
+    #[allow(dead_code)] // 预留/线表符号：字符串入口解析（serde 之外，见 main.rs 债务清单）
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "global" => Some(Self::Global),

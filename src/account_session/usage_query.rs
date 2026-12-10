@@ -391,6 +391,7 @@ fn select_due(
 ///
 /// 走全局调度策略（活跃补查/空闲降频/禁用策略/fixed 直通），供单账号判定
 /// 复用；`sweep` 走 [`select_due`]（额外做同出口计数与错峰）。
+#[allow(dead_code)] // 预留/线表符号：单账号判定 API（巡检走 select_due，见 main.rs 债务清单）
 pub fn is_due(session: &AccountSession, now: i64) -> bool {
     let Some(interval) = interval_secs_of(session) else {
         return false;
