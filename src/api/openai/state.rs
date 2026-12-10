@@ -154,9 +154,10 @@ pub struct AppState {
     /// Semantic routing (prompt embedding match)
     /// OAuth state 参数缓存（CSRF 防护）。
     ///
-    /// authorize 时生成随机 state 存入，callback 时校验并一次性消费。
-    /// key=state 值，value=生成时间戳（TTL 10 分钟由 AsyncCache 清扫）。
-    pub oauth_state_cache: Arc<crate::cache::AsyncCache<String, i64>>,
+    /// authorize 时生成随机 state 存入（值是 provider + 签发时间戳），callback
+    /// 用原子 `take` 一次性消费，并校验 provider 一致与 10 分钟窗口。
+    /// key=state 值，TTL 10 分钟由 AsyncCache 清扫。
+    pub oauth_state_cache: Arc<crate::cache::AsyncCache<String, crate::oauth::OAuthLoginState>>,
     /// OAuth **绑定** state → 目标用户 email（个人中心发起绑定时写入）。
     ///
     /// 与登录态的 `oauth_state_cache` 分开：绑定由已登录用户发起，callback 需

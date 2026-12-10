@@ -116,6 +116,12 @@ pub struct OAuthCallback {
 pub struct GoogleCallbackParams {
     pub code: Option<String>,
     pub state: Option<String>,
+    /// 平台拒绝授权时回传的错误码（如 access_denied / invalid_scope）
+    #[serde(default)]
+    pub error: Option<String>,
+    /// 平台错误的人类可读描述（只进日志，不回显给用户）
+    #[serde(default)]
+    pub error_description: Option<String>,
 }
 
 /// GitHub OAuth 回调参数
@@ -123,6 +129,10 @@ pub struct GoogleCallbackParams {
 pub struct GithubCallbackParams {
     pub code: Option<String>,
     pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
 }
 
 /// LinuxDO OAuth 回调参数
@@ -130,6 +140,10 @@ pub struct GithubCallbackParams {
 pub struct LinuxDoCallbackParams {
     pub code: Option<String>,
     pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
 }
 
 /// ============================================================
@@ -936,26 +950,94 @@ fn get_oauth_identity<'a>(u: &'a user::User, provider: &str) -> &'a str {
     }
 }
 
+/// SPA 回跳基址：配置了 `server_address` 就生成绝对 URL，否则保持相对路径。
+///
+/// API 与前端分域部署（如 `api.example.com` + `example.com`）时，相对
+/// Location 会把 ticket 落在 API 域上，SPA 永远消费不到；`server_address`
+/// 是站点对外地址的既有配置（密码重置邮件同口径），优先复用，不另造开关。
+fn site_redirect_url(config: &crate::config::AppConfig, path_with_fragment: &str) -> String {
+    let base = config.server_address.trim().trim_end_matches('/');
+    if base.is_empty() {
+        path_with_fragment.to_string()
+    } else {
+        format!("{base}{path_with_fragment}")
+    }
+}
+
 /// 302 回 SPA 登录页并把一次性 ticket 放进 URL fragment（不进 query / 不进日志）。
-fn redirect_login_ticket(ticket: &str) -> Response {
-    Redirect::to(&format!("/login#oauth_ticket={ticket}")).into_response()
+fn redirect_login_ticket(config: &crate::config::AppConfig, ticket: &str) -> Response {
+    Redirect::to(&site_redirect_url(
+        config,
+        &format!("/login#oauth_ticket={ticket}"),
+    ))
+    .into_response()
 }
 
 /// 302 回 SPA 登录页并带一个稳定的错误码（前端按码给本地化文案）。
-fn redirect_login_error(code: &str) -> Response {
-    Redirect::to(&format!("/login#oauth_error={code}")).into_response()
+fn redirect_login_error(config: &crate::config::AppConfig, code: &str) -> Response {
+    Redirect::to(&site_redirect_url(
+        config,
+        &format!("/login#oauth_error={code}"),
+    ))
+    .into_response()
 }
 
 /// 302 回个人中心并报告绑定结果（provider + 状态 + 可选错误码，均不含敏感数据）。
-fn redirect_bind_result(provider: &str, status: &str, reason: Option<&str>) -> Response {
+fn redirect_bind_result(
+    config: &crate::config::AppConfig,
+    provider: &str,
+    status: &str,
+    reason: Option<&str>,
+) -> Response {
     let tail = match reason {
         Some(r) => format!("&reason={r}"),
         None => String::new(),
     };
-    Redirect::to(&format!(
-        "/profile#oauth_bind={provider}&status={status}{tail}"
+    Redirect::to(&site_redirect_url(
+        config,
+        &format!("/profile#oauth_bind={provider}&status={status}{tail}"),
     ))
     .into_response()
+}
+
+/// 平台回传的 `error` 参数 → 稳定的 oauth_error 码（前端错误表可扩展）。
+fn classify_provider_error(error: &str) -> &'static str {
+    match error.trim().to_ascii_lowercase().as_str() {
+        "access_denied" => "access_denied",
+        "invalid_client" | "unauthorized_client" => "invalid_client",
+        "redirect_uri_mismatch" => "redirect_uri_mismatch",
+        "invalid_scope" => "invalid_scope",
+        "invalid_grant" => "invalid_grant",
+        "invalid_request" => "invalid_request",
+        _ => "upstream_failed",
+    }
+}
+
+/// 换 token / 拉 userinfo 失败 → 稳定错误码。
+///
+/// 平台错误响应体（`{"error":"invalid_client",...}` 等）被 anyhow 消息原样
+/// 保留，这里按具体错误码先行匹配；归不了类才落到阶段级兜底码。
+fn classify_oauth_failure(message: &str) -> &'static str {
+    let m = message.to_ascii_lowercase();
+    if m.contains("not configured") {
+        "not_configured"
+    } else if m.contains("invalid_client") || m.contains("unauthorized_client") {
+        "invalid_client"
+    } else if m.contains("redirect_uri_mismatch") {
+        "redirect_uri_mismatch"
+    } else if m.contains("invalid_scope") {
+        "invalid_scope"
+    } else if m.contains("invalid_grant") || m.contains("bad_verification_code") {
+        "invalid_grant"
+    } else if m.contains("access_denied") {
+        "access_denied"
+    } else if m.contains("user info") || m.contains("userinfo") {
+        "userinfo_failed"
+    } else if m.contains("token exchange") || m.contains("token response") {
+        "token_exchange_failed"
+    } else {
+        "upstream_failed"
+    }
 }
 
 /// 建会话（与密码登录同一签发口径），返回 (token, expires_at)。
@@ -1091,87 +1173,138 @@ async fn resolve_oauth_bind(
     Ok(())
 }
 
+/// 回调归属：绑定流（命中 `oauth_bind_state`）或登录流（命中 `oauth_state_cache`）。
+enum OAuthFlowKind {
+    Bind(String),
+    Login,
+}
+
 /// 统一 OAuth 回调：按 state 命中哪个缓存区分登录 / 绑定两条流。
+///
+/// state 用 `take` 原子消费（并发 callback 只有一个能通过），登录流的值还
+/// 校验 provider 一致与 10 分钟窗口；平台回传的 `error` 参数优先报告，
+/// 上游失败按可区分的稳定错误码回跳（绑定流回 `/profile`，登录流回 `/login`）。
 async fn oauth_handle_callback(
     state: AppState,
     provider: &'static str,
     code: String,
     state_param: Option<String>,
+    provider_error: Option<String>,
+    error_description: Option<String>,
 ) -> Response {
-    if code.trim().is_empty() {
-        return redirect_login_error("no_code");
-    }
+    let config = state.config_manager.get().await;
     let sp = match state_param {
         Some(ref s) if !s.is_empty() => s.clone(),
-        _ => return redirect_login_error("missing_state"),
+        _ => return redirect_login_error(&config, "missing_state"),
     };
-    // 判定流程 + 一次性消费对应缓存
-    let bind_email: Option<String> = match state.oauth_bind_state.get(&sp).await {
-        Some(email) => {
-            state.oauth_bind_state.remove(&sp).await;
-            Some(email)
-        }
-        None => {
-            if state.oauth_state_cache.get(&sp).await.is_some() {
-                state.oauth_state_cache.remove(&sp).await;
-                None // 登录流
-            } else {
-                return redirect_login_error("invalid_state");
+    // 判定流程 + 一次性消费对应缓存（原子 take，过期项直接拒绝）
+    let flow = match state.oauth_bind_state.take(&sp).await {
+        Some(email) => OAuthFlowKind::Bind(email),
+        None => match state.oauth_state_cache.take(&sp).await {
+            Some(login_state) if login_state.validate(provider, chrono::Utc::now().timestamp()) => {
+                OAuthFlowKind::Login
             }
-        }
+            // provider 不匹配（如 Google state 喂给 GitHub 回调）或已超时
+            Some(_) => return redirect_login_error(&config, "invalid_state"),
+            None => return redirect_login_error(&config, "invalid_state"),
+        },
     };
 
+    // 平台明确拒绝（用户取消 / invalid_scope / redirect_uri_mismatch 等）优先于
+    // code 判定：这些场景通常不带 code，但带可诊断的 error/error_description。
+    if let Some(err) = provider_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        let category = classify_provider_error(err);
+        tracing::warn!(
+            provider,
+            oauth_error = err,
+            error_description = error_description.as_deref().unwrap_or(""),
+            "OAuth callback returned provider error"
+        );
+        return match flow {
+            OAuthFlowKind::Bind(_) => {
+                redirect_bind_result(&config, provider, "error", Some(category))
+            }
+            OAuthFlowKind::Login => redirect_login_error(&config, category),
+        };
+    }
+    if code.trim().is_empty() {
+        return match flow {
+            OAuthFlowKind::Bind(_) => {
+                redirect_bind_result(&config, provider, "error", Some("no_code"))
+            }
+            OAuthFlowKind::Login => redirect_login_error(&config, "no_code"),
+        };
+    }
+
     // 换 access token + 拉 profile（三家实现不同）
-    let config = state.config_manager.get().await;
     let register_quota = config.usage.register_quota;
     let (identity, email, username) =
         match fetch_oauth_profile(&state, &config, provider, code.trim()).await {
             Ok(v) => v,
             Err(err) => {
-                tracing::warn!("OAuth callback {provider} failed: {err}");
-                return redirect_login_error("upstream_failed");
+                let category = classify_oauth_failure(&err.to_string());
+                // 只记录 provider / 归类 / 错误正文；授权码、token、secret 不落日志
+                tracing::warn!(
+                    provider,
+                    error_category = category,
+                    error = %err,
+                    "OAuth profile fetch failed"
+                );
+                return match flow {
+                    OAuthFlowKind::Bind(_) => {
+                        redirect_bind_result(&config, provider, "error", Some(category))
+                    }
+                    OAuthFlowKind::Login => redirect_login_error(&config, category),
+                };
             }
         };
 
-    if let Some(target_email) = bind_email {
-        // ── 绑定流 ──
-        match resolve_oauth_bind(&state, provider, &identity, &target_email).await {
-            Ok(()) => redirect_bind_result(provider, "ok", None),
-            Err(reason) => redirect_bind_result(provider, "error", Some(reason)),
-        }
-    } else {
-        // ── 登录流 ──
-        let user = match resolve_oauth_login(
-            &state,
-            provider,
-            &identity,
-            email.as_deref(),
-            &username,
-            register_quota,
-        )
-        .await
-        {
-            Ok(u) => u,
-            Err(code) => {
-                tracing::info!("OAuth login {provider} rejected: {code}");
-                return redirect_login_error(code);
+    match flow {
+        OAuthFlowKind::Bind(target_email) => {
+            // ── 绑定流 ──
+            match resolve_oauth_bind(&state, provider, &identity, &target_email).await {
+                Ok(()) => redirect_bind_result(&config, provider, "ok", None),
+                Err(reason) => redirect_bind_result(&config, provider, "error", Some(reason)),
             }
-        };
-        let (token, expires_at) = issue_oauth_session(&state, &user.email).await;
-        let payload = serde_json::json!({
-            "token": token,
-            "email": user.email,
-            "username": user.username,
-            "role": match user.role { Role::Admin => "admin", Role::User => "user" },
-            "expires_at": expires_at,
-            "must_change_password": user.must_change_password,
-        });
-        let ticket = Uuid::new_v4().to_string();
-        state
-            .oauth_ticket
-            .insert(ticket.clone(), payload.to_string())
-            .await;
-        redirect_login_ticket(&ticket)
+        }
+        OAuthFlowKind::Login => {
+            // ── 登录流 ──
+            let user = match resolve_oauth_login(
+                &state,
+                provider,
+                &identity,
+                email.as_deref(),
+                &username,
+                register_quota,
+            )
+            .await
+            {
+                Ok(u) => u,
+                Err(code) => {
+                    tracing::info!("OAuth login {provider} rejected: {code}");
+                    return redirect_login_error(&config, code);
+                }
+            };
+            let (token, expires_at) = issue_oauth_session(&state, &user.email).await;
+            let payload = serde_json::json!({
+                "token": token,
+                "email": user.email,
+                "username": user.username,
+                "role": match user.role { Role::Admin => "admin", Role::User => "user" },
+                "expires_at": expires_at,
+                "must_change_password": user.must_change_password,
+            });
+            let ticket = Uuid::new_v4().to_string();
+            state
+                .oauth_ticket
+                .insert(ticket.clone(), payload.to_string())
+                .await;
+            redirect_login_ticket(&config, &ticket)
+        }
     }
 }
 
@@ -1191,7 +1324,25 @@ async fn fetch_oauth_profile(
             let token =
                 crate::oauth::github::exchange_code(oauth, code, &state.http_client).await?;
             let g = crate::oauth::github::get_user_info(&token, &state.http_client).await?;
-            Ok((g.id.to_string(), g.email.clone(), g.login.clone()))
+            // `/user` 的 email 对「私有邮箱」用户为 null（审计 P1-2）：回落到
+            // `GET /user/emails`，取 primary+verified（否则任一 verified）。
+            let email = match g.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(e) => Some(e.to_string()),
+                None => match crate::oauth::github::get_primary_email(&token, &state.http_client)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::warn!(
+                            provider = "github",
+                            error = %e,
+                            "GitHub /user/emails fallback failed; keeping pseudo-email"
+                        );
+                        None
+                    }
+                },
+            };
+            Ok((g.id.to_string(), email, g.login.clone()))
         }
         "google" => {
             let oauth = &config.google_oauth;
@@ -1223,6 +1374,9 @@ async fn fetch_oauth_profile(
 }
 
 /// 生成 provider 登录授权 URL（三家端点不同）。未配置返回 None。
+///
+/// 参数值统一走 [`crate::oauth::build_query`] 严格百分号编码：redirect_uri
+/// 里的 `&`/`?`/空格（手写 config 常见）不会再拆坏 query；state/scope 同理。
 fn build_provider_authorize_url(
     config: &crate::config::AppConfig,
     provider: &str,
@@ -1234,10 +1388,13 @@ fn build_provider_authorize_url(
             if !o.ready() {
                 return None;
             }
-            Some(format!(
-                "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=user:email&state={}",
-                o.client_id, o.redirect_uri, state
-            ))
+            let query = crate::oauth::build_query(&[
+                ("client_id", o.client_id.trim()),
+                ("redirect_uri", o.redirect_uri.trim()),
+                ("scope", "user:email"),
+                ("state", state),
+            ]);
+            Some(format!("https://github.com/login/oauth/authorize?{query}"))
         }
         "google" => {
             let o = &config.google_oauth;
@@ -1251,13 +1408,34 @@ fn build_provider_authorize_url(
             if !o.ready() {
                 return None;
             }
-            Some(format!(
-                "https://connect.linux.do/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&state={}",
-                o.client_id, o.redirect_uri, state
-            ))
+            let query = crate::oauth::build_query(&[
+                ("response_type", "code"),
+                ("client_id", o.client_id.trim()),
+                ("redirect_uri", o.redirect_uri.trim()),
+                ("state", state),
+            ]);
+            Some(format!("https://connect.linux.do/oauth2/authorize?{query}"))
         }
         _ => None,
     }
+}
+
+/// GET /api/auth/{provider} 的公共实现：签发 state（provider + 时间戳）并 302
+/// 到平台授权页；未配置时回 SPA 登录页的 `oauth_error=not_configured`，
+/// 而不是把裸 JSON 甩给整页跳转的用户。
+async fn oauth_authorize_redirect(state: AppState, provider: &'static str) -> Response {
+    let config = state.config_manager.get().await;
+    let state_param = Uuid::new_v4().to_string();
+    let url = match build_provider_authorize_url(&config, provider, &state_param) {
+        Some(url) => url,
+        None => return redirect_login_error(&config, "not_configured"),
+    };
+    // CSRF 防护：state（含 provider + 时间戳）存入缓存，callback 原子消费并校验
+    state
+        .oauth_state_cache
+        .insert(state_param, crate::oauth::OAuthLoginState::new(provider))
+        .await;
+    Redirect::to(&url).into_response()
 }
 
 /// POST /api/auth/{provider}/bind/start —— 已登录用户发起第三方账号绑定。
@@ -1404,21 +1582,11 @@ pub async fn handle_oauth_consume(
 // 配置存于 `config.google_oauth`（`src/oauth/google.rs` + `src/config.rs`）。
 
 /// GET /api/auth/google — 跳转到 Google OAuth 授权页
+///
+/// 未配置时 302 回 `/login#oauth_error=not_configured`（发起方是整页跳转，
+/// 不能把 JSON 甩给用户；配置面板与登录页共用同一个 ready 判据）。
 pub async fn handle_google_oauth_authorize(State(state): State<AppState>) -> Response {
-    let config = state.config_manager.get().await;
-    let oauth = &config.google_oauth;
-    if !oauth.ready() {
-        return error_response("Google OAuth not configured", StatusCode::BAD_REQUEST)
-            .into_response();
-    }
-    let state_param = Uuid::new_v4().to_string();
-    // CSRF 防护：state 存入缓存，callback 校验并一次性消费
-    state
-        .oauth_state_cache
-        .insert(state_param.clone(), chrono::Utc::now().timestamp())
-        .await;
-    let url = crate::oauth::google::build_authorize_url(oauth, &state_param);
-    Redirect::to(&url).into_response()
+    oauth_authorize_redirect(state, "google").await
 }
 
 /// GET /api/auth/google/callback — Google OAuth 回调处理
@@ -1431,6 +1599,8 @@ pub async fn handle_google_oauth_callback(
         "google",
         params.code.unwrap_or_default(),
         params.state,
+        params.error,
+        params.error_description,
     )
     .await
 }
@@ -1442,25 +1612,7 @@ pub async fn handle_google_oauth_callback(
 
 /// GET /api/auth/github — 跳转到 GitHub OAuth 授权页
 pub async fn handle_github_oauth_authorize(State(state): State<AppState>) -> Response {
-    let config = state.config_manager.get().await;
-    let oauth = &config.github_oauth;
-    if !oauth.ready() {
-        return error_response("GitHub OAuth not configured", StatusCode::BAD_REQUEST)
-            .into_response();
-    }
-    let state_param = Uuid::new_v4().to_string();
-    // CSRF 防护：state 存入缓存，callback 校验并一次性消费
-    state
-        .oauth_state_cache
-        .insert(state_param.clone(), chrono::Utc::now().timestamp())
-        .await;
-    let url = format!(
-        "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=user:email&state={}",
-        oauth.client_id,
-        oauth.redirect_uri,
-        state_param,
-    );
-    Redirect::to(&url).into_response()
+    oauth_authorize_redirect(state, "github").await
 }
 
 /// GET /api/auth/github/callback — GitHub OAuth 回调处理（登录 / 绑定统一走 oauth_handle_callback）
@@ -1473,6 +1625,8 @@ pub async fn handle_github_oauth_callback(
         "github",
         params.code.unwrap_or_default(),
         params.state,
+        params.error,
+        params.error_description,
     )
     .await
 }
@@ -1485,25 +1639,7 @@ pub async fn handle_github_oauth_callback(
 
 /// GET /api/auth/linuxdo — 跳转到 LinuxDO OAuth 授权页
 pub async fn handle_linuxdo_oauth_authorize(State(state): State<AppState>) -> Response {
-    let config = state.config_manager.get().await;
-    let oauth = &config.linuxdo_oauth;
-    if !oauth.ready() {
-        return error_response("LinuxDO OAuth not configured", StatusCode::BAD_REQUEST)
-            .into_response();
-    }
-    let state_param = Uuid::new_v4().to_string();
-    // CSRF 防护：state 存入缓存，callback 校验并一次性消费
-    state
-        .oauth_state_cache
-        .insert(state_param.clone(), chrono::Utc::now().timestamp())
-        .await;
-    let url = format!(
-        "https://connect.linux.do/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&state={}",
-        oauth.client_id,
-        oauth.redirect_uri,
-        state_param,
-    );
-    Redirect::to(&url).into_response()
+    oauth_authorize_redirect(state, "linuxdo").await
 }
 
 /// GET /api/auth/linuxdo/callback — LinuxDO OAuth 回调处理（统一走 oauth_handle_callback）
@@ -1516,8 +1652,33 @@ pub async fn handle_linuxdo_oauth_callback(
         "linuxdo",
         params.code.unwrap_or_default(),
         params.state,
+        params.error,
+        params.error_description,
     )
     .await
+}
+
+/// GET /api/auth/oauth/providers — 公开的第三方登录可用性（登录页在拿到会话前
+/// 据此隐藏/置灰未配置的按钮）。
+///
+/// 只返回各 provider 的 `enabled` 布尔值；判据与 `GET /api/oauth/config`
+/// 的 `ready` 完全一致（三家统一要求 client_id / client_secret / redirect_uri），
+/// 不泄露任何凭据或地址。
+pub async fn handle_oauth_providers(State(state): State<AppState>) -> Json<Value> {
+    let config = state.config_manager.get().await;
+    Json(serde_json::json!({
+        "success": true,
+        "data": oauth_providers_payload(&config),
+    }))
+}
+
+/// 把配置投影为登录页可用性（纯函数，供 handler 与单测共用）。
+fn oauth_providers_payload(config: &crate::config::AppConfig) -> Value {
+    serde_json::json!({
+        "google": { "enabled": config.google_oauth.ready() },
+        "github": { "enabled": config.github_oauth.ready() },
+        "linuxdo": { "enabled": config.linuxdo_oauth.ready() },
+    })
 }
 
 /// 邮箱验证码登录 — 发送验证码请求
@@ -2179,7 +2340,10 @@ pub async fn handle_refresh_session(
 
 #[cfg(test)]
 mod tests {
-    use super::register_options_payload;
+    use super::{
+        classify_oauth_failure, classify_provider_error, oauth_providers_payload,
+        register_options_payload, site_redirect_url,
+    };
     use crate::config::AppConfig;
 
     /// suffix 归一化：trim 去空、去重、按字典序排序；开关与注册开关原样透传。
@@ -2257,5 +2421,106 @@ mod tests {
             "快照开 → captcha_required=true"
         );
         crate::config::set_security_captcha(true);
+    }
+
+    /// 公开可用性端点：未配置 → 三家 enabled 全 false；三家都要求三段齐全。
+    #[test]
+    fn oauth_providers_payload_reports_enabled_by_ready() {
+        let mut cfg = AppConfig::default();
+        let none = oauth_providers_payload(&cfg);
+        assert_eq!(none["google"]["enabled"], false);
+        assert_eq!(none["github"]["enabled"], false);
+        assert_eq!(none["linuxdo"]["enabled"], false);
+
+        cfg.google_oauth.client_id = "gid".into();
+        cfg.google_oauth.client_secret = "gsecret".into();
+        cfg.google_oauth.redirect_uri = "https://x/api/auth/google/callback".into();
+        cfg.github_oauth.client_id = "hid".into();
+        cfg.github_oauth.client_secret = "hsecret".into();
+        // GitHub 缺 redirect_uri → 仍未就绪（P1-3 口径统一）
+        cfg.linuxdo_oauth.client_id = "lid".into();
+        cfg.linuxdo_oauth.client_secret = "lsecret".into();
+        cfg.linuxdo_oauth.redirect_uri = "https://x/oauth/linuxdo".into();
+
+        let payload = oauth_providers_payload(&cfg);
+        assert_eq!(payload["google"]["enabled"], true);
+        assert_eq!(payload["github"]["enabled"], false);
+        assert_eq!(payload["linuxdo"]["enabled"], true);
+        // 不泄露任何凭据/地址字段
+        assert!(payload["google"].get("client_id").is_none());
+        assert!(payload["github"].get("redirect_uri").is_none());
+    }
+
+    /// 平台 error 参数 → 稳定错误码；未知值落 upstream_failed。
+    #[test]
+    fn provider_error_maps_to_stable_codes() {
+        assert_eq!(classify_provider_error("access_denied"), "access_denied");
+        assert_eq!(classify_provider_error("invalid_client"), "invalid_client");
+        assert_eq!(
+            classify_provider_error("redirect_uri_mismatch"),
+            "redirect_uri_mismatch"
+        );
+        assert_eq!(classify_provider_error("invalid_scope"), "invalid_scope");
+        assert_eq!(classify_provider_error("invalid_grant"), "invalid_grant");
+        assert_eq!(
+            classify_provider_error("invalid_request"),
+            "invalid_request"
+        );
+        assert_eq!(classify_provider_error("weird_new_code"), "upstream_failed");
+    }
+
+    /// 换 token / userinfo 失败的归类：具体错误码优先于阶段兜底码。
+    #[test]
+    fn oauth_failure_classification_prefers_specific_codes() {
+        // 平台错误体里的具体码优先于 “token exchange” 这类阶段词
+        assert_eq!(
+            classify_oauth_failure(
+                "Google token exchange error 401 Unauthorized: {\"error\":\"invalid_client\"}"
+            ),
+            "invalid_client"
+        );
+        assert_eq!(
+            classify_oauth_failure("redirect_uri_mismatch: Bad Request"),
+            "redirect_uri_mismatch"
+        );
+        assert_eq!(
+            classify_oauth_failure("GitHub token exchange error 200: bad_verification_code"),
+            "invalid_grant"
+        );
+        assert_eq!(
+            classify_oauth_failure("Google user info error 401: unauthorized"),
+            "userinfo_failed"
+        );
+        assert_eq!(
+            classify_oauth_failure("LinuxDO token exchange failed: connection reset"),
+            "token_exchange_failed"
+        );
+        // GitHub 的 200+错误体在反序列化阶段失败（消息里是 token response）
+        assert_eq!(
+            classify_oauth_failure(
+                "Failed to parse GitHub token response: missing field `access_token`"
+            ),
+            "token_exchange_failed"
+        );
+        assert_eq!(
+            classify_oauth_failure("GitHub OAuth not configured"),
+            "not_configured"
+        );
+        assert_eq!(classify_oauth_failure("something odd"), "upstream_failed");
+    }
+
+    /// 站点根：未配置 server_address 保持相对路径；配置后拼绝对 URL。
+    #[test]
+    fn site_redirect_url_uses_server_address_when_configured() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(
+            site_redirect_url(&cfg, "/login#oauth_error=no_code"),
+            "/login#oauth_error=no_code"
+        );
+        cfg.server_address = " https://panel.example.com/ ".into();
+        assert_eq!(
+            site_redirect_url(&cfg, "/login#oauth_error=no_code"),
+            "https://panel.example.com/login#oauth_error=no_code"
+        );
     }
 }

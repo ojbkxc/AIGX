@@ -238,6 +238,15 @@
   margin-top: 8px;
 }
 
+/* 未配置的第三方登录：按钮禁用 + 这条说明（tooltip 在触屏上不出现，故给可见文案） */
+.login-oauth-unavailable {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2);
+  text-align: center;
+}
+
 .login-oauth-icon {
   width: 16px;
   height: 16px;

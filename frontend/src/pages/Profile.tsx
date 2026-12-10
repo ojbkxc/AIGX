@@ -10,6 +10,12 @@ import { fmtQuota } from '../lib/utils';
 import { getString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import QRCode from 'react-qr-code';
+import {
+  fetchOauthAvailabilitySafe,
+  isOauthProviderEnabled,
+  oauthBindErrorI18nKey,
+} from '../api/endpoints/oauth';
+import type { OauthAvailabilityMap } from '../types/oauth';
 
 const { AUTH } = STORAGE_KEYS;
 
@@ -66,6 +72,19 @@ export default function Profile(): JSX.Element {
   // ── 第三方账号（OAuth）绑定 ──────────────────────────────
   const [oauthBusy, setOauthBusy] = useState<string | null>(null);
 
+  // 第三方登录可用性（公开端点，匿名可读）：null = 未知 → 回退全部可绑定。
+  // 后端明确说未配置的 provider，不展示可点的绑定入口（避免点了必然失败）。
+  const [oauthAvailability, setOauthAvailability] = useState<OauthAvailabilityMap | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void fetchOauthAvailabilitySafe().then((map) => {
+      if (alive) setOauthAvailability(map);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // 绑定回跳结果：oauth_handle_callback 绑完 302 回本页 #oauth_bind=xx&status=ok|error&reason=
   useEffect(() => {
     const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
@@ -76,18 +95,13 @@ export default function Profile(): JSX.Element {
     const reason = params.get('reason') || '';
     // 清理 fragment，避免刷新重复提示
     window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
-    const REASONS: Record<string, string> = {
-      taken: '该第三方账号已绑定到其他用户',
-      conflict: '本账号已绑定另一个同类型第三方账号，请先解绑',
-      unknown_user: '账号不存在，请重新登录后再试',
-      persist_failed: '绑定保存失败，请稍后重试',
-    };
     const label = provider === 'github' ? 'GitHub' : provider === 'google' ? 'Google' : provider === 'linuxdo' ? 'LinuxDO' : provider;
     if (status === 'ok') {
       addToast(`${label} ${t('绑定成功')}`);
       void load();
     } else {
-      addToast(REASONS[reason] || t('绑定失败，请重试'), 'error');
+      // reason → 三语文案集中在 oauth.ts 的纯函数里；未知 reason 走兜底
+      addToast(t(oauthBindErrorI18nKey(reason)), 'error');
       void load();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -369,11 +383,21 @@ export default function Profile(): JSX.Element {
             // FE-19：账户信息未加载成功时绑定状态未知，显示「—」并禁用操作 ——
             // 不能把未知状态渲染成「未绑定」（用户会重复发起绑定）。
             const unknown = me === null;
+            // 可用性未知（null）时 isOauthProviderEnabled 返回 true（回退可绑定）；
+            // 仅后端明确未配置时才禁用绑定入口。已绑定的解绑入口不受影响。
+            const configured = isOauthProviderEnabled(oauthAvailability, p.key);
+            const statusText = unknown
+              ? '—'
+              : bound
+                ? t('已绑定')
+                : configured
+                  ? t('未绑定')
+                  : t('未配置');
             return (
               <div key={p.key} className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div>
                   <label style={{ display: 'block' }}>{p.label}</label>
-                  <span className="form-hint">{unknown ? '—' : bound ? t('已绑定') : t('未绑定')}</span>
+                  <span className="form-hint">{statusText}</span>
                 </div>
                 {bound ? (
                   <button
@@ -386,15 +410,21 @@ export default function Profile(): JSX.Element {
                     {oauthBusy === p.key ? t('处理中...') : t('解绑')}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ whiteSpace: 'nowrap' }}
-                    disabled={oauthBusy !== null || unknown}
-                    onClick={() => void handleOAuthBind(p.key)}
-                  >
-                    {oauthBusy === p.key ? t('跳转中...') : t('绑定')}
-                  </button>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ whiteSpace: 'nowrap' }}
+                      disabled={oauthBusy !== null || unknown || !configured}
+                      title={configured ? undefined : t('该登录方式未配置，暂不可绑定')}
+                      onClick={() => void handleOAuthBind(p.key)}
+                    >
+                      {oauthBusy === p.key ? t('跳转中...') : t('绑定')}
+                    </button>
+                    {!configured && (
+                      <span className="form-hint">{t('该登录方式未配置，暂不可绑定')}</span>
+                    )}
+                  </div>
                 )}
               </div>
             );

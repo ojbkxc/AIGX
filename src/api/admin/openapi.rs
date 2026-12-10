@@ -199,6 +199,9 @@ fn paths_auth() -> Value {
         },
         "/api/auth/oauth/consume": {
             "post": op_pub("认证", "OAuth 一次性 ticket 换会话数据")
+        },
+        "/api/auth/oauth/providers": {
+            "get": op_pub("认证", "公开读取第三方登录可用性（google/github/linuxdo 的 enabled；登录页隐藏未配置按钮）")
         }
     })
 }
@@ -2548,6 +2551,7 @@ mod tests {
         add("/api/auth/linuxdo/bind/start", &["post"]);
         add("/api/auth/oauth/unbind", &["post"]);
         add("/api/auth/oauth/consume", &["post"]);
+        add("/api/auth/oauth/providers", &["get"]);
         add("/api/auth/login", &["post"]);
         add("/api/auth/login/code", &["post"]);
         add("/api/auth/login/send-code", &["post"]);

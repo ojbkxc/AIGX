@@ -118,6 +118,11 @@
   color: var(--warning-color, #b45309);
 }
 
+/* 正向诊断（不是问题，是「去哪里核对」的提示） */
+.oauth-issue-note {
+  color: var(--text-2);
+}
+
 /* ── secret 行：输入框 + 眼睛 + 清除 ── */
 .oauth-secret-row {
   display: flex;

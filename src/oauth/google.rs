@@ -11,8 +11,18 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// Google 默认请求的权限范围。
+pub const DEFAULT_SCOPE: &str = "openid email profile";
+
 /// Google OAuth 配置（参照 `GithubOauthConfig` 结构）
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+///
+/// **不能 derive `Default`**：字段上的 `#[serde(default = "default_scope")]`
+/// 只在「TOML 缺这个键」时生效，`Default::default()` 会得到空串。而
+/// `AppConfig.google_oauth` 是 `#[serde(default)]`，首启写盘 / 序列化会把
+/// 空 scope 明明白白落进 config.toml —— 之后补了 id/secret 也发不出有效
+/// 授权请求（Google 要求 scope 非空）。手写 Default 保证内存默认值同样是
+/// `openid email profile`，双保险见 [`GoogleOauthConfig::effective_scope`]。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoogleOauthConfig {
     #[serde(default)]
     pub client_id: String,
@@ -26,7 +36,18 @@ pub struct GoogleOauthConfig {
 }
 
 fn default_scope() -> String {
-    "openid email profile".to_string()
+    DEFAULT_SCOPE.to_string()
+}
+
+impl Default for GoogleOauthConfig {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            client_secret: String::new(),
+            redirect_uri: String::new(),
+            scope: default_scope(),
+        }
+    }
 }
 
 impl GoogleOauthConfig {
@@ -37,20 +58,35 @@ impl GoogleOauthConfig {
             && !self.client_secret.trim().is_empty()
             && !self.redirect_uri.trim().is_empty()
     }
+
+    /// 运行时真正生效的 scope：显式空串（历史版本落盘的 `scope = ""`）
+    /// 回落到 [`DEFAULT_SCOPE`]，非空值 trim 后使用。
+    pub fn effective_scope(&self) -> String {
+        let scope = self.scope.trim();
+        if scope.is_empty() {
+            DEFAULT_SCOPE.to_string()
+        } else {
+            scope.to_string()
+        }
+    }
 }
 
 /// 构造 Google OAuth 授权页跳转 URL。
 ///
 /// 参照 Google Identity Platform OAuth 2.0 端点：
 /// `https://accounts.google.com/o/oauth2/v2/auth`
+///
+/// 所有参数值都经 [`crate::oauth::build_query`] 严格百分号编码；scope 为空
+/// 时回落默认值（见 [`GoogleOauthConfig::effective_scope`]）。
 pub fn build_authorize_url(config: &GoogleOauthConfig, state: &str) -> String {
-    format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}",
-        config.client_id,
-        config.redirect_uri,
-        config.scope,
-        state,
-    )
+    let query = crate::oauth::build_query(&[
+        ("client_id", config.client_id.trim()),
+        ("redirect_uri", config.redirect_uri.trim()),
+        ("response_type", "code"),
+        ("scope", &config.effective_scope()),
+        ("state", state),
+    ]);
+    format!("https://accounts.google.com/o/oauth2/v2/auth?{query}")
 }
 
 /// Google access token 响应（application/json）
@@ -168,6 +204,34 @@ mod tests {
         }
     }
 
+    /// 审计 P0-2：`Default::default()` 必须带默认 scope，不能是空串。
+    #[test]
+    fn default_config_has_default_scope() {
+        assert_eq!(GoogleOauthConfig::default().scope, DEFAULT_SCOPE);
+    }
+
+    /// 显式空串（历史版本落盘的 `scope = ""`）在运行时回落到默认值。
+    #[test]
+    fn effective_scope_falls_back_on_blank() {
+        let mut c = cfg("id", "secret", "https://x/cb");
+        c.scope = String::new();
+        assert_eq!(c.effective_scope(), DEFAULT_SCOPE);
+        c.scope = "   ".to_string();
+        assert_eq!(c.effective_scope(), DEFAULT_SCOPE);
+        c.scope = " openid ".to_string();
+        assert_eq!(c.effective_scope(), "openid");
+    }
+
+    /// TOML 缺 scope 键 → serde 默认值；显式空串保留在字段里（由 effective 兜底）。
+    #[test]
+    fn serde_default_only_applies_to_missing_key() {
+        let missing: GoogleOauthConfig = toml::from_str("client_id = \"i\"").unwrap();
+        assert_eq!(missing.scope, DEFAULT_SCOPE);
+        let empty: GoogleOauthConfig = toml::from_str("scope = \"\"").unwrap();
+        assert_eq!(empty.scope, "");
+        assert_eq!(empty.effective_scope(), DEFAULT_SCOPE);
+    }
+
     #[test]
     fn ready_requires_all_three_fields() {
         assert!(!GoogleOauthConfig::default().ready());
@@ -180,6 +244,38 @@ mod tests {
     fn ready_rejects_whitespace_only_placeholders() {
         assert!(!cfg(" ", "secret", "https://x/cb").ready());
         assert!(!cfg("id", "secret", "  \t").ready());
+    }
+
+    /// 授权 URL：scope 空串回落默认值，且所有参数值严格百分号编码。
+    #[test]
+    fn authorize_url_encodes_params_and_falls_back_scope() {
+        let mut c = cfg(
+            "client id",
+            "secret",
+            " https://gw.example/api/auth/google/callback?x=1&y=2 ",
+        );
+        c.scope = String::new();
+        let url = build_authorize_url(&c, "st/ate");
+        assert!(
+            url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"),
+            "端点不变"
+        );
+        assert!(
+            url.contains("scope=openid%20email%20profile"),
+            "空 scope 必须回落且空格编码为 %20：{url}"
+        );
+        assert!(
+            url.contains("redirect_uri=https%3A%2F%2Fgw.example%2Fapi%2Fauth%2Fgoogle%2Fcallback%3Fx%3D1%26y%3D2"),
+            "redirect_uri 必须整体编码（含 query 分隔符）：{url}"
+        );
+        assert!(url.contains("client_id=client%20id"), "{url}");
+        assert!(url.contains("state=st%2Fate"), "{url}");
+        assert!(!url.contains(' '), "URL 里不允许出现裸空格：{url}");
+        assert_eq!(
+            url.matches('?').count(),
+            1,
+            "redirect_uri 里的 ? 必须被编码，不能多出 query 分隔符"
+        );
     }
 
     #[test]

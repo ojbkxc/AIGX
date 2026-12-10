@@ -686,7 +686,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     let response_cache = std::sync::Arc::new(response_cache);
 
     let oauth_state_cache = std::sync::Arc::new(
-        crate::cache::AsyncCache::<String, i64>::builder()
+        crate::cache::AsyncCache::<String, crate::oauth::OAuthLoginState>::builder()
             .max_capacity(10_000)
             .time_to_live(std::time::Duration::from_secs(600))
             .build(),
