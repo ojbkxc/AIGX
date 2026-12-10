@@ -95,8 +95,8 @@ pub const PLUGIN_STATE_MAX_KEY_LEN: usize = 160;
 /// 余额自动查询的执行参数（对齐 A2A 的 per-account `usageQuery`）。
 ///
 /// `AccountSession.usage_query_interval_secs` 负责「多久查一次」；本结构
-/// 负责「这一次查询怎么跑」：失败重试次数与单次超时。缺省值与 A2A 相同
-/// （retries=3、timeout=60s），`None` 字段在应用处按缺省补齐。
+/// 负责「这一次查询怎么跑」：失败重试次数、单次超时与调度模式。缺省值与
+/// A2A 相同（retries=3、timeout=60s、schedule_mode=global）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UsageQuerySettings {
     /// 失败重试次数（0 = 不重试；上限 [`MAX_USAGE_QUERY_RETRIES`]）。
@@ -107,6 +107,41 @@ pub struct UsageQuerySettings {
     /// 接收 A2A 的 `timeoutSeconds` 写法（导入 A2A 账号时该键是驼峰）。
     #[serde(default = "default_usage_timeout", alias = "timeoutSeconds")]
     pub timeout_seconds: u64,
+    /// 调度模式：`global`（默认，跟随全局补查/降频/错峰策略）或
+    /// `fixed`（严格按账号自身间隔，跳过全局策略）。
+    ///
+    /// 序列化键为 snake_case `schedule_mode`；`alias = "scheduleMode"` 兼容
+    /// A2A 账号导入的驼峰写法（与 `timeout_seconds` 的 alias 惯例一致）。
+    #[serde(default, alias = "scheduleMode")]
+    pub schedule_mode: UsageScheduleMode,
+}
+
+/// 单账号余额查询调度模式（A2A `UsageScheduleMode`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageScheduleMode {
+    /// 遵循全局智能调度策略（默认：活跃补查、空闲/禁用降频、同出口错峰）。
+    #[default]
+    Global,
+    /// 严格按账号设定的固定间隔执行，跳过全局补查、降频与同出口错峰。
+    Fixed,
+}
+
+impl UsageScheduleMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Fixed => "fixed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "global" => Some(Self::Global),
+            "fixed" => Some(Self::Fixed),
+            _ => None,
+        }
+    }
 }
 
 /// A2A `DEFAULT_QUERY_RETRIES`。
@@ -133,6 +168,7 @@ impl Default for UsageQuerySettings {
         Self {
             retries: DEFAULT_USAGE_QUERY_RETRIES,
             timeout_seconds: DEFAULT_USAGE_QUERY_TIMEOUT_SECS,
+            schedule_mode: UsageScheduleMode::Global,
         }
     }
 }
@@ -154,6 +190,8 @@ impl UsageQuerySettings {
             } else {
                 DEFAULT_USAGE_QUERY_TIMEOUT_SECS
             },
+            // 枚举没有非法态，原样保留（缺省 Global）。
+            schedule_mode: self.schedule_mode,
         }
     }
 }
@@ -1077,6 +1115,41 @@ impl AccountSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 账号级调度模式：默认 global、序列化键 `schedule_mode`、A2A 驼峰
+    /// `scheduleMode` 可导入、normalized 不丢模式。
+    #[test]
+    fn usage_query_schedule_mode_defaults_alias_and_roundtrip() {
+        let settings = UsageQuerySettings::default();
+        assert_eq!(settings.schedule_mode, UsageScheduleMode::Global);
+        // snake_case 序列化（前端契约 usage_query.schedule_mode）
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["schedule_mode"], "global");
+        assert!(value.get("scheduleMode").is_none());
+        // A2A 驼峰导入兼容
+        let parsed: UsageQuerySettings = serde_json::from_value(json!({
+            "retries": 2,
+            "timeoutSeconds": 30,
+            "scheduleMode": "fixed"
+        }))
+        .unwrap();
+        assert_eq!(parsed.schedule_mode, UsageScheduleMode::Fixed);
+        assert_eq!(parsed.retries, 2);
+        assert_eq!(parsed.timeout_seconds, 30);
+        assert_eq!(
+            parsed.normalized().schedule_mode,
+            UsageScheduleMode::Fixed,
+            "归一化不得丢调度模式"
+        );
+        // 字面量与解析互逆（global | fixed）
+        for mode in [UsageScheduleMode::Global, UsageScheduleMode::Fixed] {
+            assert_eq!(UsageScheduleMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(UsageScheduleMode::parse("other"), None);
+        // 缺项回落 Global（存量账号数据零迁移）
+        let bare: UsageQuerySettings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(bare.schedule_mode, UsageScheduleMode::Global);
+    }
 
     /// 凭证加解密用**全局**的 data_dir（密钥文件所在目录）—— 并行测试会
     /// 互相换钥匙，所以这里用跨模块共享锁（`secret::test_lock`）把

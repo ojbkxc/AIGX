@@ -665,7 +665,7 @@ pub async fn handle_batch_accounts(
         }
         _ => None,
     };
-    // usageQuery：`{enabled?, intervalSeconds?, retries?, timeoutSeconds?}`。
+    // usageQuery：`{enabled?, intervalSeconds?, retries?, timeoutSeconds?, scheduleMode?}`。
     let usage_patch: Option<(
         Option<u64>,
         Option<crate::account_session::model::UsageQuerySettings>,
@@ -694,25 +694,29 @@ pub async fn handle_batch_accounts(
             {
                 interval = Some(seconds);
             }
-            let settings =
-                if value.get("retries").is_some() || value.get("timeoutSeconds").is_some() {
-                    Some(
-                        serde_json::from_value::<crate::account_session::model::UsageQuerySettings>(
-                            value.clone(),
-                        )
-                        .map_err(|e| {
-                            error_response(
-                                &format!("批量查询设置格式错误：{e}"),
-                                StatusCode::BAD_REQUEST,
-                            )
-                        })?,
+            let has_settings_patch = value.get("retries").is_some()
+                || value.get("timeoutSeconds").is_some()
+                || value.get("timeout_seconds").is_some()
+                || value.get("scheduleMode").is_some()
+                || value.get("schedule_mode").is_some();
+            let settings = if has_settings_patch {
+                Some(
+                    serde_json::from_value::<crate::account_session::model::UsageQuerySettings>(
+                        value.clone(),
                     )
-                } else {
-                    None
-                };
+                    .map_err(|e| {
+                        error_response(
+                            &format!("批量查询设置格式错误：{e}"),
+                            StatusCode::BAD_REQUEST,
+                        )
+                    })?,
+                )
+            } else {
+                None
+            };
             if interval.is_none() && settings.is_none() {
                 return Err(error_response(
-                        "usageQuery 未包含可应用的字段（enabled / intervalSeconds / retries / timeoutSeconds）",
+                        "usageQuery 未包含可应用的字段（enabled / intervalSeconds / retries / timeoutSeconds / scheduleMode）",
                         StatusCode::BAD_REQUEST,
                     ));
             }
@@ -855,7 +859,25 @@ pub async fn handle_batch_accounts(
                         }
                     }
                     if let Some(settings) = settings {
-                        let normalized = settings.normalized();
+                        // 字段级合并：只覆盖请求里给出的项（不能把未给出的
+                        // retries/timeout 用 serde 缺省值重置）。请求体存活于
+                        // 整个循环，直接按存在性判定。
+                        let present = |keys: &[&str]| {
+                            body.usage_query.as_ref().is_some_and(|value| {
+                                keys.iter().any(|key| value.get(*key).is_some())
+                            })
+                        };
+                        let mut merged = next.usage_query.clone();
+                        if present(&["retries"]) {
+                            merged.retries = settings.retries;
+                        }
+                        if present(&["timeoutSeconds", "timeout_seconds"]) {
+                            merged.timeout_seconds = settings.timeout_seconds;
+                        }
+                        if present(&["scheduleMode", "schedule_mode"]) {
+                            merged.schedule_mode = settings.schedule_mode;
+                        }
+                        let normalized = merged.normalized();
                         if next.usage_query != normalized {
                             next.usage_query = normalized;
                             changes.push("usageQuery");
