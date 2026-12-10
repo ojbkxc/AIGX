@@ -77,6 +77,7 @@ pub mod tool_image_admin;
 pub mod tools;
 pub mod update;
 pub mod upgrade; // 数据升级端点（对照 Agent2API /api/upgrade）
+pub mod usage_schedule; // 余额自动查询调度策略（GET/PUT /api/usage-schedule，对齐 beta usageQuerySchedule）
 pub mod users; // 网络层管理模块
 pub mod vision_compat; // 视觉兼容设置面（对照 Agent2API /api/vision-compatibility）
 pub mod zcode_captcha; // ZCode 人机验证令牌池（对照 Agent2API /api/zcode/captcha*）
@@ -192,6 +193,9 @@ pub use backup::{handle_backup_import, handle_storage_overview};
 pub use notify::{handle_get_notify_config, handle_update_notify_config};
 
 pub use security::{handle_security_events, handle_security_summary};
+
+// 余额自动查询调度策略（usageQuerySchedule，对照 beta /api/usage-schedule）
+pub use usage_schedule::{handle_get_usage_schedule, handle_update_usage_schedule};
 
 // 破甲控制台（请求治理总控：GET/PUT 配置 + 进程统计；POST 改写试跑）
 // 预设库：检索内置 prompt 集合 + 一键落到结构化模板或技能目录

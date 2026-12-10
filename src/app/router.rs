@@ -684,6 +684,12 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::handle_get_security_policy)
                 .put(api::admin::handle_update_security_policy),
         )
+        // 余额自动查询调度策略（usageQuerySchedule，对照 beta /api/usage-schedule）
+        .route(
+            "/api/usage-schedule",
+            get(api::admin::handle_get_usage_schedule)
+                .put(api::admin::handle_update_usage_schedule),
+        )
         // 定时任务（对照 Agent2API「定时任务」页：间隔型任务的开关/间隔/立即执行）
         .route(
             "/api/scheduled-tasks",

@@ -1223,6 +1223,16 @@ fn paths_settings_ops() -> Value {
             "get": op("安全", "查询安全策略（登录失败锁定 / 登录限流阈值）"),
             "put": op_body("安全", "更新安全策略（保存即生效）", "登录失败次数/锁定时长/限流阈值")
         },
+        "/api/usage-schedule": {
+            "get": op("账号", "查询余额自动查询全局调度策略（活跃补查/空闲降频/禁用策略/同出口错峰）"),
+            "put": op_body(
+                "账号",
+                "部分更新余额自动查询调度策略（校验通过才落盘，返回合并后的完整扁平对象）",
+                "activeRecheckEnabled/activeWindowMinutes/activeRecheckSeconds/activeSettleSeconds/\
+                 idleThrottleEnabled/idleMinIntervalMinutes/sharedEgressIdleMinMinutes/disabledMode/\
+                 disabledMinIntervalMinutes/sharedEgressStaggerEnabled/sharedEgressStaggerSeconds"
+            )
+        },
         "/api/queue": {
             "get": op("网关", "查询排队设置（并发满时等待上限）"),
             "put": op_body("网关", "更新排队设置（热生效）", "queueMaxWaits: integer, queueWaitSeconds: integer")
@@ -2693,6 +2703,7 @@ mod tests {
         add("/api/cline-headers", &["get", "put"]);
         add("/api/queue", &["get", "put"]);
         add("/api/security/policy", &["get", "put"]);
+        add("/api/usage-schedule", &["get", "put"]);
         add("/api/scheduled-tasks", &["get"]);
         add("/api/scheduled-tasks/{id}", &["patch", "post"]);
         add("/api/scheduled-tasks/{id}/run", &["post"]);
