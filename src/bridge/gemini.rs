@@ -834,13 +834,19 @@ impl GeminiBridge {
         let url = self.stream_url(model);
         let headers = self.auth_headers().await?;
         // 流式请求放宽总超时（共享 client 的 300s 是累计上限，会掐断长流）；
-        // 响应头等待与 body 空闲分别由 `send_stream_request` /
-        // `idle_timeout_stream` 约束。
-        let resp = crate::bridge::send_stream_request(crate::debug_traffic::traced(
-            self.post(&url, &body, &headers)
-                .timeout(crate::bridge::stream_request_timeout()),
-            ctx,
-        ))
+        // 响应头等待与 body 空闲分别由 `send_stream_request_with` /
+        // `idle_timeout_stream` 约束。响应头窗口按 provider 选择：
+        // Gemini/Vertex 可用 `gemini_first_event_timeout_secs` 单独放宽
+        // （0 = 继承全局 headers_timeout_secs，审计 P1-4）。
+        let headers_deadline = crate::bridge::first_event_deadline_for(self.name());
+        let resp = crate::bridge::send_stream_request_with(
+            crate::debug_traffic::traced(
+                self.post(&url, &body, &headers)
+                    .timeout(crate::bridge::stream_request_timeout()),
+                ctx,
+            ),
+            headers_deadline,
+        )
         .await?;
         crate::debug_traffic::traced_response(&resp, ctx);
 

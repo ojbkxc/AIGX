@@ -28,13 +28,20 @@ pub const FAILOVER_MAX_ATTEMPTS: usize = 5;
 /// [`FAILOVER_MAX_ATTEMPTS`] 这个「5」名不副实。
 pub const FAILOVER_TOTAL_BUDGET: Duration = Duration::from_secs(90);
 
-/// 实际总预算：`max(地板 90s, 候选上限 × 当前首事件窗口)`。
+/// 实际总预算：`max(地板 90s, 候选上限 × 当前最大首事件窗口)`。
 ///
 /// 两个上限（候选数 / 总时长）必须**同源**，否则会互相掩盖：配置把首事件
 /// 窗口调到 60s 时，固定 90s 预算只够试 1 个候选就耗尽，用户在面板上改的
 /// 「最多尝试 5 个」不可能生效，而且现场只看到「预算耗尽」，看不出是被谁截断。
+///
+/// provider 级窗口（Gemini/Vertex）调大时按**最大**候选窗口重算：否则部分
+/// 候选的窗口被固定预算提前截断（`bridge::max_first_event_deadline`）。
 pub fn default_total_budget() -> Duration {
-    let per_attempt = crate::bridge::sse_first_event_deadline();
+    total_budget_for(crate::bridge::max_first_event_deadline())
+}
+
+/// 预算算术的纯函数（单测钉住；`default_total_budget` 只负责取快照）。
+pub(crate) fn total_budget_for(per_attempt: Duration) -> Duration {
     let needed = per_attempt.saturating_mul(FAILOVER_MAX_ATTEMPTS as u32);
     FAILOVER_TOTAL_BUDGET.max(needed)
 }
@@ -120,11 +127,11 @@ mod tests {
     /// 两个上限必须同源：默认预算至少够把「候选上限」次尝试走完。
     #[test]
     fn default_budget_covers_every_candidate_attempt() {
-        let per_attempt = crate::bridge::sse_first_event_deadline();
+        let per_attempt = crate::bridge::max_first_event_deadline();
         let needed = per_attempt.saturating_mul(FAILOVER_MAX_ATTEMPTS as u32);
         // 注意：format 字符串的参数捕获只支持标识符/路径，函数调用必须先在
         // 语句里求值（`{default_total_budget():?}` 是编译错误）。
-        let budget = default_total_budget();
+        let budget = total_budget_for(per_attempt);
         assert!(
             budget >= needed,
             "预算 {budget:?} 必须 ≥ {FAILOVER_MAX_ATTEMPTS} × {per_attempt:?}",
@@ -132,6 +139,28 @@ mod tests {
         assert!(
             default_total_budget() >= FAILOVER_TOTAL_BUDGET,
             "预算不得低于 90s 地板",
+        );
+    }
+
+    /// F4：provider 级窗口调大后总预算按**最大**窗口重算（5 次尝试），
+    /// 90s 地板不变——否则 Gemini 90s 窗口下「5 个候选」名不副实。
+    #[test]
+    fn total_budget_tracks_provider_deadline() {
+        assert_eq!(
+            total_budget_for(Duration::from_secs(1)),
+            FAILOVER_TOTAL_BUDGET
+        );
+        assert_eq!(
+            total_budget_for(Duration::from_secs(30)),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            total_budget_for(Duration::from_secs(60)),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            total_budget_for(Duration::from_secs(90)),
+            Duration::from_secs(450)
         );
     }
 

@@ -617,6 +617,45 @@ pub async fn handle_fetch_channel_models(
     })))
 }
 
+/// Gemini 模型发现的最大翻页数（每页 pageSize=1000 → 至多 2 万条；防死循环）。
+pub(crate) const GEMINI_MODELS_MAX_PAGES: usize = 20;
+
+/// 解析一页 Gemini `GET /models` 响应：返回 `(模型名列表, 下一页 token)`。
+///
+/// - 去掉 `models/` 前缀（与数据面上游写名一致）；
+/// - `supportedGenerationMethods` 存在时只收 `generateContent`（embedding/
+///   aqa 等不能用于 chat）；字段缺失保守收录（旧端点/聚合代理可能不返回）；
+/// - `nextPageToken` 空串视为没有下一页（Google 分页协议）。
+pub(crate) fn parse_gemini_models_page(json: &serde_json::Value) -> (Vec<String>, Option<String>) {
+    let mut models = Vec::new();
+    if let Some(items) = json.get("models").and_then(|m| m.as_array()) {
+        for item in items {
+            let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            if let Some(methods) = item
+                .get("supportedGenerationMethods")
+                .and_then(|m| m.as_array())
+            {
+                let supports_chat = methods
+                    .iter()
+                    .any(|m| m.as_str() == Some("generateContent"));
+                if !supports_chat {
+                    continue;
+                }
+            }
+            models.push(name.strip_prefix("models/").unwrap_or(name).to_string());
+        }
+    }
+    let next = json
+        .get("nextPageToken")
+        .and_then(|t| t.as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    (models, next)
+}
+
 /// 拉取上游模型列表（按渠道类型走对应协议）。
 ///
 /// 抽自 `handle_fetch_channel_models` 供 `handle_available_models` 懒加载复用：
@@ -816,58 +855,75 @@ pub async fn fetch_upstream_models(
         }
         crate::channel::ChannelType::Gemini => {
             // Google Gemini 模型发现：GET {base_url}/models，用 x-goog-api-key 鉴权
-            // 响应格式：{models: [{name: "models/gemini-pro", ...}]}
+            // 响应格式：{models: [{name: "models/gemini-pro", ...}], nextPageToken?}
+            //
+            // 审计 P2-5：Google discovery 默认每页 50 条，不翻页会把
+            // preview/别名模型误判成「不存在」。这里 pageSize=1000 + pageToken
+            // 循环，页数有上限并记录截断（「未列出」≠「不存在」）。
             let base = base_url.trim().trim_end_matches('/');
             let base = if base.is_empty() {
                 "https://generativelanguage.googleapis.com/v1beta"
             } else {
                 base
             };
-            let url = format!("{base}/models");
-            let resp = client
-                .get(&url)
-                .header("x-goog-api-key", api_key)
-                .send()
-                .await
-                .map_err(|e| {
-                    error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+            let mut models: Vec<String> = Vec::new();
+            let mut page_token: Option<String> = None;
+            let mut page = 0usize;
+            let mut last_url: String;
+            loop {
+                page += 1;
+                last_url = format!("{base}/models?pageSize=1000");
+                if let Some(token) = &page_token {
+                    let encoded: String =
+                        url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
+                    last_url.push_str("&pageToken=");
+                    last_url.push_str(&encoded);
+                }
+                let resp = client
+                    .get(&last_url)
+                    .header("x-goog-api-key", api_key)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
+                    })?;
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if status == 401 || status == 403 {
+                    return Err(error_response(
+                        &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                        StatusCode::BAD_REQUEST,
+                    ));
+                }
+                if !(200..300).contains(&status) {
+                    return Err(error_response(
+                        &format!("Upstream returned HTTP {status}"),
+                        StatusCode::BAD_GATEWAY,
+                    ));
+                }
+                let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+                    error_response(
+                        "Upstream returned non-JSON response",
+                        StatusCode::BAD_GATEWAY,
+                    )
                 })?;
-            let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
-            if status == 401 || status == 403 {
-                return Err(error_response(
-                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
-                    StatusCode::BAD_REQUEST,
-                ));
+                let (page_models, next) = parse_gemini_models_page(&json);
+                models.extend(page_models);
+                if page >= GEMINI_MODELS_MAX_PAGES {
+                    if next.is_some() {
+                        tracing::warn!(
+                            "Gemini model discovery truncated after {page} pages \
+                             (pageSize=1000); raise GEMINI_MODELS_MAX_PAGES if needed"
+                        );
+                    }
+                    break;
+                }
+                match next {
+                    Some(token) => page_token = Some(token),
+                    None => break,
+                }
             }
-            if !(200..300).contains(&status) {
-                return Err(error_response(
-                    &format!("Upstream returned HTTP {status}"),
-                    StatusCode::BAD_GATEWAY,
-                ));
-            }
-            let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
-                error_response(
-                    "Upstream returned non-JSON response",
-                    StatusCode::BAD_GATEWAY,
-                )
-            })?;
-            // Gemini 响应：{models: [{name: "models/gemini-pro", ...}]}
-            // 提取 name 字段并去掉 "models/" 前缀
-            let models: Vec<String> = json
-                .get("models")
-                .and_then(|d| d.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| {
-                            m.get("name")
-                                .and_then(|i| i.as_str())
-                                .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (url, models)
+            (last_url, models)
         }
         crate::channel::ChannelType::Vertex => {
             // Vertex AI：服务账号 JSON → OAuth，再列 publisher models。
@@ -1120,6 +1176,44 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    /// F5（审计 P2-5）：Gemini 发现分页解析——去 `models/` 前缀、
+    /// 只收 `generateContent`、nextPageToken 透传；两页聚合结果 = 两页并集。
+    #[test]
+    fn parse_gemini_models_page_paginates_and_filters() {
+        let page1 = serde_json::json!({
+            "models": [
+                {"name": "models/gemini-4-hydrogen",
+                 "supportedGenerationMethods": ["generateContent", "countTokens"]},
+                {"name": "models/text-embedding-004",
+                 "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-3.8-flash"}
+            ],
+            "nextPageToken": "page-2"
+        });
+        let (models, next) = super::parse_gemini_models_page(&page1);
+        assert_eq!(models, vec!["gemini-4-hydrogen", "gemini-3.8-flash"]);
+        assert_eq!(next.as_deref(), Some("page-2"));
+
+        let page2 = serde_json::json!({
+            "models": [{"name": "models/gemini-2.5-pro",
+                        "supportedGenerationMethods": ["generateContent"]}]
+        });
+        let (models2, next2) = super::parse_gemini_models_page(&page2);
+        assert_eq!(models2, vec!["gemini-2.5-pro"]);
+        assert!(next2.is_none(), "无 nextPageToken = 最后一页");
+        // 两页聚合（循环体在 fetch_upstream_models 里；这里钉住解析层）
+        let mut all = models;
+        all.extend(models2);
+        assert_eq!(all.len(), 3);
+
+        // 空串 token 视为没有下一页（Google 分页协议）；缺 models 字段容错为空
+        let (empty, none) = super::parse_gemini_models_page(&serde_json::json!({
+            "nextPageToken": "   "
+        }));
+        assert!(empty.is_empty());
+        assert!(none.is_none());
     }
 
     /// SPEC §6.4 护栏①：body 的 type/base_url 都空 + stored 存在 → 取存储值。

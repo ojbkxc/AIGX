@@ -99,6 +99,51 @@ pub(crate) fn bridge_error_retry_after_secs(e: &crate::bridge::BridgeError) -> u
     }
 }
 
+/// 同渠道瞬态过载 503 的有界短重试（审计 P1-2/F2）。
+///
+/// 返回 `true` = 已等待并应重发**同一候选**；`false` = 不重试（非过载 /
+/// 次数用尽 / failover 预算不足）。只识别 503 high demand/overloaded/
+/// UNAVAILABLE（[`super::resolve::is_transient_overload`]）——429/401/402
+/// 与已出流的错误一律不在此重试。等待时间自然计入 [`FailoverBudget`]。
+async fn retry_transient_overload_in_place(
+    e: &crate::bridge::BridgeError,
+    retries_used: &mut u32,
+    failover_budget: &crate::api::failover::FailoverBudget,
+    cid: Option<&str>,
+    label: &str,
+) -> bool {
+    use super::resolve::{
+        is_transient_overload, transient_overload_retry_delay, TRANSIENT_OVERLOAD_MAX_RETRIES,
+    };
+    if *retries_used >= TRANSIENT_OVERLOAD_MAX_RETRIES || !is_transient_overload(e) {
+        return false;
+    }
+    let retry_after = bridge_error_retry_after_secs(e);
+    // 抖动只用于固定节奏（1s/3s）；上游给了 Retry-After 就听上游的。
+    let jitter_ms = if retry_after > 0 {
+        0
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::from(d.subsec_nanos()) % 251)
+            .unwrap_or(0)
+    };
+    let delay = transient_overload_retry_delay(*retries_used, retry_after, jitter_ms);
+    if failover_budget.remaining() < delay {
+        return false;
+    }
+    *retries_used += 1;
+    tracing::warn!(
+        "transient overload 503 on channel {cid:?}: {label} in-place retry {}/{} after {}ms \
+         (service-level high demand, not a channel failure): {e}",
+        *retries_used,
+        TRANSIENT_OVERLOAD_MAX_RETRIES,
+        delay.as_millis()
+    );
+    tokio::time::sleep(delay).await;
+    true
+}
+
 /// POST /v1/chat/completions - 聊天补全
 ///
 /// 使用 Bridge/Hub 模式分发请求，参考 aisix 的 chat_completions 处理流程：
@@ -701,6 +746,7 @@ pub(crate) async fn handle_chat_completions(
                     attempt_bridge = next_bridge;
                 }
             }
+            let mut overload_retries: u32 = 0;
             let attempt = loop {
                 // E1：备用入口接线——主入口 DNS/连接失败时按序改试
                 // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
@@ -715,10 +761,30 @@ pub(crate) async fn handle_chat_completions(
                 .await;
                 attempt_bridge = used_bridge;
                 let res = match res {
-                    Ok(s) => crate::bridge::first_event_or_timeout(s).await,
+                    // 首事件/响应头窗口按 provider 选择：Gemini/Vertex 可用
+                    // `gemini_first_event_timeout_secs` 单独放宽（0=继承全局）。
+                    Ok(s) => {
+                        crate::bridge::first_event_or_timeout_with(
+                            s,
+                            crate::bridge::first_event_deadline_for(attempt_bridge.name()),
+                        )
+                        .await
+                    }
                     Err(e) => Err(e),
                 };
                 let Err(e) = &res else { break res };
+                // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
+                if retry_transient_overload_in_place(
+                    e,
+                    &mut overload_retries,
+                    &failover_budget,
+                    cid.as_deref(),
+                    "chat_stream",
+                )
+                .await
+                {
+                    continue;
+                }
                 let Some(ch) = ch_ref.as_ref() else { break res };
                 if !is_key_auth_failure(e) {
                     break res;
@@ -928,23 +994,39 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
-                        let failure_type = ChannelStore::classify_bridge_error(&e);
-                        state.channel_store.record_channel_failure(
-                            c,
-                            Some(&upstream),
-                            failure_type,
-                            &e.to_string(),
-                            session_id.as_deref(),
-                        );
-                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
-                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
-                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
-                        if let Some(event) = state.channel_store.note_deterministic_isolation(
-                            c,
-                            &isolation_model,
-                            &e,
-                        ) {
-                            super::resolve::notify_isolation_event(&state, c, &event);
+                    }
+                    let failure_model = routing_model_for(&state.model_mapper, plan_model);
+                    let transient_overload = super::resolve::is_transient_overload(&e);
+                    if let Some(c) = &cid {
+                        if transient_overload {
+                            // P0-1：503 high demand/overloaded 是服务级瞬态，
+                            // **不记断路器、不冷却渠道**，只给该模型一个短冷却
+                            //（同渠道其它模型照常可选，审计 F3）。
+                            let ttl = state
+                                .channel_store
+                                .note_transient_model_failure(c, &failure_model);
+                            tracing::warn!(
+                                "channel {c} model {failure_model}: transient overload 503 → \
+                                 model-level cooldown {ttl}s (channel stays healthy): {e}"
+                            );
+                        } else {
+                            let failure_type = ChannelStore::classify_bridge_error(&e);
+                            state.channel_store.record_channel_failure(
+                                c,
+                                Some(&upstream),
+                                failure_type,
+                                &e.to_string(),
+                                session_id.as_deref(),
+                            );
+                            // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                            // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                            if let Some(event) = state.channel_store.note_deterministic_isolation(
+                                c,
+                                &failure_model,
+                                &e,
+                            ) {
+                                super::resolve::notify_isolation_event(&state, c, &event);
+                            }
                         }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
@@ -987,18 +1069,21 @@ pub(crate) async fn handle_chat_completions(
                     // 渠道**（v1.0.157 决策）；余额类长隔离已由
                     // note_deterministic_isolation 设置；候选不适用（桥不支持
                     // 该端点）同样不冷却。
-                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
-                    if let Some(cid) = cid.as_deref().filter(|_| {
-                        !e.is_applicability_error()
-                            && !matches!(
-                                cooldown_type,
-                                crate::channel::circuit_breaker::FailureType::ModelNotFound
-                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
-                            )
-                    }) {
-                        state
-                            .channel_store
-                            .mark_cooldown(cid, e.to_string(), retry_after.max(60));
+                    // P0-1（F3）：瞬态过载已记模型级短冷却——不再冷却整条渠道。
+                    if !transient_overload {
+                        let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                        if let Some(cid) = cid.as_deref().filter(|_| {
+                            !e.is_applicability_error()
+                                && !matches!(
+                                    cooldown_type,
+                                    crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                        | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                                )
+                        }) {
+                            state
+                                .channel_store
+                                .mark_cooldown(cid, e.to_string(), retry_after.max(60));
+                        }
                     }
                     let wait = retry_after.min(RETRY_AFTER_WAIT_CAP_SECS);
                     if wait > 0
@@ -1870,6 +1955,7 @@ pub(crate) async fn handle_chat_completions(
                     attempt_bridge = next_bridge;
                 }
             }
+            let mut overload_retries: u32 = 0;
             let chat_result = loop {
                 // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
                 let (res, used_bridge) = chat_with_backup_entries(
@@ -1883,6 +1969,18 @@ pub(crate) async fn handle_chat_completions(
                 .await;
                 attempt_bridge = used_bridge;
                 let Err(e) = &res else { break res };
+                // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
+                if retry_transient_overload_in_place(
+                    e,
+                    &mut overload_retries,
+                    &failover_budget,
+                    cid.as_deref(),
+                    "chat",
+                )
+                .await
+                {
+                    continue;
+                }
                 let Some(ch) = ch_ref.as_ref() else { break res };
                 if !is_key_auth_failure(e) {
                     break res;
@@ -2087,23 +2185,39 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
-                        let failure_type = ChannelStore::classify_bridge_error(&e);
-                        state.channel_store.record_channel_failure(
-                            c,
-                            Some(&upstream),
-                            failure_type,
-                            &e.to_string(),
-                            session_id.as_deref(),
-                        );
-                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
-                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
-                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
-                        if let Some(event) = state.channel_store.note_deterministic_isolation(
-                            c,
-                            &isolation_model,
-                            &e,
-                        ) {
-                            super::resolve::notify_isolation_event(&state, c, &event);
+                    }
+                    let failure_model = routing_model_for(&state.model_mapper, plan_model);
+                    let transient_overload = super::resolve::is_transient_overload(&e);
+                    if let Some(c) = &cid {
+                        if transient_overload {
+                            // P0-1：503 high demand/overloaded 是服务级瞬态，
+                            // **不记断路器、不冷却渠道**，只给该模型一个短冷却
+                            //（同渠道其它模型照常可选，审计 F3）。
+                            let ttl = state
+                                .channel_store
+                                .note_transient_model_failure(c, &failure_model);
+                            tracing::warn!(
+                                "channel {c} model {failure_model}: transient overload 503 → \
+                                 model-level cooldown {ttl}s (channel stays healthy): {e}"
+                            );
+                        } else {
+                            let failure_type = ChannelStore::classify_bridge_error(&e);
+                            state.channel_store.record_channel_failure(
+                                c,
+                                Some(&upstream),
+                                failure_type,
+                                &e.to_string(),
+                                session_id.as_deref(),
+                            );
+                            // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                            // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                            if let Some(event) = state.channel_store.note_deterministic_isolation(
+                                c,
+                                &failure_model,
+                                &e,
+                            ) {
+                                super::resolve::notify_isolation_event(&state, c, &event);
+                            }
                         }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
@@ -2143,18 +2257,21 @@ pub(crate) async fn handle_chat_completions(
                     // 渠道**（v1.0.157 决策）；余额类长隔离已由
                     // note_deterministic_isolation 设置；候选不适用（桥不支持
                     // 该端点）同样不冷却。
-                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
-                    if let Some(cid) = cid.as_deref().filter(|_| {
-                        !e.is_applicability_error()
-                            && !matches!(
-                                cooldown_type,
-                                crate::channel::circuit_breaker::FailureType::ModelNotFound
-                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
-                            )
-                    }) {
-                        state
-                            .channel_store
-                            .mark_cooldown(cid, e.to_string(), retry_after.max(60));
+                    // P0-1（F3）：瞬态过载已记模型级短冷却——不再冷却整条渠道。
+                    if !transient_overload {
+                        let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                        if let Some(cid) = cid.as_deref().filter(|_| {
+                            !e.is_applicability_error()
+                                && !matches!(
+                                    cooldown_type,
+                                    crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                        | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                                )
+                        }) {
+                            state
+                                .channel_store
+                                .mark_cooldown(cid, e.to_string(), retry_after.max(60));
+                        }
                     }
                     let wait = retry_after.min(RETRY_AFTER_WAIT_CAP_SECS);
                     if wait > 0

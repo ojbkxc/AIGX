@@ -81,6 +81,22 @@ pub struct UsageConfig {
     /// 与 `api_timeout_secs`（请求总超时）独立：长上下文非流式请求可单独放宽。
     #[serde(default = "default_body_timeout_secs")]
     pub body_timeout_secs: u64,
+    /// Hub 兜底（无渠道的 `hub:<provider>`）总开关，默认 **开**（兼容存量）。
+    ///
+    /// 关闭后数据面不再追加 Hub 兜底候选（`hub_disabled_by_config`），用于
+    /// 停止坏凭证/他人账号池带来的 `hub:cloudflare` 401 噪音。只影响
+    /// **无渠道兜底**：模型由启用渠道声明时的 Keep 规则、第一级 CF 渠道、
+    /// Key 显式 `allowed_providers=["cloudflare"]` 的渠道候选均不受影响。
+    #[serde(default = "default_true")]
+    pub hub_fallback_enabled: bool,
+    /// Gemini/Vertex 流式首事件/响应头等待上限（秒），0 = 继承全局
+    /// `headers_timeout_secs`。
+    ///
+    /// 只对 `gemini` / `vertex` 桥生效（`bridge::first_event_deadline_for`）：
+    /// Google 大 prompt / flash 冷启动接近 60s 时会被全局窗口误杀
+    /// （审计 P1-4）。非流式 body 300s、流空闲 30s、api_timeout 均不变。
+    #[serde(default)]
+    pub gemini_first_event_timeout_secs: u64,
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
     /// 同一账号内的重试次数（0~10，默认 1）——上游抖动时先原地重试，
@@ -294,6 +310,11 @@ fn default_body_timeout_secs() -> u64 {
     300
 }
 
+/// 缺省 true 的开关（Hub 兜底开关等）：缺省必须保持存量行为。
+fn default_true() -> bool {
+    true
+}
+
 fn default_retry_self_count() -> u32 {
     1
 }
@@ -337,6 +358,8 @@ impl Default for UsageConfig {
             headers_timeout_secs: default_headers_timeout(),
             stream_idle_secs: default_stream_idle_secs(),
             body_timeout_secs: default_body_timeout_secs(),
+            hub_fallback_enabled: default_true(),
+            gemini_first_event_timeout_secs: 0,
             max_retries: default_max_retries(),
             retry_self_count: default_retry_self_count(),
             retry_switch_count: default_retry_switch_count(),

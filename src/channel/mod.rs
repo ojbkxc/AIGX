@@ -770,6 +770,13 @@ pub struct ChannelTestResult {
 pub const MODEL_ISOLATION_BASE_SECS: u64 = 900;
 /// 负缓存 TTL 上限（6h）：防止一次误报 404 把模型永久钉死。
 pub const MODEL_ISOLATION_MAX_SECS: u64 = 6 * 3600;
+/// 瞬态过载（503 high demand/overloaded）的模型级短冷却基础时长（审计 P0-1）。
+///
+/// 503 是**服务级瞬态**，不是渠道不健康：冷却从渠道级（60s 起、指数到 600s）
+/// 收敛到模型级 30s 起、指数到 300s，同渠道其它模型不受影响。
+pub const TRANSIENT_MODEL_COOLDOWN_BASE_SECS: u64 = 30;
+/// 瞬态模型级冷却上限（5min）。
+pub const TRANSIENT_MODEL_COOLDOWN_MAX_SECS: u64 = 300;
 /// 余额/配额耗尽的渠道级长隔离（30min）。
 pub const BALANCE_CHANNEL_ISOLATION_SECS: u64 = 1800;
 /// 隔离类告警去重窗（每渠道每类）。
@@ -778,6 +785,13 @@ pub const ISOLATION_ALERT_WINDOW_SECS: u64 = 600;
 /// 渠道×模型负缓存条目（`until` 到期后自动放行——真实请求即半开探针）。
 #[derive(Debug, Clone)]
 struct ModelIsolation {
+    until: Instant,
+    strikes: u32,
+}
+
+/// 渠道×模型的**瞬态过载**短冷却条目（与确定性负缓存分开存储）。
+#[derive(Debug, Clone)]
+struct TransientModelCooldown {
     until: Instant,
     strikes: u32,
 }
@@ -911,6 +925,9 @@ pub struct ChannelStore {
     /// 渠道×模型确定性失败负缓存（P0-1/P0-2）：键 `channel_id\x1fmodel` →
     /// 隔离到期时刻与连击数。与断路器正交：不计断路器、不影响渠道其它模型。
     model_isolations: dashmap::DashMap<String, ModelIsolation>,
+    /// 渠道×模型**瞬态过载**短冷却（503 high demand/overloaded，审计 P0-1）：
+    /// 30s 起、指数到 300s，只跳该模型；**不碰断路器、不冷却整个渠道**。
+    transient_model_cooldowns: dashmap::DashMap<String, TransientModelCooldown>,
     /// 隔离类告警去重表：`channel_id\x1fclass` → 下次允许告警时刻。
     isolation_alert_until: dashmap::DashMap<String, Instant>,
     /// RoundRobin 负载均衡器（阶段2）
@@ -1165,6 +1182,7 @@ impl ChannelStore {
             health_archive: health_archive::HealthArchive::new(store.clone()),
             empty_response_counter: empty_response::EmptyResponseCounter::new(),
             model_isolations: dashmap::DashMap::new(),
+            transient_model_cooldowns: dashmap::DashMap::new(),
             isolation_alert_until: dashmap::DashMap::new(),
             balancer: balancer::RoundRobinBalancer::new(),
             aimd: dashmap::DashMap::new(),
@@ -1453,6 +1471,9 @@ impl ChannelStore {
                     // P0-2：渠道×模型负缓存（404/模型下架）——只跳过该渠道
                     // 该模型，不碰断路器、不影响该渠道其它模型。
                     && !self.is_model_isolated(&c.id, model)
+                    // P0-1：瞬态过载的模型级短冷却（503 high demand）——同
+                    // 上，只跳该模型；渠道保持健康、其它模型照常可选。
+                    && !self.is_transient_model_cooling(&c.id, model)
                     && coarse.is_none_or(|gate| gate(c))
             })
             .cloned()
@@ -1468,7 +1489,7 @@ impl ChannelStore {
     ///
     /// 原因码（`&'static str`，前端/日志按码映射文案）：
     /// `channel_disabled` / `cooldown` / `circuit_open` / `model_isolated` /
-    /// `aimd_limited`。
+    /// `model_transient_cooldown` / `aimd_limited`。
     /// 只为排障服务：调用方（resolve 在候选为空且开启 route_replay 时）
     /// 规模 O(渠道数)、零 String 分配（channel_id 克隆一次）。
     pub fn explain_filtered(&self, model: &str) -> Vec<(String, &'static str)> {
@@ -1485,6 +1506,8 @@ impl ChannelStore {
                 out.push((c.id.clone(), "circuit_open"));
             } else if self.is_model_isolated(&c.id, model) {
                 out.push((c.id.clone(), "model_isolated"));
+            } else if self.is_transient_model_cooling(&c.id, model) {
+                out.push((c.id.clone(), "model_transient_cooldown"));
             } else if !self.aimd_allows(&c.id) {
                 out.push((c.id.clone(), "aimd_limited"));
             }
@@ -2694,6 +2717,46 @@ impl ChannelStore {
         format!("{channel_id}\u{1f}{}", model.trim().to_ascii_lowercase())
     }
 
+    /// 渠道×模型的瞬态过载短冷却是否仍在生效（审计 P0-1）。
+    ///
+    /// 与 [`Self::is_model_isolated`] 正交：这里只承载「503 high demand /
+    /// overloaded / UNAVAILABLE」这类**服务级瞬态**，TTL 短（30s 起、上限
+    /// 300s），到期自动放行（真实请求即半开探针）；不碰断路器、不冷却渠道。
+    pub fn is_transient_model_cooling(&self, channel_id: &str, model: &str) -> bool {
+        self.transient_model_cooldowns
+            .get(&Self::isolation_key(channel_id, model))
+            .is_some_and(|e| e.until > Instant::now())
+    }
+
+    /// 记一次瞬态过载失败并返回本次模型级冷却时长（秒）。
+    ///
+    /// 冷却 = `30s × 2^(连击-1)`，上限 [`TRANSIENT_MODEL_COOLDOWN_MAX_SECS`]；
+    /// 距上轮冷却到期已超一个最大 TTL 时按首犯处理（不继承历史连击）。
+    /// **不写渠道冷却表、不记断路器**——503 high demand 不是渠道不健康。
+    pub fn note_transient_model_failure(&self, channel_id: &str, model: &str) -> u64 {
+        let now = Instant::now();
+        let mut entry = self
+            .transient_model_cooldowns
+            .entry(Self::isolation_key(channel_id, model))
+            .or_insert_with(|| TransientModelCooldown {
+                until: now,
+                strikes: 0,
+            });
+        if entry.strikes > 0
+            && now > entry.until + Duration::from_secs(TRANSIENT_MODEL_COOLDOWN_MAX_SECS)
+        {
+            entry.strikes = 0;
+        }
+        entry.strikes = entry.strikes.saturating_add(1);
+        // 30 → 60 → 120 → 240 → 480（封顶 300）；指数上限 4 保留到 cap 的路径
+        let factor = 1u64 << (entry.strikes.saturating_sub(1).min(4));
+        let ttl_secs = TRANSIENT_MODEL_COOLDOWN_BASE_SECS
+            .saturating_mul(factor)
+            .min(TRANSIENT_MODEL_COOLDOWN_MAX_SECS);
+        entry.until = now + Duration::from_secs(ttl_secs);
+        ttl_secs
+    }
+
     /// 记一次渠道×模型确定性失败（仅 404/ModelNotFound 类）。
     ///
     /// 返回 `Some((strikes, ttl_secs))` = 本条失败**新建立/延长**了隔离；
@@ -2818,7 +2881,18 @@ impl ChannelStore {
         for key in &keys {
             self.model_isolations.remove(key);
         }
-        keys.len()
+        // 管理端 reset 是统一恢复阀：瞬态模型级冷却一并清除（否则「已重置」
+        // 的渠道仍会对该模型返回 model_transient_cooldown 最多 5 分钟）。
+        let transient_keys: Vec<String> = self
+            .transient_model_cooldowns
+            .iter()
+            .filter(|e| e.key().starts_with(&prefix))
+            .map(|e| e.key().clone())
+            .collect();
+        for key in &transient_keys {
+            self.transient_model_cooldowns.remove(key);
+        }
+        keys.len() + transient_keys.len()
     }
 
     /// 探活结果记录：**只更新健康指标，不触碰断路器状态机**。
@@ -4397,6 +4471,61 @@ mod tests {
                 !reasons.iter().any(|(cid, _)| cid == "other"),
                 "不匹配模型的渠道不该出现在解释里：{reasons:?}"
             );
+        });
+    }
+
+    /// ★F3（审计 P0-1）：瞬态过载 503 的模型级短冷却——只跳该渠道该模型，
+    /// 同渠道其它模型不受影响；**不冷却整个渠道、不碰断路器**；连击翻倍
+    /// 30→60→120→240→封顶 300；到期自动恢复（半开探针）。
+    #[test]
+    fn transient_model_cooldown_skips_only_that_model() {
+        with_secret_dir("transient-model", || {
+            let s = store();
+            s.add(sample("a", 2, vec!["m1", "m2"])).unwrap();
+            s.add(sample("b", 1, vec!["m1", "m2"])).unwrap();
+            assert_eq!(
+                s.note_transient_model_failure("a", "M1"),
+                TRANSIENT_MODEL_COOLDOWN_BASE_SECS
+            );
+            assert!(s.is_transient_model_cooling("a", "m1"), "键大小写不敏感");
+            assert!(!s.is_transient_model_cooling("a", "m2"));
+            // 选路：a 的 m1 跳过、b 的 m1 仍可选；a 的 m2 完全不受影响
+            let m1 = s.select_for_model_order_arc("m1", None);
+            assert_eq!(m1.len(), 1, "只应剩 b 的 m1");
+            assert_eq!(m1[0].id, "b");
+            assert_eq!(s.select_for_model_order_arc("m2", None).len(), 2);
+            // 反向对照：模型级瞬态冷却**不**触发渠道级冷却/断路器（P0-1 根因）
+            assert!(!s.is_in_cooldown("a"));
+            assert_ne!(s.circuit_breaker().get_state("a"), "open");
+            // 连击指数翻倍并封顶 300s
+            assert_eq!(s.note_transient_model_failure("a", "m1"), 60);
+            assert_eq!(s.note_transient_model_failure("a", "m1"), 120);
+            assert_eq!(s.note_transient_model_failure("a", "m1"), 240);
+            assert_eq!(
+                s.note_transient_model_failure("a", "m1"),
+                TRANSIENT_MODEL_COOLDOWN_MAX_SECS
+            );
+            // 可解释层：原因码进 filtered_channels（失败日志/回放可见）
+            let reasons = s.explain_filtered("m1");
+            assert!(
+                reasons
+                    .iter()
+                    .any(|(cid, r)| cid == "a" && *r == "model_transient_cooldown"),
+                "缺少模型级瞬态冷却原因码：{reasons:?}"
+            );
+            // 到期恢复：真实请求即半开探针
+            if let Some(mut entry) = s
+                .transient_model_cooldowns
+                .get_mut(&ChannelStore::isolation_key("a", "m1"))
+            {
+                entry.until = Instant::now() - Duration::from_secs(1);
+            }
+            assert!(!s.is_transient_model_cooling("a", "m1"));
+            assert_eq!(s.select_for_model_order_arc("m1", None).len(), 2);
+            // 管理端 reset 一并清除瞬态模型级冷却
+            s.note_transient_model_failure("a", "m1");
+            assert!(s.clear_model_isolations("a") >= 1);
+            assert!(!s.is_transient_model_cooling("a", "m1"));
         });
     }
 

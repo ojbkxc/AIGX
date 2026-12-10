@@ -44,6 +44,11 @@ pub const REASON_HUB_DECLARED_BY_CHANNEL: &str = "hub_suppressed_model_declared"
 pub const REASON_PLUGIN_HOST_MISSING: &str = "plugin_host_missing";
 /// Vertex 渠道的服务账号 JSON 解析失败（A4）：候选无法构造，显式归因。
 pub const REASON_VERTEX_SA_INVALID: &str = "vertex_service_account_invalid";
+/// Hub 兜底被全局配置开关关闭（`hub_fallback_enabled = false`，审计 P1-3）。
+///
+/// 只影响**无渠道兜底**：模型由启用渠道声明时的 Keep 规则最优先，第一级
+/// CF 渠道与 Key 显式允许 cloudflare 的渠道候选都不经过本门禁。
+pub const REASON_HUB_DISABLED_BY_CONFIG: &str = "hub_disabled_by_config";
 
 /// 全局别名解析后的「选路模型」（上游真名）。
 ///
@@ -578,6 +583,7 @@ pub(crate) enum HubFallbackDecision {
 /// 门禁矩阵可被表驱动单测逐格钉住（顺序错误 = 原因码指错门禁）。
 pub(crate) fn classify_hub_decision(
     declared: bool,
+    hub_fallback_enabled: bool,
     alias_active: bool,
     cloudflare_model_disabled: bool,
     allowed_providers: Option<&[String]>,
@@ -585,15 +591,19 @@ pub(crate) fn classify_hub_decision(
     specialized_present: bool,
 ) -> HubFallbackDecision {
     // 1) Keep：模型由任一启用渠道声明（target 或 origin）→ Hub 不服务它，
-    //    追加只会把真实 404/503/冷却掩盖成 Hub 401。
+    //    追加只会把真实 404/503/冷却掩盖成 Hub 401。**最优先**，与配置开关无关。
     if declared {
         return HubFallbackDecision::Suppressed(REASON_HUB_DECLARED_BY_CHANNEL);
     }
-    // 2) 仅全局映射暴露的别名才允许兜底。
+    // 2) 全局总开关（用户决策：停止 Hub 401 噪音）。只影响无渠道兜底。
+    if !hub_fallback_enabled {
+        return HubFallbackDecision::Suppressed(REASON_HUB_DISABLED_BY_CONFIG);
+    }
+    // 3) 仅全局映射暴露的别名才允许兜底。
     if !alias_active {
         return HubFallbackDecision::NotApplicable;
     }
-    // 3) Key provider 白名单 + 统一模型管理必须放行 cloudflare。
+    // 4) Key provider 白名单 + 统一模型管理必须放行 cloudflare。
     if !hub_fallback_allowed(allowed_providers, cloudflare_model_disabled) {
         return HubFallbackDecision::Suppressed(if cloudflare_model_disabled {
             REASON_MODEL_RULES_DISABLED
@@ -601,7 +611,7 @@ pub(crate) fn classify_hub_decision(
             REASON_HUB_PROVIDER_NOT_ALLOWED
         });
     }
-    // 4) Hub 后端必须可用（账号池非空 或 兜底凭证/显式匿名）且专门桥已注册。
+    // 5) Hub 后端必须可用（账号池非空 或 兜底凭证/显式匿名）且专门桥已注册。
     if !backend_available || !specialized_present {
         return HubFallbackDecision::Suppressed(REASON_HUB_NOT_CONFIGURED);
     }
@@ -623,6 +633,7 @@ pub(crate) fn hub_fallback_decision(
         || (routing_model != model && model_declared_by_channel(state, model, Some(model)));
     classify_hub_decision(
         declared,
+        crate::config::hub_fallback_enabled(),
         state.model_mapper.is_active(model),
         state.model_rules.is_disabled("cloudflare", routing_model),
         allowed_providers,
@@ -841,9 +852,22 @@ pub(crate) fn no_bridge_log(
     log.origin_model = None;
     log.latency_ms = started.elapsed().as_millis() as u64;
     log.status_code = StatusCode::SERVICE_UNAVAILABLE.as_u16();
-    log.error_msg = Some(
-        "no_bridge: no candidate channel/account can serve this model (Hub fallback unavailable or suppressed)"
-            .to_string(),
+    // F6（审计 P2-6）：no_bridge 的日志/请求行必须带**模型 + Hub 原因码**，
+    // 值班才能区分「Hub 被配置关闭」「模型无归属且无别名」「Hub 未配置」。
+    let hub_reason = match hub_fallback_decision(state, model, routing_model, allowed_providers) {
+        HubFallbackDecision::Suppressed(reason) => reason,
+        HubFallbackDecision::NotApplicable => "hub_not_applicable_model_not_declared_no_alias",
+        HubFallbackDecision::Append => "hub_append_but_candidate_missing",
+    };
+    log.error_msg = Some(format!(
+        "no_bridge ({hub_reason}): no candidate channel/account can serve this model \
+         (hub fallback unavailable or suppressed)"
+    ));
+    tracing::warn!(
+        model,
+        routing_model,
+        hub_reason,
+        "no_bridge: no candidate channel/account can serve this model"
     );
     log.ip = client_ip.map(str::to_string);
     log.request_id = Some(request_id.to_string());
@@ -1436,6 +1460,61 @@ pub(crate) fn resolve_upstream_model(
     }
     mapped
 }
+/// 同渠道「瞬态过载 503」的最大额外重试次数（首次失败后最多再试 2 次）。
+pub(crate) const TRANSIENT_OVERLOAD_MAX_RETRIES: u32 = 2;
+
+/// 是否「服务级瞬态过载」503（审计 P0-1/P1-2 的识别函数）。
+///
+/// 只认 503，且响应体/结构化字段命中 `high demand` / `overloaded` /
+/// `UNAVAILABLE`（Gemini 的 gRPC 状态码在 `parsed.kind`）。这类 503 表示
+/// 「上游忙、请求未受理」：同渠道短重试安全（无重复计费），不应升级成
+/// 渠道级冷却。429/401/402 等一律 false。
+pub(crate) fn is_transient_overload(e: &crate::bridge::BridgeError) -> bool {
+    let crate::bridge::BridgeError::UpstreamStatus {
+        status,
+        message,
+        parsed,
+        ..
+    } = e
+    else {
+        return false;
+    };
+    if *status != 503 {
+        return false;
+    }
+    let mut text = String::with_capacity(message.len() + 32);
+    text.push_str(message);
+    if let Some(p) = parsed {
+        for part in [p.kind.as_deref(), p.message.as_deref(), p.code.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            text.push(' ');
+            text.push_str(part);
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    ["high demand", "overloaded", "unavailable"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// 同渠道短重试的等待时长（纯函数，调用方负责 sleep 与预算检查）。
+///
+/// - 上游给了 `Retry-After`：采用并封顶 10s（不叠加抖动——上游已给节奏）；
+/// - 否则第 1 次 1s、第 2 次 3s，叠加 `jitter_ms`（调用方上限 250ms，测试传 0）。
+pub(crate) fn transient_overload_retry_delay(
+    retry_index: u32,
+    retry_after_secs: u64,
+    jitter_ms: u64,
+) -> std::time::Duration {
+    if retry_after_secs > 0 {
+        return std::time::Duration::from_secs(retry_after_secs.min(10));
+    }
+    let base_ms = if retry_index == 0 { 1_000 } else { 3_000 };
+    std::time::Duration::from_millis(base_ms + jitter_ms.min(250))
+}
+
 /// 判断桥接错误是否值得切换到下一个渠道重试（B06）。
 ///
 /// 仅对「上游侧可恢复错误」做渠道切换：5xx、超时、网络传输错误、
@@ -2502,7 +2581,7 @@ mod tests {
         assert!(keep_global_candidate(false, false));
     }
 
-    /// ★Hub 兜底决策矩阵（D2/C5 的可解释层）：六道输入逐格钉住顺序与原因码。
+    /// ★Hub 兜底决策矩阵：七道输入逐格钉住顺序与原因码。
     /// resolve 的 push 与失败日志的 explain 消费同一判定，这里把每一格都钉死。
     #[test]
     fn hub_decision_matrix_covers_every_gate() {
@@ -2510,44 +2589,141 @@ mod tests {
         let none: Option<&[String]> = None;
         let allows_cf = vec!["cloudflare".to_string()];
         let excludes_cf = vec!["anthropic".to_string()];
-        // 全放行 → 追加
+        // 全放行（开关开）→ 追加
         assert_eq!(
-            super::classify_hub_decision(false, true, false, none, true, true),
+            super::classify_hub_decision(false, true, true, false, none, true, true),
             D::Append
         );
-        // 1) 渠道声明（Keep）优先于其余一切门禁
+        // 1) 渠道声明（Keep）优先于其余一切门禁——**开关关也仍是 declared**，
+        //    真实渠道错误必须原样浮出，不能被「Hub 已禁用」掩盖。
         assert_eq!(
-            super::classify_hub_decision(true, false, true, Some(&excludes_cf), false, false),
+            super::classify_hub_decision(
+                true,
+                false,
+                false,
+                true,
+                Some(&excludes_cf),
+                false,
+                false
+            ),
             D::Suppressed(super::REASON_HUB_DECLARED_BY_CHANNEL)
         );
-        // 2) 既无声明、也非全局别名暴露 → 不适用（保持 no_bridge）
+        // 2) 全局开关关 → 新原因码（优先于 alias 判定，原因要指对门禁）
         assert_eq!(
-            super::classify_hub_decision(false, false, false, none, true, true),
+            super::classify_hub_decision(false, false, true, false, none, true, true),
+            D::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG)
+        );
+        assert_eq!(
+            super::classify_hub_decision(false, false, false, false, none, true, true),
+            D::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG)
+        );
+        // 显式 allowed_providers 含 cloudflare 的 Key：开关关时是「被配置禁用」
+        // 而不是「白名单排除」（第一级 CF 渠道候选不受本门禁影响）。
+        assert!(
+            super::hub_fallback_allowed(Some(&allows_cf), false),
+            "Key 显式允许 cloudflare 的判定本身不受开关影响"
+        );
+        assert_eq!(
+            super::classify_hub_decision(false, false, true, false, Some(&allows_cf), true, true),
+            D::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG)
+        );
+        // 3) 开关开、既无声明、也非全局别名暴露 → 不适用（保持 no_bridge）
+        assert_eq!(
+            super::classify_hub_decision(false, true, false, false, none, true, true),
             D::NotApplicable
         );
-        // 3a) 统一模型管理禁用 cloudflare 模型
+        // 4a) 统一模型管理禁用 cloudflare 模型
         assert_eq!(
-            super::classify_hub_decision(false, true, true, none, true, true),
+            super::classify_hub_decision(false, true, true, true, none, true, true),
             D::Suppressed(super::REASON_MODEL_RULES_DISABLED)
         );
-        // 3b) Key 白名单排除 cloudflare
+        // 4b) Key 白名单排除 cloudflare
         assert_eq!(
-            super::classify_hub_decision(false, true, false, Some(&excludes_cf), true, true),
+            super::classify_hub_decision(false, true, true, false, Some(&excludes_cf), true, true),
             D::Suppressed(super::REASON_HUB_PROVIDER_NOT_ALLOWED)
         );
         // 白名单显式含 cloudflare → 放行
         assert_eq!(
-            super::classify_hub_decision(false, true, false, Some(&allows_cf), true, true),
+            super::classify_hub_decision(false, true, true, false, Some(&allows_cf), true, true),
             D::Append
         );
-        // 4) Hub 后端无凭证 / 专门桥未注册
+        // 5) Hub 后端无凭证 / 专门桥未注册
         assert_eq!(
-            super::classify_hub_decision(false, true, false, none, false, true),
+            super::classify_hub_decision(false, true, true, false, none, false, true),
             D::Suppressed(super::REASON_HUB_NOT_CONFIGURED)
         );
         assert_eq!(
-            super::classify_hub_decision(false, true, false, none, true, false),
+            super::classify_hub_decision(false, true, true, false, none, true, false),
             D::Suppressed(super::REASON_HUB_NOT_CONFIGURED)
+        );
+    }
+
+    /// ★F2：瞬态过载 503 的识别边界 + 同渠道短重试延迟策略。
+    /// 正对照（high demand/overloaded/UNAVAILABLE 命中）与反例（429/401/
+    /// 500/普通 503 文案不命中）一起钉住，防「把认证/限流错误也原地重试」。
+    #[test]
+    fn transient_overload_classification_and_backoff() {
+        use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
+        let status = |status: u16, message: &str| BridgeError::UpstreamStatus {
+            status,
+            message: message.to_string(),
+            parsed: None,
+            wire: UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        // 命中：Google 两种典型文案 + Gemini 的 gRPC status（parsed.kind）
+        assert!(super::is_transient_overload(&status(
+            503,
+            "This model is currently experiencing high demand."
+        )));
+        assert!(super::is_transient_overload(&status(
+            503,
+            "The model is overloaded. Please try again later."
+        )));
+        let gemini = BridgeError::UpstreamStatus {
+            status: 503,
+            message: "service unavailable".into(),
+            parsed: Some(Box::new(UpstreamErrorView {
+                kind: Some("UNAVAILABLE".into()),
+                message: None,
+                code: Some("503".into()),
+                param: None,
+            })),
+            wire: UpstreamWire::Vertex,
+            retry_after: None,
+        };
+        assert!(super::is_transient_overload(&gemini));
+        // 反例：其它状态码 / 普通 503 / 用户错误一律不命中
+        assert!(!super::is_transient_overload(&status(429, "high demand")));
+        assert!(!super::is_transient_overload(&status(401, "overloaded")));
+        assert!(!super::is_transient_overload(&status(500, "overloaded")));
+        assert!(!super::is_transient_overload(&status(
+            503,
+            "backend exploded"
+        )));
+        // Retry-After 优先且封顶 10s；否则 1s / 3s + 抖动（≤250ms）
+        use std::time::Duration;
+        assert_eq!(
+            super::transient_overload_retry_delay(0, 4, 999),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            super::transient_overload_retry_delay(1, 60, 0),
+            Duration::from_secs(10),
+            "Retry-After 必须封顶 10s"
+        );
+        assert_eq!(
+            super::transient_overload_retry_delay(0, 0, 0),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            super::transient_overload_retry_delay(1, 0, 200),
+            Duration::from_millis(3_200)
+        );
+        assert_eq!(
+            super::transient_overload_retry_delay(1, 0, 9_999),
+            Duration::from_millis(3_250),
+            "抖动本身封顶 250ms"
         );
     }
 

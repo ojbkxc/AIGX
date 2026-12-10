@@ -611,7 +611,7 @@ pub enum UpstreamWire {
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
 pub enum BridgeError {
-    #[error("upstream request timed out after {elapsed_ms}ms")]
+    #[error("upstream request timed out after {elapsed_ms}ms: {cause}")]
     Timeout { elapsed_ms: u64, cause: String },
 
     #[error("upstream returned HTTP {status}: {message}")]
@@ -1010,6 +1010,67 @@ pub fn headers_deadline() -> Duration {
     sse_first_event_deadline()
 }
 
+/// Gemini/Vertex 专属首事件/响应头等待上限（秒；`0` = 继承全局）。
+///
+/// 与全局 `headers_timeout_secs` 分开：Google 大 prompt / flash 冷启动接近
+/// 60s 时会被全局窗口误杀（审计 P1-4）。只影响 `gemini` / `vertex` 两个
+/// provider；非流式 body、流空闲、api_timeout 均不变。
+static GEMINI_FIRST_EVENT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 读取 Gemini/Vertex 首事件上限（`None` = 继承全局）。
+pub fn gemini_first_event_deadline() -> Option<Duration> {
+    let ms = GEMINI_FIRST_EVENT_MS.load(std::sync::atomic::Ordering::Relaxed);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 由 main 启动与设置保存写入快照（秒；0 = 继承全局；上限 600s）。
+pub fn set_gemini_first_event_deadline(deadline: Duration) {
+    let ms = deadline.as_millis().clamp(0, 600_000) as u64;
+    GEMINI_FIRST_EVENT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 纯判据：按 provider 选择首事件/响应头等待上限。
+///
+/// `provider_override == Duration::ZERO` = 继承全局；否则 provider 专属值。
+/// 抽成纯函数便于表驱动单测（生产包装见 [`first_event_deadline_for`]）。
+pub(crate) fn resolve_first_event_deadline(
+    provider: &str,
+    global: Duration,
+    provider_override: Duration,
+) -> Duration {
+    let is_google = matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "gemini" | "vertex"
+    );
+    if is_google && provider_override > Duration::ZERO {
+        provider_override
+    } else {
+        global
+    }
+}
+
+/// 当前 provider 生效的首事件/响应头等待上限。
+pub fn first_event_deadline_for(provider: &str) -> Duration {
+    resolve_first_event_deadline(
+        provider,
+        headers_deadline(),
+        gemini_first_event_deadline().unwrap_or(Duration::ZERO),
+    )
+}
+
+/// 所有 provider 中最大的首事件/响应头等待上限（failover 总预算用）。
+///
+/// 预算必须按**最大**候选窗口重算，否则调大 Gemini 窗口后「最多尝试 5 个
+/// 候选」会在第 N 个之前被固定预算截断（原 `default_total_budget` 的设计
+/// 理由，见 `api/failover.rs`）。
+pub fn max_first_event_deadline() -> Duration {
+    let global = headers_deadline();
+    match gemini_first_event_deadline() {
+        Some(gemini) => global.max(gemini),
+        None => global,
+    }
+}
+
 /// 流式响应体的空闲上限（默认 30s，配置项 `stream_idle_secs`）。
 ///
 /// **为什么不能交给 reqwest 的 `read_timeout`**：reqwest 的 `read_timeout`
@@ -1060,7 +1121,14 @@ pub fn stream_request_timeout() -> Duration {
 pub async fn send_stream_request(
     req: reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, BridgeError> {
-    let deadline = headers_deadline();
+    send_stream_request_with(req, headers_deadline()).await
+}
+
+/// [`send_stream_request`] 的显式窗口变体（provider 级 deadline 用）。
+pub async fn send_stream_request_with(
+    req: reqwest::RequestBuilder,
+    deadline: Duration,
+) -> Result<reqwest::Response, BridgeError> {
     match tokio::time::timeout(deadline, req.send()).await {
         Ok(Ok(resp)) => Ok(resp),
         Ok(Err(e)) => Err(transport_error(&e)),
@@ -1168,8 +1236,18 @@ pub async fn first_event_or_timeout<T>(
 where
     T: Send + 'static,
 {
+    first_event_or_timeout_with(stream, sse_first_event_deadline()).await
+}
+
+/// [`first_event_or_timeout`] 的显式窗口变体（provider 级 deadline 用）。
+pub async fn first_event_or_timeout_with<T>(
+    stream: BoxStream<'static, Result<T, BridgeError>>,
+    deadline: Duration,
+) -> Result<BoxStream<'static, Result<T, BridgeError>>, BridgeError>
+where
+    T: Send + 'static,
+{
     use futures::StreamExt;
-    let deadline = sse_first_event_deadline();
     match tokio::time::timeout(deadline, stream.into_future()).await {
         // 首事件到达：iter + chain 重组，顺序与原流一致
         // （首元素已解包为 T，iter 的 Item 与 rest 同为 Result<T, BridgeError>）
@@ -1345,6 +1423,60 @@ pub trait Bridge: Send + Sync + 'static {
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    /// F4：Timeout 的 Display 必须带上 cause——headers / 首事件 / idle 三种
+    /// 窗口在旧日志里完全同形（都只有 elapsed_ms），排障无法区分。
+    #[test]
+    fn timeout_display_includes_cause() {
+        let e = BridgeError::Timeout {
+            elapsed_ms: 60_000,
+            cause: "上游响应头未在等待上限内到达".into(),
+        };
+        let text = e.to_string();
+        assert!(text.contains("60000ms"), "{text}");
+        assert!(text.contains("上游响应头未在等待上限内到达"), "{text}");
+        let first = BridgeError::Timeout {
+            elapsed_ms: 90_000,
+            cause: "首个 SSE 事件未在等待上限内到达，上游疑似挂起".into(),
+        };
+        assert_ne!(text, first.to_string(), "不同窗口必须可区分");
+        assert!(first.to_string().contains("首个 SSE 事件"), "{first}");
+    }
+
+    /// F4：provider 级首事件窗口选择（纯函数）——0 = 继承全局；
+    /// 只对 gemini/vertex 生效；其它 provider 永远用全局。
+    #[test]
+    fn provider_first_event_deadline_selection() {
+        let global = Duration::from_secs(60);
+        let gemini = Duration::from_secs(90);
+        assert_eq!(
+            super::resolve_first_event_deadline("gemini", global, gemini),
+            gemini
+        );
+        assert_eq!(
+            super::resolve_first_event_deadline("vertex", global, gemini),
+            gemini
+        );
+        assert_eq!(
+            super::resolve_first_event_deadline("gemini", global, Duration::ZERO),
+            global,
+            "0 = 继承全局"
+        );
+        assert_eq!(
+            super::resolve_first_event_deadline("openai_compatible", global, gemini),
+            global,
+            "非 Google provider 不受 gemini 窗口影响"
+        );
+        assert_eq!(
+            super::resolve_first_event_deadline("hub:cloudflare", global, gemini),
+            global
+        );
+        // 大小写/空白容错
+        assert_eq!(
+            super::resolve_first_event_deadline(" GEMINI ", global, gemini),
+            gemini
+        );
+    }
 
     /// 流式请求的总超时必须显著大于共享 client 的 api_timeout 默认值（300s）。
     ///

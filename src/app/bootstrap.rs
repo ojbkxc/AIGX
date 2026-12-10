@@ -62,6 +62,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     crate::pricing::set_quota_per_yuan(config.epay.quota_per_yuan());
     // 路由回放快照开关快照（resolve/选号路径读取，见 config::route_replay_enabled）
     crate::config::set_route_replay(config.usage.route_replay);
+    // Hub 兜底总开关快照（数据面选路每请求同步读取；见 config::hub_fallback_enabled）
+    crate::config::set_hub_fallback_enabled(config.usage.hub_fallback_enabled);
     // 聊天助手工具回路开关快照（见 config::assistant_tools_enabled）
     crate::config::set_assistant_tools(config.usage.assistant_tools);
     // 调试模式（上游原始报文）开关快照（桥接层同步读取，见 config::debug_traffic_enabled）
@@ -501,6 +503,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 流式响应体空闲上限随「流空闲超时」配置生效（保存设置时也会实时更新）
     crate::bridge::set_stream_idle_deadline(Duration::from_secs(
         config.usage.stream_idle_secs.max(1),
+    ));
+    // Gemini/Vertex 首事件/响应头窗口（0 = 继承全局；保存设置时也会实时更新）
+    crate::bridge::set_gemini_first_event_deadline(Duration::from_secs(
+        config.usage.gemini_first_event_timeout_secs,
     ));
 
     // 插件宿主（外置插件包的安装/启停/崩溃退避，对齐 Agent2API provider-protocol）：

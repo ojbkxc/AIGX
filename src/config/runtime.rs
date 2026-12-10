@@ -68,6 +68,22 @@ pub fn set_route_replay(v: bool) {
     ROUTE_REPLAY.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Hub 兜底总开关的进程级快照（默认开；数据面选路每请求同步读取）。
+///
+/// 与 `route_replay` 同构：选路是同步函数，无法 await 配置；关掉后 Hub
+/// 兜底候选不再追加（审计 P1-3 的最小安全实现）。
+static HUB_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// 读取 Hub 兜底总开关。
+pub fn hub_fallback_enabled() -> bool {
+    HUB_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 由 main 启动与限额更新端点写入快照（保存即生效）。
+pub fn set_hub_fallback_enabled(v: bool) {
+    HUB_FALLBACK.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 聊天助手工具回路开关的进程级快照（由 main 启动时写入）。
 static ASSISTANT_TOOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

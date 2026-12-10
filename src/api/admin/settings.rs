@@ -48,6 +48,10 @@ pub struct LimitsRequest {
     pub stream_idle_secs: Option<u64>,
     /// 非流式响应体超时（秒）
     pub body_timeout_secs: Option<u64>,
+    /// Hub 兜底总开关（默认 true；false = 停止追加无渠道 Hub 兜底候选）
+    pub hub_fallback_enabled: Option<bool>,
+    /// Gemini/Vertex 流式首事件/响应头等待上限（秒；0 = 继承全局）
+    pub gemini_first_event_timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
     /// 同一账号内的重试次数（0~10）
     pub retry_self_count: Option<u32>,
@@ -171,6 +175,8 @@ pub async fn handle_get_limits(
             "headers_timeout_secs": config.usage.headers_timeout_secs,
             "stream_idle_secs": config.usage.stream_idle_secs,
             "body_timeout_secs": config.usage.body_timeout_secs,
+            "hub_fallback_enabled": config.usage.hub_fallback_enabled,
+            "gemini_first_event_timeout_secs": config.usage.gemini_first_event_timeout_secs,
             "max_retries": config.usage.max_retries,
             "retry_self_count": config.usage.retry_self_count,
             "retry_switch_count": config.usage.retry_switch_count,
@@ -260,6 +266,13 @@ pub async fn handle_update_limits(
         if let Some(v) = body.body_timeout_secs {
             config.usage.body_timeout_secs = v.clamp(1, 3_600);
         }
+        if let Some(v) = body.hub_fallback_enabled {
+            config.usage.hub_fallback_enabled = v;
+        }
+        if let Some(v) = body.gemini_first_event_timeout_secs {
+            // 0 = 继承全局 headers_timeout_secs；上限与全局窗口同域（600s）
+            config.usage.gemini_first_event_timeout_secs = v.min(600);
+        }
         if let Some(v) = body.retry_self_count {
             config.usage.retry_self_count = v.min(10);
         }
@@ -347,6 +360,10 @@ pub async fn handle_update_limits(
         usage.headers_timeout_secs,
     ));
     crate::bridge::set_stream_idle_deadline(std::time::Duration::from_secs(usage.stream_idle_secs));
+    crate::bridge::set_gemini_first_event_deadline(std::time::Duration::from_secs(
+        usage.gemini_first_event_timeout_secs,
+    ));
+    crate::config::set_hub_fallback_enabled(usage.hub_fallback_enabled);
     crate::config::set_log_body(usage.log_body);
     crate::config::set_route_replay(usage.route_replay);
     crate::config::set_assistant_tools(usage.assistant_tools);

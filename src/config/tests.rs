@@ -19,6 +19,29 @@ fn retry_switch_count_defaults_and_clamps_to_v351_bounds() {
     super::set_retry_switch_count(super::DEFAULT_RETRY_SWITCH_COUNT);
 }
 
+/// F1/F4：Hub 兜底开关默认 **true**（存量兼容）；Gemini 首事件窗口默认
+/// **0 = 继承全局**。显式 `false`/90 必须保留（TOML 缺键才走 default）。
+#[test]
+fn hub_fallback_and_gemini_window_defaults() {
+    let cfg = super::AppConfig::default();
+    assert!(
+        cfg.usage.hub_fallback_enabled,
+        "默认必须开，避免破坏存量部署"
+    );
+    assert_eq!(cfg.usage.gemini_first_event_timeout_secs, 0);
+
+    let missing: super::AppConfig = toml::from_str("").unwrap();
+    assert!(missing.usage.hub_fallback_enabled, "缺键 → 默认开");
+    assert_eq!(missing.usage.gemini_first_event_timeout_secs, 0);
+
+    let explicit: super::AppConfig = toml::from_str(
+        "[usage]\nhub_fallback_enabled = false\ngemini_first_event_timeout_secs = 90\n",
+    )
+    .unwrap();
+    assert!(!explicit.usage.hub_fallback_enabled, "显式 false 必须保留");
+    assert_eq!(explicit.usage.gemini_first_event_timeout_secs, 90);
+}
+
 /// captcha provider 归一化：大小写/空白容忍，未知值回落自托管的 altcha
 /// （配置手滑不能把登录打到第三方）；site key 去空白。
 #[test]
