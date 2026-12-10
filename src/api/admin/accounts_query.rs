@@ -1149,6 +1149,7 @@ fn import_request(entry: &Value) -> super::account_sessions::AccountSessionReque
         priority: field_i64(entry, &["priority"]),
         weight: field_u32(entry, &["weight"]),
         max_concurrency: field_u32(entry, &["max_concurrency", "maxConcurrent"]),
+        max_rpm: field_u32(entry, &["max_rpm", "maxRpm"]),
         models: field_strings(entry, "models"),
         extra_headers: field_headers(entry),
         refresh_token: field_text(entry, &["refresh_token", "refreshToken"]),

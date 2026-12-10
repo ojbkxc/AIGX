@@ -504,6 +504,12 @@ pub struct AccountSession {
     /// 单账号并发上限（0 = 不限制）。
     #[serde(default = "default_max_concurrency")]
     pub max_concurrency: u32,
+    /// 单账号每分钟最大请求数（RPM，60 秒滑动窗口；0 = 不限制）。
+    ///
+    /// 由 [`crate::account_session::rpm::AccountRateLimiter`] 在选号准入时
+    /// 原子占位；满额账号按「并发满」同一口径进候选队尾兜底。
+    #[serde(default)]
+    pub max_rpm: u32,
     /// 账号级模型白名单（空 = 不限，跟随渠道）。
     #[serde(default)]
     pub models: Vec<String>,
@@ -693,6 +699,12 @@ fn default_max_concurrency() -> u32 {
     3
 }
 
+/// 单账号每分钟最大请求数（RPM）上限（对齐任务口径；0 = 不限）。
+///
+/// 管理面单账号/批量更新共用：超过该值的写入直接 400，防止误填巨大值
+/// 让限制形同虚设。
+pub const MAX_RPM_LIMIT: u32 = 10_000;
+
 impl AccountSession {
     /// 新建账号（字段默认值集中在此，批量导入/管理接口共用）。
     pub fn new(channel_id: impl Into<String>, name: impl Into<String>) -> Self {
@@ -711,6 +723,7 @@ impl AccountSession {
             weight: default_weight(),
             sort_order: 0,
             max_concurrency: default_max_concurrency(),
+            max_rpm: 0,
             models: Vec::new(),
             model_aliases: HashMap::new(),
             extra_headers: HashMap::new(),

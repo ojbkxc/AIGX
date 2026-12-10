@@ -245,6 +245,7 @@ pub async fn handle_desktop_import(
         priority: None,
         weight: None,
         max_concurrency: None,
+        max_rpm: None,
         models: Vec::new(),
         extra_headers: None,
         refresh_token: None,
