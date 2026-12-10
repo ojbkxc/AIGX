@@ -321,11 +321,13 @@ impl ModelMapper {
     /// 某条已配置的别名当前是否生效（配了且没关）。
     ///
     /// 无 provider 上下文：只认全局条目（与 [`resolve`](Self::resolve) 同口径）。
+    /// 大小写不敏感（F9）：与 `find_mapping` 一致——`Deepseek-V4.1-Flash`
+    /// 能选路到 target，就必须也能过 Hub 门禁 / 模型详情 / 试算的生效判定。
     pub fn is_active(&self, alias: &str) -> bool {
         self.mappings
             .read()
             .iter()
-            .any(|m| m.provider.is_none() && m.alias == alias && m.enabled)
+            .any(|m| m.provider.is_none() && m.alias.eq_ignore_ascii_case(alias) && m.enabled)
     }
 
     /// 获取自定义映射（`all_mappings` 的别名，老调用点兼容）。
@@ -956,6 +958,10 @@ mod tests {
         assert!(!m.is_active("a"));
         assert!(m.is_active("b"));
         assert!(!m.is_active("never-configured"));
+        // F9：与 `find_mapping` 同口径——大小写变体必须命中同一条生效别名
+        //（下游 `Deepseek-V4.1-Flash` 能选路，就必须也过 Hub 门禁/试算）。
+        assert!(m.is_active("B"));
+        assert!(!m.is_active("A"));
     }
 
     #[test]

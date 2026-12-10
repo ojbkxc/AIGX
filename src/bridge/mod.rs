@@ -546,6 +546,49 @@ pub struct UpstreamErrorView {
     pub param: Option<String>,
 }
 
+/// 上游 SSE 流内 `{"error":…}` 帧 → 结构化 bridge 错误（P1-1）。
+///
+/// 上游在 HTTP 200 之后中途失败时，new-api/one-api 系聚合中转的典型行为是
+/// 在流里发一帧 `data: {"error":{"message":…}}` 再关连接。该帧**必须**变成
+/// `Err`：解析成空 chunk（OpenAI 兼容桥旧行为）或被直接丢弃（CF 桥旧行为）
+/// 都会让下游按「正常收尾」发 `[DONE]`、记 200 状态并照常扣费。
+///
+/// 状态固定 502：HTTP 状态位已经发出去了，这里只影响日志/指标/错误分桶；
+/// 与同仓 anthropic/zai/gemini 的流内 error 分支同语义。
+pub(crate) fn stream_error_from_value(err: &serde_json::Value, wire: UpstreamWire) -> BridgeError {
+    let message = err
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let raw = err.to_string();
+            let mut truncated: String = raw.chars().take(500).collect();
+            if raw.chars().count() > 500 {
+                truncated.push('…');
+            }
+            truncated
+        });
+    BridgeError::UpstreamStatus {
+        status: 502,
+        message: message.clone(),
+        parsed: Some(Box::new(UpstreamErrorView {
+            kind: err.get("type").and_then(|t| t.as_str()).map(str::to_string),
+            message: Some(message),
+            code: match err.get("code") {
+                Some(serde_json::Value::String(s)) => Some(s.clone()),
+                Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            },
+            param: err
+                .get("param")
+                .and_then(|p| p.as_str())
+                .map(str::to_string),
+        })),
+        wire,
+        retry_after: None,
+    }
+}
+
 /// 上游响应使用的传输协议格式，参考 aisix UpstreamWire 设计
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
@@ -1089,7 +1132,9 @@ pub const SSE_KEEPALIVE_TEXT: &str = "keepalive";
 ///
 /// 首 chunk 本身是 Err（上游 200 后立刻断流）时原样返回该错误，让调用方
 /// 按失败处理（熔断记账 + failover）——此时尚未开始转发，仍可换渠道救回。
-/// 上游直接正常关闭（空流）时原样返回空流，交由下游空响应机制处理。
+/// 上游直接正常关闭（空流）时原样返回空流；端点层（chat 的 EOF 守卫）会把
+/// 「从未产出有效信号」判为失败（发 error 事件、不发 `[DONE]`），不会记成
+/// 成功。
 ///
 /// 首事件之后，返回的流会套上 [`idle_timeout_stream`]：相邻两个事件之间
 /// 的静默超过 `stream_idle_secs` 即判超时并终止，防止上游半途挂起后连接

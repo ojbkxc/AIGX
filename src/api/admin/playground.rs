@@ -293,6 +293,9 @@ pub async fn handle_playground_tts(
 
     // 按 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = body.model.trim().to_string();
+    // F2：渠道选择键用全局映射后的上游真名（旧实现用 origin 选渠道，
+    // target-only 部署下控制台报「无渠道」而 /v1 正常）。
+    let routing_model = state.model_mapper.resolve(&requested_model);
     // models 留空（=全部）的渠道按发现快照收窄（auto_pick_supports），
     // 防止高优先级“全声明”渠道抢走上游实际不提供的模型
     let enabled: Vec<crate::channel::Channel> = state
@@ -306,7 +309,7 @@ pub async fn handle_playground_tts(
     } else {
         enabled
             .iter()
-            .filter(|c| c.auto_pick_supports(&requested_model))
+            .filter(|c| c.auto_pick_supports(&routing_model))
             .max_by_key(|c| c.priority)
             .cloned()
             .or_else(|| {
@@ -336,10 +339,11 @@ pub async fn handle_playground_tts(
     } else {
         body.model.trim().to_string()
     };
-    // 渠道级模型映射（与数据面一致）
-    let upstream = ch
-        .resolve_channel_mapping(&model)
-        .unwrap_or_else(|| model.clone());
+    // 上游名解析：渠道级映射优先，其次全局别名映射（与数据面同口径）。
+    // 旧实现只做渠道级映射，全局别名（origin → target）下的 tts 会把
+    // 对外名原样发给上游（F2）。
+    let upstream =
+        crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/speech");
@@ -494,6 +498,8 @@ pub async fn handle_playground_transcriptions(
 
     // 按上传的 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = model.trim().to_string();
+    // F2：渠道选择键用全局映射后的上游真名
+    let routing_model = state.model_mapper.resolve(&requested_model);
 
     // 余额预检 + 分组模型白名单（改造前 transcriptions 无这两项校验）
     if let Some(resp) = playground_guard(&state, &user, &requested_model) {
@@ -513,7 +519,7 @@ pub async fn handle_playground_transcriptions(
     } else {
         enabled
             .iter()
-            .filter(|c| c.auto_pick_supports(&requested_model))
+            .filter(|c| c.auto_pick_supports(&routing_model))
             .max_by_key(|c| c.priority)
             .cloned()
             .or_else(|| {
@@ -543,6 +549,9 @@ pub async fn handle_playground_transcriptions(
     } else {
         model
     };
+    // F2：上游名解析 = 渠道级映射 → 全局映射（旧实现把 origin 原样发出）
+    let upstream =
+        crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/transcriptions");
@@ -574,7 +583,7 @@ pub async fn handle_playground_transcriptions(
             reqwest::multipart::Part::bytes(audio_data.to_vec()).file_name("audio.webm")
         });
     let form = reqwest::multipart::Form::new()
-        .text("model", model.clone())
+        .text("model", upstream.clone())
         .part("file", part);
 
     let request_start = std::time::Instant::now();

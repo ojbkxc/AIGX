@@ -129,6 +129,31 @@ fn anthropic_error(
     )
 }
 
+/// 终态失败的 Anthropic 渲染（P1-3）。
+///
+/// Anthropic 协议里 `authentication_error` 的唯一语义是**调用方**凭证无效。
+/// 网关侧凭证故障（`AuthError` / `InvalidUpstreamCredentials`，如 Vertex SA
+/// 换 token 被拒、订阅账号 refresh token 失效）不得渲染成 401
+/// `authentication_error` —— Claude 系客户端会提示用户重新登录/换 key。
+/// 与 OpenAI 渲染层（`error_translate::render_openai_error`）同口径：
+/// `api_error` + 502；`authentication_error` 只留给本地 key 校验。
+fn anthropic_terminal_error(
+    e: &crate::bridge::BridgeError,
+    message: &str,
+) -> (StatusCode, Json<Value>) {
+    match e {
+        crate::bridge::BridgeError::AuthError(_)
+        | crate::bridge::BridgeError::InvalidUpstreamCredentials(_) => {
+            anthropic_error("api_error", message, StatusCode::BAD_GATEWAY)
+        }
+        other => anthropic_error(
+            other.error_type(),
+            message,
+            StatusCode::from_u16(other.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        ),
+    }
+}
+
 /// 将 Anthropic role 转为内部 Role。
 ///
 /// `developer_to_system` = developer 角色兼容开关（A2A developerRoleCompat）：
@@ -1358,10 +1383,9 @@ pub async fn handle_messages(
                 // 日志/熔断侧保留原始消息（见 error_translate::sanitize_error_message）
                 // 原文（未脱敏）落服务端日志供排障；客户端只收脱敏版。
                 tracing::warn!("messages error (raw, ops): {e}");
-                return anthropic_error(
-                    e.error_type(),
+                return anthropic_terminal_error(
+                    &e,
                     &crate::error_translate::sanitize_error_message(&e.to_string()),
-                    status_code,
                 )
                 .into_response();
             }
@@ -1405,6 +1429,11 @@ pub async fn handle_messages(
             // （日志 status_code 记 500 而非恒 200）
             let stream_errored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stream_errored_for_map = stream_errored.clone();
+            // P2-6：流中途错误的日志快照（finalize 落真实状态/消息用）
+            let stream_error = std::sync::Arc::new(parking_lot::Mutex::new(
+                None::<crate::api::openai::StreamErrorRecord>,
+            ));
+            let stream_error_for_map = stream_error.clone();
 
             // 上游上报的 usage（Anthropic 的 `message_start` 带 input+缓存、
             // `message_delta` 带 output，各带一半）。逐帧合并后交给
@@ -1649,6 +1678,12 @@ pub async fn handle_messages(
                                 true,
                                 std::sync::atomic::Ordering::SeqCst,
                             );
+                            // P2-6：记录真实错误状态/消息供 finalize 落日志
+                            *stream_error_for_map.lock() =
+                                Some(crate::api::openai::StreamErrorRecord {
+                                    status: e.http_status(),
+                                    message: e.to_string(),
+                                });
                             // T3：发给客户端的错误消息先脱敏（日志侧保留原始消息）
                             // 原文（未脱敏）落服务端日志供排障；客户端只收脱敏版。
                             tracing::warn!("messages stream chunk error (raw, ops): {e}");
@@ -1717,6 +1752,7 @@ pub async fn handle_messages(
                 tool_calls: tool_calls.clone(),
                 acc: acc.clone(),
                 charged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                stream_error: stream_error.clone(),
                 rate_bundle: Some(rate_bundle.clone()),
                 request_start,
                 client_ip: client_ip.clone(),
@@ -2456,10 +2492,9 @@ pub async fn handle_messages(
                     )
                     .into_response();
                 }
-                return anthropic_error(
-                    e.error_type(),
+                return anthropic_terminal_error(
+                    &e,
                     &crate::error_translate::sanitize_error_message(&e.to_string()),
-                    status_code,
                 )
                 .into_response();
             }

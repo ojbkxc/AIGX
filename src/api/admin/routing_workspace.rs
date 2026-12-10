@@ -364,6 +364,12 @@ pub async fn handle_get_routing_workspace(
         "windowEndMs": now.saturating_mul(1000),
     });
 
+    // F4：provider 行的可用性判定与同一响应里的 queue 同口径——用全局
+    // 映射后的 target（旧实现用 origin，别名请求会出现「队列里它排第一，
+    // 但提供商列表说它不可用」）。
+    let provider_scope_model: Option<String> =
+        model.as_deref().map(|m| state.model_mapper.resolve(m));
+
     Ok(Json(json!({
         "success": true,
         "data": {
@@ -378,7 +384,12 @@ pub async fn handle_get_routing_workspace(
             // 前端 RoutingWorkspace 读顶层 provenance（逐字段来源层）
             "provenance": effective.provenance,
             "appliedLayers": effective.provenance.applied_layers(),
-            "providers": provider_rows(&state, model.as_deref(), &policy.profiles, now),
+            "providers": provider_rows(
+                &state,
+                provider_scope_model.as_deref(),
+                &policy.profiles,
+                now,
+            ),
             // 候选队列：与 GET /api/routing/queue 共用同一投影（不造第二套）；
             // 无模型时不给 queue（与 A2A 一致：queue 需要 model 才有意义）
             "queue": model.as_deref().map(|model| queue_snapshot(&state, model)),

@@ -819,7 +819,7 @@ impl GeminiBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
-        Ok(parse_response(&json, model))
+        parse_response(&json, model)
     }
 
     /// chat_stream 的实际实现；语义同 [`GeminiBridge::chat_impl`]。
@@ -904,18 +904,28 @@ impl GeminiBridge {
                                     crate::sse::SseEvent::Done => {
                                         if !state.sent_finish {
                                             state.sent_finish = true;
-                                            let reason = if state.saw_tool_calls {
-                                                FinishReason::ToolCalls
+                                            if state.saw_content {
+                                                let reason = if state.saw_tool_calls {
+                                                    FinishReason::ToolCalls
+                                                } else {
+                                                    FinishReason::Stop
+                                                };
+                                                pending.push_back(Ok(ChatChunk {
+                                                    id: state.id.clone(),
+                                                    model: state.model.clone(),
+                                                    delta: ChatDelta::default(),
+                                                    finish_reason: Some(reason),
+                                                    usage: None,
+                                                }));
                                             } else {
-                                                FinishReason::Stop
-                                            };
-                                            pending.push_back(Ok(ChatChunk {
-                                                id: state.id.clone(),
-                                                model: state.model.clone(),
-                                                delta: ChatDelta::default(),
-                                                finish_reason: Some(reason),
-                                                usage: None,
-                                            }));
+                                                // 空流 + [DONE]：上游正常关闭但零产出，
+                                                // 不得合成「正常完成」（P1-2 假成功）。
+                                                pending
+                                                    .push_back(Err(BridgeError::UpstreamDecode(
+                                                    "gemini stream completed without any content"
+                                                        .into(),
+                                                )));
+                                            }
                                         }
                                         state.ended = true;
                                     }
@@ -956,21 +966,29 @@ impl GeminiBridge {
                                 _ => {}
                             }
                             // Gemini SSE 默认不发 [DONE]；若上游正常收尾却漏了 finishReason，
-                            // 在非错误路径下补发终帧，防止客户端永久等待。
+                            // 在**有内容**的非错误路径下补发终帧，防止客户端永久等待。
+                            // 空流不得合成 Stop（P1-2）：转 Err 让下游按失败收尾。
                             if !decode_errored && !state.sent_finish {
                                 state.sent_finish = true;
-                                let reason = if state.saw_tool_calls {
-                                    FinishReason::ToolCalls
+                                if state.saw_content {
+                                    let reason = if state.saw_tool_calls {
+                                        FinishReason::ToolCalls
+                                    } else {
+                                        FinishReason::Stop
+                                    };
+                                    pending.push_back(Ok(ChatChunk {
+                                        id: state.id.clone(),
+                                        model: state.model.clone(),
+                                        delta: ChatDelta::default(),
+                                        finish_reason: Some(reason),
+                                        usage: None,
+                                    }));
                                 } else {
-                                    FinishReason::Stop
-                                };
-                                pending.push_back(Ok(ChatChunk {
-                                    id: state.id.clone(),
-                                    model: state.model.clone(),
-                                    delta: ChatDelta::default(),
-                                    finish_reason: Some(reason),
-                                    usage: None,
-                                }));
+                                    pending.push_back(Err(BridgeError::UpstreamDecode(
+                                        "gemini stream ended before any content or finish_reason"
+                                            .into(),
+                                    )));
+                                }
                             }
                             state.ended = true;
                         }
@@ -1035,6 +1053,9 @@ struct StreamState {
     sent_finish: bool,
     /// 本流是否已经触发了至少一次 tool_calls（Gemini 工具调用仍回 finishReason="STOP"）
     saw_tool_calls: bool,
+    /// 本流是否产出过有效内容（文本/思考/工具调用）。EOF 的补终帧只对
+    /// 有内容的流生效：空流不得合成为「正常完成」（P1-2 假成功）。
+    saw_content: bool,
     /// 流是否已经终止（EOF 或流错误后停止轮询）
     ended: bool,
     /// 独占一个 part/帧的 thoughtSignature，留给紧随其后的 functionCall 消费
@@ -1073,9 +1094,38 @@ fn parse_usage(json: &Value) -> UsageStats {
 }
 
 /// 解析 Gemini 非流式响应为 `ChatResponse`。
-fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
-    // 错误响应由 capture_upstream_error_http 处理，此处仅解析成功响应
+///
+/// 200 成功体形状校验（P1-2）：无 `candidates` 有两种已知含义——安全拦截的
+/// 合法形态（`promptFeedback.blockReason` 存在）映射为 `content_filter` 收尾；
+/// 其余（错误体混进 200/协议漂移）一律 `UpstreamDecode`，不得吞成「空答案成功」。
+fn parse_response(json: &Value, fallback_model: &str) -> Result<ChatResponse, BridgeError> {
+    // 错误响应由 capture_upstream_error_http 处理，此处理解成功响应
     let candidate = json.get("candidates").and_then(|c| c.get(0));
+    if candidate.is_none() {
+        if json
+            .get("promptFeedback")
+            .and_then(|p| p.get("blockReason"))
+            .and_then(|r| r.as_str())
+            .is_some()
+        {
+            // Gemini 对安全拦截的合法 200 形态：无 candidates + blockReason。
+            // 如实映射为「被内容过滤截断的空完成」，而不是空答案的 Stop。
+            return Ok(ChatResponse {
+                id: format!("gemini_{}", uuid::Uuid::new_v4()),
+                model: fallback_model.to_string(),
+                message: ChatMessage::assistant(String::new()),
+                finish_reason: FinishReason::ContentFilter,
+                usage: parse_usage(json),
+            });
+        }
+        return Err(BridgeError::UpstreamDecode(format!(
+            "gemini upstream returned a 200 body without candidates (promptFeedback.blockReason={})",
+            json.get("promptFeedback")
+                .and_then(|p| p.get("blockReason"))
+                .map(|r| r.to_string())
+                .unwrap_or_else(|| "none".to_string())
+        )));
+    }
 
     // 拼接所有 parts 的 text（区分 thought: true 思考块与正文），同时收集 functionCall（工具调用）
     let mut text = String::new();
@@ -1125,13 +1175,13 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
         msg.tool_calls = Some(tool_calls);
     }
 
-    ChatResponse {
+    Ok(ChatResponse {
         id: format!("gemini_{}", uuid::Uuid::new_v4()),
         model: fallback_model.to_string(),
         message: msg,
         finish_reason,
         usage,
-    }
+    })
 }
 
 /// 解析 Gemini 错误响应：`{error: {code, message, status}}`
@@ -1184,10 +1234,33 @@ fn parse_stream_event(
             .and_then(|m| m.as_str())
             .unwrap_or("upstream reported a stream error")
             .to_string();
+        // P2-9：HTTP 已 200，状态只影响日志/指标/错误分桶；按 gRPC 状态码
+        // （`status`）优先、HTTP 风格数值 `code` 兜底推导，限流/过载不再
+        // 统一记成 502。
+        let grpc_status = err.get("status").and_then(|s| s.as_str());
+        let numeric_code = err.get("code").and_then(|c| c.as_i64());
+        let status = match grpc_status {
+            Some("RESOURCE_EXHAUSTED") => 429,
+            Some("UNAVAILABLE") => 503,
+            Some("UNAUTHENTICATED") => 401,
+            Some("PERMISSION_DENIED") => 403,
+            Some("NOT_FOUND") => 404,
+            Some("INVALID_ARGUMENT") => 400,
+            Some(_) => 502,
+            None => numeric_code
+                .filter(|c| (400..600).contains(c))
+                .map(|c| c as u16)
+                .unwrap_or(502),
+        };
         return Some(Err(BridgeError::UpstreamStatus {
-            status: 502,
-            message,
-            parsed: None,
+            status,
+            message: message.clone(),
+            parsed: Some(Box::new(UpstreamErrorView {
+                kind: grpc_status.map(String::from),
+                message: Some(message),
+                code: numeric_code.map(|c| c.to_string()),
+                param: None,
+            })),
             wire: UpstreamWire::Vertex,
             retry_after: None,
         }));
@@ -1265,6 +1338,15 @@ fn parse_stream_event(
         && tool_calls.is_empty()
     {
         return None;
+    }
+
+    // P1-2：记录「本流曾产出过有效内容」——EOF 补终帧/合成 Stop 只对
+    // 有内容的流生效，空流交给下游按失败收尾，不得伪造成功。
+    if text.as_deref().is_some_and(|t| !t.is_empty())
+        || reasoning.as_deref().is_some_and(|t| !t.is_empty())
+        || !tool_calls.is_empty()
+    {
+        state.saw_content = true;
     }
 
     // 标记已发送 finish_reason
@@ -1450,7 +1532,7 @@ mod tests {
             }
         });
 
-        let resp = parse_response(&gemini_resp, "gemini-pro");
+        let resp = parse_response(&gemini_resp, "gemini-pro").expect("合法 200 体必须解析成功");
         assert_eq!(resp.message.content.as_deref(), Some("Hi there!"));
         assert_eq!(resp.finish_reason, FinishReason::Stop);
         assert_eq!(resp.usage.prompt_tokens, 5);
@@ -1806,7 +1888,7 @@ mod tests {
             ]
         });
 
-        let resp = parse_response(&gemini_resp, "gemini-pro");
+        let resp = parse_response(&gemini_resp, "gemini-pro").expect("合法 200 体必须解析成功");
         assert_eq!(resp.message.content.as_deref(), Some("Let me check. "));
         let tool_calls = resp.message.tool_calls.expect("should have tool calls");
         assert_eq!(tool_calls[0].function_name, "get_weather");
@@ -2001,5 +2083,192 @@ mod tests {
             body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             1024
         );
+    }
+
+    /// P1-2：200 无 candidates 时——安全拦截（promptFeedback.blockReason）
+    /// 映射为 content_filter 空完成；其余未知体必须 UpstreamDecode。
+    #[test]
+    fn parse_response_handles_prompt_feedback_and_unknown_body() {
+        let blocked = json!({
+            "promptFeedback": {"blockReason": "SAFETY"},
+            "usageMetadata": {"promptTokenCount": 3}
+        });
+        let resp = parse_response(&blocked, "gemini-pro").expect("安全拦截是合法 200 形态");
+        assert_eq!(resp.finish_reason, FinishReason::ContentFilter);
+        assert_eq!(resp.message.content.as_deref(), Some(""));
+
+        match parse_response(&json!({"success": false}), "gemini-pro") {
+            Err(BridgeError::UpstreamDecode(msg)) => {
+                assert!(msg.contains("without candidates"), "{msg}")
+            }
+            other => panic!("未知 200 体必须 UpstreamDecode，实际：{:?}", other.err()),
+        }
+    }
+
+    /// P2-9：流内 error 帧按 gRPC status / 数值 code 推导状态；
+    /// 反向对照：普通文本增量仍是 Ok。
+    #[test]
+    fn parse_stream_event_error_frame_status_by_grpc_code() {
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 429);
+
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"error":{"status":"UNAVAILABLE","message":"busy"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 503);
+
+        // 无 status 字符串时按数值 code 兜底
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"error":{"code":429,"message":"slow down"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 429);
+
+        // 反向对照：文本增量仍是 Ok
+        let mut state = StreamState::default();
+        let chunk = parse_stream_event(
+            r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect("文本增量不是错误");
+        assert_eq!(chunk.delta.content.as_deref(), Some("hi"));
+    }
+
+    /// P1-2 端到端：上游 200 只回 `[DONE]`（零内容）——不得合成 Stop 当成功，
+    /// 流必须以 Err 结束；反向对照：有内容的流正常收尾。
+    #[tokio::test]
+    async fn chat_stream_empty_done_is_error_not_fake_success() {
+        use crate::bridge::{Bridge, BridgeContext, ChatFormat, ChatMessage, Role};
+        use axum::Router;
+
+        async fn empty_upstream() -> axum::response::Response {
+            use axum::response::IntoResponse;
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                "data: [DONE]\n\n",
+            )
+                .into_response()
+        }
+        async fn content_upstream() -> axum::response::Response {
+            use axum::response::IntoResponse;
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n\
+data: [DONE]\n\n",
+            )
+                .into_response()
+        }
+
+        fn req() -> ChatFormat {
+            ChatFormat {
+                model: "gemini-pro".to_string(),
+                messages: vec![ChatMessage {
+                    role: Role::User,
+                    content: Some("hi".to_string()),
+                    content_blocks: None,
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    reasoning: None,
+                }],
+                tools: None,
+                max_tokens: None,
+                temperature: None,
+                top_p: None,
+                stream: true,
+                top_k: None,
+                stop: None,
+                tool_choice: None,
+                reasoning_effort: None,
+                web_search_options: None,
+                extra: None,
+            }
+        }
+
+        // 空流
+        let app = Router::new().fallback(empty_upstream);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let bridge = GeminiBridge::with_client(
+            format!("http://{addr}/v1beta"),
+            "k",
+            crate::test_http_client(),
+        );
+        let mut stream = bridge
+            .chat_stream(&req(), &BridgeContext::new("t", "gemini-pro"))
+            .await
+            .expect("建流成功");
+        use futures::StreamExt;
+        let mut errored = false;
+        while let Some(item) = stream.next().await {
+            if let Err(e) = item {
+                assert!(
+                    matches!(e, BridgeError::UpstreamDecode(_)),
+                    "空流必须以 UpstreamDecode 结束，实际：{e:?}"
+                );
+                errored = true;
+                break;
+            }
+        }
+        assert!(errored, "零内容流不得合成 Stop 当成功");
+
+        // 反向对照：有内容的流正常收尾
+        let app = Router::new().fallback(content_upstream);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let bridge = GeminiBridge::with_client(
+            format!("http://{addr}/v1beta"),
+            "k",
+            crate::test_http_client(),
+        );
+        let mut stream = bridge
+            .chat_stream(&req(), &BridgeContext::new("t", "gemini-pro"))
+            .await
+            .expect("建流成功");
+        let mut text = String::new();
+        let mut saw_finish = false;
+        while let Some(item) = stream.next().await {
+            let chunk = item.expect("有内容的流不应报错");
+            if let Some(c) = chunk.delta.content {
+                text.push_str(&c);
+            }
+            if chunk.finish_reason.is_some() {
+                saw_finish = true;
+            }
+        }
+        assert_eq!(text, "hi");
+        assert!(saw_finish, "正常流应有 finish");
     }
 }

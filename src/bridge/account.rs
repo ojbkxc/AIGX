@@ -173,7 +173,7 @@ impl AccountBridge {
     /// - target 禁用但请求带**已启用的别名**（alias 与 target 不同且未被同
     ///   provider 禁用）→ 放行（别名绑定即管理员的显式暴露）；
     /// - 其余（target 禁用且无可用别名）→ 跳过该账号。
-    fn rules_allow_model(
+    pub(crate) fn rules_allow_model(
         rules: &crate::model::manage::ModelRules,
         provider: &str,
         upstream_model: &str,
@@ -650,6 +650,15 @@ impl AccountBridge {
     }
 
     /// 透传类接口（embed/rerank/complete/image/responses）的账号轮换。
+    ///
+    /// F1：`model` 必须是**请求体里真正要发给上游的名字**（端点已按渠道/全局
+    /// 映射改写为 target）；`ctx.model`（origin）只作为账号规则门的别名上下文。
+    /// 旧实现用 `ctx.model` 选号——target-only 账号池会因 `model_mismatch`
+    /// 整池落选（chat 路径早已按 `req.model` 选号，此处是漏接）。
+    ///
+    /// `op` 收到的第二个参数是叠加了**会话目录别名**（`upstream_alias`）后的
+    /// 实际出站名（owned，便于闭包把它移进 async 块），语义与 chat 的
+    /// `send_req` 一致。
     async fn dispatch<T, F, Fut>(
         &self,
         model: &str,
@@ -657,7 +666,7 @@ impl AccountBridge {
         op: F,
     ) -> Result<T, BridgeError>
     where
-        F: Fn(Arc<dyn Bridge>) -> Fut,
+        F: Fn(Arc<dyn Bridge>, String) -> Fut,
         Fut: std::future::Future<Output = Result<T, BridgeError>>,
     {
         let started_at = Instant::now();
@@ -685,8 +694,16 @@ impl AccountBridge {
                     continue;
                 }
             };
+            // 会话目录别名：可见名 → 该账号声明的上游真名（与 chat 同口径）
+            let send_model = lease
+                .session()
+                .upstream_alias(model)
+                .unwrap_or(model)
+                .to_string();
             let started = Instant::now();
-            let result = self.with_self_retry(started_at, bridge, &op).await;
+            let result = self
+                .with_self_retry(started_at, bridge, |b| op(b, send_model.clone()))
+                .await;
             match result {
                 Ok(value) => {
                     let elapsed = started.elapsed().as_millis() as u64;
@@ -856,8 +873,13 @@ impl Bridge for AccountBridge {
         req: &EmbeddingRequest,
         ctx: &BridgeContext,
     ) -> Result<EmbeddingResponse, BridgeError> {
-        self.dispatch(&req.model, ctx, |bridge| async move {
-            bridge.embed(req, ctx).await
+        // F1：选号键 = 请求里的上游真名（端点已按渠道/全局映射改写为 target）
+        let model = req.model.clone();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            // 会话目录别名（可见名 → 上游真名）：与 chat 的出站改写同口径
+            let mut send_req = req.clone();
+            send_req.model = send_model;
+            async move { bridge.embed(&send_req, ctx).await }
         })
         .await
     }
@@ -867,15 +889,29 @@ impl Bridge for AccountBridge {
         req: &RerankRequest,
         ctx: &BridgeContext,
     ) -> Result<RerankResponse, BridgeError> {
-        self.dispatch(&req.model, ctx, |bridge| async move {
-            bridge.rerank(req, ctx).await
+        let model = req.model.clone();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_req = req.clone();
+            send_req.model = send_model;
+            async move { bridge.rerank(&send_req, ctx).await }
         })
         .await
     }
 
     async fn complete(&self, body: &Value, ctx: &BridgeContext) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.complete(body, ctx).await
+        // F1：请求体里的 model 已被端点改写为上游真名（target）；ctx.model
+        // （origin）只作别名上下文。缺 model 字段时退回旧行为。
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.complete(&send_body, ctx).await }
         })
         .await
     }
@@ -885,8 +921,17 @@ impl Bridge for AccountBridge {
         body: &Value,
         ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.generate_image(body, ctx).await
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.generate_image(&send_body, ctx).await }
         })
         .await
     }
@@ -896,8 +941,33 @@ impl Bridge for AccountBridge {
         parts: &[ImageEditFormPart],
         ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.edit_image(parts, ctx).await
+        // /v1/images/edits 的模型名在 multipart 的文本 part 里。
+        let model = parts
+            .iter()
+            .find_map(|p| match p {
+                ImageEditFormPart::Text { name, value } if name.eq_ignore_ascii_case("model") => {
+                    Some(value.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| ctx.model.clone());
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let send_parts: Vec<ImageEditFormPart> = parts
+                .iter()
+                .map(|p| match p {
+                    ImageEditFormPart::Text { name, value }
+                        if name.eq_ignore_ascii_case("model")
+                            && value.as_str() != send_model.as_str() =>
+                    {
+                        ImageEditFormPart::Text {
+                            name: name.clone(),
+                            value: send_model.clone(),
+                        }
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            async move { bridge.edit_image(&send_parts, ctx).await }
         })
         .await
     }
@@ -908,8 +978,17 @@ impl Bridge for AccountBridge {
         stream: bool,
         ctx: &BridgeContext,
     ) -> Result<ResponsesPassthrough, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.responses_passthrough(body, stream, ctx).await
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.responses_passthrough(&send_body, stream, ctx).await }
         })
         .await
     }
@@ -1112,5 +1191,54 @@ mod tests {
                 other => panic!("应为 AllAccountsFailed，实际：{other:?}"),
             }
         });
+    }
+
+    /// F1：`dispatch`（embed/rerank/complete/image/responses）的选号键必须是
+    /// 请求体里的上游真名（target），`ctx.model`（origin）只作别名上下文；
+    /// 出站前再叠加会话目录别名（`upstream_alias`）。
+    ///
+    /// 旧实现用 `ctx.model` 选号：target-only 账号池在 /v1/images、
+    /// /v1/completions、/v1/responses 上必然整池落选。
+    #[tokio::test]
+    async fn dispatch_selects_by_upstream_model_and_applies_session_alias() {
+        let pool_dir = tempfile::TempDir::new().unwrap();
+        let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+            pool_dir.path().to_path_buf(),
+        )));
+        let mut session = crate::account_session::model::AccountSession::new("ch-acc", "rac-1");
+        session.provider = "xiaohuanxiong".to_string();
+        // 账号只声明 target（生产 sn-* 账号池形态）
+        session.models = vec!["sn-target".to_string()];
+        // 免鉴权：避免测试碰全局密钥目录（adapter 对 kind=none 不发凭证）
+        session.credential.kind = crate::account_session::model::CREDENTIAL_KIND_NONE.to_string();
+        session.credential.secret = String::new();
+        // 会话目录别名：可见名 → 上游真名（与 chat 的 send_req 同语义）
+        session
+            .model_aliases
+            .insert("sn-target".to_string(), "real-upstream".to_string());
+        pool.upsert(session).unwrap();
+
+        let bridge = AccountBridge::new("ch-acc", pool);
+        let ctx = BridgeContext::new("t", "visible-alias");
+
+        // ① 按 target 选号成功，且出站名被会话别名改写
+        let sent = bridge
+            .dispatch("sn-target", &ctx, |_b, send_model| async move {
+                Ok::<String, BridgeError>(send_model)
+            })
+            .await
+            .expect("target-only 账号必须被选中");
+        assert_eq!(sent, "real-upstream", "会话目录别名必须在出站前生效");
+
+        // ② 反向对照：用 origin（ctx.model）选号 → 账号白名单不匹配 → 整池失败
+        let err = bridge
+            .dispatch("visible-alias", &ctx, |_b, send_model| async move {
+                Ok::<String, BridgeError>(send_model)
+            })
+            .await;
+        assert!(
+            matches!(err, Err(BridgeError::AllAccountsFailed(_))),
+            "按 origin 选号必须落空（旧缺陷形态），实际：{err:?}"
+        );
     }
 }

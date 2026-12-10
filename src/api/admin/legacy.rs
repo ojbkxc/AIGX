@@ -213,7 +213,12 @@ pub async fn handle_test_account(
         created_at: 0,
     };
 
-    match state.account_pool.test(&test_account).await {
+    let allow_anonymous = state.config_manager.get().await.cf_binding_allow_anonymous;
+    match state
+        .account_pool
+        .test(&test_account, allow_anonymous)
+        .await
+    {
         Ok(result) => Ok(Json(serde_json::json!({
             "success": true,
             "data": {

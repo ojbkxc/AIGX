@@ -956,6 +956,16 @@ pub(crate) fn release_reservation(
 /// 两条路径互斥，同时杜绝"双计费"与"断连零计费"。
 ///
 /// 若客户端在计费完成前断连，守卫的 Drop 实现会负责兜底计费，确保请求最终被正确记账。
+/// 流中途错误的日志快照（P2-6）。
+///
+/// SSE 已经发出后 HTTP 状态无法再改，但请求日志仍应记录**真实**错误状态
+/// （如 429/503/502）与消息，而不是固定 `500 + 空 error_msg`。
+#[derive(Debug, Clone)]
+pub(crate) struct StreamErrorRecord {
+    pub(crate) status: u16,
+    pub(crate) message: String,
+}
+
 pub(crate) struct StreamBillingState {
     pub(crate) state: AppState,
     pub(crate) api_key: Arc<crate::api::auth::ApiKey>,
@@ -973,6 +983,8 @@ pub(crate) struct StreamBillingState {
     pub(crate) acc: Arc<parking_lot::Mutex<String>>,
     /// 计费权标志：false=未计费，true=已计费
     pub(crate) charged: Arc<std::sync::atomic::AtomicBool>,
+    /// 流中途错误快照（Err 分支/空流守卫写入，finalize 落日志用）
+    pub(crate) stream_error: Arc<parking_lot::Mutex<Option<StreamErrorRecord>>>,
     /// 事后限流记账句柄（断连兜底路径使用 clone）
     pub(crate) rate_bundle: Option<crate::ratelimit::ReservationBundle>,
     pub(crate) request_start: std::time::Instant,
@@ -1129,7 +1141,20 @@ impl StreamBillingState {
         log.output_tokens = completion_tokens;
         log.cost = cost;
         log.latency_ms = self.request_start.elapsed().as_millis() as u64;
-        log.status_code = if errored { 500 } else { 200 };
+        // P2-6：流中途错误记录真实状态（429/503/502…）与错误消息，
+        // 不再固定 500 + 空 error_msg；无错误快照（如断连兜底）维持 500。
+        if errored {
+            let stream_error = self.stream_error.lock().clone();
+            match stream_error {
+                Some(record) => {
+                    log.status_code = record.status;
+                    log.error_msg = Some(record.message.chars().take(500).collect());
+                }
+                None => log.status_code = 500,
+            }
+        } else {
+            log.status_code = 200;
+        }
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
         crate::api::client_id::attach(&mut log, &self.client);

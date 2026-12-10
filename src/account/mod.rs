@@ -231,7 +231,22 @@ impl AccountPool {
     ///
     /// 1. `GET /v1/models` — 验证 Worker 可达、代理鉴权通过（如启用）
     /// 2. `POST /v1/chat/completions` — 验证 AI Binding 推理可用
-    pub async fn test(&self, account: &CfAccount) -> Result<TestResult, String> {
+    ///
+    /// `allow_anonymous`：显式允许无凭证调用（`cf_binding_allow_anonymous`）。
+    /// 默认关闭时空 token 不发任何网络请求 —— 匿名请求在默认部署下只会得到
+    /// 误导性的 401（P2-7）。
+    pub async fn test(
+        &self,
+        account: &CfAccount,
+        allow_anonymous: bool,
+    ) -> Result<TestResult, String> {
+        if account.api_token.trim().is_empty() && !allow_anonymous {
+            return Err(
+                "account api_token is empty: anonymous cf-ai-gw calls are disabled by default \
+                 (set the Worker API Key, or explicitly enable cf_binding_allow_anonymous)"
+                    .into(),
+            );
+        }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
@@ -525,5 +540,24 @@ mod tests {
         assert!(!pool.allow_internal_upstream(), "默认必须拒绝内网");
         pool.set_allow_internal_upstream(true);
         assert!(pool.allow_internal_upstream());
+    }
+
+    /// P2-7：空 token + 默认（不允许匿名）→ 在构造 HTTP client / 发网络请求
+    /// 之前就给出可读错误。若闸门缺失，此调用会走到 `reqwest::Client` 构建
+    /// （测试环境无 rustls provider 会 panic），因此断言错误文案即证明闸门先行。
+    #[tokio::test]
+    async fn test_rejects_empty_token_before_network() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let pool = AccountPool::new(store);
+        let mut account = create_test_account();
+        account.account_id = "http://127.0.0.1:1".to_string();
+        account.api_token = String::new();
+
+        let err = pool
+            .test(&account, false)
+            .await
+            .expect_err("空 token 默认必须被拒绝");
+        assert!(err.contains("api_token is empty"), "{err}");
     }
 }

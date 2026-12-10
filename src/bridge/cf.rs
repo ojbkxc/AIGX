@@ -183,6 +183,22 @@ fn parse_openai_chunk(
         }
     };
 
+    // 流内 error 帧（P1-1）：上游 200 后中途失败时 cf-ai-gw/聚合中转会在流里
+    // 发 `{"error":{…}}`。旧实现因四个字段全 None 直接丢帧（return None），
+    // 下游按正常收尾发 [DONE] 并扣费——必须转成 Err。
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        return Some(Err(super::stream_error_from_value(
+            err,
+            super::UpstreamWire::OpenAI,
+        )));
+    }
+    if v.get("type").and_then(|t| t.as_str()) == Some("error") {
+        return Some(Err(BridgeError::upstream_status(
+            502,
+            "upstream reported a stream error",
+        )));
+    }
+
     let delta_content = v
         .get("choices")
         .and_then(|c| c.as_array())
@@ -836,6 +852,39 @@ mod tests {
             }
             other => panic!("未知 200 体必须 UpstreamDecode，实际：{other:?}"),
         }
+    }
+
+    /// P1-1：流内 error 帧不得被静默丢弃（旧实现四字段全 None → return None，
+    /// 下游按正常收尾发 [DONE] 并扣费）。
+    #[test]
+    fn cf_stream_error_frame_is_err_not_dropped() {
+        let parsed = parse_openai_chunk(
+            r#"{"error":{"message":"worker boom","type":"internal_error"}}"#,
+            "id",
+            "m",
+        )
+        .expect("error 帧必须被识别");
+        match parsed {
+            Err(BridgeError::UpstreamStatus {
+                status,
+                message,
+                parsed,
+                ..
+            }) => {
+                assert_eq!(status, 502);
+                assert!(message.contains("worker boom"), "{message}");
+                assert_eq!(
+                    parsed.expect("结构化错误").kind.as_deref(),
+                    Some("internal_error")
+                );
+            }
+            other => panic!("流内 error 帧必须转 Err，实际：{other:?}"),
+        }
+        // 反向对照：常规增量帧仍 Ok
+        let ok = parse_openai_chunk(r#"{"choices":[{"delta":{"content":"hi"}}]}"#, "id", "m")
+            .expect("常规帧存在")
+            .expect("常规帧不是错误");
+        assert_eq!(ok.delta.content.as_deref(), Some("hi"));
     }
 
     /// ★verifier 终局项：embeddings 200 未知体/无向量 → UpstreamDecode。

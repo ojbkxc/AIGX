@@ -315,13 +315,19 @@ pub async fn handle_assistant_chat(
     let disabled = disabled_tools(&state).await;
     let max_rounds = body.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, MAX_ROUNDS);
 
+    // F2：控制台旁路与数据面同口径——渠道选择键用全局映射后的 target
+    //（旧实现用 origin 选渠道，target-only 部署下控制台报「无渠道」而
+    // /v1 正常）；真正发给上游的名字走「渠道级映射 → 全局映射」。
+    let routing_model = state.model_mapper.resolve(&body.model);
     let ch = pick_channel(
         &state,
-        &body.model,
+        &routing_model,
         body.channel_id.as_deref(),
         user.is_admin(),
     )?;
     let bridge = make_channel_bridge(&state, &ch)?;
+    let upstream_model =
+        crate::api::openai::resolve_upstream_model(&body.model, Some(&ch), &state.model_mapper);
 
     let mut billing = AssistantBilling {
         state: state.clone(),
@@ -379,7 +385,7 @@ pub async fn handle_assistant_chat(
         rounds += 1;
         billing.rounds = rounds;
         let req = ChatFormat {
-            model: body.model.clone(),
+            model: upstream_model.clone(),
             messages: messages.clone(),
             tools: if tools_on && rounds <= max_rounds {
                 Some(tools_schema.clone())

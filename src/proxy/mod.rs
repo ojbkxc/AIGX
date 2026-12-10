@@ -860,6 +860,26 @@ impl CfApiClient {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("audio/wav")
                 .to_string();
+            // P2-1：200 也可能是 JSON/文本错误信封（cf-ai-gw 先例）——不得把
+            // 错误体原样当音频返回给客户端（旧实现缺 content-type 时默认
+            // audio/wav，JSON 错误体会被 base64 成「音频」）。
+            let essence = content_type.split(';').next().unwrap_or("").trim();
+            if essence.starts_with("application/json")
+                || essence.starts_with("text/")
+                || essence.ends_with("+json")
+            {
+                let text = resp.text().await.unwrap_or_default();
+                let mut truncated: String = text.chars().take(500).collect();
+                if text.chars().count() > 500 {
+                    truncated.push('…');
+                }
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: format!(
+                        "cf-ai-gw returned a non-audio body ({content_type}): {truncated}"
+                    ),
+                });
+            }
             let bytes = match resp.bytes().await {
                 Ok(b) => b,
                 Err(e) => {
@@ -868,6 +888,12 @@ impl CfApiClient {
                     )));
                 }
             };
+            if bytes.is_empty() {
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: "cf-ai-gw returned an empty audio body".into(),
+                });
+            }
             Ok(CfAudio {
                 content_type,
                 bytes: bytes.to_vec(),

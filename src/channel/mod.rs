@@ -2622,6 +2622,10 @@ impl ChannelStore {
                     retry_after: retry_after.as_ref().map(|d| d.as_secs()),
                 },
                 s if s >= 500 => circuit_breaker::FailureType::ServerError,
+                // 408 是上游侧超时语义（不是请求本身写错）：与 Timeout 同档，
+                // 计入渠道健康（P2-8）。旧口径落入下面的 4xx ClientError，
+                // 既不重试也不冷却。
+                408 => circuit_breaker::FailureType::Timeout,
                 // 其余 4xx（400/413/422…）是**用户请求本身**的问题：换渠道重发
                 // 大概率同样失败，且不代表渠道不健康 —— 归为 ClientError，
                 // 断路器不计数（否则几个坏请求就能把健康渠道熔断）。
@@ -3969,5 +3973,30 @@ mod tests {
                 "5xx 仍必须按阈值打开断路器"
             );
         });
+    }
+
+    /// P2-8：上游 408 是服务端超时语义——与本地 Timeout 同档（计入渠道健康），
+    /// 不再落入 4xx ClientError（不重试/不冷却）。反向对照：400 仍是 ClientError。
+    #[test]
+    fn classify_408_as_timeout_not_client_error() {
+        let status = |code: u16| crate::bridge::BridgeError::UpstreamStatus {
+            status: code,
+            message: "x".into(),
+            parsed: None,
+            wire: crate::bridge::UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(408)),
+            circuit_breaker::FailureType::Timeout
+        ));
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(400)),
+            circuit_breaker::FailureType::ClientError
+        ));
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(503)),
+            circuit_breaker::FailureType::ServerError
+        ));
     }
 }

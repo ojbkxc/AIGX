@@ -765,6 +765,17 @@ pub async fn fetch_upstream_models(
                     .to_string()
             };
             let url = format!("{worker_url}/v1/models");
+            // P2-7：空凭证不发匿名网络请求（与 `CfApiClient` 的空 key 闸同一
+            // 承诺）。默认部署下匿名 GET 只会得到误导性的 "Auth failed: 401"。
+            if api_key.trim().is_empty()
+                && !state.config_manager.get().await.cf_binding_allow_anonymous
+            {
+                return Err(error_response(
+                    "Cloudflare Worker credential is empty: configure the channel API Key, \
+                     or explicitly enable cf_binding_allow_anonymous",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
             let mut req = client.get(&url);
             if !api_key.is_empty() {
                 req = req.bearer_auth(api_key);

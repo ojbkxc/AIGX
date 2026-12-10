@@ -547,8 +547,9 @@ pub(crate) fn hub_fallback_decision(
     // declared 同时看 target 与 origin：别名规范下渠道可能只声明 origin
     //（原名渠道）或只声明 target（账号池/上游真名快照）。任一被启用渠道
     // 声明，就说明该模型「有真实归属」，Hub 不得掩盖它的真实错误。
-    let declared = model_declared_by_channel(state, routing_model)
-        || (routing_model != model && model_declared_by_channel(state, model));
+    // F8：账号分支按 alias-aware 判定（别名绑定启用 = 管理员显式暴露）。
+    let declared = model_declared_by_channel(state, routing_model, Some(model))
+        || (routing_model != model && model_declared_by_channel(state, model, Some(model)));
     classify_hub_decision(
         declared,
         state.model_mapper.is_active(model),
@@ -894,18 +895,28 @@ pub(crate) fn resolve_bridges_needs(
         // 对齐位）。resolve_profile 内部已经按「组 id 生效 + 组匹配本模型」筛过，
         // 这里只读策略快照的配置形态，不碰账号目录（账号数取成员自带名单长度）。
         let members = profile.default_group.as_deref().and_then(|gid| {
-            policy.profiles.find_group(gid, model).map(|g| {
-                g.members
-                    .iter()
-                    .map(|m| crate::log::RouteMemberSnapshot {
-                        id: format!("{}:{}", m.provider, m.model),
-                        model: m.model.clone(),
-                        provider: m.provider.clone(),
-                        included: m.included,
-                        account_count: m.accounts.len(),
-                    })
-                    .collect::<Vec<_>>()
-            })
+            // F5：组双匹配与 `resolve_profile` 同源——先请求名，再全局映射名
+            //（旧实现只按 origin 查组，别名请求的回放快照会漏掉 target-keyed 组）。
+            policy
+                .profiles
+                .find_group(gid, model)
+                .or_else(|| {
+                    (routing_model.as_str() != model)
+                        .then(|| policy.profiles.find_group(gid, &routing_model))
+                        .flatten()
+                })
+                .map(|g| {
+                    g.members
+                        .iter()
+                        .map(|m| crate::log::RouteMemberSnapshot {
+                            id: format!("{}:{}", m.provider, m.model),
+                            model: m.model.clone(),
+                            provider: m.provider.clone(),
+                            included: m.included,
+                            account_count: m.accounts.len(),
+                        })
+                        .collect::<Vec<_>>()
+                })
         });
         c.config = Some(crate::log::RouteConfigSnapshot {
             strategy: profile.strategy.as_str().to_string(),
@@ -1374,10 +1385,12 @@ pub(crate) fn is_retryable_bridge_error(e: &crate::bridge::BridgeError) -> bool 
         | BridgeError::AuthError(_)
         | BridgeError::InvalidUpstreamCredentials(_) => true,
         BridgeError::UpstreamStatus { status, .. } => {
-            // 内置可重试：5xx / 鉴权 / 限流；外加管理员配置的「直接换号/换渠道」名单
+            // 内置可重试：5xx / 鉴权 / 限流；408（上游请求超时）与本地 Timeout
+            // 同语义——换渠道可能成功（P2-8）；外加管理员配置的换号/换渠道名单
             *status >= 500
                 || *status == 401
                 || *status == 403
+                || *status == 408
                 || *status == 429
                 || crate::config::is_retry_status(*status)
         }
@@ -1507,7 +1520,16 @@ pub(crate) fn sanitize_attempt_messages(
 ///
 /// 账号型渠道的模型声明在账号上（`AccountSession.models`），渠道级 models 通常
 /// 为空 —— 只查渠道会让「只在账号池里声明的模型」被误判为未声明。
-pub(crate) fn model_declared_by_channel(state: &AppState, model: &str) -> bool {
+///
+/// `alias` = 用户可见名（origin）。F8：账号分支复刻
+/// `AccountBridge::rules_allow_model` 的 alias-aware 口径 —— target 在统一
+/// 模型管理里 `default_enabled=false`、但别名绑定启用时，账号池**确实**能
+/// 服务它，不得判成「未声明」而把 Hub 兜底放进来。
+pub(crate) fn model_declared_by_channel(
+    state: &AppState,
+    model: &str,
+    alias: Option<&str>,
+) -> bool {
     // 走只读快照（`Arc<Vec<Channel>>`）：每请求都会调用，返回的 Arc 仅做一次
     // 指针拷贝，避免 `list()` 那样每请求 clone 全部渠道（含凭证字段）。
     let channels = state.channel_store.snapshot();
@@ -1517,8 +1539,16 @@ pub(crate) fn model_declared_by_channel(state: &AppState, model: &str) -> bool {
         }
         if c.channel_type == crate::channel::ChannelType::Account {
             return state.account_sessions.for_channel(&c.id).iter().any(|s| {
+                // F8：与账号池规则门复用**同一个纯函数**（alias-aware：
+                // target default-disabled 但别名绑定启用 → 视为已声明）。
+                let rule_allows = crate::bridge::account::AccountBridge::rules_allow_model(
+                    &state.model_rules,
+                    &s.provider,
+                    model,
+                    alias,
+                );
                 s.status == "enabled"
-                    && !state.model_rules.is_disabled(&s.provider, model)
+                    && rule_allows
                     && (s.models.iter().any(|m| m.eq_ignore_ascii_case(model))
                         || (s.models.is_empty()
                             && c.effective_models()
@@ -2459,5 +2489,21 @@ mod tests {
             !super::vertex_credentials_valid(&ch),
             "缺 client_email 必须判无效（与 parse_service_account 同口径）"
         );
+    }
+
+    /// P2-8：上游 408 与本地 Timeout 同档（可重试）；反向对照：404 不重试。
+    #[test]
+    fn retryable_bridge_error_includes_408_not_404() {
+        let status = |code: u16| crate::bridge::BridgeError::UpstreamStatus {
+            status: code,
+            message: "x".into(),
+            parsed: None,
+            wire: crate::bridge::UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        assert!(super::is_retryable_bridge_error(&status(408)));
+        assert!(!super::is_retryable_bridge_error(&status(404)));
+        // 既有正对照：5xx 仍可重试
+        assert!(super::is_retryable_bridge_error(&status(503)));
     }
 }

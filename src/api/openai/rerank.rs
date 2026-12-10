@@ -4,7 +4,7 @@ use axum::{
     Json,
 };
 
-use super::resolve::provider_of_channel_id;
+use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::*;
 use crate::api::common::extract_client_ip;
 use crate::bridge::BridgeContext;
@@ -201,10 +201,13 @@ pub(crate) async fn handle_rerank(
     // C5：候选投影（Hub 占位）；C1/C6：失败尝试跟踪（不依赖 route_replay）
     let candidate_channels = candidate_channel_ids(&candidates);
     let mut failure_trace = AttemptTrace::new();
+    // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
+    let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref) in candidates {
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
+        last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
         let upstream = resolve_upstream_model(&model_owned, ch_ref.as_ref(), &state.model_mapper);
         if upstream != model_owned && ensure_model_priced(&state, &upstream).is_err() {
@@ -367,9 +370,13 @@ pub(crate) async fn handle_rerank(
             .as_ref()
             .and_then(|cid| state.channel_store.get(cid))
             .map(|c| c.name.clone());
-        log.provider = used_channel_id
-            .as_deref()
-            .and_then(|cid| provider_of_channel_id(&state, cid));
+        // P2-3：Hub 兜底成功（channel_id=None）行也要自报 provider，不再留空
+        log.provider = resolve_log_provider(
+            used_channel_id
+                .as_deref()
+                .and_then(|cid| provider_of_channel_id(&state, cid)),
+            last_attempt_provider.as_deref(),
+        );
         // C5：候选渠道（含 Hub 兜底占位）在成功行同样可见
         log.candidate_channels = candidate_channels.clone();
         log.model = billing_model.to_string();

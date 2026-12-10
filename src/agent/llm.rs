@@ -208,8 +208,8 @@ fn resolve_candidates(
     // 故此时剔除兜底候选，并在落空时给出可读、可操作的 NoChannelAvailable。
     // 模型仅经全局映射暴露（可能确由 Hub 服务）时 `declared=false`，兜底候选
     // 照常保留，语义与改造前一致。
-    let declared = model_declared_by_channel(state, &routing_model)
-        || (routing_model != model && model_declared_by_channel(state, model));
+    let declared = model_declared_by_channel(state, &routing_model, Some(model))
+        || (routing_model != model && model_declared_by_channel(state, model, Some(model)));
     let candidates: Vec<_> = candidates
         .into_iter()
         .filter(|(_, cid, _)| keep_global_candidate(cid.is_some(), declared))
@@ -781,8 +781,12 @@ fn record_agent_request_log(
         // 供应商（与数据面同口径）：按 channel_id 反查；渠道已删/无渠道 → None。
         provider: channel_id
             .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(state, cid)),
-        model: model.to_string(),
-        origin_model: Some(upstream_model.to_string()),
+        // F10/P2-4：与数据面 RequestLog 契约同向——`model` = 映射后上游真名，
+        // `origin_model` = 用户/配置请求名（无映射时 None）。旧实现方向相反：
+        // 管理面按上游名过滤 `l.model` 找不到 agent 行，`visible_model()` 也会
+        // 把上游名当成对外展示名。
+        model: upstream_model.to_string(),
+        origin_model: (model != upstream_model).then(|| model.to_string()),
         input_tokens,
         output_tokens,
         cost: 0,

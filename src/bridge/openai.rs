@@ -524,6 +524,16 @@ impl OpenaiCompatibleBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
+        // 200 成功体形状校验（P1-2，与 CF 桥 `cf_text_or_decode` 同口径）：
+        // `choices` 数组都不存在说明这是协议漂移/错误体混进 200（如
+        // `{"error":{…}}`）—— 旧实现 `unwrap_or("")` + `FinishReason::Stop`
+        // 会把错误体吞成「空助手消息成功」。
+        if json.get("choices").and_then(|c| c.as_array()).is_none() {
+            return Err(BridgeError::UpstreamDecode(
+                "openai-compatible upstream returned a 200 body without a 'choices' array".into(),
+            ));
+        }
+
         let id = json
             .get("id")
             .and_then(|v| v.as_str())
@@ -752,7 +762,7 @@ impl OpenaiCompatibleBridge {
                             scan = 0;
                         }
                         if let Some(chunk) = chunk {
-                            return Some((Ok(chunk), (byte_stream, buf, start, scan, id, model)));
+                            return Some((chunk, (byte_stream, buf, start, scan, id, model)));
                         }
                         continue;
                     }
@@ -811,7 +821,7 @@ impl OpenaiCompatibleBridge {
                                 scan = 0;
                                 if let Some(chunk) = chunk {
                                     return Some((
-                                        Ok(chunk),
+                                        chunk,
                                         (byte_stream, buf, start, scan, id, model),
                                     ));
                                 }
@@ -902,22 +912,32 @@ impl Bridge for OpenaiCompatibleBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
-        let data: Vec<_> = json
-            .get("data")
-            .and_then(|d| d.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|obj| super::EmbeddingObject {
-                        index: obj.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-                        embedding: obj
-                            .get("embedding")
-                            .and_then(|e| e.as_array())
-                            .map(|vals| vals.iter().filter_map(|v| v.as_f64()).collect())
-                            .unwrap_or_default(),
-                    })
-                    .collect()
+        // 200 成功体形状校验（P1-2）：无 `data` 数组 = 协议漂移/错误体混进
+        // 200，旧实现 `unwrap_or_default()` 会返回「零向量成功」并按 0 token
+        // 计费；`data` 存在但无可解析向量同样不得假成功（与 CF 桥同口径）。
+        let Some(data_field) = json.get("data").and_then(|d| d.as_array()) else {
+            return Err(BridgeError::UpstreamDecode(
+                "openai-compatible upstream returned a 200 body without a 'data' array".into(),
+            ));
+        };
+        let data: Vec<_> = data_field
+            .iter()
+            .map(|obj| super::EmbeddingObject {
+                index: obj.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                embedding: obj
+                    .get("embedding")
+                    .and_then(|e| e.as_array())
+                    .map(|vals| vals.iter().filter_map(|v| v.as_f64()).collect())
+                    .unwrap_or_default(),
             })
-            .unwrap_or_default();
+            .collect();
+        // 空输入（`input: []`）返回空 data 是合法的；非空输入却零向量 =
+        // 上游假成功（与 CF 桥同口径）。
+        if data.is_empty() && !req.input.is_empty() {
+            return Err(BridgeError::UpstreamDecode(
+                "openai-compatible embeddings response contained no vectors".into(),
+            ));
+        }
 
         let prompt_tokens = json
             .get("usage")
@@ -984,21 +1004,23 @@ impl Bridge for OpenaiCompatibleBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
-        let results: Vec<RerankResult> = json
-            .get("results")
-            .and_then(|r| r.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|obj| RerankResult {
-                        index: obj.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-                        relevance_score: obj
-                            .get("relevance_score")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0),
-                    })
-                    .collect()
+        // 200 成功体形状校验（P1-2）：无 `results` 数组 = 协议漂移/错误体
+        // 混进 200，旧实现 `unwrap_or_default()` 会返回空结果成功。
+        let Some(results_field) = json.get("results").and_then(|r| r.as_array()) else {
+            return Err(BridgeError::UpstreamDecode(
+                "openai-compatible upstream returned a 200 body without a 'results' array".into(),
+            ));
+        };
+        let results: Vec<RerankResult> = results_field
+            .iter()
+            .map(|obj| RerankResult {
+                index: obj.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                relevance_score: obj
+                    .get("relevance_score")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
             })
-            .unwrap_or_default();
+            .collect();
 
         let usage = super::EmbeddingUsage {
             prompt_tokens: json
@@ -1345,6 +1367,13 @@ struct ChunkWire {
     choices: Option<Vec<ChoiceWire>>,
     #[serde(default, deserialize_with = "de_usage_always_some")]
     usage: Option<UsageWire>,
+    /// 流内 error 帧（`{"error":{…}}`）：必须报错，不能解析成空 chunk
+    /// （见 [`super::stream_error_from_value`]）。
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+    /// 顶层 `type`（个别上游发 `{"type":"error","message":…}` 形态）。
+    #[serde(default, rename = "type", deserialize_with = "de_opt_lenient_str")]
+    kind: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1481,24 +1510,49 @@ where
     Ok(Some(wire))
 }
 
-/// 解析单个 SSE 事件为 ChatChunk
-fn parse_sse_event(event: &str, id: &str, model: &str) -> Option<ChatChunk> {
+/// 解析单个 SSE 事件为 ChatChunk（`Ok`）或流内上游错误（`Err`）。
+///
+/// 流内 `{"error":…}` 帧返回 `Err` 而不是空 chunk —— 上游 200 后中途失败
+/// （限流/过载/内容审核/聚合中转失败）时，吞掉错误帧会让下游按正常收尾
+/// 发 `[DONE]`、记 200 并扣费（P1-1）。`[DONE]` 与常规增量帧仍为 `Ok`。
+fn parse_sse_event(
+    event: &str,
+    id: &str,
+    model: &str,
+) -> Option<std::result::Result<ChatChunk, BridgeError>> {
     for line in event.lines() {
         // B17：兼容 "data:" 后无空格的 SSE 实现（规范允许仅一个冒号，
         // 部分网关/代理会剥掉空格），原先只匹配 "data: " 会导致整帧被忽略
         if let Some(data) = line.strip_prefix("data:").map(str::trim_start) {
             if data.trim() == "[DONE]" {
-                return Some(ChatChunk {
+                return Some(Ok(ChatChunk {
                     id: id.to_string(),
                     model: model.to_string(),
                     delta: super::ChatDelta::default(),
                     finish_reason: Some(FinishReason::Stop),
                     usage: None,
-                });
+                }));
             }
             let Ok(wire) = serde_json::from_str::<ChunkWire>(data) else {
                 continue;
             };
+            // 流内 error 帧：new-api/one-api 系聚合中转的典型形态。必须在
+            // `choices=None` 分支之前拦下（否则会被解析成空 delta 的「成功」
+            // chunk，见 `stream_error_from_value` 的文档）。
+            if let Some(err) = wire.error.as_ref().filter(|e| !e.is_null()) {
+                return Some(Err(super::stream_error_from_value(
+                    err,
+                    super::UpstreamWire::OpenAI,
+                )));
+            }
+            // 个别上游用 `{"type":"error","message":…}`：没有 error 对象，
+            // 但顶层 type 已明确表明这是错误帧。
+            if wire.kind.as_deref() == Some("error") {
+                return Some(Err(super::BridgeError::upstream_status(
+                    502,
+                    "upstream reported a stream error",
+                )));
+            }
             let (delta_wire, finish_wire) = match wire.choices {
                 Some(mut cs) => {
                     let c = if cs.is_empty() {
@@ -1533,7 +1587,7 @@ fn parse_sse_event(event: &str, id: &str, model: &str) -> Option<ChatChunk> {
                     })
                     .collect()
             });
-            return Some(ChatChunk {
+            return Some(Ok(ChatChunk {
                 id: id.to_string(),
                 model: model.to_string(),
                 delta: super::ChatDelta {
@@ -1543,7 +1597,7 @@ fn parse_sse_event(event: &str, id: &str, model: &str) -> Option<ChatChunk> {
                 },
                 finish_reason: finish_wire.as_deref().map(parse_finish_reason),
                 usage: wire.usage.map(|u| u.into_stats()),
-            });
+            }));
         }
     }
     None
@@ -2147,7 +2201,8 @@ data: [DONE]\n\n";
             r#"{"usage": [1,2]}"#,
         ] {
             let chunk = super::parse_sse_event(&format!("data: {data}"), "id", "m")
-                .unwrap_or_else(|| panic!("usage 各形状都必须产出 chunk：{data}"));
+                .unwrap_or_else(|| panic!("usage 各形状都必须产出 chunk：{data}"))
+                .expect("usage 帧不是流内错误帧");
             assert!(chunk.usage.is_some(), "usage 字段存在即 Some：{data}");
             assert_eq!(chunk.usage.as_ref().unwrap().total_tokens, 0, "{data}");
         }
@@ -2164,7 +2219,8 @@ data: [DONE]\n\n";
             "chatcmpl-1",
             "m1",
         )
-        .unwrap();
+        .unwrap()
+        .expect("常规增量帧不是错误帧");
         assert_eq!(chunk.id, "chatcmpl-1");
         assert_eq!(chunk.model, "m1");
         assert_eq!(chunk.delta.content.as_deref(), Some("he"));
@@ -2176,14 +2232,16 @@ data: [DONE]\n\n";
             "id",
             "m",
         )
-        .unwrap();
+        .unwrap()
+        .expect("reasoning 帧不是错误帧");
         assert_eq!(chunk.delta.reasoning.as_deref(), Some("r1"));
         let chunk = super::parse_sse_event(
             "data: {\"choices\":[{\"delta\":{\"reasoning\":\"r2\"}}]}",
             "id",
             "m",
         )
-        .unwrap();
+        .unwrap()
+        .expect("reasoning 帧不是错误帧");
         assert_eq!(chunk.delta.reasoning.as_deref(), Some("r2"));
 
         // finish_reason + include_usage 终帧
@@ -2192,7 +2250,8 @@ data: [DONE]\n\n";
             "id",
             "m",
         )
-        .unwrap();
+        .unwrap()
+        .expect("finish 帧不是错误帧");
         assert_eq!(chunk.finish_reason, Some(FinishReason::Length));
         let usage = chunk.usage.expect("usage 终帧必须产出");
         assert_eq!((usage.prompt_tokens, usage.completion_tokens), (7, 3));
@@ -2205,7 +2264,8 @@ data: [DONE]\n\n";
             "id",
             "m",
         )
-        .unwrap();
+        .unwrap()
+        .expect("tool_calls 帧不是错误帧");
         let tcs = chunk.delta.tool_calls.expect("tool_calls 必须产出");
         assert_eq!(tcs.len(), 1);
         assert_eq!(tcs[0].index, 0);
@@ -2214,18 +2274,24 @@ data: [DONE]\n\n";
         assert_eq!(tcs[0].arguments.as_deref(), Some("{\"city\":\""));
 
         // [DONE]
-        let chunk = super::parse_sse_event("data: [DONE]", "id", "m").unwrap();
+        let chunk = super::parse_sse_event("data: [DONE]", "id", "m")
+            .unwrap()
+            .expect("[DONE] 不是错误帧");
         assert_eq!(chunk.finish_reason, Some(FinishReason::Stop));
         assert_eq!(chunk.delta.content, None);
 
         // 缺字段宽容：空 choices / 缺 delta 都产出空 chunk（不 panic、不丢帧）。
         // ChatDelta 未实现 PartialEq（bridge/mod.rs 不在本轮改动范围），
         // 逐字段断言。
-        let chunk = super::parse_sse_event("data: {\"choices\":[]}", "id", "m").unwrap();
+        let chunk = super::parse_sse_event("data: {\"choices\":[]}", "id", "m")
+            .unwrap()
+            .expect("空 choices 不是错误帧");
         assert!(chunk.delta.content.is_none());
         assert!(chunk.delta.tool_calls.is_none());
         assert!(chunk.delta.reasoning.is_none());
-        let chunk = super::parse_sse_event("data: {\"choices\":[{}]}", "id", "m").unwrap();
+        let chunk = super::parse_sse_event("data: {\"choices\":[{}]}", "id", "m")
+            .unwrap()
+            .expect("缺 delta 不是错误帧");
         assert!(chunk.delta.content.is_none());
         assert!(chunk.delta.tool_calls.is_none());
         assert!(chunk.delta.reasoning.is_none());
@@ -2447,5 +2513,266 @@ data: [DONE]\n\n";
         assert!(!super::is_newline_keepalive_event("data: [DONE]"));
         assert!(!super::is_newline_keepalive_event("data: not-json"));
         assert!(!super::is_newline_keepalive_event(": keepalive"));
+    }
+
+    /// P1-1：流内 `{"error":…}` 帧必须转成 Err（旧实现解析成空 chunk，
+    /// 下游按正常收尾发 [DONE] 并扣费）。反向对照：常规增量帧仍为 Ok。
+    #[test]
+    fn parse_sse_event_turns_error_frame_into_err() {
+        let parsed = super::parse_sse_event(
+            r#"data: {"error":{"message":"upstream overloaded","type":"overloaded_error","code":"overloaded"}}"#,
+            "id",
+            "m",
+        )
+        .expect("error 帧必须被识别");
+        match parsed {
+            Err(crate::bridge::BridgeError::UpstreamStatus {
+                status,
+                message,
+                parsed,
+                ..
+            }) => {
+                assert_eq!(status, 502);
+                assert!(message.contains("upstream overloaded"), "{message}");
+                let view = parsed.expect("error 帧必须带结构化错误");
+                assert_eq!(view.code.as_deref(), Some("overloaded"));
+                assert_eq!(view.kind.as_deref(), Some("overloaded_error"));
+            }
+            other => panic!("流内 error 帧必须转 Err，实际：{other:?}"),
+        }
+
+        // 顶层 type=error（无 error 对象）同判
+        let parsed =
+            super::parse_sse_event(r#"data: {"type":"error","message":"boom"}"#, "id", "m")
+                .expect("type=error 帧必须被识别");
+        assert!(matches!(
+            parsed,
+            Err(crate::bridge::BridgeError::UpstreamStatus { status: 502, .. })
+        ));
+
+        // 反向对照：常规增量帧不能被误判成错误
+        let ok = super::parse_sse_event(
+            r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
+            "id",
+            "m",
+        )
+        .expect("常规帧存在")
+        .expect("常规帧不是错误");
+        assert_eq!(ok.delta.content.as_deref(), Some("hi"));
+        // error:null 不是错误帧
+        let ok = super::parse_sse_event(r#"data: {"error":null,"choices":[]}"#, "id", "m")
+            .expect("帧存在")
+            .expect("error:null 不是错误");
+        assert!(ok.delta.content.is_none());
+    }
+
+    fn shape_test_chat_req() -> crate::bridge::ChatFormat {
+        use crate::bridge::{ChatFormat, ChatMessage, Role};
+        ChatFormat {
+            model: "m".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: Some("hi".to_string()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        }
+    }
+
+    /// P1-2 端到端：200 + 错误体/未知体不得假成功（chat/embed/rerank 三条
+    /// 真实桥路径）；反向对照：合法 200 体仍成功。
+    #[tokio::test]
+    async fn nonstream_unknown_200_bodies_are_upstream_decode() {
+        use crate::bridge::{
+            Bridge, BridgeContext, EmbeddingRequest, RerankDocument, RerankRequest,
+        };
+        use axum::{routing::post, Json, Router};
+
+        async fn chat_bad() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"error":{"message":"boom"},"success":false}))
+        }
+        async fn embed_bad() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"success":false}))
+        }
+        async fn rerank_bad() -> Json<serde_json::Value> {
+            Json(serde_json::json!({}))
+        }
+        async fn chat_ok() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "id":"x","model":"m",
+                "choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]
+            }))
+        }
+        async fn embed_ok() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"data":[{"index":0,"embedding":[0.1,0.2]}]}))
+        }
+        async fn rerank_ok() -> Json<serde_json::Value> {
+            Json(serde_json::json!({"results":[{"index":0,"relevance_score":0.9}]}))
+        }
+
+        async fn serve(app: Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind test listener");
+            let addr = listener.local_addr().expect("listener addr");
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            format!("http://{addr}/v1")
+        }
+
+        let bad_base = serve(
+            Router::new()
+                .route("/v1/chat/completions", post(chat_bad))
+                .route("/v1/embeddings", post(embed_bad))
+                .route("/v1/rerank", post(rerank_bad)),
+        )
+        .await;
+        let bad =
+            super::OpenaiCompatibleBridge::with_client(bad_base, "k", crate::test_http_client());
+        let ctx = BridgeContext::new("t", "m");
+        let req = shape_test_chat_req();
+
+        assert!(
+            matches!(
+                bad.chat(&req, &ctx).await,
+                Err(crate::bridge::BridgeError::UpstreamDecode(_))
+            ),
+            "chat 200 错误体必须 UpstreamDecode"
+        );
+        let embed_req = EmbeddingRequest {
+            model: "m".to_string(),
+            input: vec!["hello".to_string()],
+        };
+        assert!(
+            matches!(
+                bad.embed(&embed_req, &ctx).await,
+                Err(crate::bridge::BridgeError::UpstreamDecode(_))
+            ),
+            "embed 200 未知体必须 UpstreamDecode"
+        );
+        let rerank_req = RerankRequest {
+            model: "m".to_string(),
+            query: "q".to_string(),
+            documents: vec![RerankDocument {
+                content: "d".to_string(),
+            }],
+            top_n: None,
+        };
+        assert!(
+            matches!(
+                bad.rerank(&rerank_req, &ctx).await,
+                Err(crate::bridge::BridgeError::UpstreamDecode(_))
+            ),
+            "rerank 200 未知体必须 UpstreamDecode"
+        );
+
+        // 反向对照：合法 200 体仍成功
+        let ok_base = serve(
+            Router::new()
+                .route("/v1/chat/completions", post(chat_ok))
+                .route("/v1/embeddings", post(embed_ok))
+                .route("/v1/rerank", post(rerank_ok)),
+        )
+        .await;
+        let ok =
+            super::OpenaiCompatibleBridge::with_client(ok_base, "k", crate::test_http_client());
+        assert_eq!(
+            ok.chat(&req, &ctx)
+                .await
+                .expect("合法 chat 体必须成功")
+                .message
+                .content
+                .as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            ok.embed(&embed_req, &ctx)
+                .await
+                .expect("合法向量体")
+                .data
+                .len(),
+            1
+        );
+        assert_eq!(
+            ok.rerank(&rerank_req, &ctx)
+                .await
+                .expect("合法 rerank 体")
+                .results
+                .len(),
+            1
+        );
+    }
+
+    /// P1-1 端到端：上游 200 SSE 中途发 error 帧——`chat_stream` 必须产出
+    /// Err（而非空 chunk 后被当作正常 EOF）。
+    #[tokio::test]
+    async fn chat_stream_surfaces_midstream_error_frame() {
+        use crate::bridge::{Bridge, BridgeContext};
+        use axum::{routing::post, Router};
+
+        async fn upstream() -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n\
+data: {\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n";
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+                .into_response()
+        }
+
+        let app = Router::new().route("/v1/chat/completions", post(upstream));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let bridge = super::OpenaiCompatibleBridge::with_client(
+            format!("http://{addr}/v1"),
+            "k",
+            crate::test_http_client(),
+        );
+        let mut req = shape_test_chat_req();
+        req.stream = true;
+        let mut stream = bridge
+            .chat_stream(&req, &BridgeContext::new("t", "m"))
+            .await
+            .expect("建流成功");
+        use futures::StreamExt;
+        let mut saw_err = false;
+        while let Some(item) = stream.next().await {
+            if let Err(e) = item {
+                match e {
+                    crate::bridge::BridgeError::UpstreamStatus {
+                        status, message, ..
+                    } => {
+                        assert_eq!(status, 502);
+                        assert!(message.contains("quota exhausted"), "{message}");
+                        saw_err = true;
+                    }
+                    other => panic!("应为 UpstreamStatus，实际：{other:?}"),
+                }
+                break;
+            }
+        }
+        assert!(saw_err, "流内 error 帧必须以 Err 结束，不得静默 EOF");
     }
 }

@@ -170,7 +170,33 @@ pub(crate) async fn handle_audio_transcriptions(
     {
         Ok(result) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
-            let text = result.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            // P2-1：200 成功体必须含 `text` 字符串（显式 error 信封转错误）。
+            // 旧实现 `unwrap_or("")` 会把未知 200 体当「空转写」按次扣费。
+            let Some(text) = result.get("text").and_then(|t| t.as_str()) else {
+                let message = result
+                    .get("error")
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| format!("unrecognized body: {result}"));
+                let mut log = crate::log::RequestLog::new();
+                log.user_id = api_key.user_id.clone();
+                log.key_id = Some(api_key.id.clone());
+                log.model = model.clone();
+                log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
+                log.latency_ms = latency_ms;
+                log.status_code = 502;
+                log.error_msg = Some(format!("Transcription error: {message}"));
+                log.ip = client_ip.clone();
+                log.request_id = Some(request_id.clone());
+                crate::api::client_id::attach(&mut log, &client);
+                state.log_store.record_request(log);
+                rate_bundle.commit_tokens(0).await;
+                crate::metrics::global().record_request(&model, "unknown", "error", latency_ms);
+                return Err(openai_error_response(
+                    "upstream_decode_error",
+                    &format!("Transcription upstream returned an unrecognized 200 body: {message}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            };
 
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
@@ -330,7 +356,32 @@ pub(crate) async fn handle_audio_translations(
     {
         Ok(result) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
-            let text = result.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            // P2-1：同 transcriptions —— 未知 200 体不得当空翻译成功并扣费。
+            let Some(text) = result.get("text").and_then(|t| t.as_str()) else {
+                let message = result
+                    .get("error")
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| format!("unrecognized body: {result}"));
+                let mut log = crate::log::RequestLog::new();
+                log.user_id = api_key.user_id.clone();
+                log.key_id = Some(api_key.id.clone());
+                log.model = model.clone();
+                log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
+                log.latency_ms = latency_ms;
+                log.status_code = 502;
+                log.error_msg = Some(format!("Translation error: {message}"));
+                log.ip = client_ip.clone();
+                log.request_id = Some(request_id.clone());
+                crate::api::client_id::attach(&mut log, &client);
+                state.log_store.record_request(log);
+                rate_bundle.commit_tokens(0).await;
+                crate::metrics::global().record_request(&model, "unknown", "error", latency_ms);
+                return Err(openai_error_response(
+                    "upstream_decode_error",
+                    &format!("Translation upstream returned an unrecognized 200 body: {message}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            };
 
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 

@@ -1172,6 +1172,16 @@ pub(crate) async fn handle_chat_completions(
             // metrics 记 error、日志 status_code 记 500（此前出错仍按成功处理）
             let stream_errored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stream_errored_for_map = stream_errored.clone();
+            // P1-1：本流是否产出过**有效信号**（正文/推理/工具调用/finish/
+            // usage）。EOF 时一个都没有 = 上游 200 后静默收尾（或只有错误帧被
+            // 旧解析吞掉），不得发 [DONE] 当成功收尾。
+            let stream_output_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stream_output_seen_for_map = stream_output_seen.clone();
+            // P2-6：流中途错误的日志快照（finalize 落真实状态/消息用）
+            let stream_error = std::sync::Arc::new(parking_lot::Mutex::new(
+                None::<super::billing::StreamErrorRecord>,
+            ));
+            let stream_error_for_map = stream_error.clone();
             // 下游响应里的 model 一律回显**请求的对外名**（A2A
             // `rewrite_response_model` 同口径）：上游清单的实际大小写
             // （如 `Deepseek-v4.1-Flash`）只在内部路由/日志使用，
@@ -1180,6 +1190,29 @@ pub(crate) async fn handle_chat_completions(
 
             let sse_stream = stream.flat_map(move |chunk_result| match chunk_result {
                 Ok(chunk) => {
+                    // P1-1：任何有效信号（正文/推理/工具调用/finish/usage）都
+                    // 说明上游真的产出了东西，EOF 守卫据此区分「正常完成」与
+                    // 「静默空流」。
+                    if chunk
+                        .delta
+                        .content
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty())
+                        || chunk
+                            .delta
+                            .reasoning
+                            .as_deref()
+                            .is_some_and(|s| !s.is_empty())
+                        || chunk
+                            .delta
+                            .tool_calls
+                            .as_ref()
+                            .is_some_and(|t| !t.is_empty())
+                        || chunk.finish_reason.is_some()
+                        || chunk.usage.is_some()
+                    {
+                        stream_output_seen_for_map.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     // 累积内容文本用于事后估算 completion tokens
                     // （含 thinking 推理内容与工具调用参数，与 cf-ai-gw 的
                     //   reasoningTokens/output 计量口径对齐）
@@ -1296,6 +1329,11 @@ pub(crate) async fn handle_chat_completions(
                 }
                 Err(e) => {
                     tracing::error!("Stream chunk error: {e}");
+                    // P2-6：记录真实错误状态/消息供 finalize 落日志
+                    *stream_error_for_map.lock() = Some(super::billing::StreamErrorRecord {
+                        status: e.http_status(),
+                        message: e.to_string(),
+                    });
                     // 标记流中途出错：final_event 据此不发 [DONE]、
                     // metrics 记 error、日志记 500
                     stream_errored_for_map.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1375,6 +1413,7 @@ pub(crate) async fn handle_chat_completions(
                 tool_calls: tool_calls.clone(),
                 acc: acc.clone(),
                 charged: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                stream_error: stream_error.clone(),
                 rate_bundle: Some(rate_bundle.clone()),
                 request_start,
                 client_ip: client_ip.clone(),
@@ -1401,6 +1440,7 @@ pub(crate) async fn handle_chat_completions(
             // P1 指标：TTFT 的共享句柄（BridgeContext.first_response_ms 由
             // debug_traffic 在上游响应到达时写入，与日志同源）
             let ttft_arc = ctx.first_response_ms.clone();
+            let stream_output_seen_fin = stream_output_seen.clone();
             let final_event = async move {
                 // P1 性能：完成侧估算（prompt + completion）在阻塞线程池
                 // 预估算一次，两分支共用——async 上下文内同步 BPE 编码
@@ -1420,12 +1460,25 @@ pub(crate) async fn handle_chat_completions(
                     );
                     (pt as u64, ct as u64)
                 };
+                // P1-1：EOF 守卫——本流从未产出任何有效信号时，按「上游静默
+                // 空流」处理：计费记 error、不发 [DONE] 并给客户端发标准
+                // error 事件（旧实现会发 [DONE]、记 200 并扣费）。
+                let stream_errored_now = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
+                let saw_output = stream_output_seen_fin.load(std::sync::atomic::Ordering::SeqCst);
+                if !stream_errored_now && !saw_output {
+                    *billing_fin.stream_error.lock() = Some(super::billing::StreamErrorRecord {
+                        status: 502,
+                        message: "upstream closed the stream before producing any \
+                                      content or finish_reason"
+                            .into(),
+                    });
+                }
+                let errored = stream_errored_now || !saw_output;
                 // 原子抢占计费权：断连场景守卫可能已兜底计费，双保险防重复
                 let (prompt_tokens, completion_tokens) = if !billing_fin
                     .charged
                     .swap(true, std::sync::atomic::Ordering::SeqCst)
                 {
-                    let errored = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
                     // 上游 usage 优先（含缓存量），缺失侧回退上面的本地估算
                     let upstream_usage = stream_usage.lock().take();
                     let (pt, ct) = billing_fin.finalize_with_usage(
@@ -1455,8 +1508,7 @@ pub(crate) async fn handle_chat_completions(
                     (est_prompt, est_completion)
                 };
 
-                // Prometheus 指标（流中途出错记 error，不再恒 ok）
-                let errored = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
+                // Prometheus 指标（流中途出错/空流记 error，不再恒 ok）
                 crate::metrics::global().record_request(
                     &billing_fin.model,
                     billing_fin.channel_id.as_deref().unwrap_or("unknown"),
@@ -1484,9 +1536,28 @@ pub(crate) async fn handle_chat_completions(
                 );
 
                 // 流中途出错不发 [DONE]：已发 error 事件，客户端应停止读取；
-                // 发 [DONE] 会让严格 SDK 把半截流当正常完成
-                if errored {
+                // 发 [DONE] 会让严格 SDK 把半截流当正常完成。
+                // P1-1：静默空流（从未产出有效信号）也要发 error 事件——旧实现
+                // 在这里发 [DONE]，客户端把「零输出」当成功完成。
+                if stream_errored_now {
                     Ok::<_, Infallible>(Event::default().data(""))
+                } else if !saw_output {
+                    let e = crate::bridge::BridgeError::UpstreamDecode(
+                        "upstream closed the stream before producing any content or \
+                         finish_reason"
+                            .into(),
+                    );
+                    let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
+                    let (err_type, err_code) = crate::error_translate::sse_error_type_code(&e);
+                    let err_data = serde_json::json!({
+                        "error": {
+                            "message": safe_msg,
+                            "type": err_type,
+                            "code": err_code,
+                        }
+                    })
+                    .to_string();
+                    Ok::<_, Infallible>(Event::default().event("error").data(err_data))
                 } else {
                     Ok::<_, Infallible>(Event::default().data("[DONE]"))
                 }

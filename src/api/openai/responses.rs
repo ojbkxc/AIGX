@@ -5,7 +5,7 @@ use axum::{
     Json,
 };
 
-use super::resolve::provider_of_channel_id;
+use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::responses_convert;
 use super::*;
 use crate::api::common::extract_client_ip;
@@ -341,6 +341,8 @@ pub(crate) async fn handle_responses(
     // 跟踪（不依赖 route_replay，失败路径才有明细）。
     let candidate_channels = candidate_channel_ids(&candidates);
     let mut failure_trace = AttemptTrace::new();
+    // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
+    let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref) in candidates {
         if !failover_budget.can_attempt() {
             // 预算耗尽：保留上一次真实上游错误（不覆盖为 Config，审计 E3）。
@@ -358,6 +360,7 @@ pub(crate) async fn handle_responses(
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
+        last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
         let upstream = resolve_upstream_model(&model, ch_ref.as_ref(), &state.model_mapper);
         if upstream != model && ensure_model_priced(&state, &upstream).is_err() {
@@ -597,9 +600,13 @@ pub(crate) async fn handle_responses(
                 .as_ref()
                 .and_then(|cid| state.channel_store.get(cid))
                 .map(|c| c.name.clone());
-            log.provider = used_channel_id
-                .as_deref()
-                .and_then(|cid| provider_of_channel_id(&state, cid));
+            // P2-3：Hub 兜底成功（channel_id=None）行也要自报 provider，不再留空
+            log.provider = resolve_log_provider(
+                used_channel_id
+                    .as_deref()
+                    .and_then(|cid| provider_of_channel_id(&state, cid)),
+                last_attempt_provider.as_deref(),
+            );
             // C5：候选渠道（含 Hub 兜底占位）在成功行同样可见
             log.candidate_channels = candidate_channels.clone();
             log.model = billing_model.to_string();
@@ -796,9 +803,13 @@ pub(crate) async fn handle_responses(
                 .as_ref()
                 .and_then(|cid| state.channel_store.get(cid))
                 .map(|c| c.name.clone());
-            log.provider = used_channel_id
-                .as_deref()
-                .and_then(|cid| provider_of_channel_id(&state, cid));
+            // P2-3：Hub 兜底成功（channel_id=None）行也要自报 provider，不再留空
+            log.provider = resolve_log_provider(
+                used_channel_id
+                    .as_deref()
+                    .and_then(|cid| provider_of_channel_id(&state, cid)),
+                last_attempt_provider.as_deref(),
+            );
             // C5：候选渠道（含 Hub 兜底占位）在成功行同样可见
             log.candidate_channels = candidate_channels.clone();
             log.model = billing_model.to_string();
@@ -1014,9 +1025,10 @@ pub(crate) async fn handle_responses(
                         errored_for_map.store(true, Ordering::SeqCst);
                         phase_completed_for_map.store(false, Ordering::Relaxed);
                         tracing::warn!("responses converted stream aborted: {e}");
-                        // type 与非流式同口径（上游凭证失败不冒充客户端
-                        // authentication_error，B6 的流式对称面）
-                        let (err_type, _) = crate::error_translate::sse_error_type_code(&e);
+                        // type/code 与非流式同口径（上游凭证失败不冒充客户端
+                        // authentication_error，B6 的流式对称面）；P2-2：code 一并
+                        // 下发 —— SDK 按 code 分支（upstream_auth_error 等）。
+                        let (err_type, err_code) = crate::error_translate::sse_error_type_code(&e);
                         let event = serde_json::json!({
                             "type": "error",
                             "error": {
@@ -1024,6 +1036,7 @@ pub(crate) async fn handle_responses(
                                     &e.to_string(),
                                 ),
                                 "type": err_type,
+                                "code": err_code,
                             },
                         });
                         out.push(Ok(bytes::Bytes::from(responses_convert::sse_frame(&event))));
