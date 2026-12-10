@@ -19,27 +19,37 @@ export default function GatewayPanel(): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  /** 真实配置是否已成功载入（FE-01）：未载入时表单只是默认值，
+   *  可保存会把 0.0.0.0:9527 / 空 CORS / trust=false 全量覆盖回去。 */
+  const [loaded, setLoaded] = useState(false);
   const [host, setHost] = useState('0.0.0.0');
   const [port, setPort] = useState('9527');
   const [origins, setOrigins] = useState('');
   const [trustProxy, setTrustProxy] = useState(false);
 
+  const load = async (): Promise<void> => {
+    setLoading(true);
+    setError('');
+    setLoaded(false);
+    try {
+      const res = await api.getGatewaySettings();
+      const d = res?.data;
+      if (!d) throw new Error(t('网关设置响应缺少数据'));
+      setHost(d.host || '0.0.0.0');
+      setPort(String(d.port ?? 9527));
+      setOrigins((d.corsOrigins || []).join('\n'));
+      setTrustProxy(Boolean(d.trustProxyHeaders));
+      setLoaded(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    void (async () => {
-      try {
-        const res = await api.getGatewaySettings();
-        const d = res?.data;
-        if (!d) return;
-        setHost(d.host || '0.0.0.0');
-        setPort(String(d.port ?? 9527));
-        setOrigins((d.corsOrigins || []).join('\n'));
-        setTrustProxy(Boolean(d.trustProxyHeaders));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoading(false);
-      }
-    })();
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const save = async (): Promise<void> => {
@@ -78,6 +88,26 @@ export default function GatewayPanel(): JSX.Element {
 
   if (loading) {
     return <div className="loading">{t('加载中')}</div>;
+  }
+
+  // FE-01：加载失败时绝不渲染可编辑表单（默认值保存会把真实配置覆盖成
+  // 0.0.0.0:9527 / 空 CORS / trust=false），只给错误态 + 重试。
+  if (!loaded) {
+    return (
+      <div className="card">
+        <div className="card-header">
+          <h2>{t('网关')}</h2>
+        </div>
+        <div className="card-body">
+          <div className="error-message">{error || t('加载失败')}</div>
+          <div className="settings-actions">
+            <button className="btn btn-outline" onClick={() => void load()}>
+              {t('重试')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (

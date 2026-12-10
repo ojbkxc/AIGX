@@ -213,7 +213,12 @@ pub async fn handle_test_account(
         created_at: 0,
     };
 
-    match state.account_pool.test(&test_account).await {
+    let allow_anonymous = state.config_manager.get().await.cf_binding_allow_anonymous;
+    match state
+        .account_pool
+        .test(&test_account, allow_anonymous)
+        .await
+    {
         Ok(result) => Ok(Json(serde_json::json!({
             "success": true,
             "data": {
@@ -1180,6 +1185,14 @@ pub async fn handle_update_ratios(
     Json(body): Json<RatioConfig>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
+    // P2-13：倍率直接乘进计费，写入口必须先校验（有限非负）。非法值 400
+    // 且不落盘（update_ratios 内部再兜一层，防其它调用点绕过）。
+    if let Err(msg) = body.validate() {
+        return Err(error_response(
+            &format!("Invalid ratio config: {msg}"),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
     // 审计（PP-08）：倍率变更直接影响实付价，留 before/after 快照。
     let before = serde_json::to_value(state.pricing_store.get_ratios()).ok();
     match state.pricing_store.update_ratios(body) {

@@ -61,6 +61,8 @@ export default function Gateways(): JSX.Element {
 
   /** 账号池下钻：?provider=<channel_id> 作为 AccountSessions 的初值 */
   const providerFilter = params.get('provider') ?? '';
+  /** FE-21：/account-sessions?account=<id> 深链目标（滚动 + 高亮） */
+  const accountParam = params.get('account') ?? '';
 
   /**
    * 离开账号池 Tab 时清掉下钻参数：否则供应商列表里的「管理账号」留下的
@@ -119,7 +121,12 @@ export default function Gateways(): JSX.Element {
                让 initialChannelFilter 生效（组件只把初值读进 useState，不改其内部逻辑）。
                无 provider 参数时 key 恒为 ''，普通切 Tab 不重挂、不丢筛选状态。 */
             <Suspense fallback={<SkeletonList rows={6} />}>
-              <AccountSessions key={providerFilter} embedded initialChannelFilter={providerFilter} />
+              <AccountSessions
+                key={`${providerFilter}|${accountParam}`}
+                embedded
+                initialChannelFilter={providerFilter}
+                initialAccountId={accountParam}
+              />
             </Suspense>
           ),
           health: (

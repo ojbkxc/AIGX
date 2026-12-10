@@ -797,16 +797,22 @@ pub fn resolve_profile(
     }
     let profiles = &policy.profiles;
 
-    // 档案键查找：请求名优先 → 全局映射名兜底（借用查找，不为此分配 String）
+    // 档案键查找：请求名优先 → 全局映射名兜底（同 `pricing::resolve_priced_name`
+    // 的范式）。映射名同时用于组匹配（下）：管理员按上游 target 名配的
+    // per-model 组，在请求走别名时也必须生效。
+    //
+    // F3：映射名取**链式解析后的最终名**（a→b→c 用 c），与数据面选路键
+    // （`routing_model_for`）和出站名（`resolve_upstream_model`）同深度——
+    // 否则链式别名会命中按中间名 b 配的档案/组，而实际请求发的是 c。
+    let mapped_model: Option<String> = {
+        let mapped = global_mapper.resolve_chain(requested_model);
+        (mapped != requested_model).then_some(mapped)
+    };
     let mut model_layer = profiles.models.get(requested_model);
-    if model_layer.is_none() && !profiles.models.is_empty() {
-        model_layer = global_mapper.resolve_with(requested_model, |mapped| {
-            if mapped == requested_model {
-                None
-            } else {
-                profiles.models.get(mapped)
-            }
-        });
+    if model_layer.is_none() {
+        if let Some(mapped) = mapped_model.as_deref() {
+            model_layer = profiles.models.get(mapped);
+        }
     }
 
     // 参与解析的档案层（有序小数组，最多 2 层：global + 模型级）
@@ -826,7 +832,15 @@ pub fn resolve_profile(
             }
         }
     }
-    let group = effective_group.and_then(|gid| profiles.find_group(gid, requested_model));
+    let group = effective_group.and_then(|gid| {
+        // per-model 组双匹配：先按请求名（旧口径），再按全局映射名
+        //（别名请求命中按 target 名配置的组）。
+        profiles.find_group(gid, requested_model).or_else(|| {
+            mapped_model
+                .as_deref()
+                .and_then(|mapped| profiles.find_group(gid, mapped))
+        })
+    });
 
     // 逐字段三态覆盖：只记「谁提供」，循环外物化（避免逐层 clone）
     let mut scope_ref: Option<(&Layer, &RoutingScope)> = None;

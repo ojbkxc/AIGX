@@ -923,6 +923,18 @@ pub fn shared_vision_target(state: &crate::api::openai::AppState) -> Option<visi
     })
 }
 
+/// 视觉裁决使用的模型身份（F6）：全局映射**链式**解析后的上游真名。
+///
+/// 与数据面选路键（`api::openai::resolve::routing_model_for`）同一方法
+/// （`ModelMapper::resolve_chain`），保证 provider/能力/规则匹配与实际
+/// 承载方一致；未配置映射时原样返回请求名。
+pub(crate) fn vision_routing_model(
+    mapper: &crate::model::ModelMapper,
+    requested_model: &str,
+) -> String {
+    mapper.resolve_chain(requested_model)
+}
+
 /// 请求模型在候选渠道里的 provider（best-effort；`None` = 未声明 → 名单按模型名匹配）。
 ///
 /// AIGX 在选路前只知道模型名。这里取「承载该模型的启用渠道」的 provider，
@@ -1256,6 +1268,13 @@ impl RequestImageContext {
     /// （reroute，旧称 `switch`）时，若主接管模型未定价且无渠道声明则降级为
     /// `Keep`（B09，不产生免费用量）。
     ///
+    /// **F6：视觉身份取全局映射 target（链式到链尾）**。选路（v1.0.157 起）
+    /// 按 target 判定、实际服务方是声明 target 的渠道/账号；provider 能力与
+    /// assist/reroute 规则必须按同一个身份匹配，否则管理员为真正承载方
+    /// （provider_of(target), target）配的规则永远不命中，而旧归属
+    /// （origin）会做多余的 describe/reroute。请求的 origin 名只用于回显，
+    /// 不再参与 provider/能力/规则判定。
+    ///
     /// provider 推导只在「有图请求」时做（要扫渠道找承载方）；无图请求在
     /// `vision::decide` 里第一行就按 `has_images=false` 短路，不付扫描成本。
     pub fn build(state: &crate::api::openai::AppState, model: &str, has_images: bool) -> Self {
@@ -1270,19 +1289,21 @@ impl RequestImageContext {
                 && (!cfg.vision_model.trim().is_empty() || !cfg.fallback_models.is_empty())
         };
         let mut decision = if has_images && vision_active {
+            // F6：与选路同身份——全局映射链式解析后的上游真名。
+            let routing_model = vision_routing_model(&state.model_mapper, model);
             // provider 走 best-effort 解析（只扫启用渠道 / 账号，且仅在视觉
             // 兼容真的配置过时执行）：解析到 → 名单按 provider+model 精确匹配；
             // 解析不到（模型未在任何启用渠道声明）→ `None` 退化为只比模型名，
             // 规则仍生效。能力位按模型查注册表（含管理员 `supportsImages` 覆盖）。
-            let provider = provider_for_model(state, model);
-            let capability = model_vision_capability(state, provider.as_deref(), model);
+            let provider = provider_for_model(state, &routing_model);
+            let capability = model_vision_capability(state, provider.as_deref(), &routing_model);
             let shared = shared_vision_target(state);
             vision_decision(
                 &cfg,
                 capability,
                 has_images,
                 provider.as_deref(),
-                model,
+                &routing_model,
                 shared,
             )
         } else {
@@ -2123,5 +2144,36 @@ mod tests {
             "缓存必须有上限（LRU 淘汰最久未用）"
         );
         describe_cache_clear();
+    }
+
+    /// F6：视觉裁决定位到全局映射的 target（链式到链尾），origin 不参与匹配。
+    ///
+    /// 反向对照：未配置映射的名字原样返回（不误改）；链中间节点保持同一
+    /// 解析深度（a→b→c 用 c，与选路键/出站名一致）。
+    #[test]
+    fn vision_identity_uses_global_mapping_chain() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-vision-map-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mapper = crate::model::ModelMapper::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir.clone()),
+        ));
+        mapper
+            .set_custom("vision-alias".into(), "mid-alias".into())
+            .unwrap();
+        mapper
+            .set_custom("mid-alias".into(), "upstream-vision".into())
+            .unwrap();
+
+        assert_eq!(
+            vision_routing_model(&mapper, "vision-alias"),
+            "upstream-vision",
+            "规则/能力必须按实际承载的 target 判定（F6）"
+        );
+        assert_eq!(vision_routing_model(&mapper, "plain-model"), "plain-model");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

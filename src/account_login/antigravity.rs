@@ -61,6 +61,13 @@ const REDIRECT_URI: &str = "http://127.0.0.1:1/oauth-callback";
 pub struct AntigravityFlow {
     client: reqwest::Client,
     state: String,
+    /// 换 token 时拿到的 Google `refresh_token`。
+    ///
+    /// authorize 明确要了 `access_type=offline` + `prompt=consent`，Google 会
+    /// 回传 refresh_token；它必须随账号落进 `refresh_secret`，否则 access_token
+    /// 约 1 小时后过期且无法自动续期（`account_session::refresh` 的
+    /// `refresh_antigravity` 依赖它）。此前只读 access_token，正是审计 P1-4。
+    refresh_token: std::sync::Mutex<String>,
 }
 
 #[async_trait]
@@ -103,20 +110,15 @@ impl LoginFlow for AntigravityFlow {
             .map_err(|error| format!("Google 换取 token 失败：{error}"))?;
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        let payload = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
-        let access_token = text_of(&payload, &["access_token"]);
-        if access_token.is_empty() {
-            let error = text_of(&payload, &["error_description", "error"]);
-            return Err(if error.is_empty() {
-                format!("Google 换取 token 失败（HTTP {status}）")
-            } else {
-                error
-            });
+        let parsed = parse_token_payload(&text, status)?;
+        if !parsed.refresh_token.is_empty() {
+            *self
+                .refresh_token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = parsed.refresh_token;
         }
-        let expires_in = payload
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or(3600);
+        let access_token = parsed.access_token;
+        let expires_in = parsed.expires_in;
         let email = self.fetch_email(&access_token).await;
         let name = if email.is_empty() {
             "Antigravity".to_string()
@@ -130,6 +132,15 @@ impl LoginFlow for AntigravityFlow {
             extra_headers: HashMap::new(),
             expires_at: Some(chrono::Utc::now().timestamp() + expires_in),
         }))
+    }
+
+    /// 登录成功后把 Google refresh_token 交给 `persist_account` 落进
+    /// `refresh_secret`（续期链路的唯一依赖）。
+    fn refresh_token(&self) -> String {
+        self.refresh_token
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -171,7 +182,44 @@ pub async fn start(client: &reqwest::Client) -> Result<Started, String> {
         flow: Arc::new(AntigravityFlow {
             client: client.clone(),
             state,
+            refresh_token: std::sync::Mutex::new(String::new()),
         }),
+    })
+}
+
+/// Google token 端点响应（换码）的解析结果。
+#[derive(Debug)]
+struct TokenPayload {
+    access_token: String,
+    /// 空 = 上游没回 refresh_token（首次授权未带 prompt=consent 等场景）
+    refresh_token: String,
+    expires_in: i64,
+}
+
+/// 解析 Google 换 token 的响应体（纯函数，便于单测钉住 refresh_token 不丢）。
+///
+/// 错误语义与原实现一致：缺 access_token 时优先回 `error_description`/`error`，
+/// 都没有才回 HTTP 状态兜底文案。
+fn parse_token_payload(text: &str, status: u16) -> Result<TokenPayload, String> {
+    let payload = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let access_token = text_of(&payload, &["access_token"]);
+    if access_token.is_empty() {
+        let error = text_of(&payload, &["error_description", "error"]);
+        return Err(if error.is_empty() {
+            format!("Google 换取 token 失败（HTTP {status}）")
+        } else {
+            error
+        });
+    }
+    let refresh_token = text_of(&payload, &["refresh_token"]);
+    let expires_in = payload
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .unwrap_or(3600);
+    Ok(TokenPayload {
+        access_token,
+        refresh_token,
+        expires_in,
     })
 }
 
@@ -185,4 +233,52 @@ fn text_of(object: &Value, keys: &[&str]) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P1-4：refresh_token 必须从换码响应里读出来（续期的唯一依赖）。
+    #[test]
+    fn token_payload_keeps_refresh_token() {
+        let parsed = parse_token_payload(
+            r#"{"access_token":"at","refresh_token":"rt","expires_in":3599,"token_type":"Bearer"}"#,
+            200,
+        )
+        .unwrap();
+        assert_eq!(parsed.access_token, "at");
+        assert_eq!(parsed.refresh_token, "rt");
+        assert_eq!(parsed.expires_in, 3599);
+    }
+
+    /// 上游没给 refresh_token 时保持空串，不影响登录（只是无法自动续期）。
+    #[test]
+    fn token_payload_tolerates_missing_refresh_token() {
+        let parsed = parse_token_payload(r#"{"access_token":"at"}"#, 200).unwrap();
+        assert_eq!(parsed.access_token, "at");
+        assert_eq!(parsed.refresh_token, "");
+        assert_eq!(parsed.expires_in, 3600, "缺省 1 小时");
+    }
+
+    /// 错误响应：优先 error_description，其次 error，都没有才回 HTTP 状态。
+    #[test]
+    fn token_payload_reports_provider_error() {
+        assert_eq!(
+            parse_token_payload(
+                r#"{"error":"invalid_grant","error_description":"Bad Request"}"#,
+                400
+            )
+            .unwrap_err(),
+            "Bad Request"
+        );
+        assert_eq!(
+            parse_token_payload(r#"{"error":"invalid_client"}"#, 401).unwrap_err(),
+            "invalid_client"
+        );
+        assert_eq!(
+            parse_token_payload("not json", 502).unwrap_err(),
+            "Google 换取 token 失败（HTTP 502）"
+        );
+    }
 }

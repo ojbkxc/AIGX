@@ -144,7 +144,8 @@ mod tests {
     use super::*;
     use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
 
-    /// Anthropic 上游鉴权失败：kind 推导成 `invalid_api_key`，客户端消息脱敏。
+    /// Anthropic 上游鉴权失败：kind 推导成 `upstream_auth_error`（P2-5：
+    /// 上游凭证失效不冒充客户端 `invalid_api_key`），客户端消息脱敏。
     #[test]
     fn bridge_error_response_translates_upstream_codes_and_sanitizes() {
         let e = BridgeError::UpstreamStatus {
@@ -162,7 +163,7 @@ mod tests {
         let (status, Json(body)) = bridge_error_response(e);
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["type"], "upstream_error");
-        assert_eq!(body["error"]["code"], "invalid_api_key");
+        assert_eq!(body["error"]["code"], "upstream_auth_error");
         assert!(
             body["error"]["message"].as_str().unwrap().contains("***"),
             "客户端消息必须脱敏：{body}"

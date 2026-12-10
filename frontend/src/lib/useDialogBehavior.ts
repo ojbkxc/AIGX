@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 
 export interface UseDialogBehaviorOptions {
   /** 弹窗是否打开；false 时不绑定任何监听 */
@@ -53,4 +53,53 @@ export function useDialogBehavior({ open, onClose, disabled = false }: UseDialog
       if (i >= 0) openDialogs.splice(i, 1);
     };
   }, [open, disabled]);
+}
+
+/** 可聚焦元素选择器（与 ui Modal 同口径） */
+const TRAP_FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * useFocusTrap — 自绘弹窗的最小焦点管理：打开时把焦点移入容器（容器需
+ * tabIndex={-1}），Tab / Shift+Tab 在容器内循环。
+ *
+ * 供未迁移到 ui Modal 的自绘弹窗（AccountBatchDialog / LimiterGroupEditor /
+ * ModelCapabilityDialog）使用，与 useDialogBehavior 的 Esc 弹窗栈互补，
+ * 两者可同时挂在一个组件上（FE-24）。
+ */
+export function useFocusTrap(
+  open: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+  disabled = false,
+): void {
+  useEffect(() => {
+    if (!open || disabled) return undefined;
+    const raf = requestAnimationFrame(() => {
+      const el = containerRef.current;
+      if (el && !el.contains(document.activeElement)) el.focus();
+    });
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Tab' || !containerRef.current) return;
+      const focusable = containerRef.current.querySelectorAll<HTMLElement>(TRAP_FOCUSABLE);
+      if (focusable.length === 0) {
+        e.preventDefault();
+        containerRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, containerRef, disabled]);
 }

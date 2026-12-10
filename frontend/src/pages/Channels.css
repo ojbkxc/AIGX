@@ -889,8 +889,9 @@ table tbody td input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  /* FE-29：触控热区 ≥32（原 26 低于既有移动端口径，手指难命中） */
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 1px solid var(--border-color);
   border-radius: 6px;
@@ -978,7 +979,12 @@ table tbody td input[type="checkbox"] {
 
 .mk-delete-btn {
   flex: 0 0 auto;
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* FE-29：触控热区 ≥32 */
+  min-height: 32px;
+  padding: 4px 10px;
   border: 1px solid var(--border-color);
   border-radius: 6px;
   font-size: 12px;
@@ -1069,8 +1075,9 @@ table tbody td input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  /* FE-29：触控热区 ≥32（原 26 过小） */
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 1px solid var(--border-color);
   border-radius: 6px;

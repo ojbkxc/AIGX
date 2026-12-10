@@ -378,6 +378,14 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
     messageDurations.current = removeMetaAt(messageDurations.current, idx);
   };
 
+  /** FE-22：消息稳定 key —— 新消息创建时赋 id，删除前面的消息后 ChatBubble
+   *  的内部展开态/来源面板不会因 key 复用而错位。 */
+  const newMessageId = (): string => (
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `m-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
+
   const addAttachment = (): void => {
     const url = attachUrl.trim();
     if (!url) return;
@@ -580,7 +588,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
       if (hasPendingUser) return prev;
       const userIdx = prev.length;
       messageTimestamps.current.set(userIdx, Date.now());
-      return [...prev, { role: 'user', content: text, attachments: pendingAttachments }];
+      return [...prev, { role: 'user', content: text, attachments: pendingAttachments, id: newMessageId() }];
     });
     if (override == null) setInput('');
     setAttachments([]);
@@ -626,7 +634,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
         setMessages((prev) => {
           const assistantIdx = prev.length;
           messageTimestamps.current.set(assistantIdx, requestStartTime);
-          return [...prev, { role: 'assistant', content: STREAM_PLACEHOLDER }];
+          return [...prev, { role: 'assistant', content: STREAM_PLACEHOLDER, id: newMessageId() }];
         });
         const onDelta = (delta: ChatStreamDelta): void => {
           // 卸载后不再写 state（宿主切走会话时 abort 是异步生效的，仍可能有帧在途）
@@ -657,11 +665,11 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
         // .map 抛「not a function」，两种都掉进 catch 只显示内部错误串。
         const chunk = normalizeChatChunk(await api.testChannelChat(body));
         if (chunk.content) {
-          setMessages((prev) => [...prev, { role: 'assistant', content: chunk.content }]);
+          setMessages((prev) => [...prev, { role: 'assistant', content: chunk.content, id: newMessageId() }]);
         } else if (chunk.error) {
-          setMessages((prev) => [...prev, { role: 'assistant', content: `⚠️ ${chunk.error}` }]);
+          setMessages((prev) => [...prev, { role: 'assistant', content: `⚠️ ${chunk.error}`, id: newMessageId() }]);
         } else {
-          setMessages((prev) => [...prev, { role: 'assistant', content: `⚠️ ${t('上游未返回内容')}` }]);
+          setMessages((prev) => [...prev, { role: 'assistant', content: `⚠️ ${t('上游未返回内容')}`, id: newMessageId() }]);
         }
       }
     } catch (err) {
@@ -1169,7 +1177,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
         <Suspense fallback={<div className="chat-debugger-loading">{t('加载中…')}</div>}>
         {messages.map((m, i) => (
             <ChatBubble
-              key={i}
+              key={m.id ?? i}
               message={m}
               index={i}
               isLast={i === messages.length - 1}

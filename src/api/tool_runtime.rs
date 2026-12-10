@@ -115,10 +115,15 @@ fn authenticate(
             )));
         }
     }
-    state
+    let key_obj = state
         .api_key_store
         .validate_listing(&key, ip.as_deref())
-        .map_err(|error| Box::new(auth_error(error)))
+        .map_err(|error| Box::new(auth_error(error)))?;
+    // P1-2：与数据面同口径——活跃订阅用户即使钱包为 0 也放行。
+    if !crate::api::openai::user_balance_allows_call(state, &key_obj, None) {
+        return Err(Box::new(auth_error(ApiKeyError::UserQuotaExhausted)));
+    }
+    Ok(key_obj)
 }
 
 fn search_error_response(error: &SearchError) -> Response {

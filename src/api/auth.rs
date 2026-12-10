@@ -437,6 +437,25 @@ impl ApiKeyStore {
             .collect()
     }
 
+    /// 绑定用户钱包是否已归零（P1-2：只回答「钱包」一个维度）。
+    ///
+    /// 订阅池/免费模型的豁免需要订阅库与定价，由数据面调用方
+    /// （`api::openai::user_balance_allows_call`）补齐——本方法保持
+    /// ApiKeyStore 不依赖那些 store。用户不存在 / Key 未绑定用户 → false
+    /// （保持旧行为：找不到用户即放行）。
+    pub fn bound_user_balance_exhausted(&self, api_key: &ApiKey) -> bool {
+        let Some(uid) = &api_key.user_id else {
+            return false;
+        };
+        let Some(store) = &self.user_store else {
+            return false;
+        };
+        store
+            .get_by_id(uid)
+            .map(|user| user.remaining() <= 0)
+            .unwrap_or(false)
+    }
+
     /// 校验 API Key 并执行全部鉴权检查。
     ///
     /// 参照 new-api token.go：状态、过期、模型白名单、额度上限、IP 限制。
@@ -468,17 +487,10 @@ impl ApiKeyStore {
                 return Err(ApiKeyError::IpNotAllowed(ip.to_string()));
             }
         }
-        // 绑定用户余额预检：计费在响应完成后才发生（try_charge 后置），
-        // 不预检则余额耗尽的用户仍可无限消费，上游成本由站方承担。
-        if let Some(uid) = &api_key.user_id {
-            if let Some(store) = &self.user_store {
-                if let Some(user) = store.get_by_id(uid) {
-                    if user.remaining() <= 0 {
-                        return Err(ApiKeyError::UserQuotaExhausted);
-                    }
-                }
-            }
-        }
+        // P1-2：绑定用户的余额预检**下沉到 state 上下文**（订阅池/免费模型
+        // 豁免）。本层只有 ApiKeyStore，看不到订阅库与定价，无法区分
+        // 「钱包 0 但有活跃订阅」和「真的耗尽」。数据面入口统一走
+        // `verify_api_key_full_with_lease` 的 `user_balance_allows_call`。
         Ok(api_key)
     }
 
@@ -486,8 +498,8 @@ impl ApiKeyStore {
     ///
     /// 与 [`Self::validate_request`] 的唯一差别：**跳过模型白名单** ——
     /// 列举请求没有具体 model，用空串去比白名单会把「只允许 gpt-4 的 Key」
-    /// 误判为无权限。其余检查（禁用/过期/额度/IP/用户余额）照常执行，
-    /// 避免过期或超额的 Key 仍能读到模型清单。
+    /// 误判为无权限。其余检查（禁用/过期/额度/IP）照常执行；
+    /// 用户余额预检同样由调用方在 state 上下文补齐（订阅池豁免）。
     pub fn validate_listing(
         &self,
         key: &str,
@@ -508,15 +520,8 @@ impl ApiKeyStore {
                 return Err(ApiKeyError::IpNotAllowed(ip.to_string()));
             }
         }
-        if let Some(uid) = &api_key.user_id {
-            if let Some(store) = &self.user_store {
-                if let Some(user) = store.get_by_id(uid) {
-                    if user.remaining() <= 0 {
-                        return Err(ApiKeyError::UserQuotaExhausted);
-                    }
-                }
-            }
-        }
+        // P1-2：用户余额预检由调用方（state 上下文）补齐，见 validate_request
+        // 的同一说明。
         Ok(api_key)
     }
 
@@ -1038,6 +1043,33 @@ mod session_registry_tests {
             std::env::temp_dir().join(format!("aigx-apikey-{tag}-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// P1-2：ApiKeyStore 只回答「绑定用户钱包是否归零」这一维；
+    /// 未绑定用户 / 用户不存在 → false（保持旧放行行为）。
+    #[test]
+    fn bound_user_balance_exhausted_reads_bound_user() {
+        let dir = temp_data_dir("balance-precheck");
+        let users = Arc::new(crate::user::UserStore::new(Arc::new(FileStore::new(
+            dir.clone(),
+        ))));
+        let mut s = key_store();
+        s.with_user_store(users.clone());
+        let user = users
+            .create("zero@test.com", "pw", crate::user::Role::User, 0)
+            .unwrap();
+        let key = s.generate("k1").unwrap();
+        s.update(&key.id, |k| k.user_id = Some(user.id.clone()))
+            .unwrap();
+        let bound = s.validate(&key.key).unwrap();
+        assert!(s.bound_user_balance_exhausted(&bound));
+        // 充值后不再归零
+        users.add_quota(&user.id, 10).unwrap();
+        let bound = s.validate(&key.key).unwrap();
+        assert!(!s.bound_user_balance_exhausted(&bound));
+        // 未绑定用户的 Key 恒不拦截
+        let unbound = s.generate("k2").unwrap();
+        assert!(!s.bound_user_balance_exhausted(&unbound));
     }
 
     /// P0：API Key 落盘必须是 enc1: 信封——磁盘原文不得含明文。

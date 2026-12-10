@@ -30,17 +30,24 @@ use crate::model::ModelMapper;
 ///
 /// 每个 cf-ai-gw Worker 对应一个「账号」（账号 = Worker 部署），账号的
 /// `account_id` / `api_token` 字段语义变为：`account_id` = Worker 地址，
-/// `api_token` = 调用该 Worker 时使用的 API Key（cf-ai-gw 管理面板中创建；
-/// 空则匿名调用，需 cf-ai-gw 未启用代理鉴权）。多账号负载均衡与故障切换
-/// 仍在 AIGX 层面按账号池实现。
+/// `api_token` = 调用该 Worker 时使用的 API Key（cf-ai-gw 管理面板中创建）。
+/// **空 `api_token` 自 P2-11 起不再默认匿名**：同样受全局
+/// `cf_binding_allow_anonymous` 门禁约束（默认 false → 未配置凭证的账号直接
+/// 拒绝、不发网络请求；升级后需显式开启匿名或补齐账号 token）。多账号负载
+/// 均衡与故障切换仍在 AIGX 层面按账号池实现。
 pub struct CfApiClient {
     http: Client,
     account_pool: Arc<AccountPool>,
     model_mapper: Arc<ModelMapper>,
     /// 兜底 cf-ai-gw Worker 地址（无账号时使用，取自配置 `cf_binding_url`）
     fallback_url: String,
-    /// 兜底调用凭证（空则匿名）
+    /// 兜底调用凭证（空且未显式允许匿名时，**不再**发起匿名调用）
     fallback_key: String,
+    /// 是否允许无凭证调用 Worker（`cf_binding_allow_anonymous`，默认关）。
+    ///
+    /// 空 key 的匿名调用在生产把 Hub 401 掩盖成了客户端 `invalid_api_key`；
+    /// 本地 wrangler dev 这类无需鉴权的 Worker 需要显式 opt-in。
+    fallback_allow_anonymous: bool,
 }
 
 /// 解析账号 → (worker_url, api_key) 的桥接目标，含 SSRF 出站校验。
@@ -83,6 +90,7 @@ impl CfApiClient {
             model_mapper,
             fallback_url: String::new(),
             fallback_key: String::new(),
+            fallback_allow_anonymous: false,
         }
     }
 
@@ -90,6 +98,41 @@ impl CfApiClient {
     pub fn with_fallback(&mut self, url: String, key: String) {
         self.fallback_url = url.trim().trim_end_matches('/').to_string();
         self.fallback_key = key;
+    }
+
+    /// 是否允许无凭证的 Worker 调用（本地匿名调试部署的显式 opt-in）。
+    pub fn with_fallback_anonymous(mut self, allow: bool) -> Self {
+        self.fallback_allow_anonymous = allow;
+        self
+    }
+
+    /// 兜底 URL 是否配置了可用凭证（或显式允许匿名）。
+    ///
+    /// 数据面 Hub 兜底门禁据此判断「追加 hub 候选有没有意义」：空凭证的
+    /// 兜底只会换来一个上游 401，并掩盖真实错误（生产事故根因）。
+    pub fn fallback_available(&self) -> bool {
+        !self.fallback_url.is_empty() && (self.has_fallback_key() || self.fallback_allow_anonymous)
+    }
+
+    /// 兜底调用是否配了非空凭证（供测试/诊断读取）。
+    pub fn has_fallback_key(&self) -> bool {
+        !self.fallback_key.trim().is_empty()
+    }
+
+    /// 空凭证调用闸：不允许匿名时拒绝发请求（不产生任何网络调用）。
+    ///
+    /// P2-11：对**所有** Worker 出口生效 —— 兜底调用与账号池里 `api_token`
+    /// 为空的账号一视同仁；错误文案指向全局匿名开关，避免被误读成「只影响
+    /// 兜底」。
+    fn ensure_worker_credential(&self, api_key: &str) -> std::result::Result<(), CfError> {
+        if api_key.trim().is_empty() && !self.fallback_allow_anonymous {
+            return Err(CfError::AuthError(
+                "cf-ai-gw Worker credential is empty (fallback AIGX_CF_BINDING_KEY or account api_token); \
+                 fill the credential, or explicitly allow anonymous Worker calls (cf_binding_allow_anonymous)"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// 解析账号 → (worker_url, api_key) 的桥接目标。
@@ -174,7 +217,7 @@ impl CfApiClient {
                     }
                     Err(e) => match &e {
                         // 认证失败只代表该 Worker 的 API Key 失效，跳过本账号剩余重试、继续下一账号
-                        CfError::AuthError(_) => {
+                        CfError::AuthError(_) | CfError::Forbidden(_) => {
                             tracing::warn!(
                                 "cf-ai-gw worker {} auth failed for model {}: {e}; skipping",
                                 account.name,
@@ -232,6 +275,7 @@ impl CfApiClient {
         endpoint: &str,
     ) -> std::result::Result<CfResponse, CfError> {
         let url = format!("{worker_url}{endpoint}");
+        self.ensure_worker_credential(api_key)?;
         let mut req = self.http.post(&url).json(&body);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
@@ -262,6 +306,9 @@ impl CfApiClient {
             })
         } else if is_auth_error(status.as_u16()) {
             Err(CfError::AuthError(format!("Auth failed: {status}")))
+        } else if is_forbidden(status.as_u16()) {
+            // B3：403 = 无权限（模型未授权/账号受限/策略拒绝），不是凭证失效
+            Err(CfError::Forbidden(format!("Forbidden: {status}")))
         } else if status.as_u16() == 429 {
             let retry_after = resp
                 .headers()
@@ -275,9 +322,10 @@ impl CfApiClient {
             )))
         } else {
             let body_text = resp.text().await.unwrap_or_default();
-            Err(CfError::ServerError(format!(
-                "cf-ai-gw status {status}: {body_text}"
-            )))
+            Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("cf-ai-gw status {status}: {body_text}"),
+            })
         }
     }
 
@@ -332,6 +380,7 @@ impl CfApiClient {
         api_key: &str,
     ) -> std::result::Result<Vec<CfModelInfo>, CfError> {
         let url = format!("{worker_url}/v1/models");
+        self.ensure_worker_credential(api_key)?;
         let mut req = self.http.get(&url);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
@@ -344,7 +393,10 @@ impl CfApiClient {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            return Err(CfError::ServerError(format!("list models status {status}")));
+            return Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("list models status {status}"),
+            });
         }
 
         let v: Value = match resp.json().await {
@@ -485,6 +537,7 @@ impl CfApiClient {
     ) -> std::result::Result<BoxStream<'static, std::result::Result<bytes::Bytes, CfError>>, CfError>
     {
         let url = format!("{worker_url}/v1/chat/completions");
+        self.ensure_worker_credential(api_key)?;
         let mut req = self.http.post(&url).json(&body);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
@@ -510,6 +563,9 @@ impl CfApiClient {
             Ok(Box::pin(stream))
         } else if is_auth_error(status.as_u16()) {
             Err(CfError::AuthError(format!("Auth failed: {status}")))
+        } else if is_forbidden(status.as_u16()) {
+            // B3：403 = 无权限（模型未授权/账号受限/策略拒绝），不是凭证失效
+            Err(CfError::Forbidden(format!("Forbidden: {status}")))
         } else if status.as_u16() == 429 {
             Err(CfError::RateLimited { retry_after: None })
         } else if status.as_u16() == 404 {
@@ -518,9 +574,10 @@ impl CfApiClient {
             )))
         } else {
             let body_text = resp.text().await.unwrap_or_default();
-            Err(CfError::ServerError(format!(
-                "cf-ai-gw status {status}: {body_text}"
-            )))
+            Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("cf-ai-gw status {status}: {body_text}"),
+            })
         }
     }
 
@@ -590,7 +647,7 @@ impl CfApiClient {
                         return Ok(v);
                     }
                     Err(e) => match &e {
-                        CfError::AuthError(_) => {
+                        CfError::AuthError(_) | CfError::Forbidden(_) => {
                             tracing::warn!(
                                 "cf-ai-gw audio worker {} auth failed (model {}): {e}; skipping",
                                 account.name,
@@ -635,6 +692,7 @@ impl CfApiClient {
         endpoint: &str,
     ) -> std::result::Result<Value, CfError> {
         let url = format!("{worker_url}{endpoint}");
+        self.ensure_worker_credential(api_key)?;
 
         // 构造 multipart 表单：字段 file（音频字节，泛型文件名）+ model
         let mut form = reqwest::multipart::Form::new();
@@ -643,7 +701,10 @@ impl CfApiClient {
             reqwest::multipart::Part::bytes(data)
                 .file_name("audio.bin")
                 .mime_str("application/octet-stream")
-                .map_err(|e| CfError::ServerError(format!("mime error: {e}")))?,
+                .map_err(|e| CfError::ServerError {
+                    status: 500,
+                    message: format!("mime error: {e}"),
+                })?,
         );
         form = form.text("model", cf_model.to_string());
 
@@ -670,6 +731,9 @@ impl CfApiClient {
             Ok(v)
         } else if is_auth_error(status.as_u16()) {
             Err(CfError::AuthError(format!("Auth failed: {status}")))
+        } else if is_forbidden(status.as_u16()) {
+            // B3：403 = 无权限（模型未授权/账号受限/策略拒绝），不是凭证失效
+            Err(CfError::Forbidden(format!("Forbidden: {status}")))
         } else if status.as_u16() == 429 {
             Err(CfError::RateLimited { retry_after: None })
         } else if status.as_u16() == 404 {
@@ -678,9 +742,10 @@ impl CfApiClient {
             )))
         } else {
             let body_text = resp.text().await.unwrap_or_default();
-            Err(CfError::ServerError(format!(
-                "cf-ai-gw status {status}: {body_text}"
-            )))
+            Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("cf-ai-gw status {status}: {body_text}"),
+            })
         }
     }
 
@@ -739,7 +804,7 @@ impl CfApiClient {
                         return Ok(audio);
                     }
                     Err(e) => match &e {
-                        CfError::AuthError(_) => {
+                        CfError::AuthError(_) | CfError::Forbidden(_) => {
                             tracing::warn!(
                                 "cf-ai-gw audio/speech worker {} auth failed (model {}): {e}; skipping",
                                 account.name,
@@ -784,6 +849,7 @@ impl CfApiClient {
         body: Value,
     ) -> std::result::Result<CfAudio, CfError> {
         let url = format!("{worker_url}/v1/audio/speech");
+        self.ensure_worker_credential(api_key)?;
         let mut req = self.http.post(&url).json(&body);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
@@ -796,12 +862,34 @@ impl CfApiClient {
 
         let status = resp.status();
         if status.is_success() {
-            let content_type = resp
+            let declared_type = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .unwrap_or("audio/wav")
-                .to_string();
+                .map(str::to_string);
+            let content_type = declared_type
+                .clone()
+                .unwrap_or_else(|| "audio/wav".to_string());
+            // P2-1：200 也可能是 JSON/文本错误信封（cf-ai-gw 先例）——不得把
+            // 错误体原样当音频返回给客户端（旧实现缺 content-type 时默认
+            // audio/wav，JSON 错误体会被 base64 成「音频」）。
+            let essence = content_type.split(';').next().unwrap_or("").trim();
+            if essence.starts_with("application/json")
+                || essence.starts_with("text/")
+                || essence.ends_with("+json")
+            {
+                let text = resp.text().await.unwrap_or_default();
+                let mut truncated: String = text.chars().take(500).collect();
+                if text.chars().count() > 500 {
+                    truncated.push('…');
+                }
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: format!(
+                        "cf-ai-gw returned a non-audio body ({content_type}): {truncated}"
+                    ),
+                });
+            }
             let bytes = match resp.bytes().await {
                 Ok(b) => b,
                 Err(e) => {
@@ -810,21 +898,54 @@ impl CfApiClient {
                     )));
                 }
             };
+            if bytes.is_empty() {
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: "cf-ai-gw returned an empty audio body".into(),
+                });
+            }
+            // P2-1 边角：**缺 content-type** 时上面的字符串判据看不到 JSON——
+            // 按字节嗅探错误信封（以 { / [ 开头且能被 JSON 解析）。只在没有
+            // 声明为音频时嗅探，合法音频字节不误伤。
+            let declares_audio = declared_type
+                .as_deref()
+                .map(|ct| {
+                    let ct = ct.trim().to_ascii_lowercase();
+                    ct.starts_with("audio/") || ct.starts_with("application/octet-stream")
+                })
+                .unwrap_or(false);
+            if !declares_audio && looks_like_json_error_body(&bytes) {
+                let text = String::from_utf8_lossy(&bytes);
+                let mut truncated: String = text.chars().take(500).collect();
+                if text.chars().count() > 500 {
+                    truncated.push('…');
+                }
+                return Err(CfError::ServerError {
+                    status: status.as_u16(),
+                    message: format!(
+                        "cf-ai-gw returned a JSON body without an audio content-type: {truncated}"
+                    ),
+                });
+            }
             Ok(CfAudio {
                 content_type,
                 bytes: bytes.to_vec(),
             })
         } else if is_auth_error(status.as_u16()) {
             Err(CfError::AuthError(format!("Auth failed: {status}")))
+        } else if is_forbidden(status.as_u16()) {
+            // B3：403 = 无权限（模型未授权/账号受限/策略拒绝），不是凭证失效
+            Err(CfError::Forbidden(format!("Forbidden: {status}")))
         } else if status.as_u16() == 429 {
             Err(CfError::RateLimited { retry_after: None })
         } else if status.as_u16() == 404 {
             Err(CfError::ModelNotFound("Model not found".to_string()))
         } else {
             let body_text = resp.text().await.unwrap_or_default();
-            Err(CfError::ServerError(format!(
-                "cf-ai-gw status {status}: {body_text}"
-            )))
+            Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("cf-ai-gw status {status}: {body_text}"),
+            })
         }
     }
 
@@ -876,7 +997,7 @@ impl CfApiClient {
                 }
                 Err(e) => match &e {
                     // 认证失败只代表该 Worker 的 API Key 失效，继续尝试下一账号
-                    CfError::AuthError(_) | CfError::RateLimited { .. } => {
+                    CfError::AuthError(_) | CfError::Forbidden(_) | CfError::RateLimited { .. } => {
                         tracing::warn!(
                             "cf-ai-gw responses worker {} failed (model {}, stream={stream}): {e}",
                             account.name,
@@ -916,6 +1037,7 @@ impl CfApiClient {
         stream: bool,
     ) -> std::result::Result<CfResponsesOutcome, CfError> {
         let url = format!("{worker_url}/v1/responses");
+        self.ensure_worker_credential(api_key)?;
         let mut req = self.http.post(&url).json(&body);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
@@ -949,6 +1071,9 @@ impl CfApiClient {
             }
         } else if is_auth_error(status.as_u16()) {
             Err(CfError::AuthError(format!("Auth failed: {status}")))
+        } else if is_forbidden(status.as_u16()) {
+            // B3：403 = 无权限（模型未授权/账号受限/策略拒绝），不是凭证失效
+            Err(CfError::Forbidden(format!("Forbidden: {status}")))
         } else if status.as_u16() == 429 {
             let retry_after = resp
                 .headers()
@@ -962,9 +1087,10 @@ impl CfApiClient {
             )))
         } else {
             let body_text = resp.text().await.unwrap_or_default();
-            Err(CfError::ServerError(format!(
-                "cf-ai-gw status {status}: {body_text}"
-            )))
+            Err(CfError::ServerError {
+                status: status.as_u16(),
+                message: format!("cf-ai-gw status {status}: {body_text}"),
+            })
         }
     }
 }
@@ -973,6 +1099,22 @@ impl CfApiClient {
 pub struct CfAudio {
     pub content_type: String,
     pub bytes: Vec<u8>,
+}
+
+/// 响应体是否看起来像 JSON 错误信封（P2-1 缺 content-type 的边角判据）。
+///
+/// 只用于 speech 200 成功响应：`{...}` / `[...]` 开头且可被 JSON 解析
+/// → 视为错误体（合法音频不会是这个形状）。仅在响应**没有**声明音频
+/// content-type 时调用，因此不会误伤带正确 MIME 的音频。
+fn looks_like_json_error_body(bytes: &[u8]) -> bool {
+    let Some(start) = bytes.iter().position(|b| !b.is_ascii_whitespace()) else {
+        return false;
+    };
+    let body = &bytes[start..];
+    if !matches!(body.first(), Some(b'{') | Some(b'[')) {
+        return false;
+    }
+    serde_json::from_slice::<Value>(body).is_ok()
 }
 
 /// CF API 响应
@@ -1021,8 +1163,20 @@ pub struct CfModelTask {
 #[derive(Debug)]
 pub enum CfError {
     AuthError(String),
-    RateLimited { retry_after: Option<u64> },
-    ServerError(String),
+    /// Worker 返回 403（B3）：凭证本身可能是有效的，但该账号/模型无权限
+    /// （模型未授权、账号被限、组织策略拒绝）。与 401 语义分开：
+    /// 账号池跳号行为相同（换账号可能就通），但错误渲染必须区分
+    /// `upstream_forbidden` 与 `upstream_auth_error`。
+    Forbidden(String),
+    RateLimited {
+        retry_after: Option<u64>,
+    },
+    /// Worker 返回的非 2xx（401/403/404/429 之外）。`status` 保留上游真实
+    /// 状态码，供 `bridge::cf::map_cf_error` 原样透传（旧实现一律折成 502）。
+    ServerError {
+        status: u16,
+        message: String,
+    },
     ModelNotFound(String),
     QuotaExceeded,
     AllAccountsFailed(String),
@@ -1033,6 +1187,7 @@ impl std::fmt::Display for CfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CfError::AuthError(msg) => write!(f, "Authentication error: {msg}"),
+            CfError::Forbidden(msg) => write!(f, "Forbidden: {msg}"),
             CfError::RateLimited { retry_after } => {
                 if let Some(secs) = retry_after {
                     write!(f, "Rate limited, retry after {secs}s")
@@ -1040,7 +1195,7 @@ impl std::fmt::Display for CfError {
                     write!(f, "Rate limited")
                 }
             }
-            CfError::ServerError(msg) => write!(f, "Server error: {msg}"),
+            CfError::ServerError { message, .. } => write!(f, "Server error: {message}"),
             CfError::ModelNotFound(name) => write!(f, "Model not found: {name}"),
             CfError::QuotaExceeded => write!(f, "Quota exceeded"),
             CfError::AllAccountsFailed(msg) => write!(f, "All accounts failed: {msg}"),
@@ -1051,9 +1206,15 @@ impl std::fmt::Display for CfError {
 
 impl std::error::Error for CfError {}
 
-/// 判断是否为认证错误
+/// 判断是否为认证错误（B3：只认 401——403 是「无权限」，走
+/// [`CfError::Forbidden`]，不再与凭证失效混为一谈）。
 fn is_auth_error(status: u16) -> bool {
-    matches!(status, 401 | 403)
+    status == 401
+}
+
+/// 判断是否为无权限（B3：账号池跳号语义同 401，错误语义独立）。
+fn is_forbidden(status: u16) -> bool {
+    status == 403
 }
 
 /// 从 CF 响应中提取文本输出（兼容多种格式）
@@ -1189,5 +1350,86 @@ mod tests {
         // 已带 scheme 的去尾斜杠原样保留
         let (url, _) = resolve_target_checked(&cf_account("https://8.8.8.8:8080/"), false).unwrap();
         assert_eq!(url, "https://8.8.8.8:8080");
+    }
+
+    /// ★空 key 的兜底 Worker 默认不可调用（Hub 401 掩盖真实错误的根因）。
+    /// 只有显式 `cf_binding_allow_anonymous` opt-in 才放行匿名调用。
+    #[test]
+    fn empty_fallback_key_is_not_callable_without_opt_in() {
+        // `CfApiClient::new` 会建 reqwest/rustls 客户端：进程级 crypto provider
+        // 必须先装（与 egress/mock_upstream 等测试同口径）。
+        crate::install_rustls_provider_for_tests();
+        let pool_dir = tempfile::TempDir::new().unwrap();
+        let mapper_dir = tempfile::TempDir::new().unwrap();
+        let pool = Arc::new(AccountPool::new(Arc::new(crate::storage::FileStore::new(
+            pool_dir.path().to_path_buf(),
+        ))));
+        let mapper = Arc::new(crate::model::ModelMapper::new(Arc::new(
+            crate::storage::FileStore::new(mapper_dir.path().to_path_buf()),
+        )));
+        // 未配置 URL → 不可用
+        let mut client = CfApiClient::new(pool.clone(), mapper.clone());
+        assert!(!client.fallback_available());
+        // 配了 URL 但 key 为空（默认匿名关闭）→ 仍不可用 + 拒绝发请求
+        client.with_fallback("http://127.0.0.1:8787".into(), String::new());
+        assert!(
+            !client.fallback_available(),
+            "空 key 不得被视为可用兜底（生产事故根因）"
+        );
+        assert!(
+            client.ensure_worker_credential("").is_err(),
+            "空凭证必须拒绝发起 Worker 请求（不产生网络调用）"
+        );
+        assert!(client.ensure_worker_credential("sk-x").is_ok());
+
+        // 显式匿名 opt-in → 放行
+        let mut anonymous = CfApiClient::new(pool, mapper);
+        anonymous.with_fallback("http://127.0.0.1:8787".into(), String::new());
+        let mut anonymous = anonymous.with_fallback_anonymous(true);
+        assert!(anonymous.fallback_available());
+        assert!(anonymous.ensure_worker_credential("").is_ok());
+        // 无 key 但有账号的部署：兜底可用性由账号池决定（resolve 侧整合判定）
+        assert!(!anonymous.has_fallback_key());
+        anonymous.with_fallback("http://127.0.0.1:8787".into(), "sk-real".into());
+        assert!(anonymous.has_fallback_key());
+    }
+
+    /// ★B3：401（凭证失效）与 403（无权限）在分类层就已分开——
+    /// 后续生成的 CfError 变体、错误渲染与账号跳号语义互不混淆。
+    #[test]
+    fn status_classification_separates_401_from_403() {
+        assert!(is_auth_error(401));
+        assert!(!is_auth_error(403), "403 不再是认证错误");
+        assert!(is_forbidden(403));
+        assert!(!is_forbidden(401));
+        // 其余状态码两边都不命中（走 429/404/ServerError 分支）
+        for code in [400u16, 402, 404, 429, 500, 503] {
+            assert!(!is_auth_error(code) && !is_forbidden(code), "{code}");
+        }
+        // Display 区分两种语义（日志/错误文案不互相冒充）
+        assert_eq!(
+            CfError::Forbidden("worker denied".into()).to_string(),
+            "Forbidden: worker denied"
+        );
+        assert!(CfError::AuthError("401".into())
+            .to_string()
+            .starts_with("Authentication error"));
+    }
+
+    /// P2-1 边角：speech 200 响应**缺 content-type** 时，JSON 错误体不得被
+    /// 当音频返回；真正以 audio/* 声明或二进制音频不受影响。
+    #[test]
+    fn speech_json_error_body_detected_without_content_type() {
+        // 缺 content-type（或声明非音频）时的 JSON 错误信封 → 判错误
+        assert!(looks_like_json_error_body(
+            br#"  {"error":{"message":"model not found"}}"#
+        ));
+        assert!(looks_like_json_error_body(br#"[{"error":"x"}]"#));
+        // 反向对照：合法音频字节（RIFF/WAV 头）与空体不误判
+        assert!(!looks_like_json_error_body(b"RIFF\x24\x00\x00\x00WAVEfmt "));
+        assert!(!looks_like_json_error_body(b""));
+        assert!(!looks_like_json_error_body(b"{not-json"));
+        // 带正确音频 MIME 的响应即使以 { 开头也不会走该判据（调用方只在
+        // 未声明音频时调用）——这里钉住 helper 本身只做形状判断。
     }
 }

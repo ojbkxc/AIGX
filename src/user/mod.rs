@@ -722,6 +722,46 @@ impl UserStore {
         true
     }
 
+    /// 扣费或记欠账（P0-1：单发计费路径的原子入口）。
+    ///
+    /// 与 [`try_charge`](Self::try_charge) 的区别：余额不足时**不吞单**——
+    /// 全额计入 `used_quota`，超出 `quota` 的增量累计进 `overdraft_quota`
+    /// （与 [`settle_quota`](Self::settle_quota) 的欠账口径逐字一致）。
+    /// 单发 `charge_usage` 端点（completions/embeddings/images/responses/
+    /// audio）此前在余额不足时整单不扣费、日志 cost=0，可无限白嫖；改走
+    /// 本入口后至少如实记账，且 `remaining()` 归零后入口预检会拦住后续请求。
+    ///
+    /// 返回 false 仅表示用户不存在（不存在就无处记账）。
+    pub fn charge_or_overdraft(&self, id: &str, amount: i64) -> bool {
+        if amount <= 0 {
+            return true;
+        }
+        let mut by_id = self.by_id.write();
+        let user = match by_id.get_mut(id) {
+            Some(u) => u,
+            None => return false,
+        };
+        // 超额增量 = 本次扣费前后超出 quota 的部分之差（旧欠账不重复累计）
+        let before_over = (user.used_quota - user.quota).max(0);
+        user.used_quota += amount;
+        let over = (user.used_quota - user.quota).max(0) - before_over;
+        if over > 0 {
+            user.overdraft_quota += over;
+            tracing::warn!(
+                user = %user.id,
+                overdraft_delta = over,
+                used_quota = user.used_quota,
+                quota = user.quota,
+                "direct charge exceeded user quota; recorded as overdraft"
+            );
+        }
+        user.bump_version();
+        let snapshot = user.clone();
+        drop(by_id);
+        self.persist_async(&snapshot);
+        true
+    }
+
     /// 预留配额（P0-2：逐笔预留，返回 token）。
     ///
     /// 在请求发起前调用，把 `amount` 冻结为一笔带 token 的预留记录。
@@ -1247,6 +1287,37 @@ mod tests {
         assert_eq!(after.used_quota, 1500);
         assert_eq!(after.overdraft_quota, 500);
         assert_eq!(after.remaining(), 0); // 不为负
+    }
+
+    /// P0-1：单发计费「扣费或记欠账」——余额 1、费用 1000 时必须如实记账
+    /// （used 全额、overdraft 记 999、remaining 归零拦住后续请求），
+    /// 反向对照：余额充足时与 try_charge 同结果且不产生欠账。
+    #[test]
+    fn charge_or_overdraft_records_debt_when_balance_short() {
+        let s = store();
+        let u = s.create("debt@test.com", "pw", Role::User, 100).unwrap();
+        // 先消费 99，剩 1（入口预检仍放行的最小正值）
+        let tok = s.reserve_quota(&u.id, 99).unwrap();
+        s.settle_quota(&u.id, tok, 99);
+        assert_eq!(s.get_by_id(&u.id).unwrap().remaining(), 1);
+
+        // 单发费用 1000：成功记账（不是静默不扣）
+        assert!(s.charge_or_overdraft(&u.id, 1000));
+        let after = s.get_by_id(&u.id).unwrap();
+        assert_eq!(after.used_quota, 1099);
+        assert_eq!(after.overdraft_quota, 999);
+        assert_eq!(after.remaining(), 0, "欠账后余额归零，后续请求被预检拦住");
+
+        // 反向对照：余额充足时全额扣、不记欠账
+        let u2 = s.create("ok@test.com", "pw", Role::User, 500).unwrap();
+        assert!(s.charge_or_overdraft(&u2.id, 200));
+        let after2 = s.get_by_id(&u2.id).unwrap();
+        assert_eq!(after2.used_quota, 200);
+        assert_eq!(after2.overdraft_quota, 0);
+        assert_eq!(after2.remaining(), 300);
+
+        // 未知用户：无处记账 → false（不 panic）
+        assert!(!s.charge_or_overdraft("missing-user", 10));
     }
 
     /// G2：未超时的预留不受影响。

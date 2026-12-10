@@ -17,6 +17,7 @@ import { Loader2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from './Toast';
 import { Button, Input } from './ui';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 import type { ManagedModel } from '../types';
 import './ModelCapabilityDialog.css';
 
@@ -78,6 +79,8 @@ export default function ModelCapabilityDialog({
   /** 未设置（继承）的 token 键不提交；填了值才提交 */
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // FE-24：手写遮罩补 Esc（入弹窗栈，保存中不关闭）
+  useDialogBehavior({ open: true, onClose: () => { if (!saving) onClose(); } });
 
   const save = async (): Promise<void> => {
     setError('');
@@ -146,7 +149,7 @@ export default function ModelCapabilityDialog({
               <code>{model.provider}</code> · <code>{model.id}</code>
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={onClose}>{t('关闭')}</Button>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>{t('关闭')}</Button>
         </div>
 
         <div className="mcd-body">
@@ -187,7 +190,7 @@ export default function ModelCapabilityDialog({
         </div>
 
         <div className="mcd-foot">
-          <Button variant="outline" size="sm" onClick={onClose}>{t('取消')}</Button>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>{t('取消')}</Button>
           <Button variant="primary" size="sm" disabled={saving} onClick={() => void save()}>
             {saving ? <Loader2 size={12} className="mcd-spin" /> : null}
             {t('保存')}

@@ -759,6 +759,105 @@ pub struct ChannelTestResult {
 
 // ── ChannelStore ────────────────────────────────────────────────────
 
+// ── 渠道×模型确定性失败隔离（P0-1/P0-2）────────────────────────────
+//
+// 404/模型下架与「余额不足类 400」是**上游的确定性事实**：同一渠道同一模型
+// 每次重试都会得到同一结果。它们不应占用断路器（v1.0.157 决策：单模型下架
+// 不熔断整条渠道），但必须在选路阶段被跳过，否则每个用户都会原样撞一次墙。
+// 负缓存与断路器**正交**：独立存储、独立 TTL、不影响渠道其它模型。
+
+/// 渠道×模型负缓存基础 TTL（404/模型下架）：15min，连击按 2× 翻倍。
+pub const MODEL_ISOLATION_BASE_SECS: u64 = 900;
+/// 负缓存 TTL 上限（6h）：防止一次误报 404 把模型永久钉死。
+pub const MODEL_ISOLATION_MAX_SECS: u64 = 6 * 3600;
+/// 余额/配额耗尽的渠道级长隔离（30min）。
+pub const BALANCE_CHANNEL_ISOLATION_SECS: u64 = 1800;
+/// 隔离类告警去重窗（每渠道每类）。
+pub const ISOLATION_ALERT_WINDOW_SECS: u64 = 600;
+
+/// 渠道×模型负缓存条目（`until` 到期后自动放行——真实请求即半开探针）。
+#[derive(Debug, Clone)]
+struct ModelIsolation {
+    until: Instant,
+    strikes: u32,
+}
+
+/// failover 隔离事件（[`ChannelStore::note_deterministic_isolation`] 产出）。
+///
+/// 仅用于**告警面**（日志 + `NotifyEvent`）；隔离动作已由存储层完成。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IsolationEvent {
+    /// 渠道×模型负缓存建立/延长（404 / 模型下架）。
+    ModelIsolated {
+        model: String,
+        strikes: u32,
+        ttl_secs: u64,
+    },
+    /// 渠道级余额/配额耗尽长隔离（402 或带余额证据的 400）。
+    BalanceIsolated { ttl_secs: u64 },
+    /// 渠道认证失败（401/403；凭证可能失效，账号侧同时进入长冷却）。
+    AuthFailed,
+}
+
+/// 上游响应文本是否包含「余额/配额不足」证据（P0-1）。判定分两级：
+///
+/// 1. **反例白名单优先**：用户请求非法的典型标记（invalid_request /
+///    context_length / payload too large …）一律 false；
+/// 2. 中英文余额/配额提示白名单。
+///
+/// 宁窄勿宽：宁可漏判（退回 `ClientError` 现状），也**不能**把用户的坏请求
+/// 误判成渠道余额耗尽——那会误隔离整条渠道，波及所有用户。
+pub(crate) fn text_has_balance_evidence(
+    message: &str,
+    parsed: Option<&crate::bridge::UpstreamErrorView>,
+) -> bool {
+    let mut text = String::with_capacity(message.len() + 32);
+    text.push_str(message);
+    if let Some(p) = parsed {
+        for part in [p.kind.as_deref(), p.code.as_deref(), p.message.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            text.push(' ');
+            text.push_str(part);
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    const NEGATIVE: &[&str] = &[
+        "invalid_request",
+        "invalid request",
+        "context_length",
+        "context length",
+        "maximum context",
+        "payload",
+        "too large",
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "missing required",
+        "unknown parameter",
+        "parse error",
+    ];
+    if NEGATIVE.iter().any(|n| lower.contains(n)) {
+        return false;
+    }
+    const HINTS: &[&str] = &[
+        "insufficient",
+        "quota",
+        "balance",
+        "credit",
+        "billing",
+        "payment",
+        "余额",
+        "积分",
+        "额度",
+        "欠费",
+        "充值",
+        "配额",
+    ];
+    HINTS.iter().any(|h| lower.contains(h))
+}
+
 /// 渠道存储 — 管理通用上游渠道，支持 CRUD、按模型调度选取与健康检查。
 ///
 /// 参照 aisix Hub 的两级分发 + new-api channel_cache 的选取逻辑。
@@ -809,6 +908,11 @@ pub struct ChannelStore {
     health_archive: health_archive::HealthArchive,
     /// 连续空响应计数器（阶段2）
     empty_response_counter: empty_response::EmptyResponseCounter,
+    /// 渠道×模型确定性失败负缓存（P0-1/P0-2）：键 `channel_id\x1fmodel` →
+    /// 隔离到期时刻与连击数。与断路器正交：不计断路器、不影响渠道其它模型。
+    model_isolations: dashmap::DashMap<String, ModelIsolation>,
+    /// 隔离类告警去重表：`channel_id\x1fclass` → 下次允许告警时刻。
+    isolation_alert_until: dashmap::DashMap<String, Instant>,
     /// RoundRobin 负载均衡器（阶段2）
     balancer: balancer::RoundRobinBalancer,
     /// per-channel AIMD 自适应限速器（批次3）
@@ -1060,6 +1164,8 @@ impl ChannelStore {
             health_tracker: health_manager::ChannelStateTracker::new(),
             health_archive: health_archive::HealthArchive::new(store.clone()),
             empty_response_counter: empty_response::EmptyResponseCounter::new(),
+            model_isolations: dashmap::DashMap::new(),
+            isolation_alert_until: dashmap::DashMap::new(),
             balancer: balancer::RoundRobinBalancer::new(),
             aimd: dashmap::DashMap::new(),
             lazy_discover_inflight: dashmap::DashMap::new(),
@@ -1344,10 +1450,46 @@ impl ChannelStore {
                     && self.is_dispatch_allowed(&c.id)
                     && self.circuit_breaker.allow_request(&c.id)
                     && self.aimd_allows(&c.id)
+                    // P0-2：渠道×模型负缓存（404/模型下架）——只跳过该渠道
+                    // 该模型，不碰断路器、不影响该渠道其它模型。
+                    && !self.is_model_isolated(&c.id, model)
                     && coarse.is_none_or(|gate| gate(c))
             })
             .cloned()
             .collect()
+    }
+
+    /// 只读解释「这个模型为什么候选为空」：返回被过滤渠道的首个命中原因码。
+    ///
+    /// 与 [`Self::collect_candidates`] 的过滤条件同源，但**无副作用**：
+    /// - 冷却判定用 [`Self::is_in_cooldown`]（纯查询），**不**调用
+    ///   [`Self::is_dispatch_allowed`]（后者会占用半开试探名额）；
+    /// - 断路器只看 `get_state() == "open"`，不消耗 `allow_request` 的租约。
+    ///
+    /// 原因码（`&'static str`，前端/日志按码映射文案）：
+    /// `channel_disabled` / `cooldown` / `circuit_open` / `model_isolated` /
+    /// `aimd_limited`。
+    /// 只为排障服务：调用方（resolve 在候选为空且开启 route_replay 时）
+    /// 规模 O(渠道数)、零 String 分配（channel_id 克隆一次）。
+    pub fn explain_filtered(&self, model: &str) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        for c in self.channels.read().iter() {
+            if !c.auto_pick_supports(model) {
+                continue;
+            }
+            if !c.is_enabled() {
+                out.push((c.id.clone(), "channel_disabled"));
+            } else if self.is_in_cooldown(&c.id) {
+                out.push((c.id.clone(), "cooldown"));
+            } else if self.circuit_breaker.get_state(&c.id) == "open" {
+                out.push((c.id.clone(), "circuit_open"));
+            } else if self.is_model_isolated(&c.id, model) {
+                out.push((c.id.clone(), "model_isolated"));
+            } else if !self.aimd_allows(&c.id) {
+                out.push((c.id.clone(), "aimd_limited"));
+            }
+        }
+        out
     }
 
     /// 顺序优先 / 队首独占（对齐上游 `order`）：priority 降序、同优先级按
@@ -1531,6 +1673,33 @@ impl ChannelStore {
             backoff_secs,
             factor,
             streak
+        );
+    }
+
+    /// 余额/配额类渠道级长隔离（P0-1）。
+    ///
+    /// 与 [`Self::mark_cooldown`] 的区别：**不参与 600s 指数退避上限**——
+    /// 余额耗尽需要充值/人工介入，十几分钟的周期探测只会让下一个用户继续
+    /// 碰壁（审计事故链：每 60s 一个用户原样吃 400）。`cooldown_failures`
+    /// 不递增：余额类不是瞬态抖动，不应影响后续普通冷却的退避起点。
+    /// 到期后与普通冷却同走半开（[`Self::is_dispatch_allowed`] 只放行
+    /// 首个试探）；成功探测由 `clear_cooldown` 清除，管理员 reset 同样清除。
+    pub fn mark_balance_isolation(&self, id: &str, error: String, duration_secs: u64) {
+        if !error.is_empty() {
+            let mut channels = self.channels.write();
+            if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
+                ch.last_error = Some(crate::error_translate::sanitize_error_message(&error));
+                ch.updated_at = chrono::Utc::now().timestamp();
+            }
+            self.publish_snapshot(&channels);
+        }
+        self.half_open_inflight.remove(id);
+        let expiry = Instant::now() + Duration::from_secs(duration_secs.max(60));
+        self.cooldowns.insert(id.to_string(), expiry);
+        self.refresh_cooldown_gauge();
+        tracing::warn!(
+            "channel {id} balance/quota isolation for {}s: {error}",
+            duration_secs.max(60)
         );
     }
 
@@ -2472,10 +2641,18 @@ impl ChannelStore {
         if let (Some(sid), Some(m)) = (session_id, model) {
             self.affinity_cache.evict_if(sid, m, channel_id);
         }
-        // 客户端请求错误（400/413/422…）：只留排障信息，**不影响渠道健康、
-        // 不记失败归档、不打开断路器、不冷却**（粘性已在上方解绑）。
-        // 渠道本身是健康的。
-        if matches!(failure_type, circuit_breaker::FailureType::ClientError) {
+        // 客户端请求错误（400/413/422…）与**模型级 404**：只留排障信息，
+        // **不影响渠道健康、不记失败归档、不打开断路器、不冷却**（粘性已在
+        // 上方解绑）。渠道本身是健康的。
+        //
+        // 404/ModelNotFound 单独列入的理由（F1）：上游按「请求模型名」拒收
+        // 是**模型级**事实，不是渠道级故障。把它计入断路器会让单个模型下架
+        // 熔断整条渠道（该渠道其它模型全部候选为空 → 喂大 Hub 兜底触发面，
+        // 反过来掩盖真实 404）。健康统计仍记录，便于管理面定位。
+        if matches!(
+            failure_type,
+            circuit_breaker::FailureType::ClientError | circuit_breaker::FailureType::ModelNotFound
+        ) {
             self.circuit_breaker
                 .record_failure(channel_id, failure_type.clone());
             self.health_tracker
@@ -2499,6 +2676,149 @@ impl ChannelStore {
         if let circuit_breaker::FailureType::RateLimited { retry_after, .. } = &failure_type {
             self.aimd_on_rate_limited(channel_id, *retry_after);
         }
+    }
+
+    /// 渠道×模型确定性失败负缓存是否仍在隔离期（P0-2）。
+    ///
+    /// 键 = (channel_id, **选路模型** `routing_model_for` 的重载名)，大小写
+    /// 不敏感。到期后自动放行——真实请求即半开探针；再次失败按连击数翻倍
+    /// TTL（上限 6h）。与断路器**正交**：不计数、不打开、不影响该渠道其它
+    /// 模型（保持 v1.0.157「404 不计断路器」决策）。
+    pub fn is_model_isolated(&self, channel_id: &str, model: &str) -> bool {
+        self.model_isolations
+            .get(&Self::isolation_key(channel_id, model))
+            .is_some_and(|e| e.until > Instant::now())
+    }
+
+    fn isolation_key(channel_id: &str, model: &str) -> String {
+        format!("{channel_id}\u{1f}{}", model.trim().to_ascii_lowercase())
+    }
+
+    /// 记一次渠道×模型确定性失败（仅 404/ModelNotFound 类）。
+    ///
+    /// 返回 `Some((strikes, ttl_secs))` = 本条失败**新建立/延长**了隔离；
+    /// `None` = 非模型级确定性失败（用户 4xx/5xx/超时等一律不隔离）。
+    pub fn note_model_isolation(
+        &self,
+        channel_id: &str,
+        model: &str,
+        error: &crate::bridge::BridgeError,
+    ) -> Option<(u32, u64)> {
+        if !matches!(
+            Self::classify_bridge_error(error),
+            circuit_breaker::FailureType::ModelNotFound
+        ) {
+            return None;
+        }
+        let now = Instant::now();
+        let mut entry = self
+            .model_isolations
+            .entry(Self::isolation_key(channel_id, model))
+            .or_insert_with(|| ModelIsolation {
+                until: now,
+                strikes: 0,
+            });
+        // 长期恢复后的新失败按首犯处理：距上轮隔离到期已超一个最大 TTL，
+        // 说明模型大概率已恢复很久，不继承历史连击。
+        if entry.strikes > 0 && now > entry.until + Duration::from_secs(MODEL_ISOLATION_MAX_SECS) {
+            entry.strikes = 0;
+        }
+        entry.strikes = entry.strikes.saturating_add(1);
+        let factor = 1u64 << (entry.strikes.saturating_sub(1).min(4));
+        let ttl_secs = MODEL_ISOLATION_BASE_SECS
+            .saturating_mul(factor)
+            .min(MODEL_ISOLATION_MAX_SECS);
+        entry.until = now + Duration::from_secs(ttl_secs);
+        Some((entry.strikes, ttl_secs))
+    }
+
+    /// failover 失败统一判定：确定性失败 → 隔离动作 + 可观测事件（P0-1/P0-2/P0-3）。
+    ///
+    /// - 404/ModelNotFound：渠道×模型负缓存（**不碰断路器、不冷却渠道**，
+    ///   该渠道其它模型照常可选）；
+    /// - PaymentRequired（402 或带余额证据的 400）：渠道级长冷却
+    ///   [`BALANCE_CHANNEL_ISOLATION_SECS`]（余额不足是渠道级事实，等 60s
+    ///   再探只会让下一个用户继续碰壁）。
+    ///
+    /// 返回 `Some(event)` 仅当该事件**应当告警**（每渠道每类 10min 去重）；
+    /// 隔离动作本身与去重无关。用户请求非法 400（`ClientError`）返回 None
+    /// 且**零副作用**——误判防护的核心约束。
+    pub fn note_deterministic_isolation(
+        &self,
+        channel_id: &str,
+        routing_model: &str,
+        error: &crate::bridge::BridgeError,
+    ) -> Option<IsolationEvent> {
+        match Self::classify_bridge_error(error) {
+            circuit_breaker::FailureType::ModelNotFound => {
+                let (strikes, ttl_secs) =
+                    self.note_model_isolation(channel_id, routing_model, error)?;
+                tracing::warn!(
+                    "channel {channel_id} model {routing_model} isolated after {strikes} \
+                     deterministic failure(s) for {ttl_secs}s: {error}"
+                );
+                self.should_alert_isolation(channel_id, "model_unavailable")
+                    .then(|| IsolationEvent::ModelIsolated {
+                        model: routing_model.to_string(),
+                        strikes,
+                        ttl_secs,
+                    })
+            }
+            circuit_breaker::FailureType::PaymentRequired => {
+                self.mark_balance_isolation(
+                    channel_id,
+                    error.to_string(),
+                    BALANCE_CHANNEL_ISOLATION_SECS,
+                );
+                self.should_alert_isolation(channel_id, "balance_exhausted")
+                    .then_some(IsolationEvent::BalanceIsolated {
+                        ttl_secs: BALANCE_CHANNEL_ISOLATION_SECS,
+                    })
+            }
+            circuit_breaker::FailureType::AuthFailed => {
+                // 凭证失效：渠道冷却/账号 900s 长冷却由既有链路执行，这里只补
+                // 「可观测」面（审计 §8：认证类隔离必须告警，否则全静默）。
+                tracing::warn!(
+                    "channel {channel_id} auth failure (credential may be invalid): {error}"
+                );
+                self.should_alert_isolation(channel_id, "auth_failed")
+                    .then_some(IsolationEvent::AuthFailed)
+            }
+            _ => None,
+        }
+    }
+
+    /// 隔离类告警去重（每渠道每类 [`ISOLATION_ALERT_WINDOW_SECS`]）。
+    ///
+    /// 返回 `true` = 本次允许发一条告警（并开始计时）。
+    pub fn should_alert_isolation(&self, channel_id: &str, class: &str) -> bool {
+        let now = Instant::now();
+        let key = format!("{channel_id}\u{1f}{class}");
+        if let Some(until) = self.isolation_alert_until.get(&key) {
+            if *until > now {
+                return false;
+            }
+        }
+        self.isolation_alert_until
+            .insert(key, now + Duration::from_secs(ISOLATION_ALERT_WINDOW_SECS));
+        true
+    }
+
+    /// 清空某渠道的全部模型级负缓存（管理员 reset-circuit 的恢复阀）。
+    ///
+    /// 返回清除条数。余额长隔离存于冷却表，调用方应同时 `clear_cooldown`。
+    pub fn clear_model_isolations(&self, channel_id: &str) -> usize {
+        let prefix = format!("{channel_id}\u{1f}");
+        let keys: Vec<String> = self
+            .model_isolations
+            .iter()
+            .filter(|e| e.key().starts_with(&prefix))
+            .map(|e| e.key().clone())
+            .collect();
+        for key in &keys {
+            self.model_isolations.remove(key);
+        }
+        keys.len()
     }
 
     /// 探活结果记录：**只更新健康指标，不触碰断路器状态机**。
@@ -2598,10 +2918,27 @@ impl ChannelStore {
                     }
                 }
                 s if s >= 500 => circuit_breaker::FailureType::ServerError,
-                // 其余 4xx（400/413/422…）是**用户请求本身**的问题：换渠道重发
-                // 大概率同样失败，且不代表渠道不健康 —— 归为 ClientError，
+                // 408 是上游侧超时语义（不是请求本身写错）：与 Timeout 同档，
+                // 计入渠道健康（P2-8）。旧口径落入下面的 4xx ClientError，
+                // 既不重试也不冷却。
+                408 => circuit_breaker::FailureType::Timeout,
+                // P0-1：余额/配额证据优先——不少上游（含中文文案，如
+                // 「积分余额不足」）把余额耗尽包成 400。证据命中 →
+                // PaymentRequired（渠道级长隔离 + 告警）；否则维持
+                // 「用户请求非法」的 ClientError（零隔离、零冷却）。
+                // 误判防护：反例白名单优先于提示词匹配（见
+                // `text_has_balance_evidence`）。
+                //
+                // 其余 4xx（405/413/422…）是**用户请求本身**的问题：换渠道
+                // 重发大概率同样失败，且不代表渠道不健康 —— 归为 ClientError，
                 // 断路器不计数（否则几个坏请求就能把健康渠道熔断）。
-                400..=499 => circuit_breaker::FailureType::ClientError,
+                400..=499 => {
+                    if *status == 400 && text_has_balance_evidence(message, parsed.as_deref()) {
+                        circuit_breaker::FailureType::PaymentRequired
+                    } else {
+                        circuit_breaker::FailureType::ClientError
+                    }
+                }
                 _ => circuit_breaker::FailureType::ServerError,
             },
             BridgeError::Timeout { .. } => circuit_breaker::FailureType::Timeout,
@@ -2623,6 +2960,9 @@ impl ChannelStore {
             // 给渠道记一笔失败** —— 那会把一条健康渠道熔断进冷却。按
             // `ClientError` 口径处理（不计入断路器、不冷却），与 `Config` 同档。
             BridgeError::AccountBusy(_) => circuit_breaker::FailureType::ClientError,
+            // P2-10：桥不支持该端点只是「这个候选不适用」（failover 会跳过），
+            // 不代表渠道不健康 —— 不计数、不冷却（与 `Config` 同档）。
+            BridgeError::Unsupported(_) => circuit_breaker::FailureType::ClientError,
         }
     }
 
@@ -3521,6 +3861,180 @@ mod tests {
         });
     }
 
+    /// P0-1 分类：带余额证据的 400 → PaymentRequired（渠道级长隔离）；
+    /// 用户请求非法 400 → ClientError（零隔离）。中英文证据都命中，
+    /// 反例白名单优先。
+    #[test]
+    fn balance_400_is_payment_required_and_invalid_400_is_client_error() {
+        use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
+        let view = |code: &str, message: &str| {
+            Some(Box::new(UpstreamErrorView {
+                kind: Some("error".into()),
+                code: Some(code.into()),
+                message: Some(message.into()),
+                param: None,
+            }))
+        };
+        let balance = BridgeError::UpstreamStatus {
+            status: 400,
+            message: "积分余额不足，请充值".into(),
+            parsed: view("insufficient_balance", "积分余额不足"),
+            wire: UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&balance),
+            circuit_breaker::FailureType::PaymentRequired
+        ));
+        let invalid = BridgeError::UpstreamStatus {
+            status: 400,
+            message: "invalid_request_error: context_length_exceeded".into(),
+            parsed: view("invalid_request_error", "context_length_exceeded"),
+            wire: UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&invalid),
+            circuit_breaker::FailureType::ClientError
+        ));
+        assert!(crate::channel::text_has_balance_evidence(
+            "insufficient quota for this project",
+            None
+        ));
+        assert!(crate::channel::text_has_balance_evidence(
+            "账户余额不足",
+            None
+        ));
+        assert!(!crate::channel::text_has_balance_evidence(
+            "invalid request: payload too large (max_tokens)",
+            None
+        ));
+    }
+
+    /// P0-2：404 → 渠道×模型负缓存（TTL 翻倍/大小写不敏感/只跳该模型），
+    /// 不打开断路器、不冷却渠道；TTL 到期后恢复可选（半开探针）。
+    #[test]
+    fn model_isolation_skips_only_that_model_until_ttl_expiry() {
+        with_secret_dir("model-isolation", || {
+            let s = store();
+            s.add(sample("a", 2, vec!["m1", "m2"])).unwrap();
+            s.add(sample("b", 1, vec!["m1", "m2"])).unwrap();
+            let e404 = crate::bridge::BridgeError::upstream_status(404, "model not found");
+            let first = s
+                .note_model_isolation("a", "M1", &e404)
+                .expect("404 应建立隔离");
+            assert_eq!(first, (1, MODEL_ISOLATION_BASE_SECS));
+            assert!(s.is_model_isolated("a", "m1"), "键大小写不敏感");
+            assert!(!s.is_model_isolated("a", "m2"));
+            // 选路：a 的 m1 被跳过，b 的 m1 仍可选；a 的 m2 不受影响
+            let m1 = s.select_for_model_order_arc("m1", None);
+            assert_eq!(m1.len(), 1);
+            assert_eq!(m1[0].id, "b");
+            assert_eq!(s.select_for_model_order_arc("m2", None).len(), 2);
+            // 第二次 404：TTL 翻倍
+            let second = s
+                .note_model_isolation("a", "m1", &e404)
+                .expect("重复失败应延长");
+            assert_eq!(second, (2, MODEL_ISOLATION_BASE_SECS * 2));
+            // v1.0.157 回归钉子：404 不熔断渠道、不进冷却
+            s.record_channel_failure(
+                "a",
+                Some("m1"),
+                circuit_breaker::FailureType::ModelNotFound,
+                "404",
+                None,
+            );
+            assert_ne!(s.circuit_breaker().get_state("a"), "open");
+            assert!(!s.is_in_cooldown("a"));
+            // TTL 到期（直接改内部条目模拟时间流逝）→ 恢复可选 = 半开探针
+            if let Some(mut entry) = s
+                .model_isolations
+                .get_mut(&ChannelStore::isolation_key("a", "m1"))
+            {
+                entry.until = Instant::now() - Duration::from_secs(1);
+            }
+            assert!(!s.is_model_isolated("a", "m1"));
+            assert_eq!(s.select_for_model_order_arc("m1", None).len(), 2);
+        });
+    }
+
+    /// 误判防护（反向对照）：用户请求非法 400 零副作用——不隔离、不冷却、
+    /// 不产生告警事件；带余额证据 400 走渠道级长冷却 + 去重告警。
+    #[test]
+    fn client_error_never_isolates_or_cools() {
+        with_secret_dir("client-error-isolation", || {
+            let s = store();
+            s.add(sample("a", 1, vec!["m1"])).unwrap();
+            let bad = crate::bridge::BridgeError::upstream_status(
+                400,
+                "invalid_request_error: context_length_exceeded",
+            );
+            assert!(s.note_deterministic_isolation("a", "m1", &bad).is_none());
+            assert!(!s.is_model_isolated("a", "m1"));
+            s.record_channel_failure(
+                "a",
+                Some("m1"),
+                ChannelStore::classify_bridge_error(&bad),
+                &bad.to_string(),
+                None,
+            );
+            assert!(!s.is_in_cooldown("a"));
+            assert!(!s.is_model_isolated("a", "m1"));
+            assert_eq!(s.select_for_model_order_arc("m1", None).len(), 1);
+            // 余额证据 400：渠道级长冷却 + 首次告警事件
+            let balance = crate::bridge::BridgeError::upstream_status(400, "积分余额不足");
+            let ev = s
+                .note_deterministic_isolation("a", "m1", &balance)
+                .expect("余额类应产生隔离事件");
+            assert!(matches!(
+                ev,
+                IsolationEvent::BalanceIsolated { ttl_secs }
+                    if ttl_secs == BALANCE_CHANNEL_ISOLATION_SECS
+            ));
+            assert!(s.is_in_cooldown("a"));
+            // 告警去重：同渠道同类窗口内二次调用不再返回事件
+            assert!(s
+                .note_deterministic_isolation("a", "m1", &balance)
+                .is_none());
+            assert!(!s.should_alert_isolation("a", "balance_exhausted"));
+        });
+    }
+
+    /// 反向对照：瞬态 5xx 不被负缓存接管——分类仍是 ServerError，走原
+    /// 断路器/冷却口径；模型隔离状态保持为空。
+    #[test]
+    fn transient_5xx_is_not_model_isolated() {
+        with_secret_dir("transient-5xx", || {
+            let s = store();
+            let e = crate::bridge::BridgeError::upstream_status(503, "upstream unavailable");
+            assert!(s.note_deterministic_isolation("a", "m1", &e).is_none());
+            assert!(!s.is_model_isolated("a", "m1"));
+            assert!(matches!(
+                ChannelStore::classify_bridge_error(&e),
+                circuit_breaker::FailureType::ServerError
+            ));
+        });
+    }
+
+    /// 凭证失效（401/403）→ 可观测告警事件（每渠道 10min 去重），
+    /// 且不写模型级负缓存（认证是渠道/账号级事实，不是模型级）。
+    #[test]
+    fn auth_failure_emits_deduped_event_without_model_isolation() {
+        with_secret_dir("auth-isolation", || {
+            let s = store();
+            let e = crate::bridge::BridgeError::upstream_status(401, "invalid api key");
+            let ev = s
+                .note_deterministic_isolation("a", "m1", &e)
+                .expect("401 应产生告警事件");
+            assert!(matches!(ev, IsolationEvent::AuthFailed));
+            assert!(!s.is_model_isolated("a", "m1"));
+            assert!(
+                s.note_deterministic_isolation("a", "m1", &e).is_none(),
+                "同渠道同类告警在窗口内去重"
+            );
+        });
+    }
+
     /// 熔断指数退避：连续 mark_cooldown 时冷却时长按 2^(streak-1) 倍增，上限 600s。
     #[test]
     fn cooldown_exponential_backoff_caps_at_600s() {
@@ -3845,6 +4359,165 @@ mod tests {
         assert!(matches!(
             ChannelStore::classify_bridge_error(&rate),
             FailureType::RateLimited { .. }
+        ));
+    }
+
+    // ── 别名 target 选路（P0）：候选管线按 target 名判定 ─────────────────
+
+    /// ★账号池渠道（`models=[]` + discovered `sn-*`）必须能被**映射 target**
+    /// 选中；只声明 origin 的渠道不得出现在 target 的候选里。
+    ///
+    /// 这是线上事故的直接回归：选路用 origin 时账号池永远进不了候选，
+    /// 请求被塞给只认 origin 的渠道 → 上游 404 / 空 Hub 401。
+    #[test]
+    fn account_pool_channel_selected_by_mapped_target() {
+        with_secret_dir("target-select", || {
+            let s = store();
+            // 账号池型渠道：渠道级 models 为空，发现快照里是上游真名（sn-*）
+            let mut pool_ch = sample("acc-pool", 10, vec![]);
+            pool_ch.channel_type = ChannelType::Account;
+            pool_ch.discovered_models = vec!["sn-glm-5-3-flash".to_string()];
+            s.add(pool_ch).unwrap();
+            // 原名渠道：白名单只写了 origin
+            s.add(sample("origin-only", 20, vec!["glm-5.3-flash"]))
+                .unwrap();
+
+            // resolve 内部把 origin 解析成 target 后，用 target 调用本管线
+            let target_ids: Vec<String> = s
+                .select_for_model_filtered_arc("sn-glm-5-3-flash", None)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            assert_eq!(
+                target_ids,
+                vec!["acc-pool".to_string()],
+                "target 只能命中声明 target 的渠道；原名渠道不得入选"
+            );
+
+            // 反向对照：按 origin 选路时原点渠道命中、账号池（快照不含 origin）不命中
+            let origin_ids: Vec<String> = s
+                .select_for_model_filtered_arc("glm-5.3-flash", None)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            assert_eq!(origin_ids, vec!["origin-only".to_string()]);
+        });
+    }
+
+    /// 候选为空时可解释：冷却 / 禁用 / 断路器打开逐条给出原因码。
+    #[test]
+    fn explain_filtered_reports_reasons() {
+        with_secret_dir("explain", || {
+            let s = store();
+            s.add(sample("cool", 5, vec!["m"])).unwrap();
+            s.mark_cooldown("cool", "近期失败".to_string(), 60);
+            let mut off = sample("off", 1, vec!["m"]);
+            off.status = "disabled".to_string();
+            s.add(off).unwrap();
+            s.add(sample("tripped", 1, vec!["m"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "tripped",
+                    Some("m"),
+                    circuit_breaker::FailureType::ServerError,
+                    "boom",
+                    None,
+                );
+            }
+            // 无关模型渠道不应出现
+            s.add(sample("other", 1, vec!["other-model"])).unwrap();
+
+            let reasons = s.explain_filtered("m");
+            let has =
+                |id: &str, reason: &str| reasons.iter().any(|(cid, r)| cid == id && *r == reason);
+            assert!(
+                has("cool", "cooldown"),
+                "冷却渠道必须给出 cooldown 原因：{reasons:?}"
+            );
+            assert!(
+                has("off", "channel_disabled"),
+                "禁用渠道必须给出 channel_disabled：{reasons:?}"
+            );
+            assert!(
+                has("tripped", "circuit_open"),
+                "断路器打开必须给出 circuit_open：{reasons:?}"
+            );
+            assert!(
+                !reasons.iter().any(|(cid, _)| cid == "other"),
+                "不匹配模型的渠道不该出现在解释里：{reasons:?}"
+            );
+        });
+    }
+
+    /// ★模型级 404 **不**计断路器：单个模型下架不得熔断整条渠道（F1）。
+    /// 正对照：同样的失败换成 5xx 必须打开断路器。
+    #[test]
+    fn model_not_found_does_not_trip_circuit_breaker() {
+        with_secret_dir("404-breaker", || {
+            let s = store();
+            s.add(sample("ch-404", 1, vec!["m1", "m2"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "ch-404",
+                    Some("m1"),
+                    circuit_breaker::FailureType::ModelNotFound,
+                    "upstream 404 model gone",
+                    None,
+                );
+            }
+            assert_eq!(
+                s.circuit_breaker().get_state("ch-404"),
+                "closed",
+                "模型级 404 不得打开断路器"
+            );
+            assert!(
+                s.select_for_model_filtered_arc("m2", None)
+                    .iter()
+                    .any(|c| c.id == "ch-404"),
+                "同渠道其它模型必须仍在候选里（不连坐）"
+            );
+
+            // 正对照：5xx 连续失败应当打开断路器（判据没有被整体削弱）
+            s.add(sample("ch-5xx", 1, vec!["m3"])).unwrap();
+            for _ in 0..10 {
+                s.record_channel_failure(
+                    "ch-5xx",
+                    Some("m3"),
+                    circuit_breaker::FailureType::ServerError,
+                    "boom",
+                    None,
+                );
+            }
+            assert_eq!(
+                s.circuit_breaker().get_state("ch-5xx"),
+                "open",
+                "5xx 仍必须按阈值打开断路器"
+            );
+        });
+    }
+
+    /// P2-8：上游 408 是服务端超时语义——与本地 Timeout 同档（计入渠道健康），
+    /// 不再落入 4xx ClientError（不重试/不冷却）。反向对照：400 仍是 ClientError。
+    #[test]
+    fn classify_408_as_timeout_not_client_error() {
+        let status = |code: u16| crate::bridge::BridgeError::UpstreamStatus {
+            status: code,
+            message: "x".into(),
+            parsed: None,
+            wire: crate::bridge::UpstreamWire::Unknown,
+            retry_after: None,
+        };
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(408)),
+            circuit_breaker::FailureType::Timeout
+        ));
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(400)),
+            circuit_breaker::FailureType::ClientError
+        ));
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&status(503)),
+            circuit_breaker::FailureType::ServerError
         ));
     }
 }

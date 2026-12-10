@@ -73,3 +73,23 @@ export function friendlyErrorMessage(err: unknown, fallback: string): string {
   }
   return raw;
 }
+
+/**
+ * P2-5：数组形状归一 + 开发态告警。
+ *
+ * `Array.isArray(x) ? x : []` 会把「后端信封/裸形状变更」变成静默空白页，
+ * 排障时没有任何线索。开发构建下对「非空但非数组」的对象输入打 console.error
+ * （生产行为保持纯回退，不改变线上语义）。
+ */
+export function asArray<T>(value: unknown, label: string): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (
+    value != null
+    && typeof value === 'object'
+    && typeof console !== 'undefined'
+    && (import.meta as { env?: { DEV?: boolean } }).env?.DEV
+  ) {
+    console.error(`[AIGX] ${label}: 期望数组，实际收到对象（响应形状可能变更）`, value);
+  }
+  return [];
+}

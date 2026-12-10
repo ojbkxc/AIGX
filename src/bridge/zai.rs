@@ -217,7 +217,7 @@ impl ZaiBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
-        Ok(parse_response(&json, model))
+        parse_response(&json, model)
     }
 
     /// chat_stream 的实际实现；语义同 [`ZaiBridge::chat_impl`]。
@@ -401,7 +401,13 @@ fn parse_stop_reason(s: &str) -> FinishReason {
 /// - `content` 数组中 `type: "text"` 块的 `text` 拼接为 message.content
 /// - `stop_reason` → FinishReason
 /// - `usage: {input_tokens, output_tokens}` → UsageStats
-fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
+fn parse_response(json: &Value, fallback_model: &str) -> Result<ChatResponse, BridgeError> {
+    // 200 成功体形状校验（P1-2）：Zai 与 Anthropic 同形，`content` 必为数组。
+    if json.get("content").and_then(|c| c.as_array()).is_none() {
+        return Err(BridgeError::UpstreamDecode(
+            "zai upstream returned a 200 body without a 'content' array".into(),
+        ));
+    }
     // 拼接所有 text 块
     let text = json
         .get("content")
@@ -480,7 +486,7 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
 
     let usage = parse_usage(json);
 
-    ChatResponse {
+    Ok(ChatResponse {
         id: json
             .get("id")
             .and_then(|i| i.as_str())
@@ -494,7 +500,7 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
         message: msg,
         finish_reason,
         usage,
-    }
+    })
 }
 
 /// 从智谱 AI 响应解析 usage
@@ -642,10 +648,26 @@ fn parse_stream_event(
             .and_then(|m| m.as_str())
             .unwrap_or("upstream reported a stream error")
             .to_string();
+        // P2-9：按 error.type 推导状态（限流/过载不再统一记 502）。
+        let err_type = err.get("type").and_then(|t| t.as_str());
+        let status = match err_type {
+            Some("rate_limit_error") => 429,
+            Some("overloaded_error") => 503,
+            Some("authentication_error") => 401,
+            Some("permission_error") => 403,
+            Some("not_found_error") => 404,
+            Some("invalid_request_error") => 400,
+            _ => 502,
+        };
         return Some(Err(BridgeError::UpstreamStatus {
-            status: 502,
-            message,
-            parsed: None,
+            status,
+            message: message.clone(),
+            parsed: Some(Box::new(super::UpstreamErrorView {
+                kind: err_type.map(String::from),
+                message: Some(message),
+                code: err.get("code").and_then(|c| c.as_str()).map(String::from),
+                param: None,
+            })),
             wire: UpstreamWire::Anthropic,
             retry_after: None,
         }));
@@ -877,7 +899,7 @@ mod tests {
             }
         });
 
-        let resp = parse_response(&zai_resp, "glm-5");
+        let resp = parse_response(&zai_resp, "glm-5").expect("合法 200 体必须解析成功");
         assert_eq!(
             resp.message.content.as_deref(),
             Some("Hello! How can I help you today?")
@@ -887,6 +909,15 @@ mod tests {
         assert_eq!(resp.usage.prompt_tokens, 7);
         assert_eq!(resp.usage.completion_tokens, 10);
         assert_eq!(resp.usage.total_tokens, 17);
+
+        // P1-2：无 content 数组（错误体混进 200）必须 UpstreamDecode，
+        // 不能吞成空助手消息成功。
+        match parse_response(&json!({"type":"error","error":{"message":"boom"}}), "glm-5") {
+            Err(BridgeError::UpstreamDecode(msg)) => assert!(msg.contains("content"), "{msg}"),
+            other => panic!("无 content 必须 UpstreamDecode，实际：{:?}", other.err()),
+        }
+        // 反向对照：空 content 数组是合法空完成
+        assert!(parse_response(&json!({"content":[],"stop_reason":"end_turn"}), "glm-5").is_ok());
     }
 
     #[test]

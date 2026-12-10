@@ -928,6 +928,9 @@ pub struct OauthProviderFields {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub redirect_uri: Option<String>,
+    /// Google 专用：请求的权限范围（空串/全空白 = 恢复默认 `openid email profile`）。
+    /// GitHub/LinuxDO 的 scope 由后端固定，不接受覆盖。
+    pub scope: Option<String>,
 }
 
 /// client_secret 展示脱敏：已配置返回 "..."（前端无消费方，
@@ -959,6 +962,8 @@ pub async fn handle_get_oauth_config(
                 "client_id": config.google_oauth.client_id,
                 "client_secret": mask_secret(&config.google_oauth.client_secret),
                 "redirect_uri": config.google_oauth.redirect_uri,
+                // 返回运行时生效值：历史落盘的 scope="" 也展示为默认值
+                "scope": config.google_oauth.effective_scope(),
                 "ready": config.google_oauth.ready(),
             },
             "linuxdo": {
@@ -1010,6 +1015,15 @@ pub async fn handle_update_oauth_config(
             if let Some(v) = g.redirect_uri {
                 config.google_oauth.redirect_uri = v;
             }
+            if let Some(v) = g.scope {
+                // 空串/全空白 = 恢复默认；否则 trim 后保存
+                let v = v.trim();
+                config.google_oauth.scope = if v.is_empty() {
+                    crate::oauth::google::DEFAULT_SCOPE.to_string()
+                } else {
+                    v.to_string()
+                };
+            }
         }
         if let Some(g) = body.linuxdo {
             if let Some(v) = g.client_id {
@@ -1040,6 +1054,8 @@ pub async fn handle_update_oauth_config(
                 "client_id": config.google_oauth.client_id,
                 "client_secret": mask_secret(&config.google_oauth.client_secret),
                 "redirect_uri": config.google_oauth.redirect_uri,
+                // 返回运行时生效值：历史落盘的 scope="" 也展示为默认值
+                "scope": config.google_oauth.effective_scope(),
                 "ready": config.google_oauth.ready(),
             },
             "linuxdo": {

@@ -30,6 +30,25 @@ pub struct ErrorBody {
     pub code: Option<String>,
 }
 
+/// SSE 中途 error 事件的 `(type, code)`（与非流式 `render_openai_error` 同口径）。
+///
+/// 流式帧没有 HTTP 状态位，但 type/code 必须与同一错误的非流式渲染一致——
+/// 尤其**上游凭证失败**（`AuthError` / `InvalidUpstreamCredentials`）不得在流
+/// 中重新冒充客户端 `authentication_error`（B6 的流式对称面）。其余变体沿用
+/// 既有 `error_type()` 自描述（保持流式帧字节与改造前一致，只修错误语义）。
+pub fn sse_error_type_code(error: &BridgeError) -> (String, String) {
+    match error {
+        BridgeError::AuthError(_) | BridgeError::InvalidUpstreamCredentials(_) => (
+            "upstream_error".to_string(),
+            "upstream_auth_error".to_string(),
+        ),
+        other => (
+            other.error_type().to_string(),
+            other.error_type().to_string(),
+        ),
+    }
+}
+
 /// 将 BridgeError 转换为 OpenAI 兼容的 JSON 错误响应
 ///
 /// 根据 `error.http_status()` 和 `error.error_type()` 生成标准化的
@@ -79,11 +98,16 @@ pub fn render_openai_error(error: &BridgeError) -> (u16, ErrorBody) {
             param: None,
             code: Some("invalid_request_error".into()),
         },
+        // B6：真实渠道/上游的凭证失败是「上游认证错误」，不是客户端 key 错。
+        // 旧渲染把 kind/code 折成客户端口径（authentication_error /
+        // invalid_api_key），客户端 SDK 会把网关侧凭证故障误报成自己的
+        // API key 无效。改为 upstream_error / upstream_auth_error（状态码
+        // 仍为 401，保持既有客户端处理路径）。
         BridgeError::InvalidUpstreamCredentials(msg) => ErrorBody {
             message: msg.clone(),
-            kind: "authentication_error".into(),
+            kind: "upstream_error".into(),
             param: None,
-            code: Some("invalid_api_key".into()),
+            code: Some("upstream_auth_error".into()),
         },
         BridgeError::Transport(msg) => ErrorBody {
             message: msg.clone(),
@@ -97,11 +121,13 @@ pub fn render_openai_error(error: &BridgeError) -> (u16, ErrorBody) {
             param: None,
             code: Some("stream_error".into()),
         },
+        // B6：上游 401 → upstream_auth_error（理由同上，绝不冒充客户端
+        // `invalid_api_key`）。
         BridgeError::AuthError(msg) => ErrorBody {
             message: msg.clone(),
-            kind: "authentication_error".into(),
+            kind: "upstream_error".into(),
             param: None,
-            code: Some("invalid_api_key".into()),
+            code: Some("upstream_auth_error".into()),
         },
         BridgeError::RateLimited => ErrorBody {
             message: "rate limited".into(),
@@ -128,6 +154,14 @@ pub fn render_openai_error(error: &BridgeError) -> (u16, ErrorBody) {
             kind: "account_busy".into(),
             param: None,
             code: Some("account_busy".into()),
+        },
+        // P2-10：桥不支持该端点。failover 会先跳过该候选；只剩它时按配置
+        // 错误形状返回（500），错误码独立便于排障。
+        BridgeError::Unsupported(msg) => ErrorBody {
+            message: msg.clone(),
+            kind: "unsupported_endpoint".into(),
+            param: None,
+            code: Some("unsupported_endpoint".into()),
         },
     };
     (status, body)
@@ -173,9 +207,15 @@ fn render_upstream_error(
 }
 
 /// Anthropic `error.type` → OpenAI 字符串 `code`
+///
+/// P2-5：上游 `authentication_error` 推导为 `upstream_auth_error`（不再
+/// `invalid_api_key`）。客户端的 key 在网关侧已经校验过，上游 401 是渠道
+/// 凭证失效——`invalid_api_key` 会让 Claude 系 SDK 误报「你的 key 无效」。
+/// 本地鉴权失败仍由 `authentication_error`（`ApiKeyError` 渲染）表达，两者
+/// 不混用。
 fn derive_anthropic_code(kind: Option<&str>) -> Option<String> {
     match kind? {
-        "authentication_error" => Some("invalid_api_key".into()),
+        "authentication_error" => Some("upstream_auth_error".into()),
         "permission_error" => Some("permission_denied".into()),
         "not_found_error" => Some("model_not_found".into()),
         "request_too_large" => Some("request_too_large".into()),
@@ -202,11 +242,14 @@ fn derive_bedrock_code(kind: Option<&str>) -> Option<String> {
 }
 
 /// Vertex AI gRPC 状态码 → OpenAI 字符串 `code`
+///
+/// P2-5：`UNAUTHENTICATED` 同 Anthropic `authentication_error`——上游/服务
+/// 账号凭证失效，推导 `upstream_auth_error`，不冒充客户端 `invalid_api_key`。
 fn derive_vertex_code(kind: Option<&str>) -> Option<String> {
     match kind? {
         "RESOURCE_EXHAUSTED" => Some("rate_limit_exceeded".into()),
         "PERMISSION_DENIED" => Some("permission_denied".into()),
-        "UNAUTHENTICATED" => Some("invalid_api_key".into()),
+        "UNAUTHENTICATED" => Some("upstream_auth_error".into()),
         "NOT_FOUND" => Some("model_not_found".into()),
         "UNAVAILABLE" => Some("overloaded".into()),
         "DEADLINE_EXCEEDED" => Some("timeout".into()),
@@ -532,12 +575,14 @@ mod tests {
         assert_eq!(body.code.as_deref(), Some("overloaded"));
     }
 
+    /// P2-5：Anthropic wire 的上游 401 推导 `upstream_auth_error`，
+    /// 不再冒充客户端 `invalid_api_key`（反向对照：rate_limit 语义不变）。
     #[test]
-    fn anthropic_authentication_derives_invalid_api_key() {
+    fn anthropic_authentication_derives_upstream_auth_error() {
         let v = view("authentication_error");
         let body = render_upstream_error(Some(&v), UpstreamWire::Anthropic, "fb");
         assert_eq!(body.kind, "upstream_error");
-        assert_eq!(body.code.as_deref(), Some("invalid_api_key"));
+        assert_eq!(body.code.as_deref(), Some("upstream_auth_error"));
     }
 
     #[test]
@@ -564,12 +609,13 @@ mod tests {
         assert_eq!(body.code.as_deref(), Some("rate_limit_exceeded"));
     }
 
+    /// P2-5：Vertex `UNAUTHENTICATED` 同上——上游凭证失败 → `upstream_auth_error`。
     #[test]
-    fn vertex_unauthenticated_derives_invalid_api_key() {
+    fn vertex_unauthenticated_derives_upstream_auth_error() {
         let v = view("UNAUTHENTICATED");
         let body = render_upstream_error(Some(&v), UpstreamWire::Vertex, "fb");
         assert_eq!(body.kind, "upstream_error");
-        assert_eq!(body.code.as_deref(), Some("invalid_api_key"));
+        assert_eq!(body.code.as_deref(), Some("upstream_auth_error"));
     }
 
     #[test]
@@ -619,8 +665,41 @@ mod tests {
         let error = BridgeError::AuthError("invalid key".into());
         let (status, body) = render_openai_error(&error);
         assert_eq!(status, 401);
-        assert_eq!(body.kind, "authentication_error");
-        assert_eq!(body.code.as_deref(), Some("invalid_api_key"));
+        // B6：上游凭证错误不再冒充客户端 invalid_api_key
+        assert_eq!(body.kind, "upstream_error");
+        assert_eq!(body.code.as_deref(), Some("upstream_auth_error"));
+    }
+
+    #[test]
+    fn invalid_upstream_credentials_maps_to_upstream_auth_error() {
+        let error = BridgeError::InvalidUpstreamCredentials("bad sa json".into());
+        let (status, body) = render_openai_error(&error);
+        assert_eq!(status, 401);
+        assert_eq!(body.kind, "upstream_error");
+        assert_eq!(body.code.as_deref(), Some("upstream_auth_error"));
+    }
+
+    /// ★SSE 中途 error 事件与非流式同口径：AuthError 不再冒充
+    /// `authentication_error`；其余变体沿用既有自描述。
+    #[test]
+    fn sse_error_frames_match_non_stream_rendering() {
+        let (kind, code) = sse_error_type_code(&BridgeError::AuthError("401".into()));
+        assert_eq!(kind, "upstream_error");
+        assert_eq!(code, "upstream_auth_error");
+        let (kind, code) =
+            sse_error_type_code(&BridgeError::InvalidUpstreamCredentials("bad".into()));
+        assert_eq!(
+            (kind.as_str(), code.as_str()),
+            ("upstream_error", "upstream_auth_error")
+        );
+        // 其余变体与 error_type 自描述一致（流式帧既有语义不变）
+        let (kind, code) = sse_error_type_code(&BridgeError::RateLimited);
+        assert_eq!(
+            (kind.as_str(), code.as_str()),
+            ("rate_limit_error", "rate_limit_error")
+        );
+        let (kind, _) = sse_error_type_code(&BridgeError::StreamAborted);
+        assert_eq!(kind, "stream_aborted");
     }
 
     #[test]

@@ -114,10 +114,12 @@ export default function Groups(): JSX.Element {
   const groupRatios = ratiosQuery.data ?? {};
   const loading = groupsQuery.isPending;
   const [error, setError] = useState('');
-  // 读取失败：写入页面级 error（与原 loadGroups 失败口径一致）
+  // 读取失败：写入页面级 error；恢复成功后清掉旧横幅（FE-17 同族）
   useEffect(() => {
     if (groupsQuery.isError) {
       setError(groupsQuery.error instanceof Error ? groupsQuery.error.message : String(groupsQuery.error));
+    } else {
+      setError('');
     }
   }, [groupsQuery.isError, groupsQuery.error]);
 
@@ -256,7 +258,7 @@ export default function Groups(): JSX.Element {
   return (
     <div className="groups-shell">
       {/* 嵌入 Settings billing 子标签使用，无独立路由；标题由外层 Tabs 提供 */}
-      {error && <div className="error-message">{error}</div>}
+      {error && !(groupsQuery.isError && groups.length === 0) && <div className="error-message">{error}</div>}
       {/* P1-8：倍率表失败不能静默成空表（否则编辑保存会删真实倍率） */}
       {ratiosQuery.isError && (
         <div className="error-message" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -305,7 +307,15 @@ export default function Groups(): JSX.Element {
               </div>
             }
           >
-            {groups.length === 0 ? (
+            {groupsQuery.isError && groups.length === 0 ? (
+              /* FE-16：读取失败不与「暂无自定义分组」同屏 —— 真实故障不能被空态掩盖 */
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '32px 0' }}>
+                <div className="error-message">{error}</div>
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => void groupsQuery.refetch()}>
+                  {t('重试')}
+                </button>
+              </div>
+            ) : groups.length === 0 ? (
               <EmptyState
                 message={t('暂无自定义分组，使用默认分组 (倍率 1.0)')}
                 action={<Button onClick={openAdd}>{t('新建分组')}</Button>}

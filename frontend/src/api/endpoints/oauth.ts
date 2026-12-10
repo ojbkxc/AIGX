@@ -3,34 +3,59 @@
 // 后端契约（源码为准，勿凭记忆改）：
 // - `GET /api/oauth/config`  → `src/api/admin/settings.rs:943` handle_get_oauth_config
 // - `PUT /api/oauth/config`  → `src/api/admin/settings.rs:980` handle_update_oauth_config
+// - `GET /api/auth/oauth/providers` → 公开只读可用性（2026-12-10 新增，匿名可读）
 // - `verify_admin`：非管理员 403（`src/api/admin/common.rs:216-233` 的 update_admin_config
-//   与 verify_admin 同口径）——所以整个面板只对管理员可用。
+//   与 verify_admin 同口径）——所以配置面板只对管理员可用，登录页只能读公开可用性端点。
 //
 // 回调路由（`src/main.rs:1878-1939`）**两套都有效，指向同一个 handler**：
 // - 长：`{站点}/api/auth/{provider}/callback`
 // - 短：`{站点}/oauth/{provider}`（v1.0.123 新增）
-// 登录发起入口只有一个：`{站点}/api/auth/{provider}`（`Login.tsx:276` 即跳这里）。
+// 登录发起入口只有一个：`{站点}/api/auth/{provider}`（`Login.tsx` 即跳这里）。
 //
-// 本文件里的纯函数（`buildOauthUpdate` / `readiness` / `authorizeUrlPreview` …）
-// 与渲染组件分开，便于单测钉住这些「界面写错就会毁掉 secret / 误导回调地址」的判据。
+// 2026-12-10 后端契约要点（fixer-oauth-backend 定稿）：
+// - 三家 `ready()` 统一要求 client_id + client_secret + redirect_uri（trim 后非空）；
+// - authorize 入口未配置 → 302 `/login#oauth_error=not_configured`（不再甩裸 JSON）；
+// - authorize URL 全部改为逐参数百分号编码（空格 → %20），Google 空 scope 回落
+//   `openid email profile`；`GET /api/oauth/config` 的 google 对象新增运行时 `scope`。
+//
+// 本文件里的纯函数（`buildOauthUpdate` / `readiness` / `authorizeUrlPreview` /
+// `normalizeOauthAvailability` …）与渲染组件分开，便于单测钉住这些「界面写错就会
+// 毁掉 secret / 误导回调地址」的判据。
 import { API_BASE, request } from '../client';
 import type { ApiResponse } from '@/types';
 import type {
+  OauthAvailabilityMap,
   OauthCallbackShape,
   OauthConfig,
   OauthConfigUpdate,
   OauthProviderConfig,
   OauthProviderKey,
   OauthProviderUpdate,
+  OauthProvidersAvailability,
 } from '@/types/oauth';
 
 export const endpoints = {
-  /** 读三家 OAuth 配置（secret 为掩码，`...` = 已配置） */
+  /** 读三家 OAuth 配置（Admin；secret 为掩码，`...` = 已配置） */
   getOauthConfig: (): Promise<ApiResponse<OauthConfig>> =>
     request<ApiResponse<OauthConfig>>('GET', `${API_BASE}/oauth/config`),
-  /** 写三家 OAuth 配置（省略字段 = 保持原值；`client_secret: ""` = 清空） */
+  /** 写三家 OAuth 配置（Admin；省略字段 = 保持原值；`client_secret: ""` = 清空） */
   updateOauthConfig: (body: OauthConfigUpdate): Promise<ApiResponse<OauthConfig>> =>
     request<ApiResponse<OauthConfig>>('PUT', `${API_BASE}/oauth/config`, body),
+  /**
+   * 公开只读可用性（登录页未登录也要能读；不含任何敏感字段）。
+   *
+   * 契约（2026-12-10 定稿）：`GET /api/auth/oauth/providers` →
+   * `{ success:true, data:{ google:{enabled}, github:{enabled}, linuxdo:{enabled} } }`。
+   * 解析统一走 `normalizeOauthAvailability`（容忍 data 缺省、ready 别名、数组形态）；
+   * 后端若再改形状，只改 normalize 一处，调用方不动。
+   */
+  getOAuthProviders: (): Promise<ApiResponse<OauthProvidersAvailability>> =>
+    request<ApiResponse<OauthProvidersAvailability>>(
+      'GET',
+      `${API_BASE}/auth/oauth/providers`,
+      null,
+      { skipAuthRedirect: true },
+    ),
 };
 
 /** provider 的展示元数据 */
@@ -158,19 +183,15 @@ export function deriveSiteOrigin(
 // ── 就绪判据 ─────────────────────────────────────────────────────────
 
 /**
- * 后端 `ready()` 是否额外要求 redirect_uri。
+ * 后端 `ready()` 是否要求 redirect_uri。
  *
- * 三家**不一致**（后端现状如实反映，不是前端自选口径）：
- * - github `src/oauth/github.rs:18-20`、linuxdo `src/oauth/linuxdo.rs:27-29`：
- *   只要 client_id + client_secret；
- * - google `src/oauth/google.rs:35-39`：还要 redirect_uri。
- *
- * 后果：GitHub / LinuxDO 只要 id+secret 齐了后端就报 ready，但 redirect_uri 为空时
- * 拼出的 authorize URL 里 `redirect_uri=` 是空值，登录在平台侧必然被拒。
- * 界面因此在 `readiness()` 里单独给 redirect_uri 一条**警告**（不是 ready 判据）。
+ * **2026-12-10 起三家统一：都要求 client_id + client_secret + redirect_uri
+ * （trim 后非空）**（fixer-oauth-backend 定稿；此前 GitHub / LinuxDO 只看
+ * id+secret，配置面板显示「已启用」而登录在平台侧必被拒，审计 P1-3）。
+ * 保留函数是为了让判据只有一个出口，避免渲染层再各自判断。
  */
-export function readyRequiresRedirectUri(provider: OauthProviderKey): boolean {
-  return provider === 'google';
+export function readyRequiresRedirectUri(_provider: OauthProviderKey): boolean {
+  return true;
 }
 
 /** 表单里的可编辑字段 */
@@ -185,10 +206,12 @@ export interface OauthDraft {
 export interface OauthReadiness {
   /** 后端口径的 ready（据此显示绿/灰） */
   ready: boolean;
-  /** 缺哪些字段（人话，逐条） */
+  /** 缺哪些字段（i18n key，人话逐条；渲染处需要 t()） */
   missing: string[];
-  /** 不阻止 ready、但会让登录失败或难以排查的告警 */
+  /** 不阻止 ready、但会让登录失败或难以排查的告警（i18n key） */
   warnings: string[];
+  /** 非告警的诊断提示（i18n key）：已填对形态时提醒「平台侧必须逐字符一致」 */
+  notes: string[];
 }
 
 export function emptyDraft(config?: OauthProviderConfig): OauthDraft {
@@ -205,6 +228,9 @@ export function emptyDraft(config?: OauthProviderConfig): OauthDraft {
  * 入参是**表单草稿**而不是服务端快照：用户改了 client_id 还没保存时，界面必须跟着变，
  * 否则会出现「显示已就绪、点登录必失败」。
  * `secretConfigured` = 服务端已有 secret（掩码为 `...`）**或** 用户刚输入了新 secret。
+ *
+ * 返回值里的 missing / warnings / notes 都是 **i18n key**（键即中文原文），
+ * 渲染层用 t() 包一层即可三语；`.ts` 文件不在 i18n:check 的扫描范围，键需手工入包。
  */
 export function readiness(
   provider: OauthProviderKey,
@@ -213,36 +239,42 @@ export function readiness(
 ): OauthReadiness {
   const missing: string[] = [];
   const warnings: string[] = [];
+  const notes: string[] = [];
   const hasId = draft.client_id.trim() !== '';
   const hasSecret = secretConfigured || draft.client_secret.trim() !== '';
   const hasRedirect = draft.redirect_uri.trim() !== '';
 
   if (!hasId) missing.push('client_id 为空');
   if (!hasSecret) missing.push('client_secret 为空');
-  if (!hasRedirect) {
-    if (readyRequiresRedirectUri(provider)) {
-      missing.push('redirect_uri 为空（Google 的 ready 判据要求它）');
-    } else {
-      // 后端 ready 不看它，但 authorize URL 会带一个空的 redirect_uri=
-      warnings.push(
-        'redirect_uri 为空：后端 ready 判据不拦它，但授权 URL 里 redirect_uri= 会是空值，平台侧会直接拒绝（redirect_uri 缺失 / 未注册）',
-      );
-    }
-  }
+  if (!hasRedirect) missing.push('redirect_uri 为空');
 
   if (hasRedirect) {
-    if (!/^https?:\/\//i.test(draft.redirect_uri.trim())) {
+    const redirect = draft.redirect_uri.trim();
+    if (!/^https?:\/\//i.test(redirect)) {
       warnings.push('redirect_uri 必须带 http:// 或 https:// 前缀，否则平台侧无法匹配');
     }
-    if (classifyCallback(draft.redirect_uri, provider) === 'other') {
+    const shape = classifyCallback(redirect, provider);
+    if (shape === 'other') {
       warnings.push(
         '这个 redirect_uri 既不是 /api/auth/<provider>/callback 也不是 /oauth/<provider>：后端虽然会照着发给平台，但回来时打不到 AIGX 的回调路由',
+      );
+    }
+    if (redirect.endsWith('/')) {
+      warnings.push(
+        'redirect_uri 以 / 结尾：平台控制台的登记值必须带同样的结尾斜杠，否则逐字符比对不一致',
+      );
+    }
+    if ((shape === 'long' || shape === 'short') && /^https?:\/\//i.test(redirect)) {
+      // 形态正确时给一条「去控制台逐字符核对」的正向诊断 —— 这是排查
+      // redirect_uri is not associated / redirect_uri_mismatch 最直接的一步。
+      notes.push(
+        '平台控制台登记的 redirect_uri 必须与这里完全一致（协议、域名、路径、结尾斜杠都算）；不一致时平台会在回跳前直接拒绝（GitHub: redirect_uri is not associated with this application，Google: redirect_uri_mismatch）。',
       );
     }
   }
 
   const ready = missing.length === 0;
-  return { ready, missing, warnings };
+  return { ready, missing, warnings, notes };
 }
 
 // ── 保存载荷：省略 = 不改，空串 = 清空 ────────────────────────────────
@@ -294,60 +326,310 @@ export function secretConfigured(serverValue: string): boolean {
 
 // ── 只读诊断：后端会发出的 authorize URL ─────────────────────────────
 
-/** 预览里用于占位的 state（真实值是后端 `Uuid::new_v4()`） */
-export const STATE_PLACEHOLDER = '<state:uuid-v4>';
+/**
+ * 预览里用于占位的 state。
+ *
+ * 用**形状与真实值相同的 UUID**（真实值是后端 `Uuid::new_v4()`），这样预览可以
+ * 与后端一样做逐字节百分号编码（UUID 只含 `0-9a-f-`，编码后不变）。
+ */
+export const STATE_PLACEHOLDER = '00000000-0000-4000-8000-000000000000';
+
+/** Google 的默认 scope（后端在配置为空串时回落它；GET config 会返回生效值） */
+export const GOOGLE_DEFAULT_SCOPE = 'openid email profile';
+
+/**
+ * 逐参数百分号编码，**逐字节对齐后端 `src/oauth/mod.rs::encode_query_value`**：
+ * 只保留 RFC 3986 unreserved（`A-Z a-z 0-9 - . _ ~`），其余 UTF-8 字节一律
+ * `%XX`（大写十六进制），空格 → `%20`（不是 `+`），编码前 `trim()`。
+ *
+ * 注意：不能用 `encodeURIComponent` —— 它会放过 `!'()*`，与后端不一致。
+ */
+function encodeParam(raw: string): string {
+  const value = raw.trim();
+  const bytes = new TextEncoder().encode(value);
+  let out = '';
+  for (const byte of bytes) {
+    const isUnreserved =
+      (byte >= 0x41 && byte <= 0x5a) || // A-Z
+      (byte >= 0x61 && byte <= 0x7a) || // a-z
+      (byte >= 0x30 && byte <= 0x39) || // 0-9
+      byte === 0x2d || // -
+      byte === 0x2e || // .
+      byte === 0x5f || // _
+      byte === 0x7e; // ~
+    out += isUnreserved
+      ? String.fromCharCode(byte)
+      : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
+
+function buildQuery(pairs: Array<[string, string]>): string {
+  return pairs.map(([k, v]) => `${k}=${encodeParam(v)}`).join('&');
+}
 
 /**
  * 拼出「后端实际会发出的 authorize URL」（只读诊断用）。
  *
- * 逐字节对齐后端，**包括一个已知缺陷**：redirect_uri 不做百分号编码，
- * 而是直接插值（`src/api/admin/auth.rs:1237-1240`、`1233-1240` 的 google 走
- * `src/oauth/google.rs:46-54`、linuxdo 走 auth.rs:1254-1257）。所以预览里也**不编码**——
- * 预览若「好看」而实际「难看」，诊断就失去意义。redirect_uri 含 `&` / `?` 之类的
- * 情况由 `authorizeUrlPreviewWarnings()` 另行点名。
+ * 2026-12-10 后端改为逐参数百分号编码、Google 空 scope 回落默认值后，预览与之对齐。
+ * 参数顺序沿用后端模板（google: client_id, redirect_uri, response_type, scope, state；
+ * github: client_id, redirect_uri, scope, state；
+ * linuxdo: response_type, client_id, redirect_uri, state）。
  *
- * Google 的 scope 取后端默认值 `openid email profile`（`src/oauth/google.rs:28-30`）：
- * `GET /api/oauth/config` 不返回 scope，AIGX 也没有编辑它的入口，因此只能按默认值展示。
+ * `opts.scope` 传 GET config 里 google 的运行时生效值；缺省/空白时按
+ * `openid email profile`（与后端回落一致）。若后端将来重排参数，只改这里。
  */
 export function authorizeUrlPreview(
   provider: OauthProviderKey,
   draft: OauthDraft,
+  opts: { scope?: string } = {},
 ): string {
   const clientId = draft.client_id.trim();
   const redirect = draft.redirect_uri.trim();
+  const scope = (opts.scope ?? '').trim() || GOOGLE_DEFAULT_SCOPE;
   switch (provider) {
     case 'github':
-      // auth.rs:1457-1462（/api/auth/github 的真实实现）
-      return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirect}&scope=user:email&state=${STATE_PLACEHOLDER}`;
+      return `https://github.com/login/oauth/authorize?${buildQuery([
+        ['client_id', clientId],
+        ['redirect_uri', redirect],
+        ['scope', 'user:email'],
+        ['state', STATE_PLACEHOLDER],
+      ])}`;
     case 'google':
-      // google.rs:47-53（build_authorize_url），scope 默认 openid email profile
-      return `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${redirect}&response_type=code&scope=openid email profile&state=${STATE_PLACEHOLDER}`;
+      return `https://accounts.google.com/o/oauth2/v2/auth?${buildQuery([
+        ['client_id', clientId],
+        ['redirect_uri', redirect],
+        ['response_type', 'code'],
+        ['scope', scope],
+        ['state', STATE_PLACEHOLDER],
+      ])}`;
     case 'linuxdo':
-      // auth.rs:1501（/api/auth/linuxdo 的真实实现）
-      return `https://connect.linux.do/oauth2/authorize?response_type=code&client_id=${clientId}&redirect_uri=${redirect}&state=${STATE_PLACEHOLDER}`;
+      return `https://connect.linux.do/oauth2/authorize?${buildQuery([
+        ['response_type', 'code'],
+        ['client_id', clientId],
+        ['redirect_uri', redirect],
+        ['state', STATE_PLACEHOLDER],
+      ])}`;
     default:
       throw new Error(`unknown oauth provider: ${String(provider)}`);
   }
 }
 
 /**
- * 预览/配置里那些「会让授权 URL 变形」的字符告警。
+ * 预览/配置里那些「会让配置难以核对」的字符告警。
  *
- * 后端把 redirect_uri 原样拼进 query，所以 `&`、`?`、`#`、空格都会把参数拆断——
- * 这正是「控制台登记正确、AIGX 也填了同一串，登录却被拒」的另一条隐蔽成因。
+ * 后端 2026-12-10 起会对 redirect_uri 做百分号编码（`&` / `?` / 空格不再拆坏
+ * authorize URL），但这类非标准回调地址仍必须与控制台登记值逐字符一致，
+ * 且平台侧通常不接受带 query 的回调，故继续点名。
  */
 export function authorizeUrlPreviewWarnings(redirectUri: string): string[] {
   const out: string[] = [];
   const raw = redirectUri.trim();
   if (!raw) return out;
   if (/[&\s]/.test(raw)) {
-    out.push('redirect_uri 含 & 或空格：后端不做百分号编码、原样拼进 query，授权 URL 会被拆坏');
+    out.push(
+      'redirect_uri 含 & 或空格：后端会百分号编码，但平台控制台的登记值必须与这里完全一致，且这类地址通常不被平台接受，建议改用标准回调路径',
+    );
   }
   if (raw.includes('?')) {
-    out.push('redirect_uri 含 ?：后端不做百分号编码，query 会串位，平台侧匹配失败');
+    out.push('redirect_uri 含 ?：平台侧通常不接受带 query 的回调地址，且必须与控制台登记值完全一致');
   }
   if (raw.includes('#')) {
     out.push('redirect_uri 含 #：fragment 不会发给服务端，平台侧匹配失败');
   }
   return out;
+}
+
+// ── 公开可用性：登录页 / 个人中心的按钮显隐 ──────────────────────────
+
+const PROVIDER_ORDER: OauthProviderKey[] = ['github', 'google', 'linuxdo'];
+
+/** 可用性未知（接口失败/超时）时的回退：全部显示 —— 绝不把已配置的藏掉 */
+export function allOauthProvidersEnabled(): OauthAvailabilityMap {
+  return { github: true, google: true, linuxdo: true };
+}
+
+function readAvailabilityEntry(entry: unknown): boolean | undefined {
+  if (typeof entry === 'boolean') return entry;
+  if (entry && typeof entry === 'object') {
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.enabled === 'boolean') return obj.enabled;
+    // 防御：后端早期草案可能叫 ready；定稿字段是 enabled
+    if (typeof obj.ready === 'boolean') return obj.ready;
+  }
+  return undefined;
+}
+
+/**
+ * 把公开可用性响应规整成 `Record<provider, boolean>`。
+ *
+ * 契约形状（定稿）：`{success, data:{github:{enabled},google:{enabled},linuxdo:{enabled}}}`
+ * 兼容处理（只在这一个函数里，形状变更只改这里）：
+ * - 未拆信封时直接取根对象；
+ * - 字段名 enabled（定稿）或 ready（早期草案）；
+ * - 条目为裸布尔；
+ * - 数组形态 `[{provider:'github', enabled:true}, ...]`；
+ * - **缺失的 provider 键视为 true**（保守：宁可多显示，也不误藏已配置项）。
+ *
+ * 返回 `null` = 整份响应无法识别 → 调用方回退「全部显示」。
+ */
+export function normalizeOauthAvailability(payload: unknown): OauthAvailabilityMap | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const envelope = payload as Record<string, unknown>;
+  const root =
+    envelope.data && typeof envelope.data === 'object'
+      ? (envelope.data as unknown)
+      : envelope;
+
+  const map = allOauthProvidersEnabled();
+  let recognized = false;
+
+  if (Array.isArray(root)) {
+    for (const item of root) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const rawKey = obj.provider ?? obj.key ?? obj.name;
+      if (typeof rawKey !== 'string') continue;
+      const key = rawKey.trim().toLowerCase() as OauthProviderKey;
+      if (!PROVIDER_ORDER.includes(key)) continue;
+      const value = readAvailabilityEntry(item);
+      if (value === undefined) continue;
+      map[key] = value;
+      recognized = true;
+    }
+    return recognized ? map : null;
+  }
+
+  if (typeof root !== 'object') return null;
+  for (const key of PROVIDER_ORDER) {
+    const value = readAvailabilityEntry((root as Record<string, unknown>)[key]);
+    if (value === undefined) continue;
+    map[key] = value;
+    recognized = true;
+  }
+  return recognized ? map : null;
+}
+
+/**
+ * 单个 provider 是否可登录。
+ * `null`（未知/加载失败）→ true：回退全部显示，这是本模块的硬规则。
+ */
+export function isOauthProviderEnabled(
+  availability: OauthAvailabilityMap | null,
+  key: OauthProviderKey,
+): boolean {
+  if (!availability) return true;
+  return availability[key] !== false;
+}
+
+/** 可用（可点击）的 provider 列表，顺序固定 github → google → linuxdo。 */
+export function enabledOauthProviders(
+  availability: OauthAvailabilityMap | null,
+): OauthProviderKey[] {
+  return PROVIDER_ORDER.filter((key) => isOauthProviderEnabled(availability, key));
+}
+
+/** 公开可用性端点的超时毫秒数：超时即按「未知」处理（回退全部显示） */
+export const OAUTH_AVAILABILITY_TIMEOUT_MS = 4000;
+
+/**
+ * 安全拉取公开可用性：失败/超时/无法识别一律返回 `null`（= 全部显示）。
+ *
+ * 每次调用都打一次接口、**不做客户端缓存**——这样管理端保存配置后，
+ * 用户下次打开登录页/个人中心拿到的就是最新状态（无需额外失效逻辑）。
+ */
+export async function fetchOauthAvailabilitySafe(
+  timeoutMs: number = OAUTH_AVAILABILITY_TIMEOUT_MS,
+): Promise<OauthAvailabilityMap | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race([
+      endpoints.getOAuthProviders(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('oauth availability timeout')), timeoutMs);
+      }),
+    ]);
+    return normalizeOauthAvailability(res);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ── 错误码 → i18n key ───────────────────────────────────────────────
+
+/** 未知 OAuth 错误码的兜底文案 key（Login.tsx 里有同字面量 t() 调用，i18n:check 可扫到） */
+export const OAUTH_ERROR_FALLBACK_KEY = '第三方登录失败，请重试';
+
+/**
+ * callback 302 到 `/login#oauth_error=<code>` 的稳定码 → i18n key。
+ *
+ * 码表来自 fixer-oauth-backend 2026-12-10 定稿：not_configured / missing_state /
+ * invalid_state / no_code / access_denied / invalid_client / redirect_uri_mismatch /
+ * invalid_scope / invalid_grant / invalid_request / token_exchange_failed /
+ * userinfo_failed / upstream_failed / disabled / need_bind / create_failed。
+ * 未知码（含历史码）走兜底，不把原始码直接展示给用户。
+ */
+const OAUTH_ERROR_KEYS: Record<string, string> = {
+  not_configured: '该第三方登录方式尚未配置，请联系管理员',
+  missing_state: 'OAuth 授权已失效（缺少 state），请重试',
+  invalid_state: 'OAuth 授权已过期或被截获，请重新发起登录',
+  no_code: 'OAuth 授权未完成（缺少 code），请重试',
+  access_denied: '你已取消授权或平台拒绝了本次登录，请重试',
+  invalid_client: '第三方登录配置无效（client_id / client_secret 未被平台接受），请联系管理员检查 OAuth 配置',
+  redirect_uri_mismatch:
+    '回调地址与平台控制台登记的不一致，请联系管理员检查 OAuth 配置（redirect_uri_mismatch）',
+  // 兼容任务书里的简写码；后端定稿发的是 redirect_uri_mismatch
+  redirect_mismatch:
+    '回调地址与平台控制台登记的不一致，请联系管理员检查 OAuth 配置（redirect_uri_mismatch）',
+  invalid_scope: '第三方登录申请的授权范围无效，请联系管理员检查 OAuth 配置',
+  invalid_grant: '授权码无效或已过期，请重新发起登录',
+  invalid_request: '第三方登录请求无效，请重试',
+  token_exchange_failed: '第三方平台拒绝了本次登录（授权码无效或已过期），请重试',
+  userinfo_failed: '无法读取第三方账号信息，请稍后重试',
+  upstream_failed: '第三方授权服务暂不可用，请稍后重试',
+  disabled: '该账号已被禁用，请联系管理员',
+  need_bind: '该邮箱已有密码账号。请先用密码登录，再到「个人中心」绑定此第三方账号',
+  create_failed: '创建账号失败，请稍后重试',
+};
+
+export function oauthErrorI18nKey(code: string): string {
+  return OAUTH_ERROR_KEYS[code.trim()] ?? OAUTH_ERROR_FALLBACK_KEY;
+}
+
+/** 绑定失败兜底文案 key（Profile.tsx 里有同字面量 t() 调用） */
+export const OAUTH_BIND_ERROR_FALLBACK_KEY = '绑定失败，请重试';
+
+/**
+ * 绑定回跳 `/profile#oauth_bind=…&status=error&reason=<reason>` 的 reason → i18n key。
+ *
+ * 码表（fixer-oauth-backend 2026-12-10 定稿）：taken / conflict / unknown_user /
+ * persist_failed / not_configured / access_denied / invalid_client /
+ * redirect_uri_mismatch / invalid_scope / invalid_grant / invalid_request /
+ * token_exchange_failed / userinfo_failed / upstream_failed。
+ */
+const OAUTH_BIND_ERROR_KEYS: Record<string, string> = {
+  taken: '该第三方账号已绑定到其他用户',
+  conflict: '本账号已绑定另一个同类型第三方账号，请先解绑',
+  unknown_user: '账号不存在，请重新登录后再试',
+  persist_failed: '绑定保存失败，请稍后重试',
+  no_code: 'OAuth 授权未完成（缺少 code），请重试',
+  not_configured: '该第三方登录方式尚未配置，无法绑定',
+  access_denied: '你已取消授权，绑定未完成',
+  invalid_client: '第三方登录配置无效（client_id / client_secret 未被平台接受），请联系管理员检查 OAuth 配置',
+  redirect_uri_mismatch:
+    '回调地址与平台控制台登记的不一致，请联系管理员检查 OAuth 配置（redirect_uri_mismatch）',
+  redirect_mismatch:
+    '回调地址与平台控制台登记的不一致，请联系管理员检查 OAuth 配置（redirect_uri_mismatch）',
+  invalid_scope: '第三方登录申请的授权范围无效，请联系管理员检查 OAuth 配置',
+  invalid_grant: '授权码无效或已过期，请重新发起绑定',
+  invalid_request: '第三方登录请求无效，请重试',
+  token_exchange_failed: '第三方平台拒绝了本次绑定（授权码无效或已过期），请重试',
+  userinfo_failed: '无法读取第三方账号信息，请稍后重试',
+  upstream_failed: '第三方授权服务暂不可用，请稍后重试',
+};
+
+export function oauthBindErrorI18nKey(reason: string): string {
+  return OAUTH_BIND_ERROR_KEYS[reason.trim()] ?? OAUTH_BIND_ERROR_FALLBACK_KEY;
 }

@@ -236,12 +236,24 @@ pub(crate) async fn handle_chat_completions(
         body_needs,
     );
     if candidates.is_empty() {
-        return openai_error_response(
-            "no_bridge",
-            "No bridge available for the requested model",
-            StatusCode::SERVICE_UNAVAILABLE,
-        )
-        .into_response();
+        // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
+        // 带可解释过滤摘要（explain_failure_filters 不依赖 route_replay）；
+        // 计价：没有上游调用，不产生用量。
+        let routing_model = routing_model_for(&state.model_mapper, &model);
+        let log = no_bridge_log(
+            &state,
+            &api_key,
+            &model,
+            &routing_model,
+            provider_filter.as_deref(),
+            &request_id,
+            client_ip.as_deref(),
+            &client,
+            request_start,
+            special_route.clone(),
+        );
+        state.log_store.record_request(log);
+        return no_bridge_error().into_response();
     }
 
     let is_stream = body
@@ -505,11 +517,9 @@ pub(crate) async fn handle_chat_completions(
         Err(e) => return e.into_response(),
     };
 
-    // P1-7：调度决策回放——记录候选渠道列表
-    let candidate_channel_ids: Vec<String> = candidates
-        .iter()
-        .filter_map(|(_, cid, _)| cid.clone())
-        .collect();
+    // P1-7：调度决策回放——记录候选渠道列表（C5：Hub 兜底候选没有
+    // channel_id，用 bridge 自报身份 `hub:cloudflare` 占位，不再被静默丢）。
+    let candidate_channel_ids = super::resolve::candidate_channel_ids(&candidates);
 
     // log_body 开关：客户端请求体快照（一次序列化，失败/成功路径共用）
     let debug_request_body = if crate::config::log_body_enabled() {
@@ -537,11 +547,17 @@ pub(crate) async fn handle_chat_completions(
         let mut cont_bridge: Option<Arc<dyn Bridge>> = None;
         let mut cont_req: Option<Arc<ChatFormat>> = None;
         // #32 路由回放：真实上游调用计数（unpriced 跳过不计——没发请求）
-        // 亲和命中判定与 resolve 同源（本渠道被粘滞置顶）
         let mut attempt_counter: u32 = 0;
-        let affinity_hit_id = session_id
-            .as_deref()
-            .and_then(|sid| state.channel_store.affinity_cache().lookup(sid, &model));
+        // 亲和命中判定与 resolve 同源（本渠道被粘滞置顶）。亲和键统一用
+        // 全局映射后的 routing_model：写入（record_channel_success*）与
+        // 查找必须同键，否则映射场景的粘性永不命中。
+        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_hit_id = session_id.as_deref().and_then(|sid| {
+            state
+                .channel_store
+                .affinity_cache()
+                .lookup(sid, &affinity_model)
+        });
         // #47：AttemptStart 级守卫——覆盖「预留已建、上游请求已发出、首事件
         // 未到」的断开窗口（E1/E2 实测漏记漏计费）。每轮真实调用前更新
         // 渠道/模型归因；计费接管点见各 handoff()。
@@ -572,10 +588,14 @@ pub(crate) async fn handle_chat_completions(
         );
         for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
             if !failover_budget.can_attempt() {
-                // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover
-                last_error = Some(crate::bridge::BridgeError::Config(
-                    failover_budget.exhausted_reason(),
-                ));
+                // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
+                // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
+                // 超时掩盖成 500 config_error（错误语义失真，审计 E3）。
+                let reason = failover_budget.exhausted_reason();
+                tracing::warn!("failover budget exhausted: {reason}");
+                if last_error.is_none() {
+                    last_error = Some(crate::bridge::BridgeError::Config(reason));
+                }
                 break;
             }
             // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
@@ -687,10 +707,19 @@ pub(crate) async fn handle_chat_completions(
                 }
             }
             let attempt = loop {
-                let res = match attempt_bridge
-                    .chat_stream_with_model(&attempt_req, &upstream, &ctx)
-                    .await
-                {
+                // E1：备用入口接线——主入口 DNS/连接失败时按序改试
+                // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
+                let (res, used_bridge) = chat_stream_with_backup_entries(
+                    &state,
+                    ch_ref.as_ref(),
+                    Arc::clone(&attempt_bridge),
+                    &attempt_req,
+                    &upstream,
+                    &ctx,
+                )
+                .await;
+                attempt_bridge = used_bridge;
+                let res = match res {
                     Ok(s) => crate::bridge::first_event_or_timeout(s).await,
                     Err(e) => Err(e),
                 };
@@ -872,7 +901,7 @@ pub(crate) async fn handle_chat_completions(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
-                            Some(&upstream),
+                            Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
                             crate::channel::routing_policy::StickyMode::sticky_enabled_from(
@@ -904,13 +933,24 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::resolve::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
                     // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
@@ -938,7 +978,7 @@ pub(crate) async fn handle_chat_completions(
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
-                        last_error = Some(e);
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
                         break;
                     }
@@ -948,7 +988,19 @@ pub(crate) async fn handle_chat_completions(
                     // 等待时才等，且上限 RETRY_AFTER_WAIT_CAP_SECS 并受
                     // failover 总预算剩余时间约束。
                     let retry_after = bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
+                    // 渠道**（v1.0.157 决策）；余额类长隔离已由
+                    // note_deterministic_isolation 设置；候选不适用（桥不支持
+                    // 该端点）同样不冷却。
+                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -965,7 +1017,7 @@ pub(crate) async fn handle_chat_completions(
                     tracing::warn!(
                         "chat_stream failover: channel {cid:?} failed: {e}, trying next channel"
                     );
-                    last_error = Some(e);
+                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                 }
             }
         }
@@ -1045,6 +1097,18 @@ pub(crate) async fn handle_chat_completions(
                 // 让「试了谁、为何失败」在生产默认配置下也可查。
                 if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
                     log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                // D2：route_replay 关闭时也把「为什么没候选/被跳过」的原因码并入
+                // 失败日志（explain_failure_filters 不依赖开关，O(渠道数)）。
+                if route_capture.is_none() {
+                    let (explained, explained_truncated) = explain_failure_filters(
+                        &state,
+                        &model,
+                        &affinity_model,
+                        provider_filter.as_deref(),
+                    );
+                    log.filtered_channels.extend(explained);
+                    log.route_truncated += explained_truncated;
                 }
                 log.attempts = attempt_counter.max(1);
                 // log_body：失败路径快照——上游原始错误信息进 response_body
@@ -1136,6 +1200,16 @@ pub(crate) async fn handle_chat_completions(
             // metrics 记 error、日志 status_code 记 500（此前出错仍按成功处理）
             let stream_errored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stream_errored_for_map = stream_errored.clone();
+            // P1-1：本流是否产出过**有效信号**（正文/推理/工具调用/finish/
+            // usage）。EOF 时一个都没有 = 上游 200 后静默收尾（或只有错误帧被
+            // 旧解析吞掉），不得发 [DONE] 当成功收尾。
+            let stream_output_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stream_output_seen_for_map = stream_output_seen.clone();
+            // P2-6：流中途错误的日志快照（finalize 落真实状态/消息用）
+            let stream_error = std::sync::Arc::new(parking_lot::Mutex::new(
+                None::<super::billing::StreamErrorRecord>,
+            ));
+            let stream_error_for_map = stream_error.clone();
             // 下游响应里的 model 一律回显**请求的对外名**（A2A
             // `rewrite_response_model` 同口径）：上游清单的实际大小写
             // （如 `Deepseek-v4.1-Flash`）只在内部路由/日志使用，
@@ -1144,6 +1218,13 @@ pub(crate) async fn handle_chat_completions(
 
             let sse_stream = stream.flat_map(move |chunk_result| match chunk_result {
                 Ok(chunk) => {
+                    // P1-1：任何有效信号（正文/推理/工具调用/finish/usage）都
+                    // 说明上游真的产出了东西，EOF 守卫据此区分「正常完成」与
+                    // 「静默空流」。判据与 responses 降级流共用
+                    // `super::chat_chunk_has_output`（同一条流式语义）。
+                    if super::chat_chunk_has_output(&chunk) {
+                        stream_output_seen_for_map.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     // 累积内容文本用于事后估算 completion tokens
                     // （含 thinking 推理内容与工具调用参数，与 cf-ai-gw 的
                     //   reasoningTokens/output 计量口径对齐）
@@ -1260,19 +1341,27 @@ pub(crate) async fn handle_chat_completions(
                 }
                 Err(e) => {
                     tracing::error!("Stream chunk error: {e}");
+                    // P2-6：记录真实错误状态/消息供 finalize 落日志
+                    *stream_error_for_map.lock() = Some(super::billing::StreamErrorRecord {
+                        status: e.http_status(),
+                        message: e.to_string(),
+                    });
                     // 标记流中途出错：final_event 据此不发 [DONE]、
                     // metrics 记 error、日志记 500
                     stream_errored_for_map.store(true, std::sync::atomic::Ordering::SeqCst);
                     // 标准 SSE error 事件格式（与 OpenAI API 错误结构一致）：
                     //   event: error
                     //   data: {"error":{"message":"...","type":"...","code":"..."}}
-                    // T3：发给客户端的错误消息先脱敏（日志侧保留原始消息）
+                    // T3：发给客户端的错误消息先脱敏（日志侧保留原始消息）。
+                    // type/code 与非流式同口径（上游凭证失败不冒充客户端
+                    // authentication_error）。
                     let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
+                    let (err_type, err_code) = crate::error_translate::sse_error_type_code(&e);
                     let err_data = serde_json::json!({
                         "error": {
                             "message": safe_msg,
-                            "type": e.error_type(),
-                            "code": e.error_type(),
+                            "type": err_type,
+                            "code": err_code,
                         }
                     })
                     .to_string();
@@ -1336,6 +1425,7 @@ pub(crate) async fn handle_chat_completions(
                 tool_calls: tool_calls.clone(),
                 acc: acc.clone(),
                 charged: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                stream_error: stream_error.clone(),
                 rate_bundle: Some(rate_bundle.clone()),
                 request_start,
                 client_ip: client_ip.clone(),
@@ -1362,6 +1452,7 @@ pub(crate) async fn handle_chat_completions(
             // P1 指标：TTFT 的共享句柄（BridgeContext.first_response_ms 由
             // debug_traffic 在上游响应到达时写入，与日志同源）
             let ttft_arc = ctx.first_response_ms.clone();
+            let stream_output_seen_fin = stream_output_seen.clone();
             let final_event = async move {
                 // P1 性能：完成侧估算（prompt + completion）在阻塞线程池
                 // 预估算一次，两分支共用——async 上下文内同步 BPE 编码
@@ -1381,12 +1472,25 @@ pub(crate) async fn handle_chat_completions(
                     );
                     (pt as u64, ct as u64)
                 };
+                // P1-1：EOF 守卫——本流从未产出任何有效信号时，按「上游静默
+                // 空流」处理：计费记 error、不发 [DONE] 并给客户端发标准
+                // error 事件（旧实现会发 [DONE]、记 200 并扣费）。
+                let stream_errored_now = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
+                let saw_output = stream_output_seen_fin.load(std::sync::atomic::Ordering::SeqCst);
+                if !stream_errored_now && !saw_output {
+                    *billing_fin.stream_error.lock() = Some(super::billing::StreamErrorRecord {
+                        status: 502,
+                        message: "upstream closed the stream before producing any \
+                                      content or finish_reason"
+                            .into(),
+                    });
+                }
+                let errored = stream_errored_now || !saw_output;
                 // 原子抢占计费权：断连场景守卫可能已兜底计费，双保险防重复
                 let (prompt_tokens, completion_tokens) = if !billing_fin
                     .charged
                     .swap(true, std::sync::atomic::Ordering::SeqCst)
                 {
-                    let errored = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
                     // 上游 usage 优先（含缓存量），缺失侧回退上面的本地估算
                     let upstream_usage = stream_usage.lock().take();
                     let (pt, ct) = billing_fin.finalize_with_usage(
@@ -1416,8 +1520,7 @@ pub(crate) async fn handle_chat_completions(
                     (est_prompt, est_completion)
                 };
 
-                // Prometheus 指标（流中途出错记 error，不再恒 ok）
-                let errored = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
+                // Prometheus 指标（流中途出错/空流记 error，不再恒 ok）
                 crate::metrics::global().record_request(
                     &billing_fin.model,
                     billing_fin.channel_id.as_deref().unwrap_or("unknown"),
@@ -1445,9 +1548,28 @@ pub(crate) async fn handle_chat_completions(
                 );
 
                 // 流中途出错不发 [DONE]：已发 error 事件，客户端应停止读取；
-                // 发 [DONE] 会让严格 SDK 把半截流当正常完成
-                if errored {
+                // 发 [DONE] 会让严格 SDK 把半截流当正常完成。
+                // P1-1：静默空流（从未产出有效信号）也要发 error 事件——旧实现
+                // 在这里发 [DONE]，客户端把「零输出」当成功完成。
+                if stream_errored_now {
                     Ok::<_, Infallible>(Event::default().data(""))
+                } else if !saw_output {
+                    let e = crate::bridge::BridgeError::UpstreamDecode(
+                        "upstream closed the stream before producing any content or \
+                         finish_reason"
+                            .into(),
+                    );
+                    let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
+                    let (err_type, err_code) = crate::error_translate::sse_error_type_code(&e);
+                    let err_data = serde_json::json!({
+                        "error": {
+                            "message": safe_msg,
+                            "type": err_type,
+                            "code": err_code,
+                        }
+                    })
+                    .to_string();
+                    Ok::<_, Infallible>(Event::default().event("error").data(err_data))
                 } else {
                     Ok::<_, Infallible>(Event::default().data("[DONE]"))
                 }
@@ -1619,10 +1741,14 @@ pub(crate) async fn handle_chat_completions(
         let mut cont_req: Option<Arc<ChatFormat>> = None;
         // #32 路由回放：真实上游调用计数（unpriced 跳过不计——没发请求）
         let mut attempt_counter: u32 = 0;
-        // 亲和命中判定与 resolve 同源（本渠道被粘滞置顶）
-        let affinity_hit_id = session_id
-            .as_deref()
-            .and_then(|sid| state.channel_store.affinity_cache().lookup(sid, &model));
+        // 亲和命中判定与 resolve/写入同键：全局映射后的 routing_model。
+        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_hit_id = session_id.as_deref().and_then(|sid| {
+            state
+                .channel_store
+                .affinity_cache()
+                .lookup(sid, &affinity_model)
+        });
         // #47：AttemptStart 级守卫（同流式分支；E1 非流式断开实测漏记漏计费）
         let mut attempt_guard = super::billing::AttemptStartGuard {
             state: state.clone(),
@@ -1651,10 +1777,14 @@ pub(crate) async fn handle_chat_completions(
         );
         for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
             if !failover_budget.can_attempt() {
-                // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover
-                last_error = Some(crate::bridge::BridgeError::Config(
-                    failover_budget.exhausted_reason(),
-                ));
+                // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
+                // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
+                // 超时掩盖成 500 config_error（错误语义失真，审计 E3）。
+                let reason = failover_budget.exhausted_reason();
+                tracing::warn!("failover budget exhausted: {reason}");
+                if last_error.is_none() {
+                    last_error = Some(crate::bridge::BridgeError::Config(reason));
+                }
                 break;
             }
             // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
@@ -1746,9 +1876,17 @@ pub(crate) async fn handle_chat_completions(
                 }
             }
             let chat_result = loop {
-                let res = attempt_bridge
-                    .chat_with_model(&attempt_req, &upstream, &ctx)
-                    .await;
+                // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
+                let (res, used_bridge) = chat_with_backup_entries(
+                    &state,
+                    ch_ref.as_ref(),
+                    Arc::clone(&attempt_bridge),
+                    &attempt_req,
+                    &upstream,
+                    &ctx,
+                )
+                .await;
+                attempt_bridge = used_bridge;
                 let Err(e) = &res else { break res };
                 let Some(ch) = ch_ref.as_ref() else { break res };
                 if !is_key_auth_failure(e) {
@@ -1902,7 +2040,7 @@ pub(crate) async fn handle_chat_completions(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
-                            Some(&upstream),
+                            Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
                             crate::channel::routing_policy::StickyMode::sticky_enabled_from(
@@ -1954,13 +2092,24 @@ pub(crate) async fn handle_chat_completions(
                             channel_id: c.clone(),
                             reason: e.to_string(),
                         });
+                        let failure_type = ChannelStore::classify_bridge_error(&e);
                         state.channel_store.record_channel_failure(
                             c,
                             Some(&upstream),
-                            ChannelStore::classify_bridge_error(&e),
+                            failure_type,
                             &e.to_string(),
                             session_id.as_deref(),
                         );
+                        // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存，
+                        // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
+                        let isolation_model = routing_model_for(&state.model_mapper, plan_model);
+                        if let Some(event) = state.channel_store.note_deterministic_isolation(
+                            c,
+                            &isolation_model,
+                            &e,
+                        ) {
+                            super::resolve::notify_isolation_event(&state, c, &event);
+                        }
                     }
                     // #32 路由回放：失败轮明细（含不可重试的终态轮）。
                     // route_replay 关闭时改入 failure_attempts（失败路径同样可见）。
@@ -1988,14 +2137,26 @@ pub(crate) async fn handle_chat_completions(
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
-                        last_error = Some(e);
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
                         break;
                     }
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），同流式侧口径。
                     let retry_after = bridge_error_retry_after_secs(&e);
-                    if let Some(cid) = &cid {
+                    // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
+                    // 渠道**（v1.0.157 决策）；余额类长隔离已由
+                    // note_deterministic_isolation 设置；候选不适用（桥不支持
+                    // 该端点）同样不冷却。
+                    let cooldown_type = ChannelStore::classify_bridge_error(&e);
+                    if let Some(cid) = cid.as_deref().filter(|_| {
+                        !e.is_applicability_error()
+                            && !matches!(
+                                cooldown_type,
+                                crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                    | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                            )
+                    }) {
                         state
                             .channel_store
                             .mark_cooldown(cid, e.to_string(), retry_after.max(60));
@@ -2012,7 +2173,7 @@ pub(crate) async fn handle_chat_completions(
                     tracing::warn!(
                         "chat failover: channel {cid:?} failed: {e}, trying next channel"
                     );
-                    last_error = Some(e);
+                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                 }
             }
         }
@@ -2098,6 +2259,18 @@ pub(crate) async fn handle_chat_completions(
                 // 让「试了谁、为何失败」在生产默认配置下也可查。
                 if log.attempt_details.is_empty() && !failure_attempts.is_empty() {
                     log.attempt_details = std::mem::take(&mut failure_attempts);
+                }
+                // D2：route_replay 关闭时也把「为什么没候选/被跳过」的原因码并入
+                // 失败日志（explain_failure_filters 不依赖开关，O(渠道数)）。
+                if route_capture.is_none() {
+                    let (explained, explained_truncated) = explain_failure_filters(
+                        &state,
+                        &model,
+                        &affinity_model,
+                        provider_filter.as_deref(),
+                    );
+                    log.filtered_channels.extend(explained);
+                    log.route_truncated += explained_truncated;
                 }
                 log.attempts = attempt_counter.max(1);
                 // log_body：失败路径快照——上游原始错误信息进 response_body
@@ -2524,6 +2697,17 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
         "frequency_penalty",
         "seed",
         "response_format",
+        // P2-3：以下参数会改变上游输出（或输出条数），缓存键必须区分。
+        // 旧键只认识上面十个字段，导致 5 分钟内「同 messages 改
+        // reasoning_effort / n / logit_bias / max_completion_tokens /
+        // service_tier」命中同一条旧响应。与 build_chat_req 的 extra 白名单
+        // 逐项对齐（stream_options 仅流式，不参与非流式缓存键）。
+        "reasoning_effort",
+        "n",
+        "parallel_tool_calls",
+        "logit_bias",
+        "max_completion_tokens",
+        "service_tier",
     ] {
         let v = body.get(key).unwrap_or(&Value::Null);
         buf.push(b',');
@@ -2696,6 +2880,23 @@ mod tests {
         let mut b = body.clone();
         b["messages"] = serde_json::json!([{"role": "user", "content": "你好吧"}]);
         assert_ne!(k1, super::response_cache_key("key-1", "gpt-4", &b));
+        // P2-3：此前漏进键的生成参数，逐一必须换键（反向对照：同值不换键）
+        for (key, value) in [
+            ("reasoning_effort", serde_json::json!("high")),
+            ("n", serde_json::json!(2)),
+            ("parallel_tool_calls", serde_json::json!(false)),
+            ("logit_bias", serde_json::json!({"50256": -100})),
+            ("max_completion_tokens", serde_json::json!(512)),
+            ("service_tier", serde_json::json!("flex")),
+        ] {
+            let mut b = body.clone();
+            b[key] = value.clone();
+            assert_ne!(
+                k1,
+                super::response_cache_key("key-1", "gpt-4", &b),
+                "参数 {key} 变化必须换缓存键（旧键遗漏 → 命中旧响应）"
+            );
+        }
         assert_ne!(
             k1,
             super::response_cache_key("key-2", "gpt-4", &body),
@@ -2712,7 +2913,9 @@ mod tests {
             "temperature": null, "max_tokens": null, "tools": null,
             "tool_choice": null, "stop": null, "top_p": null,
             "presence_penalty": null, "frequency_penalty": null,
-            "seed": null, "response_format": null
+            "seed": null, "response_format": null,
+            "reasoning_effort": null, "n": null, "parallel_tool_calls": null,
+            "logit_bias": null, "max_completion_tokens": null, "service_tier": null
         });
         assert_eq!(
             super::response_cache_key("key-1", "gpt-4", &partial),

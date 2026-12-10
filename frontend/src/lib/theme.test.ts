@@ -1,6 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
-  type ThemeMode,
   getThemeMode,
   resolveTheme,
   applyTheme,
@@ -81,10 +80,5 @@ describe('theme 三态', () => {
     const cleanup = initTheme();
     expect(typeof cleanup).toBe('function');
     cleanup();
-  });
-
-  it('ThemeMode 类型只接受三态', () => {
-    const mode: ThemeMode = 'system';
-    expect(mode).toBe('system');
   });
 });

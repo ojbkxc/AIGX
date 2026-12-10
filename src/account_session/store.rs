@@ -1511,6 +1511,16 @@ impl AccountSessionStore {
                     session.consecutive_errors,
                     retry_after,
                 ),
+                // P1-1 误判防护（与 rotate::cooldown_secs 同口径的兜底）：
+                // 用户请求非法时，即使管理员把 400 配进 retry_on_status
+                // （direct_switch 命中），也**绝不写冷却**。
+                None if matches!(
+                    failure,
+                    crate::channel::circuit_breaker::FailureType::ClientError
+                ) =>
+                {
+                    0
+                }
                 None if direct_switch => {
                     // 命中「直接换号」名单：只给基础冷却，不走指数退避
                     rotation.base_cooldown_secs.max(1)

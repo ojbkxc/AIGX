@@ -238,7 +238,7 @@ export default function OAuthConfigPanel(): JSX.Element {
           <h2>{t('OAuth 登录')}</h2>
           <p className="card-subtitle">
             {t(
-              'GitHub / Google / LinuxDO 第三方登录的对接参数。「启用」不需要额外开关：client_id 与 client_secret 都填好即为启用。',
+              'GitHub / Google / LinuxDO 第三方登录的对接参数。「启用」不需要额外开关：client_id、client_secret 与 redirect_uri 三者都填好即为启用。',
             )}
           </p>
         </div>
@@ -415,7 +415,8 @@ function ProviderCard({
   const hasSecret = secretConfigured(cfg.client_secret) && !clearSecret;
   const read = readiness(key, draft, hasSecret);
   const shape = classifyCallback(draft.redirect_uri, key);
-  const preview = authorizeUrlPreview(key, draft);
+  // Google 的 scope 从后端运行时生效值来（GET config 新增字段）；缺省时与后端一样按默认值预览
+  const preview = authorizeUrlPreview(key, draft, { scope: cfg.scope });
   const previewWarn = authorizeUrlPreviewWarnings(draft.redirect_uri);
   const longUrl = longCallbackUrl(siteOrigin, key);
   const shortUrl = shortCallbackUrl(siteOrigin, key);
@@ -447,10 +448,10 @@ function ProviderCard({
           </h2>
           <p className="card-subtitle">
             {read.ready
-              ? t('client_id 与 client_secret 均已配置，用户可在登录页看到 {{provider}} 入口。', {
+              ? t('client_id、client_secret 与 redirect_uri 均已配置，用户可在登录页看到 {{provider}} 入口。', {
                   provider: meta.label,
                 })
-              : t('缺项补齐后即为启用（后端判据：client_id + client_secret 非空）。')}
+              : t('缺项补齐后即为启用（后端判据：client_id、client_secret、redirect_uri 三者都非空）。')}
           </p>
         </div>
         <a
@@ -466,18 +467,24 @@ function ProviderCard({
       <div className="card-body">
         <div className="settings-form">
           {/* 状态：缺什么 / 有什么隐患 */}
-          {(read.missing.length > 0 || read.warnings.length > 0 || clearSecret) && (
+          {(read.missing.length > 0 || read.warnings.length > 0 || read.notes.length > 0 || clearSecret) && (
             <ul className="oauth-issues">
               {read.missing.map((m) => (
                 <li key={`miss-${m}`} className="oauth-issue oauth-issue-error">
                   <AlertTriangle size={13} />
-                  <span>{t('缺少：{{item}}', { item: m })}</span>
+                  <span>{t('缺少：{{item}}', { item: t(m) })}</span>
                 </li>
               ))}
               {read.warnings.map((w) => (
                 <li key={`warn-${w}`} className="oauth-issue oauth-issue-warn">
                   <AlertTriangle size={13} />
-                  <span>{w}</span>
+                  <span>{t(w)}</span>
+                </li>
+              ))}
+              {read.notes.map((n) => (
+                <li key={`note-${n}`} className="oauth-issue oauth-issue-note">
+                  <Info size={13} />
+                  <span>{t(n)}</span>
                 </li>
               ))}
               {clearSecret && (
@@ -692,7 +699,8 @@ function ProviderCard({
             {key === 'google' && (
               <div className="oauth-block-note">
                 {t(
-                  'Google 的 scope 取后端默认值 openid email profile（接口不返回 scope，也没有编辑入口），因此预览里按默认值显示。',
+                  'Google 的 scope 由后端配置决定，本面板不提供编辑：配置为空时后端回落到默认值 openid email profile。上面预览使用的是当前运行时生效值 {{scope}}。',
+                  { scope: (cfg.scope ?? '').trim() || 'openid email profile' },
                 )}
               </div>
             )}
@@ -709,12 +717,10 @@ function ProviderCard({
 
           {/* 后端形态说明：这里的「启用」是怎么判的 */}
           <div className="oauth-block-note oauth-muted">
-            {t('后端判据：')}
-            {key === 'google'
-              ? t('client_id、client_secret、redirect_uri 三者都非空才算就绪（Google 的 ready 判据包含 redirect_uri）。')
-              : t('client_id 与 client_secret 都非空即为就绪（后端 ready 判据不含 redirect_uri，所以上面单独为它给了告警）。')}
+            {t('后端判据（2026-12-10 起三家统一）：')}
+            {t('client_id、client_secret、redirect_uri 三者都非空才算就绪；登录页按钮显隐读取同一判据的公开可用性端点。')}
             {' '}
-            {t('配置保存在 config.toml 的 [{{section}}] 段，保存后无需重启。', {
+            {t('配置保存在 config.toml 的 [{{section}}] 段，保存后无需重启；保存后下次打开登录页/个人中心即按新状态展示。', {
               section: `${key}_oauth`,
             })}
           </div>

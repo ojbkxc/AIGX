@@ -364,6 +364,13 @@ pub async fn handle_get_routing_workspace(
         "windowEndMs": now.saturating_mul(1000),
     });
 
+    // F4：provider 行的可用性判定与同一响应里的 queue 同口径——用全局
+    // 映射后的 target（旧实现用 origin，别名请求会出现「队列里它排第一，
+    // 但提供商列表说它不可用」）。F3 后按**链式**追到链尾，与数据面同深度。
+    let provider_scope_model: Option<String> = model
+        .as_deref()
+        .map(|m| state.model_mapper.resolve_chain(m));
+
     Ok(Json(json!({
         "success": true,
         "data": {
@@ -378,7 +385,12 @@ pub async fn handle_get_routing_workspace(
             // 前端 RoutingWorkspace 读顶层 provenance（逐字段来源层）
             "provenance": effective.provenance,
             "appliedLayers": effective.provenance.applied_layers(),
-            "providers": provider_rows(&state, model.as_deref(), &policy.profiles, now),
+            "providers": provider_rows(
+                &state,
+                provider_scope_model.as_deref(),
+                &policy.profiles,
+                now,
+            ),
             // 候选队列：与 GET /api/routing/queue 共用同一投影（不造第二套）；
             // 无模型时不给 queue（与 A2A 一致：queue 需要 model 才有意义）
             "queue": model.as_deref().map(|model| queue_snapshot(&state, model)),
@@ -396,14 +408,26 @@ pub async fn handle_get_routing_workspace(
     })))
 }
 
+/// 工作台 queue 的渠道选择键（P2：与 `/api/routing/queue` 和数据面同口径）。
+///
+/// 全局别名按上游真名选渠道（`alias → target`）——渠道可能只声明 target，
+/// 用原始请求名选会得到空队列。F3 后**链式**追到链尾（A→B→C 选 C），与
+/// 数据面 `routing_model_for` 同深度。抽成独立函数：单测在此钉住映射，且
+/// `queue_snapshot` 只能从这里取选路键（防止以后有人又传回原始 model）。
+fn queue_scope_model(mapper: &crate::model::ModelMapper, model: &str) -> String {
+    mapper.resolve_chain(model)
+}
+
 /// 工作台候选队列：复用 `/api/routing/queue` 的同一判定序列与投影 helper
 /// （`resolve_profile` → `select_for_model_by_strategy` → `plan_route` →
 /// `queue_projection`），保证工作台看到的队首与真实首挑同口径。
 fn queue_snapshot(state: &AppState, model: &str) -> Value {
     let policy = state.routing_policy.snapshot();
     let profile = resolve_profile(&policy, model, &state.model_mapper, None);
+    // P2：渠道选择键 = 别名解析后的上游真名（display 的 "model" 仍是请求名）。
+    let scope_model = queue_scope_model(&state.model_mapper, model);
     let ordered = state.channel_store.select_for_model_by_strategy(
-        model,
+        &scope_model,
         profile.strategy,
         &state.pricing_store,
     );
@@ -414,6 +438,8 @@ fn queue_snapshot(state: &AppState, model: &str) -> Value {
         "strategy": profile.strategy,
         "sticky": profile.sticky,
         "model": model,
+        // 实际选路键（观测用；与 /api/routing/queue 的判定同口径）
+        "scopeModel": scope_model,
         "pickedId": plan.first().map(|channel| channel.id.clone()),
         "ordered": ordered_json,
         "blocked": blocked_json,
@@ -2200,5 +2226,47 @@ mod tests {
         assert!(value["scope"].is_object());
         // provenance 由工作台顶层提供（见 handle_get_routing_workspace）
         assert!(value.get("provenance").is_none());
+    }
+
+    /// ★P2 回归：工作台 queue 的渠道选择键走全局别名解析（alias → target），
+    /// 与 `/api/routing/queue`、数据面 `resolve_bridges` 同口径——渠道只声明
+    /// target 时，用原始请求名选会得到空队列。
+    #[test]
+    fn queue_scope_model_resolves_global_alias_for_channel_selection() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aigx-ws-queue-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mapper = crate::model::ModelMapper::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir),
+        ));
+        mapper
+            .set_custom("alias-a".into(), "upstream-target".into())
+            .unwrap();
+        assert_eq!(
+            queue_scope_model(&mapper, "alias-a"),
+            "upstream-target",
+            "别名必须按上游真名选渠道（工作台队列与数据面同口径）"
+        );
+        // 非别名原样透传
+        assert_eq!(queue_scope_model(&mapper, "gpt-4o"), "gpt-4o");
+        // 空模型名保持空（工作台无模型上下文时不选渠道）
+        assert_eq!(queue_scope_model(&mapper, ""), "");
+        // F3 同源：多跳别名 A→B→C 必须追到链尾（与数据面同深度）
+        mapper.set_custom("hop-a".into(), "hop-b".into()).unwrap();
+        mapper
+            .set_custom("hop-b".into(), "real-model-c".into())
+            .unwrap();
+        assert_eq!(queue_scope_model(&mapper, "hop-a"), "real-model-c");
+        // 反向对照：自环视为无映射、真环停在当前名——不 panic，与
+        // ModelMapper::resolve_chain 同口径。
+        mapper
+            .set_custom("self-loop".into(), "self-loop".into())
+            .unwrap();
+        assert_eq!(queue_scope_model(&mapper, "self-loop"), "self-loop");
+        mapper.set_custom("ring-a".into(), "ring-b".into()).unwrap();
+        mapper.set_custom("ring-b".into(), "ring-a".into()).unwrap();
+        assert_eq!(queue_scope_model(&mapper, "ring-a"), "ring-b");
     }
 }

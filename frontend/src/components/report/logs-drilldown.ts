@@ -9,11 +9,11 @@
  *    参数名逐字复用 Logs 页既有的筛选键（`client` / `model` / `channel` /
  *    `start` / `end`），不自创第二套。
  *
- * 2) **筛选记忆**：`src/pages/Logs.tsx` 目前**不从 URL 读筛选**，它启动时从
- *    localStorage 键 `aigx-logs-filters`（注册表 FILTERS.LOGS）恢复（filterMemory）。
- *    只带 `?client=` 的话页面能打开、筛选不生效 —— 那是个看着像功能、实际什么都不
- *    做的链接。所以跳转前把同一份筛选写进那个记忆键：参数名与 Logs 的 `Filters`
- *    类型逐键一致，跳过去就是「已按该客户端筛过」的列表。
+ * 2) **筛选记忆**：`src/pages/Logs.tsx` 现在同时从 URL 读 `client` / `model` /
+ *    `channel` / `start` / `end`（FE-14，URL 优先于 localStorage 记忆），所以
+ *    只带 URL 参数已是完整链路。写记忆仍保留：同标签页内跳转时页面不重新挂载，
+ *    记忆保证「按该维度重来」的其余筛选被显式清空，避免上一次的 keyword/status
+ *    继续收窄结果。
  *
  * 记忆是「合并写回」，只写 client 会留下上次的 keyword/status 继续收窄结果；这里
  * 显式把其余维度清空，等价于「按这一个维度重来」。

@@ -11,11 +11,12 @@
    * 功能等价），回执口径不变
  * - 危险操作（删除 / 替换全部 / 清空全部）需勾选确认框才能执行（删除保护）
  */
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
 import { api } from '../api';
 import { Button, Input, Select, Switch } from './ui';
+import { useDialogBehavior, useFocusTrap } from '../lib/useDialogBehavior';
 import type { AccountBatchOp, AccountBatchReceipt, AccountBatchRequest, AccountLimiterRule, AccountSessionItem } from '../types';
 
 /** 与 per-account 限制器编辑器同构的规则草稿（数字输入以字符串中转） */
@@ -125,6 +126,11 @@ export default function AccountBatchDialog({
   const [running, setRunning] = useState(false);
   const [formError, setFormError] = useState('');
   const [receipts, setReceipts] = useState<AccountBatchReceipt[] | null>(null);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  // FE-24：Esc 入弹窗栈（执行中不关闭）；Tab 焦点圈定 + 打开时移入焦点
+  useDialogBehavior({ open: true, onClose: () => { if (!running) onClose(); } });
+  useFocusTrap(true, panelRef);
 
   const byId = new Map(accounts.map((s) => [s.id, s]));
   const targets = ids.map((id) => byId.get(id)).filter((s): s is AccountSessionItem => Boolean(s));
@@ -267,10 +273,10 @@ export default function AccountBatchDialog({
   }
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true">
-      <div className="modal as-batch-dlg">
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div className="modal as-batch-dlg" ref={panelRef} tabIndex={-1}>
         <div className="modal-header">
-          <h3>{t('批量操作 · 已选 {{count}} 个账号', { count: ids.length })}</h3>
+          <h3 id={titleId}>{t('批量操作 · 已选 {{count}} 个账号', { count: ids.length })}</h3>
           <button type="button" className="modal-close" onClick={onClose} disabled={running} aria-label={t('关闭')}>×</button>
         </div>
         <div className="modal-body">

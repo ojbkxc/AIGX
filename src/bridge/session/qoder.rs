@@ -156,8 +156,14 @@ impl Bridge for QoderBridge {
                     queue_backoff(&mut queue_waits, &mut queue_waited_ms, &queued).await?;
                     continue;
                 }
-                // 上游正常关闭（空流）：返回空流，交由下游空响应机制处理
-                Ok(Step::End) => return Ok(futures::stream::empty().boxed()),
+                // 上游正常关闭但首帧前零事件：不得返回空流当成功（P1-2 ——
+                // 下游没有「空响应机制」，旧注释的承诺是死代码）。按可重试
+                // 的上游解码失败处理，让 failover 换候选。
+                Ok(Step::End) => {
+                    return Err(BridgeError::UpstreamDecode(
+                        "qoder upstream closed the stream before the first event".into(),
+                    ))
+                }
                 Ok(Step::Item(item)) => item,
             };
             // 续流：状态机原样带下去，预读帧补回流首（编排层的首帧守卫会

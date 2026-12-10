@@ -211,6 +211,23 @@ where
         self.inner.remove(key);
     }
 
+    /// 原子消费：删除并返回未过期的值（过期项直接丢弃并返回 `None`）。
+    ///
+    /// 与「`get` 后再 `remove`」的区别：`DashMap::remove` 一步完成取值与删除，
+    /// 并发请求里只有一个能拿到值 —— 一次性凭证（OAuth state / ticket）用它
+    /// 消费，避免两份并发 callback 都通过校验。
+    pub async fn take(&self, key: &K) -> Option<V> {
+        // DashMap 的值是 `(V, Instant)`，remove 返回 `(K, (V, Instant))`
+        let (_key, (value, inserted_at)) = self.inner.remove(key)?;
+        if Self::is_expired(inserted_at, self.ttl) {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            None
+        } else {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            Some(value)
+        }
+    }
+
     /// 清空缓存。
     pub fn invalidate_all(&self) {
         self.inner.clear();
@@ -393,6 +410,46 @@ mod tests {
 
         cache.remove(&"key1").await;
         assert!(cache.get(&"key1").await.is_none());
+    }
+
+    /// `take` 是原子消费：第一次拿到值，第二次为 None（并发下也只有一个赢家）。
+    #[tokio::test]
+    async fn test_take_consumes_once() {
+        let cache: Arc<AsyncCache<String, u32>> = Arc::new(
+            AsyncCache::<String, u32>::builder()
+                .max_capacity(10)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
+        );
+        cache.insert("k".to_string(), 7).await;
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let cache = cache.clone();
+                tokio::spawn(async move { cache.take(&"k".to_string()).await })
+            })
+            .collect();
+        let mut winners = 0;
+        for handle in handles {
+            if handle.await.unwrap() == Some(7) {
+                winners += 1;
+            }
+        }
+        assert_eq!(winners, 1, "并发 take 只能有一个请求拿到值");
+        assert_eq!(cache.get(&"k".to_string()).await, None);
+    }
+
+    /// 过期项被 `take` 时丢弃（返回 None），不会把过期值交给调用方。
+    #[tokio::test]
+    async fn test_take_rejects_expired() {
+        let cache: AsyncCache<String, u32> = AsyncCache::<String, u32>::builder()
+            .max_capacity(10)
+            .time_to_live(Duration::from_millis(30))
+            .build();
+        cache.insert("k".to_string(), 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(cache.take(&"k".to_string()).await, None);
+        assert_eq!(cache.entry_count(), 0, "过期项应已被移除");
     }
 
     #[tokio::test]

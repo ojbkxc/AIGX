@@ -230,9 +230,29 @@ impl UsageTracker {
         trend
     }
 
-    /// 模型用量统计（简化：返回空列表）
+    /// 模型用量统计（P2-8：原实现恒定返回空数组，路由成了 200 空壳）。
+    ///
+    /// 数据源改为 `dailyagg` 主档（与仪表盘 top_models 同源）：聚合近 30 个
+    /// 自然日的 `by_model`，按请求数降序（tie: 总 token 降序）。日聚合未
+    /// 回填的部署返回空数组是真实状态，不再伪造。
     pub fn model_usage(&self) -> Vec<serde_json::Value> {
-        Vec::new()
+        let today = crate::log::daily_agg::today_key();
+        let from = crate::log::daily_agg::shift_day(&today, 29);
+        let daily = crate::log::daily_agg::DailyAggStore::new(self.store.clone());
+        let rows = daily.load_range(&from, &today);
+        crate::log::daily_agg::merge_models(&rows)
+            .into_iter()
+            .map(|m| {
+                serde_json::json!({
+                    "model": m.name,
+                    "requests": m.count,
+                    "input_tokens": m.tokens_in,
+                    "output_tokens": m.tokens_out,
+                    "total_tokens": m.tokens_in + m.tokens_out,
+                    "cost": m.cost,
+                })
+            })
+            .collect()
     }
 }
 
@@ -291,5 +311,30 @@ mod tests {
         assert_eq!(today.input, 30);
         assert_eq!(today.output, 8);
         assert_eq!(today.cache_read, 0);
+    }
+
+    /// P2-8：`/api/usage/models` 不再恒空——从 dailyagg 主档聚出 by_model，
+    /// 反向对照：没有日志时返回空数组（真实空态，而不是 200 空壳接口）。
+    #[test]
+    fn model_usage_reads_dailyagg() {
+        let store = Arc::new(FileStore::new(TempDir::new().unwrap().path().to_path_buf()));
+        let pool = AccountPool::new(store.clone());
+        let t = UsageTracker::new(store.clone(), Arc::new(pool));
+        assert!(t.model_usage().is_empty(), "无日聚合数据时返回真实空态");
+
+        let daily = crate::log::daily_agg::DailyAggStore::new(store);
+        let mut log = crate::log::RequestLog::new();
+        log.model = "gpt-4o".to_string();
+        log.input_tokens = 10;
+        log.output_tokens = 5;
+        log.status_code = 200;
+        log.created_at = chrono::Utc::now().timestamp();
+        daily.record(&log);
+
+        let usage = t.model_usage();
+        assert_eq!(usage.len(), 1, "应聚出 1 个模型");
+        assert_eq!(usage[0]["model"], "gpt-4o");
+        assert_eq!(usage[0]["requests"], 1);
+        assert_eq!(usage[0]["total_tokens"], 15);
     }
 }

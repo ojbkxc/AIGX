@@ -161,6 +161,32 @@ impl AccountBridge {
         self
     }
 
+    /// 统一模型规则门（**alias-aware**，P0 次阻断修复）。
+    ///
+    /// 旧口径是 AND：`!is_disabled(provider, upstream)` **且** alias 未禁用。
+    /// 生产别名映射的 target 在模型管理里是 `default_enabled=false`
+    ///（`is_disabled(provider, target) == true`），仅因别名绑定才被重新暴露；
+    /// AND 会把整条账号池排除，即使选路已按 target 命中账号渠道。
+    ///
+    /// 新口径：
+    /// - target 未禁用 → 放行（旧行为不变）；
+    /// - target 禁用但请求带**已启用的别名**（alias 与 target 不同且未被同
+    ///   provider 禁用）→ 放行（别名绑定即管理员的显式暴露）；
+    /// - 其余（target 禁用且无可用别名）→ 跳过该账号。
+    pub(crate) fn rules_allow_model(
+        rules: &crate::model::manage::ModelRules,
+        provider: &str,
+        upstream_model: &str,
+        alias: Option<&str>,
+    ) -> bool {
+        if !rules.is_disabled(provider, upstream_model) {
+            return true;
+        }
+        alias.is_some_and(|a| {
+            !a.eq_ignore_ascii_case(upstream_model) && !rules.is_disabled(provider, a)
+        })
+    }
+
     /// 选一个可用账号；`model` 是上游真名，`alias` 是用户可见名。
     ///
     /// 规则过滤在这一层做：`(账号 provider, 上游真名)` 与 `(provider, 别名)`
@@ -228,10 +254,7 @@ impl AccountBridge {
                 |provider| {
                     key_allowed(provider)
                         && !plugin_off(provider)
-                        && !rules.is_disabled(provider, model)
-                        && alias
-                            .map(|a| !rules.is_disabled(provider, a))
-                            .unwrap_or(true)
+                        && Self::rules_allow_model(rules, provider, model, alias)
                 },
                 crate::account_session::store::AcquireFilters {
                     gate: Some(&session_gate),
@@ -349,7 +372,17 @@ impl AccountBridge {
                 if let Some(allowed) = crate::error_policy::self_retry_allowed(*status, code) {
                     return !allowed;
                 }
-                crate::config::is_retry_status(*status) || *status == 404
+                crate::config::is_retry_status(*status)
+                    || *status == 404
+                    // P1-1（失败隔离审计）：用户请求非法（ClientError）——
+                    // 同账号重发同一份 body 结果确定，纯白等且烧上游配额；
+                    // 余额/配额类（PaymentRequired，含带证据的 400）——
+                    // 重复撞墙不如直接换号。
+                    || matches!(
+                        crate::channel::ChannelStore::classify_bridge_error(error),
+                        crate::channel::circuit_breaker::FailureType::ClientError
+                            | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                    )
             }
             BridgeError::ModelNotFound(_) => true,
             _ => false,
@@ -516,13 +549,25 @@ impl AccountBridge {
                     0
                 }
             },
-            None => self.sessions.record_failure(
-                lease.id(),
-                model,
-                &failure,
-                &error.to_string(),
-                status,
-            ),
+            None => {
+                // P1-1（失败隔离审计）：用户请求本身非法 → 账号**零冷却**，
+                // 不写冷却表（计数器/last_error 仍更新）。旧口径给 base 60s
+                // 冷却会让一个用户的坏请求周期性降低账号池对该模型的可用性。
+                if matches!(
+                    failure,
+                    crate::channel::circuit_breaker::FailureType::ClientError
+                ) {
+                    0
+                } else {
+                    self.sessions.record_failure(
+                        lease.id(),
+                        model,
+                        &failure,
+                        &error.to_string(),
+                        status,
+                    )
+                }
+            }
         };
         tracing::warn!(
             "account {} failed on {} (cooldown {}s): {error}",
@@ -582,11 +627,52 @@ impl AccountBridge {
         model: &str,
         reasons: &crate::account_session::store::SkipReasons,
     ) -> BridgeError {
-        BridgeError::AllAccountsFailed(format!(
+        let mut msg = format!(
             "channel {} exhausted all accounts for model {model}（{}）",
             self.channel_id,
             reasons.summary()
-        ))
+        );
+        // E2：聚合计数之外补逐账号运行态（有界），否则「为什么是这个池」
+        // 在账号型渠道故障时完全不可见。
+        let pool = self.account_pool_detail(model);
+        if !pool.is_empty() {
+            msg.push_str(" [accounts: ");
+            msg.push_str(&pool);
+            msg.push(']');
+        }
+        BridgeError::AllAccountsFailed(msg)
+    }
+
+    /// 账号池失败归因摘要（E2）：逐账号运行态 + 冷却剩余 + 截断的
+    /// `last_error`，**有界**（最多 5 个账号、每条错误 80 字符，超出转计数）。
+    fn account_pool_detail(&self, model: &str) -> String {
+        const MAX_ACCOUNTS: usize = 5;
+        const MAX_ERR_CHARS: usize = 80;
+        let now = chrono::Utc::now().timestamp();
+        let sessions = self.sessions.for_channel(&self.channel_id);
+        if sessions.is_empty() {
+            return String::new();
+        }
+        let total = sessions.len();
+        let mut parts: Vec<String> = Vec::new();
+        for s in sessions.iter().take(MAX_ACCOUNTS) {
+            let mut part = format!("{}[{}]", s.name, s.runtime_status(now));
+            if let Some(until) = s.cooling_until(model) {
+                let remain = until.saturating_sub(now);
+                if remain > 0 {
+                    part.push_str(&format!(" cooldown {remain}s"));
+                }
+            }
+            if let Some(err) = s.last_error.as_deref() {
+                let truncated: String = err.chars().take(MAX_ERR_CHARS).collect();
+                part.push_str(&format!(": {truncated}"));
+            }
+            parts.push(part);
+        }
+        if total > MAX_ACCOUNTS {
+            parts.push(format!("…(+{} accounts)", total - MAX_ACCOUNTS));
+        }
+        parts.join("; ")
     }
 
     /// 选不出账号时的最终错误：**全忙**报可重试的 [`BridgeError::AccountBusy`]
@@ -610,6 +696,15 @@ impl AccountBridge {
     }
 
     /// 透传类接口（embed/rerank/complete/image/responses）的账号轮换。
+    ///
+    /// F1：`model` 必须是**请求体里真正要发给上游的名字**（端点已按渠道/全局
+    /// 映射改写为 target）；`ctx.model`（origin）只作为账号规则门的别名上下文。
+    /// 旧实现用 `ctx.model` 选号——target-only 账号池会因 `model_mismatch`
+    /// 整池落选（chat 路径早已按 `req.model` 选号，此处是漏接）。
+    ///
+    /// `op` 收到的第二个参数是叠加了**会话目录别名**（`upstream_alias`）后的
+    /// 实际出站名（owned，便于闭包把它移进 async 块），语义与 chat 的
+    /// `send_req` 一致。
     async fn dispatch<T, F, Fut>(
         &self,
         model: &str,
@@ -617,7 +712,7 @@ impl AccountBridge {
         op: F,
     ) -> Result<T, BridgeError>
     where
-        F: Fn(Arc<dyn Bridge>) -> Fut,
+        F: Fn(Arc<dyn Bridge>, String) -> Fut,
         Fut: std::future::Future<Output = Result<T, BridgeError>>,
     {
         let started_at = Instant::now();
@@ -645,8 +740,16 @@ impl AccountBridge {
                     continue;
                 }
             };
+            // 会话目录别名：可见名 → 该账号声明的上游真名（与 chat 同口径）
+            let send_model = lease
+                .session()
+                .upstream_alias(model)
+                .unwrap_or(model)
+                .to_string();
             let started = Instant::now();
-            let result = self.with_self_retry(started_at, bridge, &op).await;
+            let result = self
+                .with_self_retry(started_at, bridge, |b| op(b, send_model.clone()))
+                .await;
             match result {
                 Ok(value) => {
                     let elapsed = started.elapsed().as_millis() as u64;
@@ -816,8 +919,13 @@ impl Bridge for AccountBridge {
         req: &EmbeddingRequest,
         ctx: &BridgeContext,
     ) -> Result<EmbeddingResponse, BridgeError> {
-        self.dispatch(&req.model, ctx, |bridge| async move {
-            bridge.embed(req, ctx).await
+        // F1：选号键 = 请求里的上游真名（端点已按渠道/全局映射改写为 target）
+        let model = req.model.clone();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            // 会话目录别名（可见名 → 上游真名）：与 chat 的出站改写同口径
+            let mut send_req = req.clone();
+            send_req.model = send_model;
+            async move { bridge.embed(&send_req, ctx).await }
         })
         .await
     }
@@ -827,15 +935,29 @@ impl Bridge for AccountBridge {
         req: &RerankRequest,
         ctx: &BridgeContext,
     ) -> Result<RerankResponse, BridgeError> {
-        self.dispatch(&req.model, ctx, |bridge| async move {
-            bridge.rerank(req, ctx).await
+        let model = req.model.clone();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_req = req.clone();
+            send_req.model = send_model;
+            async move { bridge.rerank(&send_req, ctx).await }
         })
         .await
     }
 
     async fn complete(&self, body: &Value, ctx: &BridgeContext) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.complete(body, ctx).await
+        // F1：请求体里的 model 已被端点改写为上游真名（target）；ctx.model
+        // （origin）只作别名上下文。缺 model 字段时退回旧行为。
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.complete(&send_body, ctx).await }
         })
         .await
     }
@@ -845,8 +967,17 @@ impl Bridge for AccountBridge {
         body: &Value,
         ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.generate_image(body, ctx).await
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.generate_image(&send_body, ctx).await }
         })
         .await
     }
@@ -856,8 +987,33 @@ impl Bridge for AccountBridge {
         parts: &[ImageEditFormPart],
         ctx: &BridgeContext,
     ) -> Result<Value, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.edit_image(parts, ctx).await
+        // /v1/images/edits 的模型名在 multipart 的文本 part 里。
+        let model = parts
+            .iter()
+            .find_map(|p| match p {
+                ImageEditFormPart::Text { name, value } if name.eq_ignore_ascii_case("model") => {
+                    Some(value.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| ctx.model.clone());
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let send_parts: Vec<ImageEditFormPart> = parts
+                .iter()
+                .map(|p| match p {
+                    ImageEditFormPart::Text { name, value }
+                        if name.eq_ignore_ascii_case("model")
+                            && value.as_str() != send_model.as_str() =>
+                    {
+                        ImageEditFormPart::Text {
+                            name: name.clone(),
+                            value: send_model.clone(),
+                        }
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            async move { bridge.edit_image(&send_parts, ctx).await }
         })
         .await
     }
@@ -868,8 +1024,17 @@ impl Bridge for AccountBridge {
         stream: bool,
         ctx: &BridgeContext,
     ) -> Result<ResponsesPassthrough, BridgeError> {
-        self.dispatch(&ctx.model, ctx, |bridge| async move {
-            bridge.responses_passthrough(body, stream, ctx).await
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&ctx.model)
+            .to_string();
+        self.dispatch(&model, ctx, |bridge, send_model| {
+            let mut send_body = body.clone();
+            if send_body.get("model").and_then(|m| m.as_str()) != Some(send_model.as_str()) {
+                send_body["model"] = Value::String(send_model.clone());
+            }
+            async move { bridge.responses_passthrough(&send_body, stream, ctx).await }
         })
         .await
     }
@@ -922,23 +1087,222 @@ mod tests {
         }
     }
 
-    /// 404 是按模型名/路由拒收的确定性失败：跳过同账号重试直接换号
-    /// （对照 Agent2API 814dcf2 / issue #255）。
+    /// 404 / 用户非法 400 / 余额类 400 都跳过同账号重试（P0-2/P1-1）：
+    /// 前两者结果确定，后者换号才有意义；反向对照：瞬态 5xx 仍允许
+    /// 同账号重试一次。
     #[test]
-    fn not_found_skips_self_retry() {
-        let mut sessions_err = BridgeError::UpstreamStatus {
+    fn deterministic_4xx_skips_self_retry_while_transient_5xx_retries() {
+        let mut e = BridgeError::UpstreamStatus {
             status: 404,
             retry_after: None,
             message: "Invalid model.".to_string(),
             parsed: None,
             wire: crate::bridge::UpstreamWire::Unknown,
         };
-        assert!(should_skip(&sessions_err));
+        assert!(should_skip(&e), "404 必须跳过自重试");
 
-        // 反对照：400 语义由上游定，保留原地重发
-        if let BridgeError::UpstreamStatus { status, .. } = &mut sessions_err {
+        if let BridgeError::UpstreamStatus {
+            status, message, ..
+        } = &mut e
+        {
             *status = 400;
+            *message = "invalid_request_error: context_length_exceeded".to_string();
         }
-        assert!(!should_skip(&sessions_err));
+        assert!(should_skip(&e), "用户请求非法 400 必须跳过自重试");
+
+        if let BridgeError::UpstreamStatus { message, .. } = &mut e {
+            *message = "积分余额不足，请充值".to_string();
+        }
+        assert!(should_skip(&e), "余额类 400 必须跳过自重试");
+
+        if let BridgeError::UpstreamStatus {
+            status, message, ..
+        } = &mut e
+        {
+            *status = 500;
+            *message = "upstream unavailable".to_string();
+        }
+        assert!(!should_skip(&e), "瞬态 5xx 保留同账号重试（原口径）");
+    }
+
+    /// 独立数据目录（密钥编码走全局 data_dir，需持跨模块锁隔离）。
+    fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let _guard = crate::account_session::secret::test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-accbridge-{tag}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::account_session::secret::set_data_dir(&dir);
+        f()
+    }
+
+    /// ★别名绑定启用时，target 的 `default_enabled=false` 不得把账号池整条排除。
+    ///
+    /// 线上形态：`model_rules.is_disabled(xiaohuanxiong, sn-xxx) == true`
+    ///（target 默认关闭），但别名映射 `deepseek-v4.1-flash → sn-xxx` 是启用
+    /// 的。旧 AND 规则门把这条账号池跳过；alias-aware 后应放行。
+    #[test]
+    fn alias_binding_reopens_target_disabled_account_pool() {
+        with_secret_dir("alias-aware", || {
+            let rules_dir = tempfile::TempDir::new().unwrap();
+            let pool_dir = tempfile::TempDir::new().unwrap();
+            let rules =
+                std::sync::Arc::new(crate::model::manage::ModelRules::new(std::sync::Arc::new(
+                    crate::storage::FileStore::new(rules_dir.path().to_path_buf()),
+                )));
+            // target 在模型管理里被关（default_enabled=false 的落盘形态）
+            rules
+                .set_enabled("xiaohuanxiong", "sn-glm-5-3-flash", false)
+                .unwrap();
+
+            let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+                pool_dir.path().to_path_buf(),
+            )));
+            let mut session = crate::account_session::model::AccountSession::new("ch-acc", "rac-1");
+            session.provider = "xiaohuanxiong".to_string();
+            session.models = vec!["sn-glm-5-3-flash".to_string()];
+            session.credential.secret = "sk-rac-1".to_string();
+            pool.upsert(session).unwrap();
+
+            let bridge = AccountBridge::new("ch-acc", pool.clone()).with_rules(rules.clone());
+
+            // ① 别名绑定启用 → target default_disabled 仍可租到账号
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(
+                lease.is_some(),
+                "别名绑定启用时 target default-disabled 必须放行，实得跳过原因：{reasons:?}"
+            );
+            drop(lease);
+
+            // ② 别名本身也被该 provider 禁用 → 双禁用才跳过
+            rules
+                .set_enabled("xiaohuanxiong", "glm-5.3-flash", false)
+                .unwrap();
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(
+                lease.is_none(),
+                "target 与别名均禁用时必须跳过（旧口径的合法拦截）"
+            );
+            assert_eq!(reasons.provider_off, 1, "应计 provider 过滤档：{reasons:?}");
+
+            // ③ 无别名上下文（直接按 target 请求）→ target 禁用仍然跳过
+            let (lease, _) = bridge.pick_account("sn-glm-5-3-flash", None);
+            assert!(lease.is_none(), "无别名时不得绕过 target 禁用");
+
+            // ④ 管理员把 target 重新启用 → 即使别名禁用也放行（target 口径优先）
+            rules
+                .set_enabled("xiaohuanxiong", "sn-glm-5-3-flash", true)
+                .unwrap();
+            let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
+            assert!(lease.is_some(), "target 启用后必须放行：{reasons:?}");
+        });
+    }
+
+    /// ★E2：账号池失败归因带**逐账号运行态**（有界），不再只有聚合计数。
+    ///
+    /// 断言四件事：禁用账号标注 disabled、带错误账号带截断的 last_error、
+    /// 超长错误按 80 字符截断、`all_failed` 文案真的合并了这段摘要。
+    #[test]
+    fn account_pool_failure_detail_lists_per_account_state() {
+        with_secret_dir("pool-detail", || {
+            let pool_dir = tempfile::TempDir::new().unwrap();
+            let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+                pool_dir.path().to_path_buf(),
+            )));
+            let mut disabled =
+                crate::account_session::model::AccountSession::new("ch-e2", "acc-disabled");
+            disabled.provider = "xiaohuanxiong".to_string();
+            disabled.credential.secret = "sk-a".to_string();
+            disabled.status = "disabled".to_string();
+            pool.upsert(disabled).unwrap();
+
+            let mut failed =
+                crate::account_session::model::AccountSession::new("ch-e2", "acc-failed");
+            failed.provider = "xiaohuanxiong".to_string();
+            failed.credential.secret = "sk-b".to_string();
+            // 200 字符错误：必须截断到 80
+            failed.last_error = Some("E".repeat(200));
+            pool.upsert(failed).unwrap();
+
+            let bridge = AccountBridge::new("ch-e2", pool.clone());
+            let detail = bridge.account_pool_detail("some-model");
+            assert!(detail.contains("acc-disabled[disabled]"), "{detail}");
+            assert!(detail.contains("acc-failed[enabled]"), "{detail}");
+            assert!(
+                detail.contains(&"E".repeat(80)),
+                "错误摘要必须保留前 80 字符：{detail}"
+            );
+            assert!(
+                !detail.contains(&"E".repeat(81)),
+                "错误摘要必须截断到 80 字符：{detail}"
+            );
+
+            // 无账号的渠道不编造摘要
+            let empty = AccountBridge::new("ch-empty", pool);
+            assert_eq!(empty.account_pool_detail("m"), "");
+
+            // 摘要合并进 all_failed 的终态错误
+            match bridge.all_failed("m", &SkipReasons::default()) {
+                BridgeError::AllAccountsFailed(msg) => {
+                    assert!(msg.contains("[accounts: "), "{msg}");
+                    assert!(msg.contains("acc-disabled"), "{msg}");
+                    assert!(msg.contains("acc-failed"), "{msg}");
+                }
+                other => panic!("应为 AllAccountsFailed，实际：{other:?}"),
+            }
+        });
+    }
+
+    /// F1：`dispatch`（embed/rerank/complete/image/responses）的选号键必须是
+    /// 请求体里的上游真名（target），`ctx.model`（origin）只作别名上下文；
+    /// 出站前再叠加会话目录别名（`upstream_alias`）。
+    ///
+    /// 旧实现用 `ctx.model` 选号：target-only 账号池在 /v1/images、
+    /// /v1/completions、/v1/responses 上必然整池落选。
+    #[tokio::test]
+    async fn dispatch_selects_by_upstream_model_and_applies_session_alias() {
+        let pool_dir = tempfile::TempDir::new().unwrap();
+        let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+            pool_dir.path().to_path_buf(),
+        )));
+        let mut session = crate::account_session::model::AccountSession::new("ch-acc", "rac-1");
+        session.provider = "xiaohuanxiong".to_string();
+        // 账号只声明 target（生产 sn-* 账号池形态）
+        session.models = vec!["sn-target".to_string()];
+        // 免鉴权：避免测试碰全局密钥目录（adapter 对 kind=none 不发凭证）
+        session.credential.kind = crate::account_session::model::CREDENTIAL_KIND_NONE.to_string();
+        session.credential.secret = String::new();
+        // 会话目录别名：可见名 → 上游真名（与 chat 的 send_req 同语义）
+        session
+            .model_aliases
+            .insert("sn-target".to_string(), "real-upstream".to_string());
+        pool.upsert(session).unwrap();
+
+        let bridge = AccountBridge::new("ch-acc", pool);
+        let ctx = BridgeContext::new("t", "visible-alias");
+
+        // ① 按 target 选号成功，且出站名被会话别名改写
+        let sent = bridge
+            .dispatch("sn-target", &ctx, |_b, send_model| async move {
+                Ok::<String, BridgeError>(send_model)
+            })
+            .await
+            .expect("target-only 账号必须被选中");
+        assert_eq!(sent, "real-upstream", "会话目录别名必须在出站前生效");
+
+        // ② 反向对照：用 origin（ctx.model）选号 → 账号白名单不匹配 → 整池失败
+        let err = bridge
+            .dispatch("visible-alias", &ctx, |_b, send_model| async move {
+                Ok::<String, BridgeError>(send_model)
+            })
+            .await;
+        assert!(
+            matches!(err, Err(BridgeError::AllAccountsFailed(_))),
+            "按 origin 选号必须落空（旧缺陷形态），实际：{err:?}"
+        );
     }
 }

@@ -252,6 +252,60 @@ impl ModelMapper {
         }
     }
 
+    /// **链式**解析模型名（F3）：沿全局映射一路追到链尾，带循环防护。
+    ///
+    /// 与 [`resolve`](Self::resolve) 的单跳语义的区别：配置了 `a→b→c` 时
+    /// `resolve` 返回 `b`，本方法返回 `c`。渠道级映射
+    /// （`resolve_channel_mapping`）早已是递归链式 + 环检测；数据面选路
+    /// （`routing_model_for`）与出站名（`resolve_upstream_model`）统一走本
+    /// 方法后，两条链同深度。
+    ///
+    /// 循环语义与渠道级实现逐字对齐：
+    /// - 自环 `a→a`：视为无映射（返回原名）；
+    /// - 真环 `a→b→a`：在重复命中处停下，返回**当前已到达的名字**（`b`），
+    ///   不死循环；
+    /// - 链中间节点被关闭（`enabled=false`）时链到此为止，返回当前名。
+    ///
+    /// 仍然只认全局条目（`provider = None`），与 [`resolve`](Self::resolve)
+    /// 的 provider 维度口径一致。
+    pub fn resolve_chain(&self, model: &str) -> String {
+        self.resolve_chain_for(None, model)
+    }
+
+    /// [`resolve_chain`](Self::resolve_chain) 的 provider 维度版本。
+    pub fn resolve_chain_for(&self, provider: Option<&str>, model: &str) -> String {
+        if model.is_empty() {
+            return String::new();
+        }
+        let mappings = self.mappings.read();
+        let mut current = model.to_string();
+        let mut visited: HashSet<String> = HashSet::new();
+        visited.insert(current.to_ascii_lowercase());
+        let mut mapped = false;
+        while let Some(mapping) = find_mapping(&mappings, provider, &current) {
+            let next = mapping.target.as_str();
+            if next.is_empty() {
+                break;
+            }
+            let next_lower = next.to_ascii_lowercase();
+            if next_lower == current.to_ascii_lowercase() {
+                // 自环 a→a：视为无映射（渠道级实现同口径）。
+                break;
+            }
+            if !visited.insert(next_lower) {
+                // 真环 a→b→a：停在当前名，不再追。
+                break;
+            }
+            current = next.to_string();
+            mapped = true;
+        }
+        if mapped {
+            current
+        } else {
+            model.to_string()
+        }
+    }
+
     /// 借用版 [`resolve_for`](Self::resolve_for)：命中映射时把**映射名**交给
     /// 闭包，未命中交给**原名**，语义逐条对齐（含「被关掉的别名不改名」）。
     ///
@@ -321,11 +375,13 @@ impl ModelMapper {
     /// 某条已配置的别名当前是否生效（配了且没关）。
     ///
     /// 无 provider 上下文：只认全局条目（与 [`resolve`](Self::resolve) 同口径）。
+    /// 大小写不敏感（F9）：与 `find_mapping` 一致——`Deepseek-V4.1-Flash`
+    /// 能选路到 target，就必须也能过 Hub 门禁 / 模型详情 / 试算的生效判定。
     pub fn is_active(&self, alias: &str) -> bool {
         self.mappings
             .read()
             .iter()
-            .any(|m| m.provider.is_none() && m.alias == alias && m.enabled)
+            .any(|m| m.provider.is_none() && m.alias.eq_ignore_ascii_case(alias) && m.enabled)
     }
 
     /// 获取自定义映射（`all_mappings` 的别名，老调用点兼容）。
@@ -906,6 +962,58 @@ mod tests {
     fn test_empty_model() {
         let m = mapper();
         assert_eq!(m.resolve(""), "");
+        assert_eq!(m.resolve_chain(""), "");
+    }
+
+    /// F3：全局映射链式解析到底（a→b→c），单跳 `resolve` 语义保持不变。
+    ///
+    /// 反向对照同时钉住：未被映射的名字原样返回、链中间别名关闭时链在
+    /// 当前节点截断（不会越过关闭节点继续改）。
+    #[test]
+    fn resolve_chain_follows_global_mapping_to_the_end() {
+        let m = mapper();
+        m.set_custom("a-alias".into(), "b-alias".into()).unwrap();
+        m.set_custom("b-alias".into(), "c-real".into()).unwrap();
+
+        // 单跳契约不变（管理面/其它调用方仍按一层解析）
+        assert_eq!(m.resolve("a-alias"), "b-alias");
+        // 链式选路语义：一路追到 c
+        assert_eq!(m.resolve_chain("a-alias"), "c-real");
+        assert_eq!(m.resolve_chain("b-alias"), "c-real");
+        assert_eq!(m.resolve_chain("c-real"), "c-real");
+        // 大小写不敏感（与 find_mapping 同口径）
+        assert_eq!(m.resolve_chain("A-ALIAS"), "c-real");
+
+        // 关闭中间节点：a → b 后停止（b 不再映射），不会穿透到 c
+        m.set_enabled("b-alias", false).unwrap();
+        assert_eq!(m.resolve_chain("a-alias"), "b-alias");
+
+        // 关闭整条链的起点：回到原名
+        m.set_enabled("b-alias", true).unwrap();
+        m.set_enabled("a-alias", false).unwrap();
+        assert_eq!(m.resolve_chain("a-alias"), "a-alias");
+    }
+
+    /// F3：循环防护——自环视为无映射，真环在重复处停下（与渠道级映射同语义）。
+    #[test]
+    fn resolve_chain_cycle_protection_matches_channel_semantics() {
+        let m = mapper();
+
+        // 自环 a→a：视为无映射
+        m.set_custom("self".into(), "self".into()).unwrap();
+        assert_eq!(m.resolve_chain("self"), "self");
+
+        // 真环 a→b→a：停在 b（当前已到达的名字），不死循环
+        m.set_custom("cyc-a".into(), "cyc-b".into()).unwrap();
+        m.set_custom("cyc-b".into(), "cyc-a".into()).unwrap();
+        assert_eq!(m.resolve_chain("cyc-a"), "cyc-b");
+        assert_eq!(m.resolve_chain("cyc-b"), "cyc-a");
+
+        // 长环 a→b→c→a：停在 c
+        m.set_custom("ring-a".into(), "ring-b".into()).unwrap();
+        m.set_custom("ring-b".into(), "ring-c".into()).unwrap();
+        m.set_custom("ring-c".into(), "ring-a".into()).unwrap();
+        assert_eq!(m.resolve_chain("ring-a"), "ring-c");
     }
 
     #[test]
@@ -956,6 +1064,10 @@ mod tests {
         assert!(!m.is_active("a"));
         assert!(m.is_active("b"));
         assert!(!m.is_active("never-configured"));
+        // F9：与 `find_mapping` 同口径——大小写变体必须命中同一条生效别名
+        //（下游 `Deepseek-V4.1-Flash` 能选路，就必须也过 Hub 门禁/试算）。
+        assert!(m.is_active("B"));
+        assert!(!m.is_active("A"));
     }
 
     #[test]

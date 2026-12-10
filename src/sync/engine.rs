@@ -344,7 +344,7 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
         .map_err(|error| format!("生成安全备份失败（未应用远端数据）: {error}"))?;
 
     let written = snapshot::apply(store(state), &outcome.writes)?;
-    reload_cached_stores(state);
+    reload_cached_stores(state).await;
 
     // 版本表：合并视图即恢复后本机应有内容；新写入的条目沿用远端 updated_at
     let mut next_versions = std::collections::BTreeMap::new();
@@ -397,7 +397,7 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
 }
 
 /// 拉取后重载各内存 store（best-effort：单项失败只告警）。
-fn reload_cached_stores(state: &AppState) {
+async fn reload_cached_stores(state: &AppState) {
     macro_rules! reload {
         ($label:expr, $result:expr) => {
             if let Err(error) = $result {
@@ -424,8 +424,17 @@ fn reload_cached_stores(state: &AppState) {
     reload!("上游签到", state.upstream_checkin.load());
     reload!("工单", state.ticket_store.load());
     reload!("订单", state.order_store.load());
-    // 配置型单例（内存里各有一份快照）：从 KV 读回后经 update() 发布
+    // P2-7：模型映射是同步键（`model_mappings`），旧实现漏重载——拉取后到
+    // 重启前继续用旧映射，且下一次映射保存会用内存旧表整表回写、静默覆盖
+    // 刚拉到的远端映射（数据丢失，不是「重启后一致」）。必须在这里重载。
+    reload!("模型映射", state.model_mapper.load());
+    // P2-7：限流配置同理（只在启动读一次；漏重载会在管理面下次保存时用
+    // 旧快照覆盖远端配置）。
+    reload!("限流配置", state.rate_limiter.reload());
+    // 通知配置（SMTP/Telegram 等）：从持久化键恢复内存快照（无记录时不覆盖）。
     let kv = store(state).clone();
+    state.notify_service.restore_config(&kv).await;
+    // 配置型单例（内存里各有一份快照）：从 KV 读回后经 update() 发布
     if let Ok(Some(cfg)) = kv.get::<crate::prompt::GatewayPrompt>(crate::prompt::GATEWAY_PROMPT_KEY)
     {
         reload!("系统提示词", state.gateway_prompt.update(cfg));

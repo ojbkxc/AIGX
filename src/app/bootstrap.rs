@@ -250,8 +250,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
 
     // 初始化 CF API 客户端（AI Binding 桥接方式）
     let mut cf_api_client = CfApiClient::new(account_pool.clone(), model_mapper.clone());
-    // 配置兜底 cf-ai-gw Worker 地址（无账号时使用），保证"零账号即可跑通"
-    cf_api_client.with_fallback(config.cf_binding_url.clone(), String::new());
+    // 配置兜底 cf-ai-gw Worker 地址与凭证（无账号时使用）。
+    // 凭证来自 `cf_binding_key`（env `AIGX_CF_BINDING_KEY`）：空 key 的匿名
+    // 兜底曾把 Hub 401 掩盖成客户端 invalid_api_key，故默认不再匿名调用；
+    // 本地无需鉴权的 Worker 需显式 `cf_binding_allow_anonymous = true`。
+    cf_api_client.with_fallback(config.cf_binding_url.clone(), config.cf_binding_key.clone());
+    cf_api_client = cf_api_client.with_fallback_anonymous(config.cf_binding_allow_anonymous);
     let api_client = Arc::new(cf_api_client);
 
     // 初始化 Hub 并注册 Cloudflare Bridge
@@ -682,7 +686,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     let response_cache = std::sync::Arc::new(response_cache);
 
     let oauth_state_cache = std::sync::Arc::new(
-        crate::cache::AsyncCache::<String, i64>::builder()
+        crate::cache::AsyncCache::<String, crate::oauth::OAuthLoginState>::builder()
             .max_capacity(10_000)
             .time_to_live(std::time::Duration::from_secs(600))
             .build(),

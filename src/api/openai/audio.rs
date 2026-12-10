@@ -9,6 +9,65 @@ use super::*;
 use crate::api::common::extract_client_ip;
 use serde_json::Value;
 
+/// 音频三端点共用的 Hub 身份（音频只经 CfApiClient 转发，无渠道概念）。
+///
+/// 成功/失败日志的 `provider` 列都写它——此前音频行 provider 恒空，
+/// 排障时无法区分「Hub 上游失败」与「网关内部失败」。
+const AUDIO_HUB_PROVIDER: &str = "hub:cloudflare";
+
+/// `CfError` → 真实 HTTP 状态 + 明确错误码（C4：不再一律 502 `api_error`）。
+///
+/// 口径与 `bridge::cf::map_cf_error` 同语义（错误语义不许在两条路径上漂移）：
+/// - 上游认证失败：502 `upstream_auth_error`（错误在 Hub 侧，不是客户端 key 错）
+/// - 429 限流 / 额度耗尽：429（原样透出，客户端可退避重试）
+/// - 上游 4xx：原样透出该状态码；上游 5xx / 状态缺失：502
+/// - 模型不存在：404；账号池全败：503；网络不可达：502
+fn audio_cf_error_response(e: &crate::proxy::CfError) -> (StatusCode, Json<Value>) {
+    use crate::proxy::CfError;
+    match e {
+        CfError::AuthError(_) => openai_error_response(
+            "upstream_auth_error",
+            &e.to_string(),
+            StatusCode::BAD_GATEWAY,
+        ),
+        // B3：403 是「上游无权限」，原样 403 + upstream_forbidden
+        CfError::Forbidden(_) => {
+            openai_error_response("upstream_forbidden", &e.to_string(), StatusCode::FORBIDDEN)
+        }
+        CfError::RateLimited { .. } => openai_error_response(
+            "rate_limit_exceeded",
+            &e.to_string(),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        CfError::ServerError { status, .. } => {
+            let mapped = if (400..500).contains(status) {
+                StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY)
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            openai_error_response("upstream_error", &e.to_string(), mapped)
+        }
+        CfError::ModelNotFound(_) => {
+            openai_error_response("model_not_found", &e.to_string(), StatusCode::NOT_FOUND)
+        }
+        CfError::QuotaExceeded => openai_error_response(
+            "quota_exceeded",
+            &e.to_string(),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        CfError::AllAccountsFailed(_) => openai_error_response(
+            "no_upstream_account",
+            &e.to_string(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        CfError::NetworkError(_) => openai_error_response(
+            "upstream_unreachable",
+            &e.to_string(),
+            StatusCode::BAD_GATEWAY,
+        ),
+    }
+}
+
 /// POST /v1/audio/transcriptions - 语音转文字
 ///
 /// 注：Bridge 暂未定义音频方法，仍直接使用 CfApiClient
@@ -111,7 +170,33 @@ pub(crate) async fn handle_audio_transcriptions(
     {
         Ok(result) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
-            let text = result.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            // P2-1：200 成功体必须含 `text` 字符串（显式 error 信封转错误）。
+            // 旧实现 `unwrap_or("")` 会把未知 200 体当「空转写」按次扣费。
+            let Some(text) = result.get("text").and_then(|t| t.as_str()) else {
+                let message = result
+                    .get("error")
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| format!("unrecognized body: {result}"));
+                let mut log = crate::log::RequestLog::new();
+                log.user_id = api_key.user_id.clone();
+                log.key_id = Some(api_key.id.clone());
+                log.model = model.clone();
+                log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
+                log.latency_ms = latency_ms;
+                log.status_code = 502;
+                log.error_msg = Some(format!("Transcription error: {message}"));
+                log.ip = client_ip.clone();
+                log.request_id = Some(request_id.clone());
+                crate::api::client_id::attach(&mut log, &client);
+                state.log_store.record_request(log);
+                rate_bundle.commit_tokens(0).await;
+                crate::metrics::global().record_request(&model, "unknown", "error", latency_ms);
+                return Err(openai_error_response(
+                    "upstream_decode_error",
+                    &format!("Transcription upstream returned an unrecognized 200 body: {message}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            };
 
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
@@ -126,6 +211,7 @@ pub(crate) async fn handle_audio_transcriptions(
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.cost = cost;
             log.latency_ms = latency_ms;
             log.status_code = 200;
@@ -141,12 +227,15 @@ pub(crate) async fn handle_audio_transcriptions(
         }
         Err(e) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
+            // C4：真实状态码/错误码（不再一律 502 api_error）+ Hub 归因
+            let (status, payload) = audio_cf_error_response(&e);
             let mut log = crate::log::RequestLog::new();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.latency_ms = latency_ms;
-            log.status_code = 502;
+            log.status_code = status.as_u16();
             log.error_msg = Some(format!("Transcription error: {e}"));
             log.ip = client_ip.clone();
             log.request_id = Some(request_id);
@@ -161,11 +250,7 @@ pub(crate) async fn handle_audio_transcriptions(
                     channel_name: model.clone(),
                     error: format!("Transcription error: {e}"),
                 });
-            Err(openai_error_response(
-                "api_error",
-                &format!("Transcription error: {e}"),
-                StatusCode::BAD_GATEWAY,
-            ))
+            Err((status, payload))
         }
     }
 }
@@ -271,7 +356,32 @@ pub(crate) async fn handle_audio_translations(
     {
         Ok(result) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
-            let text = result.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            // P2-1：同 transcriptions —— 未知 200 体不得当空翻译成功并扣费。
+            let Some(text) = result.get("text").and_then(|t| t.as_str()) else {
+                let message = result
+                    .get("error")
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| format!("unrecognized body: {result}"));
+                let mut log = crate::log::RequestLog::new();
+                log.user_id = api_key.user_id.clone();
+                log.key_id = Some(api_key.id.clone());
+                log.model = model.clone();
+                log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
+                log.latency_ms = latency_ms;
+                log.status_code = 502;
+                log.error_msg = Some(format!("Translation error: {message}"));
+                log.ip = client_ip.clone();
+                log.request_id = Some(request_id.clone());
+                crate::api::client_id::attach(&mut log, &client);
+                state.log_store.record_request(log);
+                rate_bundle.commit_tokens(0).await;
+                crate::metrics::global().record_request(&model, "unknown", "error", latency_ms);
+                return Err(openai_error_response(
+                    "upstream_decode_error",
+                    &format!("Translation upstream returned an unrecognized 200 body: {message}"),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            };
 
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
@@ -286,6 +396,7 @@ pub(crate) async fn handle_audio_translations(
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.cost = cost;
             log.latency_ms = latency_ms;
             log.status_code = 200;
@@ -301,12 +412,15 @@ pub(crate) async fn handle_audio_translations(
         }
         Err(e) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
+            // C4：真实状态码/错误码（不再一律 502 api_error）+ Hub 归因
+            let (status, payload) = audio_cf_error_response(&e);
             let mut log = crate::log::RequestLog::new();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.latency_ms = latency_ms;
-            log.status_code = 502;
+            log.status_code = status.as_u16();
             log.error_msg = Some(format!("Translation error: {e}"));
             log.ip = client_ip.clone();
             log.request_id = Some(request_id);
@@ -321,11 +435,7 @@ pub(crate) async fn handle_audio_translations(
                     channel_name: model.clone(),
                     error: format!("Translation error: {e}"),
                 });
-            Err(openai_error_response(
-                "api_error",
-                &format!("Translation error: {e}"),
-                StatusCode::BAD_GATEWAY,
-            ))
+            Err((status, payload))
         }
     }
 }
@@ -437,6 +547,7 @@ pub(crate) async fn handle_audio_speech(
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model_owned.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.cost = cost;
             log.latency_ms = latency_ms;
             log.status_code = 200;
@@ -455,12 +566,15 @@ pub(crate) async fn handle_audio_speech(
         }
         Err(e) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;
+            // C4：真实状态码/错误码（不再一律 502 api_error）+ Hub 归因
+            let (status, payload) = audio_cf_error_response(&e);
             let mut log = crate::log::RequestLog::new();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = model_owned.clone();
+            log.provider = Some(AUDIO_HUB_PROVIDER.to_string());
             log.latency_ms = latency_ms;
-            log.status_code = 502;
+            log.status_code = status.as_u16();
             log.error_msg = Some(format!("Text-to-speech error: {e}"));
             log.ip = client_ip.clone();
             log.request_id = Some(request_id);
@@ -475,11 +589,7 @@ pub(crate) async fn handle_audio_speech(
                     channel_name: model_owned.clone(),
                     error: format!("Text-to-speech error: {e}"),
                 });
-            Err(openai_error_response(
-                "api_error",
-                &format!("Text-to-speech error: {e}"),
-                StatusCode::BAD_GATEWAY,
-            ))
+            Err((status, payload))
         }
     }
 }
@@ -583,4 +693,76 @@ pub(crate) fn parse_multipart_audio(
             )
         })
         .map(|(data, filename)| (data, model, filename))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audio_cf_error_response;
+    use crate::proxy::CfError;
+
+    fn status_and_code(
+        resp: &(axum::http::StatusCode, axum::Json<serde_json::Value>),
+    ) -> (u16, String) {
+        let (status, axum::Json(body)) = resp;
+        (
+            status.as_u16(),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    /// ★C4：音频错误不再一律 502 `api_error`——真实状态码与明确错误码。
+    #[test]
+    fn audio_cf_error_maps_real_status_and_code() {
+        let cases: Vec<(CfError, u16, &str)> = vec![
+            (CfError::AuthError("401".into()), 502, "upstream_auth_error"),
+            (CfError::Forbidden("403".into()), 403, "upstream_forbidden"),
+            (
+                CfError::RateLimited {
+                    retry_after: Some(3),
+                },
+                429,
+                "rate_limit_exceeded",
+            ),
+            (CfError::ModelNotFound("m".into()), 404, "model_not_found"),
+            (CfError::QuotaExceeded, 429, "quota_exceeded"),
+            (
+                CfError::AllAccountsFailed("x".into()),
+                503,
+                "no_upstream_account",
+            ),
+            (
+                CfError::NetworkError("x".into()),
+                502,
+                "upstream_unreachable",
+            ),
+            (
+                CfError::ServerError {
+                    status: 400,
+                    message: "bad".into(),
+                },
+                400,
+                "upstream_error",
+            ),
+            (
+                CfError::ServerError {
+                    status: 500,
+                    message: "boom".into(),
+                },
+                502,
+                "upstream_error",
+            ),
+        ];
+        for (err, want_status, want_code) in cases {
+            let (status, code) = status_and_code(&audio_cf_error_response(&err));
+            assert_eq!(
+                (status, code.as_str()),
+                (want_status, want_code),
+                "CfError::{err:?} 的状态码/错误码映射错误"
+            );
+        }
+    }
 }

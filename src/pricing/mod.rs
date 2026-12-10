@@ -226,6 +226,30 @@ impl RatioConfig {
     pub fn group_ratio(&self, group: &str) -> f64 {
         self.group_ratio.get(group).copied().unwrap_or(1.0)
     }
+
+    /// 校验全部倍率值（P2-13：写入口统一把关）。
+    ///
+    /// 拒绝负数 / NaN / ±Inf：负数会让 `cost` 变负、`calculate_cost_quoted*`
+    /// 的 `cost <= 0 → Ok(0)` 把模型变免费；超大值（`1e400` 解析为 inf）会让
+    /// `as i64` 饱和成 `i64::MAX`，所有扣费恒失败。显式 0 允许（运营可明确
+    /// 把某模型/分组设为免费档），但必须是有限值。
+    pub fn validate(&self) -> Result<(), String> {
+        let check = |scope: &str, key: &str, value: f64| -> Result<(), String> {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!(
+                    "{scope}「{key}」的倍率必须是有限非负数，实际 {value}"
+                ));
+            }
+            Ok(())
+        };
+        for (key, value) in &self.model_ratio {
+            check("模型倍率", key, *value)?;
+        }
+        for (key, value) in &self.group_ratio {
+            check("分组倍率", key, *value)?;
+        }
+        Ok(())
+    }
 }
 
 // ── PricingError ────────────────────────────────────────────────────
@@ -626,7 +650,11 @@ impl PricingStore {
     }
 
     /// 更新倍率配置
+    ///
+    /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
+    /// 免费、Inf 会让扣费恒失败；坏值不落盘、不进内存。
     pub fn update_ratios(&self, ratios: RatioConfig) -> anyhow::Result<RatioConfig> {
+        ratios.validate().map_err(anyhow::Error::msg)?;
         self.store.put(RATIO_KEY, &ratios)?;
         *self.ratios.write() = ratios.clone();
         Ok(ratios)
@@ -985,6 +1013,37 @@ mod tests {
         assert_eq!(p.output_price, 60.0);
     }
 
+    /// ★别名映射后的上游 target 未定价时，计费仍按对外 origin 名命中——
+    /// 不会出现「映射到 target 后按 0 计费 = 免费用量」的漏洞。
+    ///
+    /// 数据面双层防线：入口 `ensure_model_priced(origin)` 必须命中；每渠道
+    /// 映射后若 `upstream != plan_model`，各端点还要补查 `ensure_model_priced
+    /// (upstream)`，未定价则跳过该渠道（此处钉住计价键解析口径）。
+    #[test]
+    fn mapped_target_unpriced_still_bills_via_origin_name() {
+        let s = store();
+        s.upsert_price(ModelPrice::new("deepseek-v4.1-flash", 2.0, 4.0))
+            .unwrap();
+        // target 未定价
+        assert!(s.get_price("sn-deepseek-v4-1-flash-1017").is_none());
+        // 计价键：origin 优先（即便 upstream 未定价）
+        assert_eq!(
+            s.resolve_priced_name("deepseek-v4.1-flash", "sn-deepseek-v4-1-flash-1017")
+                .as_deref(),
+            Some("deepseek-v4.1-flash"),
+            "origin 有价时必须按 origin 计费，不能落成 0"
+        );
+        // 反例：两个名字都未定价 → 计价键为空（调用方按未定价处理，不免费放行）
+        assert!(s.resolve_priced_name("alias-x", "target-x").is_none());
+        // target 单独有价（origin 未定价时上游名兜底）
+        s.upsert_price(ModelPrice::new("target-y", 1.0, 1.0))
+            .unwrap();
+        assert_eq!(
+            s.resolve_priced_name("alias-y", "target-y").as_deref(),
+            Some("target-y")
+        );
+    }
+
     #[test]
     fn calculate_token_cost() {
         let s = store();
@@ -1065,6 +1124,37 @@ mod tests {
         // 0.06 * 2.0 * 0.5 = 0.06
         let cost = s.calculate_cost("gpt-4", 1000, 500, "vip").unwrap();
         assert!((cost - 0.06).abs() < 1e-9);
+    }
+
+    /// P2-13：倍率写入口拒绝负数/NaN/Inf（负倍率会把模型变免费，Inf 会让
+    /// 扣费恒失败）；显式 0 与正常值放行（反向对照），坏值不落盘。
+    #[test]
+    fn update_ratios_rejects_negative_or_non_finite() {
+        let s = store();
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut ratios = RatioConfig::default();
+            ratios.model_ratio.insert("gpt-4".to_string(), bad);
+            assert!(
+                s.update_ratios(ratios).is_err(),
+                "model_ratio={bad} 必须被拒绝"
+            );
+            let mut ratios = RatioConfig::default();
+            ratios.group_ratio.insert("vip".to_string(), bad);
+            assert!(
+                s.update_ratios(ratios).is_err(),
+                "group_ratio={bad} 必须被拒绝"
+            );
+        }
+        // 反向对照：0（显式免费档）与正常正数放行
+        let mut ok = RatioConfig::default();
+        ok.model_ratio.insert("gpt-4".to_string(), 0.0);
+        ok.group_ratio.insert("vip".to_string(), 1.5);
+        assert!(s.update_ratios(ok).is_ok());
+        // 坏值未落盘：读回仍是上一次合法配置
+        let mut ratios = RatioConfig::default();
+        ratios.model_ratio.insert("gpt-4".to_string(), -2.0);
+        assert!(s.update_ratios(ratios).is_err());
+        assert_eq!(s.get_ratios().model_ratio.get("gpt-4"), Some(&0.0));
     }
 
     #[test]

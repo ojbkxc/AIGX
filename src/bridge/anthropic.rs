@@ -575,7 +575,15 @@ fn normalize_input_schema(params: &Value) -> Value {
 /// - tool_use 块翻译为 message.tool_calls（arguments 为 JSON 字符串）
 /// - stop_reason 映射 finish_reason
 /// - usage 含 cache_creation/cache_read
-fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
+fn parse_response(json: &Value, fallback_model: &str) -> Result<ChatResponse, BridgeError> {
+    // 200 成功体形状校验（P1-2）：Anthropic 消息的 `content` 必为数组。
+    // 缺失说明协议漂移/错误体混进 200（如 `{"type":"error","error":{…}}`），
+    // 旧实现会吞成「空助手消息成功」。
+    if json.get("content").and_then(|c| c.as_array()).is_none() {
+        return Err(BridgeError::UpstreamDecode(
+            "anthropic upstream returned a 200 body without a 'content' array".into(),
+        ));
+    }
     let mut saw_text = false;
     let text = json
         .get("content")
@@ -672,7 +680,7 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
 
     let usage = parse_usage(json);
 
-    ChatResponse {
+    Ok(ChatResponse {
         id: json
             .get("id")
             .and_then(|i| i.as_str())
@@ -686,7 +694,7 @@ fn parse_response(json: &Value, fallback_model: &str) -> ChatResponse {
         message: msg,
         finish_reason,
         usage,
-    }
+    })
 }
 
 /// Anthropic stop_reason → 内部 FinishReason
@@ -886,10 +894,28 @@ fn parse_stream_event(
             .and_then(|m| m.as_str())
             .unwrap_or("upstream reported a stream error")
             .to_string();
+        // P2-9：HTTP 已 200，状态位只影响日志/指标/错误分桶 —— 但把
+        // rate_limit/overloaded 一律记成 502 会让排障区分不出「流中途被
+        // 限流」。按 Anthropic error.type 推导（其余仍 502）。
+        let err_type = err.get("type").and_then(|t| t.as_str());
+        let status = match err_type {
+            Some("rate_limit_error") => 429,
+            Some("overloaded_error") => 503,
+            Some("authentication_error") => 401,
+            Some("permission_error") => 403,
+            Some("not_found_error") => 404,
+            Some("invalid_request_error") => 400,
+            _ => 502,
+        };
         return Some(Err(BridgeError::UpstreamStatus {
-            status: 502,
-            message,
-            parsed: None,
+            status,
+            message: message.clone(),
+            parsed: Some(Box::new(super::UpstreamErrorView {
+                kind: err_type.map(String::from),
+                message: Some(message),
+                code: err.get("code").and_then(|c| c.as_str()).map(String::from),
+                param: None,
+            })),
             wire: UpstreamWire::Anthropic,
             retry_after: None,
         }));
@@ -1230,7 +1256,7 @@ impl AnthropicBridge {
             .await
             .map_err(|e| BridgeError::UpstreamDecode(e.to_string()))?;
 
-        Ok(parse_response(&json, model))
+        parse_response(&json, model)
     }
 
     /// chat_stream 的实际实现；语义同 [`AnthropicBridge::chat_impl`]。
@@ -1520,5 +1546,70 @@ mod tests {
         assert_eq!(n.finish(), "data: [DONE]\n\n");
         // 幂等：再次 finish 不再产出
         assert!(n.finish().is_empty());
+    }
+
+    /// P1-2：非流式 200 无 content 数组 → UpstreamDecode（不得空消息成功）；
+    /// 反向对照：合法 content（含空数组）仍成功。
+    #[test]
+    fn parse_response_requires_content_array() {
+        match parse_response(
+            &serde_json::json!({"type":"error","error":{"message":"boom"}}),
+            "m",
+        ) {
+            Err(BridgeError::UpstreamDecode(msg)) => assert!(msg.contains("content"), "{msg}"),
+            other => panic!("无 content 必须 UpstreamDecode，实际：{:?}", other.err()),
+        }
+        let ok = parse_response(
+            &serde_json::json!({"content":[],"stop_reason":"end_turn"}),
+            "m",
+        )
+        .expect("空 content 数组是合法空完成");
+        assert_eq!(ok.finish_reason, FinishReason::Stop);
+    }
+
+    /// P2-9：流内 error 帧按 error.type 推导状态
+    /// （限流 429 / 过载 503 / 其余 502）。
+    #[test]
+    fn parse_stream_event_error_frame_status_by_type() {
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 429);
+
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 503);
+
+        let mut state = StreamState::default();
+        let e = parse_stream_event(
+            r#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#,
+            "id",
+            "m",
+            &mut state,
+        )
+        .expect("帧存在")
+        .expect_err("必须是 Err");
+        assert_eq!(e.http_status(), 502);
+
+        // 反向对照：message_stop 仍是正常收尾
+        let mut state = StreamState::default();
+        assert!(
+            parse_stream_event(r#"{"type":"message_stop"}"#, "id", "m", &mut state)
+                .expect("帧存在")
+                .is_ok()
+        );
     }
 }

@@ -115,6 +115,23 @@ pub struct AppConfig {
     /// 默认 `http://127.0.0.1:8787`（wrangler dev 本地调试）。
     #[serde(default = "default_cf_binding_url")]
     pub cf_binding_url: String,
+    /// 兜底 cf-ai-gw Worker 的调用凭证（可选）。
+    ///
+    /// 空（默认）= 没有可用的兜底凭证；空 key 的匿名调用已在生产把
+    /// Hub 401 掩盖成「客户端 key 错误」，故默认**不追加** Hub 兜底候选
+    /// （见 `api::openai::resolve` 的 hub 可用性门禁），除非账号池非空或
+    /// 显式开启 [`Self::cf_binding_allow_anonymous`]。
+    #[serde(default)]
+    pub cf_binding_key: String,
+    /// 允许**全局匿名**调用 cf-ai-gw Worker（兜底 Worker 与账号池空 token 共用）。
+    ///
+    /// P2-11 语义澄清：这不是「只管兜底」的开关 —— `CfApiClient::ensure_worker_credential`
+    /// 对**所有** Worker 出口生效，包括账号池里 `api_token` 为空的账号
+    /// （此前被当作合法匿名账号）。默认 `false` 时空凭证一律拒绝（不发网络
+    /// 请求、不静默匿名）；仅当 Worker 本身不校验鉴权（wrangler dev / 内网
+    /// 网关）且确认所有匿名出口都可信时才应打开。
+    #[serde(default)]
+    pub cf_binding_allow_anonymous: bool,
     /// 数据库配置（多数据库后端支持）
     ///
     /// 留空则使用默认 FileStore（rusqlite），填 URL 则启用 SeaORM。

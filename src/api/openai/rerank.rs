@@ -4,7 +4,7 @@ use axum::{
     Json,
 };
 
-use super::resolve::provider_of_channel_id;
+use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::*;
 use crate::api::common::extract_client_ip;
 use crate::bridge::BridgeContext;
@@ -94,18 +94,26 @@ pub(crate) async fn handle_rerank(
     ensure_model_priced(&state, &model_owned)?;
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
-    let candidates = resolve_bridges(
-        &state,
-        &model_owned,
-        api_key.provider_filter().as_deref(),
-        None,
-    );
+    let provider_filter = api_key.provider_filter();
+    // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
+    let routing_model = routing_model_for(&state.model_mapper, &model_owned);
+    let candidates = resolve_bridges(&state, &model_owned, provider_filter.as_deref(), None);
     if candidates.is_empty() {
-        return Err(openai_error_response(
-            "no_bridge",
-            "No bridge available",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ));
+        // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
+        let log = no_bridge_log(
+            &state,
+            &api_key,
+            &model_owned,
+            &routing_model,
+            provider_filter.as_deref(),
+            &request_id,
+            client_ip.as_deref(),
+            &client,
+            request_start,
+            None,
+        );
+        state.log_store.record_request(log);
+        return Err(no_bridge_error());
     }
 
     // documents 宽容解析：[{content}] | [纯字符串]
@@ -191,10 +199,16 @@ pub(crate) async fn handle_rerank(
     let mut used_channel_id: Option<String> = None;
     let mut used_upstream: Option<String> = None;
     let mut last_error: Option<crate::bridge::BridgeError> = None;
+    // C5：候选投影（Hub 占位）；C1/C6：失败尝试跟踪（不依赖 route_replay）
+    let candidate_channels = candidate_channel_ids(&candidates);
+    let mut failure_trace = AttemptTrace::new();
+    // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
+    let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref) in candidates {
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
+        last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
         let upstream = resolve_upstream_model(&model_owned, ch_ref.as_ref(), &state.model_mapper);
         if upstream != model_owned && ensure_model_priced(&state, &upstream).is_err() {
@@ -209,7 +223,16 @@ pub(crate) async fn handle_rerank(
         // 按上游模型名构建本次尝试的请求（bridges 从 req.model 构造上游 body）
         let mut attempt_req = rerank_req.clone();
         attempt_req.model = upstream.clone();
-        match bridge.rerank(&attempt_req, &ctx).await {
+        let attempt_started_at = chrono::Utc::now().timestamp();
+        // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
+        let (attempt_result, used_bridge) =
+            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
+                let attempt_req = &attempt_req;
+                let ctx = &ctx;
+                async move { b.rerank(attempt_req, ctx).await }
+            })
+            .await;
+        match attempt_result {
             Ok(resp) => {
                 response_opt = Some(resp);
                 used_channel_id = cid;
@@ -217,16 +240,58 @@ pub(crate) async fn handle_rerank(
                 break;
             }
             Err(e) => {
+                // C1/C6：逐次失败明细（route_replay 关闭时也有界采集）
+                failure_trace.record(
+                    &state,
+                    cid.as_deref(),
+                    ch_ref.as_ref(),
+                    used_bridge.as_ref(),
+                    &upstream,
+                    attempt_started_at,
+                    &e,
+                );
+                // P1-3（失败隔离审计）：副端点此前只 mark_cooldown、不记账——
+                // 同一渠道在 chat 上会熔断、在这里却永远健康。统一按 chat
+                // 口径记渠道失败 + 建立确定性失败隔离（404/余额类）。
+                if let Some(c) = cid.as_deref() {
+                    let failure_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                    state.channel_store.record_channel_failure(
+                        c,
+                        Some(&upstream),
+                        failure_type,
+                        &e.to_string(),
+                        None,
+                    );
+                    if let Some(event) =
+                        state
+                            .channel_store
+                            .note_deterministic_isolation(c, &routing_model, &e)
+                    {
+                        super::resolve::notify_isolation_event(&state, c, &event);
+                    }
+                }
                 if !is_retryable_bridge_error(&e) {
-                    last_error = Some(e);
+                    // E4：Hub 兜底的次生错误不覆盖真实渠道错误
+                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                     used_channel_id = cid;
                     break;
                 }
-                if let Some(cid) = &cid {
+                // P2-10/P0-2/P0-1：候选不适用（桥不支持该端点）不冷却；
+                // 404 只记负缓存不冷却渠道；余额类长隔离已由
+                // note_deterministic_isolation 设置。
+                let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
+                if let Some(cid) = cid.as_deref().filter(|_| {
+                    !e.is_applicability_error()
+                        && !matches!(
+                            cooldown_type,
+                            crate::channel::circuit_breaker::FailureType::ModelNotFound
+                                | crate::channel::circuit_breaker::FailureType::PaymentRequired
+                        )
+                }) {
                     state.channel_store.mark_cooldown(cid, e.to_string(), 60);
                 }
                 tracing::warn!("rerank failover: channel {cid:?} failed: {e}, trying next channel");
-                last_error = Some(e);
+                prefer_non_hub_error(&mut last_error, cid.is_none(), e);
             }
         }
     }
@@ -244,14 +309,6 @@ pub(crate) async fn handle_rerank(
             let mut log = crate::log::RequestLog::new();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
-            log.channel_id = used_channel_id.clone();
-            log.channel_name = used_channel_id
-                .as_ref()
-                .and_then(|cid| state.channel_store.get(cid))
-                .map(|c| c.name.clone());
-            log.provider = used_channel_id
-                .as_deref()
-                .and_then(|cid| provider_of_channel_id(&state, cid));
             log.model = used_upstream.clone().unwrap_or_else(|| model_owned.clone());
             log.origin_model = if used_upstream.as_deref() == Some(model_owned.as_str()) {
                 None
@@ -261,6 +318,18 @@ pub(crate) async fn handle_rerank(
             log.latency_ms = latency_ms;
             log.status_code = status_code.as_u16();
             log.error_msg = Some(e.to_string());
+            log.candidate_channels = candidate_channels.clone();
+            // C1/C6/D2：失败终态归因 + 有界 attempt_details + 失败过滤原因
+            // （不依赖 route_replay）。
+            apply_failure_trace(
+                &state,
+                &mut log,
+                used_channel_id.as_deref(),
+                &failure_trace,
+                &model_owned,
+                &routing_model,
+                provider_filter.as_deref(),
+            );
             log.ip = client_ip.clone();
             log.request_id = Some(request_id);
             crate::api::client_id::attach(&mut log, &client);
@@ -333,9 +402,15 @@ pub(crate) async fn handle_rerank(
             .as_ref()
             .and_then(|cid| state.channel_store.get(cid))
             .map(|c| c.name.clone());
-        log.provider = used_channel_id
-            .as_deref()
-            .and_then(|cid| provider_of_channel_id(&state, cid));
+        // P2-3：Hub 兜底成功（channel_id=None）行也要自报 provider，不再留空
+        log.provider = resolve_log_provider(
+            used_channel_id
+                .as_deref()
+                .and_then(|cid| provider_of_channel_id(&state, cid)),
+            last_attempt_provider.as_deref(),
+        );
+        // C5：候选渠道（含 Hub 兜底占位）在成功行同样可见
+        log.candidate_channels = candidate_channels.clone();
         log.model = billing_model.to_string();
         log.origin_model = if used_upstream.as_deref() == Some(model_owned.as_str()) {
             None

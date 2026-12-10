@@ -1121,26 +1121,35 @@ export default function Chat(): JSX.Element {
     if (guardBusy()) return;
     setHistoryBusy(true);
     try {
-      await api.deleteChatSession(id);
-    } catch {
-      /* 已不存在等情况忽略 */
-    }
-    // 会话删掉后清掉它的角色绑定，避免 sessionId 复用时读到旧角色（R1）
-    clearSessionBinding(id);
-    const rest = sessionsRef.current.filter((item) => item.id !== id);
-    persistSessions(rest);
-    if (id === activeRef.current) {
-      activeRef.current = '';
-      messagesRef.current = [];
-      setMessages([]);
-      if (rest.length) {
-        await openSession(rest[0].id);
-      } else {
-        await newChat();
+      try {
+        await api.deleteChatSession(id);
+      } catch (err) {
+        // FE-18：只把 404（已不存在）当成功；网络/500 必须保留本地会话并提示，
+        // 否则本地已删、服务端仍在，刷新后「删掉的会话又回来了」。
+        const status = (err as { status?: number }).status;
+        if (status !== 404) {
+          addToast(`${t('删除失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+          return;
+        }
       }
+      // 会话删掉后清掉它的角色绑定，避免 sessionId 复用时读到旧角色（R1）
+      clearSessionBinding(id);
+      const rest = sessionsRef.current.filter((item) => item.id !== id);
+      persistSessions(rest);
+      if (id === activeRef.current) {
+        activeRef.current = '';
+        messagesRef.current = [];
+        setMessages([]);
+        if (rest.length) {
+          await openSession(rest[0].id);
+        } else {
+          await newChat();
+        }
+      }
+    } finally {
+      setHistoryBusy(false);
     }
-    setHistoryBusy(false);
-  }, [guardBusy, newChat, openSession, persistSessions]);
+  }, [addToast, guardBusy, newChat, openSession, persistSessions, t]);
 
   /** 删除会话：**必须二次确认**。旧 SessionDrawer 内建这个确认，换成左栏后
    *  不能因为「自己画行」就把这层保护丢掉（裸删是不可恢复操作）。 */
@@ -1159,21 +1168,34 @@ export default function Chat(): JSX.Element {
   const doClearHistory = useCallback(async (): Promise<void> => {
     if (guardBusy()) return;
     setHistoryBusy(true);
+    let allCleared = false;
     try {
+      const failed: string[] = [];
       for (const item of sessionsRef.current) {
         try {
           await api.deleteChatSession(item.id);
-        } catch {
-          /* 单条失败跳过 */
+        } catch (err) {
+          // FE-18：只忽略 404；网络/500 的会话保留在本地并汇总提示
+          const status = (err as { status?: number }).status;
+          if (status !== 404) {
+            failed.push(item.id);
+            continue;
+          }
         }
         clearSessionBinding(item.id);
       }
+      if (failed.length > 0) {
+        addToast(t('{{n}} 个会话删除失败，已保留在本地', { n: failed.length }), 'error');
+        persistSessions(sessionsRef.current.filter((item) => failed.includes(item.id)));
+      } else {
+        persistSessions([]);
+        allCleared = true;
+      }
     } finally {
-      persistSessions([]);
       setHistoryBusy(false);
     }
-    await newChat();
-  }, [guardBusy, newChat, persistSessions]);
+    if (allCleared) await newChat();
+  }, [addToast, guardBusy, newChat, persistSessions, t]);
 
   /** 清空全部：整库删会话，破坏面比删一条大，同样要确认。 */
   const clearHistory = useCallback((): void => {

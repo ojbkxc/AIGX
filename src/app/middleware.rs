@@ -1,3 +1,4 @@
+use chrono::Datelike;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -120,10 +121,19 @@ fn is_data_plane_path(path: &str) -> bool {
 /// 遗留 KV 键清扫（log-retention-sweep 第四档，08-prod P2-8）。
 ///
 /// 生产实证的垃圾键：`token_daily_*` / `token_monthly_*`（日聚合上线前的
-/// 旧格式记账键，2026-09~11 遗留 17 条，数据已折进 dailyagg 主档）、
-/// `price:e2e-*`（E2E 测试残留）。幂等：清完即 0，无副作用的纯删除。
+/// 旧格式记账键，2026-09~11 遗留 17 条）、`price:e2e-*`（E2E 测试残留）。
+///
+/// **P1-1：只清「过期窗口」的 token 键**。`UsageTracker` 至今仍逐请求写
+/// `token_daily_*` / `token_monthly_*`，且 `/api/tokens/today`、`/api/usage/trend`、
+/// `/api/usage/summary`、`/api/limits` 仍读它们——旧实现把当天/当月键也删掉，
+/// 导致每次启动 10 分钟后「今日/本月 Token」清零、7 日趋势历史永久丢失。
+/// 现在保留当天（daily >= today）与当月（monthly >= 本月）的键，只删更早的
+/// 遗留行；`price:e2e-*` 仍无条件清。幂等：清完即 0。
 pub(crate) fn legacy_kv_sweep(store: &std::sync::Arc<crate::storage::FileStore>) -> u64 {
     const LEGACY_PREFIXES: &[&str] = &["token_daily_", "token_monthly_", "price:e2e-"];
+    let now = chrono::Utc::now();
+    let today = format!("{:04}{:02}{:02}", now.year(), now.month(), now.day());
+    let month = format!("{:04}{:02}", now.year(), now.month());
     let mut removed = 0u64;
     for prefix in LEGACY_PREFIXES {
         let keys = match store.list(prefix) {
@@ -134,6 +144,9 @@ pub(crate) fn legacy_kv_sweep(store: &std::sync::Arc<crate::storage::FileStore>)
             }
         };
         for key in keys {
+            if !legacy_key_is_sweepable(&key, &today, &month) {
+                continue;
+            }
             match store.delete(&key) {
                 Ok(()) => removed += 1,
                 Err(e) => tracing::debug!("遗留键 {key} 删除失败：{e}"),
@@ -142,10 +155,39 @@ pub(crate) fn legacy_kv_sweep(store: &std::sync::Arc<crate::storage::FileStore>)
     }
     if removed > 0 {
         tracing::info!(
-            "[Retention] 清理遗留 KV 键 {removed} 条（token_daily_*/token_monthly_*/price:e2e-*）"
+            "[Retention] 清理遗留 KV 键 {removed} 条（早于今天/本月的 token_* 与 price:e2e-*）"
         );
     }
     removed
+}
+
+/// 单个遗留键是否可删（纯函数，便于单测钉住「当天/当月不删」）。
+///
+/// - `price:e2e-*`：测试残留，恒可删；
+/// - `token_daily_YYYYMMDD`：仅当日期段 < today（字典序 = 时间序）可删；
+///   日期段缺失/畸形视为垃圾键（可删）；
+/// - `token_monthly_YYYYMM`：仅当月份段 < 本月可删。
+fn legacy_key_is_sweepable(key: &str, today: &str, month: &str) -> bool {
+    if key.starts_with("price:e2e-") {
+        return true;
+    }
+    let (suffix, expected_len) = if let Some(s) = key.strip_prefix("token_daily_") {
+        (s, 8usize)
+    } else if let Some(s) = key.strip_prefix("token_monthly_") {
+        (s, 6usize)
+    } else {
+        // 前缀循环只会进来这三类；未知前缀不删（保守）。
+        return false;
+    };
+    if suffix.len() != expected_len || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        // 畸形日期段：旧遗留垃圾键，删除。
+        return true;
+    }
+    if expected_len == 8 {
+        suffix < today
+    } else {
+        suffix < month
+    }
 }
 
 /// 根据配置构建受限 CORS 层。
@@ -226,4 +268,95 @@ pub(crate) fn compression_layer() -> CompressionLayer<
     // SizeAbove 跳过小于 256 字节的响应（错误 JSON、探针等，压缩收益为负）。
     // 若只用 SizeAbove 替换默认谓词，会丢失 event-stream 排除，把 SSE 流也压坏。
     CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(256)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::legacy_key_is_sweepable;
+    use chrono::Datelike;
+
+    /// P1-1 回归：当天/当月的 token 键必须保留，只清历史与畸形遗留键。
+    #[test]
+    fn sweep_keeps_current_day_and_month_token_keys() {
+        let today = "20261210";
+        let month = "202612";
+        // 当天 / 当月 / 未来（时钟回拨）都保留
+        assert!(!legacy_key_is_sweepable(
+            "token_daily_20261210",
+            today,
+            month
+        ));
+        assert!(!legacy_key_is_sweepable(
+            "token_daily_20261211",
+            today,
+            month
+        ));
+        assert!(!legacy_key_is_sweepable(
+            "token_monthly_202612",
+            today,
+            month
+        ));
+        // 历史遗留键删除
+        assert!(legacy_key_is_sweepable(
+            "token_daily_20261209",
+            today,
+            month
+        ));
+        assert!(legacy_key_is_sweepable(
+            "token_monthly_202611",
+            today,
+            month
+        ));
+        // 畸形日期段（旧垃圾）删除；price:e2e-* 恒删除
+        assert!(legacy_key_is_sweepable("token_daily_junk", today, month));
+        assert!(legacy_key_is_sweepable("price:e2e-abc", today, month));
+        // 未知前缀保守不删
+        assert!(!legacy_key_is_sweepable("some_other_key", today, month));
+    }
+
+    /// P1-1 行为级：真实 FileStore 里写入今天/昨天/本月/上月键后跑一次
+    /// sweep——当天/当月必须仍在（旧实现会全部删除，仪表盘清零）。
+    #[test]
+    fn legacy_sweep_deletes_old_but_keeps_current_in_store() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-legacy-sweep-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = std::sync::Arc::new(crate::storage::FileStore::new(dir.clone()));
+        let now = chrono::Utc::now();
+        let today = format!("{:04}{:02}{:02}", now.year(), now.month(), now.day());
+        let month = format!("{:04}{:02}", now.year(), now.month());
+        let yesterday = (now - chrono::Duration::days(1))
+            .format("%Y%m%d")
+            .to_string();
+        let last_month = (now - chrono::Duration::days(31))
+            .format("%Y%m")
+            .to_string();
+        for key in [
+            format!("token_daily_{today}"),
+            format!("token_daily_{yesterday}"),
+            format!("token_monthly_{month}"),
+            format!("token_monthly_{last_month}"),
+            "price:e2e-legacy".to_string(),
+        ] {
+            store.put(&key, &serde_json::json!({ "input": 1 })).unwrap();
+        }
+        let removed = super::legacy_kv_sweep(&store);
+        assert_eq!(removed, 3, "只应删除昨天/上月/测试残留三条");
+        assert!(store
+            .get::<serde_json::Value>(&format!("token_daily_{today}"))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get::<serde_json::Value>(&format!("token_monthly_{month}"))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get::<serde_json::Value>(&format!("token_daily_{yesterday}"))
+            .unwrap()
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

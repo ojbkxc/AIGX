@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { overlayAboveModalsZIndex } from './ui/Modal';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 
 export interface ConfirmState {
   message: React.ReactNode;
@@ -53,7 +54,19 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
   const passwordId = `confirm-dialog-password-${reactId}`;
   const passwordHintId = `confirm-dialog-password-hint-${reactId}`;
 
-  // 打开时逐帧触发入场动画；Escape 关闭（键盘可达性，P0 验收）
+  // Esc 关闭接入模块级弹窗栈（FE-02）：ConfirmDialog 叠在 ui Modal /
+  // 自绘抽屉之上时，Esc 只关栈顶（确认框自身），不会把底层弹窗一起关掉
+  // （原先自己挂 document keydown、不在栈里，两层监听器同帧各关各的）。
+  // 确认进行中（confirming）不响应 Esc；此时 token 仍留在栈顶，底层弹窗
+  // 同样不会响应 Esc，避免请求在后台跑而弹窗先消失。
+  useDialogBehavior({
+    open: !!state,
+    onClose: () => {
+      if (!confirmingRef.current) onClose?.();
+    },
+  });
+
+  // 打开时逐帧触发入场动画；Tab 焦点圈定（Esc 已交给 useDialogBehavior）
   useEffect(() => {
     if (state) {
       setConfirming(false);
@@ -74,10 +87,6 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
         }
       });
       const onKey = (e: KeyboardEvent): void => {
-        if (e.key === 'Escape' && !confirmingRef.current) {
-          onClose?.();
-          return;
-        }
         // 焦点陷阱：Tab 在弹窗内循环，避免焦点跑到背景页
         if (e.key === 'Tab' && dialogRef.current) {
           const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
@@ -105,7 +114,6 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
       };
     }
     return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
   if (!state) return null;

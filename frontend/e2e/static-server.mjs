@@ -1180,6 +1180,19 @@ function handle(req, res, p, bodyText) {
     if (p === '/api/users/me') return sendJson(res, { success: true, data: ME_ADMIN });
     if (p === '/api/auth/logout') return sendJson(res, { success: true, data: null });
     // ── OAuth 登录回跳 / 绑定 / 解绑（个人中心「第三方账号」+ 登录 ticket）──
+    // 公开可用性（2026-12-10 新增契约）：三家全开，保证登录页三按钮与个人中心
+    // 绑定入口可见；未显式打桩时会落到 EMPTY_LIST 兜底，靠前端「失败回退全显示」
+    // 也能过，但显式桩让 E2E 不再依赖那条防御路径。
+    if (p === '/api/auth/oauth/providers') {
+      return sendJson(res, {
+        success: true,
+        data: {
+          github: { enabled: true },
+          google: { enabled: true },
+          linuxdo: { enabled: true },
+        },
+      });
+    }
     if (p === '/api/auth/oauth/consume' && req.method === 'POST') {
       // 任意 ticket 换一份合法登录数据（真实后端是一次性票据；E2E 不校验唯一性）
       return sendJson(res, {

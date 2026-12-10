@@ -20,6 +20,7 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
 import { Columns3, CreditCard, Receipt, AlertTriangle } from 'lucide-react';
 import { setQuotaPerYuan } from '../lib/quotaRate';
+import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import './Wallet.css';
 
@@ -166,7 +167,8 @@ export default function Wallet(): JSX.Element {
   // 被重建、进而触发 effect 重跑（整页 7 个请求重发 + 骨架屏闪烁，测试里表现为
   // 错误态与骨架屏竞态）。用 ref 取最新 t，让 load 在语言变化时保持稳定。
   const tRef = useRef(t);
-  tRef.current = t;
+  /** FE-12：load 代次（首屏 vs 支付回跳刷新的竞态守卫） */
+  const loadSeqRef = useRef(0);  tRef.current = t;
 
   // 邀请返利
   const [affCode, setAffCode] = useState('');
@@ -209,6 +211,9 @@ export default function Wallet(): JSX.Element {
   // 旧实现全 `.catch(()=>null)`，把网络/后端故障静默吞成 null，用户只看到
   // 「未配置支付」，无从判断真因。
   const load = useCallback(async (silent = false) => {
+    // FE-12：加载代次 —— 支付回跳的 3s 后静默刷新若先于首屏慢响应返回，
+    // 旧快照不得覆盖新快照（余额停在支付前）。
+    const seq = ++loadSeqRef.current;
     if (!silent) setLoading(true);
     setError('');
     const results = await Promise.allSettled([
@@ -220,6 +225,7 @@ export default function Wallet(): JSX.Element {
       api.subscriptionPlans(),
       api.subscriptionSelf(),
     ]);
+    if (seq !== loadSeqRef.current) return;
     const [meR, epayR, orderR, affR, checkinR, subPlansR, mySubsR] = results;
 
     // ── 关键请求：任一失败 → 整页错误态 ──
@@ -435,14 +441,13 @@ export default function Wallet(): JSX.Element {
     }
   };
 
-  /** 复制邀请链接（注册页读 ?aff= 参数自动填入邀请码） */
-  const copyInviteLink = () => {
+  /** 复制邀请链接（注册页读 ?aff= 参数自动填入邀请码）。
+   *  FE-27：走 lib/clipboard 的 copyText（含非安全上下文降级）。 */
+  const copyInviteLink = async (): Promise<void> => {
     const base = window.location.origin + '/register';
     const link = affCode ? `${base}?aff=${encodeURIComponent(affCode)}` : base;
-    void navigator.clipboard.writeText(link).then(
-      () => addToast(t('邀请链接已复制')),
-      () => addToast(t('复制失败，请手动复制邀请码'), 'error'),
-    );
+    const ok = await copyText(link);
+    addToast(ok ? t('邀请链接已复制') : t('复制失败，请手动复制邀请码'), ok ? 'success' : 'error');
   };
 
   /** 领取邀请奖励：aff_quota 全额划转到可用配额 */
@@ -825,7 +830,7 @@ export default function Wallet(): JSX.Element {
             <div className="wallet-label">{t('我的邀请码')}</div>
             <div className="wallet-invite-code-row">
               <code className="key-value wallet-invite-code">{affCode || '—'}</code>
-              <Button variant="outline" size="sm" onClick={copyInviteLink} disabled={!affCode}>
+              <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!affCode}>
                 {t('复制邀请链接')}
               </Button>
             </div>

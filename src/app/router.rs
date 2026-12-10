@@ -75,6 +75,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/auth/register/options",
             get(api::admin::handle_register_options),
         )
+        // 公开端点：第三方登录可用性（登录页隐藏未配置的 Google/GitHub/LinuxDO 按钮）
+        .route(
+            "/api/auth/oauth/providers",
+            get(api::admin::handle_oauth_providers),
+        )
         .route(
             "/api/auth/github",
             get(api::admin::handle_github_oauth_authorize),

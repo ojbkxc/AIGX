@@ -421,7 +421,13 @@ export default function CheckinCenter({ embedded = false }: CheckinCenterProps =
       const res = await api.runCheckin({ providers: [] });
       const d = res?.data;
       if (d) {
-        addToast(`${t('签到完成')}：${d.done}/${d.total}`);
+        // FE-20：无匹配账号时后端只回 message（无 done/total），不能再拼出
+        // 「undefined/undefined」—— 直接展示后端可读文案。
+        if (d.done == null && d.total == null && d.message) {
+          addToast(d.message);
+        } else {
+          addToast(`${t('签到完成')}：${d.done ?? 0}/${d.total ?? 0}`);
+        }
         void autoChain(d.results);
       }
       await load();

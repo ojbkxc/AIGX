@@ -49,6 +49,9 @@ export interface FormDialogProps {
   /** 点遮罩是否关闭，默认 false：表单草稿不因误点遮罩被静默丢弃
    *  （迁移前各页面手搓弹窗均无遮罩关闭，保持行为一致） */
   closeOnOverlayClick?: boolean;
+  /** 是否禁止一切关闭通道（Esc / × / 遮罩 / 取消）。缺省跟随 saving：
+   *  提交进行中不允许关闭，否则请求在后台继续、失败文案落到已关闭的弹窗里。 */
+  disabledClose?: boolean;
   children: React.ReactNode;
 }
 
@@ -64,6 +67,7 @@ export default function FormDialog({
   size,
   submitLabel,
   closeOnOverlayClick = false,
+  disabledClose,
   children,
 }: FormDialogProps): JSX.Element | null {
   const { t } = useTranslation();
@@ -116,11 +120,12 @@ export default function FormDialog({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!(disabledClose ?? saving)) onClose(); }}
       title={resolvedTitle}
       size={size}
       footer={footer ?? defaultFooter}
       closeOnOverlayClick={closeOnOverlayClick}
+      disabledClose={disabledClose ?? saving}
     >
       {shownError ? (
         <div className="ui-form-dialog-error" role="alert">

@@ -24,8 +24,13 @@ pub struct LinuxDoOauthConfig {
 
 impl LinuxDoOauthConfig {
     /// 配置是否就绪。`trim()` 判空：只有空格的占位值不应被当作已配置。
+    ///
+    /// 与 Google/GitHub 口径统一：`redirect_uri` 也必须非空（留空时
+    /// authorize URL 带空 redirect_uri，平台必然拒绝）。
     pub fn ready(&self) -> bool {
-        !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
+        !self.client_id.trim().is_empty()
+            && !self.client_secret.trim().is_empty()
+            && !self.redirect_uri.trim().is_empty()
     }
 }
 
@@ -123,15 +128,19 @@ mod tests {
         LinuxDoOauthConfig {
             client_id: id.to_string(),
             client_secret: secret.to_string(),
-            redirect_uri: String::new(),
+            redirect_uri: "https://gw.example/api/auth/linuxdo/callback".to_string(),
         }
     }
 
     #[test]
-    fn ready_requires_both_credentials() {
+    fn ready_requires_all_three_fields() {
         assert!(!LinuxDoOauthConfig::default().ready());
         assert!(!cfg("id", "").ready());
         assert!(cfg("id", "secret").ready());
+        // P1-3：redirect_uri 留空视为未就绪
+        let mut no_redirect = cfg("id", "secret");
+        no_redirect.redirect_uri = "  ".to_string();
+        assert!(!no_redirect.ready());
     }
 
     #[test]
