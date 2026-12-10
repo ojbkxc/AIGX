@@ -671,7 +671,9 @@ impl SseLineParser {
     }
 
     /// 半行超限时的错误（粘性）。消费方应在队列排空后上报并断流；
-    /// 未超限返回 `None`。
+    /// 未超限返回 `None`。测试用只读检查——运行期消费走
+    /// [`Self::take_overflow_error`]（只看一次，避免重复上报）。
+    #[cfg(test)]
     pub fn overflow_error(&self) -> Option<BridgeError> {
         self.overflow
             .as_ref()

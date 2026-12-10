@@ -474,6 +474,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
 /// 那样半年后没人记得某条为什么被豁免。
 const KNOWN_GAPS: &[(&str, &[&str])] = &[
         (
+            "v1.0.161 余额调度批：usageQuerySchedule 全局调度策略（AI 面已有 aigx_account_balance 与 usageSnapshot 只读现状，调度参数的写入工具留待账号池配置工具统批）",
+            &["/api/usage-schedule"],
+        ),
+        (
             "渠道多 Key·查看完整 Key（明文凭证，绝不向 AI 面开放；仅管理员 UI 使用）",
             &["/api/channels/{id}/keys/{key_id}/reveal"],
         ),
