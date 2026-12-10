@@ -164,7 +164,7 @@ struct ScheduleState {
 
 fn schedule_state() -> &'static std::sync::Mutex<ScheduleState> {
     static STATE: std::sync::OnceLock<std::sync::Mutex<ScheduleState>> = std::sync::OnceLock::new();
-    STATE.get_or_init(std::sync::Mutex::default)
+    STATE.get_or_init(|| std::sync::Mutex::new(ScheduleState::default()))
 }
 
 /// 出口标识（防风控分组）：同一提供商下相同出口 = 共享 IP 风险组。
@@ -306,14 +306,16 @@ fn select_due_with(
         })
         .collect();
 
-    let mut ready: Vec<(
-        u8,
-        i64,
-        (String, String),
-        usize,
-        super::model::UsageScheduleMode,
-        AccountSession,
-    )> = Vec::new();
+    // 已到期候选（携带错峰决策所需的上下文）。
+    struct ReadyAccount {
+        priority: u8,
+        due_at: i64,
+        egress_key: (String, String),
+        shared_count: usize,
+        mode: super::model::UsageScheduleMode,
+        session: AccountSession,
+    }
+    let mut ready: Vec<ReadyAccount> = Vec::new();
     for (session, configured_interval, last_attempt_at, egress_key) in keyed {
         let shared_count = egress_counts.get(&egress_key).copied().unwrap_or(1);
         let Some((due_at, priority)) = effective_due_at(
@@ -329,25 +331,32 @@ fn select_due_with(
             continue;
         };
         if due_at <= now {
-            ready.push((
+            ready.push(ReadyAccount {
                 priority,
                 due_at,
                 egress_key,
                 shared_count,
-                session.usage_query.schedule_mode,
+                mode: session.usage_query.schedule_mode,
                 session,
-            ));
+            });
         }
     }
     if ready.is_empty() {
         return Vec::new();
     }
     // 刚调用过的账号优先，其次按最久未刷顺序排队（due_at 越小越先到期）。
-    ready.sort_by_key(|item| (item.0, item.1));
+    ready.sort_by_key(|item| (item.priority, item.due_at));
 
     let stagger_secs = settings.shared_egress_stagger_seconds;
     let mut picked = Vec::new();
-    for (_, _, egress_key, shared_count, mode, session) in ready {
+    for ReadyAccount {
+        egress_key,
+        shared_count,
+        mode,
+        session,
+        ..
+    } in ready
+    {
         let shared = settings.shared_egress_stagger_enabled && shared_count >= 2;
         if shared && mode == super::model::UsageScheduleMode::Global {
             if let Some(last) = last_dispatch.get(&egress_key) {
