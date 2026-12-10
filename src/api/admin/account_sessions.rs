@@ -255,7 +255,7 @@ pub struct AccountSessionPatch {
     pub weight: Option<u32>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,
-    /// 单账号每分钟最大请求数（RPM）。三态：缺省 = 保持原值；0 = 不限；
+    /// 单账号每分钟最大请求数（RPM）。缺省/null = 保持原值；0 = 不限；
     /// 正整数 = 设置（上限 10000，超限 400）。
     #[serde(default, alias = "maxRpm")]
     pub max_rpm: Option<u32>,
@@ -4270,7 +4270,7 @@ pub async fn handle_import_account_sessions_json(
                 .get("max_rpm")
                 .or_else(|| entry.get("maxRpm"))
                 .and_then(|v| v.as_u64())
-                .map(|v| v as u32),
+                .and_then(|v| u32::try_from(v).ok()),
             models: entry
                 .get("models")
                 .and_then(|v| v.as_array())
@@ -5475,17 +5475,17 @@ mod security_tests {
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
-    /// 三态反序列化：缺省 = None（保持）；null = Some(None)（清除）；
-    /// 数字 = Some(Some(n))（设置）。创建请求同样三态（缺省 = 不限）。
+    /// 两态反序列化：缺省/null = None（保持原值）；数字 = Some(n)（设置）。
+    /// 创建请求：缺省 = 不限。
     #[test]
-    fn max_rpm_tristate_deserialization() {
+    fn max_rpm_deserialization_states() {
         let patch: AccountSessionPatch = serde_json::from_value(json!({})).unwrap();
         assert_eq!(patch.max_rpm, None, "缺省应保持原值");
         let patch: AccountSessionPatch =
             serde_json::from_value(json!({ "max_rpm": Value::Null })).unwrap();
-        assert_eq!(patch.max_rpm, Some(None), "null 应清除");
+        assert_eq!(patch.max_rpm, None, "null 与缺省同义（保持原值）");
         let patch: AccountSessionPatch = serde_json::from_value(json!({ "max_rpm": 12 })).unwrap();
-        assert_eq!(patch.max_rpm, Some(Some(12)));
+        assert_eq!(patch.max_rpm, Some(12));
 
         let req: AccountSessionRequest = serde_json::from_value(json!({
             "channel_id": "ch",
