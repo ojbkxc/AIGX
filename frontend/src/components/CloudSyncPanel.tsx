@@ -222,8 +222,8 @@ export default function CloudSyncPanel(): JSX.Element {
   // ── 保存前校验（与后端 validate 对齐；后端仍会再校验一次） ──
   const validate = (): string | null => {
     const interval = Number(form.interval_secs);
-    if (!form.interval_secs.trim() || Number.isNaN(interval) || interval < 10 || interval > 86400) {
-      return t('自动同步间隔必须在 10–86400 秒之间');
+    if (!form.interval_secs.trim() || Number.isNaN(interval) || interval < 10 || interval > 259200) {
+      return t('自动同步间隔必须在 10–259200 秒之间');
     }
     const minInterval = Number(form.min_interval_secs);
     if (
@@ -566,12 +566,12 @@ export default function CloudSyncPanel(): JSX.Element {
                   className="form-input"
                   type="number"
                   min="10"
-                  max="86400"
+                  max="259200"
                   placeholder="3600"
                   value={form.interval_secs}
                   onChange={(e) => updateField('interval_secs', e.target.value)}
                 />
-                <span className="form-hint">{t('10–86400 秒')}</span>
+                <span className="form-hint">{t('10–259200 秒')}</span>
               </div>
               <div className="form-group">
                 <label>{t('最小同步间隔（秒）')}</label>

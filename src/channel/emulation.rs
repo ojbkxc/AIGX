@@ -108,7 +108,11 @@ fn valid_session_id(text: &str) -> bool {
     if rest.len() != 12 + 14 {
         return false;
     }
-    let (hex, tail) = rest.split_at(12);
+    // 按字节下标切片在非 ASCII 输入上会 panic（release 是 panic=abort）：
+    // 用 `get` 取不到（越界或切在多字节中间）一律判不合格。
+    let (Some(hex), Some(tail)) = (rest.get(..12), rest.get(12..)) else {
+        return false;
+    };
     hex.bytes()
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         && tail.bytes().all(|byte| BASE62.contains(&byte))
@@ -341,6 +345,31 @@ mod tests {
     fn low12_floor_rejects_small_values() {
         // 低 12 位 0x100 < 0xFC0 → 拒
         assert!(!is_acceptable_session_id("ses_000000000100AAAAAAAAAAAAAA"));
+    }
+
+    /// 含中文/emoji 的会话 id 不得 panic（按字节切片会切在多字节中间）。
+    #[test]
+    fn non_ascii_session_id_does_not_panic() {
+        // 精确构造：`ses_` 后 rest 恰 26 字节（长度检查能过），且第 12 字节
+        // 落在「中」的第三字节上——旧实现用 `&rest[..12]` / `&rest[12..]`
+        // 会 panic；修复后用 `str::get` 取不到即判不合格。
+        let bad = "ses_abcd中中中中中中中x";
+        let rest = bad.strip_prefix("ses_").expect("prefix");
+        assert_eq!(rest.len(), 26, "测试样例必须恰为 26 字节");
+        assert!(
+            !rest.is_char_boundary(12),
+            "第 12 字节必须切在多字节字符中间，否则测不到该回归"
+        );
+        assert!(!valid_session_id(bad), "非 ASCII 应判不合格：{bad}");
+        assert!(!is_acceptable_session_id(bad));
+        // 长度早退分支也须安全（不触及切片路径）
+        for short in ["ses_中文测试中文测试", "ses_😀😀😀😀"] {
+            assert!(!valid_session_id(short), "长度不符应判不合格：{short}");
+            assert!(!is_acceptable_session_id(short));
+        }
+        // 正常 ASCII 派生值仍合格
+        let good = session_id("seed");
+        assert!(is_acceptable_session_id(&good));
     }
 
     #[test]

@@ -81,11 +81,16 @@ pub fn normalize_credential<'a>(raw: &'a str, prefixes: &[&str]) -> &'a str {
     loop {
         let mut matched = false;
         for prefix in prefixes {
-            if value.len() < prefix.len() {
+            // `value[..prefix.len()]` 在 value 切点多字节时会 panic：用 `get`，
+            // 取不到（长度不足或切在多字节中间）即视为不匹配。
+            let Some(head) = value.get(..prefix.len()) else {
                 continue;
-            }
-            if value[..prefix.len()].eq_ignore_ascii_case(prefix) {
-                value = value[prefix.len()..].trim_start();
+            };
+            if head.eq_ignore_ascii_case(prefix) {
+                let Some(rest) = value.get(prefix.len()..) else {
+                    continue;
+                };
+                value = rest.trim_start();
                 matched = true;
                 break;
             }
@@ -115,4 +120,46 @@ pub fn supports(kind: &str) -> bool {
             | "monkeycode-intl"
             | "deepseek-web"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_credential;
+
+    /// 含多字节字符的凭证不得 panic（按字节切片会切在多字节中间）。
+    #[test]
+    fn normalize_credential_handles_multibyte_without_panic() {
+        // 前缀长度落在「中文」中间字节 → 旧实现 `value[..prefix.len()]` panic
+        let prefixes = ["Authorization: Bearer ", "Bearer "];
+        for raw in [
+            "中文字符",
+            "Bearer 令牌值",
+            "Authorization: Bearer 中文令牌",
+            "😀😀😀",
+        ] {
+            let _ = normalize_credential(raw, &prefixes); // 不 panic 即通过
+        }
+    }
+
+    /// 合法 ASCII 前缀仍被剥离，语义不变。
+    #[test]
+    fn normalize_credential_strips_known_prefixes() {
+        let prefixes = ["Authorization: Bearer ", "Bearer ", "x-passport-token="];
+        assert_eq!(
+            normalize_credential("Authorization: Bearer abc123", &prefixes),
+            "abc123"
+        );
+        assert_eq!(normalize_credential("Bearer abc123", &prefixes), "abc123");
+        assert_eq!(
+            normalize_credential("x-passport-token= tok", &prefixes),
+            "tok"
+        );
+        // 无前缀原样返回（trim 后）
+        assert_eq!(
+            normalize_credential("  plain-value  ", &prefixes),
+            "plain-value"
+        );
+        // 多字节值在前缀之后正常剥离
+        assert_eq!(normalize_credential("Bearer 令牌值", &prefixes), "令牌值");
+    }
 }

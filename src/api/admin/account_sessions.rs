@@ -127,6 +127,10 @@ pub struct AccountSessionRequest {
     /// 不能与「字段缺省」混为一谈）。
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// 单账号每分钟最大请求数（RPM，60 秒滑动窗口）。三态同 max_concurrency：
+    /// 缺省 = 保持原值；0 = 不限；正整数 = 设置（上限 10000）。
+    #[serde(default, alias = "maxRpm")]
+    pub max_rpm: Option<u32>,
     #[serde(default)]
     pub models: Vec<String>,
     /// 账号级额外请求头（登录态型供应商补专用头；值支持 `{credential}` 模板）。
@@ -251,6 +255,10 @@ pub struct AccountSessionPatch {
     pub weight: Option<u32>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// 单账号每分钟最大请求数（RPM）。缺省/null = 保持原值；0 = 不限；
+    /// 正整数 = 设置（上限 10000，超限 400）。
+    #[serde(default, alias = "maxRpm")]
+    pub max_rpm: Option<u32>,
     /// 账号限制规则（余额 / Token 两类）。三态：缺省 = 保持原值；
     /// 空数组 = 清空。整块替换（对齐前端「规则列表一次全量提交」）。
     #[serde(default)]
@@ -313,6 +321,9 @@ pub struct BulkImportRequest {
     pub weight: u32,
     #[serde(default = "default_bulk_concurrency")]
     pub max_concurrency: u32,
+    /// 单账号每分钟最大请求数（0 = 不限，上限 10000）。
+    #[serde(default, alias = "maxRpm")]
+    pub max_rpm: u32,
     #[serde(default)]
     pub models: Vec<String>,
     /// 每行一条凭证：`名称,Key` 或仅 `Key`；`#` 开头与空行忽略。
@@ -558,7 +569,13 @@ fn resolve_or_create_auto_channel(
 }
 
 /// 把请求字段写入账号（`api_key` 三态 / 空字段保持原值）。
-fn apply_request(mut session: AccountSession, body: &AccountSessionRequest) -> AccountSession {
+///
+/// 返回 `Result`：字段校验失败（如 `max_rpm` 超上限）整单拒绝，避免
+/// 「存了一半」的账号。
+fn apply_request(
+    mut session: AccountSession,
+    body: &AccountSessionRequest,
+) -> Result<AccountSession, (StatusCode, Json<Value>)> {
     if !body.name.trim().is_empty() {
         session.name = body.name.trim().to_string();
     }
@@ -622,6 +639,10 @@ fn apply_request(mut session: AccountSession, body: &AccountSessionRequest) -> A
     if let Some(max_concurrency) = body.max_concurrency {
         session.max_concurrency = max_concurrency;
     }
+    // 最大 RPM（三态：缺省保持 / 0 不限 / 正整数设置）；超上限 400。
+    if let Some(max_rpm) = body.max_rpm {
+        session.max_rpm = validate_max_rpm(max_rpm)?;
+    }
     session.expires_at = body.expires_at.filter(|at| *at > 0);
     // 余额自动查询间隔：三态（缺省保持 / 0 关闭 / >0 定频）。上限 30 天，
     // 防止误填一个巨大值把「下次查询」推到永远。
@@ -632,7 +653,7 @@ fn apply_request(mut session: AccountSession, body: &AccountSessionRequest) -> A
         };
     }
     // 限制规则整块替换（缺省 = 保持原值，空数组 = 清空）；合法性由调用方
-    // 在进本函数前用 validate_limiters 挡下（本函数不返回 Result）。
+    // 在进本函数前用 validate_limiters 挡下（本函数额外校验 max_rpm）。
     if let Some(rules) = &body.limiters {
         session.limiters = rules.clone();
     }
@@ -697,7 +718,21 @@ fn apply_request(mut session: AccountSession, body: &AccountSessionRequest) -> A
         }
         session.extra_headers = cleaned;
     }
-    session
+    Ok(session)
+}
+
+/// 校验单账号 RPM 上限：0 = 不限；超过 `MAX_RPM_LIMIT` 返回 400。
+fn validate_max_rpm(value: u32) -> Result<u32, (StatusCode, Json<Value>)> {
+    if value > crate::account_session::model::MAX_RPM_LIMIT {
+        return Err(error_response(
+            &format!(
+                "max_rpm 不能超过 {}（0 = 不限）",
+                crate::account_session::model::MAX_RPM_LIMIT
+            ),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    Ok(value)
 }
 
 /// 额外请求头清洗：去空名、去控制字符、限制 20 条（同名后写覆盖）。
@@ -903,6 +938,9 @@ fn session_json(
         "sort_order": session.sort_order,
         "weight": session.weight,
         "max_concurrency": session.max_concurrency,
+        // RPM 配置与实时滑窗用量（管理页徽标「近 1 分钟 N/M」用）
+        "max_rpm": session.max_rpm,
+        "rpm_used": sessions.rpm_used_of(&session.id),
         "models": session.models,
         "models_status": models_status,
         "extra_headers": crate::channel::mask_sensitive_headers(&session.extra_headers),
@@ -1612,7 +1650,7 @@ pub async fn handle_create_account_session(
             .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
         // 其余管理面字段（base_url / models / limiters / usage_query…）按
         // 既有三态规则应用；插件 secret/public 不在 apply_request 的作用域内。
-        let mut session = apply_request(upserted.session, &body);
+        let mut session = apply_request(upserted.session, &body)?;
         session.provider = provider_kind.clone();
         if session.name.is_empty() {
             session.name = name;
@@ -1643,7 +1681,7 @@ pub async fn handle_create_account_session(
         validate_limiters(body.limiters.as_deref().unwrap_or_default())?;
         validate_low_balance(body.low_balance.as_ref())?;
         let mut session = AccountSession::new(channel.id.clone(), String::new());
-        session = apply_request(session, &body);
+        session = apply_request(session, &body)?;
         // 登录态型供应商：凭证形态标记为 session（Cookie/JWT），与 API Key 区分。
         // 显式 credential_kind 入参优先（apply_request 已应用），不覆盖。
         if body.credential_kind.is_none() && registry::session_meta(&session.provider).is_some() {
@@ -1733,7 +1771,7 @@ pub async fn handle_update_account_session(
     // 限制规则先校验再应用（与新增同口径）
     validate_limiters(body.limiters.as_deref().unwrap_or_default())?;
     validate_low_balance(body.low_balance.as_ref())?;
-    let mut session = apply_request(prev.clone(), &body);
+    let mut session = apply_request(prev.clone(), &body)?;
     // 原生 ↔ 插件归属不可在原账号上切换：凭证 KV 以 channel_id 为键，跨界
     // 迁移必须删旧建新（否则重启后旧渠道键复活成副本）。
     let normalized_provider = registry::normalize_kind(&session.provider);
@@ -1836,6 +1874,10 @@ pub async fn handle_patch_account_session(
     }
     if let Some(max_concurrency) = body.max_concurrency {
         next.max_concurrency = max_concurrency;
+    }
+    // 最大 RPM（三态：缺省保持 / 0 不限 / 正整数设置）；超上限 400。
+    if let Some(max_rpm) = body.max_rpm {
+        next.max_rpm = validate_max_rpm(max_rpm)?;
     }
     // 限制规则：缺省 = 保持原值；给了就校验后整块替换（空数组 = 清空）
     if let Some(rules) = &body.limiters {
@@ -1963,7 +2005,8 @@ pub async fn handle_delete_account_session(
 #[derive(Debug, Deserialize)]
 pub struct BatchAccountsRequest {
     /// 操作：`enable` / `disable` / `set_proxy` / `set_max_concurrency` /
-    /// `query_settings` / `limiter` / `delete`；未知 op 直接 400（不做部分执行）
+    /// `set_max_rpm` / `query_settings` / `limiter` / `delete`；未知 op 直接
+    /// 400（不做部分执行）
     pub op: String,
     /// 目标账号 id 列表（逐条回执，未知 id 记 `not_found` 不中断）
     pub ids: Vec<String>,
@@ -1973,6 +2016,9 @@ pub struct BatchAccountsRequest {
     /// op=set_max_concurrency：0 = 不限
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// op=set_max_rpm：每分钟最大请求数（0 = 不限，上限 10000）
+    #[serde(default, alias = "maxRpm")]
+    pub max_rpm: Option<u32>,
     /// op=query_settings：自动余额查询开关（false = 关闭 = interval 置 None）
     #[serde(default)]
     pub usage_query_enabled: Option<bool>,
@@ -2007,6 +2053,7 @@ pub async fn handle_batch_account_sessions(
             | "disable"
             | "set_proxy"
             | "set_max_concurrency"
+            | "set_max_rpm"
             | "query_settings"
             | "limiter"
             | "delete"
@@ -2016,6 +2063,16 @@ pub async fn handle_batch_account_sessions(
             &format!("unknown batch op: {}", body.op),
             StatusCode::BAD_REQUEST,
         ));
+    }
+    // op=set_max_rpm：参数前置校验（缺参/超上限整体 400，不做部分执行）
+    if body.op == "set_max_rpm" {
+        let value = body.max_rpm.ok_or_else(|| {
+            error_response(
+                "max_rpm is required for op=set_max_rpm",
+                StatusCode::BAD_REQUEST,
+            )
+        })?;
+        validate_max_rpm(value)?;
     }
     // limiter op 的参数前置校验（append/replace 需带规则并通过 validate）
     let limiter_rules = if body.op == "limiter" {
@@ -2119,6 +2176,18 @@ pub async fn handle_batch_account_sessions(
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             }
+            "set_max_rpm" => {
+                let Some(v) = body.max_rpm else {
+                    return Err("max_rpm is required".to_string());
+                };
+                let mut next = prev.clone();
+                next.max_rpm = v;
+                state
+                    .account_sessions
+                    .upsert(next)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
             "query_settings" => {
                 let Some(enabled) = body.usage_query_enabled else {
                     return Err("usage_query_enabled is required".to_string());
@@ -2208,6 +2277,8 @@ pub async fn handle_bulk_import_account_sessions(
     Json(body): Json<BulkImportRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
+    // RPM 上限先行校验：批量导入是整批写，非法值整批 400（不静默夹取）
+    validate_max_rpm(body.max_rpm)?;
     let provider = if body.provider.trim().is_empty() {
         registry::DEFAULT_PROVIDER_KIND.to_string()
     } else {
@@ -2284,6 +2355,8 @@ pub async fn handle_bulk_import_account_sessions(
         session.priority = body.priority;
         session.weight = body.weight.max(1);
         session.max_concurrency = body.max_concurrency;
+        // 批量导入的 RPM 上限同样校验（超上限整批 400，见处理函数开头）
+        session.max_rpm = body.max_rpm;
         session.credential.secret = secret;
         for model in &body.models {
             let trimmed = model.trim();
@@ -2328,6 +2401,7 @@ pub async fn handle_bulk_import_account_sessions(
             priority: Some(body.priority),
             weight: Some(body.weight),
             max_concurrency: Some(body.max_concurrency),
+            max_rpm: Some(body.max_rpm),
             models: body.models.clone(),
             extra_headers: None,
             refresh_token: None,
@@ -3903,6 +3977,7 @@ pub async fn handle_export_account_sessions(
                 "priority": s.priority,
                 "weight": s.weight,
                 "maxConcurrency": s.max_concurrency,
+                "maxRpm": s.max_rpm,
                 "models": s.models,
                 "extraHeaders": s.extra_headers,
                 "expiresAt": s.expires_at,
@@ -3952,6 +4027,7 @@ fn with_v1_aliases(entry: &Value) -> Value {
         ("baseUrl", "base_url"),
         ("chatPath", "chat_path"),
         ("maxConcurrency", "max_concurrency"),
+        ("maxRpm", "max_rpm"),
         ("extraHeaders", "extra_headers"),
         ("expiresAt", "expires_at"),
         ("credentialKind", "credential_kind"),
@@ -4190,6 +4266,11 @@ pub async fn handle_import_account_sessions_json(
                 .get("max_concurrency")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as u32),
+            max_rpm: entry
+                .get("max_rpm")
+                .or_else(|| entry.get("maxRpm"))
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u32::try_from(v).ok()),
             models: entry
                 .get("models")
                 .and_then(|v| v.as_array())
@@ -4299,7 +4380,7 @@ pub async fn handle_import_account_sessions_json(
         }
         let channel = channel.expect("非插件条目已在上面解析渠道");
         let mut session = AccountSession::new(channel.id.clone(), String::new());
-        session = apply_request(session, &req);
+        session = apply_request(session, &req)?;
         // 具名凭证逐名落库（set_field 内部按口径编码）
         if let Some(fields) = entry.get("credential_fields").and_then(|v| v.as_object()) {
             for (fname, fval) in fields {
@@ -5378,6 +5459,49 @@ mod security_tests {
         // 用公网 IP 字面量，避免离线环境 DNS 解析失败造成假阴性。
         assert!(bulk_base_url_allowed("https://1.1.1.1/v1", false));
         assert!(bulk_base_url_allowed("", false));
+    }
+
+    /// max_rpm 校验：0 与 ≤ 上限通过；超上限 400。
+    #[test]
+    fn max_rpm_validation_bounds() {
+        assert_eq!(validate_max_rpm(0).unwrap(), 0);
+        assert_eq!(validate_max_rpm(1).unwrap(), 1);
+        assert_eq!(
+            validate_max_rpm(crate::account_session::model::MAX_RPM_LIMIT).unwrap(),
+            crate::account_session::model::MAX_RPM_LIMIT
+        );
+        let err = validate_max_rpm(crate::account_session::model::MAX_RPM_LIMIT + 1)
+            .expect_err("超上限应 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    /// 两态反序列化：缺省/null = None（保持原值）；数字 = Some(n)（设置）。
+    /// 创建请求：缺省 = 不限。
+    #[test]
+    fn max_rpm_deserialization_states() {
+        let patch: AccountSessionPatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(patch.max_rpm, None, "缺省应保持原值");
+        let patch: AccountSessionPatch =
+            serde_json::from_value(json!({ "max_rpm": Value::Null })).unwrap();
+        assert_eq!(patch.max_rpm, None, "null 与缺省同义（保持原值）");
+        let patch: AccountSessionPatch = serde_json::from_value(json!({ "max_rpm": 12 })).unwrap();
+        assert_eq!(patch.max_rpm, Some(12));
+
+        let req: AccountSessionRequest = serde_json::from_value(json!({
+            "channel_id": "ch",
+            "name": "n",
+            "provider": "acme"
+        }))
+        .unwrap();
+        assert_eq!(req.max_rpm, None, "创建缺省 = 不限");
+        let req: AccountSessionRequest = serde_json::from_value(json!({
+            "channel_id": "ch",
+            "name": "n",
+            "provider": "acme",
+            "max_rpm": 30
+        }))
+        .unwrap();
+        assert_eq!(req.max_rpm, Some(30));
     }
 
     #[cfg(feature = "sqlite-kv")]

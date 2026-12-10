@@ -2965,18 +2965,32 @@ impl ChannelStore {
                 401 | 403 => circuit_breaker::FailureType::AuthFailed,
                 402 => circuit_breaker::FailureType::PaymentRequired,
                 404 => circuit_breaker::FailureType::ModelNotFound,
-                429 => circuit_breaker::FailureType::RateLimited {
-                    // 作用域从上游响应文本判定（见 `RateLimitScope::from_upstream_text`）：
-                    // 账号级限流冷却整号，模型级只冷那一个模型。判不出来时给
-                    // `Unknown`，由记录端按「保守 = 账号级」处理。
-                    scope: circuit_breaker::RateLimitScope::from_upstream_text(
-                        parsed
-                            .as_ref()
-                            .and_then(|v| v.message.as_deref())
-                            .unwrap_or(message),
-                    ),
-                    retry_after: retry_after.as_ref().map(|d| d.as_secs()),
-                },
+                429 => {
+                    // 429 外壳内嵌 402 / 余额措辞（`insufficient_balance`、
+                    // 「余额不足」「欠费」等）归余额类：按限流处理只会得到短冷却，
+                    // 账号会反复撞墙（对齐 A2A `balance_message_signal`）。
+                    let signal_message = parsed
+                        .as_ref()
+                        .and_then(|v| v.message.as_deref())
+                        .unwrap_or(message);
+                    let signal_code = parsed
+                        .as_ref()
+                        .and_then(|v| v.code.as_deref())
+                        .unwrap_or("");
+                    if crate::error_policy::balance_message_signal(signal_code, signal_message) {
+                        circuit_breaker::FailureType::PaymentRequired
+                    } else {
+                        circuit_breaker::FailureType::RateLimited {
+                            // 作用域从上游响应文本判定（见 `RateLimitScope::from_upstream_text`）：
+                            // 账号级限流冷却整号，模型级只冷那一个模型。判不出来时给
+                            // `Unknown`，由记录端按「保守 = 账号级」处理。
+                            scope: circuit_breaker::RateLimitScope::from_upstream_text(
+                                signal_message,
+                            ),
+                            retry_after: retry_after.as_ref().map(|d| d.as_secs()),
+                        }
+                    }
+                }
                 s if s >= 500 => circuit_breaker::FailureType::ServerError,
                 // 408 是上游侧超时语义（不是请求本身写错）：与 Timeout 同档，
                 // 计入渠道健康（P2-8）。旧口径落入下面的 4xx ClientError，
@@ -4385,6 +4399,41 @@ mod tests {
         assert!(ch2.auto_pick_supports("deepseek-v4.1-flash"));
         // 不存在的模型仍为 false
         assert!(!ch.supports_model("deepseek-v4.1-flash-max"));
+    }
+
+    /// 429 内嵌 402：余额信号归 `PaymentRequired`（永久故障长冷却），
+    /// 普通限流仍归 `RateLimited`（短冷却窗口）。
+    #[test]
+    fn classify_bridge_error_429_balance_signal_maps_to_payment_required() {
+        use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
+        use crate::channel::circuit_breaker::FailureType;
+        let parsed = UpstreamErrorView {
+            code: Some("insufficient_balance".into()),
+            ..UpstreamErrorView::default()
+        };
+        let balance = BridgeError::UpstreamStatus {
+            status: 429,
+            message: "upstream returned 429".into(),
+            parsed: Some(Box::new(parsed)),
+            wire: UpstreamWire::OpenAI,
+            retry_after: None,
+        };
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&balance),
+            FailureType::PaymentRequired
+        ));
+        // 正文措辞（无业务码）同样识别
+        let balance_text = BridgeError::upstream_status(429, "账户余额不足，请充值后重试");
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&balance_text),
+            FailureType::PaymentRequired
+        ));
+        // 普通限流不受影响
+        let rate = BridgeError::upstream_status(429, "rate limit exceeded");
+        assert!(matches!(
+            ChannelStore::classify_bridge_error(&rate),
+            FailureType::RateLimited { .. }
+        ));
     }
 
     // ── 别名 target 选路（P0）：候选管线按 target 名判定 ─────────────────

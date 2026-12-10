@@ -1,0 +1,68 @@
+/* PagedText —— 大文本分页预览（对齐 A2A PagedTextViewer） */
+.paged-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.paged-text-pre {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font-family: 'SF Mono', 'Consolas', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-main);
+  max-height: 260px;
+}
+
+.paged-text-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.paged-text-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.paged-text-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.paged-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.paged-text-btn:hover:not(:disabled) {
+  background: var(--btn-secondary-hover, rgba(0, 0, 0, 0.04));
+}
+
+.paged-text-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

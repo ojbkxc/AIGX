@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use super::model::{AccountSession, Credential};
 use super::rotate::{self, RotationPolicy};
+use super::rpm::AccountRateLimiter;
 use crate::bridge::BridgeError;
 use crate::channel::circuit_breaker::FailureType;
 use crate::egress::EgressCache;
@@ -107,6 +108,8 @@ pub struct SkipReasons {
     pub limited: usize,
     /// 并发占满（max_concurrency）
     pub concurrency: usize,
+    /// 请求速率占满（max_rpm，近 60 秒滑动窗口）
+    pub rpm_limited: usize,
 }
 
 impl SkipReasons {
@@ -152,6 +155,9 @@ impl SkipReasons {
         if self.concurrency > 0 {
             parts.push(format!("{} 个并发占满", self.concurrency));
         }
+        if self.rpm_limited > 0 {
+            parts.push(format!("{} 个请求速率占满", self.rpm_limited));
+        }
         if parts.is_empty() {
             "没有可用账号".to_string()
         } else {
@@ -194,6 +200,9 @@ struct Inner {
     /// （`read()` 可并发），在途计数走无锁分片；`AccountSession::in_flight` /
     /// `last_used_at` 仍是权威快照值，每次选路时从这里同步回快照。
     runtime: DashMap<String, AccountRuntime>,
+    /// 账号级 RPM（60 秒滑动窗口）占位表。纯内存、无需显式释放：
+    /// 时间戳随窗口滑过自动失效；选号准入时原子「检查 + 占位」。
+    rpm: AccountRateLimiter,
     /// 账号目录能力索引（#40 §1）：启动时按账号构建，目录同步时增量刷新。
     /// 选号热路径按模型名查能力位，**零 DB 读**（见 `catalog::AccountCapabilityIndex`）。
     /// 备份/外部直写 KV 恢复后需重启才生效 —— 与 `ModelMetadataRegistry` 同口径。
@@ -372,6 +381,7 @@ impl AccountSessionStore {
                 store,
                 sessions: RwLock::new(Vec::new()),
                 runtime: DashMap::new(),
+                rpm: AccountRateLimiter::new(),
                 capabilities: RwLock::new(HashMap::new()),
                 egress,
                 policy: RwLock::new(RotationPolicy::default()),
@@ -714,6 +724,17 @@ impl AccountSessionStore {
     /// 账号数量。
     pub fn len(&self) -> usize {
         self.inner.sessions.read().len()
+    }
+
+    /// 各账号近 60 秒滑动窗口内的已发请求数快照（管理面列表展示用）。
+    #[allow(dead_code)] // 批量快照：单行视图走 `rpm_used_of`；批量列表后续接
+    pub fn rpm_used_snapshot(&self) -> HashMap<String, usize> {
+        self.inner.rpm.used_snapshot()
+    }
+
+    /// 单个账号近 60 秒滑动窗口内的已发请求数（读不到 = 0）。
+    pub fn rpm_used_of(&self, id: &str) -> usize {
+        self.inner.rpm.used_of(id)
     }
 
     /// 是否为空。
@@ -1078,8 +1099,13 @@ impl AccountSessionStore {
             Some(self.inner.capabilities.read())
         };
         let mut candidates: Vec<usize> = Vec::new();
-        // 并发满、但其余档位全部通过的账号（队尾兜底池，见下面的收集处）
+        // 并发满 / RPM 满、但其余档位全部通过的账号（队尾兜底池，见下面的收集处）
         let mut queued: Vec<usize> = Vec::new();
+        // RPM 快照只在渠道里真有设了 max_rpm 的账号时才取（默认关 = 零额外开销）。
+        let rpm_used = sessions
+            .iter()
+            .any(|s| s.max_rpm > 0)
+            .then(|| self.inner.rpm.used_snapshot());
         let mut reasons = SkipReasons::default();
         let mut in_channel = 0usize;
         for (index, session) in sessions.iter().enumerate() {
@@ -1222,6 +1248,24 @@ impl AccountSessionStore {
                 }
                 continue;
             }
+            // RPM 满额 ≠ 不可用：与并发满同一口径收入队尾兜底池。这里读的是
+            // 调用开始时的一次快照；真正的硬上限由 `try_claim` 里的原子
+            // `try_acquire` 把关（快照过期最多多一次失败的抢占重试）。
+            if session.max_rpm > 0
+                && rpm_used
+                    .as_ref()
+                    .and_then(|used| used.get(&session.id))
+                    .copied()
+                    .unwrap_or(0)
+                    >= session.max_rpm as usize
+            {
+                reasons.rpm_limited += 1;
+                queued.push(index);
+                if let Some(cap) = detail.as_mut() {
+                    cap.push(self.skip_detail(session, "rate_limit"));
+                }
+                continue;
+            }
             candidates.push(index);
         }
         if in_channel == 0 {
@@ -1290,6 +1334,8 @@ impl AccountSessionStore {
             // 抽成闭包：让「空闲候选」与「满员兜底」用**同一套**抢占语义
             // （两处各写一遍迟早分叉）。返回 `None` = 池里抢不到。
             let mut contended: Vec<&str> = Vec::new();
+            // 其中因 RPM 满而落选的次数（收尾计数时分流，不冒记为「并发占满」）
+            let mut rpm_contended = 0usize;
             let mut try_claim = |pool: &[usize]| -> Option<(usize, u32)> {
                 loop {
                     let available: Vec<usize> = pool
@@ -1307,7 +1353,26 @@ impl AccountSessionStore {
                         sessions[pick].max_concurrency,
                         now,
                     ) {
-                        Some(next_in_flight) => return Some((pick, next_in_flight)),
+                        Some(next_in_flight) => {
+                            // RPM 占位必须在真正 claim 时（而非快照过滤时）原子
+                            // 完成：并发请求可能同时看到未满，靠这里的锁内
+                            // 「检查 + 写入」保证不超发。失败则归还刚占的并发
+                            // 槽位并换号（该账号本轮不再尝试）。
+                            let max_rpm = sessions[pick].max_rpm;
+                            if max_rpm > 0
+                                && self
+                                    .inner
+                                    .rpm
+                                    .try_acquire(&sessions[pick].id, max_rpm)
+                                    .is_err()
+                            {
+                                self.inner.release_runtime(&sessions[pick].id);
+                                rpm_contended += 1;
+                                contended.push(&sessions[pick].id);
+                                continue;
+                            }
+                            return Some((pick, next_in_flight));
+                        }
                         None => contended.push(&sessions[pick].id),
                     }
                 }
@@ -1335,8 +1400,10 @@ impl AccountSessionStore {
                 claimed = try_claim(&queued_group);
             }
             if claimed.is_none() {
-                // 两轮都在窗口内被抢光：与快速过滤同口径计数
-                reasons.concurrency += contended.len();
+                // 两轮都在窗口内被抢光：与快速过滤同口径计数（按原因分流，
+                // RPM 满不冒记为并发占满）
+                reasons.concurrency += contended.len().saturating_sub(rpm_contended);
+                reasons.rpm_limited += rpm_contended;
             }
             claimed
         };
@@ -2667,6 +2734,77 @@ mod tests {
             !empty_channel.only_concurrency_blocked(),
             "空渠道不是只是忙"
         );
+    }
+
+    /// RPM 满额：第二个请求无号可选，原因计入 `rpm_limited`（不冒记为并发）。
+    #[test]
+    fn rpm_limit_blocks_and_reports_reason() {
+        with_secret_dir("rpm-block", || {
+            let pool = pool();
+            let mut acct = session("ch", "rpm-1", 0);
+            acct.max_rpm = 1;
+            let saved = pool.upsert(acct).unwrap();
+
+            let (first, _) = pool.acquire_with_reasons("ch", "m", None, |_| true);
+            let first = first.expect("首个请求应放行");
+            assert_eq!(first.id(), saved.id);
+            assert_eq!(pool.rpm_used_of(&saved.id), 1, "发出前应占位 1 次");
+
+            let (second, reasons) = pool.acquire_with_reasons("ch", "m", None, |_| true);
+            assert!(second.is_none(), "RPM 满后应无号可选");
+            assert!(
+                reasons.rpm_limited >= 1,
+                "无号原因应含请求速率占满：{reasons:?}"
+            );
+            assert_eq!(reasons.concurrency, 0, "不得冒记为并发占满");
+            // 抢占失败必须归还暂时占用的并发槽位（in_flight 回到 1）
+            assert_eq!(pool.get(&saved.id).unwrap().in_flight, 1);
+
+            drop(first);
+            assert_eq!(pool.get(&saved.id).unwrap().in_flight, 0);
+            // RPM 占位是时间戳而非租约：请求结束**不**归还（窗口滑过才失效）
+            assert_eq!(pool.rpm_used_of(&saved.id), 1);
+            assert_eq!(pool.rpm_used_snapshot().get(&saved.id).copied(), Some(1));
+        });
+    }
+
+    /// RPM 满的高优先账号让位给其余可用账号（队尾兜底语义，不整体失败）。
+    #[test]
+    fn rpm_full_account_falls_back_to_other_candidate() {
+        with_secret_dir("rpm-fallback", || {
+            let pool = pool();
+            let mut hot = session("ch", "hot", 10);
+            hot.max_rpm = 1;
+            let hot = pool.upsert(hot).unwrap();
+            let cold = pool.upsert(session("ch", "cold", 0)).unwrap();
+
+            let first = pool.acquire("ch", "m", None).expect("首个请求");
+            assert_eq!(first.id(), hot.id, "高优先账号先被选中");
+            let second = pool.acquire("ch", "m", None).expect("第二个请求");
+            assert_eq!(
+                second.id(),
+                cold.id,
+                "RPM 满的高优先账号应让位给其余可用账号"
+            );
+            assert_eq!(pool.rpm_used_of(&hot.id), 1);
+            assert_eq!(pool.rpm_used_of(&cold.id), 0, "不限 RPM 的账号不占位");
+        });
+    }
+
+    /// max_rpm = 0（缺省）：不限速，不占位、不拒绝。
+    #[test]
+    fn rpm_zero_means_unlimited() {
+        with_secret_dir("rpm-zero", || {
+            let pool = pool();
+            let acct = pool.upsert(session("ch", "free", 0)).unwrap();
+            assert_eq!(acct.max_rpm, 0, "缺省应为不限");
+            let first = pool.acquire("ch", "m", None).expect("首个请求");
+            let second = pool.acquire("ch", "m", None).expect("第二个请求");
+            assert_eq!(first.id(), acct.id);
+            assert_eq!(second.id(), acct.id);
+            assert_eq!(pool.rpm_used_of(&acct.id), 0, "不限时不记录任何占位");
+            assert!(pool.rpm_used_snapshot().is_empty());
+        });
     }
 
     /// 回归（R3）：在途计数从 `sessions` 拆到独立 `runtime` 表后，

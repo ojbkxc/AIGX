@@ -405,6 +405,24 @@ pub(crate) fn filter_records(
         .collect()
 }
 
+/// 查询串里的 `outcome` → 枚举值。
+///
+/// `None`（未传）= 不过滤（`Ok(None)`）；未知值返回 `Err`——**绝不**静默降级
+/// 为 `None`：删除路径把它当 `None` 会丢掉这一维、只按其余条件删乃至全删。
+pub(crate) fn outcome_from_str(raw: Option<&str>) -> Result<Option<CheckinOutcome>, String> {
+    match raw {
+        None => Ok(None),
+        Some("success") => Ok(Some(CheckinOutcome::Success)),
+        Some("already") => Ok(Some(CheckinOutcome::Already)),
+        Some("pending") => Ok(Some(CheckinOutcome::Pending)),
+        Some("failed") => Ok(Some(CheckinOutcome::Failed)),
+        Some("captcha") => Ok(Some(CheckinOutcome::Captcha)),
+        Some(other) => Err(format!(
+            "无法识别的 outcome 值：{other}（仅支持 success / already / pending / failed / captcha）"
+        )),
+    }
+}
+
 /// GET /api/checkin-center/records —— 台账（分页 + 关键词）。
 pub async fn handle_checkin_records(
     State(state): State<AppState>,
@@ -412,14 +430,8 @@ pub async fn handle_checkin_records(
     Query(q): Query<RecordsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let outcome = match q.outcome.as_deref() {
-        Some("success") => Some(CheckinOutcome::Success),
-        Some("already") => Some(CheckinOutcome::Already),
-        Some("pending") => Some(CheckinOutcome::Pending),
-        Some("failed") => Some(CheckinOutcome::Failed),
-        Some("captcha") => Some(CheckinOutcome::Captcha),
-        _ => None,
-    };
+    // 查询侧对未知 outcome 宽容（降级为「不过滤」只多显示几行，无删除风险）。
+    let outcome = outcome_from_str(q.outcome.as_deref()).unwrap_or(None);
     let records = state
         .upstream_checkin
         .recent_records(
@@ -466,8 +478,8 @@ pub async fn handle_clear_checkin_records(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
 
-    // 1. all=1 显式全清
-    if q.all.is_some() {
+    // 1. all=1 显式全清（`all=0`/缺省不得触发，与 checkin-records 护栏同口径）
+    if q.all == Some(1) {
         let removed = state.upstream_checkin.clear_all().map_err(|e| {
             error_response(
                 &format!("清空全部签到记录失败：{e}"),
@@ -486,13 +498,11 @@ pub async fn handle_clear_checkin_records(
         || q.outcome.is_some()
         || q.keyword.as_ref().is_some_and(|k| !k.trim().is_empty());
     if has_filters {
-        let outcome = match q.outcome.as_deref() {
-            Some("success") => Some(CheckinOutcome::Success),
-            Some("already") => Some(CheckinOutcome::Already),
-            Some("pending") => Some(CheckinOutcome::Pending),
-            Some("failed") => Some(CheckinOutcome::Failed),
-            Some("captcha") => Some(CheckinOutcome::Captcha),
-            _ => None,
+        // 未知 outcome 不能静默降级为 `None`：那会让 `remove_matching(.., None, ..)`
+        // 丢掉这一维、只按其余条件删（乃至全删）。显式报错，不进入删除。
+        let outcome = match outcome_from_str(q.outcome.as_deref()) {
+            Ok(value) => value,
+            Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
         };
         let removed = state
             .upstream_checkin
@@ -1668,5 +1678,25 @@ mod tests {
             ids(filter_records(records, Some("schedule"), Some(300), None)),
             vec![400]
         );
+    }
+
+    /// 未知 outcome 不能静默降级为 `None`（否则 `remove_matching` 丢掉这一维，
+    /// 只按其余条件删乃至全删）。这里直接测映射判据：未知值应被判为错误。
+    #[test]
+    fn unknown_outcome_is_rejected_not_silently_none() {
+        // 合法值映射（与 handler 内联 match 同集合）
+        for (raw, want) in [
+            ("success", Some(CheckinOutcome::Success)),
+            ("already", Some(CheckinOutcome::Already)),
+            ("pending", Some(CheckinOutcome::Pending)),
+            ("failed", Some(CheckinOutcome::Failed)),
+            ("captcha", Some(CheckinOutcome::Captcha)),
+        ] {
+            assert_eq!(outcome_from_str(Some(raw)), Ok(want), "{raw}");
+        }
+        assert_eq!(outcome_from_str(None), Ok(None));
+        // 未知值 → Err（handler 转 400，不进入删除）
+        assert!(outcome_from_str(Some("bogus")).is_err());
+        assert!(outcome_from_str(Some("")).is_err());
     }
 }

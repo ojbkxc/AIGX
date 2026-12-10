@@ -244,13 +244,28 @@ impl ProtocolRegistry {
 
 // ── SSE 行拆分与输出（三个转换器共用）──────────────────────────────
 
-/// 按行切分并处理完整行，返回剩余尾巴。
-fn drain_lines(buf: &mut Vec<u8>, mut on_line: impl FnMut(&str)) {
+/// 按行切分并处理完整行；消费完完整行后判定残留半行。
+///
+/// 残留（未等到换行的尾巴）超过 [`crate::sse::MAX_EVENT_BYTES`] 时清空缓冲并
+/// 返回 `false`（超限）：已完整的行在此之前已交给 `on_line`，照常下发。
+/// 恰好等于上限不算超限。
+fn drain_lines(buf: &mut Vec<u8>, mut on_line: impl FnMut(&str)) -> bool {
     while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         let line = String::from_utf8_lossy(&buf[..pos]).to_string();
         buf.drain(..=pos);
         on_line(line.trim_end_matches('\r'));
     }
+    if buf.len() > crate::sse::MAX_EVENT_BYTES {
+        tracing::warn!(
+            "协议转换器单行超过 {} 字节上限（{} 字节未等到换行），终止本流",
+            crate::sse::MAX_EVENT_BYTES,
+            buf.len()
+        );
+        buf.clear();
+        buf.shrink_to_fit();
+        return false;
+    }
+    true
 }
 
 /// 从一行取 JSON 负载。
@@ -373,16 +388,21 @@ struct AnthropicState {
     cache_read_tokens: u64,
     sent_finish: bool,
     sent_done: bool,
+    /// 半行超过 `sse::MAX_EVENT_BYTES`（粘性）：本转换流已终止。
+    overflowed: bool,
     tool_index_by_block: BTreeMap<usize, usize>,
     next_tool_index: usize,
 }
 
 impl AnthropicState {
     fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.overflowed {
+            return Vec::new();
+        }
         self.buf.extend_from_slice(bytes);
         let mut out = String::new();
         let mut events: Vec<Value> = Vec::new();
-        drain_lines(&mut self.buf, |line| {
+        let within_limit = drain_lines(&mut self.buf, |line| {
             if let Some(payload) = data_payload(line) {
                 if payload.is_empty() || payload == "[DONE]" {
                     return;
@@ -394,6 +414,13 @@ impl AnthropicState {
         });
         for event in events {
             self.handle_event(&event, &mut out);
+        }
+        if !within_limit {
+            self.overflowed = true;
+            out.push_str(&error_sse_line(
+                None,
+                "上游 SSE 单行超过字节上限，转换流已终止",
+            ));
         }
         out.into_bytes()
     }
@@ -584,6 +611,10 @@ impl AnthropicState {
     }
 
     fn finish(&mut self) -> Vec<u8> {
+        // 已因半行超限终止：不再冲刷尾巴（它本来就是畸形残余）
+        if self.overflowed {
+            return Vec::new();
+        }
         let mut out = String::new();
         // 尾巴里可能还有最后一行（无换行）
         if !self.buf.is_empty() {
@@ -691,6 +722,8 @@ struct ResponsesState {
     prompt_tokens: u64,
     sent_finish: bool,
     sent_done: bool,
+    /// 半行超过 `sse::MAX_EVENT_BYTES`（粘性）：本转换流已终止。
+    overflowed: bool,
     /// 是否输出过 function_call（终态 finish_reason 据此映射 tool_calls）。
     saw_tool_call: bool,
     /// 已收到增量参数（`response.function_call_arguments.delta`）的
@@ -707,10 +740,13 @@ struct ResponsesState {
 
 impl ResponsesState {
     fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.overflowed {
+            return Vec::new();
+        }
         self.buf.extend_from_slice(bytes);
         let mut out = String::new();
         let mut events: Vec<Value> = Vec::new();
-        drain_lines(&mut self.buf, |line| {
+        let within_limit = drain_lines(&mut self.buf, |line| {
             if let Some(payload) = data_payload(line) {
                 if payload.is_empty() || payload == "[DONE]" {
                     return;
@@ -722,6 +758,13 @@ impl ResponsesState {
         });
         for event in events {
             self.handle_event(&event, &mut out);
+        }
+        if !within_limit {
+            self.overflowed = true;
+            out.push_str(&error_sse_line(
+                None,
+                "上游 SSE 单行超过字节上限，转换流已终止",
+            ));
         }
         out.into_bytes()
     }
@@ -903,6 +946,10 @@ impl ResponsesState {
     }
 
     fn finish(&mut self) -> Vec<u8> {
+        // 已因半行超限终止：不再冲刷尾巴（它本来就是畸形残余）
+        if self.overflowed {
+            return Vec::new();
+        }
         let mut out = String::new();
         if !self.buf.is_empty() {
             let tail = String::from_utf8_lossy(&self.buf).trim().to_string();
@@ -1010,15 +1057,20 @@ struct GeminiState {
     model: String,
     sent_finish: bool,
     sent_done: bool,
+    /// 半行超过 `sse::MAX_EVENT_BYTES`（粘性）：本转换流已终止。
+    overflowed: bool,
     next_tool_index: usize,
 }
 
 impl GeminiState {
     fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.overflowed {
+            return Vec::new();
+        }
         self.buf.extend_from_slice(bytes);
         let mut out = String::new();
         let mut events: Vec<Value> = Vec::new();
-        drain_lines(&mut self.buf, |line| {
+        let within_limit = drain_lines(&mut self.buf, |line| {
             if let Some(payload) = data_payload(line) {
                 if payload.is_empty() || payload == "[DONE]" {
                     return;
@@ -1030,6 +1082,13 @@ impl GeminiState {
         });
         for event in events {
             self.handle_event(&event, &mut out);
+        }
+        if !within_limit {
+            self.overflowed = true;
+            out.push_str(&error_sse_line(
+                None,
+                "上游 SSE 单行超过字节上限，转换流已终止",
+            ));
         }
         out.into_bytes()
     }
@@ -1150,6 +1209,10 @@ impl GeminiState {
     }
 
     fn finish(&mut self) -> Vec<u8> {
+        // 已因半行超限终止：不再冲刷尾巴（它本来就是畸形残余）
+        if self.overflowed {
+            return Vec::new();
+        }
         let mut out = String::new();
         if !self.buf.is_empty() {
             let tail = String::from_utf8_lossy(&self.buf).trim().to_string();
@@ -2409,5 +2472,56 @@ mod tests {
 
         let g = ProtocolRegistry::request("gemini", &body).unwrap();
         assert!(g["body"].get("generationConfig").is_none());
+    }
+
+    /// 半行超限：8MiB+1 无换行 → 转换器输出错误行并粘性终止。
+    #[test]
+    fn drain_lines_marks_oversize_half_line() {
+        let mut state = AnthropicState::default();
+        let out = state.push(&vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1]);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("\"error\""), "应输出 OpenAI 错误行: {text}");
+        assert!(state.overflowed);
+        // 粘性：后续 push/finish 不再吃字节、不再产出
+        assert!(state
+            .push(b"data: {\"type\":\"message_stop\"}\n")
+            .is_empty());
+        assert!(state.finish().is_empty());
+    }
+
+    /// 恰好等于上限不算超限。
+    #[test]
+    fn drain_lines_half_line_at_cap_is_not_overflow() {
+        let mut state = AnthropicState::default();
+        let out = state.push(&vec![b'a'; crate::sse::MAX_EVENT_BYTES]);
+        assert!(out.is_empty());
+        assert!(!state.overflowed);
+    }
+
+    /// 已完整的行先转换下发，随后才报超限。
+    #[test]
+    fn drain_lines_delivers_complete_frames_before_overflow() {
+        let mut state = AnthropicState::default();
+        let mut bytes = br#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"#.to_vec();
+        bytes.push(b'\n');
+        bytes.extend(vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1]);
+        let out = state.push(&bytes);
+        let text = String::from_utf8_lossy(&out);
+        let frame_at = text.find("\"content\":\"ok\"").expect("完整帧应先下发");
+        let error_at = text.find("\"error\"").expect("随后应带错误行");
+        assert!(frame_at < error_at, "错误行必须在完整帧之后");
+    }
+
+    /// 正常多行照常解析（不误伤）。
+    #[test]
+    fn drain_lines_normal_multi_lines_parse() {
+        let mut state = AnthropicState::default();
+        let out = state.push(
+            b"data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"x\"}}\ndata: {\"type\":\"message_stop\"}\n",
+        );
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("chat.completion.chunk"));
+        assert!(text.contains("data: [DONE]"));
+        assert!(!state.overflowed);
     }
 }

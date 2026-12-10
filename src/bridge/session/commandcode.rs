@@ -167,32 +167,9 @@ impl Bridge for CommandCodeBridge {
                     match bytes.next().await {
                         Some(Ok(chunk)) => {
                             buffer.extend_from_slice(&chunk);
-                            while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n')
-                            {
-                                let line: Vec<u8> = buffer.drain(..=newline).collect();
-                                let text = String::from_utf8_lossy(&line).trim().to_string();
-                                if text.is_empty() {
-                                    continue;
-                                }
-                                match decode_line(&text, &flow.id, &flow.model) {
-                                    Decoded::Nothing => {}
-                                    Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
-                                    Decoded::Done(reason, usage) => {
-                                        flow.saw_terminal = true;
-                                        pending.push_back(Ok(ChatChunk {
-                                            id: flow.id.clone(),
-                                            model: flow.model.clone(),
-                                            delta: ChatDelta::default(),
-                                            finish_reason: Some(reason),
-                                            usage,
-                                        }));
-                                    }
-                                    Decoded::Err(err) => {
-                                        pending.push_back(Err(err));
-                                        flow.ended = true;
-                                    }
-                                }
-                            }
+                            // 消费完整行；残留半行超限时向 pending 末尾追加
+                            // 超限错误并置 ended（完整帧在队列前部，先下发）。
+                            drain_ndjson_lines(&mut buffer, &mut pending, &mut flow);
                         }
                         Some(Err(e)) => {
                             pending.push_back(Err(BridgeError::Transport(e.to_string())));
@@ -226,6 +203,58 @@ impl Bridge for CommandCodeBridge {
         );
 
         Ok(stream.boxed())
+    }
+}
+
+/// 消费 `buffer` 中的完整 NDJSON 行，逐行解码进 `pending`。
+///
+/// 规则（对齐 `sse::SseDecoder` 的单事件上限）：**先消费完整行**，再看残留
+/// 半行——超过 [`crate::sse::MAX_EVENT_BYTES`] 即向 `pending` 末尾追加超限
+/// 错误并置 `flow.ended`（已完整的帧在队列前部，照常先下发）；恰好等于上限
+/// 不算超限。
+fn drain_ndjson_lines(
+    buffer: &mut Vec<u8>,
+    pending: &mut VecDeque<Result<ChatChunk, BridgeError>>,
+    flow: &mut Flow,
+) {
+    while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+        let line: Vec<u8> = buffer.drain(..=newline).collect();
+        let text = String::from_utf8_lossy(&line).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        match decode_line(&text, &flow.id, &flow.model) {
+            Decoded::Nothing => {}
+            Decoded::Chunk(chunk) => pending.push_back(Ok(chunk)),
+            Decoded::Done(reason, usage) => {
+                flow.saw_terminal = true;
+                pending.push_back(Ok(ChatChunk {
+                    id: flow.id.clone(),
+                    model: flow.model.clone(),
+                    delta: ChatDelta::default(),
+                    finish_reason: Some(reason),
+                    usage,
+                }));
+            }
+            Decoded::Err(err) => {
+                pending.push_back(Err(err));
+                flow.ended = true;
+            }
+        }
+    }
+    if buffer.len() > crate::sse::MAX_EVENT_BYTES {
+        let pending_bytes = buffer.len();
+        buffer.clear();
+        buffer.shrink_to_fit();
+        flow.ended = true;
+        tracing::warn!(
+            "Command Code NDJSON 单行超过 {} 字节上限（{pending_bytes} 字节未等到换行），终止本流",
+            crate::sse::MAX_EVENT_BYTES
+        );
+        pending.push_back(Err(BridgeError::UpstreamDecode(format!(
+            "Command Code NDJSON 单行超过 {} 字节上限（{pending_bytes} 字节未等到换行），终止本流",
+            crate::sse::MAX_EVENT_BYTES
+        ))));
     }
 }
 
@@ -573,6 +602,83 @@ mod tests {
                 assert!(message.contains("bad key"));
             }
             _ => panic!("error 事件应转上游错误"),
+        }
+    }
+
+    fn flow() -> Flow {
+        Flow {
+            id: "x".into(),
+            model: "m".into(),
+            ended: false,
+            saw_terminal: false,
+        }
+    }
+
+    /// 半行超限：8MiB+1 无换行 → 队列尾追加超限错误并断流。
+    #[test]
+    fn ndjson_half_line_over_cap_yields_overflow_error() {
+        let mut buffer = vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1];
+        let mut pending = VecDeque::new();
+        let mut flow = flow();
+        drain_ndjson_lines(&mut buffer, &mut pending, &mut flow);
+        assert!(flow.ended);
+        assert!(buffer.is_empty(), "超限残余应被释放");
+        match pending.pop_front() {
+            Some(Err(BridgeError::UpstreamDecode(message))) => {
+                assert!(
+                    message.contains("字节上限"),
+                    "错误信息应说明超限: {message}"
+                );
+            }
+            _ => panic!("应产出超限错误"),
+        }
+    }
+
+    /// 恰好等于上限不算超限。
+    #[test]
+    fn ndjson_half_line_at_cap_is_not_overflow() {
+        let mut buffer = vec![b'a'; crate::sse::MAX_EVENT_BYTES];
+        let mut pending = VecDeque::new();
+        let mut flow = flow();
+        drain_ndjson_lines(&mut buffer, &mut pending, &mut flow);
+        assert!(!flow.ended);
+        assert!(pending.is_empty());
+    }
+
+    /// 完整行先解析下发，随后才是超限错误。
+    #[test]
+    fn ndjson_complete_lines_delivered_before_overflow() {
+        let mut buffer = b"{\"type\":\"text-delta\",\"text\":\"hi\"}\n".to_vec();
+        buffer.extend(vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1]);
+        let mut pending = VecDeque::new();
+        let mut flow = flow();
+        drain_ndjson_lines(&mut buffer, &mut pending, &mut flow);
+        match pending.pop_front() {
+            Some(Ok(chunk)) => assert_eq!(chunk.delta.content.as_deref(), Some("hi")),
+            _ => panic!("完整行应先下发"),
+        }
+        assert!(matches!(
+            pending.pop_front(),
+            Some(Err(BridgeError::UpstreamDecode(_)))
+        ));
+    }
+
+    /// 正常多行照常解析（text-delta + finish）。
+    #[test]
+    fn ndjson_normal_multi_lines_parse() {
+        let mut buffer = b"{\"type\":\"text-delta\",\"text\":\"hi\"}\n{\"type\":\"finish\",\"finishReason\":\"stop\"}\n".to_vec();
+        let mut pending = VecDeque::new();
+        let mut flow = flow();
+        drain_ndjson_lines(&mut buffer, &mut pending, &mut flow);
+        assert!(!flow.ended, "正常流不应被置结束（由调用方按 EOF 收尾）");
+        assert!(flow.saw_terminal);
+        match pending.pop_front() {
+            Some(Ok(chunk)) => assert_eq!(chunk.delta.content.as_deref(), Some("hi")),
+            _ => panic!("第一行应为正文增量"),
+        }
+        match pending.pop_front() {
+            Some(Ok(chunk)) => assert_eq!(chunk.finish_reason, Some(FinishReason::Stop)),
+            _ => panic!("第二行应为 finish 帧"),
         }
     }
 }

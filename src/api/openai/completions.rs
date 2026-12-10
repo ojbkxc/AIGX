@@ -32,6 +32,7 @@ pub(crate) async fn handle_completions(
             StatusCode::BAD_REQUEST,
         )
     })?;
+    ensure_model_len(model)?;
 
     // 完整鉴权（问题 1）+ Key 用量限额准入（真实模型调用）
     let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;

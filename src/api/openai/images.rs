@@ -60,6 +60,7 @@ pub(crate) async fn handle_images_generations(
             StatusCode::BAD_REQUEST,
         )
     })?;
+    ensure_model_len(model)?;
 
     let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;
     let model_owned = model.to_string();
@@ -510,6 +511,7 @@ pub(crate) async fn handle_images_edits(
                 StatusCode::BAD_REQUEST,
             )
         })?;
+    ensure_model_len(&model)?;
     // OpenAI edits 必填：image 文件 + prompt
     if !parts.iter().any(|p| {
         matches!(p, ImageEditFormPart::File { name, .. } if name == "image" || name == "image[]")

@@ -98,6 +98,31 @@ interface TokenItem {
   usageLimit?: TokenUsageLimit | null;
   /** 当前用量快照（每日/每周/每月/累计 + 是否超限） */
   usage?: TokenUsageSnapshot;
+  /** 并发上限（>0 = 受限；缺省/0 = 不限）。用于「设有限制」分段筛选。 */
+  max_concurrent?: number | null;
+}
+
+/** Keys 页状态分段筛选档位（对齐 A2A keys 页 SegmentedControl） */
+type KeyStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited';
+
+/** 是否「设有限制」：额度上限 / 用量限额 / 并发上限 任一非空即算受限。
+ *  与 A2A `isKeyRestricted` 同口径（quota_limit>0 视为设置，0/空 = 不限）。 */
+function isKeyLimited(tk: TokenItem): boolean {
+  const quotaLimited = typeof tk.quota_limit === 'number' && tk.quota_limit > 0;
+  const usage = tk.usageLimit;
+  const usageLimited = !!usage && (
+    (usage.daily ?? 0) > 0
+    || (usage.weekly ?? 0) > 0
+    || (usage.monthly ?? 0) > 0
+    || (usage.total ?? 0) > 0
+  );
+  const concurrencyLimited = typeof tk.max_concurrent === 'number' && tk.max_concurrent > 0;
+  return quotaLimited || usageLimited || concurrencyLimited;
+}
+
+/** 令牌是否处于停用态（status=disabled 或 is_active=false，与行内徽标同口径） */
+function isKeyDisabled(tk: TokenItem): boolean {
+  return tk.status === 'disabled' || tk.is_active === false;
 }
 
 interface GroupItem {
@@ -272,7 +297,7 @@ export function RotatedKeyDialog({
  * 收在本组件内，才能保持「首次访问才挂载」的懒加载语义，且切走/切回
  * 不丢筛选状态（保活挂载）。
  */
-function KeysPanel(): JSX.Element {
+export function KeysPanel(): JSX.Element {
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -314,6 +339,8 @@ function KeysPanel(): JSX.Element {
   // ── 批量选择 / 搜索 / 分页 / 行操作菜单（对齐渠道页） ──
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [search, setSearch] = useState('');
+  /** 状态分段筛选（对齐 A2A keys 页）：全部 / 启用 / 停用 / 设有限制 */
+  const [statusFilter, setStatusFilter] = useState<KeyStatusFilter>('all');
   // 管理员视角切换（需求 4）：管理员进入本页**默认**查看全系统令牌，
   // 可显式切回「只看自己的」；普通用户恒 false（后端对普通用户无视 all=1
   // 只返回本人，且下方切换按钮仅管理员可见）。
@@ -483,13 +510,32 @@ function KeysPanel(): JSX.Element {
 
   // 前端过滤（后端令牌接口无 search 参数，全量拉回后本地匹配——名称/分组/密钥前缀）
   const q = search.trim().toLowerCase();
+
+  // 各档计数（对全量 tokens 统计，不随搜索/筛选收缩——用户切换分段前先看到分布）
+  const statusCounts = useMemo(() => {
+    let enabled = 0;
+    let disabled = 0;
+    let limited = 0;
+    for (const tk of tokens) {
+      if (isKeyDisabled(tk)) disabled += 1;
+      else enabled += 1;
+      if (isKeyLimited(tk)) limited += 1;
+    }
+    return { all: tokens.length, enabled, disabled, limited };
+  }, [tokens]);
+
+  // 状态分段 + 关键词叠加过滤（AND）
   const filtered = useMemo(() => {
-    if (!q) return tokens;
-    return tokens.filter((tk) =>
-      (tk.name || '').toLowerCase().includes(q)
-      || (tk.group || '').toLowerCase().includes(q)
-      || (tk.key || '').toLowerCase().includes(q));
-  }, [tokens, q]);
+    return tokens.filter((tk) => {
+      if (statusFilter === 'enabled' && isKeyDisabled(tk)) return false;
+      if (statusFilter === 'disabled' && !isKeyDisabled(tk)) return false;
+      if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
+      if (!q) return true;
+      return (tk.name || '').toLowerCase().includes(q)
+        || (tk.group || '').toLowerCase().includes(q)
+        || (tk.key || '').toLowerCase().includes(q);
+    });
+  }, [tokens, q, statusFilter]);
 
   // FE-05：搜索变化时把选择收敛到仍可见的行 —— 隐藏行不再被批量删除/停用
   //（批量条也不会出现「已选 1 / 0」这种状态）。
@@ -1047,6 +1093,32 @@ function KeysPanel(): JSX.Element {
           <EmptyState message={t('暂无 API 令牌')} icon="🔑" action={<Button onClick={openCreate}>{t('创建第一个令牌')}</Button>} />
         ) : (
           <>
+            {/* 状态分段筛选（对齐 A2A keys 页）：左侧分段按钮，右侧各档计数。
+                与搜索框叠加过滤（AND）；计数对全量统计、不随筛选收缩。 */}
+            <div className="keys-filterbar">
+              <div className="keys-segmented" role="group" aria-label={t('按状态筛选')}>
+                {([
+                  { key: 'all', label: t('全部') },
+                  { key: 'enabled', label: t('启用') },
+                  { key: 'disabled', label: t('停用') },
+                  { key: 'limited', label: t('设有限制') },
+                ] as Array<{ key: KeyStatusFilter; label: string }>).map((seg) => (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    className={`keys-seg${statusFilter === seg.key ? ' active' : ''}`}
+                    aria-pressed={statusFilter === seg.key}
+                    onClick={() => { setStatusFilter(seg.key); setPage(1); }}
+                  >
+                    {seg.label}
+                  </button>
+                ))}
+              </div>
+              <div className="keys-filter-counts">
+                {t('全部')} {statusCounts.all} · {t('启用')} {statusCounts.enabled} · {t('停用')} {statusCounts.disabled} · {t('设有限制')} {statusCounts.limited}
+              </div>
+            </div>
+
             {/* 批量操作栏（对齐渠道页） */}
             {selected.size > 0 && (
               <div className="keys-bulk">
@@ -1369,7 +1441,7 @@ function KeysPanel(): JSX.Element {
               onPageChange={setPage}
             />
 
-            {filtered.length === 0 && search && (
+            {filtered.length === 0 && (search || statusFilter !== 'all') && (
               <EmptyState message={t('无匹配结果')} icon="🔍" />
             )}
           </>

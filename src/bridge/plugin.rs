@@ -633,22 +633,34 @@ pub struct SseLineParser {
     queue: VecDeque<ChatChunk>,
     /// 已见 `[DONE]`：流终结
     done: bool,
+    /// 半行超限（粘性）：残留未成行字节超过 [`crate::sse::MAX_EVENT_BYTES`]。
+    /// 已解析完成的 chunk 仍在 `queue` 里照常下发，消费方排空队列后上报本错误。
+    overflow: Option<String>,
 }
 
 impl SseLineParser {
     /// 喂入一段原始字节，把其中已完成的行解析进内部队列。
     pub fn feed(&mut self, bytes: &[u8], id: &str, model: &str) {
+        // 超限后不再吃字节（粘性）：缓冲不再增长，已入队的完整帧照常可 drain。
+        if self.overflow.is_some() {
+            return;
+        }
         self.buf.extend_from_slice(bytes);
         self.parse_lines(id, model);
+        self.check_half_line();
     }
 
     /// 流结束时冲刷缓冲里未换行的尾巴（最后一帧可能没有尾随空行）。
     pub fn finish(&mut self, id: &str, model: &str) {
-        if self.done {
+        if self.done || self.overflow.is_some() {
             return;
         }
         // feed 已消费完所有带换行的行，缓冲里剩下的就是最后一行
         let tail = std::mem::take(&mut self.buf);
+        if tail.len() > crate::sse::MAX_EVENT_BYTES {
+            self.mark_overflow(tail.len());
+            return;
+        }
         let text = String::from_utf8_lossy(&tail);
         self.parse_line(text.trim_end_matches('\r'), id, model);
     }
@@ -658,12 +670,44 @@ impl SseLineParser {
         self.queue.pop_front()
     }
 
+    /// 半行超限时的错误（粘性）。消费方应在队列排空后上报并断流；
+    /// 未超限返回 `None`。
+    pub fn overflow_error(&self) -> Option<BridgeError> {
+        self.overflow
+            .as_ref()
+            .map(|message| BridgeError::UpstreamDecode(message.clone()))
+    }
+
+    /// 取走半行超限错误（只上报一次，避免流循环里反复产出同一个错误）。
+    pub fn take_overflow_error(&mut self) -> Option<BridgeError> {
+        self.overflow.take().map(BridgeError::UpstreamDecode)
+    }
+
     fn parse_lines(&mut self, id: &str, model: &str) {
         while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let line = String::from_utf8_lossy(&self.buf[..pos]).to_string();
             self.buf.drain(..=pos);
             self.parse_line(&line, id, model);
         }
+    }
+
+    /// 消费完完整行之后判定残留半行：超过上限即粘性标记超限并释放缓冲。
+    /// 「恰好等于上限」不算超限；已完整的行已在上一步解析入队，照常下发。
+    fn check_half_line(&mut self) {
+        if self.buf.len() > crate::sse::MAX_EVENT_BYTES {
+            self.mark_overflow(self.buf.len());
+        }
+    }
+
+    fn mark_overflow(&mut self, pending: usize) {
+        let message = format!(
+            "插件 SSE 单行超过 {} 字节上限（{pending} 字节未等到换行），终止本流",
+            crate::sse::MAX_EVENT_BYTES
+        );
+        tracing::warn!("{message}");
+        self.overflow = Some(message);
+        self.buf.clear();
+        self.buf.shrink_to_fit();
     }
 
     fn parse_line(&mut self, line: &str, id: &str, model: &str) {
@@ -927,6 +971,10 @@ impl PluginBridge {
         while let Some(chunk) = parser.drain_one() {
             chunks.push(chunk);
         }
+        // 半行超限：流已被截断，聚合结果不可信，按上游解码错误上报
+        if let Some(err) = parser.take_overflow_error() {
+            return Err(err);
+        }
         Ok(aggregate_chunks(&chunks, &id, &model))
     }
 
@@ -950,8 +998,12 @@ impl PluginBridge {
             (call, parser, id, model, false),
             |(mut call, mut parser, id, model, mut ended)| async move {
                 loop {
+                    // 已完整解析的帧先下发；半行超限时也要先排空队列再报错
                     if let Some(chunk) = parser.drain_one() {
                         return Some((Ok(chunk), (call, parser, id, model, ended)));
+                    }
+                    if let Some(err) = parser.take_overflow_error() {
+                        return Some((Err(err), (call, parser, id, model, true)));
                     }
                     if ended {
                         return None;
@@ -1415,6 +1467,41 @@ mod tests {
         let mut p = SseLineParser::default();
         p.finish("fb", "fb");
         assert!(p.drain_one().is_none());
+    }
+
+    /// 半行超过 8MiB 上限（无换行）→ 粘性标记超限，返回明确错误。
+    #[test]
+    fn parser_oversize_half_line_marks_overflow() {
+        let mut p = SseLineParser::default();
+        p.feed(&vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1], "fb", "fb");
+        assert!(p.drain_one().is_none());
+        let err = p.overflow_error().expect("超限应可观测");
+        assert!(matches!(err, BridgeError::UpstreamDecode(_)));
+        // 粘性：再喂正常行也不恢复、不再吃字节
+        p.feed(b"data: {\"choices\":[]}\n", "fb", "fb");
+        assert!(p.drain_one().is_none());
+        assert!(p.overflow_error().is_some());
+    }
+
+    /// 恰好等于上限不算超限：8MiB 的残留半行仍等待换行。
+    #[test]
+    fn parser_half_line_at_cap_is_not_overflow() {
+        let mut p = SseLineParser::default();
+        p.feed(&vec![b'a'; crate::sse::MAX_EVENT_BYTES], "fb", "fb");
+        assert!(p.overflow_error().is_none());
+        assert!(p.drain_one().is_none());
+    }
+
+    /// 已完整的帧先入队下发，随后才报超限（顺序不反）。
+    #[test]
+    fn parser_delivers_complete_lines_before_overflow() {
+        let mut p = SseLineParser::default();
+        let mut bytes = b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n".to_vec();
+        bytes.extend(vec![b'a'; crate::sse::MAX_EVENT_BYTES + 1]);
+        p.feed(&bytes, "fb", "fb");
+        let chunk = p.drain_one().expect("完整帧应先下发");
+        assert_eq!(chunk.delta.content.as_deref(), Some("ok"));
+        assert!(p.overflow_error().is_some());
     }
 
     /// 聚合：content/reasoning 拼接、tool_calls 跨帧按 index 合并 + 参数修复、

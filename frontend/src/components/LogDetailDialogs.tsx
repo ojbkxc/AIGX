@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
 import { sourceLabel } from '../pages/Logs';
 import { Tabs } from './ui';
+import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
 import { fmtCost, formatDateTime } from '../lib/format';
 
@@ -223,19 +224,19 @@ export function RequestLogDetail({ log, admin, onClose }: {
           {log.debug.upstream_url && (
             <div className="log-detail-debug-block">
               <div className="log-detail-label">{t('上游端点')}</div>
-              <pre className="log-detail-pre">{log.debug.upstream_url}</pre>
+              <PagedText text={log.debug.upstream_url} ariaLabel={t('上游端点')} preClassName="log-detail-pre" />
             </div>
           )}
           {log.debug.request_body && (
             <div className="log-detail-debug-block">
               <div className="log-detail-label">{t('请求体')}</div>
-              <pre className="log-detail-pre">{log.debug.request_body}</pre>
+              <PagedText text={log.debug.request_body} ariaLabel={t('请求体')} preClassName="log-detail-pre" />
             </div>
           )}
           {log.debug.response_body && (
             <div className="log-detail-debug-block">
               <div className="log-detail-label">{t('响应体')}</div>
-              <pre className="log-detail-pre">{log.debug.response_body}</pre>
+              <PagedText text={log.debug.response_body} ariaLabel={t('响应体')} preClassName="log-detail-pre" />
             </div>
           )}
         </div>
@@ -341,13 +342,13 @@ export function AuditLogDetail({ log, onClose }: {
           {log.before && (
             <div className="log-detail-diff-col">
               <div className="log-detail-label">{t('变更前')}</div>
-              <pre className="log-detail-pre">{log.before}</pre>
+              <PagedText text={log.before} ariaLabel={t('变更前')} preClassName="log-detail-pre" />
             </div>
           )}
           {log.after && (
             <div className="log-detail-diff-col">
               <div className="log-detail-label">{t('变更后')}</div>
-              <pre className="log-detail-pre">{log.after}</pre>
+              <PagedText text={log.after} ariaLabel={t('变更后')} preClassName="log-detail-pre" />
             </div>
           )}
         </div>

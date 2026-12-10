@@ -45,8 +45,9 @@ pub const DEFAULT_INTERVAL_SECS: i64 = 3600;
 pub const DEFAULT_MIN_INTERVAL_SECS: i64 = 60;
 /// 自动同步间隔下限（秒）。
 pub const MIN_INTERVAL_FLOOR_SECS: i64 = 10;
-/// 自动同步间隔上限（秒，一天）。
-pub const MAX_INTERVAL_SECS: i64 = 86_400;
+/// 自动同步间隔上限（秒，三天）。对齐 Agent2API `MAX_AUTO_SYNC_INTERVAL_MINUTES`
+/// = 4320（小时/天级档位的最高档），避免低频部署被迫每小时同步。
+pub const MAX_INTERVAL_SECS: i64 = 259_200;
 /// 最小同步间隔上限（秒，一小时）。
 pub const MAX_MIN_INTERVAL_SECS: i64 = 3_600;
 /// 默认 User-Agent。
@@ -568,6 +569,24 @@ mod tests {
         config.interval_secs = DEFAULT_INTERVAL_SECS;
         config.min_interval_secs = MAX_MIN_INTERVAL_SECS + 1;
         assert!(config.validate().is_err());
+    }
+
+    /// 小时/天级档位：三天（259200s）合法，超过一天但仍在上限内必须放行
+    /// （对齐 Agent2API 的 MAX_AUTO_SYNC_INTERVAL_MINUTES = 4320）。
+    #[test]
+    fn validate_accepts_three_day_interval() {
+        let mut config = SyncConfig {
+            webdav: WebDavConfig {
+                url: "https://dav.example.com/dav".to_string(),
+                ..WebDavConfig::default()
+            },
+            ..SyncConfig::default()
+        };
+        config.interval_secs = 259_200;
+        assert_eq!(MAX_INTERVAL_SECS, 259_200);
+        assert!(config.validate().is_ok(), "三天间隔应合法");
+        config.interval_secs = 259_201;
+        assert!(config.validate().is_err(), "超过三天应拒绝");
     }
 
     #[test]

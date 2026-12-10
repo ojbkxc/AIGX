@@ -32,6 +32,7 @@ pub(crate) async fn handle_embeddings(
             StatusCode::BAD_REQUEST,
         )
     })?;
+    ensure_model_len(model)?;
 
     let (api_key, _usage_lease) = verify_api_key_for_call(&state, &headers, model)?;
     let model_owned = model.to_string();

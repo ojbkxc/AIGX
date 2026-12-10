@@ -2741,7 +2741,19 @@ impl LogStore {
     /// 入队到异步批量写旁路：只做一次 `try_send`，**不阻塞请求线程**；
     /// 队列满则丢弃并告警（丢一条统计远好过拖慢在途请求）。无 tokio
     /// runtime 时旁路自动降级为同步写，语义与改造前一致。
-    pub fn record_request(&self, log: RequestLog) {
+    pub fn record_request(&self, mut log: RequestLog) {
+        // 入库侧长度闸门（对齐 A2A `normalize` 截断）：数据面入口已挡 >256 字符，
+        // 但内部路径（映射/别名/插件自报）仍可能带超长名——按字符截断，
+        // 不切坏多字节，避免日志/报表/近似匹配被超长名拖垮。
+        const MAX_MODEL_CHARS: usize = 256;
+        if log.model.chars().count() > MAX_MODEL_CHARS {
+            log.model = log.model.chars().take(MAX_MODEL_CHARS).collect();
+        }
+        if let Some(origin) = log.origin_model.as_mut() {
+            if origin.chars().count() > MAX_MODEL_CHARS {
+                *origin = origin.chars().take(MAX_MODEL_CHARS).collect();
+            }
+        }
         self.writer.send(writer::LogOp::Request(log));
     }
 

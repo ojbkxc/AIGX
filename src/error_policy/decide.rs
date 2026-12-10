@@ -19,6 +19,7 @@ pub fn kind_from_status(status: u16, code: &str) -> ErrorKind {
             | "payment_required"
             | "credit_balance_exhausted"
             | "credit_balance_too_low"
+            | "insufficient_user_quota"
     ) || status == 402
     {
         return ErrorKind::Balance;
@@ -86,6 +87,100 @@ pub fn kind_from_status(status: u16, code: &str) -> ErrorKind {
         return ErrorKind::Auth;
     }
     ErrorKind::Unknown
+}
+
+/// 证据层正文扫描的字符上限（对齐 A2A `error_policy_evidence::balance_message_signal`
+/// 的 4096 字符截断）：上游错误体可能夹带整段 HTML/日志，只扫描前 4096 字符，
+/// 避免一次异常大包拖慢决策路径。
+const EVIDENCE_SCAN_MAX_CHARS: usize = 4096;
+
+/// 「余额不足」信号：识别 429 外壳内嵌 402 的余额/欠费措辞（对齐 A2A
+/// `error_policy_evidence::balance_message_signal`）。
+///
+/// 输入是业务码与错误正文（任取其一，缺失传空串）。先排除**否定措辞**
+/// （"not insufficient" 等）与**限流措辞**（"rate limit" / "too many requests" /
+/// "requests per minute" 等），再匹配余额措辞——否则真正的限流错误会被误升成
+/// 余额类，账号被写进长冷却。
+pub fn balance_message_signal(code: &str, message: &str) -> bool {
+    if code.is_empty() && message.is_empty() {
+        return false;
+    }
+    let combined: String = format!("{code} {message}")
+        .chars()
+        .take(EVIDENCE_SCAN_MAX_CHARS)
+        .collect();
+    let lower = combined.to_lowercase();
+    // 否定措辞优先：正文说「不是余额不足」时不能按余额不足处理。
+    if [
+        "不是余额不足",
+        "非余额不足",
+        "并非余额不足",
+        "不是积分不足",
+        "不是积分余额不足",
+        "不是账号额度不足",
+        "不是额度不足",
+        "not insufficient",
+        "not a balance",
+        "isn't insufficient",
+        "is not insufficient",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return false;
+    }
+    // 限流措辞其次：同时出现「余额」字样（如错误码里带 quota）也不按余额类。
+    if [
+        "rate limit",
+        "ratelimit",
+        "rate_limit",
+        "too many requests",
+        "too many",
+        "requests per minute",
+        "request per minute",
+        "rpm",
+        "tpm",
+        "qps",
+        "限流",
+        "过于频繁",
+        "频率",
+        "并发",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return false;
+    }
+    [
+        "insufficient_balance",
+        "insufficient balance",
+        "insufficient_user_quota",
+        "insufficient_user_balance",
+        "insufficient_quota",
+        "billing_hard_limit_reached",
+        "billing hard limit",
+        "quota exceeded",
+        "payment required",
+        "payment_required",
+        "credit_balance_exhausted",
+        "credit_balance_too_low",
+        "credit balance",
+        "credits exhausted",
+        "credit exhausted",
+        "out of credit",
+        "no credit",
+        "余额不足",
+        "积分不足",
+        "积分已用完",
+        "积分耗尽",
+        "没有可用积分",
+        "欠费",
+        "余额已用完",
+        "余额耗尽",
+        "额度不足",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 /// 硬停判据：这些状态/业务码无论策略如何都不应重试或换号。
@@ -172,9 +267,21 @@ impl ErrorDecision {
 
 /// 用当前进程快照对一次上游失败做决策。
 pub fn decide(provider: &str, model: &str, status: u16, code: &str) -> ErrorDecision {
+    decide_with_body(provider, model, status, code, "")
+}
+
+/// 带错误正文的决策入口（对齐 A2A `decide(..., body)`）：业务码与正文都参与
+/// 证据归类——429 外壳内嵌 402 / 余额不足措辞据此升为 [`ErrorKind::Balance`]。
+pub fn decide_with_body(
+    provider: &str,
+    model: &str,
+    status: u16,
+    code: &str,
+    message: &str,
+) -> ErrorDecision {
     let snapshot = snapshot();
     let declared = crate::plugin_host::error_rules::for_provider(provider);
-    decide_with_declared(&snapshot, &declared, provider, model, status, code)
+    decide_with_declared_body(&snapshot, &declared, provider, model, status, code, message)
 }
 
 /// 显式指定快照做决策（单测 / 预演用）。
@@ -185,13 +292,24 @@ pub fn decide_with(
     status: u16,
     code: &str,
 ) -> ErrorDecision {
+    decide_with_message(snapshot, provider, model, status, code, "")
+}
+
+/// [`decide_with`] 的正文版（单测 / 预演用）。
+pub fn decide_with_message(
+    snapshot: &ErrorPolicySnapshot,
+    provider: &str,
+    model: &str,
+    status: u16,
+    code: &str,
+    message: &str,
+) -> ErrorDecision {
     let declared = crate::plugin_host::error_rules::for_provider(provider);
-    decide_with_declared(snapshot, &declared, provider, model, status, code)
+    decide_with_declared_body(snapshot, &declared, provider, model, status, code, message)
 }
 
 /// 显式指定快照 + 插件申报做决策（三层解析 + 插件识别映射；
-/// 对齐参考树 `decide_with_declared`，AIGX 的证据层无上游 body 候选码
-/// 集合，只取单一 code）。
+/// 对齐参考树 `decide_with_declared`）。
 pub fn decide_with_declared(
     snapshot: &ErrorPolicySnapshot,
     declared: &DeclaredErrorPolicy,
@@ -199,6 +317,19 @@ pub fn decide_with_declared(
     model: &str,
     status: u16,
     code: &str,
+) -> ErrorDecision {
+    decide_with_declared_body(snapshot, declared, provider, model, status, code, "")
+}
+
+/// 显式指定快照 + 插件申报 + 错误正文做决策。
+pub fn decide_with_declared_body(
+    snapshot: &ErrorPolicySnapshot,
+    declared: &DeclaredErrorPolicy,
+    provider: &str,
+    model: &str,
+    status: u16,
+    code: &str,
+    message: &str,
 ) -> ErrorDecision {
     let settings = &snapshot.settings;
     // 1. 插件识别映射优先于状态码推断（上游同样的顺序）。
@@ -223,6 +354,26 @@ pub fn decide_with_declared(
         {
             kind = inferred;
         }
+    }
+    // 2.5 证据层正文/业务码信号：429 外壳内嵌 402（`insufficient_balance` /
+    // 「余额不足」/「欠费」等）按余额类处理——长冷却、账号级作用域，而不是
+    // 按限流短冷却反复撞墙（对齐 A2A `error_policy_evidence::balance_message_signal`）。
+    // 插件用具体业务码声明的非限流/额度/未知大类优先，不被正文信号覆盖。
+    let classified_specific = classified.as_ref().is_some_and(|entry| {
+        !entry.codes.is_empty()
+            && !matches!(
+                entry.kind,
+                ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown
+            )
+    });
+    if !classified_specific
+        && matches!(
+            kind,
+            ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown
+        )
+        && balance_message_signal(code, message)
+    {
+        kind = ErrorKind::Balance;
     }
     // 3. 三层解析。
     let (resolved, rule_source) =
@@ -321,11 +472,20 @@ pub fn cooldown_floor_seconds(status: u16, code: &str) -> Option<u64> {
         .filter(|secs| *secs > 0)
 }
 
+/// 上游**明确给的**恢复时间（`Retry-After` / resetAt）允许采纳的最大值：8 天。
+///
+/// 对齐 A2A `account_store::policy_cooldowns::UPSTREAM_RESET_MAX_MS`（同为
+/// 8 天）。上游值只做宽松上限，规则自己的兜底另有更低的上限——但一次离谱的
+/// `Retry-After: 2592000` 或错误的 resetAt 就能把账号×模型 / 整号冷却写到
+/// 几十年后，等于永久封号，所以必须夹取。
+pub const UPSTREAM_RESET_MAX_SECS: u64 = 8 * 86_400;
+
 /// 统一策略下的硬冷却时长（秒），对齐 v3.5.1 `account_store::policy_cooldowns::cooldown_entry`：
 /// - `exponential`：`fallback_seconds × 2^(strikes-1)`，封顶 `fallback_cap_seconds`
 /// - 否则：`fallback_seconds`
 /// - 不短于 `floor_seconds`（限流/额度类的最短冷却，见 [`cooldown_floor_seconds`]）
 /// - 上游给了 `Retry-After` 时：`Fixed` 取 `max(上游, fallback)`，其余取 `max(上游, floor)`
+/// - 上游值先夹到 [`UPSTREAM_RESET_MAX_SECS`]（8 天），离谱的恢复时间不能把冷却写穿
 ///
 /// `strikes` 用账号的连续失败次数（AIGX 侧即 `consecutive_errors`），与上游
 /// 「同一冷却键 1800s 内连续失败则 strike+1」等效。
@@ -344,10 +504,137 @@ pub fn policy_cooldown_seconds(
         rule.fallback_seconds
     };
     let fallback = delay.max(floor_seconds);
+    // 上游明确给的恢复时间最多只认到 8 天后（对齐 A2A `UPSTREAM_RESET_MAX_MS`）。
+    let upstream_retry_after = upstream_retry_after.map(|at| at.min(UPSTREAM_RESET_MAX_SECS));
     let secs = match (upstream_retry_after, rule.cooldown) {
         (Some(at), CooldownMode::Fixed) => at.max(fallback),
         (Some(at), _) => at.max(floor_seconds),
         (None, _) => fallback,
     };
     secs.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decide_msg(status: u16, code: &str, message: &str) -> ErrorDecision {
+        decide_with_declared_body(
+            &ErrorPolicySnapshot::default(),
+            &DeclaredErrorPolicy::default(),
+            "acme",
+            "m",
+            status,
+            code,
+            message,
+        )
+    }
+
+    /// 429 外壳内嵌 402：`insufficient_balance` 业务码 → 余额类（长冷却、账号级）。
+    #[test]
+    fn balance_signal_429_insufficient_balance_code_is_balance() {
+        let d = decide_msg(429, "insufficient_balance", "");
+        assert_eq!(d.kind, ErrorKind::Balance);
+        assert_eq!(d.scope, CooldownScope::Account, "余额类应账号级冷却");
+    }
+
+    /// 429 + 限流措辞 → 限流类（不被证据层误升成余额）。
+    #[test]
+    fn balance_signal_429_rate_limit_wording_stays_rate_limit() {
+        for message in [
+            "rate limit exceeded",
+            "Too Many Requests",
+            "requests per minute exceeded",
+            "请求过于频繁，已限流",
+        ] {
+            let d = decide_msg(429, "", message);
+            assert_eq!(
+                d.kind,
+                ErrorKind::RateLimit,
+                "限流措辞不应归余额类：{message}"
+            );
+        }
+    }
+
+    /// 否定措辞（"not insufficient"）必须排除：正文说「不是余额不足」时仍按限流。
+    #[test]
+    fn balance_signal_negated_wording_stays_rate_limit() {
+        for message in [
+            "not insufficient balance",
+            "This is not a balance problem",
+            "不是余额不足，请稍后重试",
+        ] {
+            let d = decide_msg(429, "", message);
+            assert_eq!(
+                d.kind,
+                ErrorKind::RateLimit,
+                "否定措辞不应归余额类：{message}"
+            );
+        }
+    }
+
+    /// 402 状态本身就是余额类。
+    #[test]
+    fn balance_signal_402_status_is_balance() {
+        let d = decide_msg(402, "", "");
+        assert_eq!(d.kind, ErrorKind::Balance);
+        assert_eq!(d.scope, CooldownScope::Account);
+    }
+
+    /// 正文中的余额/欠费措辞（无业务码）也要识别，且 429+正文余额 → 余额类。
+    #[test]
+    fn balance_signal_recognises_message_wording() {
+        for message in [
+            "insufficient balance",
+            "quota exceeded, please check your billing details",
+            "账户余额不足，请充值",
+            "当前账户已欠费",
+        ] {
+            let d = decide_msg(429, "", message);
+            assert_eq!(d.kind, ErrorKind::Balance, "余额措辞应归余额类：{message}");
+        }
+        // 任务点名的业务码族（含 NewAPI 的 insufficient_user_quota）
+        for code in [
+            "insufficient_balance",
+            "insufficient_user_quota",
+            "billing_hard_limit_reached",
+        ] {
+            let d = decide_msg(429, code, "");
+            assert_eq!(d.kind, ErrorKind::Balance, "业务码应归余额类：{code}");
+        }
+    }
+
+    /// 正文扫描截断到 4096 字符：信号在截断点之后不生效，之前生效。
+    #[test]
+    fn balance_signal_scan_truncated_to_4096_chars() {
+        // 前 4096 字符里没有信号 → 不识别
+        let far = format!("{} 余额不足", "x".repeat(EVIDENCE_SCAN_MAX_CHARS));
+        assert!(!balance_message_signal("", &far));
+        assert_eq!(decide_msg(429, "", &far).kind, ErrorKind::RateLimit);
+        // 信号在前 4096 字符内 → 识别
+        let near = format!("余额不足 {}", "x".repeat(EVIDENCE_SCAN_MAX_CHARS));
+        assert!(balance_message_signal("", &near));
+        assert_eq!(decide_msg(429, "", &near).kind, ErrorKind::Balance);
+    }
+
+    /// 上游给的恢复时间夹到 8 天：30 天的 Retry-After → 冷却不超过 8 天；
+    /// 正常 60 秒不变。
+    #[test]
+    fn policy_cooldown_clamps_upstream_reset_to_eight_days() {
+        let rule = crate::error_policy::default_rules()
+            .into_iter()
+            .find(|r| r.kind == ErrorKind::RateLimit)
+            .expect("默认规则含请求限流");
+        let eight_days = 8 * 86_400;
+        assert_eq!(UPSTREAM_RESET_MAX_SECS, eight_days);
+        // 30 天 → 夹到 8 天
+        assert_eq!(
+            policy_cooldown_seconds(&rule, 0, 1, Some(30 * 86_400)),
+            eight_days
+        );
+        // 正常 60 秒不变
+        assert_eq!(policy_cooldown_seconds(&rule, 0, 1, Some(60)), 60);
+        // 未给上游值时走规则兜底（限流规则 fallback 60s）
+        assert_eq!(policy_cooldown_seconds(&rule, 0, 1, None), 60);
+    }
 }

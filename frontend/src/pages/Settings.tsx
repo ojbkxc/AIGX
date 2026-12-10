@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
@@ -6,7 +6,7 @@ import {
   Monitor, Sun, Moon,
   SlidersHorizontal, Network, ShieldCheck, Download,
   MessageSquare, Info, Database, Bell, Layers, Timer, UserRound, KeyRound,
-  Globe, Gauge, CreditCard, Regex,
+  Globe, Gauge, CreditCard, Regex, Search,
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -40,6 +40,7 @@ import BrandingSettingsPanel from '../components/BrandingSettingsPanel';
 import DebugTrafficPanel from '../components/DebugTrafficPanel';
 import ClientCompatPanel from '../components/ClientCompatPanel';
 import QueuePanel from '../components/QueuePanel';
+import UsageSchedulePanel from '../components/UsageSchedulePanel';
 import ModelMetadataPanel from '../components/ModelMetadataPanel';
 import SystemInfoPanel from '../components/SystemInfoPanel';
 import DataManagement from '../components/DataManagement';
@@ -48,6 +49,12 @@ import ImageCompressPanel from '../components/ImageCompressPanel';
 import OAuthConfigPanel from '../components/OAuthConfigPanel';
 import RegexPresetPanel from '../components/RegexPresetPanel';
 import SettingsOverview from '../components/SettingsOverview';
+import {
+  SETTINGS_SECTIONS,
+  searchSettings,
+  jumpToSettingSection,
+  type SettingsSearchResult,
+} from '../lib/settings-search';
 import './Settings.css';
 
 interface LimitsForm {
@@ -257,6 +264,16 @@ export default function Settings() {
     const want = searchParams.get('tab');
     return want && VALID_SETTINGS_TABS.has(want) ? (want as SettingsTab) : 'general';
   });
+
+  // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
+  //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<SettingsSearchResult[]>([]);
+  // 点击结果后待滚动到的区块 id（ref 承载，避免 effect 依赖它触发二次渲染）。
+  // jumpTick 只作为「请求一次跳转」的触发器：切换 Tab 后下一帧滚动。
+  const pendingJumpRef = useRef<string | null>(null);
+  const [jumpTick, setJumpTick] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const want = searchParams.get('tab');
     if (want && VALID_SETTINGS_TABS.has(want)) setActiveTab(want as SettingsTab);
@@ -267,6 +284,40 @@ export default function Settings() {
     next.set('tab', key);
     setSearchParams(next, { replace: true });
   };
+
+  /** 分类 key → 翻译后的分类标签（搜索结果里展示所属分区） */
+  const categoryLabelOf = (tab: string): string => {
+    const cat = SETTINGS_CATEGORIES.find((c) => c.key === tab);
+    return cat ? t(cat.label) : tab;
+  };
+
+  // 搜索词变化即重算结果（AND 匹配标题/描述/分类）
+  useEffect(() => {
+    setSearchResults(searchSettings(SETTINGS_SECTIONS, searchQuery, t, categoryLabelOf));
+    // categoryLabelOf 依赖 t 与 SETTINGS_CATEGORIES（模块常量），随 searchQuery/t 变化即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, t]);
+
+  /** 点击搜索结果：切到所属 Tab → 记录待跳转区块 → 清空搜索（露出目标区块） */
+  const handleSelectSearchResult = (result: SettingsSearchResult): void => {
+    pendingJumpRef.current = result.id;
+    selectSettingsTab(result.tab as SettingsTab);
+    setSearchQuery('');
+    setSearchResults([]);
+    setJumpTick((n) => n + 1);
+  };
+
+  // 点击结果后：等目标区块挂载（面板条件渲染）再滚动 + 短暂高亮。
+  // 不把清理写进 effect cleanup（否则 rAF 在下一轮渲染时被取消、跳转不执行）。
+  useEffect(() => {
+    if (!jumpTick) return;
+    const id = pendingJumpRef.current;
+    pendingJumpRef.current = null;
+    if (!id) return;
+    const run = (): void => { jumpToSettingSection(id); };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else window.setTimeout(run, 0);
+  }, [jumpTick]);
 
   // 界面分区：主题三态（system/light/dark），与登录页/侧边栏切换共享同一份持久化
   const [theme, setTheme] = useState<ThemeMode>(() => getThemeMode());
@@ -540,6 +591,68 @@ export default function Settings() {
 
       {error && <div className="error-message">{error}</div>}
 
+      {/* 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
+          点击结果切到对应 Tab 并滚动高亮。 */}
+      <div className="settings-search">
+        <div className="settings-search-box">
+          <Search size={14} />
+          <input
+            ref={searchInputRef}
+            type="search"
+            role="searchbox"
+            aria-label={t('搜索设置项')}
+            placeholder={t('搜索设置项')}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && searchQuery) {
+                e.preventDefault();
+                setSearchQuery('');
+              }
+            }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="settings-search-clear"
+              aria-label={t('清除搜索')}
+              onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+        {searchQuery.trim() && (
+          <div className="settings-search-results" role="listbox" aria-label={t('设置项')}>
+            {searchResults.length === 0 ? (
+              <div className="settings-search-empty">{t('无匹配设置项')}</div>
+            ) : (
+              <>
+                <div className="settings-search-count">{searchResults.length} {t('个设置项')}</div>
+                {searchResults.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    className="settings-search-item"
+                    onClick={() => handleSelectSearchResult(r)}
+                  >
+                    <span className="settings-search-item-title">{r.title}</span>
+                    <span className="settings-search-item-cat">{r.category}</span>
+                    {r.description && (
+                      <span className="settings-search-item-desc">{r.description}</span>
+                    )}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="settings-layout">
         {/* 左栏分类导航：对齐 Agent2API 的 CATEGORIES（超时/重试从「API 配置」里拆出来） */}
         <nav className="settings-nav" aria-label={t('设置分区')}>
@@ -566,7 +679,7 @@ export default function Settings() {
           这里只落**结构占位**——分类、标题、入口与文案按 A2A 摆好，点进去是真的，
           但不在设置里重复建一套表单（重复建必然两处漂移）。 */}
       {activeTab === 'account' && (
-        <div className="card">
+        <div className="card" id="settings-sec-account">
           <div className="card-header">
             <h2>{t('账户')}</h2>
             <p className="card-subtitle">{t('账户资料、密码与登录态在「个人中心」管理。')}</p>
@@ -583,17 +696,22 @@ export default function Settings() {
 
       {/* 通知（A2A v3.5.1 notifications 分类）：余额预警 / 签到提醒 / 投递渠道
           直接挂载在本 Tab（原顶级「通知」页收敛回设置页） */}
-      {activeTab === 'notifications' && <Notify />}
+      {activeTab === 'notifications' && (
+        <div id="settings-sec-notify">
+          <Notify />
+        </div>
+      )}
 
       {activeTab === 'general' && (
         <>
           {/* 配置总览：设置页默认落点的第一张卡，回答「有哪些配置、各自在哪一页」。
               加它的原因见 components/SettingsOverview.tsx 头注释——易支付 / OAuth /
               网络代理 / 限流 / 通知 现在都收在本页，管理员一进来就能看到全部配置的入口。 */}
-          <SettingsOverview />
-
+          <div id="settings-sec-overview">
+            <SettingsOverview />
+          </div>
           {/* 通用 = 使用限额 + 界面（主题 / 缩放） */}
-          <div className="card" style={{ marginTop: 16 }}>
+          <div className="card" id="settings-sec-limits" style={{ marginTop: 16 }}>
             <div className="card-header">
               <h2>{t('使用限额')}</h2>
               <p className="card-subtitle">{t('settingsGeneralHint')}</p>
@@ -626,7 +744,7 @@ export default function Settings() {
 
           {/* 汇率：A2A v3.5.1 的「计量单位」面板里带计价货币与汇率刷新；
               AIGX 侧等价物是 USD→CNY 汇率（后端 USD 为基准、写入忽略 USD）。 */}
-          <div className="card" style={{ marginTop: 16 }}>
+          <div className="card" id="settings-sec-fx" style={{ marginTop: 16 }}>
             <div className="card-header">
               <h2>{t('汇率与计价')}</h2>
               <p className="card-subtitle">
@@ -687,7 +805,7 @@ export default function Settings() {
           </div>
 
           {/* 邮箱白名单（注册限制：仅允许指定域名后缀的邮箱注册；保存后下一个注册立即生效） */}
-          <div className="card" style={{ marginTop: 16 }}>
+          <div className="card" id="settings-sec-email-wl" style={{ marginTop: 16 }}>
             <div className="card-header">
               <h2>{t('邮箱白名单')}</h2>
               <p className="card-subtitle">{t('settingsEmailWhitelistHint')}</p>
@@ -737,14 +855,16 @@ export default function Settings() {
           </div>
 
           {/* 品牌自定义（面板名称 / Logo / favicon） */}
-          <BrandingSettingsPanel />
+          <div id="settings-sec-branding">
+            <BrandingSettingsPanel />
+          </div>
         </>
       )}
 
       {/* 显示 = 主题 / 缩放 / 语言（纯前端偏好；对照 Agent2API「设置 → 显示」） */}
       {activeTab === 'display' && (
         <>
-          <div className="card">
+          <div className="card" id="settings-sec-theme">
             <div className="card-header">
               <h2>{t('主题')}</h2>
               <p className="card-subtitle">{t('settingsThemeSubtitle')}</p>
@@ -790,7 +910,7 @@ export default function Settings() {
           </div>
 
           {/* 语言（A2A 显示分类里的语言设置；侧栏底部切换保留为快捷入口） */}
-          <div className="card" style={{ marginTop: 16 }}>
+          <div className="card" id="settings-sec-language" style={{ marginTop: 16 }}>
             <div className="card-header">
               <h2>{t('语言')}</h2>
               <p className="card-subtitle">{t('界面语言，切换后立即生效并保存在本机。')}</p>
@@ -816,7 +936,7 @@ export default function Settings() {
 
       {/* 反馈与需求（对照 Agent2API「设置 → 反馈与需求」：issue 表单入口 + 工单通道） */}
       {activeTab === 'feedback' && (
-        <div className="card">
+        <div className="card" id="settings-sec-feedback">
           <div className="card-header">
             <h2>{t('反馈与需求')}</h2>
             <p className="card-subtitle">
@@ -876,58 +996,64 @@ export default function Settings() {
       {activeTab === 'gateway' && (
         <>
           {/* 网关 = 监听/CORS + 网络层 + 请求侧伪装与兼容开关（原 ops 子标签合流） */}
-          <GatewayPanel />
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-gateway">
+            <GatewayPanel />
+          </div>
+          <div id="settings-sec-network" style={{ marginTop: 16 }}>
             <NetworkLayer />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-sanitize" style={{ marginTop: 16 }}>
             <SanitizePanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-cline" style={{ marginTop: 16 }}>
             {/* Cline 伪装头覆盖表（对照 Agent2API；保存后下一个 Cline 请求生效） */}
             <ClineHeadersPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-clientid" style={{ marginTop: 16 }}>
             {/* 客户端识别（对照 Agent2API；规则保存后下一个请求生效） */}
             <ClientIdPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-guardrail" style={{ marginTop: 16 }}>
             {/* 内容护栏（输入/输出黑名单 + 200 假答复门控；保存即热生效） */}
             <GuardrailPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-zcode" style={{ marginTop: 16 }}>
             {/* ZCode 验证码令牌池（对照 Agent2API；令牌由管理页后台铸造） */}
             <ZcodeCaptchaPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-prompt" style={{ marginTop: 16 }}>
             <PromptPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-prompt-rules" style={{ marginTop: 16 }}>
             {/* 系统提示词规则引擎（beta.2：按规则匹配决定 system 的处理方式；后端 /api/prompt/rules 未就绪时降级） */}
             <PromptRulesPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-webtools" style={{ marginTop: 16 }}>
             {/* 网页工具调用模拟（beta.2：为声明支持的网页模型转换工具调用；后端 /api/web-tool-emulation 未就绪时降级） */}
             <WebToolsPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-debug" style={{ marginTop: 16 }}>
             <DebugTrafficPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-clientcompat" style={{ marginTop: 16 }}>
             <ClientCompatPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-queue" style={{ marginTop: 16 }}>
             <QueuePanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-usage-schedule" style={{ marginTop: 16 }}>
+            {/* 余额查询调度（云端 beta）：活跃补查 / 空闲降频 / 禁用账号策略 / 同出口错峰 */}
+            <UsageSchedulePanel />
+          </div>
+          <div id="settings-sec-imagecompress" style={{ marginTop: 16 }}>
             {/* 转发前压缩对话内嵌大图（开关 + 长边/质量/阈值；真正的压缩在后端） */}
             <ImageCompressPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-modelmeta" style={{ marginTop: 16 }}>
             <ModelMetadataPanel />
           </div>
 
-          <div className="card" style={{ marginTop: 16 }}>
+          <div className="card" id="settings-sec-bodylimit" style={{ marginTop: 16 }}>
             <div className="card-header">
               <h2>{t('请求体大小上限')}</h2>
               <p className="card-subtitle">{t('数据面入站请求的硬上限，超出直接拒绝，防止超大请求打爆内存。')}</p>
@@ -953,7 +1079,7 @@ export default function Settings() {
 
       {/* 提供商（A2A v3.5.1 settings-providers）：AIGX 的提供商管理是顶级「渠道」页 */}
       {activeTab === 'providers' && (
-        <div className="card">
+        <div className="card" id="settings-sec-providers">
           <div className="card-header">
             <h2>{t('提供商')}</h2>
             <p className="card-subtitle">{t('提供商渠道、密钥与模型映射在「渠道」页维护。')}</p>
@@ -970,7 +1096,7 @@ export default function Settings() {
 
       {/* 超时（A2A v3.5.1 TimeoutPane）：四项字段逐个对齐，取值上限按 AIGX 后端区间 */}
       {activeTab === 'timeout' && (
-        <div className="card">
+        <div className="card" id="settings-sec-timeout">
           <div className="card-header">
             <h2>{t('请求超时')}</h2>
             <p className="card-subtitle">
@@ -1022,39 +1148,53 @@ export default function Settings() {
           图片兼容（ImageCompatPanel）→ 路由「特殊请求路由 → 图片兼容」 */}
 
       {/* 网络代理 / 限流 / 易支付：原顶级页收敛回本页，直接挂载对应面板 */}
-      {activeTab === 'proxy-pool' && <ProxyPool />}
-      {activeTab === 'limit' && <LimitPage />}
-      {activeTab === 'epay' && <Epay />}
+      {activeTab === 'proxy-pool' && (
+        <div id="settings-sec-proxy-pool"><ProxyPool /></div>
+      )}
+      {activeTab === 'limit' && (
+        <div id="settings-sec-limit"><LimitPage /></div>
+      )}
+      {activeTab === 'epay' && (
+        <div id="settings-sec-epay"><Epay /></div>
+      )}
 
-      {activeTab === 'oauth' && <OAuthConfigPanel />}
+      {activeTab === 'oauth' && (
+        <div id="settings-sec-oauth"><OAuthConfigPanel /></div>
+      )}
 
       {activeTab === 'data' && (
         <>
           {/* 数据 = 存储/备份 + 云同步 + 日志保留（原 ops 的 data / logs 子标签） */}
-          <DataManagement />
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-data-mgmt"><DataManagement /></div>
+          <div id="settings-sec-cloudsync" style={{ marginTop: 16 }}>
             <CloudSyncPanel />
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div id="settings-sec-logretention" style={{ marginTop: 16 }}>
             <LogRetention />
           </div>
         </>
       )}
 
       {/* 系统信息（对照 Agent2API 设置页「版本信息」：一屏看全 + 一键复制） */}
-      {activeTab === 'system' && <SystemInfoPanel />}
+      {activeTab === 'system' && (
+        <div id="settings-sec-system"><SystemInfoPanel /></div>
+      )}
 
       {/* 全局正则预设（纯前端本地存储，作用于聊天消息流） */}
-      {activeTab === 'regex' && <RegexPresetPanel />}
+      {activeTab === 'regex' && (
+        <div id="settings-sec-regex"><RegexPresetPanel /></div>
+      )}
 
-      {activeTab === 'update' && <UpdatePanel />}
+      {activeTab === 'update' && (
+        <div id="settings-sec-update"><UpdatePanel /></div>
+      )}
 
       {activeTab === 'security' && (
         <>
           {/* 安全 = 安全策略（可配门槛）+ 安全监控 + IP 管理 */}
-          <SecurityPolicyPanel />
-          <div style={{ marginTop: 16 }}><Security /></div>
-          <div style={{ marginTop: 16 }}><IpManagement /></div>
+          <div id="settings-sec-security-policy"><SecurityPolicyPanel /></div>
+          <div id="settings-sec-security-monitor" style={{ marginTop: 16 }}><Security /></div>
+          <div id="settings-sec-ip" style={{ marginTop: 16 }}><IpManagement /></div>
         </>
       )}
 
