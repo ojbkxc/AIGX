@@ -642,6 +642,9 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/assistant/sessions/{id}",
                 // A2A 3.6.1 对齐波：路由组只读快照（供前端路由页展示，工具面待规划）
                 "/api/routing/groups",
+                // v1.0.161 对齐波：余额自动查询调度策略（全局巡检节奏/错峰参数，
+                // 写侧改所有账号的自动查询时刻表；工具面待规划）
+                "/api/usage-schedule",
             ],
         ),
         (
