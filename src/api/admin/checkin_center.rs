@@ -478,8 +478,8 @@ pub async fn handle_clear_checkin_records(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
 
-    // 1. all=1 显式全清
-    if q.all.is_some() {
+    // 1. all=1 显式全清（`all=0`/缺省不得触发，与 checkin-records 护栏同口径）
+    if q.all == Some(1) {
         let removed = state.upstream_checkin.clear_all().map_err(|e| {
             error_response(
                 &format!("清空全部签到记录失败：{e}"),

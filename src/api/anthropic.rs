@@ -494,6 +494,11 @@ pub async fn handle_messages(
         },
     };
 
+    // 数据面 model 长度闸门（与 OpenAI 各入口同口径：超长名常见于探测/攻击）。
+    if let Err((status, Json(payload))) = crate::api::openai::ensure_model_len(&model) {
+        return (status, Json(payload)).into_response();
+    }
+
     // 完整鉴权：校验状态/过期/模型白名单/额度/IP。
     // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
     let (api_key, mut usage_lease) = match verify_api_key_for_call(&state, &headers, &model) {
