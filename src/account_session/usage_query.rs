@@ -149,18 +149,258 @@ async fn query_with_settings(
     last
 }
 
+// ── 全局调度策略（对齐 A2A beta 0d0f00c1 `core/usage_query/schedule.rs`）──
+
+/// 自动余额查询的最短间隔（秒，A2A `MIN_QUERY_INTERVAL_SECONDS`）：
+/// 调用后快速补查也不会比它更频繁。
+pub const MIN_QUERY_INTERVAL_SECONDS: i64 = 30;
+
+/// 调度运行态：同出口最近一次**后台自动探测**的派发时刻（unix 秒）。
+#[derive(Default)]
+struct ScheduleState {
+    /// (provider, egress) → 最近一次派发时间戳（秒）
+    last_egress_dispatch: std::collections::HashMap<(String, String), i64>,
+}
+
+fn schedule_state() -> &'static std::sync::Mutex<ScheduleState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<ScheduleState>> = std::sync::OnceLock::new();
+    STATE.get_or_init(std::sync::Mutex::default)
+}
+
+/// 出口标识（防风控分组）：同一提供商下相同出口 = 共享 IP 风险组。
+///
+/// AIGX 的账号只有代理 URL（`AccountSession.proxy`）：空白/`None` 视为直连
+/// （同一 provider 的所有直连账号共用一个出口）；非空按去空白后的 URL 分组
+/// （同一代理 URI 视为同一出口）。
+fn egress_identity(session: &AccountSession) -> String {
+    session
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("direct")
+        .to_string()
+}
+
+/// AIGX 账号间隔（u64 秒）→ 调度用的 i64 秒（防御性饱和转换）。
+fn interval_secs_of(session: &AccountSession) -> Option<i64> {
+    session
+        .usage_query_interval_secs
+        .filter(|value| *value > 0)
+        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+/// 计算单账号本轮后台自动查询的生效到期时刻与优先级（越小越优先）。
+///
+/// 返回 `Option<(due_at_secs, priority)>`（`None` = 跳过本轮自动查询）：
+/// - priority 0：启用账号在最近一次余额查询后发生了新的模型调用（急需核对消耗）
+/// - priority 1：从未查过余额的新账号（首查）
+/// - priority 2：常规活跃、固定间隔或空闲到期账号
+///
+/// 纯函数（`now` 注入，便于单测；不读全局、不 sleep）。参数口径：
+/// - `enabled`：账号配置态是否启用（`AccountSession::is_enabled`）；
+/// - `last_attempt_at`：上次余额查询时刻（unix 秒；<=0 = 从未）；
+/// - `last_call_at`：最近一次真实模型调用时刻（`AccountSession::last_used_at`）；
+/// - `shared_egress_count`：同 provider 同出口的候选账号数（>=2 视为共享出口）。
+#[allow(clippy::too_many_arguments)]
+pub fn effective_due_at(
+    enabled: bool,
+    configured_interval_secs: i64,
+    last_attempt_at: i64,
+    last_call_at: Option<i64>,
+    shared_egress_count: usize,
+    now: i64,
+    mode: super::model::UsageScheduleMode,
+    settings: crate::config::usage_schedule::UsageScheduleSettings,
+) -> Option<(i64, u8)> {
+    // 间隔 <= 0：AIGX 语义为「未开启自动查询」，任何策略都不触发。
+    if configured_interval_secs <= 0 {
+        return None;
+    }
+    // 单账号显式选择「严格按固定间隔」：跳过全局补查、空闲降频、禁用策略与错峰。
+    if mode == super::model::UsageScheduleMode::Fixed {
+        if last_attempt_at <= 0 {
+            return Some((0, 1));
+        }
+        return Some((last_attempt_at.saturating_add(configured_interval_secs), 2));
+    }
+
+    // 已禁用账号：先按全局禁用策略处理（Skip 模式下即便从未查过也跳过自动轮询）。
+    if !enabled {
+        return match settings.disabled_mode {
+            crate::config::usage_schedule::DisabledAccountScheduleMode::Skip => None,
+            crate::config::usage_schedule::DisabledAccountScheduleMode::Throttle => {
+                if last_attempt_at <= 0 {
+                    return Some((0, 1));
+                }
+                let min_secs = settings.disabled_min_interval_minutes.saturating_mul(60);
+                let interval = configured_interval_secs.max(min_secs);
+                Some((last_attempt_at.saturating_add(interval), 2))
+            }
+            crate::config::usage_schedule::DisabledAccountScheduleMode::FollowAccount => {
+                if last_attempt_at <= 0 {
+                    return Some((0, 1));
+                }
+                Some((last_attempt_at.saturating_add(configured_interval_secs), 2))
+            }
+        };
+    }
+
+    if last_attempt_at <= 0 {
+        return Some((0, 1));
+    }
+
+    let active_window_secs = settings.active_window_minutes.saturating_mul(60);
+    let recent_call =
+        last_call_at.filter(|ts| *ts > 0 && now.saturating_sub(*ts) <= active_window_secs);
+    if let Some(call_ts) = recent_call {
+        if settings.active_recheck_enabled && call_ts > last_attempt_at {
+            // 上次查余额之后产生了真实模型调用：满足短冷却与上游落账缓冲即补查一次。
+            let fast_secs = configured_interval_secs
+                .min(settings.active_recheck_seconds)
+                .max(MIN_QUERY_INTERVAL_SECONDS);
+            let after_attempt = last_attempt_at.saturating_add(fast_secs);
+            let after_call = call_ts.saturating_add(settings.active_settle_seconds);
+            return Some((after_attempt.max(after_call), 0));
+        }
+        // 近期活跃且已核对过最近一次调用（或关闭了快速补查）：按账号配置间隔巡检。
+        return Some((last_attempt_at.saturating_add(configured_interval_secs), 2));
+    }
+
+    // 长期无模型调用：开启空闲降频时纳入长间隔队列，否则直接按账号配置间隔。
+    let interval = if settings.idle_throttle_enabled {
+        let idle_floor_secs = if shared_egress_count >= 2 {
+            settings.shared_egress_idle_min_minutes.saturating_mul(60)
+        } else {
+            settings.idle_min_interval_minutes.saturating_mul(60)
+        };
+        configured_interval_secs.max(idle_floor_secs)
+    } else {
+        configured_interval_secs
+    };
+    Some((last_attempt_at.saturating_add(interval), 2))
+}
+
+/// 从候选列表中挑出本轮真正到期、且满足同出口错峰约束的账号集合。
+///
+/// 纯函数变体（`last_dispatch` 注入，单测可复现）：候选元组为
+/// `(session, configured_interval_secs, last_attempt_at)`。
+fn select_due_with(
+    candidates: Vec<(AccountSession, i64, i64)>,
+    now: i64,
+    settings: crate::config::usage_schedule::UsageScheduleSettings,
+    last_dispatch: &mut std::collections::HashMap<(String, String), i64>,
+) -> Vec<AccountSession> {
+    use std::collections::HashMap;
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    // 出口分组计数（同 provider 同出口视为共享 IP 风险组）。
+    let mut egress_counts: HashMap<(String, String), usize> = HashMap::new();
+    let keyed: Vec<(AccountSession, i64, i64, (String, String))> = candidates
+        .into_iter()
+        .map(|(session, interval, last_attempt)| {
+            let key = (session.provider.clone(), egress_identity(&session));
+            *egress_counts.entry(key.clone()).or_default() += 1;
+            (session, interval, last_attempt, key)
+        })
+        .collect();
+
+    let mut ready: Vec<(
+        u8,
+        i64,
+        (String, String),
+        usize,
+        super::model::UsageScheduleMode,
+        AccountSession,
+    )> = Vec::new();
+    for (session, configured_interval, last_attempt_at, egress_key) in keyed {
+        let shared_count = egress_counts.get(&egress_key).copied().unwrap_or(1);
+        let Some((due_at, priority)) = effective_due_at(
+            session.is_enabled(),
+            configured_interval,
+            last_attempt_at,
+            session.last_used_at,
+            shared_count,
+            now,
+            session.usage_query.schedule_mode,
+            settings,
+        ) else {
+            continue;
+        };
+        if due_at <= now {
+            ready.push((
+                priority,
+                due_at,
+                egress_key,
+                shared_count,
+                session.usage_query.schedule_mode,
+                session,
+            ));
+        }
+    }
+    if ready.is_empty() {
+        return Vec::new();
+    }
+    // 刚调用过的账号优先，其次按最久未刷顺序排队（due_at 越小越先到期）。
+    ready.sort_by_key(|item| (item.0, item.1));
+
+    let stagger_secs = settings.shared_egress_stagger_seconds;
+    let mut picked = Vec::new();
+    for (_, _, egress_key, shared_count, mode, session) in ready {
+        let shared = settings.shared_egress_stagger_enabled && shared_count >= 2;
+        if shared && mode == super::model::UsageScheduleMode::Global {
+            if let Some(last) = last_dispatch.get(&egress_key) {
+                if now.saturating_sub(*last) < stagger_secs {
+                    continue;
+                }
+            }
+            last_dispatch.insert(egress_key, now);
+        } else if shared {
+            // Fixed 模式账号本身不被错峰阻挡，但仍记录出口派发时刻，
+            // 让同出口其他全局账号顺延避峰。
+            last_dispatch.insert(egress_key, now);
+        }
+        picked.push(session);
+    }
+    picked
+}
+
+/// [`select_due_with`] 的生产包装：用进程级出口派发状态。
+fn select_due(
+    candidates: Vec<(AccountSession, i64, i64)>,
+    now: i64,
+    settings: crate::config::usage_schedule::UsageScheduleSettings,
+) -> Vec<AccountSession> {
+    let mut guard = schedule_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    select_due_with(candidates, now, settings, &mut guard.last_egress_dispatch)
+}
+
 /// 该账号是否到期需要查余额。
+///
+/// 走全局调度策略（活跃补查/空闲降频/禁用策略/fixed 直通），供单账号判定
+/// 复用；`sweep` 走 [`select_due`]（额外做同出口计数与错峰）。
 pub fn is_due(session: &AccountSession, now: i64) -> bool {
-    let Some(interval) = session.usage_query_interval_secs.filter(|v| *v > 0) else {
+    let Some(interval) = interval_secs_of(session) else {
         return false;
     };
     if !balance::supports_balance(&session.provider) {
         return false;
     }
-    match session.last_balance_at {
-        None => true,
-        Some(at) => now.saturating_sub(at) >= interval as i64,
-    }
+    let settings = crate::config::usage_schedule::usage_schedule_settings();
+    effective_due_at(
+        session.is_enabled(),
+        interval,
+        session.last_balance_at.unwrap_or(0),
+        session.last_used_at,
+        1,
+        now,
+        session.usage_query.schedule_mode,
+        settings,
+    )
+    .is_some_and(|(due_at, _)| due_at <= now)
 }
 
 /// 归一读数的快照形状（与 `GET /api/account-sessions/:id/balance` 的 data 同构）。
@@ -175,18 +415,33 @@ fn snapshot(balance: &AccountBalance) -> serde_json::Value {
 
 /// 巡检一轮：查所有到期账号的余额并写回快照。返回成功查询数。
 ///
+/// **到期判定走全局调度策略**（对齐 A2A `core/usage_query/schedule.rs`）：
+/// - 最近真实调用（`last_used_at`）落在活跃窗口内且发生在上次查余额之后
+///   → 按「补查间隔 + 落账缓冲」快速补查（优先级最高）；
+/// - 长期无调用的空闲账号按全局下限降频（同出口多账号用更长的共享下限）；
+/// - 已禁用账号按 `disabledMode` 处理（降频 / 跟随账号 / 跳过）；
+/// - 单账号 `usageQuery.schedule_mode = fixed` 严格按自身间隔，跳过以上规则；
+/// - 同 provider 同出口的多账号按 `sharedEgressStaggerSeconds` 串行错峰。
+///
 /// **按家限流**（对齐上游 v3.5.1 `usage_policy`）：到期账号先按 provider 分组，
 /// 同一家的并发上限 = `min(宿主 CONCURRENCY, 插件申报 concurrency)`，相邻两次
 /// 查询启动间隔 ≥ 插件申报的 `minIntervalMs`。组间顺序执行，未申报策略的家行为
 /// 与从前逐字节一致。闸是**进程级**的（[`gate_for`]），与手动查询、`usage_jobs`
-/// 共用 —— 三条路径对同一家上游的启动节奏因此一致。
+/// 共用 —— 三条路径对同一家上游的启动节奏因此一致。全局错峰与 provider 闸叠加。
 pub async fn sweep(pool: &AccountSessionStore, client: &Client) -> u64 {
     let now = chrono::Utc::now().timestamp();
-    let targets: Vec<AccountSession> = pool
+    let settings = crate::config::usage_schedule::usage_schedule_settings();
+    let candidates: Vec<(AccountSession, i64, i64)> = pool
         .all()
         .into_iter()
-        .filter(|session| is_due(session, now))
+        .filter(|session| balance::supports_balance(&session.provider))
+        .filter_map(|session| {
+            let interval = interval_secs_of(&session)?;
+            let last_attempt = session.last_balance_at.unwrap_or(0);
+            Some((session, interval, last_attempt))
+        })
         .collect();
+    let targets = select_due(candidates, now, settings);
     if targets.is_empty() {
         return 0;
     }
@@ -464,6 +719,412 @@ mod tests {
         // 不支持余额的家即使配了间隔也不查
         session.provider = "openai".to_string();
         assert!(!is_due(&session, 1_000_000 + 100_000));
+    }
+
+    // ── 全局调度策略 ────────────────────────────────────────────────
+
+    use crate::account_session::model::UsageScheduleMode;
+    use crate::config::usage_schedule::{DisabledAccountScheduleMode, UsageScheduleSettings};
+
+    fn sched_session(
+        id: &str,
+        provider: &str,
+        interval: u64,
+        last_attempt: Option<i64>,
+        last_call: Option<i64>,
+    ) -> AccountSession {
+        let mut session = AccountSession::new("ch", id);
+        session.provider = provider.to_string();
+        session.usage_query_interval_secs = Some(interval);
+        session.last_balance_at = last_attempt;
+        session.last_used_at = last_call;
+        session
+    }
+
+    /// 活跃窗口内的新调用 → 快速补查（priority 0），并受落账缓冲约束；
+    /// 窗口外调用不升级。
+    #[test]
+    fn active_recheck_promotes_after_real_call_with_settle_buffer() {
+        let settings = UsageScheduleSettings::default(); // 窗口10分/补查60s/落账10s
+        let now = 20_000_000i64;
+        let last_attempt = now - 90;
+        let (due, priority) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            Some(now - 15),
+            3,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(priority, 0);
+        assert!(due <= now, "补查应已到期: {due} <= {now}");
+        // 刚调用完 3 秒：等满 10 秒落账缓冲，不会立即打上游。
+        let (due_soon, priority_soon) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            Some(now - 3),
+            1,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(priority_soon, 0);
+        assert_eq!(due_soon, now + 7);
+        // 窗口外的调用不算活跃：按账号配置间隔。
+        let (due_idle, priority_idle) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            Some(now - 3600),
+            1,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(priority_idle, 2);
+        assert_eq!(due_idle, last_attempt + 600);
+    }
+
+    /// 关闭快速补查/空闲降频时回落到账号自身间隔。
+    #[test]
+    fn toggles_fall_back_to_account_interval() {
+        let custom = UsageScheduleSettings {
+            active_recheck_enabled: false,
+            idle_throttle_enabled: false,
+            ..UsageScheduleSettings::default()
+        };
+        let now = 25_000_000i64;
+        let last_attempt = now - 120;
+        // 有新调用但关闭了补查：仍按 600 秒
+        let (due, priority) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            Some(now - 20),
+            1,
+            now,
+            UsageScheduleMode::Global,
+            custom,
+        )
+        .unwrap();
+        assert_eq!(priority, 2);
+        assert_eq!(due, last_attempt + 600);
+        // 空闲且关闭降频：按 120 秒（立即到期）
+        let (due_idle, _) = effective_due_at(
+            true,
+            120,
+            last_attempt,
+            None,
+            3,
+            now,
+            UsageScheduleMode::Global,
+            custom,
+        )
+        .unwrap();
+        assert_eq!(due_idle, last_attempt + 120);
+        assert!(due_idle <= now);
+    }
+
+    /// 空闲降频：独享出口用 idle 下限，同出口共享用更长的共享下限。
+    #[test]
+    fn idle_accounts_are_throttled_longer_on_shared_egress() {
+        let settings = UsageScheduleSettings::default(); // idle 10min / shared 15min
+        let now = 10_000_000i64;
+        let last_attempt = now - 600;
+        let (due_solo, _) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            None,
+            1,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(due_solo, last_attempt + 600);
+        assert!(due_solo <= now);
+        let (due_shared, _) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            None,
+            3,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(due_shared, last_attempt + 900, "同出口下限 15 分钟");
+        assert!(due_shared > now);
+    }
+
+    /// 禁用账号三策略：throttle 取 max(账号间隔, 禁用下限)；followAccount
+    /// 照账号；skip 直接跳过（从未查过也不查）。
+    #[test]
+    fn disabled_account_policies() {
+        let settings = UsageScheduleSettings::default(); // disabled 20min
+        let now = 30_000_000i64;
+        let last_attempt = now - 600;
+        let (due_throttle, _) = effective_due_at(
+            false,
+            600,
+            last_attempt,
+            None,
+            1,
+            now,
+            UsageScheduleMode::Global,
+            settings,
+        )
+        .unwrap();
+        assert_eq!(due_throttle, last_attempt + 1200);
+        let follow = UsageScheduleSettings {
+            disabled_mode: DisabledAccountScheduleMode::FollowAccount,
+            ..settings
+        };
+        let (due_follow, _) = effective_due_at(
+            false,
+            300,
+            last_attempt,
+            None,
+            1,
+            now,
+            UsageScheduleMode::Global,
+            follow,
+        )
+        .unwrap();
+        assert_eq!(due_follow, last_attempt + 300);
+        let skip = UsageScheduleSettings {
+            disabled_mode: DisabledAccountScheduleMode::Skip,
+            ..settings
+        };
+        assert!(
+            effective_due_at(false, 600, 0, None, 1, now, UsageScheduleMode::Global, skip,)
+                .is_none()
+        );
+        // 启用账号不受禁用策略影响
+        let (due_enabled, _) = effective_due_at(
+            true,
+            600,
+            last_attempt,
+            None,
+            1,
+            now,
+            UsageScheduleMode::Global,
+            skip,
+        )
+        .unwrap();
+        assert_eq!(due_enabled, last_attempt + 600);
+    }
+
+    /// fixed 模式跳过补查/降频/禁用/错峰：严格按账号自身间隔。
+    #[test]
+    fn fixed_mode_bypasses_global_rules() {
+        let strict = UsageScheduleSettings {
+            active_recheck_enabled: true,
+            idle_throttle_enabled: true,
+            disabled_mode: DisabledAccountScheduleMode::Skip,
+            shared_egress_stagger_enabled: true,
+            shared_egress_stagger_seconds: 120,
+            ..UsageScheduleSettings::default()
+        };
+        let now = 35_000_000i64;
+        let last_attempt = now - 60;
+        // 即使空闲 + 已禁用 + 共享出口，仍严格按 60 秒
+        let (due, priority) = effective_due_at(
+            false,
+            60,
+            last_attempt,
+            None,
+            5,
+            now,
+            UsageScheduleMode::Fixed,
+            strict,
+        )
+        .unwrap();
+        assert_eq!(priority, 2);
+        assert_eq!(due, last_attempt + 60);
+        // 从未查过：立即首查
+        let (due_first, priority_first) =
+            effective_due_at(false, 60, 0, None, 5, now, UsageScheduleMode::Fixed, strict).unwrap();
+        assert_eq!(priority_first, 1);
+        assert_eq!(due_first, 0);
+    }
+
+    /// 间隔 <= 0（AIGX 语义 = 未开启自动查询）：任何模式都不触发。
+    #[test]
+    fn zero_interval_never_triggers() {
+        let settings = UsageScheduleSettings::default();
+        assert!(effective_due_at(
+            true,
+            0,
+            0,
+            None,
+            1,
+            100,
+            UsageScheduleMode::Global,
+            settings
+        )
+        .is_none());
+        assert!(
+            effective_due_at(true, 0, 0, None, 1, 100, UsageScheduleMode::Fixed, settings)
+                .is_none()
+        );
+    }
+
+    /// 快速补查不突破最短 30 秒。
+    #[test]
+    fn fast_recheck_respects_minimum_interval() {
+        let custom = UsageScheduleSettings {
+            active_settle_seconds: 0,
+            ..UsageScheduleSettings::default()
+        };
+        let now = 40_000_000i64;
+        // 账号间隔 10s、上次查于 100s 前、调用发生于 200s 前（仍在 10 分窗口内）
+        let (due, priority) = effective_due_at(
+            true,
+            10,
+            now - 100,
+            Some(now - 200),
+            1,
+            now,
+            UsageScheduleMode::Global,
+            custom,
+        )
+        .unwrap();
+        assert_eq!(priority, 0);
+        assert_eq!(due, now - 70, "补查间隔下限 30 秒");
+    }
+
+    /// 出口标识：空白/缺省 = direct；代理 URL 去空白后分组。
+    #[test]
+    fn egress_identity_groups_direct_and_proxy_urls() {
+        let mut session = AccountSession::new("ch", "x");
+        assert_eq!(egress_identity(&session), "direct");
+        session.proxy = Some("  ".into());
+        assert_eq!(egress_identity(&session), "direct");
+        session.proxy = Some(" http://127.0.0.1:7890 ".into());
+        assert_eq!(egress_identity(&session), "http://127.0.0.1:7890");
+    }
+
+    /// 同出口错峰：同一 (provider, direct) 组每轮只放行一个（stagger 窗口内），
+    /// 独立代理出口互不影响；窗口过后放行。
+    #[test]
+    fn select_due_staggers_shared_egress_and_separates_proxies() {
+        let settings = UsageScheduleSettings::default(); // stagger 10s
+        let now = 50_000_000i64;
+        let old = now - 7_200;
+        let a1 = sched_session("a1", "qoder", 600, Some(old), None);
+        let a2 = sched_session("a2", "qoder", 600, Some(old), None);
+        let mut proxied = sched_session("b1", "qoder", 600, Some(old), None);
+        proxied.proxy = Some("http://127.0.0.1:7890".into());
+        let mut dispatch = std::collections::HashMap::new();
+        let first = select_due_with(
+            vec![
+                (a1.clone(), 600, old),
+                (a2.clone(), 600, old),
+                (proxied, 600, old),
+            ],
+            now,
+            settings,
+            &mut dispatch,
+        );
+        let ids: Vec<&str> = first.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "直连组只放行一个 + 独立代理不受影响");
+        assert!(ids.contains(&"b1"));
+        assert!(ids.contains(&"a1") ^ ids.contains(&"a2"));
+        // 错峰窗口内（10 秒），另一个直连账号继续排队
+        let too_soon = select_due_with(
+            vec![(a1.clone(), 600, now), (a2.clone(), 600, old)],
+            now + 5,
+            settings,
+            &mut dispatch,
+        );
+        assert!(too_soon.is_empty());
+        // 超过窗口后放行
+        let later = select_due_with(
+            vec![(a1, 600, now), (a2, 600, old)],
+            now + 10,
+            settings,
+            &mut dispatch,
+        );
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].id, "a2");
+    }
+
+    /// 关闭同出口错峰后立即派发；fixed 账号不被阻挡但会占用出口窗口，
+    /// 让同出口全局账号顺延。
+    #[test]
+    fn stagger_toggle_and_fixed_egress_reservation() {
+        let now = 60_000_000i64;
+        let old = now - 7_200;
+        let settings = UsageScheduleSettings::default();
+        // fixed 两个账号：本轮都派发，并记录出口派发时刻
+        let mut f1 = sched_session("f1", "qoder", 60, Some(old), None);
+        let mut f2 = sched_session("f2", "qoder", 60, Some(old), None);
+        f1.usage_query.schedule_mode = UsageScheduleMode::Fixed;
+        f2.usage_query.schedule_mode = UsageScheduleMode::Fixed;
+        let mut dispatch = std::collections::HashMap::new();
+        let picked = select_due_with(
+            vec![(f1, 60, old), (f2, 60, old)],
+            now,
+            settings,
+            &mut dispatch,
+        );
+        assert_eq!(picked.len(), 2, "fixed 账号不被同出口错峰阻挡");
+        let key = ("qoder".to_string(), "direct".to_string());
+        assert_eq!(dispatch.get(&key), Some(&now), "fixed 也应占用出口窗口");
+        // 同出口两个全局账号在错峰窗口内都被顺延
+        let g1 = sched_session("g1", "qoder", 60, Some(old), None);
+        let g2 = sched_session("g2", "qoder", 60, Some(old), None);
+        let blocked = select_due_with(
+            vec![(g1.clone(), 60, old), (g2.clone(), 60, old)],
+            now + 5,
+            settings,
+            &mut dispatch,
+        );
+        assert!(blocked.is_empty());
+        let allowed = select_due_with(
+            vec![(g1, 60, old), (g2, 60, old)],
+            now + 10,
+            settings,
+            &mut dispatch,
+        );
+        assert_eq!(allowed.len(), 1);
+        // 关闭错峰 → 窗口内也立即派发
+        let no_stagger = UsageScheduleSettings {
+            shared_egress_stagger_enabled: false,
+            ..settings
+        };
+        let g3 = sched_session("g3", "qoder", 60, Some(old), None);
+        let g4 = sched_session("g4", "qoder", 60, Some(old), None);
+        let immediate = select_due_with(
+            vec![(g3, 60, old), (g4, 60, old)],
+            now + 5,
+            no_stagger,
+            &mut dispatch,
+        );
+        assert_eq!(immediate.len(), 2, "关闭错峰后不受窗口限制");
+    }
+
+    /// is_due 复用全局策略：禁用账号按 throttle 下限、fixed 严格按自身间隔。
+    #[test]
+    fn is_due_applies_disabled_and_fixed_rules() {
+        let now = 70_000_000i64;
+        let mut disabled = sched_session("d", "qoder", 600, Some(now - 100), None);
+        disabled.status = "disabled".to_string();
+        // 默认 disabledMode=throttle（20 分钟下限）→ 100 秒前查过远未到期
+        assert!(!is_due(&disabled, now));
+        let mut fixed = sched_session("f", "qoder", 600, Some(now - 100), None);
+        fixed.usage_query.schedule_mode = UsageScheduleMode::Fixed;
+        assert!(!is_due(&fixed, now));
+        assert!(is_due(&fixed, now + 500));
     }
 
     /// 单家限流闸：第二次放行必须等满 min_interval。
