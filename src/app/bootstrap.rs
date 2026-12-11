@@ -1434,11 +1434,11 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // oneshot 只用于「信号已收到」这一事件，让 drain 超时从信号时刻起算，
     // 而不是从进程启动起算（否则正常运行 20s 后也会被误杀）。
     let (drain_started_tx, drain_started_rx) = tokio::sync::oneshot::channel::<()>();
-    let serve = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    // D10（A2A v3.6.6 listener.rs）：自建 accept 循环——按「连接抖动 / 资源
+    // 不足 / 监听已死」分类处置，fd/内存瞬时不足时指数退避重试而不是让网关
+    // 退出。可观察行为与 `axum::serve(...).with_graceful_shutdown(...)` 一致
+    // （ConnectInfo、HTTP/1+2、升级、优雅关停）。
+    let serve = server_planes::serve_recovering(listener, app, async move {
         shutdown_signal().await;
         tracing::info!("Shutdown signal received, marking draining...");
         livez.mark_shutting_down();
@@ -1446,7 +1446,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     });
 
     const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-    let mut serve = Box::pin(std::future::IntoFuture::into_future(serve));
+    let mut serve = Box::pin(serve);
     let serve_result = tokio::select! {
         // 正常路径：所有在途请求完成（或 serve 出错）后返回
         r = &mut serve => Some(r),

@@ -612,6 +612,15 @@ pub struct RouteMemberSnapshot {
     pub included: bool,
     /// 该成员名下账号数（当时快照）
     pub account_count: usize,
+    /// 成员被全局可见性规则挡下的原因（对齐 A2A v3.6.6 57215ab3
+    /// `routing_groups::project_with_vision` 的 blocked reason）。
+    ///
+    /// 当前唯一来源：模型管理里停用 / 关闭映射的模型
+    ///（`ModelRules::default_enabled == false`）—— 组成员配置保留，
+    /// 但投影阶段标 `included=false` 并在此写明原因。`None` = 正常参与；
+    /// 存量日志无此键 → `serde(default)` 读成 `None`（零迁移）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
 }
 
 /// 账号级跳过明细行（Phase1-B/#26 路由回放）：账号型渠道选号时逐账号的

@@ -393,6 +393,9 @@ impl AnthropicBridge {
                 }
             }
         }
+        // 渠道级自定义请求体（quirks.extra_body，自定义 provider 的 extraBody）：
+        // 与 OpenAI 桥共用同一套 default/override 语义与受保护键。
+        self.quirks.apply_extra_body(&mut body);
         body
     }
 
@@ -1611,5 +1614,52 @@ mod tests {
                 .expect("帧存在")
                 .is_ok()
         );
+    }
+
+    /// P3（A2A v3.6.6）：渠道级 extraBody 注入同样作用于 Anthropic 请求体。
+    #[test]
+    fn extra_body_quirks_apply_in_anthropic_body() {
+        use crate::bridge::ChatFormat;
+        let req = ChatFormat {
+            model: "claude-x".into(),
+            messages: vec![crate::bridge::ChatMessage {
+                role: crate::bridge::Role::User,
+                content: Some("hi".into()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: None,
+            max_tokens: Some(64),
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let mut quirks = crate::channel::ChannelQuirks::default();
+        quirks.extra_body.insert(
+            "metadata".to_string(),
+            serde_json::json!({ "user_id": "u1" }),
+        );
+        quirks
+            .extra_body
+            .insert("model".to_string(), serde_json::json!("hijack"));
+        let bridge =
+            super::AnthropicBridge::with_client("https://x", "k", crate::test_http_client())
+                .with_quirks(quirks);
+        let body = bridge.build_body(&req, false, &req.model);
+        assert_eq!(
+            body["metadata"],
+            serde_json::json!({ "user_id": "u1" }),
+            "extraBody 必须进 Anthropic 请求体"
+        );
+        assert_eq!(body["model"], serde_json::json!("claude-x"), "保护键 model");
     }
 }

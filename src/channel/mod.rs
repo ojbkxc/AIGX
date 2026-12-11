@@ -123,7 +123,9 @@ impl ChannelType {
 /// 是谁」的派生事实，因此随渠道记录落库。
 ///
 /// 全部字段缺省 = 无特判（手工新建的渠道即如此），行为与引入本结构前一致。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `extra_body` 含任意 JSON（f64 不满足 `Eq`），故只派生 `PartialEq`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChannelQuirks {
     /// 原样追加到出站 URL 的查询串（如 `?beta=true`，含前导 `?`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -132,6 +134,14 @@ pub struct ChannelQuirks {
     /// BTreeMap 保证顺序稳定（持久化 / 日志比对时不抖）。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// 合并到出站 JSON 请求体顶层的自定义字段（A2A `extraBody`，
+    /// 见 [`ChannelQuirks::apply_extra_body`]；受保护键在读写两侧都会被剔除）
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// 自定义请求体注入模式：`"default"`（缺省补充：仅当客户端未传或为 null
+    /// 时写入）/ `"override"`（强制覆盖同名顶层键）。空串 = default。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_body_mode: String,
     /// `"custom"` = 发 anthropic 上游时给每个工具补 `type`（MiniMax 要求；
     /// DeepSeek 恰好相反，因此是逐家特判而不是默认行为）
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -152,6 +162,19 @@ pub struct ChannelQuirks {
 pub const CLIENT_EMULATION_OPENCODE: &str = "opencode";
 /// `anthropic_tool_type` 的合法取值：给工具补 `type: "custom"`
 pub const TOOL_TYPE_CUSTOM: &str = "custom";
+/// `extra_body_mode` 的合法取值：缺省补充（仅客户端未传或为 null 时注入）
+pub const EXTRA_BODY_MODE_DEFAULT: &str = "default";
+/// `extra_body_mode` 的合法取值：强制覆盖请求体顶层同名字段
+pub const EXTRA_BODY_MODE_OVERRIDE: &str = "override";
+
+/// 是否禁止在 `extraBody` 里改写的网关核心/内部字段。
+///
+/// `model` 归路由与模型映射管理，`stream` 归网关流式/聚合引擎管理（协议
+/// 翻译恒以 `stream: true` 发上游），`_wb_*` 为跨协议内部元数据
+/// （对齐 Agent2API `custom_providers::is_protected_extra_body_key`）。
+pub fn is_protected_extra_body_key(key: &str) -> bool {
+    matches!(key, "model" | "stream") || key.starts_with("_wb_")
+}
 
 /// 余额查询专用凭证头（`x-balance-*`）：只给余额模块读，绝不随转发发出
 pub fn is_balance_credential_header(name: &str) -> bool {
@@ -216,10 +239,51 @@ impl ChannelQuirks {
     pub fn is_empty(&self) -> bool {
         self.url_suffix.is_empty()
             && self.headers.is_empty()
+            && self.extra_body.is_empty()
+            && self.extra_body_mode.is_empty()
             && self.anthropic_tool_type.is_empty()
             && self.client_emulation.is_empty()
             && self.vertex_project.is_empty()
             && self.vertex_location.is_empty()
+    }
+
+    /// 是否有自定义请求体字段
+    pub fn has_extra_body(&self) -> bool {
+        !self.extra_body.is_empty()
+    }
+
+    fn extra_body_override(&self) -> bool {
+        self.extra_body_mode
+            .eq_ignore_ascii_case(EXTRA_BODY_MODE_OVERRIDE)
+    }
+
+    /// 把 `extra_body` 合并进出站 JSON 请求体顶层。
+    ///
+    /// 对齐 Agent2API `providers/custom/forward.rs::ProviderQuirks::apply_extra_body`：
+    /// - `default` 模式：仅当请求体不存在该键或对应值为 `null` 时写入（保留
+    ///   客户端显式传入值）；
+    /// - `override` 模式：强制覆写同名顶层键；
+    /// - 受保护字段（`model`、`stream`、`_wb_*`）纵深防御跳过 —— 即便读侧
+    ///   归一被绕过，也不破坏路由与流式引擎。
+    pub fn apply_extra_body(&self, body: &mut serde_json::Value) {
+        if self.extra_body.is_empty() {
+            return;
+        }
+        let Some(object) = body.as_object_mut() else {
+            return;
+        };
+        let override_mode = self.extra_body_override();
+        for (key, value) in &self.extra_body {
+            if is_protected_extra_body_key(key) {
+                continue;
+            }
+            if override_mode
+                || !object.contains_key(key)
+                || object.get(key).is_some_and(serde_json::Value::is_null)
+            {
+                object.insert(key.clone(), value.clone());
+            }
+        }
     }
 
     /// 是否启用 OpenCode 客户端伪装
@@ -4648,5 +4712,70 @@ mod tests {
             ChannelStore::classify_bridge_error(&status(503)),
             circuit_breaker::FailureType::ServerError
         ));
+    }
+
+    // ── P3（A2A v3.6.6）：extraBody / extraBodyMode 注入语义 ─────────────
+
+    fn quirks_with_extra_body(mode: &str) -> ChannelQuirks {
+        let mut extra_body = serde_json::Map::new();
+        extra_body.insert("seed".to_string(), serde_json::json!(7));
+        extra_body.insert("temperature".to_string(), serde_json::json!(0.1));
+        // 手塞受保护键：apply 必须纵深防御跳过（读侧本就会剔除）
+        extra_body.insert("model".to_string(), serde_json::json!("hijack"));
+        extra_body.insert("stream".to_string(), serde_json::json!(true));
+        ChannelQuirks {
+            extra_body,
+            extra_body_mode: mode.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn extra_body_default_only_fills_missing_or_null() {
+        let quirks = quirks_with_extra_body(EXTRA_BODY_MODE_DEFAULT);
+        let mut body = serde_json::json!({
+            "model": "gpt-4",
+            "stream": false,
+            "temperature": 0.7,
+            "seed": null,
+        });
+        quirks.apply_extra_body(&mut body);
+        // default：客户端显式值保留，null / 缺失才补
+        assert_eq!(body["temperature"], serde_json::json!(0.7));
+        assert_eq!(body["seed"], serde_json::json!(7));
+        // 受保护键绝不下发（即使记录里手塞了）
+        assert_eq!(body["model"], serde_json::json!("gpt-4"));
+        assert_eq!(body["stream"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn extra_body_override_forces_top_level_values() {
+        let quirks = quirks_with_extra_body(EXTRA_BODY_MODE_OVERRIDE);
+        let mut body = serde_json::json!({ "temperature": 0.7, "model": "gpt-4" });
+        quirks.apply_extra_body(&mut body);
+        assert_eq!(
+            body["temperature"],
+            serde_json::json!(0.1),
+            "override 强制覆盖"
+        );
+        assert_eq!(body["model"], serde_json::json!("gpt-4"), "受保护键仍不动");
+    }
+
+    #[test]
+    fn extra_body_empty_and_non_object_are_noops() {
+        // 空 extra_body：零改动（热路径早退）
+        let quirks = ChannelQuirks::default();
+        assert!(!quirks.has_extra_body());
+        let mut body = serde_json::json!({ "a": 1 });
+        quirks.apply_extra_body(&mut body);
+        assert_eq!(body, serde_json::json!({ "a": 1 }));
+        // 非对象请求体：跳过而不是 panic
+        let quirks = quirks_with_extra_body(EXTRA_BODY_MODE_DEFAULT);
+        let mut body = serde_json::json!([1, 2, 3]);
+        quirks.apply_extra_body(&mut body);
+        assert_eq!(body, serde_json::json!([1, 2, 3]));
+        // serde 往返：extraBody 落盘形态是对象，空 map 不序列化
+        let encoded = serde_json::to_value(ChannelQuirks::default()).unwrap();
+        assert!(encoded.get("extra_body").is_none());
     }
 }

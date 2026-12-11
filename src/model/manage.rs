@@ -110,6 +110,16 @@ impl ModelRules {
             .any(|e| e.provider.eq_ignore_ascii_case(provider) && e.id.eq_ignore_ascii_case(model))
     }
 
+    /// 默认绑定是否启用（`!is_disabled` 的正向问法）。
+    ///
+    /// 方法名对齐 Agent2API `core/model_rules::ModelRules::default_enabled`
+    /// （v3.6.6 57215ab3 的路由组投影直接用这个名字）：模型管理里的「启用 /
+    /// 映射」开关是全局可见性 —— 关掉之后路由组也不该再用它（组成员配置
+    /// 保留，便于随时重新打开）。负数语义只此一处，避免调用方各自写 `!`。
+    pub fn default_enabled(&self, provider: &str, model: &str) -> bool {
+        !self.is_disabled(provider, model)
+    }
+
     /// 设置启停；返回是否有变化。
     ///
     /// 大小写不敏感：命中已有条目（任意大小写写法）即更新，不产生重复条目。

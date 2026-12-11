@@ -443,7 +443,10 @@ async fn refresh_one_inner(
     };
     let tokens = match result {
         Ok(tokens) => tokens,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) => {
+            note_refresh_outcome(pool, session, &expected, &outcome);
+            return Ok(outcome);
+        }
     };
     // issue #407 / 3.4.1：上游返回 Ok 只代表「这次调用没报错」，可能什么都没换到
     // （上游原样回了旧值 / 插件自己吞了失败），也可能换回来一份**仍然过期**的
@@ -506,6 +509,30 @@ async fn refresh_one_inner(
             CasOutcome::Missing => RefreshOutcome::Failed("账号已被删除".to_string()),
         },
     )
+}
+
+/// 刷新结论的落盘副作用（唯一一处）：`Invalid` = refresh_token 已死 →
+/// CAS 打「需重登」。其余结论（`Refreshed` / `Failed` / `Stale`）**不写任何
+/// 字段** —— 可恢复失败（网络抖动、上游 5xx）绝不能把账号标成需重登。
+///
+/// 对齐 Agent2API v3.6.6 `core/credential_maintenance.rs::note_refresh_failure`
+/// （43445c40）：自动维护与手动刷新共用本函数（都经 [`refresh_one`]）；
+/// 刷新耗时期间用户可能已重登换证，CAS 由
+/// [`AccountSessionStore::mark_refresh_invalid`] 负责（凭据变了旧结论作废）。
+fn note_refresh_outcome(
+    pool: &AccountSessionStore,
+    session: &AccountSession,
+    expected: &str,
+    outcome: &RefreshOutcome,
+) {
+    if let RefreshOutcome::Invalid(message) = outcome {
+        if pool.mark_refresh_invalid(&session.id, expected, message) {
+            tracing::warn!(
+                "account {} marked needs_relogin (refresh token invalid): {message}",
+                session.id
+            );
+        }
+    }
 }
 
 /// 发 JSON 请求，返回 (status, body)。
@@ -1840,5 +1867,103 @@ mod tests {
             refresh_effect(&before, &after, now),
             RefreshVerdict::Advanced
         );
+    }
+
+    // ── A1（A2A v3.6.6）：刷新令牌失效 → 自动 needs_relogin ─────────────
+
+    fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let _guard = crate::account_session::secret::test_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-refresh-{tag}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::account_session::secret::set_data_dir(&dir);
+        f()
+    }
+
+    fn pool() -> AccountSessionStore {
+        AccountSessionStore::new(std::sync::Arc::new(crate::storage::FileStore::new(
+            tempfile::TempDir::new().unwrap().path().to_path_buf(),
+        )))
+    }
+
+    fn session_with_token() -> (AccountSessionStore, AccountSession) {
+        let pool = pool();
+        let mut session = AccountSession::new("ch", "acct");
+        session.provider = "qoder".to_string();
+        session.credential.secret = "tok-old".to_string();
+        session.refresh_secret = "rt-old".to_string();
+        session.expires_at = Some(chrono::Utc::now().timestamp() + 3_600);
+        let session = pool.upsert(session).unwrap();
+        (pool, session)
+    }
+
+    #[test]
+    fn invalid_outcome_marks_needs_relogin_via_cas() {
+        with_secret_dir("invalid-relogin", || {
+            let (pool, session) = session_with_token();
+            note_refresh_outcome(
+                &pool,
+                &session,
+                &session.credential.secret_plain(),
+                &RefreshOutcome::Invalid("Qoder 刷新令牌已失效".to_string()),
+            );
+            let after = pool.get(&session.id).unwrap();
+            assert!(after.needs_relogin(), "invalid → 自动需重登");
+            assert_eq!(
+                after.status, "enabled",
+                "不覆盖配置态（人工停用不由这里改写）"
+            );
+            assert_eq!(after.expires_at, session.expires_at, "不写估算到期时间");
+            assert!(after
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("失效")));
+            // 选路立刻逐出（跳过原因单独一档）
+            let (lease, reasons) = pool.acquire_with_reasons("ch", "m", None, |_| true);
+            assert!(lease.is_none());
+            assert_eq!(reasons.needs_relogin, 1);
+            // 已在该态：重复 Invalid（巡检每轮）不再返回 true / 不再写盘
+            assert!(!pool.mark_refresh_invalid(
+                &session.id,
+                &session.credential.secret_plain(),
+                "again"
+            ));
+        });
+    }
+
+    #[test]
+    fn recoverable_failure_does_not_mark_needs_relogin() {
+        // 反向对照：可恢复失败（网络 / 上游 5xx）与 Stale 绝不能把账号标成需重登。
+        with_secret_dir("failed-no-relogin", || {
+            let (pool, session) = session_with_token();
+            note_refresh_outcome(
+                &pool,
+                &session,
+                &session.credential.secret_plain(),
+                &RefreshOutcome::Failed("请求失败：连接超时".to_string()),
+            );
+            note_refresh_outcome(&pool, &session, "tok-old", &RefreshOutcome::Stale);
+            let after = pool.get(&session.id).unwrap();
+            assert!(!after.needs_relogin(), "可恢复失败不得标需重登");
+            assert_eq!(after.last_error, None, "失败路径不写任何字段");
+        });
+    }
+
+    #[test]
+    fn invalid_outcome_does_not_clobber_fresh_credential() {
+        // CAS 反向对照：刷新耗时期间用户已重登换证（access 变了）→ 旧结论作废。
+        with_secret_dir("invalid-cas", || {
+            let (pool, session) = session_with_token();
+            // 模拟「用户已重登」：当前凭据与刷新开始时的快照不一致
+            assert!(!pool.mark_refresh_invalid(&session.id, "tok-different", "stale conclusion"));
+            let after = pool.get(&session.id).unwrap();
+            assert!(!after.needs_relogin());
+            assert_eq!(after.last_error, None);
+        });
     }
 }

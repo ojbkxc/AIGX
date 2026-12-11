@@ -449,7 +449,11 @@ impl OpenaiCompatibleBridge {
                 }
             }
         }
-        Value::Object(body)
+        // 渠道级自定义请求体（quirks.extra_body，自定义 provider 的 extraBody）：
+        // default = 只补缺失/null，override = 强制覆盖；受保护键由基类型跳过。
+        let mut body = Value::Object(body);
+        self.quirks.apply_extra_body(&mut body);
+        body
     }
 }
 
@@ -1179,6 +1183,17 @@ impl Bridge for OpenaiCompatibleBridge {
         stream: bool,
         ctx: &BridgeContext,
     ) -> Result<ResponsesPassthrough, BridgeError> {
+        // 渠道级自定义请求体（quirks.extra_body）同样作用于 Responses 透传：
+        // 与 chat 路径共用同一套 default/override 语义；无 extraBody 时零拷贝。
+        let owned_body;
+        let body = if self.quirks.has_extra_body() {
+            let mut value = body.clone();
+            self.quirks.apply_extra_body(&mut value);
+            owned_body = value;
+            &owned_body
+        } else {
+            body
+        };
         let resp = crate::debug_traffic::traced(
             self.auth_conditional(self.client.post(self.responses_url()))
                 .json(body),
@@ -3059,5 +3074,76 @@ data: {\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\
             }
         }
         assert!(saw_err, "流内 error 帧必须以 Err 结束，不得静默 EOF");
+    }
+
+    // ── P3（A2A v3.6.6）：渠道级 extraBody 注入 ────────────────────────
+
+    /// `quirks.extra_body` 在 chat 请求体上的注入语义：
+    /// default 只补缺失/null、override 强制覆盖；受保护键（model/stream）不动。
+    /// 反向对照：无 extraBody 时请求体与既有口径逐字节一致（本测试首段）。
+    #[test]
+    fn extra_body_quirks_apply_in_chat_body() {
+        use crate::bridge::ChatFormat;
+        let req = ChatFormat {
+            model: "gpt-4".into(),
+            messages: vec![],
+            tools: None,
+            max_tokens: None,
+            temperature: Some(0.7),
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: Some(serde_json::json!({ "seed": null })),
+        };
+        // 反向对照：无 extraBody → 不注入任何键
+        let plain =
+            super::OpenaiCompatibleBridge::with_client("https://x", "k", crate::test_http_client());
+        let body = plain.build_body(&req, &req.model);
+        assert!(body.get("seed").is_none() || body["seed"].is_null());
+
+        // default 模式
+        let mut quirks = crate::channel::ChannelQuirks::default();
+        quirks
+            .extra_body
+            .insert("seed".to_string(), serde_json::json!(7));
+        quirks
+            .extra_body
+            .insert("temperature".to_string(), serde_json::json!(0.1));
+        quirks
+            .extra_body
+            .insert("model".to_string(), serde_json::json!("hijack"));
+        let bridge =
+            super::OpenaiCompatibleBridge::with_client("https://x", "k", crate::test_http_client())
+                .with_quirks(quirks);
+        let body = bridge.build_body(&req, &req.model);
+        assert_eq!(body["seed"], serde_json::json!(7), "default 补 null 字段");
+        assert_eq!(
+            body["temperature"],
+            serde_json::json!(0.7),
+            "default 不覆盖客户端显式值"
+        );
+        assert_eq!(body["model"], serde_json::json!("gpt-4"), "保护键 model");
+
+        // override 模式
+        let mut extra_body = serde_json::Map::new();
+        extra_body.insert("temperature".to_string(), serde_json::json!(0.1));
+        let quirks = crate::channel::ChannelQuirks {
+            extra_body,
+            extra_body_mode: crate::channel::EXTRA_BODY_MODE_OVERRIDE.to_string(),
+            ..Default::default()
+        };
+        let bridge =
+            super::OpenaiCompatibleBridge::with_client("https://x", "k", crate::test_http_client())
+                .with_quirks(quirks);
+        let body = bridge.build_body(&req, &req.model);
+        assert_eq!(
+            body["temperature"],
+            serde_json::json!(0.1),
+            "override 强制覆盖"
+        );
     }
 }

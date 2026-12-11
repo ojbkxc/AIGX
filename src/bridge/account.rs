@@ -62,6 +62,10 @@ pub struct AccountBridge {
     /// 账号型渠道候选共享同一份档案（Arc clone 廉价）。
     scope: Option<Arc<crate::channel::routing_policy::RoutingScope>>,
     sort_rules: Vec<crate::channel::routing_policy::AccountSortRule>,
+    /// 本次请求的模型是否免费（`PricingStore::is_free_model`）。免费模型豁免
+    /// 纯余额/积分类限制（对齐 Agent2API v3.6.6 `limiter::evaluate::blocked`）；
+    /// `false` = 与改造前逐字节等价。
+    free_model: bool,
 }
 
 /// 同渠道账号轮换的总时间预算（与共享 Client 的单请求超时对齐）。
@@ -107,7 +111,16 @@ impl AccountBridge {
             capabilities: crate::model::capability::CapabilityMask::EMPTY,
             scope: None,
             sort_rules: Vec::new(),
+            free_model: false,
         }
+    }
+
+    /// 接入「本次请求的模型免费」标记（余额限制器豁免，见 `free_model` 字段）。
+    ///
+    /// 只由数据面在定价判定后注入；测试与旧调用点缺省 false = 行为不变。
+    pub fn with_free_model(mut self, free_model: bool) -> Self {
+        self.free_model = free_model;
+        self
     }
 
     /// 接入路由档案的账号级规则（#40 §2）。
@@ -224,7 +237,10 @@ impl AccountBridge {
         // Phase1-A2 限制条件组门控：仅 limiter_groups（扁平规则走既有
         // balance_low 路径，双计会重复拦截）；未配置时 verdict 早退零开销
         let session_gate = |session: &crate::account_session::model::AccountSession| {
-            let verdict = session.limiter_group_verdict();
+            // 免费模型（倍率 0 / 免费档）豁免纯余额类 Skip 组：调用不消耗积分，
+            // 余额不该拦（A2A v3.6.6 evaluate.rs::blocked 同口径）。Disable 组
+            // 不受影响（`limiter_group_verdict_exempt_balance` 内部的边界）。
+            let verdict = session.limiter_group_verdict_exempt_balance(self.free_model);
             if verdict.disable {
                 Some("limiter_disable")
             } else if verdict.blocks(model) {
@@ -245,6 +261,7 @@ impl AccountBridge {
                     needs: self.capabilities,
                     scope: self.scope.as_deref(),
                     sort_rules: &self.sort_rules,
+                    free_model: self.free_model,
                 },
             ),
             Some(rules) => self.sessions.acquire_with_reasons_detail(
@@ -262,6 +279,7 @@ impl AccountBridge {
                     needs: self.capabilities,
                     scope: self.scope.as_deref(),
                     sort_rules: &self.sort_rules,
+                    free_model: self.free_model,
                 },
             ),
         };
@@ -1199,6 +1217,70 @@ mod tests {
                 .unwrap();
             let (lease, reasons) = bridge.pick_account("sn-glm-5-3-flash", Some("glm-5.3-flash"));
             assert!(lease.is_some(), "target 启用后必须放行：{reasons:?}");
+        });
+    }
+
+    /// A7（A2A v3.6.6 90304a64）：免费模型（倍率 0 / 免费档）豁免余额类限制
+    /// —— 扁平 balance 规则与条件组余额 Skip 两条消费路径都从这里过。
+    /// 反向对照：非免费请求同一账号照旧被拦。
+    #[test]
+    fn free_model_exempts_balance_limiter_for_account_selection() {
+        with_secret_dir("free-model-pick", || {
+            let pool_dir = tempfile::TempDir::new().unwrap();
+            let pool = AccountSessionStore::new(Arc::new(crate::storage::FileStore::new(
+                pool_dir.path().to_path_buf(),
+            )));
+            // 账号 1：扁平 balance 规则（`should_skip_by_balance` 路径）
+            let mut flat = crate::account_session::model::AccountSession::new("ch-flat", "flat");
+            flat.provider = "xiaohuanxiong".to_string();
+            flat.credential.secret = "sk-flat".to_string();
+            flat.limiters = vec![crate::account_session::model::AccountLimiterRule {
+                kind: "balance".to_string(),
+                action: "skip".to_string(),
+                threshold: 5.0,
+                reset: None,
+                period: None,
+                enabled: true,
+            }];
+            flat.last_balance = Some(serde_json::json!({ "available": 1.0 }));
+            pool.upsert(flat).unwrap();
+            // 账号 2：条件组余额 Skip（`limiter_group_verdict` 路径，另一条消费点）
+            let mut grouped =
+                crate::account_session::model::AccountSession::new("ch-grouped", "grouped");
+            grouped.provider = "xiaohuanxiong".to_string();
+            grouped.credential.secret = "sk-grouped".to_string();
+            grouped.limiter_groups = vec![crate::account_session::limiter::LimiterGroup {
+                enabled: true,
+                action: crate::account_session::limiter::LimiterAction::Skip,
+                target: crate::account_session::limiter::LimiterTarget::Account,
+                conditions: vec![crate::account_session::limiter::LimiterCondition {
+                    join: crate::account_session::limiter::LimiterJoin::Or,
+                    source_id: "account".to_string(),
+                    models: Vec::new(),
+                    metric: crate::account_session::limiter::LimiterMetric::Remaining,
+                    comparison: crate::account_session::limiter::LimiterComparison::Lt,
+                    threshold: 5.0,
+                    window: None,
+                }],
+            }];
+            grouped.last_balance = Some(serde_json::json!({ "available": 1.0 }));
+            pool.upsert(grouped).unwrap();
+
+            // 反向对照：非免费 —— 两条路径都被拦
+            let plain = AccountBridge::new("ch-flat", pool.clone());
+            let (lease, reasons) = plain.pick_account("m", None);
+            assert!(lease.is_none());
+            assert_eq!(reasons.balance_low, 1, "扁平规则余额拦截：{reasons:?}");
+            let plain = AccountBridge::new("ch-grouped", pool.clone());
+            let (lease, reasons) = plain.pick_account("m", None);
+            assert!(lease.is_none());
+            assert_eq!(reasons.limited, 1, "条件组余额拦截：{reasons:?}");
+
+            // 免费模型 —— 两条路径都放行
+            let free = AccountBridge::new("ch-flat", pool.clone()).with_free_model(true);
+            assert!(free.pick_account("m", None).0.is_some(), "扁平规则应豁免");
+            let free = AccountBridge::new("ch-grouped", pool.clone()).with_free_model(true);
+            assert!(free.pick_account("m", None).0.is_some(), "条件组应豁免");
         });
     }
 

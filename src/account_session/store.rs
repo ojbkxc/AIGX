@@ -364,6 +364,14 @@ pub struct AcquireFilters<'a> {
     pub scope: Option<&'a crate::channel::routing_policy::RoutingScope>,
     /// 账号排序规则（#40 §2；空 = 保持既有「优先级组内加权随机」）。
     pub sort_rules: &'a [crate::channel::routing_policy::AccountSortRule],
+    /// 本次请求的模型是否「免费」（`PricingStore::is_free_model`：`price_type
+    /// == free` 或 `model_ratio == 0`）。
+    ///
+    /// 对齐 Agent2API v3.6.6 `core/limiter/evaluate.rs`（90304a64）：免费模型
+    /// 豁免**纯余额/积分条件**（这里 = 扁平 balance 规则与条件组余额分支），
+    /// 其余限制档位（token/请求数、429/402、熔断、并发、RPM）照旧。
+    /// 缺省 `false` = 与改造前逐字节等价。
+    pub free_model: bool,
 }
 
 #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
@@ -1085,6 +1093,7 @@ impl AccountSessionStore {
             needs,
             scope,
             sort_rules,
+            free_model,
         } = filters;
         let mut detail = detail;
         let now = chrono::Utc::now().timestamp();
@@ -1226,8 +1235,14 @@ impl AccountSessionStore {
                 }
                 continue;
             }
-            // 余额限制器：available 低于阈值时跳过（P1-6 选路消费）
-            if session.should_skip_by_balance() {
+            // 余额限制器：available 低于阈值时跳过（P1-6 选路消费）。
+            //
+            // A2A v3.6.6（90304a64/e77ed820）：倍率 0 的限时免费模型不消耗账号
+            // 积分，纯余额类条件命中不生效 —— `free_model` 由调用方按定价判定
+            // 后传入（`PricingStore::is_free_model`）。只豁免余额/积分类；token /
+            // 请求数、429/402、熔断、并发、RPM 等档位不受影响（它们在本判定
+            // 前后各自独立生效）。
+            if !free_model && session.should_skip_by_balance() {
                 reasons.balance_low += 1;
                 if let Some(cap) = detail.as_mut() {
                     cap.push(self.skip_detail(session, "balance_low"));
@@ -1950,6 +1965,51 @@ impl AccountSessionStore {
             self.persist_throttled(&snapshot);
         }
         flipped
+    }
+
+    /// 刷新时确认 refresh_token 已死（`Invalid`）→ CAS 打「需重登」标记。
+    ///
+    /// 对齐 Agent2API v3.6.6 `core/credential_maintenance.rs::note_refresh_failure`
+    /// （43445c40）：刷新令牌失效重试无意义，账号应立刻退出选路并交给人工重登，
+    /// 而不是被巡检反复打卡失败。
+    ///
+    /// 与 [`Self::update_tokens_cas`] 同一 CAS 语义：`expected_plain` 是刷新开始时
+    /// 的 access 明文，与当前值不一致 = 刷新耗时期间用户已重登 / 换证，旧结论
+    /// 作废，一个字段都不写（否则会把新凭证误标成死令牌）。
+    ///
+    /// 写入内容：
+    /// - `needs_relogin = true`（合并问法见 [`AccountSession::needs_relogin`]）；
+    /// - 连续拒绝计数清零（凭据已死，继续按 401 计数只会攒出第二条告警）；
+    /// - `last_error` 记原因；`status` / `expires_at` **不动**（人工停用不由这里
+    ///   覆盖，估算到期时间更是不写）。
+    ///
+    /// 返回是否本次新打上标记（已在该态 / 账号不存在 / CAS 失败 → false，
+    /// 调用方据此避免重复写盘与重复日志）。
+    pub fn mark_refresh_invalid(&self, id: &str, expected_plain: &str, message: &str) -> bool {
+        let snapshot = {
+            let mut sessions = self.inner.sessions.write();
+            let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            // CAS：刷新开始时那份凭据仍是当前凭据，结论才成立。
+            if session.credential.secret_plain() != expected_plain {
+                return false;
+            }
+            // 已在该态：不重复写盘（巡检每轮都会得到 Invalid，热路径噪声）
+            if session.needs_relogin() {
+                return false;
+            }
+            session.needs_relogin = true;
+            session.consecutive_rejections = 0;
+            session.last_error = Some(message.to_string());
+            session.updated_at = chrono::Utc::now().timestamp();
+            session.clone()
+        };
+        // 配置态变更：立即落盘（与 record_credential_rejection 的 flip 分支同口径）
+        if let Err(e) = self.persist(&snapshot) {
+            tracing::warn!("persist account session {} relogin: {e}", snapshot.id);
+        }
+        true
     }
 
     /// 标记「本轮登录态的重登提醒已发过」（#35 C2 去重位）。返回是否命中账号。
@@ -3446,6 +3506,63 @@ mod tests {
             assert_eq!(3, pool.get(&account.id).unwrap().consecutive_rejections);
             // 不存在的账号：静默 false，不 panic
             assert!(!pool.record_credential_rejection("nope", "upstream 401"));
+        });
+    }
+
+    /// A7（A2A v3.6.6 90304a64）：免费模型（倍率 0 / 免费档）豁免余额限制器；
+    /// 非免费模型（缺省）行为不变 —— 双向对照钉住。
+    #[test]
+    fn free_model_exempts_balance_skip_with_reverse_control() {
+        with_secret_dir("free-model-balance", || {
+            let pool = pool();
+            let mut account = session("ch", "acct", 0);
+            account.limiters = vec![crate::account_session::model::AccountLimiterRule {
+                kind: "balance".to_string(),
+                action: "skip".to_string(),
+                threshold: 5.0,
+                reset: None,
+                period: None,
+                enabled: true,
+            }];
+            account.last_balance = Some(serde_json::json!({ "available": 1.0 }));
+            // 模型白名单只放行 "m"：下面用 "m-other" 作「免费不豁免其它档位」的对照
+            account.models = vec!["m".to_string()];
+            let account = pool.upsert(account).unwrap();
+
+            // 反向对照：非免费请求 —— 余额低于阈值照旧跳过并计 balance_low
+            let (lease, reasons) = pool.acquire_with_reasons("ch", "m", None, |_| true);
+            assert!(lease.is_none(), "非免费模型必须保持余额拦截");
+            assert_eq!(reasons.balance_low, 1);
+
+            // 免费模型：同一账号可选（余额类条件不生效）
+            let (lease, reasons) = pool.acquire_with_reasons_detail(
+                "ch",
+                "m",
+                None,
+                |_| true,
+                AcquireFilters {
+                    free_model: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                lease.map(|l| l.id().to_string()),
+                Some(account.id.clone()),
+                "免费模型不得被余额拦截：{reasons:?}"
+            );
+            // 免费只豁免余额类：其它档位（这里用「模型不匹配」作对照）照旧生效
+            let (lease, reasons) = pool.acquire_with_reasons_detail(
+                "ch",
+                "m-other",
+                None,
+                |_| true,
+                AcquireFilters {
+                    free_model: true,
+                    ..Default::default()
+                },
+            );
+            assert!(lease.is_none());
+            assert_eq!(reasons.model_mismatch, 1, "免费不豁免模型白名单");
         });
     }
 

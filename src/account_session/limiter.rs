@@ -342,11 +342,13 @@ fn read_condition(balance: Option<&Value>, condition: &LimiterCondition) -> Read
 
 /// 条件组求值（对齐上游 evaluate::state 的分支语义）：
 /// 相邻 And 归并成同一「与分支」，Or 开新分支；分支全命中才算命中，
-/// 组命中 = 任一分支命中。返回该组的拦截范围（整号或模型集）。
+/// 组命中 = 任一分支命中。返回该组的拦截范围（整号或模型集），以及
+/// **命中的分支里是否含本地计数类条件**（免费模型豁免的判据：
+/// 只豁免纯余额/积分命中，token/请求数这类本地保护仍生效）。
 fn group_state(
     group: &LimiterGroup,
     balance: Option<&Value>,
-) -> (bool, bool, Vec<String>, Vec<String>) {
+) -> (bool, bool, Vec<String>, Vec<String>, bool) {
     let readings: Vec<Reading> = group
         .conditions
         .iter()
@@ -370,6 +372,7 @@ fn group_state(
     }
     let mut hit = false;
     let mut account_hit = false;
+    let mut local_hit = false;
     let mut models: Vec<String> = Vec::new();
     if group.enabled {
         for branch in branches {
@@ -377,6 +380,14 @@ fn group_state(
                 continue;
             }
             hit = true;
+            // 命中的合取分支里出现本地计数类条件（tokens / requests）：
+            // 该组的命中不是「纯余额/额度」性质（上游 `only_balance_conditions`）。
+            if branch
+                .iter()
+                .any(|i| group.conditions[*i].metric.is_local())
+            {
+                local_hit = true;
+            }
             // 整号命中：target=account；或分支内所有条件都不限定模型
             if group.target == LimiterTarget::Account {
                 account_hit = true;
@@ -407,16 +418,41 @@ fn group_state(
             }
         }
     }
-    (hit, account_hit, models, unknown_reasons)
+    (hit, account_hit, models, unknown_reasons, local_hit)
 }
 
 /// 求值一组条件组 → 拦截结论。
 pub fn evaluate_groups(groups: &[LimiterGroup], balance: Option<&Value>) -> LimiterVerdict {
+    evaluate_groups_ex(groups, balance, false)
+}
+
+/// [`evaluate_groups`] 的免费模型豁免版（对齐 Agent2API v3.6.6
+/// `core/limiter/evaluate.rs::blocked` 的 `is_free_model` 豁免，90304a64）。
+///
+/// `exempt_balance = true` = 本次请求的模型计费恒为 0（倍率 0 / 免费档）：
+/// **Skip 组**若命中的全部是余额/额度类条件（不含 tokens / requests 本地计数
+/// 条件），该组命中不生效 —— 免费调用不消耗账号积分，余额不该拦它。
+///
+/// 边界（与上游逐条对齐）：
+/// - `Disable` 组**不豁免**（整号禁用是账号级决定，与模型计费无关）；
+/// - 命中里含本地计数类条件的组**不豁免**（那是本地保护，与积分无关；
+///   计数器未接入前这类条件恒 unknown 不命中，豁免与否行为一致）；
+/// - `unknown` 条件照旧不命中（宁放勿误伤的口径不变）。
+pub fn evaluate_groups_ex(
+    groups: &[LimiterGroup],
+    balance: Option<&Value>,
+    exempt_balance: bool,
+) -> LimiterVerdict {
     let mut verdict = LimiterVerdict::default();
     for group in groups {
-        let (hit, account_hit, models, unknown) = group_state(group, balance);
+        let (hit, account_hit, models, unknown, local_hit) = group_state(group, balance);
         verdict.unknown_reasons.extend(unknown);
         if !hit {
+            continue;
+        }
+        // 免费模型豁免：只对 action=Skip 且纯余额/额度命中的组生效
+        // （上游：`group.action == Skip` 且 `only_balance_conditions`）。
+        if exempt_balance && group.action == LimiterAction::Skip && !local_hit {
             continue;
         }
         match group.action {
@@ -667,5 +703,45 @@ mod tests {
         }];
         let v = evaluate_groups(&groups_acc, Some(&balance(3.0)));
         assert!(v.account_skip);
+    }
+
+    /// A7（A2A v3.6.6 `evaluate::blocked`）：免费模型豁免**纯余额** Skip 组；
+    /// Disable 组不受影响；阈值之上两种模式都不拦（双向对照）。
+    #[test]
+    fn free_model_exempts_balance_skip_groups_but_not_disable() {
+        let groups = vec![LimiterGroup {
+            enabled: true,
+            action: LimiterAction::Skip,
+            target: LimiterTarget::Account,
+            conditions: vec![cond(LimiterMetric::Remaining, LimiterComparison::Lt, 5.0)],
+        }];
+        // 缺省（非免费）：余额低命中拦截
+        assert!(evaluate_groups(&groups, Some(&balance(3.0))).account_skip);
+        // 免费：同一命中不生效
+        let v = evaluate_groups_ex(&groups, Some(&balance(3.0)), true);
+        assert!(!v.account_skip, "免费模型豁免纯余额命中");
+        assert!(v.skip_models.is_empty());
+        // 余额充足：两种模式都不拦（豁免不放大拦截面）
+        assert!(!evaluate_groups_ex(&groups, Some(&balance(9.0)), true).account_skip);
+        assert!(!evaluate_groups(&groups, Some(&balance(9.0))).account_skip);
+        // Disable 组不豁免：整号禁用是账号级决定，与模型计费无关
+        let disable = vec![LimiterGroup {
+            enabled: true,
+            action: LimiterAction::Disable,
+            target: LimiterTarget::Account,
+            conditions: vec![cond(LimiterMetric::Remaining, LimiterComparison::Lt, 5.0)],
+        }];
+        assert!(evaluate_groups_ex(&disable, Some(&balance(3.0)), true).disable);
+        // 模型级 Skip 组（限定模型范围）同样豁免
+        let mut scoped = cond(LimiterMetric::Remaining, LimiterComparison::Lt, 5.0);
+        scoped.models = vec!["gpt-4".to_string()];
+        let groups_scoped = vec![LimiterGroup {
+            enabled: true,
+            action: LimiterAction::Skip,
+            target: LimiterTarget::Models,
+            conditions: vec![scoped],
+        }];
+        assert!(evaluate_groups(&groups_scoped, Some(&balance(3.0))).blocks("gpt-4"));
+        assert!(!evaluate_groups_ex(&groups_scoped, Some(&balance(3.0)), true).blocks("gpt-4"));
     }
 }

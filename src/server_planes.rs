@@ -22,7 +22,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -31,6 +31,251 @@ use axum::Router;
 
 use crate::config::ServerConfig;
 use crate::health::LivezState;
+
+// ── accept 资源不足退避（A2A v3.6.6 `listener.rs`，8e360eed）───────────
+//
+// axum 0.7.9 的 `axum::serve` 对 accept 错误固定 `error!` + 睡 1 秒后重试，
+// 不区分「单条连接抖动 / 进程资源瞬时不足 / 监听已死」三类；资源不足时日志
+// 每秒一行且永不退避放大。这里按 AIGX 结构自建 accept 循环：
+// - **Retry**（连接级抖动）：让出一次调度立刻重试，不记日志；
+// - **Backoff**（fd / 缓冲区 / 内存不足）：指数退避（100ms 起、2 倍增长、
+//   5s 封顶）+ 0–25% 抖动，日志 10s 限频；等待期间响应关停请求；
+// - **Fatal**（监听本身不可用）：向调用方返回错误（外层按既有语义关停）。
+// 逐连接服务与 axum 0.7 的 serve 同构（hyper-util auto builder + ConnectInfo
+// 注入 + 优雅关停），行为不变。
+
+/// 资源不足退避的起点（对齐 A2A `ACCEPT_BACKOFF` 的 100ms）。
+const ACCEPT_BACKOFF_BASE: Duration = Duration::from_millis(100);
+/// 资源不足退避的上限（指数增长封顶；抖动叠加后最坏 6.25s）。
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// 资源不足日志的最短间隔（未认证连接即可触发 accept 失败，不限频 = 刷日志口子）。
+const SHORTAGE_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+/// accept 失败后的处置（对齐 A2A `listener.rs::AcceptFailure`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcceptFailure {
+    /// 单条连接的抖动：让出一次调度后立刻重试。
+    Retry,
+    /// 进程资源暂时不够（fd、缓冲区、内存）：退避后重试，不算监听失败。
+    Backoff,
+    /// 监听本身已经不可用：把错误上抛（外层关停）。
+    Fatal,
+}
+
+/// accept 失败是不是「进程资源暂时不够」：fd（单进程或整个系统）、缓冲区、内存。
+///
+/// std 没有稳定的 ErrorKind 区分这些（`TooManyOpenFiles` 未稳定），按原始错误码判断：
+/// - EMFILE(24) / ENFILE(23) 在 Linux 与 BSD 系一致；
+/// - ENOBUFS 平台不同（Linux 105 / macOS·iOS·FreeBSD 55）；
+/// - 内存不足各平台都映射成 `ErrorKind::OutOfMemory`。
+fn is_resource_shortage(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::OutOfMemory {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        match error.raw_os_error() {
+            Some(23) | Some(24) => true,
+            Some(105) => cfg!(any(target_os = "linux", target_os = "android")),
+            Some(55) => cfg!(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd"
+            )),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        // WSAEMFILE / WSAENOBUFS（本 crate 没有链 WinSock 绑定，按数值写）。
+        matches!(error.raw_os_error(), Some(10024) | Some(10055))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+/// 判定一次 accept 失败属于哪一类。
+pub(crate) fn classify_accept_error(error: &std::io::Error) -> AcceptFailure {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+    ) {
+        AcceptFailure::Retry
+    } else if is_resource_shortage(error) {
+        // fd 或缓冲区暂时不够不是监听失败：资源一放开，同一个监听套接字照样能接。
+        AcceptFailure::Backoff
+    } else {
+        AcceptFailure::Fatal
+    }
+}
+
+/// 第 `failures` 次连续资源不足的退避时长（指数：100ms × 2^n，5s 封顶）。
+pub(crate) fn accept_backoff_delay(failures: u32) -> Duration {
+    let factor = 1u32.checked_shl(failures).unwrap_or(u32::MAX);
+    ACCEPT_BACKOFF_BASE
+        .saturating_mul(factor)
+        .min(ACCEPT_BACKOFF_MAX)
+}
+
+/// 在退避时长上叠加 0–25% 抖动：多实例同时遇到 fd 不足时错开重试，避免
+/// 同刻齐抢。熵源 = 调用时刻的纳秒低位（无需引入 rand 依赖）。
+pub(crate) fn accept_backoff_jitter(delay: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let extra_permille = u64::from(nanos % 250); // 0..=249 ‰
+    delay + delay.mul_f64(extra_permille as f64 / 1000.0)
+}
+
+/// accept 循环里的恢复状态：连续失败计数 + 资源不足日志限频。
+#[derive(Default)]
+pub(crate) struct AcceptRecovery {
+    failures: u32,
+    logged_at: Option<Instant>,
+}
+
+impl AcceptRecovery {
+    /// 成功 accept 一次后清零（下一次资源不足重新从小退避起步）。
+    fn reset_after_success(&mut self) {
+        self.failures = 0;
+        self.logged_at = None;
+    }
+
+    /// 下一次退避时长（自增失败计数），已叠加抖动。
+    fn next_backoff(&mut self) -> Duration {
+        let delay = accept_backoff_jitter(accept_backoff_delay(self.failures));
+        self.failures = self.failures.saturating_add(1);
+        delay
+    }
+
+    /// 是否该记一行资源不足日志（相邻两行至少隔 [`SHORTAGE_LOG_INTERVAL`]）。
+    fn should_log_shortage(&mut self, now: Instant) -> bool {
+        let due = self
+            .logged_at
+            .is_none_or(|at| now.duration_since(at) >= SHORTAGE_LOG_INTERVAL);
+        if due {
+            self.logged_at = Some(now);
+        }
+        due
+    }
+}
+
+/// 带 accept 恢复的 serve：与 `axum::serve(listener, app)
+/// .with_graceful_shutdown(shutdown)` 的可观察行为一致（ConnectInfo 注入、
+/// HTTP/1+2、升级、优雅关停），差别只在 accept 失败的分类处置（见模块内注释）。
+///
+/// 关停语义：`shutdown` future 完成后停止 accept、通知在途连接
+/// `graceful_shutdown()` 并等待其排空；排空总时限由调用方（bootstrap /
+/// `serve_split` 的 drain select）控制，与本函数无关。
+pub(crate) async fn serve_recovering(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    use futures::FutureExt as _;
+    use tower::ServiceExt as _;
+
+    // 关停广播：watch 的「接收端 drop」当事件（与 axum::serve 内部同一手法）。
+    let (signal_tx, signal_rx) = tokio::sync::watch::channel(());
+    let signal_tx = Arc::new(signal_tx);
+    tokio::spawn(async move {
+        shutdown.await;
+        drop(signal_rx);
+    });
+    // 在途连接跟踪：每个连接任务持一个 close_rx，全部 drop 后 close_tx.closed() 就绪。
+    let (close_tx, close_rx) = tokio::sync::watch::channel(());
+
+    let mut recovery = AcceptRecovery::default();
+    loop {
+        let (stream, remote_addr) = tokio::select! {
+            biased;
+            _ = signal_tx.closed() => break,
+            result = listener.accept() => match result {
+                Ok(conn) => {
+                    recovery.reset_after_success();
+                    conn
+                }
+                Err(error) => {
+                    match classify_accept_error(&error) {
+                        AcceptFailure::Retry => {
+                            // 单条连接抖动：让出调度后立刻重试（与 axum 同口径）。
+                            tokio::task::yield_now().await;
+                        }
+                        AcceptFailure::Backoff => {
+                            let delay = recovery.next_backoff();
+                            if recovery.should_log_shortage(Instant::now()) {
+                                tracing::warn!(
+                                    "accept 暂时无法接收新连接（{error}）：进程可用的 fd、缓冲区或内存不足，\
+                                     {} ms 后重试直到恢复（指数退避；已建立的连接不受影响）",
+                                    delay.as_millis()
+                                );
+                            }
+                            // 等待不能盖过关停请求。
+                            tokio::select! {
+                                biased;
+                                _ = signal_tx.closed() => break,
+                                _ = tokio::time::sleep(delay) => {}
+                            }
+                        }
+                        AcceptFailure::Fatal => return Err(error),
+                    }
+                    continue;
+                }
+            }
+        };
+
+        // 逐连接服务（与 axum 0.7 serve 的内部实现同构）：
+        // ConnectInfo 以 Extension 注入（`ConnectInfo` 提取器先读扩展，再回退）。
+        let service = app
+            .clone()
+            .layer(axum::Extension(axum::extract::ConnectInfo(remote_addr)))
+            .map_request(|req: axum::http::Request<hyper::body::Incoming>| {
+                req.map(axum::body::Body::new)
+            });
+        let hyper_service = hyper_util::service::TowerToHyperService::new(service);
+        let signal_tx = Arc::clone(&signal_tx);
+        let close_rx = close_rx.clone();
+        tokio::spawn(async move {
+            let builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            let conn = builder.serve_connection_with_upgrades(
+                hyper_util::rt::TokioIo::new(stream),
+                hyper_service,
+            );
+            futures::pin_mut!(conn);
+            let signal_closed = signal_tx.closed().fuse();
+            futures::pin_mut!(signal_closed);
+            loop {
+                tokio::select! {
+                    result = conn.as_mut() => {
+                        // 客户端不完整请求后断连等：只影响本连接。
+                        if let Err(error) = result {
+                            tracing::trace!("connection {remote_addr} error: {error}");
+                        }
+                        break;
+                    }
+                    _ = &mut signal_closed => {
+                        // 收到关停：本连接不再接新请求，等当前请求完成。
+                        conn.as_mut().graceful_shutdown();
+                    }
+                }
+            }
+            drop(close_rx);
+        });
+    }
+
+    drop(close_rx);
+    drop(listener);
+    // 等待在途连接排空（外层 drain 超时会放弃等待并强制退出）。
+    close_tx.closed().await;
+    Ok(())
+}
 
 /// 请求所属的监听平面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,19 +508,13 @@ pub async fn serve_split(
         let _ = signal_tx.send(());
     });
 
-    let data_serve = axum::serve(
-        data_listener,
-        data_app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(wait_shutdown(data_rx));
-    let admin_serve = axum::serve(
-        admin_listener,
-        admin_app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(wait_shutdown(admin_rx));
+    // accept 失败按分类处置（D10）：资源不足退避重试而不是带走进程；
+    // 监听级 Fatal 才让 serve future 返回 Err（下方任一出错即关停的语义不变）。
+    let data_serve = serve_recovering(data_listener, data_app, wait_shutdown(data_rx));
+    let admin_serve = serve_recovering(admin_listener, admin_app, wait_shutdown(admin_rx));
 
-    let mut data_fut = Box::pin(std::future::IntoFuture::into_future(data_serve));
-    let mut admin_fut = Box::pin(std::future::IntoFuture::into_future(admin_serve));
+    let mut data_fut = Box::pin(data_serve);
+    let mut admin_fut = Box::pin(admin_serve);
     let drain = Box::pin(async move {
         // 信号未到前不启用超时；`Err` 表示信号任务在发送前已结束。
         if deadline_rx.recv().await.is_err() {
@@ -458,5 +697,153 @@ mod tests {
         assert!(validate_admin_bind("127.0.0.1:8080", "127.0.0.1", 8080).is_err());
         assert!(validate_admin_bind("0.0.0.0:8080", "0.0.0.0", 8080).is_err());
         assert!(validate_admin_bind("127.0.0.1:8081", "127.0.0.1", 8080).is_ok());
+    }
+
+    // ── D10（A2A v3.6.6 listener.rs）：accept 分类 / 退避 / 恢复循环 ────────
+
+    /// accept 失败三分类：连接抖动 → Retry；资源不足 → Backoff；其余 → Fatal。
+    #[test]
+    fn accept_failure_classification() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::Interrupted,
+        ] {
+            assert_eq!(
+                classify_accept_error(&Error::from(kind)),
+                AcceptFailure::Retry,
+                "{kind:?} 是连接级抖动"
+            );
+        }
+        assert_eq!(
+            classify_accept_error(&Error::from(ErrorKind::OutOfMemory)),
+            AcceptFailure::Backoff,
+            "内存不足是资源问题，退避重试"
+        );
+        #[cfg(unix)]
+        {
+            // EMFILE(24) / ENFILE(23)：fd 耗尽
+            for code in [24, 23] {
+                assert_eq!(
+                    classify_accept_error(&Error::from_raw_os_error(code)),
+                    AcceptFailure::Backoff,
+                    "errno {code} 是 fd 资源不足"
+                );
+            }
+            // EINVAL(22) 等：监听已不可用 → Fatal
+            assert_eq!(
+                classify_accept_error(&Error::from_raw_os_error(22)),
+                AcceptFailure::Fatal
+            );
+        }
+        #[cfg(windows)]
+        {
+            // WSAEMFILE(10024) / WSAENOBUFS(10055)
+            for code in [10024, 10055] {
+                assert_eq!(
+                    classify_accept_error(&Error::from_raw_os_error(code)),
+                    AcceptFailure::Backoff,
+                    "WSA {code} 是套接字资源不足"
+                );
+            }
+            assert_eq!(
+                classify_accept_error(&Error::from_raw_os_error(10022)),
+                AcceptFailure::Fatal
+            );
+        }
+        assert_eq!(
+            classify_accept_error(&Error::from(ErrorKind::PermissionDenied)),
+            AcceptFailure::Fatal,
+            "权限类错误不是可恢复资源问题"
+        );
+    }
+
+    /// 退避：100ms 起指数增长、5s 封顶；抖动叠加在本值之上且不超过 +25%。
+    #[test]
+    fn accept_backoff_grows_exponentially_and_caps() {
+        assert_eq!(accept_backoff_delay(0), Duration::from_millis(100));
+        assert_eq!(accept_backoff_delay(1), Duration::from_millis(200));
+        assert_eq!(accept_backoff_delay(3), Duration::from_millis(800));
+        assert_eq!(accept_backoff_delay(6), Duration::from_secs(5), "封顶 5s");
+        assert_eq!(
+            accept_backoff_delay(40),
+            Duration::from_secs(5),
+            "极大值不溢出"
+        );
+        // 抖动：0–25%，绝不低于原始退避
+        let base = Duration::from_secs(4);
+        for _ in 0..8 {
+            let jittered = accept_backoff_jitter(base);
+            assert!(jittered >= base, "抖动不得缩短退避");
+            assert!(jittered <= Duration::from_secs(5), "抖动最多 +25%");
+        }
+        // 恢复状态机：连续失败退避递增、成功后清零重新起步
+        let mut recovery = AcceptRecovery::default();
+        let first = recovery.next_backoff();
+        let second = recovery.next_backoff();
+        assert!(second > first, "连续失败退避必须放大");
+        recovery.reset_after_success();
+        let after_reset = recovery.next_backoff();
+        assert!(
+            after_reset < second,
+            "成功 accept 后退避必须回到起点（{after_reset:?}）"
+        );
+    }
+
+    /// 资源不足日志限频：相邻两行至少隔 SHORTAGE_LOG_INTERVAL。
+    #[test]
+    fn shortage_log_is_rate_limited() {
+        let mut recovery = AcceptRecovery::default();
+        let now = Instant::now();
+        assert!(recovery.should_log_shortage(now), "第一行必须记");
+        assert!(
+            !recovery.should_log_shortage(now + Duration::from_secs(1)),
+            "间隔内必须静音"
+        );
+        assert!(
+            recovery.should_log_shortage(now + SHORTAGE_LOG_INTERVAL),
+            "到间隔必须再记一行"
+        );
+    }
+
+    /// 行为探针（真 loopback）：serve_recovering 能服务请求、注入 ConnectInfo、
+    /// 收到关停后正常返回 Ok（在途连接排空）。这同时钉住逐连接服务的接线
+    /// （自建 accept 循环最容易接错的就是 make_service / ConnectInfo）。
+    #[tokio::test]
+    async fn serve_recovering_serves_with_connect_info_and_shuts_down() {
+        async fn ip(
+            axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+        ) -> String {
+            addr.ip().to_string()
+        }
+        let app = Router::new().route("/ip", axum::routing::get(ip));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(serve_recovering(listener, app, async move {
+            let _ = stop_rx.await;
+        }));
+
+        let client = reqwest::Client::new();
+        let body = client
+            .get(format!("http://{addr}/ip"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "127.0.0.1", "ConnectInfo 必须由逐连接注入真实对端 IP");
+        // 释放客户端（连接池里的 keep-alive 连接由 graceful shutdown 收尾）
+        drop(client);
+
+        stop_tx.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("优雅关停不得悬挂")
+            .expect("serve 任务不得 panic");
+        assert!(result.is_ok(), "优雅关停应返回 Ok：{result:?}");
     }
 }

@@ -29,6 +29,8 @@
 //!   "mappings": [{ "alias": "my-alias", "target": "gpt-x", "enabled": true, "reasoning": "" }],
 //!   "urlSuffix": "?beta=true",        // 可选：追加到出站 URL
 //!   "headers":   { "Anthropic-Beta": "…" }, // 可选：静态额外头
+//!   "extraBody": { "safety_identifier": "usr_…" }, // 可选：合并进出站请求体顶层
+//!   "extraBodyMode": "default",       // 可选：default（缺省补充）/ override（强制覆盖）
 //!   "anthropicToolType": "custom"     // 可选：发 anthropic 时给工具补 type
 //! }
 //! ```
@@ -80,6 +82,23 @@ const MAX_URL_SUFFIX_CHARS: usize = 128;
 const MAX_HEADER_ENTRIES: usize = 16;
 const MAX_HEADER_NAME_CHARS: usize = 64;
 const MAX_HEADER_VALUE_CHARS: usize = 512;
+
+/// 自定义请求体注入模式：缺省补充（仅客户端未传或为 null 时注入）。
+pub const EXTRA_BODY_MODE_DEFAULT: &str = crate::channel::EXTRA_BODY_MODE_DEFAULT;
+/// 自定义请求体注入模式：强制覆盖请求体顶层同名字段。
+pub const EXTRA_BODY_MODE_OVERRIDE: &str = crate::channel::EXTRA_BODY_MODE_OVERRIDE;
+/// 自定义请求体顶层字段条数 / 键长 / 序列化体量 / 嵌套深度上限
+///（对齐 Agent2API `custom_providers.rs` 的 MAX_EXTRA_BODY_*）。
+const MAX_EXTRA_BODY_ENTRIES: usize = 32;
+const MAX_EXTRA_BODY_KEY_CHARS: usize = 64;
+const MAX_EXTRA_BODY_JSON_BYTES: usize = 16 * 1024;
+const MAX_EXTRA_BODY_DEPTH: usize = 8;
+
+/// 是否禁止在 `extraBody` 里改写的网关核心/内部字段（委托 channel 层判定：
+/// 数据面 `ChannelQuirks::apply_extra_body` 用的是同一个判据）。
+pub fn is_protected_extra_body_key(key: &str) -> bool {
+    crate::channel::is_protected_extra_body_key(key)
+}
 
 /// 工具 type 补齐的唯一合法值（MiniMax 等 Claude 兼容端点要求）。
 pub const TOOL_TYPE_CUSTOM: &str = "custom";
@@ -184,6 +203,9 @@ impl CustomProviders {
             "mappings": [],
             "urlSuffix": validate_url_suffix(object.get("urlSuffix"))?,
             "headers": validate_headers(object.get("headers"))?,
+            // A2A v3.6.6 extraBody / extraBodyMode（受保护键黑名单 + default/override）
+            "extraBody": validate_extra_body(object.get("extraBody"))?,
+            "extraBodyMode": validate_extra_body_mode(object.get("extraBodyMode"))?,
             "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         });
         self.persist_one(&item)
@@ -243,6 +265,18 @@ impl CustomProviders {
             merged.insert(
                 "headers".to_string(),
                 Value::Object(validate_headers(object.get("headers"))?),
+            );
+        }
+        if object.contains_key("extraBody") {
+            merged.insert(
+                "extraBody".to_string(),
+                Value::Object(validate_extra_body(object.get("extraBody"))?),
+            );
+        }
+        if object.contains_key("extraBodyMode") {
+            merged.insert(
+                "extraBodyMode".to_string(),
+                Value::String(validate_extra_body_mode(object.get("extraBodyMode"))?),
             );
         }
         if object.contains_key("anthropicToolType") {
@@ -376,6 +410,29 @@ pub fn is_enabled(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 自定义家里单个模型的启用状态（A2A `custom_model_enabled` 同口径）。
+///
+/// 自定义家的模型清单是用户逐条登记的运行期数据，启停开关在**记录条目**上
+/// （`models[].enabled`），不走 `model_rules` —— 两者是不同命名空间。
+/// 模型未登记 / 记录不存在 → true（未知放行：不把「没登记」当成「被停用」；
+/// 不存在的家由调用方别处处理）。
+pub fn model_enabled(provider_id: &str, model: &str) -> bool {
+    let Some(provider) = get(provider_id) else {
+        return true;
+    };
+    provider
+        .get("models")
+        .and_then(Value::as_array)
+        .and_then(|models| {
+            models.iter().find(|item| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(model))
+            })
+        })
+        .is_none_or(|item| item.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+}
+
 /// 解析「请求名 → 上游真名 + 思考等级绑定」。
 ///
 /// 优先级：enabled 且 `alias == 请求名` 的映射 → 该映射的 target/reasoning；
@@ -437,13 +494,15 @@ fn reasoning_of(item: &Value) -> Option<String> {
 /// - `custom-*` → `Some(Ok(bridge))` / `Some(Err(..))`。
 ///
 /// 协议分派：
-/// - `chat_completions` → 复用 `bridge::openai::make_bridge`（基址 = 账号覆盖 > 记录 baseUrl）；
-/// - `anthropic` → 复用 `bridge::anthropic::make_bridge`；
+/// - `chat_completions` → 复用 `bridge::openai::make_bridge_with_quirks`
+///   （基址 = 账号覆盖 > 记录 baseUrl；quirks 见 [`quirks_of`]）；
+/// - `anthropic` → 复用 `bridge::anthropic::make_bridge_with_quirks`；
 /// - `responses` → [`CustomResponsesBridge`]（Chat⇄Responses 转换，见
 ///   `subscriptions::responses`）。
 ///
-/// `urlSuffix` / `headers` 当前只由 `responses` 分支消费；`chat_completions` 与
-/// `anthropic` 复用既有 Bridge，暂不带这两项（见交付报告待接线）。
+/// A2A v3.6.6：`urlSuffix` / `headers` / `extraBody` / `extraBodyMode` /
+/// `anthropicToolType` 经 [`quirks_of`] 统一注入三条协议（此前 chat_completions
+/// 与 anthropic 分支不消费这些记录字段）。
 pub fn build_bridge(
     session: &crate::account_session::model::AccountSession,
     sessions: &AccountSessionStore,
@@ -482,12 +541,15 @@ pub fn build_bridge(
         }
         let key = session.credential.secret_plain();
         let client = sessions.client_for(session)?;
+        let quirks = quirks_of(&provider);
         let bridge: Arc<dyn crate::bridge::Bridge> = match protocol {
-            PROTOCOL_ANTHROPIC => crate::bridge::anthropic::make_bridge(&base_url, &key, &client),
-            PROTOCOL_RESPONSES => {
-                Arc::new(CustomResponsesBridge::new(base_url, key, client, &provider))
+            PROTOCOL_ANTHROPIC => {
+                crate::bridge::anthropic::make_bridge_with_quirks(&base_url, &key, &client, quirks)
             }
-            _ => crate::bridge::openai::make_bridge(&base_url, &key, &client),
+            PROTOCOL_RESPONSES => {
+                Arc::new(CustomResponsesBridge::new(base_url, key, client, quirks))
+            }
+            _ => crate::bridge::openai::make_bridge_with_quirks(&base_url, &key, &client, quirks),
         };
         Ok(bridge)
     })())
@@ -496,35 +558,47 @@ pub fn build_bridge(
 /// 自定义家的 `responses` 协议 Bridge：Chat → Responses → 上游 → Chat。
 ///
 /// 与订阅型（`subscriptions::backend`）的区别：静态 API Key、无令牌续期、
-/// 端点 = `{baseUrl}/responses`，并支持记录的 `urlSuffix` 与静态 `headers`。
+/// 端点 = `{baseUrl}/responses`，并消费记录的渠道级特判（[`ChannelQuirks`]：
+/// urlSuffix / headers / extraBody / extraBodyMode）。
 pub struct CustomResponsesBridge {
     url: String,
     key: String,
     headers: Vec<(String, String)>,
+    /// 渠道级特判：URL 后缀 / 静态头已在上面的字段展开，这里保留一份用于
+    /// **请求体**注入（extraBody / extraBodyMode，与 openai/anthropic 桥共用
+    /// 同一实现 `ChannelQuirks::apply_extra_body`）。
+    quirks: crate::channel::ChannelQuirks,
     client: Arc<reqwest::Client>,
 }
 
 impl CustomResponsesBridge {
-    fn new(base_url: String, key: String, client: Arc<reqwest::Client>, provider: &Value) -> Self {
-        let suffix = provider
-            .get("urlSuffix")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let url = format!("{}/responses{}", base_url.trim_end_matches('/'), suffix);
-        let mut headers = Vec::new();
-        if let Some(map) = provider.get("headers").and_then(Value::as_object) {
-            for (name, value) in map {
-                if let Some(value) = value.as_str() {
-                    headers.push((name.clone(), value.to_string()));
-                }
-            }
-        }
+    fn new(
+        base_url: String,
+        key: String,
+        client: Arc<reqwest::Client>,
+        quirks: crate::channel::ChannelQuirks,
+    ) -> Self {
+        let url = quirks.append_suffix(&format!("{}/responses", base_url.trim_end_matches('/')));
+        let headers = quirks
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
         Self {
             url,
             key,
             headers,
+            quirks,
             client,
         }
+    }
+
+    /// 出站 Chat→Responses 请求体 + 渠道级 extraBody 注入。
+    fn outbound_body(&self, req: &crate::bridge::ChatFormat, stream: bool) -> Value {
+        let mut body =
+            crate::account_session::subscriptions::responses::chat_to_responses(req, stream);
+        self.quirks.apply_extra_body(&mut body);
+        body
     }
 
     fn authorize(
@@ -571,7 +645,7 @@ impl crate::bridge::Bridge for CustomResponsesBridge {
         req: &crate::bridge::ChatFormat,
         _ctx: &crate::bridge::BridgeContext,
     ) -> Result<crate::bridge::ChatResponse, crate::bridge::BridgeError> {
-        let body = crate::account_session::subscriptions::responses::chat_to_responses(req, false);
+        let body = self.outbound_body(req, false);
         let request = self.authorize(self.client.post(&self.url).json(&body), "application/json");
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status().as_u16();
@@ -591,7 +665,7 @@ impl crate::bridge::Bridge for CustomResponsesBridge {
         req: &crate::bridge::ChatFormat,
         _ctx: &crate::bridge::BridgeContext,
     ) -> Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError> {
-        let body = crate::account_session::subscriptions::responses::chat_to_responses(req, true);
+        let body = self.outbound_body(req, true);
         let request = self.authorize(self.client.post(&self.url).json(&body), "text/event-stream");
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status().as_u16();
@@ -615,6 +689,16 @@ impl crate::bridge::Bridge for CustomResponsesBridge {
             "text/event-stream"
         } else {
             "application/json"
+        };
+        // extraBody 同样作用于 Responses 透传（无 extraBody 时零拷贝）。
+        let owned_body;
+        let body = if self.quirks.has_extra_body() {
+            let mut value = body.clone();
+            self.quirks.apply_extra_body(&mut value);
+            owned_body = value;
+            &owned_body
+        } else {
+            body
         };
         let request = self.authorize(self.client.post(&self.url).json(body), accept);
         let response = request.send().await.map_err(transport_error)?;
@@ -761,6 +845,8 @@ fn normalize_record(value: &Value) -> Option<Value> {
         "mappings": mapping_entries_of(object.get("mappings")),
         "urlSuffix": read_url_suffix(object.get("urlSuffix")),
         "headers": read_headers(object.get("headers")),
+        "extraBody": Value::Object(read_extra_body(object.get("extraBody"))),
+        "extraBodyMode": read_extra_body_mode(object.get("extraBodyMode")),
         "anthropicToolType": read_tool_type(object.get("anthropicToolType")),
     }))
 }
@@ -876,6 +962,60 @@ fn read_headers(value: Option<&Value>) -> Map<String, Value> {
         }
     }
     out
+}
+
+/// JSON 嵌套深度（与 A2A `custom_providers::json_depth` 同口径）。
+fn json_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+        _ => 1,
+    }
+}
+
+/// 读侧归一：自定义请求体字段（JSON 对象）。
+///
+/// 坏条目 / 受保护字段 / 超深或超体量项按缺省跳过 —— 手改或导入的脏配置
+/// 不能阻断整条提供商读取（对齐 A2A `extra_body_of`）。写入口另有严格
+/// 校验 [`validate_extra_body`]（非法值报错而不是静默忽略）。
+fn read_extra_body(value: Option<&Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(object) = value.and_then(Value::as_object) else {
+        return out;
+    };
+    for (raw_key, item) in object {
+        if out.len() >= MAX_EXTRA_BODY_ENTRIES {
+            break;
+        }
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key.chars().count() > MAX_EXTRA_BODY_KEY_CHARS
+            || key.chars().any(char::is_control)
+            || is_protected_extra_body_key(key)
+            || json_depth(item) > MAX_EXTRA_BODY_DEPTH
+        {
+            continue;
+        }
+        out.insert(key.to_string(), item.clone());
+        if serde_json::to_string(&Value::Object(out.clone()))
+            .map(|text| text.len() > MAX_EXTRA_BODY_JSON_BYTES)
+            .unwrap_or(true)
+        {
+            out.remove(key);
+            break;
+        }
+    }
+    out
+}
+
+/// 读侧归一：自定义请求体注入模式（认不出 = default，绝不按 override 猜）。
+fn read_extra_body_mode(value: Option<&Value>) -> String {
+    let text = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if text.eq_ignore_ascii_case(EXTRA_BODY_MODE_OVERRIDE) {
+        EXTRA_BODY_MODE_OVERRIDE.to_string()
+    } else {
+        EXTRA_BODY_MODE_DEFAULT.to_string()
+    }
 }
 
 fn read_tool_type(value: Option<&Value>) -> String {
@@ -1087,6 +1227,113 @@ fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
     Err("anthropicToolType 只支持 \"custom\"（留空表示不补 type）".to_string())
 }
 
+/// 写侧校验：自定义请求体字段（对齐 A2A `validate_extra_body`）。
+///
+/// 与读侧 [`read_extra_body`] 的分工：写入口**报错**而不是静默丢弃（「保存
+/// 成功但没生效」比一条明确的 400 难排查得多）。受保护键（`model` / `stream`
+/// / `_wb_*`）一律拒绝 —— 它们由网关的路由与流式引擎管理。
+fn validate_extra_body(value: Option<&Value>) -> Result<Map<String, Value>, String> {
+    let Some(value) = value else {
+        return Ok(Map::new());
+    };
+    if value.is_null() {
+        return Ok(Map::new());
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "extraBody 必须是 JSON 对象（{\"字段名\": 值}）".to_string())?;
+    if object.len() > MAX_EXTRA_BODY_ENTRIES {
+        return Err(format!(
+            "extraBody 最多包含 {MAX_EXTRA_BODY_ENTRIES} 个顶层字段"
+        ));
+    }
+    let mut out = Map::new();
+    for (raw_key, item) in object {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return Err("extraBody 的字段名不能为空".to_string());
+        }
+        if key.chars().any(char::is_control) {
+            return Err(format!("extraBody 的字段名「{key}」不能包含控制字符"));
+        }
+        if key.chars().count() > MAX_EXTRA_BODY_KEY_CHARS {
+            return Err(format!(
+                "extraBody 的字段名最长 {MAX_EXTRA_BODY_KEY_CHARS} 个字符"
+            ));
+        }
+        if is_protected_extra_body_key(key) {
+            return Err(format!(
+                "extraBody 不允许修改受保护字段「{key}」（model、stream 与 _wb_* 由网关统一管理）"
+            ));
+        }
+        if json_depth(item) > MAX_EXTRA_BODY_DEPTH {
+            return Err(format!(
+                "extraBody 字段「{key}」嵌套层级超过上限（最多 {MAX_EXTRA_BODY_DEPTH} 层）"
+            ));
+        }
+        out.insert(key.to_string(), item.clone());
+    }
+    let serialized_len = serde_json::to_string(&Value::Object(out.clone()))
+        .map(|text| text.len())
+        .unwrap_or(usize::MAX);
+    if serialized_len > MAX_EXTRA_BODY_JSON_BYTES {
+        return Err(format!(
+            "extraBody 序列化后不能超过 {} KB",
+            MAX_EXTRA_BODY_JSON_BYTES / 1024
+        ));
+    }
+    Ok(out)
+}
+
+/// 写侧校验：注入模式（`default` / `override`；缺省/null = default）。
+fn validate_extra_body_mode(value: Option<&Value>) -> Result<String, String> {
+    let Some(value) = value else {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    };
+    if value.is_null() {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| "extraBodyMode 必须是字符串（\"default\" 或 \"override\"）".to_string())?
+        .trim();
+    if text.is_empty() || text.eq_ignore_ascii_case(EXTRA_BODY_MODE_DEFAULT) {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    }
+    if text.eq_ignore_ascii_case(EXTRA_BODY_MODE_OVERRIDE) {
+        return Ok(EXTRA_BODY_MODE_OVERRIDE.to_string());
+    }
+    Err("extraBodyMode 只支持 \"default\"（缺省补充）或 \"override\"（强制覆盖）".to_string())
+}
+
+/// 从记录提取渠道级特判：`urlSuffix` / `headers` / `extraBody` / `extraBodyMode`
+/// / `anthropicToolType` → [`crate::channel::ChannelQuirks`]。
+///
+/// 这是「记录字段 → 数据面特判」的**唯一映射**：`chat_completions` 与
+/// `anthropic` 复用既有 Bridge 时经 `make_bridge_with_quirks` 注入，
+/// `responses` 自建桥直接消费。此前 urlSuffix / headers / anthropicToolType
+/// 只被 responses 分支消费，其余两条协议的记录值写了不生效 —— 本波统一。
+fn quirks_of(provider: &Value) -> crate::channel::ChannelQuirks {
+    let extra_body = read_extra_body(provider.get("extraBody"));
+    crate::channel::ChannelQuirks {
+        url_suffix: read_url_suffix(provider.get("urlSuffix")),
+        headers: read_headers(provider.get("headers"))
+            .into_iter()
+            .filter_map(|(name, value)| value.as_str().map(|text| (name, text.to_string())))
+            .collect(),
+        // 没有 extraBody 时模式无意义：留空保持 `is_empty()` 的「无特判」语义
+        //（读侧归一给记录写的 "default" 只用于记录字段，不进运行时特判）。
+        extra_body_mode: if extra_body.is_empty() {
+            String::new()
+        } else {
+            read_extra_body_mode(provider.get("extraBodyMode"))
+        },
+        extra_body,
+        anthropic_tool_type: read_tool_type(provider.get("anthropicToolType")),
+        ..Default::default()
+    }
+}
+
 /// `custom-` + 12 位小写十六进制（6 字节随机）。
 fn new_provider_id() -> Result<String, String> {
     let mut bytes = [0u8; 6];
@@ -1236,7 +1483,166 @@ mod tests {
         assert_eq!(item["protocol"], "chat_completions");
         assert_eq!(item["enabled"], true);
         assert_eq!(item["models"], json!([]));
+        // 旧记录没有 extraBody：读侧归一补空对象 / default 模式（零迁移）
+        assert_eq!(item["extraBody"], json!({}));
+        assert_eq!(item["extraBodyMode"], "default");
         // 没有 id 的坏条目丢弃
         assert!(normalize_record(&json!({ "name": "no-id" })).is_none());
+    }
+
+    // ── P3（A2A v3.6.6）：extraBody / extraBodyMode ──────────────────────
+
+    /// 写侧校验：坏形状 / 受保护键 / 超深 / 超体量一律报错（不静默忽略）。
+    #[test]
+    fn extra_body_validation_rejects_bad_shapes_and_protected_keys() {
+        assert_eq!(validate_extra_body(None).unwrap(), Map::new());
+        assert_eq!(validate_extra_body(Some(&Value::Null)).unwrap(), Map::new());
+        assert!(validate_extra_body(Some(&json!(["not-object"]))).is_err());
+        assert!(validate_extra_body(Some(&json!({"model": "gpt-4"}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"stream": false}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"_wb_meta": 1}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"": 1}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"k": "v"}))).is_ok());
+        // 嵌套深度上限（MAX_EXTRA_BODY_DEPTH = 8）
+        let mut deep = json!(1);
+        for _ in 0..8 {
+            deep = json!({ "n": deep });
+        }
+        assert!(validate_extra_body(Some(&json!({ "deep": deep }))).is_err());
+        // 序列化体量上限（16KB）
+        let big = "x".repeat(MAX_EXTRA_BODY_JSON_BYTES);
+        assert!(validate_extra_body(Some(&json!({ "k": big }))).is_err());
+        // 条数上限（32）
+        let mut many = Map::new();
+        for index in 0..(MAX_EXTRA_BODY_ENTRIES + 1) {
+            many.insert(format!("k{index}"), json!(1));
+        }
+        assert!(validate_extra_body(Some(&Value::Object(many))).is_err());
+
+        // 模式：缺省/null = default；override 认大小写；其它报错
+        assert_eq!(
+            validate_extra_body_mode(None).unwrap(),
+            EXTRA_BODY_MODE_DEFAULT
+        );
+        assert_eq!(
+            validate_extra_body_mode(Some(&json!("OVERRIDE"))).unwrap(),
+            EXTRA_BODY_MODE_OVERRIDE
+        );
+        assert!(validate_extra_body_mode(Some(&json!("bogus"))).is_err());
+        assert!(validate_extra_body_mode(Some(&json!(1))).is_err());
+    }
+
+    /// create / update / 重启重载 全链路：extraBody 与模式都保留；
+    /// 受保护键的写入被拒且不落盘。
+    #[test]
+    fn extra_body_roundtrip_through_create_update_and_reload() {
+        let (_dir, providers) = temp_store();
+        let created = providers
+            .create(&json!({
+                "name": "g",
+                "protocol": "chat_completions",
+                "baseUrl": "https://a.com/v1",
+                "extraBody": { "seed": 7, "safety_identifier": "usr_1" },
+                "extraBodyMode": "override",
+            }))
+            .expect("create");
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["extraBody"]["seed"], json!(7));
+        assert_eq!(created["extraBodyMode"], "override");
+
+        // patch 语义：只改模式，extraBody 原样保留
+        let updated = providers
+            .update(&id, &json!({ "extraBodyMode": "default" }))
+            .expect("update");
+        assert_eq!(updated["extraBodyMode"], "default");
+        assert_eq!(updated["extraBody"]["seed"], json!(7));
+
+        // 重启重载仍在（KV 全量）
+        let reloaded = CustomProviders::new(providers.store.clone());
+        reloaded.load().unwrap();
+        let stored = reloaded.get(&id).unwrap();
+        assert_eq!(stored["extraBody"]["seed"], json!(7));
+        assert_eq!(stored["extraBodyMode"], "default");
+
+        // 受保护键写入报错，且已存值不被破坏
+        assert!(providers
+            .update(&id, &json!({ "extraBody": { "model": "hijack" } }))
+            .is_err());
+        assert_eq!(providers.get(&id).unwrap()["extraBody"]["seed"], json!(7));
+    }
+
+    /// 记录 → 运行时特判的唯一映射：urlSuffix/headers/extraBody/mode/toolType。
+    #[test]
+    fn quirks_of_maps_record_quirks() {
+        let item = json!({
+            "urlSuffix": "?beta=true",
+            "headers": { "Anthropic-Beta": "x" },
+            "extraBody": { "seed": 7 },
+            "extraBodyMode": "override",
+            "anthropicToolType": "custom",
+        });
+        let quirks = quirks_of(&item);
+        assert_eq!(quirks.url_suffix, "?beta=true");
+        assert_eq!(
+            quirks.headers.get("Anthropic-Beta").map(String::as_str),
+            Some("x")
+        );
+        assert_eq!(quirks.extra_body["seed"], json!(7));
+        assert_eq!(quirks.extra_body_mode, EXTRA_BODY_MODE_OVERRIDE);
+        assert_eq!(quirks.anthropic_tool_type, TOOL_TYPE_CUSTOM);
+        assert!(quirks.has_extra_body());
+
+        // 缺省记录 → 全空（is_empty 保持「无特判」语义，热路径可早退）
+        let empty = quirks_of(&json!({}));
+        assert!(empty.is_empty(), "缺省记录不得产生运行时特判：{empty:?}");
+    }
+
+    /// Responses 自建桥：Chat→Responses 出站体叠加 extraBody；URL 后缀经 quirks。
+    #[test]
+    fn responses_bridge_applies_extra_body_and_suffix() {
+        use crate::bridge::ChatFormat;
+        let req = ChatFormat {
+            model: "gpt-x".into(),
+            messages: vec![crate::bridge::ChatMessage {
+                role: crate::bridge::Role::User,
+                content: Some("hi".into()),
+                content_blocks: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                reasoning: None,
+            }],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: false,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let item = json!({
+            "urlSuffix": "?beta=true",
+            "extraBody": { "seed": 7 },
+            "extraBodyMode": "default",
+        });
+        let bridge = CustomResponsesBridge::new(
+            "https://a.com/v1".to_string(),
+            "k".to_string(),
+            Arc::new(crate::test_http_client()),
+            quirks_of(&item),
+        );
+        assert!(
+            bridge.url.ends_with("/responses?beta=true"),
+            "URL 后缀经 quirks 应用：{}",
+            bridge.url
+        );
+        let body = bridge.outbound_body(&req, false);
+        assert_eq!(body["seed"], json!(7), "outbound body 叠加 extraBody");
+        assert_eq!(body["model"], json!("gpt-x"), "model 是保护键");
+        assert_eq!(body["stream"], json!(false), "流式开关由转换器管理");
     }
 }

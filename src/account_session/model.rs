@@ -992,6 +992,26 @@ impl AccountSession {
         )
     }
 
+    /// [`Self::limiter_group_verdict`] 的免费模型豁免版（A2A v3.6.6：
+    /// 倍率 0 的限时免费调用不消耗积分，纯余额类 Skip 组不生效）。
+    ///
+    /// `exempt_balance = false` 时与 [`Self::limiter_group_verdict`] 逐字节
+    /// 等价；`Disable` 组与含本地计数（tokens/requests）命中的组不豁免。
+    /// 消费点：`bridge::account::pick_account` 的 `session_gate`。
+    pub fn limiter_group_verdict_exempt_balance(
+        &self,
+        exempt_balance: bool,
+    ) -> crate::account_session::limiter::LimiterVerdict {
+        if self.limiter_groups.is_empty() {
+            return Default::default();
+        }
+        crate::account_session::limiter::evaluate_groups_ex(
+            &self.limiter_groups,
+            self.last_balance.as_ref(),
+            exempt_balance,
+        )
+    }
+
     /// 余额限制器是否跳过此账号（选路消费，P1-6）。
     ///
     /// 口径（对齐 A2A `balance_blocked` 的有效规则推导）：

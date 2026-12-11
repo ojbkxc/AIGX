@@ -944,6 +944,71 @@ pub(crate) fn resolve_bridges(
     )
 }
 
+/// 路由组成员投影（A2A v3.6.6 57215ab3：路由组尊重模型管理的启用/映射开关）。
+///
+/// 读生效路由组的 `members`（组 id 查找双匹配：先请求名、再全局映射名，
+/// 与 `routing_policy::resolve_profile` 同源）并逐成员做**全局可见性裁决**：
+/// 模型管理里停用 / 关闭映射的 `(provider, model)` 在投影阶段标
+/// `included=false` + `blocked_reason`，**组成员配置保留**（随时重新打开
+/// 即恢复参与）。这与数据面已有门禁同一口径：渠道级 `is_disabled`、
+/// 账号级 `rules_allow_model`、插件闸门；此处补齐的是「投影/回放」面的
+/// 可见性一致性。
+///
+/// 返回 `None` = 没有生效路由组（自由选路，与改造前逐字节等价）。
+pub(crate) fn route_member_snapshots(
+    policy: &crate::channel::routing_policy::RoutingPolicy,
+    group_id: &str,
+    model: &str,
+    routing_model: &str,
+    rules: &crate::model::manage::ModelRules,
+) -> Option<Vec<crate::log::RouteMemberSnapshot>> {
+    // F5：组双匹配与 `resolve_profile` 同源——先请求名，再全局映射名
+    //（旧实现只按 origin 查组，别名请求的回放快照会漏掉 target-keyed 组）。
+    let group = policy.profiles.find_group(group_id, model).or_else(|| {
+        (routing_model != model)
+            .then(|| policy.profiles.find_group(group_id, routing_model))
+            .flatten()
+    })?;
+    Some(
+        group
+            .members
+            .iter()
+            .map(|member| {
+                let enabled = member_model_enabled(&member.provider, &member.model, rules);
+                crate::log::RouteMemberSnapshot {
+                    id: format!("{}:{}", member.provider, member.model),
+                    model: member.model.clone(),
+                    provider: member.provider.clone(),
+                    // 配置里「参与」且全局可见性放行，才算本次参与。
+                    included: member.included && enabled,
+                    account_count: member.accounts.len(),
+                    // 上游 blocked reason 原文（57215ab3）：组员配置保留的语义写进原因。
+                    blocked_reason: (!enabled).then(|| {
+                        "模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发".to_string()
+                    }),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// 成员模型的全局可见性（对齐上游 `routing_groups::model_enabled_with`）。
+///
+/// 两个命名空间：内置家 / 渠道型 provider 由 `model_rules`（模型管理的启用
+/// 与映射开关）判定；自定义家（`custom-*`）的逐模型启停在**记录条目**上
+/// （`models[].enabled`），`model_rules` 不适用于它们（上游同一取舍）。
+fn member_model_enabled(
+    provider: &str,
+    model: &str,
+    rules: &crate::model::manage::ModelRules,
+) -> bool {
+    if crate::account_session::custom_providers::is_custom_provider_id(provider) {
+        crate::account_session::custom_providers::model_enabled(provider, model)
+    } else {
+        rules.default_enabled(provider, model)
+    }
+}
+
 /// 带能力需求的候选构造（#40 §1 数据面接线）。
 ///
 /// `needs` 由调用方从请求体推出（唯一推导层 `api::openai::needs`），本函数
@@ -993,32 +1058,12 @@ pub(crate) fn resolve_bridges_needs(
     let profile =
         crate::channel::routing_policy::resolve_profile(&policy, model, &state.model_mapper, None);
     if let Some(c) = capture.as_mut() {
-        // 成员模型快照：生效路由组的 members 原样投影（A2A configSnapshot.members
+        // 成员模型快照：生效路由组的 members 投影（A2A configSnapshot.members
         // 对齐位）。resolve_profile 内部已经按「组 id 生效 + 组匹配本模型」筛过，
         // 这里只读策略快照的配置形态，不碰账号目录（账号数取成员自带名单长度）。
+        // R5（A2A v3.6.6 57215ab3）：投影阶段叠加模型管理的启用/映射开关。
         let members = profile.default_group.as_deref().and_then(|gid| {
-            // F5：组双匹配与 `resolve_profile` 同源——先请求名，再全局映射名
-            //（旧实现只按 origin 查组，别名请求的回放快照会漏掉 target-keyed 组）。
-            policy
-                .profiles
-                .find_group(gid, model)
-                .or_else(|| {
-                    (routing_model.as_str() != model)
-                        .then(|| policy.profiles.find_group(gid, &routing_model))
-                        .flatten()
-                })
-                .map(|g| {
-                    g.members
-                        .iter()
-                        .map(|m| crate::log::RouteMemberSnapshot {
-                            id: format!("{}:{}", m.provider, m.model),
-                            model: m.model.clone(),
-                            provider: m.provider.clone(),
-                            included: m.included,
-                            account_count: m.accounts.len(),
-                        })
-                        .collect::<Vec<_>>()
-                })
+            route_member_snapshots(&policy, gid, model, &routing_model, &state.model_rules)
         });
         c.config = Some(crate::log::RouteConfigSnapshot {
             strategy: profile.strategy.as_str().to_string(),
@@ -1054,6 +1099,10 @@ pub(crate) fn resolve_bridges_needs(
             )
     };
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &candidates);
+    // A2A v3.6.6（90304a64）：本次请求的模型是否免费（免费档 / 倍率 0）。
+    // 免费模型不消耗账号积分，账号池选号时豁免纯余额类限制；每请求一次纯
+    // 内存判定（双名查找：请求名优先、上游真名兜底），与计费同源。
+    let free_model = state.pricing_store.is_free_model(model, &routing_model);
     // #40 §2 账号级规则（参与名单 / 排序规则）：档案里真配了内容才构造
     // （默认关 = 零额外分配；空 Vec 的 clone 不分配）。同一次请求的所有
     // 账号型候选共享同一份，逐候选只做 Arc/小 Vec clone。
@@ -1130,7 +1179,8 @@ pub(crate) fn resolve_bridges_needs(
                     .with_allowed_providers(allowed_providers.map(<[String]>::to_vec))
                     .with_account_capture(account_capture)
                     .with_account_rules(account_scope.clone(), account_sort_rules.clone())
-                    .with_capabilities(needs_mask),
+                    .with_capabilities(needs_mask)
+                    .with_free_model(free_model),
                 );
                 result.push((bridge, Some(ch.id.clone()), Some((**ch).clone())));
             }
@@ -2875,5 +2925,81 @@ mod tests {
         assert!(!super::is_retryable_bridge_error(
             &crate::bridge::BridgeError::Config("bad".into())
         ));
+    }
+
+    /// R5（A2A v3.6.6 57215ab3）：路由组成员投影尊重模型管理的启用/映射开关。
+    ///
+    /// 停用 → 投影阶段 `included=false` + `blockedReason`（配置保留）；
+    /// 重新启用 → 原样恢复参与（不需要重配组员）。反向对照：从未参与的成员
+    /// 即使启用也不参与、也不产生 blockedReason。
+    #[test]
+    fn route_member_snapshots_respect_model_rules() {
+        use crate::channel::routing_policy::{RoutingGroup, RoutingMember};
+        let rules_dir = tempfile::TempDir::new().unwrap();
+        let rules = crate::model::manage::ModelRules::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(rules_dir.path().to_path_buf()),
+        ));
+        let mut policy = crate::channel::routing_policy::RoutingPolicy::default();
+        policy.profiles.groups.push(RoutingGroup {
+            id: "g1".to_string(),
+            name: "g1".to_string(),
+            model: "m".to_string(),
+            strategy: None,
+            sticky: None,
+            priority: None,
+            members: vec![
+                RoutingMember {
+                    provider: "xiaohuanxiong".into(),
+                    model: "m-on".into(),
+                    included: true,
+                    accounts: vec!["a1".into()],
+                    account_order_mode: None,
+                },
+                RoutingMember {
+                    provider: "xiaohuanxiong".into(),
+                    model: "m-off".into(),
+                    included: true,
+                    accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+                RoutingMember {
+                    provider: "xiaohuanxiong".into(),
+                    model: "m-never".into(),
+                    included: false,
+                    accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+            ],
+        });
+        rules.set_enabled("xiaohuanxiong", "m-off", false).unwrap();
+
+        let snapshots = super::route_member_snapshots(&policy, "g1", "m", "m", &rules).unwrap();
+        assert_eq!(snapshots.len(), 3);
+        // 启用成员：正常参与
+        assert!(snapshots[0].included);
+        assert!(snapshots[0].blocked_reason.is_none());
+        assert_eq!(snapshots[0].account_count, 1);
+        // 停用成员：投影 blocked，配置保留（数组里仍有它）
+        assert!(!snapshots[1].included, "停用模型不得参与本次路由");
+        assert!(
+            snapshots[1]
+                .blocked_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("模型管理")),
+            "必须给出 blocked 原因：{:?}",
+            snapshots[1].blocked_reason
+        );
+        // 配置里本就不参与的成员：不产生 blockedReason（它不是被规则挡下的）
+        assert!(!snapshots[2].included);
+        assert!(snapshots[2].blocked_reason.is_none());
+
+        // 重新启用 → 恢复参与（组员配置从未动过）
+        rules.set_enabled("xiaohuanxiong", "m-off", true).unwrap();
+        let snapshots = super::route_member_snapshots(&policy, "g1", "m", "m", &rules).unwrap();
+        assert!(snapshots[1].included);
+        assert!(snapshots[1].blocked_reason.is_none());
+
+        // 组不存在 → None（回放快照不伪造成员）
+        assert!(super::route_member_snapshots(&policy, "nope", "m", "m", &rules).is_none());
     }
 }

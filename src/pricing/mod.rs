@@ -649,6 +649,29 @@ impl PricingStore {
         self.ratios.read().clone()
     }
 
+    /// 该模型当前是否「免费」（一次成功调用不会扣任何费用）。
+    ///
+    /// 两个来源任一成立即免费：
+    /// - 定价条目 `price_type == "free"`（显式免费档，计费恒为 0）；
+    /// - 模型倍率 `model_ratio == 0`（运营把限时免费模型设成 0 倍率）。
+    ///
+    /// 查找口径与计费同源：`resolve_priced_name` 双名解析（对外请求名优先、
+    /// 映射后上游名兜底）+ `model_ratio_aliased` 双名 fallback；`group_ratio`
+    /// 不参与（它只乘在 model_ratio 之上，乘法不可能把非 0 变 0）。
+    ///
+    /// 消费点：选号层余额限制器豁免（对齐 Agent2API v3.6.6
+    /// `core/limiter/evaluate.rs::is_free_model`，90304a64/e77ed820）。
+    /// 纯读内存，无 IO。
+    pub fn is_free_model(&self, requested: &str, upstream: &str) -> bool {
+        let free_price = self
+            .resolve_priced_name(requested, upstream)
+            .and_then(|name| self.get_price(&name))
+            .is_some_and(|price| price.is_free());
+        // 倍率校验（`RatioConfig::validate`）拒绝负数，`<= 0.0` 只为把病态
+        // 手改数据也按「免费」处理（与上游 multiplier <= 0 同口径，宁放勿误伤）。
+        free_price || self.ratios.read().model_ratio_aliased(requested, upstream) <= 0.0
+    }
+
     /// 更新倍率配置
     ///
     /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
