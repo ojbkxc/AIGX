@@ -8,7 +8,7 @@
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
-import { ChannelRow, buildApiKeysPayload, emptyKeyRow, legacyKeyRow, LEGACY_KEY_ID } from './Channels';
+import { ChannelRow, buildApiKeysPayload, emptyKeyRow, legacyKeyRow, LEGACY_KEY_ID, mapChannelItem, isNoKeyChannel } from './Channels';
 import type { ChannelKeyForm } from './Channels';
 import '../i18n';
 
@@ -144,6 +144,37 @@ describe('ChannelRow — 多 Key 形态列', () => {
   it('账号池型仍显示「账号池」', () => {
     const { container } = renderRow({ ...CH, channel_type: 'account', key_count: 2 });
     expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('账号池');
+  });
+});
+
+describe('编辑回填 — 多 Key 渠道不可判成无密钥（2026-12-11 线上回归）', () => {
+  const googleKeys = [
+    { id: 'k1', key_hint: 'AQ.Ab8RN...-SBQ', status: 'enabled', note: '黄' },
+    { id: 'k2', key_hint: 'AQ.Ab8RN...hr1Q', status: 'enabled', note: 'm165' },
+    { id: 'k3', key_hint: 'AIzaSyBS...sQl0', status: 'enabled', note: 'oj' },
+    { id: 'k4', key_hint: 'AQ.Ab8RN...lV4A', status: 'enabled', note: 'ebm' },
+    { id: 'k5', key_hint: 'AQ.Ab8RN...YO6Q', status: 'enabled', note: '张天浩' },
+    { id: 'k6', key_hint: 'AQ.Ab8RN...7fwg', status: 'enabled', note: '峰' },
+  ];
+
+  it('列表映射保留 api_keys / key_count，多 Key 渠道不被判为无密钥', () => {
+    const mapped = mapChannelItem({
+      id: 'g1',
+      name: 'Google AI Studio',
+      channel_type: 'gemini',
+      api_key: '',
+      api_keys: googleKeys,
+      key_count: googleKeys.length,
+    });
+    expect(mapped.api_keys).toHaveLength(6);
+    expect(mapped.key_count).toBe(6);
+    expect(isNoKeyChannel(mapped)).toBe(false);
+  });
+
+  it('仅 key_count 或仅 legacy 单 Key 也不判无密钥；全空才判', () => {
+    expect(isNoKeyChannel({ api_key: '', key_count: 3 })).toBe(false);
+    expect(isNoKeyChannel({ api_key: 'sk-****abcd' })).toBe(false);
+    expect(isNoKeyChannel({ api_key: '', api_keys: [], key_count: 0 })).toBe(true);
   });
 });
 

@@ -103,6 +103,65 @@ interface ChannelItem {
 }
 
 /**
+ * 列表接口 → 编辑用渠道对象。
+ *
+ * **必须保留 `api_keys` / `key_count`**：多 Key 渠道的 legacy `api_key` 是空串
+ * （以 `api_keys` 为权威）。映射时丢掉这两个字段，编辑弹窗会把多 Key 渠道
+ * 误判成「无密钥」，且取消勾选后也回填不出已配置的 Key（2026-12-11 线上回归）。
+ */
+export function mapChannelItem(ch: ApiChannelItem): ChannelItem {
+  return {
+    id: ch.id as string | number,
+    seq: ch.seq,
+    name: ch.name,
+    channel_type: ch.channel_type || 'openai_compatible',
+    base_url: ch.base_url,
+    backup_base_urls: ch.backup_base_urls,
+    api_key: ch.api_key,
+    api_keys: ch.api_keys,
+    key_count: ch.key_count,
+    priority: ch.priority ?? 0,
+    weight: ch.weight ?? 1,
+    status: ch.status || 'disabled',
+    models: ch.models,
+    discovered_models: ch.discovered_models,
+    model_mapping: ch.model_mapping,
+    cost_pricing: ch.cost_pricing || {},
+    last_used_at: typeof ch.last_used_at === 'number' ? ch.last_used_at : null,
+    // 后端 Option 序列化为 null（非缺省），?? 归一为 undefined，
+    // 否则 null !== undefined 判断穿透 → null.toFixed() 运行时崩溃
+    response_time: ch.response_time ?? undefined,
+    test_time: ch.test_time ?? undefined,
+    balance: ch.balance ?? undefined,
+    credit: ch.credit ?? undefined,
+    quirks: ch.quirks ?? null,
+    plugin_provider: ch.plugin_provider || '',
+    balance_scheme: ch.balance_scheme || '',
+    balance_unit: ch.balance_unit || '',
+    created_at: typeof ch.created_at === 'number' ? ch.created_at : undefined,
+    updated_at: typeof ch.updated_at === 'number' ? ch.updated_at : undefined,
+    // #32 PR3 三键：后端恒显式序列化（null 与旧数据缺字段同态），照
+    // last_used_at 的口径收成 `number | null`，渲染层只需判 `=== null`，
+    // 不会漏 `undefined` 这一支（新字段两侧都得有值，否则老桩数据会画歪）。
+    balance_query_interval_secs:
+      typeof ch.balance_query_interval_secs === 'number' ? ch.balance_query_interval_secs : null,
+    balance_last_query_at:
+      typeof ch.balance_last_query_at === 'number' ? ch.balance_last_query_at : null,
+    balance_last_error:
+      typeof ch.balance_last_error === 'string' && ch.balance_last_error
+        ? ch.balance_last_error
+        : null,
+  };
+}
+
+/** 编辑弹窗「无密钥」判据：既无 legacy 单 Key，也无多 Key/计数。 */
+export function isNoKeyChannel(
+  ch: Pick<ChannelItem, 'api_key' | 'api_keys' | 'key_count'>,
+): boolean {
+  return !ch.api_key && !(ch.api_keys?.length) && !(ch.key_count && ch.key_count > 0);
+}
+
+/**
  * 余额查询专用凭证在 `quirks.headers` 里的约定头名（与后端
  * `channel::balance::credential_field` 一致）。它们不随转发发出，只给余额
  * 查询用；表单里用专用输入框承载，避免用户误以为要填到「额外请求头」。
@@ -1617,46 +1676,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setError('');
     try {
       const res = await api.listChannels({ page_size: 0 });
-      const items: ChannelItem[] = (res?.data ?? []).map((ch: ApiChannelItem) => ({
-        id: ch.id as string | number,
-        seq: ch.seq,
-        name: ch.name,
-        channel_type: ch.channel_type || 'openai_compatible',
-        base_url: ch.base_url,
-        backup_base_urls: ch.backup_base_urls,
-        api_key: ch.api_key,
-        priority: ch.priority ?? 0,
-        weight: ch.weight ?? 1,
-        status: ch.status || 'disabled',
-        models: ch.models,
-        discovered_models: ch.discovered_models,
-        model_mapping: ch.model_mapping,
-        cost_pricing: ch.cost_pricing || {},
-        last_used_at: typeof ch.last_used_at === 'number' ? ch.last_used_at : null,
-        // 后端 Option 序列化为 null（非缺省），?? 归一为 undefined，
-        // 否则 null !== undefined 判断穿透 → null.toFixed() 运行时崩溃
-        response_time: ch.response_time ?? undefined,
-        test_time: ch.test_time ?? undefined,
-        balance: ch.balance ?? undefined,
-        credit: ch.credit ?? undefined,
-        quirks: ch.quirks ?? null,
-        plugin_provider: ch.plugin_provider || '',
-        balance_scheme: ch.balance_scheme || '',
-        balance_unit: ch.balance_unit || '',
-        created_at: typeof ch.created_at === 'number' ? ch.created_at : undefined,
-        updated_at: typeof ch.updated_at === 'number' ? ch.updated_at : undefined,
-        // #32 PR3 三键：后端恒显式序列化（null 与旧数据缺字段同态），照
-        // last_used_at 的口径收成 `number | null`，渲染层只需判 `=== null`，
-        // 不会漏 `undefined` 这一支（新字段两侧都得有值，否则老桩数据会画歪）。
-        balance_query_interval_secs:
-          typeof ch.balance_query_interval_secs === 'number' ? ch.balance_query_interval_secs : null,
-        balance_last_query_at:
-          typeof ch.balance_last_query_at === 'number' ? ch.balance_last_query_at : null,
-        balance_last_error:
-          typeof ch.balance_last_error === 'string' && ch.balance_last_error
-            ? ch.balance_last_error
-            : null,
-      }));
+      const items: ChannelItem[] = (res?.data ?? []).map(mapChannelItem);
       // 统一供应商列表：账号池型不再隐藏（channel_type='account' 是账号池容器，
       // 但它本身也是一条「供应商」，形态列 + 账号数列足以说明差异）。
       setChannels(items);
@@ -1750,7 +1770,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       api_keys: keyRows,
       // 渠道当前既无 legacy 单密钥也无多 Key → 默认勾选「无密钥」；否则留空=保持。
       // 只看 ch.api_key 会把多 Key 渠道误判成无密钥（多 Key 提交后 legacy 字段被清空）。
-      no_key: !ch.api_key && !(ch.api_keys?.length) && !(ch.key_count && ch.key_count > 0),
+      no_key: isNoKeyChannel(ch),
       priority: ch.priority ?? 0,
       weight: ch.weight ?? 1,
       status: ch.status || 'enabled',
