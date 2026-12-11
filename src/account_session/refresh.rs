@@ -512,8 +512,10 @@ async fn refresh_one_inner(
 }
 
 /// 刷新结论的落盘副作用（唯一一处）：`Invalid` = refresh_token 已死 →
-/// CAS 打「需重登」。其余结论（`Refreshed` / `Failed` / `Stale`）**不写任何
-/// 字段** —— 可恢复失败（网络抖动、上游 5xx）绝不能把账号标成需重登。
+/// CAS 打「需重登」。`Failed` / `Stale` **不写任何字段** —— 可恢复失败
+/// （网络抖动、上游 5xx）绝不能把账号标成需重登。`Refreshed` 的清标记副作用
+/// 已在 [`AccountSessionStore::update_tokens_cas`] 的成功分支内完成（与换证同一
+/// 把 CAS 锁，避免「先换证、再清标记」之间被重登覆盖）。
 ///
 /// 对齐 Agent2API v3.6.6 `core/credential_maintenance.rs::note_refresh_failure`
 /// （43445c40）：自动维护与手动刷新共用本函数（都经 [`refresh_one`]）；

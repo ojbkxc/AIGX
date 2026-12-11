@@ -26,6 +26,8 @@ export interface SnapshotMember {
   provider?: string;
   included?: boolean;
   accountCount?: number;
+  /** 被全局可见性规则挡下的原因（A2A 3.6.6 blockedReason；模型管理停用/关闭映射） */
+  blockedReason?: string;
 }
 
 /** 扩展后的 route_config（上游 configSnapshot 对齐位；members 后端未落库时缺省） */
@@ -227,6 +229,14 @@ export function RouteReplaySnapshotDialog({
  *  后端未落库时调用方不渲染本组件）。 */
 export function SnapshotMembers({ members }: { members: SnapshotMember[] }): JSX.Element {
   const { t } = useTranslation();
+  // 已知 blockedReason 映射到 i18n（key 与后端原文逐字一致）；未知原因原文兜底，
+  // 后端将来新增原因时不至于显示空白。
+  const knownBlockedReason = (reason: string): string => {
+    if (reason === '模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发') {
+      return t('模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发');
+    }
+    return reason;
+  };
   return (
     <div className="rr-snapshot-members" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
       {members.map((m, i) => (
@@ -234,7 +244,11 @@ export function SnapshotMembers({ members }: { members: SnapshotMember[] }): JSX
           <code className="rr-mono">{m.model}</code>
           <span style={{ color: 'var(--text-muted, #888)' }}>
             {m.provider ? `${m.provider} · ` : ''}
-            {m.included ? t('参与本路由') : t('未参与本路由')}
+            {m.included
+              ? t('参与本路由')
+              : m.blockedReason
+                ? t('未参与本路由：{{reason}}', { reason: knownBlockedReason(m.blockedReason) })
+                : t('未参与本路由')}
             {' · '}
             {t('{{n}} 个账号', { n: m.accountCount ?? 0 })}
           </span>

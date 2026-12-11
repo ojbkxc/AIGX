@@ -484,6 +484,10 @@ pub struct BridgeContext {
     pub request_start_ms: Arc<std::sync::Mutex<Option<u64>>>,
     /// 首字节延迟（TTFB，毫秒）。`traced_response` 收到响应时填入。
     pub first_response_ms: Arc<std::sync::Mutex<Option<u64>>>,
+    /// 上游返回的请求 ID（`x-request-id` / `request-id` / `cf-ray` 等）。
+    /// `traced_response` 每次收到响应时覆盖为**最后一次**尝试的值，
+    /// 请求日志落盘后可与上游对账（D3，A2A v3.6.6 usage.rs 同口径）。
+    pub upstream_request_id: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl BridgeContext {
@@ -498,7 +502,16 @@ impl BridgeContext {
             client_headers: None,
             request_start_ms: Arc::new(std::sync::Mutex::new(Some(now_ms))),
             first_response_ms: Arc::new(std::sync::Mutex::new(None)),
+            upstream_request_id: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// 取最后一次上游响应携带的请求 ID（无则 `None`）。
+    pub fn upstream_request_id(&self) -> Option<String> {
+        self.upstream_request_id
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
@@ -535,6 +548,43 @@ impl BridgeContext {
         self.client_headers = Some(Arc::new(map));
         self
     }
+}
+
+/// 上游请求 ID 头候选（按优先级取第一个非空值）。
+///
+/// 覆盖常见上游：OpenAI 系 `x-request-id`/`x-llm-request-id`、
+/// Anthropic `request-id`、Google `x-goog-request-id`、
+/// AWS `x-amzn-requestid`、Cloudflare `cf-ray`。
+const UPSTREAM_REQUEST_ID_HEADERS: &[&str] = &[
+    "x-request-id",
+    "request-id",
+    "x-llm-request-id",
+    "openai-request-id",
+    "x-goog-request-id",
+    "x-amzn-requestid",
+    "cf-ray",
+];
+
+/// 从上游响应头提取请求 ID（去控制字符、截断 160 字符）。
+pub fn upstream_request_id_from_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    for name in UPSTREAM_REQUEST_ID_HEADERS {
+        let Some(value) = headers.get(*name) else {
+            continue;
+        };
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        let cleaned: String = text
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+    None
 }
 
 /// 上游主体错误信息的结构化视图，参考 aisix UpstreamErrorView 设计

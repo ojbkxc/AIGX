@@ -2033,6 +2033,7 @@ fn record_chat_test_usage(
     let log = crate::log::RequestLog {
         purge_applied: false,
         special_route: None,
+        upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         user_id: Some(user.id.clone()),
         key_id: Some("chat_test".to_string()),
@@ -2097,6 +2098,7 @@ fn record_chat_test_failure(
     let log = crate::log::RequestLog {
         purge_applied: false,
         special_route: None,
+        upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         user_id: Some(user.id.clone()),
         key_id: Some("chat_test".to_string()),

@@ -95,9 +95,18 @@ pub(crate) async fn track_inflight(
     )
 }
 
-/// 数据面路径判据：`/v1/*` 或与路由表一致的无前缀兼容路径。
+/// 数据面路径判据：`/v1/*`、与路由表一致的无前缀兼容路径，以及工具数据面
+/// `/mcp/*`、`/skill/*`（D8：工具端点同样消耗运行容量，不能绕过准入）。
 fn is_data_plane_path(path: &str) -> bool {
     if path.starts_with("/v1/") {
+        return true;
+    }
+    // 工具数据面（tool_runtime 挂在根路径；`/api/mcp` 是管理面，不命中）。
+    if path == "/mcp"
+        || path == "/skill"
+        || path.starts_with("/mcp/")
+        || path.starts_with("/skill/")
+    {
         return true;
     }
     matches!(
@@ -274,6 +283,19 @@ pub(crate) fn compression_layer() -> CompressionLayer<
 mod tests {
     use super::legacy_key_is_sweepable;
     use chrono::Datelike;
+
+    /// D8（A2A v3.6.6 624c6d35 邻域）：工具数据面 `/mcp/*`、`/skill/*` 必须
+    /// 计入运行容量准入；管理面 `/api/mcp`、`/api/purge/skills` 不得误伤。
+    #[test]
+    fn data_plane_path_includes_mcp_and_skill_only() {
+        assert!(super::is_data_plane_path("/v1/chat/completions"));
+        assert!(super::is_data_plane_path("/mcp/web-search"));
+        assert!(super::is_data_plane_path("/mcp/image-generation/files/x"));
+        assert!(super::is_data_plane_path("/skill/web-search/search"));
+        assert!(!super::is_data_plane_path("/api/mcp"));
+        assert!(!super::is_data_plane_path("/api/purge/skills"));
+        assert!(!super::is_data_plane_path("/api/skills"));
+    }
 
     /// P1-1 回归：当天/当月的 token 键必须保留，只清历史与畸形遗留键。
     #[test]

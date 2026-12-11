@@ -165,6 +165,7 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                 chrono::Utc::now().timestamp_millis() as u64,
             ))),
             first_response_ms: Arc::new(std::sync::Mutex::new(None)),
+            upstream_request_id: Arc::new(std::sync::Mutex::new(None)),
         };
 
         let start = std::time::Instant::now();

@@ -190,6 +190,10 @@ pub struct RequestLog {
     /// 请求 ID（关联客户端请求）
     #[serde(default)]
     pub request_id: Option<String>,
+    /// 上游返回的请求 ID（`x-request-id` / `request-id` / `cf-ray` 等）。
+    /// 与上游对账用；无上游响应（缓存命中/早退）时为 None，老日志缺字段零迁移。
+    #[serde(default)]
+    pub upstream_request_id: Option<String>,
     /// 创建时间（unix timestamp）
     pub created_at: i64,
     /// 调度决策回放（P1-7）：候选渠道列表
@@ -911,6 +915,7 @@ impl RequestLog {
             client_name: String::new(),
             client_version: String::new(),
             request_id: None,
+            upstream_request_id: None,
             created_at: chrono::Utc::now().timestamp(),
             candidate_channels: Vec::new(),
             filtered_channels: Vec::new(),

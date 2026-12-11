@@ -3826,6 +3826,8 @@
   "未加载": "Not loaded",
   "未参与": "Not participating",
   "未参与本路由": "Not in this route",
+  "未参与本路由：{{reason}}": "Not in this route: {{reason}}",
+  "模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发": "The model is disabled in model management (enable/mapping switch); the configuration is kept but excluded from routing",
   "未变更": "No change",
   "未变更字段": "Unchanged fields",
   "未同步过": "Not synced yet",

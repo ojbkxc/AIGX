@@ -1202,11 +1202,24 @@ fn validate_headers(value: Option<&Value>) -> Result<Map<String, Value>, String>
         if key.is_empty() || text.is_empty() {
             return Err("headers 的头名与值都必须是非空字符串".to_string());
         }
-        if key.contains(':') || key.chars().any(char::is_whitespace) {
+        if !key.chars().all(is_header_name_char) {
             return Err(format!("headers 的头名「{key}」不是合法的头名"));
         }
         if key.chars().count() > MAX_HEADER_NAME_CHARS {
             return Err(format!("headers 的头名最长 {MAX_HEADER_NAME_CHARS} 个字符"));
+        }
+        if FORBIDDEN_HEADER_NAMES
+            .iter()
+            .any(|forbidden| key.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(format!(
+                "headers 不允许设置由网关管理的受控头「{key}」（host/长度/分块/连接类）"
+            ));
+        }
+        // 头值里的 CR/LF/TAB 等控制字符：reqwest 会拒发，但写侧就该报错
+        // （「保存成功但请求时报错」比 400 难排查）；同时杜绝头注入。
+        if text.chars().any(char::is_control) {
+            return Err("headers 的值不能包含控制字符".to_string());
         }
         if text.chars().count() > MAX_HEADER_VALUE_CHARS {
             return Err(format!("headers 的值最长 {MAX_HEADER_VALUE_CHARS} 个字符"));
@@ -1214,6 +1227,42 @@ fn validate_headers(value: Option<&Value>) -> Result<Map<String, Value>, String>
         out.insert(key.to_string(), Value::String(text.to_string()));
     }
     Ok(out)
+}
+
+/// 由网关/传输层管理的头：静态额外头里出现会与框架冲突（host、分帧、逐跳）。
+const FORBIDDEN_HEADER_NAMES: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+];
+
+/// RFC 7230 token：头名允许的 ASCII 字符集合（reqwest/hyper 会拒非法名）。
+fn is_header_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
 }
 
 fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
@@ -1569,6 +1618,44 @@ mod tests {
             .update(&id, &json!({ "extraBody": { "model": "hijack" } }))
             .is_err());
         assert_eq!(providers.get(&id).unwrap()["extraBody"]["seed"], json!(7));
+    }
+
+    /// P3 残留（A2A v3.6.6 写侧卫生）：头值与头名非法时必须 400，而不是
+    /// 「保存成功、请求时才被 reqwest 拒发」。
+    #[test]
+    fn validate_headers_rejects_control_chars_and_forbidden_names() {
+        assert!(validate_headers(Some(&json!({ "X-Ok": "v" }))).is_ok());
+        assert!(
+            validate_headers(Some(&json!({ "X-Bad": "a\r\nInjected: 1" }))).is_err(),
+            "头值中的 CRLF 会构成头注入，必须拒绝"
+        );
+        assert!(
+            validate_headers(Some(&json!({ "X-Tab": "a\tb" }))).is_err(),
+            "控制字符（含制表符）一律拒绝"
+        );
+        for forbidden in [
+            "Host",
+            "content-length",
+            "Transfer-Encoding",
+            "Connection",
+            "Upgrade",
+            "Expect",
+        ] {
+            let mut object = Map::new();
+            object.insert(forbidden.to_string(), Value::String("v".to_string()));
+            assert!(
+                validate_headers(Some(&Value::Object(object))).is_err(),
+                "受控头 {forbidden} 必须拒绝"
+            );
+        }
+        assert!(
+            validate_headers(Some(&json!({ "Bad Header": "v" }))).is_err(),
+            "含空白的头名不是合法 token"
+        );
+        assert!(
+            validate_headers(Some(&json!({ "X-Name": "ok" }))).is_ok(),
+            "合法自定义头不得误伤"
+        );
     }
 
     /// 记录 → 运行时特判的唯一映射：urlSuffix/headers/extraBody/mode/toolType。

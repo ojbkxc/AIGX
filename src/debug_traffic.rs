@@ -777,6 +777,13 @@ pub fn traced_response(resp: &reqwest::Response, ctx: &BridgeContext) {
             *slot = Some(now.saturating_sub(start));
         }
     }
+    // D3：上游请求 ID 始终捕获（最后一次尝试覆盖），供请求日志对账；
+    // 同样不依赖 debug 开关。
+    if let Some(id) = crate::bridge::upstream_request_id_from_headers(resp.headers()) {
+        if let Ok(mut slot) = ctx.upstream_request_id.lock() {
+            *slot = Some(id);
+        }
+    }
     if !crate::config::debug_traffic_enabled() {
         return;
     }

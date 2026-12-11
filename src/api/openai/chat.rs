@@ -1160,6 +1160,7 @@ pub(crate) async fn handle_chat_completions(
                 log.error_msg = Some(e.to_string());
                 log.ip = client_ip.clone();
                 log.request_id = Some(request_id.clone());
+                log.upstream_request_id = ctx.upstream_request_id();
                 log.candidate_channels = candidate_channel_ids.clone();
                 log.filtered_channels = filtered_channels.clone();
                 log.selected_channel = used_channel_id.clone();
@@ -1515,6 +1516,7 @@ pub(crate) async fn handle_chat_completions(
                 request_start,
                 client_ip: client_ip.clone(),
                 request_id: request_id.clone(),
+                upstream_request_id: ctx.upstream_request_id.clone(),
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()
@@ -1773,6 +1775,7 @@ pub(crate) async fn handle_chat_completions(
             log.status_code = 200;
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
+            log.upstream_request_id = ctx.upstream_request_id();
             log.error_msg = Some("cache_hit".to_string());
             log.cache_hit = true;
             // log_body：缓存命中快照 = 请求体 + 缓存的响应 JSON
@@ -2353,6 +2356,7 @@ pub(crate) async fn handle_chat_completions(
                 log.error_msg = Some(e.to_string());
                 log.ip = client_ip.clone();
                 log.request_id = Some(request_id.clone());
+                log.upstream_request_id = ctx.upstream_request_id();
                 // P1-7：调度决策回放
                 log.candidate_channels = candidate_channel_ids.clone();
                 log.filtered_channels = filtered_channels.clone();
@@ -2540,6 +2544,7 @@ pub(crate) async fn handle_chat_completions(
             log.status_code = 200;
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
+            log.upstream_request_id = ctx.upstream_request_id();
             // P1-7 + Phase1-B 路由回放：候选/过滤/选中/策略快照（此前成功
             // 路径漏记路由字段，一并补齐）。#32：逐次尝试明细同样并入。
             log.candidate_channels = candidate_channel_ids.clone();

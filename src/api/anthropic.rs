@@ -1356,6 +1356,7 @@ pub async fn handle_messages(
                 log.error_msg = Some(e.to_string());
                 log.ip = client_ip.clone();
                 log.request_id = Some(request_id.clone());
+                log.upstream_request_id = ctx.upstream_request_id();
                 // P1-7：调度决策回放字段（与 openai 失败路径对齐）
                 log.candidate_channels = candidate_channel_ids.clone();
                 log.filtered_channels = filtered_channels.clone();
@@ -1798,6 +1799,7 @@ pub async fn handle_messages(
                 client_ip: client_ip.clone(),
                 client: client.clone(),
                 request_id: request_id.clone(),
+                upstream_request_id: ctx.upstream_request_id.clone(),
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()
@@ -2472,6 +2474,7 @@ pub async fn handle_messages(
                 log.error_msg = Some(e.to_string());
                 log.ip = client_ip.clone();
                 log.request_id = Some(request_id.clone());
+                log.upstream_request_id = ctx.upstream_request_id();
                 // P1-7：调度决策回放字段（与 openai 失败路径对齐）
                 log.candidate_channels = candidate_channel_ids.clone();
                 log.filtered_channels = filtered_channels.clone();
@@ -2662,6 +2665,7 @@ pub async fn handle_messages(
             log.status_code = 200;
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
+            log.upstream_request_id = ctx.upstream_request_id();
             // P1-7：调度决策回放字段（与 openai 非流式成功路径对齐）
             // + Phase1-B 路由回放策略快照 / #32 逐次尝试明细
             log.candidate_channels = candidate_channel_ids.clone();

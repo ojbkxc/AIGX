@@ -2096,6 +2096,11 @@ impl AccountSessionStore {
             session.expires_at = next_expires_at;
             session.error_count = 0;
             session.last_error = None;
+            // 换证成功即证明刷新种子可用：清掉「等人工重登」与连续拒绝计数
+            // （A2A v3.6.6 note_refresh_success 同口径）。若不清，巡检会对
+            // 已恢复账号反复试刷、UI 一直挂「需重登」。
+            session.needs_relogin = false;
+            session.consecutive_rejections = 0;
             session.updated_at = chrono::Utc::now().timestamp();
             session.clone()
         };
@@ -3506,6 +3511,53 @@ mod tests {
             assert_eq!(3, pool.get(&account.id).unwrap().consecutive_rejections);
             // 不存在的账号：静默 false，不 panic
             assert!(!pool.record_credential_rejection("nope", "upstream 401"));
+        });
+    }
+
+    /// A1（A2A v3.6.6 43445c40）：刷新换证成功要清「需重登」；CAS 失配不得清。
+    #[test]
+    fn successful_token_refresh_clears_needs_relogin() {
+        with_secret_dir("refresh-clears-relogin", || {
+            let pool = pool();
+            let mut account = session("ch", "acct", 0);
+            account.provider = "codearts".to_string();
+            account.needs_relogin = true;
+            account.consecutive_rejections = 3;
+            account.last_error = Some("refresh token invalid".to_string());
+            let account = pool.upsert(account).unwrap();
+            assert!(account.needs_relogin());
+
+            // CAS 失配：旧凭据已变（用户已重登）→ 本次结论作废，不改任何字段
+            let mut new_cred = account.credential.clone();
+            new_cred.secret = "sk-new".to_string();
+            let stale = pool.update_tokens_cas(
+                &account.id,
+                "sk-someone-else",
+                new_cred,
+                "rt-new",
+                Some(chrono::Utc::now().timestamp() + 3600),
+            );
+            assert_eq!(stale, CasOutcome::Stale);
+            assert!(
+                pool.get(&account.id).unwrap().needs_relogin(),
+                "CAS 失配不得清标记"
+            );
+
+            let expected = account.credential.secret_plain();
+            let mut next = account.credential.clone();
+            next.secret = "sk-new".to_string();
+            let outcome = pool.update_tokens_cas(
+                &account.id,
+                &expected,
+                next,
+                "rt-new",
+                Some(chrono::Utc::now().timestamp() + 3600),
+            );
+            assert_eq!(outcome, CasOutcome::Updated);
+            let after = pool.get(&account.id).unwrap();
+            assert!(!after.needs_relogin(), "换证成功应清需重登");
+            assert_eq!(after.consecutive_rejections, 0);
+            assert!(after.last_error.is_none());
         });
     }
 

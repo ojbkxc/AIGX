@@ -1008,6 +1008,8 @@ pub(crate) struct StreamBillingState {
     pub(crate) request_start: std::time::Instant,
     pub(crate) client_ip: Option<String>,
     pub(crate) request_id: String,
+    /// 上游请求 ID 的共享槽（与 BridgeContext 同一份；流式成功日志 D3 对账用）。
+    pub(crate) upstream_request_id: Arc<std::sync::Mutex<Option<String>>>,
     pub(crate) channel_id: Option<String>,
     /// 渠道名（admin 排查用）
     pub(crate) channel_name: Option<String>,
@@ -1175,6 +1177,11 @@ impl StreamBillingState {
         }
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
+        log.upstream_request_id = self
+            .upstream_request_id
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
         crate::api::client_id::attach(&mut log, &self.client);
         log.candidate_channels = self.candidate_channels.clone();
         log.filtered_channels = self.filtered_channels.clone();
@@ -1299,6 +1306,8 @@ pub(crate) struct ResponsesBillingState {
     pub(crate) request_start: std::time::Instant,
     pub(crate) client_ip: Option<String>,
     pub(crate) request_id: String,
+    /// 上游请求 ID 的共享槽（与 BridgeContext 同一份；流式成功日志 D3 对账用）。
+    pub(crate) upstream_request_id: Arc<std::sync::Mutex<Option<String>>>,
     pub(crate) channel_id: Option<String>,
     /// 渠道名（admin 排查用）
     pub(crate) channel_name: Option<String>,
@@ -1399,6 +1408,11 @@ impl ResponsesBillingState {
         log.status_code = if errored { 500 } else { 200 };
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
+        log.upstream_request_id = self
+            .upstream_request_id
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
         crate::api::client_id::attach(&mut log, &self.client);
         // log_body：快照 = 请求体 + 流式拼接文本（关闭时 None 零开销）
         if self.debug_request_body.is_some() {

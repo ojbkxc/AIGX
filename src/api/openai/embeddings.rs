@@ -275,6 +275,7 @@ pub(crate) async fn handle_embeddings(
             );
             log.ip = client_ip.clone();
             log.request_id = Some(request_id);
+            log.upstream_request_id = ctx.upstream_request_id();
             crate::api::client_id::attach(&mut log, &client);
             // log_body：失败路径快照——上游原始错误信息进 response_body
             if debug_request_body.is_some() {
@@ -382,6 +383,7 @@ pub(crate) async fn handle_embeddings(
         log.status_code = 200;
         log.ip = client_ip.clone();
         log.request_id = Some(request_id);
+        log.upstream_request_id = ctx.upstream_request_id();
         crate::api::client_id::attach(&mut log, &client);
         // log_body：快照 = 请求体 + 响应 JSON
         if let Some(rb) = debug_request_body.as_deref() {
