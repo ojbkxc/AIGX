@@ -128,6 +128,15 @@
   color: var(--text-muted);
 }
 
+/* 行内操作按钮组（补单 / 删除 / 取消订阅） */
+.ord-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 .ord-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;

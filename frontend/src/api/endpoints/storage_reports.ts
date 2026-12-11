@@ -144,6 +144,9 @@ export const endpoints = {
   /** 管理端充值订单详情（GET /api/orders/:trade_no，verify_admin） */
   getOrderDetail: (tradeNo: string): Promise<ApiResponse<OrderItem>> =>
     request<ApiResponse<OrderItem>>('GET', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}`),
+  /** 管理端删除充值订单（DELETE /api/orders/:trade_no，verify_admin；不存在时 404） */
+  deleteOrder: (tradeNo: string): Promise<ApiResponse<null>> =>
+    request<ApiResponse<null>>('DELETE', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}`),
   chatCompletions: (payload: Record<string, unknown>): Promise<ApiResponse<DashboardItem>> =>
     request<ApiResponse<DashboardItem>>('POST', '/v1/chat/completions', payload),
   listPrices: (): Promise<ApiList<PriceEntry>> =>

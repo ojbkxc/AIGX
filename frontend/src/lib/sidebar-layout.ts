@@ -41,6 +41,12 @@ export interface SidebarMenu {
   end?: boolean;
   /** 仅管理员可见（展示层过滤，权限由后端强制） */
   adminOnly?: boolean;
+  /**
+   * 仅非管理员可见（管理员平时看「订单管理」全量订单，
+   * 「我的订单」对他是重复入口，直接隐藏；普通用户不受影响）。
+   * 与 adminOnly 互斥，同一菜单不要同时标两个。
+   */
+  hideForAdmin?: boolean;
   /** 固定项：不可隐藏 */
   fixed?: boolean;
 }
@@ -90,7 +96,9 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
   // 个人
   { key: '/wallet', labelKey: '钱包', icon: Wallet },
-  { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList },
+  // 管理员隐藏：管理员的订单统一去 /orders-admin「订单管理」（全量）看，
+  // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
+  { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true },
   { key: '/tickets', labelKey: '工单', icon: Headphones },
   { key: '/profile', labelKey: '个人中心', icon: UserRound },
 ];
@@ -111,6 +119,18 @@ export function isMenuKey(key: unknown): key is string {
 /** 是不是固定项。 */
 export function isFixedMenu(key: string): boolean {
   return MENU_BY_KEY.get(key)?.fixed === true;
+}
+
+/**
+ * 角色过滤（侧栏 / Ctrl+K 共用的唯一口径，导出以便单测）：
+ *   · 管理员：隐藏 hideForAdmin 项（如「我的订单」），其它全见；
+ *   · 普通用户：隐藏 adminOnly 项。
+ * 只是展示层过滤，权限始终由后端强制。
+ */
+export function roleFilter(menus: SidebarMenu[], admin: boolean): SidebarMenu[] {
+  return admin
+    ? menus.filter((m) => !m.hideForAdmin)
+    : menus.filter((m) => !m.adminOnly);
 }
 
 /* ─── 默认布局 ──────────────────────────────────────────── */

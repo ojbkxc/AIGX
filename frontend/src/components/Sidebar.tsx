@@ -18,15 +18,11 @@ import {
   SIDEBAR_MENUS,
   cloneLayout,
   menuOf,
+  roleFilter,
   type SidebarLayout,
   type SidebarMenu,
 } from '../lib/sidebar-layout';
 import './Sidebar.css';
-
-// 角色过滤：普通用户仅见无 adminOnly 标记的菜单（展示层过滤，权限由后端强制）。
-function roleFilter(menus: SidebarMenu[]): SidebarMenu[] {
-  return isAdmin() ? menus : menus.filter((m) => !m.adminOnly);
-}
 
 /** 恢复所有隐藏：清空逐项隐藏列表。 */
 function restoreHidden(layout: SidebarLayout): SidebarLayout {
@@ -90,15 +86,19 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
   const email = localStorage.getItem('email') || 'Admin';
   const username = localStorage.getItem('username') || '';
 
+  // 角色过滤（唯一口径在 lib/sidebar-layout.roleFilter）：
+  // 管理员不见 hideForAdmin（如「我的订单」），普通用户不见 adminOnly。
+  const adminUser = isAdmin();
+
   // 「已隐藏 N 项」只数当前角色真能看见的项：管理员隐藏了「管理」组里的项后
   // 切到普通账号，提示条不该冒出个点不动的计数。
   const hiddenCount = layout.hidden.filter((key) => {
     const menu = menuOf(key);
-    return Boolean(menu) && roleFilter([menu as SidebarMenu]).length > 0;
+    return Boolean(menu) && roleFilter([menu as SidebarMenu], adminUser).length > 0;
   }).length;
 
   // 平铺渲染：顺序按 SIDEBAR_MENUS，跳过 hidden 与角色不可见项
-  const visible = roleFilter(SIDEBAR_MENUS).filter((m) => !layout.hidden.includes(m.key));
+  const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
 
   return (
     <aside
@@ -303,7 +303,7 @@ export default function Sidebar(): JSX.Element {
       <GlobalSearch
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        navItems={SIDEBAR_MENUS.map(({ key, labelKey, adminOnly }) => ({ path: key, labelKey, adminOnly }))}
+        navItems={SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({ path: key, labelKey, adminOnly, hideForAdmin }))}
       />
     </>
   );

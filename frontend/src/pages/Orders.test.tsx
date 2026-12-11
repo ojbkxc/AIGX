@@ -1,0 +1,209 @@
+/**
+ * 订单管理（管理员）操作回归：补单 / 删除 / 取消订阅。
+ *
+ * 钉住四件事（每条都有正控）：
+ *   ① 补单：点击行内「补单」→ 二次确认弹窗 → 确认后才调 POST complete，
+ *      成功后刷新列表 + success toast；
+ *   ② 删除：同样先确认（danger），确认后调 DELETE，成功刷新；
+ *   ③ 失败可见：后端报错（如「非 pending 不能补单」）留在弹窗内显示，
+ *      弹窗不关闭、不弹 success toast、不刷新；
+ *   ④ 取消订阅：订阅订单（paid）先按 user_id 查订阅、取同套餐 active 的
+ *      订阅读 id，再调 cancel；查不到生效订阅时在弹窗内报错、不调 cancel。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import i18n from 'i18next';
+import { i18nReady } from '../i18n';
+import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
+
+const apiMock = vi.hoisted(() => ({
+  listOrders: vi.fn(),
+  getOrderDetail: vi.fn(),
+  completeOrder: vi.fn(),
+  deleteOrder: vi.fn(),
+  adminListSubscriptionOrders: vi.fn(),
+  adminGetSubscriptionOrder: vi.fn(),
+  adminListUserSubscriptions: vi.fn(),
+  adminCancelSubscription: vi.fn(),
+}));
+
+vi.mock('../api', () => ({ api: apiMock }));
+
+const toastAdd = vi.fn();
+vi.mock('../components/Toast', () => ({
+  useToast: () => toastAdd,
+}));
+
+import Orders from './Orders';
+
+const ok = <T,>(data: T): Promise<{ success: boolean; data: T }> =>
+  Promise.resolve({ success: true, data });
+const okList = <T,>(items: T[]): Promise<{ success: boolean; data: T[]; items: T[]; total: number }> =>
+  Promise.resolve({ success: true, data: items, items, total: items.length });
+
+const pendingOrder: OrderItem = {
+  trade_no: 'TOPUP-PENDING-1',
+  user_id: 'u-1',
+  amount: 10,
+  money: 10,
+  quota: 2000,
+  payment_method: 'alipay',
+  status: 'pending',
+  create_time: 1730000000,
+};
+
+const paidSubOrder: SubscriptionOrderItem = {
+  order_no: 'SUB-1',
+  user_id: 'u-2',
+  order_type: 'new',
+  plan_id: 'plan-1',
+  plan_name: '专业版',
+  period: '月',
+  amount: 30,
+  status: 'paid',
+  create_time: 1730000200,
+};
+
+const activeSub: UserSubscriptionItem = {
+  id: 'sub-1',
+  user_id: 'u-2',
+  plan_id: 'plan-1',
+  amount_total: 0,
+  amount_used: 0,
+  start_time: 1730000205,
+  end_time: 1732600000,
+  status: 'active',
+  source: 'balance',
+  last_reset_time: 0,
+  next_reset_time: 0,
+  upgrade_group: '',
+  prev_user_group: '',
+  downgrade_group: '',
+  allow_wallet_overflow: false,
+  created_at: 1730000205,
+  updated_at: 1730000205,
+};
+
+function renderOrders(): ReturnType<typeof render> {
+  return render(
+    <MemoryRouter>
+      <Orders />
+    </MemoryRouter>,
+  );
+}
+
+/** 当前打开的确认弹窗（ConfirmDialog 的 role=dialog） */
+async function findConfirmDialog(): Promise<HTMLElement> {
+  return screen.findByRole('dialog');
+}
+
+beforeEach(async () => {
+  await i18nReady;
+  localStorage.setItem('i18n_lang', 'zh');
+  await i18n.changeLanguage('zh');
+  toastAdd.mockReset();
+  Object.values(apiMock).forEach((fn) => fn.mockReset());
+
+  apiMock.listOrders.mockImplementation(() => okList([pendingOrder]));
+  apiMock.adminListSubscriptionOrders.mockImplementation(() => okList([paidSubOrder]));
+  apiMock.getOrderDetail.mockImplementation(() => ok(pendingOrder));
+  apiMock.adminGetSubscriptionOrder.mockImplementation(() => ok(paidSubOrder));
+  apiMock.completeOrder.mockImplementation(() => ok(pendingOrder));
+  apiMock.deleteOrder.mockImplementation(() => ok(null));
+  apiMock.adminListUserSubscriptions.mockImplementation(() => ok([activeSub]));
+  apiMock.adminCancelSubscription.mockImplementation(() => ok(activeSub));
+});
+
+afterEach(() => cleanup());
+
+describe('订单管理：充值单操作', () => {
+  it('补单：先二次确认，确认后调接口、刷新列表并提示成功', async () => {
+    renderOrders();
+    await screen.findByText('TOPUP-PENDING-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '补单' }));
+    const dialog = await findConfirmDialog();
+    expect(within(dialog).getByText(/确认将订单 TOPUP-PENDING-1/)).toBeTruthy();
+    // 二次确认前绝不发请求
+    expect(apiMock.completeOrder).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '补单' }));
+    await waitFor(() => expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1'));
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
+    expect(toastAdd).toHaveBeenCalledWith('补单成功', 'success');
+  });
+
+  it('删除：二次确认后调 DELETE 并刷新列表', async () => {
+    renderOrders();
+    await screen.findByText('TOPUP-PENDING-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const dialog = await findConfirmDialog();
+    expect(within(dialog).getByText(/确定删除订单 TOPUP-PENDING-1/)).toBeTruthy();
+    expect(apiMock.deleteOrder).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
+    await waitFor(() => expect(apiMock.deleteOrder).toHaveBeenCalledWith('TOPUP-PENDING-1'));
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
+    expect(toastAdd).toHaveBeenCalledWith('删除成功', 'success');
+  });
+
+  it('补单失败：后端错误留在弹窗内，不提示成功、不刷新（反控）', async () => {
+    apiMock.completeOrder.mockImplementation(() =>
+      Promise.reject(new Error('Order not found or not pending')),
+    );
+    renderOrders();
+    await screen.findByText('TOPUP-PENDING-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '补单' }));
+    const dialog = await findConfirmDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: '补单' }));
+
+    await waitFor(() => expect(screen.getByText('Order not found or not pending')).toBeTruthy());
+    // 弹窗没有关闭，用户能看到原因并重试
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(toastAdd).not.toHaveBeenCalled();
+    expect(apiMock.listOrders).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('订单管理：订阅单操作', () => {
+  it('取消订阅：按用户查订阅 → 调 cancel → 刷新并提示', async () => {
+    renderOrders();
+    await screen.findByText('TOPUP-PENDING-1'); // 充值 Tab 先就绪（正控：页面已挂载）
+
+    fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
+    await screen.findByText('SUB-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '取消订阅' }));
+    const dialog = await findConfirmDialog();
+    expect(within(dialog).getByText(/确认取消用户 u-2 的「专业版」订阅/)).toBeTruthy();
+    expect(apiMock.adminListUserSubscriptions).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消订阅' }));
+    await waitFor(() => expect(apiMock.adminListUserSubscriptions).toHaveBeenCalledWith('u-2'));
+    await waitFor(() => expect(apiMock.adminCancelSubscription).toHaveBeenCalledWith('sub-1'));
+    await waitFor(() => expect(apiMock.adminListSubscriptionOrders).toHaveBeenCalledTimes(2));
+    expect(toastAdd).toHaveBeenCalledWith('已取消订阅', 'success');
+  });
+
+  it('没有生效订阅：弹窗内报错，不调 cancel（反控）', async () => {
+    apiMock.adminListUserSubscriptions.mockImplementation(() => ok([]));
+    renderOrders();
+    await screen.findByText('TOPUP-PENDING-1');
+
+    fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
+    await screen.findByText('SUB-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '取消订阅' }));
+    const dialog = await findConfirmDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消订阅' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('未找到该用户在该套餐上的生效订阅')).toBeTruthy(),
+    );
+    expect(apiMock.adminCancelSubscription).not.toHaveBeenCalled();
+    expect(toastAdd).not.toHaveBeenCalled();
+  });
+});

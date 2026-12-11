@@ -10,6 +10,8 @@ export interface SearchNavItem {
   path: string;
   labelKey: string;
   adminOnly?: boolean;
+  /** 仅非管理员可见（与侧栏 hideForAdmin 同口径；如「我的订单」） */
+  hideForAdmin?: boolean;
 }
 
 interface GlobalSearchProps {
@@ -95,9 +97,12 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
 
   const q = query.trim().toLowerCase();
 
-  // 页面导航命中（本地，任何角色）
+  // 页面导航命中（本地，任何角色）；角色过滤与侧栏同口径：
+  // 管理员不见 hideForAdmin（「我的订单」→ 走「订单管理」），普通用户不见 adminOnly。
   const pageHits = useMemo(() => {
-    const items = isAdmin() ? navItems : navItems.filter((n) => !n.adminOnly);
+    const items = isAdmin()
+      ? navItems.filter((n) => !n.hideForAdmin)
+      : navItems.filter((n) => !n.adminOnly);
     return q ? items.filter((n) => t(n.labelKey).toLowerCase().includes(q)) : items;
   }, [q, navItems, t]);
 

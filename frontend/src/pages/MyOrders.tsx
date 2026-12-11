@@ -11,11 +11,12 @@
  */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Navigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
 import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
 import { api } from '../api';
-import { asArray } from '../lib/utils';
+import { asArray, isAdmin } from '../lib/utils';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import { tablePageSizeKey } from '../lib/storage-keys';
 import './Orders.css';
@@ -429,6 +430,11 @@ function MySubscriptionPanel(): JSX.Element {
 
 export default function MyOrders(): JSX.Element {
   const { t } = useTranslation();
+
+  // 管理员不在「我的订单」看订单：他的订单统一去「订单管理」（全量视图）看。
+  // 侧栏与 Ctrl+K 已隐藏本入口；这里兜住直接输 URL / 旧书签 / `/orders`
+  // 旧路由的访问，落到 /orders-admin。普通用户行为完全不变。
+  if (isAdmin()) return <Navigate to="/orders-admin" replace />;
 
   return (
     <div>

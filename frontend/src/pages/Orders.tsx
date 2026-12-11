@@ -16,12 +16,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
 import { TablePaginationFooter, useServerPaging } from '../components/ui/TableShell';
 import { tablePageSizeKey } from '../lib/storage-keys';
 import { api } from '../api';
+import { asArray } from '../lib/utils';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
-import type { OrderItem, SubscriptionOrderItem } from '../types';
+import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import './Orders.css';
 
 type OrderTab = 'topup' | 'subscription';
@@ -85,6 +88,7 @@ function payMethodLabel(method?: string): string {
 function TopUpOrdersPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
+  const addToast = useToast();
   const [rows, setRows] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -94,6 +98,8 @@ function TopUpOrdersPanel(): JSX.Element {
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<OrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  /** 危险操作二次确认（补单 / 删除），成功后关闭并刷新列表 */
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const detailReqRef = useRef('');
 
   // 服务端分页：keyword / 状态变化自动回第 1 页（后端按过滤后集合计算 total）
@@ -155,6 +161,22 @@ function TopUpOrdersPanel(): JSX.Element {
     }
   }, []);
 
+  /** 手动补单：pending → paid 并立即入账（后端非 pending 会报错，错误文案由确认框展示）。 */
+  const completeRow = async (row: OrderItem): Promise<void> => {
+    if (!row.trade_no) return;
+    await api.completeOrder(row.trade_no);
+    addToast(t('补单成功'), 'success');
+    await load();
+  };
+
+  /** 删除充值订单（不可恢复；不存在时后端 404，错误文案由确认框展示）。 */
+  const deleteRow = async (row: OrderItem): Promise<void> => {
+    if (!row.trade_no) return;
+    await api.deleteOrder(row.trade_no);
+    addToast(t('删除成功'), 'success');
+    await load();
+  };
+
   return (
     <>
       <Card
@@ -192,7 +214,7 @@ function TopUpOrdersPanel(): JSX.Element {
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
-            <SkeletonTable columns={7} rows={6} />
+            <SkeletonTable columns={8} rows={6} />
           </div>
         ) : error && rows.length === 0 ? (
           /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
@@ -216,6 +238,7 @@ function TopUpOrdersPanel(): JSX.Element {
                   <th>{t('支付方式')}</th>
                   <th className="ta-center">{t('状态')}</th>
                   <th>{t('创建时间')}</th>
+                  <th className="ta-center">{t('操作')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -239,6 +262,45 @@ function TopUpOrdersPanel(): JSX.Element {
                       <StatusBadge status={o.status} />
                     </td>
                     <td>{fmtTime(o.create_time, lang)}</td>
+                    <td className="ta-center">
+                      <div className="ord-actions">
+                        {/* 手动补单：仅 pending 单可补（后端同样以 pending 为前置，非 pending 报错） */}
+                        {o.status === 'pending' && o.trade_no && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            title={t('手动补单')}
+                            onClick={() =>
+                              setConfirm({
+                                title: t('手动补单'),
+                                message: t('确认将订单 {{no}} 标记为已支付，并把额度入账到用户吗？', { no: o.trade_no }),
+                                confirmText: t('补单'),
+                                onConfirm: () => completeRow(o),
+                              })
+                            }
+                          >
+                            {t('补单')}
+                          </button>
+                        )}
+                        {o.trade_no && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() =>
+                              setConfirm({
+                                title: t('删除订单'),
+                                message: t('确定删除订单 {{no}} 吗？删除后不可恢复。', { no: o.trade_no }),
+                                confirmText: t('删除'),
+                                danger: true,
+                                onConfirm: () => deleteRow(o),
+                              })
+                            }
+                          >
+                            {t('删除')}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -289,6 +351,9 @@ function TopUpOrdersPanel(): JSX.Element {
           </dl>
         )}
       </Modal>
+
+      {/* 补单 / 删除二次确认：失败时 ConfirmDialog 保持打开并显示后端错误文本 */}
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </>
   );
 }
@@ -313,6 +378,7 @@ const STATUS_FILTERS: Array<[string, string]> = [
 function SubscriptionOrdersPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
+  const addToast = useToast();
   const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -322,6 +388,8 @@ function SubscriptionOrdersPanel(): JSX.Element {
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  /** 取消订阅二次确认 */
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const detailReqRef = useRef('');
   /** FE-11：订阅订单列表请求代次 */
   const loadSeqRef = useRef(0);
@@ -380,6 +448,30 @@ function SubscriptionOrdersPanel(): JSX.Element {
     }
   }, []);
 
+  /**
+   * 取消该订单对应的用户订阅。
+   *
+   * 订阅订单账本只存 user_id / plan_id，而取消接口要的是**订阅 id**：
+   * 先查该用户的订阅，取「同套餐且 active、创建时间最接近本订单」的一条
+   * （续订会新建订阅，同套餐可能不止一条），再调取消接口（后端回退分组）。
+   * 找不到可取消的订阅时抛错，由确认框显示后端/本地错误文本。
+   */
+  const cancelRow = async (row: SubscriptionOrderItem): Promise<void> => {
+    const res = await api.adminListUserSubscriptions(row.user_id);
+    const subs = asArray<UserSubscriptionItem>(res.data, '用户订阅');
+    const target = subs
+      .filter((s) => s.status === 'active' && s.plan_id === row.plan_id)
+      .sort(
+        (a, b) =>
+          Math.abs(Number(a.created_at ?? 0) - row.create_time) -
+          Math.abs(Number(b.created_at ?? 0) - row.create_time),
+      )[0];
+    if (!target) throw new Error(t('未找到该用户在该套餐上的生效订阅'));
+    await api.adminCancelSubscription(target.id);
+    addToast(t('已取消订阅'), 'success');
+    await load();
+  };
+
   return (
     <>
       <Card
@@ -430,7 +522,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
-            <SkeletonTable columns={7} rows={6} />
+            <SkeletonTable columns={8} rows={6} />
           </div>
         ) : error && rows.length === 0 ? (
           /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
@@ -454,6 +546,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
                   <th className="ta-right">{t('支付金额')}</th>
                   <th className="ta-center">{t('状态')}</th>
                   <th>{t('创建时间')}</th>
+                  <th className="ta-center">{t('操作')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -479,6 +572,31 @@ function SubscriptionOrdersPanel(): JSX.Element {
                       <StatusBadge status={o.status} />
                     </td>
                     <td>{fmtTime(o.create_time, lang)}</td>
+                    <td className="ta-center">
+                      {/* 已支付订单才对应生效订阅；取消会立即失效并回退用户分组 */}
+                      {o.status === 'paid' && o.user_id ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() =>
+                            setConfirm({
+                              title: t('取消订阅'),
+                              message: t('确认取消用户 {{user}} 的「{{plan}}」订阅吗？取消后立即失效并回退用户分组。', {
+                                user: o.user_id,
+                                plan: o.plan_name || o.plan_id,
+                              }),
+                              confirmText: t('取消订阅'),
+                              danger: true,
+                              onConfirm: () => cancelRow(o),
+                            })
+                          }
+                        >
+                          {t('取消订阅')}
+                        </button>
+                      ) : (
+                        <span className="ord-muted">—</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -531,6 +649,9 @@ function SubscriptionOrdersPanel(): JSX.Element {
           </dl>
         )}
       </Modal>
+
+      {/* 取消订阅二次确认：失败时 ConfirmDialog 保持打开并显示错误文本 */}
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </>
   );
 }
