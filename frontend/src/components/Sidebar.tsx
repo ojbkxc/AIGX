@@ -2,12 +2,14 @@ import React from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
-import { cycleTheme } from '../lib/theme';
+import { cycleTheme, useThemeMode } from '../lib/theme';
+import { useBranding } from '../hooks/useBranding';
+import type { BrandingData } from '../types';
 import { api } from '../api';
 import { isAdmin } from '../lib/utils';
 import {
   ChevronDown, Menu,
-  PanelLeftClose, PanelLeftOpen, Sun, Languages, LogOut,
+  PanelLeftClose, PanelLeftOpen, Sun, Moon, Monitor, Languages, LogOut,
   RotateCcw, Search,
 } from 'lucide-react';
 import MobileDrawer from './ui/MobileDrawer';
@@ -33,6 +35,7 @@ function restoreHidden(layout: SidebarLayout): SidebarLayout {
 }
 
 interface SidebarContentProps {
+  brand: BrandingData;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   /** 移动端抽屉形态：隐藏收缩按钮（抽屉本身即开合） */
@@ -44,17 +47,38 @@ interface SidebarContentProps {
 }
 
 /** 侧栏内容（桌面常驻 / 移动抽屉共用） */
-function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onApply, onOpenSearch }: SidebarContentProps): JSX.Element {
+function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout, onApply, onOpenSearch }: SidebarContentProps): JSX.Element {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const [userMenuOpen, setUserMenuOpen] = React.useState<boolean>(false);
+
+  const accountRef = React.useRef<HTMLButtonElement>(null);
+  const navRef = React.useRef<HTMLElement>(null);
+  const location = useLocation();
+  const mode = useThemeMode();
+  const ThemeIcon = { light: Sun, dark: Moon, system: Monitor }[mode];
+
+  React.useEffect(() => {
+    navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [location.pathname, collapsed, layout]);
 
   // 点击外部关闭用户菜单
   React.useEffect(() => {
     if (!userMenuOpen) return;
     const onDoc = (): void => setUserMenuOpen(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setUserMenuOpen(false);
+        accountRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
     document.addEventListener('click', onDoc);
-    return () => document.removeEventListener('click', onDoc);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('click', onDoc);
+    };
   }, [userMenuOpen]);
 
   const handleLogout = async (): Promise<void> => {
@@ -109,19 +133,32 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
     <aside
       className={`sidebar-aside ${collapsed ? 'sidebar-aside-collapsed' : ''} ${isDrawer ? 'sidebar-aside-drawer' : ''}`}
     >
-      {/* Logo（收缩态仅剩居中 logo；容器透明保留 PNG 半透明） */}
       <div className="sidebar-head">
-        <div className="sidebar-logo sidebar-logo-img">
-          <img src="/logo.png" alt="AIGX" width={22} height={22} style={{ borderRadius: 4 }} />
-        </div>
-        <div className="sidebar-head-text">
-          <div className="sidebar-title">AIGX</div>
-          <div className="sidebar-subtitle">{t('AI 中转网关')}</div>
-        </div>
+        {!collapsed && (
+          <>
+            <img src={brand.logo_url} alt="" width={32} height={32} />
+            <div className="sidebar-head-text">
+              <div className="sidebar-title" title={brand.panel_name}>{brand.panel_name}</div>
+              <div className="sidebar-subtitle">{t('AI 中转网关')}</div>
+            </div>
+          </>
+        )}
+        {!isDrawer && (
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={onToggleCollapsed}
+            title={collapsed ? t('展开侧边栏') : t('收起侧边栏')}
+            aria-label={collapsed ? t('展开侧边栏') : t('收起侧边栏')}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </button>
+        )}
       </div>
 
       {/* Nav：四大分组菜单（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统） */}
-      <nav className="sidebar-nav">
+      <nav className="sidebar-nav" ref={navRef} aria-label={t('导航菜单')}>
         {/* 全局搜索常驻入口：Ctrl/⌘+K 此前只有快捷键、无界面入口，可发现性差 */}
         <button
           type="button"
@@ -139,7 +176,7 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
           )}
         </button>
         {groups.map((group) => (
-          <div key={group.id} className="sidebar-group">
+          <React.Fragment key={group.id}>
             <div className="sidebar-group-title">{t(group.labelKey)}</div>
             {group.items.map((item) => (
               <NavLink
@@ -149,11 +186,11 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
                 className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
                 title={t(item.labelKey)}
               >
-                <item.icon size={15} strokeWidth={1.8} />
+                <item.icon size={17} strokeWidth={1.8} />
                 <span>{t(item.labelKey)}</span>
               </NavLink>
             ))}
-          </div>
+          </React.Fragment>
         ))}
         {/* 恢复入口：隐藏单项后必须给一条回来的路 */}
         {hiddenCount > 0 && (
@@ -164,27 +201,14 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
         )}
       </nav>
 
-      {/* 唯一收缩开关：nav 与 footer 之间的固定行，整行（含提示文字）可点击 */}
-      {!isDrawer && (
-        <button
-          type="button"
-          className="sidebar-collapse-row"
-          onClick={onToggleCollapsed}
-          title={collapsed ? t('展开侧边栏') : t('收起侧边栏')}
-          aria-label={collapsed ? t('展开侧边栏') : t('收起侧边栏')}
-        >
-          <span className="sidebar-collapse-btn">
-            {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </span>
-          {!collapsed && <span className="sidebar-collapse-hint">{t('收起侧边栏')}</span>}
-        </button>
-      )}
-
       {/* Footer：用户区（收缩态仅头像）+ 收进菜单的主题/语言/退出 */}
       <div className="sidebar-footer">
         <div className="sidebar-user">
           <button
             type="button"
+            ref={accountRef}
+            aria-expanded={userMenuOpen}
+            aria-label={t('账户菜单')}
             className="sidebar-user-btn"
             title={t('账户菜单')}
             onClick={(e) => { e.stopPropagation(); setUserMenuOpen((v) => !v); }}
@@ -203,8 +227,9 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
           {userMenuOpen && (
             <div className="sidebar-user-menu" onClick={(e) => e.stopPropagation()}>
               <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
-                <Sun size={13} />
+                <ThemeIcon size={15} />
                 <span>{t('切换主题')}</span>
+                <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
               </button>
               <button type="button" onClick={() => { setUserMenuOpen(false); toggleLanguage(); }}>
                 <Languages size={13} />
@@ -241,7 +266,8 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
 export default function Sidebar(): JSX.Element {
   const location = useLocation();
   const { t } = useTranslation();
-  // 移动端抽屉开关：仅 ≤768px 由汉堡按钮触发
+  const brand = useBranding();
+  // 移动端抽屉开关：仅 ≤767px 由汉堡按钮触发
   const [mobileOpen, setMobileOpen] = React.useState<boolean>(false);
   // Ctrl/Cmd+K 全局搜索面板
   const [searchOpen, setSearchOpen] = React.useState<boolean>(false);
@@ -282,6 +308,7 @@ export default function Sidebar(): JSX.Element {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setMobileOpen(false);
         setSearchOpen((v) => !v);
       }
     };
@@ -291,24 +318,28 @@ export default function Sidebar(): JSX.Element {
 
   return (
     <>
-      {/* 移动端汉堡按钮 */}
-      <button
-        type="button"
-        className="mobile-menu-btn"
-        onClick={() => setMobileOpen(true)}
-        aria-label={t('打开菜单')}
-      >
-        <Menu size={18} strokeWidth={2} />
-      </button>
-      {/* 桌面端常驻侧栏（≤768px 由 CSS 隐藏） */}
+      <header className="mobile-topbar">
+        <button type="button" className="mobile-menu-btn" onClick={() => setMobileOpen(true)}
+          aria-expanded={mobileOpen} aria-label={t('打开菜单')}>
+          <Menu size={20} />
+        </button>
+        <div className="mobile-brand">
+          <img src={brand.logo_url} alt="" width={26} height={26} />
+          <span>{brand.panel_name}</span>
+        </div>
+        <button type="button" onClick={() => setSearchOpen(true)} aria-label={t('搜索页面与配置项')}>
+          <Search size={19} />
+        </button>
+      </header>
+      {/* 桌面端常驻侧栏（≤767px 由 CSS 隐藏） */}
       <div className="sidebar-desktop">
-        <SidebarContent collapsed={collapsed} onToggleCollapsed={toggleCollapsed} isDrawer={false}
+        <SidebarContent brand={brand} collapsed={collapsed} onToggleCollapsed={toggleCollapsed} isDrawer={false}
           layout={layout} onApply={apply} onOpenSearch={() => setSearchOpen(true)} />
       </div>
       {/* 移动端抽屉（恒为展开形态） */}
       <MobileDrawer open={mobileOpen} onClose={() => setMobileOpen(false)} ariaLabel={t('导航菜单')}>
-        <SidebarContent collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
-          layout={layout} onApply={apply} onOpenSearch={() => setSearchOpen(true)} />
+        <SidebarContent brand={brand} collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
+          layout={layout} onApply={apply} onOpenSearch={() => { setMobileOpen(false); setSearchOpen(true); }} />
       </MobileDrawer>
       <GlobalSearch
         open={searchOpen}

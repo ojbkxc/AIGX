@@ -10,11 +10,14 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { BrandingData } from '../types';
 
+const DEFAULT_MARK = '/gateway-mark.svg';
+const brandImage = (url?: string): string => !url || url === '/logo.png' ? DEFAULT_MARK : url;
+
 /** 默认品牌（后端未响应/失败时回退，与后端默认值一致） */
 const DEFAULT_BRANDING: BrandingData = {
   panel_name: 'AIGX',
-  logo_url: '/logo.png',
-  favicon_url: '/logo.png',
+  logo_url: DEFAULT_MARK,
+  favicon_url: DEFAULT_MARK,
   title: 'AIGX — AI 中转网关',
 };
 
@@ -24,11 +27,11 @@ function applyBrandingToDocument(b: BrandingData): void {
     document.title = b.title || `${b.panel_name} — AI 中转网关`;
     const faviconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (faviconLink) {
-      faviconLink.href = b.favicon_url || b.logo_url || '/logo.png';
-    } else if (typeof document !== 'undefined') {
+      faviconLink.href = b.favicon_url || b.logo_url || DEFAULT_MARK;
+    } else {
       const link = document.createElement('link');
       link.rel = 'icon';
-      link.href = b.favicon_url || b.logo_url || '/logo.png';
+      link.href = b.favicon_url || b.logo_url || DEFAULT_MARK;
       document.head.appendChild(link);
     }
   }
@@ -51,7 +54,13 @@ export function useBranding(enabled = true): BrandingData {
       .getPublicBranding()
       .then((res) => {
         if (cancelled || !res.success || !res.data) return;
-        const data = res.data;
+        const b = res.data;
+        if (typeof b.panel_name !== 'string' || !b.panel_name.trim()) return;
+        const data = {
+          ...b,
+          logo_url: brandImage(b.logo_url),
+          favicon_url: brandImage(b.favicon_url || b.logo_url),
+        };
         setBranding(data);
         applyBrandingToDocument(data);
       })

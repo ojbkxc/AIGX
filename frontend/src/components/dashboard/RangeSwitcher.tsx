@@ -100,7 +100,7 @@ export default function RangeSwitcher({
         </button>
       ))}
       {open ? (
-        <span className="range-custom-inputs" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', marginLeft: 8 }}>
+        <span className="range-custom-inputs">
           <input type="date" max={today} value={custom.start} onChange={(e) => setStart(e.target.value)} aria-label={t('开始日期')} />
           <span style={{ color: 'var(--text-muted)' }}>~</span>
           <input type="date" max={today} value={custom.end} onChange={(e) => setEnd(e.target.value)} aria-label={t('结束日期')} />

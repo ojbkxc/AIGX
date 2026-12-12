@@ -593,7 +593,7 @@ export default function Wallet(): JSX.Element {
         </Card>
       ) : (
         <>
-          <Card bodyClassName="">
+          <Card bodyClassName="wallet-account">
             <div className="wallet-summary-row">
               <div>
                 <div className="wallet-label">{t('当前账户')}</div>
@@ -615,7 +615,7 @@ export default function Wallet(): JSX.Element {
             </div>
           </Card>
 
-          <Card title={t('充值')} bodyClassName="">
+          <Card title={t('充值')} bodyClassName="wallet-topup">
             {/* 预设档位（new-api 式）：快捷选择 + 实时换算 */}
             <div className="wallet-amount-grid">
               {amountPresets.map((v) => {

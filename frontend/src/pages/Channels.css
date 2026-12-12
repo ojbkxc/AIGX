@@ -1449,6 +1449,10 @@ table tbody td input[type="checkbox"] {
 
 .ch-seg {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
   padding: 2px;
   gap: 1px;
   border-radius: 8px;
@@ -1474,7 +1478,7 @@ table tbody td input[type="checkbox"] {
 
 .ch-seg-btn.active {
   background: var(--card-bg);
-  color: var(--text-main);
+  color: var(--accent-color);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
@@ -1680,7 +1684,7 @@ body.ch-colset-dragging {
 
 @media (max-width: 767px) {
   .ch-filters {
-    padding: 6px 10px 10px;
+    padding: 10px 14px;
   }
   /* A-01：工具栏四子项总宽超卡片，「+ 添加供应商」被压成竖排并裁出右缘。
      窄屏改为整行工具栏 + 搜索框独占一行，按钮按自然宽度换行。 */

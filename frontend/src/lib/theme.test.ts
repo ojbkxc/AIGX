@@ -74,6 +74,24 @@ describe('theme 三态', () => {
     expect(cycleTheme()).toBe('light');
   });
 
+  it('运行中切回跟随系统会响应明暗变化，显式选择后不再跟随', () => {
+    localStorage.setItem('theme', 'light');
+    const media = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    vi.stubGlobal('matchMedia', () => media);
+    const cleanup = initTheme();
+    const onChange = media.addEventListener.mock.calls[0][1];
+    applyTheme('system');
+    media.matches = true;
+    onChange();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    applyTheme('light');
+    onChange();
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(getThemeMode()).toBe('light');
+    cleanup();
+    expect(media.removeEventListener).toHaveBeenCalledWith('change', onChange);
+  });
+
   it('initTheme 返回清理函数且 system 态注册监听', () => {
     localStorage.setItem('theme', 'system');
     setSystemDark(false);

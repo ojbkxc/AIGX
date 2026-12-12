@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react';
+
 /**
  * AIGX 主题系统 — 参照 open-webui 的 theme store：
  * system / light / dark 三态，CSS 变量由 data-theme 属性驱动，
@@ -7,6 +9,16 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 const STORAGE_KEY = 'theme';
+const CHANGE_EVENT = 'aigx-theme-change';
+
+function subscribeTheme(onChange: () => void) {
+  window.addEventListener(CHANGE_EVENT, onChange);
+  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+}
+
+export function useThemeMode(): ThemeMode {
+  return useSyncExternalStore(subscribeTheme, getThemeMode);
+}
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
 /** 读取持久化的主题偏好（非法值回退 system） */
@@ -38,18 +50,19 @@ export function applyTheme(mode: ThemeMode): void {
   } catch {
     // 忽略持久化失败
   }
+  window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
 /** 初始化主题（main.tsx 首屏调用，避免 FOUC） */
 export function initTheme(): () => void {
   const mode = getThemeMode();
   applyTheme(mode);
-  if (mode !== 'system' || !window.matchMedia) {
+  if (!window.matchMedia) {
     return () => undefined;
   }
   const query = window.matchMedia(DARK_QUERY);
   const onChange = (): void => {
-    applyTheme('system');
+    if (getThemeMode() === 'system') applyTheme('system');
   };
   if (typeof query.addEventListener === 'function') {
     query.addEventListener('change', onChange);

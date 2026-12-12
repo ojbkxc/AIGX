@@ -1,15 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SUPPORTED_LANGS, setLanguage } from '../i18n';
-import { Eye, EyeOff } from 'lucide-react';
+import AccessLayout from '../components/AccessLayout';
+import { ArrowRight, Eye, EyeOff, LockKeyhole, Mail, UserRound } from 'lucide-react';
 import { api } from '../api';
-import { cycleTheme } from '../lib/theme';
 import { setString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import { useAltcha } from '../hooks/useAltcha';
-import { Modal } from '../components/ui';
-import { useBranding } from '../hooks/useBranding';
+import { Modal, Tabs } from '../components/ui';
 import AltchaWidget from '../components/AltchaWidget';
 import TurnstileWidget from '../components/TurnstileWidget';
 import {
@@ -18,7 +16,6 @@ import {
   oauthErrorI18nKey,
 } from '../api/endpoints/oauth';
 import type { OauthAvailabilityMap } from '../types/oauth';
-// Phase 3 #4：本页内联样式全量类化（视觉等价，见 Login.css 头注释）
 import './Login.css';
 
 const { AUTH } = STORAGE_KEYS;
@@ -49,8 +46,7 @@ function friendlyLoginError(err: unknown, t: (k: string) => string): string {
 }
 
 export default function Login(): JSX.Element {
-  const { t, i18n } = useTranslation();
-  const branding = useBranding();
+  const { t } = useTranslation();
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -394,18 +390,6 @@ export default function Login(): JSX.Element {
     }
   };
 
-  const toggleTheme = (): void => {
-    void cycleTheme();
-  };
-
-  // 语言切换：循环 6 种语言，持久化后无需登录即可生效
-  const toggleLanguage = (): void => {
-    const cur = i18n.language || 'zh';
-    const idx = SUPPORTED_LANGS.findIndex((l) => l.code === cur);
-    const next = SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].code;
-    setLanguage(next);
-  };
-
   // 按钮可用性：null（未知/加载失败）→ isOauthProviderEnabled 一律返回 true（回退全显示）。
   // 只有后端明确说 enabled=false 的才禁用；三家全不可用时整块隐藏（不留“或”分隔线）。
   const googleEnabled = isOauthProviderEnabled(oauthAvailability, 'google');
@@ -415,265 +399,221 @@ export default function Login(): JSX.Element {
     oauthAvailability === null || googleEnabled || githubEnabled || linuxdoEnabled;
 
   return (
-    <div className="login-page">
+    <AccessLayout title={totpPending ? t('两步验证') : t('欢迎回来')}>
+      {error && (
+        <div className="error-message" role="alert" aria-live="assertive">{error}</div>
+      )}
 
-      {/* 右上角工具组：语言切换 + 主题切换 */}
-      <div className="login-tools">
-        <button
-          onClick={toggleLanguage}
-          className="login-tool-btn login-tool-btn-text"
-          title={t('切换语言')}
-        >
-          {(() => {
-            const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-            return SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].label;
-          })()}
-        </button>
-        <button
-          onClick={toggleTheme}
-          className="login-tool-btn"
-          title={t('切换主题')}
-          aria-label={t('切换主题')}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" className="login-tool-icon">
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-          </svg>
-        </button>
-      </div>
+      {success && !totpPending && (
+        <div className="success-message" role="status" aria-live="polite">{success}</div>
+      )}
 
-      <div className="login-card">
-        <div className="login-brand">
-          <div className="login-logo">
-            <img src={branding.logo_url} alt={branding.panel_name} width={44} height={44} />
-          </div>
-          <h1 className="login-title">
-            {branding.panel_name} Gateway
-          </h1>
-          <p className="login-subtitle">
-            {t('登录管理面板')}
+      {/* 2FA/TOTP 二次验证：密码/验证码通过后进入此步骤 */}
+      {totpPending ? (
+        <form onSubmit={handleTotpSubmit} className="login-form">
+          <p className="login-hint">
+            {t('账号已开启两步验证，请输入认证器中的 6 位验证码')}
           </p>
-        </div>
-
-        {error && (
-          <div className="error-message" role="alert" aria-live="assertive">{error}</div>
-        )}
-
-        {success && !totpPending && (
-          <div className="success-message" role="status" aria-live="polite">{success}</div>
-        )}
-
-        {/* 2FA/TOTP 二次验证：密码/验证码通过后进入此步骤 */}
-        {totpPending ? (
-          <form onSubmit={handleTotpSubmit} className="login-form">
-            <p className="login-hint">
-              {t('账号已开启两步验证，请输入认证器中的 6 位验证码')}
-            </p>
-            <div className="form-group">
-              <label htmlFor="totp-code">{t('两步验证码')}</label>
-              <input
-                id="totp-code"
-                type="text"
-                className="form-input"
-                placeholder={t('6 位验证码')}
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                autoFocus
-                disabled={loading}
-                maxLength={6}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-              />
-            </div>
-            <button
-              type="submit"
-              className="btn btn-primary login-submit"
+          <div className="form-group">
+            <label htmlFor="totp-code">{t('两步验证码')}</label>
+            <input
+              id="totp-code"
+              type="text"
+              className="form-input"
+              placeholder={t('6 位验证码')}
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value)}
+              autoFocus
               disabled={loading}
-            >
-              {loading ? t('验证中...') : t('验证并登录')}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setTotpPending(null); setTotpCode(''); setError(''); }}
-              className="login-link-btn"
-            >
-              {t('返回重新登录')}
-            </button>
-          </form>
-        ) : (
-        <>
-        {/* 机器人校验：ALTCHA 挂载即自动求解；Turnstile 渲染 Cloudflare 组件。
-            提供方由后端 challenge 的 provider 字段决定，前端不自选。 */}
-        {altcha.provider === 'turnstile' ? (
-          <div>
-            <TurnstileWidget
-              key={altcha.widgetKey}
-              siteKey={altcha.siteKey}
-              onToken={altcha.setTurnstileToken}
-              onError={altcha.markError}
+              maxLength={6}
+              inputMode="numeric"
+              autoComplete="one-time-code"
             />
-            {altcha.state === 'error' && (
-              <button
-                type="button"
-                onClick={altcha.reset}
-                className="login-retry-btn"
-              >
-                {t('机器人校验失败，点击重试')}
-              </button>
-            )}
           </div>
-        ) : (
-          <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
-        )}
-
-        {/* 登录方式切换：密码 / 邮箱验证码 */}
-        <div className="login-tabs" role="tablist" aria-label={t('登录方式')}>
-          {[
-            { key: 'password' as const, label: t('密码登录') },
-            { key: 'code' as const, label: t('验证码登录') },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={loginMode === tab.key}
-              aria-controls={`login-panel-${tab.key}`}
-              id={`login-tab-${tab.key}`}
-              onClick={() => { setLoginMode(tab.key); setError(''); setSuccess(''); }}
-              className={`login-tab${loginMode === tab.key ? ' is-on' : ''}`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {loginMode === 'password' ? (
-          <div role="tabpanel" id="login-panel-password" aria-labelledby="login-tab-password">
-          <>
-            <form onSubmit={handleSubmit} className="login-form">
-              <div className="form-group">
-                <label htmlFor="email">{t('邮箱 / 用户名')}</label>
-                <input
-                  id="email"
-                  type="text"
-                  className="form-input"
-                  placeholder={t('邮箱或用户名均可登录')}
-                  autoComplete="username"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  autoFocus
-                  disabled={loading}
-                />
-              </div>
-              <div className="form-group">
-                <label htmlFor="password">{t('密码')}</label>
-                <div className="password-input-wrap">
-                  <input
-                    id="password"
-                    type={showPassword ? 'text' : 'password'}
-                    className="form-input password-input"
-                    placeholder={t('请输入密码')}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={loading}
-                  />
-                  <button
-                    type="button"
-                    className="password-input-toggle"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
-                    title={showPassword ? t('隐藏密码') : t('显示密码')}
-                  >
-                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-              <button
-                type="submit"
-                className="btn btn-primary login-submit"
-                disabled={loading}
-              >
-                {loading ? t('登录中...') : t('登录')}
-              </button>
-            </form>
-
-            <div className="login-forgot-row">
-              <button
-                type="button"
-                onClick={openForgot}
-                className="login-forgot-btn"
-              >
-                {t('忘记密码？')}
-              </button>
-            </div>
-          </>
-          </div>
-        ) : (
-          <div role="tabpanel" id="login-panel-code" aria-labelledby="login-tab-code">
-          <form onSubmit={handleCodeSubmit} className="login-form">
-            <div className="form-group">
-              <label htmlFor="code-email">{t('邮箱')}</label>
-              <input
-                id="code-email"
-                type="text"
-                className="form-input"
-                placeholder={t('请输入邮箱')}
-                autoComplete="username"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoFocus
-                disabled={loading}
+          <button
+            type="submit"
+            className="btn btn-primary login-submit"
+            disabled={loading}
+          >
+            {loading ? t('验证中...') : t('验证并登录')}
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTotpPending(null); setTotpCode(''); setError(''); }}
+            className="login-link-btn"
+          >
+            {t('返回重新登录')}
+          </button>
+        </form>
+      ) : (
+        <>
+          {/* 机器人校验：ALTCHA 挂载即自动求解；Turnstile 渲染 Cloudflare 组件。
+              提供方由后端 challenge 的 provider 字段决定，前端不自选。 */}
+          {altcha.provider === 'turnstile' ? (
+            <div>
+              <TurnstileWidget
+                key={altcha.widgetKey}
+                siteKey={altcha.siteKey}
+                onToken={altcha.setTurnstileToken}
+                onError={altcha.markError}
               />
-            </div>
-            <div className="form-group">
-              <label htmlFor="login-code">{t('邮箱验证码')}</label>
-              <div className="login-code-row">
-                <input
-                  id="login-code"
-                  type="text"
-                  className="form-input login-code-input"
-                  placeholder={t('6 位验证码')}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  disabled={loading}
-                  maxLength={6}
-                />
+              {altcha.state === 'error' && (
                 <button
                   type="button"
-                  className="btn btn-outline login-send-btn"
-                  onClick={handleSendCode}
-                  disabled={codeSending || codeCountdown > 0}
+                  onClick={altcha.reset}
+                  className="login-retry-btn"
                 >
-                  {codeSending ? t('发送中...') : codeCountdown > 0 ? `${codeCountdown}s` : t('发送验证码')}
+                  {t('机器人校验失败，点击重试')}
                 </button>
-              </div>
+              )}
             </div>
-            <button
-              type="submit"
-              className="btn btn-primary login-submit"
-              disabled={loading}
-            >
-              {loading ? t('验证中...') : t('验证码登录')}
-            </button>
-          </form>
-          </div>
-        )}
+          ) : (
+            <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
+          )}
+
+          {/* 登录方式切换：密码 / 邮箱验证码 */}
+          <Tabs<'password' | 'code'>
+            className="login-tabs"
+            ariaLabel={t('登录方式')}
+            idPrefix="login"
+            active={loginMode}
+            onChange={key => { setLoginMode(key); setError(''); setSuccess(''); }}
+            items={[
+              { key: 'password', label: t('密码登录') },
+              { key: 'code', label: t('验证码登录') },
+            ]}
+          />
+
+          {loginMode === 'password' ? (
+            <div role="tabpanel" id="login-panel-password" aria-labelledby="login-tab-password">
+              <form onSubmit={handleSubmit} className="login-form">
+                <div className="form-group">
+                  <label htmlFor="email">{t('邮箱 / 用户名')}</label>
+                  <div className="login-field">
+                    <UserRound size={17} aria-hidden="true" />
+                    <input
+                      id="email"
+                      type="text"
+                      className="form-input"
+                      placeholder={t('邮箱或用户名均可登录')}
+                      autoComplete="username"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoFocus
+                      disabled={loading}
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <div className="login-password-label">
+                    <label htmlFor="password">{t('密码')}</label>
+                    <button type="button" onClick={openForgot} className="login-forgot-btn">{t('忘记密码？')}</button>
+                  </div>
+                  <div className="password-input-wrap login-field">
+                    <LockKeyhole size={17} aria-hidden="true" />
+                    <input
+                      id="password"
+                      type={showPassword ? 'text' : 'password'}
+                      className="form-input password-input"
+                      placeholder={t('请输入密码')}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      disabled={loading}
+                    />
+                    <button
+                      type="button"
+                      className="password-input-toggle"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
+                      title={showPassword ? t('隐藏密码') : t('显示密码')}
+                    >
+                      {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary login-submit"
+                  disabled={loading}
+                >
+                  {loading ? t('登录中...') : <>{t('登录')} <ArrowRight size={17} /></>}
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div role="tabpanel" id="login-panel-code" aria-labelledby="login-tab-code">
+              <form onSubmit={handleCodeSubmit} className="login-form">
+                <div className="form-group">
+                  <label htmlFor="code-email">{t('邮箱')}</label>
+                  <div className="login-field">
+                    <Mail size={17} aria-hidden="true" />
+                    <input
+                      id="code-email"
+                      type="text"
+                      className="form-input"
+                      placeholder={t('请输入邮箱')}
+                      autoComplete="username"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoFocus
+                      disabled={loading}
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="login-code">{t('邮箱验证码')}</label>
+                  <div className="login-code-row">
+                    <input
+                      id="login-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      type="text"
+                      className="form-input login-code-input"
+                      placeholder={t('6 位验证码')}
+                      value={code}
+                      onChange={(e) => setCode(e.target.value)}
+                      disabled={loading}
+                      maxLength={6}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline login-send-btn"
+                      onClick={handleSendCode}
+                      disabled={codeSending || codeCountdown > 0}
+                    >
+                      {codeSending ? t('发送中...') : codeCountdown > 0 ? `${codeCountdown}s` : t('发送验证码')}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary login-submit"
+                  disabled={loading}
+                >
+                  {loading ? t('验证中...') : t('验证码登录')}
+                </button>
+              </form>
+            </div>
+          )}
         </>
-        )}
+      )}
 
-        {showOauthSection && (
-          <>
-            <div className="login-divider">
-              <div className="login-divider-line" />
-              <span className="login-divider-text">{t('或')}</span>
-              <div className="login-divider-line" />
-            </div>
+      {showOauthSection && (
+        <>
+          <div className="login-divider">
+            <div className="login-divider-line" />
+            <span className="login-divider-text">{t('其他登录方式')}</span>
+            <div className="login-divider-line" />
+          </div>
 
+          <div className="login-providers">
             <button
               type="button"
               onClick={() => handleOAuthLogin('google')}
               className="btn btn-outline login-oauth-btn"
               disabled={!googleEnabled}
+              aria-label={t('使用 Google 登录')}
               title={googleEnabled ? undefined : t('该登录方式未配置，暂不可用')}
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" className="login-oauth-icon">
@@ -682,33 +622,29 @@ export default function Login(): JSX.Element {
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" />
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
               </svg>
-              {t('使用 Google 登录')}
+              Google
             </button>
-            {!googleEnabled && (
-              <p className="login-oauth-unavailable">{t('该登录方式未配置，暂不可用')}</p>
-            )}
 
             <button
               type="button"
               onClick={() => handleOAuthLogin('github')}
-              className="btn btn-outline login-oauth-btn login-oauth-btn--spaced"
+              className="btn btn-outline login-oauth-btn"
               disabled={!githubEnabled}
+              aria-label={t('使用 GitHub 登录')}
               title={githubEnabled ? undefined : t('该登录方式未配置，暂不可用')}
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" className="login-oauth-icon-sm">
                 <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
               </svg>
-              {t('使用 GitHub 登录')}
+              GitHub
             </button>
-            {!githubEnabled && (
-              <p className="login-oauth-unavailable">{t('该登录方式未配置，暂不可用')}</p>
-            )}
 
             <button
               type="button"
               onClick={() => handleOAuthLogin('linuxdo')}
-              className="btn btn-outline login-oauth-btn login-oauth-btn--spaced"
+              className="btn btn-outline login-oauth-btn"
               disabled={!linuxdoEnabled}
+              aria-label={t('LinuxDO 登录')}
               title={linuxdoEnabled ? undefined : t('该登录方式未配置，暂不可用')}
             >
               {/* LinuxDO 品牌图标（参照 new-api icon-linuxdo） */}
@@ -727,20 +663,19 @@ export default function Login(): JSX.Element {
                   fill="#1d1d1f"
                 />
               </svg>
-              {t('LinuxDO 登录')}
+              LinuxDO
             </button>
-            {!linuxdoEnabled && (
-              <p className="login-oauth-unavailable">{t('该登录方式未配置，暂不可用')}</p>
-            )}
-          </>
-        )}
+          </div>
+          {(!googleEnabled || !githubEnabled || !linuxdoEnabled) && (
+            <p className="login-oauth-unavailable">{t('灰色按钮对应的登录方式暂不可用')}</p>
+          )}
+        </>
+      )}
 
-        <div className="login-register-row">
-          <a href="/register" className="login-register-link">
-            {t('还没有账号？立即注册')}
-          </a>
-        </div>
-
+      <div className="login-register-row">
+        <a href="/register" className="login-register-link">
+          {t('还没有账号？立即注册')}
+        </a>
       </div>
 
       <Modal
@@ -849,6 +784,6 @@ export default function Login(): JSX.Element {
           )}
         </div>
       </Modal>
-    </div>
+    </AccessLayout>
   );
 }

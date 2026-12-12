@@ -1,3 +1,4 @@
+import { CheckCircle2, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { AltchaState } from '../hooks/useAltcha';
 
@@ -43,35 +44,11 @@ export default function AltchaWidget({
             }
           : undefined
       }
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        padding: '10px 12px',
-        marginBottom: 12,
-        borderRadius: 8,
-        border: '1px solid var(--border-color, #ddd)',
-        fontSize: 13,
-        cursor: state === 'error' ? 'pointer' : 'default',
-        opacity: state === 'verified' ? 0.85 : 1,
-      }}
+      className={`captcha-status captcha-status--${state}`}
     >
-      <span
-        aria-hidden="true"
-        className={state === 'verifying' ? 'altcha-spinner' : undefined}
-        style={{
-          width: 16,
-          height: 16,
-          borderRadius: '50%',
-          flex: '0 0 auto',
-          background:
-            state === 'verified'
-              ? 'var(--success-color, #16a34a)'
-              : state === 'error'
-                ? 'var(--error-color, #dc2626)'
-                : 'var(--accent-color, #2563eb)',
-        }}
-      />
+      {state === 'verifying' ? <span className="btn-spinner" aria-hidden="true" />
+        : state === 'verified' ? <CheckCircle2 size={16} aria-hidden="true" />
+        : <RefreshCw size={15} aria-hidden="true" />}
       <span>{label}</span>
     </div>
   );

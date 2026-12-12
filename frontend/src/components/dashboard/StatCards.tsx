@@ -148,7 +148,7 @@ export default function StatCards({ overview, lang, rangeLabel, prev, series, pe
     />,
   ];
   return (
-    <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))' }}>
+    <div className="stats-grid report-overview">
       {cards}
     </div>
   );

@@ -8,7 +8,6 @@
  *  3. 仅「数据驱动的运行时值」（列宽 `${c.width}px`、`<col>`/`<th>` 宽度）保留内联，
  *     因为其值随用户拖拽列宽变化，无法静态化为类。
  *  4. 类名统一 `wallet-` 前缀，避免与全局/其它页面样式冲突。
- *  5. 视觉等价：字号/字重/间距/颜色逐一对照原内联值，不做「顺手美化」。
  *
  * 注意：.plan-card 系列真正定义在 Plans.css（仅 Plans 页懒加载时注入），
  * 钱包页此前完全依赖内联样式。此处用 `.plan-card.wallet-plan-card` 提高特异性，
@@ -16,6 +15,15 @@
  */
 
 /* ── 账户概览 / 指标行 ── */
+.wallet-account {
+  background: linear-gradient(108deg, var(--card-bg) 30%, var(--accent-soft));
+}
+.wallet-summary-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wallet-summary-row .wallet-label { margin-bottom: 4px; }
+.wallet-summary-row .wallet-value-22 { font-size: 26px; line-height: 1.25; }
 .wallet-summary-row {
   display: flex;
   justify-content: space-between;
@@ -108,11 +116,48 @@
   text-decoration: line-through;
 }
 
+.wallet-topup {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .wallet-topup-form {
   display: grid;
+  align-content: start;
+  min-width: 0;
   gap: 16px;
-  max-width: 480px;
-  margin-top: 14px;
+}
+
+.wallet-topup-form .form-group { margin: 0; }
+.wallet-topup-form .btn { min-height: 42px; }
+.wallet-topup-form .wallet-method-grid { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
+.wallet-topup .wallet-amount-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+}
+.wallet-topup .wallet-amount-preset, .wallet-topup .wallet-method {
+  overflow-wrap: anywhere;
+  justify-content: center;
+}
+.wallet-topup .wallet-amount-preset.active, .wallet-topup .wallet-method.active {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-color);
+}
+.wallet-topup .active .wallet-amount-num, .wallet-topup .wallet-method.active {
+  color: var(--accent-color);
+}
+
+@media (min-width: 1100px) {
+  .wallet-topup {
+    grid-template-columns: minmax(0, 1.1fr) minmax(350px, 1fr);
+    gap: 28px;
+  }
+  .wallet-topup .wallet-amount-grid {
+    align-self: start;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: minmax(108px, auto);
+  }
+  .wallet-topup-form { padding-left: 28px; border-left: 1px solid var(--border-color); }
 }
 
 .wallet-form-stack {

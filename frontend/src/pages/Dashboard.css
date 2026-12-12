@@ -1,14 +1,9 @@
-/* Dashboard 页面样式 - open-webui 风格 */
-
-/* 页面容器：与模型管理页（mm-panel）同尺度——标题 20px/副标题 13px 由
-   PageHeader + App.css `.page-header` 统一给出，这里只负责整页纵向节奏。 */
 .dashboard-page {
   display: flex;
   flex-direction: column;
+  container: report / inline-size;
 }
 
-/* 标题右侧工具栏：时间窗说明 + RangeSwitcher + 自动刷新 + 导出/刷新。
-   与模型管理 `.mm-filters` 同一条筛选行尺度（h30 控件、gap8、字号 12）。 */
 .dashboard-toolbar {
   display: flex;
   align-items: center;
@@ -16,7 +11,7 @@
   flex-wrap: wrap;
 }
 
-.dashboard-toolbar .report-date-caption {
+.report-date-caption {
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
@@ -28,35 +23,111 @@
   font-size: 12px;
 }
 
-.quick-actions {
+.report-actions {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: 18px;
 }
 
-.quick-actions .btn {
-  text-decoration: none;
-}
-
-/* 快捷操作紧凑工具栏（规格 §12.1：header 之下、实时卡之上，不占整卡高度） */
 .quick-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  max-width: 100%;
   flex-wrap: wrap;
-  margin-bottom: 16px;
 }
 
-.quick-toolbar .btn {
+.dashboard-page > .quick-toolbar { margin-bottom: 16px; }
+
+.quick-toolbar a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
   text-decoration: none;
 }
 
-.quick-toolbar-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-right: 4px;
+.quick-toolbar a:hover, .quick-toolbar a:focus-visible {
+  color: var(--accent-color);
+  background: var(--accent-soft);
 }
+
+.report-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
+}
+
+.report-heading svg { color: var(--accent-color); }
+.report-date-caption { font-weight: 500; }
+
+.report-live.stats-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: auto;
+  gap: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  padding: 18px 0;
+}
+
+.report-live .stat-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  gap: 6px;
+  padding: 0 clamp(12px, 1.8cqi, 24px);
+}
+
+.report-live .stat-card + .stat-card { border-left: 1px solid var(--border-color); }
+.report-live .stat-value { font-size: 24px; line-height: 1.2; }
+.report-live small { font-size: 14px; font-weight: 500; }
+.report-live .stat-card-top { justify-content: flex-end; flex-direction: row-reverse; gap: 8px; }
+.report-live .stat-icon-badge, .report-totals .stat-icon-badge {
+  display: grid;
+  place-items: center;
+  color: var(--metric-color);
+  background: color-mix(in srgb, var(--metric-color) 13%, transparent);
+}
+.report-live .stat-icon-badge { width: 24px; height: 24px; border-radius: 7px; flex: none; }
+.report-live .stat-title { font-weight: 550; }
+.report-totals.stats-grid, .report-overview.stats-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: auto;
+}
+
+.report-overview.stats-grid { margin-bottom: 0; }
+.report-overview .stat-value { font-size: clamp(23px, 2.5cqi, 28px); }
+.report-overview .stat-desc { margin-top: auto; }
+.report-io { display: flex; gap: 4px 16px; flex-wrap: wrap; }
+
+.report-today {
+  background: repeating-radial-gradient(ellipse 82% 150% at 108% 114%, transparent 0 12px, #ffffff1c 13px, transparent 14px),
+              linear-gradient(122deg, #17369a, #2d60e5);
+  border-color: transparent;
+}
+
+.report-today .stat-value, .report-today .stat-title { color: white; }
+.report-today .stat-desc, .report-today .stat-sub { color: #edf4ff; }
+.report-totals .report-today .stat-icon-badge { background: #ffffff26; color: white; }
+.report-meter { height: 5px; margin-top: 10px; border-radius: 8px; background: var(--surface-2); }
+.report-meter span { display: block; height: 100%; border-radius: inherit; background: var(--accent-color); }
+.report-quota.stats-grid { grid-template-columns: 1fr; }
+.report-quota .stat-card { background: linear-gradient(105deg, var(--card-bg) 40%, var(--accent-soft)); }
+.report-quota .btn { align-self: flex-start; }
 
 /* ── 供应商健康面板（规格 §13：紧凑表格 + 可点击 chips + 表头排序）────── */
 .ch-chipbar {
@@ -193,11 +264,11 @@
 .stat-card-top {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .stat-sub {
-  font-size: 14px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-top: auto;
   font-weight: 400;
@@ -206,6 +277,8 @@
 /* 报表时间范围切换器（原生按钮组，不引组件库；与 SegmentedControl 视觉对齐） */
 .range-switcher {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 2px;
   padding: 2px;
   background: var(--bg-color);
@@ -244,7 +317,17 @@
 }
 
 /* 自定义区间档：起止两个原生日期输入 */
+.range-custom-inputs {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px;
+  min-width: 0;
+}
+
 .range-custom-inputs input[type='date'] {
+  min-width: 0;
+  flex: 1;
   appearance: none;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
@@ -276,6 +359,11 @@
    表头沿用 App.css 全局 `table th` 的底色，只收紧字号与内距，不改数据逻辑。
    注：榜表位于 `.section-card`（overflow:hidden）内、随页面整体滚动，没有内部
    滚动容器，故 sticky 表头在此不生效也不必要。 */
+.dashboard-page .section-card-body:has(.top-rank-table) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
 .top-rank-table {
   width: 100%;
   border-collapse: collapse;
@@ -313,107 +401,53 @@
 
 /* 移动端：栅格单列、热力图横滚、榜表横滚 */
 @media (max-width: 767px) {
-  .stats-grid {
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  }
-
-  .range-switcher {
-    flex-wrap: wrap;
-  }
-
-  .section-card-body {
-    overflow-x: auto;
-  }
-
   /* P2-3：390px 容器放不下 6 列 —— 隐藏次要列（消费/Token），
      核心三列（模型/占比/请求数）完整可见；桌面端不受影响。 */
   .top-rank-table {
     min-width: 0;
   }
 
-  .top-rank-table th:nth-child(5),
-  .top-rank-table td:nth-child(5),
-  .top-rank-table th:nth-child(6),
-  .top-rank-table td:nth-child(6) {
+  .dashboard-page .top-rank-table th:nth-child(5),
+  .dashboard-page .top-rank-table td:nth-child(5),
+  .dashboard-page .top-rank-table th:nth-child(6),
+  .dashboard-page .top-rank-table td:nth-child(6) {
     display: none;
   }
 }
 
-/* ── 2026-12 UI 升维：系统即时脉搏条（页头下的单行胶囊栏）───────────── */
-.pulse-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: -6px 0 14px;
-  padding: 6px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  min-height: 34px;
+@container report (min-width: 1060px) {
+  .report-overview.stats-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .report-overview .stat-card { padding: 16px; }
 }
 
-.pulse-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 10px 2px 8px;
-  border-radius: 9999px;
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--success-color);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--success-color) 60%, transparent);
-  animation: pulse-beat 2s ease-out infinite;
-}
-
-@keyframes pulse-beat {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--success-color) 55%, transparent); }
-  70% { box-shadow: 0 0 0 6px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
-
-.pulse-capsule {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 2px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 9999px;
-  background: var(--card-bg);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse-key {
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-.pulse-value {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-main);
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse-value.s-ok { color: var(--success-text); }
-.pulse-value.s-warn { color: var(--warning-text); }
-.pulse-value.s-danger { color: var(--danger-text); }
-
-@media (prefers-reduced-motion: reduce) {
-  .pulse-dot {
-    animation: none;
+@container report (max-width: 800px) {
+  .dashboard-toolbar { width: 100%; }
+  .report-live.stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 18px; }
+  .report-live .stat-card:nth-child(4) { border-left: 0; }
+  .report-live .stat-card:last-child { grid-column: span 2; }
+  .report-overview.stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quick-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px;
+    scrollbar-width: thin;
+    border-radius: 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
   }
+}
+
+@container report (max-width: 590px) {
+  .range-switcher { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .range-custom-inputs { grid-column: 1 / -1; }
+  .report-totals.stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-totals .stat-card:first-child { grid-column: 1 / -1; }
+  .report-live .stat-value, .report-totals .stat-value { font-size: 21px; }
+  .report-live .stat-title { font-size: 12px; }
+  .report-live .stat-icon-badge { display: none; }
+  .report-live .stat-desc { font-size: 11px; }
+  .report-live .stat-card { padding: 0 10px; }
+  .report-live .stat-card-top { min-height: 20px; }
+  .report-totals .stat-card { padding: 14px; }
+  .report-totals .stat-icon-badge { flex: none; width: 26px; height: 26px; }
 }

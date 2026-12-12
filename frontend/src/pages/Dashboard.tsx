@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
 import { useTranslation } from 'react-i18next';
+import { CalendarDays, FileText, KeyRound, Layers, MessageSquare, Server, Settings2, Ticket, User, Users, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { isAdmin } from '../lib/utils';
@@ -14,7 +15,7 @@ import type { ReportWindow } from '../api';
 import { SkeletonCards, Tabs } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import ReportSettingsPanel from '../components/ReportSettingsPanel';
-import { fmtTokens, formatNumber, nameColorMap, toCsv, downloadText } from '../lib/format';
+import { fmtTokens, nameColorMap, toCsv, downloadText } from '../lib/format';
 import PanelWrap from '../components/dashboard/PanelWrap';
 import RangeSwitcher, { initialRange, rangeLabel as rangeLabelOf, windowOf, readCustomRange, type RangeKey } from '../components/dashboard/RangeSwitcher';
 import StatCards from '../components/dashboard/StatCards';
@@ -43,94 +44,6 @@ function RefreshIcon({ spinning }: { spinning: boolean }): JSX.Element {
       <polyline points="1 20 1 14 7 14" />
       <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
     </svg>
-  );
-}
-
-/**
- * 系统即时脉搏条 —— 页头下的单行实时指标胶囊栏。
- * 管理员：QPS / 平均延迟 / 5min 错误率 / 活跃供应商 / 活跃用户 / 今日请求；
- * 普通用户：区间请求数 / 本月已用额度。数据来自既有面板查询（不新增端点）。
- */
-function PulseBar({
-  personal,
-  rt,
-  pending,
-  totalRequests,
-  todayRequests,
-  activeChannels,
-  activeUsers,
-  monthlyUsed,
-  monthlyLimit,
-  lang,
-}: {
-  personal: boolean;
-  rt?: { qps?: number; rps?: number; avg_latency_ms?: number; error_rate?: number; active_users?: number; active_channels?: number; total_requests?: number } | null;
-  pending: boolean;
-  totalRequests?: number;
-  todayRequests?: number;
-  activeChannels?: number;
-  activeUsers?: number;
-  monthlyUsed: number;
-  monthlyLimit: number | null;
-  lang: string;
-}): JSX.Element {
-  const { t } = useTranslation();
-  const qps = rt?.qps ?? rt?.rps;
-  const errorRate = rt?.error_rate;
-  const latency = rt?.avg_latency_ms;
-  const quotaPct = monthlyLimit && monthlyLimit > 0 ? (monthlyUsed / monthlyLimit) * 100 : null;
-  const show = (v: React.ReactNode): React.ReactNode => (pending ? '—' : v);
-
-  if (personal) {
-    return (
-      <div className="pulse-bar" role="status" aria-live="polite">
-        <span className="pulse-live"><span className="pulse-dot" />{t('即时脉搏')}</span>
-        <span className="pulse-capsule">
-          <span className="pulse-key">{t('区间请求')}</span>
-          <span className="pulse-value">{formatNumber(totalRequests ?? 0, lang)}</span>
-        </span>
-        <span className="pulse-capsule">
-          <span className="pulse-key">{t('本月已用额度')}</span>
-          <span className={`pulse-value${quotaPct != null && quotaPct >= 90 ? ' s-danger' : quotaPct != null && quotaPct >= 70 ? ' s-warn' : ''}`}>
-            {formatNumber(monthlyUsed, lang)}{monthlyLimit ? ` / ${formatNumber(monthlyLimit, lang)}` : ''}
-          </span>
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="pulse-bar" role="status" aria-live="polite">
-      <span className="pulse-live"><span className="pulse-dot" />{t('即时脉搏')}</span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">QPS</span>
-        <span className="pulse-value">{show(qps != null ? qps.toFixed(2) : '—')}</span>
-      </span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">{t('平均延迟')}</span>
-        <span className={`pulse-value${latency != null && latency > 2000 ? ' s-warn' : ''}`}>
-          {show(latency != null ? `${Math.round(latency)}ms` : '—')}
-        </span>
-      </span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">{t('错误率（5min）')}</span>
-        <span className={`pulse-value${errorRate != null && errorRate >= 5 ? ' s-danger' : errorRate != null && errorRate > 0 ? ' s-warn' : ' s-ok'}`}>
-          {show(errorRate != null ? `${errorRate.toFixed(1)}%` : '—')}
-        </span>
-      </span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">{t('活跃供应商')}</span>
-        <span className="pulse-value">{formatNumber(activeChannels ?? 0, lang)}</span>
-      </span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">{t('活跃用户')}</span>
-        <span className="pulse-value">{formatNumber(activeUsers ?? 0, lang)}</span>
-      </span>
-      <span className="pulse-capsule">
-        <span className="pulse-key">{t('今日请求')}</span>
-        <span className="pulse-value">{formatNumber(todayRequests ?? 0, lang)}</span>
-      </span>
-    </div>
   );
 }
 
@@ -288,15 +201,6 @@ export default function Dashboard(): JSX.Element {
       subtitle={admin ? t('AI 网关使用概览') : t('我的用量概览')}
       actions={(
         <div className="dashboard-toolbar">
-          {/* 时间窗口径说明（对齐 A2A report-page 的 `.report-date-caption` + TIP_RANGE 问号）：
-              窗口本身（RangeSwitcher）不在本波改动面，但「这段数字到底覆盖哪几天」这层口径
-              必须写在页面上 —— A2A 的原话：「近 N 天」含今天在内往前数，不是「不含今天的 N 天」。 */}
-          <span
-            className="report-date-caption"
-            title={t('时间范围。「今天」是本地自然日今天 0 点到现在；「近 7 日 / 近 30 日」含今天在内往前数，不是「不含今天的 7 / 30 天」。')}
-          >
-            {win.start && win.end ? `${win.start} — ${win.end}` : t(rLabel)}
-          </span>
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
           {/* 页面自动刷新（beta.7）：报表任务，就地读写 scheduled-tasks */}
           <PageAutoRefreshControl taskId="reportAutoRefresh" />
@@ -362,6 +266,16 @@ export default function Dashboard(): JSX.Element {
 
   const statCardsBlock = (
     <div style={{ marginBottom: 16 }}>
+      <h2 className="report-heading">
+        <CalendarDays size={16} aria-hidden="true" />
+        {t('所选时间范围')}
+        <span
+          className="report-date-caption"
+          title={t('时间范围。「今天」是本地自然日今天 0 点到现在；「近 7 日 / 近 30 日」含今天在内往前数，不是「不含今天的 7 / 30 天」。')}
+        >
+          {win.start && win.end ? `${win.start} — ${win.end}` : t(rLabel)}
+        </span>
+      </h2>
       {overviewQ.isError ? (
         <div className="error-message">
           {t('概览加载失败')}
@@ -385,43 +299,34 @@ export default function Dashboard(): JSX.Element {
   // 快捷操作：紧凑工具栏（不占整卡高度），置于 header 之下、实时卡之上；
   // 管理员与普通用户各一套（规格 §12.1）。
   const quickActions = (
-    <div className="quick-toolbar">
-      <span className="quick-toolbar-label">{t('快捷操作')}</span>
+    <nav className="quick-toolbar" aria-label={t('快捷操作')}>
       {admin ? (
         <>
-          <Link to="/channels" className="btn btn-primary btn-sm">{t('管理供应商')}</Link>
-          <Link to="/model-manage" className="btn btn-outline btn-sm">{t('模型管理')}</Link>
-          <Link to="/keys" className="btn btn-outline btn-sm">{t('管理 API 密钥')}</Link>
-          <Link to="/users" className="btn btn-outline btn-sm">{t('用户管理')}</Link>
-          <Link to="/logs" className="btn btn-outline btn-sm">{t('查看日志')}</Link>
-          <Link to="/products?tab=redemptions" className="btn btn-outline btn-sm">{t('兑换码管理')}</Link>
-          <Link to="/settings" className="btn btn-outline btn-sm">{t('调整限额')}</Link>
+          <Link to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
+          <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
+          <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
+          <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
+          <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('查看日志')}</Link>
+          <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
+          <Link to="/settings"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
         </>
       ) : (
         <>
-          <Link to="/chat" className="btn btn-primary btn-sm">{t('打开聊天')}</Link>
-          <Link to="/keys" className="btn btn-outline btn-sm">{t('管理 API 密钥')}</Link>
-          <Link to="/logs" className="btn btn-outline btn-sm">{t('用量日志')}</Link>
-          <Link to="/wallet" className="btn btn-outline btn-sm">{t('钱包充值')}</Link>
-          <Link to="/profile" className="btn btn-outline btn-sm">{t('个人中心')}</Link>
+          <Link to="/chat"><MessageSquare size={14} aria-hidden="true" />{t('打开聊天')}</Link>
+          <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
+          <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('用量日志')}</Link>
+          <Link to="/wallet"><Wallet size={14} aria-hidden="true" />{t('钱包充值')}</Link>
+          <Link to="/profile"><User size={14} aria-hidden="true" />{t('个人中心')}</Link>
         </>
       )}
-    </div>
+    </nav>
   );
 
-  // ── 普通用户个人视图（脉搏条置顶，快捷操作随后）──
+  // 个人视图只展示自己的配额和区间报表。
   if (!admin) {
     return (
       <div className="dashboard-page">
         {header}
-        <PulseBar
-          personal
-          pending={overviewQ.isPending}
-          totalRequests={ov?.total_requests}
-          monthlyUsed={monthlyUsed}
-          monthlyLimit={monthlyLimit}
-          lang={lang}
-        />
         {quickActions}
         <QuotaCards
           monthlyUsed={monthlyUsed}
@@ -431,7 +336,6 @@ export default function Dashboard(): JSX.Element {
           error={meQ.isError}
           onRetry={() => void meQ.refetch()}
         />
-        <div style={{ marginTop: 16 }} />
         {statCardsBlock}
 
         <ConsumptionPanel query={dailyQ} daily={daily} lang={lang} rLabel={rLabel} />
@@ -451,23 +355,12 @@ export default function Dashboard(): JSX.Element {
   return (
     <div className="dashboard-page">
       {header}
-      <PulseBar
-        personal={false}
-        rt={rt}
-        pending={realtimeQ.isPending}
-        todayRequests={ts?.request_count}
-        activeChannels={rt?.active_channels ?? health.length}
-        activeUsers={rt?.active_users ?? userRankQ.data?.length}
-        monthlyUsed={monthlyUsed}
-        monthlyLimit={monthlyLimit}
-        lang={lang}
-      />
-      {viewTabs}
+      <div className="report-actions">
+        {viewTabs}
+        {quickActions}
+      </div>
 
-      {/* 2) 快捷操作条 */}
-      {quickActions}
-
-      {/* 3) 实时四卡 + 4) 今日用量 / Token 统计 / 本月限额三卡 */}
+      {/* 实时指标集中展示，避免重复刷新两组相同的数据。 */}
       <LiveCards
         realtime={rt} realtimePending={realtimeQ.isPending}
         realtimeError={realtimeQ.isError} realtimeRefetch={realtimeQ.refetch}

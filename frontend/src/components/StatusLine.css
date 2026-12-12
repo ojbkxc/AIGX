@@ -13,7 +13,7 @@
   padding: 0 16px;
   font-size: 11px;
   color: var(--text-muted);
-  background: var(--bg-color);
+  background: var(--rail-bg);
   border-top: 1px solid var(--border-color);
   font-variant-numeric: tabular-nums;
   transition: left 0.25s cubic-bezier(0.22, 1, 0.36, 1);
@@ -57,9 +57,15 @@
 
 /* 移动端：底部状态行避让内容且缩窄间距；隐藏非核心段避免溢出 */
 @media (max-width: 767px) {
+  :root[data-sidebar-collapsed="true"] .statusline,
   .statusline {
     left: 0;
     gap: 10px;
     padding: 0 12px;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusline-dot { animation: none; }
+  .statusline { transition: none; }
 }

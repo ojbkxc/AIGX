@@ -33,6 +33,16 @@ describe('LiveCards — 实时错误率卡（#22）', () => {
     expect(text).toContain('近 5 分钟');
   });
 
+  it('合并实时数据后仍保留低于每秒一次的请求量和告警颜色', () => {
+    const { getByText } = render(
+      <LiveCards realtime={{ rps: 0.04, error_rate: 5, avg_latency_ms: 2020 }}
+        realtimePending={false} monthlyUsed={0} monthlyLimit={null} lang="zh" />,
+    );
+    expect(getByText('0.04')).toBeTruthy();
+    expect(getByText('5.0%').style.color).toBe('var(--danger-text)');
+    expect(getByText('2,020').style.color).toBe('var(--warning-text)');
+  });
+
   it('realtime 缺 error_rate 字段时显示 —（不造假）', () => {
     const { container } = render(
       <LiveCards realtime={{ qps: 1 }} realtimePending={false} monthlyUsed={0} monthlyLimit={null} />,

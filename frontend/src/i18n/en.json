@@ -1,4 +1,13 @@
 {
+  "界面主题": "Theme",
+  "外观": "Appearance",
+  "一个网关，连接多种模型": "One gateway, many models",
+  "两步验证": "Two-step verification",
+  "欢迎回来": "Welcome back",
+  "登录 {{name}} 控制台": "Sign in to the {{name}} console",
+  "注册 {{name}} 账号": "Create your {{name}} account",
+  "其他登录方式": "Or continue with",
+  "灰色按钮对应的登录方式暂不可用": "Dimmed sign-in options are unavailable.",
   " · 目录还不存在，写入时会自动建出来": " · the directory does not exist yet; it will be created on write",
   " 或 ": " or ",
   " 等 {{n}} 个": " and {{n}} more",

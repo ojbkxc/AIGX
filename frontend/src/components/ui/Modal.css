@@ -10,6 +10,7 @@
   justify-content: center;
   padding: 16px;
   background: var(--modal-overlay-bg);
+  backdrop-filter: blur(3px);
   animation: fadeIn 0.2s ease;
 }
 
@@ -20,6 +21,7 @@
   /* A-13：字段多的弹窗在 80vh 折线处把最后一个字段截半。略微加高，
      并给 body 加滚动渐隐阴影（见下），让「还能滚」可感知。 */
   max-height: min(86vh, 860px);
+  max-height: min(90dvh, 860px);
   border: 1px solid var(--border-color);
   border-radius: var(--r-xl);
   background: var(--card-bg);
@@ -56,12 +58,17 @@
 
 .ui-modal-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
   color: var(--text-1);
 }
 
 .ui-modal-close {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
   flex: 0 0 auto;
   background: none;
   border: none;
@@ -95,9 +102,17 @@
 
 .ui-modal-footer {
   display: flex;
+  flex-wrap: wrap;
+  background: var(--bg-color);
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
   padding: 12px 18px;
   border-top: 1px solid var(--border-color);
+}
+
+@media (max-width: 560px) {
+  .ui-modal-overlay { padding: 10px; }
+  .ui-modal-header, .ui-modal-footer { padding: 10px 14px; }
+  .ui-modal-body { padding: 14px; }
 }

@@ -41,11 +41,12 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  margin-bottom: 6px;
+  flex: none;
+  margin-bottom: 0;
   padding: 7px 10px;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: transparent;
+  background: var(--bg-color);
   color: var(--text-muted);
   font-size: 13px;
   cursor: pointer;
@@ -79,7 +80,7 @@
   line-height: 1.4;
 }
 
-/* 收缩态（44px 图标栏）：只剩居中图标，label 与 kbd 隐藏 */
+/* 收缩态（图标栏）：只剩居中图标，label 与 kbd 隐藏 */
 .sidebar-aside-collapsed .sidebar-search-btn {
   justify-content: center;
   padding: 7px 0;

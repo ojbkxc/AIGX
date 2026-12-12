@@ -13,7 +13,7 @@ import { useToast } from '../components/Toast';
 import { SkeletonList, Switch } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
-import { getThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
+import { useThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
 import { getZoom, applyZoom, ZOOM_LEVELS } from '../lib/zoom';
 import Security from './Security';
 import IpManagement from './IpManagement';
@@ -173,7 +173,7 @@ const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof
   { key: 'account', label: '账户', icon: UserRound },
   { key: 'notifications', label: '通知', icon: Bell },
   { key: 'general', label: '通用', icon: SlidersHorizontal },
-  { key: 'display', label: '显示', icon: Monitor },
+  { key: 'display', label: '外观', icon: Monitor },
   { key: 'gateway', label: '网关', icon: Network },
   // 网络代理（原顶级 /proxy-pool 页，本轮收敛回本页）
   { key: 'proxy-pool', label: '网络代理', icon: Globe },
@@ -317,7 +317,22 @@ export default function Settings() {
   }, [jumpTick]);
 
   // 界面分区：主题三态（system/light/dark），与登录页/侧边栏切换共享同一份持久化
-  const [theme, setTheme] = useState<ThemeMode>(() => getThemeMode());
+  const theme = useThemeMode();
+  const categoryNav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = categoryNav.current;
+    const item = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !item) return;
+    // 仅滚动分类栏，保留搜索定位后的正文位置。
+    const box = nav.getBoundingClientRect();
+    const rect = item.getBoundingClientRect();
+    if (rect.left < box.left || rect.right > box.right) {
+      nav.scrollLeft += rect.left - box.left - (box.width - rect.width) / 2;
+    }
+    if (rect.top < box.top || rect.bottom > box.bottom) {
+      nav.scrollTop += rect.top - box.top - (box.height - rect.height) / 2;
+    }
+  }, [activeTab, loading, i18n.language]);
 
   // 界面缩放（80%–130%，localStorage 持久化；对照 Agent2API「设置 → 显示」）
   const [zoom, setZoom] = useState<number>(() => getZoom());
@@ -340,11 +355,6 @@ export default function Settings() {
   const [fxConfigured, setFxConfigured] = useState<boolean | undefined>(undefined);
   // 保存 1:1 汇率的二次确认（USD 视图会与 CNY 同值，需显式确认）。
   const [fxConfirmOne, setFxConfirmOne] = useState(false);
-
-  const selectTheme = (mode: ThemeMode) => {
-    setTheme(mode);
-    applyTheme(mode);
-  };
 
   const selectZoom = (scale: number) => {
     setZoom(scale);
@@ -652,7 +662,7 @@ export default function Settings() {
 
       <div className="settings-layout">
         {/* 左栏分类导航：对齐 Agent2API 的 CATEGORIES（超时/重试从「API 配置」里拆出来） */}
-        <nav className="settings-nav" aria-label={t('设置分区')}>
+        <nav ref={categoryNav} className="settings-nav" aria-label={t('设置分区')}>
           {SETTINGS_CATEGORIES.map((c) => {
             const Icon = c.icon;
             const active = c.key === activeTab;
@@ -863,11 +873,11 @@ export default function Settings() {
         <>
           <div className="card" id="settings-sec-theme">
             <div className="card-header">
-              <h2>{t('主题')}</h2>
+              <h2>{t('界面主题')}</h2>
               <p className="card-subtitle">{t('settingsThemeSubtitle')}</p>
             </div>
             <div className="card-body">
-              <div className="theme-options" role="radiogroup" aria-label={t('主题')}>
+              <div className="theme-options" role="radiogroup" aria-label={t('界面主题')}>
                 {THEME_OPTIONS.map((opt) => {
                   const Icon = opt.icon;
                   const active = theme === opt.mode;
@@ -878,10 +888,10 @@ export default function Settings() {
                       role="radio"
                       aria-checked={active}
                       className={`theme-option ${active ? 'active' : ''}`}
-                      onClick={() => selectTheme(opt.mode)}
+                      onClick={() => applyTheme(opt.mode)}
                     >
-                      <Icon size={18} className="theme-option-icon" />
-                      <span className="theme-option-label">{t(opt.labelKey)}</span>
+                      <span className={`theme-preview theme-preview-${opt.mode}`} aria-hidden="true" />
+                      <span className="theme-option-label"><Icon size={16} className="theme-option-icon" />{t(opt.labelKey)}</span>
                       <span className="theme-option-hint">{t(opt.hintKey)}</span>
                     </button>
                   );

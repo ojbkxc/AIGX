@@ -485,32 +485,15 @@
      · 消息列限宽居中 840px（宽屏下整行长对话会读散）；
      · 工具卡默认收成一行摘要，只有「待确认 / 失败」才展开主体。
 
-   ── 高度为什么是 calc(100vh - 56px) ──────────────────────────
-   AIGX 的 /chat 走 .main-content（内容流：padding 28px 32px，高度由内容撑），
-   不是 A2A 的 flex 全高骨架。要让「页面不滚、只有消息区滚」，就必须给这一页
-   一个确定的高度：28px 上下内边距 = 56px，窄屏 .main-content 的 16px 对应 32px。
-   改那个 padding 时**必须同步改这两个数**，否则底部输入区会被截掉一截。
+   聊天高度直接使用主内容区的内边距，包括移动导航栏与管理员状态行。
    ═══════════════════════════════════════════════════════════════ */
 
 .asst-layout {
   position: relative;
   display: flex;
-  flex-direction: row;
-  height: calc(100dvh - 56px);
-  min-height: 420px;
-}
-
-.main-content:has(.statusline) .asst-layout {
-  height: calc(100dvh - 56px - 26px);
-}
-
-@media (max-width: 767px) {
-  .asst-layout {
-    height: calc(100dvh - 32px);
-  }
-  .main-content:has(.statusline) .asst-layout {
-    height: calc(100dvh - 32px - 26px);
-  }
+  height: calc(100vh - var(--page-top) - var(--page-bottom));
+  height: calc(100dvh - var(--page-top) - var(--page-bottom));
+  min-height: 300px;
 }
 
 /* ─── 左栏：历史会话 ───
@@ -524,9 +507,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border-color);
-  padding: 6px 12px 0;
-  margin-right: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow);
+  padding: 12px 10px 8px;
+  margin-right: 22px;
   background: var(--chat-sidebar-bg);
 }
 
@@ -559,20 +544,21 @@
 .asst-new {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   width: 100%;
-  height: 30px;
+  height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--border-color);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--card-bg);
-  color: var(--text-main);
-  font-size: 12.5px;
-  font-weight: 550;
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
-.asst-new:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--line-strong); }
+.asst-new:hover:not(:disabled) { border-color: var(--accent-color); }
 .asst-new:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .asst-side-list {
@@ -619,7 +605,7 @@
   font-size: 12.5px;
 }
 .asst-side-item:hover { background: var(--chat-side-item-hover); }
-.asst-side-item.active { background: var(--chat-side-item-active); color: var(--text-main); font-weight: 600; }
+.asst-side-item.active { background: var(--chat-side-item-active); color: var(--accent-color); font-weight: 600; }
 
 .asst-side-open {
   flex: 1 1 auto;
@@ -854,7 +840,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-main);
-  font-size: 13.5px;
+  font-size: 17px;
   font-weight: 650;
 }
 
@@ -1112,13 +1098,17 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 9px 10px 8px;
-  border: 1px solid var(--control-border);
-  border-radius: 12px;
-  background: var(--surface-2);
+  padding: 12px;
+  border: 1px solid var(--chat-composer-border);
+  border-radius: 16px;
+  background: var(--chat-composer-bg);
+  box-shadow: 0 4px 16px rgb(15 39 88 / 6%);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
-.asst-composer:focus-within { border-color: var(--line-strong); }
+.asst-composer:focus-within {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .asst-composer.drag { border-color: var(--accent-color); background: var(--hover-bg); }
 .asst-composer textarea {
   width: 100%;
@@ -1130,7 +1120,7 @@
   background: transparent;
   color: var(--text-main);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
   resize: none;
   outline: none;
@@ -1701,17 +1691,6 @@
 
 /* ─── 窄屏（≤900px）：左栏收起，顶栏 ☰ 打开抽屉 ─── */
 @media (max-width: 900px) {
-  /* 高度必须扣掉 .main-content 的**实际**上下内边距（App.css）：
-     768–900px 走桌面档 28+28=56px；≤767px 另有 64+16=80px 覆盖（见下块）。
-     dvh 兜底移动浏览器地址栏伸缩。 */
-  .asst-layout { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
-  /* B-01：底部 26px 固定状态条会压住输入区（发送键下半截不可见）。
-     状态条只在 admin 下渲染，用 :has 精确扣高；与 App.css 中
-     `.app-container:has(> .statusline) .main-content` 的 padding 同口径。 */
-  .app-container:has(> .statusline) .asst-layout {
-    height: calc(100vh - 56px - 26px);
-    height: calc(100dvh - 56px - 26px);
-  }
   .asst-layout > .asst-side { display: none; }
   /* 抽屉里的同一组件必须撑满抽屉高度：`.asst-side` 是 flex column，列表靠
      `flex: 1 1 auto` 拿高度；不给确定高度时它按内容撑开，列表就没有可滚动
@@ -1721,31 +1700,17 @@
     width: 100%;
     margin-right: 0;
     padding: 10px 10px 8px;
-    border-right: 0;
+    border: 0;
+    border-radius: 0;
   }
-  /* 全局「打开菜单」是 fixed 在视口左上角（top:12 left:12, 40×40）的汉堡，
-     z-index 150。顶栏的 ☰ 若落在同一块区域，点击会被它拦走（实测
-     `element ... intercepts pointer events`，按钮点了没反应）。这里把顶栏
-     整体右让，让两枚按钮各占其位、互不覆盖。 */
-  .asst-top { padding-left: 56px; }
   .asst-menu { display: grid; }
   .asst-title { max-width: 40%; }
   .asst-top-model { display: none; }
   .asst-side-acts { opacity: 1; }
 }
 
-/* ≤767px：App.css 给 .main-content 加了 64px 顶部让位（汉堡按钮），
-   上下内边距变成 64+16=80px —— 必须覆盖上面 ≤900px 的 56px 口径，
-   否则输入区整体下坠 24px、发送键重新被状态条压住（收口复核实测）。 */
-@media (max-width: 767px) {
-  .asst-layout { height: calc(100vh - 80px); height: calc(100dvh - 80px); }
-  .app-container:has(> .statusline) .asst-layout {
-    height: calc(100vh - 80px - 26px);
-    height: calc(100dvh - 80px - 26px);
-  }
-}
-
 @media (max-width: 640px) {
+  .asst-composer textarea { font-size: 16px; }
   .asst-pill-model { max-width: 110px; }
   .asst-settings-btn span { display: none; }
   .asst-drawer { width: 100%; }

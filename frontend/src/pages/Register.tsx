@@ -1,10 +1,9 @@
 import { useState, useEffect, useRef, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SUPPORTED_LANGS, setLanguage } from '../i18n';
-import { Eye, EyeOff } from 'lucide-react';
+import AccessLayout from '../components/AccessLayout';
+import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { api, type RegisterOptions } from '../api';
-import { cycleTheme } from '../lib/theme';
 import { useAltcha } from '../hooks/useAltcha';
 import AltchaWidget from '../components/AltchaWidget';
 import './Register.css';
@@ -35,7 +34,7 @@ export default function Register() {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const navigate = useNavigate();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   // 机器人校验（ALTCHA）：提交时带上答案，失败后必须重新领题（服务端用后即焚）
   const altcha = useAltcha();
@@ -231,264 +230,147 @@ export default function Register() {
     }
   };
 
-  const toggleTheme = (): void => {
-    void cycleTheme();
-  };
-
-  // 语言切换：循环 6 种语言（与登录页一致）
-  const toggleLanguage = (): void => {
-    const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-    const next = SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].code;
-    setLanguage(next);
-  };
-
   return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: 'var(--bg-color)',
-      padding: '16px',
-      position: 'relative',
-      overflow: 'hidden',
-    }}>
+    <AccessLayout title={t('创建账号')} register>
+      {error && (
+        <div role="alert" className="error-message">{error}</div>
+      )}
 
-      {/* 右上角工具组：语言切换 + 主题切换 */}
-      <div style={{
-        position: 'fixed',
-        top: '20px',
-        right: '20px',
-        display: 'flex',
-        gap: '8px',
-        zIndex: 1000,
-      }}>
-        <button
-          onClick={toggleLanguage}
-          style={{
-            width: '44px',
-            height: '44px',
-            borderRadius: '12px',
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border-color)',
-            color: 'var(--text-main)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: 'var(--card-shadow)',
-            backdropFilter: 'blur(var(--glass-blur))',
-            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-            fontSize: '13px',
-            fontWeight: 600,
-          }}
-          title={t('切换语言')}
-        >
-          {(() => {
-            const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-            return SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].label;
-          })()}
-        </button>
-        <button
-          onClick={toggleTheme}
-          style={{
-            width: '44px',
-            height: '44px',
-            borderRadius: '12px',
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border-color)',
-            color: 'var(--text-main)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: 'var(--card-shadow)',
-            backdropFilter: 'blur(var(--glass-blur))',
-            zIndex: 1000,
-            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-          }}
-          title={t('切换主题')}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" style={{ width: '20px', height: '20px' }}>
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-          </svg>
-        </button>
-      </div>
+      {/* 机器人校验：挂载即自动求解，真人不需操作；失败可点击重试 */}
+      <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
 
-      <div style={{
-        background: 'var(--card-bg)',
-        border: '1px solid var(--border-color)',
-        borderRadius: '16px',
-        padding: '32px',
-        width: '100%',
-        maxWidth: '380px',
-        boxShadow: 'var(--card-shadow)',
-        backdropFilter: 'blur(var(--glass-blur))',
-        WebkitBackdropFilter: 'blur(var(--glass-blur))',
-        animation: 'fadeIn 0.25s ease',
-      }}>
-        <div style={{ textAlign: 'center', marginBottom: '22px' }}>
-          <div style={{
-            width: '44px',
-            height: '44px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            margin: '0 auto 14px',
-          }}>
-            <img src="/logo.png" alt="AIGX" width={44} height={44} />
-          </div>
-          <h1 style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '4px', fontFamily: "'Inter', sans-serif" }}>
-            {t('创建账号')}
-          </h1>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            {t('注册 AIGX Gateway')}
-          </p>
-        </div>
-
-        {error && (
-          <div className="error-message">{error}</div>
+      <form onSubmit={handleSubmit} className="login-form">
+        {/* 注册已关闭（register_enabled=false）：提示 + 表单整体禁用 */}
+        {registerClosed && (
+          <div className="register-closed-notice">{t('注册已关闭')}</div>
         )}
-
-        {/* 机器人校验：挂载即自动求解，真人不需操作；失败可点击重试 */}
-        <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
-
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          {/* 注册已关闭（register_enabled=false）：提示 + 表单整体禁用 */}
-          {registerClosed && (
-            <div className="register-closed-notice">{t('注册已关闭')}</div>
-          )}
-          <div className="form-group">
-            <label htmlFor={whitelistEnabled ? 'emailLocal' : 'email'}>{t('邮箱 *')}</label>
-            {whitelistEnabled ? (
-              // 白名单启用：只填本地部分（如 143），域名从下拉选择（如 @163.com）
-              <div className="email-split">
-                <input
-                  id="emailLocal"
-                  type="text"
-                  className="form-input email-split-local"
-                  placeholder={t('本地部分')}
-                  value={localPart}
-                  onChange={(e) => setLocalPart(e.target.value.replace(/@/g, ''))}
-                  autoFocus
-                  disabled={loading || registerClosed}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <select
-                  id="emailDomain"
-                  className="form-input email-split-domain"
-                  value={selectedDomain}
-                  onChange={(e) => setSelectedDomain(e.target.value)}
-                  disabled={loading || registerClosed}
-                  aria-label={t('域名')}
-                >
-                  {/* 列表为空时（白名单开启但没配域名 = 没人能注册）保留空占位；
-                      非空时首项在下面的 effect 里被默认选中，不渲染「请选择域名」 */}
-                  {emailSuffixes.length === 0 && (
-                    <option value="">{t('请选择域名')}</option>
-                  )}
-                  {emailSuffixes.map((suffix) => (
-                    <option key={suffix} value={`@${suffix}`}>{`@${suffix}`}</option>
-                  ))}
-                </select>
-              </div>
-            ) : (
+        <div className="form-group">
+          <label htmlFor={whitelistEnabled ? 'emailLocal' : 'email'}>{t('邮箱 *')}</label>
+          {whitelistEnabled ? (
+            // 白名单启用：只填本地部分（如 143），域名从下拉选择（如 @163.com）
+            <div className="email-split">
               <input
-                id="email"
-                type="email"
-                className="form-input"
-                placeholder={t('请输入邮箱')}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                id="emailLocal"
+                type="text"
+                className="form-input email-split-local"
+                placeholder={t('本地部分')}
+                value={localPart}
+                onChange={(e) => setLocalPart(e.target.value.replace(/@/g, ''))}
                 autoFocus
                 disabled={loading || registerClosed}
+                autoComplete="off"
+                spellCheck={false}
               />
-            )}
-            {whitelistEnabled && (
-              <span className="form-hint">{t('邮箱后缀由白名单限定')}</span>
-            )}
-          </div>
-          <div className="form-group">
-            <label htmlFor="username">{t('昵称（可选）')}</label>
-            <input
-              id="username"
-              type="text"
-              className="form-input"
-              placeholder={t('设置一个昵称（选填）')}
-              value={username}
-              onChange={handleUsernameChange}
-              disabled={loading || registerClosed}
-            />
-            {renderUsernameHint()}
-          </div>
-          <div className="form-group">
-            <label htmlFor="password">{t('密码 *')}</label>
-            <div className="password-input-wrap">
-              <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
-                className="form-input password-input"
-                placeholder={t('至少6位密码')}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
+              <select
+                id="emailDomain"
+                className="form-input email-split-domain"
+                value={selectedDomain}
+                onChange={(e) => setSelectedDomain(e.target.value)}
                 disabled={loading || registerClosed}
-              />
-              <button
-                type="button"
-                className="password-input-toggle"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
-                aria-pressed={showPassword}
-                title={showPassword ? t('隐藏密码') : t('显示密码')}
+                aria-label={t('域名')}
               >
-                {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
+                {/* 列表为空时（白名单开启但没配域名 = 没人能注册）保留空占位；
+                    非空时首项在下面的 effect 里被默认选中，不渲染「请选择域名」 */}
+                {emailSuffixes.length === 0 && (
+                  <option value="">{t('请选择域名')}</option>
+                )}
+                {emailSuffixes.map((suffix) => (
+                  <option key={suffix} value={`@${suffix}`}>{`@${suffix}`}</option>
+                ))}
+              </select>
             </div>
-          </div>
-          <div className="form-group">
-            <label htmlFor="confirmPassword">{t('确认密码 *')}</label>
+          ) : (
             <input
-              id="confirmPassword"
-              type={showPassword ? 'text' : 'password'}
+              id="email"
+              type="email"
               className="form-input"
-              placeholder={t('再次输入密码')}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder={t('请输入邮箱')}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoFocus
               disabled={loading || registerClosed}
             />
-          </div>
-          <div className="form-group">
-            <label htmlFor="affCode">{t('邀请码（可选）')}</label>
-            <input
-              id="affCode"
-              type="text"
-              className="form-input"
-              placeholder={t('填写邀请码，双方均可获得奖励')}
-              value={affCode}
-              onChange={(e) => setAffCode(e.target.value.trim())}
-              disabled={loading || registerClosed}
-              style={{ fontFamily: 'monospace', letterSpacing: 1 }}
-            />
-          </div>
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={loading || registerClosed}
-            style={{ width: '100%', justifyContent: 'center', padding: '9px', marginTop: '8px', fontSize: '13px' }}
-          >
-            {loading ? t('注册中...') : t('注册')}
-          </button>
-        </form>
-
-        <div style={{ textAlign: 'center', marginTop: '16px' }}>
-          <Link to="/login" style={{ fontSize: '13px', color: 'var(--accent-color)', textDecoration: 'none' }}>
-            {t('已有账号？立即登录')}
-          </Link>
+          )}
+          {whitelistEnabled && (
+            <span className="form-hint">{t('邮箱后缀由白名单限定')}</span>
+          )}
         </div>
+        <div className="form-group">
+          <label htmlFor="username">{t('昵称（可选）')}</label>
+          <input
+            id="username"
+            type="text"
+            className="form-input"
+            placeholder={t('设置一个昵称（选填）')}
+            value={username}
+            onChange={handleUsernameChange}
+            disabled={loading || registerClosed}
+          />
+          {renderUsernameHint()}
+        </div>
+        <div className="form-group">
+          <label htmlFor="password">{t('密码 *')}</label>
+          <div className="password-input-wrap">
+            <input
+              id="password"
+              type={showPassword ? 'text' : 'password'}
+              className="form-input password-input"
+              placeholder={t('至少6位密码')}
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              disabled={loading || registerClosed}
+            />
+            <button
+              type="button"
+              className="password-input-toggle"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
+              aria-pressed={showPassword}
+              title={showPassword ? t('隐藏密码') : t('显示密码')}
+            >
+              {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          </div>
+        </div>
+        <div className="form-group">
+          <label htmlFor="confirmPassword">{t('确认密码 *')}</label>
+          <input
+            id="confirmPassword"
+            type={showPassword ? 'text' : 'password'}
+            className="form-input"
+            placeholder={t('再次输入密码')}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            disabled={loading || registerClosed}
+          />
+        </div>
+        <div className="form-group">
+          <label htmlFor="affCode">{t('邀请码（可选）')}</label>
+          <input
+            id="affCode"
+            type="text"
+            className="form-input"
+            placeholder={t('填写邀请码，双方均可获得奖励')}
+            value={affCode}
+            onChange={(e) => setAffCode(e.target.value.trim())}
+            disabled={loading || registerClosed}
+            style={{ fontFamily: 'monospace', letterSpacing: 1 }}
+          />
+        </div>
+        <button
+          type="submit"
+          className="btn btn-primary login-submit"
+          disabled={loading || registerClosed}
+        >
+          {loading ? t('注册中...') : <>{t('注册')} <ArrowRight size={17} /></>}
+        </button>
+      </form>
+
+      <div className="login-register-row">
+        <Link to="/login" className="login-register-link">{t('已有账号？立即登录')}</Link>
       </div>
-    </div>
+    </AccessLayout>
   );
 }

@@ -21,7 +21,7 @@ export default function QuotaCards({ monthlyUsed, monthlyLimit, loading, error, 
   // P2-8：接口故障时的「已用 0 / 未设限额」与真实数据不可区分，必须显式报错。
   if (error) {
     return (
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
+      <div className="stats-grid report-quota">
         <div className="stat-card">
           <div className="stat-card-top">
             <div className="stat-title">{t('配额信息读取失败')}</div>
@@ -40,7 +40,7 @@ export default function QuotaCards({ monthlyUsed, monthlyLimit, loading, error, 
   }
   const pct = monthlyLimit != null && monthlyLimit > 0 ? Math.min(100, (monthlyUsed / monthlyLimit) * 100) : null;
   return (
-    <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
+    <div className="stats-grid report-quota">
       <div className="stat-card">
         <div className="stat-card-top">
           <div className="stat-title">{t('已用配额')}</div>

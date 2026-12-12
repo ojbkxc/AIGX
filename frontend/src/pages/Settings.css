@@ -23,7 +23,10 @@
 
 .settings-nav {
   position: sticky;
-  top: 12px;
+  top: 16px;
+  max-height: calc(100dvh - 32px - var(--page-bottom));
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -56,8 +59,8 @@
 }
 
 .settings-nav-item.active {
-  color: var(--text-main);
-  background: var(--btn-secondary-bg);
+  color: var(--accent-color);
+  background: var(--accent-soft);
   font-weight: 600;
 }
 
@@ -83,6 +86,7 @@
 
   .settings-nav {
     position: static;
+    max-height: none;
     flex-direction: row;
     overflow-x: auto;
     scrollbar-width: none;
@@ -109,17 +113,18 @@
 /* 主题三态选择器（open-webui theme store 风格：平铺三卡 + 选中态强调） */
 .theme-options {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 16px;
-  max-width: 640px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 720px;
 }
 
 .theme-option {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  padding: 20px;
+  gap: 10px;
+  padding: 12px;
+  min-width: 0;
   text-align: left;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
@@ -149,7 +154,44 @@
   color: var(--accent-color);
 }
 
+.theme-preview {
+  position: relative;
+  width: 100%;
+  height: 76px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #fff 24%, #edf2fc 24%);
+  box-shadow: inset 0 0 0 1px #91a3c43d;
+  overflow: hidden;
+}
+
+.theme-preview-dark { background: linear-gradient(90deg, #202b42 24%, #0d1625 24%); }
+.theme-preview-system { background: linear-gradient(115deg, #fff 24%, #edf2fc 24% 50%, #0d1625 50%); }
+
+.theme-preview::before, .theme-preview::after {
+  content: "";
+  position: absolute;
+  inset: 19% 51% auto 30%;
+  height: 7%;
+  border-radius: 8px;
+  background: #537bfa;
+}
+
+.theme-preview::after {
+  inset: 40% 14% auto 30%;
+  background: #96a6bf66;
+  box-shadow: 0 11px #96a6bf66, 0 22px #96a6bf66;
+}
+
+@media (max-width: 560px) {
+  .theme-options { grid-template-columns: 1fr; }
+  .theme-option { display: grid; grid-template-columns: 76px 1fr; gap: 4px 12px; }
+  .theme-preview { grid-row: span 2; height: 56px; }
+}
+
 .theme-option-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 14px;
   font-weight: 600;
 }

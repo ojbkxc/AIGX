@@ -17,7 +17,7 @@
   --chat-sidebar-bg: var(--rail-bg);
   /* 侧栏会话项 hover / active（active 比 hover 再重一点，demo 的 nav-item 两态） */
   --chat-side-item-hover: var(--hover-bg);
-  --chat-side-item-active: var(--control-hover);
+  --chat-side-item-active: var(--accent-soft);
   /* 输入卡底与描边（demo 的 input-major + border-l2） */
   --chat-composer-bg: var(--surface-3);
   --chat-composer-border: var(--control-border);
