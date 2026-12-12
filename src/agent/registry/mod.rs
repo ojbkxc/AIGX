@@ -147,14 +147,6 @@ fn channel_id_args() -> Value {
     })
 }
 
-fn account_id_args() -> Value {
-    json!({
-        "type": "object",
-        "properties": { "account_id": { "type": "string", "description": "账号会话 ID" } },
-        "required": ["account_id"]
-    })
-}
-
 /// handler 结果 → 工具结果（截断 + 脱敏在 `handler_to_outcome` 内）。
 fn out(result: HandlerResult) -> ExecResult {
     Ok(handler_to_outcome(result))
@@ -438,10 +430,7 @@ async fn scheduled_tasks_status(state: &AppState, headers: &HeaderMap) -> Handle
 }
 
 // ── 子模块（#35 批2 拆模块：纯机械切分；声明顺序 = 组装顺序）──────────────────
-mod account_pool;
-mod account_sessions;
 mod admin_writes;
-mod checkin;
 mod diagnostics;
 mod models;
 mod observe;
@@ -473,16 +462,13 @@ fn build_tools() -> Vec<ToolDef> {
     v.extend(diagnostics::tools());
     v.extend(queries::tools());
     v.extend(admin_writes::tools());
-    v.extend(account_sessions::tools());
     v.extend(update_ops::tools());
     v.extend(models::tools());
     // 破甲控制台只读诊断（体检 / 单模型预设命中判定）：跟在 observe 之后，
     // 与 `aigx_config_view{key:"purge"}` / `aigx_config_set{key:"purge"}` 构成
     // 「先读体检 → 再读整份 → 写回 → 复检」的完整链路。
     v.extend(purge::tools());
-    v.extend(checkin::tools());
     v.extend(report::tools());
-    v.extend(account_pool::tools());
     v.extend(observe::tools());
     // ── 批2 并行单元（各自文件独占，互不覆盖）──
     v.extend(w_config::tools()); // U-C

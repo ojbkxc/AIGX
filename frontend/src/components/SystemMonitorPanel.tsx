@@ -6,19 +6,22 @@ import type { Metrics, NetworkStatusRaw } from '../types/network';
 import './SystemMonitorPanel.css';
 import { Signal, Activity, Server, Database, Zap } from 'lucide-react';
 
-/** 将后端网络层状态（snake_case）映射为面板指标 */
+/** 将后端网络层状态（snake_case）映射为面板指标（账号池字段已随功能下线删除） */
 function toMetrics(raw: NetworkStatusRaw): Metrics {
   const cp = raw.connection_pool;
-  const ap = raw.account_pool;
+  const sp = raw.session_pool;
   const totalRequests = cp.successful_requests + cp.failed_requests;
   const errorRate = totalRequests > 0 ? cp.failed_requests / totalRequests : 0;
   const pct = (part: number, whole: number): number =>
     whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0;
 
   return {
+    // 连接使用率（活跃渠道 / 全部渠道）
     cpuUsage: pct(cp.active_connections, cp.total_connections),
-    memoryUsage: pct(ap.busy_accounts + ap.error_accounts, ap.total_accounts),
-    diskUsage: pct(raw.session_pool.active_sessions, raw.session_pool.total_sessions),
+    // 会话使用率（活跃用户 / 会话容量）
+    memoryUsage: pct(sp.active_sessions, sp.total_sessions),
+    // 请求成功率（保留整数百分比，卡片按「高=好」着色）
+    diskUsage: pct(cp.successful_requests, totalRequests),
     networkTx: cp.successful_requests,
     networkRx: cp.failed_requests,
     activeConnections: cp.active_connections,
@@ -26,7 +29,8 @@ function toMetrics(raw: NetworkStatusRaw): Metrics {
     errorRate: Number(errorRate.toFixed(4)),
     successRate: Number((1 - errorRate).toFixed(4)),
     avgLatency: cp.avg_latency_ms,
-    currentLoad: pct(ap.busy_accounts, ap.total_accounts),
+    // 当前负载 = 连接使用率（账号池负载口径已移除）
+    currentLoad: pct(cp.active_connections, cp.total_connections),
     uptime: raw.last_check_at,
   };
 }
@@ -127,7 +131,6 @@ export default function SystemMonitorPanel() {
         !data ||
         typeof data !== 'object' ||
         !data.connection_pool ||
-        !data.account_pool ||
         !data.session_pool
       ) {
         throw new Error(t('系统指标读取失败，请稍后重试'));
@@ -224,11 +227,11 @@ export default function SystemMonitorPanel() {
       )}
 
       <div className="panel-content">
-        {/* CPU & Memory */}
+        {/* 连接 / 会话 / 请求成功率 */}
         <div className="metric-row">
           <div className="metric-row-half">
             <MetricCard
-              title={t('CPU 使用率')}
+              title={t('连接使用率')}
               value={`${metrics.cpuUsage}%`}
               color={metrics.cpuUsage > 80 ? '#ef4444' : metrics.cpuUsage > 50 ? '#f59e0b' : '#22c55e'}
               extra={`${t('上次检查')}: ${formatCheckTime(metrics.uptime)}`}
@@ -236,16 +239,16 @@ export default function SystemMonitorPanel() {
           </div>
           <div className="metric-row-middle">
             <MetricCard
-              title={t('内存使用率')}
+              title={t('会话使用率')}
               value={`${metrics.memoryUsage}%`}
               color={metrics.memoryUsage > 80 ? '#ef4444' : metrics.memoryUsage > 50 ? '#f59e0b' : '#22c55e'}
             />
           </div>
           <div className="metric-row-half">
             <MetricCard
-              title={t('磁盘使用率')}
+              title={t('请求成功率')}
               value={`${metrics.diskUsage}%`}
-              color={metrics.diskUsage > 80 ? '#ef4444' : metrics.diskUsage > 60 ? '#f59e0b' : '#22c55e'}
+              color={metrics.diskUsage < 80 ? '#ef4444' : metrics.diskUsage < 95 ? '#f59e0b' : '#22c55e'}
             />
           </div>
         </div>
@@ -322,50 +325,14 @@ export default function SystemMonitorPanel() {
                   <span className="metric-value">{metrics.cpuUsage}%</span>
                 </div>
                 <div className="node-metric">
-                  <span className="metric-label">{t('账号繁忙率')}</span>
+                  <span className="metric-label">{t('会话活跃率')}</span>
                   <span className="metric-value">{metrics.memoryUsage}%</span>
                 </div>
                 <div className="node-metric">
-                  <span className="metric-label">{t('会话活跃率')}</span>
+                  <span className="metric-label">{t('请求成功率')}</span>
                   <span className="metric-value">{metrics.diskUsage}%</span>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Pool Load：账号池负载（真实数据，替换原"自动扩缩容"伪数据区块） */}
-        <div className="metric-section">
-          <div className="section-title">
-            <Activity className="section-icon" />
-            <h3>{t('账号池负载')}</h3>
-          </div>
-          <div className="scaling-status">
-            <div className="scaling-avatar" style={{ background: '#22c55e' }}>
-              <Activity size={24} />
-            </div>
-            <div className="scaling-content">
-              <div className="scaling-title">
-                <span className="scaling-mode">{t('账号池')}</span>
-                <span className={`scaling-status-badge primary`}>{t('正常运转')}</span>
-              </div>
-              <div className="scaling-details">
-                <div className="scaling-stat">
-                  <span className="stat-label">{t('当前负载')}</span>
-                  <span className="stat-value primary">{metrics.currentLoad}%</span>
-                </div>
-                <div className="scaling-stat">
-                  <span className="stat-label">{t('平均延迟')}</span>
-                  <span className="stat-value">{formatLatency(metrics.avgLatency)}</span>
-                </div>
-                <div className="scaling-stat">
-                  <span className="stat-label">{t('请求成功率')}</span>
-                  <span className="stat-value">{formatPercent(metrics.successRate)}</span>
-                </div>
-              </div>
-            </div>
-            <div className="scaling-bar-background" style={{ width: `${metrics.currentLoad ?? 0}%` }}>
-              <div className="scaling-bar-indicator" style={{ left: `${metrics.currentLoad ?? 0}%`, borderColor: (metrics.currentLoad ?? 0) > 90 ? '#ef4444' : '#22c55e' }} />
             </div>
           </div>
         </div>

@@ -15,13 +15,11 @@
 //! 本模块用模型元信息里的**能力标签**（`model::metadata` 的内置推断 /
 //! models.dev / 管理员覆盖三档合并结果）代替：`image` → 生图，
 //! `image_editing` / `image_edit` → 参考图编辑；未声明编辑标签时回退为生图
-//! 能力（保持旧行为，宁放勿误伤，见 [`catalog`]）。账号校验对照账号池
-//! （`AccountSessionStore`）中 provider 匹配且启用的账号；`account_id` 为空
-//! 时不强制存在账号（渠道型 provider 没有账号，账号型 provider 由
-//! `AccountBridge` 按优先级选号，见 image_runtime 的偏离说明）。
+//! 能力（保持旧行为，宁放勿误伤，见 [`catalog`]）。账号池已删除：`account_id`
+//! 只作为存量配置字段保留（不校验、不参与选路，运行时按渠道候选调度）。
 //!
 //! 目录快照由 [`catalog`] 从 `api::admin::model_manage::current_view`（与
-//! 「统一模型管理」页同一份聚合视图）+ 账号池构造，读写接口共用。
+//! 「统一模型管理」页同一份聚合视图）构造，读写接口共用。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,7 +54,8 @@ pub struct ImageModelRow {
     pub editing: bool,
 }
 
-/// 管理面「可选账号」一行。
+/// 管理面「可选账号」一行（存量形状：账号池已删除，列表恒为空；
+/// 保留结构只为响应键不消失、前端旧解析不炸）。
 #[derive(Clone, Debug, Serialize)]
 pub struct ImageAccountRow {
     pub id: String,
@@ -65,7 +64,7 @@ pub struct ImageAccountRow {
     pub enabled: bool,
 }
 
-/// 目标校验用的目录快照（与上游 `catalog::manage_view` + 账号池同职责）。
+/// 目标校验用的目录快照（与上游 `catalog::manage_view` 同职责）。
 #[derive(Clone, Debug, Default)]
 pub struct ImageCatalog {
     pub models: Vec<ImageModelRow>,
@@ -73,7 +72,7 @@ pub struct ImageCatalog {
 }
 
 /// 构造目录快照：模型来自统一模型管理视图（能力标签含 `image` 或编辑标签且
-/// 启用），账号来自账号池（启用 + provider 命中任一图片模型）。
+/// 启用）；账号池删除后账号列表恒为空。
 ///
 /// 能力位来源：`image` 标签 = 生图；`image_editing` / `image_edit` 标签 =
 /// 参考图编辑。AIGX 的模型能力白名单目前没有独立编辑标签，因此**未声明编辑
@@ -112,27 +111,10 @@ pub fn catalog(state: &AppState) -> ImageCatalog {
             }
         })
         .collect();
-    let providers: std::collections::HashSet<&str> =
-        models.iter().map(|model| model.provider.as_str()).collect();
-    let accounts: Vec<ImageAccountRow> = state
-        .account_sessions
-        .all()
-        .into_iter()
-        .filter(|session| {
-            session.status == "enabled" && providers.contains(session.provider.as_str())
-        })
-        .map(|session| ImageAccountRow {
-            name: if session.name.is_empty() {
-                session.id.clone()
-            } else {
-                session.name
-            },
-            provider: session.provider,
-            id: session.id,
-            enabled: true,
-        })
-        .collect();
-    ImageCatalog { models, accounts }
+    ImageCatalog {
+        models,
+        accounts: Vec::new(),
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -140,6 +122,8 @@ pub fn catalog(state: &AppState) -> ImageCatalog {
 pub struct ImageTarget {
     pub provider: String,
     pub model: String,
+    /// 存量字段：账号池已删除，读写路径都不校验、不参与选路；保留仅为老配置
+    /// 反序列化（`deny_unknown_fields`）不丢整份图片配置。
     pub account_id: String,
 }
 
@@ -222,16 +206,8 @@ pub fn validate_target(
     });
     if model.is_none() {
         return Err(invalid(
-            "所选图片模型已停用或不支持该能力，请检查渠道、账号与模型目录",
+            "所选图片模型已停用或不支持该能力，请检查渠道与模型目录",
         ));
-    }
-    if !target.account_id.is_empty()
-        && !catalog
-            .accounts
-            .iter()
-            .any(|account| account.id == target.account_id && account.provider == target.provider)
-    {
-        return Err(invalid("所选生图账号不存在、已停用或与所选提供商不匹配"));
     }
     Ok(())
 }
@@ -312,7 +288,7 @@ pub fn management_view(services: &ToolServices, catalog: &ImageCatalog) -> Value
         "editing_error": editing_error,
         "timeout_seconds": super::timeout_seconds(services, super::IMAGE_GENERATION_SERVICE_ID),
         "runtime_available": true,
-        "runtime_note": "任务/文件面/MCP/本地桥接脚本已接线；模型能力用标签表达（image → 生图，image_editing/image_edit → 编辑，未声明编辑标签时回退为生图；对应上游 supports_image_generation/supports_image_editing）；MCP 生图使用管理员账号池，不写网关请求日志、不对网关 Key/用户计费（上游经内部 images 管线计用量）",
+        "runtime_note": "任务/文件面/MCP/本地桥接脚本已接线；模型能力用标签表达（image → 生图，image_editing/image_edit → 编辑，未声明编辑标签时回退为生图；对应上游 supports_image_generation/supports_image_editing）；MCP 生图走管理员配置的生图渠道，不写网关请求日志、不对网关 Key/用户计费（上游经内部 images 管线计用量）",
     })
 }
 
@@ -395,9 +371,10 @@ mod tests {
         assert!(save(&svc, &cat, bad).is_err());
     }
 
-    /// 上游语义校验：模型必须在目录里且带 image 能力、账号必须存在。
+    /// 上游语义校验：模型必须在目录里且带 image 能力；`account_id` 是存量字段，
+    /// 账号池删除后不再校验（老配置里的 id 原样保留也能保存）。
     #[test]
-    fn save_rejects_uncatalogued_model_and_account() {
+    fn save_rejects_uncatalogued_model_but_ignores_legacy_account() {
         let (svc, _dir) = services();
         let cat = sample_catalog();
         let mut bad = sample_config();
@@ -405,10 +382,9 @@ mod tests {
         let error = save(&svc, &cat, bad).unwrap_err();
         assert!(error.contains("模型已停用或不支持"));
 
-        let mut bad = sample_config();
-        bad.generation.account_id = "missing-account".into();
-        let error = save(&svc, &cat, bad).unwrap_err();
-        assert!(error.contains("账号不存在"));
+        let mut legacy = sample_config();
+        legacy.generation.account_id = "missing-account".into();
+        assert!(save(&svc, &cat, legacy).is_ok(), "账号字段不再校验");
 
         // 空目录：只做形状校验（首次配置可落盘）
         let empty = ImageCatalog::default();
@@ -424,7 +400,7 @@ mod tests {
         assert_eq!(view["runtime_available"], true);
         assert_eq!(view["timeout_seconds"], 300);
         assert_eq!(view["models"].as_array().unwrap().len(), 2);
-        assert_eq!(view["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(view["accounts"].as_array().unwrap().len(), 0);
         clear(&svc).unwrap();
         assert!(load(&svc).is_none());
     }

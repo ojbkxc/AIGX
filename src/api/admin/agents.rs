@@ -23,11 +23,10 @@
 //! 配置文件写坏。补齐它们需要逐家的写入器（A2A 用 `clients/*.rs` 一家一个），
 //! 那是后续批次。
 //!
-//! ── 方案库落点（为什么借用账号会话的 FileStore）──────────────
-//! AIGX 没有 `state.db`；`AppState` 上只有各域自己的 KV（`alert_store` 属告警、
-//! `scheduled_task_store` 属排期），`upstream_checkin.file_store()` 又把键写进
-//! 签到命名空间。`AccountSessionStore::store()` 持有的是同一份**通用** KV，且
-//! 按键前缀分域，所以方案库 / 路径覆盖 / 已写入记录统一落它：
+//! ── 方案库落点（通用 FileStore）───────────────────────────────
+//! AIGX 没有 `state.db`；方案库 / 路径覆盖 / 已写入记录统一落 `AppState` 的
+//! 通用 KV（`scheduled_task_store` 持有的是全局共享那份 `FileStore`），
+//! 按键前缀分域，`agent:*` 键与其它域互不覆盖：
 //! `agent:profiles:{clientId}`、`agent:path-override`、`agent:config-applied`。
 //!
 //! ── 资源（MCP / Skills）面的读写口径 ────────────────────────
@@ -650,12 +649,10 @@ fn wired_state(target: Target, value: &Value) -> Value {
     })
 }
 
-/// 通用 KV 句柄：借用账号会话存储持有的同一个 `FileStore`。
-///
-/// 理由见模块头「方案库落点」：`AppState` 上没有通用的裸 FileStore 访问器，
-/// 账号会话的 store 是按键前缀分域的那一份，`agent:*` 键与账号/签到互不覆盖。
+/// 通用 KV 句柄：`scheduled_task_store` 持有的是全局共享的 `FileStore`
+/// （同一份按键前缀分域的通用 KV），`agent:*` 键与其它域互不覆盖。
 fn kv_store(state: &AppState) -> std::sync::Arc<crate::storage::FileStore> {
-    state.account_sessions.store().clone()
+    state.scheduled_task_store.clone()
 }
 
 /// 方案库键（`agent:profiles:{clientId}`）。

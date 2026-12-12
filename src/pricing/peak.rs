@@ -61,42 +61,17 @@ fn is_cn_holiday(utc_ms: i64) -> bool {
 
 /// 给定 provider 是否受官网峰谷时段倍增影响，返回峰谷类型（空串 = 不受影响）。
 ///
-/// 判据（对齐上游 `peak_kind_for`）：
-/// 1. 内置家：`deepseek` → `"deepseek"`，`ollama` / `ollama-cloud` → `"ollama"`；
-/// 2. 自定义家（`custom-*`）：预设键为 `deepseek`，或 baseUrl 主机名含
-///    `api.deepseek.com` → `"deepseek"`。
+/// 判据（对齐上游 `peak_kind_for` 的内置家部分）：`deepseek` → `"deepseek"`，
+/// `ollama` / `ollama-cloud` → `"ollama"`。
+///
+/// 自定义提供商目录（`custom-*`）随账号模块删除：自定义上游已不再存在，
+/// 只有内置协议族参与峰谷定价。
 pub fn peak_kind_for(provider_id: &str) -> &'static str {
-    let trimmed = provider_id.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "deepseek" => return "deepseek",
-        "ollama" | "ollama-cloud" => return "ollama",
-        _ => {}
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "deepseek" => "deepseek",
+        "ollama" | "ollama-cloud" => "ollama",
+        _ => "",
     }
-    if crate::account_session::custom_providers::is_custom_provider_id(trimmed) {
-        if let Some(custom) = crate::account_session::custom_providers::get(trimmed) {
-            // 预设键（上游 3.6.x 记录里有 `presetKey`；AIGX 记录形状没有它，
-            // 但保留读取以兼容导入的 A2A 数据）
-            let preset = custom
-                .get("presetKey")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if preset.eq_ignore_ascii_case("deepseek") {
-                return "deepseek";
-            }
-            // baseUrl 主机名（去协议 / 路径后看是否 api.deepseek.com）
-            let base_url = custom
-                .get("baseUrl")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if base_url.contains("api.deepseek.com") {
-                return "deepseek";
-            }
-        }
-    }
-    ""
 }
 
 /// 判断给定 UTC 毫秒时间戳是否落入指定峰谷档的高峰期。

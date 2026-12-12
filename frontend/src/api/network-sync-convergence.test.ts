@@ -63,13 +63,10 @@ describe('network 端点（收敛到 client.ts request）', () => {
     localStorage.setItem(AUTH.TOKEN, 'test-token');
   });
 
-  it('聚合对象保持既有方法清单（旧 import { api as networkApi } 用法不变）', () => {
+  it('聚合对象保持既有方法清单（账号池端点已随功能下线删除）', () => {
     expect(Object.keys(network.api).sort()).toEqual([
-      'addNetworkAccount',
       'getNetworkMetrics',
       'getNetworkStatus',
-      'listNetworkAccounts',
-      'removeNetworkAccount',
       'restartNetwork',
       'updateNetworkConfig',
     ]);
@@ -98,27 +95,6 @@ describe('network 端点（收敛到 client.ts request）', () => {
     await network.restartNetwork();
     const init = expectCall(0, '/api/network/restart', 'POST');
     expect(init.body).toBeUndefined();
-  });
-
-  it('addNetworkAccount → POST /api/network/accounts/<id>，带请求体', async () => {
-    fetchMock.mockResolvedValueOnce(fakeResponse({ success: true }));
-    const acc = { name: 'cf-1', accountId: 'a1', apiToken: 't', status: 'active', priority: 0 };
-    await network.addNetworkAccount(7, acc);
-    const init = expectCall(0, '/api/network/accounts/7', 'POST');
-    expect(init.body).toBe(JSON.stringify(acc));
-  });
-
-  it('removeNetworkAccount → DELETE /api/network/accounts/<id>', async () => {
-    fetchMock.mockResolvedValueOnce(fakeResponse({ success: true }));
-    await network.removeNetworkAccount(7);
-    expectCall(0, '/api/network/accounts/7', 'DELETE');
-  });
-
-  it('listNetworkAccounts → GET /api/network/accounts', async () => {
-    fetchMock.mockResolvedValueOnce(fakeResponse({ success: true, data: [] }));
-    const res = await network.listNetworkAccounts();
-    expectCall(0, '/api/network/accounts', 'GET');
-    expect(res).toEqual({ success: true, data: [] });
   });
 
   it('getNetworkMetrics → GET /api/network/status（原裸 fetch 收敛进统一 request）', async () => {

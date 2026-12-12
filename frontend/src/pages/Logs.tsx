@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw } from 'lucide-react';
+import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { asArray, isAdmin, fmtCompact } from '../lib/utils';
@@ -214,6 +214,8 @@ interface Filters {
   user: string;
   model: string;
   channel: string;
+  /** 命中 Key 尾号（按 `key_id` 后缀匹配；后端查询参数无 key，故在**当前页内**过滤） */
+  key: string;
   /** 状态：'' 全部 / 'ok' / 'error' */
   status: string;
   /** 关键词：模糊匹配模型/渠道/错误/用户 */
@@ -275,7 +277,7 @@ function logsAuditColDefs(admin: boolean): TableColumnDef[] {
   ];
 }
 /** 筛选默认值（空串 = 全部 / 不限；记忆按此收窄，存坏回落默认） */
-const DEFAULT_LOGS_FILTERS: Filters = { user: '', model: '', channel: '', status: '', keyword: '', client: '', start: '', end: '', range: 'all' };
+const DEFAULT_LOGS_FILTERS: Filters = { user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '', start: '', end: '', range: 'all' };
 
 /**
  * 时间档位（对齐 Agent2API requests-page 的 RANGE_OPTIONS，含自定义区间）。
@@ -448,6 +450,7 @@ export default function Logs(): JSX.Element {
         user: admin ? (params.get('user') ?? '') : '',
         model: params.get('model') ?? '',
         channel: admin ? (params.get('channel') ?? '') : '',
+        key: '',
         client: params.get('client') ?? '',
         keyword: '',
         status: '',
@@ -598,6 +601,22 @@ export default function Logs(): JSX.Element {
 
   // 请求序号：快速翻页/切筛选时旧响应晚到不覆盖新数据
   const loadSeq = useRef(0);
+
+  /**
+   * 命中 Key 尾号过滤（客户端）：后端 RequestLogQuery 没有 key 参数，请求日志的
+   * `key_id` 只在行数据里，所以在**当前页内**按后缀匹配。只作用于 requests Tab；
+   * 上面筛选条会显示命中条数，避免「总数 1000、表里 3 行」的困惑。
+   */
+  const keyFilter = filters.key.trim().toLowerCase();
+  const displayLogs = useMemo(() => {
+    if (tab !== 'requests' || !keyFilter) return logs;
+    // requests Tab 的 logs 全是请求日志（isRequest 在下方声明，此处不做类型守卫，
+    // 直接用请求日志字段；tab 判定已保证数据形状）。
+    return logs.filter((l) =>
+      String((l as RequestLogItem).key_id ?? '').toLowerCase().endsWith(keyFilter),
+    );
+  }, [logs, tab, keyFilter]);
+
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
   // 发请求（setFilters 的 state 更新是异步的，闭包里的 filters 还是旧值）。
   const load = async (silent = false, override?: Filters) => {
@@ -754,8 +773,8 @@ export default function Logs(): JSX.Element {
 
   const toggleSelectAll = (): void => {
     setSelected((prev) => {
-      if (prev.size === logs.length) return new Set();
-      return new Set(logs.map((l) => l.id));
+      if (prev.size === displayLogs.length) return new Set();
+      return new Set(displayLogs.map((l) => l.id));
     });
   };
 
@@ -1233,6 +1252,17 @@ export default function Logs(): JSX.Element {
                     aria-label={t('供应商 ID')}
                   />
                 </div>
+                <div className="lg-search">
+                  <KeyRound size={13} className="lg-search-icon" />
+                  <input
+                    className="form-input"
+                    value={filters.key}
+                    onChange={(e) => setFilters({ ...filters, key: e.target.value })}
+                    placeholder={t('按 Key ID 尾号过滤')}
+                    title={t('命中 Key：按 Key ID 后缀匹配（当前页内过滤）')}
+                    aria-label={t('命中 Key 尾号')}
+                  />
+                </div>
               </>
             ) : (
               <div className="lg-search">
@@ -1302,6 +1332,11 @@ export default function Logs(): JSX.Element {
             />
             <Button size="sm" onClick={handleSearch}>{t('查询')}</Button>
             {!admin && <span className="lg-hint">{t('仅显示你自己的请求记录')}</span>}
+            {Boolean(filters.key.trim()) && (
+              <span className="lg-hint" title={t('命中 Key 尾号在当前页内过滤')}>
+                {t('当前页命中 {{n}} 条', { n: displayLogs.length })}
+              </span>
+            )}
           </>
         )}
         {admin && (
@@ -1378,7 +1413,7 @@ export default function Logs(): JSX.Element {
                           {c.key === 'check' ? (
                             <input
                               type="checkbox"
-                              checked={logs.length > 0 && selected.size === logs.length}
+                              checked={displayLogs.length > 0 && selected.size === displayLogs.length}
                               onChange={toggleSelectAll}
                               aria-label={t('全选')}
                             />
@@ -1417,7 +1452,7 @@ export default function Logs(): JSX.Element {
                           {c.key === 'check' ? (
                             <input
                               type="checkbox"
-                              checked={logs.length > 0 && selected.size === logs.length}
+                              checked={displayLogs.length > 0 && selected.size === displayLogs.length}
                               onChange={toggleSelectAll}
                               aria-label={t('全选')}
                             />
@@ -1439,7 +1474,7 @@ export default function Logs(): JSX.Element {
                 )}
               </thead>
               <tbody>
-                {logs.map((l, i) =>
+                {displayLogs.map((l, i) =>
                   isRequest(l) ? (
                     <tr
                       key={l.id}

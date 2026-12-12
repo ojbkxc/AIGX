@@ -91,8 +91,6 @@ const KNOWN_CHANNEL_TYPE_FILTERS: &[&str] = &[
     "glm",
     "account",
     "accounts",
-    "account_pool",
-    "account_session",
     "vertex",
     "vertex-ai",
     "vertex_ai",
@@ -180,8 +178,8 @@ pub struct ChannelRequest {
     /// 余额查询方案（见 `channel::balance::SCHEMES`）；空 = OpenAI 计费端点
     #[serde(default)]
     pub balance_scheme: Option<String>,
-    /// 插件渠道指明的 provider id（`channel_type=plugin` 时必填，
-    /// 留空则该渠道在数据面被跳过）。表单可编辑：加进来 `to_channel` 才带上。
+    /// 存量字段（老库 `channel_type=plugin` 渠道）：插件宿主已删除，数据面不再
+    /// 路由插件渠道。保留该字段只为老表单/老数据往返不丢值。
     #[serde(default)]
     pub plugin_provider: String,
 }
@@ -259,10 +257,7 @@ fn new_channel_key(plain: &str, note: &str) -> crate::channel::ChannelKey {
     let now = chrono::Utc::now().timestamp();
     crate::channel::ChannelKey {
         id: format!("key-{}", uuid::Uuid::new_v4().simple()),
-        secret: crate::account_session::secret::seal_or_keep(
-            plain,
-            &crate::account_session::secret::data_dir(),
-        ),
+        secret: crate::crypto::secret::seal_or_keep(plain, &crate::crypto::secret::data_dir()),
         key_hint: mask_secret(plain),
         note: note.to_string(),
         status: "enabled".to_string(),
@@ -337,9 +332,9 @@ pub(super) fn apply_api_keys(
             Some(mut key) => {
                 // 留空 = 保持原密钥；有值 = 替换（重新加密 + 更新 hint、清冷却）
                 if !plain.is_empty() {
-                    key.secret = crate::account_session::secret::seal_or_keep(
+                    key.secret = crate::crypto::secret::seal_or_keep(
                         plain,
-                        &crate::account_session::secret::data_dir(),
+                        &crate::crypto::secret::data_dir(),
                     );
                     key.key_hint = mask_secret(plain);
                     key.last_error = None;
@@ -594,8 +589,7 @@ pub async fn handle_list_channels(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    // 渠道类型过滤（账号池「已建 API」下拉用：channel_type=account 只列
-    // 账号池容器渠道）。from_str_lossy 对未知值兜底 Cloudflare，因此只认
+    // 渠道类型过滤。from_str_lossy 对未知值兜底 Cloudflare，因此只认
     // 能精确命中的串（含 cloudflare 本身），乱传的值静默不过滤。
     let type_filter = params
         .get("channel_type")
@@ -676,22 +670,12 @@ pub async fn handle_list_channels(
             .map(|ch| mask_channel(ch, id_to_seq.get(ch.id.as_str()).copied()))
             .collect()
     };
-    // T4：账号池自动创建的「隐藏插件承载渠道」只打标、不过滤（是否展示由调用方
-    // 决定）。名单在账号池 KV 里，列表是低频管理面接口 —— 进函数读一次存局部
-    // 变量，不在逐行循环里反复读 FileStore。分页/不分页两条路径共用此处。
-    let hidden_ids = state.account_sessions.hidden_plugin_channel_ids();
+    // 「隐藏插件承载渠道」语义随账号池删除：不再有隐藏名单，字段恒为 false。
+    // 保留该键只为前端旧解析不因缺键而走 undefined 分支。
     let mut channels = channels;
     for row in channels.iter_mut() {
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
         if let Some(object) = row.as_object_mut() {
-            object.insert(
-                "hidden".to_string(),
-                Value::Bool(!id.is_empty() && hidden_ids.contains(&id)),
-            );
+            object.insert("hidden".to_string(), Value::Bool(false));
         }
     }
     Ok(Json(json!({
@@ -789,8 +773,8 @@ pub async fn handle_add_channel(
     // SSRF 防护 + 备用入口校验（可信 HTTPS / 去重 / 类型适用性）
     validate_channel_endpoints(&mut body, config.usage.allow_internal_upstream)
         .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
-    // 插件渠道必须指明接管哪家 provider（数据面 PluginBridge 按它路由；
-    // 留空的插件渠道会被 resolve 跳过，等于白建）
+    // 插件渠道（存量类型）仍要求 plugin_provider：插件宿主已删除、数据面会跳过
+    // 该渠道，这里保留校验只为让老表单提交不静默丢字段（前端应逐步下线该类型）
     if ChannelType::from_str_lossy(&body.channel_type) == ChannelType::Plugin
         && body.plugin_provider.trim().is_empty()
     {
@@ -873,8 +857,8 @@ pub async fn handle_update_channel(
     // SSRF 防护 + 备用入口校验（与新增同口径）
     validate_channel_endpoints(&mut body, config.usage.allow_internal_upstream)
         .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
-    // 插件渠道必须指明接管哪家 provider（同新增口径；表单未带该字段的
-    // 更新请求会在这里被拦下，前端需回填当前值）
+    // 插件渠道（存量类型）仍要求 plugin_provider（同新增口径）；表单未带该
+    // 字段的更新请求会在这里被拦下，前端需回填当前值
     if ChannelType::from_str_lossy(&body.channel_type) == ChannelType::Plugin
         && body.plugin_provider.trim().is_empty()
     {
@@ -1000,10 +984,6 @@ pub async fn delete_channel_core(
     });
     match state.channel_store.remove(id) {
         Ok(_) => {
-            // 级联清理账号池：账号凭证是独立 KV，渠道删除后不应残留悬挂账号
-            if let Err(e) = state.account_sessions.remove_for_channel(id) {
-                tracing::warn!("Failed to cascade remove account sessions for {id}: {e}");
-            }
             record_audit(
                 state,
                 &admin_id,
@@ -1123,7 +1103,7 @@ mod tests {
     fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let _guard = crate::account_session::secret::test_lock()
+        let _guard = crate::crypto::secret::test_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1133,7 +1113,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::account_session::secret::set_data_dir(&dir);
+        crate::crypto::secret::set_data_dir(&dir);
         f()
     }
 
@@ -1483,10 +1463,8 @@ mod tests {
     // `balance_last_query_at`/`balance_last_error` 写入（写了等于造假）的共同精神。
     //
     // **正例模板**（将来给 `Channel` 加字段的人照这个办）：
-    // `account_sessions.rs` 的 `resolve_or_create_auto_channel` 复用分支——它不重建
-    // Channel，而是 `let mut updated = ch.clone();` 后逐字段覆盖再 `update`，
-    // 所以新字段**天然保留**，不需要在第 N 个出口补回填。反例才是 PUT：表单不含的字段
-    // 被 `to_channel()` 硬置 `None`，漏一处就静默清零。
+    // 别整条重建——`let mut updated = ch.clone();` 后逐字段覆盖再 `update`，
+    // 新字段**天然保留**（PATCH 行内编辑就是这种形状），不需要在第 N 个出口补回填。
 
     /// `Channel` 结构体声明的字段名清单——从**结构体文本**派生。
     ///
@@ -1655,8 +1633,7 @@ mod tests {
             "PUT /api/channels/:id 会静默清零这些字段：{orphans:?}。二选一：\
              加进 `ChannelRequest`（表单可编辑，to_channel 会带上）\
              或加进 `preserve_non_form_fields`（运行态，只能由产出它的那条路径写）。\
-             另一条正路是别整条重建：见 account_sessions.rs 的 \
-             `resolve_or_create_auto_channel` 复用分支（clone + 逐字段覆盖 ⇒ 天然保留）"
+             另一条正路是别整条重建：clone + 逐字段覆盖再 update（PATCH 行内编辑即此形状）"
         );
 
         // 2) 回填名单不得与表单字段相交：相交＝用户在表单里提交的值会被 prev 盖回去。

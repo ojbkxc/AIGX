@@ -3,7 +3,7 @@
 //! ## 为什么需要这一层
 //!
 //! `resolve_bridges*` 的第二级会追加一个「Hub 专用 bridge」（目前只有
-//! `cloudflare`），它**没有对应渠道**，因此候选元组是 `(bridge, None, None)`。
+//! `cloudflare`），它**没有对应渠道**，因此候选元组是 `(bridge, None, None, target)`。
 //! 上层 failover 逻辑拿 `cid: Option<&str>` 打日志、写请求日志，于是线上出现
 //! 了一个很难查的现象：
 //!

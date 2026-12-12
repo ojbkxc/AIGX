@@ -351,7 +351,7 @@ pub fn status() -> Value {
 ///
 /// 目录是进程级 `OnceLock`：`metadata` 的优先级用例需要**已知**的 models.dev
 /// 取值，而 `init()` 要一个 FileStore 且会整表替换（会把并行用例的条目冲掉）。
-/// 这里改为按键插入 + 全局锁串行化（与 `account_session::secret::test_lock`
+/// 这里改为按键插入 + 全局锁串行化（与 `crypto::secret::test_lock`
 /// 同手法）：用例用唯一模型名，条目互不覆盖，锁只防「边写边读」的竞态。
 ///
 /// 返回值是守卫，**必须活到用例结束**：丢弃即释放全局锁。

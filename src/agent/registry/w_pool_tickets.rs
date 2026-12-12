@@ -34,7 +34,7 @@
 //! src/api/admin/tickets.rs` 确认仅命中只读查询）⇒ 由「owner 主张」升级为
 //! **双人独立核到同一结论**；owner 原始取证时点为 2026-11-09（提交 `f0b51ec2` 前）。
 //!
-//! `handle_pool_test` / `handle_pool_test_account` **不在本工具**：57 §2 G3 与任务 #5 把探活族
+//! `handle_pool_test` **不在本工具**：57 §2 G3 与任务 #5 把探活族
 //! 归 `aigx_probe`（U-A，HIGH），本工具不重复覆盖其路由（同一路由两工具 owns 会让模型选错）。
 //!
 //! 执行体复用 `super::*`；assembler 在 [`super::build_tools`]，本文件 owner 不回改 `mod.rs`。
@@ -334,14 +334,14 @@ mod tests {
         );
     }
 
-    /// 路由不重复覆盖：本工具**不含**探活路由（`/api/proxy-pool/test*` 归 U-A 的 aigx_probe）。
+    /// 路由不重复覆盖：本工具**不含**探活路由（`/api/proxy-pool/test` 归 U-A 的 aigx_probe）。
     /// 双工具 owns 同一路由 = 模型选错面，本测把这条边界钉死。
     #[test]
     fn ue_pool_manage_does_not_own_probe_routes() {
         let t = find_tool("aigx_proxy_pool_manage").expect("未注册");
         for c in t.covers {
             assert!(
-                !c.ends_with("/test") && !c.ends_with("/test-account"),
+                !c.ends_with("/test"),
                 "探活路由 {c} 应归 aigx_probe（U-A），不应由本工具 owns"
             );
         }

@@ -20,7 +20,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "关键词（路径/摘要/标签子串，可中文）" },
-                        "tag": { "type": "string", "description": "按标签过滤（如 账号池/渠道/定价）" },
+                        "tag": { "type": "string", "description": "按标签过滤（如 渠道/定价/路由）" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "返回条数上限，默认 20" }
                     },
                     "required": ["query"]
@@ -240,64 +240,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
             },
         ),
         td(
-            "aigx_plugin_status",
-            "插件/内置供应商目录状态",
-            "只读：插件清单与在途/更新状态（view 选 list/progress/updates/release；脚本插件（Magpie）目录用 script-catalog，宿主状态用 script-list）",
-            ReadOnly,
-            "view",
-            &[
-                "/api/plugins",
-                "/api/plugins/progress",
-                "/api/plugins/update",
-                "/api/plugins/release",
-                "/api/plugins/scripts",
-                "/api/plugins/scripts/catalog",
-            ],
-            || {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "view": { "type": "string", "enum": ["list", "progress", "updates", "release", "script-list", "script-catalog"], "description": "视图种类" }
-                    },
-                    "required": ["view"]
-                })
-            },
-            |s, h, a| {
-                Box::pin(async move {
-                    let view = require_arg(a, "view")?;
-                    out(match view.as_str() {
-                        "list" => admin::plugins::handle_list_plugins(
-                            State(s.clone()),
-                            h.clone(),
-                            Query(Default::default()),
-                        )
-                        .await,
-                        "progress" => {
-                            admin::plugins::handle_get_plugin_progress(State(s.clone()), h.clone()).await
-                        }
-                        "updates" => {
-                            admin::plugins::handle_check_plugin_updates(State(s.clone()), h.clone()).await
-                        }
-                        "release" => {
-                            admin::plugins::handle_refresh_plugin_release(State(s.clone()), h.clone()).await
-                        }
-                        "script-list" => {
-                            admin::script_plugins::handle_list_script_packages(
-                                State(s.clone()),
-                                h.clone(),
-                            )
-                            .await
-                        }
-                        "script-catalog" => {
-                            admin::script_plugins::handle_script_catalog(State(s.clone()), h.clone())
-                                .await
-                        }
-                        _ => return Err((-32602, format!("Invalid params: unknown view {view}"))),
-                    })
-                })
-            },
-        ),
-        td(
             "aigx_usage_analytics",
             "用量分析",
             "只读：用量汇总/趋势/按模型分布（view 选 summary/trend/models；summary 可带 user/channel/model 等过滤参数）",
@@ -334,27 +276,14 @@ pub(super) fn tools() -> Vec<ToolDef> {
         td(
             "aigx_network_status",
             "网络层状态",
-            "只读：网络层（CF 账号池）状态与账号明细（view 选 status/accounts；含池规模/健康统计/活跃数，仅管理员）",
+            "只读：网络层（CF 账号池）状态与池规模/健康统计/活跃数（仅管理员）",
             ReadOnly,
-            "view",
-            &["/api/network/status", "/api/network/accounts"],
-            || {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "view": { "type": "string", "enum": ["status", "accounts"], "description": "视图种类" }
-                    },
-                    "required": ["view"]
-                })
-            },
-            |s, h, a| {
+            "",
+            &["/api/network/status"],
+            no_args,
+            |s, h, _a| {
                 Box::pin(async move {
-                    let view = require_arg(a, "view")?;
-                    out(match view.as_str() {
-                        "status" => admin::health_check(State(s.clone()), h.clone()).await,
-                        "accounts" => admin::list_network_accounts(State(s.clone()), h.clone()).await,
-                        _ => return Err((-32602, format!("Invalid params: unknown view {view}"))),
-                    })
+                    out(admin::health_check(State(s.clone()), h.clone()).await)
                 })
             },
         ),
@@ -401,64 +330,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
             },
         ),
         td(
-            "aigx_upstream_watch",
-            "上游账号池接入观测",
-            "只读：上游账号（Agent2API 型）接入侧观测（view 选 connections/importSources/desktopSources/usageSnapshot；不含登录流程与导出）",
-            ReadOnly,
-            "view",
-            &[
-                "/api/account-sessions/connections",
-                "/api/account-sessions/import/sources",
-                "/api/account-sessions/desktop/sources",
-                "/api/account-sessions/usage/snapshot",
-            ],
-            || {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "view": { "type": "string", "enum": ["connections", "importSources", "desktopSources", "usageSnapshot"], "description": "视图种类" }
-                    },
-                    "required": ["view"]
-                })
-            },
-            |s, h, a| {
-                Box::pin(async move {
-                    let view = require_arg(a, "view")?;
-                    out(match view.as_str() {
-                        "connections" => {
-                            admin::account_sessions::handle_account_session_connections(
-                                State(s.clone()),
-                                h.clone(),
-                            )
-                            .await
-                        }
-                        "importSources" => {
-                            admin::account_sessions::handle_scan_import_sources(
-                                State(s.clone()),
-                                h.clone(),
-                            )
-                            .await
-                        }
-                        "desktopSources" => {
-                            admin::desktop_import::handle_desktop_sources(
-                                State(s.clone()),
-                                h.clone(),
-                            )
-                            .await
-                        }
-                        "usageSnapshot" => {
-                            admin::account_sessions::handle_usage_snapshot(
-                                State(s.clone()),
-                                h.clone(),
-                            )
-                            .await
-                        }
-                        _ => return Err((-32602, format!("Invalid params: unknown view {view}"))),
-                    })
-                })
-            },
-        ),
-        td(
             "aigx_subscription_watch",
             "订阅与套餐观测",
             "只读：套餐清单/调用者自身订阅/指定用户的订阅（view 选 plans/self/userSubscriptions；后者需 user_id）",
@@ -497,7 +368,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
         td(
             "aigx_channel_detail",
             "渠道明细",
-            "只读：单渠道上游余额与健康归档（view 选 balance/healthArchive，需 channel_id；与 `aigx_account_balance`（账号池侧）分属两个对象）",
+            "只读：单渠道上游余额与健康归档（view 选 balance/healthArchive，需 channel_id）",
             ReadOnly,
             "channel_id",
             &["/api/channels/{id}/balance", "/api/channels/{id}/health-archive"],
@@ -528,7 +399,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
         td(
             "aigx_config_view",
             "配置现状视图",
-            "只读：按 key 读一份配置/现状视图（全局热生效配置的读取面；写侧另有一批工具，本工具不改任何东西）。key 取值：settings=模型映射、chatSettings=对话设置、limits=限额、securityPolicy=安全策略、sanitize=脱敏规则、gatewaySettings/gatewayPrompt=网关设置与系统提示词、updateSettings=更新设置、logsRetention=日志保留、queue=队列、ratelimit=限流、ratios=倍率、ipFilter=IP 黑白名单、notify=通知配置（凭据字段已脱敏）、clineHeaders=转发头、routing/routingDefaults/routingProfiles=路由策略、alertsRules=告警规则、pricingSyncConfig/exchangeRates=定价同步与汇率、modelMetadata=模型元数据、debug/debugTraffic=调试开关与在途抓包、reportSettings=报表时区偏移与存量口径、checkinKeepalive/checkinBenefits=签到保活与权益、zcodeCaptchaPool/zcodeCaptchaConfig=ZCode 验证码令牌池与配置、purge=破甲控制台（请求治理策略：归一化/改写/降档/异源/技能注入/按模型前插预设正文；返回 settings+stats+config_warning_items+技能扫描，**改它之前先读这里**——写侧 aigx_config_set 是整份替换，漏字段回落出厂默认；要「体检结论 + 预设命中率」直接用 aigx_purge_check，要「某个模型会套哪份预设」用 aigx_purge_preset_probe）、networkConfig=网络层**生效**配置（取 data.config；写侧另有 aigx_config_set.networkConfig 落**持久化**配置于 PUT /api/network/config/{config_id}，两者非同一端点）",
+            "只读：按 key 读一份配置/现状视图（全局热生效配置的读取面；写侧另有一批工具，本工具不改任何东西）。key 取值：settings=模型映射、chatSettings=对话设置、limits=限额、securityPolicy=安全策略、sanitize=脱敏规则、gatewaySettings/gatewayPrompt=网关设置与系统提示词、updateSettings=更新设置、logsRetention=日志保留、queue=队列、ratelimit=限流、ratios=倍率、ipFilter=IP 黑白名单、notify=通知配置（凭据字段已脱敏）、routing/routingDefaults/routingProfiles=路由策略、alertsRules=告警规则、pricingSyncConfig/exchangeRates=定价同步与汇率、modelMetadata=模型元数据、debug/debugTraffic=调试开关与在途抓包、reportSettings=报表时区偏移与存量口径、purge=破甲控制台（请求治理策略：归一化/改写/降档/异源/技能注入/按模型前插预设正文；返回 settings+stats+config_warning_items+技能扫描，**改它之前先读这里**——写侧 aigx_config_set 是整份替换，漏字段回落出厂默认；要「体检结论 + 预设命中率」直接用 aigx_purge_check，要「某个模型会套哪份预设」用 aigx_purge_preset_probe）、networkConfig=网络层**生效**配置（取 data.config；写侧另有 aigx_config_set.networkConfig 落**持久化**配置于 PUT /api/network/config/{config_id}，两者非同一端点）",
             ReadOnly,
             "key",
             &[
@@ -546,7 +417,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 "/api/ratios",
                 "/api/ip/filter",
                 "/api/notify/config",
-                "/api/cline-headers",
                 "/api/routing",
                 "/api/routing/defaults",
                 "/api/routing/profiles",
@@ -557,10 +427,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 "/api/debug",
                 "/api/debug/traffic",
                 "/api/report/settings",
-                "/api/checkin-center/benefits/keepalive",
-                "/api/checkin-center/benefits",
-                "/api/zcode/captcha-pool",
-                "/api/zcode/captcha/config",
                 "/api/purge",
                 "/api/network/status",
             ],
@@ -571,10 +437,9 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         "key": { "type": "string", "enum": [
                             "settings","chatSettings","limits","securityPolicy","sanitize","gatewaySettings","gatewayPrompt",
                             "updateSettings","logsRetention","queue","ratelimit","ratios","ipFilter","notify",
-                            "clineHeaders","routing","routingDefaults",
+                            "routing","routingDefaults",
                             "routingProfiles","alertsRules","pricingSyncConfig","exchangeRates","modelMetadata",
-                            "debug","debugTraffic","reportSettings","checkinKeepalive","checkinBenefits",
-                            "zcodeCaptchaPool","zcodeCaptchaConfig","purge","networkConfig"
+                            "debug","debugTraffic","reportSettings","purge","networkConfig"
                         ], "description": "配置视图 key" }
                     },
                     "required": ["key"]
@@ -600,7 +465,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         "ratios" => admin::handle_get_ratios(State(s.clone()), h.clone()).await,
                         "ipFilter" => admin::handle_get_ip_filter(State(s.clone()), h.clone()).await,
                         "notify" => admin::handle_get_notify_config(State(s.clone()), h.clone()).await,
-                        "clineHeaders" => admin::handle_get_cline_headers(State(s.clone()), h.clone()).await,
                         "routing" => admin::handle_get_routing(State(s.clone()), h.clone()).await,
                         "routingDefaults" => admin::handle_routing_defaults(State(s.clone()), h.clone()).await,
                         "routingProfiles" => {
@@ -626,22 +490,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         }
                         "reportSettings" => {
                             admin::handle_get_report_settings(State(s.clone()), h.clone()).await
-                        }
-                        "checkinKeepalive" => admin::handle_get_keepalive(State(s.clone()), h.clone()).await,
-                        "checkinBenefits" => admin::handle_benefits_list(State(s.clone()), h.clone()).await,
-                        "zcodeCaptchaPool" => {
-                            admin::handle_get_zcode_captcha_pool(State(s.clone()), h.clone()).await
-                        }
-                        "zcodeCaptchaConfig" => {
-                            // handler 的 Query 是必填实参（`CaptchaConfigQuery` 未 re-export，
-                            // 走模块全路径）；工具 schema 不暴露 account_id ⇒ 恒传 None =
-                            // 走 handler 文档的「省略时自动挑一个 zcode 账号」。
-                            admin::handle_get_zcode_captcha_config(
-                                State(s.clone()),
-                                h.clone(),
-                                Query(admin::zcode_captcha::CaptchaConfigQuery { account_id: None }),
-                            )
-                            .await
                         }
                         "purge" => {
                             // registry 内部的观察调用不吃「强制刷新」通道：它读的是

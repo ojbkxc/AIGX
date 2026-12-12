@@ -18,7 +18,7 @@ import type { ReactElement } from 'react';
 /**
  * jsdom 的 `File` 没有 `.text()`（实测 `typeof file.text === 'undefined'`），
  * 而浏览器的 `Blob.text()` 是标准 API、仓里多处已经在用（`DataManagement`、
- * `AccountSessions`、`PurgeConsole`）。所以**补在测试侧**，不改生产实现：
+ * `PurgeConsole`）。所以**补在测试侧**，不改生产实现：
  * 把读文件降级成 FileReader 等于为了测试让真实浏览器也走旧路径。
  */
 if (typeof File !== 'undefined' && typeof File.prototype.text !== 'function') {

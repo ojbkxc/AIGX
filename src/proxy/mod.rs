@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::account::{AccountPool, CfAccount};
 use crate::model::ModelMapper;
 
 /// CF Workers AI API 客户端（AI Binding 桥接方式）。
@@ -28,18 +27,14 @@ use crate::model::ModelMapper;
 /// - 自动享受 Cloudflare 免费额度（`@cf/` 开头的模型）
 /// - 风控规避最佳（cf-ai-gw 的模式 A），无需暴露 API Token
 ///
-/// 每个 cf-ai-gw Worker 对应一个「账号」（账号 = Worker 部署），账号的
-/// `account_id` / `api_token` 字段语义变为：`account_id` = Worker 地址，
-/// `api_token` = 调用该 Worker 时使用的 API Key（cf-ai-gw 管理面板中创建）。
-/// **空 `api_token` 自 P2-11 起不再默认匿名**：同样受全局
-/// `cf_binding_allow_anonymous` 门禁约束（默认 false → 未配置凭证的账号直接
-/// 拒绝、不发网络请求；升级后需显式开启匿名或补齐账号 token）。多账号负载
-/// 均衡与故障切换仍在 AIGX 层面按账号池实现。
+/// 出口只有**一个**兜底 Worker：地址与凭证取自配置 `cf_binding_url` /
+/// `cf_binding_key`（env `AIGX_CF_BINDING_KEY`）。**空凭证不再默认匿名**：
+/// 受 `cf_binding_allow_anonymous` 门禁约束（默认 false → 未配置凭证直接
+/// 拒绝、不发网络请求）。
 pub struct CfApiClient {
     http: Client,
-    account_pool: Arc<AccountPool>,
     model_mapper: Arc<ModelMapper>,
-    /// 兜底 cf-ai-gw Worker 地址（无账号时使用，取自配置 `cf_binding_url`）
+    /// 兜底 cf-ai-gw Worker 地址（取自配置 `cf_binding_url`）
     fallback_url: String,
     /// 兜底调用凭证（空且未显式允许匿名时，**不再**发起匿名调用）
     fallback_key: String,
@@ -48,35 +43,13 @@ pub struct CfApiClient {
     /// 空 key 的匿名调用在生产把 Hub 401 掩盖成了客户端 `invalid_api_key`；
     /// 本地 wrangler dev 这类无需鉴权的 Worker 需要显式 opt-in。
     fallback_allow_anonymous: bool,
-}
-
-/// 解析账号 → (worker_url, api_key) 的桥接目标，含 SSRF 出站校验。
-///
-/// `account_id` 即 cf-ai-gw Worker 部署地址（含 scheme 的 URL 或裸域名）。
-/// 兼容 wrangler dev 本地调试地址：127.0.0.1 / localhost 视为 http://，
-/// 其余裸域名默认补 https://。
-///
-/// 返回 `None` 表示 URL 被 [`crate::net_guard`] 拒绝（内网/环回/元数据
-/// 地址）。账号 `account_id` 虽在保存时经管理端校验过，但保存与发请求
-/// 之间 DNS 仍可能变化（rebinding）——发送前再校验一次是纵深防御；
-/// 被拒账号跳过，不影响其余账号故障转移。
-fn resolve_target_checked(account: &CfAccount, allow_internal: bool) -> Option<(String, String)> {
-    let mut url = account.account_id.trim().trim_end_matches('/').to_string();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        let is_localhost =
-            url.starts_with("127.0.0.1") || url.starts_with("localhost") || url.starts_with("::1");
-        url = if is_localhost {
-            format!("http://{url}")
-        } else {
-            format!("https://{url}")
-        };
-    }
-    crate::net_guard::validate_outbound_url(&url, allow_internal).ok()?;
-    Some((url, account.api_token.trim().to_string()))
+    /// SSRF 逃生阀快照（`config.usage.allow_internal_upstream`，启动时注入）。
+    /// false（默认）时 Worker 地址不得指向内网/环回/云元数据地址。
+    allow_internal_upstream: bool,
 }
 
 impl CfApiClient {
-    pub fn new(account_pool: Arc<AccountPool>, model_mapper: Arc<ModelMapper>) -> Self {
+    pub fn new(model_mapper: Arc<ModelMapper>) -> Self {
         let http = Client::builder()
             // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
             .http1_only()
@@ -86,12 +59,19 @@ impl CfApiClient {
             .expect("Failed to create HTTP client");
         Self {
             http,
-            account_pool,
             model_mapper,
             fallback_url: String::new(),
             fallback_key: String::new(),
             fallback_allow_anonymous: false,
+            allow_internal_upstream: false,
         }
+    }
+
+    /// 注入 SSRF 逃生阀快照（启动时按
+    /// `config.usage.allow_internal_upstream` 调用一次）。
+    pub fn with_allow_internal_upstream(mut self, allow: bool) -> Self {
+        self.allow_internal_upstream = allow;
+        self
     }
 
     /// 配置兜底 cf-ai-gw Worker 地址与凭证（启动时由 `AppState` 调用）。
@@ -121,13 +101,12 @@ impl CfApiClient {
 
     /// 空凭证调用闸：不允许匿名时拒绝发请求（不产生任何网络调用）。
     ///
-    /// P2-11：对**所有** Worker 出口生效 —— 兜底调用与账号池里 `api_token`
-    /// 为空的账号一视同仁；错误文案指向全局匿名开关，避免被误读成「只影响
-    /// 兜底」。
+    /// P2-11：对**所有** Worker 出口生效；错误文案指向全局匿名开关，避免被
+    /// 误读成「只影响兜底」。
     fn ensure_worker_credential(&self, api_key: &str) -> std::result::Result<(), CfError> {
         if api_key.trim().is_empty() && !self.fallback_allow_anonymous {
             return Err(CfError::AuthError(
-                "cf-ai-gw Worker credential is empty (fallback AIGX_CF_BINDING_KEY or account api_token); \
+                "cf-ai-gw Worker credential is empty (fallback AIGX_CF_BINDING_KEY); \
                  fill the credential, or explicitly allow anonymous Worker calls (cf_binding_allow_anonymous)"
                     .into(),
             ));
@@ -135,25 +114,16 @@ impl CfApiClient {
         Ok(())
     }
 
-    /// 解析账号 → (worker_url, api_key) 的桥接目标。
-    ///
-    /// 返回 `None` 表示 URL 被 SSRF 校验拒绝（内网/环回/云元数据地址等）——
-    /// 调用方必须跳过该账号，不得用被拒 URL 发请求。
-    fn resolve_target(&self, account: &CfAccount) -> Option<(String, String)> {
-        resolve_target_checked(account, self.account_pool.allow_internal_upstream())
-    }
-
-    /// 发送前的 SSRF 校验（兜底地址用）：拒绝内网/环回/元数据地址，
-    /// 逃生阀随账号池快照（`config.usage.allow_internal_upstream`）。
+    /// 发送前的 SSRF 校验：拒绝内网/环回/元数据地址，
+    /// 逃生阀为 `config.usage.allow_internal_upstream` 快照。
     fn guard_url(&self, url: &str) -> std::result::Result<(), CfError> {
-        crate::net_guard::validate_outbound_url(url, self.account_pool.allow_internal_upstream())
+        crate::net_guard::validate_outbound_url(url, self.allow_internal_upstream)
             .map_err(|rej| CfError::NetworkError(format!("SSRF guard: {}", rej.message())))
     }
 
-    /// 调用 cf-ai-gw Worker（AI Binding），带多账号故障转移。
+    /// 调用 cf-ai-gw Worker（AI Binding）。
     ///
-    /// - 优先遍历账号池中的活跃账号，把请求转发到对应的 cf-ai-gw Worker
-    /// - 无账号时回退到配置的兜底 `cf_binding_url`
+    /// 出口是配置的兜底 `cf_binding_url`（未配置时直接报错，不发请求）。
     pub async fn call_ai(
         &self,
         model: &str,
@@ -161,98 +131,21 @@ impl CfApiClient {
         endpoint: &str,
     ) -> std::result::Result<CfResponse, CfError> {
         let cf_model = self.model_mapper.resolve(model);
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验（配置来源同为管理员）
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .call_worker(
-                    &self.fallback_url,
-                    &self.fallback_key,
-                    &cf_model,
-                    body,
-                    endpoint,
-                )
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error = CfError::AllAccountsFailed("All cf-ai-gw Workers exhausted".into());
-
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒（内网/环回/元数据地址）→ 跳过该账号，
-            // 不影响其余账号故障转移（解析在重试循环外做，避免每次重试重复校验）
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            for attempt in 0..2 {
-                if attempt > 0 {
-                    tracing::warn!(
-                        "cf-ai-gw call retry {}/2 for worker {} (model {}): backoff 1s",
-                        attempt + 1,
-                        account.name,
-                        cf_model
-                    );
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-
-                let result = self
-                    .call_worker(&url, &key, &cf_model, body.clone(), endpoint)
-                    .await;
-
-                match result {
-                    Ok(cf_resp) => {
-                        self.account_pool.mark_used(&account.id);
-                        return Ok(cf_resp);
-                    }
-                    Err(e) => match &e {
-                        // 认证失败只代表该 Worker 的 API Key 失效，跳过本账号剩余重试、继续下一账号
-                        CfError::AuthError(_) | CfError::Forbidden(_) => {
-                            tracing::warn!(
-                                "cf-ai-gw worker {} auth failed for model {}: {e}; skipping",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        // 限流时跳过当前账号剩余重试
-                        CfError::RateLimited { .. } => {
-                            tracing::warn!(
-                                "cf-ai-gw worker {} rate limited for model {}: {e}; skipping",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        // 模型不存在，不可重试
-                        CfError::ModelNotFound(_) => return Err(e),
-                        _ => {
-                            tracing::warn!(
-                                "cf-ai-gw worker {} failed for model {}: {e}",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                        }
-                    },
-                }
-            }
-        }
-
-        tracing::warn!("All cf-ai-gw workers exhausted for model {cf_model}: {last_error}");
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验（配置来源同为管理员）
+        self.guard_url(&self.fallback_url)?;
+        self.call_worker(
+            &self.fallback_url,
+            &self.fallback_key,
+            &cf_model,
+            body,
+            endpoint,
+        )
+        .await
     }
 
     /// 向单个 cf-ai-gw Worker 发起一次调用（内部 HTTP POST）。
@@ -334,44 +227,15 @@ impl CfApiClient {
     /// 返回 Worker 内置模型映射（`@cf/...`）。AIGX 的模型列表主要来自
     /// `ModelMapper`（默认映射 + 自定义映射），此方法作为动态发现补充。
     pub async fn list_models(&self) -> std::result::Result<Vec<CfModelInfo>, CfError> {
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .list_models_from_worker(&self.fallback_url, &self.fallback_key)
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error =
-            CfError::AllAccountsFailed("Failed to list models from all workers".into());
-
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒 → 跳过该账号
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            match self.list_models_from_worker(&url, &key).await {
-                Ok(models) => return Ok(models),
-                Err(e) => {
-                    tracing::warn!("Failed to list models from worker {}: {e}", account.name);
-                    last_error = e;
-                }
-            }
-        }
-
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验
+        self.guard_url(&self.fallback_url)?;
+        self.list_models_from_worker(&self.fallback_url, &self.fallback_key)
+            .await
     }
 
     async fn list_models_from_worker(
@@ -458,74 +322,15 @@ impl CfApiClient {
     ) -> std::result::Result<BoxStream<'static, std::result::Result<bytes::Bytes, CfError>>, CfError>
     {
         let cf_model = self.model_mapper.resolve(model);
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .stream_from_worker(&self.fallback_url, &self.fallback_key, &cf_model, body)
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error = CfError::AllAccountsFailed("All cf-ai-gw Workers exhausted".into());
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒 → 跳过该账号
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            match self
-                .stream_from_worker(&url, &key, &cf_model, body.clone())
-                .await
-            {
-                Ok(stream) => {
-                    self.account_pool.mark_used(&account.id);
-                    return Ok(stream);
-                }
-                Err(e) => match &e {
-                    // 认证失败只代表该 Worker 的 API Key 失效，继续尝试下一账号
-                    CfError::AuthError(_) => {
-                        tracing::warn!(
-                            "cf-ai-gw stream worker {} auth failed for model {}: {e}",
-                            account.name,
-                            cf_model
-                        );
-                        last_error = e;
-                        continue;
-                    }
-                    CfError::RateLimited { .. } => {
-                        tracing::warn!(
-                            "cf-ai-gw stream worker {} rate limited for model {}: {e}",
-                            account.name,
-                            cf_model
-                        );
-                        last_error = e;
-                        continue;
-                    }
-                    CfError::ModelNotFound(_) => return Err(e),
-                    _ => {
-                        tracing::warn!(
-                            "cf-ai-gw stream worker {} failed for model {}: {e}",
-                            account.name,
-                            cf_model
-                        );
-                        last_error = e;
-                    }
-                },
-            }
-        }
-        tracing::warn!("All cf-ai-gw stream workers exhausted for model {cf_model}: {last_error}");
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验
+        self.guard_url(&self.fallback_url)?;
+        self.stream_from_worker(&self.fallback_url, &self.fallback_key, &cf_model, body)
+            .await
     }
 
     async fn stream_from_worker(
@@ -594,93 +399,21 @@ impl CfApiClient {
         endpoint: &str,
     ) -> std::result::Result<Value, CfError> {
         let cf_model = self.model_mapper.resolve(model);
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .audio_from_worker(
-                    &self.fallback_url,
-                    &self.fallback_key,
-                    &cf_model,
-                    data,
-                    endpoint,
-                )
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error = CfError::AllAccountsFailed("All cf-ai-gw Workers exhausted".into());
-
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒 → 跳过该账号
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            for attempt in 0..2 {
-                if attempt > 0 {
-                    tracing::warn!(
-                        "cf-ai-gw audio retry {}/2 for worker {} (model {}): backoff 1s",
-                        attempt + 1,
-                        account.name,
-                        cf_model
-                    );
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-
-                match self
-                    .audio_from_worker(&url, &key, &cf_model, data.clone(), endpoint)
-                    .await
-                {
-                    Ok(v) => {
-                        self.account_pool.mark_used(&account.id);
-                        return Ok(v);
-                    }
-                    Err(e) => match &e {
-                        CfError::AuthError(_) | CfError::Forbidden(_) => {
-                            tracing::warn!(
-                                "cf-ai-gw audio worker {} auth failed (model {}): {e}; skipping",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        CfError::RateLimited { .. } => {
-                            tracing::warn!(
-                                "cf-ai-gw audio worker {} rate limited (model {}): {e}; skipping",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        CfError::ModelNotFound(_) => return Err(e),
-                        _ => {
-                            tracing::warn!(
-                                "cf-ai-gw audio worker {} failed (model {}): {e}",
-                                account.name,
-                                cf_model
-                            );
-                            last_error = e;
-                        }
-                    },
-                }
-            }
-        }
-
-        tracing::warn!("All cf-ai-gw audio workers exhausted for model {cf_model}: {last_error}");
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验
+        self.guard_url(&self.fallback_url)?;
+        self.audio_from_worker(
+            &self.fallback_url,
+            &self.fallback_key,
+            &cf_model,
+            data,
+            endpoint,
+        )
+        .await
     }
 
     async fn audio_from_worker(
@@ -760,86 +493,15 @@ impl CfApiClient {
         _model: &str,
         body: Value,
     ) -> std::result::Result<CfAudio, CfError> {
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .speech_from_worker(&self.fallback_url, &self.fallback_key, body)
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error = CfError::AllAccountsFailed("All cf-ai-gw Workers exhausted".into());
-
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒 → 跳过该账号
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            for attempt in 0..2 {
-                if attempt > 0 {
-                    tracing::warn!(
-                        "cf-ai-gw audio/speech retry {}/2 for worker {} (model {}): backoff 1s",
-                        attempt + 1,
-                        account.name,
-                        _model
-                    );
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-
-                match self.speech_from_worker(&url, &key, body.clone()).await {
-                    Ok(audio) => {
-                        self.account_pool.mark_used(&account.id);
-                        return Ok(audio);
-                    }
-                    Err(e) => match &e {
-                        CfError::AuthError(_) | CfError::Forbidden(_) => {
-                            tracing::warn!(
-                                "cf-ai-gw audio/speech worker {} auth failed (model {}): {e}; skipping",
-                                account.name,
-                                _model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        CfError::RateLimited { .. } => {
-                            tracing::warn!(
-                                "cf-ai-gw audio/speech worker {} rate limited (model {}): {e}; skipping",
-                                account.name,
-                                _model
-                            );
-                            last_error = e;
-                            break;
-                        }
-                        CfError::ModelNotFound(_) => return Err(e),
-                        _ => {
-                            tracing::warn!(
-                                "cf-ai-gw audio/speech worker {} failed (model {}): {e}",
-                                account.name,
-                                _model
-                            );
-                            last_error = e;
-                        }
-                    },
-                }
-            }
-        }
-
-        tracing::warn!(
-            "All cf-ai-gw audio/speech workers exhausted for model {_model}: {last_error}"
-        );
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验
+        self.guard_url(&self.fallback_url)?;
+        self.speech_from_worker(&self.fallback_url, &self.fallback_key, body)
+            .await
     }
 
     async fn speech_from_worker(
@@ -961,66 +623,15 @@ impl CfApiClient {
         body: Value,
         stream: bool,
     ) -> std::result::Result<CfResponsesOutcome, CfError> {
-        let active_accounts = self.account_pool.active_accounts();
-
-        if active_accounts.is_empty() {
-            if self.fallback_url.is_empty() {
-                return Err(CfError::AuthError(
-                    "No cf-ai-gw Worker accounts configured and no fallback cf_binding_url".into(),
-                ));
-            }
-            // P0 SSRF：兜底地址同样经 net_guard 校验
-            self.guard_url(&self.fallback_url)?;
-            return self
-                .responses_from_worker(&self.fallback_url, &self.fallback_key, model, body, stream)
-                .await;
+        if self.fallback_url.is_empty() {
+            return Err(CfError::AuthError(
+                "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
+            ));
         }
-
-        let mut last_error = CfError::AllAccountsFailed("All cf-ai-gw Workers exhausted".into());
-        for account in &active_accounts {
-            // P0 SSRF：账号 URL 被拒 → 跳过该账号
-            let Some((url, key)) = self.resolve_target(account) else {
-                tracing::warn!(
-                    "cf-ai-gw worker {} skipped: SSRF guard rejected upstream url",
-                    account.name
-                );
-                last_error = CfError::AllAccountsFailed("SSRF guard rejected upstream url".into());
-                continue;
-            };
-            match self
-                .responses_from_worker(&url, &key, model, body.clone(), stream)
-                .await
-            {
-                Ok(outcome) => {
-                    self.account_pool.mark_used(&account.id);
-                    return Ok(outcome);
-                }
-                Err(e) => match &e {
-                    // 认证失败只代表该 Worker 的 API Key 失效，继续尝试下一账号
-                    CfError::AuthError(_) | CfError::Forbidden(_) | CfError::RateLimited { .. } => {
-                        tracing::warn!(
-                            "cf-ai-gw responses worker {} failed (model {}, stream={stream}): {e}",
-                            account.name,
-                            model
-                        );
-                        last_error = e;
-                        continue;
-                    }
-                    CfError::ModelNotFound(_) => return Err(e),
-                    _ => {
-                        tracing::warn!(
-                            "cf-ai-gw responses worker {} failed (model {}, stream={stream}): {e}",
-                            account.name,
-                            model
-                        );
-                        last_error = e;
-                    }
-                },
-            }
-        }
-
-        tracing::warn!("All cf-ai-gw responses workers exhausted for model {model}: {last_error}");
-        Err(last_error)
+        // P0 SSRF：兜底地址同样经 net_guard 校验
+        self.guard_url(&self.fallback_url)?;
+        self.responses_from_worker(&self.fallback_url, &self.fallback_key, model, body, stream)
+            .await
     }
 
     /// 向单个 cf-ai-gw Worker 发起一次 Responses 透传调用。
@@ -1305,53 +916,6 @@ pub fn get_model_owned_by(cf_model: &str) -> &str {
 mod tests {
     use super::*;
 
-    fn cf_account(account_id: &str) -> CfAccount {
-        CfAccount {
-            id: "acc-1".to_string(),
-            name: "test".to_string(),
-            account_id: account_id.to_string(),
-            api_token: "tok".to_string(),
-            status: "active".to_string(),
-            last_error: None,
-            last_used_at: None,
-            created_at: 1_000_000,
-        }
-    }
-
-    /// 默认（逃生阀关闭）：内网/环回/元数据地址被拒（返回 None）。
-    #[test]
-    fn resolve_target_rejects_internal_by_default() {
-        for account_id in [
-            "127.0.0.1:11434/v1",
-            "localhost:3000",
-            "169.254.169.254/latest/meta-data/",
-            "10.0.0.5",
-        ] {
-            assert!(
-                resolve_target_checked(&cf_account(account_id), false).is_none(),
-                "{account_id} 应被 SSRF 校验拒绝"
-            );
-        }
-    }
-
-    /// 逃生阀打开：内网地址放行（wrangler dev 本地调试场景）。
-    #[test]
-    fn resolve_target_escape_hatch() {
-        let (url, key) = resolve_target_checked(&cf_account("127.0.0.1:11434/v1"), true).unwrap();
-        assert_eq!(url, "http://127.0.0.1:11434/v1");
-        assert_eq!(key, "tok");
-    }
-
-    /// 公网字面量：补 scheme + 通过校验（字面量 IP 不做 DNS 查询）。
-    #[test]
-    fn resolve_target_public_literal_ok() {
-        let (url, _) = resolve_target_checked(&cf_account("1.1.1.1/v1"), false).unwrap();
-        assert_eq!(url, "https://1.1.1.1/v1");
-        // 已带 scheme 的去尾斜杠原样保留
-        let (url, _) = resolve_target_checked(&cf_account("https://8.8.8.8:8080/"), false).unwrap();
-        assert_eq!(url, "https://8.8.8.8:8080");
-    }
-
     /// ★空 key 的兜底 Worker 默认不可调用（Hub 401 掩盖真实错误的根因）。
     /// 只有显式 `cf_binding_allow_anonymous` opt-in 才放行匿名调用。
     #[test]
@@ -1359,16 +923,12 @@ mod tests {
         // `CfApiClient::new` 会建 reqwest/rustls 客户端：进程级 crypto provider
         // 必须先装（与 egress/mock_upstream 等测试同口径）。
         crate::install_rustls_provider_for_tests();
-        let pool_dir = tempfile::TempDir::new().unwrap();
         let mapper_dir = tempfile::TempDir::new().unwrap();
-        let pool = Arc::new(AccountPool::new(Arc::new(crate::storage::FileStore::new(
-            pool_dir.path().to_path_buf(),
-        ))));
         let mapper = Arc::new(crate::model::ModelMapper::new(Arc::new(
             crate::storage::FileStore::new(mapper_dir.path().to_path_buf()),
         )));
         // 未配置 URL → 不可用
-        let mut client = CfApiClient::new(pool.clone(), mapper.clone());
+        let mut client = CfApiClient::new(mapper.clone());
         assert!(!client.fallback_available());
         // 配了 URL 但 key 为空（默认匿名关闭）→ 仍不可用 + 拒绝发请求
         client.with_fallback("http://127.0.0.1:8787".into(), String::new());
@@ -1383,15 +943,38 @@ mod tests {
         assert!(client.ensure_worker_credential("sk-x").is_ok());
 
         // 显式匿名 opt-in → 放行
-        let mut anonymous = CfApiClient::new(pool, mapper);
+        let mut anonymous = CfApiClient::new(mapper);
         anonymous.with_fallback("http://127.0.0.1:8787".into(), String::new());
         let mut anonymous = anonymous.with_fallback_anonymous(true);
         assert!(anonymous.fallback_available());
         assert!(anonymous.ensure_worker_credential("").is_ok());
-        // 无 key 但有账号的部署：兜底可用性由账号池决定（resolve 侧整合判定）
         assert!(!anonymous.has_fallback_key());
         anonymous.with_fallback("http://127.0.0.1:8787".into(), "sk-real".into());
         assert!(anonymous.has_fallback_key());
+    }
+
+    /// SSRF 闸：逃生阀关闭时内网/环回/元数据地址被拒；打开时放行。
+    #[test]
+    fn guard_url_rejects_internal_by_default() {
+        crate::install_rustls_provider_for_tests();
+        let mapper_dir = tempfile::TempDir::new().unwrap();
+        let mapper = Arc::new(crate::model::ModelMapper::new(Arc::new(
+            crate::storage::FileStore::new(mapper_dir.path().to_path_buf()),
+        )));
+        let client = CfApiClient::new(mapper.clone());
+        for url in [
+            "http://127.0.0.1:8787",
+            "http://localhost:3000",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5",
+        ] {
+            assert!(client.guard_url(url).is_err(), "{url} 应被 SSRF 校验拒绝");
+        }
+        // 逃生阀打开：内网地址放行（wrangler dev 本地调试场景）
+        let open = CfApiClient::new(mapper).with_allow_internal_upstream(true);
+        assert!(open.guard_url("http://127.0.0.1:8787").is_ok());
+        // 公网字面量：通过校验（字面量 IP 不做 DNS 查询）
+        assert!(open.guard_url("https://1.1.1.1/v1").is_ok());
     }
 
     /// ★B3：401（凭证失效）与 403（无权限）在分类层就已分开——

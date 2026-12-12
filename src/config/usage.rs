@@ -210,24 +210,9 @@ pub struct UsageConfig {
     pub sanitize_fingerprints: bool,
     /// Cline 伪装头覆盖表（对齐 Agent2API `clineHeaders`，只存用户改过的键）。
     ///
-    /// 默认值取自 `account_session::registry::SESSION_PROVIDERS` 里 cline
-    /// 渠道的请求头模板，不落盘；空串值 = 这个头不发；键缺失 = 回落默认。
+    /// 空串值 = 这个头不发；键缺失 = 回落固定模板。
     #[serde(default)]
     pub cline_headers: ClineHeadersConfig,
-    /// ZCode 验证码令牌池的库存目标（对齐 Agent2API `zcodeCaptchaPoolTarget`，1~10，默认 3）。
-    ///
-    /// 只影响**前端铸造节奏**：库存低于它才补。「够下一条请求立刻有得用」即可，
-    /// 铸多了纯属烧阿里云风控配额（令牌寿命只有两分钟，见 `zcode_captcha::TOKEN_TTL_MS`）。
-    #[serde(default = "default_zcode_captcha_pool_target")]
-    pub zcode_captcha_pool_target: u8,
-    /// 令牌池轮询间隔毫秒（对齐 Agent2API `zcodeCaptchaPoolPollMs`，1000~30000，默认 2500）。
-    #[serde(default = "default_zcode_captcha_pool_poll_ms")]
-    pub zcode_captcha_pool_poll_ms: u32,
-    /// 单轮铸造上限（对齐 Agent2API `zcodeCaptchaPoolMaxPerRound`，1~5，默认 1）。
-    ///
-    /// 1 = 单实例单次铸造，避开并发冲突与 DOM 重建竞态（SDK 同一个实例连铸两轮会互踩）。
-    #[serde(default = "default_zcode_captcha_pool_max_per_round")]
-    pub zcode_captcha_pool_max_per_round: u8,
     /// 缺省模型（对齐 Agent2API `defaultModel`，默认空 = 不回落）。
     ///
     /// 仅当请求体**完全没带 `model`** 时用它：把「客户端没指定模型」从 400
@@ -245,21 +230,6 @@ pub struct UsageConfig {
     /// 错误、截断与缺结束证据时不补。只对识别为 Codex 的客户端生效。
     #[serde(default)]
     pub third_party_reasoning_collapse: bool,
-}
-
-/// 令牌池库存目标默认值（够下一条请求立刻有得用）。
-fn default_zcode_captcha_pool_target() -> u8 {
-    3
-}
-
-/// 令牌池轮询间隔默认值（毫秒）。
-fn default_zcode_captcha_pool_poll_ms() -> u32 {
-    2_500
-}
-
-/// 单轮铸造上限默认值。
-fn default_zcode_captcha_pool_max_per_round() -> u8 {
-    1
 }
 
 /// Cline 伪装头覆盖表（键 → 值；只存用户改过/新增的键）。
@@ -379,9 +349,6 @@ impl Default for UsageConfig {
             auto_continue_max_rounds: default_auto_continue_max_rounds(),
             sanitize_fingerprints: default_sanitize_fingerprints(),
             cline_headers: Default::default(),
-            zcode_captcha_pool_target: default_zcode_captcha_pool_target(),
-            zcode_captcha_pool_poll_ms: default_zcode_captcha_pool_poll_ms(),
-            zcode_captcha_pool_max_per_round: default_zcode_captcha_pool_max_per_round(),
             default_model: String::new(),
             third_party_reasoning_collapse: false,
             billing_flat_quota: default_billing_flat_quota(),

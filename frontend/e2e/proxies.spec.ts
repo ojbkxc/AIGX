@@ -87,24 +87,3 @@ test.describe('网络代理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
-
-/**
- * 账号弹窗的代理选择器 —— Phase E 回归。
- * 打开账号编辑弹窗，确认出口代理是选择器而非裸串输入框。
- */
-test.describe('账号弹窗代理选择器', () => {
-  test('编辑账号时代理字段是下拉选择器', async ({ page, pageErrors }) => {
-    await loginAsAdmin(page, { sessions: [] });
-    await page.goto('/account-sessions');
-    // 等列表加载后点编辑（第一条账号）
-    await expect(page.locator('tbody tr').first()).toBeVisible({ timeout: 5000 });
-    await page.locator('tbody tr').first().locator('button[aria-label="编辑"]').first().click();
-    // 弹窗是五分组导航（基本信息/凭证/代理/限制器/高级），切到「代理」分组
-    const modal = page.locator('.modal-overlay, [role="dialog"]').first();
-    await expect(modal).toBeVisible();
-    await modal.locator('.as-dlg-nav', { hasText: '代理' }).click();
-    await expect(modal.locator('.proxy-selector')).toBeVisible();
-    await expect(modal.locator('.proxy-selector select option', { hasText: '直连' })).toHaveCount(1);
-    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
-  });
-});

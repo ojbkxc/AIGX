@@ -26,7 +26,7 @@
 import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
-  Puzzle, Route as RouteIcon, Flame, Wrench, CalendarClock, Sparkles,
+  Route as RouteIcon, Flame, Wrench, CalendarClock, Sparkles,
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
@@ -37,6 +37,8 @@ export interface SidebarMenu {
   /** 文案 key（中文原文，i18n 约定） */
   labelKey: string;
   icon: LucideIcon;
+  /** 所属分组（分组标题由 SIDEBAR_GROUPS 定义） */
+  group: SidebarGroupId;
   /** NavLink end（仅仪表盘 '/'） */
   end?: boolean;
   /** 仅管理员可见（展示层过滤，权限由后端强制） */
@@ -51,6 +53,22 @@ export interface SidebarMenu {
   fixed?: boolean;
 }
 
+/** 侧栏分组（四组：概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统）。 */
+export type SidebarGroupId = 'overview' | 'gateway' | 'distribution' | 'system';
+
+export interface SidebarGroup {
+  id: SidebarGroupId;
+  /** 分组标题（中文原文，i18n key；渲染为 11px uppercase 弱化标题） */
+  labelKey: string;
+}
+
+export const SIDEBAR_GROUPS: SidebarGroup[] = [
+  { id: 'overview', labelKey: '概览' },
+  { id: 'gateway', labelKey: '网关与路由' },
+  { id: 'distribution', labelKey: '分发与商业化' },
+  { id: 'system', labelKey: '交互、调试与系统' },
+];
+
 /** 整份布局（平铺形态）。 */
 export interface SidebarLayout {
   hidden: string[];
@@ -61,46 +79,42 @@ export interface SidebarLayout {
 /**
  * 全部菜单（默认顺序、固定项标记都按这张表算）。
  *
- * 顺序即侧栏渲染顺序（管理员视角）：
- *   通用 → 管理（核心资源 → 平台配置 → 运营 → 系统）→ 个人。
+ * 顺序即侧栏渲染顺序（管理员视角），分四组：
+ *   概览 → 网关与路由 → 分发与商业化 → 交互、调试与系统。
  */
 export const SIDEBAR_MENUS: SidebarMenu[] = [
-  // 通用
-  { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true },
-  { key: '/pricing', labelKey: '模型价格', icon: Tag },
-  { key: '/chat', labelKey: '聊天', icon: MessageSquare },
-  // 心动梦境：角色卡馆（选角色 → 进对话）。放在聊天与提示词库之间——
-  // 它俩是「跟谁聊」的两种入口：聊天是自由对话，心动梦境是带人设的对话。
-  { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles },
-  { key: '/prompts', labelKey: '提示词库', icon: BookOpen },
-  { key: '/keys', labelKey: 'API 密钥', icon: KeyRound },
-  { key: '/logs', labelKey: '用量日志', icon: ScrollText },
-  // 管理 · 核心资源
-  { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true },
-  { key: '/channels', labelKey: '供应商', icon: Satellite, adminOnly: true },
-  { key: '/routing', labelKey: '路由', icon: RouteIcon, adminOnly: true },
-  // 管理 · 平台配置
-  { key: '/plugins', labelKey: '插件管理', icon: Puzzle, adminOnly: true },
-  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true },
-  // 网络代理 / OAuth 登录 / 易支付 / 通知 / 限流：已融入「系统设置」页内 Tab，
-  // 不再作为顶级菜单（旧路由在 App.tsx 以 Navigate 兼容）。
+  // 概览
+  { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
+  { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
+  // 网关与路由
+  { key: '/channels', labelKey: '供应商渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
+  { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
+  { key: '/routing', labelKey: '路由', icon: RouteIcon, adminOnly: true, group: 'gateway' },
+  // 分发与商业化
+  { key: '/keys', labelKey: 'API 密钥', icon: KeyRound, group: 'distribution' },
+  { key: '/logs', labelKey: '用量日志', icon: ScrollText, group: 'distribution' },
   // 管理 · 运营
-  { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true },
-  { key: '/orders-admin', labelKey: '订单管理', icon: Receipt, adminOnly: true },
-  { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true },
-  // 管理 · 系统（系统设置放在系统段首位，避免被埋到最末）
-  // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
-  { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true },
-  { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true },
-  { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true },
-  { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true },
-  // 个人
-  { key: '/wallet', labelKey: '钱包', icon: Wallet },
+  { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true, group: 'distribution' },
+  { key: '/orders-admin', labelKey: '订单管理', icon: Receipt, adminOnly: true, group: 'distribution' },
+  { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true, group: 'distribution' },
+  // 个人（钱包 / 我的订单也在商业化分组）
+  { key: '/wallet', labelKey: '钱包', icon: Wallet, group: 'distribution' },
   // 管理员隐藏：管理员的订单统一去 /orders-admin「订单管理」（全量）看，
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
-  { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true },
-  { key: '/tickets', labelKey: '工单', icon: Headphones },
-  { key: '/profile', labelKey: '个人中心', icon: UserRound },
+  { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },
+  // 交互、调试与系统
+  // 心动梦境：角色卡馆（选角色 → 进对话）。与聊天相邻——都是「跟谁聊」的入口。
+  { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'system' },
+  { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'system' },
+  { key: '/prompts', labelKey: '提示词库', icon: BookOpen, group: 'system' },
+  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true, group: 'system' },
+  { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true, group: 'system' },
+  { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true, group: 'system' },
+  { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true, group: 'system' },
+  { key: '/tickets', labelKey: '工单', icon: Headphones, group: 'system' },
+  // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
+  { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true, group: 'system' },
+  { key: '/profile', labelKey: '个人中心', icon: UserRound, group: 'system' },
 ];
 
 const MENU_BY_KEY = new Map(SIDEBAR_MENUS.map((m) => [m.key, m]));
@@ -145,12 +159,26 @@ export function cloneLayout(layout: SidebarLayout): SidebarLayout {
 }
 
 /**
+ * 已删除菜单/页面的历史 key（2026-12 瘦身：插件管理、账号池、上游签到、
+ * 独立诊断页等）。老存盘里可能还躺着它们；normalize 时一律剔除——
+ * 它们不在 SIDEBAR_MENUS 里，isMenuKey 已经拦下，这里显式列出作为
+ * 回归测试与排查的单一清单。
+ */
+export const LEGACY_MENU_KEYS: readonly string[] = [
+  '/plugins',
+  '/accounts',
+  '/account-sessions',
+  '/checkin',
+  '/diagnostics',
+];
+
+/**
  * 把任意来源的数据规整成合法布局。只做减法，不抛错 ——
  * 一份坏数据最多退回默认布局，不该让侧边栏整块消失。
  *
  * 规则：
  *   · 只认 hidden 字段（老存盘的 groups 被静默忽略）；
- *   · 不认识的菜单键丢掉；
+ *   · 不认识的菜单键（含 LEGACY_MENU_KEYS 里已删页面的 key）丢掉；
  *   · 固定项不可隐藏，从 hidden 里剔除；
  *   · 重复 key 去重。
  */
@@ -159,6 +187,7 @@ export function normalizeHidden(raw: unknown): SidebarLayout {
   const rawHidden = Array.isArray(source.hidden) ? source.hidden : [];
   const hidden: string[] = [];
   for (const key of rawHidden) {
+    if (LEGACY_MENU_KEYS.includes(key as string)) continue;
     if (isMenuKey(key) && !isFixedMenu(key) && !hidden.includes(key)) hidden.push(key);
   }
   return { hidden };
@@ -278,14 +307,17 @@ function extractLayout(remote: unknown): unknown {
 
 /**
  * 默认占位 groups：写盘时附带，兼容旧客户端读到空 groups 时崩溃。
- * 内容是平铺前的默认三组结构（仅形状，不参与新客户端渲染）。
+ * 内容是四分组结构（仅形状，不参与新客户端渲染——新客户端按
+ * SIDEBAR_MENUS.group + SIDEBAR_GROUPS 现算）。
  */
 function defaultGroupsPlaceholder(): unknown[] {
-  return [
-    { id: 'g-general', label: '通用', custom: false, hidden: false, items: ['/', '/pricing', '/chat', '/dreamland', '/prompts', '/keys', '/logs'] },
-    { id: 'g-admin', label: '管理', custom: false, hidden: false, items: MENU_KEYS.filter((k) => menuOf(k)?.adminOnly) },
-    { id: 'g-personal', label: '个人', custom: false, hidden: false, items: ['/wallet', '/my-orders', '/tickets', '/profile'] },
-  ];
+  return SIDEBAR_GROUPS.map((g) => ({
+    id: `g-${g.id}`,
+    label: g.labelKey,
+    custom: false,
+    hidden: false,
+    items: MENU_KEYS.filter((k) => menuOf(k)?.group === g.id),
+  }));
 }
 
 /* ─── 变更 ─────────────────────────────────────────────── */

@@ -51,7 +51,7 @@ import {
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter, CLIENT_PAGE_SIZES } from '../components/ui/TableShell';
-import type { AliasEntry, ManageView, ManagedModel, ModelMetaOverride, ChannelItem, AccountSessionItem } from '../types';
+import type { AliasEntry, ManageView, ManagedModel, ModelMetaOverride, ChannelItem } from '../types';
 import './ModelManage.css';
 
 // ── 常量 ─────────────────────────────────────────────────────────────
@@ -70,9 +70,6 @@ const LS_PAGE_SIZE = TABLE_COLUMNS.LEGACY.MM_PAGE_SIZE;
 const LS_TCOLS = tableColcfgKey('models');
 /** 公共每页条数键（usePageSize；旧 aigx-mm-pagesize 搬迁源） */
 const LS_PSZ = tablePageSizeKey('models');
-/** 获取模型弹窗「模型来源账号」选择记忆（渠道 id → 账号 id） */
-const LS_FETCH_ACCPICK = FILTERS.MODEL_FETCH_ACCPICK;
-
 /** 公共层列声明（定义在 COL_DEFAULT_ALIGN 之后；见下方 MM_COL_DEFS） */
 
 type MainTab = 'catalog' | 'ratio';
@@ -85,7 +82,7 @@ type StateFilter = 'all' | 'on' | 'off' | 'mapped';
  */
 type VisibilityFilter = 'all' | 'visible' | 'hidden' | 'undeclared';
 type PriceFilter = 'all' | 'priced' | 'unpriced';
-type SourceFilter = 'all' | 'channel' | 'account';
+type SourceFilter = 'all' | 'channel';
 /** 排序档位（对齐 Agent2API 3.6.1 `SORT_FILTER_OPTIONS`：默认 / 倍率升降 / 单价升降） */
 type SortMode = 'default' | 'ratio-asc' | 'ratio-desc' | 'price-asc' | 'price-desc';
 
@@ -505,7 +502,9 @@ export default function ModelManage(): JSX.Element {
       : 'visible',
   );
   const [priceFilter, setPriceFilter] = useState<PriceFilter>(mmFilters.price as PriceFilter);
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>(mmFilters.source as SourceFilter);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
+    mmFilters.source === 'channel' ? 'channel' : 'all',
+  );
   const [sortMode, setSortMode] = useState<SortMode>(mmFilters.sort as SortMode);
   const [channelFilter, setChannelFilter] = useState('all');
   const [query, setQuery] = useState<string>(mmFilters.query || '');
@@ -583,14 +582,6 @@ export default function ModelManage(): JSX.Element {
   /** 单渠道失败标记（重试即清除），对照 Agent2API 获取弹窗的状态徽标 */
   const [fetchFailed, setFetchFailed] = useState<Record<string, string>>({});
   const [fetchAllRunning, setFetchAllRunning] = useState(false);
-  /** 账号池型渠道的可选账号（A2A「模型来源账号」下拉：用哪个账号去拉目录） */
-  const [fetchAccounts, setFetchAccounts] = useState<AccountSessionItem[]>([]);
-  /** 每渠道选中的模型来源账号（落盘记忆，key=渠道 id） */
-  const [fetchAccountPick, setFetchAccountPick] = useState<Record<string, string>>(
-    getJSON<Record<string, string>>(LS_FETCH_ACCPICK, {}),
-  );
-  /** 按账号拉取的在途渠道 id */
-  const [fetchingAccountCid, setFetchingAccountCid] = useState<string | null>(null);
 
   // 添加自定义模型弹窗
   const [addModelOpen, setAddModelOpen] = useState(false);
@@ -1088,50 +1079,6 @@ export default function ModelManage(): JSX.Element {
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     }
-    // 账号池型渠道的「模型来源账号」候选（失败不阻塞渠道级拉取，静默降级为空）
-    try {
-      const accRes = await api.listAccountSessions({ page: 1, page_size: 500 });
-      setFetchAccounts((accRes?.data ?? []) as AccountSessionItem[]);
-    } catch {
-      setFetchAccounts([]);
-    }
-  };
-
-  /** 记住「模型来源账号」选择（落盘，A2A 同款「哪个账号去拉 + 落盘记忆」） */
-  useEffect(() => {
-    setFilter(LS_FETCH_ACCPICK, fetchAccountPick);
-  }, [fetchAccountPick]);
-
-  /** 按选定账号拉取该家目录（A2A「模型来源账号」映射：syncAccountCatalog 只刷缓存、
-   *  不写白名单、不清映射，与渠道级「全部账号」拉取并存）。 */
-  const fetchOneAccount = async (ch: ChannelItem, accountId: string) => {
-    const cid = String(ch.id);
-    if (fetchingAccountCid) return;
-    const acc = fetchAccounts.find((a) => a.id === accountId);
-    setFetchingAccountCid(cid);
-    try {
-      const res = await api.syncAccountCatalog({ account_id: accountId, apply: false, cleanup: false });
-      const data = res?.data;
-      const ok = Number(data?.ok_count ?? 0);
-      const fail = Number(data?.error_count ?? 0);
-      const firstErr = data?.errors?.[0]?.error;
-      if (fail > 0 && ok === 0) {
-        setFetchFailed((f) => ({ ...f, [cid]: firstErr || t('拉取失败') }));
-      } else {
-        setFetchDone((d) => ({ ...d, [cid]: true }));
-        setFetchFailed((f) => {
-          const next = { ...f };
-          delete next[cid];
-          return next;
-        });
-        addToast(t('已按账号拉取模型目录') + `：${acc?.name ?? accountId}`);
-        await load();
-      }
-    } catch (err) {
-      setFetchFailed((f) => ({ ...f, [cid]: err instanceof Error ? err.message : String(err) }));
-    } finally {
-      setFetchingAccountCid(null);
-    }
   };
 
   const saveAddModel = async () => {
@@ -1324,7 +1271,6 @@ export default function ModelManage(): JSX.Element {
       if (priceFilter === 'priced' && !m.price) return false;
       if (priceFilter === 'unpriced' && m.price) return false;
       if (sourceFilter === 'channel' && !m.sources.some((s) => s.kind === 'channel')) return false;
-      if (sourceFilter === 'account' && !m.sources.some((s) => s.kind === 'account')) return false;
       if (channelFilter !== 'all' && !m.sources.some((s) => s.channel_id === channelFilter)) return false;
       if (!q) return true;
       const hay = [m.id, m.owned_by, m.provider_label, ...m.aliases, ...m.sources.map((s) => s.name)]
@@ -1392,8 +1338,6 @@ export default function ModelManage(): JSX.Element {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [view]);
 
-  const builtinRails = useMemo(() => (view?.providers ?? []).filter((g) => g.account), [view]);
-
   /** 自定义提供商分组：providers 里 account=false 但 id 带 custom 前缀的分组（后端就绪后自动出现） */
   const customProviders = useMemo(
     () =>
@@ -1410,10 +1354,9 @@ export default function ModelManage(): JSX.Element {
     return {
       active: q.length > 0,
       channels: channelRails.filter((c) => match(c.name)),
-      builtins: builtinRails.filter((g) => match(g.label)),
       customs: customProviders.filter((p) => match(p.label)),
     };
-  }, [railQuery, channelRails, builtinRails, customProviders]);
+  }, [railQuery, channelRails, customProviders]);
 
   const providerStats = useMemo(() => {
     const groupsList = view?.providers ?? [];
@@ -2130,7 +2073,7 @@ export default function ModelManage(): JSX.Element {
     <div>
       <PageHeader
         title={t('模型管理')}
-        subtitle={t('供应商与账号池的模型统一在此管理：测试、启停、定价、映射。')}
+        subtitle={t('供应商的模型统一在此管理：测试、启停、定价、映射。')}
         actions={(
           <div style={{ display: 'flex', gap: 8 }}>
             <Tooltip label={t('从上游目录 / models.dev 重新拉取模型清单（不影响已保存的映射与定价）')}>
@@ -2218,37 +2161,6 @@ export default function ModelManage(): JSX.Element {
                   </span>
                   <span className="mm-rail-name">{c.name}</span>
                   <span className="mm-rail-count">{c.count}</span>
-                </button>
-              ))
-            )}
-
-            <div className="mm-rail-title">{t('账号池提供商')}</div>
-            {railFilter.builtins.length === 0 ? (
-              <div className="mm-rail-empty">
-                {railFilter.active ? t('无匹配的供应商') : t('暂无账号池供应商')}
-              </div>
-            ) : (
-              railFilter.builtins.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`mm-rail-item${navKey === `pv:${g.id}` ? ' active' : ''}`}
-                  onClick={() => selectNav(`pv:${g.id}`)}
-                  title={`${g.label} (${g.enabled}/${g.total})`}
-                >
-                  <span
-                    className="mm-mono"
-                    style={{
-                      background: `hsla(${providerHue(g.id)}, 65%, 55%, 0.16)`,
-                      color: `hsl(${providerHue(g.id)}, 55%, 42%)`,
-                    }}
-                  >
-                    {monogramChar(g.label)}
-                  </span>
-                  <span className="mm-rail-name">{g.label}</span>
-                  <span className="mm-rail-count">
-                    {g.enabled}/{g.total}
-                  </span>
                 </button>
               ))
             )}
@@ -2449,7 +2361,6 @@ export default function ModelManage(): JSX.Element {
               >
                 <option value="all">{t('全部来源')}</option>
                 <option value="channel">{t('仅供应商')}</option>
-                <option value="account">{t('仅账号池')}</option>
               </select>
               <select
                 className="form-input mm-mini-select"
@@ -3117,7 +3028,7 @@ export default function ModelManage(): JSX.Element {
         footer={<Button variant="outline" onClick={() => setFetchModal(false)}>{t('关闭')}</Button>}
       >
               <p className="mm-dialog-note">
-                {t('从上游拉取模型清单（写入供应商的「上游发现」快照）。账号池型供应商按其账号逐号拉取目录（只更新目录与缓存，模型白名单仍在账号池维护）。')}
+                {t('从上游拉取模型清单（写入供应商的「上游发现」快照）。')}
               </p>
               {fetchChannels.length === 0 ? (
                 <EmptyState icon="📡" message={t('暂无启用的可拉取供应商')} />
@@ -3150,10 +3061,6 @@ export default function ModelManage(): JSX.Element {
                     {fetchChannels.map((ch) => {
                       const cid = String(ch.id);
                       const busy = fetchingId === cid || (fetchAllRunning && fetchingId === null && !fetchDone[cid] && !fetchFailed[cid]);
-                      const accs = ch.channel_type === 'account'
-                        ? fetchAccounts.filter((a) => a.channel_id === cid)
-                        : [];
-                      const accPick = fetchAccountPick[cid] ?? '';
                       // 多 Key 健康度：非账号渠道且已配置多 Key 时展示「Key ×N · 可用 M」
                       // M = enabled 且不在冷却期的 Key 数；M=0 用警示色提示「全部 Key 不可用」。
                       // 不改拉取逻辑（后端会按 Key 顺序重试）。
@@ -3168,7 +3075,7 @@ export default function ModelManage(): JSX.Element {
                           <div className="mm-fetch-info">
                             <strong>{ch.name}</strong>
                             <span className="mm-model-sub">
-                              {ch.channel_type === 'account' ? t('账号池') : ch.channel_type} · {t('已发现')} {(ch.discovered_models ?? []).length}
+                              {ch.channel_type} · {t('已发现')} {(ch.discovered_models ?? []).length}
                             </span>
                             {showKeyHealth && (
                               <span className={`mm-key-health${keyUsable === 0 ? ' is-bad' : ''}`}>
@@ -3176,41 +3083,6 @@ export default function ModelManage(): JSX.Element {
                                   ? `Key ×${keyTotal} · ${t('全部 Key 不可用')}`
                                   : `Key ×${keyTotal} · ${t('可用')} ${keyUsable}`}
                               </span>
-                            )}
-                            {accs.length > 0 && (
-                              <div className="mm-fetch-acct">
-                                <select
-                                  className="form-input mm-mini-select"
-                                  value={accPick}
-                                  aria-label={t('模型来源账号')}
-                                  onChange={(e) =>
-                                    setFetchAccountPick((prev) => ({ ...prev, [cid]: e.target.value }))
-                                  }
-                                >
-                                  <option value="">{t('模型来源账号：全部账号')}</option>
-                                  {accs.map((a) => (
-                                    <option key={a.id} value={a.id}>
-                                      {a.name || a.id}
-                                    </option>
-                                  ))}
-                                </select>
-                                {accPick && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={fetchingAccountCid !== null}
-                                    onClick={() => void fetchOneAccount(ch, accPick)}
-                                  >
-                                    {fetchingAccountCid === cid ? (
-                                      <>
-                                        <Loader2 size={12} className="spin" /> {t('拉取中...')}
-                                      </>
-                                    ) : (
-                                      t('按账号拉取')
-                                    )}
-                                  </Button>
-                                )}
-                              </div>
                             )}
                             {fetchFailed[cid] && (
                               <span className="mm-fetch-err" title={fetchFailed[cid]}>

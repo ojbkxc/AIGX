@@ -2,7 +2,6 @@ use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::account::AccountPool;
 use crate::config::UsageConfig;
 use crate::storage::FileStore;
 
@@ -36,18 +35,15 @@ impl TokenStats {
 /// 用量追踪器
 pub struct UsageTracker {
     store: Arc<FileStore>,
-    #[allow(dead_code)]
-    account_pool: Arc<AccountPool>,
     /// B26：串行化 accumulate 的读-改-写——原先无锁，两个并发请求
     /// 同时读到旧值再各自写回，先写入方的累加会被覆盖导致统计丢失
     lock: parking_lot::Mutex<()>,
 }
 
 impl UsageTracker {
-    pub fn new(store: Arc<FileStore>, account_pool: Arc<AccountPool>) -> Self {
+    pub fn new(store: Arc<FileStore>) -> Self {
         Self {
             store,
-            account_pool,
             lock: parking_lot::Mutex::new(()),
         }
     }
@@ -287,8 +283,7 @@ mod tests {
 
     fn tracker() -> UsageTracker {
         let store = Arc::new(FileStore::new(TempDir::new().unwrap().path().to_path_buf()));
-        let pool = AccountPool::new(store.clone());
-        UsageTracker::new(store, Arc::new(pool))
+        UsageTracker::new(store)
     }
 
     /// G4：缓存命中走 cache_read 维度，不再计入 input/output。
@@ -318,8 +313,7 @@ mod tests {
     #[test]
     fn model_usage_reads_dailyagg() {
         let store = Arc::new(FileStore::new(TempDir::new().unwrap().path().to_path_buf()));
-        let pool = AccountPool::new(store.clone());
-        let t = UsageTracker::new(store.clone(), Arc::new(pool));
+        let t = UsageTracker::new(store.clone());
         assert!(t.model_usage().is_empty(), "无日聚合数据时返回真实空态");
 
         let daily = crate::log::daily_agg::DailyAggStore::new(store);

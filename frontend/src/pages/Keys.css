@@ -53,8 +53,8 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  background: var(--bg-color, #f7f8fa);
-  border: 1px solid var(--border-color, #e5e7eb);
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   font-size: 13px;
   min-width: 200px;
@@ -82,7 +82,7 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--border-color, #e5e7eb);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .keys-segmented {
@@ -90,8 +90,8 @@
   align-items: center;
   padding: 2px;
   gap: 2px;
-  background: var(--bg-color, #f7f8fa);
-  border: 1px solid var(--border-color, #e5e7eb);
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
 }
 
@@ -115,9 +115,9 @@
 
 .keys-seg.active {
   color: var(--text-main);
-  background: var(--card-bg, #fff);
+  background: var(--card-bg);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--card-shadow);
 }
 
 .keys-filter-counts {
@@ -139,10 +139,10 @@
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  background: rgba(47, 111, 237, 0.08);
-  border-bottom: 1px solid var(--border-color, #e5e7eb);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border-color);
   font-size: 13px;
-  color: var(--accent-color, #2f6fed);
+  color: var(--accent-color);
 }
 
 .keys-bulk span {
@@ -238,12 +238,12 @@
 }
 
 .keys-table tr.selected .col-actions {
-  background: rgba(47, 111, 237, 0.08);
+  background: var(--accent-soft);
 }
 
 /* 键盘导航高亮行（↑↓/j k 移动的 kbd-active） */
 .keys-table tr.kbd-active > td:first-child {
-  box-shadow: inset 2px 0 0 var(--accent-color, #2f6fed);
+  box-shadow: inset 2px 0 0 var(--accent-color);
 }
 
 .keys-table tr.kbd-active .col-actions {
@@ -286,19 +286,19 @@
 }
 
 .tk-status-badge.ok {
-  background: rgba(16, 185, 129, 0.12);
+  background: var(--success-bg);
   /* S-05：#10b981 在浅绿底上仅 2.27:1，改用 AA 达标的深绿 */
-  color: var(--success-text, #047857);
+  color: var(--success-text);
 }
 
 .tk-status-badge.bad {
-  background: rgba(239, 68, 68, 0.12);
-  color: var(--danger-color, #ef4444);
+  background: var(--danger-soft);
+  color: var(--danger-color);
 }
 
 .tk-status-badge.warn {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--warning-text, #b45309);
+  background: var(--warning-bg);
+  color: var(--warning-text);
 }
 
 /* 密钥列：脱敏码 + 查看/复制图标按钮（new-api ApiKeyCell） */
@@ -353,7 +353,7 @@
 .tk-quota-bar {
   height: 5px;
   border-radius: 9999px;
-  background: var(--border-color, #e5e7eb);
+  background: var(--border-color);
   overflow: hidden;
 }
 
@@ -363,9 +363,9 @@
   transition: width 0.3s ease;
 }
 
-.tk-quota-fill.high { background: #10b981; }
-.tk-quota-fill.mid { background: #f59e0b; }
-.tk-quota-fill.low { background: #ef4444; }
+.tk-quota-fill.high { background: var(--success-color); }
+.tk-quota-fill.mid { background: var(--warning-color); }
+.tk-quota-fill.low { background: var(--danger-color); }
 
 .tk-quota-free {
   font-size: 11.5px;
@@ -402,7 +402,7 @@
   padding: 1px 6px;
   border: 1px solid;
   border-radius: 9999px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-family: 'JetBrains Mono', 'Consolas', monospace;
   line-height: 1.5;
   overflow: hidden;
@@ -452,7 +452,7 @@
 
 .tk-icon-btn:hover:not(:disabled) {
   color: var(--text-main);
-  background: var(--hover-bg, rgba(0, 0, 0, 0.06));
+  background: var(--hover-bg);
 }
 
 .tk-icon-btn:disabled {
@@ -461,8 +461,8 @@
 }
 
 .tk-icon-btn.tk-danger-hover:hover {
-  color: var(--danger-color, #ef4444);
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  color: var(--danger-color);
+  background: var(--danger-soft);
 }
 
 .tk-row-menu {
@@ -503,7 +503,7 @@
 }
 
 .tk-row-menu-panel button:hover {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  background: var(--hover-bg);
 }
 
 .tk-row-menu-panel button svg {
@@ -512,15 +512,15 @@
 }
 
 .tk-row-menu-panel .tk-row-menu-danger {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-color);
 }
 
 .tk-row-menu-panel .tk-row-menu-danger:hover {
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  background: var(--danger-soft);
 }
 
 .tk-row-menu-panel .tk-row-menu-danger svg {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-color);
 }
 
 .tk-row-menu-sep {
@@ -558,7 +558,7 @@
 }
 
 .tk-usage-exceeded .tk-usage-nums {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-color);
   font-weight: 600;
 }
 
@@ -643,4 +643,107 @@
     flex: 1 1 100%;
     min-width: 0;
   }
+}
+
+/* ── 2026-12 UI 升维：快速接入卡片（密钥管理 Tab 顶部，轻量单卡）──────── */
+.keys-quick-access {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.kqa-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kqa-label {
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.kqa-base {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-sm);
+  padding: 2px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(420px, 60vw);
+}
+
+.kqa-spacer {
+  flex: 1;
+}
+
+.kqa-link {
+  color: var(--accent-color);
+  font-size: 11.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.kqa-link:hover {
+  text-decoration: underline;
+}
+
+.kqa-curl {
+  margin-top: 8px;
+}
+
+.kqa-curl > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  user-select: none;
+  list-style: none;
+}
+
+.kqa-curl > summary::-webkit-details-marker {
+  display: none;
+}
+
+.kqa-curl > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 0.12s;
+}
+
+.kqa-curl[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.kqa-curl-body {
+  position: relative;
+  margin-top: 6px;
+}
+
+.kqa-curl-body pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--code-border);
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  color: var(--code-color);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+
+.kqa-curl-body .btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
 }

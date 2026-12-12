@@ -23,7 +23,6 @@
 use serde_json::{json, Value};
 
 use super::search::batch_items;
-use crate::account_session::AccountSessionStore;
 use crate::api::auth::ApiKeyStore;
 
 use super::ToolServices;
@@ -52,7 +51,6 @@ pub enum McpServerKind {
 pub struct McpRequestContext<'a> {
     /// 工具服务配置/密钥存储
     pub services: &'a ToolServices,
-    pub sessions: &'a AccountSessionStore,
     pub keys: &'a ApiKeyStore,
     /// 抓取/回环共用客户端（禁止重定向，见 tool_runtime 的构造）
     pub client: &'a reqwest::Client,
@@ -241,17 +239,11 @@ async fn call_tool(
                 .map_err(|error| ToolCallError::InvalidParams(error.message))?;
             let started = super::now_ms();
             let outcome = if operation == "search" {
-                super::run_search(
-                    ctx.services,
-                    ctx.sessions,
-                    ctx.client,
-                    ctx.allowed_providers.as_deref(),
-                    items.clone(),
-                )
-                .await
-                .map(|run| (run.payload, run.successful))
+                super::run_search(ctx.services, ctx.client, items.clone())
+                    .await
+                    .map(|run| (run.payload, run.successful))
             } else {
-                super::run_fetch(ctx.services, ctx.sessions, ctx.client, items.clone())
+                super::run_fetch(ctx.services, ctx.client, items.clone())
                     .await
                     .map(|run| (run.payload, run.successful))
             };
@@ -528,7 +520,6 @@ mod tests {
 
     // ── 分发层（无需完整 AppState：`state: None` 时仅图片执行分支不可用）──
 
-    use crate::account_session::AccountSessionStore;
     use crate::api::auth::ApiKeyStore;
     use crate::storage::FileStore;
     use crate::tool_services::image_config::{ImageConfig, ImageTarget};
@@ -536,7 +527,6 @@ mod tests {
 
     struct Harness {
         services: ToolServices,
-        sessions: AccountSessionStore,
         keys: ApiKeyStore,
         client: reqwest::Client,
         _dir: tempfile::TempDir,
@@ -548,7 +538,6 @@ mod tests {
             let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
             Self {
                 services: ToolServices::new(store.clone()),
-                sessions: AccountSessionStore::new(store.clone()),
                 keys: ApiKeyStore::new(store, dir.path().to_path_buf()),
                 client: crate::test_http_client(),
                 _dir: dir,
@@ -580,7 +569,6 @@ mod tests {
         fn ctx(&self) -> McpRequestContext<'_> {
             McpRequestContext {
                 services: &self.services,
-                sessions: &self.sessions,
                 keys: &self.keys,
                 client: &self.client,
                 base_url: "http://127.0.0.1".into(),

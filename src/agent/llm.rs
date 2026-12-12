@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::api::openai::{
     keep_global_candidate, model_declared_by_channel, resolve_bridges_with_affinity,
-    resolve_upstream_model, AppState,
+    resolve_upstream_model_for, AppState,
 };
 use crate::bridge::{BridgeContext, ChatFormat, ChatMessage, ChatResponse, Role};
 use crate::channel::ChannelStore;
@@ -150,6 +150,8 @@ struct Candidate {
     bridge: Arc<dyn crate::bridge::Bridge>,
     channel_id: Option<String>,
     channel: Option<crate::channel::Channel>,
+    /// 选路命中的映射 target（§1 多 target：出站名基准；None = 无映射）。
+    hit_target: Option<String>,
 }
 
 /// 解析实际生效的推理模型：显式配置优先，空则从模型管理视图自动发现。
@@ -202,6 +204,7 @@ fn resolve_candidates(
             bridge,
             channel_id: Some(ch.id.clone()),
             channel: Some(ch),
+            hit_target: None,
         }]);
     }
     // 运维 Agent 的 LLM 调用无用户 Key（管理面自用），provider 白名单不适用。
@@ -217,11 +220,11 @@ fn resolve_candidates(
     // 故此时剔除兜底候选，并在落空时给出可读、可操作的 NoChannelAvailable。
     // 模型仅经全局映射暴露（可能确由 Hub 服务）时 `declared=false`，兜底候选
     // 照常保留，语义与改造前一致。
-    let declared = model_declared_by_channel(state, &routing_model, Some(model))
-        || (routing_model != model && model_declared_by_channel(state, model, Some(model)));
+    let declared = model_declared_by_channel(state, &routing_model)
+        || (routing_model != model && model_declared_by_channel(state, model));
     let candidates: Vec<_> = candidates
         .into_iter()
-        .filter(|(_, cid, _)| keep_global_candidate(cid.is_some(), declared))
+        .filter(|(_, cid, _, _)| keep_global_candidate(cid.is_some(), declared))
         .collect();
     if candidates.is_empty() {
         return Err(if declared {
@@ -234,19 +237,20 @@ fn resolve_candidates(
     }
     Ok(candidates
         .into_iter()
-        .map(|(bridge, channel_id, channel)| Candidate {
+        .map(|(bridge, channel_id, channel, hit_target)| Candidate {
             bridge,
             channel_id,
             channel,
+            hit_target,
         })
         .collect())
 }
 
 /// 按渠道类型构造 bridge（与 `resolve_bridges` 中的分支一致）。
 ///
-/// 锁渠道路径同样过 `model_rules` 启停校验、支持 Account（账号池选号）与
-/// Cloudflare（Hub 专用桥）——与全局调度口径一致。`model` 是**选路模型**
-/// （全局映射后的上游真名），由调用方解析后传入。
+/// 锁渠道路径同样过 `model_rules` 启停校验、支持 Cloudflare（Hub 专用桥）
+/// ——与全局调度口径一致。`model` 是**选路模型**（全局映射后的上游真名），
+/// 由调用方解析后传入。
 fn make_bridge_for_channel(
     ch: &crate::channel::Channel,
     key: &str,
@@ -296,15 +300,8 @@ fn make_bridge_for_channel(
             ch.quirks.clone(),
         )
         .ok(),
-        // 账号型渠道无渠道级凭证：AccountBridge 在调用时按账号池选号
-        ChannelType::Account => Some(Arc::new(
-            crate::bridge::account::AccountBridge::new(
-                ch.id.clone(),
-                state.account_sessions.clone(),
-            )
-            .with_rules(state.model_rules.clone())
-            .with_plugin_disabled(state.provider_gates.clone()),
-        )),
+        // 账号型渠道（账号池）已随功能删除：不再构造候选桥
+        ChannelType::Account => None,
         // Cloudflare 渠道走 Hub 专用桥
         ChannelType::Cloudflare => state.hub.get_specialized("cloudflare"),
         // 插件渠道暂不在 agent 内部 LLM 选路中（M3 仅接线数据面）
@@ -641,7 +638,12 @@ async fn try_candidates(
         if let Some(cid) = &cand.channel_id {
             state.channel_store.mark_used(cid);
         }
-        let upstream = resolve_upstream_model(model, cand.channel.as_ref(), &state.model_mapper);
+        let upstream = resolve_upstream_model_for(
+            model,
+            cand.channel.as_ref(),
+            &state.model_mapper,
+            cand.hit_target.as_deref(),
+        );
         // 无工具时不得声明 tool_choice="auto"：严格的 OpenAI 兼容上游会在
         // 仅带 tool_choice 而缺 tools 时返回 400。纯文本自环（如提示词翻译）
         // 复用 chat_once 时 tools=None，必须同步置空，否则翻译会整体失败。

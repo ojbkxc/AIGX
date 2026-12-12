@@ -29,22 +29,19 @@ pub use self::runtime::{
     auto_continue_max_rounds, billing_flat_quota, body_timeout_secs, cline_header_overrides,
     debug_traffic_enabled, default_model, extra_sensitive_headers, hub_fallback_enabled,
     is_extra_sensitive_header, is_retry_status, log_body_enabled, max_retries, models_dev_enabled,
-    queue_settings, report_tz_offset, report_tz_offset_valid, retry_self_count,
-    route_replay_enabled, sanitize_fingerprints_enabled, security_captcha_enabled,
-    security_captcha_provider, security_fail_threshold, security_lockout_enabled,
-    security_rate_limit_per_minute, security_turnstile_site_key, set_assistant_tools,
-    set_auto_continue_settings, set_billing_flat_quota, set_body_timeout_secs,
-    set_cline_header_overrides, set_debug_traffic, set_default_model, set_extra_sensitive_headers,
-    set_hub_fallback_enabled, set_log_body, set_max_retries, set_models_dev_enabled,
-    set_queue_settings, set_report_tz_offset, set_retry_on_status_codes, set_retry_self_count,
-    set_retry_switch_count, set_route_replay, set_sanitize_fingerprints, set_security_captcha,
+    queue_settings, report_tz_offset, report_tz_offset_valid, route_replay_enabled,
+    sanitize_fingerprints_enabled, security_captcha_enabled, security_captcha_provider,
+    security_fail_threshold, security_lockout_enabled, security_rate_limit_per_minute,
+    security_turnstile_site_key, set_assistant_tools, set_auto_continue_settings,
+    set_billing_flat_quota, set_body_timeout_secs, set_cline_header_overrides, set_debug_traffic,
+    set_default_model, set_extra_sensitive_headers, set_hub_fallback_enabled, set_log_body,
+    set_max_retries, set_models_dev_enabled, set_queue_settings, set_report_tz_offset,
+    set_retry_on_status_codes, set_route_replay, set_sanitize_fingerprints, set_security_captcha,
     set_security_captcha_provider, set_security_policy, set_strip_newline_keepalive,
     set_third_party_reasoning_collapse, set_trust_proxy_headers, set_web_tool_emulation,
-    set_zcode_captcha_pool_settings, strip_newline_keepalive,
-    third_party_reasoning_collapse_enabled, trust_proxy_headers, web_tool_emulation_enabled,
-    zcode_captcha_pool_settings, CLINE_FIXED_HEADER_NAMES, REPORT_TZ_OFFSET_MAX,
-    REPORT_TZ_OFFSET_MIN, ZCODE_POOL_PER_ROUND_MAX, ZCODE_POOL_PER_ROUND_MIN,
-    ZCODE_POOL_POLL_MAX_MS, ZCODE_POOL_POLL_MIN_MS, ZCODE_POOL_TARGET_MAX, ZCODE_POOL_TARGET_MIN,
+    strip_newline_keepalive, third_party_reasoning_collapse_enabled, trust_proxy_headers,
+    web_tool_emulation_enabled, CLINE_FIXED_HEADER_NAMES, REPORT_TZ_OFFSET_MAX,
+    REPORT_TZ_OFFSET_MIN,
 };
 pub use self::security::{
     PluginTaskGrantsConfig, PluginsConfig, SecurityPolicyConfig, WebToolsConfig,
@@ -73,8 +70,7 @@ pub const DEFAULT_CF_BINDING_URL: &str = "http://127.0.0.1:8787";
 /// 报表日/时口径缺省偏移（小时）= 北京。
 ///
 /// 三处同源共用这一个常量：`[report]` 段的 serde 缺省、进程级快照初值、
-/// `AppConfig::default()`。与签到族缺省一致（`checkin/scheduler.rs` 的
-/// `CHECKIN_TZ_OFFSET` 初值同为 8），避免同一面板出现两种「今天」。
+/// `AppConfig::default()`。与用户签到族缺省同为 8，避免同一面板出现两种「今天」。
 const REPORT_TZ_DEFAULT_OFFSET: i32 = 8;
 
 fn default_cf_binding_url() -> String {

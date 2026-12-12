@@ -6,7 +6,7 @@
 //! 三个 `sync:` 键在那一处被显式排除。
 //!
 //! ── 凭据存放 ────────────────────────────────────────────────
-//! WebDAV 密码 / S3 Secret 经 `account_session::secret::seal_secret` 加密为
+//! WebDAV 密码 / S3 Secret 经 `crypto::secret::seal_secret` 加密为
 //! `enc1:` 信封（AES-256-GCM，密钥是本机数据目录的 `account.key`）。读取设置
 //! 只回 `has_password` / `has_secret_key`。保存请求里密码字段**空串 = 沿用旧值**，
 //! 非空 = 换新——前端不必知道旧值，也不会把旧值回传。
@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::account_session::secret;
+use crate::crypto::secret;
 use crate::storage::FileStore;
 
 /// 云同步配置在 KV 里的键。

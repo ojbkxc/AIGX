@@ -60,7 +60,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-queue', tab: 'gateway', titleKey: '排队等待' },
   { id: 'settings-sec-imagecompress', tab: 'gateway', titleKey: '图片压缩' },
   { id: 'settings-sec-modelmeta', tab: 'gateway', titleKey: 'models.dev 模型元数据' },
-  { id: 'settings-sec-usage-schedule', tab: 'gateway', titleKey: '余额查询调度' },
   { id: 'settings-sec-bodylimit', tab: 'gateway', titleKey: '请求体大小上限' },
 
   // 网络代理 / 提供商 / 超时 / 限流

@@ -59,7 +59,7 @@ impl PluginTaskGrantsConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginsConfig {
     /// 插件发布目录 URL（指向一个返回包清单的 JSON）。空 = 用 AIGX 内置的
-    /// 上游 Agent2API 插件快照（见 `api::admin::plugins::builtin_catalog`）。
+    /// 上游 Agent2API 插件快照。
     #[serde(default)]
     pub source_url: String,
     /// 插件安装目录。空 = `{data_dir}/plugins`。

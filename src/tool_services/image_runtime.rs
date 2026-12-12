@@ -5,10 +5,10 @@
 //! ── 执行层怎么复用 ──────────────────────────────────────────
 //! AIGX 的 `/v1/images/generations|edits` handler 把鉴权、计费、日志与执行
 //! 交织在一起，本模块不调用 HTTP handler，而是复用同一条**内部生成管线**：
-//! `api::openai::resolve_bridges_needs`（渠道/账号候选 + 能力过滤）→
+//! `api::openai::resolve_bridges_needs`（渠道候选 + 能力过滤）→
 //! `resolve_upstream_model`（渠道级模型映射）→ `Bridge::generate_image` /
 //! `Bridge::edit_image`。failover 的安全判定与 `images.rs` 一致：
-//! 在途丢失类错误（超时/传输中断/解码失败/账号池聚合失败）**不换渠道重发**
+//! 在途丢失类错误（超时/传输中断/解码失败/渠道聚合失败）**不换渠道重发**
 //! （上游可能已出图已计费）。`images_failover_safe` 是 `images.rs` 里的私有
 //! 函数，这里按同语义复制（未改热路径文件，见报告「偏离」）。
 //!
@@ -16,9 +16,9 @@
 //! · 无 `RequestTelemetry` / `KeyScope`：owner 用网关 Key id（上游用 Key 哈希），
 //!   作用域用 `ApiKey.allowed_providers/allowed_models` 直接判定；
 //! · 不写请求日志、不扣费（上游经内部 images 管线计入用量；AIGX 工具服务是
-//!   管理员配置的账号池，MCP 调用不产生 Key 级计费上下文）；
-//! · `account_id` 只做存在性/提供商匹配校验，`AccountBridge` 仍按优先级选号
-//!   （AIGX 无 `KeyScope::restrict_image_target` / `routing_snapshot` 钉号能力）；
+//!   管理员配置的生图渠道，MCP 调用不产生 Key 级计费上下文）；
+//! · `account_id` 是存量字段（账号池已删除）：不校验、不参与选路，
+//!   上游按渠道候选优先级调度（AIGX 无 `KeyScope::restrict_image_target` 钉号能力）；
 //! · 编辑参考图在**任务创建前**解析（`image:<id>` / data URI / 公网 URL），
 //!   上游在任务内带超时解析；失败时不留占位任务（重试幂等语义不变）。
 //!
@@ -641,8 +641,7 @@ async fn execute(
     input: &PreparedInput,
     timeout: u64,
 ) -> Result<Value, ExecutionFailure> {
-    // 供应商限制：只允许配置里选中的 provider（账号型渠道由 AccountBridge
-    // 的 allowed_providers 在账号级过滤）。
+    // 供应商限制：只允许配置里选中的 provider（按渠道级 provider 过滤）。
     let allowed = vec![target.provider.clone()];
     let needs = match operation {
         ImageOperation::Generate => crate::api::openai::image_generations(),
@@ -658,7 +657,7 @@ async fn execute(
     if candidates.is_empty() {
         return Err(ExecutionFailure {
             uncertain: false,
-            message: "没有可用的生图渠道或账号，请检查图片服务配置".into(),
+            message: "没有可用的生图渠道，请检查图片服务配置".into(),
         });
     }
     let mut ctx = BridgeContext::new(
@@ -669,14 +668,15 @@ async fn execute(
     let mut attempts: u32 = 0;
     let mut last_error: Option<crate::bridge::BridgeError> = None;
     let mut last_uncertain = false;
-    for (bridge, channel_id, channel) in candidates {
+    for (bridge, channel_id, channel, hit_target) in candidates {
         if let Some(id) = &channel_id {
             state.channel_store.mark_used(id);
         }
-        let upstream = crate::api::openai::resolve_upstream_model(
+        let upstream = crate::api::openai::resolve_upstream_model_for(
             &target.model,
             channel.as_ref(),
             &state.model_mapper,
+            hit_target.as_deref(),
         );
         attempts += 1;
         let outcome = match input {
@@ -1036,7 +1036,6 @@ pub fn admin_error(error: ImageToolError) -> (StatusCode, axum::Json<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_session::AccountSessionStore;
     use crate::api::auth::ApiKeyStore;
     use crate::storage::FileStore;
     use crate::tool_services::image_config::{ImageConfig, ImageTarget};
@@ -1051,7 +1050,6 @@ mod tests {
     /// 参数/配置/查询错误路径都能照常覆盖（生产路径始终是 `Some`）。
     struct CallHarness {
         services: ToolServices,
-        sessions: AccountSessionStore,
         keys: ApiKeyStore,
         client: reqwest::Client,
         _dir: tempfile::TempDir,
@@ -1079,7 +1077,6 @@ mod tests {
                 .update(|value| value.image_generation = Some(config))
                 .unwrap();
             Self {
-                sessions: AccountSessionStore::new(store.clone()),
                 keys: ApiKeyStore::new(store, dir.path().to_path_buf()),
                 services,
                 client: crate::test_http_client(),
@@ -1090,7 +1087,6 @@ mod tests {
         fn ctx(&self) -> McpRequestContext<'_> {
             McpRequestContext {
                 services: &self.services,
-                sessions: &self.sessions,
                 keys: &self.keys,
                 client: &self.client,
                 base_url: "http://127.0.0.1".into(),

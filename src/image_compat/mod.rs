@@ -938,34 +938,13 @@ pub(crate) fn vision_routing_model(
 /// 请求模型在候选渠道里的 provider（best-effort；`None` = 未声明 → 名单按模型名匹配）。
 ///
 /// AIGX 在选路前只知道模型名。这里取「承载该模型的启用渠道」的 provider，
-/// 与模型管理视图（`model::manage::build_view`）同口径：
-/// 账号型渠道取**账号自己的** `provider`（而非字面量 `"account"`），其余渠道取
-/// `channel_type`，插件渠道取 `plugin_provider`。找不到承载方时返回 `None`，
+/// 与模型管理视图（`model::manage::build_view`）同口径：渠道取 `channel_type`，
+/// 存量插件渠道取 `plugin_provider`。找不到承载方时返回 `None`，
 /// `rule_for_ctx` 退化为只比模型名。
 fn provider_for_model(state: &crate::api::openai::AppState, model: &str) -> Option<String> {
     let channels = state.channel_store.list();
     for channel in &channels {
         if !channel.is_enabled() {
-            continue;
-        }
-        if channel.channel_type == crate::channel::ChannelType::Account {
-            // 账号型渠道：模型来自账号白名单（空白名单 = 账号目录，视为承载）。
-            for session in state.account_sessions.for_channel(&channel.id) {
-                if session.status != "enabled" {
-                    continue;
-                }
-                let serves = session.models.is_empty()
-                    || session.models.iter().any(|m| m.eq_ignore_ascii_case(model));
-                if !serves {
-                    continue;
-                }
-                let provider = if session.provider.trim().is_empty() {
-                    crate::account_session::registry::DEFAULT_PROVIDER_KIND.to_string()
-                } else {
-                    session.provider.clone()
-                };
-                return Some(provider);
-            }
             continue;
         }
         let serves = channel
@@ -1191,11 +1170,12 @@ async fn describe_one(
         tool_calls: None,
         reasoning: None,
     };
-    for (bridge, cid, channel) in candidates {
-        let upstream = crate::api::openai::resolve_upstream_model(
+    for (bridge, cid, channel, hit_target) in candidates {
+        let upstream = crate::api::openai::resolve_upstream_model_for(
             vision_model,
             channel.as_ref(),
             &state.model_mapper,
+            hit_target.as_deref(),
         );
         let req = ChatFormat {
             model: upstream,

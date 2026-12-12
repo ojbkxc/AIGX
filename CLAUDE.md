@@ -100,7 +100,7 @@ TypeScript 早已迁移完成（全部 `.tsx/.ts`，`tsc --noEmit` 在 CI 里跑
 - `lint`（`cargo fmt --check` + `clippy -D warnings`）、`cargo test`、`cargo audit`
 - `build frontend`（eslint + tsc + vitest + i18n 双检 + 构建 + static 漂移校验）
 - `e2e (playwright)` 与 `e2e (browser, real backend + mock upstream)`
-- `route inventory gate`、`upstream drift`、`alerts-lint`
+- `route inventory gate`、`alerts-lint`
 
 本地不编译 Rust 是**环境限制 + 项目约定**（见下方 FAQ），改动靠 CI 验证。
 

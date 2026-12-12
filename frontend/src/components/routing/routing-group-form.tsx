@@ -52,13 +52,12 @@ export function routeGroupFieldsError(
   return '';
 }
 
-/** 由模型候选生成成员（账号留空 = 该槽位用该提供商的全部账号） */
+/** 由模型候选生成成员（provider × model 槽位，默认参与） */
 export function createRouteMembers(choices: Array<{ provider: string; model: string }>): RoutingMember[] {
   return choices.map((choice) => ({
     provider: choice.provider,
     model: choice.model,
     included: true,
-    accounts: [],
   }));
 }
 

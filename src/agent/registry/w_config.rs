@@ -22,11 +22,10 @@ use super::*;
 use serde::de::DeserializeOwned;
 use RiskLevel::HighRisk;
 
-/// 全部可写 key（与读侧 `aigx_config_view` 同名；顺序 = 读侧 enum 顺序 + 本批新补 4 个 + purge）。
-/// 本批对读侧 enum 新增 4 key：`zcodeCaptchaConfig`（G8）、`chatSettings`、`zcodeCaptchaPool`、
-/// `networkConfig`；`purge`=破甲控制台（读侧同 key，本批后补）；`logsRetention` 读侧本就有（写侧沿用同名）。
+/// 全部可写 key（与读侧 `aigx_config_view` 同名；顺序 = 读侧 enum 顺序 + 本批新补的
+/// `chatSettings` 与 `networkConfig` + `purge`；`logsRetention` 读侧本就有（写侧沿用同名）。
 /// 本文件的 `uc_every_key_has_dispatch_arm` 逐个锚住「key 不落空」。
-const CONFIG_SET_KEYS: [&str; 27] = [
+const CONFIG_SET_KEYS: [&str; 24] = [
     "settings",
     "limits",
     "securityPolicy",
@@ -40,7 +39,6 @@ const CONFIG_SET_KEYS: [&str; 27] = [
     "ratios",
     "ipFilter",
     "notify",
-    "clineHeaders",
     "routing",
     "routingProfiles",
     "alertsRules",
@@ -49,9 +47,7 @@ const CONFIG_SET_KEYS: [&str; 27] = [
     "modelMetadata",
     "debug",
     "reportSettings",
-    "checkinKeepalive",
     "chatSettings",
-    "zcodeCaptchaPool",
     "purge",
     "networkConfig",
 ];
@@ -101,23 +97,19 @@ pub(super) fn tools() -> Vec<ToolDef> {
             "/api/queue",
             "/api/ratelimit/config",
             "/api/ratios",
-            // ── ip / notify / cline ──
+            // ── ip / notify ──
             "/api/ip/filter",
             "/api/ip/blacklist",
             "/api/ip/blacklist/{pattern}",
             "/api/ip/whitelist",
             "/api/ip/whitelist/{pattern}",
             "/api/notify/config",
-            "/api/cline-headers",
             // ── alerts / pricing / models / debug ──
             "/api/alerts/rules",
             "/api/pricing/sync-config",
             "/api/pricing/exchange-rates",
             "/api/models/metadata",
             "/api/debug",
-            // ── checkin / zcode ──
-            "/api/checkin-center/benefits/keepalive",
-            "/api/zcode/captcha-pool",
             "/api/purge",
             // ── 网络层配置（单对象；handler 已 pub）──
             "/api/network/config/{config_id}",
@@ -196,9 +188,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         let body: admin::notify::UpdateNotifyConfigRequest = body_of("aigx_config_set", &value)?;
                         out(admin::handle_update_notify_config(State(s.clone()), h.clone(), Json(body)).await)
                     }
-                    "clineHeaders" => {
-                        out(admin::handle_update_cline_headers(State(s.clone()), h.clone(), Json(value)).await)
-                    }
                     "routing" => {
                         let body: admin::routing::RoutingUpdateRequest = body_of("aigx_config_set", &value)?;
                         out(admin::handle_update_routing(State(s.clone()), h.clone(), Json(body)).await)
@@ -222,12 +211,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                     }
                     "debug" => {
                         out(admin::handle_update_debug(State(s.clone()), h.clone(), Json(value)).await)
-                    }
-                    "checkinKeepalive" => {
-                        out(admin::handle_put_keepalive(State(s.clone()), h.clone(), Json(value)).await)
-                    }
-                    "zcodeCaptchaPool" => {
-                        out(admin::handle_update_zcode_captcha_pool(State(s.clone()), h.clone(), Json(value)).await)
                     }
                     "purge" => out(admin::handle_update_purge(State(s.clone()), h.clone(), Json(value)).await),
                     "networkConfig" => {
@@ -423,7 +406,7 @@ fn config_set_schema() -> Value {
 mod tests {
     use super::*;
 
-    const EXPECTED_COVERS: [&str; 32] = [
+    const EXPECTED_COVERS: [&str; 29] = [
         "/api/settings",
         "/api/limits",
         "/api/security/policy",
@@ -446,14 +429,11 @@ mod tests {
         "/api/ip/whitelist",
         "/api/ip/whitelist/{pattern}",
         "/api/notify/config",
-        "/api/cline-headers",
         "/api/alerts/rules",
         "/api/pricing/sync-config",
         "/api/pricing/exchange-rates",
         "/api/models/metadata",
         "/api/debug",
-        "/api/checkin-center/benefits/keepalive",
-        "/api/zcode/captcha-pool",
         "/api/purge",
         "/api/network/config/{config_id}",
     ];
@@ -599,7 +579,7 @@ mod tests {
             .map(|v| v.as_str().unwrap_or_default())
             .collect();
         assert_eq!(listed, CONFIG_SET_KEYS.to_vec(), "schema enum 与常量漂移");
-        assert_eq!(CONFIG_SET_KEYS.len(), 27, "key 数变化需同步台账删行");
+        assert_eq!(CONFIG_SET_KEYS.len(), 24, "key 数变化需同步台账删行");
     }
 
     /// 「调」侧：破坏性效果摘要必须真的挂进结果（纯函数，免 AppState）。

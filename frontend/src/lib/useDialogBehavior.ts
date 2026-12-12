@@ -63,8 +63,8 @@ const TRAP_FOCUSABLE =
  * useFocusTrap — 自绘弹窗的最小焦点管理：打开时把焦点移入容器（容器需
  * tabIndex={-1}），Tab / Shift+Tab 在容器内循环。
  *
- * 供未迁移到 ui Modal 的自绘弹窗（AccountBatchDialog / LimiterGroupEditor /
- * ModelCapabilityDialog）使用，与 useDialogBehavior 的 Esc 弹窗栈互补，
+ * 供未迁移到 ui Modal 的自绘弹窗（如 ModelCapabilityDialog）使用，与
+ * useDialogBehavior 的 Esc 弹窗栈互补，
  * 两者可同时挂在一个组件上（FE-24）。
  */
 export function useFocusTrap(

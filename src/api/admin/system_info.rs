@@ -316,8 +316,6 @@ pub async fn handle_get_system_info(
         .map(|meta| meta.len());
     let db_available = db_file.as_deref().map(Path::is_file);
 
-    let accounts = state.account_pool.list();
-    let active_accounts = state.account_pool.active_accounts().len();
     let channels = state.channel_store.list();
     let enabled_channels = channels
         .iter()
@@ -379,8 +377,6 @@ pub async fn handle_get_system_info(
             "updateBeta": config.update.include_prerelease,
         },
         "stats": {
-            "accounts": accounts.len(),
-            "activeAccounts": active_accounts,
             "channels": channels.len(),
             "enabledChannels": enabled_channels,
             "modelAliases": state.model_mapper.active_mappings().len(),

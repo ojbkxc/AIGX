@@ -15,9 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use crate::account::CfAccount;
 use crate::config::AppConfig;
-use crate::graphql;
 use crate::pricing::RatioConfig;
 use crate::user;
 use crate::user::checkin::CheckinError;
@@ -37,14 +35,6 @@ use super::users::mask_user;
 pub use super::channels::chat_test::ChannelChatTestRequest;
 pub use super::channels::handlers::FetchModelsRequest;
 
-/// 账号请求（测试连接 / 探针 account-test 共用）
-#[derive(Debug, Deserialize)]
-pub struct AccountRequest {
-    pub name: String,
-    pub account_id: String,
-    pub api_token: String,
-}
-
 /// 检查用户名/邮箱是否可用
 #[derive(Debug, Deserialize)]
 pub struct CheckUsernameQuery {
@@ -54,41 +44,8 @@ pub struct CheckUsernameQuery {
 pub async fn handle_usage_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-
-    // ?lightweight=true：跳过 CF GraphQL 逐账号查询。仪表盘每 60s 轮询本端点，
-    // 而前端 LiveCards 只消费 total_tokens/total_input_tokens/total_output_tokens
-    // 三个本地字段（graphql/active_accounts 零消费），轮询时无需发起 N 次外部
-    // GraphQL 请求。默认行为不变：不带参数或参数非 true 时照常查询；需要上游
-    // 额度时手动刷新（POST /api/usage/summary 或 GET 不带参）。
-    let lightweight = params.get("lightweight").is_some_and(|v| v == "true");
-
-    // 性能（H5/H6）：复用 AppState 的共享 reqwest::Client，避免每次请求新建客户端。
-    let http_client = state.http_client.clone();
-    let mut graphql_results = Vec::new();
-
-    if !lightweight {
-        let accounts = state.account_pool.list();
-        for account in &accounts {
-            match graphql::query_usage_summary(account, &http_client).await {
-                Ok(usage) => {
-                    graphql_results.push(serde_json::json!({
-                        "account_id": account.account_id,
-                        "account_name": account.name,
-                        "neurons": usage.neurons,
-                        "requests": usage.requests,
-                        "today_neurons": usage.today_neurons,
-                        "today_requests": usage.today_requests,
-                    }));
-                }
-                Err(e) => {
-                    tracing::warn!("GraphQL query failed for account {}: {e}", account.name);
-                }
-            }
-        }
-    }
 
     let today = state.usage_tracker.today_stats();
     let monthly = state.usage_tracker.monthly_stats();
@@ -99,8 +56,6 @@ pub async fn handle_usage_summary(
             "total_tokens": monthly.total(),
             "total_input_tokens": monthly.input,
             "total_output_tokens": monthly.output,
-            "active_accounts": graphql_results.len(),
-            "graphql": graphql_results,
             "local": {
                 "daily_tokens": today,
                 "monthly_tokens": monthly,
@@ -116,29 +71,6 @@ pub async fn handle_refresh_usage(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
 
-    // 性能（H5/H6）：复用 AppState 的共享 reqwest::Client，避免每次请求新建客户端。
-    let http_client = state.http_client.clone();
-    let accounts = state.account_pool.list();
-    let mut graphql_results = Vec::new();
-
-    for account in &accounts {
-        match graphql::query_usage_summary(account, &http_client).await {
-            Ok(usage) => {
-                graphql_results.push(serde_json::json!({
-                    "account_id": account.account_id,
-                    "account_name": account.name,
-                    "neurons": usage.neurons,
-                    "requests": usage.requests,
-                    "today_neurons": usage.today_neurons,
-                    "today_requests": usage.today_requests,
-                }));
-            }
-            Err(e) => {
-                tracing::warn!("GraphQL refresh failed for account {}: {e}", account.name);
-            }
-        }
-    }
-
     let today = state.usage_tracker.today_stats();
     let monthly = state.usage_tracker.monthly_stats();
 
@@ -148,92 +80,12 @@ pub async fn handle_refresh_usage(
             "total_tokens": monthly.total(),
             "total_input_tokens": monthly.input,
             "total_output_tokens": monthly.output,
-            "active_accounts": graphql_results.len(),
-            "graphql": graphql_results,
             "local": {
                 "daily_tokens": today,
                 "monthly_tokens": monthly,
             }
         }
     })))
-}
-
-pub async fn handle_list_accounts(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _config = verify_admin(&state, &headers).await?;
-
-    let accounts = state.account_pool.list();
-
-    let masked: Vec<Value> = accounts
-        .into_iter()
-        .map(|a| {
-            let masked_token = if a.api_token.chars().count() > 8 {
-                mask_with(&a.api_token, 4, 4, "...")
-            } else {
-                "****".to_string()
-            };
-
-            serde_json::json!({
-                "id": a.id,
-                "name": a.name,
-                "account_id": a.account_id,
-                "api_token": masked_token,
-                "status": a.status,
-                "last_error": a.last_error,
-                "last_used_at": a.last_used_at,
-                "created_at": a.created_at,
-            })
-        })
-        .collect();
-
-    Ok(Json(serde_json::json!({
-        "success": true,
-        "data": masked
-    })))
-}
-
-/// POST /api/accounts/test - 测试账号连接
-pub async fn handle_test_account(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<AccountRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _config = verify_admin(&state, &headers).await?;
-
-    let test_account = CfAccount {
-        id: String::new(),
-        name: body.name,
-        account_id: body.account_id,
-        api_token: body.api_token,
-        status: "active".to_string(),
-        last_error: None,
-        last_used_at: None,
-        created_at: 0,
-    };
-
-    let allow_anonymous = state.config_manager.get().await.cf_binding_allow_anonymous;
-    match state
-        .account_pool
-        .test(&test_account, allow_anonymous)
-        .await
-    {
-        Ok(result) => Ok(Json(serde_json::json!({
-            "success": true,
-            "data": {
-                "message": result.message,
-                "models": result.models,
-                "inference": result.inference,
-                "analytics": result.analytics,
-                "overall": result.success,
-            }
-        }))),
-        Err(e) => Err(error_response(
-            &format!("Account test failed: {e}"),
-            StatusCode::BAD_GATEWAY,
-        )),
-    }
 }
 
 // ============================================================
@@ -1847,7 +1699,7 @@ pub async fn handle_openapi_json(
         "openapi": "3.0.3",
         "info": {
             "title": "AIGX API",
-            "description": "AIGX — OpenAI-compatible AI gateway with multi-account Cloudflare Workers AI and Epay support",
+            "description": "AIGX — OpenAI-compatible AI gateway with multi-channel routing and Epay support",
             "version": version,
             "contact": {
                 "name": "AIGX Team",

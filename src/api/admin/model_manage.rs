@@ -3,7 +3,7 @@
 //! Ported from Agent2API v3.5.0-beta.1 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 //! 对应上游 `api/model_manage.rs`（映射三元组 / 能力位覆盖 / 自定义模型）。
 //!
-//! 读：把渠道模型 + 账号池模型按 provider 聚合成一张表（见 `model::manage`）。
+//! 读：把渠道模型按 provider 聚合成一张表（见 `model::manage`）。
 //! 写：
 //! - `POST /api/models/state`     启停 `{provider, id, enabled}`
 //! - `GET  /api/models/mappings`  逐条映射清单（`{mappings, dangling, reasoningLevels}`）
@@ -79,7 +79,6 @@ fn normalize_reasoning(value: &str) -> Option<String> {
 pub(crate) fn current_view(state: &AppState) -> ManageView {
     build_view(
         &state.channel_store.list(),
-        &state.account_sessions,
         &state.model_rules,
         &state.model_metadata,
         &state.pricing_store,
@@ -93,8 +92,8 @@ fn ok_view(view: &ManageView) -> Json<Value> {
 
 /// GET /api/models/manage
 ///
-/// 管理员拿到完整视图（含渠道/账号来源）；普通用户只拿「模型 + 价格 + 能力」，
-/// 来源字段清空 —— 渠道名与账号名属于运营信息，不该出现在客户页面上。
+/// 管理员拿到完整视图（含渠道来源）；普通用户只拿「模型 + 价格 + 能力」，
+/// 来源字段清空 —— 渠道名属于运营信息，不该出现在客户页面上。
 /// 写接口一律仅管理员（见下）。
 pub async fn handle_manage_view(
     State(state): State<AppState>,

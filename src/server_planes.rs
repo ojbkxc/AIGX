@@ -307,9 +307,9 @@ const COMPAT_PATHS: &[&str] = &[
 ///
 /// - 易支付异步通知与同步跳转：`notify_url` / `return_url` 由支付网关回呼；
 /// - Stripe webhook：Stripe 服务器回呼；
-/// - AutoClaw 浏览器 OAuth 回调：`callback_url` 由 `config.server.port` 拼出
-///   （见 `api::admin::account_login::handle_browser_oauth_callback`），
-///   故必须落在主端口。
+/// - 浏览器 OAuth 回调（存量 `account_login` 路径，账号登录模块已删除、路由
+///   待管理面清理）：`callback_url` 曾由 `config.server.port` 拼出，保留此
+///   白名单只为旧客户端仍可能回调到主端口。
 const DATA_PLANE_CALLBACKS: &[&str] = &[
     "/api/user/epay/notify",
     "/api/user/epay/return",

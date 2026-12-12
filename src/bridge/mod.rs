@@ -16,8 +16,6 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 账号型渠道 Bridge（渠道内账号级调度：选号 / 冷却 / 并发 / 轮换）
-pub mod account;
 /// Anthropic Messages API（`/v1/messages`）原生 bridge
 pub mod anthropic;
 pub mod cf;
@@ -27,12 +25,8 @@ pub mod gemini;
 /// 兜底候选没有渠道 id，不包装时线上日志会出现 `channel None` 与空 provider。
 pub mod hub_fallback;
 pub mod openai;
-/// 插件渠道 Bridge（请求由插件子进程构造并发出，网关只解析/聚合帧）
-pub mod plugin;
 /// 连接阶段失败分类（备用入口只在 DNS/连接失败时启用）
 pub mod reachability;
-/// 登录态供应商的私有协议 Bridge（Qoder / Trae / CodeArts 等）
-pub mod session;
 /// 工具调用健壮解析（借鉴 ds-free-api tool_parser 的归一化/修复思路，独立实现）
 pub mod tool_repair;
 /// Vertex AI 服务账号鉴权（RS256 JWT → OAuth token 缓存 + publisher 端点）

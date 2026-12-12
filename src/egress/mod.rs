@@ -1,16 +1,16 @@
-//! 出口网络层 —— 按账号代理配置缓存 `reqwest::Client`。
+//! 出口网络层 —— 按代理配置缓存 `reqwest::Client`。
 //!
-//! 账号型渠道的凭证来自不同网络环境（不同出口 IP / 地区），需要按账号
-//! 使用不同代理。`reqwest::Client` 的构造与连接池是重资产，按代理地址缓存
+//! 不同上游 / 探测目标可能走不同出口（不同出口 IP / 地区），需要按代理地址
+//! 复用 Client。`reqwest::Client` 的构造与连接池是重资产，按代理地址缓存
 //! 复用：同一代理共享一个 Client（连接池/ TLS 会话都复用），未配置代理时
 //! 走默认（环境变量 `HTTP_PROXY` / `HTTPS_PROXY` 仍然生效）。
 //!
 //! 支持 `http://` / `https://` / `socks5://` / `socks5h://`（reqwest 的
 //! `socks` feature 已在 Cargo.toml 打开）。代理串非法时返回错误而不是
-//! 静默直连——否则账号流量会从错误的出口 IP 发出。
+//! 静默直连——否则流量会从错误的出口 IP 发出。
 //!
 //! `socks5://` 在内部归一为 `socks5h://`（远端 DNS 解析）：配 socks5
-//! 出口的账号往往正是为了绕开本机 DNS 污染，reqwest 的 `socks5://` 是
+//! 出口的场景往往正是为了绕开本机 DNS 污染，reqwest 的 `socks5://` 是
 //! 本地解析、`socks5h://` 才把域名交给代理解析（对齐 A2A 的 egress 行为）。
 
 use dashmap::DashMap;
@@ -26,10 +26,10 @@ const DEFAULT_READ_IDLE: Duration = Duration::from_secs(30);
 
 /// 出口 Client 缓存条目上限。
 ///
-/// key 来自账号 `proxy` 字段的解析结果（`resolve_proxy` 允许原样透传任意
-/// 代理 URL），也就是说 key 空间由「账号配置」决定、没有天然上界：脏数据
-/// 或大量不同 URL 会把这条缓存撑成内存泄漏（每个 Client 都带连接池/ TLS
-/// 会话等重资产）。正常运维规模是几十条出口，64 给足冗余。
+/// key 来自代理引用的解析结果（`resolve_proxy` 允许原样透传任意代理 URL），
+/// 也就是说 key 空间由「代理配置」决定、没有天然上界：脏数据或大量不同 URL
+/// 会把这条缓存撑成内存泄漏（每个 Client 都带连接池/ TLS 会话等重资产）。
+/// 正常运维规模是几十条出口，64 给足冗余。
 const MAX_CLIENTS: usize = 64;
 
 /// 按代理地址缓存的出口 Client 池。
@@ -113,9 +113,9 @@ impl EgressCache {
 ///
 /// `socks5://` 归一为 `socks5h://`（对齐 A2A 的 `core/egress.rs`）：reqwest
 /// 的 `socks5://` 是本地 DNS 解析、`socks5h://` 才把域名交给代理远端解析；
-/// 配 socks5 出口的账号往往正是为了绕开本机 DNS 污染，所以内部统一换成
-/// 远端解析的等价 scheme（账号里 / UI 上存的仍是 socks5）。两种写法归一
-/// 后共享同一份 Client 缓存。
+/// 配 socks5 出口的场景往往正是为了绕开本机 DNS 污染，所以内部统一换成
+/// 远端解析的等价 scheme（UI 上存的仍是 socks5）。两种写法归一后共享同一
+/// 份 Client 缓存。
 fn normalize_proxy(proxy: Option<&str>) -> String {
     let raw = proxy.map(str::trim).unwrap_or_default();
     match raw.strip_prefix("socks5://") {

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
 import { sourceLabel } from '../pages/Logs';
-import { Tabs } from './ui';
+import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
 import { fmtCost, formatDateTime } from '../lib/format';
@@ -19,12 +19,6 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const [tab, setTab] = useState<DetailTab>('overview');
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   const src = sourceLabel(log.key_id);
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
@@ -252,12 +246,6 @@ export function AuditLogDetail({ log, onClose }: {
 }): JSX.Element {
   const { t, i18n } = useTranslation();
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const parse = (s: string | undefined): Record<string, unknown> | null => {
     if (!s) return null;
     try { return JSON.parse(s) as Record<string, unknown>; } catch { return null; }
@@ -357,21 +345,15 @@ export function AuditLogDetail({ log, onClose }: {
   );
 }
 
-/** 弹窗外壳：遮罩 + modal（复用全局 .modal 样式），点遮罩/Esc 关闭 */
+/** 弹窗外壳：右侧 Drawer（复用 ui Drawer 原语的 Esc 栈 / 焦点圈定 / 滚动锁）。 */
 function LogDetailShell({ title, onClose, children }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
 }): JSX.Element {
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal log-detail-modal">
-        <div className="modal-header">
-          <h3>{title}</h3>
-          <button type="button" className="modal-close" onClick={onClose} aria-label="×">×</button>
-        </div>
-        <div className="modal-body">{children}</div>
-      </div>
-    </div>
+    <Drawer open onClose={onClose} title={title} size="lg">
+      <div className="log-detail-modal">{children}</div>
+    </Drawer>
   );
 }

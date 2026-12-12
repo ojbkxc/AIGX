@@ -122,19 +122,16 @@ pub struct RequestLog {
     /// 实际承载本次请求的**供应商**（口径与 Agent2API `RequestEntry.provider` 一致）。
     ///
     /// ── 「供应商」在 AIGX 里指什么 ────────────────────────────────
-    /// 两类上游共用一条日志，但「是谁扛的这次请求」这一维度过去**没有落点**：
-    /// - **渠道型**（`openai_compatible` / `anthropic` / `gemini` / `zai` /
-    ///   `cloudflare` / `plugin`）：供应商 = 上游协议族，取 `channel_type.as_str()`；
-    /// - **账号池型**（`ChannelType::Account`）：渠道只是容器，真正的「家」在
-    ///   账号上（`trae` / `xiaohuanxiong` / `workbuddy` …），取该渠道下首个非空
-    ///   账号 `provider`，取不到才回落 `"account"`。
+    /// 「是谁扛的这次请求」= 上游协议族，取 `channel_type.as_str()`
+    /// （`openai_compatible` / `anthropic` / `gemini` / `zai` / `cloudflare` …）。
+    /// 账号池与插件宿主已删除，`account` / `plugin` 只是老日志里的存量字面量。
     ///
     /// 这与 [`crate::api::admin::routing_workspace::channel_meta_map`] 的既有口径
     /// **逐字相同** —— 路由工作台早就在算这个值，只是没落进日志。日志与工作台
     /// 必须同一把刀，否则同一个渠道在两页显示两个供应商。
     ///
     /// ── 与 `channel_name` 的分工（两者不是一回事）──────────────
-    /// `channel_name` 是**渠道/账号池的名字**（运维起的名字，可改、可删）；
+    /// `channel_name` 是**渠道的名字**（运维起的名字，可改、可删）；
     /// `provider` 是**协议族/家**（结构性事实，不随改名变化）。渠道被删之后
     /// `channel_name` 就查不到了（写入时点查 `channel_store.get` 落空），而
     /// `provider` 仍能回答「当时是哪一类上游扛的」—— 这正是补这一维度的理由。
@@ -280,16 +277,11 @@ fn default_attempts() -> u32 {
 
 // ── 供应商口径（唯一判据）─────────────────────────────────────────
 
-/// 「这家的标识」——渠道型取协议族，账号池型取账号的 `provider`。
+/// 「这家的标识」——取渠道协议族（`channel_type.as_str()`：
+/// `openai_compatible` / `anthropic` / `gemini` / `zai` / `cloudflare` …）。
 ///
-/// 两类上游共用一条日志，「供应商」这一列必须能对两者都给出答案：
-/// - 账号池型（`ChannelType::Account`）：渠道只是容器，真正的家在账号上
-///   （`trae` / `xiaohuanxiong` / `workbuddy`…）。取该渠道下首个非空
-///   `provider`；取不到（渠道下没有账号 / 账号 provider 全空）→ `"account"`
-///   —— 这是**结构性事实**：「走的是账号池，只是这一格没记下是哪一家」，
-///   比空串多一层信息，也不会被误读成「上游返回空」。
-/// - 其余渠道：`channel_type.as_str()`（`openai_compatible` / `anthropic` /
-///   `gemini` / `zai` / `cloudflare` / `plugin`）。
+/// 老的账号型 / 插件型渠道（仅老库兼容保留的枚举值）不再产生请求，若历史上
+/// 有日志仍按协议族字符串如实回放（`"account"` / `"plugin"`）。
 ///
 /// **本函数是唯一入口**：`RequestLog.provider`、`AttemptDetail.provider`
 /// 以及路由工作台的 `channel_meta_map` 三者必须同口径 —— 同一个请求在主记录
@@ -298,18 +290,7 @@ fn default_attempts() -> u32 {
 /// 无渠道（Hub 兜底候选，`ch_ref = None`）不归本函数管：那种情况下调用方
 /// 不知道该传什么 `channel_type`，由各调用点用 bridge 自报身份兜底
 ///（见 `api::openai::resolve::attempt_provider`）。
-pub fn provider_label_for_channel(
-    channel_type: crate::channel::ChannelType,
-    account_provider: Option<&str>,
-) -> String {
-    if channel_type == crate::channel::ChannelType::Account {
-        return account_provider
-            .map(str::trim)
-            .filter(|provider| !provider.is_empty())
-            .map(str::to_string)
-            // 账号池但这一格拿不到家：记结构性事实，不写空串（见上方说明）。
-            .unwrap_or_else(|| channel_type.as_str().to_string());
-    }
+pub fn provider_label_for_channel(channel_type: crate::channel::ChannelType) -> String {
     channel_type.as_str().to_string()
 }
 
@@ -714,8 +695,7 @@ pub(crate) fn push_failure_attempt(buf: &mut Vec<AttemptDetail>, detail: Attempt
 /// 逐次上游尝试明细（#32 路由回放「执行时间线」数据源）。
 ///
 /// 字段与上游 `request_stats/record.rs AttemptDetail` 对齐后按 AIGX 现实
-/// 裁剪：AIGX 的账号轮换发生在 AccountBridge 内部（一次渠道尝试内多账号），
-/// 渠道级明细拿不到单账号维度——`account` 恒空串（上游语义：空=无账号记录）；
+/// 裁剪：AIGX 没有账号轮换维度——`account` 恒空串（上游语义：空=无账号记录）；
 /// `retries[]`（渠道内自重试）与 `body_bytes` 同理不可见，不建字段。
 /// `notice` 字段位保留（上游有「代理回退直连」提示，AIGX v1 无来源恒 None）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -726,8 +706,7 @@ pub struct AttemptDetail {
     pub channel_id: String,
     pub channel_name: String,
     /// 供应商标识（与 [`RequestLog::provider`] **同一把刀**：
-    /// [`provider_label_for_channel`]）。渠道型 = `channel_type.as_str()`；
-    /// 账号池型 = 该渠道下首个非空账号 `provider`（拿不到才回落 `"account"`）；
+    /// [`provider_label_for_channel`]）：渠道型 = `channel_type.as_str()`；
     /// 无渠道的 Hub 兜底候选 = bridge 自报身份（如 `hub:cloudflare`）。
     ///
     /// **口径变更留档**：本字段曾经恒取 `channel_type.as_str()`（账号型因此
@@ -796,8 +775,8 @@ impl AccountSkipCapture {
 
     /// 记一行跳过明细；超 [`ROUTE_REPLAY_MAX_SKIPS`] 转 truncated 计数（不静默丢）。
     ///
-    /// `pub(crate)`：`account_session::store::acquire_with_reasons_detail` 是
-    /// 唯一调用方（选号时逐账号 push）。
+    /// **存量形状**：账号池删除后没有写入方（`account_skips` 恒空），保留
+    /// `pub(crate)` 只为日志 schema 与消费方兼容。
     pub(crate) fn push(&mut self, row: AccountSkip) {
         if self.rows.len() < ROUTE_REPLAY_MAX_SKIPS {
             self.rows.push(row);
@@ -4624,82 +4603,31 @@ mod provider_tests {
             (ChannelType::Zai, "zai"),
             (ChannelType::Cloudflare, "cloudflare"),
             (ChannelType::Plugin, "plugin"),
+            // 老库兼容枚举值：历史上写过的日志仍如实回放
+            (ChannelType::Account, "account"),
         ] {
             assert_eq!(
-                provider_label_for_channel(kind, None),
+                provider_label_for_channel(kind),
                 expected,
                 "{kind:?} 的供应商应为其协议族"
-            );
-            // 账号池的 provider 传进来也不影响非账号型渠道（防串味）
-            assert_eq!(
-                provider_label_for_channel(kind, Some("trae")),
-                expected,
-                "{kind:?} 不该被账号 provider 覆盖"
             );
         }
     }
 
-    /// 账号池型：供应商 = 账号上的「家」（这才是用户说的「供应商」）。
-    #[test]
-    fn account_pool_provider_prefers_account_provider() {
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("trae")),
-            "trae"
-        );
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("xiaohuanxiong")),
-            "xiaohuanxiong"
-        );
-        // 首尾空白不许带进日志（账号数据的常见脏值）
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("  workbuddy  ")),
-            "workbuddy"
-        );
-    }
-
-    /// 账号池型但拿不到家：记结构性事实 `account`，**不写空串**。
-    ///
-    /// 空串会被读侧误判成「上游返回空」（`bridge::hub_fallback` 模块头记的
-    /// 正是这个坑）；`account` 至少说明「走的是账号池，只是这一格没记下是谁」。
-    #[test]
-    fn account_pool_without_provider_falls_back_to_account() {
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, None),
-            "account"
-        );
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("")),
-            "account"
-        );
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("   ")),
-            "account"
-        );
-        // 正向对照：有家名时必须给出家名，否则上面的兜底断言是空转的
-        assert_eq!(
-            provider_label_for_channel(ChannelType::Account, Some("trae")),
-            "trae"
-        );
-    }
-
-    /// 主记录与尝试明细**同一把刀**：账号池请求在两处必须显示同一个供应商。
+    /// 主记录与尝试明细**同一把刀**：同一个渠道在两处必须显示同一个供应商。
     #[test]
     fn attempt_detail_and_request_log_share_one_definition() {
-        let account_provider = Some("trae");
         // 主记录（写日志时按 channel_id 反查后调用同一个函数）
         let mut log = RequestLog::new();
-        log.channel_id = Some("ch-pool".to_string());
-        log.provider = Some(provider_label_for_channel(
-            ChannelType::Account,
-            account_provider,
-        ));
+        log.channel_id = Some("ch-1".to_string());
+        log.provider = Some(provider_label_for_channel(ChannelType::Anthropic));
         // 尝试明细（failover 循环里用同一函数）
         let detail = AttemptDetail {
             response_at: None,
             index: 1,
-            channel_id: "ch-pool".to_string(),
-            channel_name: "池".to_string(),
-            provider: provider_label_for_channel(ChannelType::Account, account_provider),
+            channel_id: "ch-1".to_string(),
+            channel_name: "渠道".to_string(),
+            provider: provider_label_for_channel(ChannelType::Anthropic),
             account: String::new(),
             model: "m".to_string(),
             sticky_hit: false,
@@ -4710,7 +4638,7 @@ mod provider_tests {
             notice: None,
         };
         assert_eq!(log.provider.as_deref(), Some(detail.provider.as_str()));
-        assert_eq!(log.provider.as_deref(), Some("trae"));
+        assert_eq!(log.provider.as_deref(), Some("anthropic"));
     }
 
     /// 存量日志（无 `provider` 键）反序列化：`provider` 为 `None`，其余字段不变。

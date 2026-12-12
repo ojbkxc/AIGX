@@ -417,10 +417,9 @@ pub struct GatewayPrompt {
     /// mode/text，未命中回落提供商 / 全局。空表 = 全部走下一层（默认路径）。
     #[serde(default)]
     pub models: std::collections::BTreeMap<String, ModelPromptOverride>,
-    /// 按提供商覆盖（键 = 渠道/账号 provider）：
-    /// - 账号型渠道取账号的 provider（`account_sessions.provider_for_channel`，
-    ///   与出站脱敏的 provider 作用域同一口径）；
-    /// - 其余渠道取渠道类型名（openai_compatible / anthropic / gemini / zai …）。
+    /// 按提供商覆盖（键 = 渠道协议族）：取渠道类型名
+    /// （openai_compatible / anthropic / gemini / zai …），与出站脱敏的
+    /// provider 作用域同一口径（账号 provider 维度随账号池删除）。
     ///
     /// 优先级：模型覆盖 > 提供商覆盖 > 全局。命中提供商层时整条替代全局
     /// mode/text；空文本 = 该提供商不注入。空表 = 全部走全局（默认路径，

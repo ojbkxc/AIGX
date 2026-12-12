@@ -371,8 +371,8 @@ pub enum SortDir {
     Desc,
 }
 
-/// 账号排序规则（**AIGX 口径**，数据源见 `account_session` 的
-/// `created_at` / `expires_at` / `last_balance` / `limiters`）。
+/// 账号排序规则（旧 DB 兼容形态；账号池已下线，字段保留仅保证
+/// 历史配置可反序列化，不再有数据源消费）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "on", rename_all = "snake_case")]
 pub enum AccountSortRule {
@@ -1053,9 +1053,8 @@ impl<'a, T: std::borrow::Borrow<crate::channel::Channel>> RoutePlan<'a, T> {
 /// 性能：`enabled=false` 或无需裁剪时返回原切片直通（**零分配**）；裁剪时
 /// **候选循环内零分配**（只做字符串比较，无 `format!`/`to_string`/`Vec` 扩容）。
 ///
-/// 账号级规则（`account_order` / `excluded_accounts` / `sort_rules`）不在本
-/// 函数处理：候选是渠道级，账号身份在 `AccountSessionStore::acquire` 才确定
-/// （契约 §2.4 的两级「粗筛/精筛」分离），那一级在账号侧统一实现。
+/// 账号级规则（`account_order` / `excluded_accounts` / `sort_rules`）已随
+/// 账号池删除；本函数只做渠道级裁剪。
 pub fn plan_route<'a, T>(
     policy: &RoutingPolicy,
     profile: &ResolvedProfile,
@@ -1086,11 +1085,9 @@ where
         let ch: &'a crate::channel::Channel = std::borrow::Borrow::borrow(candidate);
         // provider 口径按渠道形态取（与 `api/openai/resolve.rs::channel_matches_
         // allowed_providers` 同一命名空间，P0 修复）：
-        // - **插件渠道**的真实 provider 是 `plugin_provider`，`channel_type` 只是
-        //   字面量 `"plugin"` —— 用字面量匹配会把配了名单的插件渠道全部误裁；
-        // - **账号型渠道**没有单一 provider（真正干活的是账号，`AccountBridge`
-        //   内部按账号 provider 再过滤），渠道级一律放行，交给账号级精筛 ——
-        //   否则启用档案 + Listed 会把全部账号渠道误裁；
+        // - **存量插件渠道**的真实 provider 是 `plugin_provider`，`channel_type`
+        //   只是字面量 `"plugin"`（已不产生候选，保留匹配形状）；
+        // - **存量账号型渠道**没有单一 provider，渠道级一律放行（不再产生候选）；
         // - 其余渠道：provider = `channel_type.as_str()`。
         let provider: Option<&str> = match ch.channel_type {
             crate::channel::ChannelType::Account => None,

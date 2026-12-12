@@ -21,7 +21,7 @@
 //! 会被另一台机器的旧凭据覆盖。判定入口只有 [`snapshot::is_synced_key`] 一处。
 //!
 //! ── 凭据存放 ──────────────────────────────────────────────
-//! WebDAV 密码 / S3 Secret 一律经 `account_session::secret::seal_secret`
+//! WebDAV 密码 / S3 Secret 一律经 `crypto::secret::seal_secret`
 //! （`enc1:` AES-256-GCM，密钥是本机 `account.key`）加密后落 KV；读取设置时
 //! 只回 `has_password` / `has_secret_key`，绝不回显明文。明文只在发起请求的
 //! 那一刻存在于内存。

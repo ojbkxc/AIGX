@@ -134,7 +134,7 @@ impl ApiKey {
     /// 数据面过滤视图：空名单归一为 `None`（不限），非空返回拷贝。
     ///
     /// resolve 层拿它做候选渠道过滤（渠道型按 channel_type、账号型传进
-    /// AccountBridge 按账号 provider 过滤），避免每个调用点重复归一化。
+    /// 渠道级 provider 过滤），避免每个调用点重复归一化。
     pub fn provider_filter(&self) -> Option<Vec<String>> {
         normalize_model_list(self.allowed_providers.clone())
     }
@@ -219,7 +219,7 @@ impl ApiKeyStore {
     }
 
     /// 落盘形态：`key` 字段用 enc1: AES-GCM 信封加密（复用
-    /// `account_session::secret` 的密钥文件与信封格式）。
+    /// `crypto::secret` 的密钥文件与信封格式）。
     ///
     /// 内存中始终保留明文（鉴权哈希比对、管理端展示、update 重算哈希都
     /// 依赖它），磁盘上绝不落明文。已是 `enc1:` 信封的原样返回（幂等）；
@@ -228,7 +228,7 @@ impl ApiKeyStore {
     fn for_storage(&self, api_key: &ApiKey) -> ApiKey {
         let mut k = api_key.clone();
         if !k.key.is_empty() && !k.key.starts_with("enc1:") {
-            k.key = crate::account_session::secret::seal_or_keep(&k.key, &self.data_dir);
+            k.key = crate::crypto::secret::seal_or_keep(&k.key, &self.data_dir);
         }
         k
     }
@@ -252,8 +252,7 @@ impl ApiKeyStore {
                 // generate_with_options() 保持同一口径（对去掉 "sk-" 前缀的
                 // 明文计算哈希，否则重启加载后鉴权全部失配）。
                 let disk_value = api_key.key.clone();
-                let plaintext =
-                    crate::account_session::secret::open_secret(&disk_value, &self.data_dir);
+                let plaintext = crate::crypto::secret::open_secret(&disk_value, &self.data_dir);
                 if disk_value.starts_with("enc1:") && plaintext.is_empty() {
                     tracing::warn!("API key {id} 信封解密失败（密钥文件与库是否同源？），已跳过");
                     continue;

@@ -4,13 +4,13 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * 渠道列设置面板 E2E（#24 迁公共层后的回归面）。
  *
  * 面板已迁公共 TableColumnSettings（.tbl-colset-* 骨架：手柄 / 列名 / 显示 / 对齐
- * + 拖拽排序），本 spec 同时充当公共面板的三页共享回归（AccountSessions /
- * Channels / ModelManage 同一组件）。
+ * + 拖拽排序），本 spec 同时充当公共面板的多页共享回归（Channels /
+ * ModelManage 等同一组件）。
  * 覆盖：面板骨架、对齐三档落盘、显隐开关、恢复默认、拖拽排序落盘。
  *
  * 落盘键已迁 tableColumns v2（aigx-tbl-cols.channels，{v,defaults,items}，
  * items 数组顺序 = 列顺序）；旧 aigx-ch-colcfg/ch-cols/ch-colw 由页面 init
- * 一次性搬迁（搬迁逻辑在 AccountSessions/Channels 各自的 colState 初始化）。
+ * 一次性搬迁（搬迁逻辑在 Channels 的 colState 初始化）。
  *
  * 数据桩：static-server.mjs 的 `/api/channels` 返回三条样本，使表格渲染，
  * 否则 `channels.length === 0` 时整张表不渲染，列设置面板无法在真实表头上验证。
@@ -61,7 +61,7 @@ test.describe('渠道列设置面板', () => {
     expect(order).not.toContain('select');
     expect(order).not.toContain('actions');
     expect(order).toEqual([
-      'id', 'name', 'kind', 'accounts', 'type', 'status', 'models',
+      'id', 'name', 'kind', 'type', 'status', 'models',
       'priority', 'weight', 'balance', 'response', 'testtime',
     ]);
 
@@ -150,14 +150,14 @@ test.describe('渠道列设置面板', () => {
     if (stored !== null) {
       const items = (JSON.parse(stored) as { items?: Array<{ key: string; visible: boolean; align: string }> }).items ?? [];
       expect(items.map((c) => c.key)).toEqual([
-        'id', 'name', 'kind', 'accounts', 'type', 'status', 'models',
+        'id', 'name', 'kind', 'type', 'status', 'models',
         'priority', 'weight', 'balance', 'response', 'testtime',
       ]);
       expect(items.every((c) => c.visible && c.align === 'left')).toBe(true);
     }
     // 行序回默认（DOM 顺序与读回一致）
     expect(await domOrder(page)).toEqual([
-      'id', 'name', 'kind', 'accounts', 'type', 'status', 'models',
+      'id', 'name', 'kind', 'type', 'status', 'models',
       'priority', 'weight', 'balance', 'response', 'testtime',
     ]);
 

@@ -718,7 +718,7 @@ pub async fn handle_cost_estimate(
     // hidden（按「不存在」处理，不泄漏存在性）→ 分组白名单 → 定价/上下架
     // → 承载。组合语义抽在纯函数 `estimate_gate_rejection` 里，单测穷举。
     let price_entry = state.pricing_store.get_price(&body.model);
-    let declared = super::super::openai::model_declared_by_channel(&state, &body.model, None)
+    let declared = super::super::openai::model_declared_by_channel(&state, &body.model)
         || state.model_mapper.is_active(&body.model);
     let rejection = estimate_gate_rejection(
         state.model_metadata.is_hidden(&body.model),

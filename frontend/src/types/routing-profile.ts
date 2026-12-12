@@ -23,32 +23,14 @@ import type { RouteStrategy, StickyMode, RoutingPriority, RoutingPolicyItem, Rou
 /** 提供商作用域：all = 自动并入新出现的提供商；listed = 只用 providers 列出的 */
 export type ProviderScope = 'all' | 'listed';
 
-/** 成员账号消耗顺序来源（对齐 A2A 3.6.1 `AccountOrderMode`） */
-export type AccountOrderMode = 'followGroup' | 'manual';
-
-/** 排序方向 */
-export type SortDir = 'asc' | 'desc';
-
-/** 排序依据（AIGX 口径，对应账号的 last_balance / created_at / expires_at / limiter reset） */
-export type SortOn = 'balance' | 'added' | 'expires' | 'quota_reset';
-
-/** 账号排序规则：serde 内部标签形式 `{"on":"balance","dir":"asc"}` */
-export interface AccountSortRule {
-  on: SortOn;
-  dir: SortDir;
-}
-
-/** 参与名单（provider / 账号标识）。各名单上限见 `ROUTING_CAPS` */
+/** 参与名单（provider 级）。各名单上限见 `ROUTING_CAPS` */
 export interface RoutingScope {
   provider_scope: ProviderScope;
   providers: string[];
   disabled_providers: string[];
-  /** 账号 id 优先级顺序（先出现的先试） */
-  account_order: string[];
-  excluded_accounts: string[];
 }
 
-/** 能力需求（由请求体推出；账号侧按 tool / vision / video 标签做包含判定） */
+/** 能力需求（由请求体推出；渠道侧按 tool / vision / video 标签做包含判定） */
 export interface RequestNeeds {
   tools: boolean;
   images: boolean;
@@ -63,20 +45,15 @@ export interface RoutingProfile {
   /** 生效优先级（枚举，无「空」语义，只有继承 / 覆盖）；`null` = 继承下层 */
   priority: RoutingPriority | null;
   needs: RequestNeeds | null;
-  /** 上限 2 条；`[]` = 显式清空 */
-  sort_rules: AccountSortRule[] | null;
   /** 该层指定的默认路由组 id；`''` = 显式清空 */
   default_group: string | null;
 }
 
-/** 路由组成员 */
+/** 路由组成员（provider × model 槽位） */
 export interface RoutingMember {
   provider: string;
   model: string;
   included: boolean;
-  accounts: string[];
-  /** 账号消耗顺序来源（缺省 = 跟随提供商组 `followGroup`） */
-  account_order_mode?: AccountOrderMode;
 }
 
 /**
@@ -127,7 +104,6 @@ export interface ProfileProvenance {
   sticky: Layer | null;
   priority: Layer | null;
   needs: Layer | null;
-  sort_rules: Layer | null;
   default_group: Layer | null;
 }
 
@@ -135,10 +111,8 @@ export interface ProfileProvenance {
 export const ROUTING_CAPS = {
   MAX_MODELS: 500,
   MAX_PROVIDERS: 256,
-  MAX_ACCOUNTS: 10_000,
   MAX_GROUPS: 500,
   MAX_MEMBERS: 256,
-  MAX_SORT_RULES: 2,
 } as const;
 
 // ── #40 新增的 wire 字段（不写进 types/index.ts：那个文件被 #13 并行编辑，
@@ -205,7 +179,6 @@ export const PROFILE_FIELDS = [
   'sticky',
   'priority',
   'needs',
-  'sort_rules',
   'default_group',
 ] as const;
 export type ProfileField = (typeof PROFILE_FIELDS)[number];
@@ -220,8 +193,6 @@ export const EMPTY_SCOPE: RoutingScope = {
   provider_scope: 'all',
   providers: [],
   disabled_providers: [],
-  account_order: [],
-  excluded_accounts: [],
 };
 
 /** 空能力需求（= 不要求任何能力，即「清空」态的值） */
@@ -235,7 +206,6 @@ export function emptyProfile(): RoutingProfile {
     sticky: null,
     priority: null,
     needs: null,
-    sort_rules: null,
     default_group: null,
   };
 }
@@ -244,9 +214,7 @@ function isEmptyScope(v: RoutingScope): boolean {
   return (
     v.provider_scope === 'all' &&
     v.providers.length === 0 &&
-    v.disabled_providers.length === 0 &&
-    v.account_order.length === 0 &&
-    v.excluded_accounts.length === 0
+    v.disabled_providers.length === 0
   );
 }
 
@@ -276,11 +244,6 @@ export function fieldState(p: RoutingProfile, field: ProfileField): FieldState {
       if (v == null) return 'inherit';
       return isEmptyNeeds(v) ? 'clear' : 'override';
     }
-    case 'sort_rules': {
-      const v = p.sort_rules;
-      if (v == null) return 'inherit';
-      return v.length === 0 ? 'clear' : 'override';
-    }
     case 'default_group': {
       const v = p.default_group;
       if (v == null) return 'inherit';
@@ -292,7 +255,7 @@ export function fieldState(p: RoutingProfile, field: ProfileField): FieldState {
 /**
  * 按三态更新单层档案的某字段：
  * - `inherit` → `null`
- * - `clear`   → 该字段的「空」值（scope 空名单 / needs 全 false / `[]` / `''`）
+ * - `clear`   → 该字段的「空」值（scope 空名单 / needs 全 false / `''`）
  * - `override`→ 保留 `fallback`（调用方给的下层推算值或合理初值）
  */
 export function setFieldState(
@@ -308,8 +271,6 @@ export function setFieldState(
         return { ...p, scope: { ...EMPTY_SCOPE } };
       case 'needs':
         return { ...p, needs: { ...EMPTY_NEEDS } };
-      case 'sort_rules':
-        return { ...p, sort_rules: [] };
       case 'default_group':
         return { ...p, default_group: '' };
       default:
@@ -324,8 +285,6 @@ export function setFieldState(
       return { ...p, scope: p.scope ?? fallback.scope ?? { ...EMPTY_SCOPE } };
     case 'needs':
       return { ...p, needs: p.needs ?? fallback.needs ?? { ...EMPTY_NEEDS } };
-    case 'sort_rules':
-      return { ...p, sort_rules: p.sort_rules?.length ? p.sort_rules : [{ on: 'added', dir: 'asc' }] };
     case 'default_group':
       return { ...p, default_group: p.default_group || fallback.default_group || '' };
     default:
@@ -357,7 +316,6 @@ export function mergeProfiles(lower: RoutingProfile, upper: RoutingProfile): Rou
     sticky: upper.sticky ?? lower.sticky,
     priority: upper.priority ?? lower.priority,
     needs: upper.needs ?? lower.needs,
-    sort_rules: upper.sort_rules ?? lower.sort_rules,
     default_group: upper.default_group ?? lower.default_group,
   };
 }

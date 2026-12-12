@@ -177,11 +177,6 @@ export function RoutingCanvasGroups({
                       >
                         <b title={member.provider || undefined}>{member.provider || '—'}</b>
                         <small>{member.model || '—'}</small>
-                        <small>
-                          {member.accounts.length
-                            ? t('{{n}} 个账号', { n: member.accounts.length })
-                            : '—'}
-                        </small>
                         <small>{member.included ? t('参与') : t('未参与')}</small>
                       </div>
                     );

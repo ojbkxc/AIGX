@@ -9,7 +9,7 @@
 //! 换下一个密钥重试（见 `provider_request.rs`）。
 //!
 //! ── AIGX 适配 ──────────────────────────────────────────────
-//! 加密沿用 AIGX 既有的 `account_session::secret`（AES-256-GCM + `enc1:` 信封，
+//! 加密沿用 AIGX 既有的 `crypto::secret`（AES-256-GCM + `enc1:` 信封，
 //! 与账号凭证同一套密钥文件），不另造密钥域。配置的读改写走
 //! [`ToolServices::load`] / [`ToolServices::update`]（进程内串行锁），因此本模块
 //! 里需要落盘的函数都接收 `&ToolServices`。
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::search::{SearchError, SearchErrorCode};
 use super::{ProviderConfig, ToolServices};
-use crate::account_session::secret;
+use crate::crypto::secret;
 
 /// 每家提供商最多保存的密钥数（对齐上游）。
 pub const MAX_PROVIDER_KEYS: usize = 100;

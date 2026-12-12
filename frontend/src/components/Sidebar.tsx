@@ -15,6 +15,7 @@ import GlobalSearch from './GlobalSearch';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import {
+  SIDEBAR_GROUPS,
   SIDEBAR_MENUS,
   cloneLayout,
   menuOf,
@@ -97,8 +98,12 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
     return Boolean(menu) && roleFilter([menu as SidebarMenu], adminUser).length > 0;
   }).length;
 
-  // 平铺渲染：顺序按 SIDEBAR_MENUS，跳过 hidden 与角色不可见项
+  // 分组渲染：顺序按 SIDEBAR_GROUPS，组内按 SIDEBAR_MENUS 顺序；
+  // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空标题）。
   const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
+  const groups = SIDEBAR_GROUPS
+    .map((g) => ({ ...g, items: visible.filter((m) => m.group === g.id) }))
+    .filter((g) => g.items.length > 0);
 
   return (
     <aside
@@ -115,7 +120,7 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
         </div>
       </div>
 
-      {/* Nav：平铺菜单，顺序按 SIDEBAR_MENUS */}
+      {/* Nav：四大分组菜单（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统） */}
       <nav className="sidebar-nav">
         {/* 全局搜索常驻入口：Ctrl/⌘+K 此前只有快捷键、无界面入口，可发现性差 */}
         <button
@@ -133,17 +138,22 @@ function SidebarContent({ collapsed, onToggleCollapsed, isDrawer, layout, onAppl
             </>
           )}
         </button>
-        {visible.map((item) => (
-          <NavLink
-            key={item.key}
-            to={item.key}
-            end={item.end}
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-            title={t(item.labelKey)}
-          >
-            <item.icon size={15} strokeWidth={1.8} />
-            <span>{t(item.labelKey)}</span>
-          </NavLink>
+        {groups.map((group) => (
+          <div key={group.id} className="sidebar-group">
+            <div className="sidebar-group-title">{t(group.labelKey)}</div>
+            {group.items.map((item) => (
+              <NavLink
+                key={item.key}
+                to={item.key}
+                end={item.end}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                title={t(item.labelKey)}
+              >
+                <item.icon size={15} strokeWidth={1.8} />
+                <span>{t(item.labelKey)}</span>
+              </NavLink>
+            ))}
+          </div>
         ))}
         {/* 恢复入口：隐藏单项后必须给一条回来的路 */}
         {hiddenCount > 0 && (

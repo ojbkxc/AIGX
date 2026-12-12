@@ -6,12 +6,9 @@ import {
   getNetworkStatus,
   updateNetworkConfig,
   restartNetwork,
-  listNetworkAccounts,
-  addNetworkAccount,
-  removeNetworkAccount,
 } from '../api/network';
 import { getSchedulerStatus } from '../api';
-import type { NetworkStatusRaw, NetworkAccount } from '../types/network';
+import type { NetworkStatusRaw } from '../types/network';
 import type { SchedulerStatusItem, SchedulerChannelItem } from '../types';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -29,12 +26,10 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { Tooltip } from '../components/ui';
 import './NetworkLayer.css';
 
-/** 网络层持久化配置（与后端 NetworkLayerConfig 对齐） */
+/** 网络层持久化配置（与后端 NetworkLayerConfig 对齐；账号池参数已随功能下线删除） */
 interface NetworkLayerConfig {
   enabled: boolean;
   strategy: string;
-  account_pool_min: number;
-  account_pool_max: number;
   connection_pool_max: number;
   session_pool_max: number;
 }
@@ -42,8 +37,6 @@ interface NetworkLayerConfig {
 const DEFAULT_CONFIG: NetworkLayerConfig = {
   enabled: true,
   strategy: 'priority+weighted+circuit',
-  account_pool_min: 2,
-  account_pool_max: 10,
   connection_pool_max: 10,
   session_pool_max: 50,
 };
@@ -57,13 +50,8 @@ const STRATEGY_OPTIONS = [
 ];
 
 const LS_TCOLS = tableColcfgKey('networklayer');
-/** 诊断面板表列声明（两张表共用一份：账号表 / 渠道诊断表列并集，per-table 过滤渲染） */
+/** 调度实时地图列声明（账号表已随账号池下线删除，只剩渠道诊断列） */
 const NL_COL_DEFS: TableColumnDef[] = [
-  { key: 'name', label: '名称', width: 180 },
-  { key: 'id', label: '账号 ID', width: 140 },
-  { key: 'status', label: '状态', align: 'center', width: 90 },
-  { key: 'last_used', label: '最近使用', width: 150 },
-  { key: 'act', label: '操作', width: 90, locked: true },
   { key: 'channel', label: '供应商', width: 160 },
   { key: 'breaker', label: '断路器', align: 'center', width: 100 },
   { key: 'health', label: '健康', align: 'center', width: 90 },
@@ -140,9 +128,6 @@ export default function NetworkLayer(): JSX.Element {
   const [saving, setSaving] = useState(false);
   const [showRestartConfirm, setShowRestartConfirm] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
-  const [accounts, setAccounts] = useState<NetworkAccount[]>([]);
-  const [showAccountForm, setShowAccountForm] = useState(false);
-  const [accountForm, setAccountForm] = useState({ name: '', accountId: '', apiToken: '' });
   const [toggling, setToggling] = useState(false);
   const [scheduler, setScheduler] = useState<SchedulerStatusItem | null>(null);
 
@@ -157,17 +142,9 @@ export default function NetworkLayer(): JSX.Element {
         setConfig({
           enabled: data.config.enabled,
           strategy: data.config.strategy,
-          account_pool_min: data.config.account_pool_min,
-          account_pool_max: data.config.account_pool_max,
           connection_pool_max: data.config.connection_pool_max,
           session_pool_max: data.config.session_pool_max,
         });
-      }
-      try {
-        const accRes = await listNetworkAccounts();
-        setAccounts(accRes.data ?? []);
-      } catch {
-        // 账号列表失败不阻塞状态面板
       }
       try {
         const schRes = await getSchedulerStatus();
@@ -218,8 +195,6 @@ export default function NetworkLayer(): JSX.Element {
       await updateNetworkConfig('default', {
         enabled: config.enabled,
         strategy: config.strategy,
-        account_pool_min: config.account_pool_min,
-        account_pool_max: config.account_pool_max,
         connection_pool_max: config.connection_pool_max,
         session_pool_max: config.session_pool_max,
       });
@@ -248,49 +223,10 @@ export default function NetworkLayer(): JSX.Element {
     }
   };
 
-  const [addingAccount, setAddingAccount] = useState(false);
-
-  const handleAddAccount = async (): Promise<void> => {
-    if (!accountForm.name || !accountForm.accountId || !accountForm.apiToken) {
-      addToast(t('名称、账号 ID 与 Token 均必填'), 'error');
-      return;
-    }
-    if (addingAccount) return; // 防双击重复提交
-    setAddingAccount(true);
-    try {
-      await addNetworkAccount(accountForm.accountId, {
-        name: accountForm.name,
-        accountId: accountForm.accountId,
-        apiToken: accountForm.apiToken,
-        status: 'active',
-        priority: 0,
-      });
-      addToast(t('账号已添加'));
-      setAccountForm({ name: '', accountId: '', apiToken: '' });
-      setShowAccountForm(false);
-      await fetchStatus(true);
-    } catch {
-      addToast(t('账号添加失败'), 'error');
-    } finally {
-      setAddingAccount(false);
-    }
-  };
-
-  const handleRemoveAccount = async (accountId: string): Promise<void> => {
-    try {
-      await removeNetworkAccount(accountId);
-      addToast(t('账号已删除'));
-      await fetchStatus(true);
-    } catch {
-      addToast(t('账号删除失败'), 'error');
-    }
-  };
-
   if (loading) {
     return <div className="loading">{t('加载中...')}</div>;
   }
 
-  const ap = networkStatus?.account_pool;
   const cp = networkStatus?.connection_pool;
   const sp = networkStatus?.session_pool;
 
@@ -298,8 +234,8 @@ export default function NetworkLayer(): JSX.Element {
     <div className="space-y-6">
       {networkStatus && (
         <>
-          {/* Statistics Cards：整体状态 / 账号池 / 连接池 / 会话池 */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          {/* Statistics Cards：整体状态 / 连接池 / 会话池（账号池卡已随功能下线删除） */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="glass-card p-5">
                 <h3 className="text-[var(--text-muted)] text-sm font-medium mb-3">{t('整体状态')}</h3>
                 <div className="space-y-2">
@@ -324,38 +260,6 @@ export default function NetworkLayer(): JSX.Element {
                   <div className="flex items-center justify-between">
                     <span className="text-[var(--text-main)]">{t('最后检查')}</span>
                     <span className="text-green-500 text-sm">{formatTimestamp(networkStatus.last_check_at)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Account Pool */}
-              <div className="glass-card p-5">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-[var(--text-muted)] text-sm font-medium">{t('账号池状态')}</h3>
-                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <p className="text-2xl font-bold text-[var(--text-main)]">{ap?.total_accounts ?? 0}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t('总账号数')}</p>
-                  </div>
-                  <div>
-                    <p className="text-2xl font-bold text-green-500">{ap?.available_accounts ?? 0}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t('可用账号')}</p>
-                  </div>
-                  <div>
-                    <p className="text-2xl font-bold text-yellow-500">{ap?.busy_accounts ?? 0}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t('使用中')}</p>
-                  </div>
-                  <div>
-                    <p className="text-2xl font-bold text-red-500">{ap?.error_accounts ?? 0}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t('错误账号')}</p>
-                  </div>
-                </div>
-                <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                    <span>{t('今日请求')}</span>
-                    <span className="text-green-500">{ap?.total_requests ?? 0}</span>
                   </div>
                 </div>
               </div>
@@ -491,28 +395,6 @@ export default function NetworkLayer(): JSX.Element {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号池下限')}：{config.account_pool_min}</label>
-                      <input
-                        type="range"
-                        min="1"
-                        max="20"
-                        value={config.account_pool_min || 2}
-                        onChange={(e) => setConfig({ ...config, account_pool_min: parseInt(e.target.value) })}
-                        className="w-full"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号池上限')}：{config.account_pool_max}</label>
-                      <input
-                        type="range"
-                        min="2"
-                        max="50"
-                        value={config.account_pool_max || 10}
-                        onChange={(e) => setConfig({ ...config, account_pool_max: parseInt(e.target.value) })}
-                        className="w-full"
-                      />
-                    </div>
-                    <div>
                       <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('连接池上限')}：{config.connection_pool_max}</label>
                       <input
                         type="range"
@@ -535,7 +417,7 @@ export default function NetworkLayer(): JSX.Element {
                       />
                     </div>
                   </div>
-                  <p className="text-[var(--text-muted)] text-xs mt-3">{t('配置保存后持久化存储，服务重启不丢失。账号池下限低于可用账号数时触发告警。')}</p>
+                  <p className="text-[var(--text-muted)] text-xs mt-3">{t('配置保存后持久化存储，服务重启不丢失。')}</p>
                 </div>
               )}
 
@@ -578,138 +460,6 @@ export default function NetworkLayer(): JSX.Element {
               </div>
             </div>
 
-            {/* 账号管理（CF 账号池） */}
-            <div className="glass-card">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-semibold text-[var(--text-main)]">{t('账号管理')}</h2>
-                <div className="flex items-center gap-2">
-                {/* 列设置（公共层；两张诊断表共用一份列集） */}
-                <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
-                  <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
-                    <button
-                      type="button"
-                      className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
-                      onClick={() => setColPanelOpen((v) => !v)}
-                      aria-label={t('列设置')}
-                    >
-                      <Columns3 size={14} />
-                    </button>
-                  </Tooltip>
-                  {colPanelOpen && (
-                    <TableColumnSettings
-                      open
-                      onClose={() => setColPanelOpen(false)}
-                      defs={NL_COL_DEFS}
-                      items={colState.items}
-                      onChange={commitNLCols}
-                      onReset={resetNLCols}
-                      anchorRef={colPanelRef}
-                    />
-                  )}
-                </div>
-                <button
-                  onClick={() => setShowAccountForm((v) => !v)}
-                  className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition font-medium text-sm"
-                >
-                  {showAccountForm ? t('收起') : t('添加账号')}
-                </button>
-                </div>
-              </div>
-              {showAccountForm && (
-                <div className="bg-[var(--surface-2)] rounded-xl p-5 mb-4 grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('名称')}</label>
-                    <input
-                      value={accountForm.name}
-                      onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
-                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
-                      placeholder={t('账号显示名')}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">{t('账号 ID')}</label>
-                    <input
-                      value={accountForm.accountId}
-                      onChange={(e) => setAccountForm({ ...accountForm, accountId: e.target.value })}
-                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
-                      placeholder="account_id"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-2">API Token</label>
-                    <input
-                      value={accountForm.apiToken}
-                      onChange={(e) => setAccountForm({ ...accountForm, apiToken: e.target.value })}
-                      className="w-full bg-[var(--input-bg)] border border-[var(--border-color)] rounded-lg px-4 py-2 text-[var(--text-main)]"
-                      placeholder="api_token"
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <button
-                      onClick={handleAddAccount}
-                      disabled={addingAccount}
-                      className="px-6 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {addingAccount ? t('添加中…') : t('确认添加')}
-                    </button>
-                  </div>
-                </div>
-              )}
-              {accounts.length === 0 ? (
-                <p className="text-[var(--text-muted)] text-sm py-4">{t('暂无账号（CF 账号池为空）')}</p>
-              ) : (
-                <div className="overflow-x-auto table-wrapper-scroll">
-                  <table className="w-full text-sm dense-table">
-                    <colgroup>
-                      {nlCols.filter((c) => ['name','id','status','last_used','act'].includes(c.key)).map((c) => (
-                        <col key={c.key} data-col-key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined} />
-                      ))}
-                    </colgroup>
-                    <thead>
-                      <tr className="text-[var(--text-muted)] text-left border-b border-[var(--border-color)]">
-                        {nlCols.filter((c) => ['name','id','status','last_used','act'].includes(c.key)).map((c) => (
-                          <th key={c.key} className="py-2 pr-4">
-                            {t(NL_COL_DEFS.find((d) => d.key === c.key)?.label ?? c.key)}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {accounts.map((a) => (
-                        <tr key={a.id} className="border-b border-[var(--border-color)]">
-                          {nlKeySet.has('name') && (
-                          <td className="py-2 pr-4 text-[var(--text-main)]">{a.name}</td>
-                          )}
-                          {nlKeySet.has('id') && (
-                          <td className="py-2 pr-4 text-[var(--text-main)]">{a.account_id}</td>
-                          )}
-                          {nlKeySet.has('status') && (
-                          <td className="py-2 pr-4">
-                            <span className={a.status === 'active' ? 'text-green-500' : a.status === 'error' ? 'text-red-500' : 'text-yellow-500'}>
-                              {a.status}
-                            </span>
-                          </td>
-                          )}
-                          {nlKeySet.has('last_used') && (
-                          <td className="py-2 pr-4 text-[var(--text-muted)]">{formatTimestamp(a.last_used_at ?? undefined)}</td>
-                          )}
-                          {nlKeySet.has('act') && (
-                          <td className="py-2 pr-4">
-                            <button
-                              onClick={() => handleRemoveAccount(a.id)}
-                              className="text-red-400 hover:text-red-300 text-sm"
-                            >
-                              {t('删除')}
-                            </button>
-                          </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
           </>
         )}
 
@@ -724,6 +474,30 @@ export default function NetworkLayer(): JSX.Element {
                 ? ` · ${t('调度权重')} H${scheduler.scheduler.health_weight}/C${scheduler.scheduler.cost_weight}/R${scheduler.scheduler.rpm_weight}`
                 : ''}
             </p>
+          </div>
+          {/* 列设置（公共层；仅渠道诊断列） */}
+          <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
+            <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
+              <button
+                type="button"
+                className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
+                onClick={() => setColPanelOpen((v) => !v)}
+                aria-label={t('列设置')}
+              >
+                <Columns3 size={14} />
+              </button>
+            </Tooltip>
+            {colPanelOpen && (
+              <TableColumnSettings
+                open
+                onClose={() => setColPanelOpen(false)}
+                defs={NL_COL_DEFS}
+                items={colState.items}
+                onChange={commitNLCols}
+                onReset={resetNLCols}
+                anchorRef={colPanelRef}
+              />
+            )}
           </div>
         </div>
         {!scheduler || !Array.isArray(scheduler.channels) || scheduler.channels.length === 0 ? (

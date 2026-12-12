@@ -13,7 +13,7 @@ export default {
         mono: ['JetBrainsMono', 'SF Mono', 'Consolas', 'monospace'],
       },
       colors: {
-        // 桥接 App.css 设计系统的 CSS 变量
+        // 桥接 App.css 设计系统的 CSS 变量（Vercel/Linear 精密控制台）
         glass: {
           bg: 'var(--bg-color)',
           card: 'var(--card-bg)',
@@ -24,10 +24,25 @@ export default {
           'input-bg': 'var(--input-bg)',
           'input-border': 'var(--input-border)',
         },
+        // 语义层级：画布 / 面板 / 卡片 / 控件 / 强调
+        canvas: 'var(--bg-color)',
+        panel: 'var(--surface-2)',
+        card: 'var(--surface-3)',
+        control: 'var(--control-bg)',
+        hairline: 'var(--border-color)',
+        accent: 'var(--accent-color)',
+        'accent-soft': 'var(--accent-soft)',
       },
       borderRadius: {
-        card: '12px',
+        // 统一圆角：控件 8 / 卡片 12 / 小件 6 / 大浮层 16
         control: '8px',
+        card: '12px',
+        sm: '6px',
+        xl: '16px',
+      },
+      fontSize: {
+        // 统一密度：表头/弱化标签 11.5px
+        '2xs': ['11.5px', { lineHeight: '1.5' }],
       },
       boxShadow: {
         card: 'var(--card-shadow)',

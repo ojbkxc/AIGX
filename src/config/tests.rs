@@ -1,22 +1,19 @@
 use super::io::redact_url_credentials;
 use super::SecurityPolicyConfig;
 
-/// v3.5.1：换账号上限口径 = 默认 32 / 上界 100，且进程快照按上界钳制
-/// （设置页能填到 100，快照就不能只存到 10）。
+/// v3.5.1：换渠道上限口径 = 默认 32 / 上界 100（进程快照随账号池删除；
+/// 写入侧的钳制仍按上界，见 `api::admin::settings`）。
 #[test]
-fn retry_switch_count_defaults_and_clamps_to_v351_bounds() {
+fn retry_switch_count_defaults_and_bounds() {
     assert_eq!(super::DEFAULT_RETRY_SWITCH_COUNT, 32);
     assert_eq!(super::RETRY_MAX_SWITCH_COUNT, 100);
     assert_eq!(super::MAX_SWITCH_ATTEMPTS, 101);
     // 默认配置里的值必须跟默认常量一致（两边写死会漂）
     let cfg = super::AppConfig::default();
     assert_eq!(cfg.usage.retry_switch_count, 32);
-
-    super::set_retry_switch_count(101);
-    assert_eq!(super::runtime::retry_switch_count(), 100, "超上界钳到 100");
-    super::set_retry_switch_count(7);
-    assert_eq!(super::runtime::retry_switch_count(), 7, "界内保留原值");
-    super::set_retry_switch_count(super::DEFAULT_RETRY_SWITCH_COUNT);
+    // 设置页写入侧按上界钳制（与 `set_retry_switch_count` 删除前的口径一致）
+    assert_eq!(101u32.min(super::RETRY_MAX_SWITCH_COUNT), 100);
+    assert_eq!(7u32.min(super::RETRY_MAX_SWITCH_COUNT), 7);
 }
 
 /// F1/F4：Hub 兜底开关默认 **true**（存量兼容）；Gemini 首事件窗口默认

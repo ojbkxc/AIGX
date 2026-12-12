@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import {
   Columns3,
   Eye, EyeOff, MoreHorizontal, Search, Pencil, Power, PowerOff,
@@ -1683,12 +1684,64 @@ export function KeysPanel(): JSX.Element {
 }
 
 /**
+ * 轻量「快速接入」卡片（密钥管理 Tab 顶部）：
+ * 网关 Base URL 一键复制 + 折叠的 curl 示例 + 文档/价格入口。
+ * 文档与完整文档仍是本页 Tab（?tab=docs / ?tab=api），模型价格在 /pricing。
+ */
+function KeysQuickAccess(): JSX.Element {
+  const { t } = useTranslation();
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const base = `${origin}/v1`;
+  const [copied, setCopied] = useState<'base' | 'curl' | null>(null);
+  const curl = [
+    `curl ${base}/chat/completions \\`,
+    '  -H "Authorization: Bearer sk-..." \\',
+    '  -H "Content-Type: application/json" \\',
+    `  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`,
+  ].join('\n');
+  const doCopy = async (kind: 'base' | 'curl', text: string): Promise<void> => {
+    const ok = await copyText(text);
+    if (ok) {
+      setCopied(kind);
+      window.setTimeout(() => setCopied(null), 1500);
+    }
+  };
+  return (
+    <div className="keys-quick-access">
+      <div className="kqa-row">
+        <span className="kqa-label">{t('快速接入')}</span>
+        <code className="kqa-base" title={base}>{base}</code>
+        <Button variant="ghost" size="xs" onClick={() => { void doCopy('base', base); }}>
+          {copied === 'base' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制地址')}</>}
+        </Button>
+        <span className="kqa-spacer" />
+        <Link className="kqa-link" to="/keys?tab=docs">{t('接入文档')}</Link>
+        <Link className="kqa-link" to="/keys?tab=api">{t('完整接入文档')}</Link>
+        <Link className="kqa-link" to="/pricing">{t('模型价格')}</Link>
+      </div>
+      <details className="kqa-curl">
+        <summary>{t('查看 curl 示例')}</summary>
+        <div className="kqa-curl-body">
+          <pre>{curl}</pre>
+          <Button variant="outline" size="xs" onClick={() => { void doCopy('curl', curl); }}>
+            {copied === 'curl' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制示例')}</>}
+          </Button>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+/**
  * API 密钥 —— 单页四 Tab（密钥管理 / 接入文档 / 完整接入文档 / 模型价格）。
  *
  * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
  * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
  * 切回不重新拉数据、不丢筛选状态）。密钥管理面板（含列表、弹窗、
  * 行菜单）整体抽为自带 hook 的 `KeysPanel`，保证懒加载与状态保留语义。
+ *
+ * 2026-12 UI 升维：密钥管理 Tab 顶部加轻量「快速接入」卡片（Base URL 复制 +
+ * curl 示例 + 文档/价格入口），页面重心仍是密钥管理本身。
  */
 export default function Keys(): JSX.Element {
   const { t } = useTranslation();
@@ -1711,7 +1764,12 @@ export default function Keys(): JSX.Element {
           { key: 'pricing', label: t('模型价格') },
         ]}
         panels={{
-          keys: <KeysPanel />,
+          keys: (
+            <>
+              <KeysQuickAccess />
+              <KeysPanel />
+            </>
+          ),
           docs: <KeysDocsPanel />,
           api: <DocsApiBrowser />,
           pricing: <ModelPricePage embedded />,

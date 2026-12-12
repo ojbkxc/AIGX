@@ -26,7 +26,6 @@ use crate::channel::routing_policy::{
     StickyMode,
 };
 use crate::channel::Channel;
-use crate::model::capability::CapabilityMask;
 use std::collections::{HashMap, HashSet};
 
 /// GET /api/routing — 当前路由策略 + 运行时状态。
@@ -691,21 +690,21 @@ fn routing_group_revision(group: Option<&RoutingGroup>) -> String {
 ///
 /// 上游从「账号快照 + 可执行 provider + 自定义 provider」三源合并
 /// provider×model；AIGX 的路由来源是渠道，故从渠道快照推导：每个渠道
-/// 的 provider（账号渠道取账号池归属，其余按渠道类型）× 渠道声明的
-/// 模型，去重后逐条给出 provider/label/能力与该 provider 的渠道数
-/// （上游口径为账号数；AIGX 渠道即账号载体，如实给渠道数，不伪造）。
+/// 的 provider（按渠道类型）× 渠道声明的模型，去重后逐条给出
+/// provider/label/能力与该 provider 的渠道数
+/// （上游口径为账号数；账号池下线后 AIGX 如实给渠道数，不伪造）。
 fn routing_group_catalog(state: &AppState) -> Vec<Value> {
     let channels = state.channel_store.snapshot();
     // 先按 provider 数渠道（accountCount 口径），再逐渠道展开模型。
     let mut provider_channels: HashMap<String, usize> = HashMap::new();
     for channel in channels.iter() {
-        let provider = channel_provider_label(state, channel);
+        let provider = channel_provider_label(channel);
         *provider_channels.entry(provider).or_insert(0) += 1;
     }
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut result = Vec::new();
     for channel in channels.iter() {
-        let provider = channel_provider_label(state, channel);
+        let provider = channel_provider_label(channel);
         let label = provider_label(&provider);
         let account_count = provider_channels.get(&provider).copied().unwrap_or(0);
         for model in channel.models.iter() {
@@ -726,15 +725,9 @@ fn routing_group_catalog(state: &AppState) -> Vec<Value> {
     result
 }
 
-/// 渠道归属 provider 标签（账号渠道取账号池索引，其余按渠道类型）。
-fn channel_provider_label(state: &AppState, channel: &Channel) -> String {
-    crate::log::provider_label_for_channel(
-        channel.channel_type,
-        state
-            .account_sessions
-            .provider_for_channel(&channel.id)
-            .as_deref(),
-    )
+/// 渠道归属 provider 标签（按渠道类型；账号池维度已随功能下线移除）。
+fn channel_provider_label(channel: &Channel) -> String {
+    crate::log::provider_label_for_channel(channel.channel_type)
 }
 
 /// GET /api/routing/profiles/group/:id — 单组读（404 = 不存在）。
@@ -844,11 +837,9 @@ pub struct RoutingPreviewRequest {
 /// 同一判定序列），比 GET /api/routing/queue 多支持 `group_id` 与
 /// `needs` 入参，并回显 resolved profile 的逐字段 provenance。
 ///
-/// `needs` 与数据面同口径（#40 §1）：body 里的 needs（管理员模拟的本次请求
-/// 需求）走与 `resolve_bridges_needs` 同一条渠道级粗筛
-/// （`channel_may_serve`，掩码来自**唯一映射链** `required_tags` →
-/// `CapabilityMask::from_tags`）；空 = 不过滤。账号级精筛在预演不展开
-/// （候选是渠道级投影，账号身份在选号时才确定 —— 与数据面的两级分离一致）。
+/// `needs` 与数据面同口径（#40 §1）：账号池下线后渠道级能力粗筛
+/// （`channel_may_serve`）已随账号维度一并移除，`resolve_bridges_needs` 也
+/// 不再消费 needs；字段保留只为兼容旧客户端的请求体，预演不做 needs 收窄。
 pub async fn handle_routing_preview(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -862,6 +853,8 @@ pub async fn handle_routing_preview(
             axum::http::StatusCode::BAD_REQUEST,
         ));
     }
+    // needs 仅保留在请求体形状里（反序列化兼容）；读取一次避免 dead_code。
+    let _ = &body.needs;
     let policy = state.routing_policy.snapshot();
     let group_id = body
         .group_id
@@ -876,25 +869,15 @@ pub async fn handle_routing_preview(
         group_id,
     );
     let ordered = {
-        // #40 §1 预演同口径：needs → 掩码 → 渠道级粗筛（与数据面
-        // resolve_bridges_needs 里的同一判定，非账号渠道由 channel_may_serve
-        // 放行、无目录证据放行 —— 「宁放勿误伤」）
-        let needs_mask = CapabilityMask::from_tags(body.needs.unwrap_or_default().required_tags());
-        let capability_gate = |ch: &crate::channel::Channel| {
-            state.account_sessions.channel_may_serve(&ch.id, needs_mask)
-        };
-        let coarse: Option<crate::channel::ChannelGate<'_>> = if needs_mask.is_empty() {
-            None
-        } else {
-            Some(&capability_gate)
-        };
+        // #40 §1 预演同口径：渠道级能力粗筛随账号池下线移除（数据面
+        // resolve_bridges_needs 同样不再消费 needs）—— 不过滤，与数据面一致。
         state.channel_store.select_for_model_by_strategy_filtered(
             // P2：与数据面同键——全局别名按上游真名筛渠道（模型档案沿用
             // origin 的「请求名优先、映射名兜底」双匹配，见 resolve_profile）。
             &state.model_mapper.resolve(model),
             profile.strategy,
             &state.pricing_store,
-            coarse,
+            None,
         )
     };
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &ordered);

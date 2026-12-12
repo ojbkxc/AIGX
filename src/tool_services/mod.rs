@@ -17,18 +17,13 @@
 //! 「读改写」，两个页面同时保存不会互相覆盖。
 //!
 //! ── 密钥 ────────────────────────────────────────────────────
-//! 四家搜索提供商的 API Key 落盘前用 `account_session::secret`（AES-256-GCM，
-//! `enc1:` 信封，与账号凭证同一套密钥文件）加密；读取路径只在真正发请求时
-//! 解密。管理 API 只回 `configured` 与 `key_hint`，不回明文。
+//! 四家搜索提供商的 API Key 落盘前用 `crypto::secret`（AES-256-GCM，
+//! `enc1:` 信封，与其他网关密钥共用同一套密钥文件）加密；读取路径只在真正
+//! 发请求时解密。管理 API 只回 `configured` 与 `key_hint`，不回明文。
 //!
-//! ── 账号型来源（workbuddy / workbuddy-intl / kiro）──────────
-//! 与上游一致，靠提供商插件的 `admin.action`（`web-search.capabilities` /
-//! `web-search.search`）执行搜索，凭证留给账号库与插件。插件宿主桥由
-//! [`ToolServices::set_account_search_host`] 注入（生产实现见
-//! [`PluginHostSearchBridge`]；接线点在 `main.rs`）。未注入 / 无插件时返回
-//! 稳定的 `configuration` 错误（见 `account_search.rs` 顶部说明）。
+//! 账号型来源（workbuddy / workbuddy-intl / kiro）随账号池与插件宿主一并删除：
+//! 搜索只保留四家密钥型提供商的本地实现。
 
-mod account_search;
 mod bridge;
 pub(crate) mod config_files;
 pub(crate) mod image_bridge;
@@ -53,11 +48,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::account_session::AccountSessionStore;
 use crate::api::openai::AppState;
 use crate::storage::FileStore;
 
-pub use account_search::{test_provider, AccountSearchHost, PluginHostSearchBridge};
 pub use bridge::VISION_BRIDGE_SCRIPT;
 pub use image_bridge::{ImageBridgeOptions, IMAGE_BRIDGE_SCRIPT};
 pub use image_config::ImageConfig;
@@ -71,6 +64,7 @@ pub use mcp::{
 };
 #[allow(unused_imports)] // 对外常量（前端/后续管理面可能用到，与上游同名）
 pub use provider_keys::{ProviderKeyConfig, ProviderKeyUpdate, MAX_PROVIDER_KEYS};
+pub use providers::test_provider;
 pub use search::{batch_items, run_fetch, run_search, SearchError, SearchErrorCode};
 pub use skill_package::{
     build_skill_files, is_skill_variant, recommended_skill_variant, skill_variants,
@@ -103,18 +97,9 @@ pub const IMAGE_GENERATION_VERSION: &str = "1.0.0";
 /// 与 `api::tool_runtime` 提供。
 pub const PROTOCOLS: [&str; 2] = ["skill", "mcp"];
 
-/// 密钥型来源同时支持搜索与抓取；账号型来源只支持搜索，默认不选中。
+/// 密钥型来源同时支持搜索与抓取（搜索来源全部是这一族；账号型来源已删除）。
 pub const API_KEY_PROVIDERS: [&str; 4] = ["tavily", "querit", "firecrawl", "ollama"];
-pub const ACCOUNT_PROVIDERS: [&str; 3] = ["workbuddy", "workbuddy-intl", "kiro"];
-pub const SEARCH_PROVIDERS: [&str; 7] = [
-    "tavily",
-    "querit",
-    "firecrawl",
-    "ollama",
-    "workbuddy",
-    "workbuddy-intl",
-    "kiro",
-];
+pub const SEARCH_PROVIDERS: [&str; 4] = API_KEY_PROVIDERS;
 
 /// 服务固定元数据（文案由前端按 id 映射，后端只回数据）。
 pub const WEB_SEARCH_PACKAGE: &str = WEB_SEARCH_SKILL_NAME;
@@ -184,15 +169,12 @@ pub fn version(service: &str) -> &'static str {
     }
 }
 
-/// 工具服务运行时句柄：底层 KV 存储 + 进程内读改写锁 + 账号搜索的插件宿主桥。
+/// 工具服务运行时句柄：底层 KV 存储 + 进程内读改写锁。
 pub struct ToolServices {
     /// 底层 KV 存储（工具服务配置落盘用）。
     pub store: Arc<FileStore>,
     /// 配置读改写串行锁（单实例语义：避免两个页面同时保存时互相覆盖）。
     lock: parking_lot::Mutex<()>,
-    /// 账号型搜索的插件宿主桥（`main.rs` 在 AppState 就绪后注入；
-    /// `None` = 未接线，运行时回稳定的 configuration 错误）。
-    account_search_host: parking_lot::RwLock<Option<Arc<dyn AccountSearchHost>>>,
 }
 
 impl ToolServices {
@@ -200,21 +182,7 @@ impl ToolServices {
         Self {
             store,
             lock: parking_lot::Mutex::new(()),
-            account_search_host: parking_lot::RwLock::new(None),
         }
-    }
-
-    /// 注入（或替换）账号型搜索的插件宿主桥。
-    ///
-    /// 生产：`main.rs` 用 `PluginHostSearchBridge::new(plugin_host, script_host)`
-    /// 注入；测试：注入桩。只影响账号型来源，密钥型搜索路径不经过它。
-    pub fn set_account_search_host(&self, host: Arc<dyn AccountSearchHost>) {
-        *self.account_search_host.write() = Some(host);
-    }
-
-    /// 当前宿主桥快照（`None` = 未接线）。
-    pub fn account_search_host(&self) -> Option<Arc<dyn AccountSearchHost>> {
-        self.account_search_host.read().clone()
     }
 
     /// 读取整份配置（自动补齐缺省项）。
@@ -284,7 +252,8 @@ pub struct ProviderConfig {
     pub key_hint: String,
     /// 有序密钥列表（多密钥 + 每密钥限额状态）；详见 `provider_keys`。
     pub keys: Vec<ProviderKeyConfig>,
-    /// 账号型来源只保存账号引用，凭证仍由账号库与插件管理。
+    /// **存量字段**：账号型搜索来源已删除，读写路径都不再使用；保留只为老配置
+    /// 反序列化时不因 `deny_unknown_fields` 丢整份配置。
     pub account_id: String,
     /// 单次最多返回条数（`None` = 用该来源的默认值；A2A `ProviderConfig.max_results`）。
     /// 仅在来源申报了能力边界（`providers::api_provider_meta` / 插件 capability）时有效。
@@ -523,10 +492,6 @@ pub fn is_search_provider(value: &str) -> bool {
     SEARCH_PROVIDERS.contains(&value)
 }
 
-pub fn is_account_provider(value: &str) -> bool {
-    ACCOUNT_PROVIDERS.contains(&value)
-}
-
 pub fn is_fetch_provider(value: &str) -> bool {
     API_KEY_PROVIDERS.contains(&value)
 }
@@ -537,9 +502,6 @@ pub fn provider_display_name(provider: &str) -> &'static str {
         "querit" => "Querit",
         "firecrawl" => "Firecrawl",
         "ollama" => "Ollama Web Search",
-        "workbuddy" => "WorkBuddy 国内版",
-        "workbuddy-intl" => "WorkBuddy 国际版",
-        "kiro" => "Kiro",
         _ => "",
     }
 }
@@ -556,9 +518,9 @@ pub fn key_hint(value: &str) -> String {
     format!("{head}••••{tail}")
 }
 
-pub async fn list_providers(services: &ToolServices, sessions: &AccountSessionStore) -> Value {
+pub fn list_providers(services: &ToolServices) -> Value {
     let config_value = services.load();
-    let mut rows: Vec<Value> = API_KEY_PROVIDERS
+    let rows: Vec<Value> = API_KEY_PROVIDERS
         .iter()
         .map(|provider| {
             let entry = config_value
@@ -569,14 +531,6 @@ pub async fn list_providers(services: &ToolServices, sessions: &AccountSessionSt
             provider_keys::provider_row(provider, &entry)
         })
         .collect();
-    for provider in ACCOUNT_PROVIDERS {
-        let entry = config_value
-            .providers
-            .get(provider)
-            .cloned()
-            .unwrap_or_default();
-        rows.push(account_search::provider_row(services, sessions, provider, entry).await);
-    }
     Value::Array(rows)
 }
 
@@ -594,14 +548,8 @@ pub fn provider_selection(services: &ToolServices) -> Value {
 /// 校验「单次最多返回条数」（A2A `validate_provider_max_results` 同语义）。
 ///
 /// 三态：外层 `None` = 不修改；内层 `None` = 清空并回落到来源默认值；
-/// `Some(n)` = 设定，必须落在该来源的能力边界内。
-///
-/// **与 A2A 的已知差异（如实记录）**：A2A 对账号型来源会去插件申报的
-/// `web_search_capability().max_results_limit` 校验，那是一次 `async` 的插件
-/// 调用；本函数保持 `sync`（`update_provider` 也是 sync，改成 async 会波及调用方
-/// 与既有测试），因此账号型来源回落到 A2A 的最后一条分支——通用上限
-/// [`normalize::MAX_QUERY_RESULT_LIMIT`]。这是**更宽松**的校验：插件边界更小时
-/// 这里不会拦，运行期 `account_search` 仍会按插件的 `max_results_limit` 夹一次。
+/// `Some(n)` = 设定，必须落在该来源的能力边界内（内置四家有 meta 按各自上限，
+/// 其余按通用上限 [`normalize::MAX_QUERY_RESULT_LIMIT`]）。
 fn validate_provider_max_results(
     provider: &str,
     max_results: Option<Option<usize>>,
@@ -631,14 +579,11 @@ fn validate_provider_max_results(
     Ok(Some(Some(value)))
 }
 
-#[allow(clippy::too_many_arguments)] // v3.5.1 对齐加 max_results 三态后为 8 参；同上，只保留语义
 pub fn update_provider(
     services: &ToolServices,
-    sessions: &AccountSessionStore,
     provider: &str,
     api_key: Option<&str>,
     enabled: Option<bool>,
-    account_id: Option<&str>,
     keys: Option<Vec<ProviderKeyUpdate>>,
     max_results: Option<Option<usize>>,
 ) -> Result<Value, String> {
@@ -647,47 +592,6 @@ pub fn update_provider(
     }
     // 单次返回条数：外层 None = 不改；内层 None = 清空回默认；Some(n) = 设定值。
     let validated_max_results = validate_provider_max_results(provider, max_results)?;
-    if is_account_provider(provider) {
-        if keys.is_some() || api_key.is_some_and(|key| !key.trim().is_empty()) {
-            return Err("该搜索来源使用已有账号，不接受 API Key".into());
-        }
-        let account_id = account_id.map(str::trim);
-        if let Some(id) = account_id.filter(|id| !id.is_empty()) {
-            account_search::validate_account(sessions, provider, id)
-                .map_err(|error| error.message)?;
-        }
-        let config_value = services.try_update(|config_value| {
-            let entry = config_value
-                .providers
-                .entry(provider.to_string())
-                .or_default();
-            if let Some(id) = account_id {
-                entry.account_id = id.to_string();
-            }
-            if let Some(enabled) = enabled {
-                entry.enabled = enabled;
-            }
-            if let Some(next) = validated_max_results {
-                entry.max_results = next;
-            }
-            entry.updated_at = now_ms();
-            Ok(())
-        })?;
-        let entry = config_value
-            .providers
-            .get(provider)
-            .cloned()
-            .unwrap_or_default();
-        return Ok(json!({
-            "success": true,
-            "provider": provider,
-            "account_id": entry.account_id,
-            "max_results": entry.max_results,
-        }));
-    }
-    if account_id.is_some() {
-        return Err("该搜索来源使用 API Key，不接受账号绑定".into());
-    }
     if keys.is_some() && api_key.is_some() {
         return Err("不能同时提交单密钥和密钥列表".into());
     }
@@ -756,11 +660,8 @@ pub fn configured_provider(services: &ToolServices, provider: &str) -> bool {
         .is_some_and(|entry| provider_keys::has_keys(entry) && entry.enabled)
 }
 
-/// 已启用且已配置好的提供商（密钥型看密钥，账号型看绑定账号是否存在）。
-pub fn ready_providers(
-    services: &ToolServices,
-    sessions: &AccountSessionStore,
-) -> Vec<&'static str> {
+/// 已启用且已配置好密钥的提供商。
+pub fn ready_providers(services: &ToolServices) -> Vec<&'static str> {
     let config_value = services.load();
     SEARCH_PROVIDERS
         .iter()
@@ -769,26 +670,18 @@ pub fn ready_providers(
             let Some(entry) = config_value.providers.get(*provider) else {
                 return false;
             };
-            if !entry.enabled {
-                return false;
-            }
-            if is_account_provider(provider) {
-                account_search::validate_account(sessions, provider, &entry.account_id).is_ok()
-            } else {
-                provider_keys::has_keys(entry) && provider_keys::usable(entry, "search")
-            }
+            entry.enabled
+                && provider_keys::has_keys(entry)
+                && provider_keys::usable(entry, "search")
         })
         .collect()
 }
 
 /// 已选择但未启用或未配置的提供商（展示名，供运行时返回可读配置错误）。
 #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
-pub fn missing_selected_providers(
-    services: &ToolServices,
-    sessions: &AccountSessionStore,
-) -> Vec<&'static str> {
+pub fn missing_selected_providers(services: &ToolServices) -> Vec<&'static str> {
     let selected = services.load().selection.search;
-    let ready = ready_providers(services, sessions);
+    let ready = ready_providers(services);
     selected
         .iter()
         .filter(|provider| !ready.contains(&provider.as_str()))
@@ -859,7 +752,7 @@ pub fn update_selection(
     Ok(provider_selection(services))
 }
 
-/// 毫秒时间戳（与账号/维护模块同口径）。
+/// 毫秒时间戳（与维护模块同口径）。
 pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -886,7 +779,7 @@ mod tests {
         assert!(config.enabled["web-search"]["mcp"]);
         assert!(!config.enabled["image-generation"]["mcp"]);
         assert_eq!(config.timeouts["web-search"], 30);
-        assert_eq!(config.providers.len(), 7);
+        assert_eq!(config.providers.len(), 4);
     }
 
     #[test]

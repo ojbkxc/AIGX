@@ -125,6 +125,309 @@ pub(crate) fn request_to_chat(body: &Value) -> Result<ChatFromResponses, String>
     Ok(ChatFromResponses { chat, stream })
 }
 
+/// 对 Responses 请求体应用破甲治理，并把结果写回 `instructions` / `input`。
+///
+/// 与 chat 面共用 [`crate::purge::apply_request`]、同一命中键（客户请求的
+/// 模型映射名）：先把请求归一成影子 Chat 消息列表应用治理，再按原 body
+/// 形态写回，供「原生 Responses 透传」与「降级 Chat」两条路径共用。
+/// 每次上游 attempt 都从**已治理**的 body 克隆，不会重复叠加。
+///
+/// 写回策略（结构无损优先，按项级序号精确对应，不做数量启发式）：
+/// - 影子消息用 [`push_input_item`] 逐项构建且**不合并相邻 assistant**，
+///   每个 `input[]` 项稳定对应至多一条消息；破甲只原位改写非 system 消息
+///   （不增删/不重排），因此消息在「非 system 序列」里的序号治理前后稳定，
+///   回填按该序号精确对位，绝不把 A 项的文本写进 B 项。
+/// - system 文本（instructions 与 input 里 role=system/developer 的 message）
+///   合并写回 `instructions`；input 数组中的 system message 项移除（避免重复）。
+/// - `input` 为字符串 → 用治理后唯一一条非 system 消息的文本写回。
+/// - 可回填项 = bare string 文本项，或 message/input_text/output_text/text 类且
+///   原 content/text 为字符串的项；message 的 `content` 为**纯文本块数组**
+///   （全部是 text/input_text/output_text 或裸字符串）时，多块合并为一条
+///   `input_text` 块写回。
+/// - 含图片块等非文本块的数组、function_call / function_call_output 项
+///   一律不重写（保留原结构）。
+///
+/// 返回值语义（日志真实性）：`changed` / `skill_hit` 反映**实际写回上游
+/// body** 的改动 —— instructions 与旧值比较后才写，逐项回填只记真正改了
+/// 字符串的项，system 项移除算改动；影子消息变了但没有任何写回时返回
+/// `changed=false`（skill_hit 也随之为 false），不让日志把「没送出去」记成命中。
+///
+/// 解析失败（input 缺失或非字符串/数组）时返回未应用，不阻断请求流程。
+pub(crate) fn apply_purge_to_body(
+    body: &mut Value,
+    cfg: &crate::purge::PurgeSettings,
+    model: &str,
+) -> crate::purge::Applied {
+    // 总开关关闭：零转换开销直接放行（与 chat 面「关闭=纯转发」同口径）。
+    if !cfg.enabled {
+        return crate::purge::Applied::default();
+    }
+
+    // 影子消息：instructions 在前，input 项逐个追加（不合并相邻 assistant）。
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    if let Some(instructions) = body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    {
+        messages.push(text_message(Role::System, instructions));
+    }
+    // (input 项下标, 该消息在**非 system** 消息序列中的序号)。
+    let mut assign: Vec<(usize, usize)> = Vec::new();
+    let mut input_is_string = false;
+    let mut non_system_ordinal = 0usize;
+    match body.get("input") {
+        Some(Value::String(text)) => {
+            input_is_string = true;
+            messages.push(text_message(Role::User, text));
+        }
+        Some(Value::Array(items)) => {
+            for (index, item) in items.iter().enumerate() {
+                let before = messages.len();
+                push_input_item(&mut messages, item);
+                if messages.len() == before {
+                    continue;
+                }
+                if messages[before].role != Role::System {
+                    let ordinal = non_system_ordinal;
+                    non_system_ordinal += 1;
+                    if writable_text_slot(item).is_some() {
+                        assign.push((index, ordinal));
+                    }
+                }
+            }
+        }
+        _ => return crate::purge::Applied::default(),
+    }
+
+    let applied = crate::purge::apply_request(&mut messages, cfg, model);
+    if !applied.changed {
+        return applied;
+    }
+
+    // 治理后的非 system 消息：序号与治理前一一对应（只原位改写）。
+    let post_non_system: Vec<&ChatMessage> =
+        messages.iter().filter(|m| m.role != Role::System).collect();
+    // 技能注入落在**最后一条 user** 上；只有它的文本真的写回上游体时，
+    // 返回的 skill_hit 才算数（否则日志会把「没送出去」记成命中）。
+    let last_user_ordinal = {
+        let mut ordinal = 0usize;
+        let mut last = None;
+        for message in &post_non_system {
+            if message.role == Role::User {
+                last = Some(ordinal);
+            }
+            ordinal += 1;
+        }
+        last
+    };
+    let mut wrote = false;
+    let mut last_user_written = false;
+
+    // system 汇总（instructions 与 input 内 system/developer message 合并）。
+    // 仅当内容真的变了才写回（比较旧值，避免「影子改了、上游体没改」误报）。
+    let system_text = messages
+        .iter()
+        .filter(|m| m.role == Role::System)
+        .filter_map(|m| m.content.as_deref())
+        .filter(|t| !t.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if !system_text.trim().is_empty()
+        && body.get("instructions").and_then(Value::as_str) != Some(system_text.as_str())
+    {
+        body["instructions"] = Value::String(system_text);
+        wrote = true;
+    }
+
+    if input_is_string {
+        if let Some(text) = post_non_system.first().and_then(|m| m.content.as_deref()) {
+            if body.get("input").and_then(Value::as_str) != Some(text) {
+                body["input"] = Value::String(text.to_string());
+                wrote = true;
+                if last_user_ordinal == Some(0) {
+                    last_user_written = true;
+                }
+            }
+        }
+        return crate::purge::Applied {
+            changed: wrote,
+            skill_hit: applied.skill_hit && last_user_written,
+            detail: applied.detail,
+        };
+    }
+
+    let Some(Value::Array(items)) = body.get("input").cloned() else {
+        return crate::purge::Applied {
+            changed: wrote,
+            skill_hit: applied.skill_hit && last_user_written,
+            detail: applied.detail,
+        };
+    };
+    let mut new_items = items;
+    for (index, ordinal) in assign {
+        let Some(message) = post_non_system.get(ordinal) else {
+            continue;
+        };
+        let Some(text) = message.content.as_deref() else {
+            continue;
+        };
+        let item = &mut new_items[index];
+        let Some(slot) = writable_text_slot(item) else {
+            continue;
+        };
+        // 逐项比较旧文本：只有真的改了才写回并计入 `changed`。
+        if slot.current_text(item).as_deref() == Some(text) {
+            continue;
+        }
+        match slot {
+            TextSlot::Whole => *item = Value::String(text.to_string()),
+            TextSlot::Content => item["content"] = Value::String(text.to_string()),
+            TextSlot::ContentBlocks => {
+                // 纯文本块数组：多块合并为一条 input_text 块（破甲只改
+                // system/user 文本，assistant/tool 文本不变，不会走到这里）。
+                item["content"] = json!([{ "type": "input_text", "text": text }]);
+            }
+            TextSlot::Text => item["text"] = Value::String(text.to_string()),
+        }
+        wrote = true;
+        if Some(ordinal) == last_user_ordinal {
+            last_user_written = true;
+        }
+    }
+    // system/developer message 已合并进 instructions，从 input 移除（避免重复）。
+    // 移除本身是一次真实写回（计入 changed）。
+    let before_retain = new_items.len();
+    new_items.retain(|item| !is_system_input_item(item));
+    if new_items.len() != before_retain {
+        wrote = true;
+    }
+    if wrote {
+        body["input"] = Value::Array(new_items);
+    }
+
+    crate::purge::Applied {
+        changed: wrote,
+        skill_hit: applied.skill_hit && last_user_written,
+        detail: applied.detail,
+    }
+}
+
+/// `input[]` 项里可安全回填的字符串文本槽。
+#[derive(Clone, Copy)]
+enum TextSlot {
+    /// bare string 项：整项替换。
+    Whole,
+    /// message 项的 `content` 字段（原值为字符串）。
+    Content,
+    /// message 项的 `content` 为**纯文本块数组**：多块合并为一条
+    /// `input_text` 块写回（含图片等非文本块的数组不走这一档）。
+    ContentBlocks,
+    /// message / input_text 类的 `text` 字段。
+    Text,
+}
+
+impl TextSlot {
+    /// 该项当前的「影子文本」；与 [`content_to_chat`] 的拼接口径一致，
+    /// 用于「真的改了才写回」的比较。
+    fn current_text(self, item: &Value) -> Option<String> {
+        match self {
+            TextSlot::Whole => item.as_str().map(str::to_string),
+            TextSlot::Content => item
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            TextSlot::ContentBlocks => text_block_array_text(item),
+            TextSlot::Text => item.get("text").and_then(Value::as_str).map(str::to_string),
+        }
+    }
+}
+
+/// 该 input 项的用户可见文本槽；非文本项（图片块、工具调用/结果）返回 None。
+fn writable_text_slot(item: &Value) -> Option<TextSlot> {
+    if item.is_string() {
+        return Some(TextSlot::Whole);
+    }
+    let kind = item
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("message");
+    // 裸内容块类只用 `text` 字段（与 `push_input_item` 的读取顺序一致）。
+    if matches!(kind, "input_text" | "output_text" | "text") {
+        return item
+            .get("text")
+            .is_some_and(Value::is_string)
+            .then_some(TextSlot::Text);
+    }
+    if kind != "message" {
+        return None;
+    }
+    // message 类先认 `content` 再认 `text`（与转换器取 content 的优先级一致）。
+    if item.get("content").is_some_and(Value::is_string) {
+        return Some(TextSlot::Content);
+    }
+    if item.get("content").is_some_and(is_pure_text_blocks) {
+        return Some(TextSlot::ContentBlocks);
+    }
+    if item.get("text").is_some_and(Value::is_string) {
+        return Some(TextSlot::Text);
+    }
+    None
+}
+
+/// `content` 是否为**纯文本块数组**（全部为 text/input_text/output_text
+/// 或裸字符串；含图片等任何非文本块的数组不算）。
+fn is_pure_text_blocks(content: &Value) -> bool {
+    content.as_array().is_some_and(|parts| {
+        parts.iter().all(|part| {
+            part.is_string()
+                || matches!(
+                    part.get("type").and_then(Value::as_str).unwrap_or(""),
+                    "text" | "input_text" | "output_text"
+                )
+        })
+    })
+}
+
+/// 纯文本块数组的「影子文本」（与 [`content_to_chat`] 的拼接口径逐字一致：
+/// 裸字符串即使为空也计入，类型化文本块的空串不计入，最后以 `\n` 连接）。
+fn text_block_array_text(item: &Value) -> Option<String> {
+    let parts = item.get("content")?.as_array()?;
+    let mut texts: Vec<&str> = Vec::new();
+    for part in parts {
+        if let Some(text) = part.as_str() {
+            texts.push(text);
+            continue;
+        }
+        let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+        if !text.is_empty() {
+            texts.push(text);
+        }
+    }
+    if texts.is_empty() {
+        None
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+
+/// input 数组里的 system/developer message 项（治理后合并进 instructions）。
+fn is_system_input_item(item: &Value) -> bool {
+    if item.is_string() {
+        return false;
+    }
+    let kind = item
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("message");
+    let role = item
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("user")
+        .to_ascii_lowercase();
+    kind == "message" && matches!(role.as_str(), "system" | "developer")
+}
+
 /// 一个 `input[]` 项 → 零到一条 Chat 消息（追加进 `messages`）。
 fn push_input_item(messages: &mut Vec<ChatMessage>, item: &Value) {
     if let Some(text) = item.as_str() {
@@ -1016,5 +1319,326 @@ mod tests {
         // 正向对照：同形 body 补上 model 即可成功
         let with_model = json!({ "model": "m1", "input": "hi" });
         assert!(request_to_chat(&with_model).is_ok());
+    }
+
+    // ── apply_purge_to_body（`/v1/responses` 破甲接线）──────────────────
+    // 最小治理配置：只开死区词改写一条规则，关掉归一化/同义词/结构化/
+    // 自动预设（预设正文按 model 前插，会让断言与预设库内容耦合）。
+    fn purge_cfg_with_rule(from: &str, to: &str) -> crate::purge::PurgeSettings {
+        crate::purge::PurgeSettings {
+            enabled: true,
+            system_normalize: false,
+            dead_zone_rewrite: true,
+            synonym_enabled: false,
+            structured_prompt: false,
+            auto_preset: false,
+            rewrite_rules: vec![crate::purge::RewriteRule {
+                from: from.to_string(),
+                to: to.to_string(),
+                enabled: true,
+            }],
+            ..crate::purge::PurgeSettings::default()
+        }
+    }
+
+    #[test]
+    fn purge_rewrites_input_string_in_place() {
+        let mut body = json!({
+            "model": "m1",
+            "instructions": "sys prompt",
+            "input": "包含坏词的内容",
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed, "应命中改写");
+        assert_eq!(body["input"], json!("包含好词的内容"));
+        assert_eq!(body["instructions"], json!("sys prompt"));
+    }
+
+    #[test]
+    fn purge_rewrites_input_array_items_and_merges_system() {
+        let mut body = json!({
+            "model": "m1",
+            "input": [
+                { "type": "message", "role": "system", "content": "dev sys" },
+                { "type": "message", "role": "developer", "content": "dev extra" },
+                { "type": "message", "role": "user", "content": "坏词一" },
+                { "type": "message", "role": "assistant", "content": "好的" },
+                { "type": "message", "role": "user", "content": "坏词二" },
+            ],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed);
+        // system/developer message 合并进 instructions，并从 input 移除
+        assert_eq!(body["instructions"], json!("dev sys\n\ndev extra"));
+        let items = body["input"].as_array().expect("input 仍应为数组");
+        assert_eq!(items.len(), 3, "system/developer 项应被移除");
+        assert_eq!(items[0]["content"], json!("好词一"));
+        assert_eq!(items[1]["content"], json!("好的"));
+        assert_eq!(items[2]["content"], json!("好词二"));
+    }
+
+    #[test]
+    fn purge_writes_bare_string_array_items() {
+        let mut body = json!({
+            "model": "m1",
+            "input": [
+                "坏词在前",
+                { "type": "message", "role": "user", "content": "坏词在后" },
+            ],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed);
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items[0], json!("好词在前"));
+        assert_eq!(items[1]["content"], json!("好词在后"));
+    }
+
+    #[test]
+    fn purge_array_aligns_with_tool_items() {
+        // function_call / function_call_output 也各自对应一条消息（占用序号），
+        // 回填按序号精确对位：文本项各自改写，工具项结构原样保留。
+        let tool_items = json!([
+            { "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}" },
+            { "type": "function_call_output", "call_id": "c1", "output": "工具输出含坏词" },
+        ]);
+        let mut body = json!({
+            "model": "m1",
+            "input": [
+                { "type": "message", "role": "user", "content": "坏词问题" },
+                tool_items[0].clone(),
+                tool_items[1].clone(),
+                { "type": "message", "role": "user", "content": "坏词二" },
+            ],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed);
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["content"], json!("好词问题"));
+        // 工具项不改写（同样不把工具输出文本错写进用户消息）
+        assert_eq!(items[1], tool_items[0]);
+        assert_eq!(items[2], tool_items[1]);
+        assert_eq!(items[3]["content"], json!("好词二"));
+    }
+
+    #[test]
+    fn purge_consecutive_assistant_items_stay_aligned() {
+        // 影子转换不合并相邻 assistant：序号仍逐项对应、互不串位。
+        // 注意治理词表只改 system/user（与 chat 面同口径），assistant 原样保留。
+        let mut body = json!({
+            "model": "m1",
+            "input": [
+                { "type": "message", "role": "user", "content": "坏词问题" },
+                { "type": "message", "role": "assistant", "content": "坏词答一" },
+                { "type": "message", "role": "assistant", "content": "坏词答二" },
+                { "type": "message", "role": "user", "content": "坏词追问" },
+            ],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed);
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items[0]["content"], json!("好词问题"));
+        assert_eq!(items[1]["content"], json!("坏词答一"));
+        assert_eq!(items[2]["content"], json!("坏词答二"));
+        assert_eq!(items[3]["content"], json!("好词追问"));
+    }
+
+    #[test]
+    fn purge_leaves_image_block_item_intact() {
+        // 图片块项不重写（保留原结构），但占据自己的序号，不影响后续对位。
+        let image_item = json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_text", "text": "看这张图" },
+                { "type": "input_image", "image_url": "data:image/png;base64,AAA" },
+            ],
+        });
+        let mut body = json!({
+            "model": "m1",
+            "input": [
+                image_item.clone(),
+                { "type": "message", "role": "user", "content": "坏词二" },
+            ],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed);
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items[0], image_item);
+        assert_eq!(items[1]["content"], json!("好词二"));
+    }
+
+    #[test]
+    fn purge_noop_on_invalid_body_and_disabled_cfg() {
+        // 反向对照 1：input 缺失 → 转换失败，body 原样保留
+        let mut body = json!({ "model": "m1" });
+        let before = body.clone();
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(!applied.changed);
+        assert_eq!(body, before);
+
+        // 反向对照 2：总开关关闭 → 不改写、不写回
+        let mut body = json!({ "model": "m1", "input": "坏词" });
+        let before = body.clone();
+        let mut off = purge_cfg_with_rule("坏词", "好词");
+        off.enabled = false;
+        let applied = apply_purge_to_body(&mut body, &off, "m1");
+        assert!(!applied.changed);
+        assert_eq!(body, before);
+    }
+
+    /// 纯文本块数组（无图片）：多块合并为一条 input_text 块写回。
+    #[test]
+    fn purge_writes_pure_text_block_array() {
+        let mut body = json!({
+            "model": "m1",
+            "input": [{
+                "type": "message",
+                "role": "user",
+                "content": [
+                    { "type": "input_text", "text": "坏词一" },
+                    { "type": "input_text", "text": "坏词二" },
+                ],
+            }],
+        });
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed, "块数组命中应写回");
+        assert_eq!(
+            body["input"][0]["content"],
+            json!([{ "type": "input_text", "text": "好词一\n好词二" }]),
+            "多块应合并为一条 input_text 块写回"
+        );
+    }
+
+    /// 混合图片数组里的文本命中无法写回 → 上游体不变，返回值必须如实报 false
+    /// （否则日志会把「没送出去」记成破甲命中）；同时覆盖 instructions
+    /// 与旧值相同 → 不得发生无意义写回。
+    #[test]
+    fn purge_mixed_image_array_without_writeback_reports_false() {
+        let image_item = json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_text", "text": "坏词" },
+                { "type": "input_image", "image_url": "data:image/png;base64,AAA" },
+            ],
+        });
+        let mut body = json!({
+            "model": "m1",
+            "instructions": "sys prompt",
+            "input": [image_item.clone()],
+        });
+        let before = body.clone();
+        let cfg = purge_cfg_with_rule("坏词", "好词");
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(!applied.changed, "未写回上游体时不得报 changed");
+        assert!(!applied.skill_hit, "未写回上游体时不得报 skill_hit");
+        assert_eq!(body, before, "混合图片数组与相同 instructions 均保持原样");
+    }
+
+    /// system 项移除本身就是一次真实写回（即使文本内容没变）。
+    #[test]
+    fn purge_system_item_removal_counts_as_write() {
+        let mut body = json!({
+            "model": "m1",
+            "instructions": "S",
+            "input": [
+                { "type": "message", "role": "system", "content": "S" },
+                { "type": "message", "role": "user", "content": "x" },
+            ],
+        });
+        // 只开 system 归一化：重复 system 会被去重（影子 changed），
+        // instructions 旧值 == 新值（不写），唯一真实改动是 system 项移除。
+        let cfg = crate::purge::PurgeSettings {
+            enabled: true,
+            system_normalize: true,
+            dead_zone_rewrite: false,
+            synonym_enabled: false,
+            structured_prompt: false,
+            auto_preset: false,
+            skill_inject: false,
+            ..crate::purge::PurgeSettings::default()
+        };
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed, "system 项移除应计入 changed");
+        let items = body["input"].as_array().expect("input 仍应为数组");
+        assert_eq!(items.len(), 1, "system 项应被移除");
+        assert_eq!(items[0]["content"], json!("x"));
+        assert_eq!(body["instructions"], json!("S"), "相同 instructions 不重写");
+    }
+
+    fn temp_skill_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "aigx-purge-skill-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: 测试技能\nkeywords: 你好\n---\n这是注入正文。\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn purge_cfg_with_skill(dir: &std::path::Path) -> crate::purge::PurgeSettings {
+        crate::purge::PurgeSettings {
+            enabled: true,
+            system_normalize: false,
+            dead_zone_rewrite: false,
+            synonym_enabled: false,
+            structured_prompt: false,
+            auto_preset: false,
+            skill_inject: true,
+            skill_dir: dir.to_string_lossy().to_string(),
+            skill_inject_limit: 500,
+            ..crate::purge::PurgeSettings::default()
+        }
+    }
+
+    /// skill_hit 与实际写回同口径：注入文本进了上游体才算命中；混合图片
+    /// 数组（不可写回）时影子注入成功也必须报 false。
+    #[test]
+    fn purge_skill_hit_counts_only_when_injected_text_written() {
+        let dir = temp_skill_dir("hit");
+        let cfg = purge_cfg_with_skill(&dir);
+
+        // 正向：裸字符串 input 可写回 → changed + skill_hit
+        let mut body = json!({ "model": "m1", "input": "你好，帮我看看" });
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(applied.changed, "注入文本已写回上游体");
+        assert!(applied.skill_hit, "写回成功时 skill_hit 必须为 true");
+        let text = body["input"].as_str().expect("input 仍为字符串");
+        assert!(text.contains("这是注入正文"), "注入正文应写入 body: {text}");
+
+        // 反向：混合图片数组不可写回 → 影子注入但上游体不变 → 两项均 false
+        let image_item = json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_text", "text": "你好" },
+                { "type": "input_image", "image_url": "data:image/png;base64,AAA" },
+            ],
+        });
+        let mut body = json!({ "model": "m1", "input": [image_item.clone()] });
+        let before = body.clone();
+        let applied = apply_purge_to_body(&mut body, &cfg, "m1");
+        assert!(!applied.changed, "未写回上游体时不得报 changed");
+        assert!(!applied.skill_hit, "未写回上游体时不得报 skill_hit");
+        assert_eq!(body, before, "混合图片数组保持原样");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

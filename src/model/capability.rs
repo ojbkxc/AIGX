@@ -7,7 +7,7 @@
 //!
 //! | 来源 | 产出函数 | 词表 |
 //! |---|---|---|
-//! | 上游目录归一 | `account_session::catalog::pick_capabilities` | `vision` / `tool` / `video` / `reasoning` / `embedding` / `audio` |
+//! | 内置推断 | `model::catalog` 的规格表 | `vision` / `tool` / `video` / `reasoning` / `embedding` / `audio` |
 //! | models.dev 补空位 + 管理员覆盖 | `model::metadata::resolve_with_sources` | `vision` / `video` / **`tools`**（复数）/ `reasoning` … |
 //! | 管理员能力白名单 | `api::admin::model_manage::valid_capability` | 两套都认 |
 //!

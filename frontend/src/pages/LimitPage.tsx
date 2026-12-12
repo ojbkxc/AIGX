@@ -5,17 +5,15 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { SkeletonList } from '../components/ui';
-import RuntimeCapacityPanel from '../components/RuntimeCapacityPanel';
 import { formatNumber } from '../lib/format';
 import { friendlyErrorMessage } from '../lib/utils';
 
 /**
  * 限流面板（嵌入系统设置分类，标题由外层分类提供）。
  *
- * 三个分区：
+ * 两个分区：
  *   1. 限流配置 —— 多维度 RPM/TPM（per-key/per-model/per-user/per-ip/global）；
- *   2. 缓存管理 —— 命中率/内存占用读数 + 一键清空；
- *   3. 运行容量 —— 复用 RuntimeCapacityPanel（自动/手动并发与内存预算）。
+ *   2. 缓存管理 —— 命中率/内存占用读数 + 一键清空。
  *
  * 数据端点与设置页同源（getRateLimitConfig / getCacheStats / clearCache），
  * 逻辑不重复实现。
@@ -303,11 +301,6 @@ export default function LimitPage(): JSX.Element {
             </div>
           )}
         </div>
-      </div>
-
-      <div style={{ marginTop: 16 }}>
-        {/* 运行容量（自动/手动并发与内存预算；后端未就绪时面板自带降级） */}
-        <RuntimeCapacityPanel />
       </div>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />

@@ -51,7 +51,7 @@
 
 /* 输入框：统一 30px / 12px（覆盖全局 .form-input 的 40px / 14px） */
 .lg-filters .form-input {
-  height: 30px;
+  height: var(--control-h-sm);
   font-size: 12px;
 }
 
@@ -285,7 +285,7 @@
 
 /* 图例色块（与 SVG 柱色一致的静态字面值） */
 .lg-legend-ok {
-  background: #34d399;
+  background: var(--success-color);
 }
 
 .lg-legend-fail {

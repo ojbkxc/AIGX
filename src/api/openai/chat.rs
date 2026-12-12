@@ -62,9 +62,9 @@ pub(crate) fn build_attempt_plan<'a>(
             );
             for candidate in extra {
                 let cid = candidate.1.as_deref();
-                let duplicate = plan
-                    .iter()
-                    .any(|(label, (_, pc, _))| *label == fallback.as_str() && pc.as_deref() == cid);
+                let duplicate = plan.iter().any(|(label, (_, pc, _, _))| {
+                    *label == fallback.as_str() && pc.as_deref() == cid
+                });
                 if duplicate {
                     continue;
                 }
@@ -617,6 +617,7 @@ pub(crate) async fn handle_chat_completions(
             model: model.clone(),
             chat_req: Arc::clone(&chat_req),
             request_id: request_id.clone(),
+            purge_applied: purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             ip: client_ip.clone(),
             user_id: api_key.user_id.clone(),
             client: client.clone(),
@@ -631,7 +632,7 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
+        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             if !failover_budget.can_attempt() {
                 // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
                 // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
@@ -643,29 +644,31 @@ pub(crate) async fn handle_chat_completions(
                 }
                 break;
             }
-            // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
-            // 护栏 / 拒答跨源），它们都在「本轮已进入候选」之后。旧实现把
-            // record_attempt 放在循环末尾，这三类 continue 把它们跳过了——
-            // 候选表里连续多个未定价/被护栏拦下的渠道时 attempts 永远数不满，
-            // can_attempt() 的 5 次上限形同虚设，failover 失去收敛。口径与
-            // anthropic.rs 的循环顶部记账一致。
+            // 记账必须在循环顶部：本循环有 `continue`（假答复护栏 / 拒答
+            // 跨源），它们都在「本轮已进入候选」之后。旧实现把 record_attempt
+            // 放在循环末尾，continue 会把它们跳过——候选表里连续多个被护栏
+            // 拦下的渠道时 attempts 永远数不满，can_attempt() 的 5 次上限形同
+            // 虚设，failover 失去收敛。口径与 anthropic.rs 的循环顶部记账一致。
             failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
-            // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）。
+            // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
+            //（§1 多 target：同一别名可对应多个 target，各候选各自命中）。
             // 每个渠道都需单独解析——同原始名在不同渠道可能映射到不同上游。
-            let upstream = resolve_upstream_model(plan_model, ch_ref.as_ref(), &state.model_mapper);
-            // 防"映射指向未定价模型 → 免费用量"漏洞：仅当映射后名字变化时补查一次
-            if upstream.as_str() != plan_model && ensure_model_priced(&state, &upstream).is_err() {
-                // 该渠道映射的上游无定价，跳过此渠道（failover 下一候选）
-                tracing::warn!(
-                    "chat_stream mapping: {plan_model} -> {upstream} unpriced, skip channel {cid:?}"
+            let upstream = resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
+            // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
+            // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）。这里只留
+            // 一行改名诊断，不再调用 `ensure_model_priced` 做候选级门禁。
+            if upstream.as_str() != plan_model {
+                tracing::debug!(
+                    "chat_stream mapping: {plan_model} -> {upstream} (billed by alias), channel {cid:?}"
                 );
-                last_error = Some(crate::bridge::BridgeError::Config(format!(
-                    "mapped upstream '{upstream}' has no price configured"
-                )));
-                continue;
             }
             // 本次尝试的请求体：默认共享 `base_req`，上游模型名通过
             // `chat_stream_with_model` 覆盖（不再为改 model 深拷贝整包对话）。
@@ -1000,7 +1003,12 @@ pub(crate) async fn handle_chat_completions(
                             reason: e.to_string(),
                         });
                     }
-                    let failure_model = routing_model_for(&state.model_mapper, plan_model);
+                    // §1 多 target：失败隔离/模型级冷却的键 = 本候选命中的 target
+                    //（与选路侧的 `is_model_isolated(ch, target)` 同键，否则隔离
+                    // 永远命中不了）；无映射时退回链式选路键（历史口径）。
+                    let failure_model = hit_target
+                        .clone()
+                        .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
                     if let Some(c) = &cid {
                         if transient_overload {
@@ -1517,6 +1525,8 @@ pub(crate) async fn handle_chat_completions(
                 client_ip: client_ip.clone(),
                 request_id: request_id.clone(),
                 upstream_request_id: ctx.upstream_request_id.clone(),
+                purge_applied: purge_cfg.enabled
+                    && (purge_applied.changed || purge_applied.skill_hit),
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()
@@ -1849,6 +1859,7 @@ pub(crate) async fn handle_chat_completions(
             model: model.clone(),
             chat_req: Arc::clone(&chat_req),
             request_id: request_id.clone(),
+            purge_applied: purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             ip: client_ip.clone(),
             user_id: api_key.user_id.clone(),
             client: client.clone(),
@@ -1863,7 +1874,7 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
+        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             if !failover_budget.can_attempt() {
                 // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
                 // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
@@ -1875,26 +1886,29 @@ pub(crate) async fn handle_chat_completions(
                 }
                 break;
             }
-            // 记账必须在循环顶部：本循环有三类 `continue`（未定价映射 / 假答复
-            // 护栏 / 拒答跨源），它们都在「本轮已进入候选」之后。旧实现把
-            // record_attempt 放在循环末尾，这三类 continue 把它们跳过了——
-            // 候选表里连续多个未定价/被护栏拦下的渠道时 attempts 永远数不满，
-            // can_attempt() 的 5 次上限形同虚设，failover 失去收敛。口径与
-            // anthropic.rs 的循环顶部记账一致。
+            // 记账必须在循环顶部：本循环有 `continue`（假答复护栏 / 拒答
+            // 跨源），它们都在「本轮已进入候选」之后。旧实现把 record_attempt
+            // 放在循环末尾，continue 会把它们跳过——候选表里连续多个被护栏
+            // 拦下的渠道时 attempts 永远数不满，can_attempt() 的 5 次上限形同
+            // 虚设，failover 失去收敛。口径与 anthropic.rs 的循环顶部记账一致。
             failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
-            // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
-            let upstream = resolve_upstream_model(plan_model, ch_ref.as_ref(), &state.model_mapper);
-            if upstream.as_str() != plan_model && ensure_model_priced(&state, &upstream).is_err() {
-                tracing::warn!(
-                    "chat mapping: {plan_model} -> {upstream} unpriced, skip channel {cid:?}"
+            // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
+            //（§1 多 target：同一别名可对应多个 target，各候选各自命中）。
+            let upstream = resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
+            // 计价绑定请求别名（§4）：入口已按 alias 定价，target 未定价不再
+            // 跳过渠道；仅保留改名诊断（不调用 `ensure_model_priced`）。
+            if upstream.as_str() != plan_model {
+                tracing::debug!(
+                    "chat mapping: {plan_model} -> {upstream} (billed by alias), channel {cid:?}"
                 );
-                last_error = Some(crate::bridge::BridgeError::Config(format!(
-                    "mapped upstream '{upstream}' has no price configured"
-                )));
-                continue;
             }
             // 本次尝试的请求体：默认共享 `base_req`，上游模型名通过
             // `chat_with_model` 覆盖（不再为改 model 深拷贝整包对话）。仅当提供商
@@ -2194,7 +2208,12 @@ pub(crate) async fn handle_chat_completions(
                             reason: e.to_string(),
                         });
                     }
-                    let failure_model = routing_model_for(&state.model_mapper, plan_model);
+                    // §1 多 target：失败隔离/模型级冷却的键 = 本候选命中的 target
+                    //（与选路侧的 `is_model_isolated(ch, target)` 同键，否则隔离
+                    // 永远命中不了）；无映射时退回链式选路键（历史口径）。
+                    let failure_model = hit_target
+                        .clone()
+                        .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
                     if let Some(c) = &cid {
                         if transient_overload {
@@ -2849,6 +2868,71 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ★破甲叠加硬约束（一别名多 target failover）：每个 attempt 的消息只能从
+    /// 「原始 / pre_purge 快照」重建后再 apply 一次。别名命中两个 target、
+    /// failover 到第二个 target 时，破甲注入文本在发给上游的 user 消息里
+    /// **只出现一次**（若在已治理消息上二次 apply，计数会翻倍 —— 反向对照
+    /// 钉住该危险路径；purge 命中键始终是请求侧别名 `model`，不随 target 改）。
+    #[test]
+    fn purge_injection_applies_once_across_multi_target_failover() {
+        use crate::bridge::{ChatMessage, Role};
+        use crate::purge::PurgeSettings;
+
+        let user_msg = |text: &str| ChatMessage {
+            role: Role::User,
+            content: Some(text.to_string()),
+            content_blocks: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning: None,
+        };
+        let marker = "PURGE-MARKER-ONCE";
+        let cfg = PurgeSettings {
+            enabled: true,
+            structured_prompt: true,
+            structured_suffix: marker.to_string(),
+            auto_preset: false,
+            ..PurgeSettings::default()
+        };
+        // 请求侧别名：purge 命中键（`apply_request(..., &model)`）与 target 无关
+        let model = "alias-model";
+
+        // 入口：网关提示词（无操作）→ pre_purge 快照 → purge 恰好一次
+        let original = vec![user_msg("hello")];
+        let pre_purge = original.clone();
+        let mut first_attempt = original.clone();
+        crate::purge::apply_request(&mut first_attempt, &cfg, model);
+
+        // failover 到第二个 target：提供商覆盖重建路径从 pre_purge 快照重跑一次
+        let mut second_attempt = pre_purge.clone();
+        crate::purge::apply_request(&mut second_attempt, &cfg, model);
+
+        for (label, attempt) in [("first", &first_attempt), ("second", &second_attempt)] {
+            let text = attempt
+                .iter()
+                .find(|m| m.role == Role::User)
+                .and_then(|m| m.content.as_deref())
+                .unwrap_or_default();
+            assert_eq!(
+                text.matches(marker).count(),
+                1,
+                "{label} target 的消息里破甲注入只能出现一次：{text}"
+            );
+        }
+
+        // 反向对照：在**已治理**的消息上二次 apply 会出现两次 —— 这正是
+        // failover 循环禁止的路径（必须始终从 base_req / pre_purge 重建）。
+        let mut double = first_attempt.clone();
+        crate::purge::apply_request(&mut double, &cfg, model);
+        let text = double[0].content.as_deref().unwrap_or_default();
+        assert_eq!(
+            text.matches(marker).count(),
+            2,
+            "反向对照：二次 apply 的叠加风险必须能在本判据下被观察到"
+        );
+    }
 
     /// 残渣收尾的取值表：**两条判据同时成立**才置空。
     ///

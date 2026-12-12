@@ -46,7 +46,7 @@ describe('档案字段面（对齐 A2A routing-config-panel）', () => {
 
   it('参与方式：A2A 档位文案（全部 / 仅加入的参与）', () => {
     // 覆盖态才有编辑控件：空名单是「清空」态的说明位，这里给一个非空名单
-    const { container } = renderForm(profile({ scope: { provider_scope: 'all', providers: ['openai'], disabled_providers: [], account_order: [], excluded_accounts: [] } }));
+    const { container } = renderForm(profile({ scope: { provider_scope: 'all', providers: ['openai'], disabled_providers: [] } }));
     const options = Array.from(container.querySelectorAll('select')).flatMap((s) => Array.from(s.options)).map((o) => o.textContent);
     expect(options).toContain('全部提供商（自动并入新出现的）');
     expect(options).toContain('仅加入的参与');
@@ -55,7 +55,7 @@ describe('档案字段面（对齐 A2A routing-config-panel）', () => {
   it('提供商卡片：参与开关改到 disabled_providers（不是本地影子状态）', () => {
     const onChange = vi.fn();
     const { container } = renderForm(
-      profile({ scope: { provider_scope: 'listed', providers: ['openai', 'anthropic'], disabled_providers: [], account_order: [], excluded_accounts: [] } }),
+      profile({ scope: { provider_scope: 'listed', providers: ['openai', 'anthropic'], disabled_providers: [] } }),
       {},
       onChange,
     );

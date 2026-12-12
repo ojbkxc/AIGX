@@ -119,10 +119,10 @@ async fn probe_once(channel_store: &ChannelStore, http: &reqwest::Client) {
                     }
                 }
             }
-            // 账号型渠道没有渠道级凭证，探活由账号池逐号探测
+            // 账号型渠道（旧 DB 遗留）已下线，不参与探活
             crate::channel::ChannelType::Account => continue,
-            crate::channel::ChannelType::Cloudflare => continue, // CF 走 quota_monitor
-            // 插件渠道的上游由插件进程持有，渠道级探活无意义（跳过）
+            crate::channel::ChannelType::Cloudflare => continue, // CF 余额巡检随账号池下线移除，探活跳过
+            // 插件渠道（旧 DB 遗留）已下线，不参与探活
             crate::channel::ChannelType::Plugin => continue,
         };
 

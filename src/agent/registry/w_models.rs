@@ -9,8 +9,8 @@
 //! - `aigx_model_meta_manage`（LOW）：模型元信息覆盖 set/delete（owned_by/上下文/
 //!   能力/思考等级候选）——只改展示与推断元数据，可被内置推断覆盖、可逆 ⇒ LowRisk。
 //! - `aigx_probe`（**HIGH**）：上游探活——模型测试（model-test）、渠道对话调试
-//!   （chat-test）、拉取渠道模型（fetch-models）、代理连通性（pool-test /
-//!   pool-test-account）、账号可用性（account-test）。**每次调用都会真实打上游**，
+//!   （chat-test）、拉取渠道模型（fetch-models）、代理池连通性（pool-test）。
+//!   **每次调用都会真实打上游**，
 //!   chat-test 走完整转发链并**可能产生真实计费** ⇒ 不敢当无副作用，整族 HighRisk。
 //! - `aigx_refresh`（LOW，`target_key=view`）：刷新/重算——模型目录（models）、
 //!   models.dev 元数据（metadata）、用量汇总（usage）、价格同步（pricing）。
@@ -154,7 +154,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
             "aigx_probe",
             "上游探活",
             "高危写：向上游发真实请求的探活族——模型测试（model-test）、渠道对话调试（chat-test）、\
-             拉取渠道模型（fetch-models）、代理池连通性（pool-test/pool-test-account）、账号可用性（account-test）。\
+             拉取渠道模型（fetch-models）、代理池连通性（pool-test）。\
              每次调用都会真实打上游；chat-test 走完整转发链并可能产生真实上游计费——非无副作用，需审批。",
             HighRisk,
             "",
@@ -163,8 +163,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 "/api/channels/chat_test",
                 "/api/channels/fetch_models",
                 "/api/proxy-pool/test",
-                "/api/proxy-pool/test-account",
-                "/api/accounts/test",
             ],
             probe_schema,
             |s, h, a| {
@@ -219,31 +217,11 @@ pub(super) fn tools() -> Vec<ToolDef> {
                                 .await,
                             )
                         }
-                        "pool-test-account" => {
-                            let body: admin::proxy_pool_api::TestAccountBody =
-                                parse_tool_args("aigx_probe", a)?;
-                            masked_outcome(
-                                admin::proxy_pool_api::handle_pool_test_account(
-                                    State(s.clone()),
-                                    h.clone(),
-                                    Json(body),
-                                )
-                                .await,
-                            )
-                        }
-                        "account-test" => {
-                            let body: admin::legacy::AccountRequest =
-                                parse_tool_args("aigx_probe", a)?;
-                            masked_outcome(
-                                admin::handle_test_account(State(s.clone()), h.clone(), Json(body))
-                                    .await,
-                            )
-                        }
                         other => Err((
                             -32602,
                             format!(
                                 "Invalid action for aigx_probe: {other} \
-                                 (expect model-test/chat-test/fetch-models/pool-test/pool-test-account/account-test)"
+                                 (expect model-test/chat-test/fetch-models/pool-test)"
                             ),
                         )),
                     }
@@ -344,11 +322,10 @@ fn probe_schema() -> Value {
         "type": "object",
         "properties": {
             "action": { "type": "string",
-                "enum": ["model-test", "chat-test", "fetch-models", "pool-test", "pool-test-account", "account-test"],
-                "description": "model-test=钉 provider+model 走真实链路测试；chat-test=渠道对话调试（会真实转发、可能计费）；fetch-models=按渠道/凭据拉取上游模型清单；pool-test=测代理池条目连通性；pool-test-account=测账号生效代理；account-test=测账号可用性" },
+                "enum": ["model-test", "chat-test", "fetch-models", "pool-test"],
+                "description": "model-test=钉 provider+model 走真实链路测试；chat-test=渠道对话调试（会真实转发、可能计费）；fetch-models=按渠道/凭据拉取上游模型清单；pool-test=测代理池条目连通性" },
             "provider": { "type": "string", "description": "model-test：provider（必填）" },
             "model": { "type": "string", "description": "model-test：模型 id；chat-test：目标模型（留空=渠道首个）" },
-            "account_id": { "type": "string", "description": "model-test / pool-test-account：钉住的账号 id" },
             "channel_id": { "type": "string", "description": "model-test / fetch-models / chat-test：钉住的渠道 id（chat-test 留空=自动选路）" },
             "prompt": { "type": "string", "description": "model-test：测试提示词（缺省「你好」）" },
             "system_prompt": { "type": "string", "description": "model-test：系统提示词" },
@@ -363,11 +340,7 @@ fn probe_schema() -> Value {
             "base_url": { "type": "string", "description": "fetch-models：上游 base url（内网 SSRF 会被拒）" },
             "api_key": { "type": "string", "description": "fetch-models：上游凭据（仅入参，不回显）" },
             "cleanup": { "type": "boolean", "description": "fetch-models：拉取后是否清理失效映射（缺省 true）" },
-            "id": { "type": "string", "description": "pool-test：代理池条目 id（必填）" },
-            "proxy": { "type": "string", "description": "pool-test-account：临时代理串（pool:/rotate 编码或 URL；与 account_id 二选一）" },
-            "name": { "type": "string", "description": "account-test：账号名" },
-            "api_token": { "type": "string", "description": "account-test：账号凭据（仅入参，不回显）" },
-            "status": { "type": "string", "description": "account-test：账号状态（可空）" }
+            "id": { "type": "string", "description": "pool-test：代理池条目 id（必填）" }
         },
         "required": ["action"]
     })
@@ -429,10 +402,8 @@ async fn response_to_outcome(resp: axum::response::Response) -> ToolOutcome {
 //    `format!("invalid proxy '{url}': {e}")`，`url` 来自 `entry_url()`（`user:pass@` 明文）；
 // 2. `pool-test` → `items[].lastTest.error`：**同一根因的第二个出口**——
 //    `record_test()` 把上一条 error 落库，`public()` 原样带回 `lastTest`；
-// 3. `pool-test-account` → 顶层 `error`（同 1）；
-// 4. `pool-test-account` → `proxy`（label；`describe_proxy` 已脱敏，此处二次兜底）；
-// 5. `fetch-models` → `data.url`：用户传入的 `base_url` 若内嵌 `user:pass@` 会原样回显；
-// 6. `model-test` / `chat-test` → `content` / `error`：上游回显里可能带 URL 凭据。
+// 3. `fetch-models` → `data.url`：用户传入的 `base_url` 若内嵌 `user:pass@` 会原样回显；
+// 4. `model-test` / `chat-test` → `content` / `error`：上游回显里可能带 URL 凭据。
 //
 // ⇒ 处置不是「点名改 `error` 一处」（本仓「只修一处＝补一半」复发过三次），而是**递归
 // 遍历整条工具输出的每一个字符串**做内嵌 URL 凭据脱敏；非 URL 文本不受影响。
@@ -546,8 +517,6 @@ mod tests {
         "/api/channels/chat_test",
         "/api/channels/fetch_models",
         "/api/proxy-pool/test",
-        "/api/proxy-pool/test-account",
-        "/api/accounts/test",
     ];
     const REFRESH_COVERS: &[&str] = &[
         "/api/models/refresh",
@@ -655,12 +624,6 @@ mod tests {
             ("admin::handle_channel_chat", "_test(", "chat-test"),
             ("admin::handle_fetch_channel", "_models(", "fetch-models"),
             ("admin::proxy_pool_api::handle_pool", "_test(", "pool-test"),
-            (
-                "admin::proxy_pool_api::handle_pool_test",
-                "_account(",
-                "pool-test-account",
-            ),
-            ("admin::handle_test", "_account(", "account-test"),
             // aigx_refresh
             ("admin::handle_refresh", "_models(", "refresh models"),
             (
@@ -824,10 +787,10 @@ mod tests {
     fn ua_probe_arms_wrap_output_via_mask_helper() {
         let src = include_str!("w_models.rs");
         let n = src.matches(&["masked", "_outcome("].concat()).count();
-        // 1 处定义 + 5 处调用（model-test/fetch-models/pool-test/pool-test-account/account-test）
+        // 1 处定义 + 3 处调用（model-test/fetch-models/pool-test）
         assert_eq!(
-            n, 6,
-            "探活族除 chat-test 外的 5 个 action 都须经工具输出边界脱敏，实际 {n} 处"
+            n, 4,
+            "探活族除 chat-test 外的 3 个 action 都须经工具输出边界脱敏，实际 {n} 处"
         );
     }
 }

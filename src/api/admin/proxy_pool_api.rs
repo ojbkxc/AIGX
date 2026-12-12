@@ -3,22 +3,20 @@
 //!
 //! 路径用固定段 + body 传 id 而不是 `/pool/{id}`（与账号池 API 同风格）：
 //!
-//!   GET    /api/proxy-pool                列表（含每个条目被哪些账号引用）
+//!   GET    /api/proxy-pool                列表（`usedBy` 键位保留，恒空）
 //!   POST   /api/proxy-pool                新建
 //!   POST   /api/proxy-pool/update         编辑（body 带 id；密码留空 = 保留）
 //!   POST   /api/proxy-pool/enable         启用/禁用（body { id, enabled }）
-//!   POST   /api/proxy-pool/remove         删除（body 带 id；有账号引用时拒绝）
+//!   POST   /api/proxy-pool/remove         删除（body 带 id）
 //!   POST   /api/proxy-pool/test           连通性测试（结果记进条目 lastTest）
-//!   POST   /api/proxy-pool/test-account   按账号的代理配置测试（含直连）
 //!
 //! 写操作响应回整份列表（前端就地替换，不必再拉一次——与账号池写接口
 //! 同约定）。测试失败也是 200（`success:false` + error 文案），前端据此
 //! 显示红色提示。
 //!
-//! 删除的引用检查（ds2api 的 `ValidateAccountProxyReferences`）：遍历账号池
-//! 里全部账号的 proxy 字段，`pool:<id>` 引用与 `rotate` 候选（含 `rotate`
-//! 全部档——它按 id 引用池条目）都算「正在使用」，有引用时 400 拒绝删除，
-//! 响应里列出引用账号名，用户先去解绑。
+//! 账号池已下线（2026-12 瘦身）：原先「按账号 proxy 字段校验删除引用」
+//! 与「测账号生效代理」两条账号维度能力一并移除；代理池本身与
+//! `pool:` / `rotate` 引用解析、裸 URL 透传语义不变。
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -29,9 +27,6 @@ use serde_json::{json, Value};
 use crate::api::admin::common::{error_response, verify_admin};
 use crate::api::openai::AppState;
 use crate::proxy_pool as pool;
-
-/// 删除时最多列出几个引用账号名（防响应膨胀）。
-const MAX_REFERENCE_NAMES: usize = 10;
 
 // ── 请求体 ──────────────────────────────────────────────────────────
 
@@ -46,78 +41,15 @@ pub struct EnableBody {
     enabled: bool,
 }
 
-/// 账号代理测试请求：`{ accountId }`（测该账号生效的代理配置）或
-/// `{ proxy }`（测临时串，`null` = 测直连）。
-#[derive(Debug, Default, Deserialize)]
-pub struct TestAccountBody {
-    #[serde(default)]
-    account_id: String,
-    /// 临时代理串（`pool:` / `rotate` 编码或 URL）；与 accountId 二选一。
-    #[serde(default)]
-    proxy: Option<String>,
-}
-
 // ── 辅助 ────────────────────────────────────────────────────────────
 
-/// 引用统计：池条目 id → 引用它的账号 `[{id, name}]`。
-///
-/// `pool:<id>` 与 `rotate`（含指定档）都算引用——删除确认框不列出
-/// 轮询候选会让用户以为「没人用」而删掉正在被轮询的出口（照 A2A
-/// `pool_references` 的取舍）。
-fn reference_map(state: &AppState) -> std::collections::HashMap<String, Vec<Value>> {
-    let mut references: std::collections::HashMap<String, Vec<Value>> =
-        std::collections::HashMap::new();
-    for session in state.account_sessions.all() {
-        let Some(raw) = session.proxy.as_deref().map(str::trim) else {
-            continue;
-        };
-        if raw.is_empty() {
-            continue;
-        }
-        let ids: Vec<String> = if let Some(id) = raw.strip_prefix("pool:") {
-            vec![id.trim().to_string()]
-        } else if let Some(spec) = raw.strip_prefix("rotate") {
-            let spec = spec.strip_prefix(':').unwrap_or("").trim();
-            if spec.is_empty() {
-                pool::read_entries()
-                    .iter()
-                    .filter(|e| e.enabled)
-                    .map(|e| e.id.clone())
-                    .collect()
-            } else {
-                spec.split(',').map(str::trim).map(str::to_string).collect()
-            }
-        } else {
-            continue;
-        };
-        let entry = json!({
-            "id": session.id,
-            "name": session.name,
-            "enabled": session.status == "enabled",
-        });
-        for id in ids {
-            if !id.is_empty() {
-                references.entry(id).or_default().push(entry.clone());
-            }
-        }
-    }
-    references
-}
-
-/// 列表响应体：每条注入 `usedBy`（引用它的账号，删除确认框用）。
-fn pool_payload(state: &AppState) -> Value {
-    let references = reference_map(state);
+/// 列表响应体：每条注入 `usedBy`（账号池下线后恒空；键位保留以稳定响应形状）。
+fn pool_payload() -> Value {
     let items: Vec<Value> = pool::list_public()
         .into_iter()
         .map(|mut item| {
-            let used = item
-                .get("id")
-                .and_then(Value::as_str)
-                .and_then(|id| references.get(id))
-                .cloned()
-                .unwrap_or_default();
             if let Some(object) = item.as_object_mut() {
-                object.insert("usedBy".to_string(), Value::Array(used));
+                object.insert("usedBy".to_string(), Value::Array(Vec::new()));
             }
             item
         })
@@ -128,7 +60,7 @@ fn pool_payload(state: &AppState) -> Value {
         "total": items.len(),
         // Clash Verge 可用性快照（前端据此显示「Clash 是否可用 / 有几个出口」）
         "clash": pool::clash::clash_proxy_options(),
-        // 账号 proxy 字段的编码协议说明（前端账号页下拉/提示用）
+        // 代理引用串的编码协议说明（前端下拉/提示用）
         "reference": {
             "pool": "pool:<id> —— 引用单条池条目",
             "rotateAll": "rotate —— 轮询全部启用条目（逐请求换出口 IP）",
@@ -146,7 +78,7 @@ pub async fn handle_pool_list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    Ok(Json(pool_payload(&state)))
+    Ok(Json(pool_payload()))
 }
 
 /// POST /api/proxy-pool
@@ -158,7 +90,7 @@ pub async fn handle_pool_create(
     verify_admin(&state, &headers).await?;
     match pool::create(&body) {
         Ok(entry) => {
-            let mut data = pool_payload(&state);
+            let mut data = pool_payload();
             data["entry"] = entry;
             Ok(Json(data))
         }
@@ -175,7 +107,7 @@ pub async fn handle_pool_update(
     verify_admin(&state, &headers).await?;
     match pool::update(&body) {
         Ok(entry) => {
-            let mut data = pool_payload(&state);
+            let mut data = pool_payload();
             data["entry"] = entry;
             Ok(Json(data))
         }
@@ -192,7 +124,7 @@ pub async fn handle_pool_enable(
     verify_admin(&state, &headers).await?;
     match pool::set_enabled(body.id.trim(), body.enabled) {
         Ok(entry) => {
-            let mut data = pool_payload(&state);
+            let mut data = pool_payload();
             data["entry"] = entry;
             Ok(Json(data))
         }
@@ -202,7 +134,7 @@ pub async fn handle_pool_enable(
 
 /// POST /api/proxy-pool/remove
 ///
-/// 有账号引用时 400 拒绝并列出引用者（ds2api 的防悬空校验）。
+/// 账号池下线后不再有「账号正在使用该代理」的引用拦截：条目直接删除。
 pub async fn handle_pool_remove(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -213,34 +145,8 @@ pub async fn handle_pool_remove(
     if id.is_empty() {
         return Err(error_response("缺少代理 id", StatusCode::BAD_REQUEST));
     }
-    let references = reference_map(&state);
-    if let Some(users) = references.get(id).filter(|u| !u.is_empty()) {
-        let names: Vec<String> = users
-            .iter()
-            .take(MAX_REFERENCE_NAMES)
-            .map(|u| {
-                u.get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("（未命名账号）")
-                    .to_string()
-            })
-            .collect();
-        let suffix = if users.len() > MAX_REFERENCE_NAMES {
-            format!(" 等 {} 个账号", users.len())
-        } else {
-            String::new()
-        };
-        return Err(error_response(
-            &format!(
-                "有 {} 个账号正在使用该代理（{}{suffix}），请先在账号池解绑后再删除",
-                users.len(),
-                names.join("、")
-            ),
-            StatusCode::BAD_REQUEST,
-        ));
-    }
     match pool::remove(id) {
-        Ok(_) => Ok(Json(pool_payload(&state))),
+        Ok(_) => Ok(Json(pool_payload())),
         Err(message) => Err(error_response(&message, StatusCode::NOT_FOUND)),
     }
 }
@@ -289,7 +195,7 @@ pub async fn handle_pool_test(
         // 测试目标也换一份列表（lastTest 已更新）
         object.insert(
             "items".to_string(),
-            pool_payload(&state)
+            pool_payload()
                 .get("items")
                 .cloned()
                 .unwrap_or_else(|| json!([])),
@@ -307,40 +213,6 @@ pub async fn handle_pool_test(
     Ok(Json(data))
 }
 
-/// POST /api/proxy-pool/test-account
-///
-/// 两种用法（照 A2A `/api/proxies/test`）：
-///   `{ accountId }`  测该账号生效的代理配置（解析 `pool:` / `rotate` 编码；
-///                    解析失败 → 400，把原因如实报出）
-///   `{ proxy }`      测临时串（`null` = 测直连）
-pub async fn handle_pool_test_account(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<TestAccountBody>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    verify_admin(&state, &headers).await?;
-    let (proxy_url, label): (Option<String>, String) = if !body.account_id.trim().is_empty() {
-        let id = body.account_id.trim();
-        let session = state
-            .account_sessions
-            .get(id)
-            .ok_or_else(|| error_response("Account session not found", StatusCode::NOT_FOUND))?;
-        let resolved = pool::resolve_proxy(session.proxy.as_deref(), &session.id)
-            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-        (resolved, pool::describe_proxy(session.proxy.as_deref()))
-    } else {
-        let resolved = pool::resolve_proxy(body.proxy.as_deref(), "")
-            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-        (resolved, pool::describe_proxy(body.proxy.as_deref()))
-    };
-    let result = pool::test_connectivity(proxy_url.as_deref()).await;
-    let mut data = serde_json::to_value(&result).unwrap_or_else(|_| json!({}));
-    if let Some(object) = data.as_object_mut() {
-        object.insert("proxy".to_string(), Value::String(label));
-    }
-    Ok(Json(data))
-}
-
 /// POST /api/proxy-pool/sync-clash — 手动同步 Clash Verge 出口到池。
 ///
 /// 读取 Clash Verge 的 verge.yaml，把混合端口 + 各监听器镜像进池。
@@ -352,7 +224,7 @@ pub async fn handle_pool_sync_clash(
     verify_admin(&state, &headers).await?;
     let report = pool::sync_clash();
     // 同步后返回最新列表 + Clash 快照（前端刷新表格）
-    let mut payload = pool_payload(&state);
+    let mut payload = pool_payload();
     if let Some(object) = payload.as_object_mut() {
         object.insert("changes".to_string(), Value::from(report.changes as u64));
         object.insert(
@@ -371,9 +243,9 @@ pub async fn handle_pool_sync_clash(
 // 前端在用，不能改）。这里补一组薄别名：同语义、同 handler，只把成功响应
 // 转成上游的 data 信封；既有的 `/api/proxy-pool*` 行为零变化。
 //
-//   GET  /api/proxies                → 账号代理总览 + Clash 快照
+//   GET  /api/proxies                → 代理总览（账号池下线后 accounts 恒空）+ Clash 快照
 //   GET  /api/proxies/system         → 系统代理快照（表单「从系统代理导入」）
-//   POST /api/proxies/test           → 出口测试（`{id}` / `{proxy}` / 空 = 直连）
+//   POST /api/proxies/test           → 出口测试（`{proxy}` / 空 = 直连）
 //   GET  /api/proxies/settings       → 连通性测试设置 `{testUrl, defaults}`
 //   POST /api/proxies/settings       → 保存测试目标
 //   GET/POST /api/proxies/pool*      → 代理池 CRUD/启停/测试/Clash 同步（别名）
@@ -408,49 +280,19 @@ fn into_test_envelope(
     }
 }
 
-/// 账号代理配置的脱敏形态（与 `account_sessions::mask_proxy` 同口径：
-/// `pool:` / `rotate` 引用原样，URL 里的 userinfo 换成 `***`）。
-fn redact_proxy(proxy: Option<&str>) -> Value {
-    let Some(raw) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
-        return Value::Null;
-    };
-    if raw.starts_with("pool:") || raw.starts_with("rotate") {
-        return Value::String(raw.to_string());
-    }
-    let Some((userinfo, host)) = raw.rsplit_once('@') else {
-        return Value::String(raw.to_string());
-    };
-    let scheme_end = userinfo.find("://").map(|index| index + 3).unwrap_or(0);
-    Value::String(format!("{}***@{host}", &userinfo[..scheme_end]))
-}
-
-/// GET /api/proxies —— 账号代理总览（上游 `list_proxies`）。
+/// GET /api/proxies —— 代理总览（上游 `list_proxies`）。
 ///
-/// 账号行只带代理配置的脱敏形态（AIGX 列表口径；凭据不回传）。
+/// 账号池已下线：不再有账号行（`accounts` 恒空数组，键位保留以稳定响应形状）。
 #[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_list(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let accounts: Vec<Value> = state
-        .account_sessions
-        .all()
-        .iter()
-        .map(|session| {
-            json!({
-                "id": session.id,
-                "name": session.name,
-                "priority": session.priority,
-                "enabled": session.status == "enabled",
-                "proxy": redact_proxy(session.proxy.as_deref()),
-            })
-        })
-        .collect();
     Ok(Json(json!({
         "success": true,
         "data": {
-            "accounts": accounts,
+            "accounts": [],
             "clash": pool::clash::clash_proxy_options(),
             "note": "支持手动 HTTP / SOCKS5 地址与 Clash Verge 端点；未配置代理时直连",
         }
@@ -500,8 +342,10 @@ pub async fn handle_proxies_settings_save(
     }
 }
 
-/// `POST /api/proxies/test` 请求体：上游用 `{id}` 指账号、`{proxy}` 给配置
-/// （对象 / 字符串 / null 直连）。AIGX 账号 id 字段同名，`proxy` 两种形态都收。
+/// `POST /api/proxies/test` 请求体：`{proxy}` 给配置（对象 / 字符串 / null 直连）。
+///
+/// 上游的 `{id}`（账号维度）随账号池下线废弃：字段保留仅为识别旧客户端并
+/// 明确报错（不静默退化成直连测试）。
 #[derive(Debug, Default, Deserialize)]
 pub struct ProxiesTestBody {
     #[serde(default)]
@@ -622,9 +466,9 @@ fn proxy_config_to_reference(value: &Value) -> Result<Option<String>, String> {
 
 /// POST /api/proxies/test —— 出口测试（上游 `test_proxy`）。
 ///
-/// 两种用法：`{id}` 测该账号生效的代理（含 `pool:` / `rotate` 解析）；
-/// `{proxy}` 测临时配置；两者都缺省 = 测直连。测试失败也是 200
-/// （`success:false` + error，与上游同约定）。
+/// `{proxy}` 测临时配置；缺省 = 测直连。测试失败也是 200
+/// （`success:false` + error，与上游同约定）。`{id}` 的账号维度已随账号池
+/// 下线移除：命中时明确 400，不静默退化成直连。
 #[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_test(
     State(state): State<AppState>,
@@ -641,25 +485,21 @@ pub async fn handle_proxies_test(
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    let (proxy_url, label) = if let Some(id) = account_id {
-        let session = state
-            .account_sessions
-            .get(id)
-            .ok_or_else(|| error_response("账号不存在", StatusCode::NOT_FOUND))?;
-        let resolved = pool::resolve_proxy(session.proxy.as_deref(), &session.id)
-            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-        (resolved, pool::describe_proxy(session.proxy.as_deref()))
-    } else {
-        let reference = match body.proxy.as_ref() {
-            Some(value) => proxy_config_to_reference(value)
-                .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?,
-            None => None,
-        };
-        let resolved = pool::resolve_proxy(reference.as_deref(), "")
-            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-        (resolved, pool::describe_proxy(reference.as_deref()))
+    if account_id.is_some() {
+        return Err(error_response(
+            "账号池已下线：不再支持按账号 id 测试代理，请用 {proxy} 直接指定代理配置",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let reference = match body.proxy.as_ref() {
+        Some(value) => proxy_config_to_reference(value)
+            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?,
+        None => None,
     };
-    let result = pool::test_connectivity(proxy_url.as_deref()).await;
+    let resolved = pool::resolve_proxy(reference.as_deref())
+        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    let label = pool::describe_proxy(reference.as_deref());
+    let result = pool::test_connectivity(resolved.as_deref()).await;
     let mut data = serde_json::to_value(&result).unwrap_or_else(|_| json!({}));
     if let Some(object) = data.as_object_mut() {
         object.insert("proxy".to_string(), Value::String(label));
@@ -748,20 +588,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reference_map_counts_rotate_and_pool() {
-        // 纯逻辑测试：不走存储，只验证编码识别（借轻量结构体）
-        // reference_map 依赖 AppState（重），这里测的是编码拆分逻辑的
-        // 等价小函数已被 resolve_proxy 测覆盖；本测试保证请求体形状稳定。
-        let body: TestAccountBody =
-            serde_json::from_str(r#"{"proxy":"socks5://1.2.3.4:1080"}"#).expect("parse");
-        assert_eq!(body.proxy.as_deref(), Some("socks5://1.2.3.4:1080"));
-        let body: TestAccountBody = serde_json::from_str(r#"{"account_id":"abc"}"#).expect("parse");
-        assert_eq!(body.account_id, "abc");
-    }
-
-    #[test]
     fn proxies_test_body_accepts_id_and_proxy_forms() {
-        // 上游 `/api/proxies/test` 用 `{id}` 指账号、`{proxy}` 给配置对象。
+        // 上游 `/api/proxies/test` 的 `{id}` 账号维度已下线：字段保留用于
+        // 识别旧客户端（handler 命中时 400）；`{proxy}` 仍是主用法。
         let body: ProxiesTestBody = serde_json::from_str(r#"{"id":"acct-1"}"#).expect("parse");
         assert_eq!(body.id.as_deref(), Some("acct-1"));
         // serde 的 Option<Value> 把 JSON null 收成 None（null = 直连，与缺省同义）
@@ -833,18 +662,6 @@ mod tests {
         ] {
             assert!(proxy_config_to_reference(&bad).is_err(), "应拒绝 {bad:?}");
         }
-    }
-
-    #[test]
-    fn redact_proxy_keeps_reference_forms_only() {
-        assert_eq!(redact_proxy(Some("pool:abc")), json!("pool:abc"));
-        assert_eq!(redact_proxy(Some("rotate")), json!("rotate"));
-        assert_eq!(
-            redact_proxy(Some("http://user:pass@1.2.3.4:8080")),
-            json!("http://***@1.2.3.4:8080")
-        );
-        assert_eq!(redact_proxy(None), Value::Null);
-        assert_eq!(redact_proxy(Some("  ")), Value::Null);
     }
 
     #[test]

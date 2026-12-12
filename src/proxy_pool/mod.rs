@@ -2,10 +2,9 @@
 //!
 //! ## 设计（去掉 Clash / 订阅镜像后的最小完整版）
 //!
-//! 改造前 AIGX 的账号代理只能逐账号手填一个代理 URL 串：同一个出口用在
-//! 三个账号上要填三遍、改一次端口要改三处，也看不到「这个出口通不通、
-//! 出口 IP 是多少」。代理池把「出口」抽成独立实体：配一次、测一次、
-//! 多个账号引用，账号记录里只留一个 `pool:<id>` 引用。
+//! 出口曾经只能逐账号手填一个代理 URL 串：同一个出口用在三处要填三遍、
+//! 改一次端口要改三处，也看不到「这个出口通不通、出口 IP 是多少」。
+//! 代理池把「出口」抽成独立实体：配一次、测一次、按 `pool:<id>` 引用。
 //!
 //! ## 存储
 //!
@@ -13,33 +12,16 @@
 //! 与 `account_rotation_policy` 同类零散状态 —— 落 FileStore KV 的固定键
 //! [`KV_KEY`]（SQLite / PG 两后端通用），不新增表。
 //!
-//! ## 账号引用编码（`AccountSession.proxy` 字段的扩展协议）
+//! ## 引用编码（解析统一走 [`resolve_proxy`]）
 //!
-//! AIGX 的账号代理字段是 `Option<String>`（URL 串），为兼容存量数据扩展
-//! 前缀编码，解析统一走 [`resolve_proxy`]：
-//!
-//! | 账号 proxy 值 | 语义 |
+//! | 引用值 | 语义 |
 //! |---|---|
 //! | `None` / 空串 | 直连 |
 //! | `pool:<id>` | 引用池条目（条目被删/禁用时**报错**而不是静默直连） |
-//! | `rotate` | 轮询池里全部启用条目（逐请求换出口 = 换 IP） |
-//! | `rotate:<id>,<id>,…` | 轮询指定条目（最多 64 条） |
 //! | 其余（`http://` / `socks5://` / `socks5h://` …） | 原样当代理 URL（存量数据零迁移） |
-//!
-//! ## 轮询档（对照 A2A 的 `core::proxy_rotate`）
-//!
-//! 轮询的目的是摊开出口 IP（上游按 IP 限流 / 风控的场景）。游标是
-//! **进程级、按账号各一条**：落库没有意义（重启后从头转完全不影响正确性，
-//! 落库反而要处理「条目被删后游标指向不存在的条目」）。取用是先取号再
-//! 解析：某条解析失败（被禁用）就顺延下一条，最多绕一圈 —— 池里有一条
-//! 坏的不会让轮询停在坏条目上，也不会让请求直接失败。
-//!
-//! `rotate`（无参数）的含义是「**此刻**池里全部启用的出口」：池里增删条目
-//! 后候选集合自然跟着变，不必回写账号记录。
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::storage::FileStore;
@@ -58,15 +40,12 @@ const MAX_USER_LENGTH: usize = 200;
 /// 密码长度上限。
 const MAX_PASSWORD_LENGTH: usize = 200;
 
-/// 轮询游标表的大小上限（超出时整表清空；键是账号 id，几十个是正常规模）。
-const MAX_CURSORS: usize = 512;
-
 /// 进程级存储句柄（main.rs 启动时 install 一次；测试里也用它）。
 static STORE: OnceLock<std::sync::Arc<FileStore>> = OnceLock::new();
 
 /// 测试并发时各模块私有锁互不管用，统一拿这一把（与 secret::test_lock 同思路）。
 #[cfg(test)]
-pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 接线（main.rs 启动时调用）。重复调用无副作用。
 pub fn install(store: std::sync::Arc<FileStore>) {
@@ -622,7 +601,7 @@ pub fn sync_clash() -> ClashSyncReport {
     }
 }
 
-// ─── 解析（账号 proxy 字段 → 可用的代理 URL）────────────────────────
+// ─── 解析（引用值 → 可用的代理 URL）────────────────────────────────
 
 /// 条目 → 代理 URL（reqwest 可直接消费的形态；带认证时拼 userinfo）。
 ///
@@ -657,80 +636,14 @@ fn resolve_reference(id: &str, entries: &[ProxyEntry]) -> Result<String, String>
     Ok(entry_url(entry))
 }
 
-/// 轮询游标表（进程级；键 = 账号 id）。
-static CURSORS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
-
-fn take_cursor(key: &str, len: usize) -> usize {
-    let mut guard = match CURSORS.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let cursors = guard.get_or_insert_with(HashMap::new);
-    if cursors.len() >= MAX_CURSORS && !cursors.contains_key(key) {
-        cursors.clear();
-    }
-    let entry = cursors.entry(key.to_string()).or_insert(0);
-    let start = (*entry as usize) % len;
-    *entry = entry.wrapping_add(1);
-    start
-}
-
-/// 轮询候选 id（`rotate` = 池里全部启用条目；`rotate:<ids>` = 指定条目
-/// 中仍存在的，按存储顺序）。与 `pick_at` 共用同一份快照，避免两读。
-fn rotate_candidates(entries: &[ProxyEntry], spec: &str) -> Vec<String> {
-    if spec.is_empty() {
-        return entries
-            .iter()
-            .filter(|e| e.enabled)
-            .map(|e| e.id.clone())
-            .collect();
-    }
-    let wanted: Vec<&str> = spec.split(',').map(str::trim).collect();
-    entries
-        .iter()
-        .filter(|e| wanted.contains(&e.id.as_str()))
-        .map(|e| e.id.clone())
-        .collect()
-}
-
-/// 从 `start` 起绕一圈找第一条能解析的候选；全失败时给出第一条的原因。
-fn pick_at(
-    entries: &[ProxyEntry],
-    ids: &[String],
-    start: usize,
-    empty_reason: &str,
-) -> Result<String, String> {
-    if ids.is_empty() {
-        return Err(empty_reason.to_string());
-    }
-    let mut first_error: Option<String> = None;
-    for offset in 0..ids.len() {
-        match resolve_reference(&ids[(start + offset) % ids.len()], entries) {
-            Ok(url) => return Ok(url),
-            Err(reason) => {
-                if first_error.is_none() {
-                    first_error = Some(reason);
-                }
-            }
-        }
-    }
-    Err(format!(
-        "轮询的出口都不可用：{}",
-        first_error.unwrap_or_else(|| "没有可用的代理".to_string())
-    ))
-}
-
-/// 账号 proxy 字段的统一解析入口。
+/// 代理引用值的统一解析入口。
 ///
 /// 返回 `Ok(None)` = 直连；`Ok(Some(url))` = 代理 URL（交给
 /// `EgressCache::client` 缓存建连）；`Err(原因)` = 配置坏了（调用方
 /// 按配置错误报出，不静默直连）。
 ///
-/// `account_key` 用于轮询游标归属（同一账号各转各的；空串退化为取第一条）。
-///
-/// 全程只取**一次**条目快照（本函数是同步路径，可在任意调用栈里用）：
-/// `pool:` 一次查找、`rotate` 一次候选过滤 + N 次解析都复用同一份。
-pub fn resolve_proxy(proxy: Option<&str>, account_key: &str) -> Result<Option<String>, String> {
+/// 只取**一次**条目快照（本函数是同步路径，可在任意调用栈里用）。
+pub fn resolve_proxy(proxy: Option<&str>) -> Result<Option<String>, String> {
     let Some(raw) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
         return Ok(None);
     };
@@ -741,30 +654,13 @@ pub fn resolve_proxy(proxy: Option<&str>, account_key: &str) -> Result<Option<St
         }
         return resolve_reference(id, &read_entries_cached()).map(Some);
     }
-    if let Some(spec) = raw.strip_prefix("rotate") {
-        // `rotate`（无冒号）= 全部启用；`rotate:` 后为空也按全部（宽容脏数据）
-        let spec = spec.strip_prefix(':').unwrap_or("").trim();
-        let entries = read_entries_cached();
-        let ids = rotate_candidates(&entries, spec);
-        let empty_reason = if spec.is_empty() {
-            "轮询没有可用出口：「网络代理」页还没有启用的代理".to_string()
-        } else {
-            "轮询没有可用出口：账号设置里选中的代理都不在了（可能已被删除）".to_string()
-        };
-        let start = if ids.is_empty() || account_key.is_empty() {
-            0
-        } else {
-            take_cursor(account_key, ids.len())
-        };
-        return pick_at(&entries, &ids, start, &empty_reason).map(Some);
-    }
     // 存量 / 直接填写的代理 URL 原样透传（合法性由 EgressCache 建连时把关）
     Ok(Some(raw.to_string()))
 }
 
-/// 不前进游标的静态描述（账号列表展示用：这条配置现在大概走哪儿）。
+/// 静态描述（列表展示用：这条配置现在大概走哪儿）。
 pub fn describe_proxy(proxy: Option<&str>) -> String {
-    match resolve_proxy(proxy, "") {
+    match resolve_proxy(proxy) {
         Ok(None) => String::new(),
         Ok(Some(url)) => {
             // 描述里不泄露认证信息
@@ -985,41 +881,31 @@ mod tests {
         let _ = STORE.set(install_temp().clone());
         let created = create(&sample("引用目标", 9090)).expect("create");
         let id = created["id"].as_str().unwrap().to_string();
-        let url = resolve_proxy(Some(&format!("pool:{id}")), "acct").expect("resolve");
+        let url = resolve_proxy(Some(&format!("pool:{id}"))).expect("resolve");
         assert_eq!(url.unwrap(), "http://127.0.0.1:9090");
         // 禁用后解析报错
         set_enabled(&id, false).expect("disable");
-        assert!(resolve_proxy(Some(&format!("pool:{id}")), "acct").is_err());
+        assert!(resolve_proxy(Some(&format!("pool:{id}"))).is_err());
         set_enabled(&id, true).expect("enable");
         // 不存在的条目
-        assert!(resolve_proxy(Some("pool:px_missing"), "acct").is_err());
+        assert!(resolve_proxy(Some("pool:px_missing")).is_err());
         // 删除后
         remove(&id).expect("remove");
-        assert!(resolve_proxy(Some(&format!("pool:{id}")), "acct").is_err());
+        assert!(resolve_proxy(Some(&format!("pool:{id}"))).is_err());
     }
 
     #[test]
-    fn resolve_rotate_and_legacy_url() {
-        let _guard = TEST_LOCK.lock();
-        let _ = STORE.set(install_temp().clone());
-        let a = create(&sample("轮询A", 9101)).expect("create");
-        let b = create(&sample("轮询B", 9102)).expect("create");
-        let ida = a["id"].as_str().unwrap().to_string();
-        let idb = b["id"].as_str().unwrap().to_string();
-        // 全部档：两条候选
-        let url = resolve_proxy(Some("rotate"), "acct").expect("rotate");
-        assert!(url.is_some());
-        // 指定档
-        let url = resolve_proxy(Some(&format!("rotate:{ida},{idb}")), "acct").expect("rotate ids");
-        assert!(url.is_some());
-        // 空指定 → 报错
-        assert!(resolve_proxy(Some("rotate:px_missing"), "acct").is_err());
+    fn resolve_legacy_url_and_direct() {
         // 存量 URL 原样透传
-        let url = resolve_proxy(Some("socks5://u:p@1.2.3.4:1080"), "acct").expect("legacy");
+        let url = resolve_proxy(Some("socks5://u:p@1.2.3.4:1080")).expect("legacy");
         assert_eq!(url.as_deref(), Some("socks5://u:p@1.2.3.4:1080"));
         // 直连
-        assert_eq!(resolve_proxy(None, "acct").unwrap(), None);
-        assert_eq!(resolve_proxy(Some("  "), "acct").unwrap(), None);
+        assert_eq!(resolve_proxy(None).unwrap(), None);
+        assert_eq!(resolve_proxy(Some("  ")).unwrap(), None);
+        // 旧的轮询档已移除：`rotate` 不再被识别为引用（原样当 URL，交给
+        // EgressCache 建连时拒绝），不会静默轮询。
+        let url = resolve_proxy(Some("rotate")).expect("opaque");
+        assert_eq!(url.as_deref(), Some("rotate"));
     }
 
     #[test]
@@ -1038,7 +924,7 @@ mod tests {
         let created = create(&input).expect("create socks5h entry");
         let id = created["id"].as_str().unwrap().to_string();
         // entry_url 直拼 scheme，socks5h 条目解析出 socks5h:// URL
-        let url = resolve_proxy(Some(&format!("pool:{id}")), "acct").expect("resolve");
+        let url = resolve_proxy(Some(&format!("pool:{id}"))).expect("resolve");
         assert_eq!(url.as_deref(), Some("socks5h://127.0.0.1:1080"));
         // 大小写归一：SOCKS5H 也收
         let mut upper = sample("大写", 1081);

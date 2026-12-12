@@ -191,10 +191,7 @@ pub async fn get_providers(
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    Ok(
-        Json(tool_services::list_providers(services(&state), &state.account_sessions).await)
-            .into_response(),
-    )
+    Ok(Json(tool_services::list_providers(services(&state))).into_response())
 }
 
 /// `GET /api/tools/provider-selection`
@@ -266,7 +263,7 @@ pub async fn put_selection(
     }
 }
 
-/// `PUT /api/tools/providers/{provider}` `{api_key?, account_id?, enabled?}`
+/// `PUT /api/tools/providers/{provider}` `{api_key?, enabled?, keys?, max_results?}`
 pub async fn put_provider(
     State(state): State<AppState>,
     Path(provider): Path<String>,
@@ -294,17 +291,6 @@ pub async fn put_provider(
         Some(_) => {
             return Err(error_response(
                 "enabled 必须是布尔值",
-                StatusCode::BAD_REQUEST,
-            ))
-        }
-    };
-    let account_id = match object.get("account_id") {
-        None => None,
-        Some(Value::Null) => Some(""),
-        Some(Value::String(value)) => Some(value.as_str()),
-        Some(_) => {
-            return Err(error_response(
-                "account_id 必须是字符串或 null",
                 StatusCode::BAD_REQUEST,
             ))
         }
@@ -343,11 +329,9 @@ pub async fn put_provider(
     };
     match tool_services::update_provider(
         services(&state),
-        &state.account_sessions,
         &provider,
         api_key,
         enabled,
-        account_id,
         keys,
         max_results,
     ) {
@@ -397,16 +381,9 @@ pub async fn test_provider(
             StatusCode::BAD_REQUEST,
         ));
     }
-    if tool_services::is_account_provider(&provider) && (key_id.is_some() || operation == "fetch") {
-        return Err(error_response(
-            "已有账号搜索不支持密钥检查或网页抓取",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
     let value = tool_services::test_provider(
         super::super::tool_runtime::tool_client_ref(),
         services(&state),
-        &state.account_sessions,
         &provider,
         key_id,
         operation,

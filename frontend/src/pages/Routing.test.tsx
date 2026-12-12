@@ -14,8 +14,8 @@
  * （Routing.tsx 的 SHOW_ROUTING_ENHANCED=false），不再测试预演交互，
  * 只断言页面不渲染预演入口 —— 防止它悄悄回来。
  *
- * mock 按后端 serde 的真实形状构造（RoutingProfiles 三层、字段全 Option、
- * AccountSortRule 内部标签 {on,dir}），页面必须在该形状下不崩 —— 本仓出过
+ * mock 按后端 serde 的真实形状构造（RoutingProfiles 三层、字段全 Option），
+ * 页面必须在该形状下不崩 —— 本仓出过
  * 「界面假定的形状与真实投影不匹配」的事故（#31）。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
@@ -74,13 +74,10 @@ const POLICY = {
           provider_scope: 'all',
           providers: [],
           disabled_providers: [],
-          account_order: [],
-          excluded_accounts: [],
         },
         strategy: null,
         sticky: null,
         needs: null,
-        sort_rules: null,
         default_group: null,
       },
       models: {
@@ -89,7 +86,6 @@ const POLICY = {
           strategy: 'ranked',
           sticky: null,
           needs: { tools: true, images: false, video: false },
-          sort_rules: [{ on: 'balance', dir: 'asc' }],
           default_group: 'g1',
         },
       },
@@ -101,7 +97,7 @@ const POLICY = {
           strategy: 'round_robin',
           sticky: 'session',
           members: [
-            { provider: 'openai', model: 'gpt-4o-2024-08-06', included: true, accounts: [] },
+            { provider: 'openai', model: 'gpt-4o-2024-08-06', included: true },
           ],
         },
       ],

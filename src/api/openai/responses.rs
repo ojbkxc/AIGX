@@ -216,6 +216,9 @@ pub(crate) async fn handle_responses(
     if let Err(e) = ensure_model_priced(&state, &model) {
         return e.into_response();
     }
+    // 破甲控制台：进入转发链路的请求计入响应总数（与 chat / anthropic 同口径；
+    // 每请求一次，位于定价门禁之后、候选解析之前）
+    crate::purge::record_response();
 
     // 阶段2：亲和性 session 标识（Responses 透传：user_id 兜底）
     let session_id: Option<String> = api_key.user_id.clone();
@@ -306,6 +309,17 @@ pub(crate) async fn handle_responses(
         tracing::debug!("image_compat: responses request image processing applied");
     }
 
+    // 破甲控制台：请求治理（system 归一化 / 死区词改写 / 结构化提示 / 技能注入）。
+    // 与 chat 面同一套 `purge::apply_request`、同一命中键（请求侧模型名）；
+    // 在 failover 循环之前只应用一次，各 attempt 从治理后的 body 克隆，
+    // 不会重复叠加。解析失败（input 缺失/非法）时零改动放行。
+    let purge_cfg = state.purge.snapshot();
+    let purge_applied = responses_convert::apply_purge_to_body(&mut body, &purge_cfg, &model);
+    if purge_applied.skill_hit {
+        crate::purge::record_skill_hit();
+    }
+    let purge_log_applied = purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
+
     let ctx = BridgeContext::new(request_id.clone(), model.clone()).with_client_headers(
         headers
             .iter()
@@ -342,6 +356,7 @@ pub(crate) async fn handle_responses(
         log.ip = client_ip.clone();
         log.request_id = Some(request_id.clone());
         log.upstream_request_id = ctx.upstream_request_id();
+        log.purge_applied = purge_log_applied;
         crate::api::client_id::attach(&mut log, &client);
         crate::log::inflight::DisconnectLogGuard::new(state.log_store.clone(), log, request_start)
     };
@@ -351,7 +366,7 @@ pub(crate) async fn handle_responses(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
-    for (bridge, cid, ch_ref) in candidates {
+    for (bridge, cid, ch_ref, hit_target) in candidates {
         if !failover_budget.can_attempt() {
             // 预算耗尽：保留上一次真实上游错误（不覆盖为 Config，审计 E3）。
             let reason = failover_budget.exhausted_reason();
@@ -369,16 +384,19 @@ pub(crate) async fn handle_responses(
             state.channel_store.mark_used(c);
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
-        // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
-        let upstream = resolve_upstream_model(&model, ch_ref.as_ref(), &state.model_mapper);
-        if upstream != model && ensure_model_priced(&state, &upstream).is_err() {
-            tracing::warn!(
-                "responses mapping: {model} -> {upstream} unpriced, skip channel {cid:?}"
+        // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
+        let upstream = resolve_upstream_model_for(
+            &model,
+            ch_ref.as_ref(),
+            &state.model_mapper,
+            hit_target.as_deref(),
+        );
+        // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价不再
+        // 跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留改名诊断。
+        if upstream != model {
+            tracing::debug!(
+                "responses mapping: {model} -> {upstream} (billed by alias), channel {cid:?}"
             );
-            last_error = Some(crate::bridge::BridgeError::Config(format!(
-                "mapped upstream '{upstream}' has no price configured"
-            )));
-            continue;
         }
         // 按上游模型名改写请求 body（bridges 从 body["model"] 构造上游请求）
         let mut attempt_body = body.clone();
@@ -458,7 +476,11 @@ pub(crate) async fn handle_responses(
                     );
                     // P0-2/P0-1：确定性失败隔离（404 → 渠道×模型负缓存；
                     // 余额类 → 渠道级长隔离），首次建立时按渠道去重告警。
-                    let isolation_model = routing_model_for(&state.model_mapper, &model);
+                    // §1 多 target：隔离键 = 本候选命中的 target（与选路侧
+                    // `is_model_isolated` 同键）；无命中时退回链式选路键。
+                    let isolation_model = hit_target
+                        .clone()
+                        .unwrap_or_else(|| routing_model_for(&state.model_mapper, &model));
                     if let Some(event) =
                         state
                             .channel_store
@@ -534,6 +556,7 @@ pub(crate) async fn handle_responses(
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
+            log.purge_applied = purge_log_applied;
             crate::api::client_id::attach(&mut log, &client);
             // log_body：失败路径快照——上游原始错误信息进 response_body
             if debug_request_body.is_some() {
@@ -664,6 +687,7 @@ pub(crate) async fn handle_responses(
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
+            log.purge_applied = purge_log_applied;
             crate::api::client_id::attach(&mut log, &client);
             // log_body：快照 = 请求体 + 上游响应 JSON
             if debug_request_body.is_some() {
@@ -718,6 +742,7 @@ pub(crate) async fn handle_responses(
                 client_ip: client_ip.clone(),
                 request_id: request_id.clone(),
                 upstream_request_id: ctx.upstream_request_id.clone(),
+                purge_applied: purge_log_applied,
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()
@@ -871,6 +896,7 @@ pub(crate) async fn handle_responses(
             log.ip = client_ip.clone();
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
+            log.purge_applied = purge_log_applied;
             crate::api::client_id::attach(&mut log, &client);
             if debug_request_body.is_some() {
                 log.debug = crate::log::LogDebugSnapshot::new(
@@ -955,6 +981,7 @@ pub(crate) async fn handle_responses(
                 client_ip: client_ip.clone(),
                 request_id: request_id.clone(),
                 upstream_request_id: ctx.upstream_request_id.clone(),
+                purge_applied: purge_log_applied,
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()

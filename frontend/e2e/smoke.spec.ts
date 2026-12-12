@@ -11,7 +11,6 @@ import type { Page } from '@playwright/test';
 /** 需要管理员权限的页面（AdminRoute 包裹） */
 const ADMIN_PAGES: Array<[path: string, marker: string]> = [
   ['/channels', '渠道'],
-  ['/channels?tab=accounts', '账号'],
   ['/channels?tab=health', '健康'],
   ['/channels?tab=gateway', '网关'],
   ['/users', '用户'],

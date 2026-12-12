@@ -1,15 +1,15 @@
 //! 间隔型定时任务注册表与调度循环（移植自 Agent2API `core/scheduled_tasks.rs`）。
 //!
 //! ── 两类任务（区别是**谁来执行**，不是可配性）─────────────────
-//!   - `Runner::Backend`：凭证自动维护、模型目录刷新、软件版本检查。
+//!   - `Runner::Backend`：模型目录刷新、软件版本检查。
 //!     后端循环执行，因此有「上次执行 / 下次执行 / 立即执行」这些运行状态。
 //!   - `Runner::Frontend`：日志页 / 请求日志页 / 报表页的自动刷新。定时器天然长在
 //!     页面上（只在页面可见时该走），后端只存开关与间隔，界面自己读。
 //!
 //! ── 本模块只做「何时做」，不做事 ─────────────────────────────
-//! 每条任务的动作在各自模块里（凭证维护走 `account_session::refresh`、模型目录
-//! 走 `model::models_dev`、版本检查走 `update::UpdateManager`），本文件负责把它们
-//! 按配置的开关与间隔串起来 —— 与 Agent2API 同一分工。
+//! 每条任务的动作在各自模块里（模型目录走 `model::models_dev`、版本检查走
+//! `update::UpdateManager`），本文件负责把它们按配置的开关与间隔串起来 ——
+//! 与 Agent2API 同一分工。
 //!
 //! ── 排期为什么不在这个模块里 ─────────────────────────────────
 //! 「上次尝试 / 上次成功 / 下次执行 / 失败冷却 / 在途占位」全部委托给
@@ -24,7 +24,7 @@
 //!
 //! ── 与 `cron.rs` 的分工（页面模型只列本模块）──────────────────
 //! `cron.rs` 承载**用户不可配**的运维基础设施任务（会话清扫、预留解冻等），
-//! 不出现在设置页；本模块承载页面上的六条可配任务。新增后台任务先判断
+//! 不出现在设置页；本模块承载页面上的五条可配任务。新增后台任务先判断
 //! 「用户该不该配它」：不该 → `cron.rs`，该 → 本模块 `TASKS`（并同步页面）。
 //!
 //! ── 「软件版本检查」的状态键是特例 ────────────────────────────
@@ -43,13 +43,11 @@ pub mod types;
 
 use self::task_state::TaskState;
 use self::types::{
-    IntervalTask, IntervalTaskPatch, ScheduledSettings, DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES,
-    DEFAULT_LOGS_AUTO_REFRESH_SECONDS, DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
+    IntervalTask, IntervalTaskPatch, ScheduledSettings, DEFAULT_LOGS_AUTO_REFRESH_SECONDS,
     DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_REPORT_AUTO_REFRESH_SECONDS,
     DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS, DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES,
-    INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES, INTERVAL_MIN_SECONDS, KEY_CREDENTIAL_MAINTENANCE,
-    KEY_LOGS_AUTO_REFRESH, KEY_MODEL_REFRESH, KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH,
-    KEY_UPDATE_CHECK,
+    INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES, INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH,
+    KEY_MODEL_REFRESH, KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
 };
 
 /// 调度循环的判定间隔。
@@ -76,29 +74,13 @@ pub struct TaskDef {
     pub default_interval: i64,
 }
 
-pub const TASK_CREDENTIAL_MAINTENANCE: &str = KEY_CREDENTIAL_MAINTENANCE;
 pub const TASK_MODEL_REFRESH: &str = KEY_MODEL_REFRESH;
 pub const TASK_UPDATE_CHECK: &str = KEY_UPDATE_CHECK;
-/// 社区 / Magpie 插件目录与已装插件检查（后端任务）。
-///
-/// 维护任务 id（`maintenance::PLUGIN_CATALOG`）与之同值；间隔取自
-/// `ScheduledSettings.magpie_plugin_check`（与上游 `magpiePluginCheck` 同形）。
-pub const TASK_PLUGIN_CATALOG: &str = "pluginCatalog";
 pub const TASK_LOGS_AUTO_REFRESH: &str = KEY_LOGS_AUTO_REFRESH;
 pub const TASK_REQUESTS_AUTO_REFRESH: &str = KEY_REQUESTS_AUTO_REFRESH;
 pub const TASK_REPORT_AUTO_REFRESH: &str = KEY_REPORT_AUTO_REFRESH;
 
-pub const TASKS: [TaskDef; 7] = [
-    TaskDef {
-        id: TASK_CREDENTIAL_MAINTENANCE,
-        label: "凭证自动维护",
-        description: "定期遍历账号，只刷新已过期或临期的凭证。重启后沿用上次排期，失败账号在冷却后重试；转发需要的按需续期不受此开关影响。",
-        unit: "minutes",
-        runner: Runner::Backend,
-        min: INTERVAL_MIN_MINUTES,
-        max: INTERVAL_MAX_MINUTES,
-        default_interval: DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES,
-    },
+pub const TASKS: [TaskDef; 5] = [
     TaskDef {
         id: TASK_MODEL_REFRESH,
         label: "模型目录刷新",
@@ -118,16 +100,6 @@ pub const TASKS: [TaskDef; 7] = [
         min: INTERVAL_MIN_MINUTES,
         max: INTERVAL_MAX_MINUTES,
         default_interval: DEFAULT_UPDATE_CHECK_MINUTES,
-    },
-    TaskDef {
-        id: TASK_PLUGIN_CATALOG,
-        label: "社区插件目录检查",
-        description: "定期刷新社区 / Magpie 插件目录并检查已安装脚本插件的新版本，默认每 6 小时一次。检查结果统一进维护记录；发现新版本只提示，不自动升级。",
-        unit: "minutes",
-        runner: Runner::Backend,
-        min: INTERVAL_MIN_MINUTES,
-        max: INTERVAL_MAX_MINUTES,
-        default_interval: DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
     },
     TaskDef {
         id: TASK_LOGS_AUTO_REFRESH,
@@ -166,23 +138,10 @@ pub fn find(id: &str) -> Option<&'static TaskDef> {
 }
 
 /// 某条任务**生效**的开关与间隔。
-///
-/// `pluginCatalog` 的 `checkMode=follow` 时开关与间隔都取「软件检查更新」计划
-/// （`update_check`）：跟随时用户拨的是软件计划那一份，插件检查跟着走。
-/// 自定义档（`plugin_catalog_follow=false`，AIGX 默认）取自己的
-/// `magpie_plugin_check` —— 存量安装升级后行为逐字节不变。
 fn settings_of(settings: &ScheduledSettings, id: &str) -> IntervalTask {
     match id {
-        TASK_CREDENTIAL_MAINTENANCE => settings.credential_maintenance,
         TASK_MODEL_REFRESH => settings.model_refresh,
         TASK_UPDATE_CHECK => settings.update_check,
-        TASK_PLUGIN_CATALOG => {
-            if settings.plugin_catalog_follow {
-                settings.update_check
-            } else {
-                settings.magpie_plugin_check
-            }
-        }
         TASK_LOGS_AUTO_REFRESH => settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => settings.report_auto_refresh,
@@ -248,19 +207,6 @@ fn task_json(
         },
         "canRun": backend,
     });
-    if task.id == TASK_PLUGIN_CATALOG {
-        // 排期来源（对齐 A2A `task_json` 的 pluginCatalog 分支）：
-        //   follow = 跟随「软件检查更新」计划（开关与间隔都取那一份）
-        //   custom = 自己一份开关与间隔（AIGX 默认，见 `ScheduledSettings`）
-        // autoUpdate 映射自 `update.auto_apply`（AIGX 的「自动应用」比上游的
-        // 「自动下载」激进一档，但落点同一处，如实映射）。
-        item["checkMode"] = json!(if settings.plugin_catalog_follow {
-            "follow"
-        } else {
-            "custom"
-        });
-        item["autoUpdate"] = json!(config.update.auto_apply);
-    }
     item
 }
 
@@ -301,14 +247,12 @@ pub async fn task_by_id(state: &AppState, id: &str) -> Value {
 
 /// 把 patch 落到 `settings` 的对应字段（按 id 选中那一条）。
 ///
-/// 只处理 `enabled` / `interval`；`checkMode` / `autoUpdate` 的校验与落点见
-/// [`validate_patch`] 与 [`configure`]（`autoUpdate` 落到 `update.auto_apply`）。
+/// 只处理 `enabled` / `interval`；`checkMode` / `autoUpdate` 属于已移除的
+/// 插件检查任务，`configure` 直接拒绝（避免静默无效）。
 fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskPatch) {
     let target = match id {
-        TASK_CREDENTIAL_MAINTENANCE => &mut settings.credential_maintenance,
         TASK_MODEL_REFRESH => &mut settings.model_refresh,
         TASK_UPDATE_CHECK => &mut settings.update_check,
-        TASK_PLUGIN_CATALOG => &mut settings.magpie_plugin_check,
         TASK_LOGS_AUTO_REFRESH => &mut settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => &mut settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => &mut settings.report_auto_refresh,
@@ -322,40 +266,10 @@ fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskP
     }
 }
 
-/// 校验 `checkMode` / `autoUpdate` 并返回是否 `follow`（纯函数，便于单测）。
-///
-/// 规则（对齐 A2A `configure_extended` 的 pluginCatalog 分支）：
-/// - 两个字段只对 `pluginCatalog` 有意义（其它任务传入 → 400，避免静默无效）；
-/// - `checkMode` 接受 `"follow"` / `"custom"`：跟随时开关与间隔取软件计划，
-///   不落 `interval`（存一个不会被使用的值只会让人以为它生效）；
-/// - `autoUpdate` 的落点是 `update.auto_apply`，不写 `scheduled_tasks`。
-fn validate_patch(task: &TaskDef, patch: &IntervalTaskPatch) -> Result<bool, String> {
-    let touches_plugin_opts = patch.check_mode.is_some() || patch.auto_update.is_some();
-    if touches_plugin_opts && task.id != TASK_PLUGIN_CATALOG {
-        return Err(format!("「{}」不支持 checkMode / autoUpdate", task.label));
-    }
-    match patch.check_mode.as_deref() {
-        None => Ok(false),
-        Some(mode) => {
-            let mode = mode.trim();
-            if mode.eq_ignore_ascii_case("follow") {
-                Ok(true)
-            } else if mode.eq_ignore_ascii_case("custom") {
-                Ok(false)
-            } else {
-                Err(format!(
-                    "「{}」的 checkMode 只支持 follow 或 custom（收到 {mode}）",
-                    task.label
-                ))
-            }
-        }
-    }
-}
-
 /// 后端任务的排期变更（开关拨开 → 立即跑一轮；改间隔 → 按新间隔重排）。
 ///
-/// `configure` 与插件设置 PATCH（`/api/plugins/settings` 的检查计划跟随全局）
-/// 共用这一份口径：两处入口都改同一个 `scheduled_tasks` 配置，排期不能各写一套。
+/// 排期变更入口唯一（管理面 `configure`）：开关拨开 → 立即跑一轮；
+/// 改间隔 → 按新间隔重排。
 pub(crate) fn on_schedule_changed(
     config: &crate::config::AppConfig,
     id: &str,
@@ -394,11 +308,15 @@ pub async fn configure(
     {
         return Err("没有需要更新的字段".to_string());
     }
-    // checkMode=follow：插件检查跟随软件更新计划，interval 由计划决定 ——
-    // 跳过间隔范围强制校验，且不落 interval（避免存一个不会被使用的越界值）。
-    let follow = validate_patch(task, &patch)?;
+    // 插件检查任务已移除：老前端若仍提交这两个字段，明确拒绝而不是静默无效。
+    if patch.check_mode.is_some() || patch.auto_update.is_some() {
+        return Err(format!(
+            "「{}」不支持 checkMode / autoUpdate（插件检查任务已移除）",
+            task.label
+        ));
+    }
     if let Some(interval) = patch.interval {
-        if !follow && !(task.min..=task.max).contains(&interval) {
+        if !(task.min..=task.max).contains(&interval) {
             let unit = if task.unit == "seconds" {
                 "秒"
             } else {
@@ -412,23 +330,7 @@ pub async fn configure(
     }
     let mut config = state.config_manager.get().await;
     let before = settings_of(&config.scheduled_tasks, id);
-    let mut effective = patch.clone();
-    if follow {
-        // 跟随态：开关与间隔都取软件计划，**两样都不落**插件检查自己的存档
-        // （写进去也不生效，只会在切回 custom 时冒出一个没人设过的值）。
-        effective.interval = None;
-        effective.enabled = None;
-    }
-    apply_patch(&mut config.scheduled_tasks, id, &effective);
-    // checkMode 的落点是 `plugin_catalog_follow`（生效口径的唯一真相）。
-    // 只在显式传了 checkMode 时改：没传 = 不动（读-改-写语义）。
-    if let Some(mode) = patch.check_mode.as_deref() {
-        config.scheduled_tasks.plugin_catalog_follow = mode.trim().eq_ignore_ascii_case("follow");
-    }
-    // autoUpdate 的权威落点是软件更新的自动应用开关（与上游同口径）。
-    if let Some(auto_update) = patch.auto_update {
-        config.update.auto_apply = auto_update;
-    }
+    apply_patch(&mut config.scheduled_tasks, id, &patch);
     let after = settings_of(&config.scheduled_tasks, id);
     state
         .config_manager
@@ -485,13 +387,9 @@ pub(crate) fn model_refresh_enabled(settings: &ScheduledSettings) -> bool {
 }
 
 async fn run_backend(state: &AppState, task: &TaskDef, manual: bool) -> Result<String, String> {
-    // 维护型任务（凭证 / 模型目录 / 软件版本 / 社区插件目录）：完整执行记录由
-    // maintenance 模块负责，本函数只把结果摘要回给调用方（scheduled_tasks 仍
-    // 只负责「何时做」）。
-    if matches!(
-        task.id,
-        TASK_CREDENTIAL_MAINTENANCE | TASK_MODEL_REFRESH | TASK_UPDATE_CHECK | TASK_PLUGIN_CATALOG
-    ) {
+    // 维护型任务（模型目录 / 软件版本）：完整执行记录由 maintenance 模块负责，
+    // 本函数只把结果摘要回给调用方（scheduled_tasks 仍只负责「何时做」）。
+    if matches!(task.id, TASK_MODEL_REFRESH | TASK_UPDATE_CHECK) {
         let detail =
             crate::maintenance::execute(state, crate::maintenance::Request::full(task.id, manual))
                 .await?;
@@ -515,8 +413,8 @@ pub(crate) struct ModelRefreshWork {
 
 /// 目录刷新实际会拉取的上游渠道：启用的 OpenAI 兼容渠道。
 ///
-/// 账号型渠道的模型来自账号池、插件渠道的上游由插件进程构造，网关在这里不会
-/// 为它们拉 `/models`，所以它们不出现在逐项结果里（拿不到的数据不编造）。
+/// 老库遗留的账号型 / 插件型渠道不再有承载方，网关不会为它们拉 `/models`，
+/// 所以它们不出现在逐项结果里（拿不到的数据不编造）。
 pub(crate) fn model_refresh_targets(
     channels: &[crate::channel::Channel],
 ) -> Vec<crate::channel::Channel> {
@@ -892,176 +790,13 @@ pub fn spawn(state: AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        settings_of, state_key, task_interval_ms, TASK_CREDENTIAL_MAINTENANCE, TASK_MODEL_REFRESH,
-        TASK_PLUGIN_CATALOG, TASK_UPDATE_CHECK,
-    };
-    use crate::scheduled_tasks::types::{IntervalTask, IntervalTaskPatch, ScheduledSettings};
-
-    /// 社区插件目录检查读取 `magpiePluginCheck` 配置，默认 360 分钟。
-    #[test]
-    fn plugin_catalog_reads_magpie_plugin_settings() {
-        let mut settings = ScheduledSettings::default();
-        assert_eq!(settings.magpie_plugin_check.interval, 360);
-        assert_eq!(
-            task_interval_ms(&settings, TASK_PLUGIN_CATALOG),
-            360 * 60_000
-        );
-        super::apply_patch(
-            &mut settings,
-            TASK_PLUGIN_CATALOG,
-            &IntervalTaskPatch {
-                enabled: Some(false),
-                interval: Some(120),
-                ..Default::default()
-            },
-        );
-        assert!(!settings.magpie_plugin_check.enabled);
-        assert_eq!(settings.magpie_plugin_check.interval, 120);
-        // 不影响其它任务
-        assert!(settings.update_check.enabled);
-    }
-
-    /// checkMode 接受 follow / custom（对齐 A2A `configure_extended`）；
-    /// checkMode/autoUpdate 仅对 pluginCatalog 生效。
-    #[test]
-    fn patch_validates_check_mode_and_auto_update() {
-        let plugin = super::find(TASK_PLUGIN_CATALOG).unwrap();
-        let credential = super::find(TASK_CREDENTIAL_MAINTENANCE).unwrap();
-        // follow（大小写不敏感）接受，并回报 follow=true。
-        assert!(super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                check_mode: Some("follow".into()),
-                ..Default::default()
-            }
-        )
-        .unwrap());
-        assert!(super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                check_mode: Some("FOLLOW".into()),
-                ..Default::default()
-            }
-        )
-        .unwrap());
-        // custom（AIGX 默认档）接受，并回报 follow=false —— 与 A2A 同两档，
-        // 此前只认 follow 是「漏了一档」而不是有意偏离。
-        assert!(!super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                check_mode: Some("custom".into()),
-                ..Default::default()
-            }
-        )
-        .unwrap());
-        assert!(!super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                check_mode: Some("Custom".into()),
-                ..Default::default()
-            }
-        )
-        .unwrap());
-        // 其它 checkMode 拒绝。
-        assert!(super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                check_mode: Some("auto".into()),
-                ..Default::default()
-            }
-        )
-        .is_err());
-        // 非 pluginCatalog 任务拒绝 checkMode / autoUpdate。
-        assert!(super::validate_patch(
-            credential,
-            &IntervalTaskPatch {
-                auto_update: Some(true),
-                ..Default::default()
-            }
-        )
-        .is_err());
-        // 仅 autoUpdate（pluginCatalog）：接受，follow=false。
-        assert!(!super::validate_patch(
-            plugin,
-            &IntervalTaskPatch {
-                auto_update: Some(true),
-                ..Default::default()
-            }
-        )
-        .unwrap());
-    }
-
-    /// `plugin_catalog_follow` 是 pluginCatalog 的生效口径唯一真相：
-    /// follow 时开关与间隔都取 `update_check`；custom 时取自己的存档。
-    ///
-    /// 这是「跟随时拨的是软件计划那一份」的实现侧判据 —— 两侧来回切一次，
-    /// 各自的存档都不被对方改写（切回去原值原样回来）。
-    #[test]
-    fn plugin_catalog_follow_switches_effective_settings() {
-        let mut settings = ScheduledSettings {
-            update_check: IntervalTask {
-                enabled: true,
-                interval: 20,
-            },
-            magpie_plugin_check: IntervalTask {
-                enabled: false,
-                interval: 360,
-            },
-            ..Default::default()
-        };
-
-        // 默认 custom：取自己的存档（存量行为逐字节不变）
-        assert!(!settings.plugin_catalog_follow);
-        assert_eq!(
-            settings_of(&settings, TASK_PLUGIN_CATALOG),
-            IntervalTask {
-                enabled: false,
-                interval: 360
-            }
-        );
-
-        // follow：开关与间隔都跟软件计划
-        settings.plugin_catalog_follow = true;
-        assert_eq!(
-            settings_of(&settings, TASK_PLUGIN_CATALOG),
-            IntervalTask {
-                enabled: true,
-                interval: 20
-            }
-        );
-
-        // 切回 custom：自己的存档没被 follow 那段改写掉
-        settings.plugin_catalog_follow = false;
-        assert_eq!(
-            settings_of(&settings, TASK_PLUGIN_CATALOG),
-            IntervalTask {
-                enabled: false,
-                interval: 360
-            }
-        );
-
-        // 间隔也走同一口径（claim 用 task_interval_ms，与 settings_of 同源）
-        settings.plugin_catalog_follow = true;
-        assert_eq!(
-            task_interval_ms(&settings, TASK_PLUGIN_CATALOG),
-            20 * 60_000
-        );
-        settings.plugin_catalog_follow = false;
-        assert_eq!(
-            task_interval_ms(&settings, TASK_PLUGIN_CATALOG),
-            360 * 60_000
-        );
-    }
+    use super::{settings_of, state_key, task_interval_ms, TASK_MODEL_REFRESH, TASK_UPDATE_CHECK};
+    use crate::scheduled_tasks::types::{IntervalTaskPatch, ScheduledSettings};
 
     /// 维护模块 claim 与调度循环共用同一排期口径。
     #[test]
     fn task_interval_ms_matches_units() {
         let settings = ScheduledSettings::default();
-        assert_eq!(
-            task_interval_ms(&settings, TASK_CREDENTIAL_MAINTENANCE),
-            settings.credential_maintenance.interval * 60_000
-        );
         assert_eq!(
             task_interval_ms(&settings, TASK_MODEL_REFRESH),
             settings.model_refresh.interval * 60_000
@@ -1082,10 +817,6 @@ mod tests {
         let key = state_key(&config, TASK_UPDATE_CHECK);
         assert_eq!(key, crate::update::check_key(&config.update));
         assert!(key.starts_with("updateCheck:website:"), "key = {key}");
-        assert_eq!(
-            state_key(&config, TASK_CREDENTIAL_MAINTENANCE),
-            TASK_CREDENTIAL_MAINTENANCE
-        );
         assert_eq!(state_key(&config, TASK_MODEL_REFRESH), TASK_MODEL_REFRESH);
     }
 
@@ -1102,6 +833,35 @@ mod tests {
             !super::model_refresh_enabled(&settings),
             "任务关闭时被动触发必须不执行"
         );
+    }
+
+    /// patch 只落到自己的字段；未知任务不 panic。
+    #[test]
+    fn apply_patch_targets_the_right_task() {
+        let mut settings = ScheduledSettings::default();
+        super::apply_patch(
+            &mut settings,
+            TASK_UPDATE_CHECK,
+            &IntervalTaskPatch {
+                enabled: Some(false),
+                interval: Some(45),
+                ..Default::default()
+            },
+        );
+        assert!(!settings.update_check.enabled);
+        assert_eq!(settings.update_check.interval, 45);
+        assert!(settings.model_refresh.enabled);
+        // 已移除的插件检查任务：patch 无落点，其它字段原样
+        let before = settings_of(&settings, TASK_MODEL_REFRESH);
+        super::apply_patch(
+            &mut settings,
+            "pluginCatalog",
+            &IntervalTaskPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(settings_of(&settings, TASK_MODEL_REFRESH), before);
     }
 
     /// 缺口 2：逐渠道结果只覆盖真正会拉取的上游（启用 OpenAI 兼容）；
@@ -1136,10 +896,9 @@ mod tests {
     /// 缺口 2：渠道结果行经 `types::item` 归一后带上 provider / status / count。
     #[test]
     fn model_refresh_rows_carry_status_and_count() {
-        use std::collections::HashMap;
         let raw =
             super::model_refresh_row("openai_compatible", "My Channel", "refreshed", None, 12, 34);
-        let item = crate::maintenance::types::item(&raw, 0, &HashMap::new());
+        let item = crate::maintenance::types::item(&raw, 0);
         assert_eq!(item.provider, "openai_compatible");
         assert_eq!(item.provider_label, "My Channel");
         assert_eq!(item.status, "refreshed");
@@ -1154,7 +913,7 @@ mod tests {
             0,
             9,
         );
-        let item = crate::maintenance::types::item(&raw, 0, &HashMap::new());
+        let item = crate::maintenance::types::item(&raw, 0);
         assert_eq!(item.status, "failed");
         assert_eq!(item.message.as_deref(), Some("HTTP 401 Unauthorized"));
     }

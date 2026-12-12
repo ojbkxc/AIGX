@@ -52,12 +52,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 路由提取源，默认与 `tools/extract_routes.py::ROUTE_FILES` 对齐（例外见下）。
 ///
 /// **有意不含** `src/api/admin/agents.rs` 与 `src/api/admin/aliases.rs`（v1.0.63 新增
-/// 的两个 `pub fn router()`，分别 10 / 24 条），二者在 CI 闸门侧已登记进
+/// 的两个 `pub fn router()`，分别 10 / 18 条），二者在 CI 闸门侧已登记进
 /// `ROUTE_FILES`（闸门照扫、照对账），但**不进本测试的路由源**：
 ///
 /// - `aliases.rs` 是 A2A 兼容别名层：同一个 handler、同一个数据源、第二条 path
 ///   （`/api/timeouts` → `/api/settings` 超时字段、`/api/stats/*` →
-///   `/api/dashboard/report/*`、`/api/session/login/*` → `/api/account-sessions/login/*` …）。
+///   `/api/dashboard/report/*` …）。
 ///   工具 covers 指的是**能力**（canonical 路径），别名只是路径翻译；把它也扫进来
 ///   会让同一能力在台账里出现两行，A 断言会把 24 条别名判成「未登记」而红，
 ///   修法只能是往 covers / 豁免里塞同义重复项——那才是台账真正腐烂的开始。
@@ -393,10 +393,6 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "/api/image-compat",
             "图片压缩与视觉兼容设置：转发行为配置，须人工在环（与 /api/settings 同性质，settings 面未整体工具化前不单开）",
         ),
-        (
-            "/api/plugins/scripts/install",
-            "脚本插件安装=执行第三方代码；安装接口强制 trusted=true（运维对「脚本以 Bun 进程权限运行」的显式确认）。AI 代填这个布尔等于替人担责，故本路由不提供 AI 面——安装只能由人在插件页二次确认后发起。启停/卸载/改配置仍归 aigx_plugin_manage",
-        ),
         // ── 2026-11-19 beta.2 配置面新增（均为「界面配置」类 + revision CAS）──
         (
             "/api/routing/errors",
@@ -439,30 +435,6 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "插件受控任务授权边界：改授权等于放开插件执行面，须人工在环",
         ),
         (
-            "/api/plugins/batch",
-            "插件批量操作（安装/卸载/启停等）：批量执行第三方代码管理，须人工在环",
-        ),
-        (
-            "/api/plugins/managed-task",
-            "插件受控任务执行：触发插件侧受限任务运行，须人工在环",
-        ),
-        (
-            "/api/accounts/list",
-            "账号列表查询（A2A 形状分页视图）：只读投影，但同族写方法（凭证替换）须人工在环，整族不进 AI 面以免拆开读/写边界",
-        ),
-        (
-            "/api/accounts/summary",
-            "账号计数汇总（只读投影）：与 /api/accounts/list 同族，整族不进 AI 面",
-        ),
-        (
-            "/api/accounts/ids",
-            "账号 id 列表（只读投影）：与 /api/accounts/list 同族，整族不进 AI 面",
-        ),
-        (
-            "/api/accounts/{id}/credentials/replace",
-            "账号登录凭证替换：写入上游凭据 + CAS，安全敏感，须人工在环",
-        ),
-        (
             "/api/system-info",
             "系统信息只读读数（版本/环境/开关/计数）：工具面已有诊断三件套，暂无独立版本信息工具",
         ),
@@ -474,7 +446,7 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
 /// 那样半年后没人记得某条为什么被豁免。
 const KNOWN_GAPS: &[(&str, &[&str])] = &[
         (
-            "v1.0.161 余额调度批：usageQuerySchedule 全局调度策略（AI 面已有 aigx_account_balance 与 usageSnapshot 只读现状，调度参数的写入工具留待账号池配置工具统批）",
+            "v1.0.161 余额调度批：usageQuerySchedule 全局调度策略（调度参数的写入工具尚未规划，留待统批）",
             &["/api/usage-schedule"],
         ),
         (
@@ -493,10 +465,7 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             &[
                 "/api/channels/{id}/patch",
                 "/api/groups/{name}",
-                "/api/accounts/{id}",
                 "/api/orders/{id}/complete",
-                "/api/checkin-center/schedules/remove",
-                "/api/checkin-center/records/mark-kept-active",
                 "/api/users/self",
                 "/api/alerts/resolve",
             ],
@@ -506,8 +475,6 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             &[
                 "/api/routing/preview",
                 "/api/pricing/estimate",
-                "/api/checkin-center/schedules/run",
-                "/api/checkin-center/benefits/run",
                 "/api/checkin",
             ],
         ),
@@ -564,7 +531,6 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             "不给 AI 面·凭据/隐私/二进制流（明文密钥、含凭据的导出、加密备份、CSV 流、管理员个人域）",
             &[
                 "/api/tokens/{id}/key",
-                "/api/account-sessions/export",
                 "/api/backup/download",
                 "/api/backup/export-encrypted",
                 "/api/logs/requests/export",
@@ -578,27 +544,6 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             ],
         ),
         (
-            "不给 AI 面·人在环流程（登录/验证码/导入向导/批量重算：需要浏览器或人工在场，工具化只会让 AI 卡在等人）",
-            &[
-                "/api/account-sessions/login/callback",
-                "/api/account-sessions/login/cancel",
-                "/api/account-sessions/login/oauth/captcha-config",
-                "/api/account-sessions/login/oauth/start",
-                "/api/account-sessions/login/paste",
-                "/api/account-sessions/login/sms/send",
-                "/api/account-sessions/login/sms/verify",
-                "/api/account-sessions/login/start",
-                "/api/account-sessions/login/wait",
-                "/api/account-sessions/desktop-import",
-                "/api/account-sessions/import",
-                "/api/account-sessions/import/agent2api",
-                "/api/account-sessions/import/json",
-                "/api/account-sessions/batch",
-                "/api/account-sessions/usage",
-                "/api/zcode/captcha",
-            ],
-        ),
-        (
             "不给 AI 面·人工试跑与对话入口（playground 真金烧上游 / assistant 对话本身；工具回路另有条目）",
             &[
                 "/api/playground/transcriptions",
@@ -607,40 +552,17 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             ],
         ),
         (
-            "批 3·A2A 对齐波新增管理面（2026-11 波次：账号池运维动作 / 模型映射增删改 / 脚本插件管理；\
+            "批 3·A2A 对齐波新增管理面（2026-11 波次：模型映射增删改 / 助手会话 / 路由组快照；\
              工具面尚未规划，非「有意不给」——补齐后删掉本组）",
             &[
-                // T4 账号池：导出文件、刷新临期、服务端排序（都在账号页运维面板里点）
-                "/api/account-sessions/export-files",
-                "/api/account-sessions/refresh-expiring",
-                "/api/account-sessions/sorting",
-                // T4 用量异步查询任务（start/cancel/states 三件套，轮询式）
-                "/api/account-sessions/usage/start",
-                "/api/account-sessions/usage/cancel",
-                "/api/account-sessions/usage/states",
-                // T4 单账号限流清零
-                "/api/account-sessions/{id}/rate-limits/clear",
-                // T4 `/api/accounts/*` 影子路由（与 account-sessions 同一 handler 的别名）
-                "/api/accounts/export-files",
-                "/api/accounts/refresh-expiring",
-                "/api/accounts/sorting",
                 // T5 模型映射三元组增删改（早前只有 /api/models/manage 整表视图）
                 "/api/models/mappings",
                 "/api/models/mappings/remove",
-                // T1 脚本插件（Magpie）管理：热切换/设置/提示词/检查更新/目录刷新
-                "/api/plugins/scripts/change",
-                "/api/plugins/scripts/settings",
-                "/api/plugins/scripts/prompts",
-                "/api/plugins/scripts/check",
-                "/api/plugins/scripts/catalog/refresh",
                 // v1.0.64 遗留收尾波：新增管理面（工具面尚未规划）
                 // 别名前缀批量映射（写侧模型映射族，与 /api/models/mappings 同性质）
                 "/api/models/alias/prefix",
                 // 渠道概览统计（只读大盘视图，现有 aigx_dashboard_stats 未开该 view）
                 "/api/dashboard/channel-stats",
-                // 猫猫旅行巡检（改排程 + 真打上游的运维动作，须人确认时刻表）
-                "/api/checkin-center/travel",
-                "/api/checkin-center/travel/run",
                 // A2A 3.6.1 对齐波：助手会话（侧栏历史，按用户隔离，非运维面）
                 "/api/assistant/sessions",
                 "/api/assistant/sessions/{id}",
@@ -649,23 +571,9 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             ],
         ),
         (
-            "v1.0.71 五路接线批（2026-11-20：A2A 形状账号/代理管理面接线；\
+            "v1.0.71 五路接线批（2026-11-20：A2A 形状代理管理面接线；\
              AI 工具面尚未规划，非「有意不给」——补齐后删掉本组）",
             &[
-                // #11 账号管理（A2A `/api/accounts/*` 形状；导出/导入含凭据、refresh 真打上游）
-                "/api/accounts/batch",
-                "/api/accounts/checkin",
-                "/api/accounts/connections",
-                "/api/accounts/current",
-                "/api/accounts/export",
-                "/api/accounts/import",
-                "/api/accounts/query",
-                "/api/accounts/refresh",
-                "/api/accounts/reorder",
-                "/api/accounts/selection",
-                "/api/accounts/usage",
-                "/api/accounts/usage/snapshot",
-                "/api/accounts/{id}/move",
                 // #15 代理池（A2A `/api/proxies/*` 形状；旧 `/api/proxy-pool*` 工具面仍在，
                 // 新别名尚未进 `aigx_proxy_pool_manage` 的 covers）
                 "/api/proxies",
@@ -700,14 +608,7 @@ const WRITE_SIDE_PENDING: &[(&str, &[&str])] = &[
         (
             "批 2·写侧资源族（单对象 create：列表工具只 owns GET，POST 侧无人）",
             &[
-                "/api/accounts",
                 "/api/users",
-            ],
-        ),
-        (
-            "不给 AI 面·插件更新（安装/更新会拉取并执行外部二进制，风险高；只读工具 aigx_plugin_status 仅看状态）",
-            &[
-                "/api/plugins/update",
             ],
         ),
         (
@@ -1102,7 +1003,6 @@ fn exec_entries_are_structurally_gated() {
 
 /// #34 用户域工具台账（首发四件套；新增用户域工具必须同步本表）。
 const USER_TOOLS: &[&str] = &[
-    "aigx_checkin_run",
     "aigx_query_usage",
     "aigx_query_logs",
     "aigx_available_models",

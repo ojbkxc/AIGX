@@ -10,9 +10,8 @@
  * - 松手、`pointercancel`、窗口失焦、Esc、`buttons === 0` 都取消；
  * - `enabled` 为 false（锁定 / 搜索中 / 只读）时整体禁用，且进拖的中途关掉也立即取消。
  *
- * 用途：成员卡之间（kind='member'）与组内账号行之间（kind='account'）。
- * 提供商卡（kind='provider'）的落点语义属于配置面板，暂未接（AIGX 侧
- * 提供商顺序由档案 `scope.providers` 维护）。
+ * 用途：成员卡之间（kind='member'）。提供商顺序由档案 `scope.providers`
+ * 维护（提高/降低优先级按钮），不走拖拽。
  */
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -20,8 +19,8 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 export type RoutingDrop = {
-  kind: 'member' | 'account';
-  /** account 落点用：所属成员键；member 落点为空串 */
+  kind: 'member';
+  /** 所属组 id（成员落点的归属） */
   provider: string;
   id: string;
   target: string;
@@ -87,7 +86,7 @@ export function useRoutingDrag(enabled: boolean, scope: string, onDrop: (drop: R
         return;
       }
       const found = others.findIndex((row) => {
-        const rect = (current.kind !== 'account' ? row.querySelector('header') || row : row).getBoundingClientRect();
+        const rect = (row.querySelector('header') || row).getBoundingClientRect();
         return y < rect.top + rect.height / 2;
       });
       const index = found < 0 ? others.length : found;

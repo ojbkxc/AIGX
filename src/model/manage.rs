@@ -1,24 +1,22 @@
-//! 统一模型管理 —— 把「渠道声明的模型」与「账号池里的模型」聚合到一张表。
+//! 统一模型管理 —— 把「渠道声明的模型」与「上游发现快照」聚合到一张表。
 //!
 //! ## 为什么需要这一层
 //!
-//! 改造前模型散在三处：`Channel.models`（渠道白名单）、`Channel.discovered_models`
-//! （上游拉取快照）、`AccountSession.models`（账号级白名单）。前两者进 `/v1/models`
-//! 聚合与路由，后者只在选号时做二次收窄 —— 一个只在账号上声明的模型，管理员在
-//! 任何页面上都看不到它。这一层把三者按 **provider** 归并成一行一个模型，
-//! 附带来源（哪个渠道 / 哪个账号）、价格、能力位与启停状态。
+//! 模型声明散在两处：`Channel.models`（渠道白名单）与
+//! `Channel.discovered_models`（上游拉取快照）。这一层把二者按 **provider**
+//! 归并成一行一个模型，附带来源（哪个渠道）、价格、能力位与启停状态。
+//! （历史上账号级白名单也参与聚合，账号池删除后已移除。）
 //!
 //! ## 分组口径
 //!
-//! 行粒度是 `(provider, model_id)`：
-//! - 账号型渠道（`ChannelType::Account`）的 provider 取账号自己的 `provider`；
-//! - 其余渠道取 `channel_type`（`openai_compatible` / `anthropic` / …）。
+//! 行粒度是 `(provider, model_id)`：provider 取 `channel_type`
+//! （`openai_compatible` / `anthropic` / …）；存量账号型渠道不再贡献模型。
 //!
 //! 同一 provider 下同名模型只出一行，`sources` 列出全部承载方。
 //!
 //! ## 只聚合启用渠道
 //!
-//! 需求原话：「渠道管理里启用的才在模型管理里跟账号池的一起显示」。
+//! 需求原话：「渠道管理里启用的才在模型管理里显示」。
 //! 禁用渠道的模型不进视图 —— 它们本来就不可路由，列出来只会让人误以为在售。
 //!
 //! ## T5：A2A v3.5.0-beta.1 视图形状（`{models, mappings, providers, dangling, …}`）
@@ -42,7 +40,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::account_session::AccountSessionStore;
 use crate::channel::{Channel, ChannelType};
 use crate::model::capability_overrides;
 use crate::model::metadata::ModelMetadataRegistry;
@@ -236,7 +233,7 @@ pub struct ManageModel {
     /// modelsdev / builtin；null = 该字段无读数）。前端可信度展示用。
     ///
     /// `plugin` 一档来自插件/供应商自己申报的模型目录
-    /// （`plugin_host::model_catalog`）—— 账号型供应商（小浣熊一类）的
+    /// （`model::catalog`）—— 供应商（小浣熊一类）的
     /// 上下文/输出上限只可能来自这里，前端 budget 列据此显示绿色来源。
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub cap_sources: serde_json::Value,
@@ -378,18 +375,15 @@ pub struct MappingView {
 
 /// provider kind → 中文展示名。
 ///
-/// 账号池的 provider 直接查 registry；渠道类型走下面这张小表。
+/// 渠道类型走下面这张小表；未知 kind 原样回传。
 pub fn provider_label(kind: &str) -> String {
-    if let Some(spec) = crate::account_session::registry::find(kind) {
-        return spec.label.to_string();
-    }
     match kind {
         "openai_compatible" => "OpenAI 兼容".to_string(),
         "cloudflare" => "Cloudflare Workers AI".to_string(),
         "anthropic" => "Anthropic".to_string(),
         "gemini" => "Google Gemini".to_string(),
         "zai" => "智谱 Z.AI".to_string(),
-        "account" => "账号池".to_string(),
+        "vertex" => "Google Vertex AI".to_string(),
         other => other.to_string(),
     }
 }
@@ -406,7 +400,6 @@ fn is_account_channel(channel: &Channel) -> bool {
 /// 只读：不改任何存储。调用方（HTTP handler）负责鉴权。
 pub fn build_view(
     channels: &[Channel],
-    sessions: &AccountSessionStore,
     rules: &ModelRules,
     metadata: &ModelMetadataRegistry,
     pricing: &PricingStore,
@@ -414,20 +407,6 @@ pub fn build_view(
 ) -> ManageView {
     // (provider, model) → 行
     let mut rows: BTreeMap<(String, String), ManageModel> = BTreeMap::new();
-    // provider → 是否账号池来源
-    let mut account_providers: HashSet<String> = HashSet::new();
-
-    // 预取账号池：按渠道分组，避免每渠道重复扫描全量账号。
-    let mut sessions_by_channel: HashMap<
-        String,
-        Vec<crate::account_session::model::AccountSession>,
-    > = HashMap::new();
-    for session in sessions.all() {
-        sessions_by_channel
-            .entry(session.channel_id.clone())
-            .or_default()
-            .push(session);
-    }
 
     for channel in channels {
         if !channel.is_enabled() {
@@ -435,67 +414,17 @@ pub fn build_view(
         }
 
         if is_account_channel(channel) {
-            // 账号型渠道：模型来自账号（账号白名单非空时以账号为准，
-            // 否则回落到渠道 models / discovered_models）。
-            let empty = Vec::new();
-            let channel_sessions = sessions_by_channel.get(&channel.id).unwrap_or(&empty);
-            for session in channel_sessions {
-                if session.status != "enabled" {
-                    continue;
-                }
-                let provider = if session.provider.is_empty() {
-                    crate::account_session::registry::DEFAULT_PROVIDER_KIND
-                } else {
-                    session.provider.as_str()
-                };
-                account_providers.insert(provider.to_string());
-                let (models, source): (Vec<String>, &str) = if session.models.is_empty() {
-                    // 白名单为空：先回落该账号的目录缓存（SPEC §3.3，与
-                    // collect_available_models **同口径**），仍空才回落渠道声明。
-                    let cached = crate::account_session::catalog::cached_model_ids(
-                        sessions,
-                        &session.provider,
-                        &session.id,
-                    );
-                    if cached.is_empty() {
-                        (channel.effective_models().to_vec(), "builtin")
-                    } else {
-                        (cached, "remote")
-                    }
-                } else {
-                    // 账号白名单 = 管理员声明
-                    (session.models.clone(), "builtin")
-                };
-                for model in models {
-                    if model.is_empty() {
-                        continue;
-                    }
-                    let row = rows
-                        .entry((provider.to_string(), model.clone()))
-                        .or_insert_with(|| new_row(provider, &model, metadata, pricing, mapper));
-                    merge_source(&mut row.source, source);
-                    row.sources.push(ModelSource {
-                        kind: "account".to_string(),
-                        channel_id: channel.id.clone(),
-                        name: if session.name.is_empty() {
-                            session.id.clone()
-                        } else {
-                            session.name.clone()
-                        },
-                        account_id: Some(session.id.clone()),
-                    });
-                }
-            }
-            // 账号型渠道本身不贡献渠道级来源（它的模型就是账号的模型）。
+            // 老的账号型渠道（仅老库兼容保留的枚举值）不再贡献模型：
+            // 账号功能已随主体瘦身移除。
             continue;
         }
 
         if channel.channel_type == ChannelType::Plugin {
             // 插件渠道：provider 用 `plugin_provider`（不显示字面量 "plugin"）；
             // 模型优先渠道声明，留空回落插件目录（与 `collect_available_models`
-            // 同源，见 `model_catalog::plugin_channel_source`）。
+            // 同源，见 `model::catalog::plugin_channel_source`）。
             let (plugin_provider, models, _) =
-                crate::plugin_host::model_catalog::plugin_channel_source(channel);
+                crate::model::catalog::plugin_channel_source(channel);
             let provider = if plugin_provider.is_empty() {
                 channel.channel_type.as_str()
             } else {
@@ -568,55 +497,18 @@ pub fn build_view(
     let mut unpriced = 0usize;
     // 各家清单的来源 / 刷新时刻（A2A `manage_view.providers[].source/refreshedAt`）。
     //
-    // 口径（只用公开 API：`catalog::cached_model_ids` + `Channel.updated_at`，
-    // 不碰 account-pool 的私有缓存结构）：
-    // - 账号白名单非空 → `builtin`（管理员声明）；
-    // - 账号白名单为空但目录缓存有内容 → `remote`（上游拉回），时刻取渠道的
-    //   `updated_at`（渠道维度最近一次落盘，含目录写回）；
-    // - 其余 → `builtin`，时刻 0（从未成功拉过）。
+    // 口径：
+    // - 渠道声明非空 → `builtin`，时刻 0（从未成功拉过）；
+    // - 仅经上游发现 → `remote`，时刻取渠道的 `updated_at`。
     let mut provider_meta: HashMap<String, (String, i64)> = HashMap::new();
     for channel in channels.iter().filter(|c| c.is_enabled()) {
         if is_account_channel(channel) {
-            for session in sessions
-                .all()
-                .iter()
-                .filter(|s| s.channel_id == channel.id && s.status == "enabled")
-            {
-                let provider = if session.provider.is_empty() {
-                    crate::account_session::registry::DEFAULT_PROVIDER_KIND.to_string()
-                } else {
-                    session.provider.clone()
-                };
-                let (source, refreshed_at) = if !session.models.is_empty() {
-                    ("builtin".to_string(), 0)
-                } else if !crate::account_session::catalog::cached_model_ids(
-                    sessions,
-                    &session.provider,
-                    &session.id,
-                )
-                .is_empty()
-                {
-                    ("remote".to_string(), channel.updated_at)
-                } else {
-                    ("builtin".to_string(), 0)
-                };
-                provider_meta
-                    .entry(provider)
-                    .and_modify(|slot| {
-                        // 远程来源优先（有真实刷新时刻的一家代表这一家）
-                        if source == "remote" && slot.0 != "remote" {
-                            *slot = (source.clone(), refreshed_at);
-                        } else if refreshed_at > slot.1 {
-                            slot.1 = refreshed_at;
-                        }
-                    })
-                    .or_insert((source, refreshed_at));
-            }
+            continue;
         } else if channel.channel_type == ChannelType::Plugin {
             // 插件渠道：source/时刻用插件目录的 meta（与模型行走同一份口径；
             // 渠道声明非空 = builtin，空 + 目录命中 = remote + 目录刷新时刻）。
             let (plugin_provider, _, refreshed_at) =
-                crate::plugin_host::model_catalog::plugin_channel_source(channel);
+                crate::model::catalog::plugin_channel_source(channel);
             let provider = if plugin_provider.is_empty() {
                 channel.channel_type.as_str().to_string()
             } else {
@@ -674,7 +566,7 @@ pub fn build_view(
                 label: provider_label(&provider),
                 total: 0,
                 enabled: 0,
-                account: account_providers.contains(&provider),
+                account: false,
                 source: "none".to_string(),
                 refreshed_at: 0,
             });
@@ -1241,13 +1133,8 @@ mod tests {
     #[test]
     fn provider_label_falls_back_to_kind() {
         assert_eq!(provider_label("unknown-vendor"), "unknown-vendor");
-        // registry 里有这一家的正式条目，用它自己的展示名（含「自填地址」后缀）
-        assert_eq!(
-            provider_label("openai_compatible"),
-            "OpenAI 兼容（自填地址）"
-        );
-        // registry 里的 provider 用中文展示名
-        assert!(!provider_label("deepseek").is_empty());
+        assert_eq!(provider_label("openai_compatible"), "OpenAI 兼容");
+        assert_eq!(provider_label("vertex"), "Google Vertex AI");
     }
 
     /// 插件渠道的 `build_view`：provider 用 `plugin_provider` 而非字面量
@@ -1257,7 +1144,7 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let provider = format!("unit-manage-plugin-{}", SEQ.fetch_add(1, Ordering::Relaxed));
-        crate::plugin_host::model_catalog::set_remote(
+        crate::model::catalog::set_remote(
             &provider,
             vec![serde_json::json!({ "id": "cat-a" })],
             123,
@@ -1272,7 +1159,6 @@ mod tests {
         }))
         .unwrap();
         let store = temp_store("plugin-view");
-        let sessions = AccountSessionStore::new(store.clone());
         let rules = ModelRules::new(store.clone());
         rules.load().unwrap();
         let metadata = ModelMetadataRegistry::new(store.clone());
@@ -1280,7 +1166,6 @@ mod tests {
         let mapper = ModelMapper::new(store);
         let view = build_view(
             std::slice::from_ref(&channel),
-            &sessions,
             &rules,
             &metadata,
             &pricing,
@@ -1295,7 +1180,7 @@ mod tests {
         assert_eq!(view.providers[0].id, provider);
         assert_eq!(view.providers[0].source, "remote");
         assert_eq!(view.providers[0].refreshed_at, 123);
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
 
         // 无目录、无声明 → 不出现任何行（不编造）
         let empty: Channel = serde_json::from_value(serde_json::json!({
@@ -1309,7 +1194,6 @@ mod tests {
         .unwrap();
         let view = build_view(
             std::slice::from_ref(&empty),
-            &sessions,
             &rules,
             &metadata,
             &pricing,
@@ -1330,7 +1214,7 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let provider = format!("unit-manage-budget-{}", SEQ.fetch_add(1, Ordering::Relaxed));
-        crate::plugin_host::model_catalog::set_remote(
+        crate::model::catalog::set_remote(
             &provider,
             vec![serde_json::json!({
                 "id": "raccoon-pro",
@@ -1349,7 +1233,6 @@ mod tests {
         }))
         .unwrap();
         let store = temp_store("plugin-budget");
-        let sessions = AccountSessionStore::new(store.clone());
         let rules = ModelRules::new(store.clone());
         rules.load().unwrap();
         let metadata = ModelMetadataRegistry::new(store.clone());
@@ -1357,7 +1240,6 @@ mod tests {
         let mapper = ModelMapper::new(store);
         let view = build_view(
             std::slice::from_ref(&channel),
-            &sessions,
             &rules,
             &metadata,
             &pricing,
@@ -1379,7 +1261,7 @@ mod tests {
             row.cap_sources["max_output_tokens"],
             serde_json::json!("plugin")
         );
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 逐模型清单来源 `source` 推导：声明=builtin、发现=remote、自定义登记=manual。
@@ -1408,7 +1290,6 @@ mod tests {
         }))
         .unwrap();
         let store = temp_store("source-view");
-        let sessions = AccountSessionStore::new(store.clone());
         let rules = ModelRules::new(store.clone());
         rules.load().unwrap();
         let metadata = ModelMetadataRegistry::new(store.clone());
@@ -1421,7 +1302,6 @@ mod tests {
 
         let view = build_view(
             &[declared, discovered],
-            &sessions,
             &rules,
             &metadata,
             &pricing,

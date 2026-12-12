@@ -21,7 +21,7 @@ const AUDIO_HUB_PROVIDER: &str = "hub:cloudflare";
 /// - 上游认证失败：502 `upstream_auth_error`（错误在 Hub 侧，不是客户端 key 错）
 /// - 429 限流 / 额度耗尽：429（原样透出，客户端可退避重试）
 /// - 上游 4xx：原样透出该状态码；上游 5xx / 状态缺失：502
-/// - 模型不存在：404；账号池全败：503；网络不可达：502
+/// - 模型不存在：404；CF 兜底全败：503；网络不可达：502
 fn audio_cf_error_response(e: &crate::proxy::CfError) -> (StatusCode, Json<Value>) {
     use crate::proxy::CfError;
     match e {

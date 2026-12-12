@@ -30,7 +30,7 @@ import { endpoints as subscriptionsEndpoints } from './endpoints/subscriptions';
 import { endpoints as users_modelsEndpoints } from './endpoints/users_models';
 import { endpoints as ticketsEndpoints } from './endpoints/tickets';
 import { endpoints as routingEndpoints } from './endpoints/routing';
-import { endpoints as pluginsEndpoints } from './endpoints/plugins';
+import { endpoints as platformEndpoints } from './endpoints/platform';
 import { endpoints as agent_chatEndpoints } from './endpoints/agent_chat';
 import { endpoints as prompts_publicEndpoints } from './endpoints/prompts_public';
 import { endpoints as miscEndpoints } from './endpoints/misc';
@@ -39,7 +39,6 @@ import { endpoints as sidebarLayoutEndpoints } from './endpoints/sidebarLayout';
 import { endpoints as imageCompressEndpoints } from './endpoints/imageCompress';
 import { endpoints as assistantEndpoints } from './endpoints/assistant';
 import { endpoints as oauthEndpoints } from './endpoints/oauth';
-import { endpoints as taskPluginsEndpoints } from './endpoints/taskPlugins';
 import { endpoints as pricingEndpoints } from './endpoints/pricing';
 import { endpoints as dreamlandEndpoints } from './endpoints/dreamland';
 import { endpoints as usageScheduleEndpoints } from './endpoints/usageSchedule';
@@ -50,7 +49,7 @@ export const api = {
   ...users_modelsEndpoints,
   ...ticketsEndpoints,
   ...routingEndpoints,
-  ...pluginsEndpoints,
+  ...platformEndpoints,
   ...agent_chatEndpoints,
   ...prompts_publicEndpoints,
   ...miscEndpoints,
@@ -59,7 +58,6 @@ export const api = {
   ...imageCompressEndpoints,
   ...assistantEndpoints,
   ...oauthEndpoints,
-  ...taskPluginsEndpoints,
   ...pricingEndpoints,
   ...dreamlandEndpoints,
   ...usageScheduleEndpoints,

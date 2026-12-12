@@ -9,11 +9,11 @@
 //! - 校验 [`ErrorPolicyConfig::validate`]：区间钳制 + 9 条全局规则唯一 + 例外 ≤100；
 //! - 旧字段迁移：缺 `[error_policy]` 段时按既有 `[usage]` 重试字段投影成 legacy 快照；
 //! - 决策：[`decide`] 把 状态码/业务码 → [`ErrorKind`] → 命中规则 → `action`/`cooldown`，
-//!   供 `bridge/account.rs` 的自重试/换号与冷却链路消费；
-//! - **beta.8 插件层**：插件在 `init` 握手里申报的默认错误规则与识别映射
-//!   （[`PluginErrorRule`] / [`PluginErrorClassification`]，由
-//!   `plugin_host::error_rules` 解析）参与三层解析
-//!   （用户例外 > 插件默认 > 全局），见 [`ErrorPolicyConfig::resolve_with`]。
+//!   供数据面路由/冷却链路消费；
+//! - **beta.8 插件层（旧 DB 兼容）**：插件申报的默认错误规则与识别映射
+//!   （[`PluginErrorRule`] / [`PluginErrorClassification`]）结构保留、参与三层
+//!   解析（用户例外 > 插件默认 > 全局），见 [`ErrorPolicyConfig::resolve_with`]。插件
+//!   宿主已下线，此处不再有运行时申报入口。
 //!
 //! AIGX 的 `error_translate` 只负责把上游错误渲染成客户端可见的 OpenAI 错误体；
 //! 本模块补的是**重试 / 换号 / 冷却 / 停用**的决策层，两者职责不重叠。

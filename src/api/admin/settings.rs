@@ -385,21 +385,7 @@ pub async fn handle_update_limits(
     crate::config::set_sanitize_fingerprints(usage.sanitize_fingerprints);
     crate::config::set_third_party_reasoning_collapse(usage.third_party_reasoning_collapse);
     crate::config::set_default_model(&usage.default_model);
-    // 换号重试间隔 / 状态码名单立即生效（账号池运行时读取）
-    state
-        .account_sessions
-        .set_retry_interval_ms(usage.retry_interval_ms);
-    state
-        .account_sessions
-        .set_retry_on_status(usage.retry_on_status.clone());
     crate::config::set_max_retries(usage.max_retries);
-    crate::config::set_retry_self_count(usage.retry_self_count);
-    crate::config::set_retry_switch_count(usage.retry_switch_count);
-    let mut policy = state.account_sessions.policy();
-    // 换号上限 → 账号尝试次数（+1 是首发那次），上界与配置面同源
-    policy.max_attempts = (usage.retry_switch_count as usize + 1)
-        .clamp(1, crate::config::MAX_SWITCH_ATTEMPTS as usize);
-    let _ = state.account_sessions.set_policy(policy);
     crate::config::set_body_timeout_secs(usage.body_timeout_secs);
     crate::config::set_retry_on_status_codes(usage.retry_on_status.clone());
 
@@ -1477,25 +1463,38 @@ pub async fn handle_update_sanitize(
 
 // ── 统一错误处理策略（routingErrorPolicy，对齐 beta.2 /api/routing/errors）───
 
+/// 渠道协议族 provider 选项（错误策略 / 网页工具 / 提示词规则视图共用）。
+///
+/// 账号 provider 目录（随账号池）与插件申报目录（随插件宿主）都已删除；
+/// 这里只列渠道能真实承载的协议族，`id` 与 `ChannelType::as_str` 同源。
+fn channel_provider_options() -> Vec<Value> {
+    [
+        ("openai_compatible", "OpenAI 兼容"),
+        ("anthropic", "Anthropic"),
+        ("gemini", "Gemini"),
+        ("zai", "智谱 AI"),
+        ("vertex", "Vertex AI"),
+        ("cloudflare", "Cloudflare"),
+    ]
+    .iter()
+    .map(|(id, label)| json!({ "id": id, "label": label }))
+    .collect()
+}
+
 /// 错误策略视图（对齐参考树 `routing_errors::view`）：
-/// `settings/defaults/revision/configured/legacy/providers/providerRules`
-/// （beta.8：`providerRules` 是已启动插件申报的默认错误规则）。
+/// `settings/defaults/revision/configured/legacy/providers/providerRules`。
+///
+/// `providerRules` 原为「已启动插件申报的默认错误规则」，插件宿主删除后恒为空
+/// 对象（保留键形状供前端旧解析）。
 fn error_policy_view(snapshot: &crate::error_policy::ErrorPolicySnapshot) -> Value {
-    let providers: Vec<Value> = crate::account_session::registry::all()
-        .iter()
-        .map(|spec| json!({ "id": spec.kind, "label": spec.label }))
-        .collect();
-    // 插件申报的默认错误规则（beta.8）：只读展示 + 三层解析参考，
-    // 用户改写按 `plugin:{provider}:{本地 id}` 落成自己的例外。
-    let provider_rules = crate::plugin_host::error_rules::all_provider_rules();
     json!({
         "settings": snapshot.settings,
         "defaults": crate::error_policy::ErrorPolicyConfig::default(),
         "revision": crate::error_policy::revision(snapshot),
         "configured": snapshot.configured,
         "legacy": snapshot.legacy,
-        "providers": providers,
-        "providerRules": provider_rules,
+        "providers": channel_provider_options(),
+        "providerRules": json!({}),
     })
 }
 
@@ -1554,8 +1553,7 @@ pub async fn handle_update_error_policy(
     }
     let config = update_admin_config(&state, &headers, move |config| {
         // 上游 v3.5.1 `config/error_policy.rs::write_settings` 同口径：错误处理页
-        // 的「换账号上限」回写旧重试字段。不写的话这一格只是 UI 展示——数据面
-        // 读的是 `retry_switch_count` → `RotationPolicy.max_attempts`，改了不生效。
+        // 的「换渠道上限」回写旧重试字段，legacy 投影（错误策略快照）从那里取值。
         config.usage.retry_switch_count = switches.min(crate::config::RETRY_MAX_SWITCH_COUNT);
         config.error_policy = Some(settings);
         Ok(())
@@ -1563,12 +1561,6 @@ pub async fn handle_update_error_policy(
     .await?;
     let snapshot = crate::error_policy::build_snapshot(&config);
     crate::error_policy::install_snapshot(std::sync::Arc::new(snapshot.clone()));
-    // 立即生效（不等重启）：换号上限 → 账号池单请求尝试次数（+1 是首发那次）。
-    crate::config::set_retry_switch_count(config.usage.retry_switch_count);
-    let mut policy = state.account_sessions.policy();
-    policy.max_attempts = (config.usage.retry_switch_count as usize + 1)
-        .clamp(1, crate::config::MAX_SWITCH_ATTEMPTS as usize);
-    let _ = state.account_sessions.set_policy(policy);
     Ok(Json(json!({
         "success": true,
         "data": error_policy_view(&snapshot),
@@ -1667,16 +1659,15 @@ pub struct WebToolsRequest {
 
 /// 网页工具模拟视图（对齐参考树 `web_tools::view`：`{enabled, providers[]}`）。
 fn web_tool_view(enabled: bool) -> Value {
-    // 逐提供商列出条目（AIGX 的 provider 目录不带模型清单，模型由渠道/账号
-    // 各自声明；这里给出 provider 选项供前端展示，`models` 留空数组）。
-    let providers: Vec<Value> = crate::account_session::registry::all()
-        .iter()
-        .map(|spec| {
-            json!({
-                "id": spec.kind,
-                "label": spec.label,
-                "models": Vec::<Value>::new(),
-            })
+    // AIGX 的 provider 目录不带模型清单，模型由渠道各自声明；这里给出渠道
+    // 协议族选项供前端展示，`models` 留空数组。
+    let providers: Vec<Value> = channel_provider_options()
+        .into_iter()
+        .map(|mut option| {
+            if let Some(object) = option.as_object_mut() {
+                object.insert("models".to_string(), Value::Array(Vec::new()));
+            }
+            option
         })
         .collect();
     json!({ "enabled": enabled, "providers": providers })
@@ -1773,10 +1764,7 @@ fn prompt_rules_config_json(cfg: &crate::prompt::GatewayPrompt) -> Value {
 
 /// 提示词规则视图（对齐参考树 `prompt_rules::view`）。
 fn prompt_rules_view(cfg: &crate::prompt::GatewayPrompt) -> Value {
-    let providers: Vec<Value> = crate::account_session::registry::all()
-        .iter()
-        .map(|spec| json!({ "id": spec.kind, "label": spec.label }))
-        .collect();
+    let providers = channel_provider_options();
     // AIGX 无独立客户端识别目录，提供常见客户端 + 未识别兜底。
     let clients: Vec<Value> = vec![
         json!({ "id": "claude_code", "label": "Claude Code" }),

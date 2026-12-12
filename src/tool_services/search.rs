@@ -18,9 +18,8 @@ use super::normalize::{
     dedupe_strings, deduplicate_sources, normalize_fetch_urls, truncate_query,
     web_source_dedup_key, SourceDraft, FETCH_NOTICE, MAX_BATCH_ITEMS, SEARCH_NOTICE,
 };
+use super::providers;
 use super::ToolServices;
-use super::{account_search, providers};
-use crate::account_session::AccountSessionStore;
 
 /// 搜索词超出该来源字数上限时的处理（A2A `LongQueryPolicy` 同义同值）。
 ///
@@ -204,13 +203,47 @@ struct QueryOutcome {
     warnings: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)] // v3.5.1 对齐加 policy 后为 8 参；打包成结构体属签名设计变更，留给该模块负责人（此处只保留语义）
+/// 一个可执行的搜索来源（密钥型）。
+///
+/// 密钥由请求层按需轮换解密（`providers::search`），这里只记 provider 名。
+#[derive(Clone, Debug)]
+struct SearchSource {
+    provider: String,
+}
+
+impl SearchSource {
+    fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    async fn search(
+        &self,
+        services: &ToolServices,
+        client: &reqwest::Client,
+        query: &str,
+        timeout: u64,
+        policy: LongQueryPolicy,
+    ) -> Result<Vec<SourceDraft>, SearchError> {
+        // 字数上限与条数上限都来自 provider meta（四家内置源）；没有 meta 的
+        // 来源两处都是 None/兜底值，策略不介入。
+        let provider = self.provider.as_str();
+        let meta = providers::api_provider_meta(provider);
+        let effective =
+            apply_query_policy(query, meta.and_then(|item| item.max_query_chars), policy)?;
+        let config = services.load();
+        let entry = config.providers.get(provider).cloned().unwrap_or_default();
+        let limit = providers::effective_max_results(provider, entry.max_results)
+            .unwrap_or(super::normalize::MAX_QUERY_RESULT_LIMIT);
+        providers::search(services, client, provider, &effective, timeout, limit).await
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // v3.5.1 对齐加 policy 后为 7 参；打包成结构体属签名设计变更，留给该模块负责人（此处只保留语义）
 async fn search_one_query(
     services: &ToolServices,
-    sessions: &AccountSessionStore,
     client: &reqwest::Client,
     query: String,
-    sources_to_use: &[account_search::SearchSource],
+    sources_to_use: &[SearchSource],
     timeout: u64,
     policy: LongQueryPolicy,
     skipped: &[String],
@@ -219,7 +252,7 @@ async fn search_one_query(
         (
             source.provider(),
             source
-                .search(services, sessions, client, &query, timeout, policy)
+                .search(services, client, &query, timeout, policy)
                 .await,
         )
     });
@@ -360,14 +393,11 @@ fn assemble_searches(
 
 /// 执行一次批量搜索。
 ///
-/// `allowed_providers`：网关 Key 的 provider 白名单（`None` = 不限）。账号型
-/// 搜索遵守白名单；密钥型不受 provider 白名单限制（与上游同一取舍：白名单
-/// 管的是账号的复用边界，密钥是管理员直接配置的外部配额）。
+/// 搜索来源全部是管理员配置的密钥型提供商（账号型来源随账号池删除）；
+/// 网关 Key 的 provider 白名单只约束账号/模型，不约束这里的上游密钥。
 pub async fn run_search(
     services: &ToolServices,
-    sessions: &AccountSessionStore,
     client: &reqwest::Client,
-    allowed_providers: Option<&[String]>,
     queries: Vec<String>,
 ) -> Result<SearchRun, SearchError> {
     let queries: Vec<String> = queries
@@ -394,39 +424,26 @@ pub async fn run_search(
     let policy = LongQueryPolicy::parse(&config.long_query_policy);
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
-    let mut denied = false;
-    // 一批请求只取一次配置与能力快照。账号引用失效时不改选其他账号。
+    // 一批请求只取一次配置快照。
     for provider in &config.selection.search {
         let entry = config.providers.get(provider).cloned().unwrap_or_default();
         if !entry.enabled {
             continue;
         }
-        if super::is_account_provider(provider)
-            && !allowed_providers.is_none_or(|list| list.iter().any(|item| item == provider))
-        {
-            denied = true;
+        if !super::provider_keys::has_keys(&entry) {
             skipped.push(format!(
-                "{}: 当前网关 Key 未获准使用该提供商",
+                "{}: 提供商尚未配置有效密钥",
                 super::provider_display_name(provider)
             ));
             continue;
         }
-        match account_search::prepare(services, sessions, provider, &entry).await {
-            Ok(source) => sources.push(source),
-            Err(error) => skipped.push(format!(
-                "{}: {}",
-                super::provider_display_name(provider),
-                error.message
-            )),
-        }
+        sources.push(SearchSource {
+            provider: provider.clone(),
+        });
     }
     if sources.is_empty() {
         return Err(SearchError::new(
-            if denied {
-                SearchErrorCode::PermissionDenied
-            } else {
-                SearchErrorCode::Configuration
-            },
+            SearchErrorCode::Configuration,
             if skipped.is_empty() {
                 "没有已启用并配置好的搜索来源".into()
             } else {
@@ -439,9 +456,7 @@ pub async fn run_search(
         .map(|source| source.provider().to_string())
         .collect();
     let outcomes = futures::future::join_all(queries.iter().cloned().map(|query| {
-        search_one_query(
-            services, sessions, client, query, &sources, timeout, policy, &skipped,
-        )
+        search_one_query(services, client, query, &sources, timeout, policy, &skipped)
     }))
     .await;
 
@@ -464,7 +479,6 @@ pub struct FetchRun {
 /// 执行一次批量抓取。
 pub async fn run_fetch(
     services: &ToolServices,
-    _sessions: &AccountSessionStore,
     client: &reqwest::Client,
     urls: Vec<String>,
 ) -> Result<FetchRun, SearchError> {

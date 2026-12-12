@@ -2265,7 +2265,7 @@ fn fallback_audit_warnings(
         warnings.push(ConfigWarning {
             code: "fallback_no_channel",
             message: format!(
-                "异源模型列表里这些模型**没有启用中的渠道/账号承载**，解析不出候选（一定会失败）：{}。先在渠道或账号池里给它们开一条可用线路。",
+                "异源模型列表里这些模型**没有启用中的渠道承载**，解析不出候选（一定会失败）：{}。先在渠道里给它们开一条可用线路。",
                 no_carrier.iter().take(3).copied().collect::<Vec<_>>().join("、")
             ),
         });

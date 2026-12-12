@@ -14,7 +14,7 @@ import type { ReportWindow } from '../api';
 import { SkeletonCards, Tabs } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import ReportSettingsPanel from '../components/ReportSettingsPanel';
-import { fmtTokens, nameColorMap, toCsv, downloadText } from '../lib/format';
+import { fmtTokens, formatNumber, nameColorMap, toCsv, downloadText } from '../lib/format';
 import PanelWrap from '../components/dashboard/PanelWrap';
 import RangeSwitcher, { initialRange, rangeLabel as rangeLabelOf, windowOf, readCustomRange, type RangeKey } from '../components/dashboard/RangeSwitcher';
 import StatCards from '../components/dashboard/StatCards';
@@ -43,6 +43,94 @@ function RefreshIcon({ spinning }: { spinning: boolean }): JSX.Element {
       <polyline points="1 20 1 14 7 14" />
       <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
     </svg>
+  );
+}
+
+/**
+ * 系统即时脉搏条 —— 页头下的单行实时指标胶囊栏。
+ * 管理员：QPS / 平均延迟 / 5min 错误率 / 活跃供应商 / 活跃用户 / 今日请求；
+ * 普通用户：区间请求数 / 本月已用额度。数据来自既有面板查询（不新增端点）。
+ */
+function PulseBar({
+  personal,
+  rt,
+  pending,
+  totalRequests,
+  todayRequests,
+  activeChannels,
+  activeUsers,
+  monthlyUsed,
+  monthlyLimit,
+  lang,
+}: {
+  personal: boolean;
+  rt?: { qps?: number; rps?: number; avg_latency_ms?: number; error_rate?: number; active_users?: number; active_channels?: number; total_requests?: number } | null;
+  pending: boolean;
+  totalRequests?: number;
+  todayRequests?: number;
+  activeChannels?: number;
+  activeUsers?: number;
+  monthlyUsed: number;
+  monthlyLimit: number | null;
+  lang: string;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const qps = rt?.qps ?? rt?.rps;
+  const errorRate = rt?.error_rate;
+  const latency = rt?.avg_latency_ms;
+  const quotaPct = monthlyLimit && monthlyLimit > 0 ? (monthlyUsed / monthlyLimit) * 100 : null;
+  const show = (v: React.ReactNode): React.ReactNode => (pending ? '—' : v);
+
+  if (personal) {
+    return (
+      <div className="pulse-bar" role="status" aria-live="polite">
+        <span className="pulse-live"><span className="pulse-dot" />{t('即时脉搏')}</span>
+        <span className="pulse-capsule">
+          <span className="pulse-key">{t('区间请求')}</span>
+          <span className="pulse-value">{formatNumber(totalRequests ?? 0, lang)}</span>
+        </span>
+        <span className="pulse-capsule">
+          <span className="pulse-key">{t('本月已用额度')}</span>
+          <span className={`pulse-value${quotaPct != null && quotaPct >= 90 ? ' s-danger' : quotaPct != null && quotaPct >= 70 ? ' s-warn' : ''}`}>
+            {formatNumber(monthlyUsed, lang)}{monthlyLimit ? ` / ${formatNumber(monthlyLimit, lang)}` : ''}
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="pulse-bar" role="status" aria-live="polite">
+      <span className="pulse-live"><span className="pulse-dot" />{t('即时脉搏')}</span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">QPS</span>
+        <span className="pulse-value">{show(qps != null ? qps.toFixed(2) : '—')}</span>
+      </span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">{t('平均延迟')}</span>
+        <span className={`pulse-value${latency != null && latency > 2000 ? ' s-warn' : ''}`}>
+          {show(latency != null ? `${Math.round(latency)}ms` : '—')}
+        </span>
+      </span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">{t('错误率（5min）')}</span>
+        <span className={`pulse-value${errorRate != null && errorRate >= 5 ? ' s-danger' : errorRate != null && errorRate > 0 ? ' s-warn' : ' s-ok'}`}>
+          {show(errorRate != null ? `${errorRate.toFixed(1)}%` : '—')}
+        </span>
+      </span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">{t('活跃供应商')}</span>
+        <span className="pulse-value">{formatNumber(activeChannels ?? 0, lang)}</span>
+      </span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">{t('活跃用户')}</span>
+        <span className="pulse-value">{formatNumber(activeUsers ?? 0, lang)}</span>
+      </span>
+      <span className="pulse-capsule">
+        <span className="pulse-key">{t('今日请求')}</span>
+        <span className="pulse-value">{formatNumber(todayRequests ?? 0, lang)}</span>
+      </span>
+    </div>
   );
 }
 
@@ -321,11 +409,19 @@ export default function Dashboard(): JSX.Element {
     </div>
   );
 
-  // ── 普通用户个人视图（快捷操作同样置顶，其余顺序不变）──
+  // ── 普通用户个人视图（脉搏条置顶，快捷操作随后）──
   if (!admin) {
     return (
       <div className="dashboard-page">
         {header}
+        <PulseBar
+          personal
+          pending={overviewQ.isPending}
+          totalRequests={ov?.total_requests}
+          monthlyUsed={monthlyUsed}
+          monthlyLimit={monthlyLimit}
+          lang={lang}
+        />
         {quickActions}
         <QuotaCards
           monthlyUsed={monthlyUsed}
@@ -355,6 +451,17 @@ export default function Dashboard(): JSX.Element {
   return (
     <div className="dashboard-page">
       {header}
+      <PulseBar
+        personal={false}
+        rt={rt}
+        pending={realtimeQ.isPending}
+        todayRequests={ts?.request_count}
+        activeChannels={rt?.active_channels ?? health.length}
+        activeUsers={rt?.active_users ?? userRankQ.data?.length}
+        monthlyUsed={monthlyUsed}
+        monthlyLimit={monthlyLimit}
+        lang={lang}
+      />
       {viewTabs}
 
       {/* 2) 快捷操作条 */}

@@ -71,7 +71,7 @@ pub struct ChannelChatTestRequest {
     /// 系统提示词。前端 `Chat.tsx` / `ChatDebugger` 早已发送该字段，但此前本结构
     /// 无此键且无 `#[serde(flatten)]`，serde 静默丢弃 ⇒ 用户配的系统提示词永远
     /// 到不了上游。此处显式收下，由 `chat_test_attempt_once` 按协议注入：
-    /// OpenAI/账号池拼到 messages 头，Anthropic 塞顶层 `system` 字段。
+    /// OpenAI 拼到 messages 头，Anthropic 塞顶层 `system` 字段。
     #[serde(default)]
     pub system_prompt: Option<String>,
 }
@@ -80,7 +80,7 @@ fn default_chat_protocol() -> String {
     "openai".to_string()
 }
 
-/// 在 messages 头部拼一条 system 消息（OpenAI / 账号池协议用）。
+/// 在 messages 头部拼一条 system 消息（OpenAI 协议用）。
 ///
 /// 系统提示词必须排在历史与当前轮之前。`system` 为 None / 空白时原样返回
 /// 一份克隆（调用方通常持有 `&[Value]`，统一返回 owned Vec 便于直接喂给
@@ -108,7 +108,7 @@ fn apply_anthropic_system(mut payload: Value, system: Option<&str>) -> Value {
     payload
 }
 
-/// B-09：账号池/原生 bridge 的入参消息形状（role/content 归一化）。
+/// B-09：原生 bridge 的入参消息形状（role/content 归一化）。
 ///
 /// 抽出来供单测断言「system 消息经 parse_messages 后首条是 Role::System」，
 /// 避免测试复刻与真实路径漂移。
@@ -174,15 +174,11 @@ fn stream_guard_outcome(
 }
 
 ///
-/// - 账号池渠道：始终走 AccountBridge（与账号池链路同源）。
 /// - 请求是 openai 协议、但渠道是 Anthropic/Gemini/Zai 原生协议：走该渠道的
 ///   原生 Bridge，出站原生端点、回前端 OpenAI chunk（聊天页恒 openai，靠这条
 ///   兜底才能用只挂在原生渠道上的模型）。
 /// - 显式 `protocol:"anthropic"`：保持原样透传，不改变协议语义。
 fn should_use_channel_bridge(channel_type: ChannelType, is_anthropic: bool) -> bool {
-    if channel_type == ChannelType::Account {
-        return true;
-    }
     let native_protocol_channel = matches!(
         channel_type,
         ChannelType::Anthropic | ChannelType::Gemini | ChannelType::Zai
@@ -456,7 +452,7 @@ impl ChatTestAttemptError {
         }
     }
 
-    /// 账号池链路原生 `BridgeError`（401/403/429/5xx/超时分类已是数据面口径）。
+    /// 原生协议链路 `BridgeError`（401/403/429/5xx/超时分类已是数据面口径）。
     fn from_bridge(error: &crate::bridge::BridgeError, message: String) -> Self {
         Self {
             status: Some(error.http_status()),
@@ -705,7 +701,7 @@ fn chat_test_aggregate_error(
 /// 单渠道尝试（原 handler 的协议分支逐字搬入，失败改成返回 `Err`）。
 ///
 /// 三种链路各自把失败映射成 [`ChatTestAttemptError`]：
-/// - 账号型渠道：`AccountBridge` 原生 `BridgeError`；
+/// - 原生协议渠道（Bridge 归一化）：原生 `BridgeError`；
 /// - OpenAI 透传：状态码/传输/解码三类失败；
 /// - Anthropic 透传：同上。
 ///
@@ -732,14 +728,14 @@ async fn chat_test_attempt_once(
     // 后端只按「请求里的 protocol」选协议、完全无视 `ch.channel_type`。于是命中
     // Anthropic/Gemini/Zai 原生渠道时，会把 OpenAI 请求发到 `{base}/chat/completions`
     //（原生上游没有该端点）→ 必失败。这里改为：**请求仍是 openai 协议、但渠道是
-    // 原生协议**时，走渠道自己的 Bridge 归一化（与账号池路径同源），出站用各家的
+    // 原生协议**时，走渠道自己的 Bridge 归一化，出站用各家的
     // 原生端点，返回给前端的仍是 OpenAI chunk 方言（前端零改动）。
     //
     // 显式 `protocol:"anthropic"`（ChatDebugger 选 anthropic 调试）保持原样透传，
     // 不改其协议语义。
     let use_bridge = should_use_channel_bridge(ch.channel_type, is_anthropic);
 
-    // 系统提示词：OpenAI / 账号池两路拼到 messages 头；Anthropic 走顶层 `system`。
+    // 系统提示词：OpenAI 拼到 messages 头；Anthropic 走顶层 `system`。
     // 空/空白视为未设置（不注入空 system，避免部分上游把空 system 当异常）。
     let system_prompt: Option<String> = body
         .system_prompt
@@ -747,7 +743,7 @@ async fn chat_test_attempt_once(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    // OpenAI/账号池用的 messages（含 system 头）；Anthropic 分支改用原始 messages
+    // OpenAI 用的 messages（含 system 头）；Anthropic 分支改用原始 messages
     // + 顶层 system 字段，故此处只在非 Anthropic 时生效。
     let messages_with_system: Vec<Value> = if is_anthropic {
         messages.clone()
@@ -766,12 +762,11 @@ async fn chat_test_attempt_once(
         crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string())
     };
 
-    // 账号型渠道 + 原生协议渠道（Anthropic/Gemini/Zai）统一走 Bridge 归一化：
-    // 账号池选号复用各家原生 bridge；原生协议渠道直接用渠道级 base_url 构造
-    // 对应 Bridge（B-01）。两者出站都用原生端点，返回统一成 OpenAI chunk。
+    // 原生协议渠道（Anthropic/Gemini/Zai）统一走 Bridge 归一化：直接用渠道级
+    // base_url 构造对应 Bridge（B-01）。出站用原生端点，返回统一成 OpenAI chunk。
     if use_bridge {
-        let account_msgs = bridge_messages_from_values(&messages_with_system);
-        let parsed = crate::api::openai::parse_messages(Some(&Value::Array(account_msgs)))
+        let bridge_msgs = bridge_messages_from_values(&messages_with_system);
+        let parsed = crate::api::openai::parse_messages(Some(&Value::Array(bridge_msgs)))
             .unwrap_or_default();
         let chat_req = crate::bridge::ChatFormat {
             model: ctx.upstream.clone(),
@@ -790,34 +785,23 @@ async fn chat_test_attempt_once(
         };
         let bridge_ctx =
             crate::bridge::BridgeContext::new(uuid::Uuid::new_v4().to_string(), model.clone());
-        // B-07：账号池/原生渠道的 OpenAI 兼容 bridge 在未收到 include_usage 时
+        // B-07：原生协议渠道的 OpenAI 兼容 bridge 在未收到 include_usage 时
         // 上游不发 usage 终帧，导致尾帧只能自报估算。OpenAI 兼容 bridge 的
         // 流式入口（chat_stream_impl）已统一注入 include_usage（见 bridge/openai.rs），
         // 这里无需额外塞 extra。
         let bridge: std::sync::Arc<dyn crate::bridge::Bridge> =
-            if ch.channel_type == ChannelType::Account {
-                std::sync::Arc::new(
-                    crate::bridge::account::AccountBridge::new(
-                        ch.id.clone(),
-                        state.account_sessions.clone(),
-                    )
-                    .with_rules(state.model_rules.clone())
-                    .with_plugin_disabled(state.provider_gates.clone()),
-                )
-            } else {
-                match crate::api::openai::resolve::build_channel_bridge_at_with_key(
-                    &state,
-                    &ch,
-                    &ch.base_url,
-                    &api_key,
-                ) {
-                    Some(b) => b,
-                    None => {
-                        return Err(ChatTestAttemptError::from_transport(format!(
-                            "渠道 '{}' 不支持原生协议归一化",
-                            ch.name
-                        )))
-                    }
+            match crate::api::openai::resolve::build_channel_bridge_at_with_key(
+                &state,
+                &ch,
+                &ch.base_url,
+                &api_key,
+            ) {
+                Some(b) => b,
+                None => {
+                    return Err(ChatTestAttemptError::from_transport(format!(
+                        "渠道 '{}' 不支持原生协议归一化",
+                        ch.name
+                    )))
                 }
             };
         // 记账用请求体快照（与既有透传路径口径一致：含 model + messages；
@@ -826,23 +810,19 @@ async fn chat_test_attempt_once(
             "model": ctx.upstream.clone(),
             "messages": messages_with_system,
         });
-        let account_url = if ch.channel_type == ChannelType::Account {
-            format!("account://{}", ch.id)
-        } else {
-            ch.base_url.clone()
-        };
+        let bridge_url = ch.base_url.clone();
         if stream {
             let s = match bridge.chat_stream(&chat_req, &bridge_ctx).await {
                 Ok(s) => s,
                 Err(e) => {
                     return Err(ChatTestAttemptError::from_bridge(
                         &e,
-                        format!("账号池不可用：{e}"),
+                        format!("原生协议桥接失败：{e}"),
                     ))
                 }
             };
             let detail = ctx.detail(&ch, Some(200), None, Some(chrono::Utc::now().timestamp()));
-            let body_stream = account_chat_test_stream(
+            let body_stream = bridge_chat_test_stream(
                 s,
                 state.clone(),
                 user.clone(),
@@ -850,7 +830,7 @@ async fn chat_test_attempt_once(
                 ch.name.clone(),
                 model.clone(),
                 payload_for_log.clone(),
-                account_url.clone(),
+                bridge_url.clone(),
                 request_start,
                 // #21/B：提示 token 估算（与数据面 / 499 同款口径），仅在
                 // 上游未回 usage 时用于合成尾帧与记账
@@ -906,13 +886,13 @@ async fn chat_test_attempt_once(
                         usage_json,
                         accumulated_text: Some(content),
                         request_body: payload_for_log,
-                        upstream_url: account_url,
+                        upstream_url: bridge_url,
                     }),
                 })
             }
             Err(e) => Err(ChatTestAttemptError::from_bridge(
                 &e,
-                format!("账号池不可用：{e}"),
+                format!("原生协议桥接失败：{e}"),
             )),
         };
     }
@@ -1255,6 +1235,13 @@ pub async fn handle_channel_chat_test(
     let mut notices: HashMap<String, String> = HashMap::new();
     let (mut candidates, filtered) = if explicit_channel {
         match state.channel_store.get(&body.channel_id) {
+            Some(c) if matches!(c.channel_type, ChannelType::Account | ChannelType::Plugin) => {
+                return error_response(
+                    "账号型/插件型渠道已下线，不再支持调试",
+                    StatusCode::BAD_REQUEST,
+                )
+                .into_response()
+            }
             Some(c) => (vec![c], Vec::new()),
             None => {
                 return error_response("Channel not found", StatusCode::NOT_FOUND).into_response()
@@ -1612,7 +1599,7 @@ pub async fn handle_channel_chat_test(
         .into_response()
 }
 
-/// #21/B：账号池归一化流尾部合成的 usage 收尾帧（`[DONE]` 前最后一帧）。
+/// #21/B：bridge 归一化流尾部合成的 usage 收尾帧（`[DONE]` 前最后一帧）。
 ///
 /// 抽成纯函数便于行为测试钉死形状：OpenAI `chat.completion.chunk` 口径、
 /// `choices` 为空数组（不再带正文）、顶层 `usage` 带三个数字；
@@ -1635,7 +1622,7 @@ fn usage_tail_frame(id: &str, model: &str, usage: &Value, estimated: bool) -> St
 
 /// #21/B：流尾 usage 的取值规则 —— **上游真值优先，缺失才自报估算**。
 ///
-/// 账号池归一化链路的 usage 只能由后端合成：bridge 若已从上游解析到真值
+/// bridge 归一化链路的 usage 只能由后端合成：bridge 若已从上游解析到真值
 /// （`ChatChunk.usage`，OpenAI include_usage 终帧 / Anthropic message_delta），
 /// 原样采用且不标记；否则按「提示估算 + 输出文本估算」自报并置
 /// `estimated=true`，同一数字回写给记账守卫，保证展示与扣费是同一口径。
@@ -1693,7 +1680,7 @@ fn usage_tail_bytes(
 
 /// #38 遗留口子 2：把「记账守卫喂给 [`record_chat_test_usage`] 的那份 JSON」抽成纯函数。
 ///
-/// 原先这段决策 inline 在 `AccountStreamGuard::drop` 里，而 `drop` 要拿 `AppState`
+/// 原先这段决策 inline 在 `BridgeStreamGuard::drop` 里，而 `drop` 要拿 `AppState`
 /// 和各 store 才能记账，与本仓「带测的全是纯函数」的先例相悖
 /// ⇒ P2(b) 落的那条「断线时不再传 `Value::Null`」**当时没有单测**，钉住的只是它调用的
 /// [`resolve_tail_usage`]。抽出来之后守卫臂只剩一行胶水，**形状**可以被单测钉住。
@@ -1702,7 +1689,7 @@ fn usage_tail_bytes(
 /// `usage_tail_bytes` 回写的估算，都在 slot 里，估算入参不参与）；slot 空（客户端断连，
 /// `done` 闭包根本没执行）⇒ 用调用方给的 `prompt_tokens_est` 合成同一份估算。
 /// 两支都带 `choices[0].message.content = 正文`，所以日志 debug 快照的可排查性不降。
-fn tail_account_usage_json(
+fn tail_bridge_usage_json(
     slot: Option<Value>,
     prompt_tokens_est: u64,
     model: &str,
@@ -1719,7 +1706,7 @@ fn tail_account_usage_json(
 
 /// B-08：上游流中途出错时合成的标准 SSE 错误帧（`event: error` + `[DONE]`）。
 ///
-/// 两条流包装（账号池归一化流、透传流）共用同一形状，前端解析后以错误气泡收尾。
+/// 两条流包装（bridge 归一化流、透传流）共用同一形状，前端解析后以错误气泡收尾。
 fn sse_error_frame(e: &dyn std::fmt::Display) -> String {
     let safe_msg = crate::error_translate::sanitize_error_message(&e.to_string());
     let err_data = serde_json::json!({
@@ -1729,14 +1716,14 @@ fn sse_error_frame(e: &dyn std::fmt::Display) -> String {
     format!("event: error\ndata: {err_data}\n\ndata: [DONE]\n\n")
 }
 
-/// 账号池 chat_test 流式包装：把 AccountBridge 的归一化 `ChatChunk` 序列化为
+/// 原生协议 chat_test 流式包装：把 channel bridge 的归一化 `ChatChunk` 序列化为
 /// OpenAI SSE 帧（与数据面 /v1/chat/completions 的 wire 形状一致，前端
 /// `parseSseFrame` 按 choices[0].delta 解析），并在流结束/drop 时记账。
 ///
 /// 与 `chat_test_logged_stream` 的区别：那边透传上游原始字节流，这边是
-/// bridge 归一化块（账号池的各家私有协议已在 bridge 内转成 OpenAI 方言）。
+/// bridge 归一化块（各家原生协议已在 bridge 内转成 OpenAI 方言）。
 #[allow(clippy::too_many_arguments)]
-fn account_chat_test_stream(
+fn bridge_chat_test_stream(
     inner: crate::bridge::ChatChunkStream,
     state: AppState,
     user: crate::user::User,
@@ -1753,7 +1740,7 @@ fn account_chat_test_stream(
     // AI 运维的调试面因此能看到「试过哪些渠道、各自什么错」。
     trace: ChatTestTrace,
 ) -> impl Stream<Item = Result<bytes::Bytes, std::convert::Infallible>> {
-    // P1：登记在途请求 —— 在参数被 move 进 `AccountStreamGuard` 之前先登记。
+    // P1：登记在途请求 —— 在参数被 move 进 `BridgeStreamGuard` 之前先登记。
     // 来源标记区分普通用户聊天（user_chat）与管理员渠道调试（admin_chat_test）。
     // guard 随流存活（移进 GuardedStream），流结束/断连即注销。
     let source = if user.is_admin() {
@@ -1854,7 +1841,7 @@ fn account_chat_test_stream(
                 }
                 Err(e) => {
                     // 与数据面同款标准 SSE 错误帧：前端解析后以错误气泡收尾
-                    tracing::warn!("account chat_test stream error: {e}");
+                    tracing::warn!("bridge chat_test stream error: {e}");
                     errored_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
                     Ok(bytes::Bytes::from(sse_error_frame(&e)))
                 }
@@ -1863,7 +1850,7 @@ fn account_chat_test_stream(
     );
 
     // Drop 守卫：流消费完/客户端断连时兜底记账（与 ChatTestLogGuard 同款语义）
-    struct AccountStreamGuard {
+    struct BridgeStreamGuard {
         state: AppState,
         user: crate::user::User,
         channel_id: String,
@@ -1884,16 +1871,16 @@ fn account_chat_test_stream(
         completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
         errored: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
-    impl std::ops::Drop for AccountStreamGuard {
+    impl std::ops::Drop for BridgeStreamGuard {
         fn drop(&mut self) {
             if self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
             let output = self.acc.lock().clone();
             // #21/B + #38/P2(b)：展示与扣费同源，取值/形状的规则全在
-            // `tail_account_usage_json`（纯函数、有单测钉住「断线时不再传 Null」）。
+            // `tail_bridge_usage_json`（纯函数、有单测钉住「断线时不再传 Null」）。
             // 这里只剩「取共享状态 → 调它 → 记账」的胶水。
-            let usage_json = tail_account_usage_json(
+            let usage_json = tail_bridge_usage_json(
                 self.usage_slot.lock().clone(),
                 self.prompt_tokens_est,
                 &self.model,
@@ -1924,7 +1911,7 @@ fn account_chat_test_stream(
             );
         }
     }
-    let guard = AccountStreamGuard {
+    let guard = BridgeStreamGuard {
         state,
         user,
         channel_id,
@@ -2296,7 +2283,7 @@ where
     // 维持原估算口径不动。
     let usage_slot = std::sync::Arc::new(parking_lot::Mutex::new(Option::<Value>::None));
     let usage_for_map = usage_slot.clone();
-    // B-04：正常走完 / 中途出错 / 客户端 abort 的判据（同账号池守卫语义）。
+    // B-04：正常走完 / 中途出错 / 客户端 abort 的判据（同 bridge 守卫语义）。
     let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let completed_for_tail = completed.clone();
     let completed_for_guard = completed.clone();
@@ -2349,7 +2336,7 @@ where
         }
         Err(e) => {
             // B-08：透传链路此前把上游 bytes_stream 的 Err 直接透传，axum 连接
-            // 中止、前端只看到无 [DONE] 的截断正文。这里与账号池链路同款，合成
+            // 中止、前端只看到无 [DONE] 的截断正文。这里与 bridge 链路同款，合成
             // 一条标准 SSE 错误帧 + [DONE]，前端以错误气泡收尾。
             tracing::warn!("chat_test passthrough stream error: {e}");
             errored_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2402,9 +2389,9 @@ where
             // 快照同时保留累积文本）；没嗅到则维持 Null → 文本估算兜底。
             //
             // #38/P2 裁决 **(b)**：透传链路**不做** prompt 估算兜底（与上面
-            // AccountStreamGuard 里补齐的账号池链路刻意不同）：
+            // BridgeStreamGuard 里补齐的 bridge 链路刻意不同）：
             // - 这条流透传的是上游**已经发出去的字节**，手上没有可直接复用的
-            //   请求体口径；账号池那边能算是因为调用方本来就给了
+            //   请求体口径；bridge 那边能算是因为调用方本来就给了
             //   `count_chat_prompt(model, chat_req)`。
             // - 两个调用方支路（OpenAI 协议透传与 Anthropic 协议透传，
             //   见各自 handler 里 `chat_test_logged_stream(` 的调用点，**都是流式透传**）
@@ -2537,7 +2524,7 @@ mod tests {
     fn system_prompt_reaches_all_three_outbound_payloads() {
         let history = vec![serde_json::json!({ "role": "user", "content": "q" })];
 
-        // ① OpenAI / 账号池：system 在 messages 头
+        // ① OpenAI 透传：system 在 messages 头
         let msgs = with_system_message(&history, Some("sys"));
         let openai = build_openai_chat_test_payload(
             "m",
@@ -2553,7 +2540,7 @@ mod tests {
         assert_eq!(openai["messages"][0]["role"], serde_json::json!("system"));
         assert_eq!(openai["messages"][0]["content"], serde_json::json!("sys"));
 
-        // ② 账号池/原生 bridge：归一化后 parse 出首条 Role::System
+        // ② 原生 bridge：归一化后 parse 出首条 Role::System
         let bridged = bridge_messages_from_values(&msgs);
         let parsed = crate::api::openai::parse_messages(Some(&Value::Array(bridged)))
             .expect("messages 应可解析");
@@ -2580,9 +2567,10 @@ mod tests {
     /// 显式 anthropic 协议仍原样透传，普通 openai 兼容渠道直连。
     #[test]
     fn should_use_bridge_by_channel_type() {
-        // 账号池：始终走 bridge
-        assert!(should_use_channel_bridge(ChannelType::Account, false));
-        assert!(should_use_channel_bridge(ChannelType::Account, true));
+        // 账号型渠道已下线：不再走 bridge（显式调试在入口直接拒绝）
+        // 账号型渠道已下线（不进候选；显式调试在入口直接报错）
+        assert!(!should_use_channel_bridge(ChannelType::Account, false));
+        assert!(!should_use_channel_bridge(ChannelType::Account, true));
         // openai 协议 + 原生协议渠道 → 走 bridge（B-01 的核心）
         assert!(should_use_channel_bridge(ChannelType::Anthropic, false));
         assert!(should_use_channel_bridge(ChannelType::Gemini, false));
@@ -2616,7 +2604,7 @@ mod tests {
         );
     }
 
-    /// B-08：透传/账号池流中途出错时合成标准 SSE 错误帧（含 [DONE]）。
+    /// B-08：透传/bridge 流中途出错时合成标准 SSE 错误帧（含 [DONE]）。
     #[test]
     fn sse_error_frame_has_event_and_done() {
         let frame = sse_error_frame(&"upstream boom");
@@ -3008,7 +2996,7 @@ mod tests {
         }
     }
 
-    /// #21/B：账号池归一化链路尾帧形状 —— 上游真值不带 estimated，自报估算必须带
+    /// #21/B：bridge 归一化链路尾帧形状 —— 上游真值不带 estimated，自报估算必须带
     #[test]
     fn usage_tail_frame_shape_and_estimated_marker() {
         let usage = serde_json::json!({
@@ -3167,10 +3155,10 @@ mod tests {
     }
 
     /// #38 遗留口子 2：记账守卫那条臂**不再传 `Value::Null`**，并且与前端看到的
-    /// 尾帧是同一份数字。`AccountStreamGuard::drop` 本身要吃 `AppState` 没法单测，
-    /// 钉它调用的纯函数 `tail_account_usage_json` 是唯一可行姿势（lead 2026-11-09 批准）。
+    /// 尾帧是同一份数字。`BridgeStreamGuard::drop` 本身要吃 `AppState` 没法单测，
+    /// 钉它调用的纯函数 `tail_bridge_usage_json` 是唯一可行姿势（lead 2026-11-09 批准）。
     #[test]
-    fn account_usage_json_synthesizes_prompt_when_slot_empty() {
+    fn bridge_usage_json_synthesizes_prompt_when_slot_empty() {
         let model = "gpt-4o";
         let output = "这是一段用于验证守卫臂的输出文本";
         let completion = crate::token_estimate::count_text(model, output) as u64;
@@ -3183,7 +3171,7 @@ mod tests {
         //    且**与前端会看到的那帧 usage 同一份数字** —— 展示 = 扣费，不许两处各有算法。
         //    （P2(b) 之前这里退化成 Null ⇒ extract_usage_tokens 给 (0, 估算)，
         //      报表里 prompt 消耗被系统性低估；这条断言就是那个修复的钉子。）
-        let from_guard = tail_account_usage_json(None, 120, model, output);
+        let from_guard = tail_bridge_usage_json(None, 120, model, output);
         let (tail, writeback) = usage_tail_bytes(false, None, 120, model, output, "chatcmpl-arm");
         let frame = frame_of(&tail);
         assert_eq!(
@@ -3206,7 +3194,7 @@ mod tests {
         );
 
         // ② 正文仍在快照里：`record_chat_test_usage` 的 `usage_json.is_null()` 分支
-        //    从此不再走，这是**有意的形状变化**（数据面 499 与账号池正常收尾早就是这个形状），
+        //    从此不再走，这是**有意的形状变化**（数据面 499 与 bridge 正常收尾早就是这个形状），
         //    但可排查性不许因此下降。
         assert_eq!(
             from_guard["choices"][0]["message"]["content"],
@@ -3217,7 +3205,7 @@ mod tests {
         let real = serde_json::json!({
             "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10
         });
-        let kept = tail_account_usage_json(Some(real.clone()), 999, model, output);
+        let kept = tail_bridge_usage_json(Some(real.clone()), 999, model, output);
         assert_eq!(kept["usage"], real, "slot 有值时估算入参不得掺进去");
         assert_eq!(
             kept["choices"][0]["message"]["content"],

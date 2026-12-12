@@ -692,15 +692,10 @@ fn make_channel_bridge(
             ch.quirks.clone(),
         )
         .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?,
-        ChannelType::Account | ChannelType::Cloudflare => {
+        // 账号型/插件型渠道仅剩老库兼容枚举值（已无执行路径）；CF 走数据面。
+        ChannelType::Account | ChannelType::Plugin | ChannelType::Cloudflare => {
             return Err(error_response(
-                "该渠道类型不支持聊天助手（账号型请到账号池；CF 走数据面）",
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        ChannelType::Plugin => {
-            return Err(error_response(
-                "插件渠道暂不支持聊天助手（插件 provider 请走数据面 /v1 端点）",
+                "该渠道类型不支持聊天助手（CF 走数据面；账号/插件型渠道已不再支持）",
                 StatusCode::BAD_REQUEST,
             ));
         }

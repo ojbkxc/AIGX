@@ -219,64 +219,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/dreamland/characters/:id/default",
             put(crate::dreamland::handle_set_default_character),
         )
-        // 签到中心（管理员替上游账号签到，与上面的用户签到是两套）
-        .route(
-            "/api/checkin-center",
-            get(api::admin::handle_checkin_center),
-        )
-        .route(
-            "/api/checkin-center/run",
-            post(api::admin::handle_checkin_run),
-        )
-        .route(
-            "/api/checkin-center/records",
-            get(api::admin::handle_checkin_records)
-                .delete(api::admin::handle_clear_checkin_records),
-        )
-        .route(
-            "/api/checkin-center/records/mark-kept-active",
-            post(api::admin::handle_mark_kept_active),
-        )
-        .route(
-            "/api/checkin-center/settings",
-            get(api::admin::handle_get_checkin_settings)
-                .put(api::admin::handle_update_checkin_settings),
-        )
-        .route(
-            "/api/checkin-center/schedules",
-            get(api::admin::handle_list_checkin_schedules)
-                .post(api::admin::handle_upsert_checkin_schedule),
-        )
-        .route(
-            "/api/checkin-center/schedules/remove",
-            post(api::admin::handle_remove_checkin_schedule),
-        )
-        .route(
-            "/api/checkin-center/schedules/run",
-            post(api::admin::handle_run_checkin_schedule),
-        )
-        // 猫猫旅行巡检：PATCH 改开关/时刻，POST 立即真跑一轮
-        .route(
-            "/api/checkin-center/travel",
-            patch(api::admin::handle_patch_checkin_travel),
-        )
-        .route(
-            "/api/checkin-center/travel/run",
-            post(api::admin::handle_run_checkin_travel),
-        )
-        // 一次性 / 限时福利通道（新手礼 / 保活 / 成长任务 / 限时套餐 / UMID）
-        .route(
-            "/api/checkin-center/benefits",
-            get(api::admin::handle_benefits_list),
-        )
-        .route(
-            "/api/checkin-center/benefits/run",
-            post(api::admin::handle_benefit_run),
-        )
-        .route(
-            "/api/checkin-center/benefits/keepalive",
-            get(api::admin::handle_get_keepalive).put(api::admin::handle_put_keepalive),
-        )
         .route("/api/users/:id", put(api::admin::handle_update_user))
         .route("/api/users/:id", delete(api::admin::handle_delete_user))
         // 管理员强制禁用用户 2FA（对齐 new-api DELETE /api/user/:id/2fa）
@@ -901,27 +843,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/models/title-routes",
             get(api::admin::handle_get_title_routes).put(api::admin::handle_put_title_routes),
         )
-        // Cline 伪装头覆盖表（对照 Agent2API「设置 → 网关 → Cline 伪装头」）
-        .route(
-            "/api/cline-headers",
-            get(api::admin::handle_get_cline_headers).put(api::admin::handle_update_cline_headers),
-        )
-        // ZCode 人机验证令牌池（对照 Agent2API「网关 → 验证码令牌池」）：
-        // 概况/入池走同一路径，铸造节奏单开一条（参照 Agent2API 的
-        // /api/zcode/captcha 与 /api/zcode/captcha-pool 两条端点）
-        .route(
-            "/api/zcode/captcha",
-            get(api::admin::handle_get_zcode_captcha).post(api::admin::handle_push_zcode_captcha),
-        )
-        .route(
-            "/api/zcode/captcha/config",
-            get(api::admin::handle_get_zcode_captcha_config),
-        )
-        .route(
-            "/api/zcode/captcha-pool",
-            get(api::admin::handle_get_zcode_captcha_pool)
-                .put(api::admin::handle_update_zcode_captcha_pool),
-        )
         // 数据管理（存储概览 + 全量备份/恢复；对照 Agent2API「设置 → 数据」）
         .route("/api/storage", get(api::admin::handle_storage_overview))
         // 明文导出端点已移除（#33 安全缺口本体：全量 KV 含凭证/密钥落浏览器
@@ -1229,92 +1150,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/usage/models", get(api::admin::handle_usage_models))
         .route("/api/usage/summary", get(api::admin::handle_usage_summary))
         .route("/api/usage/summary", post(api::admin::handle_refresh_usage))
-        // 账号（A2A canonical，对齐 beta.2）：GET 列表 / POST 新增（同路径合并一条 .route）
-        .route(
-            "/api/accounts",
-            get(api::admin::accounts_query::handle_accounts_root)
-                .post(api::admin::accounts_query::handle_add_account),
-        )
-        .route("/api/accounts/test", post(api::admin::handle_test_account))
-        // 查询 / 选路 / 置顶 / 重排 / 批量 / 导入 / 签到 / 导出 / 用量 / 连接数
-        .route(
-            "/api/accounts/query",
-            post(api::admin::accounts_query::handle_accounts_query_post),
-        )
-        .route(
-            "/api/accounts/selection",
-            post(api::admin::accounts_query::handle_accounts_selection_post),
-        )
-        .route(
-            "/api/accounts/current",
-            post(api::admin::accounts_query::handle_set_current_account),
-        )
-        .route(
-            "/api/accounts/reorder",
-            post(api::admin::accounts_query::handle_reorder_accounts),
-        )
-        .route(
-            "/api/accounts/batch",
-            post(api::admin::accounts_query::handle_batch_accounts),
-        )
-        .route(
-            "/api/accounts/import",
-            post(api::admin::accounts_query::handle_import_accounts),
-        )
-        .route(
-            "/api/accounts/checkin",
-            post(api::admin::accounts_query::handle_accounts_checkin),
-        )
-        .route(
-            "/api/accounts/refresh",
-            post(api::admin::accounts_query::handle_refresh_account),
-        )
-        .route(
-            "/api/accounts/export",
-            get(api::admin::accounts_query::handle_export_accounts),
-        )
-        .route(
-            "/api/accounts/usage",
-            get(api::admin::accounts_query::handle_accounts_usage),
-        )
-        .route(
-            "/api/accounts/connections",
-            get(api::admin::accounts_query::handle_accounts_connections),
-        )
-        // 用量窗口 scoped 快照（A2A canonical；GET ?ids= / POST {ids:[]}，与 /api/accounts/usage 相邻不串）
-        .route(
-            "/api/accounts/usage/snapshot",
-            get(api::admin::account_sessions::handle_accounts_usage_snapshot)
-                .post(api::admin::account_sessions::handle_usage_snapshot_scoped),
-        )
-        // A2A 形状账号列表（查询/分页/计数/ids + 凭证替换，对齐 beta.2）
-        .route(
-            "/api/accounts/list",
-            get(api::admin::accounts_query::handle_accounts_list_query),
-        )
-        .route(
-            "/api/accounts/summary",
-            get(api::admin::accounts_query::handle_accounts_summary),
-        )
-        .route(
-            "/api/accounts/ids",
-            get(api::admin::accounts_query::handle_accounts_ids),
-        )
-        .route(
-            "/api/accounts/:id/credentials/replace",
-            axum::routing::put(api::admin::accounts_query::handle_replace_account_credentials),
-        )
-        .route(
-            "/api/accounts/:id/move",
-            post(api::admin::accounts_query::handle_move_account),
-        )
-        // 单账号：GET 详情 / PATCH 部分更新 / DELETE 删除（同路径合并一条 .route）
-        .route(
-            "/api/accounts/:id",
-            get(api::admin::accounts_query::handle_account_detail)
-                .patch(api::admin::accounts_query::handle_patch_account)
-                .delete(api::admin::accounts_query::handle_delete_account),
-        )
         // 代理池（对齐 A2A proxies：出口测试 / 系统代理快照 / 连通性设置 / Clash 池管理）
         .route(
             "/api/proxies",
@@ -1357,140 +1192,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/proxies/pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_proxies_pool_sync_clash),
-        )
-        // 账号型渠道账号池（账号级调度）：列表/新增/批量导入/改/删/测试/重置冷却
-        .route(
-            "/api/account-sessions",
-            get(api::admin::account_sessions::handle_list_account_sessions)
-                .post(api::admin::account_sessions::handle_create_account_session),
-        )
-        .route(
-            "/api/account-sessions/ids",
-            get(api::admin::account_sessions::handle_account_sessions_ids),
-        )
-        .route(
-            "/api/account-sessions/batch",
-            post(api::admin::account_sessions::handle_batch_account_sessions),
-        )
-        .route(
-            "/api/account-sessions/providers",
-            get(api::admin::account_sessions::handle_list_account_providers),
-        )
-        .route(
-            "/api/account-sessions/rotation",
-            get(api::admin::account_sessions::handle_get_rotation_policy)
-                .put(api::admin::account_sessions::handle_set_rotation_policy),
-        )
-        .route(
-            "/api/account-sessions/stats",
-            get(api::admin::account_sessions::handle_account_session_stats),
-        )
-        // 各账号实时并发占用快照（连接数列 2s 轮询；静态段与 :id 同级，matchit 静态优先）
-        .route(
-            "/api/account-sessions/connections",
-            get(api::admin::account_sessions::handle_account_session_connections),
-        )
-        // 登录态供应商的网页登录（服务端无头登录 + 任务表）
-        .route(
-            "/api/account-sessions/login/start",
-            post(api::admin::account_login::handle_login_start),
-        )
-        .route(
-            "/api/account-sessions/login/wait",
-            get(api::admin::account_login::handle_login_wait),
-        )
-        .route(
-            "/api/account-sessions/login/cancel",
-            post(api::admin::account_login::handle_login_cancel),
-        )
-        .route(
-            "/api/account-sessions/login/callback",
-            post(api::admin::account_login::handle_login_callback),
-        )
-        .route(
-            "/api/account-sessions/login/sms/send",
-            post(api::admin::account_login::handle_login_sms_send),
-        )
-        .route(
-            "/api/account-sessions/login/sms/verify",
-            post(api::admin::account_login::handle_login_sms_verify),
-        )
-        .route(
-            "/api/account-sessions/login/paste",
-            post(api::admin::account_login::handle_login_paste),
-        )
-        // AutoClaw OAuth 登录（Zai / Google）：风控验证码配置 + 发起
-        .route(
-            "/api/account-sessions/login/oauth/captcha-config",
-            get(api::admin::account_login::handle_login_oauth_captcha_config),
-        )
-        .route(
-            "/api/account-sessions/login/oauth/start",
-            post(api::admin::account_login::handle_login_oauth_start),
-        )
-        .route(
-            "/api/account-sessions/bulk",
-            post(api::admin::account_sessions::handle_bulk_import_account_sessions),
-        )
-        // 导出/导入 JSON 迁移闭环（导出具明文凭证，仅管理员）
-        .route(
-            "/api/account-sessions/export",
-            get(api::admin::account_sessions::handle_export_account_sessions),
-        )
-        .route(
-            "/api/account-sessions/import/json",
-            post(api::admin::account_sessions::handle_import_account_sessions_json),
-        )
-        .route(
-            "/api/account-sessions/:id",
-            put(api::admin::account_sessions::handle_update_account_session)
-                .patch(api::admin::account_sessions::handle_patch_account_session)
-                .delete(api::admin::account_sessions::handle_delete_account_session),
-        )
-        .route(
-            "/api/account-sessions/:id/test",
-            post(api::admin::account_sessions::handle_test_account_session),
-        )
-        .route(
-            "/api/account-sessions/:id/reset-cooldown",
-            post(api::admin::account_sessions::handle_reset_account_session_cooldowns),
-        )
-        // 账号级余额/额度查询（qoder / autoclaw / 小浣熊 / zcode）
-        .route(
-            "/api/account-sessions/:id/balance",
-            get(api::admin::account_sessions::handle_account_balance),
-        )
-        .route(
-            "/api/account-sessions/:id/refresh",
-            post(api::admin::account_sessions::handle_account_refresh),
-        )
-        // SPEC-1.0.49 §9（流 H）：组内置顶 + 整队重排（sort_order）。
-        // `/order` 是固定段（单段），`:id/promote` 是两段；axum 按段数与静态
-        // 优先级匹配，两者与既有 `:id` 家族不冲突。
-        .route(
-            "/api/account-sessions/:id/promote",
-            post(api::admin::account_sessions::handle_promote_account_session),
-        )
-        .route(
-            "/api/account-sessions/order",
-            put(api::admin::account_sessions::handle_reorder_account_sessions),
-        )
-        // 用量窗口（Phase1-A3，对齐上游 accounts_usage.rs）：快照轮询 +
-        // 手动批量/单账号查询（写回快照；有界并发 3，温路径）
-        .route(
-            "/api/account-sessions/usage/snapshot",
-            get(api::admin::account_sessions::handle_usage_snapshot),
-        )
-        // 桌面端登录态导入（#23 desktop 段）：固定路径白名单只读 + 平台门
-        //（仅 Windows；DPAPI 形态来源如实不支持）。安全红线见
-        // api/admin/desktop_import.rs 模块头
-        .route(
-            "/api/account-sessions/desktop/sources",
-            get(api::admin::desktop_import::handle_desktop_sources),
-        )
-        .route(
-            "/api/account-sessions/desktop-import",
-            post(api::admin::desktop_import::handle_desktop_import),
         )
         // 客户端识别（对照 Agent2API core/client 非插件段）：规则 CRUD +
         // 样例预览 + Top 客户端报表。识别只读请求头，不改转发行为；
@@ -1539,79 +1240,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::assistant_sessions::handle_get_assistant_session)
                 .delete(api::admin::assistant_sessions::handle_delete_assistant_session),
         )
-        .route(
-            "/api/account-sessions/usage",
-            post(api::admin::account_sessions::handle_usage_query),
-        )
-        // 账号池 A2A 对齐新增端点（T4 交付）：服务端排序 / 临期凭证批量刷新 /
-        // 逐账号凭证导出 / 异步余额查询任务 / 单账号限速清零。
-        // 影子路径 `/api/accounts/*` 与 A2A 上游同口径（前端按上游路径调用），
-        // 主前缀仍是 `/api/account-sessions/*`（既有 33 条路由一致）。
-        .route(
-            "/api/account-sessions/sorting",
-            get(api::admin::account_sessions::handle_get_account_sorting)
-                .put(api::admin::account_sessions::handle_set_account_sorting),
-        )
-        .route(
-            "/api/account-sessions/refresh-expiring",
-            post(api::admin::account_sessions::handle_refresh_expiring),
-        )
-        .route(
-            "/api/account-sessions/export-files",
-            post(api::admin::account_sessions::handle_export_account_files),
-        )
-        .route(
-            "/api/account-sessions/usage/start",
-            post(api::admin::account_sessions::handle_usage_start),
-        )
-        .route(
-            "/api/account-sessions/usage/cancel",
-            post(api::admin::account_sessions::handle_usage_cancel),
-        )
-        .route(
-            "/api/account-sessions/usage/states",
-            get(api::admin::account_sessions::handle_usage_states),
-        )
-        .route(
-            "/api/account-sessions/:id/rate-limits/clear",
-            post(api::admin::account_sessions::handle_clear_rate_limits),
-        )
-        .route(
-            "/api/accounts/sorting",
-            get(api::admin::account_sessions::handle_get_account_sorting)
-                .put(api::admin::account_sessions::handle_set_account_sorting),
-        )
-        .route(
-            "/api/accounts/refresh-expiring",
-            post(api::admin::account_sessions::handle_refresh_expiring),
-        )
-        .route(
-            "/api/accounts/export-files",
-            post(api::admin::account_sessions::handle_export_account_files),
-        )
-        // 上游模型目录发现（抄 Agent2API 的 provider 模型目录）
-        .route(
-            "/api/account-sessions/catalog/sync",
-            post(api::admin::account_sessions::handle_sync_account_catalog),
-        )
-        .route(
-            "/api/account-sessions/catalog/providers",
-            get(api::admin::account_sessions::handle_catalog_providers),
-        )
-        // 从本机客户端（cc-switch）导入账号
-        .route(
-            "/api/account-sessions/import/sources",
-            get(api::admin::account_sessions::handle_scan_import_sources),
-        )
-        .route(
-            "/api/account-sessions/import",
-            post(api::admin::account_sessions::handle_run_import),
-        )
-        // 从 Agent2API 账号库导入（SQLite 路径或记录 JSON；幂等更新）
-        .route(
-            "/api/account-sessions/import/agent2api",
-            post(api::admin::account_sessions::handle_import_agent2api),
-        )
         // 网络代理池（网络代理页）：CRUD / 启停 / 删除（引用检查）/ 连通性测试
         .route(
             "/api/proxy-pool",
@@ -1634,113 +1262,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/proxy-pool/test",
             post(api::admin::proxy_pool_api::handle_pool_test),
         )
-        .route(
-            "/api/proxy-pool/test-account",
-            post(api::admin::proxy_pool_api::handle_pool_test_account),
-        )
         // Clash Verge 出口同步（读取本机 verge.yaml，镜像监听器进池）
         .route(
             "/api/proxy-pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_pool_sync_clash),
-        )
-        // 插件管理面（对照 Agent2API /api/plugins*；内置目录 + 外置插件包）
-        .route(
-            "/api/plugins",
-            get(api::admin::plugins::handle_list_plugins),
-        )
-        .route(
-            "/api/plugins/install",
-            post(api::admin::plugins::handle_install_plugin),
-        )
-        .route(
-            "/api/plugins/enable",
-            post(api::admin::plugins::handle_set_plugin_enabled),
-        )
-        .route(
-            "/api/plugins/provider",
-            post(api::admin::plugins::handle_set_plugin_provider_enabled),
-        )
-        .route(
-            "/api/plugins/uninstall",
-            post(api::admin::plugins::handle_uninstall_plugin),
-        )
-        .route(
-            "/api/plugins/update",
-            get(api::admin::plugins::handle_check_plugin_updates)
-                .post(api::admin::plugins::handle_run_update),
-        )
-        .route(
-            "/api/plugins/release",
-            get(api::admin::plugins::handle_refresh_plugin_release),
-        )
-        .route(
-            "/api/plugins/progress",
-            get(api::admin::plugins::handle_get_plugin_progress),
-        )
-        // beta.2 批量生命周期（后台执行，进度经 /api/plugins/progress 轮询）
-        .route(
-            "/api/plugins/batch",
-            post(api::admin::plugins::handle_batch_plugins),
-        )
-        // beta.2 受控任务审批（运维显式批准/撤销某包的 managed_task 执行权）
-        .route(
-            "/api/plugins/managed-task",
-            post(api::admin::plugins::handle_managed_task_approval),
-        )
-        // 脚本插件管理面（Magpie 脚本包：一个 Bun 宿主承载全部 npm 风格脚本）
-        .route(
-            "/api/plugins/scripts",
-            get(api::admin::script_plugins::handle_list_script_packages),
-        )
-        .route(
-            "/api/plugins/scripts/catalog",
-            get(api::admin::script_plugins::handle_script_catalog),
-        )
-        .route(
-            "/api/plugins/scripts/refresh",
-            post(api::admin::script_plugins::handle_script_refresh),
-        )
-        .route(
-            "/api/plugins/scripts/install",
-            post(api::admin::script_plugins::handle_script_install),
-        )
-        .route(
-            "/api/plugins/scripts/enable",
-            post(api::admin::script_plugins::handle_script_enable),
-        )
-        .route(
-            "/api/plugins/scripts/uninstall",
-            post(api::admin::script_plugins::handle_script_uninstall),
-        )
-        .route(
-            "/api/plugins/scripts/options",
-            post(api::admin::script_plugins::handle_script_options),
-        )
-        .route(
-            "/api/plugins/scripts/rebuild",
-            post(api::admin::script_plugins::handle_script_rebuild),
-        )
-        // 脚本插件 A2A 对齐补全（T1 交付）：改设置 / 改 provider 启停 /
-        // 提示词清单 / 更新检查 / 目录刷新。
-        .route(
-            "/api/plugins/scripts/change",
-            post(api::admin::script_plugins::handle_script_change),
-        )
-        .route(
-            "/api/plugins/scripts/settings",
-            post(api::admin::script_plugins::handle_script_settings),
-        )
-        .route(
-            "/api/plugins/scripts/prompts",
-            post(api::admin::script_plugins::handle_script_prompts),
-        )
-        .route(
-            "/api/plugins/scripts/check",
-            get(api::admin::script_plugins::handle_script_check),
-        )
-        .route(
-            "/api/plugins/scripts/catalog/refresh",
-            post(api::admin::script_plugins::handle_script_catalog_refresh),
         )
         // 服务器自动更新（检查/应用/重启/回滚/设置）
         .route(
@@ -1787,19 +1312,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/network/config/:config_id",
             put(api::admin::update_network_config),
         )
-        .route("/api/network/restart", post(api::admin::restart_network))
-        .route(
-            "/api/network/accounts/:account_id",
-            post(api::admin::add_network_account),
-        )
-        .route(
-            "/api/network/accounts/:account_id",
-            delete(api::admin::remove_network_account),
-        )
-        .route(
-            "/api/network/accounts",
-            get(api::admin::list_network_accounts),
-        );
+        .route("/api/network/restart", post(api::admin::restart_network));
 
     // EasyPay 回调（异步通知 + 同步跳转）— 无需鉴权
     let epay_callback_routes = Router::new();
@@ -1892,9 +1405,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .merge(crate::api::admin::maintenance::router())
         .merge(crate::tool_services::router())
         .merge(crate::maintenance::router())
-        // 签到台账 / 计划（见 api::admin::{checkin_records,checkin_schedules}）
-        .merge(crate::api::admin::checkin_records::router())
-        .merge(crate::api::admin::checkin_schedules::router())
         // 本机 Agent 客户端接入（检测 / 预览 / 应用 / 回滚；对齐 A2A /api/agents*）
         .merge(crate::api::admin::agents::router())
         // A2A 兼容别名（/api/timeouts、/api/retry、/api/cors → 同一份配置）
@@ -1903,33 +1413,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .merge(crate::api::admin::sidebar_layout::router())
         .merge(crate::api::admin::image_compress::router())
         .merge(crate::api::admin::assistant_config::router())
-        // 自定义提供商管理面（对齐 A2A 3.6.1 /api/custom-providers*）
-        .merge(crate::api::admin::custom_providers::router())
-        // 插件管理面子页（provider 设置 / 图标 / 主题 / UI / 登录 / 任务 / helpers）
-        .merge(crate::api::admin::plugin_provider_settings::router())
-        // 本机客户端启动 / 凭证切换（/api/plugins/desktop-launch/*，对齐 A2A 3.6.1）
-        .merge(crate::api::admin::plugin_desktop_launch::router())
-        .merge(crate::api::admin::plugin_icons::router())
-        .merge(crate::api::admin::plugin_theme::router())
-        .merge(crate::api::admin::plugin_ui::router())
-        .merge(crate::api::admin::plugin_login::router())
-        .merge(crate::api::admin::plugin_permissions::router())
-        // 定时任务类插件 + 任务实例管理（对齐 A2A /api/task-plugins*、/api/task-jobs*）
-        .merge(crate::api::admin::task_plugins::router())
-        .merge(crate::api::admin::task_jobs::router())
-        .merge(crate::api::admin::plugin_tasks::router())
-        .merge(crate::api::admin::plugin_helpers::router())
-        // 插件管理面新增子路由（startup / settings / reload；T2 交付）
-        .merge(crate::api::admin::plugins::router())
-        // AutoClaw OAuth 浏览器回调（免鉴权）
-        .route(
-            "/auth/callback-zai",
-            get(api::admin::account_login::handle_browser_oauth_callback),
-        )
-        .route(
-            "/auth/callback-google",
-            get(api::admin::account_login::handle_browser_oauth_callback),
-        )
         .route("/livez", get(handle_livez))
         .route("/readyz", get(handle_readyz))
         .route("/health", get(handle_health))

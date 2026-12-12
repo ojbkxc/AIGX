@@ -35,10 +35,9 @@ describe('三态推导 fieldState', () => {
   });
 
   it('「有值但为空」= 显式清空（不是覆盖）', () => {
-    // 空参与名单 / 空需求 / 空排序数组 / 空组 id 都算清空
+    // 空参与名单 / 空需求 / 空组 id 都算清空
     expect(fieldState(withScope({ scope: { ...EMPTY_SCOPE } }), 'scope')).toBe('clear');
     expect(fieldState(withScope({ needs: { ...EMPTY_NEEDS } }), 'needs')).toBe('clear');
-    expect(fieldState(withScope({ sort_rules: [] }), 'sort_rules')).toBe('clear');
     expect(fieldState(withScope({ default_group: '   ' }), 'default_group')).toBe('clear');
   });
 
@@ -50,7 +49,6 @@ describe('三态推导 fieldState', () => {
       fieldState(withScope({ scope: { ...EMPTY_SCOPE, providers: ['openai'] } }), 'scope'),
     ).toBe('override');
     expect(fieldState(withScope({ needs: { ...EMPTY_NEEDS, tools: true } }), 'needs')).toBe('override');
-    expect(fieldState(withScope({ sort_rules: [{ on: 'added', dir: 'asc' }] }), 'sort_rules')).toBe('override');
     expect(fieldState(withScope({ default_group: 'g1' }), 'default_group')).toBe('override');
   });
 });
@@ -116,7 +114,7 @@ describe('层密度与名单文本互转', () => {
   it('isProfileEmpty / profileOverrideCount', () => {
     expect(isProfileEmpty(emptyProfile())).toBe(true);
     expect(profileOverrideCount(emptyProfile())).toBe(0);
-    const p = withScope({ strategy: 'ranked', sort_rules: [] });
+    const p = withScope({ strategy: 'ranked', needs: { ...EMPTY_NEEDS } });
     expect(profileOverrideCount(p)).toBe(2); // 覆盖 1 项 + 清空 1 项都算「本层表过态」
     expect(isProfileEmpty(p)).toBe(false);
   });

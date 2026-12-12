@@ -322,7 +322,7 @@ pub fn mcp_targets(service: &str) -> Vec<Value> {
 
 /// 视觉本地桥接脚本的落点（写一次、安装时复用）。
 fn ensure_bridge_script() -> Result<PathBuf, String> {
-    let dir = crate::account_session::secret::data_dir().join("tools");
+    let dir = crate::crypto::secret::data_dir().join("tools");
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建工具目录失败：{error}"))?;
     let path = dir.join("vision-bridge.js");
     let current = std::fs::read(&path).ok();

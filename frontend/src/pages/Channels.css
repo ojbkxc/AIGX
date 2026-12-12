@@ -28,7 +28,7 @@
   width: 100%;
 }
 
-/* 紧凑行距 + 密度（对齐模型管理页：12.5px 表体 / 10.5px 表头 / 纵向 sticky 表头） */
+/* 紧凑行距 + 密度（对齐模型管理页：12.5px 表体 / 11.5px 表头（var(--font-size-xs)） / 纵向 sticky 表头） */
 .channels-table {
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -48,7 +48,7 @@
   top: 0;
   z-index: 2;
   text-align: left;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--text-muted);
@@ -60,16 +60,24 @@
 }
 
 .channels-table td {
+  height: var(--row-h);
   border-bottom: 1px solid var(--border-color);
+}
+
+/* 移动端行拆卡片：高度交给内容（同 dense-table 口径） */
+@media (max-width: 767px) {
+  .channels-table td {
+    height: auto;
+  }
 }
 
 /* 行 hover / 勾选淡底：与模型管理同 token（全局旧值在渠道表内覆盖） */
 .channels-table tbody tr:hover td {
-  background: var(--hover-bg, rgba(128, 128, 128, 0.05));
+  background: var(--hover-bg);
 }
 
 .channels-table tr.selected td {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.07));
+  background: var(--accent-soft);
 }
 
 /* 表体有界滚动：让 th 的纵向 sticky 真正生效（mm-table-wrap 同式） */
@@ -109,26 +117,26 @@
 }
 
 .channels-table th .ch-col-grip:hover {
-  background: var(--accent-color, #6366f1);
+  background: var(--accent-color);
   opacity: 0.5;
 }
 
 .channels-table tr:hover .col-actions {
-  background: color-mix(in srgb, var(--hover-bg, rgba(128, 128, 128, 0.05)) 55%, var(--card-bg));
+  background: color-mix(in srgb, var(--hover-bg) 55%, var(--card-bg));
 }
 
 .channels-table tr.selected .col-actions {
-  background: color-mix(in srgb, var(--accent-color, #6366f1) 7%, var(--card-bg));
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--card-bg));
 }
 
 /* 键盘导航高亮行（↑↓/j k 移动的 kbd-active） */
 .channels-table tr.kbd-active > td:first-child {
-  box-shadow: inset 2px 0 0 var(--accent-color, #2f6fed);
+  box-shadow: inset 2px 0 0 var(--accent-color);
 }
 
 .channels-table tr.selected .col-actions,
 .channels-table tr.kbd-active .col-actions {
-  background: color-mix(in srgb, var(--accent-color, #6366f1) 7%, var(--card-bg));
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--card-bg));
 }
 
 /* ID 列等宽数字 */
@@ -162,10 +170,9 @@
   gap: 5px;
   padding: 3px 8px;
   border-radius: 9999px;
+  border: 1px solid transparent;
   font-size: 11.5px;
   font-weight: 500;
-  background: var(--code-bg);
-  color: var(--code-color);
   white-space: nowrap;
   max-width: 100%;
   overflow: hidden;
@@ -196,9 +203,9 @@
 }
 
 .ch-kind-badge.is-key {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.08));
-  color: var(--accent-color, #6366f1);
-  border-color: color-mix(in srgb, var(--accent-color, #6366f1) 28%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 
 .ch-kind-badge.is-account {
@@ -224,14 +231,14 @@
 }
 
 .ch-status-badge.ok {
-  background: rgba(16, 185, 129, 0.12);
+  background: var(--success-bg);
   /* S-05：浅绿底上的 #10b981 不达 AA，改深绿前景 */
-  color: var(--success-text, #047857);
+  color: var(--success-text);
 }
 
 .ch-status-badge.bad {
-  background: rgba(239, 68, 68, 0.12);
-  color: var(--danger-color, #ef4444);
+  background: var(--danger-soft);
+  color: var(--danger-color);
 }
 
 /* 模型徽章流（autoColor，超长截断省略号） */
@@ -248,7 +255,7 @@
   padding: 1px 6px;
   border: 1px solid;
   border-radius: 9999px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-family: 'JetBrains Mono', 'Consolas', monospace;
   line-height: 1.5;
   overflow: hidden;
@@ -275,7 +282,7 @@
   gap: 3px;
   margin-top: 3px;
   font-size: 11px;
-  color: var(--accent-color, #2f6fed);
+  color: var(--accent-color);
   white-space: nowrap;
 }
 
@@ -301,18 +308,18 @@
 }
 
 .ch-balance-badge.v-success {
-  background: rgba(16, 185, 129, 0.12);
-  color: var(--success-text, #047857);
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 .ch-balance-badge.v-warning {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--warning-text, #b45309);
+  background: var(--warning-bg);
+  color: var(--warning-text);
 }
 
 .ch-balance-badge.v-danger {
-  background: rgba(239, 68, 68, 0.12);
-  color: var(--danger-color, #ef4444);
+  background: var(--danger-soft);
+  color: var(--danger-color);
 }
 
 .ch-balance-badge.v-neutral {
@@ -347,13 +354,13 @@
 }
 
 .ch-balance-refresh.s-ok {
-  color: var(--success-text, #047857);
-  background: rgba(16, 185, 129, 0.12);
+  color: var(--success-text);
+  background: var(--success-bg);
 }
 
 .ch-balance-refresh.s-error {
-  color: var(--warning-text, #b45309);
-  background: rgba(245, 158, 11, 0.15);
+  color: var(--warning-text);
+  background: var(--warning-bg);
 }
 
 /* ── 行操作（直接图标按钮 + ⋯ 下拉） ── */
@@ -379,7 +386,7 @@
 
 .ch-icon-btn:hover:not(:disabled) {
   color: var(--text-main);
-  background: var(--hover-bg, rgba(0, 0, 0, 0.06));
+  background: var(--hover-bg);
 }
 
 .ch-icon-btn:disabled {
@@ -388,8 +395,8 @@
 }
 
 .ch-icon-btn.ch-danger-hover:hover {
-  color: var(--danger-color, #ef4444);
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  color: var(--danger-color);
+  background: var(--danger-soft);
 }
 
 /* ⋯ 菜单容器 */
@@ -401,7 +408,7 @@
   min-width: 168px;
   padding: 4px;
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--card-bg);
   box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 4px 12px -4px rgba(0, 0, 0, 0.1);
   animation: fadeIn 0.12s ease;
@@ -431,7 +438,7 @@
 }
 
 .ch-row-menu-panel button:hover {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  background: var(--hover-bg);
 }
 
 .ch-row-menu-panel button svg {
@@ -440,15 +447,15 @@
 }
 
 .ch-row-menu-panel .ch-row-menu-danger {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-color);
 }
 
 .ch-row-menu-panel .ch-row-menu-danger:hover {
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  background: var(--danger-soft);
 }
 
 .ch-row-menu-panel .ch-row-menu-danger svg {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-color);
 }
 
 .ch-row-menu-sep {
@@ -498,7 +505,7 @@
   gap: 10px;
   padding: 16px;
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-color);
   margin-bottom: 12px;
   min-height: 260px;
@@ -540,7 +547,7 @@
   color: var(--text-main);
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 10px 14px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -578,7 +585,7 @@
   gap: 3px;
   margin-top: 2px;
   font-size: 11px;
-  color: var(--accent-color, #2f6fed);
+  color: var(--accent-color);
   white-space: nowrap;
 }
 
@@ -606,8 +613,8 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  background: var(--bg-color, #f7f8fa);
-  border: 1px solid var(--border-color, #e5e7eb);
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   font-size: 12.5px;
   min-width: 220px;
@@ -636,8 +643,8 @@
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
-  background: var(--card-bg, #fff);
-  border: 1px solid var(--border-color, #e5e7eb);
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   min-width: 180px;
@@ -659,7 +666,7 @@
 }
 
 .channels-more-menu button:hover {
-  background: var(--bg-color, #f7f8fa);
+  background: var(--bg-color);
 }
 
 /* ── 批量操作 chip + 弹窗（对齐 ModelManage mm-batch-chip / 批量弹窗） ── */
@@ -693,7 +700,7 @@
 
 .ch-batch-clear:hover {
   color: var(--text-main);
-  background: var(--hover-bg, rgba(128, 128, 128, 0.12));
+  background: var(--hover-bg);
 }
 
 .ch-batch-models {
@@ -712,7 +719,7 @@
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--chip-bg, rgba(128, 128, 128, 0.14));
+  background: var(--chip-bg);
   color: var(--text-main);
   max-width: 220px;
   overflow: hidden;
@@ -740,7 +747,7 @@
 
 .ch-batch-action.active {
   border-color: var(--accent-color);
-  background: var(--accent-soft, rgba(99, 102, 241, 0.1));
+  background: var(--accent-soft);
   font-weight: 600;
 }
 
@@ -761,7 +768,7 @@ table tbody td input[type="checkbox"] {
   width: 15px;
   height: 15px;
   cursor: pointer;
-  accent-color: var(--accent-color, #2f6fed);
+  accent-color: var(--accent-color);
 }
 
 /* 内联编辑样式 */
@@ -773,7 +780,7 @@ table tbody td input[type="checkbox"] {
 }
 
 .inline-editable:hover {
-  background-color: var(--bg-hover, #f5f5f5);
+  background-color: var(--hover-bg);
 }
 
 /* 余额单元格 */
@@ -793,7 +800,7 @@ table tbody td input[type="checkbox"] {
 
 .balance-cell:hover:not(:disabled) {
   border-color: var(--border-color);
-  background-color: var(--bg-hover, #f5f5f5);
+  background-color: var(--hover-bg);
 }
 
 .balance-cell:disabled {
@@ -805,24 +812,24 @@ table tbody td input[type="checkbox"] {
 .response-time-badge {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   font-size: 11.5px;
   font-weight: 500;
 }
 
 .response-time-badge.fast {
-  background-color: var(--success-bg, #d1fae5);
-  color: var(--success-color, #065f46);
+  background-color: var(--success-bg);
+  color: var(--success-color);
 }
 
 .response-time-badge.medium {
-  background-color: var(--warning-bg, #fef3c7);
-  color: var(--warning-color, #92400e);
+  background-color: var(--warning-bg);
+  color: var(--warning-color);
 }
 
 .response-time-badge.slow {
-  background-color: var(--danger-bg, #fee2e2);
-  color: var(--danger-color, #991b1b);
+  background-color: var(--danger-bg);
+  color: var(--danger-color);
 }
 
 /* 旋转动画 */
@@ -994,7 +1001,7 @@ table tbody td input[type="checkbox"] {
 }
 
 .mk-delete-btn:hover {
-  background: var(--danger-soft, rgba(220, 38, 38, 0.1));
+  background: var(--danger-soft);
 }
 
 .mk-row.is-deleted .mk-delete-btn {
@@ -1156,7 +1163,7 @@ table tbody td input[type="checkbox"] {
   gap: 6px;
   width: 100%;
   padding: 8px 10px;
-  border: 1px dashed var(--border-color, #d0d7de);
+  border: 1px dashed var(--border-color);
   border-radius: 8px;
   background: transparent;
   color: var(--text-2);
@@ -1166,16 +1173,16 @@ table tbody td input[type="checkbox"] {
 }
 
 .ch-preset-toggle:hover {
-  border-color: var(--accent-color, #0969da);
-  color: var(--accent-color, #0969da);
+  border-color: var(--accent-color);
+  color: var(--accent-color);
 }
 
 .ch-preset-current {
   margin-left: auto;
   padding: 1px 8px;
   border-radius: 999px;
-  background: var(--accent-color, #0969da);
-  color: #fff;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   font-size: 11px;
 }
 
@@ -1195,21 +1202,21 @@ table tbody td input[type="checkbox"] {
   align-items: flex-start;
   gap: 2px;
   padding: 8px 10px;
-  border: 1px solid var(--border-color, #d0d7de);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: var(--card-bg, #fff);
+  background: var(--card-bg);
   cursor: pointer;
   text-align: left;
   min-width: 0;
 }
 
 .ch-preset-card:hover {
-  border-color: var(--accent-color, #0969da);
+  border-color: var(--accent-color);
 }
 
 .ch-preset-card.active {
-  border-color: var(--accent-color, #0969da);
-  box-shadow: 0 0 0 1px var(--accent-color, #0969da) inset;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color) inset;
 }
 
 .ch-preset-logo {
@@ -1225,8 +1232,8 @@ table tbody td input[type="checkbox"] {
   width: 20px;
   height: 20px;
   border-radius: 4px;
-  background: var(--accent-color, #0969da);
-  color: #fff;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1254,7 +1261,7 @@ table tbody td input[type="checkbox"] {
 .ch-balance-section {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-color, #d0d7de);
+  border-top: 1px solid var(--border-color);
 }
 
 .ch-quirks-section > summary {
@@ -1270,8 +1277,8 @@ table tbody td input[type="checkbox"] {
 .ch-quirks-badge {
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--accent-color, #0969da);
-  color: #fff;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   font-size: 10px;
   font-weight: 400;
 }
@@ -1298,7 +1305,7 @@ table tbody td input[type="checkbox"] {
   padding: 12px 14px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md, 10px);
-  background: var(--surface-bg, rgba(127, 127, 127, 0.04));
+  background: var(--surface-bg);
 }
 
 .ch-model-summary-counts {
@@ -1337,7 +1344,7 @@ table tbody td input[type="checkbox"] {
   margin-left: 10px;
   font-size: 12px;
   font-weight: 400;
-  color: var(--text-muted, #6b7280);
+  color: var(--text-muted);
 }
 
 .ch-wizard-bar {
@@ -1347,8 +1354,8 @@ table tbody td input[type="checkbox"] {
   gap: 12px;
   margin-bottom: 12px;
   padding: 8px 12px;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
   font-size: 13px;
 }
 
@@ -1356,7 +1363,7 @@ table tbody td input[type="checkbox"] {
   display: block;
   font-size: 11px;
   line-height: 1.5;
-  color: var(--text-muted, #6b7280);
+  color: var(--text-muted);
   white-space: normal;
   text-align: left;
   margin-top: 4px;
@@ -1373,8 +1380,8 @@ table tbody td input[type="checkbox"] {
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  background: var(--info-bg);
+  color: var(--info-text);
 }
 
 .ch-preset-skip {
@@ -1387,14 +1394,14 @@ table tbody td input[type="checkbox"] {
 
 .ch-preset-skip-hint {
   font-size: 12px;
-  color: var(--text-muted, #6b7280);
+  color: var(--text-muted);
 }
 
 /* 高级配置折叠（模型映射/成本价/上游特判/余额查询） */
 .ch-advanced {
   margin-top: 14px;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
   padding: 0 12px;
 }
 .ch-advanced > summary {
@@ -1407,7 +1414,7 @@ table tbody td input[type="checkbox"] {
 .ch-advanced > summary::before {
   content: '▸';
   margin-right: 6px;
-  color: var(--text-muted, #6b7280);
+  color: var(--text-muted);
 }
 .ch-advanced[open] > summary::before {
   content: '▾';
@@ -1516,7 +1523,7 @@ table tbody td input[type="checkbox"] {
   flex-direction: column;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
 }
 
@@ -1547,7 +1554,7 @@ table tbody td input[type="checkbox"] {
 .ch-colset-head {
   padding: 9px 12px 7px;
   border-bottom: 1px solid var(--border-color);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--text-muted);
@@ -1583,7 +1590,7 @@ table tbody td input[type="checkbox"] {
 }
 
 .ch-colset-row:hover {
-  background: var(--hover-bg, rgba(128, 128, 128, 0.07));
+  background: var(--hover-bg);
 }
 
 /* 被拖动的那一行压淡：让落点更醒目 */
@@ -1627,7 +1634,7 @@ table tbody td input[type="checkbox"] {
 
 .ch-seg-mini .ch-seg-btn {
   flex: 1;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   padding: 3px 0;
   text-align: center;
 }
@@ -1704,4 +1711,421 @@ body.ch-colset-dragging {
 .channels-table th.ta-right,
 .channels-table td.ta-right {
   text-align: right;
+}
+
+/* ── 2026-12 UI 升维：形态列（Key 徽章 + 逐 Key 微缩健康条）────────────── */
+.ch-kind-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Key 徽章可点击 → 打开 Key 池 Drawer */
+button.ch-kind-badge {
+  cursor: pointer;
+  font: inherit;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+button.ch-kind-badge:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+/* 微缩健康条：每把 Key 一段（ok 绿 / warn 琥珀 / off 灰），最多 8 段 */
+.ch-key-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 9999px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.ch-key-health:hover {
+  border-color: var(--accent-color);
+}
+
+.ch-key-health-seg {
+  width: 4px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--text-3);
+}
+
+.ch-key-health-seg.s-ok { background: var(--success-color); }
+.ch-key-health-seg.s-warn { background: var(--warning-color); }
+.ch-key-health-seg.s-off { background: var(--border-color); }
+
+/* 状态列：启用/禁用 与 断路器徽章 两行叠放（状态列仅 72px，不横挤） */
+.ch-status-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+/* ── 断路器三态徽章（行内；open/halfopen 可点即重置）────────────────── */
+.ch-breaker-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+span.ch-breaker-badge.s-closed {
+  color: var(--success-text);
+  background: var(--success-bg);
+}
+
+/* 闭合态：3px 小圆点（正常态不占宽，title 兜底语义） */
+span.ch-breaker-badge.s-closed.is-dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--success-color);
+}
+
+button.ch-breaker-badge {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+button.ch-breaker-badge.s-open {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+  border-color: var(--danger-color);
+}
+
+button.ch-breaker-badge.s-halfopen {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border-color: var(--warning-color);
+}
+
+.ch-breaker-reset {
+  opacity: 0.75;
+}
+
+button.ch-breaker-badge:hover .ch-breaker-reset {
+  opacity: 1;
+}
+
+/* ── 新建弹窗顶部：5 大协议预设卡片条 ─────────────────────────────── */
+.ch-preset-strip {
+  margin-bottom: 14px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.ch-preset-strip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.ch-preset-strip-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.ch-preset-strip-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ch-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ch-preset-chip:hover {
+  border-color: var(--line-strong);
+  background: var(--btn-secondary-hover);
+}
+
+.ch-preset-chip.active {
+  border-color: var(--accent-color);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-color);
+}
+
+.ch-preset-chip-logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: contain;
+}
+
+.ch-preset-chip-initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.ch-preset-chip-name {
+  white-space: nowrap;
+}
+
+.ch-preset-chip.is-custom {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+/* ── Key 池管理 Drawer 内容 ──────────────────────────────────────── */
+.ch-key-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kd-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.kd-summary-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.kd-summary-item.s-ok { color: var(--success-text); }
+.kd-summary-item.s-warn { color: var(--warning-text); }
+.kd-summary-item.s-off { color: var(--text-3); }
+.kd-summary-spacer { flex: 1; }
+
+.kd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kd-empty {
+  padding: 14px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--r-md);
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.kd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  transition: border-color var(--transition-fast);
+}
+
+.kd-row:hover {
+  border-color: var(--line-strong);
+}
+
+.kd-row.s-warn {
+  border-color: color-mix(in srgb, var(--warning-color) 45%, var(--border-color));
+}
+
+.kd-row.s-off {
+  opacity: 0.72;
+}
+
+.kd-row-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.kd-row-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.kd-hint {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  background: var(--code-bg);
+  border: 1px solid var(--code-border);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+}
+
+.kd-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+
+.kd-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9999px;
+  border: 1px dashed var(--border-color);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.kd-tag.s-off {
+  color: var(--text-3);
+}
+
+.kd-cooldown {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-size: 11px;
+  color: var(--warning-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.kd-error {
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--danger-text);
+}
+
+.kd-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.kd-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.kd-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.kd-icon-btn:hover:not(:disabled) {
+  color: var(--text-main);
+  border-color: var(--line-strong);
+  background: var(--hover-bg);
+}
+
+.kd-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kd-icon-btn.kd-danger:hover:not(:disabled) {
+  color: var(--danger-text);
+  border-color: var(--danger-color);
+  background: var(--danger-soft);
+}
+
+.kd-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-color);
+}
+
+.kd-batch label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-top: 6px;
+}
+
+.kd-batch textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.kd-batch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kd-batch-hint {
+  font-size: 11px;
+  color: var(--text-muted);
 }

@@ -7,7 +7,7 @@
 //!
 //! - `RequestLogStore`（FileStore KV，`reqlog:{ts}:{id}`）：终态请求日志
 //! - `InflightRegistry`（进程内在途表）：running 维度
-//! - `RoutingPolicyStore` / `ChannelStore` / `AccountSessionStore`：覆盖对比与 provider 行
+//! - `RoutingPolicyStore` / `ChannelStore`：覆盖对比与 provider 行
 //!
 //! ## 端点
 //!
@@ -43,7 +43,6 @@ use serde_json::{json, Map as JsonMap, Value};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
-use crate::account_session::AccountSession;
 use crate::channel::routing_policy::{
     plan_route, resolve_profile, ResolvedProfile, RoutingProfile, RoutingProfiles,
 };
@@ -173,8 +172,8 @@ pub(crate) struct ChannelMeta {
 }
 
 /// channel_id → (渠道名, provider)。provider 口径单点：
-/// [`crate::log::provider_label_for_channel`]（渠道型取 `channel_type`；账号型
-/// 取账号池声明的 provider，拿不到回落 `"account"`）。
+/// [`crate::log::provider_label_for_channel`]（按渠道类型；账号池下线后
+/// 账号型渠道不再有单一 provider，回落为渠道类型标签）。
 ///
 /// 与请求日志的 `provider` 列**必须同源**：工作台与日志页对同一渠道显示两个
 /// 供应商是不可接受的，故这里不再自建换算。
@@ -184,15 +183,7 @@ pub(crate) fn channel_meta_map(state: &AppState) -> HashMap<String, ChannelMeta>
         .snapshot()
         .iter()
         .map(|channel| {
-            let account_provider = if channel.channel_type == ChannelType::Account {
-                state.account_sessions.provider_for_channel(&channel.id)
-            } else {
-                None
-            };
-            let provider = crate::log::provider_label_for_channel(
-                channel.channel_type,
-                account_provider.as_deref(),
-            );
+            let provider = crate::log::provider_label_for_channel(channel.channel_type);
             (
                 channel.id.clone(),
                 ChannelMeta {
@@ -238,7 +229,8 @@ fn provider_of_id(meta: &HashMap<String, ChannelMeta>, channel_id: Option<&str>)
 /// - `profile`：当前生效档案（逐字段三层解析，`policy.enabled=false` 时为基座）
 /// - `inheritedProfile`：去掉**模型级**档案后的解析结果（回答「这个模型单独
 ///   改了什么」；无模型级档案时与 `profile` 相同）
-/// - `providers`：provider 行（渠道/账号计数、是否目录内置、对当前模型是否可用）
+/// - `providers`：provider 行（渠道计数、是否目录内置、对当前模型是否可用；
+///   `accountCount` 键位保留、恒 0 —— 账号池已下线）
 /// - `metrics`：今日请求/成功率/平均延迟（`RequestLogStore`）+ 在途数
 ///   （`InflightRegistry`）；`accountRunning` 恒空（见模块头差异表）
 pub async fn handle_get_routing_workspace(
@@ -389,7 +381,6 @@ pub async fn handle_get_routing_workspace(
                 &state,
                 provider_scope_model.as_deref(),
                 &policy.profiles,
-                now,
             ),
             // 候选队列：与 GET /api/routing/queue 共用同一投影（不造第二套）；
             // 无模型时不给 queue（与 A2A 一致：queue 需要 model 才有意义）
@@ -477,10 +468,11 @@ fn profile_json(profile: &ResolvedProfile) -> Value {
     })
 }
 
-/// provider 展示名：账号目录 `ProviderSpec::label` → 渠道协议域兜底 → 裸 id。
+/// provider 展示名：内置协议域中文名（`model::manage::provider_label`）→
+/// 裸 id 兜底。
 ///
-/// 空 id **先短路**：`registry::find("")` 会回落默认 kind（openai），把
-/// 「无归因」错标成 OpenAI（前端会显示出一个不存在的供应商）。
+/// 空 id **先短路**：未知 provider 不能落进任何兜底表，否则「无归因」会被
+/// 错标成某个供应商（前端会显示出一个不存在的供应商）。
 ///
 /// `pub(crate)`：`api/admin/routing.rs` 的队列/预演投影复用它（A2A 同名字段
 /// `providerLabel`），避免同一件「协议域 → 人话」的映射出现第二份实现。
@@ -488,10 +480,7 @@ pub(crate) fn provider_label(id: &str) -> String {
     if id.trim().is_empty() {
         return String::new();
     }
-    crate::account_session::registry::find(id)
-        .map(|spec| spec.label.to_string())
-        .or_else(|| fallback_provider_label(id).map(str::to_string))
-        .unwrap_or_else(|| id.to_string())
+    crate::model::manage::provider_label(id)
 }
 
 fn fallback_provider_label(id: &str) -> Option<&'static str> {
@@ -510,53 +499,15 @@ struct ProviderAgg {
     available: bool,
 }
 
-/// provider 行：AIGX 的 provider 身份 = 渠道协议域（非账号型渠道）或账号池
-/// 声明的 provider（账号型渠道）。
-fn provider_rows(
-    state: &AppState,
-    model: Option<&str>,
-    profiles: &RoutingProfiles,
-    now: i64,
-) -> Vec<Value> {
+/// provider 行：AIGX 的 provider 身份 = 渠道协议域。
+/// 账号池下线后不再有账号维度（`accountCount` 键位保留、恒 0）。
+fn provider_rows(state: &AppState, model: Option<&str>, profiles: &RoutingProfiles) -> Vec<Value> {
     let mut map: BTreeMap<String, ProviderAgg> = BTreeMap::new();
     let channels = state.channel_store.snapshot();
-    let accounts: Vec<AccountSession> = state.account_sessions.all();
-
-    for account in &accounts {
-        if account.provider.is_empty() {
-            continue;
-        }
-        let agg = map.entry(account.provider.clone()).or_default();
-        agg.account_count += 1;
-        let enabled = account.status == "enabled" && !account.needs_relogin();
-        let not_expired = account
-            .expires_at
-            .is_none_or(|expires_at| expires_at == 0 || expires_at > now);
-        let model_ok = model.is_none_or(|want| {
-            account.models.is_empty()
-                || account
-                    .models
-                    .iter()
-                    .any(|declared| declared.eq_ignore_ascii_case(want))
-        });
-        if enabled && not_expired && model_ok {
-            agg.available = true;
-        }
-    }
 
     for channel in channels.iter() {
         if channel.channel_type == ChannelType::Account {
-            // 账号型渠道只是容器：provider 行由账号池决定，可用性也由账号判定
-            let mut seen: HashSet<String> = HashSet::new();
-            for account in accounts
-                .iter()
-                .filter(|account| account.channel_id == channel.id && !account.provider.is_empty())
-            {
-                if seen.insert(account.provider.clone()) {
-                    let agg = map.entry(account.provider.clone()).or_default();
-                    agg.channel_count += 1;
-                }
-            }
+            // 存量账号型渠道是已下线的账号容器：没有 provider 可归因，跳过。
             continue;
         }
         let provider = channel.channel_type.as_str().to_string();
@@ -567,7 +518,7 @@ fn provider_rows(
         }
     }
 
-    // 档案里配置过但当前没有渠道/账号的 provider 也列出（available=false），
+    // 档案里配置过但当前没有渠道的 provider 也列出（available=false），
     // 否则管理员写了无效 provider 名在页面上完全不可见。
     for provider in profile_scope_providers(profiles) {
         map.entry(provider).or_default();
@@ -575,11 +526,12 @@ fn provider_rows(
 
     map.into_iter()
         .map(|(id, agg)| {
-            let spec = crate::account_session::registry::find(&id);
-            let custom = spec.is_none() && fallback_provider_label(&id).is_none();
+            let label = provider_label(&id);
+            // 非内置协议域（展示名 = 裸 id）且不在小兜底表里 → 自定义 provider。
+            let custom = label == id && fallback_provider_label(&id).is_none();
             json!({
                 "id": id,
-                "label": provider_label(&id),
+                "label": label,
                 "channelCount": agg.channel_count,
                 "accountCount": agg.account_count,
                 "custom": custom,

@@ -987,7 +987,8 @@ pub(crate) struct StreamErrorRecord {
 pub(crate) struct StreamBillingState {
     pub(crate) state: AppState,
     pub(crate) api_key: Arc<crate::api::auth::ApiKey>,
-    /// 映射后的上游模型名（= 价格表名），用户可见
+    /// 本次尝试使用的上游模型名（渠道映射后的 target）——**渠道成本**按它计；
+    /// **销售侧计价**以用户可见的别名（`origin_model`）优先、target 兜底。
     pub(crate) model: String,
     /// 用户原始请求模型名（admin 排查用，无映射时 None）
     pub(crate) origin_model: Option<String>,
@@ -1010,6 +1011,11 @@ pub(crate) struct StreamBillingState {
     pub(crate) request_id: String,
     /// 上游请求 ID 的共享槽（与 BridgeContext 同一份；流式成功日志 D3 对账用）。
     pub(crate) upstream_request_id: Arc<std::sync::Mutex<Option<String>>>,
+    /// 本次请求是否实际应用了破甲（与入口
+    /// `purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit)`
+    /// 同口径）。流式请求的日志由本结构体 finalize 写；不携带该值会让
+    /// 日志的 `purge_applied` 恒为 false（破甲实际已生效却显示未命中）。
+    pub(crate) purge_applied: bool,
     pub(crate) channel_id: Option<String>,
     /// 渠道名（admin 排查用）
     pub(crate) channel_name: Option<String>,
@@ -1177,6 +1183,9 @@ impl StreamBillingState {
         }
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
+        // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
+        // 此前未携带该字段导致流式请求恒记 false）。
+        log.purge_applied = self.purge_applied;
         log.upstream_request_id = self
             .upstream_request_id
             .lock()
@@ -1284,7 +1293,8 @@ pub(crate) struct GuardedStream<S, G> {
 pub(crate) struct ResponsesBillingState {
     pub(crate) state: AppState,
     pub(crate) api_key: Arc<crate::api::auth::ApiKey>,
-    /// 映射后的上游模型名（= 价格表名），用户可见
+    /// 本次尝试使用的上游模型名（渠道映射后的 target）——**渠道成本**按它计；
+    /// **销售侧计价**以用户可见的别名（`origin_model`）优先、target 兜底。
     pub(crate) model: String,
     /// 用户原始请求模型名（admin 排查用，无映射时 None）
     pub(crate) origin_model: Option<String>,
@@ -1308,6 +1318,11 @@ pub(crate) struct ResponsesBillingState {
     pub(crate) request_id: String,
     /// 上游请求 ID 的共享槽（与 BridgeContext 同一份；流式成功日志 D3 对账用）。
     pub(crate) upstream_request_id: Arc<std::sync::Mutex<Option<String>>>,
+    /// 本次请求是否实际应用了破甲（与入口
+    /// `purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit)`
+    /// 同口径）。流式请求的日志由本结构体 finalize 写；不携带该值会让
+    /// 日志的 `purge_applied` 恒为 false（破甲实际已生效却显示未命中）。
+    pub(crate) purge_applied: bool,
     pub(crate) channel_id: Option<String>,
     /// 渠道名（admin 排查用）
     pub(crate) channel_name: Option<String>,
@@ -1408,6 +1423,9 @@ impl ResponsesBillingState {
         log.status_code = if errored { 500 } else { 200 };
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
+        // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
+        // 此前未携带该字段导致流式请求恒记 false）。
+        log.purge_applied = self.purge_applied;
         log.upstream_request_id = self
             .upstream_request_id
             .lock()
@@ -1647,6 +1665,8 @@ impl Drop for ResponsesStreamGuard {
 /// settle_usage，行为级验证归 E1/E2）。
 /// `provider`：供应商标识（口径同 `RequestLog::provider`；`None` = 渠道已不在库里）。
 /// `user_id`：绑定用户（P2-1：499 行已真实计费，用户索引/用户日聚合不能缺这一笔）。
+/// `purge_applied`：本次请求是否实际应用了破甲（入口同口径事实位；499 收尾
+/// 不能因为走了断线兜底就把它记成未命中）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_attempt_499_log(
     log_store: &crate::log::LogStore,
@@ -1658,6 +1678,7 @@ pub(crate) fn write_attempt_499_log(
     model: &str,
     estimated_prompt: u64,
     cost: i64,
+    purge_applied: bool,
     ip: Option<String>,
     request_id: &str,
     client: &crate::api::client_id::ClientIdentity,
@@ -1674,6 +1695,7 @@ pub(crate) fn write_attempt_499_log(
     log.input_tokens = estimated_prompt;
     log.output_tokens = 0;
     log.cost = cost;
+    log.purge_applied = purge_applied;
     log.latency_ms = 0;
     log.status_code = 499;
     log.error_msg = Some("client closed before first event".to_string());
@@ -1704,6 +1726,11 @@ pub(crate) struct AttemptStartGuard {
     /// 存整包会每轮多一次 O(n) 大 memcpy（messages/tools 可达数百 KB）。
     pub chat_req: Arc<ChatFormat>,
     pub request_id: String,
+    /// 本次请求是否实际应用了破甲（入口
+    /// `purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit)`
+    /// 同口径事实位）。499 兜底日志按它落库——断线前治理已作用于上游请求，
+    /// 不能因为收尾走了断线分支就记成「未命中」。
+    pub purge_applied: bool,
     pub ip: Option<String>,
     pub user_id: Option<String>,
     /// 客户端识别结果（handlers 入口 identify 后传入；499 日志写点消费）
@@ -1726,6 +1753,7 @@ fn write_499_settle_and_log(
     reservation: &Reservation,
     channel_id: &str,
     estimated_prompt: u64,
+    purge_applied: bool,
     ip: Option<String>,
     request_id: &str,
     client: &crate::api::client_id::ClientIdentity,
@@ -1752,6 +1780,7 @@ fn write_499_settle_and_log(
         model,
         estimated_prompt,
         cost,
+        purge_applied,
         ip,
         request_id,
         client,
@@ -1783,6 +1812,7 @@ impl AttemptStartGuard {
         let client = self.client.clone();
         let model = self.model.clone();
         let chat_req = Arc::clone(&self.chat_req);
+        let purge_applied = self.purge_applied;
 
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
@@ -1800,6 +1830,7 @@ impl AttemptStartGuard {
                             &reservation,
                             &channel_id,
                             estimated_prompt,
+                            purge_applied,
                             ip,
                             &request_id,
                             &client,
@@ -1820,6 +1851,7 @@ impl AttemptStartGuard {
                     &reservation,
                     &channel_id,
                     estimated_prompt,
+                    purge_applied,
                     ip,
                     &request_id,
                     &client,
@@ -2080,6 +2112,7 @@ mod price_snapshot_tests {
             "gpt-test",
             321,
             45,
+            true,
             Some("9.9.9.9".to_string()),
             "req-499",
             &crate::api::client_id::ClientIdentity::default(),
@@ -2101,6 +2134,31 @@ mod price_snapshot_tests {
         );
         assert_eq!(hit.ip.as_deref(), Some("9.9.9.9"));
         assert_eq!(hit.channel_id.as_deref(), Some("ch-9"));
+        // 破甲事实位：499 收尾同样按入口实际治理结果落库（不得恒 false）
+        assert!(hit.purge_applied, "499 日志必须携带真实 purge_applied");
+
+        // 反向对照：未应用破甲的 499 行必须保持 false（字段不是恒 true）
+        write_attempt_499_log(
+            &log_store,
+            "key-1",
+            Some("user-1"),
+            "ch-9",
+            None,
+            None,
+            "gpt-test",
+            0,
+            0,
+            false,
+            None,
+            "req-499b",
+            &crate::api::client_id::ClientIdentity::default(),
+        );
+        let logs = log_store.requests.list_all();
+        let miss = logs
+            .iter()
+            .find(|l| l.request_id.as_deref() == Some("req-499b"))
+            .expect("499 反向对照日志应存在");
+        assert!(!miss.purge_applied, "未应用破甲时必须保持 false");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

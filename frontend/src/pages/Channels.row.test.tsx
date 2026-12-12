@@ -44,8 +44,10 @@ const CALLBACKS = {
     handleTest: vi.fn().mockResolvedValue(undefined),
     handleToggle: vi.fn(),
     handleDelete: vi.fn(),
+    handleResetCircuit: vi.fn(),
     openChat: vi.fn(),
     openRowMenu: vi.fn(),
+    openKeyDrawer: vi.fn(),
     goManageAccounts: vi.fn(),
     describeBalanceRefresh: () => ({ state: 'off' as const, title: '' }),
     setActiveIndex: vi.fn(),
@@ -84,8 +86,6 @@ function renderRow(ch: RowChannel = CH): ReturnType<typeof render> {
           editingPriority={false}
           editingWeight={false}
           editValue=""
-          acctEnabled={null}
-          acctTotal={null}
           balanceUpdating={false}
           testing={false}
           callbacks={CALLBACKS}

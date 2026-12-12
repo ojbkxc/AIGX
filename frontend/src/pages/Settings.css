@@ -29,7 +29,7 @@
   gap: 2px;
   padding: 6px;
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--card-bg);
 }
 
@@ -123,7 +123,7 @@
   text-align: left;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   cursor: pointer;
   color: var(--text-main);
   transition: border-color 140ms ease-out, background 140ms ease-out, box-shadow 140ms ease-out;
@@ -236,7 +236,7 @@
   padding: 6px;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
 }
 
@@ -271,7 +271,7 @@
 
 .settings-search-item:hover,
 .settings-search-item:focus-visible {
-  background: var(--btn-secondary-hover, rgba(0, 0, 0, 0.04));
+  background: var(--btn-secondary-hover);
 }
 
 .settings-search-item-title {
@@ -284,7 +284,7 @@
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--btn-secondary-bg, rgba(0, 0, 0, 0.06));
+  background: var(--btn-secondary-bg);
   color: var(--text-muted);
 }
 
@@ -298,12 +298,12 @@
 /* 点击搜索结果后目标区块的短暂高亮（jumpToSettingSection 加/删 class） */
 .settings-search-flash {
   animation: settings-search-flash 1.6s ease;
-  border-radius: 12px;
+  border-radius: var(--r-lg);
 }
 
 @keyframes settings-search-flash {
   0% {
-    box-shadow: 0 0 0 2px var(--accent-color, #2f6fed);
+    box-shadow: 0 0 0 2px var(--accent-color);
     background: rgba(47, 111, 237, 0.08);
   }
   100% {

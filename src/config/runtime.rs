@@ -1,4 +1,3 @@
-use super::usage::{DEFAULT_RETRY_SWITCH_COUNT, RETRY_MAX_SWITCH_COUNT};
 use super::REPORT_TZ_DEFAULT_OFFSET;
 
 /// 网页工具调用模拟开关的进程级快照（缺省开启）。
@@ -326,7 +325,7 @@ pub fn set_security_captcha_provider(provider: &str, turnstile_site_key: &str) {
 // `DailyAggStore::record`），读侧每条明细也要分组一次。走原子快照：一次
 // atomic load，无锁、无 `ConfigManager::try_read`（后者既违反 Phase1 性能
 // 守门「热路径不新增锁/原子竞争」，try_read 失败还得兜默认值 → 口径会随机漂移）。
-// 与签到族 `CHECKIN_TZ_OFFSET`（`checkin/scheduler.rs`）同构。
+// 与其它时区快照（如用户签到）同构。
 
 /// 报表时区偏移（小时）的进程级快照，缺省 8 = 北京日界；`0` = 系统本地。
 static REPORT_TZ_OFFSET: std::sync::atomic::AtomicI32 =
@@ -518,91 +517,9 @@ pub fn merge_cline_header_overrides(
     merged
 }
 
-// ── ZCode 验证码令牌池的节奏设置 ───────────────────────────────
-//
-// 与其余网关设置同构：进程级快照，写少读多。
-// 读方是「每轮都问一次「要不要铸」的前端铸造器」（`GET /api/zcode/captcha`
-// 把这三个值随概况一起下发），所以它们必须是同步、零 IO 的 —— 每 2.5 秒
-// 就走一次配置文件的文件 I/O 毫不合理。
-
-/// 库存目标的合法范围（与前端铸造器的夹取区间同源）。
-pub const ZCODE_POOL_TARGET_MIN: u8 = 1;
-pub const ZCODE_POOL_TARGET_MAX: u8 = 10;
-/// 轮询间隔的合法范围（毫秒）。
-pub const ZCODE_POOL_POLL_MIN_MS: u32 = 1_000;
-pub const ZCODE_POOL_POLL_MAX_MS: u32 = 30_000;
-/// 单轮铸造上限的合法范围。
-pub const ZCODE_POOL_PER_ROUND_MIN: u8 = 1;
-pub const ZCODE_POOL_PER_ROUND_MAX: u8 = 5;
-
-static ZCODE_POOL_TARGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3);
-static ZCODE_POOL_POLL_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2_500);
-static ZCODE_POOL_MAX_PER_ROUND: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(1);
-
-/// 读取令牌池节奏设置 `(target, poll_ms, max_per_round)`。
-pub fn zcode_captcha_pool_settings() -> (u8, u32, u8) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let target = ZCODE_POOL_TARGET.load(Relaxed);
-    let poll = ZCODE_POOL_POLL_MS.load(Relaxed);
-    let per_round = ZCODE_POOL_MAX_PER_ROUND.load(Relaxed);
-    (target as u8, poll, per_round as u8)
-}
-
-/// 由 main 与 `PUT /api/zcode/captcha-pool` 写入快照（越界值夹进合法范围）。
-pub fn set_zcode_captcha_pool_settings(target: u8, poll_ms: u32, max_per_round: u8) {
-    use std::sync::atomic::Ordering::Relaxed;
-    ZCODE_POOL_TARGET.store(
-        target.clamp(ZCODE_POOL_TARGET_MIN, ZCODE_POOL_TARGET_MAX) as u32,
-        Relaxed,
-    );
-    ZCODE_POOL_POLL_MS.store(
-        poll_ms.clamp(ZCODE_POOL_POLL_MIN_MS, ZCODE_POOL_POLL_MAX_MS),
-        Relaxed,
-    );
-    ZCODE_POOL_MAX_PER_ROUND.store(
-        max_per_round.clamp(ZCODE_POOL_PER_ROUND_MIN, ZCODE_POOL_PER_ROUND_MAX) as u32,
-        Relaxed,
-    );
-}
-
-/// 账号池「同账号重试」次数的进程级快照（对齐 Agent2API retryCount）。
-/// 换号次数由账号池「账号路由」的 `RotationPolicy.max_attempts` 控制。
-static RETRY_SELF_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
-/// 读取同一账号内的重试次数。
-pub fn retry_self_count() -> u32 {
-    RETRY_SELF_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// 写入同一账号内的重试次数（上限 10）。
-pub fn set_retry_self_count(v: u32) {
-    RETRY_SELF_COUNT.store(v.min(10), std::sync::atomic::Ordering::Relaxed);
-}
-
-/// 切换账号重试次数的进程级快照（映射到 `RotationPolicy.max_attempts`）。
-static RETRY_SWITCH_COUNT: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(DEFAULT_RETRY_SWITCH_COUNT);
-
-/// 读取切换账号重试次数（0~[`RETRY_MAX_SWITCH_COUNT`]）。
-#[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
-pub fn retry_switch_count() -> u32 {
-    RETRY_SWITCH_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// 写入切换账号重试次数（上限 [`RETRY_MAX_SWITCH_COUNT`]）。
-pub fn set_retry_switch_count(v: u32) {
-    RETRY_SWITCH_COUNT.store(
-        v.min(RETRY_MAX_SWITCH_COUNT),
-        std::sync::atomic::Ordering::Relaxed,
-    );
-}
-
-/// 「直接换号/换渠道状态码」的进程级快照（数据面同步判定）。
+/// 「直接换渠道状态码」的进程级快照（数据面同步判定）。
 ///
-/// 该名单同时影响两处：
-/// - 账号池：命中即不做指数退避冷却（只给基础冷却），立刻换号；
-/// - 渠道级 failover：命中即视为可重试，切到下一个候选渠道。
+/// 渠道级 failover：命中即视为可重试，切到下一个候选渠道。
 static RETRY_ON_STATUS: parking_lot::RwLock<Vec<u16>> = parking_lot::RwLock::new(Vec::new());
 
 /// 判断状态码是否命中「直接换号/换渠道」名单。

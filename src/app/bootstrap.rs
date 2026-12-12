@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::account::AccountPool;
 use crate::api;
 use crate::api::auth::ApiKeyStore;
 use crate::api::openai::AppState;
@@ -87,7 +86,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 会话图片压缩与图片兼容设置快照（数据面每请求读快照；压缩默认开、
     // 视觉兼容默认关，未配置段时快照回落内置默认值）
     crate::image_compat::set_settings(config.image_compat.clone());
-    // 统一错误处理策略快照（bridge/account.rs 自身重试/换号判定读取）
+    // 统一错误处理策略快照（数据面 failover / 重试判定读取）
     crate::error_policy::install_snapshot(std::sync::Arc::new(
         crate::error_policy::build_snapshot(&config),
     ));
@@ -101,7 +100,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     tokio::fs::create_dir_all(&data_dir).await?;
     // 凭证加密的密钥文件落在数据目录下（account.key，与库同目录、0600 权限）。
     // 必须在任何账号读写之前设定 —— 密钥路径错了会导致解不开存量凭证。
-    crate::account_session::secret::set_data_dir(&data_dir);
+    crate::crypto::secret::set_data_dir(&data_dir);
     #[cfg(feature = "sqlite-kv")]
     let store = {
         // PostgreSQL 后端：database.url 非空且启用了 postgres feature 时走 PG，
@@ -143,11 +142,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     #[cfg(not(feature = "sqlite-kv"))]
     let store = Arc::new(FileStore::new(data_dir.join("data")));
 
-    // 初始化账号池
-    let account_pool = Arc::new(AccountPool::new(store.clone()));
-    // SSRF 逃生阀快照：账号 Worker 地址发送前校验用（false = 拒绝内网/环回/元数据）
-    account_pool.set_allow_internal_upstream(config.usage.allow_internal_upstream);
-
     // 调试报文持久化：注入 FileStore + 从上次运行恢复最近报文
     crate::debug_traffic::set_store(store.clone());
     crate::debug_traffic::load_persisted();
@@ -174,11 +168,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         tracing::info!("models.dev metadata catalog loaded: {count} entries from {source}");
     }
 
-    // 插件「提供商设置」持久化存储：单例注入（未注入时读写一律 503「设置存储
-    // 尚未就绪」——声明仍能注册，所以前端能看到字段却存不进去，是典型的
-    // 「编译绿 ∧ 路由通 ∧ 功能不可用」半死形态）。
-    crate::plugin_host::provider_settings::install(store.clone());
-
     // 模型能力三态覆盖存储：单例注入（未注入时管理面写入返回 500，数据面
     // `/v1/models` 静默按「无覆盖」降级）。
     crate::model::capability_overrides::install(store.clone());
@@ -190,7 +179,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     }
 
     // 初始化用量追踪
-    let usage_tracker = Arc::new(UsageTracker::new(store.clone(), account_pool.clone()));
+    let usage_tracker = Arc::new(UsageTracker::new(store.clone()));
 
     // 初始化 API 密钥存储（数据目录与库同目录：enc1: 信封密钥文件落在这里）
     let mut api_key_store = ApiKeyStore::new(store.clone(), data_dir.clone());
@@ -235,14 +224,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 初始化签到存储（对齐 new-api 签到送配额）
     let checkin_store = Arc::new(crate::user::checkin::CheckinStore::new(store.clone()));
 
-    // 初始化签到中心存储（替上游账号每日领额度，与上面的用户签到是两套）
-    let upstream_checkin = Arc::new(crate::checkin::CheckinStore::new(store.clone()));
-    if let Err(e) = upstream_checkin.load() {
-        tracing::error!("Failed to load upstream checkin store: {e}");
-    }
-    // 同步签到时区偏移到 scheduler 静态变量（启动时按已加载的设置初始化）
-    crate::checkin::scheduler::set_checkin_tz_offset(upstream_checkin.settings().timezone_offset);
-
     // 同步报表时区偏移到进程级快照（报表日口径单一来源，见 config::report_tz_offset）
     crate::config::set_report_tz_offset(config.report.timezone_offset);
 
@@ -250,8 +231,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     let epay_client = Arc::new(EpayClient::new(config.epay.clone()));
     let stripe_client = Arc::new(StripeClient::new(config.stripe.clone()));
 
-    // 初始化 CF API 客户端（AI Binding 桥接方式）
-    let mut cf_api_client = CfApiClient::new(account_pool.clone(), model_mapper.clone());
+    // 初始化 CF API 客户端（AI Binding 桥接方式；出口为配置的兜底 Worker）
+    let mut cf_api_client = CfApiClient::new(model_mapper.clone())
+        .with_allow_internal_upstream(config.usage.allow_internal_upstream);
     // 配置兜底 cf-ai-gw Worker 地址与凭证（无账号时使用）。
     // 凭证来自 `cf_binding_key`（env `AIGX_CF_BINDING_KEY`）：空 key 的匿名
     // 兜底曾把 Hub 401 掩盖成客户端 invalid_api_key，故默认不再匿名调用；
@@ -342,29 +324,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         Err(e) => tracing::warn!("读取脱敏 provider 作用域失败，按「全部」处理：{e}"),
     }
 
-    // 初始化账号型渠道账号池（渠道内第二级调度：账号级优先级/冷却/并发/粘性）
-    let account_sessions = crate::account_session::AccountSessionStore::with_egress(
-        store.clone(),
-        Arc::new(crate::egress::EgressCache::with_timeouts(
-            Duration::from_secs(config.usage.api_timeout_secs.max(1)),
-            Duration::from_secs(config.usage.connect_timeout_secs.max(1)),
-            Duration::from_secs(config.usage.stream_idle_secs.max(1)),
-        )),
-    );
-    // 换号重试间隔（「请求重试」设置；保存设置时也会实时更新）
-    account_sessions.set_retry_interval_ms(config.usage.retry_interval_ms);
-    account_sessions.set_retry_on_status(config.usage.retry_on_status.clone());
     // 渠道级重试次数（「请求重试」设置；保存设置时也会实时更新）
     crate::config::set_max_retries(config.usage.max_retries);
-    // 账号池「同账号重试」档与非流式响应体超时
-    crate::config::set_retry_self_count(config.usage.retry_self_count);
-    // 切换账号重试次数（映射到 RotationPolicy.max_attempts）
-    crate::config::set_retry_switch_count(config.usage.retry_switch_count);
-    let mut policy = account_sessions.policy();
-    // 换号上限 → 账号尝试次数（+1 是首发那次），上界与配置面同源
-    policy.max_attempts = (config.usage.retry_switch_count as usize + 1)
-        .clamp(1, crate::config::MAX_SWITCH_ATTEMPTS as usize);
-    let _ = account_sessions.set_policy(policy);
     crate::config::set_body_timeout_secs(config.usage.body_timeout_secs);
     // 出站指纹脱敏开关（请求体侧；保存设置时实时更新）
     crate::config::set_sanitize_fingerprints(config.usage.sanitize_fingerprints);
@@ -382,13 +343,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             .clone()
             .into_iter()
             .collect(),
-    );
-    // ZCode 验证码令牌池的铸造节奏（库存目标 / 轮询间隔 / 单轮上限）：
-    // 随 `GET /api/zcode/captcha` 下发给前端铸造器；保存设置时热更新。
-    crate::config::set_zcode_captcha_pool_settings(
-        config.usage.zcode_captcha_pool_target,
-        config.usage.zcode_captcha_pool_poll_ms,
-        config.usage.zcode_captcha_pool_max_per_round,
     );
     // 直接换号/换渠道状态码名单（选路时同步判定，保存设置时实时更新）
     crate::config::set_retry_on_status_codes(config.usage.retry_on_status.clone());
@@ -416,17 +370,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
 
     // 初始化日志与审计存储（功能 1）
     let log_store = Arc::new(LogStore::new(store.clone()));
-    // 脚本插件 `script.usage` 回调的日志存储注入：不注入时回调恒返回
-    // 「用量日志存储未就绪」，插件上报的用量静默丢失（无报错、无日志）。
-    crate::plugin_host::script::usage::install(log_store.clone());
     // 客户端识别规则（KV 持久化 + 进程级快照；数据面逐请求只读快照）
     crate::api::client_id::install(store.clone());
     // 特殊路由（压缩/标题）：启动时装载配置快照；数据面 chat 入口逐请求只读
     crate::route_special::install(store.clone());
-    // 插件 provider 模型目录的落盘底座：不装时 `set_remote` 只写内存，重启后
-    // 目录全丢（静默）。此前只在 `enable_wasm` 里装 = 从不启用 Wasm 插件的
-    // 实例永远落不了盘。
-    crate::plugin_host::model_catalog::install(store.clone());
+    // 供应商模型目录的落盘底座：读取面按需从 KV 复活老库里的申报数据。
+    crate::model::catalog::install(store.clone());
     // 定时任务排期存储（含 wasm 任务循环与云同步的 claim/finish）：不装时
     // 那些循环整轮「存储不可用」跳过。此前靠 `scheduled_tasks::spawn` 内部
     // 装填，顺序依赖只写在注释里。
@@ -448,11 +397,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     let chat_sessions = crate::chat_session::ChatSessionStore::new(store.clone());
     let dreamland_store = crate::dreamland::DreamlandStore::new(store.clone());
 
-    // 自定义提供商（`custom-*` 运行期记录）：不装时全部读路径返回「没有自定义
-    // 家」、数据面 build_bridge 永远走不到 custom 分支 —— 功能整体半死。
-    // A2A 3.6.1 对齐波（G-4）暴露管理端点前先接线（模块头「待接线」清单项）。
-    crate::account_session::custom_providers::install(store.clone());
-
     // 初始化限流器（功能 3，带持久化配置）
     let rate_limiter = Arc::new(RateLimiter::with_store(store.clone()));
 
@@ -460,11 +404,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 启动时先从 FileStore 恢复管理界面保存过的配置（无记录则用 config.toml 值）
     let notify_service = Arc::new(NotifyService::new(config.notify.clone()));
     notify_service.restore_config(&store).await;
-
-    // 定时任务类插件（QuickJS 沙箱 + Cron + 商店）：存储与通知服务注入。
-    // 与 scheduled_tasks（间隔型）/plugin_tasks（Wasm 申报任务）互不相同。
-    crate::task_plugins::install(Some(store.clone()));
-    crate::task_plugins::install_notify(Some(notify_service.clone()));
 
     // 初始化告警规则评估器（持久化：FileStore 加载规则集与历史）
     let alert_evaluator = notify::alert_patrol::shared_evaluator_persistent(&store);
@@ -508,71 +447,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     crate::bridge::set_gemini_first_event_deadline(Duration::from_secs(
         config.usage.gemini_first_event_timeout_secs,
     ));
-
-    // 插件宿主（外置插件包的安装/启停/崩溃退避，对齐 Agent2API provider-protocol）：
-    // - 包注册表落 KV（`plugin:packs`），启动时 load 一次；
-    // - 根目录：config.toml [plugins] plugins_dir 非空则用之，否则 {data_dir}/plugins；
-    // - 插件环境：网关版本 / 目标平台（TARGET 三元组）/ 空代理；
-    // - [plugins] enabled=true 时启动恢复已启用的包（见下方后台任务）。
-    let plugins_root = if config.plugins.plugins_dir.trim().is_empty() {
-        data_dir.join("plugins")
-    } else {
-        std::path::PathBuf::from(config.plugins.plugins_dir.trim())
-    };
-    let pack_registry = Arc::new(crate::plugin_host::registry::PackRegistry::new(
-        store.clone(),
-    ));
-    if let Err(e) = pack_registry.load() {
-        tracing::warn!("[PluginHost] 读取插件包注册表失败（按空注册表启动）: {e}");
-    }
-    let host_env = crate::plugin_host::process::HostEnv {
-        data_dir: data_dir.to_string_lossy().into_owned(),
-        host_version: env!("CARGO_PKG_VERSION").to_string(),
-        target: crate::plugin_host::host_target_triple(),
-        proxy: String::new(),
-        debug_traffic: config.usage.debug_traffic,
-        loopback_port: config.server.port,
-    };
-    let plugin_host = Arc::new(crate::plugin_host::PluginHostManager::new(
-        pack_registry.clone(),
-        plugins_root,
-        http_client.as_ref().clone(),
-        host_env.clone(),
-        Arc::new(account_sessions.clone()),
-        store.clone(),
-    ));
-    // wasm 辅助程序宿主：注入包注册表 + 原生插件进程 + FileStore 授权源。
-    // 未接线时 `native.snapshot` 恒返回空表、helper 调用回落 Unavailable
-    // （「编译绿但功能半死」形态），故显式接线。
-    crate::plugin_host::wasm::native::install_source(
-        crate::plugin_host::wasm::native::RegistryHelperSource::new(
-            plugin_host.clone(),
-            store.clone(),
-        ),
-    );
-
-    // 脚本插件宿主（一个 Bun 进程承载全部 npm 风格脚本包，对齐 A2A 3.5
-    // 的 Magpie 脚本插件体系）：目录刷新任务在 Catalog::spawn 里启动，
-    // 已启用包的恢复在下方后台任务（`script_host.start()`）。
-    let script_catalog = crate::plugin_host::script::catalog::Catalog::spawn(
-        &crate::plugin_host::script::script_plugins_root(&data_dir),
-    );
-    let script_host = crate::plugin_host::script::ScriptHostManager::new(
-        data_dir.clone(),
-        store.clone(),
-        Arc::new(account_sessions.clone()),
-        http_client.as_ref().clone(),
-        script_catalog,
-        pack_registry,
-    );
-    // 注入宿主环境：不注入时 `script_host.host_env()` 返回 default()，
-    // 脚本包 init 载荷的 `env` 会是空串（data_dir=""/target=""），Bun 宿主
-    // 会按空目录跑。这是「编译绿但功能不可用」的半死形态，必须显式接线。
-    script_host.set_host_env(host_env);
-    // 脚本插件图标的缓存根：此前只经 `script_host.start()`（后台任务里的
-    // `icons::spawn`）注入 —— 路由先于该任务可服务时，图标读出口恒
-    // 「缓存根未就绪」。启动段同步注入消除这个窗口（install 幂等）。
-    crate::plugin_host::script::icons::install(script_host.script_root().join("icons"));
 
     // 初始化公开注册速率限制器（per-IP，60s 窗口，最多 10000 个 IP 条目）
     // 使用基于 dashmap 的 AsyncCache 替代 moka（离线环境 moka 不可得，行为等效）
@@ -716,11 +590,15 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 服务器自动更新管理器（Release 检测 / 原地替换 / exec 自重启）
     let update = crate::update::UpdateManager::new(store.clone(), data_dir.clone());
 
-    // 网络代理池（网络代理页）：账号 proxy 字段的 pool:/rotate 编码解析依赖它
+    // 网络代理池（网络代理页）：代理条目的解析与连通性测试共用一个出口缓存。
     crate::proxy_pool::install(store.clone());
-    // 代理条目写操作要按 URL 踢掉 egress 的旧 Client（编辑出口后账号仍走
-    // 旧连接池 = 改了没生效），接线用与 install 同形态的 OnceLock
-    crate::proxy_pool::install_egress(account_sessions.egress().clone());
+    // 全进程共享的出口 Client 缓存（代理条目编辑后按 URL 精确踢掉旧 Client）。
+    let egress = Arc::new(crate::egress::EgressCache::with_timeouts(
+        Duration::from_secs(config.usage.api_timeout_secs.max(1)),
+        Duration::from_secs(config.usage.connect_timeout_secs.max(1)),
+        Duration::from_secs(config.usage.stream_idle_secs.max(1)),
+    ));
+    crate::proxy_pool::install_egress(egress.clone());
 
     let state = AppState {
         api_client,
@@ -728,7 +606,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         model_metadata,
         model_rules,
         usage_tracker,
-        account_pool,
         api_key_store,
         config_manager: config_manager.clone(),
         hub,
@@ -736,7 +613,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         order_store,
         subscription_order_store,
         checkin_store,
-        upstream_checkin,
         epay_client,
         stripe_client,
         health_tracker: health_tracker.clone(),
@@ -745,7 +621,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         routing_policy,
         gateway_prompt,
         purge,
-        account_sessions,
+        egress,
         pricing_store,
         user_group_store,
         log_store,
@@ -787,68 +663,21 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         ),
         update,
         scheduled_task_store: store.clone(),
-        provider_gates: {
-            let gates = crate::api::admin::plugins::ProviderGates::new(store.clone());
-            if let Err(e) = gates.load() {
-                tracing::warn!("[Plugins] {e}（按全启用处理）");
-            }
-            gates
-        },
-        plugin_host: plugin_host.clone(),
-        script_host: script_host.clone(),
         // 工具服务 / 维护运行时（对齐 A2A core::tool_services / core::maintenance；
         // 配置存储 + 排期记录 + 执行入口均已接线，管理面见 api::admin::{tools,maintenance}）
         tool_services: std::sync::Arc::new(crate::tool_services::ToolServices::new(store.clone())),
         maintenance: std::sync::Arc::new(crate::maintenance::Maintenance::new(store.clone())),
     };
 
-    // 插件 `models_changed` 通知 → 去抖后按 provider 刷新插件账号模型目录
-    // （对齐上游 `model_sync::notify`；触发器是进程级 OnceLock，只能装一次）。
-    {
-        let notify_state = state.clone();
-        crate::plugin_host::model_catalog::install_models_changed_trigger(std::sync::Arc::new(
-            move |provider: &str, _account: &str| {
-                let state = notify_state.clone();
-                let provider = provider.to_string();
-                tokio::spawn(async move {
-                    match crate::api::admin::account_sessions::sync_plugin_provider_catalog(
-                        &state, &provider,
-                    )
-                    .await
-                    {
-                        Ok(count) => tracing::debug!(
-                            "[models_changed] {provider} 目录已刷新（{count} 个模型）"
-                        ),
-                        Err(error) => {
-                            tracing::warn!("[models_changed] {provider} 目录刷新失败: {error}")
-                        }
-                    }
-                });
-            },
-        ));
-    }
-
     // 工具服务 / 维护启动期初始化（装载已存配置；未配置时用内置默认）
     crate::tool_services::init(state.alert_store.clone());
     crate::maintenance::init(state.alert_store.clone());
 
-    // 账号型搜索运行时：把插件宿主的 provider 搜索能力接进工具服务。
-    // 未接线时账号型搜索返回稳定的 `configuration("当前插件宿主未接线")`，
-    // 不会 panic；接的是三级路由桥（native → script → wasm，同 resolve.rs 顺序）。
-    state
-        .tool_services
-        .set_account_search_host(std::sync::Arc::new(
-            crate::tool_services::PluginHostSearchBridge::new(
-                plugin_host.clone(),
-                state.script_host.clone(),
-            ),
-        ));
-
     tracing::info!(
-        "Configuration loaded: {}:{} | Accounts: {} | API Keys: {} | Users: {} | EpayReady: {} | SeaORM: {}",
+        "Configuration loaded: {}:{} | Channels: {} | API Keys: {} | Users: {} | EpayReady: {} | SeaORM: {}",
         config.server.host,
         config.server.port,
-        state.account_pool.list().len(),
+        state.channel_store.list().len(),
         state.api_key_store.len(),
         state.user_store.list().len(),
         state.epay_client.config().ready(),
@@ -861,28 +690,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     refresh_metrics_snapshot(&state.channel_store, &state.health_tracker);
     spawn_metrics_refresh_task(state.channel_store.clone(), state.health_tracker.clone());
 
-    // 插件宿主启动恢复：把「已启用」的外置包重新拉起（后台任务；单个包起
-    // 不来只记错误、按退避表重试，不拖网关启动）。宿主**恒开**（无总开关），
-    // 运维的控制面在包级 / provider 级开关上。
-    let ph = plugin_host.clone();
-    tokio::spawn(async move {
-        ph.restore_enabled().await;
-    });
-
-    // 脚本宿主启动恢复：有已启用脚本包就拉起 Bun 宿主（后台任务；Bun 首次
-    // 可能触发下载，慢启动不拖网关）。无已启用包则什么都不做。
-    let sh = script_host.clone();
-    tokio::spawn(async move {
-        sh.start().await;
-    });
-
     // 构建路由
-    // Start CF quota monitoring background task
-    crate::quota_monitor::spawn_monitor(
-        state.account_pool.clone(),
-        state.notify_service.clone(),
-        state.http_client.as_ref().clone(),
-    );
 
     // 启动告警巡检后台任务（批次5：渠道健康/内存 → 规则评估 → 多渠道分发）
     notify::alert_patrol::spawn_alert_patrol(
@@ -961,33 +769,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 }),
             });
         }
-        // 签到中心调度：30 秒轮询，按计划的 HH:MM（UTC+8）触发，当天去重
-        {
-            let store = state.upstream_checkin.clone();
-            let sessions = state.account_sessions.clone();
-            let egress = state.account_sessions.egress().clone();
-            crate::checkin::scheduler::spawn(store, sessions, egress);
-        }
-        // 猫猫旅行巡检调度：30 秒 tick，按排程时刻真打上游；无插件时稳定跳过、
-        // 不落当日标记（装插件后补跑当天）。
-        {
-            let store = state.upstream_checkin.clone();
-            let executor = api::admin::checkin_center::travel_executor(&state);
-            crate::checkin::travel::spawn(store, executor);
-        }
-        // 账号池周期维护：清理到期冷却记录 + 凭证过期状态同步（每 60s 一轮）
-        {
-            let sessions = state.account_sessions.clone();
-            scheduler.spawn(cron::TaskSpec {
-                name: "account-session-sweep",
-                interval: Duration::from_secs(60),
-                first_run_delay: Duration::from_secs(30),
-                run: Box::new(move || {
-                    let pool = sessions.clone();
-                    Box::pin(async move { crate::account_session::maintenance::sweep(&pool) })
-                }),
-            });
-        }
         // 破甲统计「上次运行」快照的周期落盘：优雅关机已写一次，但崩溃/kill
         // 会丢；每 10 分钟写一次（幂等覆盖同一 key，写量可忽略），
         // 崩溃后重启仍能看到「崩溃前那次运行」的统计。
@@ -1001,28 +782,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                     let store = snapshot_store.clone();
                     Box::pin(async move {
                         crate::purge::save_last_run(&store);
-                        0
-                    })
-                }),
-            });
-        }
-        // 账号 token 自动刷新：临期（qoder/autoclaw 5 分钟、trae 24 小时）即刷，
-        // 凭证自动维护：已迁入 scheduled_tasks 间隔型定时任务循环（`scheduled_tasks::spawn`），
-        // 开关与间隔在「定时任务」页可配，排期跨重启保留（见 scheduled_tasks 模块）。
-        // 余额自动查询：按账号独立间隔（usage_query_interval_secs）到期即查，
-        // 写回快照供界面上次读数展示。未配间隔的账号一律跳过。
-        {
-            let sessions = state.account_sessions.clone();
-            let http = state.http_client.clone();
-            scheduler.spawn(cron::TaskSpec {
-                name: "account-session-usage-query",
-                interval: Duration::from_secs(60),
-                first_run_delay: Duration::from_secs(120),
-                run: Box::new(move || {
-                    let pool = sessions.clone();
-                    let http = http.clone();
-                    Box::pin(async move {
-                        crate::account_session::usage_query::sweep(&pool, &http).await;
                         0
                     })
                 }),
@@ -1045,26 +804,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                     Box::pin(async move {
                         crate::channel::balance_refresh::sweep(&cs, &http).await;
                         0
-                    })
-                }),
-            });
-        }
-        // 登录态提醒巡检（#35）：把「需要人工重登」这件事送到站内告警面。
-        // 刻意与数据面解耦 —— 每次 401 都要过的路径不顺手拿告警锁（性能红线），
-        // 逐出选路是即时的，这里只负责让人看见（≤一个周期的延迟）。
-        // 只写告警中心（active + history），不经 NotifyService，那 4 个渠道不动。
-        {
-            let sessions = state.account_sessions.clone();
-            let alerts = state.alert_evaluator.clone();
-            scheduler.spawn(cron::TaskSpec {
-                name: "account-session-relogin-notice",
-                interval: Duration::from_secs(300),
-                first_run_delay: Duration::from_secs(45),
-                run: Box::new(move || {
-                    let pool = sessions.clone();
-                    let alerts = alerts.clone();
-                    Box::pin(async move {
-                        crate::account_session::maintenance::check_relogin(&pool, &alerts)
                     })
                 }),
             });
@@ -1326,7 +1065,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             });
         }
         tracing::info!(
-            "cron scheduler started: {} task(s) (session-registry-sweep, reservation-sweep, health-archive-flush, account-session-sweep, account-session-usage-query, channel-balance-refresh, account-session-relogin-notice, log-retention-sweep, daily-agg-backfill, reqlog-user-index-backfill, subscription-expire-reset)",
+            "cron scheduler started: {} task(s) (session-registry-sweep, reservation-sweep, health-archive-flush, channel-balance-refresh, log-retention-sweep, daily-agg-backfill, reqlog-user-index-backfill, subscription-expire-reset)",
             scheduler.task_count()
         );
     }
@@ -1337,17 +1076,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     tracing::info!(
         "scheduled task loop started (credential maintenance / model refresh / update check)"
     );
-
-    // 定时任务类插件调度循环（Cron 5s tick，同 job 互斥）。
-    crate::task_plugins::spawn_scheduler();
-
-    // wasm 插件任务：① 配置持久化（不注入时管理面改的开关/时刻只在内存，重启即丢）；
-    // ② 30s 调度循环 —— **必须**在 `scheduled_tasks::spawn` 之后：后者内部做
-    // `task_state::install(store)`，而 wasm 任务循环的 claim/finish 依赖它，放前面
-    // 会「存储不可用」整轮跳过。两处都是「编译绿但功能不可用」的半死形态。
-    crate::plugin_host::wasm::tasks::install_store_settings(state.scheduled_task_store.clone());
-    crate::plugin_host::wasm::tasks::spawn();
-    tracing::info!("wasm plugin task loop started (30s tick)");
 
     // 云同步调度循环（WebDAV / S3）：开关与间隔在 SyncConfig（KV）里，排期状态
     // 复用 scheduled_tasks::task_state（键 cloudSync），失败退避跨重启保留。
@@ -1368,27 +1096,15 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         "route_special 未在启动段装填"
     );
     debug_assert!(
-        crate::plugin_host::model_catalog::installed(),
-        "plugin_host::model_catalog 未在启动段装填"
+        crate::model::catalog::installed(),
+        "model::catalog 未在启动段装填"
     );
     debug_assert!(
         crate::scheduled_tasks::task_state::installed(),
         "scheduled_tasks::task_state 未在启动段装填"
     );
-    debug_assert!(
-        crate::plugin_host::script::usage::installed(),
-        "script::usage 未在启动段装填"
-    );
-    debug_assert!(
-        crate::plugin_host::script::icons::cache_installed(),
-        "script::icons 未在启动段装填"
-    );
-
     // 关停时要 flush 日志队列，故先取出 Arc（state 随后被 build_router 消费）。
     let log_store = state.log_store.clone();
-    // 插件宿主也要在 state 被消费前取出（关停序列里优雅关闭子进程）。
-    let plugin_host = state.plugin_host.clone();
-    let script_host = state.script_host.clone();
     let app = build_router(state, &config);
 
     // 启动服务器
@@ -1409,8 +1125,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             DRAIN_TIMEOUT,
         )
         .await?;
-        plugin_host.shutdown_all().await;
-        crate::plugin_host::wasm::tasks::shutdown();
         // 破甲统计的「上次运行」快照：进程内累计重启即丢，关机时落一次盘
         crate::purge::save_last_run(&store);
         log_store.flush();
@@ -1466,14 +1180,6 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             DRAIN_TIMEOUT.as_secs()
         ),
     }
-
-    // 插件宿主：优雅关闭全部插件子进程（先 RPC shutdown 等 5s，超时 kill，
-    // 不留孤儿进程；崩溃退避监督循环见到 shutdown_requested 标记即退出）。
-    plugin_host.shutdown_all().await;
-    // wasm 插件任务调度循环：取消后本轮 tick 立即返回、在跑任务在下个边界退出。
-    crate::plugin_host::wasm::tasks::shutdown();
-    // 脚本宿主：先 RPC shutdown 等宿主自行退出，5s 超时 kill Bun。
-    script_host.shutdown().await;
 
     // 关闭序列最后一步：把日志异步写队列刷干净（内部自带 10s 超时兜底）。
     log_store.flush();

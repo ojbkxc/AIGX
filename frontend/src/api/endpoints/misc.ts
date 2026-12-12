@@ -6,16 +6,10 @@
  */
 
 import type {
-  AccountFileExportResult,
-  AccountSortRule,
-  AccountSortSettings,
-  CheckinCampaignClaimResult,
-  CheckinCampaignPreview,
   MaintenanceDetailView,
   MaintenanceOverviewView,
   MaintenanceQueryParams,
   MaintenanceTaskId,
-  PluginProviderSettingsPayload,
   ToolApiKeyOption,
   ToolInstallInfo,
   ToolInstallOutcome,
@@ -33,151 +27,7 @@ import type {
 import type { SystemInfo } from '@/types/system_info';
 import { API_BASE, request } from '../client';
 
-/** 账号分页页（A2A `core::accounts_list::page` 的响应，raw JSON）。 */
-export interface AccountListPageView {
-  accounts: Array<Record<string, unknown>>;
-  matchedIds?: string[];
-  displayIds?: string[];
-  total: number;
-  displayTotal?: number;
-  offset?: number;
-  pageSize?: number;
-  summary?: Record<string, number>;
-  counts?: Record<string, unknown>;
-  mobileCounts?: Record<string, unknown> | null;
-  groups?: Array<Record<string, unknown>>;
-  sorting?: Record<string, unknown> | null;
-  [key: string]: unknown;
-}
-
-/** 组余额汇总（`groups[].balance`，A2A `accounts_list/balance.rs`）。 */
-export interface AccountGroupBalance {
-  counted: number;
-  total: number;
-  sum: number | null;
-  unlimited: number;
-  unit: string;
-  failed: number;
-  uncountable: number;
-  pending: number;
-  partial: number;
-  scope: 'group' | 'filtered';
-  additive: boolean;
-  ratio?: Record<string, unknown> | null;
-  expiring: {
-    count: number;
-    todayCount: number;
-    amounts: Array<{ unit: string; count: number; unknownCount: number; sum: number | null }>;
-    todayAmounts: Array<{ unit: string; count: number; unknownCount: number; sum: number | null }>;
-  };
-  [key: string]: unknown;
-}
-
 export const endpoints = {
-  // ── A2A v3.5.0-beta.1 对齐新增（T8）──────────────────────────────
-  // 契约锚点见各方法注释；后端模块灌满前这些端点 404，调用方按 404 降级。
-
-  /** 插件 provider 设置（插件上报 schema；GET 返回全部 provider 的设置行） */
-  getPluginProviderSettings: (): Promise<ApiResponse<PluginProviderSettingsPayload>> =>
-    request<ApiResponse<PluginProviderSettingsPayload>>('GET', `${API_BASE}/plugins/provider-settings`),
-  /** 保存一家 provider 的设置：{provider, revision, values}（revision 过期 → 后端 409） */
-  savePluginProviderSettings: (body: {
-    provider: string;
-    revision: string;
-    values: Record<string, unknown>;
-  }): Promise<ApiResponse<PluginProviderSettingsPayload>> =>
-    request<ApiResponse<PluginProviderSettingsPayload>>('PATCH', `${API_BASE}/plugins/provider-settings`, body),
-  /** 重载一个插件包（重启宿主进程） */
-  reloadPlugin: (id: string): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/plugins/reload`, { id }),
-
-  /** 账号服务端排序规则（provider → 规则数组） */
-  getAccountSorting: (): Promise<ApiResponse<AccountSortSettings>> =>
-    request<ApiResponse<AccountSortSettings>>('GET', `${API_BASE}/accounts/sorting`),
-  /** 保存一家 provider 的排序规则；rules=null 恢复默认（后端校验最多三条、键不重复） */
-  saveAccountSorting: (provider: string, rules: AccountSortRule[] | null): Promise<ApiResponse<AccountSortSettings>> =>
-    request<ApiResponse<AccountSortSettings>>('PUT', `${API_BASE}/accounts/sorting`, { provider, rules }),
-  /** 批量刷新全部已过期/临期的账号凭证（返回维护执行报告） */
-  refreshExpiringAccounts: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/accounts/refresh-expiring`, {}),
-  /** 导单文件：按账号 id 或 provider 分组导出逐账号凭证文件 */
-  exportAccountFiles: (body: { id?: string; provider?: string }): Promise<ApiResponse<AccountFileExportResult>> =>
-    request<ApiResponse<AccountFileExportResult>>('POST', `${API_BASE}/accounts/export-files`, body),
-
-  // ── 账号模块 canonical `/api/accounts*`（A2A 语义，raw JSON）────────────
-  // 新端点返回 A2A 原始 JSON（无 {success,data} 信封），调用方按各方法
-  // 注释里的形状断言；错误仍走管理面 {success:false,error}。
-
-  /** 账号分页查询（POST /api/accounts/query，body = AccountListQuery） */
-  queryAccounts: (body: Record<string, unknown>): Promise<AccountListPageView> =>
-    request<AccountListPageView>('POST', `${API_BASE}/accounts/query`, body),
-  /** 账号选中集（POST /api/accounts/selection，只回匹配 id） */
-  selectAccounts: (body: Record<string, unknown>): Promise<{ ids: string[]; total: number }> =>
-    request<{ ids: string[]; total: number }>('POST', `${API_BASE}/accounts/selection`, body),
-  /** 单账号详情（GET /api/accounts/:id，含 detailsLoaded:true） */
-  getAccountDetail: (id: string): Promise<Record<string, unknown>> =>
-    request<Record<string, unknown>>('GET', `${API_BASE}/accounts/${encodeURIComponent(id)}`),
-  /** 全局队列置顶（POST /api/accounts/current {id}） */
-  setCurrentAccount: (id: string): Promise<{ id: string; changed: boolean; reason?: string }> =>
-    request<{ id: string; changed: boolean; reason?: string }>('POST', `${API_BASE}/accounts/current`, { id }),
-  /** 整队重排（POST /api/accounts/reorder {queue}；queue 必须是全部账号的排列） */
-  reorderAccounts: (queue: string[]): Promise<{ updated: number; skipped: number; total: number }> =>
-    request<{ updated: number; skipped: number; total: number }>('POST', `${API_BASE}/accounts/reorder`, { queue }),
-  /** 相邻交换（POST /api/accounts/:id/move {direction: 'up'|'down'}） */
-  moveAccount: (id: string, direction: 'up' | 'down'): Promise<{ id: string; moved: boolean; reason?: string }> =>
-    request<{ id: string; moved: boolean; reason?: string }>(
-      'POST',
-      `${API_BASE}/accounts/${encodeURIComponent(id)}/move`,
-      { direction },
-    ),
-  /** 批量操作（POST /api/accounts/batch；action = enable/disable/proxy/concurrency/usageQuery/limiters/remove） */
-  batchAccounts: (body: {
-    ids: string[];
-    action: string;
-    proxy?: string | null;
-    maxConcurrent?: number;
-    usageQuery?: Record<string, unknown>;
-    limiterMode?: string;
-    limiterGroups?: unknown;
-    limiters?: unknown;
-  }): Promise<{ action: string; ok: unknown[]; failed: unknown[]; skipped: unknown[]; total: number }> =>
-    request<{ action: string; ok: unknown[]; failed: unknown[]; skipped: unknown[]; total: number }>(
-      'POST',
-      `${API_BASE}/accounts/batch`,
-      body,
-    ),
-  /** 导入账号（POST /api/accounts/import {accounts:[…]}；同 id 合并更新） */
-  importAccounts: (payload: Record<string, unknown>): Promise<Record<string, unknown>> =>
-    request<Record<string, unknown>>('POST', `${API_BASE}/accounts/import`, payload),
-  /** 导出全部账号（GET /api/accounts/export，含 token） */
-  exportAccounts: (): Promise<{ version: number; exportedAt: number; accounts: Array<Record<string, unknown>> }> =>
-    request<{ version: number; exportedAt: number; accounts: Array<Record<string, unknown>> }>(
-      'GET',
-      `${API_BASE}/accounts/export`,
-    ),
-  /** 刷新指定/当前账号 token（POST /api/accounts/refresh {id?, force?}） */
-  refreshAccount: (body: { id?: string; force?: boolean } = {}): Promise<{ refreshedId: string; result: unknown }> =>
-    request<{ refreshedId: string; result: unknown }>('POST', `${API_BASE}/accounts/refresh`, body),
-  /** 逐账号余额同步查询（GET /api/accounts/usage[?id=]） */
-  queryAccountsUsage: (id?: string): Promise<{ results: Array<Record<string, unknown>>; skipped: number }> =>
-    request<{ results: Array<Record<string, unknown>>; skipped: number }>(
-      'GET',
-      `${API_BASE}/accounts/usage${id ? `?id=${encodeURIComponent(id)}` : ''}`,
-    ),
-  /** 逐账号活跃连接数（GET /api/accounts/connections；只含非零项） */
-  getAccountsConnections: (): Promise<{ counts: Record<string, number> }> =>
-    request<{ counts: Record<string, number> }>('GET', `${API_BASE}/accounts/connections`),
-  /** 账号页签到（POST /api/accounts/checkin {id?}） */
-  runAccountsCheckin: (id?: string): Promise<Record<string, unknown>> =>
-    request<Record<string, unknown>>('POST', `${API_BASE}/accounts/checkin`, id ? { id } : {}),
-
-  /** 签到中心：某账号的活动福利 / 月度赠送预览 */
-  getCheckinCampaigns: (accountId: string): Promise<ApiResponse<CheckinCampaignPreview>> =>
-    request<ApiResponse<CheckinCampaignPreview>>('GET', `${API_BASE}/accounts/${encodeURIComponent(accountId)}/campaigns`),
-  /** 领取一个活动奖励（campaignId 必须是预览返回的项） */
-  claimCheckinCampaign: (accountId: string, campaignId: string): Promise<ApiResponse<CheckinCampaignClaimResult>> =>
-    request<ApiResponse<CheckinCampaignClaimResult>>('POST', `${API_BASE}/accounts/${encodeURIComponent(accountId)}/campaigns/claim`, { campaignId }),
-
   /** 工具服务清单（可按协议过滤：skill / mcp / api） */
   /* P2-1：/api/tools/* 后端返回裸数组/裸对象（无 {success,data} 信封），
      类型按真实形状声明；运行时统一经 toolPayload() 归一（两种形态都接受）。 */
@@ -335,13 +185,6 @@ export const endpoints = {
   // ── A2A v3.5.0-beta.2 配置面新增（契约锚点见各方法注释）───────────────────
   // 后端由 config-align 同步实施；端点未就绪（404）时组件整块降级「后端未就绪」，
   // 这里不吞错。返回值按各组件本地定义的视图类型断言（data 形状见组件）。
-
-  /** 运行容量快照（GET /api/plugins/capacity）—— settings/revision/effective/resources/usage */
-  getRuntimeCapacity: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/plugins/capacity`),
-  /** 保存运行容量（PATCH /api/plugins/capacity `{settings, revision}`，revision 过期 → 409） */
-  saveRuntimeCapacity: (body: { settings: unknown; revision: string }): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('PATCH', `${API_BASE}/plugins/capacity`, body),
 
   /** 错误处理策略（GET /api/routing/errors）—— settings/defaults/revision/providers */
   getRoutingErrors: (): Promise<ApiResponse<Record<string, unknown>>> =>

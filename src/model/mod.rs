@@ -9,6 +9,7 @@ use crate::storage::FileStore;
 
 pub mod capability;
 pub mod capability_overrides;
+pub mod catalog;
 pub mod manage;
 pub mod metadata;
 pub mod models_dev;
@@ -304,6 +305,35 @@ impl ModelMapper {
         } else {
             model.to_string()
         }
+    }
+
+    /// 请求别名对应的**全部**启用映射目标（多 target 选路，P1）。
+    ///
+    /// 与 [`resolve`](Self::resolve) / [`resolve_chain`](Self::resolve_chain)
+    /// 的「同名取首条」不同：本方法把一个别名下**所有**启用条目都交出来
+    /// （`provider = None` 全局条目与 provider 维度条目都算），按配置顺序
+    /// （= 条目表顺序：全局在前，其后按 `(alias, provider)`；同一位置保持
+    /// 写入顺序）排列，按 `target` **大小写不敏感去重**（保留首条：其
+    /// provider / reasoning 作为该 target 的上下文）。
+    ///
+    /// 语义（用户 2026-12-12 需求）：价格绑定映射名，一个映射名可对应多个
+    /// 开启的真实模型名；请求先按映射名取真实模型集合，再在集合上选供应商。
+    /// 未命中任何启用条目（或别名被关闭）→ 空表，调用方按「无映射」处理
+    /// （原名透传）。不做链式解析：需要链式追尾的调用方继续用
+    /// [`resolve_chain`](Self::resolve_chain)（出站名/链式兼容）。
+    pub fn resolve_targets(&self, alias: &str) -> Vec<Mapping> {
+        if alias.is_empty() {
+            return Vec::new();
+        }
+        let mappings = self.mappings.read();
+        let mut seen: HashSet<String> = HashSet::new();
+        mappings
+            .iter()
+            .filter(|m| m.enabled && m.alias.eq_ignore_ascii_case(alias))
+            .filter(|m| !m.target.is_empty())
+            .filter(|m| seen.insert(m.target.to_ascii_lowercase()))
+            .cloned()
+            .collect()
     }
 
     /// 借用版 [`resolve_for`](Self::resolve_for)：命中映射时把**映射名**交给
@@ -717,7 +747,7 @@ impl ModelMapper {
 
     /// 拉取模型目录后自动清理**失效映射**：删除 target 不在存活集里的条目。
     ///
-    /// `alive` 由调用方预先合并（启用渠道/账号的模型声明 ∪ 定价表 ∪
+    /// `alive` 由调用方预先合并（启用渠道的模型声明 ∪ 定价表 ∪
     /// 自定义模型登记 ∪ 本轮拉回的目录 ∪ 全部现有映射的 target 本身）。
     /// 把「映射 target」整体并入存活集是刻意的保守取舍：链式映射
     /// （a→b→c）中 b 被 a 引用，即使 b 自身无渠道声明也不该被误删。
@@ -726,8 +756,8 @@ impl ModelMapper {
     /// 思考等级连带清除，避免孤儿状态残留。返回删除的 (alias, target) 列表，
     /// 供调用方写日志 / 回传前端展示。
     ///
-    /// 调用方硬约束（不在此处校验，见 handle_sync_account_catalog）：
-    /// **仅当本轮至少一个账号成功回源到非空目录时才允许调用** ——
+    /// 调用方硬约束（不在此处校验，见 `handle_fetch_channel_models`）：
+    /// **仅当本轮至少一个渠道成功回源到非空目录时才允许调用** ——
     /// 拉取失败 / 缓存命中 / 静态兜底一律不清理，防止一次网络抖动删光映射。
     pub fn prune_stale_mappings(
         &self,
@@ -992,6 +1022,73 @@ mod tests {
         m.set_enabled("b-alias", true).unwrap();
         m.set_enabled("a-alias", false).unwrap();
         assert_eq!(m.resolve_chain("a-alias"), "a-alias");
+    }
+
+    /// F3：循环防护——自环视为无映射，真环在重复处停下（与渠道级映射同语义）。
+    #[test]
+    fn resolve_targets_collects_all_enabled_entries_in_order_and_dedups() {
+        let m = mapper();
+        // 全局条目 + provider 维度条目 + 关闭条目 + 大小写重复。
+        m.set_custom("multi-alias".into(), "target-real-1".into())
+            .unwrap();
+        m.upsert_mapping(
+            "multi-alias",
+            "target-real-2",
+            Some("vendor-b"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        m.upsert_mapping(
+            "multi-alias",
+            "TARGET-REAL-1",
+            Some("vendor-c"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        m.upsert_mapping(
+            "multi-alias",
+            "target-off",
+            Some("vendor-d"),
+            None,
+            Some(false),
+            None,
+        )
+        .unwrap();
+
+        let targets: Vec<String> = m
+            .resolve_targets("Multi-Alias")
+            .into_iter()
+            .map(|entry| entry.target)
+            .collect();
+        assert_eq!(
+            targets,
+            vec!["target-real-1", "target-real-2"],
+            "全部启用条目（含 provider 维度）、配置顺序、target 大小写不敏感去重"
+        );
+        // 未配置/关闭的别名 → 空表（调用方按无映射透传）
+        assert!(m.resolve_targets("no-such-alias").is_empty());
+        m.upsert_mapping("closed-alias", "t-closed", None, None, Some(false), None)
+            .unwrap();
+        assert!(
+            m.resolve_targets("closed-alias").is_empty(),
+            "关闭的别名不产生 target（与 resolve 同口径）"
+        );
+        // 链式兼容：resolve_chain 的追尾语义不受影响（单跳条目表 vs 链式）
+        m.set_custom("chain-a".into(), "chain-b".into()).unwrap();
+        m.set_custom("chain-b".into(), "chain-c".into()).unwrap();
+        assert_eq!(m.resolve_chain("chain-a"), "chain-c");
+        assert_eq!(
+            m.resolve_targets("chain-a")
+                .into_iter()
+                .map(|e| e.target)
+                .collect::<Vec<_>>(),
+            vec!["chain-b"],
+            "resolve_targets 是单跳条目表（链尾由调用方另外追击）"
+        );
     }
 
     /// F3：循环防护——自环视为无映射，真环在重复处停下（与渠道级映射同语义）。

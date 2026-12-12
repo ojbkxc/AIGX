@@ -73,7 +73,7 @@ export function usePageSize(
 
 /**
  * 服务端分页统一 hook —— 收敛全站服务端分页页（Users/Redemptions/Security/
- * Tickets/CheckinCenter）此前各自手写、且普遍存在缺口的四处共性逻辑：
+ * Tickets 等）此前各自手写、且普遍存在缺口的四处共性逻辑：
  *
  * 1) 越界自愈：数据返回后 total 变小（如删空末页最后一条 / 筛选后命中变少），
  *    当前页超出总页数 → render 期收敛到最后一页，绝不落到空白页；
@@ -85,7 +85,7 @@ export function usePageSize(
  * 模式）：状态在提交该次渲染前已收敛，故下游加载 effect 只跑一次，不产生
  * 「先按旧页码请求、再按新页码请求」的抖动请求。
  *
- * 接入范式（用例见 users/redemptions/security/tickets/checkin）：
+ * 接入范式（用例见 users / redemptions / security / tickets）：
  *   const pg = useServerPaging({ key: LS_PSZ, resetDeps: [keyword] });
  *   useEffect(() => { void load(); }, [pg.page, pg.size, ...filters]); // 加载 effect
  *   // load 内：pg.setTotal(res.total)
@@ -171,7 +171,7 @@ export function useServerPaging({
 
 /**
  * 表格页脚：总数/区间 + 每页档位 + 数字分页 + 跳页框（常驻，一页时禁用）。
- * 对齐上游 table-shell.tsx 页脚功能集；样式挂 `.tbl-foot` 体系（见 AccountSessions.css 同款类）。
+ * 对齐上游 table-shell.tsx 页脚功能集；样式挂 `.tbl-foot` 体系。
  */
 export function TablePaginationFooter({
   total,

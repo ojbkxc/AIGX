@@ -5,8 +5,8 @@
  * **不可能**出现的东西，这样这组用例在改前必红、改后必绿：
  * 1. 组卡 = `.rt-config-card` + 眼线「跨模型组合」+ 对外模型 ID（`code`）；
  * 2. 成员卡 = `.rt-config-provider` + 两位序号（01/02）+ 参与开关 +
- *    「路由成员操作」更多菜单（提高/降低优先级、参与账号）；
- * 3. 搜索命中时成员卡常开、搜索不改变数据；
+ *    「路由成员操作」更多菜单（提高/降低优先级）；
+ * 3. 搜索只筛显示、不改变数据；
  * 4. 「添加模型」弹窗在模型目录缺失时给的是 A2A 的「没有可添加的模型」+ 数据源说明，
  *    而不是一个空白的假列表；
  * 5. 参与开关改的是草稿（onChange 收到的 included 已经是新值），不是本地影子状态。
@@ -24,9 +24,9 @@ const group = (over: Partial<RoutingGroup> = {}): RoutingGroup => ({
   sticky: null,
   priority: null,
   members: [
-    { provider: 'openai', model: 'gpt-4o', included: true, accounts: ['acc-1', 'acc-2'] },
-    { provider: 'anthropic', model: 'claude', included: true, accounts: [] },
-    { provider: 'deepseek', model: 'deepseek-chat', included: false, accounts: [] },
+    { provider: 'openai', model: 'gpt-4o', included: true },
+    { provider: 'anthropic', model: 'claude', included: true },
+    { provider: 'deepseek', model: 'deepseek-chat', included: false },
   ],
   ...over,
 });
@@ -65,7 +65,8 @@ describe('路由组卡片（对齐 A2A routing-group-panel）', () => {
     const menu = first.querySelector('.rt-actions-menu');
     expect(menu?.textContent).toContain('提高优先级');
     expect(menu?.textContent).toContain('降低优先级');
-    expect(menu?.textContent).toContain('参与账号');
+    // 账号级能力已随账号池下线：菜单里不再出现「参与账号」
+    expect(menu?.textContent).not.toContain('参与账号');
     // 未参与的成员卡是虚线态（is-off）
     expect(cards[2].className).toContain('is-off');
   });
@@ -97,7 +98,6 @@ describe('路由组卡片（对齐 A2A routing-group-panel）', () => {
     fireEvent.change(search, { target: { value: 'claude' } });
     const cards = container.querySelectorAll('.rt-config-provider');
     expect(cards.length).toBe(1);
-    expect(cards[0].getAttribute('data-route-expanded')).toBe('');
     fireEvent.change(search, { target: { value: '不存在' } });
     expect(container.textContent).toContain('没有匹配的候选');
   });

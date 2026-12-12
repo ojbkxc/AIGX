@@ -1,13 +1,13 @@
 //! 模型测试 —— `POST /api/models/test`。
 //!
-//! 统一模型管理页的「测试」按钮：钉住 `(provider, model)`（可选再钉某个账号或
-//! 某个渠道），沿真实上游链路发一条最小对话，把结论（用时 / 首字延迟 / 用量 /
-//! 回复 / 错误）结构化返回。对照 Agent2API `api::model_test`。
+//! 统一模型管理页的「测试」按钮：钉住 `(provider, model)`（可选再钉某个渠道），
+//! 沿真实上游链路发一条最小对话，把结论（用时 / 首字延迟 / 用量 / 回复 / 错误）
+//! 结构化返回。对照 Agent2API `api::model_test`。
 //!
 //! 口径：
-//! - 仅管理员（渠道凭证与账号凭证都是运营资产，普通用户走 Playground）。
-//! - 单发不顺延：不像数据面那样换账号/换渠道重试 —— 测试要的是「这条链路到底
-//!   通不通」的确定结论，重试会把失败掩盖掉。
+//! - 仅管理员（渠道凭证是运营资产，普通用户走 Playground）。
+//! - 单发不顺延：不像数据面那样换渠道重试 —— 测试要的是「这条链路到底通不通」
+//!   的确定结论，重试会把失败掩盖掉。
 //! - 响应永远 200，结论在 `data.ok` / `data.error`（与 Agent2API 同约定）。
 //! - 每次测试落请求日志（`key_id = "model_test"`），管理员不计费、不进配额扣减。
 
@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
-use crate::account_session::adapter;
-use crate::account_session::model::{AccountSession, CREDENTIAL_KIND_NONE};
 use crate::bridge::{
     Bridge, BridgeContext, BridgeError, ChatFormat, ChatMessage, ResponsesPassthrough, Role,
     UsageStats,
@@ -39,13 +37,10 @@ const DEFAULT_PROMPT: &str = "你好";
 
 #[derive(Debug, Deserialize)]
 pub struct ModelTestRequest {
-    /// 统一模型管理视图里的 provider（渠道类型或账号 provider）
+    /// 统一模型管理视图里的 provider（渠道类型）
     pub provider: String,
     /// 模型 id（视图行里的上游名）
     pub model: String,
-    /// 钉住某个账号（账号池来源）；与 channel_id 同时给出时优先
-    #[serde(default)]
-    pub account_id: Option<String>,
     /// 钉住某个渠道（渠道来源）
     #[serde(default)]
     pub channel_id: Option<String>,
@@ -63,8 +58,8 @@ pub struct ModelTestRequest {
     /// `responses`（OpenAI Responses 透传）/ `anthropic`（按 Anthropic 线格式构造）。
     #[serde(default)]
     pub protocol: Option<String>,
-    /// 测试出口：`direct` / `pool` / `pool:<id>` / `node:<id>` / 代理 URL；
-    /// 缺省（None/空）= 沿用账号自身代理 / 渠道默认直连。
+    /// 测试出口：`direct` / `pool:<id>` / `node:<id>` / 代理 URL；
+    /// 缺省（None/空）= 渠道默认直连。
     #[serde(default)]
     pub proxy: Option<String>,
     /// `proxy` 的别名（A2A 桌面端叫「测试节点」）；与 `proxy` 同时给出时 `proxy` 优先。
@@ -104,16 +99,15 @@ impl TestProtocol {
 /// 把测试出口描述归一为 `proxy_pool::resolve_proxy` 能识别的 spec。
 ///
 /// - `direct` / 空 → `None`（直连，不使用任何代理）；
-/// - `pool` → `rotate`（代理池轮询）；
 /// - `pool:<id>` 原样；`node:<id>` → `pool:<id>`（「测试节点」语义）；
 /// - 其余按代理 URL 原样透传。
+///
+/// 旧的 `pool`（轮询全部条目）档已随账号池移除，由 [`test_client_override`]
+/// 显式报错，不会落到这里。
 fn normalize_proxy_spec(raw: Option<&str>) -> Option<String> {
     let raw = raw.map(str::trim).filter(|s| !s.is_empty())?;
     if raw.eq_ignore_ascii_case("direct") {
         return None;
-    }
-    if raw.eq_ignore_ascii_case("pool") {
-        return Some("rotate".to_string());
     }
     if let Some(id) = raw.strip_prefix("node:") {
         return Some(format!("pool:{}", id.trim()));
@@ -125,12 +119,11 @@ fn default_stream() -> bool {
     true
 }
 
-/// 选中的承载方（账号或渠道），附带构造好的 Bridge 与上游模型名。
+/// 选中的承载方（渠道），附带构造好的 Bridge 与上游模型名。
 struct Picked {
-    kind: &'static str, // "account" / "channel"
+    kind: &'static str, // 恒为 "channel"（账号型来源已随账号池下线）
     channel_id: String,
     name: String,
-    account_id: Option<String>,
     bridge: Arc<dyn Bridge>,
     upstream_model: String,
     /// 生效上游地址 / 凭证 / 出口 Client：供 `protocol=anthropic` 时按需
@@ -163,7 +156,7 @@ pub async fn handle_model_test(
         Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
     };
 
-    // 测试出口：`proxy` 优先于 `node`；空 = 沿用账号自身代理 / 渠道默认直连。
+    // 测试出口：`proxy` 优先于 `node`；空 = 渠道默认直连。
     let proxy_raw = body.proxy.as_deref().or(body.node.as_deref());
     let client_override = match test_client_override(&state, proxy_raw) {
         Ok(c) => c,
@@ -281,7 +274,7 @@ pub async fn handle_model_test(
         "kind": picked.kind,
         "channel_id": picked.channel_id,
         "name": picked.name,
-        "account_id": picked.account_id,
+        "account_id": Value::Null,
     });
 
     let data = match outcome {
@@ -437,9 +430,10 @@ async fn execute(
 
 /// 解析测试出口并构造出口 Client。
 ///
-/// - 空 → `Ok(None)`：沿用账号自身代理 / 渠道默认直连；
+/// - 空 → `Ok(None)`：渠道默认直连；
 /// - `direct` → 强制直连（显式无代理）；
-/// - `pool` / `pool:<id>` / `node:<id>` / 代理 URL → 经 `proxy_pool` 解析后建 client。
+/// - `pool`（旧轮询档）→ 报错并提示改用 `pool:<id>`；
+/// - `pool:<id>` / `node:<id>` / 代理 URL → 经 `proxy_pool` 解析后建 client。
 fn test_client_override(
     state: &AppState,
     raw: Option<&str>,
@@ -449,19 +443,23 @@ fn test_client_override(
     };
     if raw.eq_ignore_ascii_case("direct") {
         return state
-            .account_sessions
-            .egress()
+            .egress
             .client(None)
             .map(Some)
             .map_err(|e| format!("测试出口（直连）构造失败：{e}"));
     }
+    if raw.eq_ignore_ascii_case("pool") {
+        return Err(
+            "测试出口「pool」已下线（轮询档随账号池移除）：请用 pool:<id> 指定具体代理条目"
+                .to_string(),
+        );
+    }
     let spec =
         normalize_proxy_spec(Some(raw)).expect("非空 raw 归一后必为 Some（direct 已在上方返回）");
-    let resolved = crate::proxy_pool::resolve_proxy(Some(&spec), "model_test")
+    let resolved = crate::proxy_pool::resolve_proxy(Some(&spec))
         .map_err(|e| format!("测试出口解析失败：{e}"))?;
     state
-        .account_sessions
-        .egress()
+        .egress
         .client(resolved.as_deref())
         .map(Some)
         .map_err(|e| format!("测试出口构造失败：{e}"))
@@ -539,7 +537,7 @@ fn responses_outcome(value: Value, elapsed: Duration) -> TestOutcome {
     }
 }
 
-/// 选来源：钉账号 > 钉渠道 > 自动（账号优先，其次渠道）。
+/// 选来源：钉渠道 > 自动（第一条匹配的启用渠道）。
 fn pick_source(
     state: &AppState,
     provider: &str,
@@ -547,21 +545,7 @@ fn pick_source(
     body: &ModelTestRequest,
     client_override: Option<Arc<reqwest::Client>>,
 ) -> Result<Picked, String> {
-    // ① 钉账号
-    if let Some(id) = body
-        .account_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let session = state
-            .account_sessions
-            .get(id)
-            .ok_or_else(|| format!("账号 {id} 不存在"))?;
-        return pick_account(state, &session, provider, model, client_override);
-    }
-
-    // ② 钉渠道
+    // ① 钉渠道
     if let Some(id) = body
         .channel_id
         .as_deref()
@@ -572,30 +556,17 @@ fn pick_source(
             .channel_store
             .get(id)
             .ok_or_else(|| format!("渠道 {id} 不存在"))?;
-        // 账号型渠道：渠道本身无凭证，落到其下第一个匹配账号
+        // 账号型渠道：渠道本身无凭证，账号池已下线，不能再落到账号
         if channel.channel_type == ChannelType::Account {
-            let session = state
-                .account_sessions
-                .for_channel(&channel.id)
-                .into_iter()
-                .find(|s| account_matches(s, provider, model));
-            let Some(session) = session else {
-                return Err(format!("渠道「{}」下没有可用账号", channel.name));
-            };
-            return pick_account(state, &session, provider, model, client_override);
+            return Err(format!(
+                "渠道「{}」是账号型渠道（账号池已下线），请改选具体渠道",
+                channel.name
+            ));
         }
         return pick_channel(&channel, provider, model, client_override);
     }
 
-    // ③ 自动：先账号后渠道（与视图行 sources 的展示序一致）
-    let session = state
-        .account_sessions
-        .all()
-        .into_iter()
-        .find(|s| account_matches(s, provider, model));
-    if let Some(session) = session {
-        return pick_account(state, &session, provider, model, client_override);
-    }
+    // ② 自动：第一条匹配的启用渠道
     let channel = state
         .channel_store
         .list()
@@ -604,91 +575,20 @@ fn pick_source(
     if let Some(channel) = channel {
         return pick_channel(&channel, provider, model, client_override);
     }
-    Err("该模型在此提供商下没有可用来源（启用账号或启用渠道）".to_string())
-}
-
-/// 账号是否可承载 `(provider, model)`：启用 + provider 匹配 + 白名单含该模型
-/// （白名单为空 = 跟随渠道清单，视为可承载）。
-fn account_matches(session: &AccountSession, provider: &str, model: &str) -> bool {
-    if session.status != "enabled" {
-        return false;
-    }
-    let sp = if session.provider.is_empty() {
-        crate::account_session::registry::DEFAULT_PROVIDER_KIND
-    } else {
-        session.provider.as_str()
-    };
-    if sp != provider {
-        return false;
-    }
-    session.models.is_empty()
-        || session
-            .models
-            .iter()
-            .any(|m| m.as_str().eq_ignore_ascii_case(model))
+    Err("该模型在此提供商下没有可用渠道（启用且模型在白名单内）".to_string())
 }
 
 fn channel_matches(channel: &Channel, provider: &str, model: &str) -> bool {
     channel.is_enabled()
-        && channel.channel_type != ChannelType::Account
+        && !matches!(
+            channel.channel_type,
+            ChannelType::Account | ChannelType::Plugin
+        )
         && channel.channel_type.as_str() == provider
         && channel
             .effective_models()
             .iter()
             .any(|m| m.as_str().eq_ignore_ascii_case(model))
-}
-
-fn pick_account(
-    state: &AppState,
-    session: &AccountSession,
-    provider: &str,
-    model: &str,
-    client_override: Option<Arc<reqwest::Client>>,
-) -> Result<Picked, String> {
-    if !account_matches(session, provider, model) {
-        return Err(format!(
-            "账号「{}」不可用于该模型（未启用 / provider 不符 / 白名单不含）",
-            if session.name.is_empty() {
-                &session.id
-            } else {
-                &session.name
-            }
-        ));
-    }
-    let base_url =
-        adapter::effective_base_url(session).map_err(|e| format!("账号链路构造失败：{e}"))?;
-    let secret = if session.credential.kind == CREDENTIAL_KIND_NONE {
-        String::new()
-    } else {
-        session.credential.secret_plain()
-    };
-    // 显式出口覆盖优先；缺省沿用账号自身代理。
-    let client = match &client_override {
-        Some(c) => c.clone(),
-        None => state
-            .account_sessions
-            .client_for(session)
-            .map_err(|e| format!("账号出口构造失败：{e}"))?,
-    };
-    let bridge =
-        adapter::build_bridge_with_client(session, &state.account_sessions, client_override)
-            .map_err(|e| format!("账号链路构造失败：{e}"))?;
-    Ok(Picked {
-        kind: "account",
-        channel_id: session.channel_id.clone(),
-        name: if session.name.is_empty() {
-            session.id.clone()
-        } else {
-            session.name.clone()
-        },
-        account_id: Some(session.id.clone()),
-        bridge,
-        // 账号白名单里的名字即上游真名（选号层不做渠道映射）
-        upstream_model: model.to_string(),
-        base_url,
-        secret,
-        client,
-    })
 }
 
 fn pick_channel(
@@ -748,7 +648,7 @@ fn pick_channel(
             http.as_ref(),
             channel.quirks.clone(),
         )?,
-        // Cloudflare 走 quota_monitor 专项；Account 已在上方分流到账号
+        // Cloudflare / 账号型渠道（account，存量类型）等不支持对话测试
         other => return Err(format!("渠道类型 {} 暂不支持对话测试", other.as_str())),
     };
     // 渠道级模型映射：上游真名 = 映射后的名字（与探活 / 数据面同口径）
@@ -759,7 +659,6 @@ fn pick_channel(
         kind: "channel",
         channel_id: channel.id.clone(),
         name: channel.name.clone(),
-        account_id: None,
         bridge,
         upstream_model,
         base_url: channel.base_url.clone(),
@@ -789,7 +688,7 @@ fn write_test_log(
         key_id: Some("model_test".to_string()),
         channel_id: Some(picked.channel_id.clone()),
         channel_name: Some(picked.name.clone()),
-        // 供应商（与数据面同口径）：账号池型取账号的 provider，其余取渠道协议族。
+        // 供应商（与数据面同口径）：取渠道协议族。
         provider: crate::api::openai::resolve::provider_of_channel_id(state, &picked.channel_id),
         model: model.to_string(),
         origin_model: Some(model.to_string()),
@@ -870,10 +769,9 @@ mod tests {
         assert_eq!(normalize_proxy_spec(None), None);
         assert_eq!(normalize_proxy_spec(Some("  ")), None);
         assert_eq!(normalize_proxy_spec(Some("direct")), None);
-        assert_eq!(
-            normalize_proxy_spec(Some("pool")),
-            Some("rotate".to_string())
-        );
+        // 旧轮询档 `pool` 的报错在 test_client_override（需要 AppState，单测不覆盖）；
+        // 归一函数本身只做透传，不会把它翻译成任何引用形态。
+        assert_eq!(normalize_proxy_spec(Some("pool")), Some("pool".to_string()));
         assert_eq!(
             normalize_proxy_spec(Some("pool:abc")),
             Some("pool:abc".to_string())

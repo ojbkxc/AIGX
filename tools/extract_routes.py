@@ -25,7 +25,7 @@ axum 0.7 没有运行时枚举全部路由的 API，静态提取是唯一能拿�
 提取范围：
   - src/app/router.rs （含 admin_routes / epay / stripe / openai / anthropic 等 merge 进来的 router）
   - src/agent/api.rs （agent 域独立 router，src/app/router.rs 里 .merge(crate::agent::api::router())）
-  - ROUTE_FILES 里其余「子模块 router」（plugin_* / tools / maintenance / checkin_* /
+  - ROUTE_FILES 里其余「子模块 router」（tools / maintenance / tool_runtime /
     admin/agents.rs 本机 Agent 接入 / admin/aliases.rs A2A 兼容别名）；这些模块的
     `pub fn router()` 都由 src/app/router.rs `.merge(...)` 接入 —— 静态提取不逐文件扫就看不见。
   - src/agent/registry/*.rs （工具声明；仅 `mod.rs` / `tests.rs` 除外。见 extract_covers）
@@ -49,20 +49,6 @@ HTTP_METHODS = ("get", "post", "put", "delete", "patch", "head", "options")
 ROUTE_FILES = [
     "src/app/router.rs",
     "src/agent/api.rs",
-    # ── 子模块 router（A2A 对齐波 v1.0.63 起）───────────────────────
-    # 这些模块的 `pub fn router()` 由 src/app/router.rs `.merge(...)` 接进主 Router。
-    # 静态提取必须逐文件扫，否则「真实路由」侧会漏掉它们 —— 那会让这些
-    # 路由**既不进闸门也不进文档核对**，等于静默失去保护。
-    "src/api/admin/plugin_provider_settings.rs",
-    "src/api/admin/plugin_icons.rs",
-    "src/api/admin/plugin_theme.rs",
-    "src/api/admin/plugin_ui.rs",
-    "src/api/admin/plugin_login.rs",
-    "src/api/admin/plugin_tasks.rs",
-    "src/api/admin/plugin_helpers.rs",
-    # plugins.rs 的 `router()` 只装**新增**的 startup/settings/reload 三条；
-    # 老的平铺 `/api/plugins*` 仍在 src/app/router.rs（两边路由不重叠）
-    "src/api/admin/plugins.rs",
     # ── 工具服务 / 维护（T7 交付）─────────────────────────────────
     # 之前漏登记：这些 router() 的 25 条 /api 路由既不进「真实」侧也不进
     # 「文档」侧，闸门对它们完全失明（[A]=0 只是假象）。
@@ -70,42 +56,21 @@ ROUTE_FILES = [
     "src/api/admin/tools.rs",
     "src/api/admin/maintenance.rs",
     "src/api/admin/tool_image_admin.rs",
-    # ── 签到台账 / 计划（T6 交付）─────────────────────────────────
-    # 同上：10 条 /api 路由（含 campaigns 双路径）此前对闸门失明。
-    "src/api/admin/checkin_records.rs",
-    "src/api/admin/checkin_schedules.rs",
     # ── 本机 Agent 接入 / A2A 兼容别名（v1.0.63）──────────────────
     # agents.rs：本机 Agent 资源编排（预览 → 应用 → 回滚）的管理面入口，
     #   10 条 /api 路由；不登记就完全在闸门之外。
-    # aliases.rs：A2A 独立端点 → AIGX 配置字段的**路径翻译层**（24 条），
+    # aliases.rs：A2A 独立端点 → AIGX 配置字段的**路径翻译层**（18 条 route 注册），
     #   同一个 handler、同一个数据源、只是第二个 path。它们必须被扫进
     #   「真实」侧，否则闸门连「别名指向的 handler 还在不在」都无从判断；
     #   至于「要不要写进自描述文档」，由 EXEMPT 逐条表态（见 openapi.rs）。
     "src/api/admin/agents.rs",
     "src/api/admin/aliases.rs",
-    # 第三轮合并新增的管理面 router：侧栏布局 / 图片压缩 / 助手配置 / 插件权限。
+    # 第三轮合并新增的管理面 router：侧栏布局 / 图片压缩 / 助手配置。
     # 都是非空 Router，必须登记进白名单，否则闸门完全看不到它们。
     "src/api/admin/sidebar_layout.rs",
     "src/api/admin/image_compress.rs",
     "src/api/admin/assistant_config.rs",
-    "src/api/admin/plugin_permissions.rs",
-    # ── 定时任务类插件 + 任务实例 / 本机客户端启动（A2A 3.6.1 对齐）──────────
-    # 三个非空 Router，未登记则其路由对闸门完全失明（既不校验也不登记）。
-    "src/api/admin/task_plugins.rs",
-    "src/api/admin/task_jobs.rs",
-    "src/api/admin/plugin_desktop_launch.rs",
-    # ── 自定义提供商（A2A 3.6.1 G-4 对齐，5 条 /api/custom-providers*）────────
-    "src/api/admin/custom_providers.rs",
 ]
-
-# 未登记白名单的说明（由 check_router_coverage() 兜底校验）：
-# - `src/tool_services/mod.rs` / `src/maintenance/mod.rs` 也有 `pub fn router()`，
-#   但都是空 `Router::new()`（T0 占位入口，真实管理面在 api/admin/tools.rs 与
-#   api/admin/maintenance.rs），登记只会让白名单躺两个永空文件。
-# - `src/api/admin/account_sessions.rs` 目前**没有** `pub fn router()`（handler 是
-#   裸函数，11 条路由在 src/app/router.rs 平铺注册），故无需登记。**若将来把路由挪进
-#   account_sessions::router()，必须同步加进本白名单**，否则那 11 条账号路由
-#   会立刻失明；check_router_coverage() 会自动挡住这种遗漏。
 
 OPENAPI_RS = "src/api/admin/openapi.rs"
 

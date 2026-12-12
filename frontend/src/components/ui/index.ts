@@ -22,6 +22,8 @@ export { default as Pagination } from './Pagination';
 export { default as Combobox } from './Combobox';
 export { default as MultiSelect } from './MultiSelect';
 export { default as Modal } from './Modal';
+export { default as Drawer } from './Drawer';
+export type { DrawerProps, DrawerSize } from './Drawer';
 export { default as FormDialog } from './FormDialog';
 export { default as ListPage } from './ListPage';
 export type { ListPageProps, ListPageEmptyConfig } from './ListPage';

@@ -1,14 +1,7 @@
 // 网络层类型定义（与 api/network、SystemMonitorPanel、NetworkLayer 对齐）
-
-export interface AccountPoolState {
-  totalAccounts: number;
-  availableAccounts: number;
-  busyAccounts: number;
-  errorAccounts: number;
-  invalidAccounts: number;
-  totalRequests: number;
-  failedRequests: number;
-}
+//
+// 2026-12 瘦身：账号池功能整体下线，账号池状态/账号 CRUD/池参数类型一并删除；
+// 仅保留网络层状态（连接池/会话池）、配置与监控指标。
 
 export interface ConnectionPoolState {
   totalConnections: number;
@@ -28,64 +21,20 @@ export interface SessionPoolState {
   sessionTtlHours: number;
 }
 
-/** 网络层状态信息 */
-export interface NetworkStatus {
-  enabled: boolean;
-  accountPool: AccountPoolState;
-  connectionPool: ConnectionPoolState;
-  sessionPool: SessionPoolState;
-  loadBalanceStrategy: string;
-  lastCheckAt: number;
-}
-
-/** 网络层配置请求 */
+/** 网络层配置请求（账号池参数已随账号池下线删除） */
 export interface NetworkConfigRequest {
   enabled: boolean;
   strategy?: string;
-  account_pool_min?: number;
-  account_pool_max?: number;
   connection_pool_max?: number;
   session_pool_max?: number;
-}
-
-/** 网络层配置响应 */
-export interface NetworkConfigResponse {
-  enabled: boolean;
-  strategy: string;
-  accountPoolMin: number;
-  accountPoolMax: number;
-  connectionPoolMax: number;
-  sessionPoolMax: number;
 }
 
 /** 网络层持久化配置（status 接口内嵌返回，snake_case） */
 export interface NetworkLayerConfig {
   enabled: boolean;
   strategy: string;
-  account_pool_min: number;
-  account_pool_max: number;
   connection_pool_max: number;
   session_pool_max: number;
-}
-
-/** 网络层账号（GET /api/network/accounts 返回） */
-export interface NetworkAccount {
-  id: string;
-  name: string;
-  account_id: string;
-  status: string;
-  last_error: string | null;
-  last_used_at: number | null;
-  created_at: number;
-}
-
-/** 网络层账号配置 */
-export interface AccountConfigRequest {
-  name: string;
-  accountId: string;
-  apiToken: string;
-  status: string;
-  priority: number;
 }
 
 /** 渠道信息（网络层视角） */
@@ -172,18 +121,9 @@ export interface ApiEnvelope<T> {
   message?: string;
 }
 
-/** 后端 /api/network/status 的 snake_case 原始结构 */
+/** 后端 /api/network/status 的 snake_case 原始结构（账号池字段已随功能下线删除） */
 export interface NetworkStatusRaw {
   enabled: boolean;
-  account_pool: {
-    total_accounts: number;
-    available_accounts: number;
-    busy_accounts: number;
-    error_accounts: number;
-    invalid_accounts: number;
-    total_requests: number;
-    failed_requests: number;
-  };
   connection_pool: {
     total_connections: number;
     active_connections: number;
@@ -207,8 +147,6 @@ export interface NetworkStatusRaw {
 export interface NetworkConfigResponseRaw {
   enabled: boolean;
   strategy?: string;
-  account_pool_min?: number;
-  account_pool_max?: number;
   connection_pool_max?: number;
   session_pool_max?: number;
   [key: string]: unknown;

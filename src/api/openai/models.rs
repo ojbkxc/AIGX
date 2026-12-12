@@ -68,45 +68,14 @@ pub(crate) async fn collect_available_models(
         {
             continue;
         }
-        // 账号型渠道：模型来自账号（与统一模型管理页同口径）
+        // 老的账号型渠道（仅老库兼容保留的枚举值）不再产生模型：账号功能
+        // 已随主体瘦身移除，渠道声明也不再广告（不凭空造模型）。
         if ch.channel_type == crate::channel::ChannelType::Account {
-            for session in state.account_sessions.for_channel(&ch.id) {
-                if session.status != "enabled" {
-                    continue;
-                }
-                let models: Vec<String> = if session.models.is_empty() {
-                    // 白名单为空：先回落该账号的目录缓存（SPEC §3.3），与
-                    // `model::manage::build_view` **同口径** —— 否则客户 API 与
-                    // 控制台的模型清单会分叉。仍空才回落渠道声明。
-                    let cached = crate::account_session::catalog::cached_model_ids(
-                        &state.account_sessions,
-                        &session.provider,
-                        &session.id,
-                    );
-                    if cached.is_empty() {
-                        ch.effective_models().to_vec()
-                    } else {
-                        cached
-                    }
-                } else {
-                    session.models.clone()
-                };
-                for m in models {
-                    if m.is_empty()
-                        || state.model_rules.is_disabled(&session.provider, &m)
-                        || !seen.insert(m.to_ascii_lowercase())
-                    {
-                        continue;
-                    }
-                    model_list.push((m.to_ascii_lowercase(), None));
-                }
-            }
             continue;
         }
         // 插件渠道：provider 维度 = `plugin_provider`（不是字面量 "plugin"）。
-        // 模型优先渠道声明，留空回落插件目录（`model_catalog` 的 provider
-        // 并集，由 `wasm::catalog` 的 sink 发布）。目录未命中时不贡献模型：
-        // 插件没给过的模型不出现（不猜、不编造）。
+        // 模型优先渠道声明，留空回落目录（`model::catalog` 的 provider
+        // 并集）。目录未命中时不贡献模型：插件没给过的模型不出现（不猜、不编造）。
         if ch.channel_type == crate::channel::ChannelType::Plugin {
             for m in plugin_channel_contributions(ch, &state.model_rules) {
                 if !seen.insert(m.to_ascii_lowercase()) {
@@ -153,8 +122,7 @@ pub(crate) async fn collect_available_models(
             .cloned()
             .collect();
         for ch in &empty_channels {
-            // 账号型渠道无渠道级凭证，模型发现按账号走管理面账号测试；
-            // 插件渠道的上游由插件进程构造，网关无从拉 `/models`。
+            // 存量账号型/插件型渠道没有渠道级凭证可直拉 `/models`（二者都已下线）。
             if ch.channel_type == crate::channel::ChannelType::Account
                 || ch.channel_type == crate::channel::ChannelType::Plugin
             {
@@ -282,7 +250,7 @@ fn plugin_channel_contributions(
     channel: &crate::channel::Channel,
     rules: &crate::model::manage::ModelRules,
 ) -> Vec<String> {
-    let (provider, models, _) = crate::plugin_host::model_catalog::plugin_channel_source(channel);
+    let (provider, models, _) = crate::model::catalog::plugin_channel_source(channel);
     let rule_provider = if provider.is_empty() {
         channel.channel_type.as_str()
     } else {
@@ -468,7 +436,7 @@ fn anthropic_models_view(body: &Value) -> Value {
 /// `/v1/models` 的条目是**平面对外目录**（同名模型只广告一条），而能力位
 /// 覆盖按 `(provider, model)` 存 —— 于是「这一条归谁」必须在出口处算一次。
 /// 口径与 [`collect_available_models`] 的去重优先级**同序**：按启用渠道的
-/// 列表顺序，第一个承载该名字的家胜出（账号型渠道按账号顺序）。
+/// 列表顺序，第一个承载该名字的家胜出。
 ///
 /// 返回值的时刻只用于 `created` / Anthropic `created_at`（0 = 从未刷新），
 /// 不参与任何判定。
@@ -478,51 +446,14 @@ pub(crate) fn model_owner_index(
     let mut index: std::collections::HashMap<String, (String, i64)> =
         std::collections::HashMap::new();
     for ch in state.channel_store.list().iter().filter(|c| c.is_enabled()) {
+        // 老的账号型渠道（仅老库兼容保留的枚举值）不再贡献模型归属。
         if ch.channel_type == crate::channel::ChannelType::Account {
-            for session in state.account_sessions.for_channel(&ch.id) {
-                if session.status != "enabled" {
-                    continue;
-                }
-                let provider = if session.provider.is_empty() {
-                    crate::account_session::registry::DEFAULT_PROVIDER_KIND.to_string()
-                } else {
-                    session.provider.clone()
-                };
-                let models: Vec<String> = if session.models.is_empty() {
-                    let cached = crate::account_session::catalog::cached_model_ids(
-                        &state.account_sessions,
-                        &session.provider,
-                        &session.id,
-                    );
-                    if cached.is_empty() {
-                        ch.effective_models().to_vec()
-                    } else {
-                        cached
-                    }
-                } else {
-                    session.models.clone()
-                };
-                let refreshed_at = if session.models.is_empty() && !models.is_empty() {
-                    ch.updated_at
-                } else {
-                    0
-                };
-                for model in models {
-                    if model.is_empty() {
-                        continue;
-                    }
-                    index
-                        .entry(model.to_ascii_lowercase())
-                        .or_insert_with(|| (provider.clone(), refreshed_at));
-                }
-            }
             continue;
         }
         // 插件渠道：provider 维度 = `plugin_provider`；时刻取目录刷新时刻
         // （与 `collect_available_models` 同源，见 `plugin_channel_source`）。
         if ch.channel_type == crate::channel::ChannelType::Plugin {
-            let (provider, _, refreshed_at) =
-                crate::plugin_host::model_catalog::plugin_channel_source(ch);
+            let (provider, _, refreshed_at) = crate::model::catalog::plugin_channel_source(ch);
             for model in plugin_channel_contributions(ch, &state.model_rules) {
                 index
                     .entry(model.to_ascii_lowercase())
@@ -762,8 +693,6 @@ mod shared_catalog_tests {
     const ALIAS_CALL: &str = concat!(".active_mapping", "s()");
     /// 自定义模型登记调用点（前导 `.`，同上）。
     const CUSTOM_CALL: &str = concat!(".custom_model", "s()");
-    /// 账号目录缓存回落调用点（`catalog::` 前缀 + `(`，只命中真实实现）。
-    const CATALOG_CALL: &str = concat!("catalog::cached_model_", "ids(");
 
     /// `/v1/models` 走共享聚合函数（而不是自己内联一份）。
     #[test]
@@ -807,32 +736,6 @@ mod shared_catalog_tests {
     fn collector_covers_aliases_and_custom_models() {
         assert!(MODELS_SRC.contains(ALIAS_CALL));
         assert!(MODELS_SRC.contains(CUSTOM_CALL));
-    }
-
-    /// 「账号模型可见性回落」两处**同口径**（SPEC §3.3）：`build_view` 与
-    /// `collect_available_models` 都必须在白名单为空时回落账号的目录缓存，
-    /// 否则客户 API 与控制台又会分叉（v1.0.45 修过同源不变量，这是它的延伸）。
-    #[test]
-    fn account_catalog_fallback_is_shared_and_unique() {
-        assert!(
-            MODELS_SRC.contains(CATALOG_CALL),
-            "collect_available_models 必须在白名单为空时回落账号目录缓存"
-        );
-        assert!(
-            MANAGE_SRC.contains(CATALOG_CALL),
-            "build_view 必须用同一口径回落账号目录缓存"
-        );
-        // 反向断言：目录缓存键格式只应存在于 catalog.rs（唯一实现），调用点
-        // 不得内联该键 —— 否则又是一份影子实现。（针尖 `concat!` 拆写理由见模块头）
-        //
-        // 针尖必须带 `{`：`model_catalog` 也是插件模型目录**模块名**，调用点
-        // 合法地写着 `model_catalog::plugin_channel_source(...)`，裸冒号会被
-        // 模块路径误伤（2026-11-17 遗留收尾波实测）；真实内联键的前缀之后紧跟
-        // 花括号占位。
-        let cache_key = concat!("model_", "catalog:{");
-        for (name, src) in [("models.rs", MODELS_SRC), ("model/manage.rs", MANAGE_SRC)] {
-            assert!(!src.contains(cache_key), "{name} 内联了账号目录缓存键");
-        }
     }
 
     /// 客户端可见的模型清单（`/v1/models` 与控制台下拉）必须过定价门禁：
@@ -1215,7 +1118,7 @@ mod plugin_catalog_tests {
     #[test]
     fn plugin_channel_with_catalog_is_listed() {
         let provider = unique("listed");
-        crate::plugin_host::model_catalog::set_remote(
+        crate::model::catalog::set_remote(
             &provider,
             vec![json!({ "id": "cat-m1" }), json!({ "id": " " })],
             7,
@@ -1238,7 +1141,7 @@ mod plugin_catalog_tests {
     #[test]
     fn plugin_channel_respects_model_rules_by_plugin_provider() {
         let provider = unique("rules");
-        crate::plugin_host::model_catalog::set_remote(
+        crate::model::catalog::set_remote(
             &provider,
             vec![json!({ "id": "cat-m1" }), json!({ "id": "cat-m2" })],
             7,
@@ -1257,19 +1160,14 @@ mod plugin_catalog_tests {
     #[test]
     fn plugin_owner_is_plugin_provider() {
         let provider = unique("owner");
-        crate::plugin_host::model_catalog::set_remote(
-            &provider,
-            vec![json!({ "id": "cat-m1" })],
-            99,
-        );
+        crate::model::catalog::set_remote(&provider, vec![json!({ "id": "cat-m1" })], 99);
         let ch = channel(&provider, Vec::new());
-        let (owner, models, refreshed_at) =
-            crate::plugin_host::model_catalog::plugin_channel_source(&ch);
+        let (owner, models, refreshed_at) = crate::model::catalog::plugin_channel_source(&ch);
         assert_eq!(owner, provider);
         assert_eq!(models, vec!["cat-m1".to_string()]);
         assert_eq!(refreshed_at, 99);
         let empty = channel("", Vec::new());
-        let (_, models, _) = crate::plugin_host::model_catalog::plugin_channel_source(&empty);
+        let (_, models, _) = crate::model::catalog::plugin_channel_source(&empty);
         assert!(models.is_empty());
     }
 }

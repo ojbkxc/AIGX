@@ -2,13 +2,9 @@
 //
 //! 维护执行记录的对外形状（轮次 / 明细 / 查询 / 安全文案）。
 //!
-//! 与上游 `core/maintenance/types.rs` 逐字段对齐；AIGX 的差异：
-//!   · 上游 `Item.forced` 表示「重试仍点名原账号」；AIGX 同语义；
-//!   · 上游没有 `invalid`（refresh_token 失效按 failed 计）；AIGX 的
-//!     `RefreshOutcome::Invalid` 重试无意义，单独标 `invalid` 供重试过滤，
-//!     失败计数仍计入 `failed`（与界面「失败 N」口径一致）。
+//! 与上游 `core/maintenance/types.rs` 逐字段对齐（保留 `forced` / `invalid`
+//! 两个重试筛选标记的线表形状，供前端既有渲染复用）。
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -90,36 +86,7 @@ pub struct Query {
     pub limit: usize,
 }
 
-#[derive(Clone)]
-pub struct AccountSnapshot {
-    pub name: String,
-    pub expires_at: Option<i64>,
-}
-
-/// 账号快照（provider 展示名 / 过期时间）。
-pub fn accounts(
-    sessions: &[crate::account_session::model::AccountSession],
-) -> HashMap<String, AccountSnapshot> {
-    sessions
-        .iter()
-        .map(|session| {
-            let name = if session.name.trim().is_empty() {
-                session.id.clone()
-            } else {
-                session.name.clone()
-            };
-            (
-                session.id.clone(),
-                AccountSnapshot {
-                    name,
-                    expires_at: session.expires_at.filter(|value| *value > 0),
-                },
-            )
-        })
-        .collect()
-}
-
-/// 维护记录的 provider 展示名（AIGX 没有统一目录，用账号 provider 原值）。
+/// 维护记录的 provider 展示名（AIGX 没有统一目录，用 provider 原值）。
 pub fn provider_label(provider: &str) -> String {
     if provider.trim().is_empty() {
         "unknown".to_string()
@@ -128,10 +95,9 @@ pub fn provider_label(provider: &str) -> String {
     }
 }
 
-pub fn item(raw: &Value, index: usize, snapshots: &HashMap<String, AccountSnapshot>) -> Item {
+pub fn item(raw: &Value, index: usize) -> Item {
     let provider = text(raw, "provider").unwrap_or_default();
     let account_id = text(raw, "accountId").or_else(|| text(raw, "id"));
-    let snapshot = account_id.as_ref().and_then(|id| snapshots.get(id));
     let status = match raw.get("status").and_then(Value::as_str) {
         Some("refreshed") => "refreshed",
         Some("skipped") => "skipped",
@@ -142,20 +108,13 @@ pub fn item(raw: &Value, index: usize, snapshots: &HashMap<String, AccountSnapsh
         provider_label: text(raw, "providerLabel").unwrap_or_else(|| provider_label(&provider)),
         provider,
         account_id,
-        account_name: snapshot
-            .map(|account| account.name.clone())
-            .or_else(|| text(raw, "accountName")),
+        account_name: text(raw, "accountName"),
         status: status.to_string(),
         message: text(raw, "message").map(|message| safe_message(&message)),
         count: raw.get("count").and_then(Value::as_u64),
         refreshed_at: millis(raw.get("refreshedAt")),
-        expires_before: millis(raw.get("expiresBefore"))
-            .or_else(|| snapshot.and_then(|account| account.expires_at)),
-        expires_after: millis(raw.get("expiresAfter")).or_else(|| {
-            (status == "skipped")
-                .then(|| snapshot.and_then(|account| account.expires_at))
-                .flatten()
-        }),
+        expires_before: millis(raw.get("expiresBefore")),
+        expires_after: millis(raw.get("expiresAfter")),
         credential_changed: raw.get("credentialChanged").and_then(Value::as_bool),
         duration_ms: raw.get("durationMs").and_then(Value::as_i64),
         fixed: raw.get("fixed").and_then(Value::as_bool),
@@ -358,7 +317,7 @@ mod tests {
             "latestVersion": "1.0.81",
             "changeLabel": "发现 v1.0.81"
         });
-        let parsed = item(&raw, 0, &HashMap::new());
+        let parsed = item(&raw, 0);
         let detail = Detail {
             run: Run {
                 id: "r1".into(),
@@ -386,7 +345,6 @@ mod tests {
 
     #[test]
     fn item_maps_statuses_and_counts_invalid() {
-        let snapshots = HashMap::new();
         let raw = json!({
             "provider": "workbuddy",
             "accountId": "acc-1",
@@ -397,7 +355,7 @@ mod tests {
             "forced": true,
             "expiresBefore": 1700000000
         });
-        let parsed = item(&raw, 3, &snapshots);
+        let parsed = item(&raw, 3);
         assert_eq!(parsed.id, "3");
         assert_eq!(parsed.status, "failed");
         assert!(parsed.invalid);
@@ -415,16 +373,12 @@ mod tests {
             "latestVersion": "1.0.81",
             "changeLabel": "发现新版本",
         });
-        let parsed = item(&raw, 0, &HashMap::new());
+        let parsed = item(&raw, 0);
         assert_eq!(parsed.current_version.as_deref(), Some("1.0.80"));
         assert_eq!(parsed.latest_version.as_deref(), Some("1.0.81"));
         assert_eq!(parsed.change_label.as_deref(), Some("发现新版本"));
         // 缺省字段不进序列化（skip_serializing_if）
-        let empty = item(
-            &json!({ "provider": "p", "status": "skipped" }),
-            0,
-            &HashMap::new(),
-        );
+        let empty = item(&json!({ "provider": "p", "status": "skipped" }), 0);
         let encoded = serde_json::to_value(&empty).unwrap();
         assert!(encoded.get("currentVersion").is_none());
         assert!(encoded.get("latestVersion").is_none());

@@ -154,8 +154,9 @@ test.describe('安全边界（前端侧）', () => {
     await page.getByRole('button', { name: '添加供应商' }).click();
     const modal = page.locator('.modal, .ui-modal-panel');
     await expect(modal).toBeVisible();
-    // 第 1 步是选预置，直接跳自定义表单
-    await modal.getByRole('button', { name: '自定义供应商（跳过预置）' }).click();
+    // 2026-12 UI 升维：新建弹窗顶部是 5 大协议预设卡片（单步表单）。
+    // 本用例走自定义：点「自定义」chip 取消预置高亮，直接填表单。
+    await modal.getByRole('option', { name: '自定义' }).click();
 
     await modal.locator('input[placeholder="例如：OpenAI 官方"]').fill('内网测试供应商');
     // Base URL 输入框按 label 定位（Channels.tsx 的 <Input label="Base URL" />），

@@ -1,13 +1,12 @@
 //! 渠道型余额周期刷新巡检 —— 按渠道独立间隔（`balance_query_interval_secs`）
 //! 定频拉取上游余额，写回渠道记录供界面展示。
 //!
-//! 对照账号池的 `account_session::usage_query`（per-account `usageQuery`）：
 //! 每个渠道自定频（缺省 `None` = 关闭，opt-in），由巡检按「上次查询时间 +
-//! 间隔」判到期后触发。设计要点与账号池同构：
+//! 间隔」判到期后触发：
 //! - **失败不清快照**：查失败时保留上一次成功的余额，只更新
 //!   `balance_last_error`（防上游抖动把界面上本来有数的余额擦成空白）；
-//! - 账号型渠道（`channel_type = Account`）没有渠道级凭证，余额由账号池
-//!   逐号查询（手动端点也拒，见 `api/admin/legacy.rs`），巡检一律跳过；
+//! - 存量账号型渠道（`channel_type = Account`）没有渠道级凭证，且账号池已
+//!   删除，巡检一律跳过（手动端点也拒）；
 //! - 无可查凭证（api_key 空且方案要求的 quirks 凭证缺失）跳过，不发无意义请求；
 //! - 有界并发（余额接口普遍 20s 超时，并发太高会把上游打疼）；
 //! - 查询与手动端点共用 `ChannelStore::query_balance`（方案分派 / 凭证 /
@@ -20,14 +19,13 @@ use super::balance;
 use super::{Channel, ChannelStore, ChannelType};
 
 /// 一轮巡检里并发查询的渠道数（余额接口普遍 20s 超时，别把上游打疼）。
-/// 与账号池 `usage_query::CONCURRENCY` 同口径。
 const CONCURRENCY: usize = 3;
 
 /// 该渠道是否到期需要查余额（纯函数，单测重点）。
 ///
-/// 判定口径（对照 `usage_query::is_due`）：
+/// 判定口径：
 /// - 间隔缺省 / 0 = 关闭（opt-in），一律跳过；
-/// - 账号型渠道跳过（余额由账号池逐号查）；
+/// - 存量账号型渠道跳过（无渠道级凭证）；
 /// - 无可查凭证跳过（不发必然失败的请求）；
 /// - 从未查过 → 首次即查；否则按「上次查询时间 + 间隔」判到期。
 pub fn is_due(ch: &Channel, now: i64) -> bool {
@@ -47,7 +45,7 @@ pub fn is_due(ch: &Channel, now: i64) -> bool {
 }
 
 /// 是否有可用于余额查询的凭证：api_key 非空，或方案在 `quirks.headers`
-/// 里约定的控制台凭证非空（对照账号池 `supports_balance` 的过滤口径；
+/// 里约定的控制台凭证非空（逐方案过滤口径不变；
 /// 凭证约定见 `balance::credential_field`）。
 fn has_balance_credentials(ch: &Channel) -> bool {
     if !crate::api::openai::first_usable_key(ch).trim().is_empty() {

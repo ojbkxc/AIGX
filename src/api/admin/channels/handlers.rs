@@ -230,20 +230,22 @@ pub async fn handle_test_channel(
         .channel_store
         .get(&id)
         .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
-    let result = if ch.channel_type == crate::channel::ChannelType::Account {
-        // 账号型渠道：逐号探活（走账号自己的出口 Client / 凭证）
-        crate::api::admin::account_sessions::probe_channel(&state, &ch).await
-    } else {
-        // 单渠道测试端点允许写副作用（记认证失败的 Key 冷却）。
-        state.channel_store.test_recording(&ch).await
-    };
+    if matches!(
+        ch.channel_type,
+        crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+    ) {
+        return Err(error_response(
+            "账号型/插件型渠道已下线，无法测试",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    // 单渠道测试端点允许写副作用（记认证失败的 Key 冷却）。
+    let result = state.channel_store.test_recording(&ch).await;
     // 持久化测试结果（无论成败都记录延迟与时间，前端表格展示用）
     state.channel_store.save_test_result(&id, result.latency_ms);
     if result.success {
         state.channel_store.mark_healthy(&id);
-    } else if ch.channel_type != crate::channel::ChannelType::Account {
-        // 账号型渠道失败往往只是「当前无可用账号」（全部冷却/未添加），
-        // 不应据此停用整条渠道——账号级冷却由账号池自行恢复
+    } else {
         // 排障原文（未脱敏）留调用方日志；mark_unhealthy 落库前已 sanitize。
         tracing::warn!("channel test failed for {id}: {}", result.message);
         if ch.api_keys.is_empty() {
@@ -327,10 +329,13 @@ pub async fn handle_get_channel_balance(
         .channel_store
         .get(&id)
         .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
-    // 账号型渠道没有渠道级凭证，余额由账号池逐号查询
-    if ch.channel_type == crate::channel::ChannelType::Account {
+    // 账号型渠道（存量类型）没有渠道级凭证：账号池已删除，无从查询
+    if matches!(
+        ch.channel_type,
+        crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+    ) {
         return Err(error_response(
-            "账号型渠道的余额请到「账号池」逐号查询",
+            "账号型/插件型渠道已下线，无渠道级凭证可查余额",
             StatusCode::BAD_REQUEST,
         ));
     }
@@ -391,73 +396,6 @@ fn resolve_fetch_target(
     Ok((channel_type, base_url))
 }
 
-/// 账号池型渠道的模型发现（「模型管理 → 获取模型」对 `channel_type = account`）。
-///
-/// 账号型渠道没有渠道级凭证（`base_url` / `api_key` 留空，凭证在账号上），
-/// 目录端点也按家特判（[`crate::account_session::catalog::spec_for`]）——
-/// 因此不能走 [`fetch_upstream_models`]。这里逐账号跑账号池那条链
-/// （回源 → 旧缓存 → 静态兜底；与「账号池 → 拉取模型」**同一条**），
-/// 把并集作为本次发现结果返回，由调用方写进渠道的「上游发现」快照。
-///
-/// **不写账号白名单**：与上游 Agent2API 对齐 —— A2A 的账号没有模型字段
-/// （账号设置里写明「模型清单与映射在『模型管理』中维护」），刷新只更新目录；
-/// AIGX 的账号白名单是本地扩展，写回只由「账号池 → 拉取模型」里显式勾选触发。
-///
-/// 修的是「模型管理 → 获取模型」对账号池渠道**恒 400** 的缺陷：修复前账号型
-/// 渠道落到 `fetch_upstream_models` 的 Account 分支，直接报
-/// "account channel has no channel-level credential"（生产实测 WorkBuddy /
-/// Z.ai Coding 两条账号池渠道都如此）。
-async fn fetch_account_channel_models(
-    state: &AppState,
-    ids: &[&str],
-) -> Result<(String, Vec<String>), (StatusCode, Json<Value>)> {
-    let sessions = &state.account_sessions;
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut models: Vec<String> = Vec::new();
-    let mut enabled_accounts = 0usize;
-    let mut last_error: Option<String> = None;
-
-    for &cid in ids {
-        for account in sessions.for_channel(cid) {
-            if account.status != "enabled" {
-                continue;
-            }
-            enabled_accounts += 1;
-            match crate::account_session::catalog::sync_account_catalog(sessions, &account, true)
-                .await
-            {
-                Ok(snapshot) => {
-                    for entry in snapshot.models {
-                        if seen.insert(entry.id.clone()) {
-                            models.push(entry.id);
-                        }
-                    }
-                }
-                Err(err) => last_error = Some(err),
-            }
-        }
-    }
-
-    if enabled_accounts == 0 {
-        return Err(error_response(
-            "账号池型渠道暂无启用账号：请先到「账号池」为该供应商添加或启用账号",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
-    if models.is_empty() {
-        return Err(error_response(
-            &format!(
-                "账号池目录拉取未取到模型：{}",
-                last_error.unwrap_or_else(|| "该供应商没有可用的目录端点".to_string())
-            ),
-            StatusCode::BAD_GATEWAY,
-        ));
-    }
-    // 并集按字典序返回：多账号/多渠道时结果稳定，避免每次刷新顺序抖动。
-    models.sort();
-    Ok((String::new(), models))
-}
-
 pub async fn handle_fetch_channel_models(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -508,10 +446,7 @@ pub async fn handle_fetch_channel_models(
         .as_ref()
         .map(|ch| ch.quirks.clone())
         .unwrap_or_default();
-    // 账号池型渠道：凭证与目录端点都在账号上，走账号池那条链（见下函数文档）。
-    let (url, models) = if matches!(channel_type, crate::channel::ChannelType::Account) {
-        fetch_account_channel_models(&state, &ids).await?
-    } else if body.api_key.is_empty()
+    let (url, models) = if body.api_key.is_empty()
         && stored_channel
             .as_ref()
             .is_some_and(|c| !c.api_keys.is_empty())
@@ -577,8 +512,29 @@ pub async fn handle_fetch_channel_models(
     let mut removed_mappings: Vec<(String, String)> = Vec::new();
     let cleanup_ran = body.cleanup && !models.is_empty();
     if cleanup_ran {
-        let fresh: std::collections::HashSet<String> = models.iter().cloned().collect();
-        let alive = crate::api::admin::account_sessions::stale_mapping_alive_set(&state, &fresh);
+        // 存活集（宁可漏删不可误删）：本轮目录 ∪ 启用渠道声明的模型 ∪ 渠道成本价
+        // key ∪ 定价表 ∪ 自定义模型 ∪ 现有映射的 target（链式中间名被别的别名引用）。
+        let mut alive: std::collections::HashSet<String> = models.iter().cloned().collect();
+        for ch in state.channel_store.list() {
+            if !ch.is_enabled() {
+                continue;
+            }
+            for m in ch.effective_models() {
+                alive.insert(m.clone());
+            }
+            for name in ch.cost_pricing.keys() {
+                alive.insert(name.clone());
+            }
+        }
+        for price in state.pricing_store.list_prices() {
+            alive.insert(price.model_name);
+        }
+        for entry in state.model_mapper.custom_models() {
+            alive.insert(entry.id);
+        }
+        for target in state.model_mapper.all_mappings().into_values() {
+            alive.insert(target);
+        }
         if !alive.is_empty() {
             match state.model_mapper.prune_stale_mappings(&alive) {
                 Ok(removed) if !removed.is_empty() => {
@@ -1017,18 +973,10 @@ pub async fn fetch_upstream_models(
             ];
             (url, models)
         }
-        crate::channel::ChannelType::Account => {
-            // 账号型渠道无渠道级凭证：模型由渠道显式声明，逐号发现走账号测试端点
+        crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin => {
+            // 账号型/插件型渠道（存量类型）已下线：没有渠道级凭证可直拉，模型需手动声明
             return Err(error_response(
-                "account channel has no channel-level credential; declare models instead",
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        crate::channel::ChannelType::Plugin => {
-            // 插件渠道的模型发现经插件 RPC（models.list），渠道级直拉不适用：
-            // 模型需管理员显式声明
-            return Err(error_response(
-                "plugin channel has no channel-level model discovery; declare models instead",
+                "该渠道类型已下线，没有渠道级模型发现；请手动声明模型",
                 StatusCode::BAD_REQUEST,
             ));
         }

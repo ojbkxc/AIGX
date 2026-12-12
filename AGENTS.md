@@ -103,11 +103,11 @@ Rust(axum 0.7 + Tokio)后端 + React 18 + TypeScript + Vite 前端,默认 SQLite
   ```
   curl -s "https://api.github.com/repos/ojbkxc/AIGX/actions/runs?head_sha=<SHA>&per_page=5"
   ```
-- **CI 关卡**(`.github/workflows/ci.yml`,15 个 check-run):6 组 `cargo check --locked`、
+- **CI 关卡**(`.github/workflows/ci.yml`,14 个 check-run):6 组 `cargo check --locked`、
   `lint`(fmt + clippy `-D warnings`)、`cargo test`、`cargo audit`、`build frontend`
   (eslint + tsc + vitest + i18n key/插值双检 + 构建 + **static 漂移校验**)、
   `e2e (playwright)`、`e2e (browser, 真后端 + mock 上游)`、`route inventory gate`、
-  `upstream drift`、`alerts-lint`。推送前把改动会触碰的关卡在脑内预演一遍。
+  `alerts-lint`。推送前把改动会触碰的关卡在脑内预演一遍。
 - **不许宣称被阻塞**:限制是"从真实失败挣来的结论",不是从配置/文档读来的字段。没实际
   尝试就说 "not attempted",不许说 "we can't";被挡下要引用真实报错。
 

@@ -122,22 +122,25 @@ pub(crate) async fn handle_completions(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
-    for (bridge, cid, ch_ref) in candidates {
+    for (bridge, cid, ch_ref, hit_target) in candidates {
         // 标记渠道已使用（问题 4）
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
-        // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
-        let upstream = resolve_upstream_model(&model_owned, ch_ref.as_ref(), &state.model_mapper);
-        if upstream != model_owned && ensure_model_priced(&state, &upstream).is_err() {
-            tracing::warn!(
-                "completions mapping: {model_owned} -> {upstream} unpriced, skip channel {cid:?}"
+        // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
+        let upstream = resolve_upstream_model_for(
+            &model_owned,
+            ch_ref.as_ref(),
+            &state.model_mapper,
+            hit_target.as_deref(),
+        );
+        // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价不再
+        // 跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留改名诊断。
+        if upstream != model_owned {
+            tracing::debug!(
+                "completions mapping: {model_owned} -> {upstream} (billed by alias), channel {cid:?}"
             );
-            last_error = Some(crate::bridge::BridgeError::Config(format!(
-                "mapped upstream '{upstream}' has no price configured"
-            )));
-            continue;
         }
         // 按上游模型名改写请求 body（bridges 从 body["model"] 构造上游请求）
         let mut attempt_body = body.clone();
@@ -188,10 +191,15 @@ pub(crate) async fn handle_completions(
                         &e.to_string(),
                         None,
                     );
+                    // §1 多 target：404 负缓存隔离键 = 本候选命中的 target
+                    //（与选路侧 `is_model_isolated` 同键）；无命中回退链式键。
+                    let isolation_model = hit_target
+                        .clone()
+                        .unwrap_or_else(|| routing_model_for(&state.model_mapper, &model_owned));
                     if let Some(event) =
                         state
                             .channel_store
-                            .note_deterministic_isolation(c, &routing_model, &e)
+                            .note_deterministic_isolation(c, &isolation_model, &e)
                     {
                         super::resolve::notify_isolation_event(&state, c, &event);
                     }

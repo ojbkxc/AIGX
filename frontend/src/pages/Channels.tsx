@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   Eye, EyeOff, ArrowLeftRight, MoreHorizontal, Search,
   Pencil, Gauge, Power, PowerOff, Loader2, MessageSquare, RotateCcw, Trash2,
@@ -9,12 +9,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useListKeyboard } from '../hooks/useListKeyboard';
-import type { ChannelItem as ApiChannelItem, AccountSessionStatsItem } from '../types';
+import type { ChannelItem as ApiChannelItem } from '../types';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ChatDebugger from '../components/ChatDebugger';
 import ModelMappingEditor from '../components/ModelMappingEditor';
 import CostPricingEditor from '../components/CostPricingEditor';
+import type { BadgeTone } from '../components/ui/Badge';
 import {
   BALANCE_SCHEME_LABELS,
   PRESET_PROVIDERS,
@@ -36,7 +37,7 @@ import {
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
-import { Button, Input, ListPage, Select, SkeletonTable, Modal } from '../components/ui';
+import { Button, Input, ListPage, Select, SkeletonTable, Modal, Drawer, Badge } from '../components/ui';
 import { formatDateTime } from '../lib/format';
 import './Channels.css';
 
@@ -175,8 +176,8 @@ const BALANCE_CREDENTIAL_HEADERS = [
 ];
 
 /**
- * #32 PR3 周期余额巡检档位（秒）。刻意与账号池「余额自动查询」（AccountSessions）
- * 用同一组档位：同一套语义两处形状，用户不需要重新学，也避免后端 30 天上限
+ * #32 PR3 周期余额巡检档位（秒）。刻意沿用同一组档位：同一套语义，
+ * 用户不需要重新学，也避免后端 30 天上限
  * （`apply_interval_patch` 的 `secs.min(30 * 86_400)`）被自由输入框绕开后
  * 出现「界面写 100 天、库里存 30 天」的落差。
  */
@@ -262,6 +263,33 @@ export function legacyKeyRow(maskedApiKey: string): ChannelKeyForm {
 }
 
 /**
+ * 渠道列表项 → 多 Key 编辑行快照（编辑弹窗与 Key 池 Drawer 共用）。
+ *
+ * 只回脱敏 hint + 状态 + 冷却 + 备注；明文永远留空（留空 = 保持原密钥）。
+ * 旧版单 Key 渠道（api_keys 为空但 legacy api_key 非空）合成一行 sentinel 行，
+ * 提交时让后端把它纳入多 Key；删除该行 = 显式清掉旧 Key。
+ */
+export function channelKeyRows(ch: Pick<ChannelItem, 'api_keys' | 'api_key'>): ChannelKeyForm[] {
+  const rows: ChannelKeyForm[] = (ch.api_keys || []).map((k) => ({
+    id: k.id,
+    key: '',
+    enabled: k.status !== 'disabled',
+    origEnabled: k.status !== 'disabled',
+    deleted: false,
+    note: k.note || '',
+    origNote: k.note || '',
+    hint: k.key_hint,
+    status: k.status,
+    cooldown_until: k.cooldown_until ?? null,
+    last_error: k.last_error ?? null,
+  }));
+  if (rows.length === 0 && ch.api_key) {
+    rows.push(legacyKeyRow(ch.api_key));
+  }
+  return rows;
+}
+
+/**
  * 构造请求体 `api_keys`（三态，与后端 `ChannelRequest.api_keys` 对齐）：
  * - `undefined` = 不提交（新增无 Key / 编辑未改动 = 保持原值）
  * - `[]` = 显式清空（勾选「无密钥」时清掉全部多 Key；或仅删除了旧版单 Key）
@@ -314,6 +342,313 @@ export function buildApiKeysPayload(
   return out;
 }
 
+/** 冷却剩余秒数 → mm:ss（Key 池逐行倒计时） */
+function fmtCooldown(secs: number): string {
+  const m = Math.floor(secs / 60);
+  const s = Math.max(0, secs % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+interface KeyPoolDrawerProps {
+  channel: ChannelItem;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+  addToast: (msg: string, type?: 'success' | 'error' | 'warning') => void;
+  confirm: (state: ConfirmState) => void;
+  /** 操作成功后刷新父级列表与 Drawer 里的渠道快照 */
+  refresh: (id: string | number) => Promise<void>;
+}
+
+/**
+ * Key 池管理（右侧 Drawer 内容）：多行批量粘贴、逐 Key 启停/测活/清冷却、冷却倒计时。
+ *
+ * **契约**：所有写操作都走 `PATCH /api/channels/:id` 的 `api_keys` 三态 + 按 id
+ * 增量保留（复用 `buildApiKeysPayload`）：提交列表整体替换，未删除的已有行必须
+ * 全部按 id 带上；只有完全没改动时才省略字段。
+ *
+ * 清冷却：后端没有 Key 级专用端点，`apply_api_keys` 对「有 id + 非空 key」的
+ * 已有行会重置 `cooldown_until` / `last_error`。这里先 reveal 取回该 Key 的
+ * 明文（仅管理员端点），把它按 id 原样重新提交一次——明文只在本函数栈内存在，
+ * 不渲染、不落组件 state、请求结束即释放。
+ *
+ * 测活：后端只有渠道级测活（`POST /api/channels/:id/test`），服务端按 Key 池
+ * 顺序逐把探测；认证失败会记录该 Key 的短冷却。这里逐行按钮复用同一端点
+ * （不做假的目标 Key 定向），测完刷新快照。
+ */
+export function KeyPoolDrawer({ channel, t, addToast, confirm, refresh }: KeyPoolDrawerProps): JSX.Element {
+  const [rows, setRows] = useState<ChannelKeyForm[]>(() => channelKeyRows(channel));
+  /** 进行中的操作标记（keyId / 'batch' / 'test-all'） */
+  const [busy, setBusy] = useState<string | null>(null);
+  const [batchText, setBatchText] = useState('');
+  /** 每秒推进的「现在」（冷却倒计时） */
+  const [now, setNow] = useState<number>(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    setRows(channelKeyRows(channel));
+  }, [channel]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const activeRows = rows.filter((r) => !r.deleted);
+  const coolingCount = activeRows.filter(
+    (r) => r.enabled && r.cooldown_until && r.cooldown_until > now,
+  ).length;
+  const enabledCount = activeRows.filter((r) => r.enabled).length;
+
+  /** 统一的 PATCH 提交通道：mutate 改副本 → buildApiKeysPayload（三态 + id 增量保留）→ PATCH */
+  const patchRows = async (
+    mutate: (next: ChannelKeyForm[]) => void,
+    busyKey: string,
+    okMessage: string,
+  ): Promise<boolean> => {
+    const next = rows.map((r) => ({ ...r }));
+    mutate(next);
+    const payload = buildApiKeysPayload(next, { multiKey: true, noKey: false });
+    // 本 Drawer 的每个动作都会制造变更；payload 为 undefined 说明 mutate 没生效，直接拒绝。
+    if (payload === undefined) {
+      addToast(t('没有可提交的变更'), 'warning');
+      return false;
+    }
+    setBusy(busyKey);
+    try {
+      await api.patchChannel(channel.id, { api_keys: payload });
+      addToast(okMessage, 'success');
+      await refresh(channel.id);
+      return true;
+    } catch (err) {
+      addToast(`${t('操作失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleKey = (row: ChannelKeyForm, enabled: boolean): void => {
+    void patchRows(
+      (next) => {
+        const target = next.find((r) => r.id === row.id);
+        if (target) target.enabled = enabled;
+      },
+      row.id || 'new',
+      enabled ? t('已启用该 Key') : t('已停用该 Key'),
+    );
+  };
+
+  const deleteKey = (row: ChannelKeyForm): void => {
+    confirm({
+      title: t('删除该 Key'),
+      message: t('删除后该 Key 立即从调度池移除，且不可恢复。确定继续？'),
+      confirmText: t('删除'),
+      danger: true,
+      onConfirm: async () => {
+        await patchRows(
+          (next) => {
+            const target = next.find((r) => r.id === row.id);
+            if (target) target.deleted = true;
+          },
+          row.id || 'new',
+          t('Key 已删除'),
+        );
+      },
+    });
+  };
+
+  const batchAdd = (): void => {
+    const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    const keys: string[] = [];
+    for (const key of lines) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+    if (keys.length === 0) {
+      addToast(t('请先粘贴至少一把 Key（每行一把）'), 'warning');
+      return;
+    }
+    void patchRows(
+      (next) => {
+        for (const key of keys) next.push({ key, enabled: true, deleted: false, note: '' });
+      },
+      'batch',
+      t('已添加 {{count}} 把 Key', { count: keys.length }),
+    ).then((ok) => {
+      if (ok) setBatchText('');
+    });
+  };
+
+  const clearCooldown = async (row: ChannelKeyForm): Promise<void> => {
+    if (!row.id) return;
+    setBusy(row.id);
+    try {
+      // 1) 取回明文（仅本次调用内存活，绝不进渲染层）
+      const reveal = await api.revealChannelKey(
+        channel.id,
+        row.id === LEGACY_KEY_ID ? 'legacy' : row.id,
+      );
+      const plain = reveal.data?.key || '';
+      if (!plain) throw new Error(t('无法读取该 Key 的明文'));
+      // 2) 按 id 原样重提交（有 id + 非空 key → 后端清 cooldown_until / last_error）
+      const next = rows.map((r) => ({ ...r }));
+      const target = next.find((r) => r.id === row.id);
+      if (!target) throw new Error(t('Key 已不存在'));
+      target.key = plain;
+      const payload = buildApiKeysPayload(next, { multiKey: true, noKey: false });
+      if (payload === undefined) throw new Error(t('没有可提交的变更'));
+      await api.patchChannel(channel.id, { api_keys: payload });
+      addToast(t('已清除该 Key 的冷却'), 'success');
+      await refresh(channel.id);
+    } catch (err) {
+      addToast(`${t('操作失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testOne = async (row: ChannelKeyForm, all = false): Promise<void> => {
+    setBusy(all ? 'test-all' : (row.id || 'test'));
+    try {
+      const res = await api.testChannel(channel.id);
+      const data = (res.data || {}) as { success?: boolean; message?: string; latency_ms?: number };
+      addToast(
+        data.success
+          ? `${t('连通')}: ${data.message || ''} (${data.latency_ms || 0}ms)`
+          : `${t('失败')}: ${data.message || ''}`,
+        data.success ? 'success' : 'error',
+      );
+      await refresh(channel.id);
+    } catch (err) {
+      addToast(`${t('测试失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="ch-key-drawer">
+      {/* 汇总：可用 / 冷却 / 停用 */}
+      <div className="kd-summary">
+        <span className="kd-summary-item">{t('共 {{n}} 把 Key', { n: activeRows.length })}</span>
+        <span className="kd-summary-item s-ok">{t('启用')} {enabledCount}</span>
+        <span className="kd-summary-item s-warn">{t('冷却中')} {coolingCount}</span>
+        <span className="kd-summary-item s-off">{t('停用')} {activeRows.length - enabledCount}</span>
+        <span className="kd-summary-spacer" />
+        <Button
+          variant="outline"
+          size="xs"
+          loading={busy === 'test-all'}
+          onClick={() => { void testOne(activeRows[0] ?? { key: '', enabled: true, deleted: false, note: '' }, true); }}
+          title={t('渠道级测活：服务端按 Key 池顺序逐把探测，认证失败会记录该 Key 短冷却')}
+        >
+          <Gauge size={12} /> {t('全部测活')}
+        </Button>
+      </div>
+
+      {/* 逐 Key 列表 */}
+      <div className="kd-list">
+        {activeRows.length === 0 && (
+          <div className="kd-empty">{t('这个渠道还没有 Key：在下方批量粘贴添加')}</div>
+        )}
+        {activeRows.map((row) => {
+          const cooldownLeft = row.enabled && row.cooldown_until && row.cooldown_until > now
+            ? row.cooldown_until - now
+            : 0;
+          const state = !row.enabled ? 'off' : cooldownLeft > 0 ? 'warn' : 'ok';
+          const rowBusy = busy === row.id || busy === 'test';
+          return (
+            <div key={row.id ?? row.hint} className={`kd-row s-${state}`}>
+              <div className="kd-row-main">
+                <KeyRound size={13} className="kd-row-icon" />
+                <code className="kd-hint" title={row.last_error || undefined}>{row.hint || '••••'}</code>
+                {row.legacy && <span className="kd-tag">{t('旧版单 Key')}</span>}
+                {row.note && <span className="kd-note">{row.note}</span>}
+                {state === 'warn' && (
+                  <span className="kd-cooldown" title={t('冷却剩余（认证/额度失败后短暂退避）')}>
+                    <Timer size={11} /> {fmtCooldown(cooldownLeft)}
+                  </span>
+                )}
+                {state === 'off' && <span className="kd-tag s-off">{t('停用')}</span>}
+                {row.last_error && state !== 'ok' && (
+                  <span className="kd-error" title={row.last_error}>{t('最近失败')}</span>
+                )}
+              </div>
+              <div className="kd-row-actions">
+                <label className="kd-switch" title={t('该 Key 是否参与调度')}>
+                  <input
+                    type="checkbox"
+                    checked={row.enabled}
+                    disabled={rowBusy || busy === 'batch'}
+                    onChange={(e) => toggleKey(row, e.target.checked)}
+                  />
+                  {row.enabled ? t('启用') : t('停用')}
+                </label>
+                <button
+                  type="button"
+                  className="kd-icon-btn"
+                  disabled={rowBusy || busy === 'batch'}
+                  onClick={() => { void testOne(row); }}
+                  title={t('渠道级测活：服务端按 Key 池顺序逐把探测，认证失败会记录该 Key 短冷却')}
+                  aria-label={t('测活')}
+                >
+                  {busy !== 'test-all' && busy === 'test' ? <Loader2 size={13} className="animate-spin" /> : <Gauge size={13} />}
+                </button>
+                {cooldownLeft > 0 && (
+                  <button
+                    type="button"
+                    className="kd-icon-btn"
+                    disabled={rowBusy || busy === 'batch'}
+                    onClick={() => { void clearCooldown(row); }}
+                    title={t('清除该 Key 的冷却（取回明文后按 id 原样重提交，不改变密钥）')}
+                    aria-label={t('清冷却')}
+                  >
+                    {rowBusy ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="kd-icon-btn kd-danger"
+                  disabled={rowBusy || busy === 'batch'}
+                  onClick={() => deleteKey(row)}
+                  title={t('删除该 Key')}
+                  aria-label={t('删除该 Key')}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 批量粘贴 */}
+      <div className="kd-batch">
+        <label htmlFor="kd-batch-input">{t('批量粘贴（每行一把 Key）')}</label>
+        <textarea
+          id="kd-batch-input"
+          className="form-input"
+          rows={4}
+          placeholder={'sk-...\nsk-...\nsk-...'}
+          value={batchText}
+          onChange={(e) => setBatchText(e.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <div className="kd-batch-actions">
+          <span className="kd-batch-hint">
+            {t('去空白、行内去重后追加；已有 Key 不受影响（按 id 增量保留）')}
+          </span>
+          <Button size="sm" loading={busy === 'batch'} disabled={!batchText.trim()} onClick={batchAdd}>
+            <Plus size={13} /> {t('批量添加')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface ChannelFormState {
   name: string;
   channel_type: string;
@@ -343,8 +678,6 @@ interface ChannelFormState {
   balance_query_interval_secs: string;
   /** 余额查询额外凭证（按 header 名存，提交时并入 quirks.headers） */
   balance_fields: Record<string, string>;
-  /** 插件渠道接管的 provider id（channel_type=plugin 时必填） */
-  plugin_provider: string;
   /**
    * 备用入口（每行一个 URL，与后端 textarea 表单惯例一致；提交时按行切分）。
    * 后端三态语义与 api_key 同口径：缺省 = 保持原值、[] = 显式清空、
@@ -368,8 +701,8 @@ interface ChannelQuirksForm {
 }
 
 // 渠道类型选项 — 与后端 ChannelType 枚举对齐（snake_case）。
-// 不含 `account`：账号池型供应商由「账号池」添加账号时自动创建，
-// 不提供手工新建入口（但会出现在统一列表里，形态列标为「账号池」）。
+// 不含 `account` / `plugin`：账号池与插件宿主整体下线后不再提供手工新建入口
+// （旧库存量行仍会出现在统一列表里，形态/类型徽章按原值回显）。
 const CHANNEL_TYPES = [
   { value: 'cloudflare', labelKey: 'Cloudflare Workers AI', isRaw: true },
   { value: 'openai_compatible', labelKey: 'OpenAI 兼容 (DeepSeek/OpenRouter/...)' },
@@ -377,7 +710,6 @@ const CHANNEL_TYPES = [
   { value: 'gemini', labelKey: 'Gemini (Google AI)', isRaw: true },
   { value: 'vertex', labelKey: 'Google Vertex AI', isRaw: true },
   { value: 'zai', labelKey: 'Zai (智谱AI)', isRaw: true },
-  { value: 'plugin', labelKey: '插件渠道' },
 ];
 
 // 各渠道类型的默认 Base URL（创建时自动填充，减少用户手动输入）
@@ -476,17 +808,16 @@ const CH_SORT_OPTIONS: Array<[ChSortMode, string]> = [
 ];
 
 /** 可显隐列（select 勾选列与 actions 操作列锁定，不进面板、不参与拖序）
- *  kind / accounts 为 2026-11 IA 整合新增：形态（API Key / 账号池）与账号数。
- *  旧存盘没有这两列时由公共层 sanitizeItems 按声明相对位置自动补回。 */
-type ChColKey = 'id' | 'name' | 'kind' | 'accounts' | 'type' | 'status' | 'models' | 'priority' | 'weight' | 'balance' | 'response' | 'testtime';
+ *  kind 为 2026-11 IA 整合新增：形态（API Key / 账号池存量行）。
+ *  旧存盘没有这一列时由公共层 sanitizeItems 按声明相对位置自动补回。 */
+type ChColKey = 'id' | 'name' | 'kind' | 'type' | 'status' | 'models' | 'priority' | 'weight' | 'balance' | 'response' | 'testtime';
 /** 列声明顺序（面板顺序、colgroup 与表头同源） */
-const CH_COL_ORDER: ChColKey[] = ['id', 'name', 'kind', 'accounts', 'type', 'status', 'models', 'priority', 'weight', 'balance', 'response', 'testtime'];
+const CH_COL_ORDER: ChColKey[] = ['id', 'name', 'kind', 'type', 'status', 'models', 'priority', 'weight', 'balance', 'response', 'testtime'];
 /** 列设置面板显示的列名（ID 固定英文不译） */
 const CH_COL_PANEL_LABEL: Record<ChColKey, string> = {
   id: 'ID',
   name: '名称',
   kind: '形态',
-  accounts: '账号数',
   type: '类型',
   status: '状态',
   models: '模型',
@@ -502,7 +833,6 @@ const CH_COL_DEFAULT_W: Record<string, number> = {
   id: 48,
   name: 170,
   kind: 88,
-  accounts: 84,
   type: 140,
   status: 72,
   models: 200,
@@ -524,7 +854,6 @@ const CH_COL_DEFAULT_ALIGN: Record<ChColKey, ChAlign> = {
   id: 'left',
   name: 'left',
   kind: 'left',
-  accounts: 'left',
   type: 'left',
   status: 'left',
   models: 'left',
@@ -557,6 +886,18 @@ function typeLabel(val: string, t: (key: string) => string): string {
   const found = CHANNEL_TYPES.find((x) => x.value === val);
   if (!found) return val;
   return found.isRaw ? found.labelKey : t(found.labelKey);
+}
+
+/**
+ * 渠道类型 → Badge 语义色（供应商识别色）：
+ * OpenAI 系/兼容 → 翠绿；Anthropic → 暖橙；Gemini & Vertex → 天蓝；其它 → 中性。
+ * （靛蓝 tone 留给显式 Agent2API 标识——预设卡/文档里使用。）
+ */
+function channelTypeTone(val: string): BadgeTone {
+  if (val === 'anthropic') return 'anthropic';
+  if (val === 'gemini' || val === 'vertex') return 'gemini';
+  if (val === 'openai_compatible' || val === 'cloudflare') return 'openai';
+  return 'neutral';
 }
 
 function formatRelativeTime(timestamp: number, t: (key: string) => string): string {
@@ -592,13 +933,42 @@ interface ChannelRowCallbacks {
   handleTest: (id: string | number) => Promise<void>;
   handleToggle: (ch: ChannelItem) => void;
   handleDelete: (id: string | number) => void;
+  handleResetCircuit: (id: string | number) => void;
   openChat: (ch: ChannelItem) => void;
   openRowMenu: (e: React.MouseEvent<HTMLButtonElement>, id: string | number) => void;
-  goManageAccounts: (ch: ChannelItem) => void;
+  /** 打开 Key 池管理 Drawer（点形态列的 API Key 徽章） */
+  openKeyDrawer: (ch: ChannelItem) => void;
   describeBalanceRefresh: (ch: ChannelItem) => { state: 'off' | 'ok' | 'error'; title: string };
   setActiveIndex: (i: number) => void;
   setEditingField: (f: { id: string | number; field: 'priority' | 'weight' } | null) => void;
   setEditValue: (v: string) => void;
+}
+
+/** 熔断器快照（GET /api/diagnostics/breakers 的逐渠道条目，裁剪为行内需要的字段） */
+export interface BreakerInfo {
+  state: string;
+  failure_count: number;
+  cooldown_remaining_secs: number;
+}
+
+/** 断路器三态徽章的文案/色调口径（与诊断页同义） */
+const BREAKER_LABEL: Record<string, string> = {
+  closed: '闭合',
+  open: '熔断',
+  halfopen: '半开',
+};
+
+/**
+ * 逐 Key 微缩健康条的分段：ok 可用 / warn 冷却中 / off 停用。
+ * 只取前 8 段（行内微缩展示，完整清单在 Key 池 Drawer）。
+ */
+function keyHealthSegments(ch: ChannelItem): Array<'ok' | 'warn' | 'off'> {
+  const now = Math.floor(Date.now() / 1000);
+  return (ch.api_keys || []).slice(0, 8).map((k) => {
+    if (k.status && k.status !== 'enabled') return 'off';
+    if (k.cooldown_until && k.cooldown_until > now) return 'warn';
+    return 'ok';
+  });
 }
 
 interface ChannelRowProps {
@@ -613,10 +983,10 @@ interface ChannelRowProps {
   editingPriority: boolean;
   editingWeight: boolean;
   editValue: string;
-  acctEnabled: number | null;
-  acctTotal: number | null;
   balanceUpdating: boolean;
   testing: boolean;
+  /** 熔断器快照（未跟踪 = 隐含闭合；null/undefined 不画徽章避免噪音） */
+  breaker?: BreakerInfo | null;
   callbacks: React.MutableRefObject<ChannelRowCallbacks>;
   registerRow: (index: number) => (el: HTMLTableRowElement | null) => void;
 }
@@ -639,10 +1009,9 @@ export const ChannelRow = memo(function ChannelRow({
   editingPriority,
   editingWeight,
   editValue,
-  acctEnabled,
-  acctTotal,
   balanceUpdating,
   testing,
+  breaker,
   callbacks,
   registerRow,
 }: ChannelRowProps): JSX.Element {
@@ -653,6 +1022,7 @@ export const ChannelRow = memo(function ChannelRow({
   // 形态列显示「API Key ×N」：N = 非删除 Key 数（后端 key_count 优先，回退 api_keys 长度）。
   // 没有 Key（legacy 单 Key 渠道 key_count=0）时保持原「API Key」显示。
   const keyCount = ch.key_count ?? (ch.api_keys?.length ?? 0);
+  const healthSegs = keyHealthSegments(ch);
 
   return (
     <tr
@@ -689,36 +1059,80 @@ export const ChannelRow = memo(function ChannelRow({
           </div>
         )}
       </td>
-      {/* 形态（API Key / 账号池）：账号池型是登录态账号的凭证容器 */}
+      {/* 形态（API Key / 账号池存量行）：账号池功能已下线，旧行仅按原值回显。
+          API Key 型可点击打开 Key 池管理 Drawer；右侧微缩健康条逐 Key 展示可用态。 */}
       <td className={`col-kind${colCls('kind')} ta-${colAlign.kind}`}>
-        <span className={`ch-kind-badge ${ch.channel_type === 'account' ? 'is-account' : 'is-key'}`}>
-          {ch.channel_type === 'account' ? <Users size={12} /> : <KeyRound size={12} />}
-          {ch.channel_type === 'account'
-            ? t('账号池')
-            : `${t('API Key')}${keyCount > 0 ? ` ×${keyCount}` : ''}`}
-        </span>
-      </td>
-      {/* 账号数（仅账号池型有值：enabled/total，来自 stats；失败降级 —） */}
-      <td className={`col-accounts${colCls('accounts')} ta-${colAlign.accounts}`}>
-        {(() => {
-          if (ch.channel_type !== 'account') return '—';
-          if (acctEnabled === null || acctTotal === null) return '—';
-          return `${acctEnabled}/${acctTotal}`;
-        })()}
+        <div className="ch-kind-cell">
+          {ch.channel_type === 'account' ? (
+            <span className="ch-kind-badge is-account">
+              <Users size={12} />
+              {t('账号池')}
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ch-kind-badge is-key"
+                onClick={() => callbacks.current.openKeyDrawer(ch)}
+                title={t('打开 Key 池管理')}
+              >
+                <KeyRound size={12} />
+                {`${t('API Key')}${keyCount > 0 ? ` ×${keyCount}` : ''}`}
+              </button>
+              {healthSegs.length > 0 && (
+                <button
+                  type="button"
+                  className="ch-key-health"
+                  onClick={() => callbacks.current.openKeyDrawer(ch)}
+                  title={`${t('可用')} ${healthSegs.filter((s) => s === 'ok').length} / ${healthSegs.length}${keyCount > healthSegs.length ? ` (+${keyCount - healthSegs.length})` : ''}`}
+                  aria-label={t('Key 健康状态')}
+                >
+                  {healthSegs.map((seg, i) => (
+                    <span key={i} className={`ch-key-health-seg s-${seg}`} />
+                  ))}
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </td>
       <td className={`col-type${colCls('type')} ta-${colAlign.type}`}>
-        <span className="ch-type-badge">
+        <Badge tone={channelTypeTone(ch.channel_type)} className="ch-type-badge">
           <TypeIcon size={12} />
           {typeLabel(ch.channel_type, t)}
-        </span>
+        </Badge>
       </td>
       <td className={`col-status${colCls('status')} ta-${colAlign.status}`}>
-        <span
-          className={`ch-status-badge ${ch.status === 'enabled' ? 'ok' : 'bad'}`}
-          title={ch.last_error || undefined}
-        >
-          {ch.status === 'enabled' ? t('启用') : t('禁用')}
-        </span>
+        <div className="ch-status-cell">
+          <span
+            className={`ch-status-badge ${ch.status === 'enabled' ? 'ok' : 'bad'}`}
+            title={ch.last_error || undefined}
+          >
+            {ch.status === 'enabled' ? t('启用') : t('禁用')}
+          </span>
+          {/* 断路器三态徽章（诊断快照；open/halfopen 提供一键 Reset）。
+              closed 只画小圆点（正常态不占宽）；open/halfopen 出文字徽章。 */}
+          {breaker && BREAKER_LABEL[breaker.state] && (
+            breaker.state === 'open' || breaker.state === 'halfopen' ? (
+              <button
+                type="button"
+                className={`ch-breaker-badge s-${breaker.state}`}
+                title={`${t('断路器')}: ${t(BREAKER_LABEL[breaker.state])} · ${t('点击重置')}`}
+                onClick={() => callbacks.current.handleResetCircuit(ch.id)}
+              >
+                <AlertTriangle size={11} />
+                {t(BREAKER_LABEL[breaker.state])}
+                <RotateCcw size={10} className="ch-breaker-reset" />
+              </button>
+            ) : (
+              <span
+                className="ch-breaker-badge s-closed is-dot"
+                title={`${t('断路器')}: ${t('闭合')}`}
+                aria-label={t('闭合')}
+              />
+            )
+          )}
+        </div>
       </td>
       <td className={`col-models${colCls('models')} ta-${colAlign.models}`}>
         {models.length === 0
@@ -880,16 +1294,7 @@ export const ChannelRow = memo(function ChannelRow({
         <div className="ch-actions">
           {ch.channel_type === 'account' ? (
             <>
-              {/* 账号池型：凭证在账号池页管理（管理账号下钻），
-                  这里不提供「编辑 Key / 测试连通性」 */}
-              <button
-                type="button"
-                className="ch-icon-btn"
-                title={t('管理账号')}
-                onClick={() => callbacks.current.goManageAccounts(ch)}
-              >
-                <Users size={15} />
-              </button>
+              {/* 账号池存量行：账号池已下线，仅保留余额 / 启停 / 删除 */}
               <button
                 type="button"
                 className="ch-icon-btn"
@@ -981,7 +1386,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [formError, setFormError] = useState('');
   const addToast = useToast();
   const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
 
   const [showModal, setShowModal] = useState(false);
   const [editChannel, setEditChannel] = useState<ChannelItem | null>(null);
@@ -1004,10 +1408,44 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const [revealingKeyId, setRevealingKeyId] = useState<string | null>(null);
   /** 当前选中的预置供应商 key（仅新增时；编辑回填 null） */
   const [activePreset, setActivePreset] = useState<string | null>(null);
-  /** 向导步骤：pick = 选供应商（新增时的第 1 步）；form = 填配置 */
-  const [modalStep, setModalStep] = useState<'pick' | 'form'>('form');
-  /** 预置供应商搜索（第 1 步卡片网格过滤） */
-  const [presetQuery, setPresetQuery] = useState('');
+
+  // ── 断路器快照（诊断接口逐渠道三态；行内徽章 + 一键 Reset 的数据源）──
+  const [breakerMap, setBreakerMap] = useState<Record<string, BreakerInfo>>({});
+  const loadBreakers = useCallback(async (): Promise<void> => {
+    try {
+      const res = await api.getDiagnosticsBreakers();
+      if (res?.success && res.data?.breakers) {
+        const map: Record<string, BreakerInfo> = {};
+        for (const b of res.data.breakers) {
+          map[b.channel_id] = {
+            state: b.state,
+            failure_count: b.failure_count,
+            cooldown_remaining_secs: b.cooldown_remaining_secs,
+          };
+        }
+        setBreakerMap(map);
+      }
+    } catch {
+      /* 快照加载失败静默：行内徽章缺省（不阻塞主列表） */
+    }
+  }, []);
+
+  // ── Key 池管理 Drawer（点行内「API Key ×N」徽章打开）──
+  const [keyDrawerChannel, setKeyDrawerChannel] = useState<ChannelItem | null>(null);
+  /** Drawer 内写操作后的精确刷新：只换该渠道快照 + 主列表对应行，不整页 loading */
+  const refreshKeyDrawer = useCallback(async (id: string | number): Promise<void> => {
+    try {
+      const res = await api.listChannels({ page_size: 0 });
+      const fresh = (res?.data ?? []).map(mapChannelItem).find((c) => c.id === id);
+      if (fresh) {
+        setKeyDrawerChannel((prev) => (prev && prev.id === id ? fresh : prev));
+        setChannels((prev) => prev.map((c) => (c.id === id ? fresh : c)));
+      }
+      void loadBreakers();
+    } catch {
+      /* 静默：下一次操作或列表刷新会重试 */
+    }
+  }, [loadBreakers]);
 
   // ── 全局模型目录候选（映射编辑器源/目标的可搜索下拉）──
   const [globalModels, setGlobalModels] = useState<string[]>([]);
@@ -1195,10 +1633,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   );
   const [typeFilter, setTypeFilter] = useState<ChTypeFilter>(chFilters.type as ChTypeFilter);
   const [sortMode, setSortMode] = useState<ChSortMode>(chFilters.sort as ChSortMode);
-  /** 账号池型供应商的账号数（enabled/total），页面加载时并发拉一次；失败静默显示「—」 */
-  const [accountStats, setAccountStats] = useState<Record<string, AccountSessionStatsItem>>({});
-  /** 插件渠道下拉选项：已安装且启用的插件包声明的 provider（GET /api/plugins，不新开端点） */
-  const [pluginProviders, setPluginProviders] = useState<Array<{ id: string; label: string }>>([]);
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：ch-colcfg（数组：顺序+对齐）与 ch-cols（显隐表）合成 v1 形态
   // 喂公共层；ch-colw 列宽覆盖并进 v2；搬完删旧键。存储读写走 storage 封装。
@@ -1273,7 +1707,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       balance_scheme: '',
       balance_query_interval_secs: '0',
       balance_fields: {},
-      plugin_provider: '',
       backup_base_urls: '',
     };
   }
@@ -1342,8 +1775,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       balance_fields: {},
     }));
     setActivePreset(preset.key);
-    // 选中预置后直接进「填配置」步（两步式向导）
-    setModalStep('form');
   }
 
   // 全量拉取（page_size=0）：过滤/排序/分页全在前端，交互对齐模型管理页。
@@ -1352,6 +1783,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     void loadChannels().catch((err: unknown) => {
       setError(err instanceof Error ? err.message : String(err));
     });
+    // 仅首挂载拉取；loadChannels 是每次渲染重建的闭包，进 deps 会无限循环刷新
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 筛选条件变化时把页码重置到 1（避免「第 3 页 + 新筛选」导致空页）
@@ -1680,47 +2113,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 统一供应商列表：账号池型不再隐藏（channel_type='account' 是账号池容器，
       // 但它本身也是一条「供应商」，形态列 + 账号数列足以说明差异）。
       setChannels(items);
+      // 熔断器快照与列表并行刷新（行内三态徽章的数据源；失败静默不阻塞列表）
+      void loadBreakers();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
   };
-
-  /**
-  /**
-   * 插件渠道可选的 provider 名单（表单 plugin_provider 下拉的数据源）。
-   * 复用插件管理页的 GET /api/plugins：已安装且**启用**的包 → providers[]。
-   * 接口不可用（插件后端未就绪/未安装任何插件）时静默降级为空列表，
-   * 下拉空态提示由渲染层兜底，不阻塞渠道表单其他功能。
-   */
-  useEffect(() => {
-    api.listPlugins()
-      .then((res) => {
-        const enabled = (res?.data?.packs ?? []).filter((p) => p.enabled);
-        setPluginProviders(
-          enabled.flatMap((p) => p.providers.map((pr) => ({ id: pr.id, label: pr.label || pr.id }))),
-        );
-      })
-      .catch(() => { /* 静默：插件后端未就绪 = provider 名单为空 */ });
-  }, []);
-
-  /**
-   * 账号池型的账号数（账号数列）：`api.accountSessionStats()` 按渠道聚合。
-   * 与列表并行拉一次；接口失败静默降级（单元格显示「—」），不阻塞列表。
-   * 不在每次 loadChannels 里重拉：账号增删发生在「账号池」Tab，切回来
-   * 重新挂载时 AccountSessions 自己会拉新数据，这里只需页面级快照。
-   */
-  useEffect(() => {
-    api.accountSessionStats()
-      .then((res) => {
-        const list = res?.data?.channels ?? [];
-        const map: Record<string, AccountSessionStatsItem> = {};
-        for (const s of list) map[String(s.channel_id)] = s;
-        setAccountStats(map);
-      })
-      .catch(() => { /* 接口不可用时静默：列显示 — */ });
-  }, []);
 
   const openAdd = (): void => {
     setEditChannel(null);
@@ -1730,9 +2130,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     // 新增时先给一行空的 Key 输入；非多 Key 类型的表单项不渲染它，也不提交。
     setForm({ ...defaultForm(), api_keys: [emptyKeyRow()] });
     setActivePreset(null);
-    setPresetQuery('');
-    // 新增走两步向导：先选供应商（可跳过直接自定义）
-    setModalStep('pick');
     setShowModal(true);
   };
 
@@ -1743,25 +2140,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     // 查看完整 Key 的明文只属于当前编辑对象，切换时清空
     setRevealedKeys({});
     setRevealingKeyId(null);
-    // 多 Key 回填：只回脱敏 hint + 状态 + 冷却 + 备注；明文永远留空（留空 = 保持原密钥）
-    const keyRows: ChannelKeyForm[] = (ch.api_keys || []).map((k) => ({
-      id: k.id,
-      key: '',
-      enabled: k.status !== 'disabled',
-      origEnabled: k.status !== 'disabled',
-      deleted: false,
-      note: k.note || '',
-      origNote: k.note || '',
-      hint: k.key_hint,
-      status: k.status,
-      cooldown_until: k.cooldown_until ?? null,
-      last_error: k.last_error ?? null,
-    }));
-    // 旧版单 Key 渠道（api_keys 为空但 legacy api_key 非空）：合成一行「旧版单 Key」，
-    // hint 用后端回显的掩码串。保存时提交 sentinel 让后端把它纳入多 Key。
-    if (keyRows.length === 0 && ch.api_key) {
-      keyRows.push(legacyKeyRow(ch.api_key));
-    }
+    // 多 Key 回填：与 Key 池 Drawer 同一口径（只回脱敏 hint + 状态 + 冷却 + 备注）
+    const keyRows: ChannelKeyForm[] = channelKeyRows(ch);
     setForm({
       name: ch.name || '',
       channel_type: ch.channel_type || 'openai_compatible',
@@ -1780,7 +2160,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       cost_pricing: ch.cost_pricing || {},
       quirks: quirksToForm(ch.quirks),
       balance_scheme: ch.balance_scheme || '',
-      plugin_provider: ch.plugin_provider || '',
       // #32 PR3 巡检间隔回填：三态（null / undefined / 0）已在 loadChannels
       // 收成 null，这里统一落 '0' = 关闭档。后端 mask_channel 恒显式序列化，
       // 「这条渠道从没这字段」与「用户亲手关掉」是同一个值，回填只有一种落点。
@@ -1793,8 +2172,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 备用入口回填：每行一个 URL（后端已归一化为去尾斜杠的可信 HTTPS 列表）
       backup_base_urls: (ch.backup_base_urls || []).join('\n'),
     });
-    // 编辑直达第 2 步（供应商已定）
-    setModalStep('form');
     setShowModal(true);
   };
 
@@ -1830,9 +2207,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // 编辑时也总是提交，用户清空表单即等于「清掉特判」
       quirks: formToQuirks(form.quirks, form.balance_fields) ?? {},
       balance_scheme: form.balance_scheme,
-      // 插件渠道：plugin_provider 是 ChannelRequest 的 serde(default) 字段，
-      // 直接透传（后端 add/update 校验 plugin 类型时必填，空串会被 400 拦下）
-      plugin_provider: form.plugin_provider,
       // 备用入口：总是提交数组（后端 Option<Vec<String>> 三态，缺省 = 保持原值）。
       // 每行一个 URL，空行丢弃；清空输入框 = 提交 [] = 显式清掉备用入口。
       // 服务端归一化（去重/去主入口/校验可信 HTTPS），超限或非法 URL 返回 400。
@@ -1881,11 +2255,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   const handleSave = async (): Promise<void> => {
     if (!form.name) { setFormError(t('名称为必填项')); return; }
-    // 插件渠道不走 base_url（后端 SSRF 校验对空地址合法，转发由插件包接管），
-    // 但 plugin_provider 必填（后端 add/update 会 400，数据面按它路由）
-    if (form.channel_type === 'plugin') {
-      if (!form.plugin_provider) { setFormError(t('插件渠道必须选择接管的提供商')); return; }
-    } else if (
+    if (
       form.channel_type !== 'cloudflare' &&
       // 账号池型供应商的选择器里没有 base_url 这个入口（凭证与上游地址都在账号上，
       // 后端 add/update 对空 base_url 合法）；不豁免就会让「键盘 Enter 打开编辑」
@@ -1979,6 +2349,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         await api.resetChannelCircuit(id);
         addToast(t('断路器已重置'));
         loadChannels();
+        // Drawer 里的 Key 池同步刷新（reset 会清渠道冷却，Key 级冷却另行展示）
+        if (keyDrawerChannel?.id === id) {
+          try {
+            const res = await api.listChannels({ page_size: 0 });
+            const fresh = (res?.data ?? []).map(mapChannelItem).find((c) => c.id === id);
+            if (fresh) setKeyDrawerChannel(fresh);
+          } catch { /* 静默 */ }
+        }
       },
     });
   };
@@ -1998,11 +2376,6 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   // Esc 关闭三个弹窗（键盘可达性）。保存/批量执行中与遮罩点击口径一致，不响应 Esc。
   // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
-
-  /** 账号池型供应商下钻：切到「账号池」Tab 并按该供应商过滤（?provider=） */
-  const goManageAccounts = (ch: ChannelItem): void => {
-    navigate(`/channels?tab=accounts&provider=${encodeURIComponent(String(ch.id))}`);
-  };
 
   // PATCH 部分更新 — 仅传 status 字段，避免脱敏 api_key 覆盖真实密钥。
   // 停用直接影响生产流量 → 确认弹窗；启用方向直接执行。
@@ -2146,9 +2519,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     handleTest,
     handleToggle,
     handleDelete,
+    handleResetCircuit,
     openChat,
     openRowMenu,
-    goManageAccounts,
+    openKeyDrawer: (ch: ChannelItem) => setKeyDrawerChannel(ch),
     describeBalanceRefresh,
     setActiveIndex,
     setEditingField,
@@ -2404,10 +2778,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     editingPriority={editingField?.id === ch.id && editingField?.field === 'priority'}
                     editingWeight={editingField?.id === ch.id && editingField?.field === 'weight'}
                     editValue={editingField?.id === ch.id ? editValue : EMPTY_EDIT_VALUE}
-                    acctEnabled={accountStats[String(ch.id)]?.enabled ?? null}
-                    acctTotal={accountStats[String(ch.id)]?.total ?? null}
                     balanceUpdating={updatingBalance.has(ch.id)}
                     testing={testingId === ch.id}
+                    breaker={breakerMap[String(ch.id)] ?? null}
                     callbacks={rowCallbacks}
                     registerRow={registerRow}
                   />
@@ -2473,108 +2846,64 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         open={showModal}
         onClose={() => { if (!saving) closeModal(); }}
         closeOnOverlayClick={false}
-        size={!editChannel && modalStep === 'pick' ? 'xl' : 'lg'}
-        title={(
-          <>
-            {editChannel ? t('编辑供应商') : t('添加供应商')}
-            {!editChannel && (
-              <span className="ch-wizard-step">
-                {modalStep === 'pick' ? t('第 1 步 / 2 · 选供应商') : t('第 2 步 / 2 · 填配置')}
-              </span>
-            )}
-          </>
-        )}
+        size="lg"
+        title={editChannel ? t('编辑供应商') : t('添加供应商')}
         footer={(
           <>
             <Button variant="outline" onClick={closeModal} disabled={saving}>{t('取消')}</Button>
-            {!editChannel && modalStep === 'pick' ? (
-              <Button type="button" onClick={() => setModalStep('form')}>
-                {t('自定义供应商')}
-              </Button>
-            ) : (
-              <Button onClick={() => { void handleSave(); }} disabled={saving || mappingInvalid}>
-                {saving ? t('保存中...') : (editChannel ? t('更新') : t('添加'))}
-              </Button>
-            )}
+            <Button loading={saving} onClick={() => { void handleSave(); }} disabled={mappingInvalid}>
+              {saving ? t('保存中...') : (editChannel ? t('更新') : t('添加'))}
+            </Button>
           </>
         )}
       >
               {/* 错误提示进弹窗 body（页面级 error 会被遮罩盖住；与列表 error 分开维护） */}
               {formError && <div className="error-message" style={{ marginBottom: 12 }}>{formError}</div>}
 
-              {/* ── 第 1 步：选供应商（新增时；对齐账号池添加账号弹框的卡片网格）── */}
-              {!editChannel && modalStep === 'pick' && (
-                <div className="ch-preset-section">
-                  <div className="models-search" style={{ marginBottom: 10 }}>
-                    <Search size={14} className="models-search-icon" />
-                    <input
-                      className="form-input"
-                      placeholder={t('搜索预置供应商…')}
-                      value={presetQuery}
-                      onChange={(e) => setPresetQuery(e.target.value)}
-                      aria-label={t('搜索预置供应商')}
-                    />
+              {/* ── 顶部：5 大协议预设卡片（仅新增；点卡片一键预填协议/地址/quirks）── */}
+              {!editChannel && (
+                <div className="ch-preset-strip" role="listbox" aria-label={t('协议预设')}>
+                  <div className="ch-preset-strip-head">
+                    <span>{t('协议预设')}</span>
+                    <span className="ch-preset-strip-hint">{t('点卡片一键预填，仍可手动修改')}</span>
                   </div>
-                  <div className="ch-preset-grid" role="listbox" aria-label={t('预置供应商')}>
-                    {PRESET_PROVIDERS.filter((preset) => {
-                      const q = presetQuery.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        preset.name.toLowerCase().includes(q)
-                        || (preset.key?.toLowerCase?.() ?? '').includes(q)
-                        || (preset.baseUrl ?? '').toLowerCase().includes(q)
-                      );
-                    }).map((preset) => {
+                  <div className="ch-preset-strip-cards">
+                    {PRESET_PROVIDERS.map((preset) => {
                       const icon = presetIconOf(preset.key);
                       return (
                         <button
                           type="button"
                           key={preset.key}
-                          className={`ch-preset-card ${activePreset === preset.key ? 'active' : ''}`}
+                          role="option"
+                          aria-selected={activePreset === preset.key}
+                          className={`ch-preset-chip ${activePreset === preset.key ? 'active' : ''}`}
                           onClick={() => applyPreset(preset)}
+                          title={preset.hint ? t(preset.hint) : preset.baseUrl || undefined}
                         >
                           {icon ? (
-                            <img className="ch-preset-logo" src={icon} alt="" loading="lazy" />
+                            <img className="ch-preset-chip-logo" src={icon} alt="" loading="lazy" />
                           ) : (
-                            <span className="ch-preset-initial">{preset.name.slice(0, 1)}</span>
+                            <span className="ch-preset-chip-initial">{preset.name.slice(0, 1)}</span>
                           )}
-                          <span className="ch-preset-name">{t(preset.name)}</span>
-                          <span className="ch-preset-url">{preset.baseUrl || t('自填地址')}</span>
-                          {/* FE-26：预置提示是中文文案，必须过 t()（英文界面不再残留中文） */}
-                          {preset.hint && <span className="ch-preset-hint">{t(preset.hint)}</span>}
-                          <span className="ch-preset-badges">
-                            {preset.noAuth && <span className="ch-preset-badge">{t('免密钥')}</span>}
-                            {preset.balanceScheme && <span className="ch-preset-badge">{t('余额查询')}</span>}
-                          </span>
+                          <span className="ch-preset-chip-name">{t(preset.name)}</span>
                         </button>
                       );
                     })}
-                  </div>
-                  <div className="ch-preset-skip">
-                    <Button variant="outline" type="button" onClick={() => setModalStep('form')}>
-                      {t('自定义供应商（跳过预置）')}
-                    </Button>
-                    <span className="ch-preset-skip-hint">
-                      {t('账号池型供应商请到「账号池」Tab 添加账号时自动创建，这里只建 API Key 型')}
-                    </span>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={activePreset === null}
+                      className={`ch-preset-chip is-custom ${activePreset === null ? 'active' : ''}`}
+                      onClick={() => setActivePreset(null)}
+                      title={t('自定义供应商（跳过预置）')}
+                    >
+                      <span className="ch-preset-chip-initial">+</span>
+                      <span className="ch-preset-chip-name">{t('自定义')}</span>
+                    </button>
                   </div>
                 </div>
               )}
 
-              {/* ── 第 2 步：填配置 ── */}
-              {(editChannel || modalStep === 'form') && !editChannel && (
-                <div className="ch-wizard-bar">
-                  <span>
-                    {t('供应商')}：
-                    {activePreset
-                      ? t(PRESET_PROVIDERS.find((p) => p.key === activePreset)?.name ?? activePreset)
-                      : t('自定义')}
-                  </span>
-                  <Button variant="outline" type="button" onClick={() => setModalStep('pick')}>
-                    {t('更换供应商')}
-                  </Button>
-                </div>
-              )}
               <Input
                 label={`${t('名称')} *`}
                 placeholder={t('例如：OpenAI 官方')}
@@ -2613,21 +2942,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   {t(AUTH_HINT[form.channel_type as keyof typeof AUTH_HINT]!)}
                 </div>
               )}
-              {/* 插件渠道：只选 provider（插件包接管转发，无 base_url/鉴权可言）；
-                  选项 = 已安装且启用的插件包声明的提供商（GET /api/plugins） */}
-              {form.channel_type === 'plugin' ? (
-                <Select
-                  label={t('插件提供商')}
-                  value={form.plugin_provider}
-                  onChange={(e) => setForm({ ...form, plugin_provider: e.target.value })}
-                  hint={pluginProviders.length === 0 ? t('暂无可用的插件提供商：请先在插件管理页安装并启用插件包') : undefined}
-                >
-                  <option value="">{t('请选择插件提供商')}</option>
-                  {pluginProviders.map((pr) => (
-                    <option key={pr.id} value={pr.id}>{pr.label}</option>
-                  ))}
-                </Select>
-              ) : form.channel_type === 'cloudflare' ? (
+              {form.channel_type === 'cloudflare' ? (
                 <Input
                   label={t('Cloudflare 账号 ID')}
                   placeholder={t('Cloudflare 账号 ID')}
@@ -3152,6 +3467,25 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       </Modal>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {/* ── Key 池管理 Drawer（右侧滑出；点行内「API Key ×N」徽章打开）── */}
+      <Drawer
+        open={keyDrawerChannel !== null}
+        onClose={() => setKeyDrawerChannel(null)}
+        title={keyDrawerChannel ? `${t('Key 池管理')} — ${keyDrawerChannel.name}` : t('Key 池管理')}
+        subtitle={t('多行批量粘贴、逐 Key 启停 / 测活 / 清冷却；写操作按 id 增量提交，不覆盖其他 Key。')}
+        size="lg"
+      >
+        {keyDrawerChannel && (
+          <KeyPoolDrawer
+            channel={keyDrawerChannel}
+            t={t}
+            addToast={addToast}
+            confirm={setConfirmState}
+            refresh={refreshKeyDrawer}
+          />
+        )}
+      </Drawer>
 
       {showChat && chatChannel && (
         <Modal

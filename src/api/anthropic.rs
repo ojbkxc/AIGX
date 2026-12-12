@@ -907,6 +907,7 @@ pub async fn handle_messages(
             model: model.clone(),
             chat_req: std::sync::Arc::clone(&chat_req),
             request_id: request_id.clone(),
+            purge_applied: purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             ip: client_ip.clone(),
             user_id: api_key.user_id.clone(),
             client: client.clone(),
@@ -931,7 +932,7 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
+        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
                 // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
@@ -946,22 +947,21 @@ pub async fn handle_messages(
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
-            // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
-            let upstream = super::openai::resolve_upstream_model(
+            // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
+            //（§1 多 target），各候选各自命中（价格绑定请求别名，见入口计价）。
+            let upstream = super::openai::resolve_upstream_model_for(
                 plan_model,
                 ch_ref.as_ref(),
                 &state.model_mapper,
+                hit_target.as_deref(),
             );
-            if upstream.as_str() != plan_model
-                && super::openai::ensure_model_priced(&state, &upstream).is_err()
-            {
-                tracing::warn!(
-                    "messages stream mapping: {plan_model} -> {upstream} unpriced, skip channel {cid:?}"
+            // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
+            // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留
+            // 改名诊断，不调用 `ensure_model_priced` 做候选级门禁。
+            if upstream.as_str() != plan_model {
+                tracing::debug!(
+                    "messages stream mapping: {plan_model} -> {upstream} (billed by alias), channel {cid:?}"
                 );
-                last_error = Some(crate::bridge::BridgeError::Config(format!(
-                    "mapped upstream '{upstream}' has no price configured"
-                )));
-                continue;
             }
             // 本次尝试的请求体：默认共享 `base_req`，上游模型名通过
             // `chat_stream_with_model` 覆盖（不为改 model 深拷贝整包对话）。
@@ -1229,9 +1229,12 @@ pub async fn handle_messages(
                             session_id.as_deref(),
                         );
                         // P0-2/P0-1：确定性失败隔离（与 chat 面同口径），
-                        // 首次建立时按渠道去重告警。
-                        let isolation_model =
-                            super::openai::routing_model_for(&state.model_mapper, plan_model);
+                        // 首次建立时按渠道去重告警。§1 多 target：隔离键 =
+                        // 本候选命中的 target（与选路侧 `is_model_isolated`
+                        // 同键）；无命中时退回链式选路键（历史口径）。
+                        let isolation_model = hit_target.clone().unwrap_or_else(|| {
+                            super::openai::routing_model_for(&state.model_mapper, plan_model)
+                        });
                         if let Some(event) = state.channel_store.note_deterministic_isolation(
                             c,
                             &isolation_model,
@@ -1800,6 +1803,8 @@ pub async fn handle_messages(
                 client: client.clone(),
                 request_id: request_id.clone(),
                 upstream_request_id: ctx.upstream_request_id.clone(),
+                purge_applied: purge_cfg.enabled
+                    && (purge_applied.changed || purge_applied.skill_hit),
                 channel_id: used_channel_id.clone(),
                 channel_name: used_channel_id
                     .as_ref()
@@ -2026,6 +2031,7 @@ pub async fn handle_messages(
             model: model.clone(),
             chat_req: std::sync::Arc::clone(&chat_req),
             request_id: request_id.clone(),
+            purge_applied: purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             ip: client_ip.clone(),
             user_id: api_key.user_id.clone(),
             client: client.clone(),
@@ -2049,7 +2055,7 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        for (plan_model, (bridge, cid, ch_ref)) in attempt_plan {
+        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
                 // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
@@ -2064,22 +2070,21 @@ pub async fn handle_messages(
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
-            // 渠道级模型映射：按选定渠道解析上游真实模型名（= 价格表名）
-            let upstream = super::openai::resolve_upstream_model(
+            // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
+            //（§1 多 target），各候选各自命中（价格绑定请求别名，见入口计价）。
+            let upstream = super::openai::resolve_upstream_model_for(
                 plan_model,
                 ch_ref.as_ref(),
                 &state.model_mapper,
+                hit_target.as_deref(),
             );
-            if upstream.as_str() != plan_model
-                && super::openai::ensure_model_priced(&state, &upstream).is_err()
-            {
-                tracing::warn!(
-                    "messages mapping: {plan_model} -> {upstream} unpriced, skip channel {cid:?}"
+            // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
+            // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留
+            // 改名诊断，不调用 `ensure_model_priced` 做候选级门禁。
+            if upstream.as_str() != plan_model {
+                tracing::debug!(
+                    "messages mapping: {plan_model} -> {upstream} (billed by alias), channel {cid:?}"
                 );
-                last_error = Some(crate::bridge::BridgeError::Config(format!(
-                    "mapped upstream '{upstream}' has no price configured"
-                )));
-                continue;
             }
             // 本次尝试的请求体：默认共享 `base_req`，上游模型名通过
             // `chat_with_model` 覆盖（不为改 model 深拷贝整包对话）。仅当提供商
@@ -2340,9 +2345,12 @@ pub async fn handle_messages(
                             session_id.as_deref(),
                         );
                         // P0-2/P0-1：确定性失败隔离（与 chat 面同口径），
-                        // 首次建立时按渠道去重告警。
-                        let isolation_model =
-                            super::openai::routing_model_for(&state.model_mapper, plan_model);
+                        // 首次建立时按渠道去重告警。§1 多 target：隔离键 =
+                        // 本候选命中的 target（与选路侧 `is_model_isolated`
+                        // 同键）；无命中时退回链式选路键（历史口径）。
+                        let isolation_model = hit_target.clone().unwrap_or_else(|| {
+                            super::openai::routing_model_for(&state.model_mapper, plan_model)
+                        });
                         if let Some(event) = state.channel_store.note_deterministic_isolation(
                             c,
                             &isolation_model,

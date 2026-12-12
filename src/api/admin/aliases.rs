@@ -3,19 +3,17 @@
 //! ── 为什么需要这一层 ────────────────────────────────────────
 //! Agent2API v3.5.1 把这些能力做成了**独立端点**（`api/timeouts_api.rs`、
 //! `api/retry_api.rs`、`api/cors.rs`、`api/stats_api.rs`、`api/logs_api.rs`、
-//! `api/cloud_sync.rs`、`api/backup_api.rs`、`http.rs` 的 `/api/session/login/*`），
+//! `api/cloud_sync.rs`、`api/backup_api.rs`），
 //! 外部脚本、文档与老客户端都按这些路径与字段名调用。AIGX 把同样的能力
 //! 折进了别的路径（`/api/limits`、`/api/dashboard/report/*`、
-//! `/api/logs/requests*`、`/api/admin/sync/*`、`/api/backup/*`、
-//! `/api/account-sessions/login/*`）—— 功能都在，但**路径与字段名不同**，
-//! 照着 A2A 写的调用方会 404。
+//! `/api/logs/requests*`、`/api/admin/sync/*`、`/api/backup/*`）—— 功能都在，
+//! 但**路径与字段名不同**，照着 A2A 写的调用方会 404。
 //!
 //! 本模块只做「路径 + 字段名」的翻译，**不引入第二份真相**：
 //! - 配置类（timeouts / retry / cors）读写走同一条 [`update_admin_config`]
 //!   （字段级读-改-写，不做整包覆盖）；
 //! - 只读类（stats / logs / cloud-sync / backup）**直接调用 AIGX 既有 handler**，
-//!   不发 HTTP 自请求、不复制查询逻辑；
-//! - 登录类（`/api/session/login/*`）是**同一个 handler 挂两个 path**。
+//!   不发 HTTP 自请求、不复制查询逻辑。
 //!
 //! ── 字段映射（配置类）───────────────────────────────────────
 //! | A2A 字段 | AIGX 字段 | 单位 |
@@ -47,7 +45,6 @@
 //! | `GET /api/cloud-sync/remote` | `sync::transport::Transport::get_manifest` | 远端 manifest 摘要 |
 //! | `POST /api/backup/upload` | `backup::handle_backup_import`（同 handler） | 文档契约不是 multipart |
 //! | `GET /api/backup/progress` | 常量 `{status:"idle"}` | AIGX 是同步恢复，无进度状态机 |
-//! | `/api/session/login/{start,wait,cancel,callback,sms/send,sms/verify,oauth/start}` | `account_login::handle_login_*` | 同 handler 挂第二个 path |
 //!
 //! ── `overview` 字段映射与单位 ───────────────────────────────
 //! | A2A 字段 | AIGX 字段 | 单位换算 |
@@ -84,11 +81,6 @@
 //! - `GET /api/model-access/{keys,models}`：AIGX 没有网关 Key 作用域概念
 //!   （`frontend/src/components/chat/AsstSettingsDrawer.tsx` 已注明「AIGX 无该
 //!   概念」），`src/` 里 grep `model_access` / `model-access` 零命中 —— 无数据源。
-//! - `GET /api/session/login/methods`：A2A 回的是运行期可查的
-//!   `LoginMethodMetadata`（`methods[]` / `prompts[]` / `instructions` /
-//!   `dynamicPrompts`）。AIGX 的登录方式是编译期内置（`account_login/` 18 家 +
-//!   插件宿主声明），最近的近似是 `/api/account-sessions/providers` 里的
-//!   `login.methods`，**形状不同**，照抄会把客户端读 `methods[].kind` 读成 null。
 //! - `POST /api/stats/requests` 的 `DELETE`、`GET /api/stats/requests/clear-preview`：
 //!   AIGX 对应物是 `/api/logs/requests/clear` 与 `/api/logs/requests/clear-preview`，
 //!   **路径已存在且语义等价**，不需要别名（本次任务也未要求）。
@@ -192,38 +184,6 @@ pub fn router() -> axum::Router<AppState> {
             post(super::backup::handle_backup_import),
         )
         .route("/api/backup/progress", get(backup_progress))
-        // ── 登录（A2A http.rs → AIGX /api/account-sessions/login/*）──
-        // 只挂 AIGX 已有的 handler；`interaction` / `wasm-callback` 两条已由
-        // `plugin_login::router()` 注册在同一个 path 上，这里**不再重复**注册
-        // （axum 同一个 path+method 注册两遍会在启动时 panic）。
-        .route(
-            "/api/session/login/start",
-            post(super::account_login::handle_login_start),
-        )
-        .route(
-            "/api/session/login/wait",
-            get(super::account_login::handle_login_wait),
-        )
-        .route(
-            "/api/session/login/cancel",
-            post(super::account_login::handle_login_cancel),
-        )
-        .route(
-            "/api/session/login/callback",
-            post(super::account_login::handle_login_callback),
-        )
-        .route(
-            "/api/session/login/sms/send",
-            post(super::account_login::handle_login_sms_send),
-        )
-        .route(
-            "/api/session/login/sms/verify",
-            post(super::account_login::handle_login_sms_verify),
-        )
-        .route(
-            "/api/session/login/oauth/start",
-            post(super::account_login::handle_login_oauth_start),
-        )
 }
 
 /// 解析 JSON 对象体（体积上限 + 必须是对象）。

@@ -6,6 +6,8 @@
 //   3. 重复 key 去重（脏数据不应该让 hidden 列表膨胀）。
 import { describe, expect, it } from 'vitest';
 import {
+  LEGACY_MENU_KEYS,
+  SIDEBAR_GROUPS,
   SIDEBAR_MENUS,
   defaultLayout,
   isFixedMenu,
@@ -22,6 +24,17 @@ describe('平铺布局：hidden 字段规整', () => {
     expect(layout.hidden).toEqual(['/chat', '/keys']);
   });
 
+  it('已删旧页面的历史 key（/plugins 等）被剔除', () => {
+    // 老存盘里可能躺着插件管理 / 账号池 / 签到 / 独立诊断页的 key
+    const layout = normalizeHidden({
+      hidden: ['/plugins', '/chat', '/accounts', '/account-sessions', '/checkin', '/diagnostics', '/keys'],
+    });
+    expect(layout.hidden).toEqual(['/chat', '/keys']);
+    expect(LEGACY_MENU_KEYS).toContain('/plugins');
+    // 正控：合法 key 一个不少
+    for (const legacy of LEGACY_MENU_KEYS) expect(normalizeHidden({ hidden: [legacy] }).hidden).toEqual([]);
+  });
+
   it('固定项（/settings）不可隐藏，normalize 时被剔除', () => {
     const fixed = SIDEBAR_MENUS.find((m) => m.fixed);
     if (!fixed) throw new Error('SIDEBAR_MENUS 里应有至少一个固定项');
@@ -35,6 +48,35 @@ describe('平铺布局：hidden 字段规整', () => {
   it('重复 key 去重', () => {
     const layout = normalizeHidden({ hidden: ['/chat', '/keys', '/chat', '/logs', '/keys'] });
     expect(layout.hidden).toEqual(['/chat', '/keys', '/logs']);
+  });
+});
+
+describe('侧栏分组：四组完整性', () => {
+  it('每个菜单都属于且只属于一个已注册分组，分组内非空（管理员视角）', () => {
+    const groupIds = SIDEBAR_GROUPS.map((g) => g.id);
+    for (const menu of SIDEBAR_MENUS) {
+      expect(groupIds).toContain(menu.group);
+    }
+    const adminMenus = roleFilter(SIDEBAR_MENUS, true);
+    for (const g of SIDEBAR_GROUPS) {
+      expect(adminMenus.some((m) => m.group === g.id)).toBe(true);
+    }
+  });
+
+  it('四组分打字面量（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统）', () => {
+    expect(SIDEBAR_GROUPS.map((g) => g.id)).toEqual(['overview', 'gateway', 'distribution', 'system']);
+    expect(SIDEBAR_GROUPS.map((g) => g.labelKey)).toEqual(['概览', '网关与路由', '分发与商业化', '交互、调试与系统']);
+  });
+
+  it('「供应商渠道」落在网关与路由组；密钥/日志落在分发与商业化组', () => {
+    const byKey = new Map(SIDEBAR_MENUS.map((m) => [m.key, m]));
+    expect(byKey.get('/channels')?.labelKey).toBe('供应商渠道');
+    expect(byKey.get('/channels')?.group).toBe('gateway');
+    expect(byKey.get('/model-manage')?.group).toBe('gateway');
+    expect(byKey.get('/routing')?.group).toBe('gateway');
+    expect(byKey.get('/keys')?.group).toBe('distribution');
+    expect(byKey.get('/logs')?.group).toBe('distribution');
+    expect(byKey.get('/settings')?.group).toBe('system');
   });
 });
 

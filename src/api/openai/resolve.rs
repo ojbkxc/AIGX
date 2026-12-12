@@ -8,7 +8,6 @@ use crate::api::common::extract_api_key_bearer_first as extract_api_key;
 use crate::api::common::extract_client_ip;
 use crate::bridge::Bridge;
 use crate::channel::routing_policy::RequestNeeds;
-use crate::model::capability::CapabilityMask;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -31,17 +30,13 @@ pub const REASON_KEY_PROVIDER_NOT_ALLOWED: &str = "key_provider_not_allowed";
 /// 明确不要的供应商（如 cloudflare）悄悄打上去——这是白名单绕过，不是
 /// 「紧急放行」。此原因码让被压下的兜底在 route_replay 回放里可解释。
 pub const REASON_HUB_PROVIDER_NOT_ALLOWED: &str = "hub_provider_not_allowed";
-/// Hub 兜底没有可用凭证（账号池为空且未配置 `cf_binding_key`，也未显式
-/// 允许匿名调用）：不追加候选——空 key 的匿名调用只会换来上游 401，
+/// Hub 兜底没有可用凭证（未配置 `cf_binding_key`，也未显式允许匿名调用）：不追加候选——空 key 的匿名调用只会换来上游 401，
 /// 并把真实错误（404/503/冷却）掩盖成「客户端 key 错」。
 pub const REASON_HUB_NOT_CONFIGURED: &str = "hub_not_configured";
 /// 模型由启用渠道声明（`model_declared_by_channel`），按 Keep 规则剔除
 /// 仅 Hub 的兜底候选：真实渠道的错误必须原样浮出，不能被打到一个
 /// 不服务该模型的 Hub 上。
 pub const REASON_HUB_DECLARED_BY_CHANNEL: &str = "hub_suppressed_model_declared";
-/// 插件渠道有声明但宿主未接管（未安装/未启用/崩溃退避）：候选被跳过，
-/// 不再静默落到 Hub 兜底（A3）。
-pub const REASON_PLUGIN_HOST_MISSING: &str = "plugin_host_missing";
 /// Vertex 渠道的服务账号 JSON 解析失败（A4）：候选无法构造，显式归因。
 pub const REASON_VERTEX_SA_INVALID: &str = "vertex_service_account_invalid";
 /// Hub 兜底被全局配置开关关闭（`hub_fallback_enabled = false`，审计 P1-3）。
@@ -49,23 +44,57 @@ pub const REASON_VERTEX_SA_INVALID: &str = "vertex_service_account_invalid";
 /// 只影响**无渠道兜底**：模型由启用渠道声明时的 Keep 规则最优先，第一级
 /// CF 渠道与 Key 显式允许 cloudflare 的渠道候选都不经过本门禁。
 pub const REASON_HUB_DISABLED_BY_CONFIG: &str = "hub_disabled_by_config";
+/// 别名存在 enabled 映射条目，但其 target 当前**没有任何可用渠道**
+/// （enabled + 模型规则放行 + 未隔离）。此时 Hub 兜底不再被「已声明」
+/// 抑制，而是继续走开关/别名/凭证门禁——本原因码让失败日志说清
+/// 「为什么这次 Hub 兜底是放行的」（与 `hub_suppressed_model_declared`
+/// 互斥：那条是声明渠道仍可用时 Hub 被压下的归因）。
+pub const REASON_HUB_DECLARED_BUT_UNAVAILABLE: &str = "hub_declared_but_unavailable";
 
 /// 全局别名解析后的「选路模型」（上游真名）。
 ///
-/// **只用于选路**（候选渠道/model_rules/provider 门禁/亲和键）——入口的
-/// 鉴权、分组、入口计价、billing.requested_model 与 `log.origin_model`
+/// **只用于选路兼容位**（路由档案键兜底 / 亲和键 / 成员快照 / 日志辅助）——
+/// 入口的鉴权、分组、入口计价、billing.requested_model 与 `log.origin_model`
 /// 必须继续使用用户请求的 origin 名，绝不覆写。
 ///
 /// **链式解析（F3）**：`a→b→c` 追到链尾 `c`（带环检测），与渠道级映射
 /// （`resolve_channel_mapping` 的递归链式）同深度；出站名
-/// （`resolve_upstream_model`）走同一方法，保证「选路键 == 实际发送名」。
+/// （`resolve_upstream_model`）在未命中 target 时走同一方法。
 ///
-/// 仅应用全局条目（`provider = None`）：数据面没有「家」上下文，
-/// `channel_type` 不是 provider id；provider 维度映射（`resolve_for`）
-/// 是管理面能力，本修复**不接线**（生产无真实条目，接线会扩大风险面；
-/// 若将来接线，应在 `AccountBridge` 按账号真实 provider 应用）。
+/// 仅应用全局条目（`provider = None`），返回单值（同名取首条）。
+/// **§1 多 target 起，数据面候选选路不再用本函数取值**：改走
+/// [`selection_targets`]（别名下全部 enabled 条目，含 provider 维度，
+/// 逐 target 选路后合并去重）。本函数保留给上述兼容位与链式出站名。
 pub(crate) fn routing_model_for(mapper: &crate::model::ModelMapper, model: &str) -> String {
     mapper.resolve_chain(model)
+}
+
+/// 别名多 target 选路键（用户 2026-12-12 需求 §1）。
+///
+/// 与 [`routing_model_for`] 的「同名取首条」不同：把一个别名下**所有**启用
+/// 映射条目（`provider = None` 与 provider 维度）的 target 都算选路键，按
+/// 条目顺序排列（= 管理页配置顺序）；条目 target 若本身仍是全局别名，按
+/// [`ModelMapper::resolve_chain`] 追到链尾——链式映射的选路键与出站名和
+/// 改造前同深度（`a→b→c` 仍选/发 `c`，链式兼容不破）。最后按大小写不敏感
+/// 去重（保留先出现的写法：渠道清单匹配本身大小写不敏感）。
+///
+/// 未配置映射（或全部关闭）时退化为单键 `[routing_model_for(model)]` ——
+/// 与历史逐字节等价（原名/链尾透传）。
+pub(crate) fn selection_targets(mapper: &crate::model::ModelMapper, model: &str) -> Vec<String> {
+    let entries = mapper.resolve_targets(model);
+    if entries.is_empty() {
+        return vec![routing_model_for(mapper, model)];
+    }
+    let mut out: Vec<String> = Vec::with_capacity(entries.len());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in entries {
+        // 链式兼容：条目 target 仍是别名时追到链尾（带环检测，与选路/出站同源）。
+        let target = mapper.resolve_chain(&entry.target);
+        if seen.insert(target.to_ascii_lowercase()) {
+            out.push(target);
+        }
+    }
+    out
 }
 
 /// 全局调度下的候选保留规则（纯函数，与 `agent/llm.rs` 共用）。
@@ -79,10 +108,10 @@ pub(crate) fn keep_global_candidate(has_channel: bool, declared_by_channel: bool
 
 /// Hub 兜底后端是否真的可用（纯判据，供选路与单测共用）。
 ///
-/// 两道来源任一可用即可：cf-ai-gw 账号池非空，或兜底 Worker 配了凭证
-///（或显式开启匿名调用）。空 key 且无账号 = 追加候选只会得到上游 401。
-pub(crate) fn hub_backend_available(has_active_accounts: bool, fallback_configured: bool) -> bool {
-    has_active_accounts || fallback_configured
+/// 兜底 Worker 必须配了凭证（或显式开启匿名调用）。空 key 的追加候选只会
+/// 得到上游 401。
+pub(crate) fn hub_backend_available(fallback_configured: bool) -> bool {
+    fallback_configured
 }
 
 /// 一次转发的路由捕获（`route_replay` 开关开启时才有实例）。
@@ -101,8 +130,8 @@ pub(crate) struct RouteCapture {
     pub attempts: Vec<crate::log::AttemptDetail>,
     /// attempts 被截断的条数（不静默丢）
     pub attempts_truncated: usize,
-    /// 逐账号跳过明细缓冲：账号型渠道的 AccountBridge 选号时按渠道分组填充，
-    /// 调用方记录日志时 drain。请求本地（同请求多账号渠道共享）。
+    /// 逐账号跳过明细缓冲：**存量字段** —— 账号池删除后没有写入方（恒空），
+    /// 保留以兼容日志 schema（`log.account_skips` 仍有消费方）。
     pub account_buf: Arc<std::sync::Mutex<Vec<crate::log::AccountSkipGroup>>>,
 }
 
@@ -139,30 +168,19 @@ impl RouteCapture {
 
 /// 尝试明细的 `provider` 字段取值（与 `RequestLog.provider` **同口径**）。
 ///
-/// 口径单点在 [`crate::log::provider_label_for_channel`]：渠道型取协议族、
-/// 账号池型取该渠道下首个非空账号 `provider`。这里只负责补「没有渠道引用」
-/// 的那一档 —— Hub 兜底候选是 `(bridge, None, None)`，`ch_ref` 为 `None`，
-/// 直接 `unwrap_or_default()` 会把 provider 写成空串，排障时会被误判成
-/// 「供应商返回空」（见 `bridge::hub_fallback` 模块头），故用 bridge 自报
-/// 身份（如 `hub:cloudflare`）兜底。
-///
-/// `state`：只为账号型渠道的「家」反查（`AccountSessionStore::provider_for_channel`，
-/// O(1) 索引）；非账号型渠道连哈希查找都不做。
+/// 口径单点在 [`crate::log::provider_label_for_channel`]：渠道型取协议族。
+/// 这里只负责补「没有渠道引用」的那一档 —— Hub 兜底候选是
+/// `(bridge, None, None, target)`，`ch_ref` 为 `None`，直接 `unwrap_or_default()`
+/// 会把 provider 写成空串，排障时会被误判成「供应商返回空」（见
+/// `bridge::hub_fallback` 模块头），故用 bridge 自报身份（如
+/// `hub:cloudflare`）兜底。
 pub(crate) fn attempt_provider(
-    state: &AppState,
+    _state: &AppState,
     ch_ref: Option<&crate::channel::Channel>,
     bridge: &dyn crate::bridge::Bridge,
 ) -> String {
     match ch_ref {
-        Some(channel) => {
-            let account_provider = (channel.channel_type == crate::channel::ChannelType::Account)
-                .then(|| state.account_sessions.provider_for_channel(&channel.id))
-                .flatten();
-            crate::log::provider_label_for_channel(
-                channel.channel_type,
-                account_provider.as_deref(),
-            )
-        }
+        Some(channel) => crate::log::provider_label_for_channel(channel.channel_type),
         None => bridge.name().to_string(),
     }
 }
@@ -173,20 +191,9 @@ pub(crate) fn attempt_provider(
 /// 渠道存在但已不在库里（日志写的这一刻渠道刚被删）同样返回 `None` ——
 /// 这是**如实留白**，不猜一个曾经的值：把一个已删渠道的旧协议族写进日志，
 /// 读侧无法与「当时确实是这一家」区分。
-///
-/// 账号型渠道的「家」走 [`crate::account_session::AccountSessionStore::provider_for_channel`]
-/// 的 O(1) 索引，不逐条扫账号表。
 pub(crate) fn provider_of_channel_id(state: &AppState, channel_id: &str) -> Option<String> {
     let channel = state.channel_store.get(channel_id)?;
-    let account_provider = if channel.channel_type == crate::channel::ChannelType::Account {
-        state.account_sessions.provider_for_channel(&channel.id)
-    } else {
-        None
-    };
-    Some(crate::log::provider_label_for_channel(
-        channel.channel_type,
-        account_provider.as_deref(),
-    ))
+    Some(crate::log::provider_label_for_channel(channel.channel_type))
 }
 
 /// 验证 API Key 并执行全部鉴权检查（状态/过期/模型白名单/额度/IP）。
@@ -478,7 +485,7 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
             {
                 if let Some(pos) = result
                     .iter()
-                    .position(|(_, cid, _)| cid.as_deref() == Some(affinity_id.as_str()))
+                    .position(|(_, cid, _, _)| cid.as_deref() == Some(affinity_id.as_str()))
                 {
                     // 生效优先级（A2A 3.6.1）：按**生效档案**（模型级/组可覆盖）
                     // 取本请求的 priority —— 与数据面选路同一解析口径。
@@ -519,11 +526,9 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
 /// Key 级 provider 白名单判定（`allowedProviders`，数据面候选过滤用）。
 ///
 /// provider 名按渠道形态取：
-/// - **账号型渠道**：无单一 provider（真正干活的是选中的账号，`AccountBridge`
-///   内部按账号 provider 再过滤），这里一律放行；
-/// - **插件渠道**（`ChannelType::Plugin`）：真实 provider 是 `plugin_provider`
-///   字段——`channel_type` 只是字面量 `"plugin"`，不是 provider id。用字面量
-///   匹配会让任何配了白名单的 Key 把插件渠道**全部**过滤掉；
+/// - **插件渠道**（`ChannelType::Plugin`，仅老库兼容类型）：真实 provider 是
+///   `plugin_provider` 字段——`channel_type` 只是字面量 `"plugin"`，不是
+///   provider id。该分支只为老数据保留形状（插件渠道已不产生候选）；
 /// - 其余渠道：provider 名 = `channel_type`（`openai_compatible` 等）。
 pub(crate) fn channel_matches_allowed_providers(
     channel_type: crate::channel::ChannelType,
@@ -532,7 +537,6 @@ pub(crate) fn channel_matches_allowed_providers(
 ) -> bool {
     use crate::channel::ChannelType;
     match channel_type {
-        ChannelType::Account => true,
         ChannelType::Plugin => allowed.iter().any(|p| p == plugin_provider),
         other => allowed.iter().any(|p| p == other.as_str()),
     }
@@ -618,11 +622,26 @@ pub(crate) fn classify_hub_decision(
             REASON_HUB_PROVIDER_NOT_ALLOWED
         });
     }
-    // 5) Hub 后端必须可用（账号池非空 或 兜底凭证/显式匿名）且专门桥已注册。
+    // 5) Hub 后端必须可用（兜底 Worker 凭证/显式匿名）且专门桥已注册。
     if !backend_available || !specialized_present {
         return HubFallbackDecision::Suppressed(REASON_HUB_NOT_CONFIGURED);
     }
     HubFallbackDecision::Append
+}
+
+/// Hub `declared` 判据的纯组合（§5）：别名有 enabled 映射条目时，声明 =
+/// 「其 target 至少有一个当前可用渠道」；无映射（原名直达）时沿用「渠道
+/// 声明即抑制」的旧口径。抽成纯函数供门禁矩阵单测逐格钉住。
+pub(crate) fn declared_for_hub(
+    alias_has_entries: bool,
+    any_target_available: bool,
+    model_declared: bool,
+) -> bool {
+    if alias_has_entries {
+        any_target_available
+    } else {
+        model_declared
+    }
 }
 
 /// 计算 Hub 兜底决策（顺序即语义，见 [`classify_hub_decision`]）。
@@ -632,32 +651,81 @@ pub(crate) fn hub_fallback_decision(
     routing_model: &str,
     allowed_providers: Option<&[String]>,
 ) -> HubFallbackDecision {
-    // declared 同时看 target 与 origin：别名规范下渠道可能只声明 origin
-    //（原名渠道）或只声明 target（账号池/上游真名快照）。任一被启用渠道
-    // 声明，就说明该模型「有真实归属」，Hub 不得掩盖它的真实错误。
-    // F8：账号分支按 alias-aware 判定（别名绑定启用 = 管理员显式暴露）。
-    let declared = model_declared_by_channel(state, routing_model, Some(model))
-        || (routing_model != model && model_declared_by_channel(state, model, Some(model)));
+    // ★§5 新判据（线上 no_bridge 503 修复）：别名存在 enabled 映射条目时，
+    // `declared` = 「其 target **至少有一个当前可用渠道**（enabled + 模型规则
+    // 放行 + 未隔离）」。声明渠道全部不可用时不再 Suppressed —— 继续走
+    // 开关/别名/凭证门禁（全通过则 Append），否则一个被冷却/规则关闭的
+    // 唯一承载渠道就能把 Hub 兜底一起锁死。未配置映射（原名直达）沿用
+    // 「渠道声明即抑制」的旧口径（Hub 不服务真实渠道声明过的模型）。
+    let alias_has_entries = !state.model_mapper.resolve_targets(model).is_empty();
+    // 净判据两分支各自计算（短路由 `declared_for_hub` 选择语义，避免无谓扫描）。
+    let any_target_available = alias_has_entries
+        && selection_targets(&state.model_mapper, model)
+            .iter()
+            .any(|target| target_declared_available(state, target));
+    let model_declared = !alias_has_entries && model_declared_by_channel(state, model);
+    let declared = declared_for_hub(alias_has_entries, any_target_available, model_declared);
     classify_hub_decision(
         declared,
         crate::config::hub_fallback_enabled(),
         state.model_mapper.is_active(model),
         state.model_rules.is_disabled("cloudflare", routing_model),
         allowed_providers,
-        hub_backend_available(
-            state.account_pool.has_active_accounts(),
-            state.api_client.fallback_available(),
-        ),
+        hub_backend_available(state.api_client.fallback_available()),
         state.hub.get_specialized("cloudflare").is_some(),
     )
 }
 
+/// 目标模型是否在**至少一个当前可用渠道**上被声明（§5 `declared` 的判据）。
+///
+/// 「可用」口径与候选构造 `ChannelStore::collect_candidates` 的过滤条件
+/// 同源，但全部走**只读**查询（不能调 `is_dispatch_allowed`：它会占用半开
+/// 试探名额）：
+/// enabled → 模型规则放行（渠道类型 × target）→ 清单声明 target →
+/// 非渠道冷却 → 断路器非 open → 非渠道×模型负缓存 → 非模型级瞬态冷却 →
+/// AIMD 放行。
+pub(crate) fn target_declared_available(state: &AppState, target: &str) -> bool {
+    state.channel_store.snapshot().iter().any(|c| {
+        c.is_enabled()
+            && !matches!(
+                c.channel_type,
+                crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+            )
+            && !state
+                .model_rules
+                .is_disabled(c.channel_type.as_str(), target)
+            && c.effective_models()
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(target))
+            && !state.channel_store.is_in_cooldown(&c.id)
+            && state.channel_store.circuit_breaker().get_state(&c.id) != "open"
+            && !state.channel_store.is_model_isolated(&c.id, target)
+            && !state
+                .channel_store
+                .is_transient_model_cooling(&c.id, target)
+            && state.channel_store.aimd_allows(&c.id)
+    })
+}
+
+/// 别名已声明但 target 全部不可用（[`REASON_HUB_DECLARED_BUT_UNAVAILABLE`]
+/// 的归因判据；与 [`hub_fallback_decision`] 内 declared 的计算严格互补）。
+pub(crate) fn alias_declared_but_unavailable(state: &AppState, model: &str) -> bool {
+    !state.model_mapper.resolve_targets(model).is_empty()
+        && !selection_targets(&state.model_mapper, model)
+            .iter()
+            .any(|target| target_declared_available(state, target))
+}
+
 /// 失败终态的可解释过滤摘要（D2：不依赖 route_replay 开关）。
 ///
-/// 只在失败路径调用：O(渠道数)，每条一个 String。返回原因码列表与截断计数
-/// （上限 [`crate::log::ROUTE_REPLAY_MAX_FILTERED`]），供请求日志
+/// 只在失败路径调用：O(target × 渠道数)，每条一个 String。返回原因码列表与
+/// 截断计数（上限 [`crate::log::ROUTE_REPLAY_MAX_FILTERED`]），供请求日志
 /// `filtered_channels` 落库——生产默认 `route_replay=false` 时，失败行也能
 /// 回答「为什么没有候选 / 为什么被跳过」。
+///
+/// §1 多 target：逐个选路键（别名下全部 target + 链尾 routing_model 兜底）给
+/// 出被过滤的渠道与原因码（`model_rules_disabled` 是按 `(渠道类型, target)`
+/// 判的，不同 target 的结论可以不同，必须分别归因）。
 pub(crate) fn explain_failure_filters(
     state: &AppState,
     model: &str,
@@ -676,56 +744,64 @@ pub(crate) fn explain_failure_filters(
             reason: reason.to_string(),
         });
     };
-    // 渠道级不可用（disabled / cooldown / circuit / aimd）
-    for (channel_id, reason) in state.channel_store.explain_filtered(routing_model) {
-        push(&channel_id, reason);
+    // 选路键集合 = 别名全部 target（映射顺序）+ 链尾 routing_model（覆盖
+    // 「仅 provider 维度条目」等 selection_targets 与 resolve_chain 不同源的
+    // 角落），大小写不敏感去重。
+    let mut keys: Vec<String> = selection_targets(&state.model_mapper, model);
+    if !keys.iter().any(|k| k.eq_ignore_ascii_case(routing_model)) {
+        keys.push(routing_model.to_string());
     }
-    // 模型规则 / Key provider / 插件宿主 / Vertex 凭据
+    // 渠道级不可用（disabled / cooldown / circuit / 隔离 / AIMD）
+    for key in &keys {
+        for (channel_id, reason) in state.channel_store.explain_filtered(key) {
+            push(&channel_id, reason);
+        }
+    }
+    // 模型规则 / Key provider / Vertex 凭据（按每个 target 分别归因）
     for ch in state.channel_store.snapshot().iter() {
-        if !ch.is_enabled() || !ch.auto_pick_supports(routing_model) {
+        // 老的账号型 / 插件型渠道（仅老库兼容保留的枚举值）不产生候选，
+        // 不参与可解释性归因。
+        if matches!(
+            ch.channel_type,
+            crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+        ) {
             continue;
         }
-        if ch.channel_type != crate::channel::ChannelType::Account
-            && state
-                .model_rules
-                .is_disabled(ch.channel_type.as_str(), routing_model)
-        {
-            push(&ch.id, REASON_MODEL_RULES_DISABLED);
-            continue;
-        }
-        if let Some(allowed) = allowed_providers {
-            if !channel_matches_allowed_providers(ch.channel_type, &ch.plugin_provider, allowed) {
-                push(&ch.id, REASON_KEY_PROVIDER_NOT_ALLOWED);
+        for key in &keys {
+            if !ch.is_enabled() || !ch.auto_pick_supports(key) {
                 continue;
             }
-        }
-        if ch.channel_type == crate::channel::ChannelType::Plugin && plugin_host_missing(state, ch)
-        {
-            push(&ch.id, REASON_PLUGIN_HOST_MISSING);
-            continue;
-        }
-        if ch.channel_type == crate::channel::ChannelType::Vertex && !vertex_credentials_valid(ch) {
-            push(&ch.id, REASON_VERTEX_SA_INVALID);
+            if state.model_rules.is_disabled(ch.channel_type.as_str(), key) {
+                push(&ch.id, REASON_MODEL_RULES_DISABLED);
+                continue;
+            }
+            if let Some(allowed) = allowed_providers {
+                if !channel_matches_allowed_providers(ch.channel_type, &ch.plugin_provider, allowed)
+                {
+                    push(&ch.id, REASON_KEY_PROVIDER_NOT_ALLOWED);
+                    continue;
+                }
+            }
+            if ch.channel_type == crate::channel::ChannelType::Vertex
+                && !vertex_credentials_valid(ch)
+            {
+                push(&ch.id, REASON_VERTEX_SA_INVALID);
+            }
         }
     }
     // Hub 门禁原因（hub 不是渠道，单独一条）
     match hub_fallback_decision(state, model, routing_model, allowed_providers) {
         HubFallbackDecision::Suppressed(reason) => push("hub:cloudflare", reason),
-        HubFallbackDecision::Append | HubFallbackDecision::NotApplicable => {}
+        // §5：声明 targets 全部不可用 → Hub 放行是本次失败链的一部分，
+        // 归因码与「声明渠道仍可用时被压制」互斥（declared_but_unavailable）。
+        HubFallbackDecision::Append => {
+            if alias_declared_but_unavailable(state, model) {
+                push("hub:cloudflare", REASON_HUB_DECLARED_BUT_UNAVAILABLE);
+            }
+        }
+        HubFallbackDecision::NotApplicable => {}
     }
     (out, truncated)
-}
-
-/// 插件渠道是否「有声明但宿主未接管」（A3 归因用）。
-pub(crate) fn plugin_host_missing(state: &AppState, ch: &crate::channel::Channel) -> bool {
-    let provider = &ch.plugin_provider;
-    if provider.is_empty() {
-        return true;
-    }
-    state.plugin_host.process_for_provider(provider).is_none()
-        && state.script_host.route_for_provider(provider).is_none()
-        && !(crate::plugin_host::wasm::host_for_provider(provider)
-            .is_some_and(|_| state.plugin_host.registry().is_plugin_owned(provider)))
 }
 
 /// Vertex 渠道的服务账号 JSON 是否可解析（A4 归因用；只读，不推进 Key 游标）。
@@ -738,7 +814,7 @@ pub(crate) fn vertex_credentials_valid(ch: &crate::channel::Channel) -> bool {
 pub(crate) fn candidate_channel_ids(candidates: &[BridgeCandidate]) -> Vec<String> {
     candidates
         .iter()
-        .map(|(bridge, cid, _)| cid.clone().unwrap_or_else(|| bridge.name().to_string()))
+        .map(|(bridge, cid, _, _)| cid.clone().unwrap_or_else(|| bridge.name().to_string()))
         .collect()
 }
 
@@ -994,53 +1070,104 @@ pub(crate) fn route_member_snapshots(
 
 /// 成员模型的全局可见性（对齐上游 `routing_groups::model_enabled_with`）。
 ///
-/// 两个命名空间：内置家 / 渠道型 provider 由 `model_rules`（模型管理的启用
-/// 与映射开关）判定；自定义家（`custom-*`）的逐模型启停在**记录条目**上
-/// （`models[].enabled`），`model_rules` 不适用于它们（上游同一取舍）。
+/// 由 `model_rules`（模型管理的启用与映射开关）判定。
 fn member_model_enabled(
     provider: &str,
     model: &str,
     rules: &crate::model::manage::ModelRules,
 ) -> bool {
-    if crate::account_session::custom_providers::is_custom_provider_id(provider) {
-        crate::account_session::custom_providers::model_enabled(provider, model)
-    } else {
-        rules.default_enabled(provider, model)
+    rules.default_enabled(provider, model)
+}
+
+/// 多 target 选路的候选组合层（§1，纯组合：不构造 bridge、不碰 AppState）。
+///
+/// 语义（用户 2026-12-12 需求）：
+/// - 对每个 target 各取一次 `select_for_model_by_strategy_filtered_arc`
+///   （渠道级可用性：enabled / 冷却 / 断路器 / 渠道×模型隔离 / AIMD）再经
+///   `plan_route` 裁剪 —— **同一 target 内保持路由策略给出的顺序**；
+/// - 按 `targets` 顺序（= 映射条目顺序）拼接，按渠道 id 去重（先到先得：
+///   一个渠道同时承载多个 target 时归属**最早**的映射条目）；
+/// - `model_rules`（按 `(渠道类型, 命中的 target)`）与 Key 级 provider 白名单
+///   的候选级过滤也在这里做，被跳过的渠道带原因码返回（供 filtered_channels）。
+///
+/// 返回 `(入选渠道 + 命中 target, 被候选级规则跳过 (渠道 id, 原因码))`。
+#[allow(clippy::type_complexity)] // (入选, 被跳过) —— 与调用方一次解构配套
+pub(crate) fn select_target_candidates(
+    store: &crate::channel::ChannelStore,
+    rules: &crate::model::manage::ModelRules,
+    pricing: &crate::pricing::PricingStore,
+    policy: &crate::channel::routing_policy::RoutingPolicy,
+    profile: &crate::channel::routing_policy::ResolvedProfile,
+    targets: &[String],
+    allowed_providers: Option<&[String]>,
+) -> (
+    Vec<(Arc<crate::channel::Channel>, String)>,
+    Vec<(String, &'static str)>,
+) {
+    let mut selected: Vec<(Arc<crate::channel::Channel>, String)> = Vec::new();
+    let mut filtered: Vec<(String, &'static str)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for target in targets {
+        let candidates = store.select_for_model_by_strategy_filtered_arc(
+            target,
+            profile.strategy,
+            pricing,
+            None,
+        );
+        let plan = crate::channel::routing_policy::plan_route(policy, profile, &candidates);
+        for idx in plan.indices() {
+            // 候选是 `Arc<Channel>`：按原始下标取回 Arc 指针（不 clone 渠道本体）。
+            let ch = &candidates[idx];
+            if seen.contains(&ch.id) {
+                // 该渠道已按更早的 target 入选：映射条目顺序优先，不再重复。
+                continue;
+            }
+            // 统一模型管理里按 (provider, model) 关掉的模型不再进候选。
+            // 账号型渠道（存量类型，已不产生候选）没有渠道级 provider，跳过即可。
+            if rules.is_disabled(ch.channel_type.as_str(), target) {
+                filtered.push((ch.id.clone(), REASON_MODEL_RULES_DISABLED));
+                continue;
+            }
+            // Key 级 provider 白名单（07 D 章 allowedProviders）：渠道型按真实
+            // provider 过滤（渠道类型字面量即 provider id）。
+            if let Some(allowed) = allowed_providers {
+                if !channel_matches_allowed_providers(ch.channel_type, &ch.plugin_provider, allowed)
+                {
+                    filtered.push((ch.id.clone(), REASON_KEY_PROVIDER_NOT_ALLOWED));
+                    continue;
+                }
+            }
+            seen.insert(ch.id.clone());
+            selected.push((Arc::clone(ch), target.clone()));
+        }
     }
+    (selected, filtered)
 }
 
 /// 带能力需求的候选构造（#40 §1 数据面接线）。
 ///
-/// `needs` 由调用方从请求体推出（唯一推导层 `api::openai::needs`），本函数
-/// 只把它走**唯一映射链**换成能力位——
-/// `RequestNeeds::required_tags()` → `CapabilityMask::from_tags` ——
-/// 绝不在这里再写一遍「这个需求叫什么标签」。
-///
-/// 两级接线（`needs` 为空时两级都短路，零额外开销/零行为变化）：
-/// - **渠道级粗筛**：`AccountSessionStore::channel_may_serve`（账号目录能力位
-///   的并集）在候选构造阶段裁渠道 —— 粗筛必须在 `select_for_model_by_strategy`
-///   的分组之前，否则被裁的渠道还会参与加权随机/轮询游标；
-/// - **账号级精筛**：`AccountBridge::with_capabilities`（此刻上游真名已定，
-///   按该账号目录里这个模型的能力位精确判定）。
-///
-/// 两者都是**有证据才裁**：目录无标签 / 模型名未收录 / 非账号型渠道一律放行
-/// （#40-B 降级口径「宁放勿误伤」）。
+/// `needs` 由调用方从请求体推出（唯一推导层 `api::openai::needs`）。账号型
+/// 渠道的能力精筛已随账号池删除——渠道级候选不再按能力位粗筛（无证据不裁，
+/// 与「宁放勿误伤」同取向）。
 pub(crate) fn resolve_bridges_needs(
     state: &AppState,
     model: &str,
     allowed_providers: Option<&[String]>,
     mut capture: Option<&mut RouteCapture>,
-    needs: RequestNeeds,
+    _needs: RequestNeeds,
 ) -> Vec<BridgeCandidate> {
     let mut result: Vec<BridgeCandidate> = Vec::new();
 
-    // ★ 别名选路（P0 根因修复）：先把请求名解析成「上游真名」作为选路键。
-    //
-    // 渠道候选（models/discovered）、路由策略、model_rules、Hub 门禁、账号池
-    // 规则门全部按 target 判定；`model`（origin）保留给入口鉴权/分组/计价与
-    // 日志 origin_model —— 绝不覆写。渠道级映射仍优先：per-channel
-    // `resolve_upstream_model(origin, channel)` 在调用方按选定渠道执行。
+    // ★§1 多 target 选路（用户 2026-12-12 需求 + 当日 no_bridge 503 根因）：
+    // 请求别名下**所有**启用映射条目（全局 + provider 维度）的 target 都参与
+    // 选路，不再只用 `routing_model_for` 单值。每个 target 各取一次策略候选，
+    // 按映射条目顺序合并、按渠道 id 去重（先到先得 = 映射顺序优先；组内保持
+    // 路由策略给出的顺序）。候选携带命中的 target，出站名以它作基准
+    // （`resolve_upstream_model_for`）。`model`（origin）保留给入口鉴权/分组/
+    // 计价与日志 origin_model —— 绝不覆写。渠道级映射仍最优先：per-channel
+    // `resolve_channel_mapping(origin)` 在出站名解析里先于 target。
     let routing_model = routing_model_for(&state.model_mapper, model);
+    let targets = selection_targets(&state.model_mapper, model);
 
     // 第一级：通用渠道——按路由策略选取（对照 Agent2API「设置 → 路由」）：
     // weighted=priority 分组+组内加权随机（默认）；round_robin=组内确定性
@@ -1075,69 +1202,23 @@ pub(crate) fn resolve_bridges_needs(
             members,
         });
     }
-    // #40 §1：本次请求的能力需求 → 能力位掩码。走**唯一映射链**
-    // （`required_tags` → `CapabilityMask::from_tags`），本函数不认识标签名；
-    // `EMPTY` = 无需求 = 两级过滤全短路（零额外开销、与历史逐字节等价）。
-    let needs_mask = CapabilityMask::from_tags(needs.required_tags());
-    let candidates = {
-        // 渠道级粗筛：`channel_may_serve` 只读两把锁 + 掩码比较，无分配。
-        let capability_gate = |ch: &crate::channel::Channel| {
-            state.account_sessions.channel_may_serve(&ch.id, needs_mask)
-        };
-        let coarse: Option<crate::channel::ChannelGate<'_>> = if needs_mask.is_empty() {
-            None
-        } else {
-            Some(&capability_gate)
-        };
-        state
-            .channel_store
-            .select_for_model_by_strategy_filtered_arc(
-                &routing_model,
-                profile.strategy,
-                &state.pricing_store,
-                coarse,
-            )
-    };
-    let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &candidates);
-    // A2A v3.6.6（90304a64）：本次请求的模型是否免费（免费档 / 倍率 0）。
-    // 免费模型不消耗账号积分，账号池选号时豁免纯余额类限制；每请求一次纯
-    // 内存判定（双名查找：请求名优先、上游真名兜底），与计费同源。
-    let free_model = state.pricing_store.is_free_model(model, &routing_model);
-    // #40 §2 账号级规则（参与名单 / 排序规则）：档案里真配了内容才构造
-    // （默认关 = 零额外分配；空 Vec 的 clone 不分配）。同一次请求的所有
-    // 账号型候选共享同一份，逐候选只做 Arc/小 Vec clone。
-    let account_scope = (!profile.scope.account_order.is_empty()
-        || !profile.scope.excluded_accounts.is_empty())
-    .then(|| std::sync::Arc::new(profile.scope.clone()));
-    let account_sort_rules = profile.sort_rules.clone();
-    for idx in plan.indices() {
-        // 候选是 `Arc<Channel>`：按原始下标取回 Arc 指针（不 clone 渠道本体）。
-        let ch = &candidates[idx];
-        // 统一模型管理里按 (provider, model) 关掉的模型不再进候选。
-        // 账号型渠道的 provider 由账号决定，渠道级无从判断 —— 那一层由
-        // `AccountSessionStore::acquire` 按账号白名单过滤，这里跳过即可。
-        if ch.channel_type != crate::channel::ChannelType::Account
-            && state
-                .model_rules
-                .is_disabled(ch.channel_type.as_str(), &routing_model)
-        {
-            if let Some(c) = capture.as_mut() {
-                c.push_filtered(&ch.id, REASON_MODEL_RULES_DISABLED);
-            }
-            continue;
+    // #40 §1 + §1 多 target：候选构造（渠道级可用性 + 模型规则 / Key
+    // provider 白名单按**命中的 target** 过滤，见 select_target_candidates）。
+    let (selected, prefiltered) = select_target_candidates(
+        &state.channel_store,
+        &state.model_rules,
+        &state.pricing_store,
+        &policy,
+        &profile,
+        &targets,
+        allowed_providers,
+    );
+    if let Some(c) = capture.as_mut() {
+        for (channel_id, reason) in prefiltered {
+            c.push_filtered(&channel_id, reason);
         }
-        // Key 级 provider 白名单（07 D 章 allowedProviders）：渠道型按真实
-        // provider 过滤（插件渠道 = plugin_provider，不是字面量 "plugin"）；
-        // 账号型无单一 provider，进 AccountBridge 后按账号 provider 过滤
-        //（与上面 model_rules 的分层同一形状）。
-        if let Some(allowed) = allowed_providers {
-            if !channel_matches_allowed_providers(ch.channel_type, &ch.plugin_provider, allowed) {
-                if let Some(c) = capture.as_mut() {
-                    c.push_filtered(&ch.id, REASON_KEY_PROVIDER_NOT_ALLOWED);
-                }
-                continue;
-            }
-        }
+    }
+    for (ch, hit_target) in selected {
         match ch.channel_type {
             // 空密钥渠道合法（免鉴权上游 / 网关侧 IP 白名单）：
             // bridge 内部对空 key 不发送鉴权头。
@@ -1148,8 +1229,13 @@ pub(crate) fn resolve_bridges_needs(
             | crate::channel::ChannelType::Gemini
             | crate::channel::ChannelType::Zai
             | crate::channel::ChannelType::Vertex => {
-                if let Some(bridge) = build_channel_bridge_at(state, ch, &ch.base_url) {
-                    result.push((bridge, Some(ch.id.clone()), Some((**ch).clone())));
+                if let Some(bridge) = build_channel_bridge_at(state, &ch, &ch.base_url) {
+                    result.push((
+                        bridge,
+                        Some(ch.id.clone()),
+                        Some((*ch).clone()),
+                        Some(hit_target),
+                    ));
                 } else {
                     // Vertex 服务账号 JSON 解析失败等「配置坏」情形：显式归因，
                     // 不再静默丢渠道（A4）。
@@ -1163,33 +1249,20 @@ pub(crate) fn resolve_bridges_needs(
                     );
                 }
             }
-            crate::channel::ChannelType::Account => {
-                // 账号型渠道：凭证不进 Channel，bridge 在调用时按账号池选号
-                // Phase1-B：route_replay 开启时共享逐账号跳过明细缓冲
-                // #40 §1 账号级精筛：把本次请求的能力位注入选号层（EMPTY =
-                // 不接，行为与改造前逐字节一致）
-                let account_capture = capture.as_ref().map(|c| c.account_buf.clone());
-                let bridge: Arc<dyn crate::bridge::Bridge> = Arc::new(
-                    crate::bridge::account::AccountBridge::new(
-                        ch.id.clone(),
-                        state.account_sessions.clone(),
-                    )
-                    .with_rules(state.model_rules.clone())
-                    .with_plugin_disabled(state.provider_gates.clone())
-                    .with_allowed_providers(allowed_providers.map(<[String]>::to_vec))
-                    .with_account_capture(account_capture)
-                    .with_account_rules(account_scope.clone(), account_sort_rules.clone())
-                    .with_capabilities(needs_mask)
-                    .with_free_model(free_model),
-                );
-                result.push((bridge, Some(ch.id.clone()), Some((**ch).clone())));
-            }
+            // 账号型渠道（账号池）与插件渠道已随功能删除：老库遗留的
+            // account / plugin 渠道仍能反序列化，但不再产生候选。
+            crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin => {}
             crate::channel::ChannelType::Cloudflare => {
                 // CF 渠道走 Hub 专用桥接
                 if let Some(b) = state.hub.get_specialized("cloudflare") {
-                    result.push((b, Some(ch.id.clone()), Some((**ch).clone())));
+                    result.push((
+                        b,
+                        Some(ch.id.clone()),
+                        Some((*ch).clone()),
+                        Some(hit_target),
+                    ));
                 } else {
-                    // CF 客户端未配置（无绑定/账号池）：渠道声明了但无法转发，
+                    // CF 客户端未配置（无绑定/无凭据）：渠道声明了但无法转发，
                     // 显式归因而不是静默少一个候选。
                     if let Some(c) = capture.as_mut() {
                         c.push_filtered(&ch.id, REASON_HUB_NOT_CONFIGURED);
@@ -1200,69 +1273,6 @@ pub(crate) fn resolve_bridges_needs(
                     );
                 }
             }
-            crate::channel::ChannelType::Plugin => {
-                // 插件渠道：转发由插件构造并发出（网关不实现上游
-                // 伪装头/签名）。plugin_provider 指明插件里的哪一家；
-                // 三级查找：原生插件进程（每包一进程）→ 脚本宿主（一个 Bun
-                // 承载全部脚本包）→ Wasm 沙箱宿主（进程内 wasmtime）。
-                // 三者互斥：wasm 包的 provider 会进 `PackRegistry` 的归属表，
-                // 因此 `script_takeover_blocked` 会挡住脚本宿主接管；而 wasm
-                // 包不占 `processes` 表，`process_for_provider` 对它返回 None。
-                // 都未接管（未装/未启用/崩溃退避窗口）→ 不 push，调用方按
-                // no_bridge 处理。
-                let provider = ch.plugin_provider.clone();
-                if provider.is_empty() {
-                    if let Some(c) = capture.as_mut() {
-                        c.push_filtered(&ch.id, REASON_PLUGIN_HOST_MISSING);
-                    }
-                    tracing::warn!("[Plugin] 渠道 {} 未配置 plugin_provider，跳过", ch.id);
-                } else if let Some(process) = state.plugin_host.process_for_provider(&provider) {
-                    result.push((
-                        Arc::new(crate::bridge::plugin::PluginBridge::new(process, provider)),
-                        Some(ch.id.clone()),
-                        Some((**ch).clone()),
-                    ));
-                } else if let Some(route) = state.script_host.route_for_provider(&provider) {
-                    result.push((
-                        Arc::new(crate::bridge::plugin::PluginBridge::new_script(
-                            route.channel,
-                            route.provider,
-                        )),
-                        Some(ch.id.clone()),
-                        Some((**ch).clone()),
-                    ));
-                } else if let Some(host) = crate::plugin_host::wasm::host_for_provider(&provider)
-                    .filter(|_| state.plugin_host.registry().is_plugin_owned(&provider))
-                {
-                    // 归属表闸门：wasm 宿主表只按「已启动」登记，逐家停用
-                    // （`disabled_providers`）后宿主可能仍在跑；不查归属会让
-                    // 「已停用的 provider」继续被数据面转发（与上游「停用即不
-                    // 登记 adapter」不符）。原生路径已在
-                    // `manager::process_for_provider` 内过滤、脚本路径在
-                    // `runtime::route_for_provider` 内过滤，这里是第三条兜底。
-                    // **不影响脚本托管的 provider**：脚本包不在 `PackRegistry`
-                    // 里，但这类 provider 的 `host_for_provider` 本来就是 None
-                    //（且脚本分支在上一步已 return），条件对其无副作用。
-                    result.push((
-                        Arc::new(crate::bridge::plugin::PluginBridge::new_wasm(
-                            host, provider,
-                        )),
-                        Some(ch.id.clone()),
-                        Some((**ch).clone()),
-                    ));
-                } else {
-                    // 有声明但三级宿主都未接管（A3）：显式归因，不再静默丢候选，
-                    // 也不让空结果被 Hub 兜底掩盖成无关错误。
-                    if let Some(c) = capture.as_mut() {
-                        c.push_filtered(&ch.id, REASON_PLUGIN_HOST_MISSING);
-                    }
-                    tracing::warn!(
-                        "[Plugin] 渠道 {} 声明的 provider `{}` 无宿主接管（未安装/未启用/退避中），跳过",
-                        ch.id,
-                        provider
-                    );
-                }
-            }
         }
     }
 
@@ -1270,19 +1280,23 @@ pub(crate) fn resolve_bridges_needs(
     // 仅在通用渠道列表未产出任何候选时追加，避免 CF 桥接重复出现。
     //
     // 门禁（按审计 A1/A2/A5 与 Keep 规则，顺序即语义）：
-    // 1. **Keep**：模型由任一启用渠道声明（按 routing_model 判定）时**不追加**
-    //    —— Hub 不服务该模型，追加只会把真实 404/503/冷却掩盖成 Hub 401；
-    //    落空由调用方按 `no_bridge`（503）明确拒绝。
+    // 1. **Keep（§5 可用性版）**：别名存在 enabled 映射条目且其 target
+    //    **至少有一个当前可用渠道**时不追加 —— Hub 不服务该模型，追加只会
+    //    把真实 404/503/冷却掩盖成 Hub 401；声明渠道全部不可用（冷却/规则/
+    //    隔离）时不再抑制，继续走下方开关/别名/凭证门禁。
     // 2. 仅当模型经**全局映射**暴露（管理员显式暴露的别名）时才允许兜底，
     //    避免「禁用渠道上声明的模型」被路由到 CF Worker。
     // 3. Key 的 provider 白名单 + 统一模型管理必须放行 cloudflare。
-    // 4. **Hub 后端必须可用**：账号池非空，或兜底 Worker 配了凭证
-    //    （或显式允许匿名）。空 key 的匿名调用会把 401 掩盖真实错误。
+    // 4. **Hub 后端必须可用**：兜底 Worker 配了凭证（或显式允许匿名）。
+    //    空 key 的匿名调用会把 401 掩盖真实错误。
     if result.is_empty() {
-        // 可解释性：候选为空时把「为什么没进候选」的过滤原因并入回放。
+        // 可解释性：候选为空时把「为什么没进候选」的过滤原因并入回放
+        //（§1：每个 target 分别归因，渠道×模型隔离按 target 语义）。
         if let Some(c) = capture.as_mut() {
-            for (channel_id, reason) in state.channel_store.explain_filtered(&routing_model) {
-                c.push_filtered(&channel_id, reason);
+            for target in &targets {
+                for (channel_id, reason) in state.channel_store.explain_filtered(target) {
+                    c.push_filtered(&channel_id, reason);
+                }
             }
         }
         // 门禁顺序唯一在 [`hub_fallback_decision`]，本处只消费决策结果：
@@ -1291,13 +1305,18 @@ pub(crate) fn resolve_bridges_needs(
             HubFallbackDecision::Append => {
                 if let Some(b) = state.hub.get_specialized("cloudflare") {
                     // 兜底候选必须带上可自述的身份（`hub:cloudflare`）：
-                    // 不包装时它是 `(bridge, None, None)`，上层日志打出
+                    // 不包装时它是 `(bridge, None, None, target)`，上层日志打出
                     // `channel None failed: …`、请求日志 provider 列为空——
                     // 线上排障会误判成「供应商返回空」。见 `bridge::hub_fallback`。
+                    // 出站名基准：别名请求按链尾真名转发（与历史 Hub 出站一致）；
+                    // 原名直达请求保持 None（原样透传）。
+                    let hub_target = (!state.model_mapper.resolve_targets(model).is_empty())
+                        .then(|| routing_model.clone());
                     result.push((
                         crate::bridge::hub_fallback::HubBridge::new(b, "hub:cloudflare"),
                         None,
                         None,
+                        hub_target,
                     ));
                 }
             }
@@ -1368,6 +1387,23 @@ pub(crate) fn classify_chat_test_channels(
 ) {
     let requested = requested_model.trim();
     let mut excluded: Vec<crate::log::FilteredChannel> = Vec::new();
+    // 老库兼容的账号型 / 插件型渠道已无承载能力（账号池与插件宿主都已删除）：
+    // 不进调试候选，显式归因，避免白打一轮再失败。
+    let mut live: Vec<crate::channel::Channel> = Vec::with_capacity(all.len());
+    for ch in all {
+        if matches!(
+            ch.channel_type,
+            crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+        ) {
+            excluded.push(crate::log::FilteredChannel {
+                channel_id: ch.id.clone(),
+                reason: "账号型/插件型渠道已下线，不再参与调试".to_string(),
+            });
+        } else {
+            live.push(ch);
+        }
+    }
+    let all = live;
     if requested.is_empty() {
         return (all, excluded);
     }
@@ -1495,10 +1531,40 @@ pub(crate) fn resolve_upstream_model(
     channel: Option<&crate::channel::Channel>,
     global_mapper: &crate::model::ModelMapper,
 ) -> String {
+    resolve_upstream_model_for(origin, channel, global_mapper, None)
+}
+
+/// [`resolve_upstream_model`] 的「命中映射 target」版本（§1/§3 多 target 选路）。
+///
+/// `hit_target = Some(t)` 时（选路层按映射条目命中的 target，已追到链尾）以
+/// `t` 作为出站名基准；优先级与改造前一致：
+/// 1. **渠道级映射最优先**（按请求原名查，管理员按「这家怎么改名」配的）；
+/// 2. 命中 target：渠道清单收录了大小写不同的实际写法时按清单写法发送
+///    （与原名路径同口径），否则原样发 target；
+/// 3. 未命中 target（`None`）：全局链式映射（`a→b→c` 发 c）→ 渠道清单实际
+///    写法 → 原名透传 —— 与历史逐字节等价。
+pub(crate) fn resolve_upstream_model_for(
+    origin: &str,
+    channel: Option<&crate::channel::Channel>,
+    global_mapper: &crate::model::ModelMapper,
+    hit_target: Option<&str>,
+) -> String {
     if let Some(ch) = channel {
         if let Some(m) = ch.resolve_channel_mapping(origin) {
             return m;
         }
+    }
+    if let Some(target) = hit_target.filter(|t| !t.is_empty()) {
+        if let Some(ch) = channel {
+            if let Some(actual) = ch
+                .effective_models()
+                .iter()
+                .find(|m| m.eq_ignore_ascii_case(target))
+            {
+                return actual.clone();
+            }
+        }
+        return target.to_string();
     }
     let mapped = global_mapper.resolve_chain(origin);
     if mapped.as_str() != origin {
@@ -1745,27 +1811,18 @@ pub(crate) fn ensure_model_priced(
 
 /// 脱敏规则的 provider 作用域标识（对齐 Agent2API `sanitize.applies_to(provider_id)`）。
 ///
-/// A2A 的 `provider_id` 是「家」的 id（workbuddy / qoder …）。AIGX 的渠道有两种形态：
-/// - **账号型渠道**（`channel_type = account`）：真正干活的是绑定账号，取该渠道下
-///   首个非空 `provider` —— 用户在脱敏作用域里写的正是这个家名；
-/// - 其余渠道：没有「家」的概念，退化为渠道类型名（`openai_compatible` / `anthropic` …）。
+/// A2A 的 `provider_id` 是「家」的 id。AIGX 的渠道没有独立的家维度，退化为
+/// 渠道类型名（`openai_compatible` / `anthropic` …）。
 ///
 /// 取不到渠道（例如候选渠道已失效）时返回空串：空串只有在作用域列表为空（= 全部）
 /// 时才命中，与「拿不准就按全部处理」的保守方向一致。
 pub(crate) fn sanitize_provider_id(
-    state: &AppState,
+    _state: &AppState,
     channel: Option<&crate::channel::Channel>,
 ) -> String {
     let Some(channel) = channel else {
         return String::new();
     };
-    if channel.channel_type == crate::channel::ChannelType::Account {
-        // 账号型渠道的「家」在账号上；取不到（无账号 / provider 为空）→ 空串。
-        return state
-            .account_sessions
-            .provider_for_channel(&channel.id)
-            .unwrap_or_default();
-    }
     channel.channel_type.as_str().to_string()
 }
 
@@ -1787,18 +1844,9 @@ pub(crate) fn sanitize_attempt_messages(
 
 /// 模型是否由任一启用渠道声明或发现（models 非空 = 白名单；空 = 全部，用发现快照）。
 ///
-/// 账号型渠道的模型声明在账号上（`AccountSession.models`），渠道级 models 通常
-/// 为空 —— 只查渠道会让「只在账号池里声明的模型」被误判为未声明。
-///
-/// `alias` = 用户可见名（origin）。F8：账号分支复刻
-/// `AccountBridge::rules_allow_model` 的 alias-aware 口径 —— target 在统一
-/// 模型管理里 `default_enabled=false`、但别名绑定启用时，账号池**确实**能
-/// 服务它，不得判成「未声明」而把 Hub 兜底放进来。
-pub(crate) fn model_declared_by_channel(
-    state: &AppState,
-    model: &str,
-    alias: Option<&str>,
-) -> bool {
+/// 老的账号型 / 插件型渠道（仅老库兼容保留的枚举值）不再产生候选，不参与
+/// 「已声明」判定。
+pub(crate) fn model_declared_by_channel(state: &AppState, model: &str) -> bool {
     // 走只读快照（`Arc<Vec<Channel>>`）：每请求都会调用，返回的 Arc 仅做一次
     // 指针拷贝，避免 `list()` 那样每请求 clone 全部渠道（含凭证字段）。
     let channels = state.channel_store.snapshot();
@@ -1806,24 +1854,11 @@ pub(crate) fn model_declared_by_channel(
         if !c.is_enabled() {
             return false;
         }
-        if c.channel_type == crate::channel::ChannelType::Account {
-            return state.account_sessions.for_channel(&c.id).iter().any(|s| {
-                // F8：与账号池规则门复用**同一个纯函数**（alias-aware：
-                // target default-disabled 但别名绑定启用 → 视为已声明）。
-                let rule_allows = crate::bridge::account::AccountBridge::rules_allow_model(
-                    &state.model_rules,
-                    &s.provider,
-                    model,
-                    alias,
-                );
-                s.status == "enabled"
-                    && rule_allows
-                    && (s.models.iter().any(|m| m.eq_ignore_ascii_case(model))
-                        || (s.models.is_empty()
-                            && c.effective_models()
-                                .iter()
-                                .any(|m| m.eq_ignore_ascii_case(model))))
-            });
+        if matches!(
+            c.channel_type,
+            crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
+        ) {
+            return false;
         }
         !state
             .model_rules
@@ -1997,9 +2032,8 @@ pub(crate) fn persist_key_failure(state: &AppState, channel_id: &str, key_id: &s
 
 /// 渠道级 `base_url` 的 bridge 构造（**主入口与备用入口共用同一口径**）。
 ///
-/// 只覆盖有渠道级地址的四种类型；账号型渠道的上游地址由账号的 `base_url`
-/// 决定（`AccountBridge` 内部按账号构造），插件/CF 没有渠道级地址 —— 一律
-/// 返回 `None`，备用入口对它们不生效（管理面写入口也已拒绝配置）。
+/// 只覆盖有渠道级地址的类型；存量账号型/插件型渠道不再产生候选，CF 也没有
+/// 渠道级地址 —— 一律返回 `None`，备用入口对它们不生效。
 ///
 /// 备用入口复用同一个 `state.http_client`（同一代理出口），只替换地址 ——
 /// 「不改变账号选择、代理出口与选路结果」在构造层就成立。
@@ -2175,7 +2209,9 @@ pub(crate) async fn chat_stream_with_backup_entries(
     .await
 }
 
-/// 渠道候选元组：bridge + 渠道 id + 渠道快照（映射/成本价解析用）。
+/// 渠道候选元组：bridge + 渠道 id + 渠道快照（映射/成本价解析用）+
+/// 命中的映射 target（§1 多 target 选路：出站名基准；`None` = 无映射，
+/// 原名/链尾透传）。
 ///
 /// 数据面选路阶段用 `Arc<Channel>` 共享（见 `channel_store` 的 `_arc` 选择器）；
 /// 到这里才 clone 出 owned `Channel`——每个候选仅深拷贝**一次**，而不是
@@ -2184,6 +2220,7 @@ pub(crate) type BridgeCandidate = (
     Arc<dyn Bridge>,
     Option<String>,
     Option<crate::channel::Channel>,
+    Option<String>,
 );
 
 #[cfg(test)]
@@ -2370,6 +2407,30 @@ mod tests {
         assert_eq!(kept[0].id, "no-models");
     }
 
+    /// 老库兼容的账号型 / 插件型渠道不再进调试候选（显式归因）。
+    #[test]
+    fn classify_chat_test_channels_drops_downline_types() {
+        let mut account = sample("acct", 1);
+        account.channel_type = ChannelType::Account;
+        let mut plugin = sample("plug", 2);
+        plugin.channel_type = ChannelType::Plugin;
+        let (kept, excluded) = super::classify_chat_test_channels(
+            vec![account, plugin, sample("live", 3)],
+            "deepseek-chat",
+        );
+        let ids: Vec<&str> = kept.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["live"]);
+        let reason = excluded
+            .iter()
+            .find(|f| f.channel_id == "acct")
+            .map(|f| f.reason.clone())
+            .unwrap_or_default();
+        assert!(
+            reason.contains("已下线"),
+            "账号型渠道要显式归因：{excluded:?}"
+        );
+    }
+
     /// ★三档排序：健康 → 冷却/断开/限流 → **已禁用**；档内按 priority 降序，
     /// 同档同优先级保持渠道表顺序（稳定，不引入随机）。冷却与禁用**都不丢**。
     #[test]
@@ -2457,8 +2518,8 @@ mod tests {
             (
                 ChannelType::Account,
                 "",
-                true,
-                "账号型在选号层过滤，这里放行",
+                false,
+                "账号型渠道已下线，不再被白名单放行",
             ),
         ];
         for (ty, plugin_provider, expected, why) in cases {
@@ -2551,11 +2612,368 @@ mod tests {
         crate::model::ModelMapper::new(std::sync::Arc::new(crate::storage::FileStore::new(dir)))
     }
 
-    /// ★选路键：全局映射 target；provider 维度条目（无家上下文）不参与。
+    fn temp_store(tag: &str) -> std::sync::Arc<crate::storage::FileStore> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("aigx-resolve-{tag}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::sync::Arc::new(crate::storage::FileStore::new(dir))
+    }
+
+    /// 造一个指定模型清单/优先级的渠道（多 target 选路单测）。
+    fn channel_with(id: &str, priority: i64, models: &[&str]) -> crate::channel::Channel {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": format!("ch-{id}"),
+            "channel_type": "openai_compatible",
+            "base_url": "https://upstream.example.com",
+            "api_key": "sk-test",
+            "priority": priority,
+            "status": "enabled",
+            "models": models,
+        }))
+        .expect("测试渠道构造")
+    }
+
+    /// ★§1 多 target 选路键：别名下全部启用条目按配置顺序 + target 去重 +
+    /// 链式追尾（`a→b→c` 仍选 `c`）；同一 target 被多个 alias 引用互不影响。
+    #[test]
+    fn selection_targets_covers_all_entries_dedups_and_follows_chain() {
+        let mapper = test_mapper("selection-targets");
+        mapper
+            .set_custom("alias-a".into(), "target-1".into())
+            .unwrap();
+        mapper
+            .upsert_mapping("alias-a", "target-2", Some("vendor-b"), None, None, None)
+            .unwrap();
+        mapper
+            .upsert_mapping(
+                "alias-a",
+                "target-off",
+                Some("vendor-c"),
+                None,
+                Some(false),
+                None,
+            )
+            .unwrap();
+        // 链式兼容：条目 target 仍是别名时追到链尾
+        mapper
+            .set_custom("target-1".into(), "target-1-final".into())
+            .unwrap();
+        // 同一 target 被另一个 alias 引用：各自独立解析
+        mapper
+            .set_custom("alias-b".into(), "target-1".into())
+            .unwrap();
+        // 大小写重复的 target：大小写不敏感去重（保留先出现的写法）
+        mapper
+            .upsert_mapping("alias-a", "TARGET-2", Some("vendor-d"), None, None, None)
+            .unwrap();
+
+        assert_eq!(
+            super::selection_targets(&mapper, "alias-a"),
+            vec!["target-1-final", "target-2"],
+            "全部启用条目、配置顺序、链式追尾、target 去重"
+        );
+        assert_eq!(
+            super::selection_targets(&mapper, "ALIAS-A"),
+            vec!["target-1-final", "target-2"],
+            "别名大小写不敏感（与 find_mapping 同口径）"
+        );
+        assert_eq!(
+            super::selection_targets(&mapper, "alias-b"),
+            vec!["target-1-final"],
+            "同一 target 被多个 alias 引用：各 alias 各自命中，互不影响"
+        );
+        // 未配置映射 → 单键原名透传（历史等价）
+        assert_eq!(
+            super::selection_targets(&mapper, "plain-model"),
+            vec!["plain-model"]
+        );
+        // 关闭的别名不参与（条目全部 enabled 过滤）
+        mapper
+            .upsert_mapping(
+                "closed-alias",
+                "target-closed",
+                None,
+                None,
+                Some(false),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            super::selection_targets(&mapper, "closed-alias"),
+            vec!["closed-alias"]
+        );
+    }
+
+    /// ★§1 首选路组合：一别名多 target → 两个渠道都进候选；映射条目顺序
+    /// 优先、渠道 id 去重；首个 target 被模型规则关闭时回退第二个 target。
+    /// 定价目录为空（target 未定价）不影响选路——target 不再强制定价。
+    #[test]
+    fn select_target_candidates_merges_multiple_targets_dedups_and_falls_back() {
+        let store = crate::channel::ChannelStore::new(temp_store("sel-store"));
+        store
+            .add(channel_with("ch-shared", 5, &["target-1", "target-2"]))
+            .unwrap();
+        store.add(channel_with("ch-t2", 10, &["target-2"])).unwrap();
+        store.add(channel_with("ch-t1", 1, &["target-1"])).unwrap();
+        let rules = crate::model::manage::ModelRules::new(temp_store("sel-rules"));
+        // 空定价目录：target 未定价也必须进候选（§4 计价绑定别名）
+        let pricing = crate::pricing::PricingStore::new(temp_store("sel-pricing"));
+        let policy = crate::channel::routing_policy::RoutingPolicy::default();
+        let mapper = test_mapper("sel-profile");
+        let profile =
+            crate::channel::routing_policy::resolve_profile(&policy, "alias-a", &mapper, None);
+        let targets = vec!["target-1".to_string(), "target-2".to_string()];
+
+        let (selected, filtered) = super::select_target_candidates(
+            &store, &rules, &pricing, &policy, &profile, &targets, None,
+        );
+        let got: Vec<(&str, &str)> = selected
+            .iter()
+            .map(|(ch, target)| (ch.id.as_str(), target.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("ch-shared", "target-1"),
+                ("ch-t1", "target-1"),
+                ("ch-t2", "target-2"),
+            ],
+            "映射条目顺序优先 + 渠道 id 去重（ch-shared 归属首个 target）+ 组内按策略顺序"
+        );
+        assert!(
+            filtered.is_empty(),
+            "未被规则跳过的渠道不应出现在过滤表：{filtered:?}"
+        );
+
+        // 首个 target 被模型规则关闭 → 不再整体失败，回退第二个 target
+        rules
+            .set_enabled("openai_compatible", "target-1", false)
+            .unwrap();
+        let (selected, filtered) = super::select_target_candidates(
+            &store, &rules, &pricing, &policy, &profile, &targets, None,
+        );
+        let got: Vec<(&str, &str)> = selected
+            .iter()
+            .map(|(ch, target)| (ch.id.as_str(), target.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("ch-t2", "target-2"), ("ch-shared", "target-2")],
+            "target-1 全部被规则关闭时，ch-shared 按 target-2 入选，ch-t1 不参与"
+        );
+        assert!(
+            filtered
+                .iter()
+                .any(|(id, reason)| id == "ch-t1" && *reason == super::REASON_MODEL_RULES_DISABLED),
+            "被模型规则跳过的渠道要带原因码：{filtered:?}"
+        );
+    }
+
+    /// ★用户 2026-12-12 硬要求：同一 target 可被多个 alias 映射，每个 alias
+    /// 独立定价；销售价键 = alias 优先、target 兜底；target 未定价不影响
+    /// 按 alias 计费（渠道成本仍按 target，由渠道成本表单独承载）。
+    #[test]
+    fn same_target_multi_alias_prices_are_independent_and_target_may_be_unpriced() {
+        let mapper = test_mapper("multi-alias-map");
+        mapper
+            .set_custom("alias-a".into(), "shared-target".into())
+            .unwrap();
+        mapper
+            .set_custom("alias-b".into(), "shared-target".into())
+            .unwrap();
+        // 同一 target 被两个 alias 引用：条目表保留两条，不合并/不拒绝
+        assert_eq!(
+            mapper.all_mapping_entries().len(),
+            2,
+            "alias 唯一性只约束 alias，同一 target 可被多个 alias 引用"
+        );
+        assert_eq!(
+            super::selection_targets(&mapper, "alias-a"),
+            vec!["shared-target"]
+        );
+        assert_eq!(
+            super::selection_targets(&mapper, "alias-b"),
+            vec!["shared-target"]
+        );
+
+        let pricing = crate::pricing::PricingStore::new(temp_store("multi-alias-price"));
+        pricing
+            .upsert_price(crate::pricing::ModelPrice::new("alias-a", 1.0, 2.0))
+            .unwrap();
+        pricing
+            .upsert_price(crate::pricing::ModelPrice::new("alias-b", 10.0, 20.0))
+            .unwrap();
+        assert!(
+            pricing.get_price("shared-target").is_none(),
+            "target 自身未定价（多 alias 场景的正常形态）"
+        );
+        // 销售侧计价键：请求侧 alias 优先（A/B 各命中各价）
+        assert_eq!(
+            pricing
+                .resolve_priced_name("alias-a", "shared-target")
+                .as_deref(),
+            Some("alias-a")
+        );
+        assert_eq!(
+            pricing
+                .resolve_priced_name("alias-b", "shared-target")
+                .as_deref(),
+            Some("alias-b")
+        );
+        let cost_a = pricing
+            .calculate_cost_quoted_upstream_cache(
+                "alias-a",
+                "shared-target",
+                1_000_000,
+                0,
+                0,
+                "default",
+            )
+            .unwrap();
+        let cost_b = pricing
+            .calculate_cost_quoted_upstream_cache(
+                "alias-b",
+                "shared-target",
+                1_000_000,
+                0,
+                0,
+                "default",
+            )
+            .unwrap();
+        assert!(cost_a > 0, "alias 有价必须计费（不得因 target 未定价落 0）");
+        assert_eq!(
+            cost_b,
+            cost_a * 10,
+            "A/B 各自价格独立生效（B 单价是 A 的 10 倍）"
+        );
+        // 反向对照：alias 未定价时 target 兜底（旧口径不破）
+        pricing
+            .upsert_price(crate::pricing::ModelPrice::new("shared-target", 3.0, 6.0))
+            .unwrap();
+        assert_eq!(
+            pricing
+                .resolve_priced_name("alias-c", "shared-target")
+                .as_deref(),
+            Some("shared-target")
+        );
+    }
+
+    /// ★§5 Hub declared 判据矩阵：别名存在映射条目时只看「target 有可用
+    /// 渠道」；全部不可用 → 不再抑制（交给开关/别名/凭证门禁）；无映射时
+    /// 沿用「渠道声明即抑制」的旧口径。
+    #[test]
+    fn hub_declared_uses_target_availability_for_aliases() {
+        // 别名 + target 可用 → 声明（Suppressed，真实渠道错误浮出）
+        assert!(super::declared_for_hub(true, true, false));
+        // 别名 + target 全部不可用 → 不再声明（继续走后续门禁，全过则 Append）
+        assert!(!super::declared_for_hub(true, false, false));
+        // 无映射：渠道声明 → 抑制（旧口径）
+        assert!(super::declared_for_hub(false, false, true));
+        // 无映射且无渠道声明 → 不抑制（NotApplicable，保持 no_bridge）
+        assert!(!super::declared_for_hub(false, false, false));
+        // 与开关分支组合：declared=false 时开关关 → Suppressed(disabled_by_config)
+        assert_eq!(
+            super::classify_hub_decision(
+                super::declared_for_hub(true, false, false),
+                false,
+                true,
+                false,
+                None,
+                true,
+                true
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG),
+            "声明渠道全部不可用后，Hub 决策回到开关门禁"
+        );
+        // 声明渠道可用时开关状态无关紧要：declared 最优先
+        assert_eq!(
+            super::classify_hub_decision(
+                super::declared_for_hub(true, true, false),
+                false,
+                true,
+                false,
+                None,
+                true,
+                true
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_DECLARED_BY_CHANNEL)
+        );
+    }
+
+    /// ★§3 出站名：渠道级映射最优先 → 命中 target（按清单实际写法）→
+    /// 未命中时全局链式映射 / 清单写法 / 原名透传（历史口径不变）。
+    #[test]
+    fn resolve_upstream_model_for_prefers_hit_target_then_channel_mapping() {
+        let mapper = test_mapper("outbound");
+        mapper
+            .set_custom("alias-a".into(), "target-1".into())
+            .unwrap();
+        mapper
+            .set_custom("target-2".into(), "target-2-upstream".into())
+            .unwrap();
+        let mut ch = channel_with("ch-out", 0, &["Target-2-Upstream", "Target-1"]);
+        // 命中 target：按该 target 发送（清单有大小写变体时用清单写法）
+        assert_eq!(
+            super::resolve_upstream_model_for(
+                "alias-a",
+                Some(&ch),
+                &mapper,
+                Some("target-2-upstream")
+            ),
+            "Target-2-Upstream",
+            "出站名基准 = 选路命中的 target，大小写按渠道清单实际写法"
+        );
+        // 清单没有该 target：原样发送 target（不回落别名映射）
+        assert_eq!(
+            super::resolve_upstream_model_for(
+                "alias-a",
+                Some(&ch),
+                &mapper,
+                Some("unknown-target")
+            ),
+            "unknown-target"
+        );
+        // 渠道级模型映射最优先（按请求原名查，管理员按「这家怎么改名」配）
+        ch.model_mapping = vec![("alias-a".to_string(), "vendor-mapped".to_string())];
+        assert_eq!(
+            super::resolve_upstream_model_for(
+                "alias-a",
+                Some(&ch),
+                &mapper,
+                Some("target-2-upstream")
+            ),
+            "vendor-mapped"
+        );
+        // 未命中 target：全局链式映射优先（a→b→c 发 c），与改造前一致
+        let ch2 = channel_with("ch-out-2", 0, &["target-2-upstream"]);
+        assert_eq!(
+            super::resolve_upstream_model_for("target-2", Some(&ch2), &mapper, None),
+            "target-2-upstream"
+        );
+        // 未命中 target 且无全局映射：按渠道清单实际写法（大小写一一对应）
+        let ch3 = channel_with("ch-out-3", 0, &["Hello-Model"]);
+        assert_eq!(
+            super::resolve_upstream_model_for("hello-model", Some(&ch3), &mapper, None),
+            "Hello-Model"
+        );
+        // 都没有：原名透传
+        assert_eq!(
+            super::resolve_upstream_model_for("plain-model", None, &mapper, None),
+            "plain-model"
+        );
+    }
+
+    /// ★选路键：全局映射 target；provider 维度条目在**链式/兼容口径**不参与。
     ///
-    /// 覆盖生产的 `deepseek-v4.1-flash → sn-deepseek-v4-1-flash-1017` 形态，
-    /// 并钉住「provider 维度映射本轮不接线」的决策：`resolve(None)` 不应用
-    /// 带 provider 的条目（数据面没有「家」上下文，channel_type ≠ provider）。
+    /// 覆盖生产的 `deepseek-v4.1-flash → sn-deepseek-v4-1-flash-1017` 形态。
+    /// 口径分工（§1 多 target 后）：`routing_model_for` 是链式/兼容单值
+    /// （只认全局条目；亲和键/档案兜底/成员快照用它）；**数据面候选选路**
+    /// 走 [`selection_targets`](super::selection_targets) —— 别名下全部 enabled
+    /// 条目（含 provider 维度）都参与，逐 target 选路后合并去重。
     #[test]
     fn routing_model_uses_global_mapping_only() {
         let mapper = test_mapper("routing");
@@ -2599,17 +3017,14 @@ mod tests {
         );
     }
 
-    /// ★Hub 可用性门禁：账号池为空且兜底无凭证 → 不追加 Hub 候选。
+    /// ★Hub 可用性门禁：兜底无凭证 → 不追加 Hub 候选。
     /// （生产事故：空 key 匿名调用 → CF 401 → 客户端 invalid_api_key。）
     #[test]
-    fn hub_backend_availability_requires_credentials_or_accounts() {
-        // 空账号 + 无凭证 → 不可用（不追加）
-        assert!(!super::hub_backend_available(false, false));
-        // 有账号（哪怕无兜底 key）→ 可用
-        assert!(super::hub_backend_available(true, false));
-        // 无账号但有兜底凭证（或显式允许匿名）→ 可用
-        assert!(super::hub_backend_available(false, true));
-        assert!(super::hub_backend_available(true, true));
+    fn hub_backend_availability_requires_credentials() {
+        // 无凭证 → 不可用（不追加）
+        assert!(!super::hub_backend_available(false));
+        // 有兜底凭证（或显式允许匿名）→ 可用
+        assert!(super::hub_backend_available(true));
     }
 
     /// ★无候选的统一错误码：503 `no_bridge`（不再被 Hub 401 掩盖）。

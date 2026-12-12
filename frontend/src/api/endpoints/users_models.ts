@@ -16,18 +16,8 @@ import type {
   ManageView,
   ModelTestPayload,
   ModelTestResult,
-  CheckinCenterData,
-  CheckinRecord,
-  CheckinAutoState,
-  CheckinResultSummary,
-  CheckinSettings,
-  CheckinTravelState,
-  CheckinRunResult,
   UpdateStatusItem,
   UpdateSettingsItem,
-  CheckinBenefitsData,
-  BenefitResult,
-  KeepaliveConfig,
   ScheduledTaskList,
   ScheduledTaskItem,
   ScheduledTaskPatch,
@@ -58,7 +48,7 @@ export const endpoints = {
   deleteModelMeta: (model: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/models/meta/${encodeURIComponent(model)}`),
 
-  // ── 统一模型管理（渠道模型 + 账号池模型合流，参照 Agent2API 模型管理） ──
+  // ── 统一模型管理（渠道模型，参照 Agent2API 模型管理） ──
   // 写接口统一回读最新完整视图，前端就地重绘、不必再拉一次。
   listManageModels: (): Promise<ApiResponse<ManageView>> =>
     request<ApiResponse<ManageView>>('GET', `${API_BASE}/models/manage`),
@@ -141,143 +131,6 @@ export const endpoints = {
   // 模型测试（管理员）：钉 provider+model 走真实链路，恒 200，结论在 data.ok
   testModel: (data: ModelTestPayload, signal?: AbortSignal): Promise<ApiResponse<ModelTestResult>> =>
     request<ApiResponse<ModelTestResult>>('POST', `${API_BASE}/models/test`, data, { signal }),
-
-  // ── 签到中心（管理员替上游账号签到，区别于用户侧 /api/checkin） ──
-  // 契约对齐 A2A：快照与台账/定时条目都是 **flat 响应**（无 {success,data}
-  // 信封），字段 camelCase。
-  getCheckinCenter: (): Promise<CheckinCenterData> =>
-    request<CheckinCenterData>('GET', `${API_BASE}/checkin-center`),
-  /** 轻量汇总（`?view=summary`）：只给今日进度，顶栏徽标轮询用 */
-  getCheckinCenterSummary: (): Promise<{ daily: { todayDone: number; todayEligible: number } }> =>
-    request('GET', `${API_BASE}/checkin-center?view=summary`),
-  runCheckin: (data: {
-    account_ids?: string[];
-    providers?: string[];
-  }): Promise<ApiResponse<{
-    results: CheckinRunResult[];
-    /** 无匹配账号时后端只回 message，不带 done/total（FE-20） */
-    done?: number;
-    total?: number;
-    message?: string;
-  }>> =>
-    request('POST', `${API_BASE}/checkin-center/run`, data),
-  getCheckinRecords: (params: {
-    provider?: string;
-    outcome?: string;
-    /** 记录类型 manual | schedule | makeup | retry（缺省不过滤；后端对存量记录回退按 source 匹配） */
-    kind?: string;
-    /** 起始 unix 秒（闭区间；缺省不限） */
-    start?: number;
-    /** 结束 unix 秒（闭区间；缺省不限） */
-    end?: number;
-    keyword?: string;
-    offset?: number;
-    limit?: number;
-  }): Promise<{ records: CheckinRecord[]; total: number; stats?: Record<string, number> }> => {
-    const query = new URLSearchParams();
-    if (params.provider) query.set('provider', params.provider);
-    if (params.outcome) query.set('outcome', params.outcome);
-    if (params.kind) query.set('kind', params.kind);
-    if (params.start != null) query.set('start', String(params.start));
-    if (params.end != null) query.set('end', String(params.end));
-    if (params.keyword) query.set('keyword', params.keyword);
-    if (params.offset != null) query.set('offset', String(params.offset));
-    if (params.limit != null) query.set('limit', String(params.limit));
-    const suffix = query.toString();
-    return request('GET', `${API_BASE}/checkin-records${suffix ? `?${suffix}` : ''}`);
-  },
-  markKeptActive: (account_id: string, provider: string): Promise<ApiResponse<{ kept_active: boolean }>> =>
-    request('POST', `${API_BASE}/checkin-center/records/mark-kept-active`, {
-      account_id,
-      provider,
-    }),
-  /** 删除签到记录：`all=true` 显式全清；否则按当前筛选删除（`{removed}`） */
-  clearCheckinRecords: (params: {
-    all?: boolean;
-    outcome?: string;
-    kind?: string;
-    provider?: string;
-    keyword?: string;
-    start?: number;
-    end?: number;
-  }): Promise<{ success: boolean; removed: number }> => {
-    const query = new URLSearchParams();
-    if (params.all) query.set('all', '1');
-    if (params.outcome) query.set('outcome', params.outcome);
-    if (params.kind) query.set('kind', params.kind);
-    if (params.provider) query.set('provider', params.provider);
-    if (params.keyword) query.set('keyword', params.keyword);
-    if (params.start != null) query.set('start', String(params.start));
-    if (params.end != null) query.set('end', String(params.end));
-    const suffix = query.toString();
-    return request('DELETE', `${API_BASE}/checkin-records${suffix ? `?${suffix}` : ''}`);
-  },
-  updateCheckinSettings: (settings: CheckinSettings): Promise<ApiResponse<CheckinSettings>> =>
-    request('PUT', `${API_BASE}/checkin-center/settings`, settings),
-  /** 定时条目状态（A2A `AutoState`；与 /api/auto-checkin 同形） */
-  getCheckinSchedules: (): Promise<CheckinAutoState> =>
-    request('GET', `${API_BASE}/checkin-schedules`),
-  upsertCheckinSchedule: (schedule: {
-    id: string;
-    label: string;
-    enabled: boolean;
-    time: string;
-    providers: string[];
-    /** 逐家时刻覆盖（非空项才提交；空 = 回落内置/条目时刻） */
-    provider_times?: Record<string, string>;
-    /** 窗口结束 HH:MM（空 = 无窗口）；randomize=true 时须晚于 time，否则后端 400 */
-    time_end?: string;
-    /** true = 每账号在 [time, time_end] 内取确定性随机时刻 */
-    randomize?: boolean;
-    /** 每账号每天重试上限（0 = 关闭；缺省 3） */
-    retry_limit?: number;
-    /** 重试间隔分钟（缺省 5；<=0 回落全局 retry_gap_ms） */
-    retry_gap_minutes?: number;
-    /** 补签轮时刻 HH:MM（空 = 不跑补签轮） */
-    makeup_time?: string;
-  }): Promise<CheckinAutoState> =>
-    request('POST', `${API_BASE}/checkin-schedules`, schedule),
-  removeCheckinSchedule: (id: string): Promise<{ success: boolean; state: CheckinAutoState }> =>
-    request('DELETE', `${API_BASE}/checkin-schedules/${encodeURIComponent(id)}`),
-  runCheckinSchedule: (
-    id: string,
-  ): Promise<{
-    summary: string;
-    ok: number;
-    keepalive: number;
-    failed: number;
-    lastResult?: CheckinResultSummary;
-    state: CheckinAutoState;
-  }> => request('POST', `${API_BASE}/checkin-schedules/${encodeURIComponent(id)}/run`, {}),
-  // 猫猫旅行定时排程（A2A 契约：与签到独立排程，GET/POST + run）
-  getCheckinTravel: (): Promise<CheckinTravelState> =>
-    request('GET', `${API_BASE}/travel-schedule`),
-  updateCheckinTravel: (body: { enabled?: boolean; times?: string[] }): Promise<CheckinTravelState> =>
-    request('POST', `${API_BASE}/travel-schedule`, body),
-  runCheckinTravelNow: (): Promise<{
-    outcome: 'completed' | 'skipped' | 'busy' | 'failed';
-    message?: string;
-    summary?: { message?: string; ok?: number; failed?: number } | null;
-    schedule?: CheckinTravelState;
-  }> => request('POST', `${API_BASE}/travel-schedule/run`, {}),
-
-  // 一次性 / 限时福利通道（新手礼 / 保活 / 成长任务 / 限时套餐 / UMID）
-  getCheckinBenefits: (): Promise<ApiResponse<CheckinBenefitsData>> =>
-    request('GET', `${API_BASE}/checkin-center/benefits`),
-  runCheckinBenefit: (
-    account_id: string,
-    action: string,
-    params?: Record<string, unknown>,
-  ): Promise<ApiResponse<BenefitResult>> =>
-    request('POST', `${API_BASE}/checkin-center/benefits/run`, {
-      account_id,
-      action,
-      params: params ?? {},
-    }),
-  getKeepaliveConfig: (): Promise<ApiResponse<KeepaliveConfig>> =>
-    request('GET', `${API_BASE}/checkin-center/benefits/keepalive`),
-  saveKeepaliveConfig: (models: string[]): Promise<ApiResponse<KeepaliveConfig>> =>
-    request('PUT', `${API_BASE}/checkin-center/benefits/keepalive`, { models }),
 
   // 间隔型定时任务（对齐 Agent2API「定时任务」页）
   getScheduledTasks: (): Promise<ApiResponse<ScheduledTaskList>> =>

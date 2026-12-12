@@ -13,7 +13,7 @@
 //!
 //! 鉴权复用网关 Key（`Authorization: Bearer <key>` 或 `x-api-key`），与模型
 //! 调用同一把钥匙；**跳过模型白名单**（工具调用没有具体模型），保留启用 /
-//! 过期 / 额度 / IP / 用户余额检查。账号型搜索遵守 Key 的 provider 白名单，
+//! 过期 / 额度 / IP / 用户余额检查。搜索来源是管理员配置的密钥型提供商，
 //! 独立搜索 API 不按模型过滤。
 
 use std::sync::OnceLock;
@@ -200,7 +200,7 @@ pub async fn skill_metadata(State(state): State<AppState>, headers: HeaderMap) -
 
 async fn skill_operation(
     state: &AppState,
-    api_key: &ApiKey,
+    _api_key: &ApiKey,
     body: Bytes,
     operation: &str,
 ) -> Response {
@@ -224,26 +224,14 @@ async fn skill_operation(
         Ok(items) => items,
         Err(error) => return search_error_response(&error),
     };
-    let allowed = allowed_providers(api_key);
     let outcome = if operation == "search" {
-        tool_services::run_search(
-            services(state),
-            &state.account_sessions,
-            tool_client(),
-            allowed.as_deref(),
-            items,
-        )
-        .await
-        .map(|run| (run.payload, run.successful))
+        tool_services::run_search(services(state), tool_client(), items)
+            .await
+            .map(|run| (run.payload, run.successful))
     } else {
-        tool_services::run_fetch(
-            services(state),
-            &state.account_sessions,
-            tool_client(),
-            items,
-        )
-        .await
-        .map(|run| (run.payload, run.successful))
+        tool_services::run_fetch(services(state), tool_client(), items)
+            .await
+            .map(|run| (run.payload, run.successful))
     };
     match outcome {
         Ok((payload, successful)) => {
@@ -312,7 +300,7 @@ pub async fn api_metadata(State(state): State<AppState>, headers: HeaderMap) -> 
 
 async fn api_operation(
     state: &AppState,
-    api_key: &ApiKey,
+    _api_key: &ApiKey,
     body: Bytes,
     operation: &str,
 ) -> Response {
@@ -332,26 +320,14 @@ async fn api_operation(
         Ok(items) => items,
         Err(error) => return search_error_response(&error),
     };
-    let allowed = allowed_providers(api_key);
     let outcome = if operation == "search" {
-        tool_services::run_search(
-            services(state),
-            &state.account_sessions,
-            tool_client(),
-            allowed.as_deref(),
-            items,
-        )
-        .await
-        .map(|run| (run.payload, run.successful))
+        tool_services::run_search(services(state), tool_client(), items)
+            .await
+            .map(|run| (run.payload, run.successful))
     } else {
-        tool_services::run_fetch(
-            services(state),
-            &state.account_sessions,
-            tool_client(),
-            items,
-        )
-        .await
-        .map(|run| (run.payload, run.successful))
+        tool_services::run_fetch(services(state), tool_client(), items)
+            .await
+            .map(|run| (run.payload, run.successful))
     };
     match outcome {
         Ok((payload, successful)) => {
@@ -427,7 +403,6 @@ async fn mcp_post(
     };
     let context = McpRequestContext {
         services: services(state),
-        sessions: &state.account_sessions,
         // 结构体字段初始化不做自动解引用：`&Arc<ApiKeyStore>` 不能当 `&ApiKeyStore`。
         keys: state.api_key_store.as_ref(),
         client: tool_client(),
@@ -600,8 +575,8 @@ mod tests {
         assert!(allowed_providers(&key).is_none());
         key.allowed_providers = Some(Vec::new());
         assert!(allowed_providers(&key).is_none());
-        key.allowed_providers = Some(vec!["workbuddy".into()]);
-        assert_eq!(allowed_providers(&key).unwrap(), vec!["workbuddy"]);
+        key.allowed_providers = Some(vec!["tavily".into()]);
+        assert_eq!(allowed_providers(&key).unwrap(), vec!["tavily"]);
     }
 
     /// 图片 MCP 请求体护栏：合法单条放行、批量数组 400、超 16 MiB 413。

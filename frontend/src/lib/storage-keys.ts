@@ -61,8 +61,6 @@ export const TABLE_COLUMNS = {
   /** 已登记的列配置页面域（新表照例追加；读键用 tableColcfgKey） */
   COLCFG_DOMAINS: [
     'channels',
-    'accounts',
-    'checkin-records',
     'groups',
     'ip',
     'keys',
@@ -80,14 +78,12 @@ export const TABLE_COLUMNS = {
   PAGE_SIZE_DOMAINS: [
     'models',
     'channels',
-    'accounts',
     'logs',
     'keys',
     'tickets',
     'security',
     'redemptions',
     'users',
-    'checkin',
   ] as const,
   /**
    * 旧键（公共层/页面 init 时的一次性搬迁源，迁完即删）。
@@ -98,8 +94,6 @@ export const TABLE_COLUMNS = {
     CH_COLW: 'aigx-ch-colw',
     CH_COLS: 'aigx-ch-cols',
     CH_PAGE_SIZE: 'aigx-ch-pagesize',
-    AS_COLCFG: 'aigx-as-colcfg',
-    AS_COLW: 'aigx-as-colw',
     MM_COLCFG: 'aigx-mm-colcfg',
     MM_COLW: 'aigx-mm-colw',
     MM_PAGE_SIZE: 'aigx-mm-pagesize',
@@ -111,13 +105,10 @@ export const FILTERS = {
   CHANNELS: 'aigx-ch-filters',
   MODELS: 'aigx-mm-filters',
   LOGS: 'aigx-logs-filters',
-  /** 模型管理页拉取账号选择器 */
-  MODEL_FETCH_ACCPICK: 'aigx-mm-fetch-acctpick',
 } as const;
 
 /** 业务偏好 */
 export const BIZ = {
-  CHECKIN_TAB: 'aigx-checkin-tab',
   OFFICIAL_PRICES: 'aigx-official-prices',
   REPORT_DONUT_SETTINGS: 'aigx-report-donut-settings',
   PROMPTS: 'aigx_prompts',

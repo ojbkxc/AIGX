@@ -60,20 +60,6 @@ pub(super) fn tools() -> Vec<ToolDef> {
             },
         ),
         td(
-            "aigx_list_accounts",
-            "列出 CF 账号池",
-            "只读：列出 CF 账号池（脱敏）",
-            ReadOnly,
-            "",
-            &["/api/accounts"],
-            no_args,
-            |s, h, _a| {
-                Box::pin(async move {
-                    out(admin::handle_list_accounts(State(s.clone()), h.clone()).await)
-                })
-            },
-        ),
-        td(
             "aigx_list_orders",
             "列出订单",
             "只读：列出订单（keyword 过滤 + 分页）",

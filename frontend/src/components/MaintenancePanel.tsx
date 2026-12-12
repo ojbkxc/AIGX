@@ -2,11 +2,14 @@
 //
 // 维护任务明细面板（定时任务页「上次明细 / 重试」入口）。
 // 对照 A2A ui-shared maintenance-*.tsx：
-//   四类维护任务概览条 + 执行记录表 + 单次明细弹窗（逐项结果 + 单条快照）+ 重试。
+//   两类维护任务概览条 + 执行记录表 + 单次明细弹窗（逐项结果 + 单条快照）+ 重试。
+//   2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线、
+//   社区插件检查（pluginCatalog）随插件宿主下线，任务集合只剩
+//   模型目录更新 + 软件检查更新。
 //
 // 与上游对齐的交互：
 //   · 明细弹窗：状态筛选（全部/失败/成功/跳过，条数随提供商联动）+ 提供商筛选 +
-//     每页 10 条分页 + 点行打开单条快照 + 失败项「去账号页处理」。
+//     每页 10 条分页 + 点行打开单条快照。
 //   · 明细按 id 缓存最近 20 条，in-flight 去重；running/interrupted 记录跑完自动重取。
 //   · 执行/重试后自动打开新记录明细，并按上游策略重置筛选。
 //   · 记录表标出 retryOf「失败重试」、页脚给出保留期说明；翻页越界自动回退。
@@ -20,7 +23,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '../lib/format';
 import i18n from 'i18next';
-import { useNavigate } from 'react-router-dom';
 import { Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from './Toast';
@@ -37,7 +39,6 @@ import type {
 } from '../types';
 import './MaintenancePanel.css';
 
-/** beta.7 起维护任务含软件版本检查与社区插件检查（不含桌面专属 Magpie）。 */
 const TASKS: readonly MaintenanceTaskId[] = MAINTENANCE_TASKS;
 /** 记录列表每页条数 */
 const LIMIT = 10;
@@ -61,10 +62,8 @@ const INITIAL_QUERY: Query = { taskId: '', source: '', status: '', keyword: '', 
 
 /** 任务名（字面量 t()，i18n 扫描器才登记得到） */
 function taskLabel(t: (s: string) => string, id: string): string {
-  if (id === 'credentialMaintenance') return t('凭证维护');
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
-  if (id === 'pluginCatalog') return t('社区插件检查');
   return id;
 }
 
@@ -75,10 +74,8 @@ function taskLabel(t: (s: string) => string, id: string): string {
  * 但「这项到底维护什么」随时可查（A2A 同一取舍）。
  */
 function taskDescription(t: (s: string) => string, id: string): string {
-  if (id === 'credentialMaintenance') return t('仅维护过期或即将过期的凭证');
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
-  if (id === 'pluginCatalog') return t('刷新社区插件目录并检查更新，支持自动更新已签名的插件');
   return '';
 }
 
@@ -149,20 +146,17 @@ function RunCounts({ run, t }: { run: MaintenanceRunView; t: (s: string) => stri
 /** 明细表「对象」列标题：不同任务的检查对象不同。 */
 function targetColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('检查对象');
-  if (id === 'pluginCatalog') return t('插件');
   return t('提供商');
 }
 
-/** 明细表「范围」列标题：账号 / 更新通道 / 当前版本。 */
+/** 明细表「范围」列标题：提供商 / 更新通道。 */
 function scopeColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('更新通道');
-  if (id === 'pluginCatalog') return t('当前版本');
-  return t('账号');
+  return t('提供商');
 }
 
-/** 明细表「变化」列标题：凭证变化 / 模型目录 / 检查结果。 */
+/** 明细表「变化」列标题：模型目录 / 检查结果。 */
 function changeColumnTitle(t: (s: string) => string, id: string | undefined): string {
-  if (id === 'credentialMaintenance') return t('凭证变化');
   if (id === 'modelRefresh') return t('模型目录');
   return t('检查结果');
 }
@@ -193,7 +187,7 @@ function changeLabelText(t: (s: string, o?: Record<string, string | number>) => 
   return t(label);
 }
 
-/** 「变化」列取值：模型目录条目数 / 凭证变化 / 版本检查结论。 */
+/** 「变化」列取值：模型目录条目数 / 版本检查结论。 */
 function itemChange(
   t: (s: string, o?: Record<string, string | number>) => string,
   item: MaintenanceItemView,
@@ -202,12 +196,6 @@ function itemChange(
   if (taskId === 'modelRefresh') {
     if (item.status !== 'refreshed') return t('未变更');
     return item.count == null ? '—' : t('{{n}} 个模型', { n: item.count });
-  }
-  if (taskId === 'credentialMaintenance') {
-    if (item.status !== 'refreshed') return t('未变更');
-    return item.expiresBefore && item.expiresAfter && item.expiresAfter > item.expiresBefore
-      ? t('有效期已延长')
-      : t('凭证已更新');
   }
   const label = item.changeLabel;
   if (!label) return item.status === 'refreshed' ? t('已完成') : t('未变更');
@@ -270,10 +258,8 @@ function describeItem(t: (s: string) => string, item: MaintenanceItemView, taskI
   if (item.fixed) return t('该提供商使用固定模型清单');
   if (item.message) return item.message;
   if (item.status === 'refreshed') {
-    if (taskId === 'credentialMaintenance') return t('已续期并确认凭证更新');
     if (taskId === 'modelRefresh') return t('已获取最新模型目录');
     if (taskId === 'updateCheck') return t('已完成版本检查');
-    if (taskId === 'pluginCatalog') return t('已完成社区插件检查与更新');
     return t('已刷新');
   }
   if (item.status === 'skipped') return t('本次无需更新，沿用现有状态');
@@ -342,7 +328,6 @@ interface MaintenancePanelProps {
 export default function MaintenancePanel({ embedded = false }: MaintenancePanelProps): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
-  const navigate = useNavigate();
 
   const [overview, setOverview] = useState<MaintenanceOverviewView | null>(null);
   const [query, setQuery] = useState<Query>(INITIAL_QUERY);
@@ -534,18 +519,6 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
     setExpanded('');
   };
 
-  // AIGX 没有「账号详情」独立路由：账号池在 /channels?tab=accounts（provider 参数
-  // 只接受 channel_id，不能安全地传提供商 key）。退化为跳到账号池并复制账号 id。
-  const goToAccount = (accountId: string): void => {
-    navigate('/channels?tab=accounts');
-    const copied = navigator.clipboard?.writeText(accountId);
-    if (copied) {
-      void copied
-        .then(() => addToast(t('已复制账号 ID，请在账号池中查找')))
-        .catch(() => addToast(t('请在账号池中按账号 ID 查找：{{id}}', { id: accountId }), 'warning'));
-    }
-  };
-
   const records = overview?.records?.items ?? [];
   const total = overview?.records?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
@@ -588,14 +561,13 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
 
       {error && <div className="error-message">{error}</div>}
 
-      {/* 维护任务概览条（凭证维护 / 模型目录更新 / 软件检查更新 / 社区插件检查）
+      {/* 维护任务概览条（模型目录更新 / 软件检查更新）
           对齐 A2A maintenance-summary.tsx：每项一行 = 名称(title=说明) · 状态 ·
           最近一次 · 计数 · 计划(含冷却) · [查看结果 / 立即检查]。 */}
       <div className="mtp-tasks">
         {TASKS.map((taskId) => {
           const state = overview?.tasks?.find((item) => item?.id === taskId) ?? null;
           const latest = latestByTask[taskId];
-          const followsSoftware = taskId === 'pluginCatalog' && state?.checkMode === 'follow';
           const running = Boolean(state?.running) || busy === `run:${taskId}`;
           const cooldownUntil = state?.enabled && state?.retryAt && state.retryAt > Date.now() ? state.retryAt : null;
           return (
@@ -604,10 +576,6 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
                 <div className="mtp-task-name" title={taskDescription(t, taskId)}>
                   {taskLabel(t, taskId)}
                   {running ? <Badge tone="info">{t('执行中')}</Badge> : null}
-                  {followsSoftware && state?.enabled !== false ? <Badge tone="neutral">{t('跟随软件')}</Badge> : null}
-                  {taskId === 'pluginCatalog' && state?.autoUpdate ? (
-                    <Badge tone="success">{t('自动更新')}</Badge>
-                  ) : null}
                   {latest || running ? (
                     <Badge tone={runStatus(t, running ? 'running' : latest!.status).tone}>
                       {runStatus(t, running ? 'running' : latest!.status).label}
@@ -626,7 +594,6 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
                   {state ? (
                     state.enabled ? (
                       <>
-                        {followsSoftware ? `${t('跟随软件')} · ` : ''}
                         {t('每 {{n}} 分钟', { n: state.interval })}
                         {' · '}
                         {t('下次执行 {{time}}', { time: fmtTime(state.nextRunAt) })}
@@ -634,8 +601,6 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
                           <span className="mtp-cooldown">{` · ${t('冷却至 {{time}}', { time: fmtTime(cooldownUntil) })}`}</span>
                         ) : null}
                       </>
-                    ) : followsSoftware ? (
-                      t('跟随软件（已关闭）')
                     ) : (
                       t('自动维护已关闭')
                     )
@@ -818,8 +783,6 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
           onReload={() => void fetchDetail(expanded)}
           onClose={() => setExpanded('')}
           onRetryWhole={() => void execute({ retryId: expanded })}
-          onRetryItem={(itemId) => void execute({ retryId: expanded, itemId })}
-          onAccount={goToAccount}
         />
       ) : null}
 
@@ -842,8 +805,6 @@ interface DetailDialogProps {
   onReload(): void;
   onClose(): void;
   onRetryWhole(): void;
-  onRetryItem(itemId: string): void;
-  onAccount(accountId: string): void;
 }
 
 /**
@@ -860,8 +821,6 @@ function MaintenanceDetailDialog({
   onReload,
   onClose,
   onRetryWhole,
-  onRetryItem,
-  onAccount,
 }: DetailDialogProps): JSX.Element {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<ItemFilter>('all');
@@ -1012,9 +971,7 @@ function MaintenanceDetailDialog({
                   <tbody>
                     {shown.map((item) => {
                       const s = itemStatus(t, item.status);
-                      const scope = item.currentVersion && detail.taskId === 'pluginCatalog'
-                        ? item.currentVersion
-                        : item.accountName || item.accountId || (detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalog' ? '—' : t('未使用账号'));
+                      const scope = detail.taskId === 'updateCheck' ? (item.currentVersion || '—') : '—';
                       const change = itemChange(t, item, detail.taskId);
                       return (
                         <tr
@@ -1037,7 +994,7 @@ function MaintenanceDetailDialog({
                           }}
                         >
                           <td>{item.providerLabel || item.provider || '—'}</td>
-                          <td title={item.accountId ?? undefined}>{scope}</td>
+                          <td>{scope}</td>
                           <td>
                             <Badge tone={s.tone}>{s.label}</Badge>
                           </td>
@@ -1071,9 +1028,7 @@ function MaintenanceDetailDialog({
                 {detail.metadata ? (
                   <div className="mtp-task-meta" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span>
-                      {detail.taskId === 'pluginCatalog'
-                        ? t('官网社区插件目录')
-                        : `${t('模型基础信息')} · models.dev`}
+                      {`${t('模型基础信息')} · models.dev`}
                     </span>
                     <Badge tone={itemStatus(t, detail.metadata.status).tone}>
                       {itemStatus(t, detail.metadata.status).label}
@@ -1100,11 +1055,7 @@ function MaintenanceDetailDialog({
         <ItemSnapshotDialog
           item={selected}
           detail={detail}
-          busy={busy}
-          busyKey={busyKey}
           onClose={() => setSelected(null)}
-          onRetryItem={onRetryItem}
-          onAccount={onAccount}
         />
       ) : null}
     </div>
@@ -1114,33 +1065,22 @@ function MaintenanceDetailDialog({
 interface ItemSnapshotDialogProps {
   item: MaintenanceItemView;
   detail: MaintenanceDetailView;
-  busy: boolean;
-  busyKey: string | null;
   onClose(): void;
-  onRetryItem(itemId: string): void;
-  onAccount(accountId: string): void;
 }
 
 /** 单条明细的结果快照：执行时的字段，不随账号后续变化而改变 */
 function ItemSnapshotDialog({
   item,
   detail,
-  busy,
-  busyKey,
   onClose,
-  onRetryItem,
-  onAccount,
 }: ItemSnapshotDialogProps): JSX.Element {
   const { t } = useTranslation();
-  const credential = detail.taskId === 'credentialMaintenance';
   const model = detail.taskId === 'modelRefresh';
-  const versioned = detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalog';
+  const versioned = detail.taskId === 'updateCheck';
   const status = itemStatus(t, item.status);
 
   const scopeLabel = scopeColumnTitle(t, detail.taskId);
-  const scopeValue = detail.taskId === 'pluginCatalog'
-    ? item.currentVersion || item.accountName || item.accountId || '—'
-    : item.accountName || item.accountId || (versioned ? '—' : t('未使用账号'));
+  const scopeValue = detail.taskId === 'updateCheck' ? (item.currentVersion || '—') : '—';
 
   const facts: Array<[string, string]> = [
     [t('执行时间'), fmtTime(detail.startedAt)],
@@ -1148,10 +1088,7 @@ function ItemSnapshotDialog({
     [scopeLabel, scopeValue],
     [t('耗时'), fmtDuration(item.durationMs)],
   ];
-  if (credential) {
-    facts.push([t('刷新前有效期'), fmtTime(item.expiresBefore)]);
-    facts.push([t('刷新后有效期'), fmtTime(item.expiresAfter)]);
-  } else if (model) {
+  if (model) {
     facts.push([
       t('模型目录'),
       item.status !== 'refreshed'
@@ -1174,9 +1111,6 @@ function ItemSnapshotDialog({
    * 要人话，两者都留。
    */
   const rawDetail = item.status === 'failed' ? (item.message ?? '') : '';
-
-  // 单条重试只对凭证维护有意义：模型刷新按整轮重跑（后端没有独立明细项）。
-  const canRetryItem = credential && item.status === 'failed' && !item.invalid;
 
   return (
     <div className="mtp-overlay mtp-overlay--nested" role="dialog" aria-modal="true" aria-label={t('单条维护明细')}>
@@ -1210,28 +1144,6 @@ function ItemSnapshotDialog({
             ))}
           </dl>
           <p className="mtp-muted mtp-snapshot-note">{t('仅记录状态与结果，不展示密钥或令牌。')}</p>
-          <div className="mtp-snapshot-actions">
-            {item.accountId ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="mtp-snapshot-account"
-                onClick={() => onAccount(item.accountId as string)}
-              >
-                {t('去账号页处理')}
-              </Button>
-            ) : null}
-            {canRetryItem ? (
-              <Button size="sm" disabled={busy} onClick={() => onRetryItem(item.id)}>
-                {busyKey === `retry:${detail.id}:${item.id}` ? (
-                  <Loader2 size={12} className="mtp-spin" />
-                ) : (
-                  <RotateCcw size={12} />
-                )}
-                {t('仅重试这一项')}
-              </Button>
-            ) : null}
-          </div>
         </div>
       </div>
     </div>
@@ -1247,16 +1159,11 @@ interface MaintenanceSettingsProps {
 /**
  * 维护设置弹窗（对齐上游 `maintenance-settings.tsx`）。
  *
- * 4 个 AIGX 维护任务的开关 + 间隔，保存走 `PATCH /api/scheduled-tasks/{id}`
- * 的 `{enabled?, interval?}`。`pluginCatalog` 另有 `checkMode`（`follow` / `custom`
- * 两档，见 `ScheduledSettings.plugin_catalog_follow`）与 `autoUpdate`。
- * （跟随软件检查计划）；`autoUpdate` 落 `update.auto_apply`（`PATCH` 已支持）。
+ * 两个 AIGX 维护任务（模型目录更新 / 软件检查更新）的开关 + 间隔，
+ * 保存走 `PATCH /api/scheduled-tasks/{id}` 的 `{enabled?, interval?}`。
  *
  * 与 A2A `maintenance-settings.tsx` 的细节对齐：
  *   · 每项下面一行「这项定期做什么」（`settingSummary`），开关旁边不看说明也能懂；
- *   · `pluginCatalog` 多一个「跟随『软件检查更新』计划」开关：**跟随时隐藏自身
- *     开关与间隔**（间隔由软件计划决定，露出一个改不动的输入框只会误导）；
- *   · 跟随态下保存跳过间隔范围校验（间隔不落库，不校验）；
  *   · 有失败项时提示「部分设置可能已保存，请核对后重试」并刷新，**不关窗**
  *     —— 让用户看得见哪些没落地。
  */
@@ -1266,10 +1173,6 @@ function MaintenanceSettingsDialog({ tasks, onClose, onSaved }: MaintenanceSetti
   const [drafts, setDrafts] = useState<Record<string, { enabled: boolean; interval: string }>>(() =>
     Object.fromEntries(tasks.map((task) => [task.id, { enabled: task.enabled, interval: String(task.interval) }])),
   );
-  const pluginTask = tasks.find((task) => task.id === 'pluginCatalog') ?? null;
-  const [autoUpdateDraft, setAutoUpdateDraft] = useState<boolean>(pluginTask?.autoUpdate === true);
-  const [followDraft, setFollowDraft] = useState<boolean>(pluginTask?.checkMode === 'follow');
-  const softwareTask = tasks.find((task) => task.id === 'updateCheck') ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const saving = useRef(false);
@@ -1280,9 +1183,6 @@ function MaintenanceSettingsDialog({ tasks, onClose, onSaved }: MaintenanceSetti
   const save = async (): Promise<void> => {
     if (saving.current) return;
     for (const task of tasks) {
-      // 跟随态不校验间隔：该任务不落 interval（由软件计划决定），校验它等于
-      // 拦一个不会生效的值。
-      if (task.id === 'pluginCatalog' && followDraft) continue;
       const draft = drafts[task.id];
       const value = Number.parseInt(draft.interval, 10);
       if (!draft.interval || Number.isNaN(value) || value < task.min || value > task.max) {
@@ -1304,27 +1204,9 @@ function MaintenanceSettingsDialog({ tasks, onClose, onSaved }: MaintenanceSetti
       const draft = drafts[task.id];
       const interval = Number.parseInt(draft.interval, 10);
       const body: ScheduledTaskPatch = {};
-      if (task.id === 'pluginCatalog') {
-        if (followDraft !== (task.checkMode === 'follow')) {
-          body.checkMode = followDraft ? 'follow' : 'custom';
-        }
-        if (autoUpdateDraft !== (task.autoUpdate === true)) body.autoUpdate = autoUpdateDraft;
-        // 跟随态只发「跟随」意图，不发 enabled/interval（后端在 follow 下也会
-        // 忽略 interval，这里少发一次比多存一个死值干净）。
-        if (!followDraft) {
-          if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
-          if (interval !== task.interval) body.interval = interval;
-        }
-      } else {
-        if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
-        if (interval !== task.interval) body.interval = interval;
-      }
-      if (
-        body.enabled === undefined
-        && body.interval === undefined
-        && body.autoUpdate === undefined
-        && body.checkMode === undefined
-      ) {
+      if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
+      if (interval !== task.interval) body.interval = interval;
+      if (body.enabled === undefined && body.interval === undefined) {
         continue;
       }
       try {
@@ -1374,86 +1256,40 @@ function MaintenanceSettingsDialog({ tasks, onClose, onSaved }: MaintenanceSetti
           {error ? <div className="error-message">{error}</div> : null}
           {tasks.map((task) => {
             const draft = drafts[task.id];
-            const isPlugin = task.id === 'pluginCatalog';
-            const following = isPlugin && followDraft;
             return (
               <div key={task.id} style={{ padding: '10px 0', borderBottom: '1px solid var(--border-color)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <strong>{taskLabel(t, task.id)}</strong>
-                  {following ? <Badge tone="neutral">{t('跟随软件')}</Badge> : null}
-                  {following ? null : (
-                    <span style={{ marginLeft: 'auto' }}>
-                      <Switch
-                        checked={draft.enabled}
-                        onChange={(next) => patchDraft(task.id, { enabled: next })}
-                        disabled={busy}
-                        ariaLabel={taskLabel(t, task.id)}
-                      />
-                    </span>
-                  )}
+                  <span style={{ marginLeft: 'auto' }}>
+                    <Switch
+                      checked={draft.enabled}
+                      onChange={(next) => patchDraft(task.id, { enabled: next })}
+                      disabled={busy}
+                      ariaLabel={taskLabel(t, task.id)}
+                    />
+                  </span>
                 </div>
                 {/* 与 A2A `settingSummary` 同一行说明：这一项定期做什么 */}
                 <p className="mtp-muted" style={{ margin: '4px 0 0' }}>
                   {taskDescription(t, task.id)}
                 </p>
-                {isPlugin ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ color: 'var(--text-muted)' }}>{t('跟随「软件检查更新」计划')}</span>
-                      <Switch
-                        checked={followDraft}
-                        onChange={(next) => {
-                          setFollowDraft(next);
-                          // 从跟随切回自定义：把间隔与开关起点取软件计划现值，
-                          // 与 A2A 同一取舍（切过去不会突然变成 0/禁用）。
-                          if (!next && softwareTask) {
-                            patchDraft(task.id, {
-                              enabled: softwareTask.enabled,
-                              interval: draft.interval || String(softwareTask.interval),
-                            });
-                          }
-                        }}
-                        disabled={busy}
-                        ariaLabel={t('跟随「软件检查更新」计划')}
-                      />
-                    </div>
-                    {following ? (
-                      <p className="mtp-muted" style={{ margin: 0 }}>
-                        {softwareTask?.enabled
-                          ? t('当前跟随软件计划：已开启，每 {{n}} 分钟', { n: softwareTask.interval })
-                          : t('当前跟随软件计划：已关闭')}
-                      </p>
-                    ) : null}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ color: 'var(--text-muted)' }}>{t('自动更新已启用且已签名的插件')}</span>
-                      <Switch
-                        checked={autoUpdateDraft}
-                        onChange={(next) => setAutoUpdateDraft(next)}
-                        disabled={busy}
-                        ariaLabel={t('自动更新已启用且已签名的插件')}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-                {following ? null : (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
-                    <span style={{ color: 'var(--text-muted)' }}>{t('执行间隔（分钟）')}</span>
-                    <input
-                      type="number"
-                      className="form-input"
-                      style={{ width: 96 }}
-                      min={task.min}
-                      max={task.max}
-                      value={draft.interval}
-                      disabled={busy || !draft.enabled}
-                      onChange={(e) => patchDraft(task.id, { interval: e.target.value })}
-                      aria-label={t('执行间隔（分钟）')}
-                    />
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {t('可填 {{min}}–{{max}}', { min: task.min, max: task.max })}
-                    </span>
-                  </div>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                  <span style={{ color: 'var(--text-muted)' }}>{t('执行间隔（分钟）')}</span>
+                  <input
+                    type="number"
+                    className="form-input"
+                    style={{ width: 96 }}
+                    min={task.min}
+                    max={task.max}
+                    value={draft.interval}
+                    disabled={busy || !draft.enabled}
+                    onChange={(e) => patchDraft(task.id, { interval: e.target.value })}
+                    aria-label={t('执行间隔（分钟）')}
+                  />
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {t('可填 {{min}}–{{max}}', { min: task.min, max: task.max })}
+                  </span>
+                </div>
               </div>
             );
           })}

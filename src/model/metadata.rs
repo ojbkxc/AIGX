@@ -5,7 +5,7 @@
 //! 2. 渠道类型：list_models 聚合时由渠道的 channel_type 推导 owned_by（覆盖名字推断）
 //! 3. models.dev 补齐（对齐 Agent2API，开关 `usage.models_dev_enabled` 默认开）：
 //!    内置表未声明的上下文长度 / 能力标签用社区目录**只填空位**，已声明不改写
-//! 4. **插件/供应商目录**（`plugin_host::model_catalog`）：插件自己
+//! 4. **插件/供应商目录**（`model::catalog`）：插件自己
 //!    `models.refresh` 回报的 `maxInputTokens` / `maxOutputTokens`，按 provider
 //!    取各账号最大值。这是账号型供应商（小浣熊一类）申报上限的唯一真实来源，
 //!    压过内置推断与 models.dev 的补空位
@@ -249,19 +249,19 @@ pub fn infer_capabilities(model: &str) -> Vec<String> {
 
 /// 取某模型在插件目录里的上下文/输出申报。
 ///
-/// `provider` 给定时**精确匹配**这一家（`plugin_host::model_catalog::budget_for`）；
+/// `provider` 给定时**精确匹配**这一家（`model::catalog::budget_for`）；
 /// 拿不到 provider 时退回跨 provider 取大（`budget_any`）—— 那是已知限制：
 /// 同一模型被多家申报时取到的是最大值，可能高于当前这条链的真实上限。
 ///
 /// 目录只在进程内表里（重启后由 `bootstrap`/`manager` 重新并集，见
-/// `plugin_host::model_catalog` 模块头），所以本函数是纯同步、零 IO 的查表。
+/// `model::catalog` 模块头），所以本函数是纯同步、零 IO 的查表。
 fn plugin_budget(
     model: &str,
     provider: Option<&str>,
-) -> Option<crate::plugin_host::model_catalog::ModelBudget> {
+) -> Option<crate::model::catalog::ModelBudget> {
     match provider.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(provider) => crate::plugin_host::model_catalog::budget_for(provider, model),
-        None => crate::plugin_host::model_catalog::budget_any(model),
+        Some(provider) => crate::model::catalog::budget_for(provider, model),
+        None => crate::model::catalog::budget_any(model),
     }
 }
 
@@ -289,11 +289,11 @@ fn resolve_reasoning(
 ) -> (Vec<String>, Option<String>, Option<String>, String) {
     // 1. 这家自己声明的档位（插件目录，四键归一）。
     let declared = match plugin_provider.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(provider) => crate::plugin_host::model_catalog::levels_for(provider, model),
+        Some(provider) => crate::model::catalog::levels_for(provider, model),
         None => None,
     };
     let reasoning_flag = match plugin_provider.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(provider) => crate::plugin_host::model_catalog::reasoning_for(provider, model),
+        Some(provider) => crate::model::catalog::reasoning_for(provider, model),
         None => None,
     };
     let declared_empty = declared.as_ref().is_none_or(Vec::is_empty);
@@ -383,7 +383,7 @@ impl ModelMetadataRegistry {
     /// 上下文长度与能力标签（开关关闭时完全不参与）。
     ///
     /// 本方法**没有 provider 维度**（兼容旧调用点）：插件目录的申报按
-    /// [`crate::plugin_host::model_catalog::budget_any`] 跨 provider 取大 ——
+    /// [`crate::model::catalog::budget_any`] 跨 provider 取大 ——
     /// 同一模型被多家申报时看到的是最大值。拿得到 provider 的调用点用
     /// [`Self::resolve_with_sources_for`]。
     pub fn get(&self, model: &str, channel_owned_by: Option<&str>) -> ModelMetadata {
@@ -420,7 +420,7 @@ impl ModelMetadataRegistry {
     /// → 容得下，两列都留）。
     ///
     /// 为什么要 provider：插件的模型目录本身就是 provider 维度的
-    /// （`plugin_host::model_catalog`，由 `wasm::catalog` 的并集回推），
+    /// （`model::catalog`，由 `wasm::catalog` 的并集回推），
     /// 同一个模型 id 在不同 provider 下申报的上下文/输出可以不同
     /// （渠道 A 的 `glm-5.3` 128k、账号池 B 的 200k）。只按模型名取会把
     /// 别家的上限套到这条链上。
@@ -944,7 +944,7 @@ mod tests {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let provider = format!("unit-meta-{tag}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let list = models.as_array().cloned().unwrap_or_default();
-        crate::plugin_host::model_catalog::set_remote(&provider, list, 1);
+        crate::model::catalog::set_remote(&provider, list, 1);
         provider
     }
 
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(meta.max_output_tokens, Some(64_000));
         assert_eq!(sources["context_length"], serde_json::json!("user"));
         assert_eq!(sources["max_output_tokens"], serde_json::json!("user"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 第二层：插件目录压过内置推断（内置表按名字猜的通用值让位给上游申报）。
@@ -1019,7 +1019,7 @@ mod tests {
         assert_eq!(sources["context_length"], serde_json::json!("plugin"));
         assert_eq!(meta.max_output_tokens, Some(4_096));
         assert_eq!(sources["max_output_tokens"], serde_json::json!("plugin"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 第三层：插件目录压过 models.dev（社区目录只填空位，不得改写上游申报）。
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(meta.max_output_tokens, Some(16_384));
         assert_eq!(sources["context_length"], serde_json::json!("plugin"));
         assert_eq!(sources["max_output_tokens"], serde_json::json!("plugin"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 第四层：插件目录**没有**这个模型时，models.dev 仍按老规矩补空位
@@ -1085,7 +1085,7 @@ mod tests {
         assert_eq!(meta.max_output_tokens, Some(8_192));
         assert_eq!(sources["context_length"], serde_json::json!("modelsdev"));
         assert_eq!(sources["max_output_tokens"], serde_json::json!("modelsdev"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 正向对照：完全不碰插件目录时，解析结果与改动前同一口径 ——
@@ -1155,8 +1155,8 @@ mod tests {
         assert_eq!(small_meta.context_length, Some(128_000));
         let (large_meta, _) = reg.resolve_with_sources_for(&model, None, Some(&large));
         assert_eq!(large_meta.context_length, Some(200_000));
-        crate::plugin_host::model_catalog::remove(&small);
-        crate::plugin_host::model_catalog::remove(&large);
+        crate::model::catalog::remove(&small);
+        crate::model::catalog::remove(&large);
     }
 
     // ── 物理不变量判据 + 终检（谁退场）─────────────────────────────────
@@ -1210,7 +1210,7 @@ mod tests {
             sources["max_output_tokens"].is_null(),
             "输出没有来源（不是 modelsdev）"
         );
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 判据是**不变量**，不是账本：插件申报了上下文（200k）、models.dev 给
@@ -1252,7 +1252,7 @@ mod tests {
             "131072 <= 200000 不违反不变量，应该补上"
         );
         assert_eq!(sources["max_output_tokens"], "modelsdev");
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 插件只申报输出、上下文缺失：**补**上下文，但如果补完之后
@@ -1288,7 +1288,7 @@ mod tests {
             "131072 > 128000 物理不可能 ⇒ 终检丢输出"
         );
         assert!(sources["max_output_tokens"].is_null());
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 对称的正向用例：插件只申报输出、且补来的上下文**容得下**它 ⇒ 两列都保留，
@@ -1313,7 +1313,7 @@ mod tests {
             "64000 <= 128000 不违反不变量，保留"
         );
         assert_eq!(sources["max_output_tokens"], serde_json::json!("plugin"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 内置表过时修正（线上 GLM 家族实况）：内置 `glm-5` 前缀钉死 128000，
@@ -1451,7 +1451,7 @@ mod tests {
             "输出 > 上下文的申报组合只展示物理可能的那列"
         );
         assert!(sources["max_output_tokens"].is_null());
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 正向对照（不破坏既有回落）：非插件账本内、且输出落在上下文窗口内
@@ -1581,7 +1581,7 @@ mod tests {
         );
         assert_eq!(meta.reasoning_source.as_deref(), Some("upstream"));
         assert_eq!(sources["reasoning_levels"], serde_json::json!("upstream"));
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// `supportsReasoning:false` 不再被社区库补档位（no_reasoning 判定，3.6.1
@@ -1617,7 +1617,7 @@ mod tests {
             Some("upstream"),
             "来源记 upstream（是上游说的不支持）"
         );
-        crate::plugin_host::model_catalog::remove(&provider);
+        crate::model::catalog::remove(&provider);
     }
 
     /// 两边都没声明 → `undeclared`（不是空档位表，是「未声明」）。

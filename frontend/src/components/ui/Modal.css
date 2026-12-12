@@ -10,8 +10,6 @@
   justify-content: center;
   padding: 16px;
   background: var(--modal-overlay-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   animation: fadeIn 0.2s ease;
 }
 
@@ -23,9 +21,9 @@
      并给 body 加滚动渐隐阴影（见下），让「还能滚」可感知。 */
   max-height: min(86vh, 860px);
   border: 1px solid var(--border-color);
-  border-radius: 14px;
+  border-radius: var(--r-xl);
   background: var(--card-bg);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow);
   overflow: hidden;
   outline: none;
   animation: fadeIn 0.18s ease;

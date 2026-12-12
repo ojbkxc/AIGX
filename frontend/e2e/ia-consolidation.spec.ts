@@ -9,15 +9,15 @@ import type { Page } from '@playwright/test';
  *   顶级入口下线；「定时任务」升级为顶级「自动维护」页。
  * - 旧路由重定向：/account-sessions、/checkin、/scheduled-tasks、
  *   /settings?tab=account、/model-manage?tab=meta。
- * - 供应商页：h1 + 4 Tab（供应商/账号池/健康/签到，无「网关」）、旧 tab= 别名归一。
- * - 统一供应商列表：形态列（API Key / 账号池）、账号数列、账号池型行「管理账号」。
- * - 用户管理单页列表；系统设置分类（无「定时任务」「账户」）;模型管理双 Tab +
- *   「覆盖管理」弹窗入口；签到嵌入后保留 4 个二级 Tab。
+ * - 供应商页：h1 + 2 Tab（供应商/健康，无「网关」）、旧 tab= 别名归一。
+ * - 统一供应商列表：形态列（API Key / 账号池存量行）、账号池功能已下线。
+ * - 用户管理单页列表；系统设置分类（无「定时任务」）；模型管理双 Tab +
+ *   「覆盖管理」弹窗入口。
  *
  * 选择器一律走语义（role / title / 稳定文案），不依赖易变 class 名。
  */
 
-// 供应商页 h1（Gateways 的 page-header，embedded 的 Channels 不再出 h1）
+// 供应商渠道页 h1（Gateways 的 page-header，embedded 的 Channels 不再出 h1）
 const gwTitle = (page: Page) => page.locator('.gw-header h1');
 // 侧栏（桌面常驻 + 移动抽屉各一实例，取第一个即可读文案；两态 DOM 均在）
 const sidebar = (page: Page) => page.locator('.sidebar-aside').first();
@@ -35,7 +35,7 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     for (const gone of ['渠道与账号池', '签到中心', '定时任务']) {
       await expect(nav).not.toContainText(gone);
     }
-    for (const kept of ['供应商', '用户管理', '系统设置', '模型管理']) {
+    for (const kept of ['供应商渠道', '用户管理', '系统设置', '模型管理']) {
       await expect(nav).toContainText(kept);
     }
 
@@ -43,11 +43,12 @@ test.describe('IA 整合 · 侧栏与路由', () => {
   });
 
   test('旧路由重定向到归并后的落点', async ({ page, pageErrors }) => {
+    // 账号池 / 签到已下线：旧入口落到供应商列表
     await page.goto('/account-sessions');
-    await expect(page).toHaveURL(/\/channels\?tab=accounts/);
+    await expect(page).toHaveURL(/\/channels(\?|$)/);
 
     await page.goto('/checkin');
-    await expect(page).toHaveURL(/\/channels\?tab=checkin/);
+    await expect(page).toHaveURL(/\/channels(\?|$)/);
 
     await page.goto('/scheduled-tasks');
     await expect(page).toHaveURL(/\/maintenance$/);
@@ -67,25 +68,27 @@ test.describe('IA 整合 · 供应商页', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('/channels h1 为供应商，恰好 4 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
+  test('/channels h1 为供应商渠道，恰好 2 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
     await page.goto('/channels');
-    await expect(gwTitle(page)).toHaveText('供应商');
+    await expect(gwTitle(page)).toHaveText('供应商渠道');
 
-    await expect(page.getByRole('tab')).toHaveCount(4);
-    for (const name of ['供应商', '账号池', '健康', '签到']) {
+    await expect(page.getByRole('tab')).toHaveCount(2);
+    for (const name of ['供应商渠道', '健康与熔断']) {
       await expect(page.getByRole('tab', { name })).toHaveCount(1);
     }
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '签到' })).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('旧 tab= 别名 upstream / gateway 归一为供应商 Tab', async ({ page, pageErrors }) => {
-    for (const alias of ['upstream', 'gateway']) {
+  test('旧 tab= 别名 upstream / gateway / accounts / checkin 归一为供应商 Tab', async ({ page, pageErrors }) => {
+    for (const alias of ['upstream', 'gateway', 'accounts', 'checkin']) {
       await page.goto(`/channels?tab=${alias}`);
       // 供应商 Tab 选中 + 标题在
-      await expect(page.getByRole('tab', { name: '供应商' })).toHaveAttribute('aria-selected', 'true');
-      await expect(gwTitle(page)).toHaveText('供应商');
+      await expect(page.getByRole('tab', { name: '供应商渠道' })).toHaveAttribute('aria-selected', 'true');
+      await expect(gwTitle(page)).toHaveText('供应商渠道');
       // URL 归一：tab 参数被清掉（replace），不再残留别名
       await expect(page).toHaveURL(/\/channels(\?|$)/);
       await expect(page).not.toHaveURL(/tab=/);
@@ -93,8 +96,8 @@ test.describe('IA 整合 · 供应商页', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('统一列表：形态列 + 账号数，账号池型行有「管理账号」、API Key 型没有', async ({ page, pageErrors }) => {
-    // 两条样本：一条 API Key 型 + 一条 channel_type='account'（账号池容器）
+  test('统一列表：形态列回显账号池存量行，账号池管理入口已下线', async ({ page, pageErrors }) => {
+    // 两条样本：一条 API Key 型 + 一条 channel_type='account'（账号池存量行）
     await page.route(/\/api\/channels(\?.*)?$/, (route) => {
       if (route.request().method() !== 'GET') return route.continue();
       const data = [
@@ -117,22 +120,6 @@ test.describe('IA 整合 · 供应商页', () => {
         body: JSON.stringify({ success: true, data, total: data.length, page: 1, size: data.length }),
       });
     });
-    // 账号数（账号池型行的 enabled/total）
-    await page.route(/\/api\/account-sessions\/stats(\?.*)?$/, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({
-          success: true,
-          data: {
-            channels: [
-              { channel_id: 'ch-pool-1', channel_name: 'e2e-account-pool', total: 3, enabled: 2, cooling: 0, in_flight: 0, success: 0, error: 0 },
-            ],
-            total: 1,
-          },
-        }),
-      }),
-    );
 
     await page.goto('/channels');
 
@@ -144,47 +131,24 @@ test.describe('IA 整合 · 供应商页', () => {
     await expect(poolRow).toHaveCount(1);
     await expect(keyRow).toHaveCount(1);
 
-    // 表头含「形态」「账号数」
+    // 表头含「形态」；「账号数」列已随账号池下线删除
     const head = page.locator('.channels-table thead');
     await expect(head).toContainText('形态');
-    await expect(head).toContainText('账号数');
+    await expect(head).not.toContainText('账号数');
 
     // 形态列文案
     await expect(poolRow.locator('.ch-kind-badge')).toContainText('账号池');
     await expect(keyRow.locator('.ch-kind-badge')).toContainText('API Key');
 
-    // 账号数列：账号池型 2/3，API Key 型占位 —
-    await expect(poolRow.locator('.col-accounts')).toHaveText('2/3');
-    await expect(keyRow.locator('.col-accounts')).toHaveText('—');
-
-    // 行操作：账号池型有「管理账号」，API Key 型没有
-    await expect(poolRow.getByTitle('管理账号')).toHaveCount(1);
-    await expect(keyRow.getByTitle('管理账号')).toHaveCount(0);
-    await expect(page.getByTitle('管理账号')).toHaveCount(1);
+    // 账号池管理入口已下线：全表不再有「管理账号」
+    await expect(page.getByTitle('管理账号')).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('签到 Tab 嵌入后保留 8 个二级 Tab', async ({ page, pageErrors }) => {
-    await page.goto('/channels?tab=checkin');
-    const subTabs = page.locator('.ck-sub-tabs .sub-tab');
-    // v3.5.1 起 Tab 分两段：四任务分区（每日签到/新手福利/活动福利/成长任务）
-    // 打头 + 三个二级页（定时签到/定时补签/签到记录）+ AIGX 保留的福利通道。
-    // 数量与文案由 `checkin-shared.ts` 的 CHECKIN_SECTION_TABS / CHECKIN_VIEW_TABS
-    // 决定，改那边要同步改这里。
-    await expect(subTabs).toHaveCount(8);
-    for (const name of [
-      '每日签到', '新手福利', '活动福利', '成长任务',
-      '定时签到', '定时补签', '签到记录', '福利通道',
-    ]) {
-      await expect(page.locator('.ck-sub-tabs .sub-tab', { hasText: name })).toHaveCount(1);
-    }
-    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
-  });
-
-  test('供应商页无横向溢出（含 4 Tab）', async ({ page }) => {
+  test('供应商页无横向溢出（含 2 Tab）', async ({ page }) => {
     await page.goto('/channels');
-    await expect(page.getByRole('tab')).toHaveCount(4);
+    await expect(page.getByRole('tab')).toHaveCount(2);
     const overflow = await page.evaluate(() => {
       const de = document.documentElement;
       return de.scrollWidth - de.clientWidth;

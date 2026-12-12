@@ -280,7 +280,8 @@ pub fn decide_with_body(
     message: &str,
 ) -> ErrorDecision {
     let snapshot = snapshot();
-    let declared = crate::plugin_host::error_rules::for_provider(provider);
+    // 插件宿主已删除：不再有插件申报的错误规则目录，按空声明（内置规则）决策。
+    let declared = DeclaredErrorPolicy::default();
     decide_with_declared_body(&snapshot, &declared, provider, model, status, code, message)
 }
 
@@ -304,7 +305,8 @@ pub fn decide_with_message(
     code: &str,
     message: &str,
 ) -> ErrorDecision {
-    let declared = crate::plugin_host::error_rules::for_provider(provider);
+    // 插件宿主已删除：按空声明（内置规则）决策。
+    let declared = DeclaredErrorPolicy::default();
     decide_with_declared_body(snapshot, &declared, provider, model, status, code, message)
 }
 

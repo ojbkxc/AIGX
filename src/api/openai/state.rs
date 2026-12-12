@@ -1,4 +1,3 @@
-use crate::account::AccountPool;
 use crate::api::auth::ApiKeyStore;
 use crate::channel::ChannelStore;
 use crate::config::ConfigManager;
@@ -37,7 +36,6 @@ pub struct AppState {
     /// 统一模型管理的启停规则（粒度 provider × model）
     pub model_rules: Arc<crate::model::manage::ModelRules>,
     pub usage_tracker: Arc<UsageTracker>,
-    pub account_pool: Arc<AccountPool>,
     pub api_key_store: Arc<ApiKeyStore>,
     pub config_manager: Arc<ConfigManager>,
     pub hub: Arc<Hub>,
@@ -47,8 +45,6 @@ pub struct AppState {
     pub subscription_order_store: Arc<crate::payment::subscription_order::SubscriptionOrderStore>,
     /// 签到存储（每日签到送配额，对齐 new-api checkin）
     pub checkin_store: Arc<crate::user::checkin::CheckinStore>,
-    /// 签到中心存储（替**上游账号**每日领额度，与上面的用户签到是两套）
-    pub upstream_checkin: Arc<crate::checkin::CheckinStore>,
     pub epay_client: Arc<crate::payment::EpayClient>,
     /// Stripe 支付客户端
     pub stripe_client: Arc<crate::payment::stripe::StripeClient>,
@@ -62,8 +58,9 @@ pub struct AppState {
     pub gateway_prompt: Arc<crate::prompt::GatewayPromptStore>,
     /// 破甲控制台（请求治理总控：归一化/改写/降档/异源/技能注入）
     pub purge: Arc<crate::purge::PurgeStore>,
-    /// 账号型渠道的账号池（渠道内第二级调度：账号级优先级/冷却/并发/粘性）
-    pub account_sessions: crate::account_session::AccountSessionStore,
+    /// 出口 Client 缓存（按代理 URL 复用 reqwest::Client；代理池测试 / 模型
+    /// 测试出口共用）。
+    pub egress: Arc<crate::egress::EgressCache>,
     /// 模型定价目录
     pub pricing_store: Arc<PricingStore>,
     /// 用户分组存储
@@ -187,16 +184,6 @@ pub struct AppState {
     pub update: crate::update::UpdateManager,
     /// 间隔型定时任务的排期状态存储（凭证维护/模型刷新/版本检查的跨重启排期）。
     pub scheduled_task_store: Arc<crate::storage::FileStore>,
-    /// 插件面的 provider 启停闸门（管理面写、数据面选号过滤读；KV 持久化）。
-    pub provider_gates: crate::api::admin::plugins::ProviderGates,
-    /// 插件宿主管理器（外置插件包的安装/启停/崩溃退避；宿主常开，
-    /// 启动时恢复已启用包，数据面经
-    /// `process_for_provider` 路由到插件进程）。
-    pub plugin_host: Arc<crate::plugin_host::PluginHostManager>,
-    /// 脚本插件宿主管理器（一个 Bun 进程承载全部 npm 风格脚本包；
-    /// 数据面经 `route_for_provider` 同步路由，管理面走
-    /// `/api/plugins/scripts*`）。
-    pub script_host: Arc<crate::plugin_host::script::ScriptHostManager>,
     /// 工具服务运行时（「工具服务」页的配置存储与执行入口；对齐 A2A
     /// `core::tool_services`）。管理面在 `api::admin::tools`，数据面在
     /// `api::tool_runtime`。

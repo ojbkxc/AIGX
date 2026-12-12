@@ -1,6 +1,3 @@
-pub mod account_login;
-pub mod account_sessions;
-pub mod accounts_query; // 账号列表查询/分页 + 凭证替换（对齐 A2A accounts_list / accounts_credentials）
 pub mod agents; // 本机 Agent 客户端接入（对齐 A2A core/agents + /api/agents*）
 pub mod aliases; // A2A 兼容别名（/api/{timeouts,retry,cors} → 同一份配置）
 pub mod assistant;
@@ -12,16 +9,10 @@ pub mod backup_crypto;
 pub mod branding;
 pub mod cache;
 pub mod channels;
-pub mod checkin_center;
-pub mod checkin_records; // 签到台账（对齐 A2A api/checkin_records.rs；T6 填充）
-pub mod checkin_schedules; // 签到计划（对齐 A2A api/checkin_schedules.rs；T6 填充）
 pub mod client_id;
-pub mod cline_headers;
 pub mod common;
-pub mod custom_providers; // 自定义提供商管理面（对齐 A2A 3.6.1 api/custom_providers.rs）
 pub mod dashboard;
 pub mod debug;
-pub mod desktop_import;
 pub mod diagnostics;
 pub mod guardrail;
 pub mod image_compat_api; // 图片压缩与视觉兼容设置面（对照 Agent2API /api/image-compat/settings）
@@ -39,18 +30,6 @@ pub mod openapi;
 pub mod orders;
 pub mod plans;
 pub mod playground;
-// 插件管理面新增子页（对齐 A2A api/plugin_*.rs；T2 填充）
-pub mod plugin_helpers;
-pub mod plugin_icons;
-pub mod plugin_login;
-pub mod plugin_permissions; // 插件权限矩阵（GET/PATCH /api/plugins/permissions，对齐 A2A）
-pub mod plugin_provider_settings;
-// 本机客户端启动/凭证切换（/api/plugins/desktop-launch/*，对齐 A2A 3.6.1）
-pub mod plugin_desktop_launch;
-pub mod plugin_tasks;
-pub mod plugin_theme;
-pub mod plugin_ui;
-pub mod plugins; // 插件管理面（对照 Agent2API /api/plugins*，契约化不进程化）
 pub mod pricing;
 pub mod prompts;
 pub mod proxy_pool_api;
@@ -61,15 +40,12 @@ pub mod route_special; // 特殊路由设置面（压缩/标题，对照 Agent2A
 pub mod routing;
 pub mod routing_workspace; // 路由工作台（对照 Agent2API v3.5.0-beta.1 routing_workspace/flow/trace）
 pub mod scheduled_tasks;
-pub mod script_plugins; // 脚本插件管理面（Magpie 脚本包：目录/安装/启停/卸载/配置/宿主）
 pub mod security;
 pub mod settings;
 pub mod sidebar_layout; // 侧边栏布局权威副本（GET/PUT /api/sidebar-layout）
 pub mod subscriptions;
 pub mod sync;
 pub mod system_info; // 系统信息（对照 Agent2API GET /api/system-info；版本/环境/路径/开关/计数）
-pub mod task_jobs; // 定时任务实例管理（对齐 A2A api/task_jobs.rs；/api/task-jobs*，待接线）
-pub mod task_plugins; // 定时任务类插件管理（对齐 A2A api/task_plugins.rs；/api/task-plugins*，待接线）
 pub mod tickets;
 pub mod tokens;
 // 工具服务管理面（对齐 A2A api/tools.rs、api/tool_image_admin.rs；T7 填充）
@@ -80,7 +56,6 @@ pub mod upgrade; // 数据升级端点（对照 Agent2API /api/upgrade）
 pub mod usage_schedule; // 余额自动查询调度策略（GET/PUT /api/usage-schedule，对齐 beta usageQuerySchedule）
 pub mod users; // 网络层管理模块
 pub mod vision_compat; // 视觉兼容设置面（对照 Agent2API /api/vision-compatibility）
-pub mod zcode_captcha; // ZCode 人机验证令牌池（对照 Agent2API /api/zcode/captcha*）
 
 pub use auth::{
     handle_captcha, handle_change_password, handle_forgot_password, handle_geo_lang,
@@ -126,24 +101,14 @@ pub use pricing::{
     handle_model_meta_set, handle_public_pricing,
 };
 
-// 统一模型管理（渠道模型 + 账号池模型聚合视图，参照 Agent2API 模型管理）
+// 统一模型管理（渠道模型聚合视图，参照 Agent2API 模型管理）
 pub use model_manage::{
     handle_add_custom_model, handle_manage_view, handle_remove_alias, handle_remove_custom_model,
     handle_remove_price, handle_set_alias, handle_set_alias_reasoning, handle_set_alias_state,
     handle_set_capabilities, handle_set_state, handle_upsert_model_price,
 };
-// 模型测试（钉 provider/账号/渠道的真实链路最小对话，对照 Agent2API model_test）
+// 模型测试（钉 provider/渠道的真实链路最小对话，对照 Agent2API model_test）
 pub use model_test::handle_model_test;
-
-// 签到中心（管理员替上游账号签到，区别于用户侧的 /api/checkin）
-pub use checkin_center::{
-    handle_benefit_run, handle_benefits_list, handle_checkin_center, handle_checkin_records,
-    handle_checkin_run, handle_clear_checkin_records, handle_get_checkin_settings,
-    handle_get_keepalive, handle_list_checkin_schedules, handle_mark_kept_active,
-    handle_patch_checkin_travel, handle_put_keepalive, handle_remove_checkin_schedule,
-    handle_run_checkin_schedule, handle_run_checkin_travel, handle_update_checkin_settings,
-    handle_upsert_checkin_schedule,
-};
 
 pub use orders::{
     handle_complete_order, handle_delete_order, handle_get_order, handle_get_subscription_order,
@@ -266,7 +231,7 @@ pub use prompts::{handle_prompt_fetch, handle_prompt_sources, handle_prompt_tran
 
 // 后续模块的 pub use 将按迁移顺序补充...
 
-// 遗留 handler 归集（60 个，含用户侧 /api/user/* 与告警/IP/汇率等未迁移端点）
+// 遗留 handler 归集（用户侧 /api/user/* 与告警/IP/汇率等未迁移端点）
 pub mod legacy;
 
 pub use legacy::{
@@ -274,15 +239,14 @@ pub use legacy::{
     handle_alert_rules_list, handle_alert_rules_update, handle_alert_test, handle_alerts_active,
     handle_alerts_history, handle_delete_group, handle_delete_price, handle_epay_notify,
     handle_epay_return, handle_get_exchange_rates, handle_get_ip_filter,
-    handle_get_price_sync_config, handle_get_ratelimit_config, handle_list_accounts,
-    handle_list_groups, handle_list_prices, handle_openapi_json, handle_realtime,
-    handle_refresh_usage, handle_remove_ip_blacklist, handle_remove_ip_whitelist,
-    handle_rotate_token, handle_stripe_topup, handle_stripe_webhook, handle_swagger_ui,
-    handle_test_account, handle_test_bark, handle_test_email, handle_test_slack,
-    handle_test_telegram, handle_test_webhook, handle_tokens_today, handle_update_ip_filter,
-    handle_update_price_sync_config, handle_update_ratelimit_config, handle_upsert_group,
-    handle_upsert_price_by_model, handle_usage_models, handle_usage_summary, handle_usage_trend,
-    handle_user_ranking,
+    handle_get_price_sync_config, handle_get_ratelimit_config, handle_list_groups,
+    handle_list_prices, handle_openapi_json, handle_realtime, handle_refresh_usage,
+    handle_remove_ip_blacklist, handle_remove_ip_whitelist, handle_rotate_token,
+    handle_stripe_topup, handle_stripe_webhook, handle_swagger_ui, handle_test_bark,
+    handle_test_email, handle_test_slack, handle_test_telegram, handle_test_webhook,
+    handle_tokens_today, handle_update_ip_filter, handle_update_price_sync_config,
+    handle_update_ratelimit_config, handle_upsert_group, handle_upsert_price_by_model,
+    handle_usage_models, handle_usage_summary, handle_usage_trend, handle_user_ranking,
 };
 
 // 用户侧端点与未迁移端点（main.rs 恢复路由时需要）
@@ -301,10 +265,7 @@ pub use legacy::handle_checkin_status;
 pub use channels::fetch_upstream_models;
 
 // 网络层管理（main.rs /api/network/* 路由；gate/load 供数据面闸门内部使用）
-pub use network::{
-    add_network_account, health_check, list_network_accounts, remove_network_account,
-    restart_network, update_network_config,
-};
+pub use network::{health_check, restart_network, update_network_config};
 
 // 路由策略（对照 Agent2API「设置 → 路由」；数据面 resolve_bridges 每请求读快照）
 pub use routing::{
@@ -331,14 +292,5 @@ pub use queue_api::{handle_get_queue, handle_update_queue};
 // 间隔型定时任务（凭证维护/模型刷新/版本检查 + 三页自动刷新的开关与间隔）：
 // 执行体直接按 `admin::scheduled_tasks::*` 路径引用，不在本处 re-export。
 
-// Cline 伪装头覆盖表（对照 Agent2API「设置 → 网关 → Cline 伪装头」）
-pub use cline_headers::{handle_get_cline_headers, handle_update_cline_headers};
-
 // 数据升级端点（对照 Agent2API /api/upgrade + /api/upgrade/run）
 pub use upgrade::{handle_get_upgrade, handle_run_upgrade};
-
-// ZCode 人机验证令牌池（概况 / 入池 / 风控配置 / 铸造节奏）
-pub use zcode_captcha::{
-    handle_get_zcode_captcha, handle_get_zcode_captcha_config, handle_get_zcode_captcha_pool,
-    handle_push_zcode_captcha, handle_update_zcode_captcha_pool,
-};

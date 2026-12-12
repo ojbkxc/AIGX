@@ -205,7 +205,7 @@ impl ImageJobs {
 
     /// 默认文件目录：与凭证密钥同根的数据目录（启动时 `set_data_dir`）。
     pub fn default_root_dir() -> PathBuf {
-        crate::account_session::secret::data_dir().join("image_jobs")
+        crate::crypto::secret::data_dir().join("image_jobs")
     }
 
     fn load_index(&self) -> Result<Vec<String>, ImageToolError> {

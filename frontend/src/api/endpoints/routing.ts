@@ -24,7 +24,6 @@ import type {
   InflightRequestItem,
   PlaygroundChatRequest,
   PlaygroundChatResult,
-  ClineHeadersItem,
   GatewayPromptItem,
   SanitizeHeadersItem,
   PurgeData,
@@ -40,10 +39,6 @@ import type {
   PurgePresetDetail,
   PurgePresetList,
   PurgeSkillImportResult,
-  ZcodeCaptchaConfig,
-  ZcodeCaptchaPoolStats,
-  ZcodeCaptchaPushResult,
-  ZcodeCaptchaPoolSettings,
   StorageOverviewItem,
   BackupImportResult,
 } from '@/types';
@@ -117,11 +112,6 @@ export const endpoints = {
       config,
       revision,
     }),
-  // Cline 伪装头覆盖表（对照 Agent2API「设置 → 网关 → Cline 伪装头」；保存即生效）
-  getClineHeaders: (): Promise<ApiResponse<ClineHeadersItem>> =>
-    request<ApiResponse<ClineHeadersItem>>('GET', `${API_BASE}/cline-headers`),
-  saveClineHeaders: (overrides: Record<string, string>): Promise<ApiResponse<ClineHeadersItem>> =>
-    request<ApiResponse<ClineHeadersItem>>('PUT', `${API_BASE}/cline-headers`, { overrides }),
   // ── 客户端识别（对照 Agent2API core/client）：规则 CRUD + 预览 ──
   getClientId: (): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/client-id`),
@@ -272,30 +262,6 @@ export const endpoints = {
       `${API_BASE}/purge/fallback/suggest${qs ? `?${qs}` : ''}`,
     );
   },
-  // ZCode 验证码令牌池（对照 Agent2API「网关 → 验证码令牌池」）
-  getZcodeCaptcha: (): Promise<ApiResponse<ZcodeCaptchaPoolStats>> =>
-    request<ApiResponse<ZcodeCaptchaPoolStats>>('GET', `${API_BASE}/zcode/captcha`),
-  pushZcodeCaptchaTokens: (
-    tokens: { param: string; region?: string }[],
-  ): Promise<ApiResponse<ZcodeCaptchaPushResult>> =>
-    request<ApiResponse<ZcodeCaptchaPushResult>>('POST', `${API_BASE}/zcode/captcha`, {
-      tokens,
-    }),
-  getZcodeCaptchaConfig: (
-    accountId?: string,
-  ): Promise<ApiResponse<{ account_id: string; captcha: ZcodeCaptchaConfig | null }>> =>
-    request<ApiResponse<{ account_id: string; captcha: ZcodeCaptchaConfig | null }>>(
-      'GET',
-      `${API_BASE}/zcode/captcha/config${
-        accountId ? `?account_id=${encodeURIComponent(accountId)}` : ''
-      }`,
-    ),
-  getZcodeCaptchaPool: (): Promise<ApiResponse<ZcodeCaptchaPoolSettings>> =>
-    request<ApiResponse<ZcodeCaptchaPoolSettings>>('GET', `${API_BASE}/zcode/captcha-pool`),
-  saveZcodeCaptchaPool: (
-    data: Partial<Pick<ZcodeCaptchaPoolSettings, 'target' | 'pollMs' | 'maxPerRound'>>,
-  ): Promise<ApiResponse<ZcodeCaptchaPoolSettings>> =>
-    request<ApiResponse<ZcodeCaptchaPoolSettings>>('PUT', `${API_BASE}/zcode/captcha-pool`, data),
   // 数据管理（对照 Agent2API「设置 → 数据」：存储概览 + 加密备份/恢复）
   getStorageOverview: (): Promise<ApiResponse<StorageOverviewItem>> =>
     request<ApiResponse<StorageOverviewItem>>('GET', `${API_BASE}/storage`),

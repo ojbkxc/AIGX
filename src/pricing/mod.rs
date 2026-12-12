@@ -1039,9 +1039,9 @@ mod tests {
     /// ★别名映射后的上游 target 未定价时，计费仍按对外 origin 名命中——
     /// 不会出现「映射到 target 后按 0 计费 = 免费用量」的漏洞。
     ///
-    /// 数据面双层防线：入口 `ensure_model_priced(origin)` 必须命中；每渠道
-    /// 映射后若 `upstream != plan_model`，各端点还要补查 `ensure_model_priced
-    /// (upstream)`，未定价则跳过该渠道（此处钉住计价键解析口径）。
+    /// 计价口径（2026-12-12 用户硬要求）：**销售侧计价键 = 请求侧 alias 优先、
+    /// target 兜底**；target 自身未定价是多 alias 场景的正常形态，不再导致
+    /// 拒服/跳过渠道（入口仍要求 alias 已定价）。本测试钉住计价键解析口径。
     #[test]
     fn mapped_target_unpriced_still_bills_via_origin_name() {
         let s = store();

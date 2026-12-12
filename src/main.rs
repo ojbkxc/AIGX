@@ -1,5 +1,5 @@
 // 单一 target（原 lib+bin 双编译已于 P1 收口时删除 src/lib.rs）：
-// 全部 62 个模块在这里以私有 mod 声明，测试也跑在 bin target 上
+// 全部 61 个模块在这里以私有 mod 声明，测试也跑在 bin target 上
 // （`cargo test --bin aigx`）。编译单元减半 —— 此前同一批模块要分别编进
 // lib 与 bin 两个 crate，两个 crate root 还各复制了一份 rustls provider
 // 安装逻辑。
@@ -12,10 +12,10 @@
 //    semantic 整块、hub 只留专用桥）把 never-used 从 377 压到 274 后，
 //    剩余项**全部落到项级或模块级**显式登记，crate 级遮罩已删除。
 //    两类剩余，逐项都带注释说明：
-//    ① 编译器不可见的线表契约（plugin_host/script/rpc：宿主 JS 的
-//       dispatch/callback 名，只有测试对表）；
+//    ① 存量线表/日志字段（账号池与插件宿主删除后无写入方，但日志/管理面
+//       消费方仍按 schema 读取，如 `account_skips`）；
 //    ② 已注明「未接入」或「预留」的移植件 / 未接线的调度与 CF 代理解析
-//       （chatglm_stream / scheduler / proxy / script/source 等整块模块级；
+//       （chatglm_stream / scheduler / proxy 等整块模块级；
 //       其余零散项级）。
 //
 // 纪律：**不得再加 crate 级 lint 遮罩**。新增代码需要预留符号时，必须在
@@ -46,10 +46,6 @@ pub(crate) fn install_rustls_provider_for_tests() {
     });
 }
 
-mod account;
-mod account_login;
-mod account_session;
-mod accounts_list;
 mod agent;
 mod altcha;
 mod api;
@@ -59,18 +55,16 @@ mod bridge;
 mod cache;
 mod channel;
 mod chat_session;
-mod checkin;
 mod config;
 mod continuation;
 mod credential_version;
 mod cron;
+mod crypto;
 mod debug_traffic;
-mod desktop_launch;
 mod dreamland;
 mod egress;
 mod error_policy;
 mod error_translate;
-mod graphql;
 mod guardrail;
 mod health;
 mod hub;
@@ -88,14 +82,11 @@ mod notify;
 mod oauth;
 mod payment;
 mod plan;
-mod plugin_host;
-mod plugin_ledger;
 mod pricing;
 mod prompt;
 mod proxy;
 mod proxy_pool;
 mod purge;
-mod quota_monitor;
 mod ratelimit;
 mod redemption;
 mod route_special;
@@ -107,7 +98,6 @@ mod server_planes;
 mod sse;
 mod storage;
 mod sync;
-mod task_plugins;
 mod ticket;
 mod token_estimate;
 mod tool_services;
@@ -116,7 +106,6 @@ mod usage;
 mod user;
 mod user_group;
 mod web;
-mod zcode_captcha;
 
 // SeaORM 多数据库后端模块（仅当启用 sea-orm feature 时编译）
 #[cfg(feature = "sea-orm")]

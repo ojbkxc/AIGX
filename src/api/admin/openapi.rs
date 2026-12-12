@@ -46,8 +46,6 @@ pub fn build_openapi_document() -> Value {
         paths_tokens(),
         paths_pricing(),
         paths_model_manage(),
-        paths_checkin_center(),
-        paths_zcode_captcha(),
         paths_report(),
         paths_payment(),
         paths_logs(),
@@ -64,9 +62,6 @@ pub fn build_openapi_document() -> Value {
         paths_branding_image_compat(),
         paths_mcp(),
         paths_tools_maintenance(),
-        paths_task_plugins(),
-        paths_task_jobs(),
-        paths_desktop_launch(),
     ] {
         if let Value::Object(m) = part {
             for (k, v) in m {
@@ -497,69 +492,6 @@ fn paths_model_manage() -> Value {
 /// 端点（网关 Key 鉴权、不面向管理面板），走 `EXEMPT` 放行，理由见该表。
 fn paths_tools_maintenance() -> Value {
     json!({
-        // ── 签到台账 / 计划 / 活动福利（T6，A2A 对齐波新增）────────
-        // 前四条是 `any(handler)` 单入口按 method+path 分发；文档列对外承诺
-        // 的方法，闸门对 `any` 通配跳过方法比对（见 extract_routes.py）。
-        "/api/checkin-records": {
-            "get": op_params("签到中心", "签到台账查询（按天分桶、分页）", &[
-                query_param("days", "integer", "回溯天数"),
-                query_param("provider", "string", "按上游过滤"),
-                query_param("outcome", "string", "结果过滤（success/already/pending/failed）"),
-                query_param("offset", "integer", "分页偏移"),
-                query_param("limit", "integer", "每页条数"),
-            ]),
-            "delete": op("签到中心", "清空签到台账")
-        },
-        "/api/checkin-schedules": {
-            "get": op("签到中心", "签到计划清单（逐 provider 时刻 + 窗口随机）"),
-            "post": op_body("签到中心", "新增或更新一条签到计划",
-                "{ id?: string, provider: string, times: string[], enabled: bool, ... }")
-        },
-        "/api/checkin-schedules/{id}/delete": {
-            "delete": op("签到中心", "删除签到计划"),
-            "post": op("签到中心", "删除签到计划（POST 别名）")
-        },
-        "/api/checkin-schedules/{id}/run": {
-            "post": op("签到中心", "立即执行一条签到计划")
-        },
-        "/api/checkin-schedules/{id}": {
-            "delete": op("签到中心", "删除一条签到计划（A2A 规范写法；`/{id}/delete` 为别名）")
-        },
-        "/api/travel-schedule": {
-            "get": op("签到中心", "猫猫旅行排程状态（开关 / 时刻 / 今日已跑 / 上一轮结果）"),
-            "post": op_body("签到中心", "改猫猫旅行排程（只改传进来的字段）",
-                "{ enabled?: bool, times?: string[] }")
-        },
-        "/api/travel-schedule/run": {
-            "post": op("签到中心", "立即巡检一轮（真打上游；执行中 409，异常回带 schedule 快照）")
-        },
-        "/api/auto-checkin": {
-            "get": op("签到中心", "自动签到总开关与计划快照"),
-            "post": op_body("签到中心", "保存自动签到总开关与全局参数",
-                "{ master_enabled: bool, ... }")
-        },
-        "/api/auto-checkin/run": {
-            "post": op("签到中心", "立即跑一轮自动签到")
-        },
-        "/api/zcode/claim-verification": {
-            "post": op_body("签到中心", "ZCode 人工验证桥：poll 查状态 / complete 提交验证结果",
-                "{ action: string, accountId: string, ... }")
-        },
-        // 活动福利：主路径 + A2A 兼容影子（同一对 handler）
-        "/api/accounts/{id}/campaigns": {
-            "get": op("签到中心", "活动福利预览（CampaignPreview：campaigns / monthlyGifts / riskNote / redemption）")
-        },
-        "/api/accounts/{id}/campaigns/claim": {
-            "post": op_body("签到中心", "领取一份活动福利",
-                "{ campaignId: string, captchaVerifyParam?: string, captchaVerifyRegion?: string }")
-        },
-        "/api/account-sessions/{id}/campaigns": {
-            "get": op("签到中心", "A2A 兼容影子：同 /api/accounts/{id}/campaigns")
-        },
-        "/api/account-sessions/{id}/campaigns/claim": {
-            "post": op_body("签到中心", "A2A 兼容影子：同 /api/accounts/{id}/campaigns/claim",
-                "{ campaignId: string, captchaVerifyParam?: string, captchaVerifyRegion?: string }")
-        },
         // ── 工具服务：服务清单与协议开关 ───────────────────────────
         "/api/tools/servers": {
             "get": op("工具服务", "服务清单（可按 protocol=skill|mcp 过滤）：开关/能力数/超时/入口")
@@ -665,89 +597,6 @@ fn paths_tools_maintenance() -> Value {
         },
         "/api/maintenance/records/{id}/retry": {
             "post": op_body("维护", "重试一次执行（可只重试单条账号）", "{ itemId?: string }")
-        },
-    })
-}
-
-/// 签到中心（管理员替上游账号签到，区别于用户侧 /api/checkin）。
-///
-/// 单独成函数而不是塞进 `paths_accounts_network`：那个函数已经很大，
-/// `json!` 的宏展开深度在合并后触到默认 recursion_limit。
-fn paths_checkin_center() -> Value {
-    json!({
-        "/api/checkin-center": {
-            "get": op("签到中心", "总览快照：支持清单 + 今日汇总 + 账号签到状态")
-        },
-        "/api/checkin-center/records": {
-            "get": op_params("签到中心", "签到台账（按天分桶、分页）", &[
-                query_param("days", "integer", "回溯天数"),
-                query_param("provider", "string", "按上游过滤"),
-                query_param("outcome", "string", "按结果过滤（success/already/pending/failed）"),
-                query_param("keyword", "string", "关键词（账号名/账号 id/上游/说明）"),
-                query_param("offset", "integer", "分页偏移"),
-                query_param("limit", "integer", "分页大小（默认 50，≤0 = 全部）"),
-            ]),
-            "delete": op_params("签到中心", "清空签到台账", &[query_param("days", "integer", "回溯天数")])
-        },
-        "/api/checkin-center/records/mark-kept-active": {
-            "post": op_body("签到中心", "把某账号当日最后一条记录标记「附带保活」", "account_id: string, provider: string")
-        },
-        "/api/checkin-center/run": {
-            "post": op_body("签到中心", "立即签到（全部 / 指定账号 / 指定 provider）", "account_ids?: string[], providers?: string[]")
-        },
-        "/api/checkin-center/schedules": {
-            "get": op("签到中心", "列出定时签到计划"),
-            "post": op_body("签到中心", "新增或更新定时签到计划", "id/label/time: string, enabled: bool, providers: string[]")
-        },
-        "/api/checkin-center/schedules/remove": {
-            "post": op_body("签到中心", "删除定时签到计划", "id: string")
-        },
-        "/api/checkin-center/schedules/run": {
-            "post": op_body("签到中心", "立即执行某计划的范围", "id: string")
-        },
-        "/api/checkin-center/travel": {
-            "patch": op_body("签到中心", "更新猫猫旅行巡检配置（开关 + 时刻表）", "enabled?: bool, times?: string[]")
-        },
-        "/api/checkin-center/travel/run": {
-            "post": op("签到中心", "立即巡检一轮猫猫旅行（真打上游；插件未装/未启用 503）")
-        },
-        "/api/checkin-center/settings": {
-            "get": op("签到中心", "读取签到设置"),
-            "put": op_body("签到中心", "保存签到设置", "enabled: bool, gap_ms: integer")
-        },
-        "/api/checkin-center/benefits": {
-            "get": op("签到中心", "一次性/限时福利通道清单（新手礼 / 保活 / 成长任务 / 限时套餐 / UMID）")
-        },
-        "/api/checkin-center/benefits/run": {
-            "post": op_body("签到中心", "执行指定福利通道", "id: string, account_ids?: string[]")
-        },
-        "/api/checkin-center/benefits/keepalive": {
-            "get": op("签到中心", "读取保活福利配置"),
-            "put": op_body("签到中心", "保存保活福利配置", "enabled: bool, 间隔/范围等字段")
-        },
-    })
-}
-
-/// ZCode 人机验证令牌池（对照 Agent2API `api/zcode_captcha{,_pool}.rs`）。
-///
-/// 单独成函数：库存概况 / 入池 / 风控配置 / 铸造节奏自成一族，
-/// 且 `paths_accounts_network` 已接近 `json!` 的展开深度上限。
-fn paths_zcode_captcha() -> Value {
-    json!({
-        "/api/zcode/captcha": {
-            "get": op("验证码池", "池子概况：库存 + 铸造节奏 + 该不该铸（有账号且低于目标）"),
-            "post": op_body("验证码池", "令牌入池（前端铸好一个推一个）",
-                "tokens?: [{param: string, region?: string}], param?: string, region?: string")
-        },
-        "/api/zcode/captcha/config": {
-            "get": op_params("验证码池", "上游风控配置（前端据此决定弹不弹滑块 / 铸不铸）", &[
-                query_param("account_id", "string", "用哪个 ZCode 账号取（省略则自动挑一个）")
-            ])
-        },
-        "/api/zcode/captcha-pool": {
-            "get": op("验证码池", "读取铸造节奏（库存目标 / 轮询间隔 / 单轮上限）"),
-            "put": op_body("验证码池", "保存铸造节奏",
-                "target?: integer(1~10), pollMs?: integer(1000~30000), maxPerRound?: integer(1~5)")
         },
     })
 }
@@ -1215,10 +1064,6 @@ fn paths_settings_ops() -> Value {
                 }),
             ])
         },
-        "/api/cline-headers": {
-            "get": op("网关", "查询 Cline 伪装头覆盖表"),
-            "put": op_body("网关", "更新 Cline 伪装头覆盖表（热生效）", "headers: object")
-        },
         "/api/security/policy": {
             "get": op("安全", "查询安全策略（登录失败锁定 / 登录限流阈值）"),
             "put": op_body("安全", "更新安全策略（保存即生效）", "登录失败次数/锁定时长/限流阈值")
@@ -1371,27 +1216,6 @@ fn paths_settings_ops() -> Value {
         "/api/assistant/config": {
             "get": op("助手", "查询服务端助手配置"),
             "put": op_body("助手", "更新服务端助手配置（热生效）", "config: object")
-        },
-        "/api/plugins/permissions": {
-            "get": op("插件", "查询插件账户源与受控任务授权快照（按 pack）"),
-            "patch": op_body("插件", "更新插件授权声明（账户源 / 受控任务，≤16KiB）", "pack + 授权字段")
-        },
-        // ── 自定义提供商（A2A 3.6.1 对齐，五条）──────────────────────
-        "/api/custom-providers": {
-            "get": op("账号", "自定义提供商全量列表（createdAt 升序，密码/密钥不回显）"),
-            "post": op_body("账号", "新建自定义提供商（apiKey 非空时同建首个账号；失败回滚不留半成品）", "name/protocol/baseUrl/apiKey?")
-        },
-        "/api/custom-providers/update": {
-            "post": op_body("账号", "patch 更新自定义提供商（缺省字段不动；改 baseUrl 时清账号旧地址覆盖项）", "id + name?/protocol?/baseUrl?/enabled?")
-        },
-        "/api/custom-providers/remove": {
-            "post": op_body("账号", "删除自定义提供商（级联删名下账号 + 摘各 API Key 的可用提供商白名单）", "id")
-        },
-        "/api/custom-providers/models": {
-            "post": op_body("账号", "整表保存该提供商的模型清单与别名映射（整体替换语义）", "providerId/models/mappings")
-        },
-        "/api/custom-providers/fetch-models": {
-            "post": op_body("账号", "服务端代理拉取上游模型清单（15s 超时；不落盘，确认后再走 /models 保存）", "providerId")
         }
     })
 }
@@ -1433,58 +1257,6 @@ fn paths_playground() -> Value {
 
 fn paths_accounts_network() -> Value {
     json!({
-        "/api/accounts": {
-            "get": op("网络层", "列账号池（A2A canonical 视图）"),
-            "post": op_body("网络层", "手动添加账号（A2A canonical；按 provider 分派建号）", "account 记录（provider + 凭证/代理/优先级…）")
-        },
-        "/api/accounts/test": {
-            "post": op("网络层", "测试账号可用性")
-        },
-        "/api/accounts/query": {
-            "post": op_body("网络层", "账号筛选查询（反序列化 AccountListQuery，返回分页列表）", "AccountListQuery 过滤条件")
-        },
-        "/api/accounts/selection": {
-            "post": op_body("网络层", "账号选路查询（同 query，仅回 id 列表 ids_only）", "AccountListQuery 过滤条件")
-        },
-        "/api/accounts/current": {
-            "post": op_body("网络层", "把账号置顶（仅调整全局优先级）", "{id}")
-        },
-        "/api/accounts/reorder": {
-            "post": op_body("网络层", "整队重排（分组模式拖拽后提交整条队列）", "{order: [id, ...]}")
-        },
-        "/api/accounts/batch": {
-            "post": op_body("网络层", "批量操作（启用/禁用/改代理/并发/删除等，逐账号回执）", "op/ids + 按 op 的 payload")
-        },
-        "/api/accounts/import": {
-            "post": op_body("网络层", "导入账号（merge：按 id 命中更新、未命中追加）", "{accounts: [...]}")
-        },
-        "/api/accounts/checkin": {
-            "post": op_body("网络层", "签到（串行；跳过范围外的提供商）", "{id?}")
-        },
-        "/api/accounts/refresh": {
-            "post": op_body("网络层", "刷新指定（或当前队首）账号 token", "{id?, force?}")
-        },
-        "/api/accounts/export": {
-            "get": op("网络层", "导出全部账号（含 token，换机后导入继续用）")
-        },
-        "/api/accounts/usage": {
-            "get": op("网络层", "逐账号并发查询余额/积分汇总")
-        },
-        "/api/accounts/connections": {
-            "get": op("网络层", "逐账号活跃连接数（账号页「连接数」列）")
-        },
-        "/api/accounts/usage/snapshot": {
-            "get": op_params("网络层", "各账号最近一次余额查询快照（scoped；?ids= JSON 数组只回给定账号）", &[query_param("ids", "string", "可选：JSON 数组字符串，如 [\"id1\",\"id2\"]")]),
-            "post": op_body("网络层", "scoped 余额快照（POST 形态，避免大量 id 撑爆 URL）", "{ids: [string]}")
-        },
-        "/api/accounts/{id}": {
-            "get": op_params("网络层", "单账号详情", &[path_param("id")]),
-            "patch": op_params("网络层", "部分更新（名称/状态/优先级/权重/并发/代理/限制器/usageQuery/UA…）", &[path_param("id")]),
-            "delete": op_params("网络层", "删除账号", &[path_param("id")])
-        },
-        "/api/accounts/{id}/move": {
-            "post": op_params("网络层", "与相邻账号交换优先级（direction: up|down）", &[path_param("id")])
-        },
         // ── 代理池（对齐 A2A proxies）────────────────────────────────
         "/api/proxies": {
             "get": op("代理池", "账号代理总览（脱敏；含 Clash 出口选项）")
@@ -1518,87 +1290,6 @@ fn paths_accounts_network() -> Value {
         "/api/proxies/pool/sync-clash": {
             "post": op("代理池", "从 Clash 端点同步代理池")
         },
-        // ── beta.2 A2A 形状账号列表（对齐 accounts_list / accounts_credentials）──
-        "/api/accounts/list": {
-            "get": op_params("网络层", "A2A 形状账号列表（查询/分页/计数）", &[
-                query_param("page", "integer", "页码（缺省 1）"),
-                query_param("page_size", "integer", "每页条数（缺省 20）"),
-                query_param("search", "string", "模糊匹配名称/备注")
-            ])
-        },
-        "/api/accounts/summary": {
-            "get": op("网络层", "账号汇总统计（总数/活跃/冷却等）")
-        },
-        "/api/accounts/ids": {
-            "get": op("网络层", "账号 ID 清单（轻量，仅供批量引用）")
-        },
-        "/api/accounts/{id}/credentials/replace": {
-            "put": op_body("网络层", "替换账号凭证（写操作；enc1 加密落库不落日志）", "credentials 凭证字段")
-        },
-        "/api/account-sessions": {
-            "get": op("账号池", "列出账号型渠道的账号（凭证/代理脱敏；可选筛选 status(csv)/expiry_from/expiry_to/usage_min/usage_max + 服务端分页 limit/offset，响应带 offset/pageSize，total=过滤后全量）"),
-            "post": op_body("账号池", "新增账号", "channel + 凭证/代理/优先级/并发/模型")
-        },
-        "/api/account-sessions/ids": {
-            "get": op("账号池", "按筛选条件取账号 id 列表（与 /api/account-sessions 同参；不分页）")
-        },
-        "/api/account-sessions/usage": {
-            "post": op_body("账号池", "手动批量/单账号余额查询（写回快照；有界并发 3）", "id?: string（缺省=全部支持查询的账号）")
-        },
-        "/api/account-sessions/usage/snapshot": {
-            "get": op("账号池", "各账号最近一次余额查询快照（手动+自动同源；行带自己的 at，skipped=未查询数）")
-        },
-        "/api/account-sessions/desktop/sources": {
-            "get": op("账号池", "桌面端登录态来源白名单（固定路径；supported 标平台与解密可用性）")
-        },
-        "/api/account-sessions/desktop-import": {
-            "post": op_body("账号池", "桌面端登录态导入（仅 Windows；白名单来源只读，不接受路径参数；凭证 enc1: 落库不落日志）", "source_id（白名单 id）+ name?")
-        },
-        "/api/account-sessions/batch": {
-            "post": op_body("账号池", "批量操作六类（enable/disable/set_proxy/set_max_concurrency/query_settings/limiter/delete），逐账号回执 [{id,ok,error?}]；删除保护 error=referenced_by_channel", "op/ids + 按 op 的 payload（proxy/max_concurrency/usage_query_*/limiter_mode+limiters）")
-        },
-        "/api/account-sessions/catalog/providers": {
-            "get": op("账号池", "支持模型目录发现的供应商清单")
-        },
-        "/api/account-sessions/catalog/sync": {
-            "post": op_body("账号池", "同步上游模型目录（可写回账号白名单）", "")
-        },
-        "/api/account-sessions/import": {
-            "post": op_body("账号池", "导入本机客户端（cc-switch）的供应商为渠道", "")
-        },
-        "/api/account-sessions/import/agent2api": {
-            "post": op_body("账号池", "从 Agent2API 账号库导入（SQLite 路径或记录 JSON，幂等更新）", "")
-        },
-        "/api/account-sessions/import/sources": {
-            "get": op("账号池", "扫描本机可导入的供应商（cc-switch）")
-        },
-        "/api/account-sessions/login/callback": {
-            "post": op_body("账号池", "提交浏览器地址栏里的回调地址", "")
-        },
-        "/api/account-sessions/login/cancel": {
-            "post": op_body("账号池", "取消等待中的网页登录", "")
-        },
-        "/api/account-sessions/login/oauth/captcha-config": {
-            "get": op("账号池", "AutoClaw OAuth 风控验证码配置（前端据此初始化阿里云 SDK）")
-        },
-        "/api/account-sessions/login/oauth/start": {
-            "post": op_body("账号池", "发起 AutoClaw OAuth 登录（Zai/Google，需验证码参数）", "")
-        },
-        "/api/account-sessions/login/paste": {
-            "post": op_body("账号池", "粘贴式登录（归一化 + 校验后落账号）", "")
-        },
-        "/api/account-sessions/login/sms/send": {
-            "post": op_body("账号池", "发送手机验证码", "")
-        },
-        "/api/account-sessions/login/sms/verify": {
-            "post": op_body("账号池", "手机验证码登录并落账号", "")
-        },
-        "/api/account-sessions/login/start": {
-            "post": op_body("账号池", "发起登录态供应商的网页登录", "")
-        },
-        "/api/account-sessions/login/wait": {
-            "get": op("账号池", "轮询登录结果")
-        },
         "/api/admin/tickets": {
             "get": op("工单", "管理面工单列表")
         },
@@ -1630,205 +1321,11 @@ fn paths_accounts_network() -> Value {
         "/api/proxy-pool/test": {
             "post": op_body("网络代理", "测试代理池条目连通性（结果记入 lastTest）", "{ id }")
         },
-        "/api/proxy-pool/test-account": {
-            "post": op_body("网络代理", "按账号代理配置测试出口（或测临时串/直连）", "{ accountId } | { proxy }")
-        },
         "/api/proxy-pool/sync-clash": {
             "post": op_body("网络代理", "同步 Clash Verge 出口到代理池（镜像监听器）", "")
         },
         "/api/proxy-pool/update": {
             "post": op_body("网络代理", "编辑代理池条目（密码留空=保留旧值）", "")
-        },
-        "/api/plugins": {
-            "get": op("插件", "插件列表（内置 provider 目录包 + 外置插件包 + 发布目录）")
-        },
-        "/api/plugins/install": {
-            "post": op_body(
-                "插件",
-                "从 URL 安装外置插件包（zip；可选 sha256 校验，装完默认停用）",
-                "{ url, sha256? }",
-            )
-        },
-        "/api/plugins/install-from-release": {
-            "post": op_body(
-                "插件",
-                "从发布目录后台安装/更新（服务端解析当前平台地址，返回 Operation 进度）",
-                "{ id, action?, sha256?, target? }",
-            )
-        },
-        "/api/plugins/install-file": {
-            "post": op_body(
-                "插件",
-                "从本地 zip 安装插件包（原始字节或 {packB64}，可选 ?sha256=）",
-                "zip bytes | { packB64 }",
-            )
-        },
-        "/api/plugins/enable": {
-            "post": op_body(
-                "插件",
-                "包级启停（外置包：启用/停用子进程；内置包不支持整包停用）",
-                "{ id, enabled }",
-            )
-        },
-        "/api/plugins/provider": {
-            "post": op_body("插件", "provider 级启停（数据面选号即时生效）", "{ id, provider, enabled }")
-        },
-        "/api/plugins/uninstall": {
-            "post": op_body("插件", "卸载外置插件包（停进程 + 删包；内置包不支持）", "{ id }")
-        },
-        "/api/plugins/update": {
-            "get": op("插件", "插件更新检查（内置目录随网关版本发布）"),
-            "post": op_body("插件", "执行一次插件更新（空体取首个已装包）", "id? / target? / sha256?")
-        },
-        "/api/plugins/release": {
-            "get": op("插件", "发布目录（从 [plugins] source_url 实时拉取）")
-        },
-        "/api/plugins/progress": {
-            "get": op("插件", "在途/近期插件操作快照（Operation 异步进度模型：action/stage/percent/error/result；含持久化的历史条目）")
-        },
-        // ── A2A 对齐波（v1.0.63）：插件管理面子页 ────────────────────
-        // 这些路由注册在子模块的 `router()` 里（plugin_*.rs），由 main.rs
-        // `.merge(...)` 接进主 Router；清单在这里登记（route gate 的单测
-        // 只保证「文档 ↔ 清单」，main.rs 侧由 tools/extract_routes.py 兜）。
-        "/api/plugins/startup": {
-            "get": op("插件", "启动/加载阶段快照（各外置包一行：阶段/是否在跑/错误 + 脚本宿主摘要）")
-        },
-        "/api/plugins/settings": {
-            "get": op("插件", "插件更新通道与检查计划（`[update]` 段的 A2A 形状投影）"),
-            "patch": op_body(
-                "插件",
-                "保存插件更新设置（写回 `[update]`；与设置页同一份数据）",
-                "{ autoCheck?, intervalMinutes?, stable?, beta?, autoUpdate?, channelMode?, checkMode? }",
-            )
-        },
-        "/api/plugins/reload": {
-            "post": op_body("插件", "热重启一个已启用的外置包（停→启，不改变 enabled 选择）", "{ id }")
-        },
-        // ── beta.2 批量生命周期 + 受控任务审批（本文件 `router()` 注册）────
-        "/api/plugins/batch": {
-            "post": op_body(
-                "插件",
-                "批量安装/更新/启停/重载/卸载（后台执行，进度经 /api/plugins/progress 轮询）",
-                "{ items: [{ id, action, url?, sha256?, catalog? }] } | { action, ids }",
-            )
-        },
-        "/api/plugins/managed-task": {
-            "post": op_body(
-                "插件",
-                "批准/撤销某插件包的受控任务执行权（停用/卸载/重载自动撤销）",
-                "{ id, approved }",
-            )
-        },
-        "/api/plugins/tasks": {
-            "get": op("插件", "插件后台任务快照（每项 {provider, task, runs}；只含已加载的 wasm provider）"),
-            "patch": op_body(
-                "插件",
-                "保存单个任务的设置（启用 / 时刻表；保存后回全量快照）",
-                "{ provider, task, settings }",
-            )
-        },
-        "/api/plugins/tasks/run": {
-            "post": op_body("插件", "立即跑一轮任务（手动触发，跳过启用与排期判定）", "{ provider, task }")
-        },
-        "/api/plugins/helpers": {
-            "get": op("插件", "原生辅助程序候选 + 已授权记录（`?pack=` 可过滤）"),
-            "patch": op_body(
-                "插件",
-                "授权 / 撤销原生辅助程序（授权须 confirmed=true；target=null 为撤销）",
-                "{ provider, helper, target, pack?, confirmed? }",
-            )
-        },
-        "/api/plugins/provider-settings": {
-            "get": op("插件", "provider 设置快照（schema + 当前值 + 修订号）"),
-            "patch": op_body(
-                "插件",
-                "保存 provider 设置（CAS：revision 不符 → 409）",
-                "{ provider, revision, values }",
-            )
-        },
-        "/api/provider-settings": {
-            "get": op("插件", "provider 设置快照（与 /api/plugins/provider-settings 同一 handler，旧名别名）"),
-            "patch": op_body(
-                "插件",
-                "保存 provider 设置（与 /api/plugins/provider-settings 同一 handler，旧名别名）",
-                "{ provider, revision, values }",
-            )
-        },
-        // 上游版本号手动同步（对齐 A2A `plugin_provider_settings.rs:28` sync_upstream；
-        // 两个路径同一 handler。AIGX 当前无 upstream_version 源，校验形状后回 404）
-        "/api/plugins/provider-settings/upstream-sync": {
-            "post": op_body("插件", "按 sourceId 手动同步 provider 上游版本号（当前无源时 404）",
-                "{ sourceId: string }")
-        },
-        "/api/provider-settings/upstream-sync": {
-            "post": op_body("插件", "同 /api/plugins/provider-settings/upstream-sync（旧名别名）",
-                "{ sourceId: string }")
-        },
-        "/api/session/login/interaction": {
-            "get": op("账号", "读当前登录交互步骤（`?state=`；无待填步骤回 {interaction:null}）"),
-            "post": op_body(
-                "账号",
-                "提交一步登录交互输入（表单 / 验证码；完成时落账号并回 accountId）",
-                "{ state, interaction, inputs?, captcha? }",
-            )
-        },
-        "/api/session/login/wasm-callback": {
-            "get": op(
-                "账号",
-                "浏览器 OAuth 回调（免鉴权：安全性由一次性 state 承担；返回人读文案）",
-            )
-        },
-        "/api/plugins/scripts": {
-            "get": op("插件", "脚本插件列表（Magpie 脚本包：宿主状态 + 已装包，含 providerRouted）")
-        },
-        "/api/plugins/scripts/catalog": {
-            "get": op("插件", "Magpie 脚本目录（状态 + 三分类条目，official/recommended/third-party）")
-        },
-        "/api/plugins/scripts/refresh": {
-            "post": op("插件", "手动刷新 Magpie 目录（force 无视 TTL；异步后台任务）")
-        },
-        "/api/plugins/scripts/install": {
-            "post": op_body(
-                "插件",
-                "安装脚本包（trusted=true 须前端二次确认；下载/解包/依赖安装可能几十秒）",
-                "{ selector, trusted }",
-            )
-        },
-        "/api/plugins/scripts/enable": {
-            "post": op_body(
-                "插件",
-                "脚本包启停（触发宿主热切换；失败自动回滚）",
-                "{ id, version?, enabled }",
-            )
-        },
-        "/api/plugins/scripts/uninstall": {
-            "post": op_body("插件", "卸载脚本包（先停用再删盘；Local 来源不删本机目录）", "{ id, version? }")
-        },
-        "/api/plugins/scripts/options": {
-            "post": op_body(
-                "插件",
-                "保存脚本包配置（启用中的包会重建宿主让脚本读到新值）",
-                "{ id, version?, values }",
-            )
-        },
-        "/api/plugins/scripts/rebuild": {
-            "post": op("插件", "手动重启脚本宿主（排障用；无已启用包时等于关停宿主）")
-        },
-        "/api/plugins/scripts/change": {
-            "post": op_body("插件", "脚本包变更：包级设置 / 包内 provider 启停 / 别名",
-                "{ id, action, ... }")
-        },
-        "/api/plugins/scripts/settings": {
-            "post": op_body("插件", "保存脚本包设置（A2A 兼容入口）", "{ id, values }")
-        },
-        "/api/plugins/scripts/prompts": {
-            "post": op_body("插件", "脚本包声明的提示词/模版清单", "{ id }")
-        },
-        "/api/plugins/scripts/check": {
-            "get": op("插件", "检查脚本包更新（返回可更新版本清单）")
-        },
-        "/api/plugins/scripts/catalog/refresh": {
-            "post": op("插件", "刷新脚本插件目录（重新拉取市场源）")
         },
         "/api/public/geo-lang": {
             "get": op("公开", "按 IP 推断语言")
@@ -1845,83 +1342,6 @@ fn paths_accounts_network() -> Value {
         },
         "/api/tickets/reply": {
             "post": op_body("工单", "回复工单", "")
-        },
-        "/api/account-sessions/providers": {
-            "get": op("账号池", "provider 目录（粘贴凭证型上游与默认地址）")
-        },
-        "/api/account-sessions/rotation": {
-            "get": op("账号池", "当前账号路由参数（冷却区间与单请求最大换号次数）"),
-            "put": op_body("账号池", "保存账号路由参数", "base/max/auth 冷却秒数 + max_attempts")
-        },
-        "/api/account-sessions/stats": {
-            "get": op("账号池", "按渠道聚合的账号池统计（启用/冷却/并发/成败）")
-        },
-        "/api/account-sessions/connections": {
-            "get": op("账号池", "各账号实时并发占用快照（连接数列 2s 轮询）")
-        },
-        "/api/account-sessions/export": {
-            "get": op("账号池", "导出账号池 JSON 迁移包（含明文凭证，仅管理员；version 2：{version,exportedAt(ms),customProviders,accounts[camelCase 字段]}；单文件导出不变；写进响应体不落盘）")
-        },
-        "/api/account-sessions/import/json": {
-            "post": op_body("账号池", "从 JSON 迁移包导入账号池（幂等更新）", "导出的迁移包结构")
-        },
-        "/api/account-sessions/bulk": {
-            "post": op_body("账号池", "批量导入凭证（每行 Name,Key 或仅 Key）", "channel_id + credentials")
-        },
-        "/api/account-sessions/{id}": {
-            "put": op_params("账号池", "更新账号（渠道不可变、凭证三态）", &[path_param("id")]),
-            "patch": op_params("账号池", "部分更新（名称/状态/优先级/权重/并发）", &[path_param("id")]),
-            "delete": op_params("账号池", "删除账号", &[path_param("id")])
-        },
-        "/api/account-sessions/{id}/test": {
-            "post": op_params("账号池", "单号探活（走真实推理链路）", &[path_param("id")])
-        },
-        "/api/account-sessions/{id}/reset-cooldown": {
-            "post": op_params("账号池", "清除账号冷却与最近错误", &[path_param("id")])
-        },
-        "/api/account-sessions/{id}/balance": {
-            "get": op_params("账号池", "账号级余额/额度查询（qoder/autoclaw/小浣熊/zcode）", &[path_param("id")])
-        },
-        "/api/account-sessions/{id}/refresh": {
-            "post": op_params("账号池", "刷新账号 token（force 可选；失败不改写凭据）", &[path_param("id")])
-        },
-        "/api/account-sessions/{id}/promote": {
-            "post": op_params("账号池", "账号置顶（提到同渠道同优先级队首，sort_order = 组内最小 - 1）", &[path_param("id")])
-        },
-        "/api/account-sessions/sorting": {
-            "get": op("账号池", "服务端排序规则 + 逐 provider 实际先试次序（configured/rules/account_order/credit_expires_at/balances）"),
-            "put": op_body("账号池", "保存某 provider 的账号排序规则（credit|expires|balance|added|quota_reset；null=恢复默认）", "{ provider, rules: array|null, onlyIfUnset? }")
-        },
-        "/api/account-sessions/refresh-expiring": {
-            "post": op("账号池", "批量刷新全部临期账号凭证（复用后台巡检的串行刷新与单飞；返回逐项计数）")
-        },
-        "/api/account-sessions/usage/start": {
-            "post": op_body("账号池", "异步发起余额查询任务（立刻返回任务号；同账号 pending 默认复用）", "{ id?, replace? }")
-        },
-        "/api/account-sessions/usage/cancel": {
-            "post": op_body("账号池", "取消指定账号的查询任务（requestId 必须与当前任务一致）", "{ id, requestId }")
-        },
-        "/api/account-sessions/usage/states": {
-            "get": op("账号池", "异步查询任务状态 + 最近读数快照（与 POST /usage 同步查询、GET /usage/snapshot 只读快照分工）")
-        },
-        "/api/account-sessions/export-files": {
-            "post": op_body("账号池", "按账号 id 或 provider 导出单文件（含明文凭证，仅管理员）", "{ id } 或 { provider }")
-        },
-        "/api/account-sessions/{id}/rate-limits/clear": {
-            "post": op_params("账号池", "清除插件账号的逐模型限流标记（缺省全部）", &[path_param("id")])
-        },
-        "/api/accounts/sorting": {
-            "get": op("账号池", "A2A 兼容影子：同 /api/account-sessions/sorting"),
-            "put": op_body("账号池", "A2A 兼容影子：同 /api/account-sessions/sorting", "{ provider, rules: array|null, onlyIfUnset? }")
-        },
-        "/api/accounts/refresh-expiring": {
-            "post": op("账号池", "A2A 兼容影子：同 /api/account-sessions/refresh-expiring")
-        },
-        "/api/accounts/export-files": {
-            "post": op_body("账号池", "A2A 兼容影子：同 /api/account-sessions/export-files", "{ id } 或 { provider }")
-        },
-        "/api/account-sessions/order": {
-            "put": op_body("账号池", "账号整队重排（按给定 id 数组顺序重写 sort_order，未知/重复 id 计入 skipped）", "order: 从队首到队尾的账号 id 数组")
         },
         "/api/update/status": {
             "get": op("更新", "服务器更新状态（版本/下载进度/待重启/可原地更新）")
@@ -1950,13 +1370,6 @@ fn paths_accounts_network() -> Value {
         },
         "/api/network/restart": {
             "post": op("网络层", "重启网络层（写操作）")
-        },
-        "/api/network/accounts": {
-            "get": op("网络层", "列出网络层账号")
-        },
-        "/api/network/accounts/{account_id}": {
-            "post": op_params("网络层", "添加网络层账号（写操作）", &[path_param("account_id")]),
-            "delete": op_params("网络层", "移除网络层账号（写操作）", &[path_param("account_id")])
         }
     })
 }
@@ -2066,133 +1479,6 @@ fn paths_branding_image_compat() -> Value {
     })
 }
 
-/// 定时任务类插件（`/api/task-plugins*`，对齐 A2A 3.6.0 `api/task_plugins.rs`）。
-///
-/// 单独成函数（不并入 `paths_tools_maintenance`）：后者已 40 条路径，`json!`
-/// 宏展开深度在同函数里再堆 8 条容易触到默认 recursion_limit（同
-/// `paths_checkin_center` 的拆分理由）。
-fn paths_task_plugins() -> Value {
-    json!({
-        "/api/task-plugins": {
-            "get": op("定时任务插件", "已装插件清单 + 官方商店条目快照 + 可更新项"),
-            "post": op_body("定时任务插件", "新建插件（整份协议对象或 rawScript）",
-                "{...插件协议字段} 或 { rawScript: string }")
-        },
-        "/api/task-plugins/import": {
-            "post": op_body("定时任务插件", "导入插件（ZIP 插件包或单文件脚本）",
-                "{ zipBase64?: string, rawScript?: string }（二选一）")
-        },
-        "/api/task-plugins/install-store": {
-            "post": op_body("定时任务插件", "从官方商店安装 / 更新一个插件",
-                "{ id: string }")
-        },
-        "/api/task-plugins/parse": {
-            "post": op_body("定时任务插件", "解析单文件脚本为规范化插件（不落库）",
-                "{ rawScript: string }")
-        },
-        "/api/task-plugins/preview": {
-            "post": op_body("定时任务插件", "编辑器试跑（沙箱内真实执行，不外发通知）",
-                "{ plugin: object, actionId?: string, values?: object, proxyId?: string, storage?: object }")
-        },
-        "/api/task-plugins/{id}": {
-            "put": op_params("定时任务插件", "整体更新插件（保留 id 与签名态）", &[path_param("id")]),
-            "patch": op_params("定时任务插件", "启停插件 / 通知授权（只改传进来的字段）", &[path_param("id")]),
-            "post": op_params("定时任务插件", "启停插件 / 通知授权（PATCH 别名）", &[path_param("id")]),
-            "delete": op_params("定时任务插件", "卸载插件", &[path_param("id")])
-        },
-        "/api/task-plugins/{id}/export": {
-            "get": op_params("定时任务插件", "导出干净单文件脚本（不含任何实例数据）", &[path_param("id")])
-        },
-        "/api/task-plugins/{id}/permissions": {
-            "post": op_params("定时任务插件", "更新插件权限位（通知授权；同 PATCH /{id}）", &[path_param("id")])
-        }
-    })
-}
-
-/// 定时任务实例（`/api/task-jobs*`，对齐 A2A 3.6.0 `api/task_jobs.rs`）。
-fn paths_task_jobs() -> Value {
-    json!({
-        "/api/task-jobs": {
-            "get": op("定时任务", "任务实例清单 + 可选用代理清单（运行中的会标 running）"),
-            "post": op_body("定时任务", "新建任务实例", "{ pluginId: string, ...任务字段}")
-        },
-        "/api/task-jobs/validate-cron": {
-            "post": op_body("定时任务", "校验 Cron 表达式并返回接下来 3 次执行时间",
-                "{ expression: string }")
-        },
-        "/api/task-jobs/cron-preview": {
-            "post": op_body("定时任务", "宽松预览 Cron（非法时回 valid:false 而非 4xx）",
-                "{ expression: string }")
-        },
-        "/api/task-jobs/{id}": {
-            "put": op_params("定时任务", "整体更新任务实例（内联字段走 patch）", &[path_param("id")]),
-            "patch": op_params("定时任务", "内联启停 / 换代理（只改传进来的字段）", &[path_param("id")]),
-            "post": op_params("定时任务", "内联启停 / 换代理（PATCH 别名）", &[path_param("id")]),
-            "delete": op_params("定时任务", "删除任务实例（先停运行）", &[path_param("id")])
-        },
-        "/api/task-jobs/{id}/run": {
-            "post": op_params("定时任务", "立即执行一轮任务（手动触发）", &[path_param("id")])
-        },
-        "/api/task-jobs/{id}/stop": {
-            "post": op_params("定时任务", "停止正在执行的任务", &[path_param("id")])
-        },
-        "/api/task-jobs/{id}/duplicate": {
-            "post": op_params("定时任务", "复制任务实例", &[path_param("id")])
-        },
-        "/api/task-jobs/{id}/action": {
-            "post": op_params("定时任务", "触发任务里的自定义按钮动作（可带草稿表单值/代理）", &[path_param("id")])
-        },
-        "/api/task-jobs/{id}/runs": {
-            "get": op_params("定时任务", "运行记录（默认最近 30 条，`?limit=` 可调）", &[path_param("id")]),
-            "delete": op_params("定时任务", "清空运行记录", &[path_param("id")])
-        }
-    })
-}
-
-/// 本机客户端启动 / 凭证切换（`/api/plugins/desktop-launch/*`，对齐 A2A 3.6.1）。
-///
-/// AIGX 是无界面网关服务、不具备 Tauri 桌面宿主，端点真实注册但对调用统一
-/// 回 409 + 平台不支持文案（见 `api/admin/plugin_desktop_launch.rs` 模块头）。
-fn paths_desktop_launch() -> Value {
-    json!({
-        "/api/plugins/desktop-launch/pending": {
-            "get": op("本机客户端", "待处理的启动 / 凭证切换意图（网关形态回 409：非桌面宿主）")
-        },
-        "/api/plugins/desktop-launch/recovery-prepare": {
-            "post": op_body("本机客户端", "准备恢复一份备份并接手启动",
-                "{ backup: string }")
-        },
-        "/api/plugins/desktop-launch/prepare": {
-            "post": op_body("本机客户端", "准备一次凭证切换（选 provider/账号/客户端）",
-                "{ selection: { provider, account, client } }")
-        },
-        "/api/plugins/desktop-launch/confirm": {
-            "post": op_body("本机客户端", "确认切换并启动客户端（confirmed 必须为 true）",
-                "{ intent: string, confirmed: bool, restartConfirmed?: bool }")
-        },
-        "/api/plugins/desktop-launch/status": {
-            "get": op_params("本机客户端", "查询某个意图的当前阶段",
-                &[query_param("intent", "string", "意图 ID")])
-        },
-        "/api/plugins/desktop-launch/cancel": {
-            "post": op_body("本机客户端", "取消一个待处理意图", "{ intent: string }")
-        },
-        "/api/plugins/desktop-launch/retry-start": {
-            "post": op_body("本机客户端", "重启失败后重试启动（restartConfirmed 需显式 true）",
-                "{ intent: string, restartConfirmed?: bool }")
-        },
-        "/api/plugins/desktop-launch/restore": {
-            "post": op_body("本机客户端", "回滚到切换前的客户端状态",
-                "{ intent: string, confirmed: bool }")
-        },
-        "/api/plugins/desktop-launch/settings": {
-            "post": op_body("本机客户端", "保存桌面启动设置项", "{ selection: { provider, account, client } }"),
-            "patch": op_body("本机客户端", "局部改桌面启动配置（path / args 可缺省，带 revision CAS）",
-                "{ selection: object, path?: string, args?: string, revision: string }")
-        }
-    })
-}
-
 fn paths_mcp() -> Value {
     json!({
         "/api/mcp": {
@@ -2291,33 +1577,7 @@ mod tests {
             m.insert(p, methods.to_vec());
         };
         add("/api-docs/openapi.json", &["get"]);
-        add("/api/account-sessions", &["get", "post"]);
-        add("/api/account-sessions/ids", &["get"]);
-        add("/api/account-sessions/batch", &["post"]);
-        add("/api/account-sessions/usage", &["post"]);
-        add("/api/account-sessions/usage/snapshot", &["get"]);
-        add("/api/account-sessions/usage/start", &["post"]);
-        add("/api/account-sessions/usage/cancel", &["post"]);
-        add("/api/account-sessions/usage/states", &["get"]);
-        add("/api/account-sessions/sorting", &["get", "put"]);
-        add("/api/account-sessions/refresh-expiring", &["post"]);
-        add("/api/account-sessions/export-files", &["post"]);
-        add("/api/account-sessions/{id}/rate-limits/clear", &["post"]);
-        // A2A 兼容影子注册（前端按上游路径调用，handler 同上）
-        add("/api/accounts/sorting", &["get", "put"]);
-        add("/api/accounts/refresh-expiring", &["post"]);
-        add("/api/accounts/export-files", &["post"]);
-        // ── 自定义提供商（A2A 3.6.1 G-4 对齐；router() 在 custom_providers.rs）────
-        add("/api/custom-providers", &["get", "post"]);
-        add("/api/custom-providers/update", &["post"]);
-        add("/api/custom-providers/remove", &["post"]);
-        add("/api/custom-providers/models", &["post"]);
-        add("/api/custom-providers/fetch-models", &["post"]);
         // ── beta.2 配置面新增（路由按参考树路径，方法集与 handler 一致）──────────
-        add("/api/accounts/list", &["get"]);
-        add("/api/accounts/summary", &["get"]);
-        add("/api/accounts/ids", &["get"]);
-        add("/api/accounts/{id}/credentials/replace", &["put"]);
         add("/api/routing/errors", &["get", "put"]);
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/web-tool-emulation", &["get", "put"]);
@@ -2326,29 +1586,10 @@ mod tests {
         add("/api/model-key-source", &["get"]);
         add("/api/model-key-source/refresh", &["post"]);
         add("/api/plugin-task-grants", &["get", "put"]);
-        // ── 第三轮合并新增管理面（侧栏布局 / 图片压缩 / 助手配置 / 插件权限）──
+        // ── 第三轮合并新增管理面（侧栏布局 / 图片压缩 / 助手配置）──
         add("/api/sidebar-layout", &["get", "put"]);
         add("/api/image-compress", &["get", "put"]);
         add("/api/assistant/config", &["get", "put"]);
-        add("/api/plugins/permissions", &["get", "patch"]);
-        // ── 签到台账 / 计划 / 活动福利（T6）─────────────────────────
-        // 前三者是 `any(handler)` 单入口按 method+path 分发，对外承诺的方法
-        // 见 handler 内部分支；文档列具体方法，闸门对 `any` 跳过方法比对。
-        add("/api/checkin-records", &["delete", "get"]);
-        add("/api/checkin-schedules", &["get", "post"]);
-        add("/api/checkin-schedules/{id}/delete", &["delete", "post"]);
-        add("/api/checkin-schedules/{id}/run", &["post"]);
-        add("/api/checkin-schedules/{id}", &["delete"]);
-        add("/api/travel-schedule", &["get", "post"]);
-        add("/api/travel-schedule/run", &["post"]);
-        add("/api/auto-checkin", &["get", "post"]);
-        add("/api/auto-checkin/run", &["post"]);
-        add("/api/zcode/claim-verification", &["post"]);
-        // 活动福利：主路径 + A2A 影子（同一对 handler）
-        add("/api/accounts/{id}/campaigns", &["get"]);
-        add("/api/accounts/{id}/campaigns/claim", &["post"]);
-        add("/api/account-sessions/{id}/campaigns", &["get"]);
-        add("/api/account-sessions/{id}/campaigns/claim", &["post"]);
         // ── 工具服务（T7）──────────────────────────────────────────
         add("/api/tools/servers", &["get"]);
         add("/api/tools/servers/{id}", &["patch"]);
@@ -2380,25 +1621,6 @@ mod tests {
         add("/api/maintenance/records/{id}", &["get"]);
         add("/api/maintenance/run/{task}", &["post"]);
         add("/api/maintenance/records/{id}/retry", &["post"]);
-        add("/api/account-sessions/desktop/sources", &["get"]);
-        add("/api/account-sessions/desktop-import", &["post"]);
-        add("/api/account-sessions/export", &["get"]);
-        add("/api/account-sessions/catalog/providers", &["get"]);
-        add("/api/account-sessions/catalog/sync", &["post"]);
-        add("/api/account-sessions/connections", &["get"]);
-        add("/api/account-sessions/import", &["post"]);
-        add("/api/account-sessions/import/agent2api", &["post"]);
-        add("/api/account-sessions/import/json", &["post"]);
-        add("/api/account-sessions/import/sources", &["get"]);
-        add("/api/account-sessions/login/callback", &["post"]);
-        add("/api/account-sessions/login/cancel", &["post"]);
-        add("/api/account-sessions/login/oauth/captcha-config", &["get"]);
-        add("/api/account-sessions/login/oauth/start", &["post"]);
-        add("/api/account-sessions/login/paste", &["post"]);
-        add("/api/account-sessions/login/sms/send", &["post"]);
-        add("/api/account-sessions/login/sms/verify", &["post"]);
-        add("/api/account-sessions/login/start", &["post"]);
-        add("/api/account-sessions/login/wait", &["get"]);
         add("/api/admin/tickets", &["get"]);
         add("/api/admin/tickets/close", &["post"]);
         add("/api/admin/tickets/reply", &["post"]);
@@ -2409,123 +1631,20 @@ mod tests {
         add("/api/proxy-pool/enable", &["post"]);
         add("/api/proxy-pool/remove", &["post"]);
         add("/api/proxy-pool/test", &["post"]);
-        add("/api/proxy-pool/test-account", &["post"]);
         add("/api/proxy-pool/sync-clash", &["post"]);
         add("/api/proxy-pool/update", &["post"]);
-        add("/api/plugins", &["get"]);
-        add("/api/plugins/install", &["post"]);
-        add("/api/plugins/install-from-release", &["post"]);
-        add("/api/plugins/install-file", &["post"]);
-        add("/api/plugins/enable", &["post"]);
-        add("/api/plugins/provider", &["post"]);
-        add("/api/plugins/uninstall", &["post"]);
-        add("/api/plugins/update", &["get", "post"]);
-        add("/api/plugins/release", &["get"]);
-        add("/api/plugins/progress", &["get"]);
-        add("/api/plugins/scripts", &["get"]);
-        add("/api/plugins/scripts/catalog", &["get"]);
-        add("/api/plugins/scripts/refresh", &["post"]);
-        add("/api/plugins/scripts/install", &["post"]);
-        add("/api/plugins/scripts/enable", &["post"]);
-        add("/api/plugins/scripts/uninstall", &["post"]);
-        add("/api/plugins/scripts/options", &["post"]);
-        add("/api/plugins/scripts/rebuild", &["post"]);
-        // 脚本插件 A2A 对齐补全（T1 交付，注册在 main.rs 平铺块）
-        add("/api/plugins/scripts/change", &["post"]);
-        add("/api/plugins/scripts/settings", &["post"]);
-        add("/api/plugins/scripts/prompts", &["post"]);
-        add("/api/plugins/scripts/check", &["get"]);
-        add("/api/plugins/scripts/catalog/refresh", &["post"]);
-        // ── A2A 对齐波（v1.0.63）：插件管理面子页 ────────────────────
-        // 这些路由注册在子模块 `plugin_*.rs` 的 `router()` 里（main.rs 逐个
-        // `.merge(...)`）。tools/extract_routes.py 的 ROUTE_FILES 已同步收录
-        // 这 7 个文件，静态提取能看到它们，闸门两侧口径一致。
-        add("/api/plugins/startup", &["get"]);
-        add("/api/plugins/settings", &["get", "patch"]);
-        add("/api/plugins/reload", &["post"]);
-        add("/api/plugins/batch", &["post"]);
-        add("/api/plugins/managed-task", &["post"]);
-        add("/api/plugins/tasks", &["get", "patch"]);
-        add("/api/plugins/tasks/run", &["post"]);
-        add("/api/plugins/helpers", &["get", "patch"]);
-        add("/api/plugins/provider-settings", &["get", "patch"]);
-        add("/api/provider-settings", &["get", "patch"]);
-        // ── A2A 3.6.1 对齐：定时任务类插件 + 任务实例 + 本机客户端启动 ──────
-        // 注册在子模块 router() 里（task_plugins / task_jobs / plugin_desktop_launch），
-        // main.rs 逐个 .merge(...)，ROUTE_FILES 已同步收录这三个文件。
-        add("/api/task-plugins", &["get", "post"]);
-        add("/api/task-plugins/import", &["post"]);
-        add("/api/task-plugins/install-store", &["post"]);
-        add("/api/task-plugins/parse", &["post"]);
-        add("/api/task-plugins/preview", &["post"]);
-        add(
-            "/api/task-plugins/{id}",
-            &["delete", "patch", "post", "put"],
-        );
-        add("/api/task-plugins/{id}/export", &["get"]);
-        add("/api/task-plugins/{id}/permissions", &["post"]);
-        add("/api/task-jobs", &["get", "post"]);
-        add("/api/task-jobs/validate-cron", &["post"]);
-        add("/api/task-jobs/cron-preview", &["post"]);
-        add("/api/task-jobs/{id}", &["delete", "patch", "post", "put"]);
-        add("/api/task-jobs/{id}/run", &["post"]);
-        add("/api/task-jobs/{id}/stop", &["post"]);
-        add("/api/task-jobs/{id}/duplicate", &["post"]);
-        add("/api/task-jobs/{id}/action", &["post"]);
-        add("/api/task-jobs/{id}/runs", &["delete", "get"]);
-        add("/api/plugins/desktop-launch/pending", &["get"]);
-        add("/api/plugins/desktop-launch/recovery-prepare", &["post"]);
-        add("/api/plugins/desktop-launch/prepare", &["post"]);
-        add("/api/plugins/desktop-launch/confirm", &["post"]);
-        add("/api/plugins/desktop-launch/status", &["get"]);
-        add("/api/plugins/desktop-launch/cancel", &["post"]);
-        add("/api/plugins/desktop-launch/retry-start", &["post"]);
-        add("/api/plugins/desktop-launch/restore", &["post"]);
-        add("/api/plugins/desktop-launch/settings", &["patch", "post"]);
-        add("/api/plugins/provider-settings/upstream-sync", &["post"]);
-        add("/api/provider-settings/upstream-sync", &["post"]);
         add("/api/tokens/{id}/reset_usage", &["post"]);
-        add("/api/session/login/interaction", &["get", "post"]);
-        add("/api/session/login/wasm-callback", &["get"]);
         add("/api/public/geo-lang", &["get"]);
         add("/api/public/quota-rate", &["get"]);
         add("/api/tickets", &["get", "post"]);
         add("/api/tickets/close", &["post"]);
         add("/api/tickets/reply", &["post"]);
-        add("/api/account-sessions/bulk", &["post"]);
-        add("/api/account-sessions/providers", &["get"]);
-        add("/api/account-sessions/rotation", &["get", "put"]);
-        add("/api/account-sessions/stats", &["get"]);
-        add("/api/account-sessions/{id}", &["delete", "patch", "put"]);
-        add("/api/account-sessions/{id}/reset-cooldown", &["post"]);
-        add("/api/account-sessions/{id}/balance", &["get"]);
-        add("/api/account-sessions/{id}/refresh", &["post"]);
-        add("/api/account-sessions/{id}/test", &["post"]);
-        // SPEC-1.0.49 §9（流 H）：组内置顶 + 整队重排（sort_order）
-        add("/api/account-sessions/{id}/promote", &["post"]);
-        add("/api/account-sessions/order", &["put"]);
         add("/api/update/apply", &["post"]);
         add("/api/update/check", &["post"]);
         add("/api/update/restart", &["post"]);
         add("/api/update/rollback", &["post"]);
         add("/api/update/settings", &["get", "put"]);
         add("/api/update/status", &["get"]);
-        add("/api/accounts", &["get", "post"]);
-        add("/api/accounts/test", &["post"]);
-        add("/api/accounts/query", &["post"]);
-        add("/api/accounts/selection", &["post"]);
-        add("/api/accounts/current", &["post"]);
-        add("/api/accounts/reorder", &["post"]);
-        add("/api/accounts/batch", &["post"]);
-        add("/api/accounts/import", &["post"]);
-        add("/api/accounts/checkin", &["post"]);
-        add("/api/accounts/refresh", &["post"]);
-        add("/api/accounts/export", &["get"]);
-        add("/api/accounts/usage", &["get"]);
-        add("/api/accounts/connections", &["get"]);
-        add("/api/accounts/usage/snapshot", &["get", "post"]);
-        add("/api/accounts/{id}", &["delete", "get", "patch"]);
-        add("/api/accounts/{id}/move", &["post"]);
         // 代理池（对齐 A2A proxies）
         add("/api/proxies", &["get"]);
         add("/api/proxies/system", &["get"]);
@@ -2652,12 +1771,6 @@ mod tests {
         add("/api/routing/queue", &["get"]);
         // 路由组全量列表（对照 A2A 3.6.1 GET /api/routing/groups）
         add("/api/routing/groups", &["get"]);
-        // 自定义提供商管理面（对齐 A2A 3.6.1 /api/custom-providers*）
-        add("/api/custom-providers", &["get", "post"]);
-        add("/api/custom-providers/update", &["post"]);
-        add("/api/custom-providers/remove", &["post"]);
-        add("/api/custom-providers/models", &["post"]);
-        add("/api/custom-providers/fetch-models", &["post"]);
         add("/api/routing/profiles", &["get", "put"]);
         add(
             "/api/routing/profiles/group/{id}",
@@ -2700,7 +1813,6 @@ mod tests {
         add("/api/purge/defaults", &["get"]);
         add("/api/purge/stats.csv", &["get"]);
         add("/api/purge/stats/reset", &["post"]);
-        add("/api/cline-headers", &["get", "put"]);
         add("/api/queue", &["get", "put"]);
         add("/api/security/policy", &["get", "put"]);
         add("/api/usage-schedule", &["get", "put"]);
@@ -2753,26 +1865,11 @@ mod tests {
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
         add("/api/models/test", &["post"]);
-        add("/api/checkin-center", &["get"]);
-        add("/api/checkin-center/benefits", &["get"]);
-        add("/api/checkin-center/benefits/run", &["post"]);
-        add("/api/checkin-center/benefits/keepalive", &["get", "put"]);
-        add("/api/checkin-center/records", &["delete", "get"]);
-        add("/api/checkin-center/records/mark-kept-active", &["post"]);
-        add("/api/checkin-center/run", &["post"]);
-        add("/api/checkin-center/schedules", &["get", "post"]);
-        add("/api/checkin-center/schedules/remove", &["post"]);
-        add("/api/checkin-center/schedules/run", &["post"]);
-        add("/api/checkin-center/travel", &["patch"]);
-        add("/api/checkin-center/travel/run", &["post"]);
-        add("/api/checkin-center/settings", &["get", "put"]);
         add("/api/monitor/security", &["get"]);
         add("/api/monitor/security/events", &["get"]);
         add("/api/monitor/system", &["get"]);
         add("/api/monitor/health", &["get"]);
         add("/api/monitor/healthz", &["get"]);
-        add("/api/network/accounts", &["get"]);
-        add("/api/network/accounts/{account_id}", &["delete", "post"]);
         add("/api/network/config/{config_id}", &["put"]);
         add("/api/network/restart", &["post"]);
         add("/api/network/status", &["get"]);
@@ -2859,9 +1956,6 @@ mod tests {
         add("/api/users/self", &["put"]);
         add("/api/users/{id}", &["delete", "put"]);
         add("/api/users/{id}/2fa", &["delete"]);
-        add("/api/zcode/captcha", &["get", "post"]);
-        add("/api/zcode/captcha-pool", &["get", "put"]);
-        add("/api/zcode/captcha/config", &["get"]);
         add("/swagger-ui", &["get"]);
         m
     }
@@ -2950,7 +2044,7 @@ mod tests {
             "资源写入落盘：目标路径只取自本机路径表，会改写客户端 MCP 配置，不上自描述面",
         ),
         // ── A2A 兼容别名（src/api/admin/aliases.rs，v1.0.63）────────────
-        // 为什么整组豁免：这 24 条是 **A2A 上游路径名 → AIGX 现有 handler 的翻译
+        // 为什么整组豁免：这 18 条是 **A2A 上游路径名 → AIGX 现有 handler 的翻译
         // 层**（同一个 handler、同一个数据源、第二条 path，见该文件 router() 的注释）。
         // canonical 入口全部已文档化：
         //   /api/{timeouts,retry,cors}     → /api/settings 的 failover / retry / cors 字段
@@ -2958,7 +2052,6 @@ mod tests {
         //   /api/logs/{stats,download}     → /api/logs/runtime{,/export}
         //   /api/cloud-sync/*              → /api/admin/sync/{test,now,pull,status}
         //   /api/backup/{upload,progress}  → /api/backup/{import,download}
-        //   /api/session/login/*           → /api/account-sessions/login/*
         // 若也写进自描述，面板与 AI 会看到两个同义端点、且 A2A 的字段口径与
         // 本网关不同（前者为兼容旧客户端保留），只会引出「该调哪个」的误判。
         (
@@ -3032,34 +2125,6 @@ mod tests {
         (
             "/api/backup/progress",
             "A2A 备份别名 → /api/backup/* 的进度轮询投影（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/start",
-            "A2A 登录别名 → /api/account-sessions/login/start（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/wait",
-            "A2A 登录别名 → /api/account-sessions/login/wait（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/cancel",
-            "A2A 登录别名 → /api/account-sessions/login/cancel（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/callback",
-            "A2A 登录别名 → /api/account-sessions/login/callback（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/sms/send",
-            "A2A 登录别名 → /api/account-sessions/login/sms/send（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/sms/verify",
-            "A2A 登录别名 → /api/account-sessions/login/sms/verify（canonical 已文档化），只做路径翻译",
-        ),
-        (
-            "/api/session/login/oauth/start",
-            "A2A 登录别名 → /api/account-sessions/login/oauth/start（canonical 已文档化），只做路径翻译",
         ),
     ];
 

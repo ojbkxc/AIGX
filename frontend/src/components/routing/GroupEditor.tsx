@@ -2,7 +2,7 @@
  * GroupEditor —— 路由组面板（对齐 Agent2API v3.5.1 `routing-group-panel.tsx`
  * + `routing-member-card.tsx` + `routing-model-picker.tsx` 的卡片面）。
  *
- * 路由组 = 管理员配的**候选集**：一组 (提供商, 模型) 槽位，槽位里可以再点名账号。
+ * 路由组 = 管理员配的**候选集**：一组 (提供商, 模型) 槽位。
  * 组的 `id` 是唯一查找键（后端 `RoutingProfiles::find_group`）。
  *
  * ⚠ 三条必须写在界面上、否则用户一定会配错的语义（依据后端实现）：
@@ -10,7 +10,6 @@
  * 1. **`model` 是「限定」不是「继承」**：后端 `find_group(id, requested_model)`
  *    的判据是 `g.model.is_empty() || g.model == requested_model` ——
  *    留空 = 任何模型都能用这个组；写了模型名 = 只有请求名等于它的请求能用。
- *    （A2A 的「对外模型 ID」是必填入口名，语义不同，见交付清单。）
  * 2. **组的 strategy / sticky 是三态**（后端字段是 `Option`）：`null` = 继承
  *    上层（组不覆盖策略）；有值 = 组内显式覆盖。
  * 3. 组的 strategy / sticky **只在这里维护**（不在分层档案里再开一处）。
@@ -18,11 +17,12 @@
  * 卡片结构（照 A2A）：组头（跨模型组合 / 组名 / 更多）→ 对外模型 ID →
  * 路由策略 + 会话粘滞 → 参与模型列（搜索 / 折叠全部 / 添加模型 / 全部移出 /
  * 成员卡 / 未参与折叠区 / 空态）。
+ *
+ * 账号级能力（组内账号名单 / 消耗顺序 / 账号排序弹窗）已随账号池整体下线删除。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronsDownUp, ChevronsUpDown, Copy, Plus } from 'lucide-react';
-import Button from '../ui/Button';
+import { Copy, Plus } from 'lucide-react';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
 import { useToast } from '../Toast';
 import {
@@ -33,7 +33,7 @@ import {
 import type { RouteStrategy, StickyMode, RoutingPriority } from '../../types';
 import type { ManagedModel } from '../../types';
 import { api } from '../../api';
-import { RoutingGroupDialog, RoutingMemberAccounts, RoutingMemberDialog } from './routing-group-dialogs';
+import { RoutingGroupDialog, RoutingMemberDialog } from './routing-group-dialogs';
 import { RoutingGroupCreateDialog } from './routing-create-dialog';
 import type { RouteModelChoice } from './routing-model-picker';
 import { RoutingMemberCard } from './routing-member-card';
@@ -41,9 +41,6 @@ import { RoutingSelect } from './routing-select';
 import { routeModelKey } from './routing-group-form';
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag';
 import { RoutingActions } from './routing-actions';
-import { useRoutingAccountDirectory } from './routing-account-directory';
-import { providerItemOf } from './routing-provider-card';
-import AccountSortDialog from '../AccountSortDialog';
 import './RoutingCards.css';
 
 const STRATEGY_LABELS: Record<RouteStrategy, string> = {
@@ -79,7 +76,7 @@ export default function GroupEditor({
   groups,
   onChange,
   focusId = null,
-  /** 模型目录候选（provider + model）；缺省 = 用账号目录（账号声明的模型） */
+  /** 模型目录候选（provider + model）；缺省 = 从 /api/models/manage 拉取 */
   catalog,
 }: {
   groups: RoutingGroup[];
@@ -94,12 +91,9 @@ export default function GroupEditor({
 }): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
-  /** 账号目录（A7/A6/B2）：账号行、参与账号弹窗与模型选择器共用这份数据 */
-  const directory = useRoutingAccountDirectory();
 
-  // ── 模型目录（B2/B3）：弹窗打开时从 /api/models/manage 拉全部已管理模型，
-  //    比 directory.catalog（账号声明模型展开）更权威 —— 建组/加成员应能选到
-  //    任何已配置的模型，不限于账号当前声明的。拉取失败回落 directory.catalog。
+  // ── 模型目录（B2/B3）：弹窗打开时从 /api/models/manage 拉全部已管理模型。
+  //    比入参 catalog 更权威 —— 建组/加成员应能选到任何已配置的模型。
   const [fetchedCatalog, setFetchedCatalog] = useState<RouteModelChoice[]>([]);
   const loadModels = useCallback(async (): Promise<void> => {
     try {
@@ -115,31 +109,22 @@ export default function GroupEditor({
             name: m.id,
           })));
       }
-    } catch { /* 目录不可用时回落 directory.catalog */ }
+    } catch { /* 目录不可用时回落入参 catalog（空则空态） */ }
   }, []);
-  const choices = catalog?.length ? catalog : (fetchedCatalog.length ? fetchedCatalog : directory.catalog);
+  const choices = catalog?.length ? catalog : fetchedCatalog;
 
-  const accountsOf = (provider: string) => directory.accounts.filter((account) => account.provider === provider);
-  const [sortProvider, setSortProvider] = useState('');
-  /** 单账号设置入口：跳账号页（带 account 定位参数） */
-  const openAccount = (id: string): void => {
-    window.location.href = `/account-sessions?account=${encodeURIComponent(id)}`;
-  };
   /** 用户手动展开的非聚焦组（focusId 只决定「默认展开谁」，不是只读过滤） */
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   /** 搜索（对齐 A2A「搜索提供商或模型」）：只筛显示，不改数据 */
   const [search, setSearch] = useState('');
-  /** 成员卡展开集合（键 = `${组 id}:${成员键}`） */
-  const [opened, setOpened] = useState<Record<string, boolean>>({});
   /** 当前弹窗 */
   const [dialog, setDialog] = useState<{ kind: 'group' | 'add' | 'example' | 'create'; group: string } | null>(null);
-  const [accountTarget, setAccountTarget] = useState<{ group: string; member: string } | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   /** 弹窗首次打开时拉取模型目录 */
   useEffect(() => {
-    if (dialog || accountTarget) void loadModels();
-  }, [dialog, accountTarget, loadModels]);
+    if (dialog) void loadModels();
+  }, [dialog, loadModels]);
 
   const keyword = search.trim().toLowerCase();
   const locked = false;
@@ -155,7 +140,7 @@ export default function GroupEditor({
     patchGroup(groupIndex, {
       members: group.members.map((member) => {
         if (routeModelKey(member) !== memberKey) return member;
-        const next = { ...member, accounts: [...member.accounts] };
+        const next = { ...member };
         mutate(next);
         return next;
       }),
@@ -166,27 +151,17 @@ export default function GroupEditor({
 
   /** 成员落点：只有参与中的成员参与排序，其余（未参与）保持在后 */
   const applyDrop = (drop: RoutingDrop): void => {
-    if (drop.kind === 'member') {
-      const index = findGroupIndex(drop.provider);
-      if (index < 0) return;
-      const group = groups[index];
-      const ids = group.members.filter((member) => member.included).map((member) => routeModelKey(member));
-      reorderRoute(ids, drop.id, drop.target, drop.after);
-      const byKey = new Map(group.members.map((member) => [routeModelKey(member), member]));
-      const ordered = [
-        ...ids.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as RoutingMember] : [])),
-        ...group.members.filter((member) => !member.included),
-      ];
-      patchGroup(index, { members: ordered });
-      return;
-    }
-    // 账号落点：找到该成员，重排它的 accounts
-    const groupIndex = groups.findIndex((group) =>
-      group.members.some((member) => routeModelKey(member) === drop.provider));
-    if (groupIndex < 0) return;
-    patchMember(groupIndex, drop.provider, (member) => {
-      reorderRoute(member.accounts, drop.id, drop.target, drop.after);
-    });
+    const index = findGroupIndex(drop.provider);
+    if (index < 0) return;
+    const group = groups[index];
+    const ids = group.members.filter((member) => member.included).map((member) => routeModelKey(member));
+    reorderRoute(ids, drop.id, drop.target, drop.after);
+    const byKey = new Map(group.members.map((member) => [routeModelKey(member), member]));
+    const ordered = [
+      ...ids.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as RoutingMember] : [])),
+      ...group.members.filter((member) => !member.included),
+    ];
+    patchGroup(index, { members: ordered });
   };
 
   const drag = useRoutingDrag(!locked, keyword, applyDrop);
@@ -238,25 +213,11 @@ export default function GroupEditor({
     return `POST /v1/chat/completions\nAuthorization: Bearer <YOUR_GATEWAY_KEY>\nContent-Type: application/json\n\n${request}`;
   };
 
-  /** 「展开全部 / 折叠全部」的判据：所有可见成员卡都已展开 */
-  const allExpanded = useMemo(() => {
-    const keys = groups.flatMap((group) => group.members
-      .filter((member) => !keyword || `${member.model} ${member.provider}`.toLowerCase().includes(keyword))
-      .map((member) => `${group.id}:${routeModelKey(member)}`));
-    return keys.length > 0 && keys.every((key) => opened[key]);
-  }, [groups, keyword, opened]);
-
   /** 聚焦组默认展开；id 重复的组一律展开（那是要立刻看见的错） */
   const isCollapsed = (group: RoutingGroup, index: number): boolean =>
     Boolean(focusId) && group.id !== focusId && !dupIds.has(group.id) && !expanded.has(`${group.id}-${index}`);
 
   const dialogGroup = dialog ? groups[findGroupIndex(dialog.group)] : undefined;
-  const accountMember = accountTarget
-    ? groups[findGroupIndex(accountTarget.group)]?.members.find(
-      (member) => routeModelKey(member) === accountTarget.member,
-    )
-    : undefined;
-  const accountGroupIndex = accountTarget ? findGroupIndex(accountTarget.group) : -1;
 
   return (
     <div className="rt-group-panel">
@@ -275,25 +236,6 @@ export default function GroupEditor({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={Boolean(keyword) || groups.length === 0}
-          onClick={() => {
-            if (allExpanded) {
-              setOpened({});
-              return;
-            }
-            const next: Record<string, boolean> = {};
-            for (const group of groups) {
-              for (const member of group.members) next[`${group.id}:${routeModelKey(member)}`] = true;
-            }
-            setOpened(next);
-          }}
-        >
-          {allExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
-          {allExpanded ? t('折叠全部') : t('展开全部')}
-        </Button>
         <span className={`rt-count${overGroups ? ' rt-count-over' : ''}`}>
           {t('{{n}} / 上限 {{cap}} 个组', { n: groups.length, cap: ROUTING_CAPS.MAX_GROUPS })}
         </span>
@@ -310,10 +252,6 @@ export default function GroupEditor({
         const active = members.filter((member) => member.included);
         const visible = members.filter((member) => {
           if (!keyword) return true;
-          if (member.included) {
-            return `${member.model} ${member.provider}`.toLowerCase().includes(keyword)
-              || member.accounts.some((id) => id.toLowerCase().includes(keyword));
-          }
           return `${member.model} ${member.provider}`.toLowerCase().includes(keyword);
         });
         const activeVisible = visible.filter((member) => member.included);
@@ -457,7 +395,6 @@ export default function GroupEditor({
                 <div className="rt-config-participants" data-route-list>
                   {activeVisible.map((member) => {
                     const memberKey = routeModelKey(member);
-                    const openKey = `${group.id}:${memberKey}`;
                     const peers = active;
                     return (
                       <RoutingMemberCard
@@ -468,30 +405,11 @@ export default function GroupEditor({
                         index={peers.findIndex((item) => routeModelKey(item) === memberKey)}
                         first={peers[0] === member}
                         last={peers[peers.length - 1] === member}
-                        open={Boolean(keyword) || Boolean(opened[openKey])}
                         locked={locked}
                         query={keyword}
                         drag={drag}
-                        accounts={accountsOf(member.provider)}
-                        sorting={directory.sorting}
-                        balanceSortStates={directory.balanceSortStates}
-                        onSaveSorting={directory.saveSorting}
-                        onSort={() => setSortProvider(member.provider)}
-                        onAccount={openAccount}
-                        onOpen={(next) => setOpened((current) => ({ ...current, [openKey]: next }))}
                         onJoin={(on) => patchMember(groupIndex, memberKey, (item) => { item.included = on; })}
                         onMove={(direction) => moveMember(groupIndex, memberKey, direction)}
-                        onAccounts={() => setAccountTarget({ group: group.id, member: memberKey })}
-                        onOrderMode={(mode) => patchMember(groupIndex, memberKey, (item) => { item.account_order_mode = mode; })}
-                        onToggleAccount={(id) => patchMember(groupIndex, memberKey, (item) => {
-                          item.accounts = item.accounts.includes(id)
-                            ? item.accounts.filter((value) => value !== id)
-                            : [...item.accounts, id];
-                        })}
-                        onMoveAccount={(id, direction) => patchMember(groupIndex, memberKey, (item) => {
-                          const target = item.accounts[item.accounts.indexOf(id) + direction];
-                          if (target) reorderRoute(item.accounts, id, target, direction > 0);
-                        })}
                       />
                     );
                   })}
@@ -510,7 +428,6 @@ export default function GroupEditor({
                     <div data-route-list>
                       {excludedVisible.map((member) => {
                         const memberKey = routeModelKey(member);
-                        const openKey = `${group.id}:${memberKey}`;
                         return (
                           <RoutingMemberCard
                             key={memberKey}
@@ -520,30 +437,11 @@ export default function GroupEditor({
                             index={-1}
                             first={false}
                             last={false}
-                            open={Boolean(opened[openKey])}
                             locked={locked}
                             query={keyword}
                             drag={drag}
-                            accounts={accountsOf(member.provider)}
-                            sorting={directory.sorting}
-                            balanceSortStates={directory.balanceSortStates}
-                            onSaveSorting={directory.saveSorting}
-                            onSort={() => setSortProvider(member.provider)}
-                            onAccount={openAccount}
-                            onOpen={(next) => setOpened((current) => ({ ...current, [openKey]: next }))}
                             onJoin={(on) => patchMember(groupIndex, memberKey, (item) => { item.included = on; })}
                             onMove={() => undefined}
-                            onAccounts={() => setAccountTarget({ group: group.id, member: memberKey })}
-                            onOrderMode={(mode) => patchMember(groupIndex, memberKey, (item) => { item.account_order_mode = mode; })}
-                            onToggleAccount={(id) => patchMember(groupIndex, memberKey, (item) => {
-                              item.accounts = item.accounts.includes(id)
-                                ? item.accounts.filter((value) => value !== id)
-                                : [...item.accounts, id];
-                            })}
-                            onMoveAccount={(id, direction) => patchMember(groupIndex, memberKey, (item) => {
-                              const target = item.accounts[item.accounts.indexOf(id) + direction];
-                              if (target) reorderRoute(item.accounts, id, target, direction > 0);
-                            })}
                           />
                         );
                       })}
@@ -643,27 +541,6 @@ export default function GroupEditor({
             </div>
           </div>
         </div>
-      ) : null}
-      {accountMember && accountGroupIndex >= 0 ? (
-        <RoutingMemberAccounts
-          member={accountMember}
-          accounts={accountsOf(accountMember.provider)}
-          onAccount={openAccount}
-          onSave={(ids) => patchMember(accountGroupIndex, routeModelKey(accountMember), (item) => { item.accounts = ids; })}
-          onClose={() => setAccountTarget(null)}
-        />
-      ) : null}
-      {sortProvider ? (
-        <AccountSortDialog
-          open
-          providers={directory.providers.length
-            ? directory.providers
-            : [providerItemOf(sortProvider, accountsOf(sortProvider)[0]?.providerLabel)]}
-          onClose={() => {
-            setSortProvider('');
-            void directory.refresh();
-          }}
-        />
       ) : null}
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>

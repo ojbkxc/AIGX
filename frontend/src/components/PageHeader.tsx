@@ -9,13 +9,13 @@
  * 1) 平铺（无 actions）：
  *      <div className="page-header"><h1/><p/></div>
  *    用于 Users / Logs / Settings / Keys / Wallet / Tickets(列表) /
- *    Channels / AccountSessions / Plans / Redemptions / Products /
+ *    Channels / Plans / Redemptions / Products /
  *    Profile / ModelPricePage 等仅需要标题+副标题的页面。
  *
  * 2) 左侧 wrapper + 右侧 actions：
  *      <div className="page-header"><div><h1/><p/></div>{actions}</div>
  *    用于 Dashboard / ModelManage / Prompts / PluginManagerPage /
- *    CheckinCenter / Diagnostics 等需要在标题右侧放按钮的页面。
+ *    Diagnostics 等需要在标题右侧放按钮的页面。
  *    当传入了 `actions` 时，自动在 h1+p 外面套一层 <div> 以保持
  *    `.page-header` 的 flex 双列布局。
  *    兼容：Routing / LimitPage / Maintenance / ToolsPage 等历史上
@@ -26,8 +26,8 @@
  *    通过 `className` 透传，例如 Gateways 的 `page-header gw-header`。
  *
  * 4) embedded 模式：
- *    当 `hidden=true` 时返回 null。Channels / AccountSessions /
- *    Plans / Redemptions / CheckinCenter / Diagnostics 等嵌入到
+ *    当 `hidden=true` 时返回 null。Channels /
+ *    Plans / Redemptions / Diagnostics 等嵌入到
  *    宿主页面时通过 `!embedded` 控制本区不渲染，把这些场景换成
  *    `hidden={embedded}` 即可。
  *

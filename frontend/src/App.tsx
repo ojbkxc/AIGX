@@ -1,5 +1,5 @@
-import React, { lazy, Suspense, useEffect } from 'react';
-import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import React, { lazy, Suspense } from 'react';
+import { Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
 import StatusLine from './components/StatusLine';
 import VersionGuardBanner from './components/VersionGuardBanner';
@@ -11,7 +11,6 @@ import { isAdmin } from './lib/utils';
 import { getString } from './lib/storage';
 import { STORAGE_KEYS } from './lib/storage-keys';
 import { useMobileColumns } from './hooks/useMobileColumns';
-import { start as startCaptchaPool, stop as stopCaptchaPool } from './lib/zcodeCaptchaPool';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
@@ -58,7 +57,6 @@ const Maintenance = lazyPage(() => import('./pages/Maintenance'));
 const Prompts = lazyPage(() => import('./pages/Prompts'));
 const Agent = lazyPage(() => import('./pages/Agent'));
 const Tickets = lazyPage(() => import('./pages/Tickets'));
-const Plugins = lazyPage(() => import('./pages/Plugins'));
 // 工具服务（A2A v3.5.0-beta.1 对齐）：Skill / MCP 接入、搜索提供商密钥、视觉分析绑定
 const ToolsPage = lazyPage(() => import('./pages/ToolsPage'));
 // 客户视角「模型价格」页（登录可见，非 admin）：价格/货币/单位换算纯前端展示
@@ -173,66 +171,21 @@ function AdminRoute({ children }: AdminRouteProps) {
   return <ProtectedLayout>{children}</ProtectedLayout>;
 }
 
-/**
- * ZCode 验证码令牌池的后台铸造器（管理端登录后自启）。
- *
- * ── 为什么不放在设置页 ────────────────────────────────────────
- * 令牌是**转发链路**的输入（活动套餐通道每条请求都要一枚），而用户不会为了
- * 发请求先去开着设置页。挂在这里 = 管理端一登录就开始守着。
- *
- * ── 为什么不能用 `useEffect([])` ───────────────────────────────
- * 登录是**客户端跳转**（`Login.tsx` 里 `navigate('/')`），App 不会重挂载 ——
- * 一个空依赖的 effect 只在首屏跑一次，那时还没登录，于是「不启动」的结论
- * 会被记一辈子。所以这里 `useLocation()` 订阅路由：登录/登出走客户端跳转时
- * 把 `active` 重新算一遍。
- *
- * 代价是每次路由变化都会 `stop()` + `start()` 一次 —— 两者都是幂等的
- * （`stop` 只清计时器、`start` 只重排一次），不会漏掉循环。
- *
- * 非管理员不启动：这些接口都是管理接口，普通用户每轮只换回一条 401。
- * 没有 ZCode 账号时铸造器自己退让不铸（网关的 `needsTokens` 判据）。
- */
-function CaptchaPoolRunner(): null {
-  const { pathname } = useLocation();
-  const active = isAuthenticated() && isAdmin();
-  useEffect(() => {
-    if (!active) return undefined;
-    startCaptchaPool();
-    return () => stopCaptchaPool();
-  }, [active, pathname]);
-  return null;
-}
-
-/**
- * FE-21：`/account-sessions?account=<id>` 重定向必须保留 query ——
- * 原实现 `<Navigate to="/channels?tab=accounts">` 把 `account` 丢了，
- * 路由页「账号设置」深链永远落不到目标账号。
- */
-function AccountSessionsRedirect(): JSX.Element {
-  const { search } = useLocation();
-  const params = new URLSearchParams(search);
-  params.set('tab', 'accounts');
-  return <Navigate to={`/channels?${params.toString()}`} replace />;
-}
-
 export default function App(): JSX.Element {
   useMobileColumns();
   return (
     <ErrorBoundary>
       <ToastProvider>
-        <CaptchaPoolRunner />
         <VersionGuardBanner />
         <Routes>
           <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
           <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
-          <Route path="/accounts" element={<Navigate to="/channels" replace />} />
-          {/* 供应商页：统一列表（providers）+ 账号池 / 健康 / 签到 子 Tab */}
+          {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
-          <Route
-            path="/account-sessions"
-            element={<AccountSessionsRedirect />}
-          />
+          {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
+          <Route path="/accounts" element={<Navigate to="/channels" replace />} />
+          <Route path="/account-sessions" element={<Navigate to="/channels" replace />} />
           {/* 网络代理已并入系统设置「网络代理」Tab，旧路由重定向防书签失效 */}
           <Route path="/proxy-pool" element={<Navigate to="/settings?tab=proxy-pool" replace />} />
           <Route path="/keys" element={<ProtectedLayout><Keys /></ProtectedLayout>} />
@@ -267,7 +220,7 @@ export default function App(): JSX.Element {
           <Route path="/dreamland" element={<ProtectedLayout><Dreamland /></ProtectedLayout>} />
           {/* 网络层管理已并入系统设置运维 tab，旧路由重定向防书签失效 */}
           <Route path="/network-layer" element={<Navigate to="/settings" replace />} />
-          {/* 模型管理（供应商 + 账号池合流，admin）：旧的 /model-presets 目录页并入此处 */}
+          {/* 模型管理（供应商模型统一管理，admin）：旧的 /model-presets 目录页并入此处 */}
           <Route path="/model-manage" element={<ModelManageRoute />} />
           <Route path="/model-presets" element={<Navigate to="/model-manage" replace />} />
           <Route path="/prompts" element={<ProtectedLayout><Prompts /></ProtectedLayout>} />
@@ -282,8 +235,8 @@ export default function App(): JSX.Element {
           <Route path="/maintenance" element={<AdminRoute><Maintenance /></AdminRoute>} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
-          {/* 签到中心已并入供应商页「签到」Tab（旧路由重定向防书签失效） */}
-          <Route path="/checkin" element={<Navigate to="/channels?tab=checkin" replace />} />
+          {/* 签到中心已下线（上游签到随账号池删除）：旧路由落到供应商列表 */}
+          <Route path="/checkin" element={<Navigate to="/channels" replace />} />
           {/* 定时任务已升级为顶级「自动维护」页（旧路由重定向防书签失效） */}
           <Route path="/scheduled-tasks" element={<Navigate to="/maintenance" replace />} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
@@ -293,8 +246,7 @@ export default function App(): JSX.Element {
               两半——拿 key → 怎么填）。原 /docs 是管理员专属，并入后文档 Tab
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
-          {/* 插件管理（契约对齐 Agent2API；后端建设中整页降级空态） */}
-          <Route path="/plugins" element={<AdminRoute><Plugins /></AdminRoute>} />
+          {/* 插件管理已下线（插件宿主删除） */}
           {/* 工具服务（MCP & Skills / 搜索提供商 / 视觉分析绑定） */}
           <Route path="/tools" element={<AdminRoute><ToolsPage /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />

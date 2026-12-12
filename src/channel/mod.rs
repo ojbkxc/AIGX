@@ -3,8 +3,9 @@
 //! 参照 aisix 的 provider/routing 设计（渠道、优先级、failover）与
 //! new-api 的 channel.go 数据模型（Type/Key/Status/Weight/BaseURL/Models/Priority/Group）。
 //!
-//! 当前 src/account/mod.rs 仅支持 Cloudflare 账号池；本模块引入通用 Channel，
-//! 可混用 Cloudflare 与第三方 OpenAI 兼容上游（DeepSeek/OpenRouter 等）。
+//! 本模块引入通用 Channel，可混用 Cloudflare 与第三方 OpenAI 兼容上游
+//! （DeepSeek/OpenRouter 等）；账号池与插件宿主已删除，`Account` / `Plugin`
+//! 两个枚举值仅为老库反序列化保留（不再产生候选）。
 //! 调度时按 priority 降序、weight 加权选取支持目标 model 的 enabled 渠道，
 //! 调用失败自动标记不健康并尝试下一个渠道（failover）。
 //!
@@ -30,7 +31,7 @@ pub mod affinity;
 pub mod aimd;
 /// 渠道级余额查询（七种方案，见 [`balance::SCHEMES`]）
 pub mod balance;
-/// 渠道余额周期刷新巡检（照抄账号池 `usage_query` 的 opt-in 模式，
+/// 渠道余额周期刷新巡检（沿用 opt-in 模式，
 /// 按渠道独立间隔 `balance_query_interval_secs` 到期即查）
 pub mod balance_refresh;
 pub mod balancer;
@@ -69,12 +70,11 @@ pub enum ChannelType {
     Gemini,
     /// 智谱 AI（Z.AI）协议（Anthropic 兼容 + Bearer 鉴权）
     Zai,
-    /// 账号型渠道：渠道只是一组上游账号的容器，凭证与调度由
-    /// `account_session` 池负责（`base_url`/`api_key` 通常留空）。
+    /// **存量类型**（老库兼容）：原「账号型渠道」= 一组上游账号的容器。
+    /// 账号池已删除，数据面不再为它产生候选；枚举值保留只为旧记录能反序列化。
     Account,
-    /// 插件接管的 provider：请求由插件子进程构造并发出（网关不做协议
-    /// 转换、不实现上游伪装头/签名）；渠道需配置 `plugin_provider`
-    /// 指明用插件里的哪一家。
+    /// **存量类型**（老库兼容）：原「插件接管的 provider」。插件宿主已删除，
+    /// 数据面不再为它产生候选；枚举值保留只为旧记录能反序列化。
     Plugin,
     /// Google Vertex AI（服务账号 JSON → OAuth；`publishers/google` 端点）。
     /// `api_key` 存服务账号 JSON，项目/区域在 `quirks.vertex_project` /
@@ -90,7 +90,7 @@ impl ChannelType {
             "anthropic" => Self::Anthropic,
             "gemini" | "google" | "google_gemini" => Self::Gemini,
             "zai" | "z_ai" | "zhipu" | "glm" => Self::Zai,
-            "account" | "accounts" | "account_pool" | "account_session" => Self::Account,
+            "account" | "accounts" => Self::Account,
             "plugin" => Self::Plugin,
             "vertex" | "vertex-ai" | "vertex_ai" | "google_vertex" => Self::Vertex,
             _ => Self::Cloudflare,
@@ -379,11 +379,12 @@ pub struct Channel {
     /// 不填则日志 channel_cost = cost（利润显示 "—"）。
     #[serde(default)]
     pub cost_pricing: HashMap<String, ModelPrice>,
-    /// Cloudflare account_id（仅 channel_type=cloudflare 时使用）
+    /// Cloudflare account_id（仅 channel_type=cloudflare 时使用；账号池删除后
+    /// 其余类型不再使用，保留字段只为老记录往返）
     #[serde(default)]
     pub account_id: String,
     /// 插件渠道指明的 provider id（插件声明的 provider 名单里的家；
-    /// channel_type=plugin 时必填，留空则渠道被跳过）。
+    /// channel_type=plugin 存量记录才有值；插件宿主已删除，数据面不再使用）。
     #[serde(default)]
     pub plugin_provider: String,
     /// 最近错误信息（健康检查用）
@@ -421,7 +422,7 @@ pub struct Channel {
     pub balance_unit: String,
     /// 余额周期自动查询间隔（秒）。`None` / 0 = 关闭（默认，opt-in）。
     ///
-    /// 照抄账号池 `usage_query_interval_secs`：每个渠道独立定频，
+    /// 每个渠道独立定频（沿用 `usage_query_interval_secs` 的形状），
     /// 由 `channel::balance_refresh` 的巡检按到期判定触发。
     /// **显式序列化 `null`**（无 skip_serializing_if）：`None = 跳过` =
     /// opt-in 关闭，与「旧数据无此键」本就该是同一状态，前端不需要
@@ -456,7 +457,7 @@ fn default_key_status() -> String {
 ///
 /// 设计对齐 `tool_services::provider_keys`（多 Key 的成熟参考实现）：
 /// 稳定 `id` + 加密 `secret` + 明文脱敏 `key_hint` + 健康状态。
-/// - `secret` 落盘前经 `account_session::secret::seal_or_keep`（`enc1:`）；
+/// - `secret` 落盘前经 `crypto::secret::seal_or_keep`（`enc1:`）；
 /// - `key_hint` 由**明文**生成（首 8 + 末 4），便于用户在编辑界面区分是哪把；
 /// - `cooldown_until` 由数据面在认证/额度失败时写入（unix 秒），到期前不参与选 key。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,14 +494,14 @@ pub struct ChannelKey {
 ///
 /// 已带 `enc:` / `enc1:` 前缀的值原样保留（避免二次加密）；空值跳过。
 fn seal_channel_secrets(ch: &mut Channel) {
-    let data_dir = crate::account_session::secret::data_dir();
+    let data_dir = crate::crypto::secret::data_dir();
     if !ch.api_key.is_empty() && !ch.api_key.starts_with("enc:") && !ch.api_key.starts_with("enc1:")
     {
-        ch.api_key = crate::account_session::secret::seal_or_keep(&ch.api_key, &data_dir);
+        ch.api_key = crate::crypto::secret::seal_or_keep(&ch.api_key, &data_dir);
     }
     for k in &mut ch.api_keys {
         if !k.secret.is_empty() && !k.secret.starts_with("enc:") && !k.secret.starts_with("enc1:") {
-            k.secret = crate::account_session::secret::seal_or_keep(&k.secret, &data_dir);
+            k.secret = crate::crypto::secret::seal_or_keep(&k.secret, &data_dir);
         }
     }
 }
@@ -591,10 +592,7 @@ impl Channel {
 
     /// 解密一把 Key 的存储值（认 `enc1:` / `enc:` / 存量明文）。
     pub fn decode_key_secret(stored: &str) -> String {
-        crate::account_session::secret::open_secret(
-            stored,
-            &crate::account_session::secret::data_dir(),
-        )
+        crate::crypto::secret::open_secret(stored, &crate::crypto::secret::data_dir())
     }
 
     /// 解密指定 Key 的明文凭证。
@@ -720,8 +718,8 @@ impl Channel {
     ///
     /// ⚠️ 这是可逆的 Base64“混淆”而非加密，仅为**存量兼容**保留：
     /// 老数据以 `enc:` 落盘，读路径（[`Self::decode_api_key`] /
-    /// `account_session::secret::open_secret`）仍认它。
-    /// **新写入一律走 `account_session::secret::seal_or_keep`（`enc1:`
+    /// `crypto::secret::open_secret`）仍认它。
+    /// **新写入一律走 `crypto::secret::seal_or_keep`（`enc1:`
     /// AES-256-GCM）**，本函数只应出现在旧格式解码与测试里。
     pub fn encode_api_key(plain: &str) -> String {
         if plain.is_empty() {
@@ -732,20 +730,17 @@ impl Channel {
 
     /// 解码存储中的 api_key。
     ///
-    /// 认三种形态（见 [`crate::account_session::secret::open_secret`]）：
+    /// 认三种形态（见 [`crate::crypto::secret::open_secret`]）：
     /// `enc1:`（AES-256-GCM 真加密）、`enc:`（旧混淆，存量）、明文（存量）。
     pub fn decode_api_key(&self) -> String {
-        crate::account_session::secret::open_secret(
-            &self.api_key,
-            &crate::account_session::secret::data_dir(),
-        )
+        crate::crypto::secret::open_secret(&self.api_key, &crate::crypto::secret::data_dir())
     }
 
     /// 解码 `enc:` 前缀的密钥字符串（**只认旧格式**）。
     ///
-    /// 供 `account_session::secret::open_secret` 的存量兼容分支复用同一
+    /// 供 `crypto::secret::open_secret` 的存量兼容分支复用同一
     /// 解码口径；新代码要解「可能已是 `enc1:`」的值时，请用
-    /// `account_session::secret::open_secret` 而不是本函数。
+    /// `crypto::secret::open_secret` 而不是本函数。
     pub fn decode_api_key_value(stored: &str) -> String {
         if let Some(rest) = stored.strip_prefix("enc:") {
             general_purpose::STANDARD
@@ -1012,17 +1007,15 @@ pub struct ChannelStore {
 /// 阶段**（priority/weight 分组之前）就被裁掉。
 ///
 /// 用 `dyn Fn` 而非泛型参数：调用点只有一两处，不必给整族 `select_for_model*`
-/// 变体都加类型参数（对照 `account_session::store::LimiterGate`）。
-/// 闭包在渠道循环内求值，**不得分配**（典型实现
-/// `AccountSessionStore::channel_may_serve` 只读两把锁 + 掩码比较）。
+/// 变体都加类型参数。闭包在渠道循环内求值，**不得分配**（典型实现只读
+/// 进程内快照 + 掩码比较）。
 pub type ChannelGate<'a> = &'a dyn Fn(&Channel) -> bool;
 
 /// 渠道的「家」键（`RouteStrategy::Provider` 分组用）。
 ///
-/// 与 `plan_route` 的 provider 口径同源：插件渠道取真实 `plugin_provider`；
-/// 账号型渠道没有单一 provider（真正干活的是账号，`AccountBridge` 内已按
-/// 账号轮询），渠道级把它自身视作独立一家；其余渠道取协议族
-/// （`channel_type.as_str()`）。
+/// 与 `plan_route` 的 provider 口径同源：存量插件渠道取 `plugin_provider`、
+/// 存量账号型渠道取自身 id（二者都不再产生候选，仅为类型匹配完整）；
+/// 其余渠道取协议族（`channel_type.as_str()`）。
 fn channel_family_key(ch: &Channel) -> &str {
     match ch.channel_type {
         ChannelType::Plugin => ch.plugin_provider.as_str(),
@@ -1384,8 +1377,7 @@ impl ChannelStore {
     /// 的 Open 状态、限流窗口、半开租约与 AIMD 限额——表现为「刚加的渠道
     /// 一直不可调度」，排障时极难定位。
     ///
-    /// 账号池（`acctses:`）不在这里清：属 `AccountSessionStore` 的独立 KV，
-    /// 由 API 层删除渠道后调 `remove_for_channel` 级联（见 admin/channels.rs）。
+    /// 旧版账号池 KV（`acctses:`）已随账号池删除，无需级联清理。
     pub fn remove(&self, id: &str) -> anyhow::Result<()> {
         self.store.delete(&format!("channel:{id}"))?;
         {
@@ -1595,9 +1587,8 @@ impl ChannelStore {
     /// 保持先后（= 各家首次出现的位置），同一家内部按游标轮流使用。
     ///
     /// 「家」的判定与 `plan_route` 的 provider 口径同源：
-    /// - 插件渠道 → `plugin_provider`（真实 provider）；
-    /// - 账号型渠道 → 渠道自身（账号级轮询已在 `AccountBridge` 内完成，
-    ///   渠道级把它视作独立一家，避免把不同账号池错误合并）；
+    /// - 存量插件渠道 → `plugin_provider`（真实 provider）；
+    /// - 存量账号型渠道 → 渠道自身（不再产生候选，仅为类型匹配完整）；
     /// - 其余 → `channel_type`。
     pub fn select_for_model_provider_arc(
         &self,
@@ -2128,7 +2119,7 @@ impl ChannelStore {
     ///
     /// - OpenAI 兼容：GET {base_url}/models
     /// - Anthropic 兼容：POST {base_url}/v1/messages（最小请求，仅验证 401/403 而非 404）
-    /// - Cloudflare：委托 AccountPool::test（调用方处理），此处返回 NotSupported
+    /// - Cloudflare：走 Hub 专用桥接，渠道级直连不适用（返回 NotSupported）
     ///
     /// 单渠道连通性测试，**只读探测**：只发 HTTP 请求返回结果，不写断路器 /
     /// 不 mark 渠道状态 / 不落库（诊断批量测活的契约，见
@@ -2316,16 +2307,15 @@ impl ChannelStore {
             ChannelType::Cloudflare => {
                 return ChannelTestResult {
                     success: false,
-                    message: "Cloudflare channels are tested via account pool".to_string(),
+                    message: "Cloudflare channels are tested via the hub bridge".to_string(),
                     latency_ms: start.elapsed().as_millis() as u64,
                 }
             }
             ChannelType::Account => {
-                // 账号型渠道没有渠道级凭证，连通性由账号池逐号探测：
-                // 管理面 `handle_test_channel` 会改走 account_sessions::probe_channel
+                // 存量账号型渠道已下线：没有渠道级凭证，无法探测
                 return ChannelTestResult {
                     success: false,
-                    message: "Account channels are tested per account session".to_string(),
+                    message: "Account channels are no longer supported".to_string(),
                     latency_ms: start.elapsed().as_millis() as u64,
                 };
             }
@@ -2480,11 +2470,10 @@ impl ChannelStore {
                 }
             }
             ChannelType::Plugin => {
-                // 插件渠道的上游由插件进程持有，渠道级直连测试不适用：
-                // 连通性以插件进程运行状态为准（管理面插件页可见）
+                // 存量插件渠道已下线：上游由（已删除的）插件进程持有，无法探测
                 return ChannelTestResult {
                     success: false,
-                    message: "Plugin channels are tested via the plugin process".to_string(),
+                    message: "Plugin channels are no longer supported".to_string(),
                     latency_ms: start.elapsed().as_millis() as u64,
                 };
             }
@@ -2695,8 +2684,8 @@ impl ChannelStore {
     /// 粘性解绑对齐上游 Agent2API v3.5.1 `error_policy_finish::forget_sticky`：
     /// 判据是「这个渠道这一轮确实失败了」，**不是**失败类型 —— 上游在
     /// `finish_failure`（所有换号/中止分支的公共入口）与 8 个直接 return 的
-    /// 失败分支里一律解绑，例外只有「固定指定账号测试」（`pinned_account`）
-    /// 与用户手动终止；AIGX 没有 pinned 概念，故这里对所有失败类型解绑。
+    /// 失败分支里一律解绑，例外只有「固定指定目标测试」与用户手动终止；
+    /// AIGX 没有 pinned 概念，故这里对所有失败类型解绑。
     ///
     /// 删除本身仍是**条件删除**（`evict_if`：仅当当前绑定正是本渠道），
     /// 并发下不会抹掉别的请求刚写好的健康绑定。
@@ -3086,16 +3075,16 @@ impl ChannelStore {
             BridgeError::ModelNotFound(_) => circuit_breaker::FailureType::ModelNotFound,
             // 本地配置错误（provider 未知 / 必需 base_url 缺失 / 凭证未配置）
             // **不是上游不健康**：重试只会得到同样的本地错误，计入断路器会
-            // 把健康渠道/账号熔断并打进冷却（v1.0.94 修：`unknown account
-            // provider` 的脏账号曾把整条渠道拖进 1800s 冷却）。按
+            // 把健康渠道熔断并打进冷却（v1.0.94 修：脏配置曾把整条渠道拖进
+            // 1800s 冷却）。按
             // `ClientError` 口径「不计入断路器、不冷却」处理。
             BridgeError::Config(_) => circuit_breaker::FailureType::ClientError,
             // 解析失败/上游配置异常视为服务端错误（上游返回了坏数据）
             BridgeError::UpstreamDecode(_)
             | BridgeError::InvalidUpstreamConfig(_)
             | BridgeError::AllAccountsFailed(_) => circuit_breaker::FailureType::ServerError,
-            // 全忙：渠道本身没任何问题（只是账号槽位占满），**绝不能因此
-            // 给渠道记一笔失败** —— 那会把一条健康渠道熔断进冷却。按
+            // 存量「全忙」错误：渠道本身没任何问题，**绝不能因此给渠道记一笔
+            // 失败** —— 那会把一条健康渠道熔断进冷却。按
             // `ClientError` 口径处理（不计入断路器、不冷却），与 `Config` 同档。
             BridgeError::AccountBusy(_) => circuit_breaker::FailureType::ClientError,
             // P2-10：桥不支持该端点只是「这个候选不适用」（failover 会跳过），
@@ -3288,14 +3277,14 @@ mod tests {
     fn with_secret_dir<R>(tag: &str, f: impl FnOnce() -> R) -> R {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let _guard = crate::account_session::secret::test_lock()
+        let _guard = crate::crypto::secret::test_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("aigx-channel-{tag}-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        crate::account_session::secret::set_data_dir(&dir);
+        crate::crypto::secret::set_data_dir(&dir);
         f()
     }
 
@@ -3806,7 +3795,7 @@ mod tests {
         with_secret_dir("enc1", || {
             let s = store();
             let created = s.add(sample("a", 1, vec![])).unwrap();
-            // 新写入用 enc1:（AES-256-GCM，见 account_session::secret）
+            // 新写入用 enc1:（AES-256-GCM，见 crypto::secret）
             assert!(created.api_key.starts_with("enc1:"));
             assert!(!created.api_key.contains("sk-test"));
             assert_eq!(created.decode_api_key(), "sk-test");
@@ -4502,18 +4491,17 @@ mod tests {
 
     // ── 别名 target 选路（P0）：候选管线按 target 名判定 ─────────────────
 
-    /// ★账号池渠道（`models=[]` + discovered `sn-*`）必须能被**映射 target**
-    /// 选中；只声明 origin 的渠道不得出现在 target 的候选里。
+    /// ★发现快照型渠道（`models=[]` + discovered `sn-*`）必须能被**映射
+    /// target** 选中；只声明 origin 的渠道不得出现在 target 的候选里。
     ///
-    /// 这是线上事故的直接回归：选路用 origin 时账号池永远进不了候选，
+    /// 这是线上事故的直接回归：选路用 origin 时快照渠道永远进不了候选，
     /// 请求被塞给只认 origin 的渠道 → 上游 404 / 空 Hub 401。
     #[test]
-    fn account_pool_channel_selected_by_mapped_target() {
+    fn discovered_snapshot_channel_selected_by_mapped_target() {
         with_secret_dir("target-select", || {
             let s = store();
-            // 账号池型渠道：渠道级 models 为空，发现快照里是上游真名（sn-*）
+            // 快照型渠道：渠道级 models 为空，发现快照里是上游真名（sn-*）
             let mut pool_ch = sample("acc-pool", 10, vec![]);
-            pool_ch.channel_type = ChannelType::Account;
             pool_ch.discovered_models = vec!["sn-glm-5-3-flash".to_string()];
             s.add(pool_ch).unwrap();
             // 原名渠道：白名单只写了 origin
@@ -4532,7 +4520,7 @@ mod tests {
                 "target 只能命中声明 target 的渠道；原名渠道不得入选"
             );
 
-            // 反向对照：按 origin 选路时原点渠道命中、账号池（快照不含 origin）不命中
+            // 反向对照：按 origin 选路时原点渠道命中、快照渠道（不含 origin）不命中
             let origin_ids: Vec<String> = s
                 .select_for_model_filtered_arc("glm-5.3-flash", None)
                 .iter()

@@ -163,7 +163,7 @@ fn node_binary() -> Result<PathBuf, String> {
 }
 
 fn ensure_script() -> Result<PathBuf, String> {
-    let dir = crate::account_session::secret::data_dir().join("tools");
+    let dir = crate::crypto::secret::data_dir().join("tools");
     reject_links(&dir)?;
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建工具目录失败：{error}"))?;
     let path = dir.join("image-generation-bridge.cjs");

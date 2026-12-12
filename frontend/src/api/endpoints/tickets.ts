@@ -6,29 +6,17 @@
  */
 
 import type {
-  AccountBalance,
-  AccountBatchReceipt,
-  AccountBatchRequest,
-  AccountExportFile,
-  AccountProviderItem,
-  AccountSessionItem,
   ProxyPoolItem,
   ProxyPoolResult,
   ProxySettings,
   ProxyTestResult,
   SystemProxySnapshot,
-  AccountSessionStatsItem,
   ApiResponse,
   ApiList,
   MessageResult,
   ChannelItem,
   OrderItem,
   TicketItem,
-  CatalogSyncResult,
-  ImportEntry,
-  ImportSources,
-  ImportRunResult,
-  AccountRotationPolicyItem,
   AgentSettingsItem,
   ChatSettingsItem,
   GatewaySettingsItem,
@@ -48,7 +36,6 @@ import type {
   RoutingPolicyWithProfiles,
   RoutingQueueWithLayers,
 } from '@/types/routing-profile';
-import type { DesktopSourceItem } from '@/types/desktop';
 import type { ReportSettingsItem, TzMigrateResult } from '@/types/report-tz';
 import type { ImageCompatSettingsBody, ImageCompatSettingsItem } from '@/types/image-compat';
 import { API_BASE, buildQuery, request } from '../client';
@@ -82,7 +69,7 @@ function bodyOf(raw: unknown): Record<string, unknown> | null {
 
 /**
  * POST /api/routing/preview 后端把生效值放在 `resolved` 下
- * （strategy/sticky/scope/sortRules/defaultGroup/provenance/appliedLayers），
+ * （strategy/sticky/priority/scope/needs/defaultGroup/provenance/appliedLayers），
  * 且组号键名是 `requestedGroupId`。这里摊平成前端 `RoutingPreviewItem`
  * 的扁平形状；其余字段（ordered/blocked/skipped/pickedId）原样带过。
  */
@@ -94,8 +81,8 @@ function flattenPreview(raw: unknown): RoutingPreviewItem {
     scope: resolved.scope ?? null,
     strategy: resolved.strategy ?? null,
     sticky: resolved.sticky ?? null,
+    priority: resolved.priority ?? null,
     needs: resolved.needs ?? null,
-    sort_rules: resolved.sortRules ?? null,
     default_group: resolved.defaultGroup ?? null,
   } as RoutingPreviewItem['profile'];
   return {
@@ -201,85 +188,6 @@ export const endpoints = {
     request<ApiResponse<{ models?: string[]; removed_mappings?: number }>>('POST', `${API_BASE}/channels/fetch_models`, data),
   getChannelBalance: (id: string | number): Promise<ApiResponse<{ balance?: number; credit?: number; unit?: string; wallets?: Array<{ type?: string; displayName?: string; balance?: number; unit?: string }>; scheme?: string }>> =>
     request<ApiResponse<{ balance?: number; credit?: number; unit?: string; wallets?: Array<{ type?: string; displayName?: string; balance?: number; unit?: string }>; scheme?: string }>>('GET', `${API_BASE}/channels/${id}/balance`),
-  // 账号型渠道账号池（渠道内账号级调度：优先级/冷却/并发/粘性）
-  listAccountSessions: (params: Record<string, string | number> = {}): Promise<ApiList<AccountSessionItem>> =>
-    request<ApiList<AccountSessionItem>>('GET', `${API_BASE}/account-sessions${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`),
-  /**
-   * 连接数快照（GET /api/account-sessions/connections，页面 2 秒轮询）。
-   * 该端点未上线 / 网络异常 / 401 时**静默返回 null**，页面降级用列表自带的
-   * in_flight 字段展示，绝不崩溃；skipAuthRedirect 防止轮询把已登录用户误踢。
-   */
-  getAccountSessionConnections: async (): Promise<Record<string, number> | null> => {
-    try {
-      const json = await request<{ data?: { counts?: Record<string, unknown> } } | null>(
-        'GET',
-        `${API_BASE}/account-sessions/connections`,
-        null,
-        { skipAuthRedirect: true },
-      );
-      const counts = json?.data?.counts;
-      if (!counts || typeof counts !== 'object') return null;
-      const out: Record<string, number> = {};
-      for (const [id, n] of Object.entries(counts)) {
-        const num = Number(n);
-        if (Number.isFinite(num) && num >= 0) out[id] = Math.floor(num);
-      }
-      return out;
-    } catch {
-      return null;
-    }
-  },
-  createAccountSession: (data: Record<string, unknown>): Promise<ApiResponse<AccountSessionItem>> =>
-    request<ApiResponse<AccountSessionItem>>('POST', `${API_BASE}/account-sessions`, data),
-  updateAccountSession: (id: string, data: Record<string, unknown>): Promise<ApiResponse<AccountSessionItem>> =>
-    request<ApiResponse<AccountSessionItem>>('PUT', `${API_BASE}/account-sessions/${encodeURIComponent(id)}`, data),
-  // 部分更新（状态/优先级/权重/并发/名称），不会清空地址/模型/代理/凭证
-  patchAccountSession: (id: string, data: Record<string, unknown>): Promise<ApiResponse<AccountSessionItem>> =>
-    request<ApiResponse<AccountSessionItem>>('PATCH', `${API_BASE}/account-sessions/${encodeURIComponent(id)}`, data),
-  // 桌面客户端登录态导入（#22 desktop 段；后端 desktop_import.rs——白名单
-  // 只读 + 固定路径，请求体只有 source_id+name，无路径参数）
-  getDesktopSources: (): Promise<ApiResponse<DesktopSourceItem[]>> =>
-    request<ApiResponse<DesktopSourceItem[]>>('GET', `${API_BASE}/account-sessions/desktop/sources`),
-  importDesktopAccount: (data: { source_id: string; name?: string }): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('POST', `${API_BASE}/account-sessions/desktop-import`, data),
-  deleteAccountSession: (id: string): Promise<ApiResponse<MessageResult>> =>
-    request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/account-sessions/${encodeURIComponent(id)}`),
-  /**
-   * 批量操作六类（POST /api/account-sessions/batch，#12-A1 端点）：
-   * 单请求多账号 + 逐条回执。端点未上线（404/501）时抛错由页面捕获，
-   * 降级回循环 PATCH/DELETE 路径（前端逐账号合成 payload，功能等价）。
-   */
-  batchAccountSessions: (data: AccountBatchRequest): Promise<ApiResponse<AccountBatchReceipt[]>> =>
-    request<ApiResponse<AccountBatchReceipt[]>>('POST', `${API_BASE}/account-sessions/batch`, data),
-  bulkImportAccountSessions: (data: Record<string, unknown>): Promise<ApiResponse<{ created?: number; skipped?: number }>> =>
-    request<ApiResponse<{ created?: number; skipped?: number }>>('POST', `${API_BASE}/account-sessions/bulk`, data),
-  testAccountSession: (id: string): Promise<ApiResponse<{ success?: boolean; latency_ms?: number; model?: string; message?: string }>> =>
-    request<ApiResponse<{ success?: boolean; latency_ms?: number; model?: string; message?: string }>>('POST', `${API_BASE}/account-sessions/${encodeURIComponent(id)}/test`),
-  /** 清冷却：传 model 只清该模型（`*` = 整号冷却），不传 = 全部清除 */
-  resetAccountSessionCooldowns: (
-    id: string,
-    model?: string,
-  ): Promise<ApiResponse<{ cleared?: number }>> =>
-    request<ApiResponse<{ cleared?: number }>>(
-      'POST',
-      `${API_BASE}/account-sessions/${encodeURIComponent(id)}/reset-cooldown`,
-      model ? { model } : undefined,
-    ),
-  /** 账号余额/额度（支持 12 家；不支持返回 400 错误信息）。
-   *  signal 支持单行「取消余额查询」客户端中断（A2A per-row cancelUsage）。 */
-  getAccountSessionBalance: (id: string, signal?: AbortSignal): Promise<ApiResponse<AccountBalance>> =>
-    request<ApiResponse<AccountBalance>>('GET', `${API_BASE}/account-sessions/${encodeURIComponent(id)}/balance`, { signal }),
-  /** 手动刷新账号凭证（qoder/autoclaw/trae；force=true 无条件刷新） */
-  refreshAccountSession: (id: string, force = false): Promise<ApiResponse<{ refreshed?: boolean; skipped?: boolean; message?: string }>> =>
-    request<ApiResponse<{ refreshed?: boolean; skipped?: boolean; message?: string }>>('POST', `${API_BASE}/account-sessions/${encodeURIComponent(id)}/refresh`, { force }),
-  /** 导出全部账号（含明文凭证，迁移/备份用，仅管理员） */
-  exportAccountSessions: (): Promise<ApiResponse<AccountExportFile>> =>
-    request<ApiResponse<AccountExportFile>>('GET', `${API_BASE}/account-sessions/export`),
-  /** 导入导出文件中的账号（同渠道同名幂等跳过） */
-  importAccountSessionsJson: (data: { channel_id?: string; entries: Array<Record<string, unknown>> }): Promise<ApiResponse<{ created?: number; skipped?: number; errors?: string[] }>> =>
-    request<ApiResponse<{ created?: number; skipped?: number; errors?: string[] }>>('POST', `${API_BASE}/account-sessions/import/json`, data),
-  accountProviders: (): Promise<ApiList<AccountProviderItem>> =>
-    request<ApiList<AccountProviderItem>>('GET', `${API_BASE}/account-sessions/providers`),
   // 网络代理池（「网络代理」页：集中管理命名代理，账号 proxy 字段用 pool:/rotate 编码引用）
   // P2-2：后端 /api/proxy-pool* 返回**扁平 `{success, items, total, ...}`**（不是
   // `{success,data}` 信封）；类型按真实形状声明，消费方统一走 proxyPoolItems() 归一。
@@ -309,53 +217,6 @@ export const endpoints = {
   /** 系统代理快照（A2A `/api/proxies/system`；账号代理表单「从系统代理导入」用） */
   systemProxy: (): Promise<ApiResponse<SystemProxySnapshot>> =>
     request<ApiResponse<SystemProxySnapshot>>('GET', `${API_BASE}/proxies/system`),
-  /** 上游模型目录发现：同步某账号（或某 provider 下全部账号）的模型清单 */
-  syncAccountCatalog: (data: {
-    account_id?: string;
-    provider?: string;
-    force?: boolean;
-    apply?: boolean;
-    replace?: boolean;
-    /** 拉取成功后是否自动清理失效映射（后端缺省 true；本页按账号拉目录时传 false 只刷目录不删映射） */
-    cleanup?: boolean;
-  }): Promise<ApiResponse<CatalogSyncResult>> =>
-    request<ApiResponse<CatalogSyncResult>>('POST', `${API_BASE}/account-sessions/catalog/sync`, data),
-  /** 扫描本机可导入的账号来源（cc-switch） */
-  scanImportSources: (): Promise<ApiResponse<ImportSources>> =>
-    request<ApiResponse<ImportSources>>('GET', `${API_BASE}/account-sessions/import/sources`),
-  /** 执行导入：勾选的条目 → 渠道 */
-  runImport: (entries: ImportEntry[]): Promise<ApiResponse<ImportRunResult>> =>
-    request<ApiResponse<ImportRunResult>>('POST', `${API_BASE}/account-sessions/import`, { entries }),
-  /** 支持模型目录发现的供应商清单 */
-  catalogProviders: (): Promise<ApiResponse<{ providers?: Array<{ kind: string; label: string }> }>> =>
-    request<ApiResponse<{ providers?: Array<{ kind: string; label: string }> }>>('GET', `${API_BASE}/account-sessions/catalog/providers`),
-  /** 发起登录态供应商的网页登录（返回授权地址与任务 state） */
-  startAccountLogin: (data: Record<string, unknown>): Promise<ApiResponse<{ state: string; authUrl: string; provider: string }>> =>
-    request<ApiResponse<{ state: string; authUrl: string; provider: string }>>('POST', `${API_BASE}/account-sessions/login/start`, data),
-  /** 轮询登录结果：pending / done+error / done+accountId */
-  waitAccountLogin: (state: string): Promise<ApiResponse<{ pending?: boolean; done?: boolean; error?: string; accountId?: string }>> =>
-    request<ApiResponse<{ pending?: boolean; done?: boolean; error?: string; accountId?: string }>>('GET', `${API_BASE}/account-sessions/login/wait?state=${encodeURIComponent(state)}`),
-  /** 取消等待中的网页登录 */
-  cancelAccountLogin: (state: string): Promise<ApiResponse<{ canceled?: boolean }>> =>
-    request<ApiResponse<{ canceled?: boolean }>>('POST', `${API_BASE}/account-sessions/login/cancel`, { state }),
-  /** 远程部署时手工提交浏览器地址栏里的回调地址 */
-  submitAccountLoginCallback: (state: string, callbackUrl: string): Promise<ApiResponse<{ accountId?: string }>> =>
-    request<ApiResponse<{ accountId?: string }>>('POST', `${API_BASE}/account-sessions/login/callback`, { state, callback_url: callbackUrl }),
-  /** 粘贴式登录：网关归一化 + 校验一次后落账号（MonkeyCode / KukuAI / OrcaTerm / Command Code） */
-  pasteAccountLogin: (data: Record<string, unknown>): Promise<ApiResponse<{ accountId?: string }>> =>
-    request<ApiResponse<{ accountId?: string }>>('POST', `${API_BASE}/account-sessions/login/paste`, data),
-  /** 发送手机验证码（返回 msgid，登录时带回） */
-  sendAccountLoginSms: (data: Record<string, unknown>): Promise<ApiResponse<{ msgid?: string }>> =>
-    request<ApiResponse<{ msgid?: string }>>('POST', `${API_BASE}/account-sessions/login/sms/send`, data),
-  /** 手机验证码登录并落账号 */
-  verifyAccountLoginSms: (data: Record<string, unknown>): Promise<ApiResponse<{ accountId?: string }>> =>
-    request<ApiResponse<{ accountId?: string }>>('POST', `${API_BASE}/account-sessions/login/sms/verify`, data),
-  accountSessionStats: (): Promise<ApiResponse<{ channels?: AccountSessionStatsItem[]; total?: number }>> =>
-    request<ApiResponse<{ channels?: AccountSessionStatsItem[]; total?: number }>>('GET', `${API_BASE}/account-sessions/stats`),
-  accountRotationPolicy: (): Promise<ApiResponse<AccountRotationPolicyItem>> =>
-    request<ApiResponse<AccountRotationPolicyItem>>('GET', `${API_BASE}/account-sessions/rotation`),
-  saveAccountRotationPolicy: (data: Partial<AccountRotationPolicyItem>): Promise<ApiResponse<AccountRotationPolicyItem>> =>
-    request<ApiResponse<AccountRotationPolicyItem>>('PUT', `${API_BASE}/account-sessions/rotation`, data),
   getAgentSettings: (): Promise<ApiResponse<AgentSettingsItem>> =>
     request<ApiResponse<AgentSettingsItem>>('GET', `${API_BASE}/agent/settings`),
   saveAgentSettings: (data: Record<string, unknown>): Promise<ApiResponse<AgentSettingsItem>> =>
