@@ -536,6 +536,7 @@ pub fn install_snapshot(cfg: Arc<GatewayPrompt>) {
 }
 
 /// 读进程级快照（未安装时返回 None）。
+#[allow(dead_code)] // 仅单测使用：运行时读侧走 `GatewayPromptStore::snapshot()`
 pub fn snapshot() -> Option<Arc<GatewayPrompt>> {
     GATEWAY_PROMPT_SNAPSHOT.read().clone()
 }

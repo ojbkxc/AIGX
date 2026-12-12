@@ -27,9 +27,16 @@
 /// 能力位掩码（3 位；`EMPTY` = 不需要任何能力，也 = 「已知但三位全无」）。
 ///
 /// `Copy` + 单字节：可自由在热路径上传递与比较，无分配。
+///
+/// **接线状态**（2026-12）：数据面候选级能力精筛已随账号池下线移除（见
+/// `api/openai/resolve.rs::resolve_bridges_needs` 的「无证据不裁」决策），
+/// 本类型当前只被 `api/openai/needs.rs` 的单测消费；标签归一仍是唯一实现，
+/// 保留给多规则能力过滤重新接线。
+#[allow(dead_code)] // 预留/线表符号：能力过滤接线前仅单测使用（见 main.rs 债务清单）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CapabilityMask(u8);
 
+#[allow(dead_code)] // 同上（impl 内常量/方法均仅单测使用）
 impl CapabilityMask {
     /// 无需求（调用方据此短路整条过滤路径）。
     pub const EMPTY: Self = Self(0);

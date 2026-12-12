@@ -365,6 +365,7 @@ impl AlertRuleEvaluator {
     /// 去重：同 key 在 `silence_secs` 窗口内重复调用返回 `None`（不叠加、不
     /// 刷历史）。跨进程的持久化去重位在 `AccountSession::relogin_notified_at`
     /// （#35 C2），这里的静默只是「一轮风暴内不刷屏」的兜底。
+    #[allow(dead_code)] // 仅单测使用：账号重登录提醒接线随账号池下线移除
     pub fn raise_event(
         &mut self,
         kind: &AlertKind,

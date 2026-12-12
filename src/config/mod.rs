@@ -197,8 +197,8 @@ pub struct AppConfig {
     /// 余额自动查询调度策略（对齐 Agent2API beta 0d0f00c1 `usageQuerySchedule`）。
     ///
     /// 扁平 11 字段（camelCase 键与云端一致）：调用后快速补查、空闲降频、
-    /// 已禁用账号策略、同出口错峰；进程内快照见
-    /// [`usage_schedule::usage_schedule_settings`]。
+    /// 已禁用账号策略、同出口错峰；进程内快照由
+    /// [`usage_schedule::install_usage_schedule`] 刷新。
     #[serde(default)]
     pub usage_schedule: usage_schedule::UsageScheduleSettings,
 }

@@ -2142,16 +2142,15 @@ mod tests {
 
     #[test]
     fn provider_label_never_mislabels_empty_as_openai() {
-        // registry::find("") 回落默认 kind=openai —— 空归因不能被标成 OpenAI
+        // 空归因不能被标成任何供应商（空串先短路，不落兜底表）
         assert_eq!(provider_label(""), "");
         assert_eq!(provider_label("   "), "");
-        assert_eq!(
-            provider_label("openai_compatible"),
-            "OpenAI 兼容（自填地址）"
-        );
-        assert_eq!(provider_label("cloudflare"), "Cloudflare");
-        // 目录内的 provider 用目录 label
-        assert_eq!(provider_label("deepseek"), "DeepSeek");
+        // 协议域展示名单点：`model::manage::provider_label`（与模型管理页同表）
+        assert_eq!(provider_label("openai_compatible"), "OpenAI 兼容");
+        assert_eq!(provider_label("cloudflare"), "Cloudflare Workers AI");
+        assert_eq!(provider_label("anthropic"), "Anthropic");
+        // 目录内 label 已随账号池移除：非渠道 kind 原样回落
+        assert_eq!(provider_label("deepseek"), "deepseek");
         // 未知 id 原样回落
         assert_eq!(provider_label("acme-custom"), "acme-custom");
     }

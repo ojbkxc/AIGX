@@ -74,6 +74,7 @@ impl RateLimitScope {
     /// Unknown 走账号级是刻意的保守选择：判不出作用域时宁可多冷一个账号
     /// （换号重试仍有其他账号可用），也不要让一个被整号限流的账号继续被
     /// 调度去撞墙 —— 那会把上游的惩罚窗口越撞越长。
+    #[allow(dead_code)] // 仅单测使用：账号池下线后无生产调用方（判定保留）
     pub fn cools_whole_account(&self) -> bool {
         matches!(self, Self::Account | Self::Unknown)
     }

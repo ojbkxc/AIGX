@@ -508,11 +508,6 @@ impl BridgeContext {
             .and_then(|guard| guard.clone())
     }
 
-    pub fn with_deadline(mut self, deadline: Duration) -> Self {
-        self.deadline = Some(deadline);
-        self
-    }
-
     /// 挂上客户端入站头（插件桥转发时原样带给插件）。
     ///
     /// 头名统一小写化（与 HTTP/2 / 上游协议一致）：插件按小写键查，
@@ -736,6 +731,7 @@ impl BridgeError {
 
     /// Convenience constructor for synthesised upstream errors that
     /// carry a parsed `Retry-After` hint.
+    #[allow(dead_code)] // 仅单测使用：生产构造点直接写 `UpstreamStatus` 字面量
     pub fn upstream_status_with_retry_after(
         status: u16,
         message: impl Into<String>,

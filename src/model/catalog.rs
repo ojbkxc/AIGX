@@ -727,10 +727,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn model(id: &str) -> Value {
-        json!({ "id": id, "supportsToolCall": true })
-    }
-
     fn unique(tag: &str) -> String {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         format!("unit-cat-{tag}-{}", SEQ.fetch_add(1, Ordering::Relaxed))

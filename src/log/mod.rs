@@ -252,7 +252,7 @@ pub struct RequestLog {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_config: Option<RouteConfigSnapshot>,
     /// 账号级逐账号跳过细因（Phase1-B/#26）：按渠道分组，每组行数有界
-    ///（[`ROUTE_REPLAY_MAX_SKIPS`]，超出转 truncated 计数）；仅 `route_replay`
+    ///（每组 64 行，超出转 truncated 计数）；仅 `route_replay`
     /// 开关开启时捕获，关闭时为空且不序列化。共享缓冲另有总字节兜底。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_skips: Vec<AccountSkipGroup>,
@@ -623,49 +623,16 @@ pub struct AccountSkip {
     pub reason: String,
 }
 
-/// 每请求/每渠道保留的明细行上限（#26 内存有界红线）。
-///
-/// 渠道账号数是设备可控数据（可达数千），无上限时单请求缓冲可到 MB 级。
-/// 超出的行**不静默丢**：累进 [`AccountSkipGroup::truncated`]，回放面板显示
-/// 「还有 n 条未记录」。同一上限口径也用于 resolve 层 filtered_channels。
-pub const ROUTE_REPLAY_MAX_SKIPS: usize = 64;
-
-/// resolve 层 filtered_channels 的同口径上限（#26）。
+/// resolve 层 filtered_channels 的同口径上限（#26，明细行每渠道 64 行）。
 pub const ROUTE_REPLAY_MAX_FILTERED: usize = 64;
-
-/// 共享缓冲的总字节兜底（所有组合计；#26）。
-pub const ROUTE_REPLAY_MAX_BYTES: usize = 128 * 1024;
 
 /// 按渠道分组的账号跳过明细（回放面板的自然分组形态）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountSkipGroup {
     pub channel_id: String,
     pub skipped: Vec<AccountSkip>,
-    /// 超出 [`ROUTE_REPLAY_MAX_SKIPS`] 未记录的条数（不静默丢）
+    /// 超出组内 64 行上限未记录的条数（不静默丢）
     pub truncated: usize,
-}
-
-impl AccountSkipGroup {
-    /// 把一次选号的捕获并进本组（同渠道多次尝试共用一个组）：
-    /// 行数超上限转 truncated 计数。
-    pub fn merge(&mut self, group: AccountSkipGroup) {
-        let mut rows = group.skipped;
-        let mut truncated = group.truncated;
-        let room = ROUTE_REPLAY_MAX_SKIPS.saturating_sub(self.skipped.len());
-        let take = rows.len().min(room);
-        self.skipped.extend(rows.drain(..take));
-        truncated += rows.len();
-        self.truncated += truncated;
-    }
-
-    /// 序列化体积估算（字节兜底用；serde 实际输出略小，估算从宽）。
-    fn approx_bytes(&self) -> usize {
-        self.skipped
-            .iter()
-            .map(|r| r.account_id.len() + r.account_name.len() + r.reason.len() + 96)
-            .sum::<usize>()
-            + 128
-    }
 }
 
 /// 每请求保留的逐次尝试明细上限（#32，与 #26 的 64 口径一致）。
@@ -739,60 +706,6 @@ pub struct AttemptDetail {
     /// bridge 侧为每次尝试挂独立 TTFT 句柄后再接线，不要硬造值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_at: Option<i64>,
-}
-
-/// 共享缓冲的总字节兜底（#26：防单条日志记录失控）。
-///
-/// 超限时**丢弃最旧的组**并把它的 truncated 并进最新的组（计数不丢），
-/// 保证总在界内。落库与内存走同一兜底。
-pub fn cap_account_skip_groups(groups: &mut Vec<AccountSkipGroup>) {
-    let mut total: usize = groups.iter().map(AccountSkipGroup::approx_bytes).sum();
-    while total > ROUTE_REPLAY_MAX_BYTES && groups.len() > 1 {
-        let oldest = groups.remove(0);
-        total = total.saturating_sub(oldest.approx_bytes());
-        if let Some(newest) = groups.last_mut() {
-            newest.truncated += oldest.truncated + oldest.skipped.len();
-        }
-    }
-}
-
-/// 选号一次（acquire 一调用）的明细捕获槽：store 侧 push，bridge 侧取出
-/// 并进共享缓冲。cap 在 push 时就地生效。
-#[derive(Debug, Default)]
-pub struct AccountSkipCapture {
-    pub channel_id: String,
-    pub rows: Vec<AccountSkip>,
-    pub truncated: usize,
-}
-
-impl AccountSkipCapture {
-    pub fn new(channel_id: impl Into<String>) -> Self {
-        Self {
-            channel_id: channel_id.into(),
-            ..Default::default()
-        }
-    }
-
-    /// 记一行跳过明细；超 [`ROUTE_REPLAY_MAX_SKIPS`] 转 truncated 计数（不静默丢）。
-    ///
-    /// **存量形状**：账号池删除后没有写入方（`account_skips` 恒空），保留
-    /// `pub(crate)` 只为日志 schema 与消费方兼容。
-    pub(crate) fn push(&mut self, row: AccountSkip) {
-        if self.rows.len() < ROUTE_REPLAY_MAX_SKIPS {
-            self.rows.push(row);
-        } else {
-            self.truncated += 1;
-        }
-    }
-
-    /// 收口成按渠道分组的明细；`bridge::account` 取值后并进请求级共享缓冲。
-    pub(crate) fn finish(self) -> AccountSkipGroup {
-        AccountSkipGroup {
-            channel_id: self.channel_id,
-            skipped: self.rows,
-            truncated: self.truncated,
-        }
-    }
 }
 
 /// 请求/响应快照（排障用，仅 `log_body` 开关开启时记录）。
