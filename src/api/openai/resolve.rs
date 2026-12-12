@@ -2938,7 +2938,9 @@ mod tests {
             "unknown-target"
         );
         // 渠道级模型映射最优先（按请求原名查，管理员按「这家怎么改名」配）
-        ch.model_mapping = vec![("alias-a".to_string(), "vendor-mapped".to_string())];
+        ch.model_mapping = [("alias-a".to_string(), "vendor-mapped".to_string())]
+            .into_iter()
+            .collect();
         assert_eq!(
             super::resolve_upstream_model_for(
                 "alias-a",

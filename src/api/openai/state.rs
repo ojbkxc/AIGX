@@ -140,8 +140,9 @@ pub struct AppState {
     /// 共享 HTTP 客户端（性能热点 H5/H6）。
     ///
     /// 全应用复用同一个 `reqwest::Client`，避免每次请求新建客户端带来的
-    /// 连接池/TLS 握手开销。供 `bridge::openai::make_bridge` 与 admin 用量
-    /// 刷新等 HTTP 调用使用。`reqwest::Client` 内部已基于 Arc，clone 廉价。
+    /// 连接池/TLS 握手开销。供 `bridge::openai::make_bridge_with_quirks` 与
+    /// admin 用量刷新等 HTTP 调用使用。`reqwest::Client` 内部已基于 Arc，
+    /// clone 廉价。
     pub http_client: Arc<reqwest::Client>,
     /// 响应缓存（exact-match：model + messages hash 作 key）。
     ///

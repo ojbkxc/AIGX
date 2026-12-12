@@ -264,6 +264,7 @@ pub fn schedule_now(key: &str) -> Result<(), String> {
 ///
 /// 正在执行的那一轮（占位仍有效）不动 —— 那正是它自己的排期，由 `RunGuard`
 /// 在收尾时统一写。失败也不改冷却：手动动作不该把上游的限流冷却提前解除。
+#[allow(dead_code)] // 仅单测使用：外部发起入口随账号池下线移除
 pub fn note_external_run(key: &str, interval_ms: i64) -> Result<(), String> {
     change(key, |state| {
         if state.running() {

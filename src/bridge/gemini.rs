@@ -1418,11 +1418,6 @@ fn parse_usage_from_value(u: &Value) -> UsageStats {
     }
 }
 
-/// 构造一个 Gemini 原生 Bridge 的 `Arc` 实例（供 ChannelStore/Hub 调度使用）。
-pub fn make_bridge(base_url: &str, api_key: &str, client: &reqwest::Client) -> Arc<dyn Bridge> {
-    Arc::new(GeminiBridge::with_client(base_url, api_key, client.clone()))
-}
-
 /// 构造带渠道特判（headers / url_suffix）的 Gemini Bridge。
 pub fn make_bridge_with_quirks(
     base_url: &str,

@@ -47,10 +47,10 @@ pub mod title;
 const SESSION_PREFIX: &str = "chat_session:";
 const MSG_PREFIX: &str = "chat_msg:";
 
-/// fork 复制消息条数上限（ROUTE_REPLAY_MAX_ATTEMPTS 同口径的有界纪律）。
+/// fork 复制消息条数上限（与日志回放缓冲同口径的有界纪律）。
 /// 超限保留距分叉点最近的部分，丢弃条数在响应 `dropped` 里如实返回。
 pub const CHAT_FORK_MAX_MESSAGES: usize = 200;
-/// fork 复制消息总字节上限（ROUTE_REPLAY_MAX_BYTES 同口径，含 extra 序列化）。
+/// fork 复制消息总字节上限（与日志回放缓冲同口径，含 extra 序列化）。
 pub const CHAT_FORK_MAX_BYTES: usize = 128 * 1024;
 
 /// 标题缺省值（与前端约定的新会话初始标题）。

@@ -162,7 +162,9 @@ pub struct ChannelQuirks {
 pub const CLIENT_EMULATION_OPENCODE: &str = "opencode";
 /// `anthropic_tool_type` 的合法取值：给工具补 `type: "custom"`
 pub const TOOL_TYPE_CUSTOM: &str = "custom";
-/// `extra_body_mode` 的合法取值：缺省补充（仅客户端未传或为 null 时注入）
+/// `extra_body_mode` 的合法取值：缺省补充（仅客户端未传或为 null 时注入）。
+/// 生产解析直接比对字面量 `"default"`，常量只服务单测。
+#[cfg(test)]
 pub const EXTRA_BODY_MODE_DEFAULT: &str = "default";
 /// `extra_body_mode` 的合法取值：强制覆盖请求体顶层同名字段
 pub const EXTRA_BODY_MODE_OVERRIDE: &str = "override";
@@ -216,22 +218,6 @@ pub fn is_sensitive_header(name: &str) -> bool {
     ) || lower.ends_with("-token")
         || lower.ends_with("-secret")
         || lower.ends_with("-key")
-}
-
-/// 脱敏一组请求头：敏感头保留键名、值替换为掩码。
-pub fn mask_sensitive_headers(
-    headers: &std::collections::HashMap<String, String>,
-) -> std::collections::HashMap<String, String> {
-    headers
-        .iter()
-        .map(|(k, v)| {
-            if is_sensitive_header(k) && !v.is_empty() {
-                (k.clone(), "****".to_string())
-            } else {
-                (k.clone(), v.clone())
-            }
-        })
-        .collect()
 }
 
 impl ChannelQuirks {

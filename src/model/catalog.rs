@@ -39,6 +39,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
 
@@ -725,10 +726,6 @@ pub(crate) fn forget_memory_for_test(provider: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn model(id: &str) -> Value {
-        json!({ "id": id, "supportsToolCall": true })
-    }
 
     fn unique(tag: &str) -> String {
         static SEQ: AtomicU64 = AtomicU64::new(0);

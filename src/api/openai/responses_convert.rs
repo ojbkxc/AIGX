@@ -210,17 +210,7 @@ pub(crate) fn apply_purge_to_body(
         messages.iter().filter(|m| m.role != Role::System).collect();
     // 技能注入落在**最后一条 user** 上；只有它的文本真的写回上游体时，
     // 返回的 skill_hit 才算数（否则日志会把「没送出去」记成命中）。
-    let last_user_ordinal = {
-        let mut ordinal = 0usize;
-        let mut last = None;
-        for message in &post_non_system {
-            if message.role == Role::User {
-                last = Some(ordinal);
-            }
-            ordinal += 1;
-        }
-        last
-    };
+    let last_user_ordinal = post_non_system.iter().rposition(|m| m.role == Role::User);
     let mut wrote = false;
     let mut last_user_written = false;
 

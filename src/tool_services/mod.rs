@@ -65,7 +65,7 @@ pub use mcp::{
 #[allow(unused_imports)] // 对外常量（前端/后续管理面可能用到，与上游同名）
 pub use provider_keys::{ProviderKeyConfig, ProviderKeyUpdate, MAX_PROVIDER_KEYS};
 pub use providers::test_provider;
-pub use search::{batch_items, run_fetch, run_search, SearchError, SearchErrorCode};
+pub use search::{batch_items, run_fetch, run_search, SearchError};
 pub use skill_package::{
     build_skill_files, is_skill_variant, recommended_skill_variant, skill_variants,
     WEB_SEARCH_SKILL_NAME, WEB_SEARCH_SKILL_VERSION,

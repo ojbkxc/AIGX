@@ -1859,7 +1859,9 @@ mod tests {
             concat!("model_metadata.is_hid", "den(&body.model)"),
             concat!("allows_mo", "del(&body.group, &body.model)"),
             concat!("ensure_model_", "priced(&state, &body.model)"),
-            concat!("model_declared_by_", "channel(&state, &body.model, None)"),
+            // 数据面同源签名：`model_declared_by_channel(state, model)` 现为 2 参
+            // （账号池维度的第三参已随主体瘦身移除）。
+            concat!("model_declared_by_", "channel(&state, &body.model)"),
             concat!("is_acti", "ve(&body.model)"),
         ] {
             assert!(

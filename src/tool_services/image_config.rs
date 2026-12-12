@@ -338,12 +338,8 @@ mod tests {
                     editing: true,
                 },
             ],
-            accounts: vec![ImageAccountRow {
-                id: "acc-1".into(),
-                name: "WorkBuddy A".into(),
-                provider: "workbuddy".into(),
-                enabled: true,
-            }],
+            // 账号池已删除：真实 `catalog()` 的账号列表恒为空，夹具同口径。
+            accounts: Vec::new(),
         }
     }
 

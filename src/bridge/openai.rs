@@ -28,8 +28,10 @@ pub enum AuthMode {
     /// `Authorization: Bearer {credential}`（默认）
     Bearer,
     /// 凭证原样作为 `Cookie` 头发送（登录态抓包得到的整段 cookie）
+    #[allow(dead_code)] // 登录态供应商运行时未接线（仅单测构造，见 with_session_auth）
     Cookie,
     /// 只用自定义请求头（凭证已由模板注入到具体头里）
+    #[allow(dead_code)] // 同上（仅单测构造）
     Headers,
 }
 
@@ -87,6 +89,7 @@ impl OpenaiCompatibleBridge {
 
     /// 标记「该上游只接受流式对话请求」：`chat()`（非流式入口）改发流式并在
     /// 本地聚合成一个非流式响应，对下游语义不变。
+    #[allow(dead_code)] // 仅单测使用：登录态/聚合供应商运行时未接线
     pub fn with_force_stream_aggregate(mut self, on: bool) -> Self {
         self.force_stream_aggregate = on;
         self
@@ -96,6 +99,7 @@ impl OpenaiCompatibleBridge {
     ///
     /// `credential` 为用户粘贴的 Cookie 或 JWT；`headers` 中的 `{credential}`
     /// 占位符会被替换成凭证明文（账号级额外头已在调用方合并进来）。
+    #[allow(dead_code)] // 仅单测使用：登录态供应商运行时未接线
     pub fn with_session_auth(
         base_url: impl Into<String>,
         credential: impl Into<String>,
@@ -1836,18 +1840,6 @@ fn parse_sse_event(
         }
     }
     None
-}
-
-/// 构造一个 OpenAI 兼容 Bridge 的 Arc 实例（供 ChannelStore/Hub 调度使用）。
-///
-/// 性能：复用外部传入的 `client`（应来自 AppState.http_client），避免每次请求
-/// 新建 reqwest::Client。`client.clone()` 廉价（内部 Arc）。
-pub fn make_bridge(base_url: &str, api_key: &str, client: &reqwest::Client) -> Arc<dyn Bridge> {
-    Arc::new(OpenaiCompatibleBridge::with_client(
-        base_url,
-        api_key,
-        client.clone(),
-    ))
 }
 
 /// 带渠道级特判的构造（预置供应商渠道用）。

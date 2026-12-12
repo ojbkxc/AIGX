@@ -25,23 +25,22 @@ pub use self::channel::{
 pub use self::io::redact_url_credentials;
 pub use self::io::{expand_path, storage_dirs};
 pub use self::runtime::{
-    apply_cline_header_overrides, assistant_tools_enabled, auto_continue_enabled,
-    auto_continue_max_rounds, billing_flat_quota, body_timeout_secs, cline_header_overrides,
-    debug_traffic_enabled, default_model, extra_sensitive_headers, hub_fallback_enabled,
-    is_extra_sensitive_header, is_retry_status, log_body_enabled, max_retries, models_dev_enabled,
-    queue_settings, report_tz_offset, report_tz_offset_valid, route_replay_enabled,
-    sanitize_fingerprints_enabled, security_captcha_enabled, security_captcha_provider,
-    security_fail_threshold, security_lockout_enabled, security_rate_limit_per_minute,
-    security_turnstile_site_key, set_assistant_tools, set_auto_continue_settings,
-    set_billing_flat_quota, set_body_timeout_secs, set_cline_header_overrides, set_debug_traffic,
-    set_default_model, set_extra_sensitive_headers, set_hub_fallback_enabled, set_log_body,
-    set_max_retries, set_models_dev_enabled, set_queue_settings, set_report_tz_offset,
-    set_retry_on_status_codes, set_route_replay, set_sanitize_fingerprints, set_security_captcha,
-    set_security_captcha_provider, set_security_policy, set_strip_newline_keepalive,
-    set_third_party_reasoning_collapse, set_trust_proxy_headers, set_web_tool_emulation,
-    strip_newline_keepalive, third_party_reasoning_collapse_enabled, trust_proxy_headers,
-    web_tool_emulation_enabled, CLINE_FIXED_HEADER_NAMES, REPORT_TZ_OFFSET_MAX,
-    REPORT_TZ_OFFSET_MIN,
+    assistant_tools_enabled, auto_continue_enabled, auto_continue_max_rounds, billing_flat_quota,
+    body_timeout_secs, debug_traffic_enabled, default_model, extra_sensitive_headers,
+    hub_fallback_enabled, is_extra_sensitive_header, is_retry_status, log_body_enabled,
+    max_retries, models_dev_enabled, report_tz_offset, report_tz_offset_valid,
+    route_replay_enabled, sanitize_fingerprints_enabled, security_captcha_enabled,
+    security_captcha_provider, security_fail_threshold, security_lockout_enabled,
+    security_rate_limit_per_minute, security_turnstile_site_key, set_assistant_tools,
+    set_auto_continue_settings, set_billing_flat_quota, set_body_timeout_secs,
+    set_cline_header_overrides, set_debug_traffic, set_default_model, set_extra_sensitive_headers,
+    set_hub_fallback_enabled, set_log_body, set_max_retries, set_models_dev_enabled,
+    set_queue_settings, set_report_tz_offset, set_retry_on_status_codes, set_route_replay,
+    set_sanitize_fingerprints, set_security_captcha, set_security_captcha_provider,
+    set_security_policy, set_strip_newline_keepalive, set_third_party_reasoning_collapse,
+    set_trust_proxy_headers, set_web_tool_emulation, strip_newline_keepalive,
+    third_party_reasoning_collapse_enabled, trust_proxy_headers, web_tool_emulation_enabled,
+    REPORT_TZ_OFFSET_MAX, REPORT_TZ_OFFSET_MIN,
 };
 pub use self::security::{
     PluginTaskGrantsConfig, PluginsConfig, SecurityPolicyConfig, WebToolsConfig,
@@ -50,9 +49,11 @@ pub use self::server::{
     default_logo_url, default_panel_name, validate_brand_url, AdminConfig, DatabaseConfig,
     ServerConfig,
 };
-pub use self::usage::{
-    UsageConfig, DEFAULT_RETRY_SWITCH_COUNT, MAX_SWITCH_ATTEMPTS, RETRY_MAX_SWITCH_COUNT,
-};
+/// 单测断言专用（生产路径已无消费者）：测试构建里保留 `crate::config` 路径，
+/// 非测试构建不导出（避免 unused_imports）。
+#[cfg(test)]
+pub use self::usage::MAX_SWITCH_ATTEMPTS;
+pub use self::usage::{UsageConfig, DEFAULT_RETRY_SWITCH_COUNT, RETRY_MAX_SWITCH_COUNT};
 
 use self::io::{apply_env_overrides_from, default_config_path};
 #[cfg(test)]
@@ -196,8 +197,8 @@ pub struct AppConfig {
     /// 余额自动查询调度策略（对齐 Agent2API beta 0d0f00c1 `usageQuerySchedule`）。
     ///
     /// 扁平 11 字段（camelCase 键与云端一致）：调用后快速补查、空闲降频、
-    /// 已禁用账号策略、同出口错峰；进程内快照见
-    /// [`usage_schedule::usage_schedule_settings`]。
+    /// 已禁用账号策略、同出口错峰；进程内快照由
+    /// [`usage_schedule::install_usage_schedule`] 刷新。
     #[serde(default)]
     pub usage_schedule: usage_schedule::UsageScheduleSettings,
 }

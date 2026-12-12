@@ -12,6 +12,9 @@ pub const DEFAULT_RETRY_SWITCH_COUNT: u32 = 32;
 pub const RETRY_MAX_SWITCH_COUNT: u32 = 100;
 /// 单请求最多尝试的账号数 = 首发 1 次 + 最多换 [`RETRY_MAX_SWITCH_COUNT`] 个
 /// （= 上游转发层 `MAX_ROUTE_ATTEMPTS + 1` 的循环口径）。
+///
+/// 生产路径当前无消费者（换号链路已下线），仅单测断言使用。
+#[allow(dead_code)] // 仅单测使用（见 main.rs 债务清单口径）
 pub const MAX_SWITCH_ATTEMPTS: u32 = RETRY_MAX_SWITCH_COUNT + 1;
 
 /// 每日消费上限默认 10000（配额单位：额度）。

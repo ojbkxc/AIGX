@@ -10,7 +10,7 @@
 //! 单账号可在 `usageQuery.scheduleMode = "fixed"` 下跳过上述全局策略，严格按其设定间隔执行。
 //!
 //! 存储：AIGX 落在 `config.toml` 的 `[usage_schedule]` 段（键形与云端 JSON 一致，
-//! 扁平 camelCase），进程内快照见 [`usage_schedule_settings`] / [`install_usage_schedule`]。
+//! 扁平 camelCase），进程内快照由 [`install_usage_schedule`] 刷新。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -424,11 +424,6 @@ static INSTALLED: std::sync::OnceLock<std::sync::RwLock<UsageScheduleSettings>> 
 
 fn cell() -> &'static std::sync::RwLock<UsageScheduleSettings> {
     INSTALLED.get_or_init(|| std::sync::RwLock::new(UsageScheduleSettings::default()))
-}
-
-/// 读取当前生效的调度策略（缺省 = 内置默认值）。
-pub fn usage_schedule_settings() -> UsageScheduleSettings {
-    *cell().read().unwrap_or_else(|error| error.into_inner())
 }
 
 /// 安装快照（启动加载 / 配置保存后调用；越界字段逐项回落默认）。

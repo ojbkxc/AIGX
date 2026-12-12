@@ -451,6 +451,7 @@ pub fn remove(store: &FileStore, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::maintenance::types::Item;
+    use crate::maintenance::{MODEL, UPDATE_CHECK};
     use std::sync::Arc;
 
     fn temp_store() -> (Arc<FileStore>, tempfile::TempDir) {
@@ -486,8 +487,7 @@ mod tests {
     #[tokio::test]
     async fn recorder_persists_detail_and_summary() {
         let (store, _dir) = temp_store();
-        let recorder =
-            Recorder::start(store.clone(), "credentialMaintenance", "manual", None).unwrap();
+        let recorder = Recorder::start(store.clone(), MODEL, "manual", None).unwrap();
         let run_id = recorder.run.id.clone();
         assert_eq!(list(&store, &Query::default()).unwrap()["total"], 1);
         let finished = recorder
@@ -499,10 +499,7 @@ mod tests {
         let stored = detail(&store, &run_id).unwrap();
         assert_eq!(stored.results.len(), 2);
         assert_eq!(stored.run.id, run_id);
-        assert_eq!(
-            latest(&store).unwrap()["credentialMaintenance"]["id"],
-            run_id
-        );
+        assert_eq!(latest(&store).unwrap()[MODEL]["id"], run_id);
     }
 
     #[tokio::test]
@@ -529,11 +526,7 @@ mod tests {
         for index in 0..3 {
             let recorder = Recorder::start(
                 store.clone(),
-                if index == 0 {
-                    "credentialMaintenance"
-                } else {
-                    "modelRefresh"
-                },
+                if index == 0 { UPDATE_CHECK } else { MODEL },
                 if index == 0 { "automatic" } else { "manual" },
                 None,
             )
@@ -549,15 +542,15 @@ mod tests {
         assert_eq!(all["total"], 3);
         assert_eq!(all["items"].as_array().unwrap().len(), 3);
         // 任务过滤
-        let credential = list(
+        let update = list(
             &store,
             &Query {
-                task_id: "credentialMaintenance".into(),
+                task_id: UPDATE_CHECK.into(),
                 ..Query::default()
             },
         )
         .unwrap();
-        assert_eq!(credential["total"], 1);
+        assert_eq!(update["total"], 1);
         // 状态过滤：failed（partial）有 1 条
         let failed = list(
             &store,
@@ -626,8 +619,7 @@ mod tests {
     #[tokio::test]
     async fn discard_marks_interrupted_immediately() {
         let (store, _dir) = temp_store();
-        let recorder =
-            Recorder::start(store.clone(), "credentialMaintenance", "manual", None).unwrap();
+        let recorder = Recorder::start(store.clone(), MODEL, "manual", None).unwrap();
         let run_id = recorder.run.id.clone();
         drop(recorder);
         let stored = detail(&store, &run_id).unwrap();

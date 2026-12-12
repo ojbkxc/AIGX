@@ -182,7 +182,7 @@ fn task_json(
     let error = state.as_ref().err().cloned();
     let state = state.unwrap_or_default();
     let timestamp = |at: i64| if at > 0 { json!(at) } else { Value::Null };
-    let mut item = json!({
+    let item = json!({
         "id": task.id,
         "label": task.label,
         "description": task.description,
