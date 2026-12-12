@@ -64,6 +64,9 @@ pub(crate) fn prefix_upper(prefix: &str) -> String {
     format!("{prefix}\u{10FFFF}")
 }
 
+/// Maximum row count accepted by bounded SQL key scans.
+pub(crate) const MAX_KEY_RANGE_LIMIT: usize = 10_000_000;
+
 /// 键区间 `[from, to)` 的数量上限钳制（三后端共用）。
 ///
 /// 各后端对 `limit` 的默认容忍度不同，同一调用在不同后端结果不同：
@@ -76,8 +79,8 @@ pub(crate) fn prefix_upper(prefix: &str) -> String {
 /// 现有任何查询的结果。
 #[allow(dead_code)] // `--no-default-features`（纯 JSON 后端）构建下没有 SQL 调用方
 pub(crate) fn clamp_limit(limit: usize) -> i64 {
-    if limit > 10_000_000 {
-        10_000_000
+    if limit > MAX_KEY_RANGE_LIMIT {
+        MAX_KEY_RANGE_LIMIT as i64
     } else {
         limit as i64
     }

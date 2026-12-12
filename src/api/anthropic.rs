@@ -1036,6 +1036,7 @@ pub async fn handle_messages(
                 &state,
                 ch_ref.as_ref(),
                 bridge,
+                None, // This path does not track a per-attempt key ID.
                 &attempt_req,
                 &upstream,
                 &ctx,
@@ -2153,6 +2154,7 @@ pub async fn handle_messages(
                 &state,
                 ch_ref.as_ref(),
                 bridge,
+                None, // This path does not track a per-attempt key ID.
                 &attempt_req,
                 &upstream,
                 &ctx,

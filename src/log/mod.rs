@@ -1473,9 +1473,8 @@ impl RequestLogStore {
 
     /// 键区间读：`created_at ∈ [from_ts, to_ts]`（含两端）。
     ///
-    /// `reqlog:{ts}:{id}` 时间戳定宽 10 位 → 键字典序等价数值序（sqlite.rs
-    /// 同论证），`list_range` 直接吃主键索引范围扫，把「最近 N 分钟/小时」    /// 类窗口读从全表降为近窗。超过 `max_rows` 截断并返回 `sampled=true`
-    /// （护栏：窗口内日志暴涨时报表宁可标注抽样也不扫穿）。
+    /// 对有上限的调用，多取一个索引键判断是否截断；不物化整个时间窗，
+    /// 也不加载用于判断的额外日志。无上限调用继续按完整窗口读取。
     pub fn list_window(
         &self,
         from_ts: i64,
@@ -1487,7 +1486,14 @@ impl RequestLogStore {
         }
         let from = format!("reqlog:{from_ts}");
         let to = format!("reqlog:{}", to_ts.saturating_add(1));
-        let keys = self.store.list_range("reqlog:", &from, &to)?;
+        let keys = if max_rows < crate::storage::MAX_KEY_RANGE_LIMIT {
+            self.store
+                .list_range_asc("reqlog:", &from, &to, max_rows + 1)?
+        } else {
+            // SQL helper clamps limits; preserve complete/very large callers'
+            // previous semantics rather than silently clipping at that clamp.
+            self.store.list_range("reqlog:", &from, &to)?
+        };
         let total = keys.len();
         let mut logs = Vec::with_capacity(total.min(max_rows));
         for k in keys.into_iter().take(max_rows) {
@@ -3030,6 +3036,39 @@ mod tests {
         s.requests.delete_by_id("log-abc").unwrap();
         assert!(s.requests.get_by_request_id("log-abc").is_none());
         assert!(s.requests.get_by_request_id("req/with=special").is_none());
+    }
+
+    #[test]
+    fn log_window_uses_ascending_sample_and_handles_zero_and_unlimited() {
+        let s = store();
+        let ts = 1_700_000_007;
+        for (id, created_at) in [("c", ts + 1), ("b", ts), ("a", ts), ("out", ts - 1)] {
+            let mut log = RequestLog::new();
+            log.id = id.to_string();
+            log.created_at = created_at;
+            s.requests
+                .store
+                .put(&format!("reqlog:{created_at}:{id}"), &log)
+                .unwrap();
+        }
+        let (sample, sampled) = s.requests.list_window(ts, ts + 1, 2).unwrap();
+        assert!(sampled);
+        let ids: Vec<_> = sample.iter().map(|log| log.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        let (exact, sampled) = s.requests.list_window(ts, ts + 1, 3).unwrap();
+        assert_eq!(exact.len(), 3);
+        assert!(!sampled);
+        let (all, sampled) = s.requests.list_window(ts, ts + 1, usize::MAX).unwrap();
+        assert_eq!(all.last().unwrap().id, "c");
+        assert!(!sampled);
+        assert!(matches!(
+            s.requests.list_window(ts, ts + 1, 0),
+            Ok((ref empty, true)) if empty.is_empty()
+        ));
+        assert!(matches!(
+            s.requests.list_window(ts + 2, ts + 2, 0),
+            Ok((ref empty, false)) if empty.is_empty()
+        ));
     }
 
     /// 历史无索引行：首次 `get_by_request_id` 未命中时自动一次性回填，

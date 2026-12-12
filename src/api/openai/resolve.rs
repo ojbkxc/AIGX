@@ -39,6 +39,8 @@ pub const REASON_HUB_NOT_CONFIGURED: &str = "hub_not_configured";
 pub const REASON_HUB_DECLARED_BY_CHANNEL: &str = "hub_suppressed_model_declared";
 /// Vertex 渠道的服务账号 JSON 解析失败（A4）：候选无法构造，显式归因。
 pub const REASON_VERTEX_SA_INVALID: &str = "vertex_service_account_invalid";
+/// An explicit key set exists but all keys are disabled or cooling down.
+const REASON_NO_USABLE_CHANNEL_KEYS: &str = "no_usable_channel_keys";
 /// Hub 兜底被全局配置开关关闭（`hub_fallback_enabled = false`，审计 P1-3）。
 ///
 /// 只影响**无渠道兜底**：模型由启用渠道声明时的 Keep 规则最优先，第一级
@@ -1266,6 +1268,10 @@ pub(crate) fn resolve_bridges_needs(
                         Some((*ch).clone()),
                         Some(hit_target),
                     ));
+                } else if !ch.api_keys.is_empty() && ch.active_keys().is_empty() {
+                    if let Some(c) = capture.as_mut() {
+                        c.push_filtered(&ch.id, REASON_NO_USABLE_CHANNEL_KEYS);
+                    }
                 } else {
                     // Vertex 服务账号 JSON 解析失败等「配置坏」情形：显式归因，
                     // 不再静默丢渠道（A4）。
@@ -1916,7 +1922,7 @@ fn next_key_cursor(channel_id: &str, len: usize) -> usize {
 }
 
 /// 数据面选 Key：多 Key 渠道按进程级轮询取一把**明文 Key**，无可用 Key 返回
-/// `None`（调用方回落 legacy 单 Key）。
+/// `None`。调用方只能在没有配置多 Key 列表时回落 legacy 凭证。
 pub(crate) fn select_data_plane_key(ch: &crate::channel::Channel) -> Option<String> {
     let keys = ch.active_keys();
     if keys.is_empty() {
@@ -1997,8 +2003,8 @@ fn chat_key_cursor(channel_id: &str, len: usize) -> usize {
 
 /// chat 数据面选 Key 并用它重建渠道级 bridge，返回 `(key_id, bridge)`。
 ///
-/// 仅多 Key 渠道（`active_keys().len() >= 2`）生效；单 Key / legacy 渠道返回
-/// `None`，调用方沿用 plan 阶段构造的 bridge。每个 chat 请求对同一渠道按
+/// 选择配置列表中的可用 Key，即使当前只剩一把也保留其身份以便失败归因。
+/// Legacy 渠道返回 `None`，调用方沿用 plan 阶段构造的 bridge。每个 chat 请求对同一渠道按
 /// [`chat_key_cursor`] 推进一次 → Key 间轮询。选中即把 id 计入本轮「已尝试」，
 /// 认证失败时据此精确归因（不会误伤下一把 Key）。
 pub(crate) fn select_chat_key_bridge(
@@ -2006,7 +2012,7 @@ pub(crate) fn select_chat_key_bridge(
     ch: &crate::channel::Channel,
 ) -> Option<(String, Arc<dyn Bridge>)> {
     let keys = ch.active_keys();
-    if keys.len() < 2 {
+    if keys.is_empty() {
         return None;
     }
     let idx = chat_key_cursor(&ch.id, keys.len());
@@ -2072,12 +2078,17 @@ pub(crate) fn build_channel_bridge_at(
     ch: &crate::channel::Channel,
     base_url: &str,
 ) -> Option<Arc<dyn Bridge>> {
-    // 多 Key 渠道按进程级轮询选一把；无可用 Key 回落 legacy 单 Key。
-    let key = match select_data_plane_key(ch) {
-        Some(k) => k,
-        None => ch.decode_api_key(),
-    };
+    let key = channel_entry_key(ch, None)?;
     build_channel_bridge_at_with_key(state, ch, base_url, &key)
+}
+
+/// Resolve the credential without changing it when a chat attempt already owns a key.
+fn channel_entry_key(ch: &crate::channel::Channel, key_id: Option<&str>) -> Option<String> {
+    match key_id {
+        Some(id) => ch.key_by_id(id).map(|key| ch.decode_key(key)),
+        None if ch.api_keys.is_empty() => Some(ch.decode_api_key()),
+        None => select_data_plane_key(ch),
+    }
 }
 
 /// 用**显式明文 Key** 构造渠道级 bridge。
@@ -2143,13 +2154,15 @@ pub(crate) fn build_channel_bridge_at_with_key(
 ///
 /// 列表来自 [`crate::channel::Channel::trusted_backup_base_urls`]（运行期再过滤
 /// 一次：仅可信 HTTPS、去重、排除主入口），顺序即配置顺序。
-pub(crate) fn next_backup_bridge(
+fn next_backup_bridge(
     state: &AppState,
     ch: &crate::channel::Channel,
     tried: usize,
+    key_id: Option<&str>,
 ) -> Option<(String, Arc<dyn Bridge>)> {
     let entry = ch.trusted_backup_base_urls().into_iter().nth(tried)?;
-    let bridge = build_channel_bridge_at(state, ch, &entry)?;
+    let key = channel_entry_key(ch, key_id)?;
+    let bridge = build_channel_bridge_at_with_key(state, ch, &entry, &key)?;
     Some((entry, bridge))
 }
 
@@ -2164,7 +2177,21 @@ pub(crate) fn next_backup_bridge(
 pub(crate) async fn call_with_backup_entries<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
+    bridge: Arc<dyn Bridge>,
+    call: F,
+) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
+where
+    F: FnMut(Arc<dyn Bridge>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
+{
+    call_with_backup_entries_using_key(state, ch, bridge, None, call).await
+}
+
+async fn call_with_backup_entries_using_key<T, F, Fut>(
+    state: &AppState,
+    ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
+    key_id: Option<&str>,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2175,7 +2202,7 @@ where
     loop {
         match call(Arc::clone(&bridge)).await {
             Err(error) if crate::bridge::reachability::is_connect_failure(&error) => {
-                match ch.and_then(|ch| next_backup_bridge(state, ch, tried)) {
+                match ch.and_then(|ch| next_backup_bridge(state, ch, tried, key_id)) {
                     Some((entry, next)) => {
                         tried += 1;
                         tracing::warn!(
@@ -2205,6 +2232,7 @@ pub(crate) async fn chat_with_backup_entries(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
+    key_id: Option<&str>,
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
@@ -2212,7 +2240,7 @@ pub(crate) async fn chat_with_backup_entries(
     Result<crate::bridge::ChatResponse, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries(state, ch, bridge, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, key_id, |b| async move {
         b.chat_with_model(req, model, ctx).await
     })
     .await
@@ -2226,6 +2254,7 @@ pub(crate) async fn chat_stream_with_backup_entries(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
+    key_id: Option<&str>,
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
@@ -2233,7 +2262,7 @@ pub(crate) async fn chat_stream_with_backup_entries(
     Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries(state, ch, bridge, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, key_id, |b| async move {
         b.chat_stream_with_model(req, model, ctx).await
     })
     .await
@@ -2359,6 +2388,26 @@ mod tests {
         let mut none = sample("rotate-key-none-7f3a", 0);
         none.api_keys.clear();
         assert!(super::select_data_plane_key(&none).is_none());
+
+        // Legacy unauthenticated addresses remain permitted; a configured Key
+        // pool with no healthy entries cannot silently resurrect a legacy key.
+        none.api_key.clear();
+        assert_eq!(super::channel_entry_key(&none, None).as_deref(), Some(""));
+        ch.api_key = "legacy-fixture".into();
+        ch.api_keys[0].status = "disabled".into();
+        ch.api_keys[1].cooldown_until = Some(i64::MAX);
+        assert!(super::channel_entry_key(&ch, None).is_none());
+
+        // Only a change of endpoint is in scope for a tracked chat attempt.
+        ch.api_keys[0].status = "enabled".into();
+        ch.api_keys[1].cooldown_until = None;
+        for _ in 0..3 {
+            assert_eq!(
+                super::channel_entry_key(&ch, Some("b")).as_deref(),
+                Some("sk-b")
+            );
+        }
+        assert!(super::channel_entry_key(&ch, Some("missing")).is_none());
     }
 
     /// ★本次口径：候选池 = **全部**渠道，disabled 也在池内（只是排最后）。

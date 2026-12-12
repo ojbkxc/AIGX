@@ -9,7 +9,7 @@
 //! 表结构：单表 `kv` (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)
 
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// 把一段同步落盘放进 tokio 的 blocking 池执行。
 ///
@@ -101,18 +101,14 @@ impl SqliteStore {
 
     /// 读取 JSON 值
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> anyhow::Result<Option<T>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
-        let mut rows = stmt.query_map([key], |row| row.get::<_, String>(0))?;
-
-        match rows.next() {
-            Some(Ok(value)) => {
-                let parsed = serde_json::from_str(&value)?;
-                Ok(Some(parsed))
-            }
-            Some(Err(e)) => Err(e.into()),
-            None => Ok(None),
-        }
+        let value: Option<String> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
+            stmt.query_row([key], |row| row.get(0)).optional()?
+        };
+        // SQLite returned an owned snapshot; CPU-heavy JSON decoding need not
+        // hold the shared connection lock and delay unrelated reads and writes.
+        Ok(value.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
     /// 写入 JSON 值（INSERT OR REPLACE）
@@ -542,6 +538,53 @@ mod tests {
         store.put("test_key", &"hello").unwrap();
         let val: Option<String> = store.get("test_key").unwrap();
         assert_eq!(val, Some("hello".to_string()));
+    }
+
+    #[test]
+    fn get_releases_connection_before_deserializing() {
+        std::thread_local! {
+            static TEST_CONN: std::cell::RefCell<Option<Arc<Mutex<Connection>>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        #[derive(Debug)]
+        struct InspectConnection(String);
+        impl<'de> serde::Deserialize<'de> for InspectConnection {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                TEST_CONN.with_borrow(|conn| {
+                    let conn = conn.as_ref().expect("test connection initialized");
+                    assert!(
+                        conn.try_lock().is_some(),
+                        "JSON deserialization must run outside the connection lock",
+                    );
+                });
+                <String as serde::Deserialize>::deserialize(deserializer).map(Self)
+            }
+        }
+        let (_dir, store) = new_test_store();
+        store.put("snapshot", &"value").unwrap();
+        TEST_CONN.with_borrow_mut(|conn| *conn = Some(Arc::clone(&store.conn)));
+        let value = store.get::<InspectConnection>("snapshot");
+        TEST_CONN.with_borrow_mut(|conn| *conn = None);
+        assert_eq!(value.unwrap().unwrap().0, "value");
+    }
+
+    #[test]
+    fn get_reports_invalid_json_without_damaging_other_reads() {
+        let (_dir, store) = new_test_store();
+        store
+            .conn
+            .lock()
+            .execute("INSERT INTO kv (key, value) VALUES (?1, ?2)", ["bad", "{"])
+            .unwrap();
+        assert!(store.get::<String>("bad").is_err());
+        store.put("good", &"valid").unwrap();
+        assert_eq!(
+            store.get::<String>("good").unwrap().as_deref(),
+            Some("valid")
+        );
     }
 
     #[test]

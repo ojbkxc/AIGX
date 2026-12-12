@@ -742,7 +742,7 @@ pub(crate) async fn handle_chat_completions(
             // 初始 Key 由 plan 阶段轮询选中但无法反查其 id——这里对多 Key 渠道
             // 按 chat 专用游标显式重选并重建 bridge（每个请求同一渠道只推进一次），
             // 把选中 id 计入 `key_tried`，认证失败时才能精确归因到「刚刚失败的
-            // 那把」，而不会误伤准备切换到的下一把。单 Key / legacy 渠道保持
+            // 那把」，而不会误伤准备切换到的下一把。Legacy 渠道保持
             // plan 阶段 bridge 不变。
             let mut attempt_bridge = bridge;
             let mut cur_key_id: Option<String> = None;
@@ -762,6 +762,7 @@ pub(crate) async fn handle_chat_completions(
                     &state,
                     ch_ref.as_ref(),
                     Arc::clone(&attempt_bridge),
+                    cur_key_id.as_deref(),
                     &attempt_req,
                     &upstream,
                     &ctx,
@@ -1984,6 +1985,7 @@ pub(crate) async fn handle_chat_completions(
                     &state,
                     ch_ref.as_ref(),
                     Arc::clone(&attempt_bridge),
+                    cur_key_id.as_deref(),
                     &attempt_req,
                     &upstream,
                     &ctx,

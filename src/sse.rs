@@ -30,7 +30,7 @@ pub enum SseEvent {
     Data(String),
     /// OpenAI 风格的结束标记 `[DONE]`
     Done,
-    /// 解码器单事件超限（缓冲区攒到 `MAX_EVENT_BYTES` 仍未见终结符）：
+    /// 解码器单事件超限（含已收到终结符的事件）：
     /// 本流已不可继续解码，调用方应把它转成上游解码错误上报并终止本流。
     ///
     /// 用事件而非「静默返回空」传递：空 Vec 与「这一包恰好没有完整事件」
@@ -101,6 +101,16 @@ impl SseDecoder {
             self.scan_pos.saturating_sub(3)
         };
         while let Some(end) = find_event_end_bytes_from(self.buffer.as_bytes(), search_from) {
+            let separator_len = if self.buffer.as_bytes()[consumed..end].ends_with(b"\r\n\r\n") {
+                4
+            } else {
+                2
+            };
+            let event_bytes = end - consumed - separator_len;
+            if event_bytes > MAX_EVENT_BYTES {
+                events.push(self.reject_oversize(event_bytes));
+                return;
+            }
             // 借用切片解码（与旧 `drain(..idx).collect()` 逐字等价，都含终结符），
             // 单次事件只分配一次 payload。
             decode_message(&self.buffer[consumed..end], events);
@@ -113,24 +123,32 @@ impl SseDecoder {
         }
         // 记下「已扫描到缓冲区末尾」的位置，供下一块回退续扫。
         self.scan_pos = self.buffer.len();
-        // 上限判定放在扫完事件之后：已完整的事件照常交付，只有「尚未等到
-        // 终结符的残余」超限才判死。终结符本身占几个字节，留一档余量。
-        let pending_bytes = self.buffer.len() + self.byte_buf.len();
+        // A partial separator may straddle chunks and does not count as
+        // payload yet. If EOF follows, finish() checks the actual remainder.
+        let partial_separator = if !self.byte_buf.is_empty() {
+            0
+        } else if self.buffer.ends_with("\r\n\r") {
+            3
+        } else if self.buffer.ends_with("\r\n") {
+            2
+        } else {
+            usize::from(self.buffer.ends_with(['\r', '\n']))
+        };
+        let pending_bytes = self.buffer.len() + self.byte_buf.len() - partial_separator;
         if pending_bytes > MAX_EVENT_BYTES {
-            self.overflowed = true;
-            // 释放掉这份巨大的残余，避免错误路径上还挂着 8MB+ 的缓冲
-            self.buffer.clear();
-            self.buffer.shrink_to_fit();
-            self.byte_buf.clear();
-            self.byte_buf.shrink_to_fit();
-            self.scan_pos = 0;
-            tracing::warn!(
-                "SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{pending_bytes} 字节未等到终结符），终止本流"
-            );
-            events.push(SseEvent::Error(format!(
-                "SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{pending_bytes} 字节未等到终结符）"
-            )));
+            events.push(self.reject_oversize(pending_bytes));
         }
+    }
+
+    fn reject_oversize(&mut self, bytes: usize) -> SseEvent {
+        self.overflowed = true;
+        self.buffer = String::new();
+        self.byte_buf = Vec::new();
+        self.scan_pos = 0;
+        tracing::warn!("SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{bytes} 字节），终止本流");
+        SseEvent::Error(format!(
+            "SSE 单事件超过 {MAX_EVENT_BYTES} 字节上限（{bytes} 字节）"
+        ))
     }
 
     /// 本解码器是否已因单事件超限而终止（调用方若不走逐事件 `Error` 分支，
@@ -427,6 +445,33 @@ mod tests {
         assert!(matches!(events[0], SseEvent::Error(_)));
         assert!(decoder.overflowed());
         assert!(matches!(decoder.finish(), Some(SseEvent::Error(_))));
+    }
+
+    #[test]
+    fn too_large_complete_event_preserves_only_preceding_frames() {
+        let mut decoder = SseDecoder::new();
+        let bytes = format!(
+            "data: before\r\n\r\ndata: {}\r\n\r\ndata: after\n\n",
+            "x".repeat(MAX_EVENT_BYTES),
+        );
+        let events = decoder.feed(bytes.into_bytes());
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], SseEvent::Data("before".into()));
+        assert!(matches!(events[1], SseEvent::Error(_)));
+        assert!(decoder.overflowed());
+        assert!(matches!(decoder.finish(), Some(SseEvent::Error(_))));
+    }
+
+    #[test]
+    fn frame_at_cap_accepts_separator_split_across_chunks() {
+        let mut decoder = SseDecoder::new();
+        let prelude = "data: ";
+        let payload_len = MAX_EVENT_BYTES - prelude.len();
+        let bytes = format!("{prelude}{}\r\n\r", "x".repeat(payload_len));
+        assert!(decoder.feed(bytes.into_bytes()).is_empty());
+        let events = decoder.feed(b"\n");
+        assert!(matches!(&events[..], [SseEvent::Data(content)] if content.len() == payload_len));
+        assert!(!decoder.overflowed());
     }
 
     /// 上限以内的多事件仍照常解出：不因上限逻辑误伤正常流。
