@@ -578,7 +578,7 @@ pub(crate) fn no_bridge_error() -> (StatusCode, Json<Value>) {
 /// 把「追加 / 被哪道门禁压下 / 不适用」收敛成一个可复用判定：resolve 用它
 /// 决定是否 push 候选；失败日志可解释层（`explain_failure_filters`）用它
 /// 给出同一原因码——两处绝不各写一份门禁顺序。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum HubFallbackDecision {
     /// 追加 Hub 兜底候选。
     Append,
@@ -665,15 +665,44 @@ pub(crate) fn hub_fallback_decision(
             .any(|target| target_declared_available(state, target));
     let model_declared = !alias_has_entries && model_declared_by_channel(state, model);
     let declared = declared_for_hub(alias_has_entries, any_target_available, model_declared);
-    classify_hub_decision(
-        declared,
-        crate::config::hub_fallback_enabled(),
-        state.model_mapper.is_active(model),
-        state.model_rules.is_disabled("cloudflare", routing_model),
-        allowed_providers,
-        hub_backend_available(state.api_client.fallback_available()),
-        state.hub.get_specialized("cloudflare").is_some(),
+    refine_hub_attribution(
+        classify_hub_decision(
+            declared,
+            crate::config::hub_fallback_enabled(),
+            state.model_mapper.is_active(model),
+            state.model_rules.is_disabled("cloudflare", routing_model),
+            allowed_providers,
+            hub_backend_available(state.api_client.fallback_available()),
+            state.hub.get_specialized("cloudflare").is_some(),
+        ),
+        alias_has_entries,
+        any_target_available,
     )
+}
+
+/// §5 归因细化（纯判据）：别名存在 enabled 映射条目、但所有 target 都
+/// 当前不可用时，`hub_disabled_by_config`（总开关门禁）会把根因盖掉——
+/// 值班看到的会是「Hub 被配置关闭」，而真正的问题是**映射 target 没有
+/// 任何可用渠道**（2026-12-12 生产实例：`deepseek-v4.1-flash` 映射到
+/// `deepseek-v4.1-flash-1017` 但后者无渠道，19 条 no_bridge 被误归因）。
+///
+/// 只细化「总开关关闭」这一个原因码；白名单/未配置/模型规则等门禁
+/// 各自都是独立拒绝 Hub 的有效原因，保持原样。不改 Append/Suppressed
+/// 判定本身，仅影响日志与 route replay 的可解释性。
+pub(crate) fn refine_hub_attribution(
+    decision: HubFallbackDecision,
+    alias_has_entries: bool,
+    any_target_available: bool,
+) -> HubFallbackDecision {
+    if alias_has_entries && !any_target_available {
+        if matches!(
+            decision,
+            HubFallbackDecision::Suppressed(REASON_HUB_DISABLED_BY_CONFIG)
+        ) {
+            return HubFallbackDecision::Suppressed(REASON_HUB_DECLARED_BUT_UNAVAILABLE);
+        }
+    }
+    decision
 }
 
 /// 目标模型是否在**至少一个当前可用渠道**上被声明（§5 `declared` 的判据）。
@@ -2901,6 +2930,42 @@ mod tests {
                 true
             ),
             super::HubFallbackDecision::Suppressed(super::REASON_HUB_DECLARED_BY_CHANNEL)
+        );
+        // ★2026-12-12 生产归因细化：别名 target 全部不可用 + Hub 总开关关闭
+        // → 原因码必须指向「别名 target 无可用渠道」，而不是更泛的
+        // `hub_disabled_by_config`（v1.0.167 线上 19 条 no_bridge 的误归因）。
+        assert_eq!(
+            super::refine_hub_attribution(
+                super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG),
+                true,
+                false
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_DECLARED_BUT_UNAVAILABLE)
+        );
+        // target 仍可用 / 无别名 / 其它门禁原因 → 原样保留
+        assert_eq!(
+            super::refine_hub_attribution(
+                super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG),
+                true,
+                true
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG)
+        );
+        assert_eq!(
+            super::refine_hub_attribution(
+                super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG),
+                false,
+                false
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_DISABLED_BY_CONFIG)
+        );
+        assert_eq!(
+            super::refine_hub_attribution(
+                super::HubFallbackDecision::Suppressed(super::REASON_HUB_NOT_CONFIGURED),
+                true,
+                false
+            ),
+            super::HubFallbackDecision::Suppressed(super::REASON_HUB_NOT_CONFIGURED)
         );
     }
 
