@@ -885,6 +885,15 @@ impl AuditLog {
 
 // ── Store ──────────────────────────────────────────────────────────
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RealtimeLogSummary {
+    pub total: u64,
+    pub errors: u64,
+    pub avg_latency_ms: u64,
+    pub active_users: u64,
+    pub active_channels: u64,
+}
+
 /// 请求日志存储。
 ///
 /// key 格式：`reqlog:{created_at}:{id}`，时间戳前缀便于按时间范围扫描。
@@ -1502,6 +1511,46 @@ impl RequestLogStore {
             }
         }
         Ok((logs, total > max_rows))
+    }
+
+    /// Aggregate the full window without retaining request/conversation bodies.
+    /// Enumerating the keys once preserves the existing window and scan order;
+    /// only distinct user/channel identifiers survive each row.
+    pub(crate) fn realtime_window_summary(
+        &self,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> anyhow::Result<RealtimeLogSummary> {
+        let mut summary = RealtimeLogSummary::default();
+        if from_ts > to_ts {
+            return Ok(summary);
+        }
+        let from = format!("reqlog:{from_ts}");
+        let to = format!("reqlog:{}", to_ts.saturating_add(1));
+        let keys = self.store.list_range("reqlog:", &from, &to)?;
+        let mut users = std::collections::HashSet::new();
+        let mut channels = std::collections::HashSet::new();
+        let mut latency_ms = 0u128;
+        for key in keys {
+            let Some(log) = self.store.get::<RequestLog>(&key)? else {
+                continue;
+            };
+            summary.total += 1;
+            summary.errors += u64::from(log.status_code >= 400);
+            latency_ms += u128::from(log.latency_ms);
+            if let Some(user) = log.user_id {
+                users.insert(user);
+            }
+            if let Some(channel) = log.channel_id {
+                channels.insert(channel);
+            }
+        }
+        summary.avg_latency_ms = latency_ms
+            .checked_div(u128::from(summary.total))
+            .unwrap_or(0) as u64;
+        summary.active_users = users.len() as u64;
+        summary.active_channels = channels.len() as u64;
+        Ok(summary)
     }
 
     /// 全部 reqlog 键按键升序（时间戳定宽 10 位 → 键序=时间序）。
@@ -3036,6 +3085,73 @@ mod tests {
         s.requests.delete_by_id("log-abc").unwrap();
         assert!(s.requests.get_by_request_id("log-abc").is_none());
         assert!(s.requests.get_by_request_id("req/with=special").is_none());
+    }
+
+    #[test]
+    fn realtime_summary_preserves_window_and_deduplication() {
+        let s = store();
+        let ts = 1_700_000_007;
+        for (i, (when, user, channel, code, latency)) in [
+            (ts - 1, Some("excluded"), Some("excluded"), 500, 111),
+            (ts, Some("first"), Some("upstream"), 200, 10),
+            (ts, Some("first"), Some("upstream"), 429, 20),
+            (ts + 1, None, Some("other"), 500, 30),
+            (ts + 2, Some("excluded"), Some("excluded"), 500, 111),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut log = RequestLog::new();
+            log.id = format!("rt-{i}");
+            log.created_at = when;
+            log.user_id = user.map(str::to_owned);
+            log.channel_id = channel.map(str::to_owned);
+            log.status_code = code;
+            log.latency_ms = latency;
+            s.requests
+                .store
+                .put(&format!("reqlog:{when}:{}", log.id), &log)
+                .unwrap();
+        }
+        assert_eq!(
+            s.requests.realtime_window_summary(ts, ts + 1).unwrap(),
+            RealtimeLogSummary {
+                total: 3,
+                errors: 2,
+                avg_latency_ms: 20,
+                active_users: 1,
+                active_channels: 2,
+            },
+        );
+        assert_eq!(
+            s.requests.realtime_window_summary(ts + 3, ts + 4).unwrap(),
+            RealtimeLogSummary::default()
+        );
+        // Do not silently drop malformed metrics rows or alter error semantics.
+        s.requests
+            .store
+            .put(&format!("reqlog:{ts}:invalid"), &false)
+            .unwrap();
+        assert!(s.requests.realtime_window_summary(ts, ts + 1).is_err());
+    }
+
+    #[test]
+    fn realtime_summary_averages_without_overflowing_large_durations() {
+        let s = store();
+        let ts = 1_700_000_007;
+        for id in ["a", "b"] {
+            let mut log = RequestLog::new();
+            log.id = id.to_string();
+            log.created_at = ts;
+            log.latency_ms = u64::MAX;
+            s.requests
+                .store
+                .put(&format!("reqlog:{ts}:{id}"), &log)
+                .unwrap();
+        }
+        let summary = s.requests.realtime_window_summary(ts, ts).unwrap();
+        assert_eq!(summary.total, 2);
+        assert_eq!(summary.avg_latency_ms, u64::MAX);
     }
 
     #[test]

@@ -1267,51 +1267,33 @@ pub async fn handle_realtime(
     let now = chrono::Utc::now().timestamp();
     let window_secs = 5 * 60;
     let start = now - window_secs;
-    // 键区间读近 5 分钟（含两端）：原实现 `list_all()` 全键枚举 + 全量
-    // 反序列化，只为筛出窗口内的几十/几百条 —— 保留量 10 万时是纯浪费。
-    let (recent, _sampled) = state
+    let summary = state
         .log_store
         .requests
-        .list_window(start, now, usize::MAX)
+        .realtime_window_summary(start, now)
         .map_err(|e| {
             error_response(
                 &format!("读取实时窗口失败: {e}"),
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
-    let total = recent.len() as u64;
-    let errors = recent.iter().filter(|l| l.status_code >= 400).count() as u64;
-    let total_latency: u64 = recent.iter().map(|l| l.latency_ms).sum();
-    let avg_latency = total_latency.checked_div(total).unwrap_or(0);
-    let qps = total as f64 / window_secs as f64;
-    let error_rate = if total > 0 {
-        (errors as f64 / total as f64) * 100.0
+    let qps = summary.total as f64 / window_secs as f64;
+    let error_rate = if summary.total > 0 {
+        (summary.errors as f64 / summary.total as f64) * 100.0
     } else {
         0.0
     };
-    // 近 5 分钟窗口内的去重活跃用户 / 渠道计数（仪表盘「活跃用户/活跃渠道」卡
-    // 的真实口径——此前前端拿用户 Top 榜长度冒充，榜长度与活跃数是两回事）
-    let active_users = recent
-        .iter()
-        .filter_map(|l| l.user_id.as_deref())
-        .collect::<std::collections::HashSet<_>>()
-        .len() as u64;
-    let active_channels = recent
-        .iter()
-        .filter_map(|l| l.channel_id.as_deref())
-        .collect::<std::collections::HashSet<_>>()
-        .len() as u64;
     Ok(Json(serde_json::json!({
         "success": true,
         "data": {
             "window_secs": window_secs,
-            "total_requests": total,
+            "total_requests": summary.total,
             "qps": qps,
-            "avg_latency_ms": avg_latency,
+            "avg_latency_ms": summary.avg_latency_ms,
             "error_rate": error_rate,
-            "errors": errors,
-            "active_users": active_users,
-            "active_channels": active_channels,
+            "errors": summary.errors,
+            "active_users": summary.active_users,
+            "active_channels": summary.active_channels,
         }
     })))
 }

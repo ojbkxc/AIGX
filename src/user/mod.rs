@@ -51,6 +51,33 @@ pub struct ReservationEntry {
     pub at: i64,
 }
 
+/// Remaining nonnegative headroom without wrapping when counters are near i64::MAX.
+pub(crate) fn quota_headroom(limit: i64, used: i64, reserved: i64) -> i64 {
+    (i128::from(limit) - i128::from(used) - i128::from(reserved)).clamp(0, i128::from(i64::MAX))
+        as i64
+}
+
+pub(crate) fn reservation_total(reservations: &[ReservationEntry]) -> i64 {
+    reservations
+        .iter()
+        .fold(0i64, |total, entry| total.saturating_add(entry.amount))
+}
+
+/// Apply an incurred charge without wrapping persisted counters. Calculate the
+/// new overdraft before clamping used, so it still records the part above the
+/// largest representable use counter. A key with no limit has no overdraft.
+pub(crate) fn accrue_usage(
+    used: &mut i64,
+    overdraft: &mut i64,
+    limit: Option<i64>,
+    amount: i64,
+) -> i64 {
+    let over = limit.map_or(0, |limit| (amount - quota_headroom(limit, *used, 0)).max(0));
+    *used = used.saturating_add(amount);
+    *overdraft = overdraft.saturating_add(over);
+    over
+}
+
 /// 用户记录
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -176,12 +203,12 @@ fn default_group() -> String {
 impl User {
     /// 剩余可用配额（扣除已用 + 已预留，非负）
     pub fn remaining(&self) -> i64 {
-        (self.quota - self.used_quota - self.reserved_total()).max(0)
+        quota_headroom(self.quota, self.used_quota, self.reserved_total())
     }
 
     /// 当前全部未结算预留之和（P0-2：逐笔预留的聚合视图）。
     pub fn reserved_total(&self) -> i64 {
-        self.reservations.iter().map(|r| r.amount).sum()
+        reservation_total(&self.reservations)
     }
 
     /// 自增版本号（P1-4：每次修改调用，异步落盘据此丢弃旧快照）。
@@ -741,12 +768,13 @@ impl UserStore {
             Some(u) => u,
             None => return false,
         };
-        // 超额增量 = 本次扣费前后超出 quota 的部分之差（旧欠账不重复累计）
-        let before_over = (user.used_quota - user.quota).max(0);
-        user.used_quota += amount;
-        let over = (user.used_quota - user.quota).max(0) - before_over;
+        let over = accrue_usage(
+            &mut user.used_quota,
+            &mut user.overdraft_quota,
+            Some(user.quota),
+            amount,
+        );
         if over > 0 {
-            user.overdraft_quota += over;
             tracing::warn!(
                 user = %user.id,
                 overdraft_delta = over,
@@ -814,12 +842,13 @@ impl UserStore {
         if let Some(pos) = user.reservations.iter().position(|r| r.token == token) {
             user.reservations.remove(pos);
         }
-        // 记账：实际消费转入 used_quota
-        let before_over = (user.used_quota - user.quota).max(0);
-        user.used_quota += actual;
-        let over = (user.used_quota - user.quota).max(0) - before_over;
+        let over = accrue_usage(
+            &mut user.used_quota,
+            &mut user.overdraft_quota,
+            Some(user.quota),
+            actual,
+        );
         if over > 0 {
-            user.overdraft_quota += over;
             tracing::warn!(
                 user = %user.id,
                 overdraft_delta = over,
@@ -1287,6 +1316,28 @@ mod tests {
         assert_eq!(after.used_quota, 1500);
         assert_eq!(after.overdraft_quota, 500);
         assert_eq!(after.remaining(), 0); // 不为负
+    }
+
+    #[test]
+    fn wallet_quota_counters_do_not_wrap_on_large_settlements() {
+        let s = store();
+        let u = s
+            .create("boundary@test.com", "pw", Role::User, i64::MAX)
+            .unwrap();
+        let first = s.reserve_quota(&u.id, i64::MAX - 1).unwrap();
+        let second = s.reserve_quota(&u.id, 1).unwrap();
+        assert!(s.reserve_quota(&u.id, 1).is_none());
+
+        s.settle_quota(&u.id, first, i64::MAX);
+        assert_eq!(s.get_by_id(&u.id).unwrap().reserved_total(), 1);
+        s.settle_quota(&u.id, second, 10);
+        assert!(s.charge_or_overdraft(&u.id, 7));
+        let after = s.get_by_id(&u.id).unwrap();
+        assert_eq!(after.used_quota, i64::MAX);
+        assert_eq!(after.overdraft_quota, 17);
+        assert_eq!(after.reserved_total(), 0);
+        assert_eq!(after.remaining(), 0);
+        assert!(!s.try_charge(&u.id, 1));
     }
 
     /// P0-1：单发计费「扣费或记欠账」——余额 1、费用 1000 时必须如实记账

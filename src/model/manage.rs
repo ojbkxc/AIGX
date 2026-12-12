@@ -939,14 +939,12 @@ mod tests {
     use super::*;
 
     fn temp_store(tag: &str) -> Arc<FileStore> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "aigx-model-manage-{tag}-{}-{seq}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        // PID + sequence repeats in sandboxed test runs sharing TMPDIR.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("aigx-model-manage-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         Arc::new(FileStore::new(dir))
     }
 

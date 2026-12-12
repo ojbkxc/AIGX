@@ -344,11 +344,7 @@ pub(crate) fn user_balance_allows_call(
         return true;
     };
     let now = chrono::Utc::now().timestamp();
-    state
-        .subscription_store
-        .find_active(uid, now)
-        .iter()
-        .any(|sub| sub.has_available_pool())
+    state.subscription_store.has_active_available_pool(uid, now)
 }
 
 /// 核对并预占 Key 用量限额与并发上限；返回的租约需随请求持有。
@@ -2680,24 +2676,22 @@ mod tests {
 
     /// 独立临时目录里的真实 `ModelMapper`（映射行为测试用）。
     fn test_mapper(tag: &str) -> crate::model::ModelMapper {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "aigx-resolve-mapper-{tag}-{}-{seq}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        // PID + sequence repeats in sandboxed test runs sharing TMPDIR.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("aigx-resolve-mapper-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         crate::model::ModelMapper::new(std::sync::Arc::new(crate::storage::FileStore::new(dir)))
     }
 
     fn temp_store(tag: &str) -> std::sync::Arc<crate::storage::FileStore> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("aigx-resolve-{tag}-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // PID + sequence repeats in sandboxed test runs sharing TMPDIR.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("aigx-resolve-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         std::sync::Arc::new(crate::storage::FileStore::new(dir))
     }
 

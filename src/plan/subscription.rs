@@ -11,7 +11,7 @@
 use anyhow::Result;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::storage::FileStore;
@@ -200,34 +200,81 @@ pub fn calc_next_reset(base_ts: i64, plan: &Plan, end_ts: i64) -> i64 {
     }
 }
 
+#[derive(Default)]
+struct SubscriptionIndex {
+    by_id: HashMap<String, UserSubscription>,
+    by_user: HashMap<String, HashSet<String>>,
+}
+
+impl SubscriptionIndex {
+    fn insert(&mut self, sub: UserSubscription) {
+        let id = sub.id.clone();
+        let user = sub.user_id.clone();
+        if let Some(previous) = self.by_id.insert(id.clone(), sub) {
+            if previous.user_id == user {
+                return;
+            }
+            if let Some(ids) = self.by_user.get_mut(&previous.user_id) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.by_user.remove(&previous.user_id);
+                }
+            }
+        }
+        self.by_user.entry(user).or_default().insert(id);
+    }
+
+    fn for_user(&self, user_id: &str) -> impl Iterator<Item = &UserSubscription> + '_ {
+        self.by_user
+            .get(user_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.by_id.get(id))
+    }
+}
+
 /// 用户订阅存储。
 ///
 /// key 格式：`usersub:{id}`。内存 HashMap 索引 + FileStore 持久化，
 /// 扣减/预留/结算均在写锁内完成读-改-写（与 UserStore 原子口径一致）。
 pub struct SubscriptionStore {
     store: Arc<FileStore>,
-    by_id: RwLock<HashMap<String, UserSubscription>>,
+    index: RwLock<SubscriptionIndex>,
 }
 
 impl SubscriptionStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
             store,
-            by_id: RwLock::new(HashMap::new()),
+            index: RwLock::new(SubscriptionIndex::default()),
         };
-        let _ = s.load();
+        let _ = s.load_index(true);
         s
     }
 
     pub fn load(&self) -> Result<()> {
+        self.load_index(false)
+    }
+
+    fn load_index(&self, cold_start: bool) -> Result<()> {
+        let mut index = self.index.write();
         let keys = self.store.list("usersub:")?;
-        let mut by_id = self.by_id.write();
-        by_id.clear();
+        let mut loaded = SubscriptionIndex::default();
         for key in &keys {
-            if let Some(sub) = self.store.get::<UserSubscription>(key)? {
-                by_id.insert(sub.id.clone(), sub);
+            match self.store.get::<UserSubscription>(key) {
+                Ok(Some(sub)) => loaded.insert(sub),
+                Ok(None) => {}
+                Err(error) => {
+                    // Cold-start compatibility: keep the successfully loaded
+                    // prefix as before. A reload must not discard live state.
+                    if cold_start {
+                        *index = loaded;
+                    }
+                    return Err(error);
+                }
             }
         }
+        *index = loaded;
         Ok(())
     }
 
@@ -238,24 +285,20 @@ impl SubscriptionStore {
 
     /// 插入新订阅（id 由调用方生成）
     pub fn create(&self, sub: UserSubscription) -> Result<UserSubscription> {
+        let mut index = self.index.write();
         self.persist(&sub)?;
-        self.by_id.write().insert(sub.id.clone(), sub.clone());
+        index.insert(sub.clone());
         Ok(sub)
     }
 
     pub fn get(&self, id: &str) -> Option<UserSubscription> {
-        self.by_id.read().get(id).cloned()
+        self.index.read().by_id.get(id).cloned()
     }
 
     /// 用户的全部订阅（含过期/取消，按 end_time 倒序）
     pub fn list_by_user(&self, user_id: &str) -> Vec<UserSubscription> {
-        let mut subs: Vec<UserSubscription> = self
-            .by_id
-            .read()
-            .values()
-            .filter(|s| s.user_id == user_id)
-            .cloned()
-            .collect();
+        let mut subs: Vec<UserSubscription> =
+            self.index.read().for_user(user_id).cloned().collect();
         subs.sort_by(|a, b| b.end_time.cmp(&a.end_time).then(b.id.cmp(&a.id)));
         subs
     }
@@ -263,14 +306,28 @@ impl SubscriptionStore {
     /// 用户的活跃订阅（动态判断过期，end_time 升序——优先消耗快到期的）
     pub fn find_active(&self, user_id: &str, now: i64) -> Vec<UserSubscription> {
         let mut subs: Vec<UserSubscription> = self
-            .by_id
+            .index
             .read()
-            .values()
-            .filter(|s| s.is_active_at(now) && s.user_id == user_id)
+            .for_user(user_id)
+            .filter(|s| s.is_active_at(now))
             .cloned()
             .collect();
         subs.sort_by(|a, b| a.end_time.cmp(&b.end_time).then(a.id.cmp(&b.id)));
         subs
+    }
+
+    pub(crate) fn has_active_count_billing(&self, user_id: &str, now: i64) -> bool {
+        self.index
+            .read()
+            .for_user(user_id)
+            .any(|s| s.is_active_at(now) && s.is_count_billing())
+    }
+
+    pub(crate) fn has_active_available_pool(&self, user_id: &str, now: i64) -> bool {
+        self.index
+            .read()
+            .for_user(user_id)
+            .any(|s| s.is_active_at(now) && s.has_available_pool())
     }
 
     /// 是否任一活跃订阅禁止钱包兜底（对齐 new-api
@@ -278,18 +335,18 @@ impl SubscriptionStore {
     /// 无活跃订阅时返回 true（钱包本来就是唯一支付方式）。
     pub fn wallet_overflow_allowed(&self, user_id: &str, now: i64) -> bool {
         !self
-            .by_id
+            .index
             .read()
-            .values()
-            .any(|s| s.is_active_at(now) && s.user_id == user_id && !s.allow_wallet_overflow)
+            .for_user(user_id)
+            .any(|s| s.is_active_at(now) && !s.allow_wallet_overflow)
     }
 
     /// 用户对某套餐的购买总数（不限状态，对齐 new-api CountUserSubscriptionsByPlan）
     pub fn count_by_plan(&self, user_id: &str, plan_id: &str) -> i64 {
-        self.by_id
+        self.index
             .read()
-            .values()
-            .filter(|s| s.user_id == user_id && s.plan_id == plan_id)
+            .for_user(user_id)
+            .filter(|s| s.plan_id == plan_id)
             .count() as i64
     }
 
@@ -299,8 +356,8 @@ impl SubscriptionStore {
             return true;
         }
         let now = chrono::Utc::now().timestamp();
-        let mut by_id = self.by_id.write();
-        let sub = match by_id.get_mut(id) {
+        let mut index = self.index.write();
+        let sub = match index.by_id.get_mut(id) {
             Some(s) => s,
             None => return false,
         };
@@ -321,7 +378,7 @@ impl SubscriptionStore {
                 e
             );
         }
-        drop(by_id);
+        drop(index);
         true
     }
 
@@ -338,8 +395,8 @@ impl SubscriptionStore {
             return;
         }
         let now = chrono::Utc::now().timestamp();
-        let mut by_id = self.by_id.write();
-        let sub = match by_id.get_mut(id) {
+        let mut index = self.index.write();
+        let sub = match index.by_id.get_mut(id) {
             Some(s) => s,
             None => return,
         };
@@ -357,7 +414,7 @@ impl SubscriptionStore {
                 e
             );
         }
-        drop(by_id);
+        drop(index);
     }
 
     /// 释放订阅池预留（请求取消/失败路径），归还到池可用额度。
@@ -366,8 +423,8 @@ impl SubscriptionStore {
             return;
         }
         let now = chrono::Utc::now().timestamp();
-        let mut by_id = self.by_id.write();
-        let sub = match by_id.get_mut(id) {
+        let mut index = self.index.write();
+        let sub = match index.by_id.get_mut(id) {
             Some(s) => s,
             None => return,
         };
@@ -381,15 +438,15 @@ impl SubscriptionStore {
                 e
             );
         }
-        drop(by_id);
+        drop(index);
     }
 
     /// 扫描到期订阅：active 且 end_time <= now → expired 落库。
     /// 返回刚过期的列表（调用方负责分组回退）。
     pub fn expire_due(&self, now: i64) -> Vec<UserSubscription> {
         let mut expired = Vec::new();
-        let mut by_id = self.by_id.write();
-        for sub in by_id.values_mut() {
+        let mut index = self.index.write();
+        for sub in index.by_id.values_mut() {
             if sub.status == "active" && sub.end_time > 0 && sub.end_time <= now {
                 sub.status = "expired".into();
                 sub.updated_at = now;
@@ -397,7 +454,7 @@ impl SubscriptionStore {
             }
         }
         let snapshots = expired.clone();
-        drop(by_id);
+        drop(index);
         for sub in &snapshots {
             if let Err(e) = self.persist(sub) {
                 tracing::error!("Failed to persist subscription {} expiry: {}", sub.id, e);
@@ -409,8 +466,9 @@ impl SubscriptionStore {
     /// 扫描到期的周期重置：active 且 next_reset_time 落在 now 及以前。
     /// 实际的重置执行（查 plan 算新周期点）由调用方完成——本方法只给候选。
     pub fn list_reset_due(&self, now: i64) -> Vec<UserSubscription> {
-        self.by_id
+        self.index
             .read()
+            .by_id
             .values()
             .filter(|s| {
                 s.status == "active"
@@ -422,35 +480,57 @@ impl SubscriptionStore {
             .collect()
     }
 
+    /// Publish a control-plane update only after storage accepts it, while
+    /// holding the same write lock as reserve/settle. Readers never see an
+    /// uncommitted reset/cancel, and the persisted snapshot cannot overtake a
+    /// concurrent charge. These mutations must not change index keys.
+    fn update_control_state(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut UserSubscription),
+        save: impl FnOnce(&UserSubscription) -> Result<()>,
+    ) -> Result<UserSubscription> {
+        let mut index = self.index.write();
+        let current = index
+            .by_id
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("subscription not found"))?;
+        let mut next = current.clone();
+        change(&mut next);
+        debug_assert_eq!(next.id, current.id);
+        debug_assert_eq!(next.user_id, current.user_id);
+        save(&next)?;
+        *current = next.clone();
+        Ok(next)
+    }
+
     /// 执行周期重置：清空已用配额并写入新的重置周期锚点。
     pub fn apply_reset(&self, id: &str, last_reset: i64, next_reset: i64) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
-        let mut by_id = self.by_id.write();
-        let sub = by_id
-            .get_mut(id)
-            .ok_or_else(|| anyhow::anyhow!("subscription not found"))?;
-        sub.amount_used = 0;
-        sub.last_reset_time = last_reset;
-        sub.next_reset_time = next_reset;
-        sub.updated_at = now;
-        let snapshot = sub.clone();
-        drop(by_id);
-        self.persist(&snapshot)
+        self.update_control_state(
+            id,
+            |sub| {
+                sub.amount_used = 0;
+                sub.last_reset_time = last_reset;
+                sub.next_reset_time = next_reset;
+                sub.updated_at = now;
+            },
+            |sub| self.persist(sub),
+        )?;
+        Ok(())
     }
 
     /// 取消订阅（管理员操作）：status=cancelled，end_time 截断到 now。
     pub fn cancel(&self, id: &str, now: i64) -> Result<UserSubscription> {
-        let mut by_id = self.by_id.write();
-        let sub = by_id
-            .get_mut(id)
-            .ok_or_else(|| anyhow::anyhow!("subscription not found"))?;
-        sub.status = "cancelled".into();
-        sub.end_time = now;
-        sub.updated_at = now;
-        let snapshot = sub.clone();
-        drop(by_id);
-        self.persist(&snapshot)?;
-        Ok(snapshot)
+        self.update_control_state(
+            id,
+            |sub| {
+                sub.status = "cancelled".into();
+                sub.end_time = now;
+                sub.updated_at = now;
+            },
+            |sub| self.persist(sub),
+        )
     }
 }
 
@@ -727,6 +807,85 @@ mod tests {
         e.status = "expired".into();
         s.create(e).unwrap();
         assert_eq!(s.find_active("u1", now).len(), 1);
+    }
+
+    #[test]
+    fn user_index_handles_replacement_and_reload_without_stale_membership() {
+        let s = sub_store();
+        let mut sub = active_sub(&s, 100, 3600);
+        let now = chrono::Utc::now().timestamp();
+        sub.allow_wallet_overflow = false;
+        sub.billing_mode = "count".into();
+        s.create(sub.clone()).unwrap();
+        let unrelated = active_sub(&s, 0, 3600);
+        assert!(s.has_active_count_billing("u1", now));
+        assert_eq!(s.count_by_plan("u1", "p1"), 2);
+
+        sub.user_id = "u2".into();
+        s.create(sub.clone()).unwrap();
+        s.load().unwrap();
+        assert_eq!(s.list_by_user("u1")[0].id, unrelated.id);
+        assert_eq!(s.count_by_plan("u1", "p1"), 1);
+        assert!(!s.has_active_count_billing("u1", now));
+        assert!(s.wallet_overflow_allowed("u1", now));
+        assert_eq!(s.find_active("u2", now)[0].id, sub.id);
+        assert!(s.has_active_count_billing("u2", now));
+        assert!(s.has_active_available_pool("u2", now));
+        assert!(!s.wallet_overflow_allowed("u2", now));
+
+        s.cancel(&sub.id, now).unwrap();
+        assert!(!s.has_active_count_billing("u2", now));
+        assert!(!s.has_active_available_pool("u2", now));
+        assert_eq!(s.count_by_plan("u2", "p1"), 1);
+    }
+
+    #[test]
+    fn failed_control_write_does_not_publish_reset_or_cancel() {
+        let s = sub_store();
+        let sub = active_sub(&s, 100, 3600);
+        let now = chrono::Utc::now().timestamp();
+        assert!(s.try_charge(&sub.id, 42));
+        let failed = s.update_control_state(
+            &sub.id,
+            |candidate| {
+                candidate.amount_used = 0;
+                candidate.status = "cancelled".into();
+                candidate.end_time = now;
+            },
+            |candidate| {
+                assert_eq!(candidate.amount_used, 0);
+                assert_eq!(candidate.status, "cancelled");
+                assert!(
+                    s.index.try_read().is_none(),
+                    "write must serialize with charges"
+                );
+                anyhow::bail!("simulated storage write failure");
+            },
+        );
+        assert!(failed.is_err());
+        let still_live = s.get(&sub.id).unwrap();
+        assert_eq!(still_live.amount_used, 42);
+        assert!(still_live.is_active_at(now));
+        s.apply_reset(&sub.id, now, now + 600).unwrap();
+        s.load().unwrap();
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 0);
+        s.cancel(&sub.id, now).unwrap();
+        s.load().unwrap();
+        assert_eq!(s.get(&sub.id).unwrap().status, "cancelled");
+    }
+
+    #[test]
+    fn failed_reload_preserves_the_last_complete_index() {
+        let s = sub_store();
+        let sub = active_sub(&s, 100, 3600);
+        s.store
+            .put("usersub:invalid", &"not a subscription")
+            .unwrap();
+        assert!(s.load().is_err());
+        assert_eq!(s.list_by_user("u1")[0].id, sub.id);
+        // UUID keys sort before the intentionally corrupt row.
+        let cold = SubscriptionStore::new(Arc::clone(&s.store));
+        assert_eq!(cold.list_by_user("u1")[0].id, sub.id);
     }
 
     #[test]

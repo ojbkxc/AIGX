@@ -436,7 +436,7 @@ mod tests {
 
     fn cfg() -> EpayConfig {
         EpayConfig {
-            pay_address: "https://pay.example.com".into(),
+            pay_address: "http://127.0.0.1:1".into(),
             epay_id: "1001".into(),
             epay_key: "secretkey".into(),
             pay_methods: vec!["alipay".into(), "wxpay".into()],
@@ -452,7 +452,34 @@ mod tests {
     #[tokio::test]
     async fn sign_roundtrip() {
         crate::install_rustls_provider_for_tests();
-        let client = EpayClient::new(cfg());
+        // Exercise the real signing/purchase entry point without contacting
+        // any external payment host or inheriting an ambient HTTP proxy.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = cfg();
+        config.pay_address = format!("http://{}", listener.local_addr().unwrap());
+        let (query_tx, query_rx) = tokio::sync::oneshot::channel();
+        let sender = std::sync::Arc::new(parking_lot::Mutex::new(Some(query_tx)));
+        let app = axum::Router::new().route(
+            "/mapi.php",
+            axum::routing::get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    if let Some(tx) = sender.lock().take() {
+                        let _ = tx.send(params);
+                    }
+                    async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
+                },
+            ),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut client = EpayClient::new(config);
+        client.client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
         let args = PurchaseArgs {
             pay_type: "alipay".into(),
             out_trade_no: "T1".into(),
@@ -464,6 +491,16 @@ mod tests {
             device: Device::PC,
         };
         let res = client.purchase(&args).await.unwrap();
+        let query = tokio::time::timeout(Duration::from_secs(2), query_rx)
+            .await
+            .expect("purchase should reach the loopback gateway")
+            .unwrap();
+        server.abort();
+        assert!(res
+            .url
+            .starts_with(&format!("{}/submit.php?", client.config().pay_address)));
+        assert_eq!(query.get("sign"), res.params.get("sign"));
+        assert_eq!(query.get("out_trade_no").map(String::as_str), Some("T1"));
         assert!(res.params.contains_key("sign"));
         assert_eq!(res.params.get("sign_type").unwrap(), "MD5");
         // 模拟网关回传：原参数 + trade_status，并按相同规则重新签名

@@ -275,7 +275,7 @@ pub struct PricingStore {
     /// 工具价格表（tool_name 或 `tool_name:model_prefix*` -> $/1K calls）。
     /// 读路径按需解析，不做预计算索引（与 new-api 的原子索引对应，
     /// 但 AIGX 规模下线性查找足够）。
-    tool_prices: RwLock<HashMap<String, f64>>,
+    tool_prices: RwLock<ToolPriceSnapshot>,
     store: Arc<FileStore>,
 }
 
@@ -382,7 +382,7 @@ impl PricingStore {
         let s = Self {
             prices: RwLock::new(HashMap::new()),
             ratios: RwLock::new(RatioConfig::default()),
-            tool_prices: RwLock::new(HashMap::new()),
+            tool_prices: RwLock::new(ToolPriceSnapshot::default()),
             store,
         };
         let _ = s.load();
@@ -528,7 +528,7 @@ impl PricingStore {
                 }
             }
         }
-        *self.tool_prices.write() = tool_prices;
+        *self.tool_prices.write() = ToolPriceSnapshot(Arc::new(tool_prices));
         Ok(())
     }
 
@@ -905,14 +905,57 @@ impl PricingStore {
 
     // ── 工具价格表 ──────────────────────────────────────────────────
 
+    /// Cheap immutable view: publishing a new table cannot reprice in-flight requests.
+    pub(crate) fn tool_price_snapshot(&self) -> ToolPriceSnapshot {
+        self.tool_prices.read().clone()
+    }
+
+    /// 更新工具价格表（覆盖式，与 new-api `LoadToolPricesFromJSONString` 对齐）。
+    #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
+    pub fn set_tool_prices(&self, prices: HashMap<String, f64>) -> anyhow::Result<()> {
+        let mut merged = Self::hardcoded_tool_prices();
+        for (k, v) in prices {
+            if is_valid_tool_price(v) {
+                merged.insert(k, v);
+            }
+        }
+        self.store.put(TOOL_PRICES_KEY, &merged)?;
+        *self.tool_prices.write() = ToolPriceSnapshot(Arc::new(merged));
+        Ok(())
+    }
+
+    /// 计算工具按次调用附加费（配额单位：额度，向上取整）。
+    ///
+    /// 参照 new-api `calculateTextToolCallSurcharge`：
+    ///   surcharge = Σ (price/1000 * count) * group_ratio，向上取整为「分」。
+    /// 内置保留名按内置价计费；自定义函数名仅在显式配置了价格时计费。
+    ///
+    /// 工具价仍是「$/1K calls」口径（未随模型定价重标定），因此仍 /1000；
+    /// 折算额度走 [`cny_cost_to_quota`]（无汇率因子，与模型计费同口径）。
+    pub fn calculate_tool_surcharge(
+        &self,
+        tool_calls: &HashMap<String, u64>,
+        model: &str,
+        group: &str,
+    ) -> i64 {
+        let group_ratio = self.ratios.read().group_ratio(group);
+        self.tool_price_snapshot()
+            .surcharge(tool_calls, model, group_ratio, quota_per_yuan())
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ToolPriceSnapshot(Arc<HashMap<String, f64>>);
+
+impl ToolPriceSnapshot {
     /// 获取工具价格（$/1K calls），未配置返回 0。
     ///
     /// 参照 new-api `GetToolPriceForModel` 查找规则：
-    /// 1. 精确匹配 `tool_name` 默认价；
-    /// 2. `tool_name:model_prefix*` 最长前缀匹配模型；
+    /// 1. `tool_name:model_prefix*` 最长前缀匹配模型；
+    /// 2. `tool_name` 默认价；
     /// 3. 都没有 → 0。
-    pub fn get_tool_price(&self, tool_name: &str, model: &str) -> f64 {
-        let prices = self.tool_prices.read();
+    fn get_tool_price(&self, tool_name: &str, model: &str) -> f64 {
+        let prices = &self.0;
         // 1) 默认价
         let default = prices.get(tool_name).copied().unwrap_or(0.0);
         // 2) 最长前缀覆盖（key 形如 `tool:prefix*`）
@@ -937,50 +980,29 @@ impl PricingStore {
         best.unwrap_or(default)
     }
 
-    /// 更新工具价格表（覆盖式，与 new-api `LoadToolPricesFromJSONString` 对齐）。
-    #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
-    pub fn set_tool_prices(&self, prices: HashMap<String, f64>) -> anyhow::Result<()> {
-        let mut merged = Self::hardcoded_tool_prices();
-        for (k, v) in prices {
-            if is_valid_tool_price(v) {
-                merged.insert(k, v);
-            }
-        }
-        self.store.put(TOOL_PRICES_KEY, &merged)?;
-        *self.tool_prices.write() = merged;
-        Ok(())
-    }
-
-    /// 计算工具按次调用附加费（配额单位：额度，向上取整）。
-    ///
-    /// 参照 new-api `calculateTextToolCallSurcharge`：
-    ///   surcharge = Σ (price/1000 * count) * group_ratio，向上取整为「分」。
-    /// 内置保留名按内置价计费；自定义函数名仅在显式配置了价格时计费。
-    ///
-    /// 工具价仍是「$/1K calls」口径（未随模型定价重标定），因此仍 /1000；
-    /// 折算额度走 [`cny_cost_to_quota`]（无汇率因子，与模型计费同口径）。
-    pub fn calculate_tool_surcharge(
+    pub(crate) fn surcharge(
         &self,
-        tool_calls: &HashMap<String, u64>,
+        tool_calls: &ToolCallCounts,
         model: &str,
-        group: &str,
+        group_ratio: f64,
+        quota_rate: f64,
     ) -> i64 {
-        let group_ratio = self.ratios.read().group_ratio(group);
         let mut total = 0.0f64;
         for (name, count) in tool_calls {
             if *count == 0 {
                 continue;
             }
             let price = self.get_tool_price(name, model);
-            if price <= 0.0 || price.is_nan() || price.is_infinite() {
+            if price <= 0.0 || !price.is_finite() {
                 continue;
             }
             total += price * (*count as f64) / 1000.0 * group_ratio;
         }
         if total <= 0.0 {
-            return 0;
+            0
+        } else {
+            (total * quota_rate + 0.999999) as i64
         }
-        cny_cost_to_quota(total)
     }
 }
 

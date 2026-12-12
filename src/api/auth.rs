@@ -155,14 +155,16 @@ impl ApiKey {
     /// 是否超出额度上限（含已预留）
     pub fn is_quota_exhausted(&self) -> bool {
         match self.quota_limit {
-            Some(limit) => self.used_quota + self.reserved_total() >= limit,
+            Some(limit) => {
+                crate::user::quota_headroom(limit, self.used_quota, self.reserved_total()) == 0
+            }
             None => false,
         }
     }
 
     /// 当前全部未结算预留之和（P0-2：逐笔预留的聚合视图）。
     pub fn reserved_total(&self) -> i64 {
-        self.reservations.iter().map(|r| r.amount).sum()
+        crate::user::reservation_total(&self.reservations)
     }
 
     /// 自增版本号（P1-4：每次修改调用，异步落盘据此丢弃旧快照）。
@@ -546,11 +548,11 @@ impl ApiKeyStore {
             None => return false,
         };
         if let Some(limit) = api_key.quota_limit {
-            if api_key.used_quota + amount > limit {
+            if amount > crate::user::quota_headroom(limit, api_key.used_quota, 0) {
                 return false;
             }
         }
-        api_key.used_quota += amount;
+        api_key.used_quota = api_key.used_quota.saturating_add(amount);
         api_key.last_used_at = Some(chrono::Utc::now().timestamp());
         api_key.bump_version();
         let snapshot = api_key.clone();
@@ -570,7 +572,9 @@ impl ApiKeyStore {
         let mut keys = self.keys.write();
         let api_key = Arc::make_mut(keys.get_mut(id)?);
         if let Some(limit) = api_key.quota_limit {
-            if api_key.used_quota + api_key.reserved_total() + amount > limit {
+            if amount
+                > crate::user::quota_headroom(limit, api_key.used_quota, api_key.reserved_total())
+            {
                 return None;
             }
         }
@@ -603,17 +607,18 @@ impl ApiKeyStore {
             api_key.reservations.remove(pos);
         }
         // P0-3：used_quota 照记（不白送），超限部分累计 overdraft
-        let limit = api_key.quota_limit.unwrap_or(i64::MAX);
-        let before_over = (api_key.used_quota - limit).max(0);
-        api_key.used_quota += actual;
-        let over = (api_key.used_quota - limit).max(0) - before_over;
+        let over = crate::user::accrue_usage(
+            &mut api_key.used_quota,
+            &mut api_key.overdraft_quota,
+            api_key.quota_limit,
+            actual,
+        );
         if over > 0 {
-            api_key.overdraft_quota += over;
             tracing::warn!(
                 key = %api_key.id,
                 overdraft_delta = over,
                 used_quota = api_key.used_quota,
-                quota_limit = limit,
+                quota_limit = ?api_key.quota_limit,
                 "settle_quota exceeded key quota_limit; recorded as overdraft"
             );
         }
@@ -1035,12 +1040,12 @@ mod session_registry_tests {
     /// 避免污染全局 `secret::data_dir`——后者是进程级全局态，并行测试下
     /// 会被其他模块的 set_data_dir 换掉）。
     fn temp_data_dir(tag: &str) -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("aigx-apikey-{tag}-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // PID + sequence repeats in sandboxed test runs sharing TMPDIR.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("aigx-apikey-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         dir
     }
 
@@ -1220,6 +1225,51 @@ mod session_registry_tests {
         assert_eq!(after.used_quota, 150);
         assert_eq!(after.overdraft_quota, 50);
         assert!(after.is_quota_exhausted());
+    }
+
+    #[test]
+    fn apikey_limited_quota_does_not_wrap_at_storage_ceiling() {
+        let s = key_store();
+        let k = s.generate("limited").unwrap();
+        s.update(&k.id, |key| key.quota_limit = Some(i64::MAX))
+            .unwrap();
+        assert!(s.charge_quota(&k.id, i64::MAX - 20));
+        assert!(!s.charge_quota(&k.id, 21));
+        let first = s.reserve_quota(&k.id, 12).unwrap();
+        let second = s.reserve_quota(&k.id, 8).unwrap();
+        assert!(s.reserve_quota(&k.id, 1).is_none());
+        let full = s.validate(&k.key).unwrap();
+        assert_eq!(full.reserved_total(), 20);
+        assert!(full.is_quota_exhausted());
+
+        s.settle_quota(&k.id, first, 30);
+        let mid = s.validate(&k.key).unwrap();
+        assert_eq!(mid.used_quota, i64::MAX);
+        assert_eq!(mid.overdraft_quota, 10);
+        assert_eq!(mid.reserved_total(), 8);
+        assert!(mid.is_quota_exhausted());
+        s.settle_quota(&k.id, second, 8);
+        let after = s.validate(&k.key).unwrap();
+        assert_eq!(after.used_quota, i64::MAX);
+        assert_eq!(after.overdraft_quota, 18);
+        assert_eq!(after.reserved_total(), 0);
+    }
+
+    #[test]
+    fn apikey_unlimited_aggregate_clamps_without_losing_individual_holds() {
+        let s = key_store();
+        let k = s.generate("unlimited").unwrap();
+        let first = s.reserve_quota(&k.id, i64::MAX).unwrap();
+        let second = s.reserve_quota(&k.id, 10).unwrap();
+        assert_eq!(s.validate(&k.key).unwrap().reserved_total(), i64::MAX);
+        s.settle_quota(&k.id, first, i64::MAX);
+        assert_eq!(s.validate(&k.key).unwrap().reserved_total(), 10);
+        s.settle_quota(&k.id, second, 10);
+        let after = s.validate(&k.key).unwrap();
+        assert_eq!(after.used_quota, i64::MAX);
+        assert_eq!(after.overdraft_quota, 0);
+        assert_eq!(after.reserved_total(), 0);
+        assert!(!after.is_quota_exhausted());
     }
 
     /// G2：API key 逐笔预留超时只清过期那条。

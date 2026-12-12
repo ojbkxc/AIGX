@@ -3,7 +3,7 @@ use axum::{http::StatusCode, Json};
 use super::*;
 use crate::bridge::ChatFormat;
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 
 /// 配额（额度）→ 微美元。
 ///
@@ -64,11 +64,7 @@ pub(crate) fn is_count_billing(state: &AppState, api_key: &crate::api::auth::Api
         .as_deref()
         .map(|uid| {
             let now = chrono::Utc::now().timestamp();
-            state
-                .subscription_store
-                .find_active(uid, now)
-                .iter()
-                .any(|s| s.is_count_billing())
+            state.subscription_store.has_active_count_billing(uid, now)
         })
         .unwrap_or(false)
 }
@@ -351,19 +347,12 @@ pub(crate) struct PriceSnapshot {
     pub group_ratio: f64,
     /// 计价时冻结的兑换倍率（1 元 = ? 额度），冻结以消除改倍率导致的结算漂移。
     pub quota_rate: f64,
+    tool_prices: Option<crate::pricing::ToolPriceSnapshot>,
 }
 
 impl PriceSnapshot {
-    /// 空快照（无计价条目）：结算按 0 处理。
-    fn empty() -> Self {
-        Self {
-            count_flat: None,
-            count_price: None,
-            price: None,
-            model_ratio: 1.0,
-            group_ratio: 1.0,
-            quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
-        }
+    fn has_price_terms(&self) -> bool {
+        self.count_flat.is_some() || self.count_price.is_some() || self.price.is_some()
     }
 }
 
@@ -399,6 +388,7 @@ fn capture_price_snapshot(
                     model_ratio: 1.0,
                     group_ratio: 1.0,
                     quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+                    tool_prices: None,
                 };
             }
         }
@@ -416,6 +406,7 @@ fn capture_price_snapshot(
                 model_ratio,
                 group_ratio,
                 quota_rate: crate::pricing::quota_per_yuan(),
+                tool_prices: None,
             };
         }
         return PriceSnapshot {
@@ -425,6 +416,7 @@ fn capture_price_snapshot(
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+            tool_prices: None,
         };
     }
     let priced_name = state
@@ -446,6 +438,7 @@ fn capture_price_snapshot(
         model_ratio,
         group_ratio,
         quota_rate: crate::pricing::quota_per_yuan(),
+        tool_prices: Some(state.pricing_store.tool_price_snapshot()),
     }
 }
 
@@ -516,15 +509,12 @@ fn snapshot_is_count_mode(snapshot: &PriceSnapshot) -> bool {
 /// 与 `resolve_billing_quota` 同构，但计价参数取自快照而非实时查价：
 /// - count billing → 快照冻结的固定扣额（不随 token/工具变化）；
 /// - token 计费 → 快照冻结的 ModelPrice + model_ratio + group_ratio；
-/// - 工具附加费 → 快照冻结的 group_ratio（工具单价仍实时查——预留阶段
-///   无法预知调用哪些工具，且 PricingStore 无批量快照接口，group_ratio
-///   已冻结即可消除倍率漂移这一主要风险）。
+/// - 工具附加费 → 冻结工具价表；直到结算知道实际工具名和次数后才匹配并计算。
 ///
 /// **工具费只在 token 套餐叠加**：count 套餐是「每次固定价」，工具调用已含在
 /// 次价里；与 [`resolve_billing_quota`] 的 count 分支（早返回、不叠加工具费）
 /// 保持同一口径，消除「是否走预留」导致的扣费差异。
 fn compute_cost_from_snapshot(
-    state: &AppState,
     snapshot: &PriceSnapshot,
     model: &str,
     prompt_tokens: u64,
@@ -532,29 +522,19 @@ fn compute_cost_from_snapshot(
     cached_tokens: u64,
     tool_calls: Option<&crate::pricing::ToolCallCounts>,
 ) -> i64 {
-    let mut c =
+    let cost =
         compute_cost_from_snapshot_pure(snapshot, prompt_tokens, completion_tokens, cached_tokens);
-    // 工具按次附加费（仅 token 套餐；group_ratio 用快照冻结值，与 token 倍率口径一致）
-    if !snapshot_is_count_mode(snapshot) {
-        if let Some(tools) = tool_calls {
-            let mut total = 0.0f64;
-            for (name, count) in tools {
-                if *count == 0 {
-                    continue;
-                }
-                let tp = state.pricing_store.get_tool_price(name, model);
-                if tp <= 0.0 || tp.is_nan() || tp.is_infinite() {
-                    continue;
-                }
-                total += tp * (*count as f64) / 1000.0 * snapshot.group_ratio;
-            }
-            if total > 0.0 {
-                // 工具价仍是 $/1K calls 口径，折额度走 quota_rate（无汇率因子，与模型计费同口径）。
-                c = c.saturating_add((total * snapshot.quota_rate + 0.999999) as i64);
-            }
-        }
+    if snapshot_is_count_mode(snapshot) {
+        return cost;
     }
-    c
+    let surcharge = snapshot
+        .tool_prices
+        .as_ref()
+        .zip(tool_calls)
+        .map_or(0, |(prices, tools)| {
+            prices.surcharge(tools, model, snapshot.group_ratio, snapshot.quota_rate)
+        });
+    cost.saturating_add(surcharge)
 }
 
 /// 逐帧合并流式 usage（纯函数，单测覆盖）。
@@ -629,6 +609,9 @@ pub(crate) fn stream_billing_tokens(
 /// 预留记录（P1：两段式计费；P0-2：用户/key 侧改为逐笔 token）
 #[derive(Clone)]
 pub(crate) struct Reservation {
+    /// All clones belong to one request. Only the first terminal path can
+    /// mutate the subscription, wallet and API-key ledgers.
+    finalized: Arc<AtomicBool>,
     /// 用户侧预留 token（0=无用户预留）
     pub user_token: u64,
     /// API key 侧预留 token（0=无 key 预留）
@@ -643,6 +626,47 @@ pub(crate) struct Reservation {
     /// 价格快照（P1-8：结算用预留时冻结的单价/倍率，防改价漂移）
     pub price_snapshot: PriceSnapshot,
 }
+impl Reservation {
+    fn try_finalize(&self) -> bool {
+        // This bit only elects one writer; it does not publish ledger state.
+        !self
+            .finalized
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn without_precharge(price_snapshot: PriceSnapshot) -> Self {
+        Self {
+            finalized: Arc::new(AtomicBool::new(false)),
+            user_token: 0,
+            key_token: 0,
+            reserved_sub: 0,
+            sub_allocs: Vec::new(),
+            price_snapshot,
+        }
+    }
+}
+
+/// The API key is the last admission gate. A rejection at this point
+/// must undo every earlier hold, including holds on multiple subscriptions.
+fn reserve_key_or_rollback(
+    user_token: u64,
+    subscriptions: &[(String, i64)],
+    reserve_key: impl FnOnce() -> Option<u64>,
+    release_user: impl FnOnce(u64),
+    mut release_subscription: impl FnMut(&str, i64),
+) -> Option<u64> {
+    let result = reserve_key();
+    if result.is_none() {
+        if user_token != 0 {
+            release_user(user_token);
+        }
+        for (id, amount) in subscriptions {
+            release_subscription(id, *amount);
+        }
+    }
+    result
+}
+
 /// 预留配额（P1：两段式计费第一步）。
 ///
 /// 在请求发起前调用，估算 token 并预留相应配额。返回预留记录供后续结算使用。
@@ -660,7 +684,6 @@ pub(crate) fn reserve_usage(
     // 快照与 live 查价在 reserve 时刻等价，但 settle 时用快照而非重查。
     let price_snapshot = capture_price_snapshot(state, api_key, requested_model, model, group);
     let estimated_cost = compute_cost_from_snapshot(
-        state,
         &price_snapshot,
         model,
         estimated_prompt_tokens,
@@ -671,13 +694,9 @@ pub(crate) fn reserve_usage(
     );
 
     if estimated_cost <= 0 {
-        return Ok(Reservation {
-            user_token: 0,
-            key_token: 0,
-            reserved_sub: 0,
-            sub_allocs: Vec::new(),
-            price_snapshot: PriceSnapshot::empty(),
-        });
+        // Zero estimated cost is not a missing price: a free or zero-rate
+        // request must not start using newly configured prices at settlement.
+        return Ok(Reservation::without_precharge(price_snapshot));
     }
 
     // P2 订阅化：优先尝试用活跃订阅池承接（最早到期的先用）。
@@ -741,28 +760,33 @@ pub(crate) fn reserve_usage(
         }
     }
 
-    // 预留 API key 配额
-    let key_token = match state
-        .api_key_store
-        .reserve_quota(&api_key.id, estimated_cost)
-    {
-        Some(tok) => tok,
-        None => {
-            // 回滚用户预留——按 token 精确解冻（P0-2）
-            if user_token != 0 {
-                if let Some(uid) = &api_key.user_id {
-                    state.user_store.release_quota(uid, user_token);
-                }
+    // The key quota still covers the entire estimate, regardless of how the
+    // subscription and wallet split it.
+    let key_token = reserve_key_or_rollback(
+        user_token,
+        &sub_allocs,
+        || {
+            state
+                .api_key_store
+                .reserve_quota(&api_key.id, estimated_cost)
+        },
+        |token| {
+            if let Some(uid) = &api_key.user_id {
+                state.user_store.release_quota(uid, token);
             }
-            return Err(openai_error_response(
-                "insufficient_quota",
-                "API key quota insufficient",
-                StatusCode::PAYMENT_REQUIRED,
-            ));
-        }
-    };
+        },
+        |id, amount| state.subscription_store.release(id, amount),
+    )
+    .ok_or_else(|| {
+        openai_error_response(
+            "insufficient_quota",
+            "API key quota insufficient",
+            StatusCode::PAYMENT_REQUIRED,
+        )
+    })?;
 
     Ok(Reservation {
+        finalized: Arc::new(AtomicBool::new(false)),
         user_token,
         key_token,
         reserved_sub,
@@ -879,13 +903,13 @@ pub(crate) fn settle_usage(
     cached_tokens: u64,
     tool_calls: Option<&crate::pricing::ToolCallCounts>,
 ) -> i64 {
+    if !reservation.try_finalize() {
+        return 0;
+    }
     // P1-8：优先用预留时冻结的价格快照结算，而非实时查价——避免预留期间
     // 改价导致实扣额与预留冻结价漂移（实扣额 ≠ 预留额）。快照为空（Reservation
     // 未携带快照的异常路径）时回退实时查价，保持与旧行为一致、避免误记 0 扣费。
-    let actual_cost = if reservation.price_snapshot.count_flat.is_none()
-        && reservation.price_snapshot.count_price.is_none()
-        && reservation.price_snapshot.price.is_none()
-    {
+    let actual_cost = if !reservation.price_snapshot.has_price_terms() {
         resolve_billing_quota(
             state,
             api_key,
@@ -899,7 +923,6 @@ pub(crate) fn settle_usage(
         )
     } else {
         compute_cost_from_snapshot(
-            state,
             &reservation.price_snapshot,
             model,
             actual_prompt_tokens,
@@ -922,7 +945,7 @@ pub(crate) fn settle_usage(
 /// 命中请求不消耗上游资源，费用 = 调用方算好的 `cache_cost`（按缓存读价，
 /// 未配 cache_price 时为 0）。本函数按与正常路径**完全一致**的口径结算：
 /// 订阅池承接 → 用户钱包 → key 侧，逐笔摘除预留。返回实际入账额
-/// （恒等于 `cache_cost`，超限部分记 overdraft 而非漏记），调用方据此写
+/// （首次完成时为 `cache_cost`，已处理的预留返回 0），调用方据此写
 /// `log.cost`，保证「预留归零、实扣 == 记录值」。`cache_cost == 0` 时
 /// 等价于全额退还预留（无消费）。
 pub(crate) fn settle_cache_hit(
@@ -931,6 +954,9 @@ pub(crate) fn settle_cache_hit(
     reservation: &Reservation,
     cache_cost: i64,
 ) -> i64 {
+    if !reservation.try_finalize() {
+        return 0;
+    }
     let cache_cost = cache_cost.max(0);
     if cache_cost > 0 {
         crate::metrics::global().record_cost("usd", quota_to_micro_usd(cache_cost));
@@ -949,6 +975,9 @@ pub(crate) fn release_reservation(
     api_key: &crate::api::auth::ApiKey,
     reservation: &Reservation,
 ) {
+    if !reservation.try_finalize() {
+        return;
+    }
     if reservation.user_token != 0 {
         if let Some(uid) = &api_key.user_id {
             state.user_store.release_quota(uid, reservation.user_token);
@@ -1890,6 +1919,7 @@ mod price_snapshot_tests {
             model_ratio,
             group_ratio,
             quota_rate: 200.0,
+            tool_prices: None,
         }
     }
 
@@ -1903,6 +1933,7 @@ mod price_snapshot_tests {
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+            tool_prices: None,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 100, 200, 0), 42);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 999999, 0, 0), 42);
@@ -1926,6 +1957,216 @@ mod price_snapshot_tests {
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 12);
     }
 
+    #[test]
+    fn inflight_tool_surcharge_uses_the_admission_table() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let pricing = crate::pricing::PricingStore::new(storage.clone());
+        pricing
+            .set_tool_prices(
+                [
+                    ("custom_lookup".into(), 20.0),
+                    ("custom_lookup:gpt-*".into(), 30.0),
+                    ("custom_lookup:gpt-4*".into(), 50.0),
+                ]
+                .into(),
+            )
+            .unwrap();
+        let mut admitted = token_snapshot(1.0, 1.0, None, 1.0, 2.0);
+        admitted.tool_prices = Some(pricing.tool_price_snapshot());
+        let reservation = Reservation::without_precharge(admitted);
+
+        // Simulate a second node writing the catalog, followed by the
+        // same persisted reload that the state-sync engine uses.
+        crate::pricing::PricingStore::new(storage)
+            .set_tool_prices(
+                [
+                    ("custom_lookup".into(), 100.0),
+                    ("custom_lookup:gpt-4*".into(), 150.0),
+                    ("new_tool".into(), 200.0),
+                ]
+                .into(),
+            )
+            .unwrap();
+        pricing.load().unwrap();
+        let mut next = token_snapshot(1.0, 1.0, None, 1.0, 2.0);
+        next.tool_prices = Some(pricing.tool_price_snapshot());
+        let tools = [("custom_lookup".into(), 10), ("new_tool".into(), 10)].into();
+        let charge = |snapshot: &PriceSnapshot| {
+            compute_cost_from_snapshot(snapshot, "gpt-4.2", 0, 0, 0, Some(&tools))
+        };
+        // Old longest-prefix rate (50); tool added after admission is not backdated.
+        assert_eq!(charge(&reservation.price_snapshot), 200);
+        // New request: longest-prefix rate (150) and newly priced tool (200).
+        assert_eq!(charge(&next), 1_400);
+        next.count_flat = Some(42);
+        assert_eq!(charge(&next), 42);
+    }
+
+    #[test]
+    fn reservation_clones_allow_only_one_terminal_path() {
+        let reservation = Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0));
+        let mutually_exclusive = std::thread::scope(|scope| {
+            let contenders: Vec<_> = (0..8)
+                .map(|_| {
+                    let cloned = reservation.clone();
+                    scope.spawn(move || cloned.try_finalize())
+                })
+                .collect();
+            contenders
+                .into_iter()
+                .filter_map(|w| w.join().unwrap().then_some(()))
+                .count()
+        });
+        assert_eq!(mutually_exclusive, 1);
+        assert!(!reservation.try_finalize());
+
+        let next = Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0));
+        assert!(
+            next.try_finalize(),
+            "a different request keeps its own gate"
+        );
+    }
+
+    #[test]
+    fn zero_estimate_retains_explicit_free_or_priced_terms() {
+        let mut free = token_snapshot(300.0, 900.0, None, 2.0, 3.0);
+        free.price.as_mut().unwrap().price_type = "free".into();
+        let free = Reservation::without_precharge(free);
+        assert!(free.price_snapshot.has_price_terms());
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&free.price_snapshot, 1000, 1000, 0),
+            0
+        );
+
+        let fixed_free = PriceSnapshot {
+            count_flat: Some(0),
+            count_price: None,
+            price: None,
+            model_ratio: 1.0,
+            group_ratio: 1.0,
+            quota_rate: 200.0,
+            tool_prices: None,
+        };
+        let fixed_free = Reservation::without_precharge(fixed_free);
+        assert!(fixed_free.price_snapshot.has_price_terms());
+        assert!(snapshot_is_count_mode(&fixed_free.price_snapshot));
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&fixed_free.price_snapshot, 1000, 1000, 0),
+            0
+        );
+
+        let priced = Reservation::without_precharge(token_snapshot(30.0, 60.0, None, 1.0, 1.0));
+        assert!(priced.price_snapshot.has_price_terms());
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&priced.price_snapshot, 0, 0, 0),
+            0
+        );
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&priced.price_snapshot, 1000, 500, 0),
+            12
+        );
+    }
+
+    #[test]
+    fn denied_key_admission_releases_every_prior_hold_once() {
+        let subs = vec![("a".to_owned(), 30), ("b".to_owned(), 20)];
+        let mut wallet = Vec::new();
+        let mut released = Vec::new();
+        assert_eq!(
+            reserve_key_or_rollback(
+                7,
+                &subs,
+                || None,
+                |t| wallet.push(t),
+                |id, q| {
+                    released.push((id.to_owned(), q));
+                }
+            ),
+            None
+        );
+        assert_eq!(wallet, [7]);
+        assert_eq!(released, subs);
+
+        // If subscriptions originally covered the estimate, there is no wallet
+        // hold, but the key denial still has to return every subscription hold.
+        released.clear();
+        assert!(reserve_key_or_rollback(
+            0,
+            &subs,
+            || None,
+            |_| panic!("no wallet hold"),
+            |id, q| released.push((id.to_owned(), q)),
+        )
+        .is_none());
+        assert_eq!(released, subs);
+
+        assert_eq!(
+            reserve_key_or_rollback(
+                7,
+                &subs,
+                || Some(9),
+                |_| panic!("admitted request keeps its wallet hold"),
+                |_, _| panic!("admitted request keeps its subscription holds"),
+            ),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn key_limit_rejection_restores_real_wallet_and_subscription_pools() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let users = crate::user::UserStore::new(store.clone());
+        let subs = crate::plan::subscription::SubscriptionStore::new(store.clone());
+        let keys = crate::api::auth::ApiKeyStore::new(store.clone(), dir.path().to_path_buf());
+        let user = users
+            .create(
+                "key-denial-fixture@example.test",
+                "test",
+                crate::user::Role::User,
+                100,
+            )
+            .unwrap();
+        let key = keys.generate("quota rejection fixture").unwrap();
+        keys.update(&key.id, |k| k.quota_limit = Some(60)).unwrap();
+
+        let now = chrono::Utc::now().timestamp();
+        for id in ["first", "second"] {
+            let sub = serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user.id, "plan_id": "fixture",
+                "amount_total": 100, "start_time": now, "end_time": now + 3600,
+                "created_at": now
+            }))
+            .unwrap();
+            subs.create(sub).unwrap();
+        }
+
+        // Preserve a previous charge and an unrelated request's wallet hold.
+        assert!(subs.try_charge("first", 11));
+        let _unrelated = users.reserve_quota(&user.id, 8).unwrap();
+        assert!(subs.try_reserve("first", 30));
+        assert!(subs.try_reserve("second", 20));
+        let wallet = users.reserve_quota(&user.id, 20).unwrap();
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 72);
+
+        let result = reserve_key_or_rollback(
+            wallet,
+            &[("first".into(), 30), ("second".into(), 20)],
+            || keys.reserve_quota(&key.id, 70),
+            |token| users.release_quota(&user.id, token),
+            |id, amount| subs.release(id, amount),
+        );
+        assert_eq!(result, None);
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 92);
+        let denied_key = keys.validate(&key.key).unwrap();
+        assert_eq!(denied_key.used_quota, 0);
+        assert!(denied_key.reservations.is_empty());
+        let loaded = crate::plan::subscription::SubscriptionStore::new(store);
+        assert_eq!(loaded.get("first").unwrap().amount_used, 11);
+        assert_eq!(loaded.get("second").unwrap().amount_used, 0);
+    }
+
     // 4. 空快照回退：price=None + count_flat=None → 0
     #[test]
     fn empty_snapshot_returns_zero() {
@@ -1936,6 +2177,7 @@ mod price_snapshot_tests {
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+            tool_prices: None,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 0);
     }
@@ -1996,6 +2238,7 @@ mod price_snapshot_tests {
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+            tool_prices: None,
         };
         // count 型：base = input_price = 0.04 CNY/次 → ×200 = 8 额度
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 999, 0, 999), 8);
@@ -2012,6 +2255,7 @@ mod price_snapshot_tests {
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: 200.0,
+            tool_prices: None,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 100);
         assert_eq!(
@@ -2027,6 +2271,7 @@ mod price_snapshot_tests {
             model_ratio: 2.0,
             group_ratio: 0.5,
             quota_rate: 200.0,
+            tool_prices: None,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 100);
     }
@@ -2041,6 +2286,7 @@ mod price_snapshot_tests {
             model_ratio: 1.0,
             group_ratio: 1.0,
             quota_rate: 200.0,
+            tool_prices: None,
         };
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 0, 0, 0), 7);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 5000, 5000, 0), 7);
@@ -2057,6 +2303,7 @@ mod price_snapshot_tests {
             model_ratio: 3.0,
             group_ratio: 2.0,
             quota_rate: 200.0,
+            tool_prices: None,
         };
         assert_eq!(
             compute_cost_from_snapshot_pure(&snap, 1_000_000, 1_000_000, 0),
@@ -2072,6 +2319,7 @@ mod price_snapshot_tests {
             model_ratio: 3.0,
             group_ratio: 2.0,
             quota_rate: 200.0,
+            tool_prices: None,
         };
         assert_eq!(
             compute_cost_from_snapshot_pure(&snap, 1_000_000, 1_000_000, 0),
