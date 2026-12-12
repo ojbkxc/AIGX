@@ -30,7 +30,7 @@
 
   .glass-input:focus {
     border-color: var(--accent-color);
-    box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.2);
+    box-shadow: 0 0 0 3px var(--accent-soft);
     outline: none;
   }
 
@@ -160,26 +160,26 @@
 
 :root {
   color-scheme: light;
-  --bg-color: #f5f7fb;
+  --bg-color: #ffffff;
   /* —— 层级 token（三档细分）：surface 背景层 / text 文字层 / control 输入控件层 / rail 侧栏 —— */
-  --surface-2: #eff3f9;   /* 面板/区块层背景 */
+  --surface-2: #f5f5f5;   /* 面板/区块层背景 */
   --surface-3: #ffffff;   /* 卡片/弹窗/浮层背景 */
-  --text-1: #152039;      /* 主文本 */
-  --text-2: #485771;      /* 次要文本（白底≈7:1，满足 WCAG AA 正文级） */
-  --text-3: #64728a;      /* 弱化文本（白底≈4.7:1） */
+  --text-1: #171717;      /* 主文本 */
+  --text-2: #525252;      /* 次要文本（白底≈7:1，满足 WCAG AA 正文级） */
+  --text-3: #666666;      /* 弱化文本（白底≈4.7:1） */
   --control-bg: #ffffff;      /* 输入控件背景 */
-  --control-border: #d3dbe8;  /* 输入控件描边 */
-  --control-hover: #eaf0fb;   /* 输入控件悬停背景 */
-  --rail-bg: var(--surface-3);
+  --control-border: #d9d9d9;  /* 输入控件描边 */
+  --control-hover: #ededed;   /* 输入控件悬停背景 */
+  --rail-bg: #f8f8f8;
   /* 旧 token 收口到层级 token（存量引用兼容层，新代码优先用上面的语义名） */
   --card-bg: var(--surface-3);
-  --border-color: #e1e7f0;
+  --border-color: #e6e6e6;
   --text-main: var(--text-1);
   --text-muted: var(--text-2);
   --text-faint: var(--text-3);
-  --accent-color: #2857d9;
+  --accent-color: #212121;
   --primary-color: var(--accent-color);
-  --primary-hover: #2048c0;
+  --primary-hover: #383838;
   /* 命名色板别名：与语义色同值，统一收口到语义 token（存量引用兼容，勿删名） */
   --mint: var(--success-color);
   --cyan: var(--info-color);
@@ -193,15 +193,15 @@
   --btn-secondary-bg: var(--surface-2);
   --btn-secondary-hover: var(--control-hover);
   --btn-secondary-text: var(--text-1);
-  --modal-overlay-bg: rgb(15 28 56 / 38%);
+  --modal-overlay-bg: rgb(0 0 0 / 38%);
   --glass-blur: 0px;
-  --card-shadow: 0 2px 5px rgb(28 52 91 / 4%);
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 4%);
   --success-color: #10b981;
   --warning-color: #f59e0b;
   --danger-color: #ef4444;
   --sidebar-bg: var(--rail-bg);
-  --sidebar-menu-hover: #f3f6fc;
-  --table-header-bg: #f5f7fc;
+  --sidebar-menu-hover: #eeeeee;
+  --table-header-bg: #f7f7f7;
   --section-item-bg: var(--surface-2);
   --code-bg: var(--surface-2);
   --code-color: var(--text-1);
@@ -214,9 +214,9 @@
   --sidebar-width-collapsed: 64px;
   --font-size-sm: 13px;
   --font-size-md: 14px;
-  --line-strong: #bfcbdf;
-  --shadow: 0 18px 48px -12px rgb(21 42 78 / 20%), 0 3px 10px rgb(21 42 78 / 5%);
-  --hover-bg: rgb(46 89 189 / 5%);
+  --line-strong: #a3a3a3;
+  --shadow: 0 16px 44px rgb(0 0 0 / 14%), 0 2px 8px rgb(0 0 0 / 6%);
+  --hover-bg: rgb(0 0 0 / 5%);
   --surface-bg: var(--surface-2);
   --danger-soft: rgba(239, 68, 68, 0.1);
   --danger: var(--danger-color);
@@ -235,8 +235,8 @@
   --transition-fast: 120ms ease;
   /* —— 语义色软背景 / 边框 token：面板提示条、徽章、气泡等软着色层（新语义）—— */
   --accent-hue: 224;
-  --accent-soft: #e9efff;
-  --primary-bg: rgb(45 91 220 / 8%);
+  --accent-soft: #eaeaea;
+  --primary-bg: rgb(0 0 0 / 7%);
   --primary-bd: color-mix(in srgb, var(--primary-color) 40%, transparent);
   --info-bg: rgba(59, 130, 246, 0.08);
   --info-border: rgba(59, 130, 246, 0.3);
@@ -245,18 +245,18 @@
   --success-border: rgba(34, 197, 94, 0.4);
   --warning-bg: rgba(245, 158, 11, 0.1);
   --warning-border: rgba(245, 158, 11, 0.35);
-  --chip-bg: #edf1f7;
+  --chip-bg: #eeeeee;
   --surface-muted: rgba(127, 127, 127, 0.06);
-  --surface-subtle: #f7f9fc;
-  --user-bubble-bg: #e7efff;
+  --surface-subtle: #fafafa;
+  --user-bubble-bg: #f4f4f4;
   --glass-border: rgb(255 255 255 / 0.14);
   --font-mono: 'JetBrainsMono', 'SF Mono', 'Consolas', ui-monospace, monospace;
   /* —— 圆角 / 布局 utility（主题无关的纯度量值，dark 块不覆盖）——
-     统一圆角：控件 8px / 卡片 12px / 小件 6px / 大浮层 16px。 */
+     统一圆角：控件 10px / 卡片 16px / 小件 6px / 大浮层 20px。 */
   --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 14px;
-  --r-xl: 16px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --r-xl: 20px;
   --docs-api-side-w: 280px;
   --skel-cols: 5;
   --ch-colset-top: 260px;
@@ -300,30 +300,30 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-color: #0d1320;
+  --bg-color: #212121;
   /* 主题专属值：与浅色块成对定义。纯别名只在 :root 定义一次，暗色下经 var() 自动取暗色值，不在此重复声明。 */
-  --surface-2: #1d283d;
-  --surface-3: #151e2e;
-  --rail-bg: #111a29;
-  --text-1: #f2f6ff;
-  --text-2: #bec9dc;
-  --text-3: #99abc5;
-  --control-bg: #121b2c;
-  --control-border: #384965;
-  --control-hover: #263754;
-  --border-color: #2a374e;
-  --accent-color: #90afff;
-  --primary-hover: #aac2ff;
+  --surface-2: #2f2f2f;
+  --surface-3: #282828;
+  --rail-bg: #171717;
+  --text-1: #f2f2f2;
+  --text-2: #c4c4c4;
+  --text-3: #a8a8a8;
+  --control-bg: #282828;
+  --control-border: #484848;
+  --control-hover: #383838;
+  --border-color: #383838;
+  --accent-color: #f3f3f3;
+  --primary-hover: #dddddd;
   --btn-secondary-bg: var(--surface-2);
   --btn-secondary-hover: var(--control-hover);
   --modal-overlay-bg: rgba(0, 0, 0, 0.62);
-  --card-shadow: 0 2px 5px rgb(0 6 20 / 14%);
+  --card-shadow: 0 1px 3px rgb(0 0 0 / 18%);
   --sidebar-menu-hover: rgba(255, 255, 255, 0.06);
-  --table-header-bg: #1a2538;
-  --code-bg: #0e1625;
+  --table-header-bg: #2f2f2f;
+  --code-bg: #191919;
   --code-color: #e4e4e7;
   --code-border: rgba(255, 255, 255, 0.1);
-  --accent-contrast: #091934;
+  --accent-contrast: #171717;
   --line-strong: rgba(255, 255, 255, 0.18);
   --hover-bg: rgba(255, 255, 255, 0.06);
   --danger-soft: rgba(239, 68, 68, 0.18);
@@ -333,8 +333,8 @@
   --warning-text: #fbbf24;
   --info-text: #60a5fa;
   /* 暗色下的软着色层（同族浅色变体，保证在深底上的可见度） */
-  --accent-soft: #22375e;
-  --primary-bg: rgb(100 143 255 / 16%);
+  --accent-soft: #363636;
+  --primary-bg: rgb(255 255 255 / 10%);
   --info-bg: rgba(59, 130, 246, 0.16);
   --info-border: rgba(59, 130, 246, 0.4);
   --success-bg: rgba(34, 197, 94, 0.18);
@@ -343,8 +343,8 @@
   --warning-border: rgba(245, 158, 11, 0.5);
   --chip-bg: rgba(255, 255, 255, 0.08);
   --surface-muted: rgba(255, 255, 255, 0.06);
-  --surface-subtle: #111a29;
-  --user-bubble-bg: #20375f;
+  --surface-subtle: #242424;
+  --user-bubble-bg: #303030;
   --shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
 }
 
@@ -3206,4 +3206,9 @@ td.align-right, th.align-right { text-align: right; }
 
 .version-guard-banner button:hover {
   background: rgb(255 255 255 / 0.08);
+}
+
+/* 内置标志是黑线透明底；暗色下反相，不修改用户上传的品牌图。 */
+:root[data-theme="dark"] :is(.sidebar-head, .mobile-brand) img[src="/logo.png"] {
+  filter: invert(1);
 }

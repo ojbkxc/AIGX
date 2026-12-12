@@ -1,4 +1,4 @@
-import { expect, loginAsAdmin, test } from './fixtures';
+import { expect, loginAsAdmin, newChatSession, test } from './fixtures';
 
 test('登录方式支持键盘切换，重置密码弹窗能返回原表单', async ({ page }) => {
   await page.goto('/login');
@@ -51,6 +51,7 @@ test('报表的自定义日期控件与统计卡片适配当前宽度', async ({
   await page.locator('.range-switcher-btn').last().click();
   await expect(page.locator('.range-custom-inputs input').last()).toBeInViewport();
   await expect(page.locator('.report-overview .stat-card')).toHaveCount(6);
+  await expect(page.locator('.report-today')).toHaveCSS('background-image', 'none');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 });
 
@@ -72,3 +73,38 @@ test('从链接直达外观设置时，选中项可见，切换主题后导航�
   await page.locator('.sidebar-user-btn:visible').click();
   await expect(page.locator('.sidebar-user-menu-hint').first()).toHaveText('Dark mode');
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`聊天新建页在 ${theme} 主题下保持输入框和导航可用`, async ({ page, isMobile }) => {
+    await loginAsAdmin(page);
+    await page.addInitScript((mode) => localStorage.setItem('theme', mode), theme);
+    await page.goto('/chat');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const logo = page.locator(isMobile ? '.mobile-brand img' : '.sidebar-desktop .sidebar-head img');
+    await expect(logo).toHaveCSS('filter', theme === 'dark' ? 'invert(1)' : 'none');
+    await newChatSession(page);
+
+    const empty = page.locator('.asst-empty');
+    const area = page.locator('.asst-main');
+    const composer = page.locator('.asst-composer');
+    await expect(empty.getByRole('heading')).toBeVisible();
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    await expect(composer).toHaveCSS('border-top-left-radius', '28px');
+    await expect(composer).toHaveCSS('background-color', theme === 'dark' ? 'rgb(40, 40, 40)' : 'rgb(255, 255, 255)');
+    await expect(composer.locator('textarea')).toBeEditable();
+
+    const mainBox = (await area.boundingBox())!;
+    const composerBox = (await composer.boundingBox())!;
+    const bottomGap = mainBox.y + mainBox.height - composerBox.y - composerBox.height;
+    if (isMobile) {
+      expect(bottomGap).toBeLessThan(40);
+    } else {
+      expect(bottomGap).toBeGreaterThan(60);
+      const titleBox = (await empty.getByRole('heading').boundingBox())!;
+      expect(composerBox.y).toBeGreaterThan(titleBox.y + titleBox.height);
+      expect(composerBox.y - titleBox.y - titleBox.height).toBeLessThan(240);
+      await expect(page.locator('.asst-layout > .asst-side .asst-new')).toBeVisible();
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  });
+}

@@ -35,6 +35,7 @@ import ModelDrawer from '../components/ModelDrawer';
 import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
 import { formatPerMillion } from '../lib/pricingUnits';
+import { createModelSearchMatcher } from '../lib/model-search';
 import { copyText as copyTextShared } from '../lib/clipboard';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { FILTERS, TABLE_COLUMNS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
@@ -508,6 +509,7 @@ export default function ModelManage(): JSX.Element {
   const [sortMode, setSortMode] = useState<SortMode>(mmFilters.sort as SortMode);
   const [channelFilter, setChannelFilter] = useState('all');
   const [query, setQuery] = useState<string>(mmFilters.query || '');
+  const matchesModelSearch = useMemo(createModelSearchMatcher, []);
   /** 左栏 provider 搜索（对齐 Agent2API prov-rail 的搜索框；只过滤左栏，不动表格筛选） */
   const [railQuery, setRailQuery] = useState('');
 
@@ -1272,11 +1274,7 @@ export default function ModelManage(): JSX.Element {
       if (priceFilter === 'unpriced' && m.price) return false;
       if (sourceFilter === 'channel' && !m.sources.some((s) => s.kind === 'channel')) return false;
       if (channelFilter !== 'all' && !m.sources.some((s) => s.channel_id === channelFilter)) return false;
-      if (!q) return true;
-      const hay = [m.id, m.owned_by, m.provider_label, ...m.aliases, ...m.sources.map((s) => s.name)]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
+      return matchesModelSearch(m, q);
     });
     // 排序：默认保持后端序（provider_label → id）；倍率/单价档在同启用态内排。
     // 单价档用「输入单价」比较（对齐 A2A `price-asc/desc`），未定价排末尾。
@@ -1298,7 +1296,7 @@ export default function ModelManage(): JSX.Element {
       });
     }
     return out;
-  }, [view, navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode]);
+  }, [view, navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode, matchesModelSearch]);
 
   /** 聚合模式：左栏「全部」且无搜索词 → 按提供商分组 + 组内折叠（Agent2API 同款）。
    *  任何筛选/排序/搜索生效时回落到平铺分页表。 */

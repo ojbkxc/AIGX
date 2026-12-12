@@ -90,6 +90,28 @@ describe('SseFramer — 分帧', () => {
     expect(framer.feed('\n\ndata: ok\n\n')).toEqual([{ event: '', data: 'ok' }]);
   });
 
+  it('同包里的超长完整帧也受限，后续正常帧仍可解析', () => {
+    const f = new SseFramer({ maxFrameChars: 10 });
+    const frames = f.feed('data: 12345\n\ndata: ok\n\n');
+    expect(frames).toMatchObject([{ event: 'error', oversize: true }, { event: '', data: 'ok' }]);
+  });
+
+  it('超长帧丢弃到真实空行，跨包尾部不能伪装成新事件', () => {
+    const f = new SseFramer({ maxFrameChars: 12 });
+    expect(f.feed('data: 12345678901234567890')).toMatchObject([{ oversize: true }]);
+    expect(f.feed('data: fake\r\n')).toEqual([]);
+    expect(f.feed('\r')).toEqual([]);
+    expect(f.feed('\ndata: ok\r\n\r\n')).toEqual([{ event: '', data: 'ok' }]);
+  });
+
+  it('恰好等于上限的帧允许空行跨包，EOF 也不会补出已丢弃的帧', () => {
+    const f = new SseFramer({ maxFrameChars: 8 });
+    expect(f.feed('data: ok\n')).toEqual([]);
+    expect(f.feed('\n')).toEqual([{ event: '', data: 'ok' }]);
+    expect(f.feed('data: oversized')).toMatchObject([{ oversize: true }]);
+    expect(f.flush()).toEqual([]);
+  });
+
   it('flush 吐出缺终结符的尾帧', () => {
     const framer = new SseFramer();
     expect(framer.feed('data: tail')).toEqual([]);
@@ -121,7 +143,6 @@ describe('readSseBody — 生命周期', () => {
         if (step === 1) {
           step += 1;
           controller.abort();
-          c.enqueue(enc('data: b\n\n'));
           return;
         }
         c.close();
@@ -160,6 +181,42 @@ describe('readSseBody — 生命周期', () => {
     });
     expect(frames.map((f) => f.data)).toEqual(['[DONE]']);
     expect(cancelled).toBe(true);
+  });
+
+  it('停读与回调触发 abort 都不会派发同一网络包里的后续帧', async () => {
+    const controller = new AbortController();
+    const received: string[] = [];
+    const chunks = ['data: first\n\ndata: ignore\n\n'];
+    await readSseBody(fakeBody(chunks), {
+      onFrame: (frame) => received.push(frame.data),
+      stopWhen: () => received.length > 0,
+    });
+    expect(received).toEqual(['first']);
+    received.length = 0;
+    await expectAbort(readSseBody(fakeBody(chunks), {
+      onFrame: (frame) => {
+        received.push(frame.data);
+        controller.abort();
+      },
+      signal: controller.signal,
+    }));
+    expect(received).toEqual(['first']);
+  });
+
+  it('上游不再发包时 abort 仍解除读锁，不等待底层清理', async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+        return new Promise<void>(() => {});
+      },
+    });
+    const result = readSseBody(body, { signal: controller.signal, onFrame: () => undefined });
+    controller.abort();
+    await expectAbort(result);
+    expect(cancelled).toBe(true);
+    expect(body.locked).toBe(false);
   });
 
   it('EOF 收尾：缺终结符的尾帧照样吐出', async () => {

@@ -115,14 +115,13 @@
 .report-io { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 
 .report-today {
-  background: repeating-radial-gradient(ellipse 82% 150% at 108% 114%, transparent 0 12px, #ffffff1c 13px, transparent 14px),
-              linear-gradient(122deg, #17369a, #2d60e5);
-  border-color: transparent;
+  background: var(--surface-2);
 }
 
-.report-today .stat-value, .report-today .stat-title { color: white; }
-.report-today .stat-desc, .report-today .stat-sub { color: #edf4ff; }
-.report-totals .report-today .stat-icon-badge { background: #ffffff26; color: white; }
+.report-totals .report-today .stat-icon-badge {
+  background: var(--control-hover);
+  color: var(--text-main);
+}
 .report-meter { height: 5px; margin-top: 10px; border-radius: 8px; background: var(--surface-2); }
 .report-meter span { display: block; height: 100%; border-radius: inherit; background: var(--accent-color); }
 .report-quota.stats-grid { grid-template-columns: 1fr; }

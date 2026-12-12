@@ -20,7 +20,7 @@
 
 > **AIGX 是一个用 Rust 写的 AI 中转网关。** 把 Cloudflare Workers AI、OpenAI 兼容上游、Anthropic、Gemini、智谱 Z.AI 等多个上游，统一暴露成**一个 OpenAI / Anthropic 兼容的端点**；并在网关层补齐鉴权、限流、计费、调度、审计。
 >
-> 如果你要**自托管**，且在意**单二进制零依赖部署**与**账号池 / 断路器的稳定性设计**——AIGX 是 Rust 路线的实现选择。
+> 如果你要**自托管**，且在意**单二进制零依赖部署**与**渠道多 Key / 断路器的稳定性设计**——AIGX 是 Rust 路线的实现选择。
 
 **它和 new-api / one-api 最不一样的地方：**
 
@@ -31,29 +31,15 @@
 | 默认存储 | **bundled SQLite**（rusqlite，编译进二进制） | SQLite / MySQL / PostgreSQL | SQLite / MySQL / PostgreSQL |
 | 额外依赖 | **无**（可选切 PostgreSQL / MySQL） | 多节点推荐 Redis | 无 |
 | 渠道熔断 | **断路器状态机**（Closed / Open / HalfOpen 单飞租约、失败分级冷却、流式首事件守卫） | 失败自动禁用渠道（`AutoBan`） | 无内建熔断 |
-| 账号池 | **57 个内置 provider**，优先级 → 权重 → 空闲时长选号，失败**按上游真名分模型冷却**换号重试，单号独立出口代理 + 并发上限 | 单渠道多 key（轮询 / 随机两种模式） | 单 key |
-| MCP / AI 运维 | **内嵌 MCP server**（19 工具白名单）+ AI 运维 Agent（45 工具 / 三级风险 / 审批矩阵） | 无 | 无 |
+| 渠道凭证 | **单渠道多 Key**，支持密钥级状态、冷却和认证失败切换 | 单渠道多 key（轮询 / 随机两种模式） | 单 key |
+| MCP / AI 运维 | **内嵌 MCP server**（可配置工具白名单）+ AI 运维 Agent（风险分级与审批） | 无 | 无 |
 | 许可 | Source Available（个人非商业免费） | AGPL-3.0 + 附加条款 | MIT |
 
-> 表格里的差异都基于各项目**当前公开源码**核对，不是印象：new-api 的多 key 走 `MultiKeyModeRandom / MultiKeyModePolling` 轮询，失败走 `ChannelStatusAutoDisabled` 整渠道禁用；AIGX 的熔断器与账号池均为独立模块（`src/channel/circuit_breaker.rs`、`src/account_session/`）。
+> AIGX 的渠道调度与断路器在 [`src/channel/`](src/channel/)；渠道多 Key 和旧版独立账号池是不同功能。
 
 ---
 
 ## 界面预览
-
-<details>
-<summary><b>点击展开：账号池（添加账号）</b></summary>
-
-<img src="docs/images/account-pool-providers.png" alt="账号池 - 添加账号：内置 57 个 provider 网格" />
-
-</details>
-
-<details>
-<summary><b>点击展开：账号池（填写凭证 / 账号设置）</b></summary>
-
-<img src="docs/images/account-pool-form.png" alt="账号池 - 填写凭证与账号设置" />
-
-</details>
 
 <details>
 <summary><b>点击展开：仪表盘</b></summary>
@@ -138,24 +124,13 @@ API Key:  sk-xxxxxxxxxxxxxxxx
 
 ---
 
-## 差异化硬核：账号池 与 断路器
+## 渠道多 Key 与断路器
 
-这两块是绝大多数 AI 网关不做的，也是 AIGX 花大力气的地方。
+### 渠道多 Key
 
-### 账号池（一个渠道挂多把凭证）
+同一上游渠道可以配置多把 API Key。每把 Key 独立启停，认证或额度失败时可以按密钥进入冷却；渠道选用启用且未冷却的 Key。旧版单 Key 配置仍是兼容路径。
 
-一个「渠道」可以是一组上游账号的容器，而不是单个 API Key。
-
-- **57 个内置 provider**：OpenAI、Anthropic、Gemini、DeepSeek、MiniMax、Kimi、智谱 Z.AI、火山方舟、硅基流动、OpenRouter、Groq、Cerebras、DeepInfra、Ollama、本地自填地址，以及一批 Agent 类账号（Qoder / CodeArts / Trae / AutoGLM 等）——**开箱即用，不必自己写协议适配**。
-- **选号策略**：优先级分组 → 组内按权重加权随机 → **空闲越久权重越高**（避免热点账号被持续打满）。
-- **失败换号**：按**上游真名分模型冷却**并换号重试（单请求轮换总预算 300s）——某个模型被限流，不会连累同账号上的其他模型。
-- **单号独立出口代理**：支持 http / https / socks5，每个账号可配自己的代理。
-- **单号并发上限**：账号可设 `max_concurrency`，防止单凭证被打爆。
-- **运维**：批量导入、单号探活、列表内启停、清冷却、凭证独立存储 + 管理面脱敏。
-
-<p align="center">
-  <img src="docs/images/account-pool-providers.png" alt="添加账号：57 个内置 provider" width="820" />
-</p>
+**旧版独立账号池已下线。** 渠道多 Key 不是独立账号池，也不提供旧池的逐账号代理和并发配置。升级前请备份旧配置并核对各渠道凭证；不要假定旧账号会自动迁移。
 
 ### 断路器（渠道级熔断）
 
@@ -172,8 +147,8 @@ API Key:  sk-xxxxxxxxxxxxxxxx
 ```
 请求 → 优先级降序 → 同优先级按权重加权随机
      → 断路器状态修正 → 健康状态修正 → 亲和性修正
-     → 账号池选号（优先级 / 权重 / 空闲）→ 上游调用
-     → 失败：换号重试 → 仍失败：切下一渠道
+     → 选择渠道可用 Key → 上游调用
+     → 符合重试策略时切换 Key 或渠道
 ```
 
 ---
@@ -190,7 +165,7 @@ API Key:  sk-xxxxxxxxxxxxxxxx
 
 ### 渠道与调度
 
-- **多上游类型**：Cloudflare Workers AI（经 cf-ai-gw Worker 的 AI Binding 桥接）、OpenAI 兼容、Anthropic、Gemini、智谱 Z.AI、账号型渠道
+- **多上游类型**：Cloudflare Workers AI（经 cf-ai-gw Worker 的 AI Binding 桥接）、OpenAI 兼容、Anthropic、Gemini、智谱 Z.AI
 - **智能调度**：优先级 → 权重 → 断路器 / 健康状态 / 亲和性叠加修正
 - **健康巡检**：后台周期探测渠道延迟与可用性，EMA 平滑
 - **AIMD 限流协同**：上游限流反馈自适应调整发送速率
@@ -237,15 +212,7 @@ AIGX 自带一条「AI 运维」链路：客户端（Claude Code / codex / CodeA
 
 ### 内嵌 MCP server
 
-MCP server 挂在 `POST /api/mcp`（Streamable HTTP，JSON-RPC 2.0，MCP 2025-03-26），暴露 **19 个白名单工具**：
-
-- 诊断 ×3：系统体检 / 渠道批量测活 / 熔断器快照
-- 查询 ×4：渠道 / 用户 / 日志 / 定价
-- 写 ×4：渠道启停 / 测试 / 重置熔断
-- 账号池 ×6：账号列表 / 统计 / 单号探活 / 启停 / 清冷却
-- 更新 ×2：版本状态 / 检查更新
-
-白名单是**显式注册表**，未知方法与工具一律 fail-closed 拒绝；写操作全部可人工回滚，且每次调用自动写入审计日志；批量禁用 / 删用户 / 动余额 / 应用更新等高危操作**有意不在白名单内**。
+MCP server 挂在 `POST /api/mcp`（Streamable HTTP，JSON-RPC 2.0，MCP 2025-03-26），需要管理员身份。工具由同一注册表生成，数量随版本、风险等级和管理员配置变化。以 `tools/list` 返回的当前白名单为准；未注册、高风险或被管理员禁用的工具不会通过该端点开放。
 
 **配置挂载：**
 
@@ -308,8 +275,7 @@ restart_after_apply = true
 ├── src/               # Rust 后端（axum）
 │   ├── api/           #   数据面 + 管理面 handler
 │   ├── channel/       #   渠道存储与调度（断路器/健康/亲和/AIMD）
-│   ├── account_session/ #  账号型渠道账号池（选号/冷却/并发/凭证/维护）
-│   ├── egress/        #   按账号代理缓存的出口 Client 池（http/https/socks5）
+│   ├── egress/        #   出口 Client 复用池（http/https/socks5）
 │   ├── agent/         #   AI 运维 Agent（工具/审批/审计/会话）
 │   ├── update/        #   服务器自动更新（Release 检测/自解包/替换/exec 自重启）
 │   ├── bridge/        #   上游协议适配（cf/openai/anthropic/gemini/zai）
@@ -340,7 +306,7 @@ restart_after_apply = true
 
 ## 参与共建
 
-欢迎提 Issue 与 Pull Request，尤其欢迎**实际部署踩坑反馈**（不同上游的协议差异、限流行为、账号池选号策略的实际表现）。
+欢迎提 Issue 与 Pull Request，尤其欢迎**实际部署踩坑反馈**（不同上游的协议差异、限流行为、渠道调度和 Key 切换的实际表现）。
 
 提交前请确保：
 
@@ -390,13 +356,13 @@ restart_after_apply = true
 
 ## English
 
-**AIGX** is a self-hosted AI gateway written in **Rust**. It aggregates upstream AI services (Cloudflare Workers AI, OpenAI-compatible providers, Anthropic, Gemini, Zhipu Z.AI, and account-pool providers) behind a single **OpenAI / Anthropic-compatible endpoint**, adding authentication, rate limiting, group permissions, pricing, multi-channel scheduling, payments, audit logging and security monitoring.
+**AIGX** is a self-hosted AI gateway written in **Rust**. It aggregates upstream AI services (Cloudflare Workers AI, OpenAI-compatible providers, Anthropic, Gemini, Zhipu Z.AI and other compatible providers) behind a single **OpenAI / Anthropic-compatible endpoint**, adding authentication, rate limiting, group permissions, pricing, multi-channel scheduling, payments, audit logging and security monitoring.
 
 What sets it apart from the Go-based gateways:
 
-- **Account pool** — a channel holds many upstream credentials across 57 built-in providers; selection is priority → weight → idle time, failures cool down *per upstream model* and rotate to the next credential, and each credential can carry its own outbound proxy (http/https/socks5) and concurrency cap.
+- **Multiple API keys per channel** — enabled keys carry independent cooldown state, and the gateway can rotate keys when the retry policy allows. The legacy standalone account pool is no longer available; it is not the same feature.
 - **Circuit breaker** — a real Closed / Open / HalfOpen state machine with single-flight half-open probing, failure-tiered cooldowns (auth/payment get long cooldowns, rate limits honour `retry_after`), and a **streaming first-event guard** so SSE requests can fail over to the next channel too.
-- **AI-native operations** — an embedded MCP server (`POST /api/mcp`, 19 whitelisted tools, fail-closed) plus a built-in ops Agent (45 tools, three risk tiers, human approval for destructive actions) — manage the gateway by talking to it.
+- **AI-native operations** — an embedded MCP server (`POST /api/mcp`, configurable allowlist, fail-closed) plus a built-in ops Agent (risk-based approval controls) — manage the gateway by talking to it.
 - **Zero-dependency deployment** — one binary plus the static frontend; SQLite is bundled into the binary. Optional SeaORM backends for PostgreSQL / MySQL.
 
 The source code is **free for personal, educational, research and non-commercial use**. **Commercial use (including resale, SaaS hosting, or integration into commercial products) requires prior written authorization from the author.** See [License](#许可证) for details.

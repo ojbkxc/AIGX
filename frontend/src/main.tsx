@@ -41,26 +41,19 @@ if (!rootElement) {
   throw new Error('Root element #root not found');
 }
 
-// i18n 就绪后再挂载：所有语言包（含 zh/en）都是动态 import 的，必须等初始
-// 语言资源到位，否则首帧会显示 key（中文原文）。资源加载失败也继续挂载
-// （回退 key/中文），不让白屏。
+// 兑换倍率（1 元 = ? 额度）在首帧前就绪。失败/超时保持默认倍率。
+async function loadQuotaRate(): Promise<void> {
+  const res = await fetch('/api/public/quota-rate', {
+    signal: AbortSignal.timeout(1500),
+  });
+  if (!res.ok) return;
+  const json = (await res.json()) as { data?: { quota_per_yuan?: unknown } };
+  setQuotaPerYuan(json?.data?.quota_per_yuan);
+}
+
 async function bootstrap(): Promise<void> {
-  try {
-    await i18nReady;
-  } catch {
-    /* i18n 初始化/资源加载失败：继续以 fallback 语言挂载 */
-  }
-  // 兑换倍率（1 元 = ? 额度）：先拉一次再渲染，保证首帧金额口径正确。
-  // 失败/超时保持默认 200，不阻塞挂载。
-  try {
-    const res = await fetch('/api/public/quota-rate', {
-      signal: AbortSignal.timeout(1500),
-    });
-    const json = (await res.json()) as { data?: { quota_per_yuan?: unknown } };
-    setQuotaPerYuan(json?.data?.quota_per_yuan);
-  } catch {
-    /* 保持默认倍率 */
-  }
+  // 语言包与兑换倍率独立加载，避免串行等待；任一失败仍继续挂载。
+  await Promise.allSettled([i18nReady, loadQuotaRate()]);
   ReactDOM.createRoot(rootElement as HTMLElement).render(
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>

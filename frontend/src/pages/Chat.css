@@ -476,13 +476,13 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   /chat 对话形态（对齐 A2A v3.5.1 page-assistant.css 的分区与尺度）
+   /chat 对话形态：保留 AIGX 会话区布局，采用中性、低装饰的 ChatGPT 风格
 
    四条布局铁律（与 A2A 同口径，落地后别破坏）：
      · 只有消息区滚（.asst-scroll），页面本身不滚；
      · 助手消息**不平铺气泡**（里面要放工具卡与代码块），只有用户消息是
        右侧浅底块；
-     · 消息列限宽居中 840px（宽屏下整行长对话会读散）；
+     · 消息列限宽居中，与输入区共用同一列宽；
      · 工具卡默认收成一行摘要，只有「待确认 / 失败」才展开主体。
 
    聊天高度直接使用主内容区的内边距，包括移动导航栏与管理员状态行。
@@ -491,6 +491,7 @@
 .asst-layout {
   position: relative;
   display: flex;
+  --chat-column-width: 760px;
   height: calc(100vh - var(--page-top) - var(--page-bottom));
   height: calc(100dvh - var(--page-top) - var(--page-bottom));
   min-height: 300px;
@@ -508,10 +509,9 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-color);
-  border-radius: 14px;
-  box-shadow: var(--card-shadow);
+  border-radius: var(--r-lg);
   padding: 12px 10px 8px;
-  margin-right: 22px;
+  margin-right: 18px;
   background: var(--chat-sidebar-bg);
 }
 
@@ -522,10 +522,10 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 34px;
   padding: 0 8px;
   border: 1px solid var(--control-border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--chat-composer-bg);
   color: var(--text-faint);
 }
@@ -544,21 +544,21 @@
 .asst-new {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 7px;
   width: 100%;
   height: 36px;
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--accent-soft);
+  border-radius: var(--r-md);
+  background: transparent;
   color: var(--accent-color);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
-.asst-new:hover:not(:disabled) { border-color: var(--accent-color); }
+.asst-new:hover:not(:disabled) { background: var(--chat-side-item-hover); }
 .asst-new:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .asst-side-list {
@@ -600,7 +600,7 @@
   align-items: center;
   gap: 4px;
   padding: 6px 6px 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-md);
   color: var(--text-muted);
   font-size: 12.5px;
 }
@@ -788,7 +788,7 @@
   gap: 10px;
   flex-wrap: wrap;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid transparent;
   /* S-06：窄屏「⋯」下拉菜单的定位上下文 */
   position: relative;
 }
@@ -854,7 +854,9 @@
   white-space: nowrap;
   color: var(--text-faint);
   font-size: 11.5px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
 }
 
 .asst-top-btn {
@@ -907,21 +909,18 @@
   overflow-anchor: none;
   /* S-02：底部留白要 ≥ 输入卡顶部渐隐遮罩高度（28px），否则滚到底时最后一条
      消息的尾行/操作图标会被遮罩「洗淡」。32px = 28 + 4 余量。 */
-  padding: 14px 2px 32px;
+  padding: 14px 8px 32px;
   scrollbar-width: thin;
   scrollbar-color: var(--chat-scroll-thumb) transparent;
 }
-/* 消息列：限宽居中（840px ≈ 一行 60~70 字）；≤1023px 收窄到 712px（demo 双档） */
+/* 消息列与输入框对齐。 */
 .asst-flow {
   width: 100%;
-  max-width: 840px;
+  max-width: var(--chat-column-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-}
-@media (max-width: 1023px) {
-  .asst-flow { max-width: 712px; }
+  gap: 26px;
 }
 
 /* 回到底部悬浮按钮：绝对定位在消息区右下角 */
@@ -966,7 +965,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   min-height: 100%;
   padding: 20px 12px 32px;
   text-align: center;
@@ -974,23 +973,23 @@
 .asst-empty-logo {
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  background: var(--hover-bg);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--surface-2);
   color: var(--text-main);
 }
-.asst-empty h3 { margin: 0; color: var(--text-main); font-size: 14px; font-weight: 650; }
-.asst-empty p { margin: 0; color: var(--text-faint); font-size: 11.5px; line-height: 1.75; }
-.asst-suggests { display: grid; gap: 7px; width: min(420px, 100%); margin-top: 6px; }
+.asst-empty h3 { margin: 0; color: var(--text-main); font-size: clamp(24px, 3vw, 34px); font-weight: 650; letter-spacing: -0.035em; }
+.asst-empty p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.65; }
+.asst-suggests { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: var(--chat-column-width); margin-top: 5px; }
 .asst-suggest {
   display: grid;
   gap: 1px;
-  width: 100%;
-  padding: 8px 12px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 8px 14px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: 20px;
   background: var(--card-bg);
   color: var(--text-muted);
   font-size: 12px;
@@ -1065,7 +1064,7 @@
 }
 
 /* ─── 输入区 ───
-   结构与消息列同宽居中（840px / 左右 2px 内边距），否则宽屏下上下边缘对不齐，
+   结构与消息列同宽居中，否则宽屏下上下边缘对不齐，
    看起来像两块不同的东西拼在一起。改这里的 max-width 必须同步改 .asst-flow。
    sticky bottom:0 + 顶部 30% 渐隐遮罩（demo §2.1）：长消息滚到卡后时淡出，
    不让文字硬切在输入框上缘。 */
@@ -1075,12 +1074,30 @@
   z-index: 4;
   flex: none;
   width: 100%;
-  max-width: 840px;
+  max-width: calc(var(--chat-column-width) + 16px);
   margin: 0 auto;
-  padding: 10px 2px 0;
+  padding: 10px 8px 0;
 }
-@media (max-width: 1023px) {
-  .asst-composer-wrap { max-width: 712px; }
+/* 桌面空态：标题、建议与输入框组成居中区域；有历史时输入框仍在底部。
+   窄屏保留原布局，避免键盘弹出后压缩输入框的空间。 */
+@media (min-width: 901px) {
+  .asst-main:has(.asst-empty) .asst-scroll-wrap {
+    flex: 0 1 auto;
+    margin-top: auto;
+  }
+  .asst-main:has(.asst-empty) .asst-empty {
+    min-height: 0;
+    padding: 16px 12px 8px;
+  }
+  .asst-main:has(.asst-empty) .asst-scroll {
+    padding-bottom: 12px;
+  }
+  .asst-main:has(.asst-empty) .asst-composer-wrap {
+    margin-bottom: auto;
+  }
+  .asst-main:has(.asst-empty) .asst-composer-wrap::before {
+    display: none;
+  }
 }
 /* 顶部渐隐：从透明过渡到页面底色，盖住消息区底缘的硬切线 */
 .asst-composer-wrap::before {
@@ -1100,13 +1117,13 @@
   flex-direction: column;
   padding: 12px;
   border: 1px solid var(--chat-composer-border);
-  border-radius: 16px;
+  border-radius: 28px;
   background: var(--chat-composer-bg);
-  box-shadow: 0 4px 16px rgb(15 39 88 / 6%);
+  box-shadow: var(--card-shadow);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 .asst-composer:focus-within {
-  border-color: var(--accent-color);
+  border-color: var(--chat-composer-border-focus);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .asst-composer.drag { border-color: var(--accent-color); background: var(--hover-bg); }
@@ -1120,7 +1137,7 @@
   background: transparent;
   color: var(--text-main);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.7;
   resize: none;
   outline: none;
@@ -1247,8 +1264,8 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--accent-color);
   border-radius: 50%;
@@ -1710,7 +1727,6 @@
 }
 
 @media (max-width: 640px) {
-  .asst-composer textarea { font-size: 16px; }
   .asst-pill-model { max-width: 110px; }
   .asst-settings-btn span { display: none; }
   .asst-drawer { width: 100%; }
@@ -1745,6 +1761,7 @@
      每行都可点。 */
   .asst-bar { flex-wrap: wrap; row-gap: 6px; }
   .asst-bar-spacer { display: none; }
+  .asst-bar .asst-send { margin-left: auto; }
   .asst-pill-wrap { min-width: 0; }
   .asst-pill { max-width: 100%; }
 }

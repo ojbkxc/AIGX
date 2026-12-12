@@ -21,7 +21,7 @@
   /* 输入卡底与描边（demo 的 input-major + border-l2） */
   --chat-composer-bg: var(--surface-3);
   --chat-composer-border: var(--control-border);
-  --chat-composer-border-focus: var(--line-strong);
+  --chat-composer-border-focus: var(--text-3);
   /* 输入卡顶部 30% 渐隐遮罩的终点色：必须等于页面底色，消息才会「淡入」卡后 */
   --chat-composer-fade: var(--bg-color);
   /* 用户气泡底（demo blue-50 → AIGX 品牌中性软底） */

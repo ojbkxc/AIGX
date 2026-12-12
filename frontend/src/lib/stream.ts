@@ -52,8 +52,12 @@ export interface SseFrame {
  *   · 超长单帧 —— 丢弃并吐一个 error 帧（不让内存涨到 OOM）。
  */
 export class SseFramer {
-  private buffer = '';
+  private readonly parts: string[] = [];
+  private tail = '';
+  private frameChars = 0;
   private pendingCR = false;
+  private pendingLF = false;
+  private discarding = false;
   private started = false;
   private readonly maxFrameChars: number;
 
@@ -80,8 +84,7 @@ export class SseFramer {
       text = text.slice(0, -1);
     }
     // SSE 规范允许 \n、\r\n、\r 三种行尾，统一成 \n 之后只需找 \n\n
-    this.buffer += text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    return this.drain();
+    return this.drain(text.replace(/\r\n?/g, '\n'));
   }
 
   /**
@@ -90,44 +93,83 @@ export class SseFramer {
    * 丢掉它等于丢掉最后一段正文。
    */
   flush(): SseFrame[] {
-    const out: SseFrame[] = [];
-    if (this.pendingCR) {
-      this.pendingCR = false;
-      this.buffer += '\n';
-    }
-    const rest = this.buffer;
-    this.buffer = '';
-    if (rest.trim()) {
-      const frame = parseBlock(rest);
-      if (frame) out.push(frame);
-    }
+    const out = this.pendingCR ? this.drain('\n') : [];
+    this.pendingCR = false;
+    if (this.pendingLF) this.append('\n', out);
+    this.pendingLF = false;
+    this.complete(out);
     return out;
   }
 
-  private drain(): SseFrame[] {
-    const out: SseFrame[] = [];
-    for (;;) {
-      const idx = this.buffer.indexOf('\n\n');
-      if (idx === -1) break;
-      const block = this.buffer.slice(0, idx);
-      this.buffer = this.buffer.slice(idx + 2);
-      const frame = parseBlock(block);
+  private append(text: string, out: SseFrame[]): void {
+    if (!text || this.discarding) return;
+    const next = this.frameChars + text.length;
+    if (next > this.maxFrameChars) {
+      out.push(this.oversize(next));
+      this.parts.length = 0;
+      this.tail = '';
+      this.frameChars = 0;
+      this.discarding = true;
+      return;
+    }
+    this.frameChars = next;
+    this.tail += text;
+    // Group tiny chunks without repeatedly flattening the entire frame.
+    if (this.tail.length >= 4096) {
+      this.parts.push(this.tail);
+      this.tail = '';
+    }
+  }
+
+  private complete(out: SseFrame[]): void {
+    if (!this.discarding && this.frameChars) {
+      if (this.parts.length && this.tail) this.parts.push(this.tail);
+      const frame = parseBlock(this.parts.length ? this.parts.join('') : this.tail);
       if (frame) out.push(frame);
     }
-    if (this.buffer.length > this.maxFrameChars) {
-      const dropped = this.buffer.length;
-      this.buffer = '';
-      out.push({
-        event: 'error',
-        oversize: true,
-        data: JSON.stringify({
-          error: {
-            type: 'sse_frame_too_large',
-            message: `SSE 单帧超过 ${this.maxFrameChars} 字符上限，已丢弃该帧（${dropped} 字符）`,
-          },
-        }),
-      });
+    this.parts.length = 0;
+    this.tail = '';
+    this.frameChars = 0;
+    this.discarding = false;
+  }
+
+  private oversize(dropped: number): SseFrame {
+    return {
+      event: 'error',
+      oversize: true,
+      data: JSON.stringify({
+        error: {
+          type: 'sse_frame_too_large',
+          message: `SSE 单帧超过 ${this.maxFrameChars} 字符上限，已丢弃该帧（至少 ${dropped} 字符）`,
+        },
+      }),
+    };
+  }
+
+  private drain(text: string): SseFrame[] {
+    if (!text) return [];
+    const out: SseFrame[] = [];
+    let start = 0;
+    if (this.pendingLF) {
+      if (text.startsWith('\n')) {
+        this.complete(out);
+        start = 1;
+      } else {
+        this.append('\n', out);
+      }
+      this.pendingLF = false;
     }
+
+    for (;;) {
+      const idx = text.indexOf('\n\n', start);
+      if (idx === -1) break;
+      this.append(text.slice(start, idx), out);
+      this.complete(out);
+      start = idx + 2;
+    }
+    // A trailing LF may be the start of a separator split across chunks.
+    this.pendingLF = start < text.length && text.endsWith('\n');
+    this.append(text.slice(start, text.length - Number(this.pendingLF)), out);
     return out;
   }
 }
@@ -231,38 +273,43 @@ export async function readSseBody(
   const framer = new SseFramer(
     options.maxFrameChars === undefined ? {} : { maxFrameChars: options.maxFrameChars },
   );
+  const { signal, stopWhen, onFrame } = options;
+  let cancelling = false;
+  const cancel = () => {
+    if (cancelling) return;
+    cancelling = true;
+    // Native cancel settles pending reads immediately. Don't wait for a custom
+    // underlying source's cancellation promise before propagating AbortError.
+    void reader.cancel().catch(() => undefined);
+  };
+  const shouldStop = () => {
+    if (signal?.aborted) throw abortError();
+    return stopWhen?.() ?? false;
+  };
+  const dispatch = (frames: SseFrame[]) => {
+    for (const frame of frames) {
+      if (shouldStop()) return false;
+      onFrame(frame);
+      if (shouldStop()) return false;
+    }
+    return true;
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
-    for (;;) {
-      if (options.signal?.aborted) throw abortError();
-      if (options.stopWhen?.()) break;
+    while (!shouldStop()) {
       const { done, value } = await reader.read();
-      // read 期间被 abort：这一块不算数（否则就是「卸载后 setState」）
-      if (options.signal?.aborted) throw abortError();
+      if (shouldStop()) break;
       if (done) {
         const tail = decoder.decode();
-        if (tail) {
-          for (const frame of framer.feed(tail)) options.onFrame(frame);
-        }
-        for (const frame of framer.flush()) options.onFrame(frame);
+        if (tail && !dispatch(framer.feed(tail))) break;
+        dispatch(framer.flush());
         break;
       }
-      for (const frame of framer.feed(decoder.decode(value, { stream: true }))) {
-        options.onFrame(frame);
-      }
+      if (!dispatch(framer.feed(decoder.decode(value, { stream: true })))) break;
     }
   } finally {
-    // 无论怎么离开（正常结束 / abort / 解析抛错）都要把底层流关掉。
-    // 已关闭或已取消时 cancel 会 reject，忽略即可 —— 这里的目的是释放连接，
-    // 不是报告错误。
-    try {
-      await reader.cancel();
-    } catch {
-      /* 已关闭/已取消：无需处理 */
-    }
-    try {
-      reader.releaseLock();
-    } catch {
-      /* 同上 */
-    }
+    signal?.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
   }
 }
