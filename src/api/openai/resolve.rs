@@ -694,13 +694,14 @@ pub(crate) fn refine_hub_attribution(
     alias_has_entries: bool,
     any_target_available: bool,
 ) -> HubFallbackDecision {
-    if alias_has_entries && !any_target_available {
-        if matches!(
+    if alias_has_entries
+        && !any_target_available
+        && matches!(
             decision,
             HubFallbackDecision::Suppressed(REASON_HUB_DISABLED_BY_CONFIG)
-        ) {
-            return HubFallbackDecision::Suppressed(REASON_HUB_DECLARED_BUT_UNAVAILABLE);
-        }
+        )
+    {
+        return HubFallbackDecision::Suppressed(REASON_HUB_DECLARED_BUT_UNAVAILABLE);
     }
     decision
 }
