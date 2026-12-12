@@ -8,12 +8,8 @@
  * 三条纪律（改这张表前先读）：
  * 1. **不收窄能力**：分组只决定「折叠 / 展开」，任何字段都必须仍然可达——
  *    折叠起来也算可达，但**不能**有字段既不在组里、也没有独立入口（漏一个就等于删了它）。
- * 2. **默认展开**：默认只收起 `advanced`。其余组默认展开，因为「进来就能改最常改的」
- *    比「先点两下才看到」更重要；折叠收益最大的组（高级）恰恰是最少改的那一组。
- * 3. **总开关关闭时**只强制收起「治理 / 容错 / 技能 / 高级」四组：这四组关掉后
- *    100% 不生效（用户以为配好了）。`preset` 组刻意**不**跟随强制收起——
- *    它是修配置的入口（「一句话搞定」的核心），而且预设库的浏览 / 应用在总开关
- *    关闭时依然是有效的准备工作（应用后打开总开关即可生效）。
+ * 2. 首次进入默认展开，后续读取用户保留的折叠状态。
+ * 3. 总开关关闭时，四个相关组初始收起，可临时展开预先配置，且不改变启用时的折叠偏好。
  */
 import type { PurgeSettings } from '../types';
 
@@ -43,34 +39,64 @@ export interface PurgeGroupMeta {
   defaultOpen: boolean;
 }
 
-/**
- * 组顺序 = 页面从上到下的顺序（页内导航与「全部展开」都按这个顺序读）。
- *
- * 排序理由（使用频率 + 依赖关系）：
- * - `stats` / `summary`：只读事实，进页面第一眼要看的是「现在在发生什么」；
- * - `base`：总开关。它是所有其它开关的前提，必须第一屏就在；
- * - `preset`：**优先级最高的可配项**——「一句话搞定」的入口（按模型套预设
- *   + 通用兜底）。用户问「怎么最快生效」，答案在这一组；
- * - `governance`：请求治理的数据面（两张词表 + 结构化模板）；
- * - `resilience`：容错（异源递进 + 重试）。放在治理之后、技能之前：
- *   想调它的人一定是先看过统计里的重试率才来的；
- * - `skills`：技能注入（目录 / 注入上限 / 技能包导入 / 新建技能 / 扫描快照）；
- * - `advanced`：其余低频项（拒绝话术 / 失败关键词 / 结构化后缀 / 只读参数
- *   / 配置导入导出）；
- * - `preview`：dry-run 试跑。
- *
- * ── 为什么默认**全部展开** ─────────────────────────────────
- * 用户原话「不要为了看起来清爽把功能藏到找不到的地方」是硬约束，而默认收起
- * 恰恰就是把功能藏起来：新用户不知道哪个组里有他要的字段，只能挨个点开。
- * 所以默认状态与改版前保持等价（所有字段一眼可见），折叠是**用户自己的选择**——
- * 收起后按组落盘（`PURGE_GROUPS_KEY`），下次进来仍是他收的样子。
- *
- * 真正降低的是「找不到」而不是「有多少」：组头（9 个）+ 每组「N 项已启用」+
- * 页内导航直接指向组 + 吸底保存条 + 体检面板的「怎么修」。默认高度因此与
- * 改版前同级（略增，来自组头），而**用户收起到 4 个关键组后**高度砍掉一半
- * ——两个数都在交付说明里，不含「默认就变矮」的假话。
- */
+/** 与页面阅读顺序一致。默认展开，保留用户自行折叠的选择。 */
 export const PURGE_GROUPS: readonly PurgeGroupMeta[] = [
+  {
+    id: 'base',
+    label: '功能开关',
+    hint: '切换后自动保存，表单内容需单独保存',
+    anchor: 'switches',
+    forceCollapseWhenOff: false,
+    defaultOpen: true,
+  },
+  {
+    id: 'governance',
+    label: '改写词表',
+    hint: '死区词与同义词规则',
+    anchor: 'dead-zone-table',
+    forceCollapseWhenOff: true,
+    defaultOpen: true,
+  },
+  {
+    id: 'resilience',
+    label: '容错重试',
+    hint: '备用模型、触发轮次与重试上限',
+    anchor: 'fallback-models',
+    forceCollapseWhenOff: true,
+    defaultOpen: true,
+  },
+  {
+    id: 'preset',
+    label: '预设与模板',
+    hint: '自动匹配、固定预设与结构化模板',
+    anchor: 'presets',
+    forceCollapseWhenOff: false,
+    defaultOpen: true,
+  },
+  {
+    id: 'skills',
+    label: '技能管理',
+    hint: '目录、注入上限、导入与扫描',
+    anchor: 'skill-dir',
+    forceCollapseWhenOff: true,
+    defaultOpen: true,
+  },
+  {
+    id: 'advanced',
+    label: '高级设置',
+    hint: '归一化、降档、失败判定与配置文件',
+    anchor: 'advanced',
+    forceCollapseWhenOff: true,
+    defaultOpen: true,
+  },
+  {
+    id: 'summary',
+    label: '当前生效项',
+    hint: '点击条目查看对应配置',
+    anchor: 'active-summary',
+    forceCollapseWhenOff: false,
+    defaultOpen: true,
+  },
   {
     id: 'stats',
     label: '统计',
@@ -80,65 +106,9 @@ export const PURGE_GROUPS: readonly PurgeGroupMeta[] = [
     defaultOpen: true,
   },
   {
-    id: 'summary',
-    label: '当前生效项',
-    hint: '按数据面语义汇总：现在到底哪些治理真的在跑',
-    anchor: 'active-summary',
-    forceCollapseWhenOff: false,
-    defaultOpen: true,
-  },
-  {
-    id: 'base',
-    label: '基础',
-    hint: '总开关与作用域',
-    anchor: 'switches',
-    forceCollapseWhenOff: false,
-    defaultOpen: true,
-  },
-  {
-    id: 'preset',
-    label: '预设库',
-    hint: '按模型自动套用 + 通用兜底（一句话搞定）',
-    anchor: 'presets',
-    forceCollapseWhenOff: false,
-    defaultOpen: true,
-  },
-  {
-    id: 'governance',
-    label: '请求治理',
-    hint: '归一化 / 死区词改写 / 同义词 / 结构化提示',
-    anchor: 'dead-zone-table',
-    forceCollapseWhenOff: true,
-    defaultOpen: true,
-  },
-  {
-    id: 'resilience',
-    label: '容错',
-    hint: '异源递进与重试',
-    anchor: 'fallback-models',
-    forceCollapseWhenOff: true,
-    defaultOpen: true,
-  },
-  {
-    id: 'skills',
-    label: '技能注入',
-    hint: '技能目录 / 关键词命中 / 技能包导入',
-    anchor: 'skill-dir',
-    forceCollapseWhenOff: true,
-    defaultOpen: true,
-  },
-  {
-    id: 'advanced',
-    label: '高级',
-    hint: '拒绝话术 / 失败关键词 / 结构化后缀 / 只读参数',
-    anchor: 'advanced',
-    forceCollapseWhenOff: true,
-    defaultOpen: true,
-  },
-  {
     id: 'preview',
     label: '改写预览',
-    hint: 'dry-run 试跑：不发送请求、不写统计',
+    hint: '仅预览，不发送上游请求或写入统计',
     anchor: 'preview',
     forceCollapseWhenOff: false,
     defaultOpen: true,
@@ -170,7 +140,9 @@ const ANCHOR_GROUP: Record<string, PurgeGroupId> = {
   'auto-preset-id': 'preset',
   'dead-zone-table': 'governance',
   'synonym-table': 'governance',
-  templates: 'governance',
+  templates: 'preset',
+  'normalize-prefixes': 'advanced',
+  'reasoning-floor': 'advanced',
   'fallback-models': 'resilience',
   'fallback-attempts': 'resilience',
   'skill-dir': 'skills',

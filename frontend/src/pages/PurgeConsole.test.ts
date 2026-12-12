@@ -1347,6 +1347,36 @@ describe('diffSettings', () => {
     ).toEqual([]);
   });
 
+  it('编辑页发现数量相同的词表改写、调序和模板正文变更，不展示正文', () => {
+    const rules = [{ from: 'a', to: '1' }, { from: 'b', to: '2' }];
+    const saved = { ...base, rewrite_rules: rules, structured_templates: [{ name: 'A', text: 'old' }] };
+    const draft = {
+      ...saved,
+      rewrite_rules: rules.slice().reverse(),
+      structured_templates: [{ name: 'A', text: 'private text' }],
+      structured_suffix: 'private suffix',
+    };
+    const changes = diffSettings(saved, draft, 'editor');
+    expect(changes).toHaveLength(3);
+    expect(JSON.stringify(changes)).not.toContain('private');
+    expect(importOverwriteItems(saved, draft, true)).toEqual(changes);
+    expect(diffSettings(saved, { ...saved, rewrite_rules: [{ from: 'a', to: '3' }, rules[1]] }, 'editor'))
+      .toEqual([{ key: '死区词表已修改' }]);
+  });
+
+  it('编辑页对比高级列表和通用兜底，缺省列表按空表处理', () => {
+    expect(diffSettings(base, { ...base, refusal_patterns: [] }, 'editor')).toEqual([]);
+    const changes = diffSettings(base, {
+      ...base,
+      universal_fallback: true,
+      normalize_strip_prefixes: ['a'],
+      refusal_patterns: ['b'],
+      failure_filter_keywords: ['c'],
+      failure_empty_keywords: ['d'],
+    }, 'editor');
+    expect(changes).toHaveLength(5);
+  });
+
   it('异源模型逐个比较', () => {
     const items = diffSettings(
       { ...base, fallback_models: ['a', 'b'] },

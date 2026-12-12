@@ -220,7 +220,7 @@ test('5 · 词表行「试」按钮跑一次预览并渲染 diff', async ({ page
   await mockPurge(page);
   await gotoPurge(page);
 
-  await page.getByRole('button', { name: '试' }).first().click();
+  await page.locator('.purge-rule-row').first().getByRole('button', { name: '试', exact: true }).click();
   await expect(page.getByTestId('purge-preview-diff')).toBeVisible();
   await expect(page.getByTestId('purge-diff-changed-only')).toBeVisible();
 });
@@ -229,7 +229,7 @@ test('6 · 「只看变更行」隐藏上下文并报出隐藏行数', async ({ 
   await mockPurge(page);
   await gotoPurge(page);
 
-  await page.getByRole('button', { name: '试' }).first().click();
+  await page.locator('.purge-rule-row').first().getByRole('button', { name: '试', exact: true }).click();
   await page.getByTestId('purge-diff-changed-only').check();
   // 单条消息、单行差异：没有上下文行 → 不该出现隐藏提示
   await expect(page.locator('.pdl-hidden-hint')).toHaveCount(0);
@@ -280,7 +280,7 @@ test('48 · 导入配置前确认：取消则保留未保存编辑', async ({ pa
   await page.getByLabel('重试上限').fill('9');
   await expect(page.locator('.purge-dirty-bar')).toBeVisible();
 
-  const importInput = page.locator('input[type="file"][accept*="json"]').first();
+  const importInput = page.locator('[data-purge-group="advanced"] input[type="file"][accept*="json"]');
   await importInput.setInputFiles({
     name: 'cfg.json',
     mimeType: 'application/json',
@@ -644,7 +644,7 @@ test('49 · 导入配置前确认：确认则用导入值替换', async ({ page 
   await page.getByLabel('重试上限').fill('9');
   await expect(page.locator('.purge-dirty-bar')).toBeVisible();
 
-  const importInput = page.locator('input[type="file"][accept*="json"]').first();
+  const importInput = page.locator('[data-purge-group="advanced"] input[type="file"][accept*="json"]');
   await importInput.setInputFiles({
     name: 'cfg.json',
     mimeType: 'application/json',
@@ -1791,4 +1791,79 @@ test('7 · 「重置为默认」先确认再填草稿（不直接保存）', asy
   await clickConfirm(page, '重置');
   await expect(page.locator('.purge-dirty-bar')).toBeVisible();
   expect(saved).toBe(0);
+});
+
+test('63 · 首屏可以操作总开关，编辑时保存条完整露在状态栏上方', async ({ page }) => {
+  await mockPurge(page);
+  await gotoPurge(page);
+  await expect(page.getByRole('switch', { name: '破甲总开关' })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('switch')).toHaveCount(10);
+
+  const nav = page.getByTestId('purge-pagenav');
+  const retry = nav.getByRole('button', { name: '容错重试' });
+  await retry.click();
+  await expect(retry).toHaveAttribute('aria-current', 'location');
+  await page.getByLabel('重试上限').fill('6');
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  await expect(save).toBeEnabled();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const bottom = await save.evaluate((el) => el.getBoundingClientRect().bottom);
+  const statusTop = await page.locator('.statusline').evaluate((el) => el.getBoundingClientRect().top);
+  expect(bottom).toBeLessThanOrEqual(statusTop);
+  await page.getByRole('button', { name: /查看变更/ }).click();
+  await expect(page.locator('.purge-dirty-bar')).toBeInViewport();
+  await expect(page.getByLabel('重试上限')).toHaveValue('6');
+});
+
+test('64 · 总开关关闭期间可跳到收起的表单，重新启用后恢复折叠选择', async ({ page }) => {
+  await mockPurge(page);
+  await gotoPurge(page);
+  const group = page.getByTestId('purge-group-toggle-advanced');
+  await group.click();
+  const master = page.getByRole('switch', { name: '破甲总开关' });
+  await master.click();
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: '前缀设置' }).click();
+  const prefixes = page.locator('[data-purge-fix="normalize-prefixes"]');
+  await expect(prefixes).toBeFocused();
+  await prefixes.fill('example');
+  await expect(master).not.toBeChecked();
+  await master.click();
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await page.getByTestId('purge-pagenav').getByRole('button', { name: '高级' }).click();
+  await expect(prefixes).toBeInViewport();
+  await expect(prefixes).toHaveValue('example');
+});
+
+test('65 · 开关直达正确的模板分区，预设开关即时回显且保留未保存输入', async ({ page }) => {
+  await mockPurge(page);
+  await gotoPurge(page);
+  const preset = page.getByTestId('purge-group-toggle-preset');
+  await preset.click();
+  await page.getByRole('button', { name: '结构化模板', exact: true }).click();
+  await expect(preset).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('[data-purge-fix="templates"]')).toBeInViewport();
+  const retry = page.getByLabel('重试上限');
+  await retry.fill('4');
+  for (const name of ['按模型自动套用', '通用兜底']) {
+    const control = page.getByRole('switch', { name, exact: true });
+    await control.click();
+    await expect(control).toBeEnabled();
+    await expect(control).toBeChecked();
+  }
+  await expect(retry).toHaveValue('4');
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
+});
+
+test('66 · 只改一条同义词的内容也会列入变更，放弃前需要确认', async ({ page }) => {
+  await mockPurge(page);
+  await gotoPurge(page);
+  const replacement = page.locator('[data-purge-fix="synonym-table"]').getByRole('textbox').nth(1);
+  await replacement.fill('新的替换词');
+  await expect(page.getByTestId('purge-dirty-changes')).toContainText('同义词表已修改');
+  await page.getByRole('button', { name: '放弃修改', exact: true }).click();
+  const dialog = page.locator('.modal-overlay');
+  await expect(dialog).toContainText('同义词表已修改');
+  await dialog.locator('[data-confirm-cancel]').click();
+  await expect(replacement).toHaveValue('新的替换词');
 });

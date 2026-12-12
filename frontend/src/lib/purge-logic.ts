@@ -408,9 +408,7 @@ export function skillOverwriteMessage(
 /**
  * 导入前要确认的「将被覆盖的未保存改动」。
  *
- * 抽成纯函数是为了能测：这条 e2e 在静态服务器环境里始终跑不通（`confirm` 不被调用，
- * 根因未定位），但**判断「该不该问」这件事可以单测**，不能因为没有 e2e 就放着不管。
- *
+ * 与编辑页的变更明细使用同一口径，避免遗漏仅修改正文的草稿。
  * 返回空数组 = 无需确认（没改动，或根本没有草稿）；否则返回差异项供文案使用。
  */
 export function importOverwriteItems(
@@ -419,7 +417,7 @@ export function importOverwriteItems(
   dirty: boolean,
 ): SettingsDiffItem[] {
   if (!dirty || !saved || !draft) return [];
-  return diffSettings(saved, draft);
+  return diffSettings(saved, draft, 'editor');
 }
 
 /** 布尔字段名（与 `SWITCHES` 同源的名字集合，导入时用来规范化）。 */
@@ -741,15 +739,17 @@ export function tidySummary(result: RulesTidyResult): {
 export interface SettingsDiffItem {
   key: string;
   params?: Record<string, string | number>;
+  booleanChange?: boolean;
 }
 
 /**
  * 对比「已保存」与「草稿」，列出改了什么（纯函数）。
  *
- * 为什么需要：破甲有 8 个开关 + 两张词表 + 模板/预设/技能，改完十几项之后
+ * 为什么需要：破甲有 10 个开关 + 两张词表 + 模板/预设/技能，改完十几项之后
  * 「我到底动了哪些」靠记忆；`dirty` 只告诉你有改动，不告诉你是哪几项。
  *
- * 口径刻意在**数据面语义层**而不是逐字段比对：
+ * editor 模式供编辑页列出未保存内容与放弃确认，只报变动项，不展开规则和模板正文。
+ * 默认的汇总模式保留已有口径：
  * - 两张词表按「条数 + 启用行数」报（改一行的 to 也要能看出来 → 再加 `sha` 式
  *   全量比较不现实，改为「条数或启用数变化」才报）
  * - 模板按名称集合比较（改名/增删都算变化）
@@ -758,7 +758,11 @@ export interface SettingsDiffItem {
 export function diffSettings(
   saved: PurgeSettings,
   draft: PurgeSettings,
+  mode: 'summary' | 'editor' = 'summary',
 ): SettingsDiffItem[] {
+  // 加载时仅草稿做过数组归一化，旧版服务端的快照也须按相同口径对比。
+  saved = normalizeSettingsArrays(saved);
+  draft = normalizeSettingsArrays(draft);
   const items: SettingsDiffItem[] = [];
   const bools: Array<[keyof PurgeSettings, string]> = [
     ['enabled', '总开关'],
@@ -771,9 +775,11 @@ export function diffSettings(
     ['structured_prompt', '结构化提示'],
     ['auto_preset', '按模型套预设'],
   ];
+  if (mode === 'editor') bools.push(['universal_fallback', '通用兜底']);
   for (const [field, label] of bools) {
-    if (saved[field] !== draft[field]) {
+    if (Boolean(saved[field]) !== Boolean(draft[field])) {
       items.push({
+        booleanChange: true,
         key: '{{label}}：{{from}} → {{to}}',
         params: {
           label,
@@ -818,7 +824,7 @@ export function diffSettings(
     }
   }
 
-  // 词表：条数或启用行数变化才报（逐行 diff 对「改了哪行」帮助有限，噪音更大）
+  // 词表优先报计数，同数量下的编辑与调序仅在编辑页提示。
   const tables: Array<[keyof PurgeSettings, string]> = [
     ['rewrite_rules', '死区词表'],
     ['synonym_pairs', '同义词表'],
@@ -839,6 +845,11 @@ export function diffSettings(
           toE: enabledOf(after),
         },
       });
+    } else if (mode === 'editor' && before !== after && before.some((row, index) => {
+      const next = after[index];
+      return row.from !== next.from || row.to !== next.to || (row.enabled ?? true) !== (next.enabled ?? true);
+    })) {
+      items.push({ key: field === 'rewrite_rules' ? '死区词表已修改' : '同义词表已修改' });
     }
   }
 
@@ -849,11 +860,37 @@ export function diffSettings(
       .filter(Boolean)
       .sort()
       .join('|');
-  if (namesOf(saved.structured_templates) !== namesOf(draft.structured_templates)) {
+  const beforeTemplates = saved.structured_templates ?? [];
+  const afterTemplates = draft.structured_templates ?? [];
+  const templatesEdited = mode === 'editor'
+    ? beforeTemplates.length !== afterTemplates.length || beforeTemplates.some((tpl, i) =>
+        tpl.name !== afterTemplates[i].name || tpl.text !== afterTemplates[i].text,
+      )
+    : namesOf(beforeTemplates) !== namesOf(afterTemplates);
+  if (templatesEdited) {
     items.push({
       key: '结构化模板组发生变化（当前 {{n}} 个）',
       params: { n: (draft.structured_templates ?? []).length },
     });
+  }
+
+  if (mode === 'editor') {
+    const lists = [
+      ['normalize_strip_prefixes', '剥离前缀已修改'],
+      ['refusal_patterns', '拒绝话术词表已修改'],
+      ['failure_filter_keywords', '内容过滤关键词已修改'],
+      ['failure_empty_keywords', '空答关键词已修改'],
+    ] as const;
+    for (const [field, key] of lists) {
+      const before = Array.isArray(saved[field]) ? saved[field] : [];
+      const after = Array.isArray(draft[field]) ? draft[field] : [];
+      if (before.length !== after.length || before.some((value, i) => value !== after[i])) {
+        items.push({ key });
+      }
+    }
+    if (saved.structured_suffix !== draft.structured_suffix) {
+      items.push({ key: '结构化输出后缀已修改' });
+    }
   }
 
   // 异源模型：逐个比较（用户最关心「换了哪个模型」）

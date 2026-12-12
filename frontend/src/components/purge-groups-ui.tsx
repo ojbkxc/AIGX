@@ -1,4 +1,5 @@
-import { createContext, memo, useCallback, useContext, useMemo, useRef } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import type { PurgeGroupId, PurgeGroupMeta } from './purge-sections';
@@ -29,8 +30,7 @@ export interface PurgeSectionProps {
   statusActive?: boolean;
   /** 标题行右侧的动作（按钮组）；折叠时不渲染，避免「看得见点不着」 */
   actions?: ReactNode;
-  /** 总开关关闭时的灰化（true = 灰化） */
-  mutedWhenOff?: boolean;
+  inactive?: boolean;
   children: ReactNode;
   t: TFunction;
 }
@@ -57,15 +57,16 @@ export const PurgeSection = memo(function PurgeSection({
   status,
   statusActive,
   actions,
-  mutedWhenOff,
+  inactive,
   children,
   t,
 }: PurgeSectionProps): JSX.Element {
   const bodyId = `purge-group-${meta.id}`;
   return (
     <section
-      className={`purge-group${open ? ' is-open' : ' is-closed'}${mutedWhenOff ? ' is-muted' : ''}`}
+      className={`purge-group${open ? ' is-open' : ' is-closed'}`}
       data-purge-group={meta.id}
+      tabIndex={-1}
     >
       <div className="purge-group-head">
         {/*
@@ -86,7 +87,7 @@ export const PurgeSection = memo(function PurgeSection({
           onClick={() => onToggle(meta.id)}
         >
           <span className="purge-group-caret" aria-hidden="true">
-            {open ? '▾' : '▸'}
+            {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           </span>
           <span className="purge-group-title">{t(meta.label)}</span>
           <span className="purge-group-hint" aria-hidden="true">
@@ -104,6 +105,7 @@ export const PurgeSection = memo(function PurgeSection({
         {open && actions ? <div className="purge-group-actions">{actions}</div> : null}
       </div>
       <div className="purge-group-body" id={bodyId} hidden={!open}>
+        {inactive && <p className="purge-off-notice">{t('总开关已关闭，可先编辑并保存，开启后生效。')}</p>}
         {children}
       </div>
     </section>
@@ -112,7 +114,7 @@ export const PurgeSection = memo(function PurgeSection({
 
 /** 折叠上下文：唯一传递通道（见 `PurgeGroupWrap` 的头注释）。 */
 export interface PurgeGroupCtxValue {
-  /** 组是否展开（含总开关关闭时强制收起的派生规则） */
+  enabled: boolean;
   isOpen: (id: PurgeGroupId) => boolean;
   toggle: (id: PurgeGroupId) => void;
 }
@@ -145,41 +147,60 @@ export function usePurgeGroups({
   collapsed: readonly PurgeGroupId[];
   setCollapsed: (next: PurgeGroupId[]) => void;
 }): {
-  toggle: (id: PurgeGroupId) => void;
-  isOpen: (id: PurgeGroupId) => boolean;
+  openGroup: (id: PurgeGroupId) => void;
+  expandAllGroups: () => void;
+  collapseAllGroups: () => void;
   openCount: number;
   ctx: PurgeGroupCtxValue;
 } {
-  // 回调都读「当前」折叠集合：做成 ref 兜住，回调引用才稳定。
-  // `PurgeSection` 是 memo 组件，回调不稳会让每组每次渲染都重建 ——
-  // 组多了以后每次输入都重画 9 个组头。
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
-  const setRef = useRef(setCollapsed);
-  setRef.current = setCollapsed;
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
-
-  const toggle = useCallback((id: PurgeGroupId) => {
-    const current = collapsedRef.current;
-    setRef.current(
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
-    );
-  }, []);
+  // 关闭期间可以临时展开准备配置。与持久化折叠偏好分开，重新启用后恢复原布局。
+  const [prepared, setPrepared] = useState<readonly PurgeGroupId[]>([]);
+  useEffect(() => {
+    if (enabled) setPrepared([]);
+  }, [enabled]);
 
   const isOpen = useCallback(
-    (id: PurgeGroupId) => isGroupOpen(id, collapsedRef.current, enabledRef.current),
-    [],
+    (id: PurgeGroupId) => isGroupOpen(id, collapsed, enabled) || (!enabled && prepared.includes(id)),
+    [collapsed, enabled, prepared],
   );
 
-  const openCount = useMemo(
-    () => ALL_GROUP_IDS.filter((id) => isGroupOpen(id, collapsed, enabled)).length,
-    [collapsed, enabled],
-  );
+  const toggle = useCallback((id: PurgeGroupId) => {
+    if (!enabled && FORCED_COLLAPSE_WHEN_OFF.includes(id)) {
+      setPrepared((items) => items.includes(id)
+        ? items.filter((item) => item !== id) : [...items, id]);
+      return;
+    }
+    setCollapsed(collapsed.includes(id) ? collapsed.filter((item) => item !== id) : [...collapsed, id]);
+  }, [collapsed, enabled, setCollapsed]);
 
-  const ctx = useMemo<PurgeGroupCtxValue>(() => ({ isOpen, toggle }), [isOpen, toggle]);
+  const openGroup = useCallback((id: PurgeGroupId) => {
+    if (isOpen(id)) return;
+    if (!enabled && FORCED_COLLAPSE_WHEN_OFF.includes(id)) {
+      setPrepared((items) => items.includes(id) ? items : [...items, id]);
+    } else {
+      setCollapsed(collapsed.filter((item) => item !== id));
+    }
+  }, [collapsed, enabled, isOpen, setCollapsed]);
 
-  return { toggle, isOpen, openCount, ctx };
+  const setAll = useCallback((open: boolean) => {
+    if (enabled) {
+      setCollapsed(open ? [] : ALL_GROUP_IDS);
+      return;
+    }
+    setPrepared(open ? FORCED_COLLAPSE_WHEN_OFF : []);
+    setCollapsed(ALL_GROUP_IDS.filter((id) =>
+      FORCED_COLLAPSE_WHEN_OFF.includes(id) ? collapsed.includes(id) : !open,
+    ));
+  }, [collapsed, enabled, setCollapsed]);
+
+  const ctx = useMemo(() => ({ enabled, isOpen, toggle }), [enabled, isOpen, toggle]);
+  return {
+    openCount: ALL_GROUP_IDS.filter(isOpen).length,
+    openGroup,
+    expandAllGroups: () => setAll(true),
+    collapseAllGroups: () => setAll(false),
+    ctx,
+  };
 }
 
 /** 锚点 → 目标组（跳转前先展开用）。纯函数转发，保持「锚点表只有一份」。 */
@@ -320,7 +341,7 @@ export const PurgeGroupWrap = memo(function PurgeGroupWrap({
       status={status}
       statusActive={statusActive}
       actions={actions}
-      mutedWhenOff={group.forceCollapseWhenOff}
+      inactive={!ctx.enabled && group.forceCollapseWhenOff}
       t={t}
     >
       {children}

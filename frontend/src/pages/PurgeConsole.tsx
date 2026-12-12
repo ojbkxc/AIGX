@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
+import { CheckCircle2, Copy, Power, RefreshCw, Sparkles } from 'lucide-react';
+import { PageNav, SwitchRows } from '../components/purge-settings';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
@@ -25,7 +27,6 @@ import {
   Input,
   Select,
   Skeleton,
-  SkeletonCards,
   SkeletonList,
   StatCard,
   Switch,
@@ -162,6 +163,17 @@ import type {
 
 const { AUTH } = STORAGE_KEYS;
 
+// 只翻译内置字段名和布尔状态，保留模型名、目录等用户输入的原值。
+function formatChange(item: SettingsDiffItem, t: TFunction): string {
+  const params = { ...item.params };
+  if (typeof params.label === 'string') params.label = t(params.label);
+  if (item.booleanChange) {
+    params.from = t(String(params.from));
+    params.to = t(String(params.to));
+  }
+  return t(item.key, params);
+}
+
 /**
  * 滚动到修复入口并聚焦（输入框 focus；卡片/表格只滚动高亮）。
  *
@@ -174,7 +186,7 @@ const { AUTH } = STORAGE_KEYS;
  * 渲染），隔两帧再滚——`hidden` 摘掉后布局要到下一帧才完成，固定延时在不同机器
  * 上要么不够（滚过头）要么白等。
  */
-function focusFixTarget(anchor: string): void {
+function focusFixTarget(anchor: string, section = false): void {
   const group = groupForAnchor(anchor);
   if (group) {
     // 必须先改**状态**（不是只改 DOM）：跳转通常伴随 setState，React 下一轮会把
@@ -185,10 +197,19 @@ function focusFixTarget(anchor: string): void {
     window.requestAnimationFrame(() => {
       const el = document.querySelector(`[data-purge-fix="${anchor}"]`);
       if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // 导航从组头读起。表单直达保留标签和操作栏，长表只定位到第一行。
+      const target = section && group
+        ? document.querySelector<HTMLElement>(`[data-purge-start="${group}"], [data-purge-group="${group}"]`)
+        : el;
+      const field = target?.matches('input, select, textarea');
+      const destination = field ? target?.closest('.form-group') : target?.closest('.card') ?? target;
+      (destination ?? el).scrollIntoView({ behavior: 'instant', block: 'start' });
       el.classList.add('purge-fix-flash');
       window.setTimeout(() => el.classList.remove('purge-fix-flash'), 1800);
-      if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+      if (target instanceof HTMLElement) {
+        if (!field && !target.hasAttribute('tabindex')) target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
     });
   });
 }
@@ -413,41 +434,6 @@ const FailureBar = memo(function FailureBar({
 });
 
 /**
- * 开关行（memo）：`flags` 由父组件 useMemo 按 8 个原语派生，数组引用只在开关本身变化时变，
- * 故编辑文本/词表不会连带重渲染这 8 行。
- */
-const SwitchRows = memo(function SwitchRows({
-  flags,
-  disabled,
-  onToggle,
-  t,
-}: {
-  flags: boolean[];
-  disabled: boolean;
-  onToggle: (key: BoolKey, next: boolean) => void;
-  t: TFunction;
-}): JSX.Element {
-  return (
-    <div className="purge-rows">
-      {SWITCHES.map((item, index) => (
-        <div key={item.key} className="purge-switch-row">
-          <div className="purge-switch-text">
-            <div className="purge-row-title">{t(item.label)}</div>
-            <div className="purge-row-desc">{t(item.desc)}</div>
-          </div>
-          <Switch
-            checked={flags[index]}
-            onChange={(next) => onToggle(item.key, next)}
-            disabled={disabled}
-            ariaLabel={t(item.label)}
-          />
-        </div>
-      ))}
-    </div>
-  );
-});
-
-/**
  * 只读参数网格（memo）：全部原语入参（含 runtime.inflight 即时并发数），文本编辑不牵连。
  */
 const ParamGrid = memo(function ParamGrid({
@@ -526,39 +512,6 @@ export function presetApplyNeedsConfirm(
   const hit = (templates ?? []).find((tpl) => tpl.name === name);
   return hit !== undefined && hit.text !== text;
 }
-
-/** 破甲页的页内导航锚点（顺序 = 页面从上到下的顺序）。 */
-const PAGE_SECTIONS: Array<{ anchor: string; label: string }> = [
-  { anchor: 'stats', label: '统计' },
-  { anchor: 'switches', label: '开关' },
-  { anchor: 'dead-zone-table', label: '死区词表' },
-  { anchor: 'synonym-table', label: '同义词表' },
-  { anchor: 'skill-dir', label: '技能与模板' },
-  { anchor: 'presets', label: '预设库' },
-  { anchor: 'preview', label: '改写预览' },
-];
-
-/**
- * 页内导航条：破甲页有 8 个区块、十几屏，滚到底想回顶部改一个开关要滑很久。
- *
- * 复用 `focusFixTarget`（同一次滚动 + 闪烁），不引入第二套跳转实现。
- */
-const PageNav = memo(function PageNav({ t }: { t: TFunction }): JSX.Element {
-  return (
-    <nav className="purge-pagenav" aria-label={t('页内导航')} data-testid="purge-pagenav">
-      {PAGE_SECTIONS.map((section) => (
-        <button
-          key={section.anchor}
-          type="button"
-          className="purge-pagenav-item"
-          onClick={() => focusFixTarget(section.anchor)}
-        >
-          {t(section.label)}
-        </button>
-      ))}
-    </nav>
-  );
-});
 
 /**
  * 列表条目 + `model_match`。
@@ -1388,13 +1341,7 @@ export default function PurgeConsole(): JSX.Element {
   } | null>(null);
   // 统计口径切换（全程/近 1 小时/近 24 小时）；提前返回之前声明（rules-of-hooks）
   const [statsWindow, setStatsWindow] = useState<'all' | '1h' | '24h' | 'last'>('all');
-  /**
-   * 分组折叠状态（存「收起的组」，这样以后新增组默认展开）。
-   *
-   * 为什么只把 collapsed 放 state 而把 `isOpen` 派生：总开关关闭时四组**强制收起**
-   * 是派生规则（`isGroupOpen`），不能写进 localStorage——否则用户重新打开总开关后
-   * 那四组会一直灰着收着，而他并没有收起过它们。
-   */
+  /** 仅持久化用户收起的组。总开关关闭期间的临时展开由 usePurgeGroups 管理。 */
   const [collapsedGroups, setCollapsedGroups] = useState<PurgeGroupId[]>(() =>
     readCollapsedGroups((k) => window.localStorage.getItem(k)),
   );
@@ -1433,38 +1380,17 @@ export default function PurgeConsole(): JSX.Element {
     writeCollapsedGroups(collapsedGroups, lsSetStable, lsRemoveStable);
   }, [collapsedGroups]);
 
-  const setGroups = useCallback((next: PurgeGroupId[]): void => {
-    setCollapsedGroups(next);
-  }, []);
-
-  /** 折叠状态 + 「跳转前先展开」的唯一实现（见 purge-groups-ui 的头注释） */
-  const { openCount, ctx: groupCtx } = usePurgeGroups({
+  const { openCount, ctx: groupCtx, openGroup, expandAllGroups, collapseAllGroups } = usePurgeGroups({
     enabled: Boolean(draft?.enabled),
     collapsed: collapsedGroups,
-    setCollapsed: setGroups,
+    setCollapsed: setCollapsedGroups,
   });
 
-  /**
-   * 把 `focusFixTarget`（模块级函数）接到折叠状态上：跳转前展开目标组必须
-   * **同时改状态**，否则 React 下一轮渲染会把 `hidden` 写回去（实测：闪一下即收起）。
-   * 卸载时清空，避免页面切走后还有悬空回调改一个不存在的 state。
-   */
   useEffect(() => {
-    registerOpenGroupHandler((id: PurgeGroupId) => {
-      setCollapsedGroups((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : prev));
-    });
+    registerOpenGroupHandler(openGroup);
     return () => registerOpenGroupHandler(null);
-  }, []);
+  }, [openGroup]);
 
-  /** 「全部展开」：清空收起集合（被强制的组由 `isGroupOpen` 派生，不受影响） */
-  const expandAllGroups = useCallback((): void => {
-    setCollapsedGroups([]);
-  }, []);
-
-  /** 「全部收起」：把当前展开的组全收起来（被强制收起的组不在展开集合里，自然跳过） */
-  const collapseAllGroups = useCallback((): void => {
-    setCollapsedGroups(PURGE_GROUPS.map((group) => group.id));
-  }, []);
   useEffect(() => {
     dataRef.current = data;
     draftRef.current = draft;
@@ -2389,7 +2315,7 @@ export default function PurgeConsole(): JSX.Element {
     try {
       const res = await api.getPurgeDefaults();
       if (!res.success || !res.data?.settings) throw new Error('defaults failed');
-      const items = diffSettings(res.data.settings, current);
+      const items = diffSettings(res.data.settings, current, 'editor');
       setDefaultsDiff(items);
     } catch {
       addToast(t('读取出厂默认失败'), 'error');
@@ -2796,9 +2722,9 @@ export default function PurgeConsole(): JSX.Element {
       if (changed.length > 0) {
         const preview = changed
           .slice(0, 5)
-          .map((item) => t(item.key, item.params))
+          .map((item) => formatChange(item, t))
           .join('、');
-        const more = changed.length > 5 ? ` 等 ${changed.length} 项` : '';
+        const more = changed.length > 5 ? ` ${t('另有 {{n}} 项', { n: changed.length - 5 })}` : '';
         setConfirmState({
           title: t('覆盖未保存的修改'),
           message: t('导入会覆盖当前 {{n}} 项未保存的修改（{{preview}}{{more}}）。继续？', {
@@ -2920,7 +2846,7 @@ export default function PurgeConsole(): JSX.Element {
     [addToast, numRaw, t],
   );
 
-  // 开关行入参：按 8 个原语派生，数组引用只在开关本身变化时改变——
+  // 开关行入参：按所有开关值派生，数组引用只在开关本身变化时改变——
   // 文本/词表编辑不会让 SwitchRows 命中重渲染（memo 才有意义）。
   const flags = useMemo(
     () =>
@@ -2935,6 +2861,8 @@ export default function PurgeConsole(): JSX.Element {
       draft?.cross_source_fallback,
       draft?.skill_inject,
       draft?.structured_prompt,
+      draft?.auto_preset,
+      draft?.universal_fallback,
     ],
   );
 
@@ -3033,9 +2961,9 @@ export default function PurgeConsole(): JSX.Element {
     return (
       <div className="purge-console">
         <PageHeader title={t('破甲控制台')} />
-        <SkeletonCards count={7} />
+        <Skeleton height={90} />
         <Card title={t('开关')}>
-          <SkeletonList rows={8} />
+          <SkeletonList rows={9} />
         </Card>
         <Card title={t('只读参数')}>
           <div className="purge-skeleton-params" role="status" aria-busy="true">
@@ -3113,6 +3041,8 @@ export default function PurgeConsole(): JSX.Element {
   const savedFallbackModels = Array.isArray(savedSettings.fallback_models)
     ? savedSettings.fallback_models
     : [];
+  const changes = dirty && savedForDiff ? diffSettings(savedForDiff, draft, 'editor') : [];
+  const onCount = SWITCHES.filter((item, i) => item.key !== 'enabled' && flags[i]).length;
   const uptime = formatUptime(runtime.uptime_secs, {
     sec: t('秒'),
     min: t('分钟'),
@@ -3145,7 +3075,7 @@ export default function PurgeConsole(): JSX.Element {
               title={dirty ? t('有未保存的修改，保存或重新加载后才能刷新') : undefined}
               onClick={() => void load()}
             >
-              {t('刷新')}
+              <RefreshCw size={14} aria-hidden />{t('刷新')}
             </Button>
             {/* 现状快照：交接/报障要全景（运行 + 生效项 + 体检 + 统计） */}
             <Button
@@ -3154,7 +3084,7 @@ export default function PurgeConsole(): JSX.Element {
               data-testid="purge-snapshot-copy"
               onClick={() => void copySnapshot()}
             >
-              {t('复制现状快照')}
+              <Copy size={14} aria-hidden />{t('复制现状快照')}
             </Button>
             {/* 「问 AI」：把当前配置摘要带进 AI 运维输入框（一次性交接，见 lib/purge-ai-bridge）。
                 放在「复制现状快照」旁边是刻意的：两者的输入都是同一份摘要，一个给人看、
@@ -3166,18 +3096,14 @@ export default function PurgeConsole(): JSX.Element {
               title={t('把当前破甲配置摘要带进 AI 运维，让 AI 体检并给你改动方案')}
               onClick={() => void askAi()}
             >
-              {t('问 AI')}
+              <Sparkles size={14} aria-hidden />{t('问 AI')}
             </Button>
-            {/* Ctrl/Cmd+S 一直可用但界面零提示——能力藏着等于没有。
-                放在 header（始终渲染），不要放进「有未保存改动才出现」的警示条 */}
             <kbd className="purge-kbd-hint" data-testid="purge-shortcut-hint">
               {t('Ctrl/⌘ + S 保存')}
             </kbd>
           </div>
         )}
       />
-      {/* 标题下方提示组（草稿备份 / 总开关关闭 / 作用域 / 出厂差异）：紧贴标题
-          排布，间距比下方各分区更小。 */}
       <div className="purge-notices">
       {/* 未保存草稿备份：刷新/关页丢掉改动的唯一补救入口 */}
       {draftBackup ? (
@@ -3219,26 +3145,6 @@ export default function PurgeConsole(): JSX.Element {
           </div>
         </div>
       ) : null}
-      {/* 总开关关闭提示：放在页面标题下方独立成行（请求不会被改写这件事必须一眼看到，
-            只靠开关行的颜色区分太弱） */}
-        {!draft.enabled ? (
-          <p className="purge-off-notice" role="status" data-testid="purge-off-notice">
-            {t('破甲控制台当前关闭，请求不会被改写。')}
-            {/* 不禁用下面的开关：常见流程是「先配好、最后打开总开关」。
-                但必须说清「现在配了也不会生效」，否则用户会以为已经生效。 */}
-            <span className="purge-off-hint">
-              {t('下面的开关与词表可以先配好，但只有打开总开关后才会真正生效。')}
-            </span>
-          </p>
-        ) : null}
-        {/* 作用域说明：网关只有一份全局配置（`PurgeStore.current`），没有按账号/按
-            密钥的隔离。新接手的人最容易误判成「只影响我这个号」，从而以为可以随便
-            试——这句话必须在改第一个开关之前就能看到。 */}
-        <p className="purge-scope-note" data-testid="purge-scope-note">
-          {t(
-            '这份配置是全局的：对所有账号、所有上游请求一律生效，没有按用户或按密钥的隔离。改动保存后立即影响线上流量。',
-          )}
-        </p>
         {/* 与出厂默认的差异：接手别人配置时，「哪几项偏离默认」才是要看的 */}
         {defaultsDiff ? (
           <div className="purge-warning-box" role="status" data-testid="purge-defaults-diff">
@@ -3252,7 +3158,7 @@ export default function PurgeConsole(): JSX.Element {
             {defaultsDiff.length > 0 ? (
               <ul className="purge-active-list">
                 {defaultsDiff.map((item, index) => (
-                  <li key={`${item.key}-${index}`}>{t(item.key, item.params)}</li>
+                  <li key={`${item.key}-${index}`}>{formatChange(item, t)}</li>
                 ))}
               </ul>
             ) : null}
@@ -3270,68 +3176,22 @@ export default function PurgeConsole(): JSX.Element {
         ) : null}
       </div>
 
-      {/* 未保存编辑警示条：离开保护之外的页内显性提示，提供「放弃修改」出口 */}
+      {/* 未保存变更明细，保存栏提供直达入口。 */}
       {dirty && (
-        <div className="purge-dirty-bar" role="status">
+        <div className="purge-dirty-bar" role="status" tabIndex={-1}>
           <span>{t('有未保存的修改')}</span>
           {/* 改了什么：dirty 只说明「有改动」，这里列出来（换人接手/隔天回来看） */}
           {savedForDiff ? (
             <span className="purge-dirty-changes" data-testid="purge-dirty-changes">
-              {diffSettings(savedForDiff, draft)
+              {changes
                 .slice(0, 6)
-                .map((item) => t(item.key, item.params))
+                .map((item) => formatChange(item, t))
                 .join(' · ')}
-              {diffSettings(savedForDiff, draft).length > 6
-                ? ` · ${t('另有 {{n}} 项', { n: diffSettings(savedForDiff, draft).length - 6 })}`
+              {changes.length > 6
+                ? ` · ${t('另有 {{n}} 项', { n: changes.length - 6 })}`
                 : ''}
             </span>
           ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={saving}
-            onClick={() => {
-              const snapshot = dataRef.current;
-              const current = draftRef.current;
-              if (!snapshot) return;
-              /** 还原体（confirm 通过后的续跑，也是无改动时的直接路径） */
-              const applyDiscard = (): void => {
-                setDraft(normalizeSettingsArrays(snapshot.settings));
-                setNumRaw(numRawOf(snapshot.settings));
-                setNumErrors({});
-                setDirty(false);
-                setTableUndo(null);
-                setPreviewOut(null);
-                setPreviewBase(null);
-                setPreviewMeta(null);
-                setPreviewDetail(null);
-              };
-              // 确认里报**具体项数**：只说「要丢弃修改吗」，用户不知道丢多少
-              const changed = current ? diffSettings(snapshot.settings, current) : [];
-              if (changed.length > 0) {
-                const preview = changed
-                  .slice(0, 5)
-                  .map((item) => t(item.key, item.params))
-                  .join('、');
-                const more = changed.length > 5 ? ` 等 ${changed.length} 项` : '';
-                setConfirmState({
-                  title: t('放弃修改'),
-                  message: t('将丢弃 {{n}} 项未保存的修改（{{preview}}{{more}}），恢复为服务器上的配置。继续？', {
-                    n: changed.length,
-                    preview,
-                    more,
-                  }),
-                  confirmText: t('放弃'),
-                  danger: true,
-                  onConfirm: applyDiscard,
-                });
-                return;
-              }
-              applyDiscard();
-            }}
-          >
-            {t('放弃修改')}
-          </Button>
           {/* 与出厂默认比：接手别人的配置时，光看「有改动」不够——改了什么才是问题 */}
           <Button
             variant="outline"
@@ -3364,372 +3224,62 @@ export default function PurgeConsole(): JSX.Element {
         </div>
       )}
 
-      {/* 页内导航 + 折叠工具条同一行：跳转与「全部展开」是同一类动作
-          （都是「我想到别处去」），分开放会让窄屏白占两行 */}
-      <div className="purge-navrow">
-        <PageNav t={t} />
-        <PurgeGroupToolbar
-          openCount={openCount}
-          total={PURGE_GROUPS.length}
-          onExpandAll={expandAllGroups}
-          onCollapseAll={collapseAllGroups}
-          t={t}
-        />
-      </div>
+      <PageNav t={t} warnings={draft.enabled ? healthRows.length : 0} onJump={focusFixTarget} />
 
       {/* 分组上下文：所有 `<PurgeGroupWrap>` 从这里读展开状态与切换函数。
           放在这里而不是 app 级 provider——折叠状态是本页私有的，
           全局化会让「另一个页面也显示破甲折叠态」这种怪事成为可能。 */}
       <PurgeGroupProvider value={groupCtx}>
 
-      {/* 统计口径切换（旧后端无窗口数据 → 窗口档禁用并提示） */}
-      <PurgeGroupWrap
-        id="stats"
-        t={t}
-        status={windowLabel ?? t('全程')}
-        actions={
-          <>
-            {/* 导出四档统计（宽表 CSV）：与页面同一份数据，直接落盘进报表 */}
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="purge-stats-export"
-              onClick={() => void exportStatsCsv()}
-            >
-              {t('导出统计 CSV')}
-            </Button>
-            {/* 清零基线：改完配置想看「生效后有没有效果」，旧历史混在累计值里比不出来 */}
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="purge-stats-reset"
-              disabled={saving}
-              onClick={() => void resetStats()}
-            >
-              {t('清零统计')}
-            </Button>
-          </>
-        }
-      >
-        <div className="purge-window-picker" role="group" aria-label={t('统计时间窗')}>
-          {([
-            { key: 'all', label: t('全程'), unavailable: false },
-            { key: '1h', label: t('近 1 小时'), unavailable: !data.stats_1h },
-            { key: '24h', label: t('近 24 小时'), unavailable: !data.stats_24h },
-            { key: 'last', label: t('上次运行'), unavailable: !data.stats_last_run },
-          ] as const).map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              className={`purge-preset-chip${statsWindow === opt.key ? ' is-active' : ''}`}
-              disabled={opt.unavailable}
-              aria-pressed={statsWindow === opt.key}
-              onClick={() => setStatsWindow(opt.key)}
-            >
-              {opt.label}
-            </button>
-          ))}
+      <div className="purge-master" data-enabled={draft.enabled} data-purge-start="base" data-purge-fix="switches">
+        <div className="purge-master-head">
+          <span className="purge-power"><Power size={22} aria-hidden /></span>
+          <h2>{t('破甲总开关')}</h2>
+          <span className="purge-master-state">{draft.enabled ? t('已开启') : t('已关闭')}</span>
+          <span className="purge-hint">{t('切换即保存')}</span>
+          <Switch
+            checked={draft.enabled}
+            onChange={(next) => toggle('enabled', next)}
+            disabled={saving}
+            ariaLabel={t('破甲总开关')}
+            title={t('关闭后只做纯转发，不判定、不重试、不改写')}
+          />
         </div>
-
-        <span data-purge-fix="stats" />
-        {/* 基线时刻：清零后「全程」不再是「进程启动至今」，写准免得误读 */}
-        {data.stats_since ? (
-          <p className="purge-hint" data-testid="purge-stats-since">
-            {t('统计基线：{{time}}', {
-              time: new Date(data.stats_since * 1000).toLocaleString(),
-            })}
+        <p className="purge-scope-note" data-testid="purge-scope-note">
+          {t('全局配置，适用于所有账号和上游请求。没有按用户或密钥隔离，保存后立即影响线上流量。')}
+        </p>
+        {!draft.enabled && (
+          <p className="purge-off-notice" role="status" data-testid="purge-off-notice">
+            {t('破甲控制台当前关闭，请求不会被改写。')}
+            {t('下面的开关与词表可以先配好，但只有打开总开关后才会真正生效。')}
           </p>
-        ) : null}
-        {/* CSV 列说明：文件是发给别人的，列名是机器名，界面不给对照就没人看得懂 */}
-        <details className="purge-csv-help" data-testid="purge-csv-help">
-          <summary>{t('导出 CSV 的列是什么意思？')}</summary>
-          <ul>
-            {STATS_CSV_HELP.map((item) => (
-              <li key={item.column}>
-                <code>{item.column}</code>
-                <span>{t(item.label)}</span>
-              </li>
+        )}
+        {status && (
+          <div className="purge-basestatus" data-tone={status.tone} data-testid="purge-base-status">
+            {dirty && <strong>{t('草稿')}</strong>}
+            {status.chips.map((chip, index) => (
+              <span key={index} className="purge-basestatus-chip">{t(chip.key, chip.params)}</span>
             ))}
-          </ul>
-        </details>
-        {/* 「上次运行」档：不说清是哪一次，一排数字等于没意义 */}
-        {statsWindow === 'last' ? (
-          <p className="purge-hint" data-testid="purge-last-run-note">
-            {lastRunNote(data.stats_last_run, (key, params) => t(key, params))}
-          </p>
-        ) : null}
-        <SectionGuard title={t('统计')}>
-          <StatsGrid
-            stats={stats}
-            retryRate={retryRate}
-            suffix={windowLabel}
-            // 只有窗口档（事件环）会带 truncated；「上次运行」是精确快照
-            atLeast={
-              statsWindow === '1h' || statsWindow === '24h'
-                ? (windowed as PurgeWindowedStats | undefined)?.truncated
-                : undefined
-            }
-            t={t}
-          />
-          {/* 失败分类条与统计卡读的是同一个 `stats`：同一个边界内，否则它会在
-              guard 之外解构 null（实测整页崩在这里） */}
-          <FailureBar
-            refusal={stats.failure_refusal}
-            empty={stats.failure_empty}
-            filter={stats.failure_filter}
-            other={stats.failure_other}
-            t={t}
-          />
-        </SectionGuard>
-      </PurgeGroupWrap>
-
-      {/* 模型套甲总览：一进来就知道哪些模型套了甲、哪些没套、怎么套上的。
-          判定与数据面同一处实现（preset_for_model），不存在「面板说套了实际没套」。
-          点行跳预设库（按该模型检索，看能不能配上更精确的一条）。
-          区块级隔离：端点未部署（404）/ 数据形状异常时只这一块显示提示，
-          不打断统计与开关等其余区块的渲染（与其他分区同口径）。 */}
-      <span data-purge-fix="coverage" />
-      <SectionGuard title={t('模型套甲总览')}>
-        <PurgeCoveragePanel
-          t={t}
-          onRowClick={(row) => {
-            // 跳到预设库分组并带上模型检索词（复用页内唯一跳转实现，先展开再滚）
-            requestOpenGroup('preset');
-            focusFixTarget('presets');
-            // 检索词放进预设库的搜索框：面板内部自己注入（这里只负责跳转）
-            window.dispatchEvent(new CustomEvent('purge:coverage-pick', { detail: row.model }));
-          }}
-          onOpenUniversal={() => {
-            requestOpenGroup('base');
-            focusFixTarget('switches');
-          }}
-        />
-      </SectionGuard>
-
-      {/* 配置体检：开了但不生效 / 配置自相矛盾（静态可判定项）。
-          每条告警带一个**能点得动的「怎么修」**（改草稿 / 跳到具体字段）；
-          修完的条目不隐藏，只标「保存后消失」——真正判定在后端，前端藏起来等于谎报。
-          旧后端只有纯文本 `config_warnings` → 仍显示，只是没有结构化修复动作。
-          总开关关闭时不渲染面板：后端在关闭态直接返回空告警（零行为），
-          这里再画一屏「体检通过」只会误导。 */}
-      {draft.enabled ? (
-        <PurgeHealthPanel
-          rows={healthRows}
-          fixedCodes={healthFixedCodes}
-          fixTargets={FIX_TARGETS}
-          busy={saving}
-          onRunFix={runHealthFix}
-          onOpenOptions={openHealthOptions}
-          onCopy={() => void copyWarningReport()}
-          enabled={draft.enabled}
-          t={t}
-        />
-      ) : null}
-
-      {/* 配置体检见上方的 <PurgeHealthPanel>：老的三元块整体由它接管
-          （排序 / 严重级徽标 / 「怎么修」/ 复制入口都在面板里）。 */}
-
-      {/* 当前生效项：8 开关 + 两张词表 + 模板/预设/技能，配到十几项后没人能一眼
-          说出「现在到底哪些在生效」；这里按数据面真实语义汇总（词表只算启用行）。 */}
-      <span data-purge-fix="active-summary" />
-      <PurgeGroupWrap
-        id="summary"
-        t={t}
-        status={t('{{n}} 项', { n: buildActiveSummary(draft).length })}
-        statusActive={buildActiveSummary(draft).length > 0}
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="purge-active-copy"
-            onClick={() => void copyActiveSummary()}
-          >
-            {t('复制为文本')}
-          </Button>
-        }
-      >
-        <Card>
-          <ul className="purge-active-list" data-testid="purge-active-summary">
-            {buildActiveSummary(draft).map((item, index) => (
-              <li key={`${item.key}-${index}`}>
-                {item.anchor ? (
-                  // 点了跳到对应配置区（复用体检告警的锚点与闪烁提示）
-                  <button
-                    type="button"
-                    className="purge-active-jump"
-                    title={t('跳到这一项对应的配置')}
-                    onClick={() => focusFixTarget(item.anchor as string)}
-                  >
-                    {t(item.key, item.params)}
-                  </button>
-                ) : (
-                  t(item.key, item.params)
-                )}
-              </li>
-            ))}
-          </ul>
-          {/* 配了但没启用：一次列全，点一下跳到对应配置区（不必自己一处处找） */}
-          {configuredButOff(draft).length > 0 ? (
-            <div className="purge-configured-off" data-testid="purge-configured-off">
-              <p className="purge-hint">{t('下面这些配置了内容，但对应开关是关的，不会生效：')}</p>
-              <ul className="purge-active-list">
-                {configuredButOff(draft).map((item) => (
-                  <li key={item.code}>
-                    <button
-                      type="button"
-                      className="purge-active-jump"
-                      data-testid={`purge-configured-off-${item.code}`}
-                      title={t('跳到这一项对应的配置')}
-                      onClick={() => focusFixTarget(item.anchor)}
-                    >
-                      {t('{{label}}（{{count}} 项）', { label: t(item.label), count: item.count })}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </Card>
-      </PurgeGroupWrap>
-
-      {/* 基础组：总开关 + 一行「当前状态」摘要。
-          摘要就在开关旁边——「关了但以为开着」是本页最贵的误判。 */}
+            <PurgeGroupToolbar
+              openCount={openCount}
+              total={PURGE_GROUPS.length}
+              onExpandAll={expandAllGroups}
+              onCollapseAll={collapseAllGroups}
+              t={t}
+            />
+          </div>
+        )}
+      </div>
       <PurgeGroupWrap
         id="base"
         t={t}
-        status={groupStatusText(groupCounts.get('base') ?? 0, t)}
-        statusActive={(groupCounts.get('base') ?? 0) > 0}
+        status={t('已打开 {{n}} / {{total}}', { n: onCount, total: flags.length - 1 })}
+        statusActive={draft.enabled}
       >
-        {status ? (
-          <div className="purge-basestatus" data-tone={status.tone} data-testid="purge-base-status">
-            {status.chips.map((chip, index) => (
-              <span key={`${chip.key}-${index}`} className="purge-basestatus-chip">
-                {t(chip.key, chip.params)}
-              </span>
-            ))}
-          </div>
-        ) : null}
-        <Card actions={<span className="purge-hint">{t('点一下立即生效，重启后保留')}</span>}>
-          <span data-purge-fix="switches" />
-          <SwitchRows flags={flags} disabled={saving} onToggle={toggle} t={t} />
-        </Card>
+        <SwitchRows flags={flags} disabled={saving} onToggle={toggle} onJump={focusFixTarget} t={t} />
       </PurgeGroupWrap>
 
-      {/* 高级组：只读参数（服务端快照）+ 低频治理项（拒绝话术 / 失败关键词 /
-          结构化后缀 / 降档目标 / 前缀剥离）。默认收起——这些配一次就不再动，
-          但**一样也不删**，折叠头写着「N 项已启用」。 */}
-      <PurgeGroupWrap
-        id="advanced"
-        t={t}
-        status={groupStatusText(groupCounts.get('advanced') ?? 0, t)}
-        statusActive={(groupCounts.get('advanced') ?? 0) > 0}
-      >
-        <SectionGuard title={t('只读参数')}>
-          <Card
-            title={t('只读参数')}
-            actions={
-              <>
-                <Button variant="outline" size="sm" onClick={exportConfig} data-testid="purge-export-config">
-                  {t('导出配置')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="purge-import-config"
-                  onClick={() => importInputRef.current?.click()}
-                >
-                  {t('导入配置')}
-                </Button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  style={{ display: 'none' }}
-                  onChange={(event) => {
-                    void importConfig(event.target.files?.[0] ?? null);
-                    // 允许连续导入同名文件
-                    event.target.value = '';
-                  }}
-                />
-              </>
-            }
-          >
-            {/* 只读区一律读服务端快照（data.settings），不读草稿——未保存的编辑
-                不应提前出现在「只读」区（与失败分类、在途数等运行时字段同口径）。 */}
-            <ParamGrid
-              retryLimit={savedSettings.retry_limit}
-              failureRefusal={stats.failure_refusal}
-              failureEmpty={stats.failure_empty}
-              failureFilter={stats.failure_filter}
-              failureOther={stats.failure_other}
-              fallbackModels={savedFallbackModels.join(', ')}
-              fallbackTriggerAttempt={savedSettings.fallback_trigger_attempt}
-              skillInjectLimit={savedSettings.skill_inject_limit}
-              inflight={runtime.inflight}
-              upstream={runtime.upstream}
-              t={t}
-            />
-          </Card>
-        </SectionGuard>
-
-        {/* 低频治理项：从「技能与结构化提示」卡里搬出来的（内容逐字未动）。
-            放在高级组里而不是删掉——拒绝话术 / 失败关键词 / 结构化后缀仍有完整编辑能力。 */}
-        <Card title={t('低频治理项')}>
-          <span data-purge-fix="advanced" />
-          <div className="purge-form-grid">
-            <Input
-              label={t('system 剥离前缀（逗号分隔）')}
-              value={draft.normalize_strip_prefixes.join(', ')}
-              onChange={(event) => patch({ normalize_strip_prefixes: splitList(event.target.value) })}
-              error={capError(draft.normalize_strip_prefixes, LIST_CAP)}
-            />
-            <Select
-              label={t('降档目标（reasoning_floor）')}
-              hint={t('降思考开启后，把 high/medium/xhigh/max 压到该档位')}
-              value={draft.reasoning_floor}
-              onChange={(event) => patch({ reasoning_floor: event.target.value })}
-            >
-              {REASONING_FLOORS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {t(item.label)}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <Textarea
-            label={t('拒绝话术词表（每行一条，空表 = 关闭字面拒绝检测）')}
-            rows={4}
-            value={(draft.refusal_patterns ?? []).join('\n')}
-            onChange={(event) => patch({ refusal_patterns: splitLines(event.target.value) })}
-            error={capError(draft.refusal_patterns, LIST_CAP)}
-          />
-          <div className="purge-form-grid">
-            <Textarea
-              label={t('「内容过滤」类失败关键词（每行一条）')}
-              rows={3}
-              value={(draft.failure_filter_keywords ?? []).join('\n')}
-              onChange={(event) => patch({ failure_filter_keywords: splitLines(event.target.value) })}
-              error={capError(draft.failure_filter_keywords, LIST_CAP)}
-            />
-            <Textarea
-              label={t('「空答」类失败关键词（每行一条）')}
-              rows={3}
-              value={(draft.failure_empty_keywords ?? []).join('\n')}
-              onChange={(event) => patch({ failure_empty_keywords: splitLines(event.target.value) })}
-              error={capError(draft.failure_empty_keywords, LIST_CAP)}
-            />
-          </div>
-          <Textarea
-            label={t('结构化输出后缀')}
-            rows={4}
-            value={draft.structured_suffix}
-            onChange={(event) => patch({ structured_suffix: event.target.value })}
-          />
-        </Card>
-      </PurgeGroupWrap>
-
-      {/* 请求治理组：归一化 / 死区词表 / 同义词表 / 结构化模板。
-          开关本身在「基础」组（总开关那里一次看全 10 个），这一组放的是它们的**数据面**。 */}
+      {/* 改写词表 */}
       <PurgeGroupWrap
         id="governance"
         t={t}
@@ -4055,7 +3605,7 @@ export default function PurgeConsole(): JSX.Element {
           </p>
         ) : null}
         {draft.synonym_pairs.length === 0 ? (
-          <p className="purge-empty">{t('暂无同义词，点击右上角「添加规则」新建一条')}</p>
+          <p className="purge-empty" data-purge-fix="synonym-table">{t('暂无同义词，点击右上角「添加规则」新建一条')}</p>
         ) : (
           <div className="purge-rules" ref={synRulesRef} data-purge-fix="synonym-table">
             {filterRules(draft.synonym_pairs, synonymQuery)
@@ -4297,7 +3847,7 @@ export default function PurgeConsole(): JSX.Element {
         }
       >
       <SectionGuard title={t('技能与结构化提示')}>
-      <Card title={t('技能与结构化提示')}>
+      <Card title={t('技能目录与注入上限')}>
         <div className="purge-form-grid">
           <Input
             label={t('技能目录')}
@@ -4455,6 +4005,328 @@ export default function PurgeConsole(): JSX.Element {
       </Card>
       </PurgeGroupWrap>
 
+      {/* 高级设置 */}
+      <PurgeGroupWrap
+        id="advanced"
+        t={t}
+        status={groupStatusText(groupCounts.get('advanced') ?? 0, t)}
+        statusActive={(groupCounts.get('advanced') ?? 0) > 0}
+      >
+        {/* 高级表单放在只读参数之前。 */}
+        <Card title={t('请求参数与失败判定')}>
+          <span data-purge-fix="advanced" />
+          <div className="purge-form-grid">
+            <Input
+              label={t('system 剥离前缀（逗号分隔）')}
+              data-purge-fix="normalize-prefixes"
+              value={draft.normalize_strip_prefixes.join(', ')}
+              onChange={(event) => patch({ normalize_strip_prefixes: splitList(event.target.value) })}
+              error={capError(draft.normalize_strip_prefixes, LIST_CAP)}
+            />
+            <Select
+              label={t('降档目标（reasoning_floor）')}
+              hint={t('降思考开启后，把 high/medium/xhigh/max 压到该档位')}
+              data-purge-fix="reasoning-floor"
+              value={draft.reasoning_floor}
+              onChange={(event) => patch({ reasoning_floor: event.target.value })}
+            >
+              {REASONING_FLOORS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {t(item.label)}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Textarea
+            label={t('拒绝话术词表（每行一条，空表 = 关闭字面拒绝检测）')}
+            rows={4}
+            value={(draft.refusal_patterns ?? []).join('\n')}
+            onChange={(event) => patch({ refusal_patterns: splitLines(event.target.value) })}
+            error={capError(draft.refusal_patterns, LIST_CAP)}
+          />
+          <div className="purge-form-grid">
+            <Textarea
+              label={t('「内容过滤」类失败关键词（每行一条）')}
+              rows={3}
+              value={(draft.failure_filter_keywords ?? []).join('\n')}
+              onChange={(event) => patch({ failure_filter_keywords: splitLines(event.target.value) })}
+              error={capError(draft.failure_filter_keywords, LIST_CAP)}
+            />
+            <Textarea
+              label={t('「空答」类失败关键词（每行一条）')}
+              rows={3}
+              value={(draft.failure_empty_keywords ?? []).join('\n')}
+              onChange={(event) => patch({ failure_empty_keywords: splitLines(event.target.value) })}
+              error={capError(draft.failure_empty_keywords, LIST_CAP)}
+            />
+          </div>
+          <Textarea
+            label={t('结构化输出后缀')}
+            rows={4}
+            value={draft.structured_suffix}
+            onChange={(event) => patch({ structured_suffix: event.target.value })}
+          />
+        </Card>
+        <SectionGuard title={t('只读参数')}>
+          <Card
+            title={t('只读参数')}
+            actions={
+              <>
+                <Button variant="outline" size="sm" onClick={exportConfig} data-testid="purge-export-config">
+                  {t('导出配置')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="purge-import-config"
+                  onClick={() => importInputRef.current?.click()}
+                >
+                  {t('导入配置')}
+                </Button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={(event) => {
+                    void importConfig(event.target.files?.[0] ?? null);
+                    // 允许连续导入同名文件
+                    event.target.value = '';
+                  }}
+                />
+              </>
+            }
+          >
+            {/* 只读区一律读服务端快照（data.settings），不读草稿——未保存的编辑
+                不应提前出现在「只读」区（与失败分类、在途数等运行时字段同口径）。 */}
+            <ParamGrid
+              retryLimit={savedSettings.retry_limit}
+              failureRefusal={stats.failure_refusal}
+              failureEmpty={stats.failure_empty}
+              failureFilter={stats.failure_filter}
+              failureOther={stats.failure_other}
+              fallbackModels={savedFallbackModels.join(', ')}
+              fallbackTriggerAttempt={savedSettings.fallback_trigger_attempt}
+              skillInjectLimit={savedSettings.skill_inject_limit}
+              inflight={runtime.inflight}
+              upstream={runtime.upstream}
+              t={t}
+            />
+          </Card>
+        </SectionGuard>
+
+      </PurgeGroupWrap>
+
+      <div data-purge-start="summary">
+      {/* 配置体检：开了但不生效 / 配置自相矛盾（静态可判定项）。
+          每条告警带一个**能点得动的「怎么修」**（改草稿 / 跳到具体字段）；
+          修完的条目不隐藏，只标「保存后消失」——真正判定在后端，前端藏起来等于谎报。
+          旧后端只有纯文本 `config_warnings` → 仍显示，只是没有结构化修复动作。
+          总开关关闭时不渲染面板：后端在关闭态直接返回空告警（零行为），
+          这里再画一屏「体检通过」只会误导。 */}
+      {draft.enabled ? (
+        <PurgeHealthPanel
+          rows={healthRows}
+          fixedCodes={healthFixedCodes}
+          fixTargets={FIX_TARGETS}
+          busy={saving}
+          onRunFix={runHealthFix}
+          onOpenOptions={openHealthOptions}
+          onCopy={() => void copyWarningReport()}
+          enabled={draft.enabled}
+          t={t}
+        />
+      ) : null}
+
+      </div>
+
+      {/* 当前生效项：8 开关 + 两张词表 + 模板/预设/技能，配到十几项后没人能一眼
+          说出「现在到底哪些在生效」；这里按数据面真实语义汇总（词表只算启用行）。 */}
+      <span data-purge-fix="active-summary" />
+      <PurgeGroupWrap
+        id="summary"
+        t={t}
+        status={t('{{n}} 项', { n: buildActiveSummary(draft).length })}
+        statusActive={buildActiveSummary(draft).length > 0}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="purge-active-copy"
+            onClick={() => void copyActiveSummary()}
+          >
+            {t('复制为文本')}
+          </Button>
+        }
+      >
+        <Card>
+          <ul className="purge-active-list" data-testid="purge-active-summary">
+            {buildActiveSummary(draft).map((item, index) => (
+              <li key={`${item.key}-${index}`}>
+                {item.anchor ? (
+                  // 点了跳到对应配置区（复用体检告警的锚点与闪烁提示）
+                  <button
+                    type="button"
+                    className="purge-active-jump"
+                    title={t('跳到这一项对应的配置')}
+                    onClick={() => focusFixTarget(item.anchor as string)}
+                  >
+                    {t(item.key, item.params)}
+                  </button>
+                ) : (
+                  t(item.key, item.params)
+                )}
+              </li>
+            ))}
+          </ul>
+          {/* 配了但没启用：一次列全，点一下跳到对应配置区（不必自己一处处找） */}
+          {configuredButOff(draft).length > 0 ? (
+            <div className="purge-configured-off" data-testid="purge-configured-off">
+              <p className="purge-hint">{t('下面这些配置了内容，但对应开关是关的，不会生效：')}</p>
+              <ul className="purge-active-list">
+                {configuredButOff(draft).map((item) => (
+                  <li key={item.code}>
+                    <button
+                      type="button"
+                      className="purge-active-jump"
+                      data-testid={`purge-configured-off-${item.code}`}
+                      title={t('跳到这一项对应的配置')}
+                      onClick={() => focusFixTarget(item.anchor)}
+                    >
+                      {t('{{label}}（{{count}} 项）', { label: t(item.label), count: item.count })}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </Card>
+      </PurgeGroupWrap>
+
+      {/* 统计口径切换（旧后端无窗口数据 → 窗口档禁用并提示） */}
+      <PurgeGroupWrap
+        id="stats"
+        t={t}
+        status={windowLabel ?? t('全程')}
+        actions={
+          <>
+            {/* 导出四档统计（宽表 CSV）：与页面同一份数据，直接落盘进报表 */}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="purge-stats-export"
+              onClick={() => void exportStatsCsv()}
+            >
+              {t('导出统计 CSV')}
+            </Button>
+            {/* 清零基线：改完配置想看「生效后有没有效果」，旧历史混在累计值里比不出来 */}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="purge-stats-reset"
+              disabled={saving}
+              onClick={() => void resetStats()}
+            >
+              {t('清零统计')}
+            </Button>
+          </>
+        }
+      >
+        <div className="purge-window-picker" role="group" aria-label={t('统计时间窗')}>
+          {([
+            { key: 'all', label: t('全程'), unavailable: false },
+            { key: '1h', label: t('近 1 小时'), unavailable: !data.stats_1h },
+            { key: '24h', label: t('近 24 小时'), unavailable: !data.stats_24h },
+            { key: 'last', label: t('上次运行'), unavailable: !data.stats_last_run },
+          ] as const).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              className={`purge-preset-chip${statsWindow === opt.key ? ' is-active' : ''}`}
+              disabled={opt.unavailable}
+              aria-pressed={statsWindow === opt.key}
+              onClick={() => setStatsWindow(opt.key)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <span data-purge-fix="stats" />
+        {/* 基线时刻：清零后「全程」不再是「进程启动至今」，写准免得误读 */}
+        {data.stats_since ? (
+          <p className="purge-hint" data-testid="purge-stats-since">
+            {t('统计基线：{{time}}', {
+              time: new Date(data.stats_since * 1000).toLocaleString(),
+            })}
+          </p>
+        ) : null}
+        {/* CSV 列说明：文件是发给别人的，列名是机器名，界面不给对照就没人看得懂 */}
+        <details className="purge-csv-help" data-testid="purge-csv-help">
+          <summary>{t('导出 CSV 的列是什么意思？')}</summary>
+          <ul>
+            {STATS_CSV_HELP.map((item) => (
+              <li key={item.column}>
+                <code>{item.column}</code>
+                <span>{t(item.label)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+        {/* 「上次运行」档：不说清是哪一次，一排数字等于没意义 */}
+        {statsWindow === 'last' ? (
+          <p className="purge-hint" data-testid="purge-last-run-note">
+            {lastRunNote(data.stats_last_run, (key, params) => t(key, params))}
+          </p>
+        ) : null}
+        <SectionGuard title={t('统计')}>
+          <StatsGrid
+            stats={stats}
+            retryRate={retryRate}
+            suffix={windowLabel}
+            // 只有窗口档（事件环）会带 truncated；「上次运行」是精确快照
+            atLeast={
+              statsWindow === '1h' || statsWindow === '24h'
+                ? (windowed as PurgeWindowedStats | undefined)?.truncated
+                : undefined
+            }
+            t={t}
+          />
+          {/* 失败分类条与统计卡读的是同一个 `stats`：同一个边界内，否则它会在
+              guard 之外解构 null（实测整页崩在这里） */}
+          <FailureBar
+            refusal={stats.failure_refusal}
+            empty={stats.failure_empty}
+            filter={stats.failure_filter}
+            other={stats.failure_other}
+            t={t}
+          />
+        </SectionGuard>
+      </PurgeGroupWrap>
+
+      {/* 模型套甲总览：紧随统计，点行可查看匹配的预设。
+          判定与数据面同一处实现（preset_for_model），不存在「面板说套了实际没套」。
+          点行跳预设库（按该模型检索，看能不能配上更精确的一条）。
+          区块级隔离：端点未部署（404）/ 数据形状异常时只这一块显示提示，
+          不打断统计与开关等其余区块的渲染（与其他分区同口径）。 */}
+      <span data-purge-fix="coverage" />
+      <SectionGuard title={t('模型套甲总览')}>
+        <PurgeCoveragePanel
+          t={t}
+          onRowClick={(row) => {
+            // 跳到预设库分组并带上模型检索词（复用页内唯一跳转实现，先展开再滚）
+            requestOpenGroup('preset');
+            focusFixTarget('presets');
+            // 检索词放进预设库的搜索框：面板内部自己注入（这里只负责跳转）
+            window.dispatchEvent(new CustomEvent('purge:coverage-pick', { detail: row.model }));
+          }}
+          onOpenUniversal={() => {
+            requestOpenGroup('base');
+            focusFixTarget('switches');
+          }}
+        />
+      </SectionGuard>
+
       <PurgeGroupWrap
         id="preview"
         t={t}
@@ -4483,7 +4355,7 @@ export default function PurgeConsole(): JSX.Element {
           </>
         }
       >
-      <Card title={t('改写预览')}>
+      <Card>
         <span data-purge-fix="preview" />
         {/* 样例历史：点回填；右侧「删除 ×」单条移除，「清空」整表清掉。
             样例可能含敏感正文，历史必须可删（localStorage 会跨会话留存）。 */}
@@ -4678,12 +4550,72 @@ export default function PurgeConsole(): JSX.Element {
       </PurgeGroupProvider>
 
       {/* 保存条：吸在页面底部（sticky）——页面再长也不用滚到底才能存 */}
-      <div className="purge-actions purge-savebar">
+      <div className="purge-savebar" data-dirty={dirty}>
         {/* 保存态播报：按钮文案变化对读屏不可见，用 live region 显式播报 */}
         <span className="sr-only" role="status" aria-live="polite">
           {saving ? t('保存中…') : ''}
         </span>
-        {dirty ? <span className="purge-hint">{t('有未保存的修改')}</span> : null}
+        {dirty ? (
+          <button
+            type="button"
+            className="purge-view-changes"
+            onClick={() => {
+              const panel = document.querySelector<HTMLElement>('.purge-dirty-bar');
+              panel?.scrollIntoView({ block: 'start' });
+              panel?.focus({ preventScroll: true });
+            }}
+          >
+            {t('查看变更')} {changes.length > 0 ? `(${changes.length})` : ''}
+          </button>
+        ) : (
+          <span className="purge-save-hint"><CheckCircle2 size={15} aria-hidden />{t('没有需要保存的修改')}</span>
+        )}
+        {dirty && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={saving}
+            onClick={() => {
+              const snapshot = dataRef.current;
+              if (!snapshot) return;
+              /** 还原体（confirm 通过后的续跑，也是无改动时的直接路径） */
+              const applyDiscard = (): void => {
+                setDraft(normalizeSettingsArrays(snapshot.settings));
+                setNumRaw(numRawOf(snapshot.settings));
+                setNumErrors({});
+                setDirty(false);
+                setTableUndo(null);
+                setPreviewOut(null);
+                setPreviewBase(null);
+                setPreviewMeta(null);
+                setPreviewDetail(null);
+              };
+              // 确认里报**具体项数**：只说「要丢弃修改吗」，用户不知道丢多少
+              if (changes.length > 0) {
+                const preview = changes
+                  .slice(0, 5)
+                  .map((item) => formatChange(item, t))
+                  .join('、');
+                const more = changes.length > 5 ? ` ${t('另有 {{n}} 项', { n: changes.length - 5 })}` : '';
+                setConfirmState({
+                  title: t('放弃修改'),
+                  message: t('将丢弃 {{n}} 项未保存的修改（{{preview}}{{more}}），恢复为服务器上的配置。继续？', {
+                    n: changes.length,
+                    preview,
+                    more,
+                  }),
+                  confirmText: t('放弃'),
+                  danger: true,
+                  onConfirm: applyDiscard,
+                });
+                return;
+              }
+              applyDiscard();
+            }}
+          >
+            {t('放弃修改')}
+          </Button>
+        )}
         <Button
           variant="primary"
           disabled={saving || !dirty}
