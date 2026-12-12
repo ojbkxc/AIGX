@@ -851,11 +851,11 @@ mod tests {
         assert!(!settings.update_check.enabled);
         assert_eq!(settings.update_check.interval, 45);
         assert!(settings.model_refresh.enabled);
-        // 已移除的插件检查任务：patch 无落点，其它字段原样
+        // 未知任务 id：patch 无落点，其它字段原样
         let before = settings_of(&settings, TASK_MODEL_REFRESH);
         super::apply_patch(
             &mut settings,
-            "pluginCatalog",
+            "removedTask",
             &IntervalTaskPatch {
                 enabled: Some(false),
                 ..Default::default()

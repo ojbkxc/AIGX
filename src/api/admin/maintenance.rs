@@ -4,7 +4,7 @@
 //!
 //!   GET  /api/maintenance                        总览：维护任务 + 最近一轮 + 记录列表
 //!   GET  /api/maintenance/records/{id}           单轮完整明细
-//!   POST /api/maintenance/run/{task}             立即执行（credentialMaintenance / modelRefresh / updateCheck / pluginCatalog）
+//!   POST /api/maintenance/run/{task}             立即执行（modelRefresh / updateCheck）
 //!   POST /api/maintenance/records/{id}/retry     重试一轮（可选 `{itemId}` 只重试一条失败项）
 //!
 //! 全部管理员鉴权。执行记录落在 `maintenance::storage`；排期由

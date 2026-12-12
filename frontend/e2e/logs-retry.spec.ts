@@ -61,11 +61,12 @@ test.describe('请求日志 · 重试列', () => {
     await page.goto('/logs');
     await page.locator('tbody tr').first().click();
 
-    // 概览 Tab 默认打开：尝试次数 3 次
-    await expect(page.locator('.modal')).toContainText('尝试次数');
-    await expect(page.locator('.modal')).toContainText('3 次');
+    // 概览 Tab 默认打开：尝试次数 3 次（详情是 ui Drawer，不是 .modal）
+    const panel = page.locator('.ui-drawer-panel');
+    await expect(panel).toContainText('尝试次数');
+    await expect(panel).toContainText('3 次');
     // 刻意不做的那件事：不给 attempt_details 逐次明细（普通用户会从里面看穿上游拓扑）
-    await expect(page.locator('.modal')).not.toContainText('attempt_details');
+    await expect(panel).not.toContainText('attempt_details');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

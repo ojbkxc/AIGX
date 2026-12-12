@@ -30,7 +30,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
         td(
             "aigx_scheduled_task_manage",
             "定时任务管理",
-            "高危写：改一条间隔型定时任务的开关/间隔（configure），或立即执行一条后端任务（run，会真的发起该任务的动作：凭证维护/模型目录刷新/版本检查）。run 会落地真实动作，需审批",
+            "高危写：改一条间隔型定时任务的开关/间隔（configure），或立即执行一条后端任务（run，会真的发起该任务的动作：模型目录刷新/版本检查）。run 会落地真实动作，需审批",
             HighRisk,
             "id",
             &["/api/scheduled-tasks/{id}", "/api/scheduled-tasks/{id}/run"],
@@ -169,7 +169,7 @@ fn scheduled_task_manage_schema() -> Value {
             },
             "id": {
                 "type": "string",
-                "description": "任务 id：credentialMaintenance/modelRefresh/updateCheck（后端，可 run）；logsAutoRefresh/requestsAutoRefresh/reportAutoRefresh（前端，run 无效）"
+                "description": "任务 id：modelRefresh/updateCheck（后端，可 run）；logsAutoRefresh/requestsAutoRefresh/reportAutoRefresh（前端，run 无效）"
             },
             "enabled": { "type": "boolean", "description": "configure：是否启用（缺省=不改）" },
             "interval": { "type": "integer", "description": "configure：间隔（后端任务单位=分钟 1..1440；前端任务单位=秒 1..600；缺省=不改）" }

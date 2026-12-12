@@ -2,7 +2,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
 import type { Page } from '@playwright/test';
 
 /**
- * 侧栏布局：平铺菜单 + 逐项隐藏 / 恢复（服务端权威副本 + localStorage 首帧缓存）。
+ * 侧栏布局：四分组菜单 + 逐项隐藏 / 恢复（服务端权威副本 + localStorage 首帧缓存）。
  *
  * 数据模型见 `src/lib/sidebar-layout.ts`：
  *   `{ hidden: [menuKey] }`
@@ -11,8 +11,9 @@ import type { Page } from '@playwright/test';
  * 字段）⇒ 前端沿用缓存，因此断言打缓存即可。
  *
  * 判据：
- *  1. 菜单平铺、顺序按 SIDEBAR_MENUS，DOM 里**没有**分组容器
- *     （`.sidebar-group` / `.sidebar-group-label` 已随分组模型一起移除）；
+ *  1. 菜单按 SIDEBAR_GROUPS 四分组渲染：`.sidebar-group-title` 标题 + 平级 `.nav-item`
+ *     链接（f03544d6 视觉重塑起不再包 `.sidebar-group` 容器）；空组不渲染
+ *     （普通用户看不到管理组时不留空标题）；
  *  2. 隐藏一项后该链接离开 DOM（不是 `display:none` 假隐藏），
  *     底部出现「已隐藏 N 项 · 恢复」这条回来的路；
  *  3. 固定项（系统设置）不可隐藏；
@@ -39,18 +40,23 @@ function layoutStored(page: Page): Promise<{ hidden: string[] } | null> {
 }
 
 test.describe('侧栏菜单隐藏', () => {
-  test('平铺渲染：无分组容器，菜单按 SIDEBAR_MENUS 顺序出现', async ({ page, pageErrors }) => {
+  test('分组渲染：四组标题，菜单按 SIDEBAR_MENUS 顺序出现', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/');
     await openSidebar(page);
 
     const desktopSide = page.locator('.sidebar-desktop .sidebar-aside');
 
-    // 分组模型已移除：分组容器与组名都不该再出现在 DOM 里
+    // 四分组（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统）：
+    // 管理员、无隐藏项时四组都有菜单。新视觉（f03544d6）起是「标题 + 平级菜单」，
+    // 不再有 .sidebar-group 外层容器；旧 .sidebar-group-label 也不存在。
+    await expect(desktopSide.locator('.sidebar-group-title')).toHaveText([
+      '概览', '网关与路由', '分发与商业化', '交互、调试与系统',
+    ]);
     await expect(desktopSide.locator('.sidebar-group')).toHaveCount(0);
     await expect(desktopSide.locator('.sidebar-group-label')).toHaveCount(0);
 
-    // 平铺菜单：关键的几项都在，且是直接子级链接
+    // 菜单：关键的几项都在，且仍是 .nav-item 链接
     await expect(desktopSide.locator('.nav-item[href="/"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/pricing"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/chat"]')).toHaveCount(1);
@@ -58,9 +64,9 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/settings"]')).toHaveCount(1);
 
-    // 页面刷新后仍保持平铺
+    // 页面刷新后仍保持四分组
     await page.reload();
-    await expect(desktopSide.locator('.sidebar-group')).toHaveCount(0);
+    await expect(desktopSide.locator('.sidebar-group-title')).toHaveCount(4);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -81,7 +87,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.sidebar-restore-groups')).toHaveCount(0);
 
     // 隐藏「聊天」：等价于 `setItemHidden(layout, '/chat', true)` 的落盘结果，
-    // 从存储注入（平铺模型没有逐项隐藏的 UI 入口）。
+    // 从存储注入（布局模型没有逐项隐藏的 UI 入口）。
     await page.evaluate((k) => {
       localStorage.setItem(k, JSON.stringify({ hidden: ['/chat'] }));
     }, LAYOUT_KEY);
@@ -132,7 +138,7 @@ test.describe('侧栏菜单隐藏', () => {
   });
 
   test('残留的未知菜单键被丢弃，老 groups 字段被忽略（菜单下线后旧存盘不该继续生效）', async ({ page, pageErrors }) => {
-    // 存一份平铺前的老结构：groups + 含已下线键的 hidden。
+    // 存一份分组模型之前的老结构：groups + 含已下线键的 hidden。
     // normalizeHidden 只读 hidden、只收 SIDEBAR_MENUS 里还认得的 key。
     await page.addInitScript((k) => {
       localStorage.setItem(
@@ -153,8 +159,8 @@ test.describe('侧栏菜单隐藏', () => {
     // ghost 不进渲染、也不计入隐藏数。
     await expect(side.locator('.nav-item[href="/ghost-menu"]')).toHaveCount(0);
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
-    // 老 groups 字段完全不参与渲染
-    await expect(side.locator('.sidebar-group')).toHaveCount(0);
+    // 老 groups 字段完全不参与渲染：分组数量只由 SIDEBAR_GROUPS 决定（管理员 4 组）
+    await expect(side.locator('.sidebar-group-title')).toHaveCount(4);
     //（normalizeHidden 读时规整、不回写 localStorage：ghost 只在渲染层被丢弃，
     //  存储里的原始值不动，故这里只断言渲染行为）
 

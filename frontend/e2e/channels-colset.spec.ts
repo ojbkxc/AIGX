@@ -43,7 +43,7 @@ function readColcfg(page: import('@playwright/test').Page): Promise<Array<{ key:
 }
 
 test.describe('渠道列设置面板', () => {
-  test('面板骨架：四列表头 + 十二行，select/actions 不进面板', async ({ page, pageErrors }) => {
+  test('面板骨架：四列表头 + 十一行，select/actions 不进面板', async ({ page, pageErrors }) => {
     await loginAsAdmin(page);
     await page.goto('/channels');
     await openPanel(page);
@@ -55,9 +55,9 @@ test.describe('渠道列设置面板', () => {
     expect(headCells[2]).toBe('显示');
     expect(headCells[3]).toBe('对齐');
 
-    // 十二行业务列（2026-11 IA：新增形态/账号数），select / actions 不参与
+    // 十一行业务列（形态列保留；账号数列已随账号池功能下线删除），select / actions 不参与
     const order = await domOrder(page);
-    expect(order).toHaveLength(12);
+    expect(order).toHaveLength(11);
     expect(order).not.toContain('select');
     expect(order).not.toContain('actions');
     expect(order).toEqual([

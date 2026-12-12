@@ -289,7 +289,7 @@ pub use route_special::{
 
 pub use queue_api::{handle_get_queue, handle_update_queue};
 
-// 间隔型定时任务（凭证维护/模型刷新/版本检查 + 三页自动刷新的开关与间隔）：
+// 间隔型定时任务（模型刷新/版本检查 + 三页自动刷新的开关与间隔）：
 // 执行体直接按 `admin::scheduled_tasks::*` 路径引用，不在本处 re-export。
 
 // 数据升级端点（对照 Agent2API /api/upgrade + /api/upgrade/run）

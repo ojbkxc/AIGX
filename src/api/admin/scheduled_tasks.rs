@@ -48,8 +48,9 @@ pub async fn list_handler(
 /// `PATCH /api/scheduled-tasks/{id}`：改一条任务（只改传进来的字段）。
 ///
 /// 通用字段：`{enabled?}` / `{interval?}`。
-/// `pluginCatalog` 专属：`{checkMode?:"follow"}` / `{autoUpdate?:bool}`（后者落
-/// `update.auto_apply`；checkMode=follow 时跳过 interval 范围强制校验）。
+/// 历史契约遗留字段 `{checkMode?}` / `{autoUpdate?:bool}`：前者传 `"follow"` 时
+/// 跳过 interval 范围强制校验；后者落 `update.auto_apply`。原属已移除的插件检查
+/// 任务，现仅在 `updateCheck` 等任务上兼容解析。
 pub async fn configure_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,

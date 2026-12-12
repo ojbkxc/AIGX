@@ -94,7 +94,8 @@ test.describe('请求日志对话浏览', () => {
     await page.locator('tbody tr').first().click();
     await expect(page.getByRole('tab', { name: '原始报文' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '概览' })).toBeVisible();
-    await page.locator('.modal-close, .ui-modal-close').click();
+    // 详情已从 ui Modal 迁到 ui Drawer（右侧抽屉），关闭按钮是 .ui-drawer-close
+    await page.locator('.ui-drawer-close').click();
 
     // 第三条带 debug → 多出「原始报文」Tab，内容完整
     await page.locator('tbody tr').nth(2).click();

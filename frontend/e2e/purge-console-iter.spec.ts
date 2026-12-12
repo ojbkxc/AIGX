@@ -1638,6 +1638,16 @@ test('13 · 整页无横向溢出（窄视口下最容易暴露布局问题）',
   await mockPurge(page);
   await gotoPurge(page);
 
+  // 制造「未保存 + 长变更明细」：脏条里的明细是窄屏最容易溢出的内容。
+  // 2026-12-12 回归源：`.purge-dirty-bar` 忘了 flex-wrap，明细把 390px 的**布局视口**
+  // 撑到 481px，浏览器 shrink-to-fit 缩小整页，吸底保存条被推到可视区外
+  // （mobile e2e 点「保存」等 30s 超时）。所以这里必须有脏态，且基线要用
+  // visualViewport 宽度：布局视口被内容撑宽时 innerWidth 会同幅变大，拿它比等于自证。
+  await page.getByTestId('purge-batch-paste-open').click();
+  await page.getByLabel('批量粘贴内容').fill('甲\tA');
+  await page.getByRole('button', { name: '解析并添加' }).click();
+  await expect(page.locator('.purge-dirty-bar')).toBeVisible();
+
   // 展开最有内容的几块：词表带「试」按钮、预设库带 chips、统计 8 卡
   const overflow = await page.evaluate(() => {
     const doc = document.documentElement;
@@ -1655,11 +1665,15 @@ test('13 · 整页无横向溢出（窄视口下最容易暴露布局问题）',
     });
     return {
       page: doc.scrollWidth - doc.clientWidth,
+      docWidth: doc.scrollWidth,
+      visualWidth: window.visualViewport?.width ?? window.innerWidth,
       clipped: clipped.slice(0, 5),
     };
   });
 
   expect(overflow.page).toBeLessThanOrEqual(1);
+  // 布局视口不得被内容撑得比可视视口还宽（shrink-to-fit 会把整页缩小）
+  expect(overflow.docWidth).toBeLessThanOrEqual(Math.ceil(overflow.visualWidth) + 1);
   expect(overflow.clipped).toEqual([]);
 });
 

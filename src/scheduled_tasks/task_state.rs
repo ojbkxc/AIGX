@@ -48,7 +48,7 @@ const KV_KEY: &str = "backgroundTaskState";
 
 /// 执行占位的租约时长：心跳每 30 秒续一次，留三倍余量。
 ///
-/// 一轮凭证维护可能跨十几个账号的网络请求，几分钟是正常的。租约只需满足「活着的
+/// 一轮模型刷新可能跨十几个渠道的网络请求，几分钟是正常的。租约只需满足「活着的
 /// 那一轮不会被人抢走」，过期时间由心跳不断推后；真正的兜底场景是**进程被杀**，
 /// 那时 90 秒后自动放行。
 const LEASE_MS: i64 = 90_000;
@@ -207,15 +207,9 @@ pub fn read_all() -> Result<HashMap<String, TaskState>, String> {
 /// 由**上游来源**管理失败冷却的排期键前缀（对齐 Agent2API
 /// `task_state::storage::source_managed`）。
 ///
-/// 这些任务的重试时刻由上游（GitHub 限额 / 插件目录响应）给出，本地指数退避
-/// 只会让恢复后的第一次检查白等。AIGX 目前只有 `updateCheck:` 一类键在用；
-/// 其余前缀先登记，与上游保持同一份名单。
-const SOURCE_MANAGED_PREFIXES: &[&str] = &[
-    "updateCheck:",
-    "pluginCatalog:",
-    "pluginRequirement:",
-    "pluginGithub:",
-];
+/// 这些任务的重试时刻由上游（如 GitHub 限额）给出，本地指数退避
+/// 只会让恢复后的第一次检查白等。AIGX 目前只有 `updateCheck:` 一类键在用。
+const SOURCE_MANAGED_PREFIXES: &[&str] = &["updateCheck:"];
 
 fn source_managed(key: &str) -> bool {
     SOURCE_MANAGED_PREFIXES
@@ -326,7 +320,7 @@ pub enum Claim {
 ///     （检查更新的 GitHub 限额）。提前打一次只会再吃一次 403，不如如实告诉用户
 ///     还要等多久；
 ///   - [`ManualBackoff::Bypass`]：冷却记的是**上一轮为什么没成功**（模型目录按
-///     上游逐个 401 / 5xx 退避；凭证维护按账号失败退避）。用户按下按钮的预期就是
+///     上游逐个 401 / 5xx 退避）。用户按下按钮的预期就是
 ///     「现在真打一次」，按按钮往往正是因为刚把那个原因修好 —— 继续拿旧结论挡着，
 ///     界面上只会留着上一次的错误文案，看起来就是按钮坏了。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

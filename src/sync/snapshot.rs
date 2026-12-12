@@ -146,7 +146,7 @@ impl SyncEntry {
 /// 一组条目的内容哈希。
 ///
 /// **只覆盖「键 + 原始值」**：`updated_at` 是元数据，仅时间戳推进（无内容
-/// 变化）不得触发上传（hash_skip_decision 契约——否则每次凭证维护都会
+/// 变化）不得触发上传（hash_skip_decision 契约——否则每次定时任务写状态都会
 /// 白传一份全库快照）。
 pub fn hash_entries(entries: &BTreeMap<String, SyncEntry>) -> String {
     let contents: BTreeMap<&String, &serde_json::Value> = entries

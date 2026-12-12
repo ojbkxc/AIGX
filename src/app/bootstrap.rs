@@ -1070,12 +1070,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         );
     }
 
-    // 间隔型定时任务调度循环：凭证维护 / 模型刷新 / 版本检查三条后端任务按各自
+    // 间隔型定时任务调度循环：模型刷新 / 版本检查两条后端任务按各自
     // 配置的开关与间隔执行，排期跨重启保留。前端三条自动刷新任务只存配置，由界面读。
     crate::scheduled_tasks::spawn(state.clone());
-    tracing::info!(
-        "scheduled task loop started (credential maintenance / model refresh / update check)"
-    );
+    tracing::info!("scheduled task loop started (model refresh / update check)");
 
     // 云同步调度循环（WebDAV / S3）：开关与间隔在 SyncConfig（KV）里，排期状态
     // 复用 scheduled_tasks::task_state（键 cloudSync），失败退避跨重启保留。

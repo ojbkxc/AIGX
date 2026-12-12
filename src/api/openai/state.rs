@@ -183,13 +183,13 @@ pub struct AppState {
     pub prompt_source_cache: Arc<crate::api::admin::prompts::PromptSourceCache>,
     /// 服务器自动更新管理器（Release 检测 / 下载 / 原地替换 / 自重启）。
     pub update: crate::update::UpdateManager,
-    /// 间隔型定时任务的排期状态存储（凭证维护/模型刷新/版本检查的跨重启排期）。
+    /// 间隔型定时任务的排期状态存储（模型刷新/版本检查的跨重启排期）。
     pub scheduled_task_store: Arc<crate::storage::FileStore>,
     /// 工具服务运行时（「工具服务」页的配置存储与执行入口；对齐 A2A
     /// `core::tool_services`）。管理面在 `api::admin::tools`，数据面在
     /// `api::tool_runtime`。
     pub tool_services: Arc<crate::tool_services::ToolServices>,
-    /// 维护任务运行时（凭证维护 / 模型目录刷新的执行记录与排期；对齐
+    /// 维护任务运行时（模型目录刷新 / 版本检查的执行记录与排期；对齐
     /// A2A `core::maintenance`）。
     pub maintenance: Arc<crate::maintenance::Maintenance>,
 }

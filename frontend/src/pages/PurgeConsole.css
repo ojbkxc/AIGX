@@ -371,9 +371,14 @@
   color: var(--text-1);
 }
 
-/* 未保存修改警示条：页头下方显性提示 + 放弃出口 */
+/* 未保存修改警示条：页头下方显性提示 + 放弃出口。
+   flex-wrap 必须开：`.purge-dirty-changes` 是 `flex: 1 1 100%`（变更明细独占一行），
+   不开 wrap 时四项强行挤在一行，长明细会横向溢出（390px 手机上把布局视口撑到 481px，
+   浏览器 shrink-to-fit 缩小整页，吸底保存条被推到可视区外，点不到也看不到）；
+   实测该溢出是 mobile e2e「保存」点击 30s 超时的根因。 */
 .purge-dirty-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -806,8 +811,9 @@
   border-bottom: 1px dashed var(--border-color);
   margin-bottom: 4px;
 }
-/* 未保存变更明细：条形里第二行，弱化显示 */
+/* 未保存变更明细：条形里第二行，弱化显示（order 让它排在「放弃修改 / 对比出厂」按钮之后） */
 .purge-dirty-changes {
+  order: 1;
   flex: 1 1 100%;
   font-size: 12px;
   color: var(--text-muted);
@@ -912,16 +918,21 @@
   font-size: 12px;
   line-height: 1.6;
 }
-/* 词表搜索行：输入框 + 匹配计数 */
+/* 词表搜索行：输入框 + 匹配计数 + 异常行操作（>3 条才出现）。
+   必须允许换行：390px 手机上一行塞不下「只看异常 + 批量停用 + 跳到下一个重复」，
+   不换行时按钮被卡片的 overflow-x:hidden 裁掉（实测 scrollWidth 373 > 316，
+   「跳到下一个重复」完全点不到）。 */
 .purge-rule-search {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 0 0 8px;
 }
 .purge-rule-search .form-group {
   margin: 0;
-  flex: 1;
+  flex: 1 1 180px;
+  min-width: 0;
 }
 /* 「只看异常」开关：与搜索框同一行，弱化不抢注意力 */
 .purge-issues-only {

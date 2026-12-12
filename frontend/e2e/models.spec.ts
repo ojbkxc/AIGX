@@ -24,23 +24,23 @@ test.describe('模型管理', () => {
     await expect(page.locator('h1')).toContainText('模型管理');
   });
 
-  test('左栏分三段：供应商 / 账号池提供商 / 自定义提供商', async ({ page, pageErrors }) => {
+  test('左栏分两段：供应商 / 自定义提供商（账号池分段已随账号池下线删除）', async ({ page, pageErrors }) => {
     const rail = page.locator('.mm-rail');
     await expect(rail).toBeVisible();
 
-    // 三个分段标题都在
+    // 两个分段标题都在；账号池提供商分段已随账号池功能下线删除
     await expect(rail).toContainText('供应商');
-    await expect(rail).toContainText('账号池提供商');
     await expect(rail).toContainText('自定义提供商');
+    await expect(rail).not.toContainText('账号池提供商');
 
     // 「全部」+ 两个渠道供应商（mock 里 ch-1 lxchat-glm / ch-2 backup-channel）
-    // + 账号池提供商 1 个（workbuddy，account 来源）
     await expect(rail).toContainText('lxchat-glm');
     await expect(rail).toContainText('backup-channel');
-    await expect(rail).toContainText('WorkBuddy 国内版');
+    // account 型 provider 不进左栏（账号池已下线）
+    await expect(rail).not.toContainText('WorkBuddy 国内版');
 
-    // 「全部」+ 3 家各一枚 monogram 图标
-    await expect(rail.locator('.mm-mono')).toHaveCount(4);
+    // 「全部」+ 2 家渠道各一枚 monogram 图标
+    await expect(rail.locator('.mm-mono')).toHaveCount(3);
     // 自定义提供商暂为空 → 有提示文案
     await expect(rail.locator('.mm-rail-empty')).toHaveCount(1);
 
@@ -92,9 +92,10 @@ test.describe('模型管理', () => {
   });
 
   test('点击左栏分组只显示该组模型', async ({ page, pageErrors }) => {
-    await page.locator('.mm-rail-item', { hasText: 'WorkBuddy 国内版' }).click();
+    // backup-channel 是 unpriced-model 的唯一归属渠道（account 型 provider 已不进左栏）
+    await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
     await expect(dataRows(page)).toHaveCount(1);
-    await expect(page.locator('.mm-table')).toContainText('wb-coder');
+    await expect(page.locator('.mm-table')).toContainText('unpriced-model');
 
     await page.locator('.mm-rail-item', { hasText: '全部' }).click();
     await expect(dataRows(page)).toHaveCount(3);
