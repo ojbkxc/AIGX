@@ -39,6 +39,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
 

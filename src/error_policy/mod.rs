@@ -34,6 +34,9 @@ mod snapshot;
 
 pub use config::*;
 pub use decide::*;
+// `rules` 的符号只被本模块树内部（含单测）消费：生产构建不导出（避免
+// `pub use` 在私有模块里报 unused_imports），测试构建保留给 `crate::error_policy::*` 路径。
+#[cfg(test)]
 pub use rules::*;
 pub use snapshot::*;
 

@@ -612,14 +612,7 @@ impl UpdateManager {
                         has_update,
                         duration_ms,
                     );
-                    let _ = recorder.finish(
-                        vec![crate::maintenance::types::item(
-                            &raw,
-                            0,
-                            &std::collections::HashMap::new(),
-                        )],
-                        None,
-                    );
+                    let _ = recorder.finish(vec![crate::maintenance::types::item(&raw, 0)], None);
                 }
                 Ok(self.status(config))
             }
@@ -642,14 +635,7 @@ impl UpdateManager {
                 )?;
                 if let Some(recorder) = recorder {
                     let raw = update_check_raw("failed", &message, None, false, duration_ms);
-                    let _ = recorder.finish(
-                        vec![crate::maintenance::types::item(
-                            &raw,
-                            0,
-                            &std::collections::HashMap::new(),
-                        )],
-                        None,
-                    );
+                    let _ = recorder.finish(vec![crate::maintenance::types::item(&raw, 0)], None);
                 }
                 Err(message)
             }
@@ -1946,7 +1932,7 @@ mod tests {
             true,
             12,
         );
-        let item = crate::maintenance::types::item(&raw, 0, &std::collections::HashMap::new());
+        let item = crate::maintenance::types::item(&raw, 0);
         assert_eq!(item.status, "refreshed");
         assert_eq!(item.current_version.as_deref(), Some(CURRENT_VERSION));
         assert_eq!(item.latest_version.as_deref(), Some("1.2.4"));
@@ -1955,7 +1941,7 @@ mod tests {
 
         // 失败：latestVersion 为空、changeLabel 归一为「检查失败」。
         let failed = update_check_raw("failed", "boom", None, false, 3);
-        let item = crate::maintenance::types::item(&failed, 0, &std::collections::HashMap::new());
+        let item = crate::maintenance::types::item(&failed, 0);
         assert_eq!(item.status, "failed");
         assert_eq!(item.latest_version, None);
         assert_eq!(item.change_label.as_deref(), Some("检查失败"));

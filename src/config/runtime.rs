@@ -180,6 +180,7 @@ static QUEUE_MAX_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 static QUEUE_WAIT_SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 读取排队设置：`(最多等待次数, 单次秒数; 0=跟随上游建议)`。
+#[allow(dead_code)] // 预留/线表符号：桥接层接线前仅快照写入端（set_*）在用
 pub fn queue_settings() -> (u64, u64) {
     (
         QUEUE_MAX_WAITS.load(std::sync::atomic::Ordering::Relaxed),
@@ -463,6 +464,7 @@ static CLINE_HEADER_OVERRIDES: parking_lot::RwLock<Vec<(String, String)>> =
     parking_lot::RwLock::new(Vec::new());
 
 /// 读取 Cline 伪装头覆盖表快照（转发层同步访问）。
+#[allow(dead_code)] // 预留/线表符号：转发层接线前仅快照写入端（set_*）在用
 pub fn cline_header_overrides() -> Vec<(String, String)> {
     CLINE_HEADER_OVERRIDES.read().clone()
 }
@@ -488,6 +490,7 @@ pub const CLINE_FIXED_HEADER_NAMES: [&str; 2] = ["authorization", "content-type"
 /// - 大小写不敏感：覆盖表里的键先把已存在的同名头摘掉，再按覆盖表里的原样写法插入；
 /// - 值为**空串 = 主动不发这个头**（对齐 Agent2API 的 `merge_headers`）；
 /// - 固定头（Authorization / Content-Type）不做覆盖，防止配置文件被手改后顶掉凭证。
+#[allow(dead_code)] // 预留/线表符号：转发层接线前仅快照写入端（set_*）在用
 pub fn apply_cline_header_overrides(
     provider: &str,
     headers: Vec<(String, String)>,
@@ -499,6 +502,7 @@ pub fn apply_cline_header_overrides(
 }
 
 /// 覆盖表合并的纯函数本体（不读快照，便于单测与复用）。
+#[allow(dead_code)] // 仅 apply_cline_header_overrides 与单测使用（见 main.rs 债务清单）
 pub fn merge_cline_header_overrides(
     headers: Vec<(String, String)>,
     overrides: &[(String, String)],

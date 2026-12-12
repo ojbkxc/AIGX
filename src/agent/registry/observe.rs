@@ -263,8 +263,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                     let view = require_arg(a, "view")?;
                     out(match view.as_str() {
                         "summary" => {
-                            let q = crate::api::admin::mcp::args_to_string_map(a);
-                            admin::handle_usage_summary(State(s.clone()), h.clone(), Query(q)).await
+                            admin::handle_usage_summary(State(s.clone()), h.clone()).await
                         }
                         "trend" => admin::handle_usage_trend(State(s.clone()), h.clone()).await,
                         "models" => admin::handle_usage_models(State(s.clone()), h.clone()).await,
