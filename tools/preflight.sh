@@ -6,9 +6,15 @@
 # 完整 Rust 工具链（无法 cargo build/check），但 rustfmt 通常可用；
 # 前端有完整 Node 工具链，能跑 tsc + vite build。
 #
+# 发布前必须跑一次（拦住两类线上已发生过的事故）：
+#   · TS 编译错（tsc --noEmit / npm run build 都会拦）
+#   · static 产物漂移（构建后自动 git add static，产物与源码同提交）
+# 构建必须用 CI 同款 Node 22 —— 用 Node 24 构建的 chunk hash 不同，
+# CI 的「Verify static/ matches source」必红。脚本会检查主版本。
+#
 # 用法：
 #   bash tools/preflight.sh        # 全部预检
-#   bash tools/preflight.sh --fast # 跳过 vite build（最快）
+#   bash tools/preflight.sh --fast # 跳过 vite build（最快，不更新产物）
 #
 # 退出码：0 = 全过，非 0 = 至少一项失败（按输出逐项修）。
 
@@ -29,6 +35,32 @@ bad()  { printf "\033[1;31mFAIL\033[0m %s\n" "$*"; FAILED+=("$*"); }
 note "工作区状态"
 git status --short | head -40
 echo
+
+# ── 1.5 Node 版本：static 产物必须由 CI 同款 Node 22 构建 ──
+note "Node 版本（构建产物要求 v22）"
+if command -v node >/dev/null 2>&1; then
+  NODE_VER="$(node --version 2>/dev/null || true)"
+  case "$NODE_VER" in
+    v22.*) ok "node $NODE_VER" ;;
+    *)     bad "node ${NODE_VER:-?}（需要 v22；先换上 Node 22，例如 export PATH=/d/tmp/node22/node-v22.23.5-win-x64:\$PATH）" ;;
+  esac
+else
+  bad "node 不在 PATH"
+fi
+echo
+
+# ── 1.6 版本六处一致性（有 VERSION 文件的仓库）──
+if [[ -f VERSION ]]; then
+  note "版本六处一致性（verify-version.py）"
+  PYTHON_BIN="$(command -v python3 || command -v python || true)"
+  if [[ -n "$PYTHON_BIN" ]] && "$PYTHON_BIN" .github/workflows/verify-version.py >/tmp/_preflight_ver.log 2>&1; then
+    ok "版本一致"
+  else
+    bad "版本不一致"
+    tail -10 /tmp/_preflight_ver.log 2>/dev/null
+  fi
+  echo
+fi
 
 # ── 2. Rust fmt ──
 note "cargo fmt --all -- --check"
@@ -59,12 +91,35 @@ else
 fi
 echo
 
+# ── 3.5. 前端 eslint ──
+note "frontend eslint"
+if [[ -d frontend/node_modules ]]; then
+  if (cd frontend && npm run lint >/tmp/_preflight_lint.log 2>&1); then
+    ok "eslint"
+  else
+    bad "eslint"
+    tail -20 /tmp/_preflight_lint.log
+  fi
+else
+  bad "eslint (no node_modules)"
+fi
+echo
+
 # ── 4. 前端 build（--fast 跳过）──
 if (( FAST == 0 )); then
-  note "frontend vite build"
+  note "frontend vite build（产物自动暂存）"
   if [[ -d frontend/node_modules ]]; then
     if (cd frontend && npm run build >/tmp/_preflight_vite.log 2>&1); then
       ok "vite build"
+      # 产物必须随源码一起提交，否则 CI 的「static 漂移」闸红
+      # （2026-12-13 云端发布就因此连续红：只推源码不带 static）。
+      CHANGED="$(git status --porcelain -- static | wc -l | tr -d ' ')"
+      if [[ "$CHANGED" != "0" ]]; then
+        git add -A -- static
+        ok "static 已重建并加入暂存区（$CHANGED 个文件）"
+      else
+        ok "static 无变化"
+      fi
     else
       bad "vite build"
       tail -20 /tmp/_preflight_vite.log
