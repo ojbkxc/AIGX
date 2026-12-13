@@ -13,7 +13,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
-import { Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
+import { Button, Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
 import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
 import { api } from '../api';
 import { asArray, isAdmin } from '../lib/utils';
@@ -117,36 +117,53 @@ function SubscriptionOverview(): JSX.Element | null {
   );
 }
 
-/* ────────────────────────── 充值订单 Tab ────────────────────────── */
-
-function MyTopUpPanel(): JSX.Element {
-  const { t, i18n } = useTranslation();
-  const [rows, setRows] = useState<OrderItem[]>([]);
+/** 只刷新当前订单列表，不触发任何支付操作；失败时保留最近一次成功的快照。 */
+function useOrderRows<T>(read: () => Promise<{ success?: boolean; data?: T[] | null }>) {
+  const [data, setData] = useState<T[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [detail, setDetail] = useState<OrderItem | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
+  const [failed, setFailed] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let alive = true;
     void (async () => {
-      setLoading(true);
-      setError('');
       try {
-        const res = await api.myOrders();
-        if (alive) setRows(asArray<OrderItem>(res.data, '我的充值订单'));
-      } catch (err) {
-        if (alive) setError(err instanceof Error ? err.message : String(err));
+        const res = await read();
+        if (res?.success === false || !Array.isArray(res?.data)) {
+          if (alive) setFailed(true);
+          return;
+        }
+        if (alive) {
+          setData(res.data);
+          setFailed(false);
+        }
+      } catch {
+        if (alive) setFailed(true);
       } finally {
         if (alive) setLoading(false);
       }
     })();
-    return () => {
-      alive = false;
-    };
-  }, []);
+    return () => { alive = false; };
+  }, [read, reload]);
+
+  const refresh = (): void => {
+    if (loading) return;
+    setLoading(true);
+    setReload((value) => value + 1);
+  };
+  return { data, loading, failed, refresh };
+}
+
+/* ────────────────────────── 充值订单 Tab ────────────────────────── */
+
+function MyTopUpPanel(): JSX.Element {
+  const { t, i18n } = useTranslation();
+  const { data, loading, failed, refresh } = useOrderRows<OrderItem>(api.myOrders);
+  const rows = data ?? [];
+  const [detail, setDetail] = useState<OrderItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
 
   const openDetail = (row: OrderItem): void => {
     setDetail(row);
@@ -166,19 +183,24 @@ function MyTopUpPanel(): JSX.Element {
         title={
           <>
             {t('充值订单')}
-            <span className="ord-count">({rows.length})</span>
+            {data !== null && <span className="ord-count">({rows.length})</span>}
           </>
         }
+        actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+          {loading ? t('刷新中…') : failed ? t('重试') : t('刷新列表')}
+        </Button>}
         bodyClassName="ord-body"
       >
-        {/* 错误与空态互斥：请求失败时只给错误横幅，不再叠「暂无订单」误导 */}
-        {loading ? (
+        {failed && (
+          <div className="error-message" role="alert" style={{ margin: '10px 14px' }}>
+            {rows.length > 0 ? t('刷新失败，显示上次数据') : t('加载失败，请稍后重试')}
+          </div>
+        )}
+        {loading && data === null ? (
           <div className="ord-skel">
             <SkeletonTable columns={6} rows={6} />
           </div>
-        ) : error ? (
-          <div className="error-message" style={{ margin: '10px 14px' }}>{error}</div>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && failed ? null : rows.length === 0 ? (
           <div className="ord-empty">
             <EmptyState message={t('暂无充值订单')} />
           </div>
@@ -276,32 +298,12 @@ function MyTopUpPanel(): JSX.Element {
 
 function MySubscriptionPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
-  const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { data, loading, failed, refresh } = useOrderRows<SubscriptionOrderItem>(api.mySubscriptionOrders);
+  const rows = data ?? [];
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-sub'), CLIENT_PAGE_SIZES, 20);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const res = await api.mySubscriptionOrders();
-        if (alive) setRows(asArray<SubscriptionOrderItem>(res.data, '我的订阅订单'));
-      } catch (err) {
-        if (alive) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const openDetail = (row: SubscriptionOrderItem): void => {
     setDetail(row);
@@ -320,19 +322,24 @@ function MySubscriptionPanel(): JSX.Element {
         title={
           <>
             {t('订阅订单')}
-            <span className="ord-count">({rows.length})</span>
+            {data !== null && <span className="ord-count">({rows.length})</span>}
           </>
         }
+        actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+          {loading ? t('刷新中…') : failed ? t('重试') : t('刷新列表')}
+        </Button>}
         bodyClassName="ord-body"
       >
-        {/* 错误与空态互斥：请求失败时只给错误横幅，不再叠「暂无订单」误导 */}
-        {loading ? (
+        {failed && (
+          <div className="error-message" role="alert" style={{ margin: '10px 14px' }}>
+            {rows.length > 0 ? t('刷新失败，显示上次数据') : t('加载失败，请稍后重试')}
+          </div>
+        )}
+        {loading && data === null ? (
           <div className="ord-skel">
             <SkeletonTable columns={6} rows={6} />
           </div>
-        ) : error ? (
-          <div className="error-message" style={{ margin: '10px 14px' }}>{error}</div>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && failed ? null : rows.length === 0 ? (
           <div className="ord-empty">
             <EmptyState message={t('暂无订阅订单')} />
           </div>

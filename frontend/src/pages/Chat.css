@@ -1001,8 +1001,8 @@
   padding: 20px 12px 32px;
   text-align: center;
 }
-.asst-empty h3 { margin: 0; color: var(--text-main); font-size: clamp(24px, 3vw, 34px); font-weight: 650; letter-spacing: -0.035em; }
-.asst-empty p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.65; }
+.asst-empty h3 { margin: 0; color: var(--text-main); font-size: clamp(24px, 2.5vw, 30px); font-weight: 550; letter-spacing: -0.025em; }
+.asst-empty p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.65; text-wrap: balance; }
 .asst-suggests { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: var(--chat-column-width); margin-top: 5px; }
 .asst-suggest {
   display: inline-flex;
@@ -1779,7 +1779,6 @@
 }
 
 @media (max-width: 640px) {
-  .asst-pill-model { max-width: 110px; }
   .asst-settings-btn span { display: none; }
   .asst-drawer { width: 100%; }
   .asst-mode-cards { grid-template-columns: 1fr; }
@@ -1813,17 +1812,41 @@
   }
   .asst-side-act { width: 32px; }
   .asst-empty { padding-inline: 0; }
-  .asst-suggests { gap: 8px; }
-  .asst-suggest { min-height: 42px; }
-  /* 底部工具栏在 390px 宽度下装不下「两个圆钮 + 权限胶囊 + 思考 pill + 模型胶囊
-     + 发送键」：实测模型胶囊会把发送键**盖住**（`asst-pill-wrap` 的子树拦截
-     pointer events，点停止/发送全失效）。允许换行后发送键独占右侧一行，
-     每行都可点。 */
-  .asst-bar { flex-wrap: wrap; row-gap: 6px; }
-  .asst-bar-spacer { display: none; }
-  .asst-bar .asst-send { margin-left: auto; }
-  .asst-pill-wrap { min-width: 0; }
-  .asst-pill { max-width: 100%; }
+  /* 默认四项等宽排列。自定义提示词沿用按内容换行的布局。 */
+  .asst-suggests:has(.asst-suggest svg) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: min(100%, 320px);
+  }
+  .asst-suggests .asst-suggest { min-height: 44px; border-radius: 22px; }
+  .asst-suggest:has(svg) {
+    justify-content: center;
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  .asst-suggest:has(svg) .asst-suggest-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  /* 在窄屏给发送键留固定空间，长模型名在按钮内省略。权限可用时仍显示。 */
+  .asst-composer-wrap { padding-inline: 0; }
+  .asst-bar { gap: 4px; }
+  .asst-bar-spacer,
+  .asst-pill-wrap:has(> .asst-mode-pill:disabled),
+  .asst-model-pill .asst-pill-sep,
+  .asst-model-pill .asst-pill-level { display: none; }
+  .asst-round { width: 36px; height: 36px; border-color: transparent; }
+  .asst-bar .effort-pill { padding-inline: 6px; min-height: 36px; }
+  .asst-pill-wrap:has(> .asst-model-pill) {
+    flex: 1 1 72px;
+    min-width: 0;
+    text-align: right;
+  }
+  .asst-model-pill { height: 36px; padding-inline: 6px; }
+  .asst-pill-model { min-width: 0; font-family: inherit; font-size: 13px; }
+  .asst-send { width: 38px; height: 38px; }
 }
 
 /* ── 抽屉内容 / 反推角色卡预览（原内联 style 抽类）── */

@@ -11,6 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin, verify_user};
@@ -215,6 +216,40 @@ pub struct AdminTicketQuery {
     pub reply_status: Option<i32>,
     #[serde(default)]
     pub email: Option<String>,
+    /// 主题或提交人，忽略大小写；在分页之前过滤。
+    #[serde(default)]
+    pub search: Option<String>,
+}
+
+fn admin_ticket_page(
+    mut tickets: Vec<Ticket>,
+    query: &AdminTicketQuery,
+    mut email_for: impl FnMut(&str) -> Option<String>,
+) -> (usize, usize, usize, Vec<Ticket>) {
+    if let Some(search) = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let needle = search.to_lowercase();
+        let mut submitters = HashMap::new();
+        tickets.retain(|ticket| {
+            ticket.subject.to_lowercase().contains(&needle)
+                || *submitters.entry(ticket.user_id.clone()).or_insert_with(|| {
+                    email_for(&ticket.user_id)
+                        .unwrap_or_else(|| ticket.user_id.clone())
+                        .to_lowercase()
+                        .contains(&needle)
+                })
+        });
+    }
+    let total = tickets.len();
+    let page = query.page.unwrap_or(1).max(1);
+    let size = query.page_size.or(query.size).unwrap_or(10).clamp(1, 100);
+    let start = (page - 1).saturating_mul(size);
+    let items = tickets.into_iter().skip(start).take(size).collect();
+    (total, page, size, items)
 }
 
 /// GET /api/admin/tickets - 管理员工单列表/详情
@@ -258,18 +293,13 @@ pub async fn handle_admin_list_tickets(
             }
         }
     }
-    let total = all.len();
-    let page = q.page.unwrap_or(1).max(1);
-    let page_size = q.page_size.or(q.size).unwrap_or(10).clamp(1, 100);
-    let start = (page - 1) * page_size;
-    let data: Vec<Value> = if start >= total {
-        Vec::new()
-    } else {
-        all[start..total.min(start + page_size)]
-            .iter()
-            .map(|t| ticket_json_with_email(&state, t))
-            .collect()
-    };
+    let (total, page, page_size, tickets) = admin_ticket_page(all, &q, |id| {
+        state.user_store.get_by_id(id).map(|user| user.email)
+    });
+    let data: Vec<Value> = tickets
+        .iter()
+        .map(|ticket| ticket_json_with_email(&state, ticket))
+        .collect();
     Ok(Json(json!({
         "success": true,
         "data": data,
@@ -322,4 +352,63 @@ pub async fn handle_admin_close_ticket(
         .close(&body.id)
         .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
         .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(id: &str, subject: &str, user_id: &str) -> Ticket {
+        Ticket {
+            id: id.into(),
+            subject: subject.into(),
+            user_id: user_id.into(),
+            level: 1,
+            status: 0,
+            reply_status: 0,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn admin_ticket_search_filters_before_pagination_and_counts_all_matches() {
+        let tickets = vec![
+            ticket("a", "First page", "other"),
+            ticket("b", "Second page", "first-match"),
+            ticket("c", "退款 ÉCHO", "other"),
+            ticket("d", "Last page", "first-match"),
+        ];
+        let mut query: AdminTicketQuery =
+            serde_json::from_value(json!({"search": "  échO ", "page_size": 1})).unwrap();
+        let mut matched_user_lookups = 0;
+        let (total, _, _, items) = admin_ticket_page(tickets.clone(), &query, |id| {
+            if id == "first-match" {
+                matched_user_lookups += 1;
+                Some("ÉCHO@example.com".into())
+            } else {
+                None
+            }
+        });
+        assert_eq!(total, 3);
+        assert_eq!(items[0].id, "b");
+        assert_eq!(matched_user_lookups, 1);
+
+        query.page = Some(2);
+        let (total, page, size, items) = admin_ticket_page(tickets, &query, |id| {
+            (id == "first-match").then(|| "ÉCHO@example.com".into())
+        });
+        assert_eq!((total, page, size), (3, 2, 1));
+        assert_eq!(items[0].id, "c");
+    }
+
+    #[test]
+    fn admin_ticket_search_can_match_submitter_id_when_email_is_missing() {
+        let tickets = vec![ticket("a", "退款", "legacy-USER")];
+        let query: AdminTicketQuery =
+            serde_json::from_value(json!({"search": "user", "page": 1})).unwrap();
+        let (total, _, _, items) = admin_ticket_page(tickets, &query, |_| None);
+        assert_eq!(total, 1);
+        assert_eq!(items[0].id, "a");
+    }
 }

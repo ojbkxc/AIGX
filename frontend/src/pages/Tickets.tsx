@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -76,6 +76,7 @@ export default function Tickets(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const admin = isAdmin();
+  const queryClient = useQueryClient();
 
   const [error, setError] = useState('');
 
@@ -83,7 +84,10 @@ export default function Tickets(): JSX.Element {
   const [detail, setDetail] = useState<TicketItem | null>(null);
   const [messages, setMessages] = useState<TicketMessageItem[]>([]);
   const [replyText, setReplyText] = useState('');
-  const [sending, setSending] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const detailGeneration = useRef(0);
+  const mutationPending = useRef(false);
+  const [pendingAction, setPendingAction] = useState<{ id: string; kind: 'reply' | 'close' } | null>(null);
 
   // 新建工单表单
   const [showCreate, setShowCreate] = useState(false);
@@ -94,13 +98,19 @@ export default function Tickets(): JSX.Element {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [replyFilter, setReplyFilter] = useState<string>('');
   const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const keyword = query.trim();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(keyword), keyword ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
   // 分页（管理员服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页 /
   // 筛选（状态/回复状态）与关键词变化回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [statusFilter, replyFilter, query],
+    resetDeps: [statusFilter, replyFilter, search],
   });
   // 列设置已迁公共层（tableColumns v2；admin 形态进 defs）
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, ticketsColDefs(admin)));
@@ -142,15 +152,15 @@ export default function Tickets(): JSX.Element {
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
 
-  // 工单列表（useQuery；admin/分页/筛选进 queryKey，变化自动重取。
-  // 关键词 query 是客户端过滤，不进 key（与原 loadList 口径一致）。
+  // 管理员关键词与其他筛选均由服务端在分页前应用。
   const listQuery = useQuery({
-    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter],
+    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter, search],
     queryFn: async (): Promise<{ tickets: TicketItem[]; total: number }> => {
       if (admin) {
         const params: Record<string, string | number> = { page, page_size: size };
         if (statusFilter !== '') params.status = Number(statusFilter);
         if (replyFilter !== '') params.reply_status = Number(replyFilter);
+        if (search) params.search = search;
         const res = await api.adminListTickets(params);
         const data = res?.data;
         // P2-5：形状变更不再静默空白（开发态 console.error）
@@ -171,7 +181,7 @@ export default function Tickets(): JSX.Element {
   useEffect(() => {
     if (listQuery.data) setTotal(listQuery.data.total);
   }, [listQuery.data, setTotal]);
-  const loading = listQuery.isPending;
+  const loading = listQuery.isPending || (admin && keyword !== search);
   // 读取失败：写入页面级 error（与原 loadList 失败口径一致）；
   // P2-9：列表恢复成功后清空该错误，避免「出错 + 有数据」永驻。
   useEffect(() => {
@@ -182,10 +192,10 @@ export default function Tickets(): JSX.Element {
     }
   }, [listQuery.isError, listQuery.isSuccess, listQuery.error]);
 
-  const openDetail = async (id: string) => {
-    setError('');
+  const loadDetail = async (id: string, generation: number) => {
     try {
       const res = admin ? await api.adminListTickets({ id }) : await api.listTickets(id);
+      if (detailGeneration.current !== generation) return;
       const data = res?.data;
       const ticket = (Array.isArray(data) ? (data as unknown as TicketItem[])[0] : data) as TicketItem | undefined;
       if (!ticket) {
@@ -194,16 +204,25 @@ export default function Tickets(): JSX.Element {
       }
       setDetail(ticket);
       setMessages(Array.isArray(ticket.message) ? (ticket.message as TicketMessageItem[]) : []);
-      setReplyText('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (detailGeneration.current === generation) {
+        setDetailError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
+  const openDetail = (id: string) => {
+    setDetailError('');
+    setReplyText('');
+    return loadDetail(id, ++detailGeneration.current);
+  };
+
   const closeDetail = () => {
+    ++detailGeneration.current;
     setDetail(null);
     setMessages([]);
     setReplyText('');
+    setDetailError('');
   };
 
   const handleCreate = async (e: FormEvent) => {
@@ -235,52 +254,39 @@ export default function Tickets(): JSX.Element {
     }
   };
 
-  const handleReply = async () => {
-    if (!detail) return;
-    if (!replyText.trim()) {
+  const mutateDetail = async (kind: 'reply' | 'close') => {
+    if (!detail || mutationPending.current) return;
+    const message = replyText.trim();
+    if (kind === 'reply' && !message) {
       addToast(t('回复内容不能为空'), 'error');
       return;
     }
-    setSending(true);
-    setError('');
+    const id = detail.id;
+    const generation = detailGeneration.current;
+    mutationPending.current = true;
+    setPendingAction({ id, kind });
+    setDetailError('');
     try {
-      const res = admin
-        ? await api.adminReplyTicket(detail.id, replyText.trim())
-        : await api.replyTicket(detail.id, replyText.trim());
-      const updated = res?.data as TicketItem | undefined;
-      if (updated) setDetail(updated);
-      setReplyText('');
-      addToast(t('回复成功'));
-      // 重新拉取详情（含最新消息）
-      await openDetail(detail.id);
+      const res = kind === 'reply'
+        ? await (admin ? api.adminReplyTicket(id, message) : api.replyTicket(id, message))
+        : await (admin ? api.adminCloseTicket(id) : api.closeTicket(id));
+      addToast(t(kind === 'reply' ? '回复成功' : '工单已关闭'));
+      void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+      if (detailGeneration.current !== generation) return;
+      if (res?.data) setDetail(res.data);
+      if (kind === 'reply') setReplyText('');
+      await loadDetail(id, generation);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (detailGeneration.current === generation) {
+        setDetailError(err instanceof Error ? err.message : String(err));
+      } else {
+        addToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     } finally {
-      setSending(false);
+      mutationPending.current = false;
+      setPendingAction(null);
     }
   };
-
-  const handleClose = async () => {
-    if (!detail) return;
-    setError('');
-    try {
-      const res = admin
-        ? await api.adminCloseTicket(detail.id)
-        : await api.closeTicket(detail.id);
-      const updated = res?.data as TicketItem | undefined;
-      if (updated) setDetail(updated);
-      addToast(t('工单已关闭'));
-      await openDetail(detail.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const q = query.trim().toLowerCase();
-  const visibleTickets = q
-    ? tickets.filter((tk) =>
-        (tk.subject || '').toLowerCase().includes(q) || (tk.email || '').toLowerCase().includes(q))
-    : tickets;
 
   // ── 详情视图 ──────────────────────────────────────────
   if (detail) {
@@ -296,7 +302,7 @@ export default function Tickets(): JSX.Element {
           <p>{t('工单')} #{String(detail.id).slice(0, 8)}</p>
         </div>
 
-        {error && !listQuery.isError && <div className="error-message">{error}</div>}
+        {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
         <Card
           title={
@@ -329,17 +335,18 @@ export default function Tickets(): JSX.Element {
               <Textarea
                 placeholder={t('输入回复内容…')}
                 value={replyText}
+                disabled={pendingAction?.id === detail.id}
                 onChange={(e) => setReplyText(e.target.value)}
                 rows={3}
               />
               <div className="tk-reply-actions">
-                <Button variant="outline" onClick={handleClose} disabled={sending}>
+                <Button variant="outline" onClick={() => void mutateDetail('close')} disabled={pendingAction !== null}>
                   <X size={15} />
                   {t('关闭工单')}
                 </Button>
-                <Button onClick={handleReply} disabled={sending}>
+                <Button onClick={() => void mutateDetail('reply')} disabled={pendingAction !== null}>
                   <Send size={15} />
-                  {sending ? t('发送中...') : t('发送回复')}
+                  {pendingAction?.id === detail.id && pendingAction.kind === 'reply' ? t('发送中...') : t('发送回复')}
                 </Button>
               </div>
             </div>
@@ -358,6 +365,7 @@ export default function Tickets(): JSX.Element {
       />
 
       {error && <div className="error-message">{error}</div>}
+      {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
       {!admin && (
         <Card bodyClassName="">
@@ -478,7 +486,7 @@ export default function Tickets(): JSX.Element {
               {t('重试')}
             </Button>
           </div>
-        ) : visibleTickets.length === 0 ? (
+        ) : tickets.length === 0 ? (
           <EmptyState message={t('暂无工单')} icon="🎫" />
         ) : (
           <div className="table-wrapper">
@@ -511,7 +519,7 @@ export default function Tickets(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {visibleTickets.map((tk) => (
+                {tickets.map((tk) => (
                   <tr key={tk.id}>
                     {admin && visibleKeySet.has('submitter') && (
                     <td>{tk.email || tk.user_id}</td>
@@ -538,7 +546,7 @@ export default function Tickets(): JSX.Element {
           </div>
         )}
 
-        {admin && !loading && !q && (
+        {admin && !loading && !listQuery.isError && (
           <TablePaginationFooter
             total={total}
             page={page}

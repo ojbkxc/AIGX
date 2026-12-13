@@ -17,6 +17,16 @@ describe('chat-export: sessionToMarkdown', () => {
     expect(md).toContain('### 温言\n还没睡吗');
   });
 
+  it('混合模型导出优先使用角色名，其次使用单条回复的模型，旧消息回退会话模型', () => {
+    const messages: DebugMessage[] = [
+      { role: 'assistant', model: 'first', content: '一' },
+      { role: 'assistant', model: 'second', content: '二', character: { id: '1', name: '温言', avatar: '' } },
+      { role: 'assistant', content: '三' },
+    ];
+    expect(sessionToMarkdown({ title: 'T', model: 'current', messages }))
+      .toBe('# T\n\n### first\n一\n\n### 温言\n二\n\n### current\n三\n');
+  });
+
   it('无 character 时用模型名，模型空时用「助手」', () => {
     const messages: DebugMessage[] = [{ role: 'assistant', content: '普通回复' }];
     const withModel = sessionToMarkdown({ title: 'T', model: 'gpt-4o', messages });

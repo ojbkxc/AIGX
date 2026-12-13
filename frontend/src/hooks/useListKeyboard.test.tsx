@@ -97,3 +97,40 @@ describe('useListKeyboard', () => {
     }
   });
 });
+
+describe('useListKeyboard shortcut ownership', () => {
+  afterEach(cleanup);
+
+  it.each([
+    { key: 'j', ctrlKey: true },
+    { key: 'k', metaKey: true },
+    { key: 'ArrowDown', altKey: true },
+    { key: 'ArrowDown', shiftKey: true },
+  ])('does not cancel a modified shortcut: %j', (shortcut) => {
+    const onEnter = vi.fn();
+    render(<Harness total={2} onEnter={onEnter} />);
+    expect(fireEvent.keyDown(document, shortcut)).toBe(true);
+    fireEvent.keyDown(document, { key: 'Enter' });
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('does not open a row while confirming IME input: %j', (ime) => {
+    const onEnter = vi.fn();
+    render(<Harness total={2} onEnter={onEnter} />);
+    fireEvent.keyDown(document, { key: 'ArrowDown' });
+    expect(fireEvent.keyDown(document, { key: 'Enter', ...ime })).toBe(true);
+    expect(onEnter).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Enter' });
+    expect(onEnter.mock.calls).toEqual([[0]]);
+  });
+
+  it('respects events already handled by the focused component', () => {
+    const onEnter = vi.fn();
+    const { getByTestId } = render(<Harness total={2} onEnter={onEnter} />);
+    fireEvent.keyDown(document, { key: 'ArrowDown' });
+    const rows = getByTestId('rows');
+    rows.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+    expect(fireEvent.keyDown(rows, { key: 'Enter' })).toBe(false);
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+});
