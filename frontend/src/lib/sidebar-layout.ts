@@ -85,9 +85,9 @@ export interface SidebarLayout {
  */
 export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 概览
+  { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
   { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'overview' },
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'overview' },
-  { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
   { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
   // 网关与路由
   { key: '/channels', labelKey: '供应商渠道', icon: Satellite, adminOnly: true, group: 'gateway' },

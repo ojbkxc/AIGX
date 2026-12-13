@@ -8,15 +8,15 @@ const keys = (arr) => arr.map(({ key }) => key);
 
 test('ordinary mobile menu pins key customer actions and stays role filtered', () => {
   const { primary, more } = mobileMenuOrder(rows, false, '/');
-  assert.deepEqual(keys(primary), ['/chat', '/dreamland', '/', '/keys', '/pricing', '/logs', '/wallet']);
+  assert.deepEqual(keys(primary), ['/', '/chat', '/dreamland', '/keys', '/pricing', '/logs', '/wallet']);
   assert.deepEqual(keys(more), ['/my-orders', '/profile']);
   assert.equal(new Set([...keys(primary), ...keys(more)]).size, rows.length);
 });
 
-test('admin sees chat and dreamland first, without duplicating the active conversation', () => {
+test('admin sees dashboard, chat and dreamland in order without duplicating the active conversation', () => {
   const adminRows = [...rows, ...['/agent', '/channels', '/routing', '/model-manage', '/settings'].map((key) => ({ key }))];
   const { primary, more } = mobileMenuOrder(adminRows, true, '/dreamland/conversation/1');
-  assert.deepEqual(keys(primary), ['/chat', '/dreamland', '/', '/channels', '/model-manage', '/routing', '/logs', '/agent']);
+  assert.deepEqual(keys(primary), ['/', '/chat', '/dreamland', '/channels', '/model-manage', '/routing', '/logs', '/agent']);
   assert.ok(!keys(more).includes('/dreamland'));
   assert.ok(keys(more).includes('/settings'));
   assert.ok(!keys(mobileMenuOrder(adminRows.filter(({ key }) => key !== '/channels'), true, '/channels').primary).includes('/channels'));

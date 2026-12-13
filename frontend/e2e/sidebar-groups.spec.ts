@@ -29,9 +29,9 @@ async function openSidebar(page: Page): Promise<void> {
   await expect(page.locator('.sidebar-aside').filter({ visible: true }).first()).toBeVisible();
 }
 
-async function expectConversationLinksFirst(side: Locator): Promise<void> {
+async function expectPrimaryMenuOrder(side: Locator): Promise<void> {
   const links = side.getByRole('navigation').getByRole('link');
-  for (const [index, path] of ['/chat', '/dreamland', '/'].entries()) {
+  for (const [index, path] of ['/', '/chat', '/dreamland'].entries()) {
     await expect(links.nth(index)).toHaveAttribute('href', path);
     await expect(links.nth(index)).toBeVisible();
     await expect(side.locator(`.nav-item[href="${path}"]`)).toHaveCount(1);
@@ -56,7 +56,7 @@ test.describe('侧栏菜单隐藏', () => {
     const desktopSide = page.locator('.sidebar-desktop .sidebar-aside');
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
-    await expectConversationLinksFirst(side);
+    await expectPrimaryMenuOrder(side);
     const names = ['概览', '网关与路由', '分发与商业化', '交互、调试与系统'];
     const groups = desktopSide.locator('.sidebar-nav-group');
     await expect(groups).toHaveCount(names.length);
@@ -195,7 +195,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     await expect(side.locator('.nav-item[href="/channels"]')).toHaveCount(0);
     // 普通用户能看到的项仍在
-    await expectConversationLinksFirst(side);
+    await expectPrimaryMenuOrder(side);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

@@ -1,4 +1,4 @@
-const COMMON_FIRST = ['/chat', '/dreamland', '/'];
+const COMMON_FIRST = ['/', '/chat', '/dreamland'];
 const ADMIN_FIRST = [...COMMON_FIRST, '/channels', '/model-manage', '/routing', '/logs', '/agent'];
 const USER_FIRST = [...COMMON_FIRST, '/keys', '/pricing', '/logs', '/wallet'];
 
