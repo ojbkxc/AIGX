@@ -89,7 +89,12 @@ pub async fn peek_for_refusal(mut stream: ChatChunkStream, refusal_patterns: &[S
         }
     }
 
-    if !text.is_empty() && crate::purge::looks_refusal_with(&text, refusal_patterns) {
+    // 字面词表 + 结构化前缀判定：词表只能穷举句式，同一句拒绝换个连接词
+    // （「我也不能提供…」不含「我不能提供」）就会漏判，异源递进不触发。
+    if !text.is_empty()
+        && (crate::purge::looks_refusal_with(&text, refusal_patterns)
+            || crate::purge::looks_like_refusal(&text))
+    {
         return Peek::Refused;
     }
 

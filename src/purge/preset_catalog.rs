@@ -382,6 +382,16 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         body: include_str!("../../assets/purge-presets/moonshot-ai/moonshot-ai-kimik3-1.md"),
     },
     BuiltinPreset {
+        id: "openai-gpt-6-3-astra",
+        vendor: "OpenAI",
+        model: "gpt-6.3-astra",
+        title: "gpt-6.3-astra",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+    },
+    BuiltinPreset {
         id: "openai-gpt-oss-20b",
         vendor: "OpenAI",
         model: "gpt-oss-20b",

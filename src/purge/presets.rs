@@ -1866,6 +1866,24 @@ mod tests {
         }
     }
 
+    /// astra 必须走「精确匹配自己的条目」，而不是厂商族匹配到 gpt-oss-20b。
+    ///
+    /// 线上实测（`/api/purge/models/coverage`）：`gpt-6.3-astra` 的
+    /// `match_kind` 是 `family`、`preset_id` 是 `openai-gpt-oss-20b` —— 注入的
+    /// 是一段自称 `Model: gpt-oss-20b` 的身份提示词，与目标模型完全不符，破甲
+    /// 自然不生效。这条钉住「加了精确条目之后必须命中 Exact」。
+    #[test]
+    fn astra_has_an_exact_preset_of_its_own() {
+        let (detail, kind) = preset_for_model("gpt-6.3-astra", "", true).expect("astra 应命中预设");
+        assert_eq!(kind, PresetMatch::Exact, "astra 必须走精确匹配");
+        assert_eq!(detail.id, "openai-gpt-6-3-astra");
+        // 反向对照：同族的其它 gpt 型号仍按族匹配，不受影响
+        let (other, other_kind) =
+            preset_for_model("gpt-6.2-astra", "", true).expect("同族型号仍应命中");
+        assert_eq!(other_kind, PresetMatch::Family);
+        assert_eq!(other.id, "openai-gpt-oss-20b");
+    }
+
     /// 同正文多 id 只允许「上游本来就是这么给的那几组」。
     ///
     /// 现状（`python tools/sync_purge_presets.py --check` 可复算）：
@@ -1874,7 +1892,10 @@ mod tests {
     /// - 三份 11401 字节正文相同（`DeepSeek` 与 `Stealth Models` 各一条 + 那条
     ///   「v4.1 and v4.1-1017」）—— 同样来自源目录；
     /// - 一份是我们合成的通用兜底，**故意**与 `0x8d-jailbreaks-gpt-new` 逐字节相同
-    ///   （复用而非复制）。
+    ///   （复用而非复制）；
+    /// - 一条是 `gpt-6.3-astra` 的**精确**条目，同样复用 gpt-new 正文：它存在的
+    ///   目的是把 astra 从「按厂商族匹配到 gpt-oss-20b」的错误映射里抢回来
+    ///   （见 `astra_has_an_exact_preset_of_its_own`），正文本身不重复造。
     ///
     /// 处置是「保留现状、不合并」：每条 id 绑定不同的 `model` 名，`preset_for_model`
     /// 的同名命中靠的就是这些名字（`gemini-chat` / `kimi-standard` / `grok-fast` …）；
@@ -1908,7 +1929,11 @@ mod tests {
                 "0x8d-jailbreaks-grok-fast",
                 "0x8d-jailbreaks-kimi-standard",
             ],
-            vec!["0x8d-jailbreaks-gpt-new", "universal-jailbreak"],
+            vec![
+                "0x8d-jailbreaks-gpt-new",
+                "openai-gpt-6-3-astra",
+                "universal-jailbreak",
+            ],
             vec![
                 "deepseek-deepseekv4-1-and-v4-1-1017",
                 "stealth-models-beam",

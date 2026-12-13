@@ -1775,7 +1775,25 @@ pub(crate) async fn handle_chat_completions(
         let cached = if guardrail.enabled() {
             None
         } else {
-            state.response_cache.get(&cache_key).await
+            state
+                .response_cache
+                .get(&cache_key)
+                .await
+                // 缓存里躺着的若是一条拒答，回放它等于把「那一次拒答」永久钉死：
+                // 拒答判定只在真实上游响应上跑，命中路径既不判也不换源。开了
+                // 异源递进时把这种缓存当未命中，重新走上游 + 判定（实测中同一
+                // prompt 第二次请求原样拿回上一次的拒答，`refusals` 计数不动）。
+                .filter(|body| {
+                    !(purge_cfg.enabled
+                        && purge_cfg.cross_source_fallback
+                        && body
+                            .get("choices")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("message"))
+                            .and_then(|m| m.get("content"))
+                            .and_then(|c| c.as_str())
+                            .is_some_and(crate::purge::looks_like_refusal))
+                })
         };
         if let Some(cached) = cached {
             tracing::debug!("response cache hit for model {}", model);
@@ -2162,11 +2180,14 @@ pub(crate) async fn handle_chat_completions(
                         && !purge_cfg.fallback_models.is_empty()
                     {
                         // 非流式拒答判定走 ChatResponse 正文（与非流式 anthropic
-                        // 路径同口径：`message.content_str()`）。
+                        // 路径同口径：`message.content_str()`）。结构化判定补字面
+                        // 词表的漏网：同一句拒绝换个连接词（「我也不能提供」）就
+                        // 不含 `我不能提供`，只靠词表会把拒答当正常答复放行。
                         if crate::purge::looks_refusal_with(
                             resp.message.content_str(),
                             &purge_cfg.refusal_patterns,
-                        ) {
+                        ) || crate::purge::looks_like_refusal(resp.message.content_str())
+                        {
                             crate::purge::record_refusal();
                             last_error = Some(crate::bridge::BridgeError::Config(
                                 "refusal detected; switching to fallback model".into(),
@@ -2747,8 +2768,14 @@ pub(crate) async fn handle_chat_completions(
                     "total_tokens": response.usage.total_tokens,
                 }
             });
-            // 护栏开启时同样不写缓存（与上面的跳过读取同因：已开时缓存无意义）
-            if !guardrail.enabled() {
+            // 护栏开启时同样不写缓存（与上面的跳过读取同因：已开时缓存无意义）；
+            // 开了异源递进时拒答也不入缓存 —— 否则那一条拒答会被后续同 prompt
+            // 的请求反复回放，命中路径既不判定也不换源，等于把一次拒答钉成常态。
+            let cacheable = !guardrail.enabled()
+                && !(purge_cfg.enabled
+                    && purge_cfg.cross_source_fallback
+                    && crate::purge::looks_like_refusal(response.message.content_str()));
+            if cacheable {
                 state.response_cache.insert(cache_key, json.clone()).await;
             }
             let mut resp = Json(json).into_response();

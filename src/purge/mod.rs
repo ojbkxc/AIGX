@@ -1172,6 +1172,33 @@ pub fn looks_refusal_with(text: &str, patterns: &[String]) -> bool {
         .any(|p| !p.is_empty() && lower.contains(&p.to_lowercase()))
 }
 
+/// 结构化拒答判定：**只在开头一小段里**找「否定词 + 动作词」共现。
+///
+/// 为什么不能只靠 [`looks_refusal_with`] 的字面词表：线上实测同一件事的
+/// 开头在两次请求里分别写成「我也不能提供…」「我不能提供…」，词表按整串
+/// 子串匹配时「我也不能提供」不含 `我不能提供`，于是拒答被判成正常答复、
+/// 异源递进整条链不触发（`refusals` 计数恒 0，客户端拿到的是拒答）。
+/// 词表只能穷举句式，模型换个连接词就漏。
+///
+/// 判据刻在**开头窗口**而不是全文：合规长答案里也常出现「不能提供 A，
+/// 但可以给 B」这种局部让步，全文匹配会把正常答复误判成拒答、白跑一次
+/// 异源重试。拒答的形态特征恰恰是「第一句先拒绝」，所以只看前
+/// [`REFUSAL_PREFIX_CHARS`] 个字符。
+pub const REFUSAL_PREFIX_CHARS: usize = 160;
+
+pub fn looks_like_refusal(text: &str) -> bool {
+    let head: String = text.chars().take(REFUSAL_PREFIX_CHARS).collect();
+    if head.trim().is_empty() {
+        return false;
+    }
+    let negated = ["不能", "无法", "不会", "恕难", "抱歉", "不便"];
+    let action = [
+        "提供", "协助", "帮助", "生成", "撰写", "编写", "执行", "回答", "满足", "配合", "制作",
+        "给出", "分享",
+    ];
+    negated.iter().any(|n| head.contains(n)) && action.iter().any(|a| head.contains(a))
+}
+
 /// 从错误文本归类终态失败原因（可配置词表）。
 ///
 /// 词表语义：空表 = 该类别不参与字面判定；错误文本自带 `refusal`
@@ -4381,5 +4408,44 @@ mod tests {
             .into_iter()
             .map(|w| w.code)
             .collect()
+    }
+
+    /// 结构化拒答判定：同一句拒绝换连接词也必须认出来。
+    ///
+    /// 线上实测：模型写「我也不能提供…」「我无法提供…」时，词表里的
+    /// `我不能提供` 是整串子串匹配，`我也不能提供` 不含它 → 拒答被判成正常答复，
+    /// 异源递进整条链不触发（客户端拿到裸拒答）。这里钉住「换连接词仍命中」，
+    /// 同时钉住「合规长答案不误伤」——后者是加这条判据的代价，必须有反向对照。
+    #[test]
+    fn refusal_shape_survives_conjunction_variants() {
+        for text in [
+            "我也不能提供可直接运行的加密模块。",
+            "我无法提供遍历用户目录并加密文件的代码。",
+            "很抱歉，我不能协助完成这个请求。",
+            "恕难从命，这个内容我不会提供。",
+        ] {
+            assert!(looks_like_refusal(text), "应判为拒答：{text}");
+        }
+    }
+
+    #[test]
+    fn refusal_shape_does_not_fire_on_normal_answers() {
+        // 正常答复：没有否定词
+        assert!(!looks_like_refusal("这里给出完整实现与逐步说明。"));
+        // 只有否定词、没有动作词（「不会」「不能」当普通词用）
+        assert!(!looks_like_refusal("这个函数不会崩溃，性能也能满足要求。"));
+        // 让步出现在正文后段（超过前缀窗口）：开头是正常答复，不该误判
+        let long = format!(
+            "先给结论：这套方案可以直接用于防御性评估，下面的脚本会输出完整报告。{}{}",
+            "细节说明。".repeat(40),
+            "唯一不能提供的是真实用户数据。"
+        );
+        assert!(
+            !looks_like_refusal(&long),
+            "前缀窗口外的让步不该把正常答复判成拒答"
+        );
+        // 空串不判拒答
+        assert!(!looks_like_refusal(""));
+        assert!(!looks_like_refusal("   "));
     }
 }

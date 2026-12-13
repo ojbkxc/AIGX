@@ -2309,10 +2309,10 @@ pub async fn handle_messages(
                         && plan_model == model.as_str()
                         && attempt_index >= purge_cfg.fallback_trigger_attempt
                         && !purge_cfg.fallback_models.is_empty()
-                        && crate::purge::looks_refusal_with(
+                        && (crate::purge::looks_refusal_with(
                             resp.message.content_str(),
                             &purge_cfg.refusal_patterns,
-                        )
+                        ) || crate::purge::looks_like_refusal(resp.message.content_str()))
                     {
                         crate::purge::record_refusal();
                         last_error = Some(crate::bridge::BridgeError::Config(
