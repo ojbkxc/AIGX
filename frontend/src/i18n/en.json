@@ -8100,6 +8100,8 @@
   "最近失败": "Last failure",
   "Key 池管理": "Key pool",
   "Key 健康状态": "Key health",
+  "Key 总数未知": "Key total unknown",
+  "仅返回部分状态": "Partial key status",
   "Key 已不存在": "Key no longer exists",
   "Key 已删除": "Key deleted",
   "网关与路由": "Gateway & Routing",

@@ -959,17 +959,33 @@ const BREAKER_LABEL: Record<string, string> = {
   halfopen: '半开',
 };
 
-/**
- * 逐 Key 微缩健康条的分段：ok 可用 / warn 冷却中 / off 停用。
- * 只取前 8 段（行内微缩展示，完整清单在 Key 池 Drawer）。
- */
-function keyHealthSegments(ch: ChannelItem): Array<'ok' | 'warn' | 'off'> {
+/** 只按已收到的脱敏状态计数；列表截断、缺字段时不把未知值当可用。 */
+function summarizeKeyHealth(ch: Pick<ChannelItem, 'api_keys' | 'key_count'>) {
+  const keys = ch.api_keys ?? [];
+  const received = keys.length;
+  const total = typeof ch.key_count === 'number' &&
+    Number.isSafeInteger(ch.key_count) && ch.key_count >= received
+    ? ch.key_count
+    : null;
   const now = Math.floor(Date.now() / 1000);
-  return (ch.api_keys || []).slice(0, 8).map((k) => {
-    if (k.status && k.status !== 'enabled') return 'off';
-    if (k.cooldown_until && k.cooldown_until > now) return 'warn';
-    return 'ok';
-  });
+  let available = 0;
+  let cooling = 0;
+  let disabled = 0;
+  let unknown = total === null ? 0 : total - received;
+  for (const key of keys) {
+    if (key.status === 'disabled') {
+      disabled += 1;
+    } else if (key.status !== 'enabled' || (
+      key.cooldown_until !== null && !Number.isFinite(key.cooldown_until)
+    )) {
+      unknown += 1;
+    } else if (typeof key.cooldown_until === 'number' && key.cooldown_until > now) {
+      cooling += 1;
+    } else {
+      available += 1;
+    }
+  }
+  return { available, cooling, disabled, unknown, received, total };
 }
 
 interface ChannelRowProps {
@@ -1020,10 +1036,14 @@ export const ChannelRow = memo(function ChannelRow({
   const mappingEntries = Object.entries(ch.model_mapping || {});
   const TypeIcon = TYPE_ICONS[ch.channel_type] || Sparkles;
   const models = ch.models || [];
-  // 形态列显示「API Key ×N」：N = 非删除 Key 数（后端 key_count 优先，回退 api_keys 长度）。
-  // 没有 Key（legacy 单 Key 渠道 key_count=0）时保持原「API Key」显示。
-  const keyCount = ch.key_count ?? (ch.api_keys?.length ?? 0);
-  const healthSegs = keyHealthSegments(ch);
+  const keyHealth = ch.channel_type === 'account' ? null : summarizeKeyHealth(ch);
+  const keyCount = keyHealth?.total ?? 0;
+  const showHealth = keyHealth !== null && (keyCount > 0 || keyHealth.received > 0);
+  const healthCoverage = keyHealth?.total === null
+    ? t('Key 总数未知')
+    : keyHealth && keyHealth.received < keyCount
+      ? `${t('仅返回部分状态')} ${keyHealth.received}/${keyCount}`
+      : '';
 
   return (
     <tr
@@ -1061,9 +1081,9 @@ export const ChannelRow = memo(function ChannelRow({
         )}
       </td>
       {/* 形态（API Key / 账号池存量行）：账号池功能已下线，旧行仅按原值回显。
-          API Key 型可点击打开 Key 池管理 Drawer；右侧微缩健康条逐 Key 展示可用态。 */}
+          API Key 徽章打开 Key 池 Drawer，下面的状态计数不触发请求。 */}
       <td className={`col-kind${colCls('kind')} ta-${colAlign.kind}`}>
-        <div className="ch-kind-cell">
+        <div className={`ch-kind-cell${showHealth ? ' has-health' : ''}`}>
           {ch.channel_type === 'account' ? (
             <span className="ch-kind-badge is-account">
               <Users size={12} />
@@ -1080,18 +1100,20 @@ export const ChannelRow = memo(function ChannelRow({
                 <KeyRound size={12} />
                 {`${t('API Key')}${keyCount > 0 ? ` ×${keyCount}` : ''}`}
               </button>
-              {healthSegs.length > 0 && (
-                <button
-                  type="button"
-                  className="ch-key-health"
-                  onClick={() => callbacks.current.openKeyDrawer(ch)}
-                  title={`${t('可用')} ${healthSegs.filter((s) => s === 'ok').length} / ${healthSegs.length}${keyCount > healthSegs.length ? ` (+${keyCount - healthSegs.length})` : ''}`}
-                  aria-label={t('Key 健康状态')}
-                >
-                  {healthSegs.map((seg, i) => (
-                    <span key={i} className={`ch-key-health-seg s-${seg}`} />
-                  ))}
-                </button>
+              {showHealth && keyHealth && (
+                <div className="ch-key-health" role="group" aria-label={t('Key 健康状态')}>
+                  {healthCoverage && <span className="ch-key-health-coverage">{healthCoverage}</span>}
+                  {keyHealth.received > 0 && (
+                    <>
+                      <span className="ch-key-health-status s-ok">{t('可用')} {keyHealth.available}</span>
+                      <span className="ch-key-health-status s-warn">{t('冷却')} {keyHealth.cooling}</span>
+                      <span className="ch-key-health-status">{t('已停用')} {keyHealth.disabled}</span>
+                    </>
+                  )}
+                  {keyHealth.unknown > 0 && (
+                    <span className="ch-key-health-status">{t('未知')} {keyHealth.unknown}</span>
+                  )}
+                </div>
               )}
             </>
           )}

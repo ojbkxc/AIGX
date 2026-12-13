@@ -1717,7 +1717,7 @@ body.ch-colset-dragging {
   text-align: right;
 }
 
-/* ── 2026-12 UI 升维：形态列（Key 徽章 + 逐 Key 微缩健康条）────────────── */
+/* 形态列：Key 池入口与只读健康摘要。 */
 .ch-kind-cell {
   display: flex;
   align-items: center;
@@ -1737,32 +1737,31 @@ button.ch-kind-badge:hover {
   color: var(--accent-color);
 }
 
-/* 微缩健康条：每把 Key 一段（ok 绿 / warn 琥珀 / off 灰），最多 8 段 */
+.ch-kind-cell.has-health {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
 .ch-key-health {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 4px;
-  border: 1px solid var(--border-color);
-  border-radius: 9999px;
-  background: var(--surface-2);
-  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 6px;
+  max-width: 100%;
+  font-size: var(--font-size-xs);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
 
-.ch-key-health:hover {
-  border-color: var(--accent-color);
+.ch-key-health-coverage {
+  flex-basis: 100%;
+  color: var(--warning-text);
+  overflow-wrap: anywhere;
 }
 
-.ch-key-health-seg {
-  width: 4px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--text-3);
-}
-
-.ch-key-health-seg.s-ok { background: var(--success-color); }
-.ch-key-health-seg.s-warn { background: var(--warning-color); }
-.ch-key-health-seg.s-off { background: var(--border-color); }
+.ch-key-health-status.s-ok { color: var(--success-text, var(--text-main)); }
+.ch-key-health-status.s-warn { color: var(--warning-text); }
 
 /* 状态列：启用/禁用 与 断路器徽章 两行叠放（状态列仅 72px，不横挤） */
 .ch-status-cell {

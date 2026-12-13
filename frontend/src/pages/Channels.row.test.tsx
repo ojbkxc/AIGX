@@ -7,7 +7,7 @@
  */
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { ChannelRow, buildApiKeysPayload, emptyKeyRow, legacyKeyRow, LEGACY_KEY_ID, mapChannelItem, isNoKeyChannel } from './Channels';
 import type { ChannelKeyForm } from './Channels';
 import '../i18n';
@@ -144,6 +144,65 @@ describe('ChannelRow — 多 Key 形态列', () => {
   it('账号池型仍显示「账号池」', () => {
     const { container } = renderRow({ ...CH, channel_type: 'account', key_count: 2 });
     expect((container.querySelector('.ch-kind-badge') as HTMLElement).textContent).toBe('账号池');
+  });
+});
+
+describe('ChannelRow — Key 健康状态计数', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const masked = 'fake-masked-hint-123';
+  const key = (
+    id: string,
+    status: string | undefined,
+    cooldown_until: number | null | undefined,
+  ) => ({ id, key_hint: masked, status, cooldown_until });
+
+  it('计数使用完整脱敏快照，不只看最前面八把 Key', () => {
+    const keys = Array.from({ length: 2160 }, (_, index) => (
+      index >= 2158 ? key(String(index), 'disabled', now + 3600)
+        : index >= 2155 ? key(String(index), 'enabled', now + 3600)
+          : key(String(index), 'enabled', index === 0 ? now - 1 : null)
+    ));
+    const { getByRole, container } = renderRow({ ...CH, api_keys: keys, key_count: keys.length });
+    const health = getByRole('group', { name: 'Key 健康状态' });
+    expect(health.textContent).toContain('可用 2155');
+    expect(health.textContent).toContain('冷却 3');
+    expect(health.textContent).toContain('已停用 2');
+    expect(health.textContent).not.toContain('未知');
+    expect(container.innerHTML).not.toContain(masked);
+    expect(health.querySelector('button')).toBeNull();
+    const open = CALLBACKS.current.openKeyDrawer;
+    vi.mocked(open).mockClear();
+    fireEvent.click(getByRole('button', { name: 'API Key ×2160' }));
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it('部分返回时分别展示覆盖范围、已知计数、未知总量', () => {
+    const keys = Array.from({ length: 8 }, (_, index) => key(String(index), 'enabled', null));
+    const { getByRole } = renderRow({ ...CH, api_keys: keys, key_count: 2160 });
+    const health = getByRole('group', { name: 'Key 健康状态' });
+    expect(health.textContent).toContain('仅返回部分状态 8/2160');
+    expect(health.textContent).toContain('可用 8');
+    expect(health.textContent).toContain('未知 2152');
+  });
+
+  it('只返回总数时不暗示全部停用或零把可用', () => {
+    const { getByRole } = renderRow({ ...CH, key_count: 2160 });
+    const health = getByRole('group', { name: 'Key 健康状态' });
+    expect(health.textContent).toContain('仅返回部分状态 0/2160');
+    expect(health.textContent).toContain('未知 2160');
+    expect(health.textContent).not.toContain('可用');
+  });
+
+  it('缺失 Key 字段或池总数时不把它们当成可用和完整快照', () => {
+    const { getByRole, queryByRole } = renderRow({
+      ...CH,
+      api_keys: [key('unknown-status', undefined, null), key('unknown-cooldown', 'enabled', undefined)],
+    });
+    const health = getByRole('group', { name: 'Key 健康状态' });
+    expect(health.textContent).toContain('Key 总数未知');
+    expect(health.textContent).toContain('可用 0');
+    expect(health.textContent).toContain('未知 2');
+    expect(queryByRole('button', { name: /API Key ×/ })).toBeNull();
   });
 });
 
