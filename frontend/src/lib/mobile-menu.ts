@@ -1,5 +1,6 @@
-const ADMIN_FIRST = ['/', '/channels', '/model-manage', '/routing', '/logs', '/agent'];
-const USER_FIRST = ['/', '/chat', '/keys', '/pricing', '/logs', '/wallet'];
+const COMMON_FIRST = ['/chat', '/dreamland', '/'];
+const ADMIN_FIRST = [...COMMON_FIRST, '/channels', '/model-manage', '/routing', '/logs', '/agent'];
+const USER_FIRST = [...COMMON_FIRST, '/keys', '/pricing', '/logs', '/wallet'];
 
 /** Input has already been filtered for role and user preference. Never reintroduce a hidden item. */
 export function mobileMenuOrder<T extends { key: string; end?: boolean }>(

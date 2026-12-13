@@ -1,5 +1,5 @@
 import { test, expect, loginAsAdmin } from './fixtures';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * 侧栏布局：四分组菜单 + 逐项隐藏 / 恢复（服务端权威副本 + localStorage 首帧缓存）。
@@ -29,6 +29,15 @@ async function openSidebar(page: Page): Promise<void> {
   await expect(page.locator('.sidebar-aside').filter({ visible: true }).first()).toBeVisible();
 }
 
+async function expectConversationLinksFirst(side: Locator): Promise<void> {
+  const links = side.getByRole('navigation').getByRole('link');
+  for (const [index, path] of ['/chat', '/dreamland', '/'].entries()) {
+    await expect(links.nth(index)).toHaveAttribute('href', path);
+    await expect(links.nth(index)).toBeVisible();
+    await expect(side.locator(`.nav-item[href="${path}"]`)).toHaveCount(1);
+  }
+}
+
 const LAYOUT_KEY = 'aigx-sidebar-layout-v1';
 
 function layoutStored(page: Page): Promise<{ hidden: string[] } | null> {
@@ -47,6 +56,7 @@ test.describe('侧栏菜单隐藏', () => {
     const desktopSide = page.locator('.sidebar-desktop .sidebar-aside');
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
+    await expectConversationLinksFirst(side);
     const names = ['概览', '网关与路由', '分发与商业化', '交互、调试与系统'];
     const groups = desktopSide.locator('.sidebar-nav-group');
     await expect(groups).toHaveCount(names.length);
@@ -185,7 +195,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     await expect(side.locator('.nav-item[href="/channels"]')).toHaveCount(0);
     // 普通用户能看到的项仍在
-    await expect(side.locator('.nav-item[href="/chat"]')).toHaveCount(1);
+    await expectConversationLinksFirst(side);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
