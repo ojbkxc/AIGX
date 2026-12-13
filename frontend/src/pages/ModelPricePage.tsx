@@ -423,6 +423,7 @@ function renderModelCell(
   row: PublicPricingModel,
   isOpen: boolean,
   onToggle: () => void,
+  compare: ReactNode,
   t: (key: string, opts?: Record<string, unknown>) => string,
   groupRatio = 1,
   language = 'zh',
@@ -436,6 +437,7 @@ function renderModelCell(
   const noChannel = (row as PriceRow).no_channel === true;
   return (
     <div className="mpg-model-cell">
+      {compare}
       <button
         type="button"
         className="mpg-model-toggle"
@@ -725,7 +727,7 @@ function renderVolumePriceCell(
     );
   };
   return (
-    <div className="mpg-price-stack">
+    <div className="mpg-price-stack mpg-token-prices">
       <span className="mpg-price-line">
         <span className="mpg-price-label">{t('输入')}</span>
         {amount(input)}
@@ -905,6 +907,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
   const unit: TokenUnit = '1m';
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [compareOnly, setCompareOnly] = useState(false);
   const [query, setQuery] = useState(modelPreset);
   const [exactModel, setExactModel] = useState(modelPreset);
   const [priceType, setPriceType] = useState<'all' | PriceType>('all');
@@ -914,6 +918,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'input', dir: 'asc' });
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
+    setCompareOnly(false);
     setQuery(modelPreset);
     setExactModel(modelPreset);
     setPriceType('all');
@@ -1190,7 +1195,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     }
   };
 
-  const { data, isLoading, isError, error, refetch } = useQuery({    queryKey: ['pricing', 'public'],
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+    queryKey: ['pricing', 'public'],
     queryFn: () => api.getPublicPricing(),
   });
 
@@ -1293,8 +1299,29 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     [models, admin, showAll, orphanRows],
   );
 
+  // 对比在当前可见目录内跨搜索保留选择，不能借此显示下架或无权查看的模型。
+  const picked = useMemo(() => baseRows.filter(row => selected.has(row.model_name)), [baseRows, selected]);
+  const comparing = compareOnly && picked.length > 0;
+  const compareBox = (name: string) => (
+    <input
+      type="checkbox"
+      className="mpg-compare-box"
+      aria-label={t('对比 {{model}}', { model: name })}
+      title={t('对比 {{model}}', { model: name })}
+      checked={selected.has(name)}
+      onChange={() => {
+        const next = new Set(selected);
+        if (next.has(name)) next.delete(name);
+        else next.add(name);
+        if (picked.length <= 1) setCompareOnly(false);
+        setSelected(next);
+      }}
+    />
+  );
+
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
   const visibleRows = useMemo(() => {
+    if (comparing) return picked;
     const q = query.trim().toLowerCase();
     return baseRows.filter((m) => {
       const name = m.model_name.toLowerCase();
@@ -1303,7 +1330,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       if (cacheFilter === 'has' && !hasCachePrice(m)) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, comparing, picked]);
 
   /**
    * 混合计价视图（P1-3）：未筛选计价类型且可见行跨多种计价类型时，价格排序禁用
@@ -1311,7 +1338,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
    * 已筛选（单一类型）或搜索后视图只剩一种类型时，价格排序照常生效。
    */
   const priceSortDisabled =
-    priceType === 'all' && new Set(visibleRows.map((m) => priceTypeOf(m.price_type))).size > 1;
+    (comparing || priceType === 'all') && new Set(visibleRows.map((m) => priceTypeOf(m.price_type))).size > 1;
 
   /** 实际生效的排序：混合视图下价格排序退化为模型名升序（稳定次序）。 */
   const effectiveSort = useMemo<{ key: SortKey; dir: SortDir }>(
@@ -1351,6 +1378,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   /** 搜索/筛选无命中时的空态引导——一键清除搜索与全部筛选。 */
   const resetFilters = (): void => {
+    setSort({ key: 'input', dir: 'asc' });
     setQuery('');
     setExactModel('');
     setPriceType('all');
@@ -1655,11 +1683,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               variant="outline"
               size="sm"
               onClick={() => void refetch()}
-              disabled={isLoading}
+              disabled={isFetching}
               style={{ gap: 6 }}
             >
               <RefreshCw size={13} />
-              {isLoading ? t('加载中...') : t('刷新')}
+              {isFetching ? t('加载中...') : t('刷新')}
             </Button>
           </div>
         }
@@ -1674,7 +1702,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             variant="outline"
             size="sm"
             onClick={() => void refetch()}
-            disabled={isLoading}
+            disabled={isFetching}
             style={{ gap: 6, flexShrink: 0 }}
           >
             <RefreshCw size={13} />
@@ -1757,7 +1785,23 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         </div>
       )}
 
-      <div className="mpg-panel">
+      <div className="mpg-panel" data-comparing={comparing}>
+        {picked.length > 0 && (
+          <div className="mpg-comparison">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              aria-pressed={comparing}
+              onClick={() => setCompareOnly(!comparing)}
+            >
+              {comparing ? t('返回列表') : t('对比已选')} · {picked.length}
+            </button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => {
+              setCompareOnly(false);
+              setSelected(new Set());
+            }}>{t('清空选择')}</button>
+          </div>
+        )}
         {/* 筛选行（对齐模型管理 .mm-filters）：控件统一 h30 / font12 */}
         <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
           activeCount={[priceType !== 'all', cacheFilter !== 'all', sortValue !== 'model'].filter(Boolean).length}
@@ -1784,13 +1828,18 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   </option>
                 ))}
               </select>
+              {!comparing && !isEmpty && (query.trim() || priceType !== 'all' || cacheFilter !== 'all') && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={resetFilters}>
+                  {t('清除搜索与筛选')}
+                </button>
+              )}
               {/* 嵌入模式隐藏了 PageHeader（刷新按钮随标题一起消失），这里补回刷新入口 */}
               {embedded && (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => void refetch()}
-                  disabled={isLoading}
+                  disabled={isFetching}
                   style={{ gap: 6 }}
                 >
                   <RefreshCw size={13} />
@@ -1933,6 +1982,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             row,
                             isOpen,
                             () => toggleDetail(row.model_name),
+                            compareBox(row.model_name),
                             t,
                             groupRatio,
                             i18n.language,
@@ -2060,6 +2110,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             row,
                             isOpen,
                             () => toggleDetail(row.model_name),
+                            compareBox(row.model_name),
                             t,
                             groupRatio,
                             i18n.language,

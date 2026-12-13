@@ -25,26 +25,19 @@
   white-space: nowrap;
 }
 
-.mpg-billing-token {
-  border-color: rgba(47, 111, 237, 0.35);
-  background: rgba(47, 111, 237, 0.06);
+.mpg-billing {
+  border-color: transparent;
+  border-radius: 14px;
+  background: var(--surface-bg);
+  padding: 12px 14px;
+  line-height: 1.6;
 }
-
-.mpg-billing-token .mpg-billing-tag {
-  background: rgba(47, 111, 237, 0.14);
-  color: var(--accent-color, #2f6fed);
+.mpg-billing-tag {
+  color: var(--card-bg);
+  background: var(--text-main);
+  font-size: 12px;
+  padding: 3px 10px;
 }
-
-.mpg-billing-count {
-  border-color: rgba(217, 119, 6, 0.4);
-  background: rgba(245, 158, 11, 0.08);
-}
-
-.mpg-billing-count .mpg-billing-tag {
-  background: rgba(245, 158, 11, 0.18);
-  color: #a16207;
-}
-
 .mpg-billing-text {
   color: var(--text-muted);
 }
@@ -93,8 +86,8 @@
   min-width: 0;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
-  overflow: visible;
+  border-radius: 18px;
+  overflow: clip;
 }
 
 /* One always-visible catalog toolbar; advanced filters sit below it. */
@@ -225,7 +218,7 @@
   max-height: calc(100vh - 250px - 26px);
   overflow-anchor: none;
   /* 底部常驻状态条 .statusline 是 fixed 26px：给滚动内容留出高度，最后一行不被压住 */
-  padding-bottom: 34px;
+  padding-bottom: 6px;
 }
 
 .mpg-table {
@@ -239,15 +232,15 @@
    定宽列会把模型列压到 0（768 及以下实测）。给表一个「列和」下限后，
    窄屏由 .mpg-table-wrap（overflow:auto）横向滚动，不再挤压任何列。 */
 .mpg-table-simple {
-  min-width: 860px;
+  min-width: 650px;
 }
 
 .mpg-table-simple.mpg-table-4col {
-  min-width: 900px;
+  min-width: 760px;
 }
 
 .mpg-table-wide {
-  min-width: 1020px;
+  min-width: 860px;
 }
 
 .mpg-table th {
@@ -627,4 +620,76 @@
     max-height: none;
     padding-bottom: 0;
   }
+}
+
+.mpg-compare-box {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0 4px 0 0;
+  cursor: pointer;
+  accent-color: var(--text-main);
+}
+.mpg-comparison {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-bg);
+  padding: 10px 14px;
+}
+.mpg-panel[data-comparing="true"] :is(.mpg-search, .filter-disclosure-toggle, .mpg-filters) { display: none; }
+.mpg-table tr:has(.mpg-compare-box:checked) { background: var(--surface-bg); }
+.mpg-table .mpg-model { font-family: inherit; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.mpg-table th { font-size: 12px; text-transform: none; letter-spacing: normal; }
+.mpg-table .mpg-price { font-size: 14px; font-variant-numeric: tabular-nums; }
+.mpg-table .mpg-price-label { font-size: 12px; }
+.mpg-token-prices {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.mpg-token-prices .mpg-price-line {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+.mpg-token-prices .mpg-price, .mpg-price-ratio {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.mpg-token-prices .mpg-price-ratio { grid-column: 1 / -1; text-align: right; }
+@media (min-width: 768px) {
+  .mpg-table td { padding-block: 14px; }
+  .mpg-table :is(th, td):first-child { padding-left: 18px; }
+  .mpg-table :is(th, td):last-child { padding-right: 18px; }
+}
+@media (max-width: 767px) {
+  .mpg-page .page-header { display: flex; flex-direction: row; align-items: center; }
+  .mpg-panel { border: 0; overflow: visible; }
+  .mpg-panel .filter-disclosure-bar { padding-inline: 0; }
+  .mpg-panel > .filter-disclosure { border: 0; }
+  .mpg-table-wrap.table-wrapper { border: none; }
+  .mpg-table-wrap .mpg-table tr { gap: 5px; padding: 12px; border-radius: 16px; }
+  .mpg-table-wrap .mpg-table td {
+    grid-column: 1 / -1;
+    padding: 6px 3px;
+    border: 0;
+    text-align: left;
+  }
+  .mpg-table-wrap .mpg-table td::before { text-transform: none; letter-spacing: normal; }
+  .mpg-table-wrap .mpg-table :is(td:first-child, .mpg-actions-cell)::before { display: none; }
+  .mpg-table-wrap .mpg-table td:has(.mpg-model-cell) { border-bottom: 1px solid var(--border-color); padding-bottom: 12px; }
+  .mpg-table .mpg-model { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .mpg-table .mpg-compare-box { width: 20px; height: 20px; }
+  .mpg-token-prices .mpg-price-line { align-items: flex-start; }
+  .mpg-token-prices .mpg-price-label, .mpg-token-prices .mpg-price-ratio { text-align: left; }
+  .mpg-table .mpg-price-stack:not(.mpg-token-prices) { align-items: flex-start; }
+  .mpg-table-wrap .mpg-table td.ta-right:not(:has(.mpg-token-prices)) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mpg-table-wrap .mpg-table .mpg-actions-cell .mpg-actions { width: 100%; }
 }

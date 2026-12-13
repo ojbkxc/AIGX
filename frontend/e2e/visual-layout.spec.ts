@@ -1,5 +1,32 @@
 import { expect, loginAsAdmin, newChatSession, test } from './fixtures';
 
+test('模型对比跨搜索保留选择，切换货币后可以返回原列表', async ({ page }) => {
+  await loginAsAdmin(page);
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/pricing/public')) requests.push(request.url());
+  });
+  await page.goto('/pricing');
+  const search = page.getByRole('textbox', { name: '搜索模型' });
+  const models = page.locator('.mpg-table .mpg-model');
+  await expect(models).toHaveCount(4);
+  const count = requests.length;
+  await page.getByRole('checkbox', { name: '对比 glm-4.7-flash' }).check();
+  await search.fill('wb-coder');
+  await page.getByRole('checkbox', { name: '对比 wb-coder' }).check();
+  await page.getByRole('button', { name: /对比已选/ }).click();
+  await expect(models).toHaveCount(2);
+  await page.getByRole('combobox', { name: '货币' }).selectOption('USD');
+  await expect(page.locator('.mpg-token-prices').first()).toContainText('$');
+  await page.getByRole('button', { name: /返回列表/ }).click();
+  await expect(search).toHaveValue('wb-coder');
+  await expect(models).toHaveCount(1);
+  await page.getByRole('button', { name: '清空选择' }).click();
+  await page.getByRole('button', { name: '清除搜索与筛选' }).click();
+  await expect(models).toHaveCount(4);
+  expect(requests).toHaveLength(count);
+});
+
 test('登录方式支持键盘切换，重置密码弹窗能返回原表单', async ({ page }) => {
   await page.goto('/login');
   const passwordTab = page.locator('#login-tab-password');

@@ -1,4 +1,6 @@
 {
+  "对比 {{model}}": "Compare {{model}}",
+  "对比已选": "Compare selected",
   "分析数据": "Analyze data",
   "总结文本": "Summarize text",
   "编写代码": "Write code",
