@@ -7,7 +7,7 @@
  * 被调用」——只断言这一层，不深入实现。
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 const apiMock = vi.hoisted(() => ({
@@ -34,7 +34,7 @@ vi.mock('../components/Toast', () => ({
 vi.mock('react-router-dom', () => ({ useNavigate: () => () => undefined }));
 
 import Dreamland, { dreamlandAvatarHue } from './Dreamland';
-import { DREAMLAND_KEY } from '../lib/dreamland';
+import { DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender } from '../lib/dreamland';
 
 function seedOneCard(overrides: Record<string, unknown> = {}): void {
   localStorage.setItem(
@@ -157,10 +157,19 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
     apiMock.listDreamlandCharacters.mockResolvedValue({ success: true, data: [], default_id: null });
     render(<Dreamland />);
 
-    // 内置示例「温言」必须出现在页面上（修复前会被空列表覆盖成空白页）
     expect(await screen.findByText('温言')).toBeTruthy();
-    // 且要推到服务端，否则下次挂载又被空列表抹掉
-    await waitFor(() => expect(apiMock.upsertDreamlandCharacter).toHaveBeenCalledTimes(8));
+    expect(SAMPLE_CHARACTERS).toHaveLength(10);
+    await waitFor(() => expect(apiMock.upsertDreamlandCharacter).toHaveBeenCalledTimes(10));
+    const pushed = apiMock.upsertDreamlandCharacter.mock.calls.map(([card]) => card.id);
+    expect(pushed.sort()).toEqual(SAMPLE_CHARACTERS.map(({ id }) => id).sort());
+
+    const genders = pushed.map(getSampleCharacterGender);
+    expect(genders.filter((gender) => gender === 'male')).toHaveLength(5);
+    expect(genders.filter((gender) => gender === 'female')).toHaveLength(5);
+    for (const { name } of SAMPLE_CHARACTERS) {
+      const portrait = screen.getByRole('button', { name: `预览角色：${name}` });
+      expect(portrait.querySelector('img')?.getAttribute('src')).toMatch(/^\/dreamland\/artwork\/.*\.webp$/);
+    }
   });
 
   it('服务端空 + 已播种过（用户主动删光）→ 空态，不复活示例、不推服务端', async () => {
@@ -212,45 +221,69 @@ describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
     expect(dreamlandAvatarHue('温言')).not.toBe(dreamlandAvatarHue('言温'));
   });
 
-  it('无图头像挂 is-placeholder + --dl-hue（值=名字哈希），emoji 文本保留', () => {
+  it('自定义角色无图时保留 emoji 和名字对应的 --dl-hue', () => {
     seedOneCard();
     const { container } = render(<Dreamland />);
 
-    const avatar = container.querySelector('.dreamland-avatar') as HTMLElement | null;
+    const avatar = container.querySelector<HTMLElement>('.dreamland-artwork');
     expect(avatar).toBeTruthy();
-    expect(avatar?.classList.contains('is-placeholder')).toBe(true);
-    expect(avatar?.querySelector('span')?.textContent).toBe('🌙');
+    expect(avatar?.querySelector('img')).toBeNull();
+    expect(avatar?.querySelector('.dreamland-artwork-placeholder')?.textContent).toBe('🌙');
     const hue = Number(avatar?.style.getPropertyValue('--dl-hue'));
     expect(hue).toBe(dreamlandAvatarHue('温言'));
   });
 
-  it('图片头像（URL/data URI/站内路径）不挂占位样式，img 正常渲染', () => {
+  it('图片头像（URL/data URI/站内路径）按原地址渲染，不显示占位', () => {
     for (const avatar of ['https://example.com/a.png', 'data:image/png;base64,xxx', '/static/a.png']) {
       seedOneCard({ avatar });
       const { container, unmount } = render(<Dreamland />);
 
-      const el = container.querySelector('.dreamland-avatar');
-      expect(el?.classList.contains('is-placeholder')).toBe(false);
+      const el = container.querySelector('.dreamland-artwork');
+      expect(el).toBeTruthy();
+      expect(el?.querySelector('.dreamland-artwork-placeholder')).toBeNull();
       expect(el?.querySelector('img')?.getAttribute('src')).toBe(avatar);
       unmount();
     }
   });
 
   it('空头像占位显示名字首字，拉丁字母转大写', () => {
-    seedOneCard({ avatar: '', name: 'Marek' });
+    seedOneCard({ avatar: '', name: 'marek' });
     const { container } = render(<Dreamland />);
 
-    expect(container.querySelector('.dreamland-avatar span')?.textContent).toBe('M');
+    expect(container.querySelector('.dreamland-artwork-placeholder')?.textContent).toBe('M');
   });
 });
 
-describe('心动梦境 · 整卡可点（信息区 button）', () => {
-  it('点击头像/标题区（dreamland-card-open）→ 建会话开始对话', async () => {
-    seedOneCard();
+describe('心动梦境 · 角色卡预览', () => {
+  it('按内置 ID 迁移旧 emoji/空头像，但保留内置角色的自定义图片', () => {
+    localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
+      { id: 'sample-warm-night', name: '温言', avatar: '🌙' },
+      { id: 'sample-tutor', name: '林知夏', avatar: '' },
+      { id: 'sample-rival', name: '沈砚', avatar: '/custom/portrait.png' },
+    ]));
     render(<Dreamland />);
 
-    const open = await screen.findByRole('button', { name: '温言' });
+    for (const [name, source] of [
+      ['温言', '/dreamland/artwork/wen-yan.webp'],
+      ['林知夏', '/dreamland/artwork/lin-zhixia.webp'],
+      ['沈砚', '/custom/portrait.png'],
+    ]) {
+      const portrait = screen.getByRole('button', { name: `预览角色：${name}` });
+      expect(portrait.querySelector('img')?.getAttribute('src')).toBe(source);
+    }
+  });
+
+  it('点击头像先预览；在弹窗确认开始对话后才创建会话', async () => {
+    seedOneCard({ firstMessage: '初次见面。' });
+    render(<Dreamland />);
+
+    const open = await screen.findByRole('button', { name: '预览角色：温言' });
+    expect(open.getAttribute('aria-haspopup')).toBe('dialog');
     fireEvent.click(open);
+    const preview = await screen.findByRole('dialog', { name: '温言' });
+    expect(within(preview).getByText('初次见面。')).toBeTruthy();
+    expect(apiMock.createChatSession).not.toHaveBeenCalled();
+    fireEvent.click(within(preview).getByRole('button', { name: '开始对话' }));
     await waitFor(() => expect(apiMock.createChatSession).toHaveBeenCalledTimes(1));
     const created = apiMock.createChatSession.mock.calls[0] as unknown as [{ title?: string }];
     expect(created[0]?.title).toBe('温言');
