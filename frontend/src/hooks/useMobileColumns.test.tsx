@@ -62,6 +62,33 @@ describe('useMobileColumns — 按需绑定具体表格（#18）', () => {
     });
   });
 
+  it('语言切换会更新自动列名并保留页面自己定义的标签', async () => {
+    const { container } = render(<Harness />);
+    const cells = container.querySelectorAll('td');
+    cells[1].setAttribute('data-col', '用量');
+    const headers = container.querySelectorAll('th');
+    headers[0].firstChild!.nodeValue = 'Model';
+    headers[1].firstChild!.nodeValue = 'Requests';
+    await waitFor(() => expect(cells[0].getAttribute('data-col')).toBe('Model'));
+    expect(cells[1].getAttribute('data-col')).toBe('用量');
+  });
+
+  it('同一批里的两张表分次收到变动时，两张表都补列名', async () => {
+    const { container } = render(<Harness />);
+    const host = container.querySelector('.table-wrapper')!;
+    const first = host.querySelector('table')!;
+    const second = first.cloneNode(true) as HTMLTableElement;
+    host.appendChild(second);
+    await Promise.resolve();
+    first.tBodies[0].innerHTML = '<tr><td>模型一</td></tr>';
+    await Promise.resolve();
+    second.tBodies[0].innerHTML = '<tr><td>模型二</td></tr>';
+    await waitFor(() => {
+      expect(first.querySelector('td')?.dataset.col).toBe('模型');
+      expect(second.querySelector('td')?.dataset.col).toBe('模型');
+    });
+  });
+
   it('桌面端（断点外）不注入列名', () => {
     installEnv(false);
     render(<Harness />);

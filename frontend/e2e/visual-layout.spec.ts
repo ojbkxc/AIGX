@@ -96,6 +96,50 @@ test('侧栏账户菜单可操作且未被收起的边栏裁掉', async ({ page,
   await expect.poll(() => page.evaluate(() => localStorage.getItem('theme'))).not.toEqual(before);
 });
 
+test('聊天工具和全局搜索不切换会话，不清空草稿', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  await page.goto('/chat');
+  const draft = page.locator('.asst-composer textarea');
+  await expect(page.locator('.asst-flow')).toBeVisible();
+  await draft.fill('保留我的草稿');
+  const title = await page.locator('.asst-title').innerText();
+  if (isMobile) {
+    const trigger = page.locator('.asst-top-more-btn');
+    await trigger.click();
+    await expect(page.locator('.asst-top-actions')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.asst-top-actions')).toBeHidden();
+    await expect(trigger).toBeFocused();
+  } else {
+    const toggle = page.locator('.asst-history-toggle');
+    await toggle.click();
+    await expect(page.locator('.asst-layout > .asst-side')).toBeHidden();
+    await toggle.click();
+    await expect(page.locator('.asst-layout > .asst-side')).toBeVisible();
+  }
+  await page.locator('.asst-title').click();
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('.global-search-input-row input')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.global-search-overlay')).toBeHidden();
+  await expect(page.locator('.asst-title')).toHaveText(title);
+  await expect(draft).toHaveValue('保留我的草稿');
+});
+
+test('仪表盘和状态栏共用首屏实时请求，刷新控件共用任务查询', async ({ page }) => {
+  await loginAsAdmin(page);
+  const paths = ['/api/dashboard/realtime', '/api/tokens/today', '/api/scheduled-tasks'];
+  const counts = new Map<string, number>();
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (paths.includes(path)) counts.set(path, (counts.get(path) ?? 0) + 1);
+  });
+  await page.goto('/');
+  await expect(page.locator('.report-overview .stat-card')).toHaveCount(6);
+  await expect(page.locator('.statusline')).toBeVisible();
+  for (const path of paths) expect(counts.get(path), path).toBe(1);
+});
+
 test('管理员聊天输入区和常驻状态行同时完整可见', async ({ page }) => {
   await loginAsAdmin(page);
   await page.goto('/chat');
