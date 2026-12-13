@@ -19,7 +19,7 @@ export interface ExportInput {
 /** 助手消息的小标题：角色名（有归属时）或模型名/「助手」。 */
 function assistantHeading(message: DebugMessage, model: string): string {
   if (message.character?.name) return message.character.name;
-  return model || '助手';
+  return message.model || model || '助手';
 }
 
 /** 会话 → Markdown。正文原样（reasoning 属调试信息，不入导出）。 */

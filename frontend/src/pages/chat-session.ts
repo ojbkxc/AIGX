@@ -124,6 +124,7 @@ export const isDebugMessage = (m: unknown): m is DebugMessage => Boolean(
  *  正文仍走 content，保证旧后端（忽略 extra）与旧数据（无 extra）双向兼容。 */
 export function toPersistedMessage(m: DebugMessage): { role: string; content: string; extra?: unknown } {
   const extra: Record<string, unknown> = {};
+  if (m.role === 'assistant' && m.model) extra.model = m.model;
   if (m.reasoning) extra.reasoning = m.reasoning;
   if (m.toolCalls?.length) extra.tool_calls = m.toolCalls;
   if (m.toolState) extra.tool_state = m.toolState;
@@ -156,6 +157,9 @@ export function fromPersistedMessage(m: { role: string; content: string; extra?:
   const msg: DebugMessage = { role: m.role === 'user' ? 'user' : 'assistant', content: m.content ?? '' };
   const extra = m.extra && typeof m.extra === 'object' ? (m.extra as Record<string, unknown>) : null;
   if (!extra) return msg;
+  if (m.role === 'assistant' && typeof extra.model === 'string' && extra.model.trim()) {
+    msg.model = extra.model.trim();
+  }
   if (typeof extra.reasoning === 'string' && extra.reasoning) msg.reasoning = extra.reasoning;
   if (Array.isArray(extra.tool_calls)) msg.toolCalls = extra.tool_calls.filter(isToolCallState);
   if (extra.tool_state === 'done' || extra.tool_state === 'interrupted' || extra.tool_state === 'error') {

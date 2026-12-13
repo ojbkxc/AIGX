@@ -12,6 +12,8 @@ export interface DebugMessage {
    * `message.id ?? index` 兜底（旧会话/未接线路径仍可跑）。
    */
   id?: string;
+  /** 本轮发送时选择的模型。仅用于展示和导出，不写入上游历史。 */
+  model?: string;
   /**
    * 真实创建时间戳（ms，线 B 在 Chat.tsx 创建消息时 `Date.now()`；落库走 `extra`）。
    *

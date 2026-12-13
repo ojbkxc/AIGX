@@ -844,7 +844,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     setMessages((prev) => [
       ...(base ?? prev),
       userMessage,
-      { role: 'assistant', content: '…', toolState: 'streaming', id: assistantId, createdAt: Date.now() },
+      { role: 'assistant', content: '…', toolState: 'streaming', model, id: assistantId, createdAt: Date.now() },
     ]);
     // Regeneration reuses the posted turn, not any text or files drafted since.
     if (!reusePostedContent) {

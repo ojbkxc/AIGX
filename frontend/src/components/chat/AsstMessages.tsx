@@ -201,7 +201,7 @@ function MessageRowImpl({
               <span>{message.character.name || '角色'}</span>
             </b>
           ) : (
-            <b>{model || t('助手')}</b>
+            <b>{message.model || model || t('助手')}</b>
           )}
           <span>{timeLabel(message.createdAt ?? Date.now())}</span>
           {/* 中止标记只出现一处：有工具卡时由卡片「停止」徽标承担 */}
