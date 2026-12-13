@@ -190,13 +190,20 @@ function lastPriceUpsertBody(): Record<string, unknown> | undefined {
   return typeof body === 'string' ? (JSON.parse(body) as Record<string, unknown>) : undefined;
 }
 
+function showPricingFilters(): void {
+  const toggle = screen.getByRole('button', { name: '筛选', exact: true });
+  if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
+}
+
 /** 计价类型分段控件（role=group aria-label=计价类型）。 */
 function priceTypeGroup(): HTMLElement {
+  showPricingFilters();
   return screen.getByRole('group', { name: '计价类型' });
 }
 
 /** 缓存价分段控件（role=group aria-label=缓存价筛选）。 */
 function cacheGroup(): HTMLElement {
+  showPricingFilters();
   return screen.getByRole('group', { name: '缓存价筛选' });
 }
 
@@ -709,6 +716,7 @@ describe('ModelPricePage — 排序', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
+    showPricingFilters();
     const sortSelect = screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
     expect(sortSelect.value).toBe('model');
     const inputAsc = Array.from(sortSelect.options).find((o) => o.value === 'input-asc');
@@ -729,6 +737,7 @@ describe('ModelPricePage — 排序', () => {
 
     // 2.5（gpt-4o-mini）< 10（glm-4-plus）
     await waitFor(() => expect(modelOrder()).toEqual(['gpt-4o-mini', 'glm-4-plus']));
+    showPricingFilters();
     const sortSelect = screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
     expect(sortSelect.value).toBe('input-asc');
     expect(

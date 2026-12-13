@@ -10,6 +10,7 @@
 //   （固定 id 是全局单值，不是按模型），所以这里的一键操作是「开通用兜底 +
 //   保底异源」提示 + 跳到对应分组；真正的按模型固定走预设库的 pinned 流程；
 // - 已套甲的行显示徽标（同名命中 / 同厂商族 / 通用兜底 / 点名固定）与套的是哪条预设。
+import FilterDisclosure from './ui/FilterDisclosure';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { api } from '../api';
@@ -152,7 +153,17 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       ) : null}
 
       {/* 筛选条：全部 / 已套 / 未套 + 搜索框（模型多了才需要；少时也放着不碍事） */}
-      <div className="purge-coverage-toolbar">
+      <FilterDisclosure panelClassName="purge-coverage-toolbar" activeCount={Number(filter !== 'all')}
+        primary={
+        <Input
+          placeholder={t('搜模型 / 厂商')}
+          aria-label={t('搜模型 / 厂商')}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          data-testid="purge-coverage-search"
+        />
+        }
+      >
         <div className="purge-coverage-tabs" role="tablist" aria-label={t('套甲筛选')}>
           {(
             [
@@ -174,14 +185,7 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
             </button>
           ))}
         </div>
-        <Input
-          placeholder={t('搜模型 / 厂商')}
-          aria-label={t('搜模型 / 厂商')}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          data-testid="purge-coverage-search"
-        />
-      </div>
+      </FilterDisclosure>
 
       {/* 模型行：徽标（怎么套上的） + 套的是哪条 + 异源标记 */}
       <ul className="purge-coverage-list" data-testid="purge-coverage-list">

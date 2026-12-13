@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -579,8 +580,11 @@ export default function ModelManage(): JSX.Element {
   const [fetchChannels, setFetchChannels] = useState<ChannelItem[]>([]);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
   const [fetchDone, setFetchDone] = useState<Record<string, boolean>>({});
-  /** 每渠道本次拉取顺带清理的失效映射条数（后端 removed_mappings；0/缺省不展示） */
-  const [fetchCleaned, setFetchCleaned] = useState<Record<string, number>>({});
+  const [fetchLoading, setFetchLoading] = useState(false);
+  const [fetchListError, setFetchListError] = useState('');
+  const [inspectedChannel, setInspectedChannel] = useState('');
+  const [discoveredSelection, setDiscoveredSelection] = useState('');
+  const [addingDiscovered, setAddingDiscovered] = useState(false);
   /** 单渠道失败标记（重试即清除），对照 Agent2API 获取弹窗的状态徽标 */
   const [fetchFailed, setFetchFailed] = useState<Record<string, string>>({});
   const [fetchAllRunning, setFetchAllRunning] = useState(false);
@@ -1072,14 +1076,46 @@ export default function ModelManage(): JSX.Element {
   const openFetchModal = async () => {
     setFetchModal(true);
     setFetchDone({});
-    setFetchCleaned({});
     setFetchFailed({});
+    setFetchChannels([]);
+    setFetchLoading(true);
+    setFetchListError('');
+    setDiscoveredSelection('');
+    const targetId = searchParams.get('channel_id')
+      || (navKey.startsWith('ch:') ? navKey.slice(3) : (channelFilter === 'all' ? '' : channelFilter));
+    setInspectedChannel(targetId);
     try {
-      const res = await api.listChannels({ page: 1, page_size: 200 });
+      const res = await api.listChannels();
       const list = (res?.data ?? []) as ChannelItem[];
-      setFetchChannels(list.filter((c) => c.status === 'enabled'));
+      const eligible = list.filter((c) => c.status === 'enabled' && c.channel_type !== 'account' && c.channel_type !== 'plugin');
+      setFetchChannels([
+        ...eligible.filter((c) => String(c.id) === targetId),
+        ...eligible.filter((c) => String(c.id) !== targetId),
+      ]);
+    } catch (err) {
+      setFetchListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFetchLoading(false);
+    }
+  };
+
+  const addDiscovered = async (ch: ChannelItem, model: string) => {
+    if (addingDiscovered || fetchingId || fetchAllRunning || !model || !(ch.models ?? []).length) return;
+    setAddingDiscovered(true);
+    try {
+      const res = await api.patchChannel(ch.id, { add_discovered_model: model });
+      const updated = res?.data;
+      if (!updated || !(updated.models ?? []).some((id) => id.toLowerCase() === model.toLowerCase())) {
+        throw new Error(t('未能确认模型已加入渠道白名单'));
+      }
+      setFetchChannels((list) => list.map((item) => String(item.id) === String(ch.id) ? updated : item));
+      setDiscoveredSelection('');
+      addToast(t('已加入渠道白名单') + '：' + model);
+      await load();
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAddingDiscovered(false);
     }
   };
 
@@ -1110,39 +1146,39 @@ export default function ModelManage(): JSX.Element {
     }
   };
 
-  /** 拉单渠道；返回本次顺带清理的失效映射条数（后端 removed_mappings，缺省 0） */
-  const fetchOne = async (ch: ChannelItem): Promise<{ ok: boolean; removed: number }> => {
+  const fetchOne = async (ch: ChannelItem): Promise<boolean> => {
     const cid = String(ch.id);
-    if (fetchingId) return { ok: false, removed: 0 };
     setFetchingId(cid);
     try {
-      const res = await api.fetchChannelModels({ channel_id: cid });
-      const removed = Number(res?.data?.removed_mappings ?? 0);
+      // Discovery refreshes the snapshot only. Never prune existing aliases from this UI.
+      const res = await api.fetchChannelModels({ channel_id: cid, cleanup: false });
+      const models = res?.data?.models;
+      if (!Array.isArray(models)) throw new Error(t('上游未返回有效的模型列表'));
+      setFetchChannels((list) => list.map((item) =>
+        String(item.id) === cid ? { ...item, discovered_models: models } : item,
+      ));
+      setDiscoveredSelection('');
       setFetchDone((d) => ({ ...d, [cid]: true }));
-      setFetchCleaned((d) => ({ ...d, [cid]: removed }));
       setFetchFailed((f) => {
         const next = { ...f };
         delete next[cid];
         return next;
       });
-      return { ok: true, removed };
+      return true;
     } catch (err) {
+      setFetchDone((d) => ({ ...d, [cid]: false }));
       setFetchFailed((f) => ({ ...f, [cid]: err instanceof Error ? err.message : String(err) }));
-      return { ok: false, removed: 0 };
+      return false;
     } finally {
       setFetchingId(null);
     }
   };
 
-  /** 逐个点击（拉完刷新目录）；「全部拉取」里传 silent 由批处理统一刷新 */
   const fetchOneClick = async (ch: ChannelItem) => {
-    const { ok, removed } = await fetchOne(ch);
-    if (ok) {
-      // 清理反馈：后端顺带清了失效映射时展示条数，0 条不显示
-      addToast(
-        t('已拉取') + `：${ch.name}`
-        + (removed > 0 ? ` · ${t('已清理失效映射 {{n}} 条', { n: removed })}` : ''),
-      );
+    if (fetchingId || fetchAllRunning || addingDiscovered) return;
+    if (await fetchOne(ch)) {
+      setInspectedChannel(String(ch.id));
+      addToast(t('已拉取') + '：' + ch.name);
       await load();
     } else {
       addToast(t('拉取失败'), 'error');
@@ -1151,17 +1187,15 @@ export default function ModelManage(): JSX.Element {
 
   /** 全部拉取：串行逐渠道（避免同时打爆上游），完成后统一刷新并汇报成败数 */
   const fetchAll = async () => {
-    if (fetchAllRunning || fetchChannels.length === 0) return;
+    if (fetchAllRunning || fetchingId || addingDiscovered || fetchChannels.length === 0) return;
     setFetchAllRunning(true);
     let ok = 0;
     let fail = 0;
-    let cleaned = 0;
     try {
       for (const ch of fetchChannels) {
         const done = await fetchOne(ch);
-        if (done.ok) {
+        if (done) {
           ok += 1;
-          cleaned += done.removed;
         } else {
           fail += 1;
         }
@@ -2269,7 +2303,20 @@ export default function ModelManage(): JSX.Element {
             </div>
 
             {/* 第二行：筛选 */}
-            <div className="mm-filters">
+            <FilterDisclosure panelClassName="mm-filters" activeCount={[stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
+              primary={<>
+                  <div className="models-search mm-search">
+                    <Search size={13} className="models-search-icon" />
+                    <input
+                      className="form-input"
+                      placeholder={t('搜索模型 ID / 名称 / 映射名 / 来源…')}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      aria-label={t('搜索模型')}
+                    />
+                  </div>
+              </>}
+            >
               <div className="mm-seg" role="tablist" aria-label={t('状态筛选')}>
                 {(
                   [
@@ -2341,16 +2388,7 @@ export default function ModelManage(): JSX.Element {
                   </button>
                 ))}
               </div>
-              <div className="models-search mm-search">
-                <Search size={13} className="models-search-icon" />
-                <input
-                  className="form-input"
-                  placeholder={t('搜索模型 ID / 名称 / 映射名 / 来源…')}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  aria-label={t('搜索模型')}
-                />
-              </div>
+
               <select
                 className="form-input mm-mini-select"
                 value={sourceFilter}
@@ -2383,7 +2421,7 @@ export default function ModelManage(): JSX.Element {
                 <option value="priced">{t('已定价')}</option>
                 <option value="unpriced">{t('未定价')}</option>
               </select>
-            </div>
+            </FilterDisclosure>
 
             {/* 悬空映射提醒（数据健康提示，不随搜索/筛选缩水——对齐上游 DanglingMappings） */}
             {danglingMappings.length > 0 && (
@@ -3021,29 +3059,32 @@ export default function ModelManage(): JSX.Element {
       <Modal
         open={fetchModal}
         onClose={() => setFetchModal(false)}
+        disabledClose={fetchLoading || fetchingId !== null || fetchAllRunning || addingDiscovered}
         closeOnOverlayClick
         title={t('获取模型')}
-        footer={<Button variant="outline" onClick={() => setFetchModal(false)}>{t('关闭')}</Button>}
+        footer={<Button variant="outline" disabled={fetchLoading || fetchingId !== null || fetchAllRunning || addingDiscovered} onClick={() => setFetchModal(false)}>{t('关闭')}</Button>}
       >
               <p className="mm-dialog-note">
-                {t('从上游拉取模型清单（写入供应商的「上游发现」快照）。')}
+                {t('拉取只刷新发现记录，不会把模型加入白名单，也不会清理映射。')}
               </p>
-              {fetchChannels.length === 0 ? (
+              {fetchLoading ? <Loading /> : fetchListError ? (
+                <p role="alert">{fetchListError}</p>
+              ) : fetchChannels.length === 0 ? (
                 <EmptyState icon="📡" message={t('暂无启用的可拉取供应商')} />
               ) : (
                 <>
                   <div className="mm-fetch-toolbar">
                     <span className="mm-fetch-summary">
                       {t('共')} {fetchChannels.length} {t('个供应商')}
-                      {Object.keys(fetchDone).length > 0 &&
-                        ` · ${t('成功')} ${Object.keys(fetchDone).length}`}
+                      {Object.values(fetchDone).filter(Boolean).length > 0 &&
+                        ` · ${t('成功')} ${Object.values(fetchDone).filter(Boolean).length}`}
                       {Object.keys(fetchFailed).length > 0 &&
                         ` · ${t('失败')} ${Object.keys(fetchFailed).length}`}
                     </span>
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={fetchingId !== null || fetchAllRunning}
+                      disabled={fetchingId !== null || fetchAllRunning || addingDiscovered}
                       onClick={() => void fetchAll()}
                     >
                       {fetchAllRunning || fetchingId !== null ? (
@@ -3051,13 +3092,22 @@ export default function ModelManage(): JSX.Element {
                           <Loader2 size={12} className="spin" /> {t('拉取中...')}
                         </>
                       ) : (
-                        Object.keys(fetchDone).length > 0 ? t('重新获取全部') : t('全部拉取')
+                        Object.values(fetchDone).filter(Boolean).length > 0 ? t('重新获取全部') : t('全部拉取')
                       )}
                     </Button>
                   </div>
                   <div className="mm-fetch-list">
                     {fetchChannels.map((ch) => {
                       const cid = String(ch.id);
+                      const configured = ch.models ?? [];
+                      const discovered = ch.discovered_models ?? [];
+                      const configuredIds = new Set(configured.map((model) => model.toLowerCase()));
+                      const candidates = configured.length
+                        ? Array.from(new Map(discovered.filter((model) => !configuredIds.has(model.toLowerCase()))
+                          .map((model) => [model.toLowerCase(), model])).values())
+                        : [];
+                      const inspected = inspectedChannel === cid;
+                      const disabled = fetchingId !== null || fetchAllRunning || addingDiscovered;
                       const busy = fetchingId === cid || (fetchAllRunning && fetchingId === null && !fetchDone[cid] && !fetchFailed[cid]);
                       // 多 Key 健康度：非账号渠道且已配置多 Key 时展示「Key ×N · 可用 M」
                       // M = enabled 且不在冷却期的 Key 数；M=0 用警示色提示「全部 Key 不可用」。
@@ -3073,7 +3123,7 @@ export default function ModelManage(): JSX.Element {
                           <div className="mm-fetch-info">
                             <strong>{ch.name}</strong>
                             <span className="mm-model-sub">
-                              {ch.channel_type} · {t('已发现')} {(ch.discovered_models ?? []).length}
+                              {ch.channel_type} · {t('已发现')} {discovered.length} · {t('白名单')} {configured.length}
                             </span>
                             {showKeyHealth && (
                               <span className={`mm-key-health${keyUsable === 0 ? ' is-bad' : ''}`}>
@@ -3083,23 +3133,25 @@ export default function ModelManage(): JSX.Element {
                               </span>
                             )}
                             {fetchFailed[cid] && (
-                              <span className="mm-fetch-err" title={fetchFailed[cid]}>
-                                {fetchFailed[cid].length > 60 ? `${fetchFailed[cid].slice(0, 60)}…` : fetchFailed[cid]}
+                              <span className="mm-fetch-err" role="status">
+                                {fetchFailed[cid]}
                               </span>
                             )}
                           </div>
-                          {fetchDone[cid] ? (
+                          <div className="mm-fetch-actions">
+                          <Button size="sm" variant="outline" aria-expanded={inspected} onClick={() => {
+                            setInspectedChannel(inspected ? '' : cid);
+                            setDiscoveredSelection('');
+                          }}>{t('查看发现结果')}</Button>
+                          {fetchDone[cid] && (
                             <span className="mm-badge-ok">
                               {t('已拉取')}
-                              {(fetchCleaned[cid] ?? 0) > 0
-                                ? ` · ${t('清理失效映射 {{n}} 条', { n: fetchCleaned[cid] })}`
-                                : ''}
                             </span>
-                          ) : (
+                          )}
                             <Button
                               variant="outline"
                               size="sm"
-                              disabled={fetchingId !== null || fetchAllRunning}
+                              disabled={fetchingId !== null || fetchAllRunning || addingDiscovered}
                               onClick={() => void fetchOneClick(ch)}
                             >
                               {busy ? (
@@ -3109,9 +3161,36 @@ export default function ModelManage(): JSX.Element {
                               ) : fetchFailed[cid] ? (
                                 t('重试')
                               ) : (
-                                t('拉取')
+                                fetchDone[cid] ? t('重新拉取') : t('拉取')
                               )}
                             </Button>
+                          </div>
+                          {inspected && (
+                            <div className="mm-fetch-review">
+                              {configured.length === 0 ? (
+                                <p>{t('此渠道没有显式白名单，已发现的模型无需单独添加。')}</p>
+                              ) : candidates.length === 0 ? (
+                                <p>{t('没有发现待加入白名单的模型。')}</p>
+                              ) : (
+                                <>
+                                  <p>{t('已发现但未加入白名单')}：{candidates.length}</p>
+                                  <div className="mm-fetch-review-form">
+                                    <Combobox
+                                      value={discoveredSelection}
+                                      onChange={setDiscoveredSelection}
+                                      options={candidates}
+                                      placeholder={t('搜索上游发现的模型')}
+                                      disabled={disabled}
+                                      allowFreeText={false}
+                                    />
+                                    <Button variant="outline" size="sm"
+                                      disabled={disabled || !candidates.includes(discoveredSelection)}
+                                      onClick={() => void addDiscovered(ch, discoveredSelection)}
+                                    >{t('加入渠道白名单')}</Button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
                           )}
                         </div>
                       );

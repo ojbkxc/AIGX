@@ -18,18 +18,25 @@ export default function AccessLayout({ title, register, children }: Props) {
   const mode = useThemeMode();
   const ModeIcon = { light: Sun, dark: Moon, system: Monitor }[mode];
   const next = SUPPORTED_LANGS[(SUPPORTED_LANGS.findIndex(l => l.code === i18n.language) + 1) % SUPPORTED_LANGS.length];
+  const wordmark = (
+    <div className="access-wordmark">
+      <img src={logo} alt="" width="36" height="36" />
+      <span title={name}>{name}</span>
+    </div>
+  );
   return (
-    <main className="login-page">
-      <div className="access-art">
-        <div className="access-wordmark">
-          <img src={logo} alt="" width="36" height="36" />
-          <span title={name}>{name}</span>
+    <main className={register ? 'login-page' : 'login-page login-page--minimal'}>
+      {register ? (
+        <div className="access-art">
+          {wordmark}
+          <div className="access-caption">
+            <span>AI GATEWAY</span>
+            <p>{t('一个网关，连接多种模型')}</p>
+          </div>
         </div>
-        <div className="access-caption">
-          <span>AI GATEWAY</span>
-          <p>{t('一个网关，连接多种模型')}</p>
-        </div>
-      </div>
+      ) : (
+        <header className="access-identity">{wordmark}</header>
+      )}
       <div className="login-tools">
         <button type="button" className="login-tool-btn" onClick={() => void setLanguage(next.code)} title={t('切换语言')}>
           <Globe2 size={16} />{next.label}

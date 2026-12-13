@@ -6,6 +6,7 @@
  * `pool:<id>` / `rotate` / `rotate:<id>,<id>` 编码引用它们（改一处、
  * 多账号生效）；每条可独立做连通性测试（结果记入条目，重启后仍可见）。
  */
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -375,7 +376,21 @@ export default function ProxyPool(): JSX.Element {
       </div>
 
       {!loading && items.length > 0 ? (
-        <div className="proxy-filters">
+        <FilterDisclosure panelClassName="proxy-filters" activeCount={[stateFilter !== 'all', protocolFilter !== 'all'].filter(Boolean).length}
+          primary={<>
+              <div className="proxy-search">
+                <Search size={13} className="proxy-search-icon" />
+                <input
+                  className="form-input"
+                  type="search"
+                  value={keyword}
+                  placeholder={t('搜索名称 / 地址 / 端口')}
+                  aria-label={t('搜索代理')}
+                  onChange={(e) => setKeyword(e.target.value)}
+                />
+              </div>
+          </>}
+        >
           <div className="proxy-seg" role="tablist" aria-label={t('按状态筛选')}>
             {stateOptions.map((option) => (
               <button
@@ -401,17 +416,7 @@ export default function ProxyPool(): JSX.Element {
               </option>
             ))}
           </select>
-          <div className="proxy-search">
-            <Search size={13} className="proxy-search-icon" />
-            <input
-              className="form-input"
-              type="search"
-              value={keyword}
-              placeholder={t('搜索名称 / 地址 / 端口')}
-              aria-label={t('搜索代理')}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
-          </div>
+
           <Button
             type="button"
             variant="outline"
@@ -421,7 +426,7 @@ export default function ProxyPool(): JSX.Element {
           >
             {t('清空筛选')}
           </Button>
-        </div>
+        </FilterDisclosure>
       ) : null}
 
       {loading ? (

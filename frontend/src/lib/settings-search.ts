@@ -142,8 +142,13 @@ export function jumpToSettingSection(id: string): boolean {
   if (typeof document === 'undefined') return false;
   const el = document.getElementById(id);
   if (!el) return false;
+  // The selected result disappears; move keyboard focus to the destination instead of <body>.
+  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+  el.focus({ preventScroll: true });
   if (typeof el.scrollIntoView === 'function') {
-    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
   }
   el.classList.add(SETTINGS_SEARCH_FLASH_CLASS);
   if (typeof window !== 'undefined') {

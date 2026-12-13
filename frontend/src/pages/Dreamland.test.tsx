@@ -81,6 +81,39 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('心动梦境 · 可收起的筛选', () => {
+  it('收起后仍保留已选筛选，展开可继续调整，不猜测自定义角色性别', async () => {
+    localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
+      { id: 'sample-warm-night', name: '温言' },
+      { id: 'sample-tea-house', name: '阿棠' },
+      { id: 'my-character', name: '自定义角色' },
+    ]));
+    render(<Dreamland />);
+    await screen.findByRole('heading', { name: '温言' });
+
+    const toggle = screen.getByRole('button', { name: '筛选' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: '男角色' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: '搜索角色' })).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '男角色' }));
+    expect(screen.getByRole('heading', { name: '温言' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '阿棠' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '自定义角色' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('1');
+    expect(screen.getByRole('heading', { name: '温言' })).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: '男角色' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '女角色' }));
+    expect(screen.getByRole('heading', { name: '阿棠' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '温言' })).toBeNull();
+  });
+});
+
 describe('心动梦境 · 收藏落服务端（P1）', () => {
   it('点星后调用 pushCharacterToServer（upsert），且带 favorite=true', async () => {
     seedOneCard();

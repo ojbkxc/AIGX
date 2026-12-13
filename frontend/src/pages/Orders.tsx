@@ -12,6 +12,7 @@
  * 交互：订单号主色加粗可点 → 详情弹窗；筛选栏尺寸对齐模型管理（h30 / 12px），
  * 表格走全局 .dense-table（12.5px 正文 / 10.5px 表头）。
  */
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
@@ -188,17 +189,20 @@ function TopUpOrdersPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        <div className="ord-filters">
-          <div className="ord-search">
-            <Search size={13} className="ord-search-icon" />
-            <input
-              className="form-input"
-              placeholder={t('搜索订单号 / 用户 ID / 支付方式…')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label={t('搜索充值订单')}
-            />
-          </div>
+        <FilterDisclosure panelClassName="ord-filters" activeCount={Number(Boolean(statusFilter))}
+          primary={<>
+              <div className="ord-search">
+                <Search size={13} className="ord-search-icon" />
+                <input
+                  className="form-input"
+                  placeholder={t('搜索订单号 / 用户 ID / 支付方式…')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label={t('搜索充值订单')}
+                />
+              </div>
+          </>}
+        >
           <select
             className="form-input ord-mini-select"
             value={statusFilter}
@@ -210,7 +214,7 @@ function TopUpOrdersPanel(): JSX.Element {
             <option value="paid">{t('已支付')}</option>
             <option value="expired">{t('已过期')}</option>
           </select>
-        </div>
+        </FilterDisclosure>
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
@@ -483,7 +487,20 @@ function SubscriptionOrdersPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        <div className="ord-filters">
+        <FilterDisclosure panelClassName="ord-filters" activeCount={[statusFilter, typeFilter].filter(Boolean).length}
+          primary={<>
+              <div className="ord-search">
+                <Search size={13} className="ord-search-icon" />
+                <input
+                  className="form-input"
+                  placeholder={t('搜索订单号 / 用户 / 计划…')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label={t('搜索订阅订单')}
+                />
+              </div>
+          </>}
+        >
           <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
             {TYPE_FILTERS.map(([value, label]) => (
               <button
@@ -508,17 +525,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
               </button>
             ))}
           </div>
-          <div className="ord-search">
-            <Search size={13} className="ord-search-icon" />
-            <input
-              className="form-input"
-              placeholder={t('搜索订单号 / 用户 / 计划…')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label={t('搜索订阅订单')}
-            />
-          </div>
-        </div>
+        </FilterDisclosure>
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">

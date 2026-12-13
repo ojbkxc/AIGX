@@ -41,14 +41,14 @@ test.describe('筛选工具条观感统一', () => {
     expect(new Set(heights)).toEqual(new Set(['30px']));
 
     // 右侧计数（复用 i18n「共 {{count}} 条」）
-    await expect(bar.locator('.lg-filters-count')).toContainText('条');
+    await expect(page.locator('.lg-filters-count')).toContainText('条');
 
     // 点「失败」→ 点「查询」→ GET /api/logs/requests 带 status=error
     await statusSeg.locator('.lg-seg-btn', { hasText: '失败' }).click();
     await expect(statusSeg.locator('.lg-seg-btn.active')).toHaveText('失败');
     const [req] = await Promise.all([
       page.waitForRequest((r) => r.url().includes('/api/logs/requests') && r.method() === 'GET'),
-      bar.getByRole('button', { name: '查询' }).click(),
+      page.getByRole('button', { name: '查询', exact: true }).click(),
     ]);
     const url = new URL(req.url());
     expect(url.searchParams.get('status')).toBe('error');
@@ -56,3 +56,36 @@ test.describe('筛选工具条观感统一', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
+
+for (const width of [390, 1440]) {
+  test(`日志筛选在 ${width}px 可收起并保留条件`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await loginAsAdmin(page, { sessions: [] });
+    await page.goto('/logs');
+    const toggle = page.getByRole('button', { name: '筛选', exact: true });
+    const panel = page.locator('.lg-filters');
+    const status = panel.locator('.lg-seg[aria-label="状态筛选"]');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(await toggle.getAttribute('aria-controls')).toBe(await panel.getAttribute('id'));
+
+    const client = panel.getByRole('textbox', { name: '客户端' });
+    await client.fill('test-client');
+    await status.getByRole('button', { name: '失败', exact: true }).click();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel).toBeHidden();
+    await expect(page.getByRole('textbox', { name: '关键词' })).toBeVisible();
+
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.url().includes('/api/logs/requests') &&
+        new URL(r.url()).searchParams.get('status') === 'error'),
+      page.getByRole('button', { name: '查询', exact: true }).click(),
+    ]);
+    expect(new URL(request.url()).searchParams.get('status')).toBe('error');
+    await toggle.focus();
+    await toggle.press('Enter');
+    await expect(panel).toBeVisible();
+    await expect(client).toHaveValue('test-client');
+    await expect(status.locator('.active')).toHaveText('失败');
+  });
+}

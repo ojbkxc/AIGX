@@ -1,5 +1,6 @@
 import React, { lazy, Suspense } from 'react';
-import { Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { Routes, Route, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
 import StatusLine from './components/StatusLine';
 import VersionGuardBanner from './components/VersionGuardBanner';
@@ -48,6 +49,18 @@ const Gateways = lazyPage(() => import('./pages/Gateways'));
 const Chat = lazyPage(() => import('./pages/Chat'));
 // 心动梦境：角色卡馆（挑角色 → 建会话 → 进聊天）
 const Dreamland = lazyPage(() => import('./pages/Dreamland'));
+
+function DreamlandConversation(): JSX.Element {
+  const { dreamlandSessionId } = useParams();
+  const navigate = useNavigate();
+  if (!dreamlandSessionId) return <Navigate to="/dreamland" replace />;
+  return (
+    <Chat
+      dreamlandSessionId={dreamlandSessionId}
+      openDreamlandSession={(id: string) => navigate(`/dreamland/conversation/${encodeURIComponent(id)}`)}
+    />
+  );
+}
 
 const ModelManage = lazyPage(() => import('./pages/ModelManage'));
 // 路由域独立成页（#40）：分层档案 + 预演 + 回放 + 粘滞需要同屏上下文
@@ -109,6 +122,7 @@ interface ProtectedLayoutProps {
 }
 
 function ProtectedLayout({ children }: ProtectedLayoutProps) {
+  const { t } = useTranslation();
   const location = window.location.pathname;
   if (!isAuthenticated()) {
     return <Navigate to="/login" replace />;
@@ -121,6 +135,10 @@ function ProtectedLayout({ children }: ProtectedLayoutProps) {
   }
   return (
     <div className="app-container">
+      <a className="shell-skip-link" href="#app-main" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById('app-main')?.focus();
+      }}>{t('跳到主要内容')}</a>
       <Sidebar />
       {/* /chat 与 /agent 同构走内容流：main-content 高度由内容撑，
           输入条紧随最后一条消息（不再被 100vh 钉死在视口底——用户反馈
@@ -129,6 +147,8 @@ function ProtectedLayout({ children }: ProtectedLayoutProps) {
           适配（.sd-root.sidebar 高度由外层 flex 决定，随内容伸缩）。 */}
       <main
         className="main-content"
+        id="app-main"
+        tabIndex={-1}
         key={location}
       >
         <div className="page-fade-enter">
@@ -218,6 +238,7 @@ export default function App(): JSX.Element {
           <Route path="/playground" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<ProtectedLayout><Chat /></ProtectedLayout>} />
           <Route path="/dreamland" element={<ProtectedLayout><Dreamland /></ProtectedLayout>} />
+          <Route path="/dreamland/conversation/:dreamlandSessionId" element={<ProtectedLayout><DreamlandConversation /></ProtectedLayout>} />
           {/* 网络层管理已并入系统设置运维 tab，旧路由重定向防书签失效 */}
           <Route path="/network-layer" element={<Navigate to="/settings" replace />} />
           {/* 模型管理（供应商模型统一管理，admin）：旧的 /model-presets 目录页并入此处 */}

@@ -1202,13 +1202,40 @@ body.mm-colset-dragging {
 }
 
 .mm-fetch-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
+  gap: 8px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--r-md);
+}
+
+.mm-fetch-actions,
+.mm-fetch-review-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mm-fetch-review {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--border-color);
+  padding-top: 10px;
+}
+
+.mm-fetch-review p {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.mm-fetch-review-form > .cb-wrap { flex: 1 1 200px; min-width: 0; }
+
+@media (max-width: 560px) {
+  .mm-fetch-row { grid-template-columns: minmax(0, 1fr); }
+  .mm-fetch-review-form > .btn { min-height: 44px; }
 }
 
 .mm-fetch-info {
@@ -1264,10 +1291,8 @@ body.mm-colset-dragging {
 
 .mm-fetch-err {
   font-size: 11px;
-  color: var(--danger);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
   max-width: 100%;
 }
 

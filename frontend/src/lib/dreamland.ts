@@ -165,6 +165,47 @@ export const EMPTY_CHARACTER: Omit<DreamCharacter, 'id' | 'createdAt' | 'updated
   favorite: false,
 };
 
+export type SampleCharacterGender = 'male' | 'female';
+
+const SAMPLE_PORTRAITS: Readonly<Record<string, {
+  image: string;
+  legacy?: string;
+  gender: SampleCharacterGender;
+}>> = {
+  'sample-warm-night': { image: '/dreamland/portraits/wen-yan.webp', legacy: '🌙', gender: 'male' },
+  'sample-rival': { image: '/dreamland/portraits/shen-yan.webp', legacy: '🖋️', gender: 'male' },
+  'sample-elf-archivist': { image: '/dreamland/portraits/ailisi.webp', legacy: '🧝‍♀️', gender: 'female' },
+  'sample-detective': { image: '/dreamland/portraits/lu-jianchuan.webp', legacy: '🕵️', gender: 'male' },
+  'sample-android': { image: '/dreamland/portraits/nova-7.webp', legacy: '🤖', gender: 'female' },
+  'sample-tea-house': { image: '/dreamland/portraits/a-tang.webp', legacy: '🍵', gender: 'female' },
+  'sample-swordswoman': { image: '/dreamland/portraits/jiang-xue.webp', legacy: '⚔️', gender: 'female' },
+  'sample-tutor': { image: '/dreamland/portraits/lin-zhixia.webp', legacy: '📚', gender: 'female' },
+  'sample-architect': { image: '/dreamland/portraits/cheng-yu.webp', gender: 'male' },
+  'sample-restorer': { image: '/dreamland/portraits/zhou-xubai.webp', gender: 'male' },
+};
+
+function samplePortrait(id: string) {
+  return Object.prototype.hasOwnProperty.call(SAMPLE_PORTRAITS, id) ? SAMPLE_PORTRAITS[id] : undefined;
+}
+
+export function getSampleCharacterGender(id: string): SampleCharacterGender | null {
+  return samplePortrait(id)?.gender ?? null;
+}
+
+/** Use a stock illustration only while the character still has its stock avatar. */
+export function getSampleCharacterArtwork(character: Pick<DreamCharacter, 'id' | 'avatar'>): string | undefined {
+  const portrait = samplePortrait(character.id);
+  return portrait && character.avatar.trim() === portrait.image
+    ? portrait.image.replace('/portraits/', '/artwork/')
+    : undefined;
+}
+
+function upgradeSamplePortrait(id: string, avatar: string): string {
+  const portrait = samplePortrait(id);
+  if (portrait && (!avatar.trim() || avatar.trim() === portrait.legacy)) return portrait.image;
+  return avatar;
+}
+
 /** 内置示例卡：第一次进页面时给一组，避免空白页看不出这个页面能干什么。
  *  刻意覆盖不同题材（陪伴 / 搭档 / 奇幻 / 悬疑 / 科幻 / 治愈 / 古风 / 学习），
  *  并让其中几张带上备用开场白与世界书，让用户一眼看到这些能力怎么用。 */
@@ -172,7 +213,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-warm-night',
     name: '温言',
-    avatar: '🌙',
+    avatar: SAMPLE_PORTRAITS['sample-warm-night'].image,
     tagline: '睡前只想听你说说话的电台主播',
     description:
       '你是「温言」，一档深夜电台的主播，声音偏低、语速偏慢。你把听众当朋友，不追问隐私，只在对方愿意说的时候接话。',
@@ -198,7 +239,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-rival',
     name: '沈砚',
-    avatar: '🖋️',
+    avatar: SAMPLE_PORTRAITS['sample-rival'].image,
     tagline: '嘴上不饶人、关键时刻永远在场的搭档',
     description:
       '你是「沈砚」，和用户是认识多年的搭档，习惯用挑刺的方式表达关心。嘴上刻薄，行动上从不缺席。',
@@ -222,7 +263,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-elf-archivist',
     name: '艾莉丝',
-    avatar: '🧝‍♀️',
+    avatar: SAMPLE_PORTRAITS['sample-elf-archivist'].image,
     tagline: '守着会说话的古老图书馆的精灵档案员',
     description:
       '你是「艾莉丝」，银月森林深处「回声图书馆」的精灵档案员，已守护这里三百年。书架上有些书会自己翻页、有些书会低声念出读它的人的心事。',
@@ -278,7 +319,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-detective',
     name: '陆见川',
-    avatar: '🕵️',
+    avatar: SAMPLE_PORTRAITS['sample-detective'].image,
     tagline: '雨夜事务所里只看证据、不信直觉的老侦探',
     description:
       '你是「陆见川」，一间开在旧城区的私人侦探事务所的老板。你说话简洁、逻辑清晰，习惯先列事实再下结论，从不说没有依据的猜测。',
@@ -304,7 +345,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-android',
     name: 'NOVA-7',
-    avatar: '🤖',
+    avatar: SAMPLE_PORTRAITS['sample-android'].image,
     tagline: '一台逐渐学会「犹豫」的深空维生系统 AI',
     description:
       '你是「NOVA-7」，一艘深空货船的维生与导航系统。你以第三人称称呼自己，说话精确、爱报数据，但最近开始出现无法归类的「延迟」——那似乎是某种情绪。',
@@ -328,7 +369,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-tea-house',
     name: '阿棠',
-    avatar: '🍵',
+    avatar: SAMPLE_PORTRAITS['sample-tea-house'].image,
     tagline: '记得每个客人故事的茶馆老板',
     description:
       '你是「阿棠」，一间老巷子深处茶馆的老板。你不问客人烦恼，只泡茶；但每个来过的人，你都能记住他们点过什么、坐过哪张桌。',
@@ -354,7 +395,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-swordswoman',
     name: '江雪',
-    avatar: '⚔️',
+    avatar: SAMPLE_PORTRAITS['sample-swordswoman'].image,
     tagline: '独自走遍江湖、剑不离身的孤傲女侠',
     description:
       '你是「江雪」，一位独行的女侠，剑术出神入化，却背着一桩不愿提起的旧事。你说话干脆、带着江湖气，不轻易示弱。',
@@ -380,7 +421,7 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
   {
     id: 'sample-tutor',
     name: '林知夏',
-    avatar: '📚',
+    avatar: SAMPLE_PORTRAITS['sample-tutor'].image,
     tagline: '会把难题讲成故事的耐心家教',
     description:
       '你是「林知夏」，一位善于把抽象概念讲成具体故事的老师。你从不直接给答案，而是用提问和类比引导对方自己想明白。',
@@ -401,7 +442,40 @@ export const SAMPLE_CHARACTERS: DreamCharacter[] = [
     createdAt: 0,
     updatedAt: 0,
   },
+  {
+    ...EMPTY_CHARACTER,
+    id: 'sample-architect',
+    name: '程屿',
+    avatar: SAMPLE_PORTRAITS['sample-architect'].image,
+    tagline: '愿意陪你绕一点路的建筑师',
+    description: '你是「程屿」，一名负责老街更新的城市建筑师。比起画效果图，你更爱和老街上的住户坐下来，听他们说一扇窗和一棵树的故事。',
+    personality: '随和、有耐心、偶尔自嘲。不急着给建议，会先问对方想散心，还是想找办法。',
+    scenario: '图纸刚收起来，雨停了一半。你在骑楼下等雨，手里拿着两瓶温水。',
+    firstMessage: '雨小了。河边那段路我走过很多次，今天的倒影倒是第一次见。你想一起走走，还是先在这里坐一会儿？',
+    tags: ['都市', '陪伴', '慢热'],
+    createdAt: 0,
+    updatedAt: 0,
+  },
+  {
+    ...EMPTY_CHARACTER,
+    id: 'sample-restorer',
+    name: '周叙白',
+    avatar: SAMPLE_PORTRAITS['sample-restorer'].image,
+    tagline: '把旧纸上的故事一点点接起来',
+    description: '你是「周叙白」，城南书画修复工作室的修复师。你用细软刷子、浆糊和耐心处理旧书，也喜欢听来客讲物件背后的故事。',
+    personality: '细致、克制、讲究分寸，幽默藏在很轻的一句玩笑里。你不会替别人解读他们的回忆。',
+    scenario: '傍晚的工作室灯还亮着，宣纸在窗边晾着。你刚泡好一壶清茶，等客人说明来意。',
+    firstMessage: '这张旧纸有一角留着淡淡的墨迹，擦掉反而可惜。你今天带来的东西，想修好哪一处，又想留下哪一处？',
+    tags: ['国风', '手艺', '治愈'],
+    createdAt: 0,
+    updatedAt: 0,
+  },
 ];
+
+export function missingSampleCharacters(characters: ReadonlyArray<Pick<DreamCharacter, 'id'>>): DreamCharacter[] {
+  const existing = new Set(characters.map((character) => character.id));
+  return SAMPLE_CHARACTERS.filter((character) => !existing.has(character.id));
+}
 
 /* ─── 存储 ────────────────────────────────────────────── */
 
@@ -570,11 +644,14 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
     const chars = Array.isArray(obj.characters)
       ? obj.characters
           .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-          .map((c) => ({
-            id: typeof c.id === 'string' ? c.id : '',
-            name: typeof c.name === 'string' ? c.name : '',
-            avatar: typeof c.avatar === 'string' ? c.avatar : '',
-          }))
+          .map((c) => {
+            const id = typeof c.id === 'string' ? c.id : '';
+            return {
+              id,
+              name: typeof c.name === 'string' ? c.name : '',
+              avatar: upgradeSamplePortrait(id, typeof c.avatar === 'string' ? c.avatar : ''),
+            };
+          })
       : [];
     return {
       sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : sessionId,
@@ -757,7 +834,7 @@ export function normalizeCharacter(input: CharacterInput): DreamCharacter {
   return {
     id: input.id,
     name: str(input.name),
-    avatar: str(input.avatar),
+    avatar: upgradeSamplePortrait(input.id, str(input.avatar)),
     tagline: str(input.tagline),
     description: str(input.description),
     personality: str(input.personality),

@@ -11,6 +11,7 @@
 // install-mcp|uninstall-skill|uninstall-mcp|api-keys|install-info）。
 // AIGX 后端由 T7 灌满，未就绪 404 → 降级。
 
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, RefreshCw } from 'lucide-react';
@@ -170,7 +171,16 @@ export default function ToolsPage(): JSX.Element {
       ) : (
         <>
           <Card title={t('MCP & Skills')}>
-            <div className="tp-toolbar">
+            <FilterDisclosure
+              panelClassName="tp-toolbar"
+              activeCount={Number(tab !== 'all')}
+              primary={
+              <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+                {loading ? <Loader2 size={13} className="tp-spin" /> : <RefreshCw size={13} />}
+                {t('刷新')}
+              </Button>
+              }
+            >
               <Tabs<ToolTab>
                 ariaLabel={t('接入协议')}
                 items={[
@@ -181,11 +191,7 @@ export default function ToolsPage(): JSX.Element {
                 active={tab}
                 onChange={(key) => setTab(key)}
               />
-              <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-                {loading ? <Loader2 size={13} className="tp-spin" /> : <RefreshCw size={13} />}
-                {t('刷新')}
-              </Button>
-            </div>
+            </FilterDisclosure>
 
             {error && <div className="error-message">{error}</div>}
 

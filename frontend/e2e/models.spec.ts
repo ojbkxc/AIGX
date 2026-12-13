@@ -280,13 +280,11 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('「获取模型」：请求体只带 channel_id（§2.3 裁决），成功渲染发现列表 / 失败显示失败态', async ({
+  test('「获取模型」：只更新发现记录，选中后才单独添加模型', async ({
     page,
     pageErrors,
   }) => {
-    // SPEC-1.0.46 §2.3（lead 裁决）：弹窗里全是**已保存**渠道，前端只发 channel_id；
-    // channel_type/base_url 的兜底在后端做（body 参数语义是「未保存草稿」，前端快照
-    // 可能是过期的，发过去会静默打错上游）。故本用例正向锁住「只带 channel_id」。
+    // The existing saved channel supplies credentials and endpoint. Fetch does not change routing.
     const bodies: Array<Record<string, unknown>> = [];
     await page.route('**/api/channels/fetch_models', (r) => {
       bodies.push(r.request().postDataJSON() as Record<string, unknown>);
@@ -295,6 +293,15 @@ test.describe('模型管理', () => {
         contentType: 'application/json',
         body: JSON.stringify({ success: true, data: { models: ['glm-4.7-flash', 'glm-4-plus'], removed_mappings: 0 } }),
       });
+    });
+
+    const updates: unknown[] = [];
+    await page.route('**/api/channels/ch-4', (r) => {
+      updates.push(r.request().postDataJSON());
+      return r.fulfill({ json: { success: true, data: {
+        id: 'ch-4', name: 'legacy-zero-interval', channel_type: 'openai_compatible',
+        models: ['gpt-4o-mini', 'glm-4-plus'], discovered_models: ['glm-4.7-flash', 'glm-4-plus'],
+      } } });
     });
 
     await page.getByRole('button', { name: '获取模型' }).click();
@@ -309,12 +316,17 @@ test.describe('模型管理', () => {
 
     await expect.poll(() => bodies.length, { timeout: 5000 }).toBeGreaterThan(0);
     const body = bodies[bodies.length - 1];
-    // 正向：只发 channel_id（不带 channel_type/base_url —— 回归护栏，防回退到错误设计）
-    expect(body.channel_id).toBe('ch-4');
-    expect(body).not.toHaveProperty('channel_type');
-    expect(body).not.toHaveProperty('base_url');
-    // 成功路径：出现「已拉取」徽标
+    expect(body).toEqual({ channel_id: 'ch-4', cleanup: false });
     await expect(fetchRow.locator('.mm-badge-ok')).toContainText('已拉取');
+    await expect(fetchRow).toContainText('已发现但未加入白名单');
+    expect(updates).toEqual([]);
+
+    const picker = fetchRow.getByPlaceholder('搜索上游发现的模型');
+    await picker.fill('glm-4-plus');
+    await picker.press('Enter');
+    await fetchRow.getByRole('button', { name: '加入渠道白名单', exact: true }).click();
+    await expect.poll(() => updates).toEqual([{ add_discovered_model: 'glm-4-plus' }]);
+    await expect(fetchRow).toContainText('白名单 2');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -677,6 +689,11 @@ test.describe('模型管理', () => {
     await expect(freeRow.locator('td').nth(2)).toContainText('免费');
     await expect(freeRow.locator('td').nth(3)).toContainText('—');
 
+    const filtersToggle = page.getByRole('button', { name: '筛选', exact: true });
+    await expect(filtersToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('combobox', { name: '货币' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '搜索模型' })).toBeVisible();
+    await filtersToggle.click();
     // 筛选：计价类型「按次」只剩 per-call-model
     // 注意：页面有两个分段控件（计价类型 / 缓存价筛选），都含「全部」按钮，
     // 必须按 aria-label 精确定位，否则 .first() 会点错控件。
@@ -685,6 +702,10 @@ test.describe('模型管理', () => {
     await page.locator('.mpg-seg-btn', { hasText: '按次' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('per-call-model');
+    await filtersToggle.click();
+    await expect(typeSeg).toBeHidden();
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await filtersToggle.click();
     await typeSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(6);
     // 「有缓存价」只剩 glm（缓存价 > 0）

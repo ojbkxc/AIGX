@@ -28,17 +28,20 @@
   pointer-events: none;
 }
 
-.dreamland-toolbar {
+.dreamland-filter-panel:not([hidden]) {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
 }
 
 .dreamland-search {
   position: relative;
   flex: 1 1 260px;
-  min-width: 200px;
+  min-width: min(160px, 100%);
 }
 
 .dreamland-search-icon {
@@ -118,73 +121,180 @@
 }
 
 .dreamland-card-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  min-width: 0;
 }
 
-/* 信息区整块作为「进入对话」热区（方案 A：真实 button，无嵌套交互） */
 .dreamland-card-open {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
+  position: relative;
+  display: block;
+  width: 100%;
   padding: 0;
-  border: none;
+  border: 0;
+  border-radius: 10px;
   background: none;
-  text-align: left;
   color: inherit;
   cursor: pointer;
-  border-radius: 10px;
+  text-align: left;
 }
 
 .dreamland-card-open:focus-visible {
   outline: 2px solid var(--accent-color);
-  outline-offset: 2px;
+  outline-offset: 3px;
 }
 
-/* ── 头像：方形圆角 + 首字渐变占位 ─────────────── */
-
-.dreamland-avatar {
-  --dl-hue: 210;
-  flex-shrink: 0;
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 26px; /* ≈ 边长 40% */
-  font-weight: 600;
-  letter-spacing: 0.02em;
+.dreamland-artwork {
+  position: relative;
+  display: grid;
+  place-items: center;
   overflow: hidden;
-  border: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
-  color: var(--text-main);
+  isolation: isolate;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 10px;
+  color: hsl(var(--dl-hue) 48% 85%);
+  background:
+    radial-gradient(ellipse at 24% 15%, hsl(var(--dl-hue) 50% 48%), transparent 65%),
+    linear-gradient(145deg, hsl(var(--dl-hue) 31% 27%), hsl(calc(var(--dl-hue) + 30) 35% 17%));
 }
 
-.dreamland-avatar img {
+.dreamland-artwork img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center 24%;
   display: block;
+  transition: transform 300ms ease-out;
 }
 
-/* 无图占位：名字哈希色相的柔和渐变（亮色） */
-.dreamland-avatar.is-placeholder {
-  background: linear-gradient(
-    135deg,
-    hsl(var(--dl-hue) 62% 90%),
-    hsl(calc(var(--dl-hue) + 34) 58% 80%)
-  );
-  color: hsl(var(--dl-hue) 45% 30%);
-  border-color: transparent;
+.dreamland-artwork-placeholder {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  font-size: clamp(44px, 8vw, 84px);
+  line-height: 1;
+  font-weight: 600;
 }
 
-/* 收藏态：头像金色描边（克制版 SillyTavern is_fav） */
-.dreamland-card.is-fav .dreamland-avatar {
-  border: 2px solid color-mix(in srgb, #f5b301 70%, transparent);
+.dreamland-card-open::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 30%;
+  border-radius: 0 0 10px 10px;
+  background: linear-gradient(transparent, rgb(9 13 26 / 42%));
+  pointer-events: none;
+}
+
+.dreamland-preview-badge {
+  position: absolute;
+  z-index: 1;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgb(13 18 33 / 78%);
+  color: #fff;
+  font-size: 12px;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .dreamland-card-open:hover img {
+    transform: scale(1.045);
+  }
+}
+
+.dreamland-character-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(14px, 3vw, 28px);
+}
+
+.dreamland-character-stage {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.dreamland-character-stage::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 4% 76%, rgb(244 191 218 / 26%), transparent 62%),
+    radial-gradient(ellipse at 95% 7%, rgb(233 225 255 / 32%), transparent 54%);
+  opacity: .38;
+}
+
+.dreamland-character-story {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dreamland-preview-tagline {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--text-main);
+}
+
+.dreamland-preview-greeting {
+  margin: 0;
+  padding: 12px 14px;
+  border-inline-start: 2px solid var(--accent-color);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--card-bg));
+  color: var(--text-main);
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+
+.dreamland-preview-scenario {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dreamland-character-stage img {
+    animation: dreamland-scene-enter 750ms cubic-bezier(.16, 1, .3, 1) both;
+  }
+
+  .dreamland-character-stage::after {
+    animation: dreamland-scene-light 950ms ease-out both;
+  }
+
+  .dreamland-character-story {
+    animation: dreamland-story-enter 450ms 120ms ease-out both;
+  }
+}
+
+@keyframes dreamland-scene-enter {
+  from { opacity: 0; transform: scale(1.07); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes dreamland-scene-light {
+  from { opacity: .78; transform: scale(1.14); }
+  to { opacity: .38; transform: scale(1); }
+}
+
+@keyframes dreamland-story-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* ── 标题区 ───────────────────────────────────── */
@@ -192,8 +302,6 @@
 .dreamland-card-title {
   min-width: 0;
   flex: 1;
-  /* 右上角星标是绝对定位，给标题留出可读宽度 */
-  padding-right: 30px;
 }
 
 .dreamland-card-title h3 {
@@ -481,15 +589,15 @@
 
 .dreamland-pick {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  top: 24px;
+  left: 24px;
   z-index: 1;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
@@ -722,8 +830,8 @@
 
 .dreamland-star {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 24px;
+  right: 24px;
   z-index: 1;
   display: inline-flex;
   align-items: center;
@@ -732,15 +840,15 @@
   height: 32px;
   border: none;
   border-radius: 50%;
-  background: transparent;
-  color: var(--text-muted);
+  background: rgb(13 18 33 / 78%);
+  color: #fff;
   cursor: pointer;
   transition: color 150ms ease, transform 150ms ease, background 150ms ease;
 }
 
 .dreamland-star:hover {
   color: #f5b301;
-  background: color-mix(in srgb, #f5b301 14%, transparent);
+  background: rgb(13 18 33 / 92%);
   transform: scale(1.08);
 }
 
@@ -771,12 +879,6 @@
     padding: 14px;
   }
 
-  .dreamland-avatar {
-    width: 56px;
-    height: 56px;
-    border-radius: 16px;
-    font-size: 23px;
-  }
 }
 
 @media (min-width: 641px) and (max-width: 767px) {
@@ -785,28 +887,61 @@
   }
 }
 
-/* B-02：页头三个动作收进一行。PageHeader 在窄屏是 column，若按钮是直接子元素
-   会各占一行（实测 header 高 193px）；包一层 flex 容器后整组只占一行。 */
+/* The primary action stays visible, while occasional actions share one disclosure. */
 .dreamland-header-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+
+.dreamland-extra-actions {
+  position: relative;
+}
+
+.dreamland-extra-actions > summary {
+  list-style: none;
+  min-height: 40px;
+  border-radius: var(--r-pill);
+}
+
+.dreamland-extra-actions > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dreamland-extra-actions-panel {
+  display: grid;
+  gap: 2px;
+  position: absolute;
+  z-index: 12;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: min(240px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  box-shadow: var(--shadow);
+}
+
+.dreamland-extra-actions-panel .btn {
+  min-height: 44px;
+  justify-content: flex-start;
+  white-space: normal;
 }
 
 @media (max-width: 640px) {
   .dreamland-header-actions {
     width: 100%;
-    flex-wrap: nowrap;
   }
 
-  .dreamland-header-actions .btn {
-    flex: 1 1 0;
-    min-width: 0;
-    justify-content: center;
-    padding-left: 8px;
-    padding-right: 8px;
-    font-size: 13px;
-    white-space: nowrap;
+  .dreamland-header-actions > .btn {
+    flex: 1;
+  }
+
+  .dreamland-extra-actions > summary {
+    min-height: 44px;
   }
 }
 
@@ -822,20 +957,7 @@
     border-radius: 12px;
   }
 
-  .dreamland-card-head {
-    gap: 10px;
-  }
 
-  .dreamland-card-title {
-    padding-right: 34px;
-  }
-
-  .dreamland-avatar {
-    width: 52px;
-    height: 52px;
-    border-radius: 14px;
-    font-size: 21px;
-  }
 
   .dreamland-card-actions > button:first-child {
     flex: 1 1 100%;
@@ -852,10 +974,28 @@
   }
 
   .dreamland-star {
-    width: 36px;
-    height: 36px;
-    top: 6px;
-    right: 6px;
+    width: 40px;
+    height: 40px;
+    top: 19px;
+    right: 19px;
+  }
+}
+
+@media (max-width: 640px) {
+  .dreamland-character-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dreamland-character-stage {
+    width: min(100%, 280px);
+    justify-self: center;
+  }
+
+  .dreamland-pick {
+    top: 19px;
+    left: 19px;
+    width: 40px;
+    height: 40px;
   }
 }
 
@@ -869,18 +1009,15 @@
   box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.55);
 }
 
-:root[data-theme="dark"] .dreamland-avatar.is-placeholder {
-  background: linear-gradient(
-    135deg,
-    hsl(var(--dl-hue) 34% 30%),
-    hsl(calc(var(--dl-hue) + 34) 30% 20%)
-  );
-  color: hsl(var(--dl-hue) 40% 86%);
-}
-
 /* ── 降低动效偏好 ─────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
+  .ui-modal-overlay:has(.dreamland-character-preview),
+  .ui-modal-panel:has(.dreamland-character-preview) {
+    animation: none;
+  }
+
+  .dreamland-artwork img,
   .dreamland-card,
   .dreamland-star,
   .dreamland-icon-btn {

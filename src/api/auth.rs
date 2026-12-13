@@ -537,30 +537,6 @@ impl ApiKeyStore {
         self.store.put_async(key, self.for_storage(api_key));
     }
 
-    /// 扣减令牌已用额度（配额不足返回 false）
-    pub fn charge_quota(&self, id: &str, amount: i64) -> bool {
-        if amount <= 0 {
-            return true;
-        }
-        let mut keys = self.keys.write();
-        let api_key = match keys.get_mut(id) {
-            Some(k) => Arc::make_mut(k),
-            None => return false,
-        };
-        if let Some(limit) = api_key.quota_limit {
-            if amount > crate::user::quota_headroom(limit, api_key.used_quota, 0) {
-                return false;
-            }
-        }
-        api_key.used_quota = api_key.used_quota.saturating_add(amount);
-        api_key.last_used_at = Some(chrono::Utc::now().timestamp());
-        api_key.bump_version();
-        let snapshot = api_key.clone();
-        drop(keys);
-        self.persist_async(&snapshot);
-        true
-    }
-
     /// 预留令牌额度（P0-2：逐笔预留，返回 token）。
     ///
     /// 返回 `Some(token)` 表示预留成功（token=0 表示 amount<=0 的空预留）；
@@ -592,18 +568,30 @@ impl ApiKeyStore {
         Some(token)
     }
 
-    /// 结算令牌预留额度（P0-2：按 token 精确摘除；P0-3：超额记 overdraft）。
+    /// Post completed usage for a route that did not reserve quota.
+    /// Admission is already past; reaching the limit is not a reason to drop usage.
+    pub(crate) fn settle_unreserved_usage(&self, id: &str, actual: i64) {
+        self.settle_quota(id, 0, actual);
+    }
+
+    /// Record incurred usage and release this request's hold, if any.
+    /// Token 0 denotes a zero estimate, not necessarily zero actual usage;
+    /// it must never remove a hold belonging to another request.
     pub fn settle_quota(&self, id: &str, token: u64, actual: i64) {
-        if token == 0 {
+        let actual = actual.max(0);
+        if token == 0 && actual == 0 {
             return;
         }
-        let actual = actual.max(0);
         let mut keys = self.keys.write();
         let api_key = match keys.get_mut(id) {
             Some(k) => Arc::make_mut(k),
             None => return,
         };
-        if let Some(pos) = api_key.reservations.iter().position(|r| r.token == token) {
+        if let Some(pos) = api_key
+            .reservations
+            .iter()
+            .position(|r| token != 0 && r.token == token)
+        {
             api_key.reservations.remove(pos);
         }
         // P0-3：used_quota 照记（不白送），超限部分累计 overdraft
@@ -1228,13 +1216,70 @@ mod session_registry_tests {
     }
 
     #[test]
+    fn apikey_zero_estimate_records_actual_usage_without_consuming_other_holds() {
+        let s = key_store();
+        let k = s.generate("zero-estimate").unwrap();
+        s.update(&k.id, |key| key.quota_limit = Some(100)).unwrap();
+        let seed = s.reserve_quota(&k.id, 80).unwrap();
+        s.settle_quota(&k.id, seed, 80);
+        let other = s.reserve_quota(&k.id, 10).unwrap();
+
+        let version = s.validate(&k.key).unwrap().version;
+        s.settle_quota(&k.id, 0, 0);
+        assert_eq!(s.validate(&k.key).unwrap().version, version);
+
+        // The request held nothing, but billed usage is known now.
+        s.settle_quota(&k.id, 0, 35);
+        let after = s.validate(&k.key).unwrap();
+        assert_eq!(after.used_quota, 115);
+        assert_eq!(after.overdraft_quota, 15);
+        assert!(after.is_quota_exhausted());
+        assert_eq!(after.reserved_total(), 10);
+        assert_eq!(after.reservations[0].token, other);
+        assert!(s.reserve_quota(&k.id, 1).is_none());
+
+        s.settle_quota(&k.id, other, 0);
+        let final_key = s.validate(&k.key).unwrap();
+        assert_eq!(final_key.used_quota, 115);
+        assert_eq!(final_key.overdraft_quota, 15);
+        assert!(final_key.reservations.is_empty());
+    }
+
+    #[test]
+    fn apikey_direct_usage_posts_each_completed_charge_and_preserves_other_holds() {
+        let s = key_store();
+        let k = s.generate("direct").unwrap();
+        s.update(&k.id, |key| key.quota_limit = Some(100)).unwrap();
+        let held = s.reserve_quota(&k.id, 10).unwrap();
+
+        s.settle_unreserved_usage(&k.id, 90);
+        assert!(s.validate(&k.key).unwrap().is_quota_exhausted());
+        // A second request already in flight completes across the limit.
+        s.settle_unreserved_usage(&k.id, 35);
+
+        let after = s.validate(&k.key).unwrap();
+        assert_eq!(after.used_quota, 125);
+        assert_eq!(after.overdraft_quota, 25);
+        assert_eq!(after.reservations[0].token, held);
+        assert_eq!(after.reserved_total(), 10);
+
+        s.release_quota(&k.id, held);
+        let after = s.validate(&k.key).unwrap();
+        assert!(after.is_quota_exhausted());
+        assert_eq!(after.used_quota, 125);
+        assert_eq!(after.overdraft_quota, 25);
+        assert_eq!(after.reserved_total(), 0);
+    }
+
+    #[test]
     fn apikey_limited_quota_does_not_wrap_at_storage_ceiling() {
         let s = key_store();
         let k = s.generate("limited").unwrap();
         s.update(&k.id, |key| key.quota_limit = Some(i64::MAX))
             .unwrap();
-        assert!(s.charge_quota(&k.id, i64::MAX - 20));
-        assert!(!s.charge_quota(&k.id, 21));
+        let seed = s.reserve_quota(&k.id, i64::MAX - 20).unwrap();
+        s.settle_quota(&k.id, seed, i64::MAX - 20);
+        assert!(s.reserve_quota(&k.id, 21).is_none());
         let first = s.reserve_quota(&k.id, 12).unwrap();
         let second = s.reserve_quota(&k.id, 8).unwrap();
         assert!(s.reserve_quota(&k.id, 1).is_none());

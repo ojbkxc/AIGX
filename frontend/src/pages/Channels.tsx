@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -2636,7 +2637,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       >
         <>
           {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
-          <div className="ch-filters">
+          <FilterDisclosure panelClassName="ch-filters" activeCount={[stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
             <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
               {CH_STATE_OPTIONS.map(([v, label]) => (
                 <button
@@ -2691,7 +2692,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 ? `${filtered.length} ${t('个供应商')}`
                 : `${filtered.length} / ${channels.length} ${t('个供应商')}`}
             </span>
-          </div>
+          </FilterDisclosure>
 
           {/* 批量条（勾选后出现，对齐 ModelManage mm-batch-chip：批量操作进弹窗） */}
           {selected.size > 0 && (

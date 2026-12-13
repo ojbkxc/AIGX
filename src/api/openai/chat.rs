@@ -144,6 +144,43 @@ async fn retry_transient_overload_in_place(
     true
 }
 
+/// Do not expose empty startup frames before a result that commits the stream.
+async fn guard_chat_prelude(
+    mut stream: crate::bridge::ChatChunkStream,
+) -> Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError> {
+    use crate::bridge::BridgeError;
+    const MAX_STARTUP_FRAMES: usize = 64;
+    const MAX_STARTUP_BYTES: usize = 256 * 1024;
+    let mut buffered = Vec::new();
+    let mut metadata_bytes = 0usize;
+    let is_partial_content = |text: &Option<String>| text.as_ref().is_some_and(|t| !t.is_empty());
+    loop {
+        let frame = stream.next().await.ok_or(BridgeError::StreamAborted)??;
+        let ready = is_partial_content(&frame.delta.content)
+            || is_partial_content(&frame.delta.reasoning)
+            || frame
+                .delta
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty())
+            || frame.finish_reason.is_some();
+        if ready {
+            buffered.push(Ok(frame));
+            let tail = crate::bridge::idle_timeout_stream(stream);
+            return Ok(Box::pin(futures::stream::iter(buffered).chain(tail)));
+        }
+        // Only empty content/usage metadata is retained here. Bound the
+        // total memory and number of ready frames polled before an await.
+        metadata_bytes = metadata_bytes
+            .saturating_add(frame.id.len())
+            .saturating_add(frame.model.len());
+        if buffered.len() >= MAX_STARTUP_FRAMES || metadata_bytes > MAX_STARTUP_BYTES {
+            return Err(BridgeError::StreamAborted);
+        }
+        buffered.push(Ok(frame));
+    }
+}
+
 /// POST /v1/chat/completions - 聊天补全
 ///
 /// 使用 Bridge/Hub 模式分发请求，参考 aisix 的 chat_completions 处理流程：
@@ -755,67 +792,76 @@ pub(crate) async fn handle_chat_completions(
                 }
             }
             let mut overload_retries: u32 = 0;
-            let attempt = loop {
-                // E1：备用入口接线——主入口 DNS/连接失败时按序改试
-                // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
-                let (res, used_bridge) = chat_stream_with_backup_entries(
-                    &state,
-                    ch_ref.as_ref(),
-                    Arc::clone(&attempt_bridge),
-                    cur_key_id.as_deref(),
-                    &attempt_req,
-                    &upstream,
-                    &ctx,
-                )
-                .await;
-                attempt_bridge = used_bridge;
-                let res = match res {
-                    // 首事件/响应头窗口按 provider 选择：Gemini/Vertex 可用
-                    // `gemini_first_event_timeout_secs` 单独放宽（0=继承全局）。
-                    Ok(s) => {
-                        crate::bridge::first_event_or_timeout_with(
-                            s,
-                            crate::bridge::first_event_deadline_for(attempt_bridge.name()),
+            // One provider window covers backup endpoints, response headers, and
+            // useful startup output. Returning the stream releases this timer.
+            let provider_window =
+                Some(crate::bridge::first_event_deadline_for(attempt_bridge.name()));
+            let budget_result = failover_budget
+                .run_candidate(provider_window, async {
+                    loop {
+                        // E1：备用入口接线——主入口 DNS/连接失败时按序改试
+                        // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
+                        let (res, used_bridge) = chat_stream_with_backup_entries(
+                            &state,
+                            ch_ref.as_ref(),
+                            Arc::clone(&attempt_bridge),
+                            cur_key_id.as_deref(),
+                            &attempt_req,
+                            &upstream,
+                            &ctx,
+                        )
+                        .await;
+                        attempt_bridge = used_bridge;
+                        let res = match res {
+                            Ok(s) => guard_chat_prelude(s).await,
+                            Err(e) => Err(e),
+                        };
+                        let Err(e) = &res else { break res };
+                        // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
+                        if retry_transient_overload_in_place(
+                            e,
+                            &mut overload_retries,
+                            &failover_budget,
+                            cid.as_deref(),
+                            "chat_stream",
                         )
                         .await
+                        {
+                            continue;
+                        }
+                        let Some(ch) = ch_ref.as_ref() else { break res };
+                        if !is_key_auth_failure(e) {
+                            break res;
+                        }
+                        // 失败归因到「刚刚失败的这一把」（`cur_key_id`），且**在判断是否
+                        // 还有下一把之前**就记账——否则全 Key 都失败时最后一把坏 Key
+                        // 永远拿不到 last_error / 冷却。
+                        if let (Some(cid), Some(failed_id)) =
+                            (cid.as_deref(), cur_key_id.as_deref())
+                        {
+                            persist_key_failure(&state, cid, failed_id, &e.to_string());
+                        }
+                        if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
+                            break res;
+                        }
+                        let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                            break res;
+                        };
+                        tracing::warn!(
+                            "chat_stream key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                        );
+                        key_tried.push(next_id.clone());
+                        cur_key_id = Some(next_id);
+                        attempt_bridge = next;
                     }
-                    Err(e) => Err(e),
-                };
-                let Err(e) = &res else { break res };
-                // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
-                if retry_transient_overload_in_place(
-                    e,
-                    &mut overload_retries,
-                    &failover_budget,
-                    cid.as_deref(),
-                    "chat_stream",
-                )
-                .await
-                {
-                    continue;
+                })
+                .await;
+            let (attempt, request_budget_exhausted) = match budget_result {
+                Ok(result) => (result, false),
+                Err(deadline) => {
+                    let exhausted = deadline.request_budget_exhausted;
+                    (Err(deadline.into_bridge_error()), exhausted)
                 }
-                let Some(ch) = ch_ref.as_ref() else { break res };
-                if !is_key_auth_failure(e) {
-                    break res;
-                }
-                // 失败归因到「刚刚失败的这一把」（`cur_key_id`），且**在判断是否
-                // 还有下一把之前**就记账——否则全 Key 都失败时最后一把坏 Key
-                // 永远拿不到 last_error / 冷却。
-                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
-                    persist_key_failure(&state, cid, failed_id, &e.to_string());
-                }
-                if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
-                    break res;
-                }
-                let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
-                    break res;
-                };
-                tracing::warn!(
-                    "chat_stream key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
-                );
-                key_tried.push(next_id.clone());
-                cur_key_id = Some(next_id);
-                attempt_bridge = next;
             };
             let bridge = attempt_bridge;
             match attempt {
@@ -1011,7 +1057,7 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    if let Some(c) = &cid {
+                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
                         if transient_overload {
                             // P0-1：503 high demand/overloaded 是服务级瞬态，
                             // **不记断路器、不冷却渠道**，只给该模型一个短冷却
@@ -1064,6 +1110,13 @@ pub(crate) async fn handle_chat_completions(
                         capture.push_attempt(failure_detail);
                     } else {
                         crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
+                    }
+                    if request_budget_exhausted {
+                        // The candidate may have inherited only a brief startup
+                        // window. Report the gateway timeout, not a channel fault.
+                        last_error = Some(e);
+                        used_channel_id = cid;
+                        break;
                     }
                     if !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -1828,7 +1881,13 @@ pub(crate) async fn handle_chat_completions(
         // 输出侧护栏命中（非流式）：终止候选循环并按标准错误返回
         let mut output_block: Option<String> = None;
         // 连接稳定性：failover 预算（候选数 + 总时间上限），与 anthropic 面同口径
-        let mut failover_budget = crate::api::failover::FailoverBudget::new();
+        use crate::api::failover::{default_total_budget, FailoverBudget, FAILOVER_MAX_ATTEMPTS};
+        // Preserve the full configured nonstream body timeout on the first
+        // candidate while bounding all candidates and their in-place retries.
+        let mut failover_budget = FailoverBudget::with_limits(
+            FAILOVER_MAX_ATTEMPTS,
+            default_total_budget().max(crate::bridge::nonstream_request_timeout()),
+        );
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
         // 失败终态归因（同流式分支）：保留最后一次实际尝试的渠道/provider，
         // 并在 route_replay 关闭时也有界采集失败尝试明细。
@@ -1979,53 +2038,66 @@ pub(crate) async fn handle_chat_completions(
                 }
             }
             let mut overload_retries: u32 = 0;
-            let chat_result = loop {
-                // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
-                let (res, used_bridge) = chat_with_backup_entries(
-                    &state,
-                    ch_ref.as_ref(),
-                    Arc::clone(&attempt_bridge),
-                    cur_key_id.as_deref(),
-                    &attempt_req,
-                    &upstream,
-                    &ctx,
-                )
+            let budget_result = failover_budget
+                .run_candidate(None, async {
+                    loop {
+                        // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
+                        let (res, used_bridge) = chat_with_backup_entries(
+                            &state,
+                            ch_ref.as_ref(),
+                            Arc::clone(&attempt_bridge),
+                            cur_key_id.as_deref(),
+                            &attempt_req,
+                            &upstream,
+                            &ctx,
+                        )
+                        .await;
+                        attempt_bridge = used_bridge;
+                        let Err(e) = &res else { break res };
+                        // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
+                        if retry_transient_overload_in_place(
+                            e,
+                            &mut overload_retries,
+                            &failover_budget,
+                            cid.as_deref(),
+                            "chat",
+                        )
+                        .await
+                        {
+                            continue;
+                        }
+                        let Some(ch) = ch_ref.as_ref() else { break res };
+                        if !is_key_auth_failure(e) {
+                            break res;
+                        }
+                        // 先归因「刚失败的这把」再判断是否有下一把：全 Key 失败时最后
+                        // 一把坏 Key 也要拿到 last_error / 冷却。
+                        if let (Some(cid), Some(failed_id)) =
+                            (cid.as_deref(), cur_key_id.as_deref())
+                        {
+                            persist_key_failure(&state, cid, failed_id, &e.to_string());
+                        }
+                        if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
+                            break res;
+                        }
+                        let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                            break res;
+                        };
+                        tracing::warn!(
+                            "chat key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                        );
+                        key_tried.push(next_id.clone());
+                        cur_key_id = Some(next_id);
+                        attempt_bridge = next;
+                    }
+                })
                 .await;
-                attempt_bridge = used_bridge;
-                let Err(e) = &res else { break res };
-                // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
-                if retry_transient_overload_in_place(
-                    e,
-                    &mut overload_retries,
-                    &failover_budget,
-                    cid.as_deref(),
-                    "chat",
-                )
-                .await
-                {
-                    continue;
+            let (chat_result, request_budget_exhausted) = match budget_result {
+                Ok(result) => (result, false),
+                Err(deadline) => {
+                    let exhausted = deadline.request_budget_exhausted;
+                    (Err(deadline.into_bridge_error()), exhausted)
                 }
-                let Some(ch) = ch_ref.as_ref() else { break res };
-                if !is_key_auth_failure(e) {
-                    break res;
-                }
-                // 先归因「刚失败的这把」再判断是否有下一把：全 Key 失败时最后
-                // 一把坏 Key 也要拿到 last_error / 冷却。
-                if let (Some(cid), Some(failed_id)) = (cid.as_deref(), cur_key_id.as_deref()) {
-                    persist_key_failure(&state, cid, failed_id, &e.to_string());
-                }
-                if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
-                    break res;
-                }
-                let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
-                    break res;
-                };
-                tracing::warn!(
-                    "chat key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
-                );
-                key_tried.push(next_id.clone());
-                cur_key_id = Some(next_id);
-                attempt_bridge = next;
             };
             let bridge = attempt_bridge;
             match chat_result {
@@ -2217,7 +2289,7 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    if let Some(c) = &cid {
+                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
                         if transient_overload {
                             // P0-1：503 high demand/overloaded 是服务级瞬态，
                             // **不记断路器、不冷却渠道**，只给该模型一个短冷却
@@ -2270,6 +2342,13 @@ pub(crate) async fn handle_chat_completions(
                         capture.push_attempt(failure_detail);
                     } else {
                         crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
+                    }
+                    if request_budget_exhausted {
+                        // The candidate may have inherited only a brief startup
+                        // window. Report the gateway timeout, not a channel fault.
+                        last_error = Some(e);
+                        used_channel_id = cid;
+                        break;
                     }
                     if !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -2870,6 +2949,136 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn startup_chunk(id: &str, text: Option<&str>) -> crate::bridge::ChatChunk {
+        crate::bridge::ChatChunk {
+            id: id.into(),
+            model: "chat-test".into(),
+            delta: crate::bridge::ChatDelta {
+                content: text.map(str::to_owned),
+                ..Default::default()
+            },
+            finish_reason: None,
+            usage: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_budget_covers_headers_and_empty_frames_without_leaking() {
+        use crate::api::failover::FailoverBudget;
+        use std::time::Duration;
+
+        let budget = FailoverBudget::with_limits(3, Duration::from_secs(20));
+        let window = Some(Duration::from_secs(3));
+
+        // The first candidate never returns response headers.
+        let headers = budget
+            .run_candidate(window, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(!headers.request_budget_exhausted);
+
+        // The second returns headers two seconds into its window but
+        // never sends a useful frame; only the remaining second is allowed.
+        let started = tokio::time::Instant::now();
+        let stalled = budget
+            .run_candidate(window, async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let metadata = futures::stream::iter([Ok(startup_chunk("failed", Some("")))]);
+                guard_chat_prelude(Box::pin(metadata.chain(futures::stream::pending()))).await
+            })
+            .await;
+        assert!(matches!(stalled, Err(e) if !e.request_budget_exhausted));
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+
+        // Only the successful candidate's data reaches downstream.
+        let frames = futures::stream::iter([
+            Ok(startup_chunk("winner", None)),
+            Ok(startup_chunk("winner", Some("answer"))),
+        ]);
+        let result = budget
+            .run_candidate(window, guard_chat_prelude(Box::pin(frames)))
+            .await
+            .unwrap()
+            .unwrap();
+        let frames: Vec<_> = result.map(|item| item.unwrap()).collect().await;
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().all(|c| c.id == "winner"));
+        assert_eq!(frames[1].delta.content.as_deref(), Some("answer"));
+    }
+
+    #[tokio::test]
+    async fn startup_eof_is_retryable_but_explicit_terminal_frame_is_valid() {
+        use crate::bridge::{BridgeError, FinishReason};
+        let placeholder_only = futures::stream::iter([Ok(startup_chunk("id", None))]);
+        let result = guard_chat_prelude(Box::pin(placeholder_only)).await;
+        assert!(matches!(result, Err(BridgeError::StreamAborted)));
+
+        let before_error = futures::stream::iter([
+            Ok(startup_chunk("id", None)),
+            Err(BridgeError::RateLimited),
+        ]);
+        assert!(matches!(
+            guard_chat_prelude(Box::pin(before_error)).await,
+            Err(BridgeError::RateLimited)
+        ));
+
+        let mut end = startup_chunk("id", None);
+        end.finish_reason = Some(FinishReason::Stop);
+        let stream = futures::stream::iter([Ok(end)]);
+        let mut stream = guard_chat_prelude(Box::pin(stream)).await.unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap().finish_reason,
+            Some(FinishReason::Stop)
+        ));
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn committed_reasoning_is_not_replayed_or_truncated_by_startup_deadline() {
+        use crate::api::failover::FailoverBudget;
+        use crate::bridge::BridgeError;
+        use std::time::Duration;
+
+        let mut reasoning = startup_chunk("winner", None);
+        reasoning.delta.reasoning = Some("thinking".into());
+        let first = futures::stream::iter([Ok(reasoning)]);
+        let tail = futures::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Err(BridgeError::StreamAborted)
+        });
+        let budget = FailoverBudget::with_limits(2, Duration::from_secs(1));
+        let mut stream = budget
+            .run_candidate(
+                Some(Duration::from_millis(1)),
+                guard_chat_prelude(Box::pin(first.chain(tail))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let item = stream.next().await.unwrap().unwrap();
+        assert_eq!(item.delta.reasoning.as_deref(), Some("thinking"));
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(BridgeError::StreamAborted))
+        ));
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nonstream_past_request_budget_returns_gateway_timeout() {
+        use crate::api::failover::FailoverBudget;
+        use std::time::Duration;
+
+        let budget = FailoverBudget::with_limits(2, Duration::from_secs(4));
+        let deadline = budget
+            .run_candidate(None, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(deadline.request_budget_exhausted);
+        assert_eq!(deadline.into_bridge_error().http_status(), 504);
+        assert!(!budget.can_attempt());
+    }
 
     /// ★破甲叠加硬约束（一别名多 target failover）：每个 attempt 的消息只能从
     /// 「原始 / pre_purge 快照」重建后再 apply 一次。别名命中两个 target、

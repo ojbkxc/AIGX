@@ -91,6 +91,27 @@ fn apply_interval_patch(slot: &mut Option<u64>, patch: Option<&Value>) {
     }
 }
 
+/// Append only an exact upstream-discovered ID to an existing explicit allowlist.
+fn append_discovered_model(ch: &mut Channel, model: &str) -> Result<bool, &'static str> {
+    if model.trim().is_empty() {
+        return Err("Model ID is required");
+    }
+    if !ch.is_enabled() || matches!(ch.channel_type, ChannelType::Account | ChannelType::Plugin) {
+        return Err("Model allowlisting requires an enabled API-key channel");
+    }
+    if ch.models.is_empty() {
+        return Err("This channel uses all discovered models; its allowlist is not explicit");
+    }
+    if ch.models.iter().any(|m| m.eq_ignore_ascii_case(model)) {
+        return Ok(false);
+    }
+    if !ch.discovered_models.iter().any(|m| m == model) {
+        return Err("Model not found in the current discovery snapshot; refresh and retry");
+    }
+    ch.models.push(model.to_string());
+    Ok(true)
+}
+
 pub async fn handle_patch_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -102,6 +123,31 @@ pub async fn handle_patch_channel(
         .channel_store
         .get(&id)
         .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    // Separate intent: do not combine an append with unrelated channel edits.
+    if let Some(model) = body.get("add_discovered_model") {
+        let model = model
+            .as_str()
+            .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
+            .ok_or_else(|| error_response("Expected a single model ID", StatusCode::BAD_REQUEST))?;
+        if append_discovered_model(&mut ch, model)
+            .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?
+        {
+            ch = state.channel_store.update(&id, ch).map_err(|error| {
+                tracing::error!("Failed to persist model allowlist for channel {id}: {error}");
+                error_response("Failed to save model allowlist", StatusCode::INTERNAL_SERVER_ERROR)
+            })?;
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "channel_model_allowlist_add",
+                &id,
+                None,
+                Some(serde_json::json!({ "model": model })),
+            );
+        }
+        return Ok(Json(serde_json::json!({ "success": true, "data": mask_channel(&ch, None) })));
+    }
     // 多 Key 应用需要「已存渠道」作 prev（按 id 定位旧 Key、迁移 legacy）。
     let prev = ch.clone();
 
@@ -612,6 +658,21 @@ pub(crate) fn parse_gemini_models_page(json: &serde_json::Value) -> (Vec<String>
     (models, next)
 }
 
+fn parse_openai_model_ids(json: &Value) -> Option<Vec<String>> {
+    if json.get("error").is_some_and(|error| !error.is_null()) {
+        return None;
+    }
+    let entries = json.get("data")?.as_array()?;
+    let mut seen = std::collections::HashSet::new();
+    let models: Vec<String> = entries
+        .iter()
+        .filter_map(|model| model.get("id")?.as_str())
+        .filter(|id| !id.trim().is_empty() && seen.insert(id.to_ascii_lowercase()))
+        .map(str::to_owned)
+        .collect();
+    (entries.is_empty() || !models.is_empty()).then_some(models)
+}
+
 /// 拉取上游模型列表（按渠道类型走对应协议）。
 ///
 /// 抽自 `handle_fetch_channel_models` 供 `handle_available_models` 懒加载复用：
@@ -682,15 +743,9 @@ pub async fn fetch_upstream_models(
                     StatusCode::BAD_GATEWAY,
                 )
             })?;
-            let models: Vec<String> = json
-                .get("data")
-                .and_then(|d| d.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let models = parse_openai_model_ids(&json).ok_or_else(|| {
+                error_response("Invalid upstream model list: expected data[].id", StatusCode::BAD_GATEWAY)
+            })?;
             (url, models)
         }
         crate::channel::ChannelType::Anthropic => {
@@ -1166,6 +1221,32 @@ mod tests {
 
     /// SPEC §6.4 护栏①：body 的 type/base_url 都空 + stored 存在 → 取存储值。
     /// **这条就是「获取模型」400 事故的根因回归护栏。**
+    #[test]
+    fn append_discovery_preserves_explicit_allowlist_and_rejects_unknown_ids() {
+        let mut ch = test_channel(ChannelType::OpenaiCompatible, "https://example.com");
+        ch.status = "enabled".to_string();
+        ch.models.clear();
+        ch.discovered_models = vec!["gpt-example".to_string()];
+        assert!(super::append_discovered_model(&mut ch, "gpt-example").is_err());
+        ch.models.push("existing".to_string());
+        assert!(super::append_discovered_model(&mut ch, "wrong").is_err());
+        assert_eq!(super::append_discovered_model(&mut ch, "gpt-example"), Ok(true));
+        assert_eq!(super::append_discovered_model(&mut ch, "GPT-example"), Ok(false));
+        assert_eq!(ch.models, vec!["existing".to_string(), "gpt-example".to_string()]);
+    }
+
+    #[test]
+    fn openai_model_ids_rejects_error_envelopes_and_deduplicates() {
+        let parse = super::parse_openai_model_ids;
+        assert!(parse(&serde_json::json!({"error":{"message":"quota"}})).is_none());
+        assert!(parse(&serde_json::json!({"data":[{"name":"wrong-shape"}]})).is_none());
+        assert_eq!(parse(&serde_json::json!({"data":[]})), Some(Vec::new()));
+        assert_eq!(
+            parse(&serde_json::json!({"data":[{"id":"gpt-example"},{"id":"GPT-example"},{"id":" "}]})),
+            Some(vec!["gpt-example".to_string()])
+        );
+    }
+
     #[test]
     fn resolve_fetch_target_falls_back_to_stored_channel() {
         let stored = test_channel(ChannelType::Anthropic, "https://stored.example.com");

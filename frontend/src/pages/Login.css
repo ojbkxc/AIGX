@@ -59,40 +59,11 @@
   color: var(--accent-color);
 }
 
-.login-field { position: relative; }
-
-.login-field > svg {
-  position: absolute;
-  left: 14px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-3);
-  pointer-events: none;
-}
-
-.login-field:focus-within > svg { color: var(--accent-color); }
-.login-field .form-input { padding-left: 40px; }
-
-.login-tabs.ui-tabs {
-  width: 100%;
-  margin-bottom: 22px;
-  padding: 4px;
-  border-radius: 11px;
-}
-
-.login-tabs .ui-tab {
-  flex: 1;
-  padding: 8px 4px;
-  font-size: 14px;
-  border-radius: 8px;
-}
-
 /* ── 分隔线（或） ── */
 .login-divider {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 22px 0 16px;
 }
 
 .login-divider-line {
@@ -109,20 +80,6 @@
 /* ── OAuth 按钮 ── */
 .login-providers {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.btn.login-oauth-btn {
-  padding: 0 4px;
-  min-height: 43px;
-  gap: 7px;
-  font-weight: 550;
-}
-
-@media (max-width: 480px) {
-  .login-providers { gap: 6px; }
-  .btn.login-oauth-btn { font-size: 12px; gap: 4px; }
 }
 
 /* 未配置的第三方登录：按钮禁用 + 这条说明（tooltip 在触屏上不出现，故给可见文案） */
@@ -137,6 +94,7 @@
 .login-oauth-icon {
   width: 16px;
   height: 16px;
+  flex-shrink: 0;
 }
 
 .login-oauth-icon-sm {
@@ -150,4 +108,131 @@
   font-size: 13px;
   color: var(--text-2);
   margin-bottom: 12px;
+}
+
+/* Controls share one visual hierarchy without changing auth state or tab behavior. */
+.login-page--minimal .login-tabs.ui-tabs {
+  width: 100%;
+  margin-bottom: 20px;
+  padding: 3px;
+  border: 1px solid var(--access-stroke);
+  border-radius: 999px;
+  background: var(--access-bg);
+}
+
+.login-page--minimal .login-tabs .ui-tab {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  white-space: normal;
+  color: var(--access-muted);
+}
+
+.login-page--minimal .login-tabs .ui-tab:is(:hover, .active) {
+  background: var(--access-soft);
+  color: var(--access-ink);
+}
+
+.login-page--minimal .login-tabs .ui-tab.active {
+  font-weight: 650;
+  box-shadow: none;
+}
+
+.login-page--minimal .login-form .form-input {
+  min-height: 52px;
+  padding-inline: 14px;
+  border: 1px solid var(--access-stroke);
+  border-radius: 10px;
+  font-size: 16px;
+  color: var(--access-ink);
+  background: var(--access-bg);
+}
+
+.login-page--minimal .login-form .form-input::placeholder {
+  color: var(--access-muted);
+}
+
+.login-page--minimal .login-form .form-input:focus {
+  border-color: var(--access-focus);
+  outline: 2px solid var(--access-focus);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+
+.login-page--minimal .login-form .password-input {
+  padding-inline-end: 48px;
+}
+
+.login-page--minimal .login-form .password-input-toggle {
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--access-muted);
+}
+
+.login-page--minimal .login-form .btn.login-submit {
+  min-height: 50px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--access-action);
+  color: var(--access-action-ink);
+  box-shadow: none;
+}
+
+.login-page--minimal .login-form .btn.login-submit:hover:not(:disabled) {
+  background: var(--access-action-hover);
+}
+
+.login-page--minimal .login-forgot-btn {
+  min-height: 44px;
+  text-align: end;
+}
+
+.login-page--minimal .login-send-btn {
+  min-width: 0;
+  max-width: 48%;
+  min-height: 52px;
+  white-space: normal;
+}
+
+.login-page--minimal .login-register-row {
+  margin-top: 17px;
+}
+
+.login-page--minimal .login-register-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--access-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.login-page--minimal .login-divider {
+  margin: 12px 0 14px;
+}
+
+.login-page--minimal .login-divider-text {
+  color: var(--access-muted);
+}
+
+.login-page--minimal .login-providers {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.login-page--minimal .btn.login-oauth-btn {
+  min-height: 48px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 10px 17px;
+  font-weight: 550;
+  border: 1px solid var(--access-stroke);
+  border-radius: 999px;
+  color: var(--access-ink);
+  background: var(--access-bg);
+}
+
+.login-page--minimal .btn.login-oauth-btn:hover:not(:disabled) {
+  background: var(--access-soft);
 }

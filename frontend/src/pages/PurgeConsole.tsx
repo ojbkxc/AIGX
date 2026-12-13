@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { CheckCircle2, Copy, Power, RefreshCw, Sparkles } from 'lucide-react';
@@ -932,37 +933,42 @@ const PresetsSection = memo(function PresetsSection({
           { count: list?.total ?? 0 },
         )}
       </p>
-      <div className="purge-preset-toolbar">
-        <Input
-          placeholder={t('搜索标题 / 厂商 / 模型 / 标签 / 正文')}
-          aria-label={t('搜索预设')}
-          value={q}
-          onChange={(event) => setQ(event.target.value)}
-        />
-        <span className="purge-preset-total">
-          {t('共 {{total}} 条', { total: list?.total ?? 0 })}
-        </span>
-      </div>
-      <div className="purge-preset-chips" role="group" aria-label={t('按厂商过滤')}>
-        <button
-          type="button"
-          className={`purge-preset-chip${vendor === '' ? ' is-active' : ''}`}
-          onClick={() => setVendor('')}
-        >
-          {t('全部')}
-        </button>
-        {(list?.vendors ?? []).map((item) => (
+      <FilterDisclosure activeCount={Number(Boolean(vendor))}
+        primary={
+        <div className="purge-preset-toolbar">
+          <Input
+            placeholder={t('搜索标题 / 厂商 / 模型 / 标签 / 正文')}
+            aria-label={t('搜索预设')}
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+          />
+          <span className="purge-preset-total">
+            {t('共 {{total}} 条', { total: list?.total ?? 0 })}
+          </span>
+        </div>
+        }
+      >
+        <div className="purge-preset-chips" role="group" aria-label={t('按厂商过滤')}>
           <button
-            key={item.vendor}
             type="button"
-            className={`purge-preset-chip${vendor === item.vendor ? ' is-active' : ''}`}
-            onClick={() => setVendor(item.vendor)}
+            className={`purge-preset-chip${vendor === '' ? ' is-active' : ''}`}
+            onClick={() => setVendor('')}
           >
-            {item.vendor}
-            <span className="purge-preset-chip-count">{item.count}</span>
+            {t('全部')}
           </button>
-        ))}
-      </div>
+          {(list?.vendors ?? []).map((item) => (
+            <button
+              key={item.vendor}
+              type="button"
+              className={`purge-preset-chip${vendor === item.vendor ? ' is-active' : ''}`}
+              onClick={() => setVendor(item.vendor)}
+            >
+              {item.vendor}
+              <span className="purge-preset-chip-count">{item.count}</span>
+            </button>
+          ))}
+        </div>
+      </FilterDisclosure>
 
       {/* 命中率一行：一句话回答「当前生效模型会不会被套预设」。
           判据用后端 `data.auto_preset`（写路径 `preset_for_model`，与数据面同链），

@@ -188,3 +188,106 @@
 .captcha-status--verified { color: var(--success-text); }
 .captcha-status--error { color: var(--danger-text); cursor: pointer; }
 .captcha-status--error:hover { text-decoration: underline; }
+
+/* Sign-in is a quiet, single-column screen; registration keeps its existing layout. */
+.login-page--minimal {
+  --access-bg: #fff;
+  --access-ink: #171717;
+  --access-muted: #595959;
+  --access-stroke: #8c8c8c;
+  --access-action: #171717;
+  --access-action-ink: #fff;
+  --access-action-hover: #383838;
+  --access-soft: #f5f5f5;
+  --access-focus: #2563eb;
+
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  gap: 16px 10px;
+  padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: var(--access-bg);
+  color: var(--access-ink);
+}
+
+[data-theme="dark"] .login-page--minimal {
+  --access-bg: #161616;
+  --access-ink: #f4f4f4;
+  --access-muted: #b8b8b8;
+  --access-stroke: #777;
+  --access-action: #f4f4f4;
+  --access-action-ink: #171717;
+  --access-action-hover: #dedede;
+  --access-soft: #232323;
+  --access-focus: #93b5ff;
+}
+
+.login-page--minimal .access-identity {
+  min-width: 0;
+  align-self: center;
+}
+
+.login-page--minimal .access-wordmark {
+  max-width: 100%;
+  color: var(--access-ink);
+  font-size: clamp(17px, 3vw, 22px);
+}
+
+.login-page--minimal .access-wordmark img {
+  width: 30px;
+  height: 30px;
+}
+
+.login-page--minimal .login-tools {
+  position: static;
+  background: transparent;
+  justify-content: flex-end;
+}
+
+.login-page--minimal .login-tool-btn {
+  min-width: 44px;
+  height: 44px;
+  color: var(--access-muted);
+}
+
+.login-page--minimal .login-tool-btn:hover {
+  color: var(--access-ink);
+  background: var(--access-soft);
+}
+
+.login-page--minimal .login-card {
+  grid-column: 1 / -1;
+  align-self: center;
+  width: min(100%, 380px);
+  margin: clamp(14px, 4vh, 50px) auto;
+}
+
+.login-page--minimal .login-brand {
+  margin-bottom: clamp(20px, 4vh, 32px);
+  text-align: center;
+}
+
+.login-page--minimal .login-brand h1 {
+  margin: 0;
+  font-size: clamp(28px, 5vw, 34px);
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--access-ink);
+}
+
+.login-page--minimal .login-brand p {
+  margin: 8px 0 0;
+  color: var(--access-muted);
+}
+
+.login-page--minimal :is(button, a):focus-visible {
+  outline: 2px solid var(--access-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .login-page.login-page--minimal {
+    display: grid;
+  }
+}

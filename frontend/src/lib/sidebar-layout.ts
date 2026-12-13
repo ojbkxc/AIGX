@@ -37,7 +37,7 @@ export interface SidebarMenu {
   /** 文案 key（中文原文，i18n 约定） */
   labelKey: string;
   icon: LucideIcon;
-  /** 所属分组（分组标题由 SIDEBAR_GROUPS 定义） */
+  /** 所属分组（名称由 SIDEBAR_GROUPS 定义） */
   group: SidebarGroupId;
   /** NavLink end（仅仪表盘 '/'） */
   end?: boolean;
@@ -58,7 +58,7 @@ export type SidebarGroupId = 'overview' | 'gateway' | 'distribution' | 'system';
 
 export interface SidebarGroup {
   id: SidebarGroupId;
-  /** 分组标题（中文原文，i18n key；渲染为 11px uppercase 弱化标题） */
+  /** 分组名称（中文原文，i18n key；侧栏只用于无障碍标签） */
   labelKey: string;
 }
 

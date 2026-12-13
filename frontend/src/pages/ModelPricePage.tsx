@@ -99,6 +99,7 @@
  * 排序：默认按输入价升序；混合计价类型视图下价格排序禁用（量纲不可比），
  * 排序控件退化为模型名升序。移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -1746,17 +1747,46 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
 
       <div className="mpg-panel">
         {/* 筛选行（对齐模型管理 .mm-filters）：控件统一 h30 / font12 */}
-        <div className="mpg-filters">
-          <div className="models-search mpg-search">
-            <Search size={13} className="models-search-icon" />
-            <input
-              className="form-input"
-              placeholder={t('搜索模型')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label={t('搜索模型')}
-            />
-          </div>
+        <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
+          activeCount={[priceType !== 'all', cacheFilter !== 'all', sortValue !== 'model'].filter(Boolean).length}
+          primary={<>
+              <div className="models-search mpg-search">
+                <Search size={13} className="models-search-icon" />
+                <input
+                  className="form-input"
+                  placeholder={t('搜索模型')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label={t('搜索模型')}
+                />
+              </div>
+              <select
+                className="form-input mpg-mini-select mpg-currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value)}
+                aria-label={t('货币')}
+              >
+                {currencyCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+              {/* 嵌入模式隐藏了 PageHeader（刷新按钮随标题一起消失），这里补回刷新入口 */}
+              {embedded && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refetch()}
+                  disabled={isLoading}
+                  style={{ gap: 6 }}
+                >
+                  <RefreshCw size={13} />
+                  {t('刷新')}
+                </Button>
+              )}
+          </>}
+        >
           <div className="mpg-seg" role="group" aria-label={t('计价类型')}>
             {PRICE_TYPE_OPTIONS.map(([value, label]) => (
               <button
@@ -1791,18 +1821,6 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
           </div>
           <select
             className="form-input mpg-mini-select"
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
-            aria-label={t('货币')}
-          >
-            {currencyCodes.map((code) => (
-              <option key={code} value={code}>
-                {code}
-              </option>
-            ))}
-          </select>
-          <select
-            className="form-input mpg-mini-select"
             value={sortValue}
             onChange={(e) => changeSort(e.target.value)}
             aria-label={t('排序')}
@@ -1826,20 +1844,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
               {t('输出价降序')}
             </option>
           </select>
-          {/* 嵌入模式隐藏了 PageHeader（刷新按钮随标题一起消失），这里补回刷新入口 */}
-          {embedded && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void refetch()}
-              disabled={isLoading}
-              style={{ gap: 6 }}
-            >
-              <RefreshCw size={13} />
-              {t('刷新')}
-            </Button>
-          )}
-        </div>
+        </FilterDisclosure>
 
         {isLoading && !data ? (
           <div className="mpg-skeleton">

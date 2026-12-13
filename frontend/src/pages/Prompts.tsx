@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -548,7 +549,10 @@ export default function Prompts(): JSX.Element {
       </div>
 
       <Card bodyClassName="">
-        <div className="prompts-toolbar">
+        <FilterDisclosure
+          panelClassName="prompts-toolbar"
+          activeCount={Number(Boolean(tagFilter))}
+          primary={<>
           <div className="prompts-search">
             <Search size={14} className="prompts-search-icon" />
             <input
@@ -559,6 +563,9 @@ export default function Prompts(): JSX.Element {
               aria-label={t('搜索提示词')}
             />
           </div>
+          <span className="prompts-count">{t('显示')} {visible.length} / {prompts.length}</span>
+          </>}
+        >
           {allTags.length > 0 && (
             <select
               className="form-input"
@@ -573,8 +580,7 @@ export default function Prompts(): JSX.Element {
               ))}
             </select>
           )}
-          <span className="prompts-count">{t('显示')} {visible.length} / {prompts.length}</span>
-        </div>
+        </FilterDisclosure>
 
         {visible.length === 0 ? (
           <EmptyState

@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -431,13 +432,16 @@ export default function Tickets(): JSX.Element {
                 />
               )}
             </div>
-            <div className="tk-filters">
-              <Input
-                placeholder={t('搜索工单主题 / 提交人…')}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                style={{ width: 200 }}
-              />
+            <FilterDisclosure panelClassName="tk-filters" activeCount={[statusFilter, replyFilter].filter(Boolean).length}
+              primary={<>
+                  <Input
+                    placeholder={t('搜索工单主题 / 提交人…')}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    style={{ width: 200 }}
+                  />
+              </>}
+            >
               <Select
                 value={statusFilter}
                 onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
@@ -456,7 +460,7 @@ export default function Tickets(): JSX.Element {
                 <option value="0">{t('待客服回复')}</option>
                 <option value="1">{t('待用户回复')}</option>
               </Select>
-            </div>
+            </FilterDisclosure>
             </div>
           ) : undefined
         }

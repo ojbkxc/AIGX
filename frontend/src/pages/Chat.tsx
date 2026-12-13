@@ -26,6 +26,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import type { DebugMessage } from '../components/chat/types';
 import {
@@ -247,6 +248,7 @@ async function fetchSessionDetail(id: string): Promise<{
   ok: boolean;
   msgs: DebugMessage[];
   model: string;
+  title: string;
   error: string;
 }> {
   try {
@@ -258,10 +260,11 @@ async function fetchSessionDetail(id: string): Promise<{
         id,
       ),
       model: detail.data?.session.model ?? '',
+      title: detail.data?.session.title ?? '',
       error: '',
     };
   } catch (err) {
-    return { ok: false, msgs: [], model: '', error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, msgs: [], model: '', title: '', error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -331,7 +334,17 @@ function makeId(): string {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function Chat(): JSX.Element {
+interface ChatProps {
+  dreamlandSessionId?: string;
+  openDreamlandSession?: (id: string) => void;
+}
+
+export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatProps): JSX.Element {
+  const conversationMounted = useRef(false);
+  useEffect(() => {
+    conversationMounted.current = true;
+    return () => { conversationMounted.current = false; };
+  }, []);
   const { t } = useTranslation();
   const addToast = useToast();
   /**
@@ -565,20 +578,22 @@ export default function Chat(): JSX.Element {
     let cancelled = false;
     void (async () => {
       let list: PlaygroundSession[] = [];
-      try {
-        const res = await api.listChatSessions();
-        list = (res.data ?? []).map(toSessionItem);
-      } catch {
-        list = [];
-      }
-      if (!list.length) {
-        // 旧版本把会话存在 localStorage：一次性搬进后端，搬完清旧键
-        if (readLegacySessions().length) list = await importLegacySessions();
+      let active = dreamlandSessionId ?? '';
+      if (!dreamlandSessionId) {
+        try {
+          const res = await api.listChatSessions();
+          list = (res.data ?? []).map(toSessionItem);
+        } catch {
+          list = [];
+        }
+        if (!list.length) {
+          // 旧版本把会话存在 localStorage：一次性搬进后端，搬完清旧键
+          if (readLegacySessions().length) list = await importLegacySessions();
+        }
+        try { active = localStorage.getItem(ACTIVE_SESSION_KEY) ?? ''; } catch { /* noop */ }
+        if (!list.some((item) => item.id === active)) active = list[0]?.id ?? '';
       }
       if (cancelled) return;
-      let active = '';
-      try { active = localStorage.getItem(ACTIVE_SESSION_KEY) ?? ''; } catch { /* noop */ }
-      if (!list.some((item) => item.id === active)) active = list[0]?.id ?? '';
       sessionsRef.current = list;
       if (!active) {
         let freshId = uid();
@@ -604,6 +619,14 @@ export default function Chat(): JSX.Element {
       const detail = await fetchSessionDetail(active);
       if (cancelled) return;
       activeRef.current = active;
+      if (dreamlandSessionId && detail.ok) {
+        list = [{
+          id: active,
+          title: detail.title,
+          model: detail.model,
+          updated_at: 0,
+        }];
+      }
       persistSessions(list);
       setActiveId(active);
       if (!detail.ok) {
@@ -624,14 +647,14 @@ export default function Chat(): JSX.Element {
       // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
       // 会话时，残留的角色提示绝不能糊到无关对话上。
       // R1：角色提示写**会话级 binding**，绝不再污染全局 AssistantConfig.systemPrompt。
-      consumeDreamlandHandoff(active);
+      if (!dreamlandSessionId) consumeDreamlandHandoff(active);
       // 顶栏名册：会话绑定的角色（梦境单角色/群聊）
       setRoster(loadSessionBinding(active)?.characters ?? []);
       loadedRef.current = true;
       setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [persistConfig, persistSessions]);
+  }, [dreamlandSessionId, persistConfig, persistSessions]);
 
   /* ── 标题总结（AIGX 独有：A2A 由后端 title 字段负责）── */
   const summarizeTitle = useCallback(async (id: string): Promise<void> => {
@@ -984,13 +1007,15 @@ export default function Chat(): JSX.Element {
     controllerRef.current?.abort();
   }, []);
 
+  useEffect(() => dreamlandSessionId ? stop : undefined, [dreamlandSessionId, stop]);
+
   /* ── 全局快捷键：Esc 停流 / ⌘·Ctrl+K 新对话 / `/` 聚焦输入 ──
    * newChat 在下方定义，这里用 ref 承接以保持监听只装一次（见 use-chat-hotkeys）。 */
   const newChatRef = useRef<() => void>(() => undefined);
   useChatHotkeys({
     busy,
     onStop: stop,
-    onNewChat: () => newChatRef.current(),
+    onNewChat: () => { if (!dreamlandSessionId) newChatRef.current(); },
     inputRef: composerRef,
   });
 
@@ -1068,10 +1093,14 @@ export default function Chat(): JSX.Element {
     loadedRef.current = true;
     messagesRef.current = detail.msgs;
     setMessages(detail.msgs);
-    consumeDreamlandHandoff(id);
+    if (dreamlandSessionId) {
+      persistSessions([{ id, title: detail.title, model: detail.model, updated_at: 0 }]);
+    } else {
+      consumeDreamlandHandoff(id);
+    }
     setRoster(loadSessionBinding(id)?.characters ?? []);
     if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
-  }, [persistConfig]);
+  }, [dreamlandSessionId, persistConfig, persistSessions]);
 
   const newChat = useCallback(async (): Promise<void> => {
     setSidebarOpen(false);
@@ -1348,14 +1377,20 @@ export default function Chat(): JSX.Element {
       if (!session?.id) throw new Error(t('分叉失败'));
       const copied = res.data?.copied ?? 0;
       const dropped = res.data?.dropped ?? 0;
-      persistSessions([toSessionItem(session), ...sessionsRef.current]);
+      if (dreamlandSessionId) {
+        const binding = loadSessionBinding(source);
+        if (binding) saveSessionBinding({ ...binding, sessionId: session.id, updatedAt: Date.now() });
+        if (conversationMounted.current) openDreamlandSession?.(session.id);
+      } else {
+        persistSessions([toSessionItem(session), ...sessionsRef.current]);
+      }
       addToast(dropped > 0
         ? t('已分叉为新会话：复制 {{copied}} 条，超界截断 {{dropped}} 条', { copied, dropped })
         : t('已分叉为新会话：复制 {{copied}} 条', { copied }));
     } catch (err) {
       addToast(`${t('分叉失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
     }
-  }, [addToast, guardBusy, persistSessions, saveActiveNow, t]);
+  }, [addToast, dreamlandSessionId, guardBusy, openDreamlandSession, persistSessions, saveActiveNow, t]);
 
   const syncReading = useCallback((): void => {
     setAttachmentsReading(pendingImagesRef.current > 0 || pendingFilesRef.current > 0);
@@ -1607,25 +1642,32 @@ export default function Chat(): JSX.Element {
 
   return (
     <div className="asst-layout">
-      <AsstSidebar
-        sessions={sessionItems}
-        activeId={activeId}
-        disabled={busy || historyBusy || loading}
-        onNew={() => void newChat()}
-        onOpen={(id) => void openSession(id)}
-        onRemove={removeSession}
-        onRename={(id, title) => void renameSession(id, title)}
-        onFork={(id) => void forkSession(id)}
-        onClear={clearHistory}
-        onTitleSettings={() => setSettingsOpen(true)}
-        onChatSettings={admin ? () => setChatSettingsOpen(true) : undefined}
-      />
+      {!dreamlandSessionId && (
+        <AsstSidebar
+          sessions={sessionItems}
+          activeId={activeId}
+          disabled={busy || historyBusy || loading}
+          onNew={() => void newChat()}
+          onOpen={(id) => void openSession(id)}
+          onRemove={removeSession}
+          onRename={(id, title) => void renameSession(id, title)}
+          onFork={(id) => void forkSession(id)}
+          onClear={clearHistory}
+          onTitleSettings={() => setSettingsOpen(true)}
+          onChatSettings={admin ? () => setChatSettingsOpen(true) : undefined}
+        />
+      )}
 
       <div className={`asst-main${sidebarOpen ? ' side-open' : ''}`}>
         <AsstTopbar
           title={currentTitle}
           modelLabel={config.model ?? ''}
-          onHistory={() => setSidebarOpen((open) => !open)}
+          onHistory={dreamlandSessionId ? undefined : () => setSidebarOpen((open) => !open)}
+          leading={dreamlandSessionId ? (
+            <Link to="/dreamland" className="asst-top-btn asst-dreamland-back">
+              {t('返回')} · {t('心动梦境')}
+            </Link>
+          ) : undefined}
           onSettings={() => setSettingsOpen(true)}
           onDebugger={() => setDebugOpen((open) => !open)}
           debuggerActive={debugOpen}
@@ -1811,7 +1853,7 @@ export default function Chat(): JSX.Element {
       />
 
       {/* 窄屏左栏：A2A 用 ResponsiveSheet 断点 900，这里沿用 AIGX 的 MobileDrawer */}
-      {sidebarOpen && (
+      {!dreamlandSessionId && sidebarOpen && (
         <MobileDrawer open={sidebarOpen} onClose={() => setSidebarOpen(false)} width="min(280px, 86vw)" ariaLabel={t('历史对话')}>
           <AsstSidebar
             sessions={sessionItems}

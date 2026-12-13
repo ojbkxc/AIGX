@@ -9,14 +9,13 @@
  * SillyTavern character card v2，可双向导入导出——社区现成的卡能直接用。
  *
  * 开始对话的链路：
- *   建会话 → 写开场白 → 写活动会话键 → 写待生效系统提示 → 跳 /chat
- * Chat 侧首启时消费 `aigx_dreamland_prompt`（见 Chat.tsx 的 consume 段），
- * 把角色提示灌进助手配置，之后整段会话都按这个角色说话。
+ *   建会话 → 写开场白 → 写会话级角色绑定 → 在梦境内打开角色对话。
  */
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin } from 'lucide-react';
+import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, Ellipsis } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -24,11 +23,11 @@ import { Button, Input, Textarea, Badge, EmptyState, Modal, Skeleton } from '../
 import PageHeader from '../components/PageHeader';
 import { newId } from '../lib/ids';
 import {
-  ACTIVE_SESSION_KEY,
   DREAMLAND_KEY,
   DREAMLAND_PROMPT_KEY,
   EMPTY_CHARACTER,
   SAMPLE_CHARACTERS,
+  missingSampleCharacters,
   collectTags,
   composeGroupSystemPrompt,
   composeSystemPrompt,
@@ -36,6 +35,8 @@ import {
   deleteCharacterOnServer,
   filterCharacters,
   filterFavorites,
+  getSampleCharacterGender,
+  getSampleCharacterArtwork,
   fromCharacterCard,
   hasSeededSamples,
   loadCharacters,
@@ -65,7 +66,7 @@ import { readCardFromPng, writeCardToPng } from '../lib/png-card';
 import { isCharx, readCardFromCharx } from '../lib/charx';
 import './Dreamland.css';
 
-// 待生效的系统提示键 / Chat 活动会话键统一从 lib 取（R6：键名收敛到单一来源）。
+// 保留导出以兼容旧的角色交接入口。
 export { DREAMLAND_PROMPT_KEY };
 
 /* ── 无图头像的渐变占位：名字哈希 → 色相（纯函数，实时算，不持久化）── */
@@ -91,22 +92,88 @@ const firstCharOf = (name: string): string => {
   return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
 };
 
+function DreamlandArtwork({ character, priority = false }: { character: DreamCharacter; priority?: boolean }) {
+  const avatar = character.avatar.trim();
+  const avatarSrc = isAvatarUrl(avatar) ? avatar : undefined;
+  const cover = getSampleCharacterArtwork(character);
+  return (
+    <DreamlandArtworkMedia
+      key={cover ?? avatar}
+      src={cover ?? avatarSrc}
+      fallback={cover ? avatarSrc : undefined}
+      thumbnail={cover?.replace(/\.webp$/, '-preview.webp')}
+      placeholder={avatar && !avatarSrc ? avatar : firstCharOf(character.name)}
+      hue={dreamlandAvatarHue(character.name)}
+      priority={priority}
+    />
+  );
+}
+
+function DreamlandArtworkMedia({ src, fallback, thumbnail, placeholder, hue, priority }: {
+  src?: string;
+  fallback?: string;
+  thumbnail?: string;
+  placeholder: string;
+  hue: number;
+  priority: boolean;
+}) {
+  const [broken, setBroken] = useState<string[]>([]);
+  const [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const candidate = src && !broken.includes(src)
+    ? src
+    : fallback && !broken.includes(fallback) ? fallback : undefined;
+  const responsive = !priority && !thumbnailFailed && candidate === src && Boolean(thumbnail);
+  return (
+    <span className="dreamland-artwork" aria-hidden="true" style={{ '--dl-hue': hue } as React.CSSProperties}>
+      {candidate ? (
+        <img
+          key={candidate}
+          src={candidate}
+          srcSet={responsive ? `${thumbnail} 450w, ${candidate} 900w` : undefined}
+          sizes={responsive ? '(max-width: 640px) calc(100vw - 56px), (max-width: 1023px) 280px, 320px' : undefined}
+          alt=""
+          loading={priority ? 'eager' : 'lazy'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(event) => {
+            const image = event.currentTarget;
+            if (responsive && image.currentSrc !== image.src) {
+              setThumbnailFailed(true);
+            } else {
+              setBroken((urls) => [...urls, candidate]);
+            }
+          }}
+        />
+      ) : <span className="dreamland-artwork-placeholder">{placeholder}</span>}
+    </span>
+  );
+}
+
 type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
 
 const EMPTY_FORM: FormState = { ...EMPTY_CHARACTER };
+const ROLE_GENDERS = ['all', 'female', 'male'] as const;
+type RoleGenderFilter = (typeof ROLE_GENDERS)[number];
 
 export default function Dreamland(): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const addToast = useToast();
+  const galleryMounted = useRef(false);
+  useEffect(() => {
+    galleryMounted.current = true;
+    return () => { galleryMounted.current = false; };
+  }, []);
 
   const [characters, setCharacters] = useState<DreamCharacter[]>([]);
   /** 服务端对齐是否已结束：未结束且本地无缓存时显示 Skeleton，避免「空态」闪一下再跳出角色。 */
   const [serverChecked, setServerChecked] = useState(false);
   const [query, setQuery] = useState('');
   const [activeTag, setActiveTag] = useState('');
+  const [roleGender, setRoleGender] = useState<RoleGenderFilter>('all');
   /** 只看收藏（A6）。 */
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const activeFilters = Number(Boolean(activeTag)) + Number(onlyFavorites) + Number(roleGender !== 'all');
   /** 服务端默认角色 id（A6 消费 default_id）：置顶 + 默认徽标 + 设为默认。 */
   const [defaultId, setDefaultId] = useState('');
   const [editing, setEditing] = useState<DreamCharacter | null>(null);
@@ -114,6 +181,8 @@ export default function Dreamland(): JSX.Element {
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [startingId, setStartingId] = useState('');
+  const [previewId, setPreviewId] = useState('');
+  const previewCharacter = characters.find((character) => character.id === previewId);
   /** 多开场白选择弹窗：非 null 时显示，选完再 startChat(c, index)。 */
   const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
   /** 组队多选：卡上勾选的角色 id（≥2 才能组队开聊）。 */
@@ -124,6 +193,14 @@ export default function Dreamland(): JSX.Element {
   const [personaPanelOpen, setPersonaPanelOpen] = useState(false);
   const [personaEditing, setPersonaEditing] = useState<Persona | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const secondaryActions = useRef<HTMLDetailsElement>(null);
+  const runSecondaryAction = (action: () => void) => {
+    if (secondaryActions.current) {
+      secondaryActions.current.open = false;
+      secondaryActions.current.querySelector('summary')?.focus();
+    }
+    action();
+  };
 
   /* R-03：角色被删除/重置/服务端刷新后，清洗已不存在的勾选，避免
      「已选 N 位角色」虚高、组队按钮可点但实际不足 2 位。 */
@@ -252,13 +329,14 @@ export default function Dreamland(): JSX.Element {
   const tags = useMemo(() => collectTags(characters), [characters]);
   const visible = useMemo(() => {
     let list = filterCharacters(characters, query, activeTag);
+    if (roleGender !== 'all') list = list.filter((c) => getSampleCharacterGender(c.id) === roleGender);
     if (onlyFavorites) list = filterFavorites(list);
     // 默认角色置顶（其余保持原序）
     if (defaultId) {
       list = [...list].sort((a, b) => (b.id === defaultId ? 1 : 0) - (a.id === defaultId ? 1 : 0));
     }
     return list;
-  }, [characters, query, activeTag, onlyFavorites, defaultId]);
+  }, [characters, query, activeTag, roleGender, onlyFavorites, defaultId]);
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
@@ -424,7 +502,7 @@ export default function Dreamland(): JSX.Element {
     await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
   };
 
-  /** 建会话 → 写开场白 → 写会话级绑定 + 交接键 → 跳 /chat。单角色与群聊共用。 */
+  /** 建会话 → 写开场白 → 写会话级绑定 → 打开梦境内对话。单角色与群聊共用。 */
   const launchChat = async (
     cast: DreamCharacter[],
     prompt: string,
@@ -450,27 +528,15 @@ export default function Dreamland(): JSX.Element {
     } catch {
       /* 开场白写失败不拦路：进对话后用户开口一样能开始 */
     }
-    try {
-      // 会话级绑定（1.5b 起 Chat 按此读取，切会话不串味）；同时保留全局交接键兜底
-      const roster = cast.map((c) => ({ id: c.id, name: c.name, avatar: c.avatar }));
-      const characterIds = cast.map((c) => c.id);
-      saveSessionBinding({
-        sessionId,
-        characters: roster,
-        characterIds,
-        systemPrompt: prompt,
-        updatedAt: Date.now(),
-      });
-      localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
-      localStorage.setItem(
-        DREAMLAND_PROMPT_KEY,
-        JSON.stringify({ sessionId, prompt, name: title, characters: roster, characterIds }),
-      );
-    } catch {
-      /* 隐私模式写不进 localStorage：仍可跳转，只是不带角色设定 */
-    }
+    saveSessionBinding({
+      sessionId,
+      characters: cast.map((c) => ({ id: c.id, name: c.name, avatar: c.avatar })),
+      characterIds: cast.map((c) => c.id),
+      systemPrompt: prompt,
+      updatedAt: Date.now(),
+    });
     setStartingId('');
-    navigate('/chat');
+    if (galleryMounted.current) navigate(`/dreamland/conversation/${encodeURIComponent(sessionId)}`);
   };
 
   /* ── 导入 / 导出 ── */
@@ -638,6 +704,17 @@ export default function Dreamland(): JSX.Element {
     if (files.length) void importFiles(files);
   };
 
+  const missingSamples = useMemo(() => missingSampleCharacters(characters), [characters]);
+  const addMissingSamples = (): void => {
+    if (missingSamples.length === 0) return;
+    const now = Date.now();
+    const added = missingSamples.map((card) => ({ ...card, createdAt: now, updatedAt: now }));
+    persist([...characters, ...added]);
+    markSamplesSeeded();
+    for (const card of added) void pushCharacterToServer(api, card);
+    addToast(t('已补齐内置角色'));
+  };
+
   const resetAll = (): void => {
     setConfirmState({
       title: t('恢复示例角色'),
@@ -673,15 +750,41 @@ export default function Dreamland(): JSX.Element {
         subtitle={t('挑一个角色，开始一段对话')}
         actions={
           <div className="dreamland-header-actions">
-            <Button variant="outline" onClick={() => setPersonaPanelOpen(true)}>
-              <UserRound size={16} /> {t('我的人设')}
-            </Button>
-            <Button variant="outline" onClick={() => fileRef.current?.click()}>
-              <Upload size={16} /> {t('导入角色卡')}
-            </Button>
             <Button onClick={openCreate}>
-              <Plus size={16} /> {t('新建角色')}
+              <Plus size={16} aria-hidden="true" /> {t('新建角色')}
             </Button>
+            <details
+              className="dreamland-extra-actions"
+              ref={secondaryActions}
+              onBlur={(event) => {
+                if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
+                  event.currentTarget.open = false;
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                event.stopPropagation();
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector('summary')?.focus();
+              }}
+            >
+              <summary className="btn btn-outline">
+                <Ellipsis size={16} aria-hidden="true" /> {t('更多操作')}
+              </summary>
+              <div className="dreamland-extra-actions-panel">
+                <Button variant="ghost" onClick={() => runSecondaryAction(() => setPersonaPanelOpen(true))}>
+                  <UserRound size={16} aria-hidden="true" /> {t('我的人设')}
+                </Button>
+                <Button variant="ghost" onClick={() => runSecondaryAction(() => fileRef.current?.click())}>
+                  <Upload size={16} aria-hidden="true" /> {t('导入角色卡')}
+                </Button>
+                {serverChecked && missingSamples.length > 0 && (
+                  <Button variant="ghost" onClick={() => runSecondaryAction(addMissingSamples)}>
+                    {t('补齐内置角色')}
+                  </Button>
+                )}
+              </div>
+            </details>
           </div>
         }
       />
@@ -699,20 +802,43 @@ export default function Dreamland(): JSX.Element {
         </div>
       )}
 
-      <div className="dreamland-toolbar">
-        <div className="dreamland-search">
-          <Search size={16} className="dreamland-search-icon" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('搜索角色、人设或标签')}
-            aria-label={t('搜索角色')}
-          />
+      <FilterDisclosure
+        defaultOpen={false}
+        activeCount={activeFilters}
+        panelClassName="dreamland-filter-panel"
+        primary={
+          <div className="dreamland-search">
+            <Search size={16} className="dreamland-search-icon" />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t('搜索角色、人设或标签')}
+              aria-label={t('搜索角色')}
+            />
+          </div>
+        }
+      >
+        <div className="dreamland-tags" role="group" aria-label={t('角色性别')}>
+          {ROLE_GENDERS.map((gender) => {
+            const label = gender === 'all' ? t('全部') : gender === 'female' ? t('女角色') : t('男角色');
+            return (
+              <button
+                key={gender}
+                type="button"
+                className={`dreamland-tag${roleGender === gender ? ' is-active' : ''}`}
+                aria-pressed={roleGender === gender}
+                onClick={() => setRoleGender(gender)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
-        <div className="dreamland-tags">
+        <div className="dreamland-tags" role="group" aria-label={t('标签')}>
           <button
             type="button"
             className={`dreamland-tag${activeTag ? '' : ' is-active'}`}
+            aria-pressed={!activeTag}
             onClick={() => setActiveTag('')}
           >
             {t('全部')}
@@ -722,6 +848,7 @@ export default function Dreamland(): JSX.Element {
               key={tag}
               type="button"
               className={`dreamland-tag${activeTag === tag ? ' is-active' : ''}`}
+              aria-pressed={activeTag === tag}
               onClick={() => setActiveTag(activeTag === tag ? '' : tag)}
             >
               {tag}
@@ -737,7 +864,7 @@ export default function Dreamland(): JSX.Element {
         >
           <Star size={14} fill={onlyFavorites ? 'currentColor' : 'none'} /> {t('只看收藏')}
         </button>
-      </div>
+      </FilterDisclosure>
 
       {/* 组队多选条：勾了人出现；≥2 才能开聊 */}
       {pickedIds.length > 0 && (
@@ -798,10 +925,7 @@ export default function Dreamland(): JSX.Element {
       ) : (
         <div className="dreamland-grid">
           {visible.map((c) => {
-            const avatarRaw = c.avatar.trim();
-            const hasImage = Boolean(avatarRaw) && isAvatarUrl(avatarRaw);
             const picked = pickedIds.includes(c.id);
-            const hue = dreamlandAvatarHue(c.name);
             return (
               <article
                 key={c.id}
@@ -820,28 +944,18 @@ export default function Dreamland(): JSX.Element {
                 </button>
 
                 <header className="dreamland-card-head">
-                  {/* 信息区整块可点 = 进入对话（方案 A：真实 button，无嵌套交互） */}
-                  <button type="button" className="dreamland-card-open" onClick={() => beginChat(c)}>
-                    <div
-                      className={`dreamland-avatar${hasImage ? '' : ' is-placeholder'}`}
-                      style={{ '--dl-hue': hue } as React.CSSProperties}
-                      aria-hidden="true"
-                    >
-                      {hasImage ? (
-                        <img src={avatarRaw} alt="" />
-                      ) : (
-                        <span>{avatarRaw || firstCharOf(c.name)}</span>
-                      )}
-                    </div>
-                    <div className="dreamland-card-title">
-                      <h3>
-                        {c.name}
-                        {c.id === defaultId && <span className="dreamland-default-badge">{t('默认')}</span>}
-                      </h3>
-                      {c.tagline && <p>{c.tagline}</p>}
-                    </div>
+                  <button
+                    type="button"
+                    className="dreamland-card-open"
+                    onClick={() => setPreviewId(c.id)}
+                    aria-haspopup="dialog"
+                    aria-label={t('预览角色：{{name}}', { name: c.name })}
+                  >
+                    <DreamlandArtwork character={c} />
+                    <span className="dreamland-preview-badge" aria-hidden="true">
+                      <Expand size={14} /> {t('角色预览')}
+                    </span>
                   </button>
-
                   {/* 收藏星：右上角角标 */}
                   <button
                     type="button"
@@ -854,6 +968,14 @@ export default function Dreamland(): JSX.Element {
                     <Star size={16} fill={c.favorite ? 'currentColor' : 'none'} />
                   </button>
                 </header>
+
+                <div className="dreamland-card-title">
+                  <h3>
+                    {c.name}
+                    {c.id === defaultId && <span className="dreamland-default-badge">{t('默认')}</span>}
+                  </h3>
+                  {c.tagline && <p>{c.tagline}</p>}
+                </div>
 
                 {c.description && <p className="dreamland-card-desc">{c.description}</p>}
 
@@ -945,6 +1067,39 @@ export default function Dreamland(): JSX.Element {
           })}
         </div>
       )}
+
+      <Modal
+        open={Boolean(previewCharacter)}
+        onClose={() => setPreviewId('')}
+        title={previewCharacter?.name}
+        size="lg"
+        footer={previewCharacter && (
+          <Button
+            disabled={Boolean(startingId)}
+            onClick={() => {
+              setPreviewId('');
+              beginChat(previewCharacter);
+            }}
+          >
+            <MessageCircle size={16} /> {t('开始对话')}
+          </Button>
+        )}
+      >
+        {previewCharacter && (
+          <div className="dreamland-character-preview">
+            <div className="dreamland-character-stage">
+              <DreamlandArtwork character={previewCharacter} priority />
+            </div>
+            <div className="dreamland-character-story">
+              {previewCharacter.tagline && <p className="dreamland-preview-tagline">{previewCharacter.tagline}</p>}
+              {previewCharacter.scenario && <p className="dreamland-preview-scenario">{previewCharacter.scenario}</p>}
+              {previewCharacter.firstMessage && (
+                <blockquote className="dreamland-preview-greeting">{previewCharacter.firstMessage}</blockquote>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={modalOpen}

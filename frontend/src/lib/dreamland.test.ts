@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DREAMLAND_KEY,
   EMPTY_CHARACTER,
+  SAMPLE_CHARACTERS,
+  getSampleCharacterGender,
+  getSampleCharacterArtwork,
+  missingSampleCharacters,
   SESSION_BINDING_PREFIX,
   applyMacros,
   buildGreeting,
@@ -42,6 +46,56 @@ import {
   type LoreEntry,
   type SessionCharacterBinding,
 } from './dreamland';
+
+describe('Dreamland sample portraits', () => {
+  it('gives every sample its own bundled human portrait', () => {
+    const urls = SAMPLE_CHARACTERS.map((character) => character.avatar);
+    expect(urls).toHaveLength(10);
+    expect(new Set(urls).size).toBe(10);
+    for (const url of urls) expect(url).toMatch(/^\/dreamland\/portraits\/[a-z0-9-]+\.webp$/);
+  });
+
+  it('balances the default roster and adds only absent samples', () => {
+    const genders = SAMPLE_CHARACTERS.map((character) => getSampleCharacterGender(character.id));
+    expect(genders.filter((gender) => gender === 'male')).toHaveLength(5);
+    expect(genders.filter((gender) => gender === 'female')).toHaveLength(5);
+    expect(getSampleCharacterGender('custom')).toBeNull();
+    const oldRoster = SAMPLE_CHARACTERS.slice(0, 8);
+    expect(missingSampleCharacters(oldRoster).map((c) => c.id)).toEqual([
+      'sample-architect', 'sample-restorer',
+    ]);
+    expect(missingSampleCharacters(SAMPLE_CHARACTERS)).toEqual([]);
+  });
+
+  it('updates the old sample emoji or blank without overwriting a custom image', () => {
+    const id = 'sample-warm-night';
+    const expected = '/dreamland/portraits/wen-yan.webp';
+    expect(normalizeCharacter({ id, avatar: '🌙' }).avatar).toBe(expected);
+    expect(normalizeCharacter({ id, avatar: '' }).avatar).toBe(expected);
+    expect(normalizeCharacter({ id, avatar: '/my-avatar.png' }).avatar).toBe('/my-avatar.png');
+    expect(normalizeCharacter({ id: 'custom', avatar: '🌙' }).avatar).toBe('🌙');
+  });
+
+  it('upgrades earlier session rosters without mutating the saved binding', () => {
+    const session = 'old-sample-session';
+    const key = SESSION_BINDING_PREFIX + session;
+    const stored = JSON.stringify({
+      characters: [
+        { id: 'sample-tea-house', name: '阿棠', avatar: '🍵' },
+        { id: 'custom', name: '自定义', avatar: '/custom.png' },
+      ],
+    });
+    localStorage.setItem(key, stored);
+    try {
+      expect(loadSessionBinding(session)?.characters.map((c) => c.avatar)).toEqual([
+        '/dreamland/portraits/a-tang.webp', '/custom.png',
+      ]);
+      expect(localStorage.getItem(key)).toBe(stored);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+});
 
 function card(overrides: Partial<DreamCharacter> = {}): DreamCharacter {
   return normalizeCharacter({
@@ -1257,5 +1311,16 @@ describe('A6 · toggleFavorite / filterFavorites', () => {
   it('只看收藏筛选：只保留 favorite=true', () => {
     const items = [card({ id: 'a', name: '甲', favorite: true }), card({ id: 'b', name: '乙' })];
     expect(filterFavorites(items).map((c) => c.id)).toEqual(['a']);
+  });
+});
+
+describe('内置角色立绘', () => {
+  it('只对原装头像使用配套立绘，自定义图和自定义角色不被替换', () => {
+    const stock = SAMPLE_CHARACTERS[0];
+    expect(getSampleCharacterArtwork(stock)).toBe('/dreamland/artwork/wen-yan.webp');
+    expect(getSampleCharacterArtwork({ ...stock, avatar: '/custom.webp' })).toBeUndefined();
+    expect(getSampleCharacterArtwork({ ...stock, id: 'custom' })).toBeUndefined();
+    expect(getSampleCharacterArtwork({ ...stock, id: '__proto__' })).toBeUndefined();
+    expect(new Set(SAMPLE_CHARACTERS.map(getSampleCharacterArtwork)).size).toBe(10);
   });
 });

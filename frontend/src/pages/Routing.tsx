@@ -25,6 +25,7 @@
  * **同时挂载**但只有当前那块拉数据（`active` 控制），所以切走再切回，
  * 未保存草稿仍在 —— 与 A2A 的 useSpecialEditor 口径一致。
  */
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1204,14 +1205,17 @@ export default function Routing(): JSX.Element {
           A2A 的「仅在途」在本仓没有在途标记，改落为「仅失败」（服务端 status=error 过滤）；
           该项与 A2A 语义不同，已记入交付清单。
         */}
-        <div className="rt-replay-tools">
-          <input
-            className="form-input"
-            placeholder={t('搜索请求、模型或账号')}
-            aria-label={t('搜索请求、模型或账号')}
-            value={replaySearch}
-            onChange={(e) => { setReplaySearch(e.target.value); setReplayPage(0); }}
-          />
+        <FilterDisclosure panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes > 0, replayStatus, replayRunningOnly].filter(Boolean).length}
+          primary={<>
+              <input
+                className="form-input"
+                placeholder={t('搜索请求、模型或账号')}
+                aria-label={t('搜索请求、模型或账号')}
+                value={replaySearch}
+                onChange={(e) => { setReplaySearch(e.target.value); setReplayPage(0); }}
+              />
+          </>}
+        >
           <select
             className="form-input"
             aria-label={t('请求模型')}
@@ -1260,7 +1264,7 @@ export default function Routing(): JSX.Element {
             />
             <span>{t('仅在途')}</span>
           </label>
-        </div>
+        </FilterDisclosure>
         {replayError ? (
           <div className="rt-replay-empty" role="alert">{t('列表读取失败：{{msg}}', { msg: replayError })}</div>
         ) : replayRows.length === 0 ? (

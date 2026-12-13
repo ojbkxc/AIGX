@@ -309,3 +309,20 @@
 .lg-speed-bad {
   color: var(--danger-text);
 }
+
+.lg-filter-tools .filter-disclosure-bar,
+.lg-filter-actions {
+  padding-inline: 14px;
+}
+
+.lg-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lg-filter-tools .filter-disclosure-bar .form-input {
+  height: var(--control-h-sm, 30px);
+}

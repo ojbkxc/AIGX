@@ -19,6 +19,7 @@
 //       POST /api/maintenance/run/{taskId}
 //       POST /api/maintenance/records/{id}/retry  {itemId?}
 
+import FilterDisclosure from './ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '../lib/format';
@@ -637,7 +638,16 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
       {/* 筛选条（对齐 A2A maintenance-records.tsx 的四件套）：维护类型 / 执行结果 /
           触发方式 / 关键词。A2A 的「自动」档把 passive 一并纳入（两者都是非人工），
           AIGX 另给「被动」单列一档（后端 run_matches 支持，否则记录只能被含糊掉）。 */}
-      <div className="mtp-filters">
+      <FilterDisclosure panelClassName="mtp-filters" activeCount={[query.taskId, query.status, query.source].filter(Boolean).length}
+        primary={<>
+            <Input
+              placeholder={t('搜索账号、提供商或插件')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label={t('搜索账号、提供商或插件')}
+            />
+        </>}
+      >
         <Select value={query.taskId} onChange={(e) => changeQuery({ taskId: e.target.value })} aria-label={t('维护类型')}>
           <option value="">{t('全部类型')}</option>
           {TASKS.map((taskId) => (
@@ -657,13 +667,7 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
           <option value="manual">{t('手动触发')}</option>
           <option value="passive">{t('客户端触发')}</option>
         </Select>
-        <Input
-          placeholder={t('搜索账号、提供商或插件')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          aria-label={t('搜索账号、提供商或插件')}
-        />
-      </div>
+      </FilterDisclosure>
 
       {/* 执行记录表（对齐 A2A maintenance-records.tsx 的七列 + 底栏）：
           执行时间 / 维护类型(带「失败重试」标) / 触发方式 / 结果 / 执行汇总 / 耗时 / 操作。
@@ -913,7 +917,7 @@ function MaintenanceDetailDialog({
               <EmptyState icon="🗂️" message={emptyText} />
             ) : (
               <>
-                <div className="mtp-detail-filters">
+                <FilterDisclosure panelClassName="mtp-detail-filters" activeCount={[filter !== 'all', provider].filter(Boolean).length}>
                   <div className="mtp-seg" role="group" aria-label={t('明细状态筛选')}>
                     {(
                       [
@@ -953,7 +957,7 @@ function MaintenanceDetailDialog({
                       </option>
                     ))}
                   </Select>
-                </div>
+                </FilterDisclosure>
                 <table className="mtp-table mtp-detail-table">
                   <thead>
                     <tr>

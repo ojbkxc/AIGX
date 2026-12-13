@@ -16,6 +16,41 @@ test('登录方式支持键盘切换，重置密码弹窗能返回原表单', as
   await expect(page.locator('#password')).toBeVisible();
 });
 
+test('登录页在桌面和手机都居中，第三方入口单列，支持明暗主题', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('theme', 'light'));
+  await page.route('**/api/auth/oauth/providers', (route) =>
+    route.fulfill({ json: {
+      success: true,
+      data: { google: { enabled: true }, github: { enabled: true }, linuxdo: { enabled: true } },
+    } }),
+  );
+  await page.goto('/login');
+
+  const screen = page.locator('.login-page--minimal');
+  const card = screen.locator('.login-card');
+  const brand = screen.locator('.access-identity');
+  const providers = screen.locator('.login-providers button');
+  await expect(brand).toBeVisible();
+  await expect(screen.locator('.access-art')).toHaveCount(0);
+  await expect(card.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(providers).toHaveCount(3);
+  await expect(providers.last()).toBeEnabled();
+  const cardBox = await card.boundingBox();
+  const first = await providers.first().boundingBox();
+  const last = await providers.last().boundingBox();
+  const viewport = page.viewportSize();
+  if (!cardBox || !first || !last || !viewport) throw new Error('登录页布局未渲染');
+  expect(Math.abs(cardBox.x + cardBox.width / 2 - viewport.width / 2)).toBeLessThan(2);
+  expect(first.x).toBeCloseTo(last.x, 0);
+  expect(last.y).toBeGreaterThan(first.y + first.height);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  await expect(screen).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+
+  await screen.getByRole('button', { name: '切换主题' }).click();
+  await expect(screen).toHaveCSS('background-color', 'rgb(22, 22, 22)');
+  await expect(card.getByRole('textbox', { name: '邮箱 / 用户名' })).toBeVisible();
+});
+
 test('侧栏账户菜单可操作且未被收起的边栏裁掉', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
   await page.goto('/');
@@ -108,3 +143,47 @@ for (const theme of ['light', 'dark'] as const) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   });
 }
+
+test('共享界面支持跳过导航，手机顶部显示当前页面并保留搜索和菜单', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  await page.goto('/model-manage');
+  const title = page.getByRole('heading', { name: '模型管理', exact: true });
+  await expect(title).toBeVisible();
+
+  const skip = page.getByRole('link', { name: '跳到主要内容', exact: true });
+  await skip.focus();
+  await expect(skip).toBeInViewport();
+  await skip.press('Enter');
+  await expect(page.locator('#app-main')).toBeFocused();
+  expect(new URL(page.url()).hash).toBe('');
+
+  if (isMobile) {
+    const header = page.locator('.mobile-topbar');
+    await expect(header.locator('.mobile-brand')).toHaveText('模型管理');
+    await expect(header.getByRole('button', { name: '搜索页面与配置项' })).toHaveCSS('height', '44px');
+    await header.getByRole('button', { name: '打开菜单' }).click();
+    await expect(page.locator('.sidebar-aside-drawer .nav-item[aria-current="page"]')).toHaveText('模型管理');
+  } else {
+    await expect(page.locator('.sidebar-desktop .nav-item[aria-current="page"]')).toHaveText('模型管理');
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test('设置搜索可以用方向键和 Enter 跳转，焦点停在目标区块', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/settings');
+  const search = page.getByRole('searchbox', { name: '搜索设置项' });
+  await search.fill('语言');
+  const resultList = page.getByRole('group', { name: '设置项', exact: true });
+  const result = resultList.getByRole('button', { name: /语言/ }).first();
+  await expect(result).toBeVisible();
+  await search.press('ArrowDown');
+  await expect(result).toBeFocused();
+  await result.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await search.press('Enter');
+  await expect(page).toHaveURL(/tab=display/);
+  await expect(page.locator('#settings-sec-language')).toBeFocused();
+  await expect(resultList).toBeHidden();
+});

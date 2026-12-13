@@ -283,9 +283,9 @@ pub(crate) fn charge_usage_with_tools(
                                 remaining: 0,
                             });
                     }
-                    if collected > 0 {
-                        let _ = state.api_key_store.charge_quota(&api_key.id, collected);
-                    }
+                    state
+                        .api_key_store
+                        .settle_unreserved_usage(&api_key.id, collected);
                     return collected;
                 }
                 // P0-1：单发计费没有预留兜底，余额不足时 try_charge 会吞单
@@ -315,15 +315,16 @@ pub(crate) fn charge_usage_with_tools(
                         });
                 }
             }
-            // 钱包侧已如实记账（P0-1：charge_or_overdraft 余额不足也记
-            // used/overdraft；仅用户不存在时 false），key 侧按实扣同步记账。
-            if charged_wallet {
-                let _ = state.api_key_store.charge_quota(&api_key.id, collected);
-            }
         } else {
-            let _ = state.api_key_store.charge_quota(&api_key.id, cost);
             collected = cost;
         }
+
+        // Record usage already collected from the wallet or subscription.
+        // An unbound key itself is the ledger. Do not reapply admission here:
+        // another concurrent request can exhaust the key after this one starts.
+        state
+            .api_key_store
+            .settle_unreserved_usage(&api_key.id, collected);
     }
     collected
 }
@@ -877,12 +878,11 @@ fn distribute_settlement(
         }
     }
 
-    // 结算 API key 配额
-    if reservation.key_token != 0 {
-        state
-            .api_key_store
-            .settle_quota(&api_key.id, reservation.key_token, actual_cost);
-    }
+    // Even a zero estimate can produce billable usage, for example tool calls
+    // only known after generation. The key ledger handles an empty hold.
+    state
+        .api_key_store
+        .settle_quota(&api_key.id, reservation.key_token, actual_cost);
 }
 
 /// 结算预留配额（P1：两段式计费第二步）。

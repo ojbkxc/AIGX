@@ -1,0 +1,87 @@
+import { test, expect, loginAsAdmin, ACTIVE_KEY } from './fixtures';
+
+test('角色对话留在梦境，不修改普通聊天的活动会话', async ({ page, pageErrors }) => {
+  await loginAsAdmin(page);
+  await page.addInitScript((key) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, 'ordinary-chat');
+  }, ACTIVE_KEY);
+  await page.route('**/api/dreamland/characters', async (route) => {
+    await route.fulfill({
+      json: {
+        success: true,
+        data: [{ id: 'sample-tutor', name: '梦境导航角色', firstMessage: '只在梦境继续这段对话。' }],
+      },
+    });
+  });
+
+  await page.goto('/dreamland');
+  const portrait = page.getByRole('button', { name: '预览角色：梦境导航角色' });
+  await expect(portrait.locator('img')).toHaveAttribute('src', '/dreamland/artwork/lin-zhixia.webp');
+  await expect(portrait.locator('img')).toHaveAttribute('srcset', /lin-zhixia-preview\.webp 450w/);
+  await expect.poll(() => portrait.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await portrait.click();
+  const preview = page.getByRole('dialog', { name: '梦境导航角色' });
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('img')).not.toHaveAttribute('srcset', /.+/);
+  await expect(preview.getByText('只在梦境继续这段对话。')).toBeVisible();
+  await expect(page).toHaveURL(/\/dreamland$/);
+  await page.keyboard.press('Escape');
+  await expect(preview).toBeHidden();
+  await expect(portrait).toBeFocused();
+  await portrait.press('Enter');
+  await preview.getByRole('button', { name: '开始对话', exact: true }).click();
+  await expect(page).toHaveURL(/\/dreamland\/conversation\/[^/]+$/);
+  await expect(page.getByRole('heading', { name: '梦境导航角色' })).toBeVisible();
+  await expect(page.locator('.asst-flow')).toContainText('只在梦境继续这段对话。');
+  await expect(page.locator('.asst-layout > .asst-side')).toHaveCount(0);
+  expect(await page.evaluate((key) => localStorage.getItem(key), ACTIVE_KEY)).toBe('ordinary-chat');
+
+  await page.reload();
+  await expect(page.locator('.asst-flow')).toContainText('只在梦境继续这段对话。');
+  await page.getByRole('link', { name: '返回 · 心动梦境' }).click();
+  await expect(page).toHaveURL(/\/dreamland$/);
+  await expect(page.getByRole('button', { name: '开始对话', exact: true })).toBeVisible();
+  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+});
+
+test('手机角色预览保留自定义图与减少动效设置', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loginAsAdmin(page);
+  await page.route('**/api/dreamland/characters', async (route) => {
+    await route.fulfill({
+      json: {
+        success: true,
+        data: [{ id: 'sample-tutor', name: '自定义头像', avatar: '/dreamland/portraits/a-tang.webp', firstMessage: '晚上好。' }],
+      },
+    });
+  });
+  await page.goto('/dreamland');
+  const portrait = page.getByRole('button', { name: '预览角色：自定义头像' });
+  await expect(portrait.locator('img')).toHaveAttribute('src', '/dreamland/portraits/a-tang.webp');
+  await portrait.click();
+  const preview = page.getByRole('dialog', { name: '自定义头像' });
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('img')).toHaveCSS('animation-name', 'none');
+  await expect(preview.getByRole('button', { name: '开始对话', exact: true })).toBeInViewport();
+  await expect(page).toHaveURL(/\/dreamland$/);
+});
+
+test('梦境主操作始终可见，低频操作可收起且支持键盘', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/dreamland');
+  const actions = page.locator('.dreamland-header-actions');
+  const more = actions.locator('summary');
+  const persona = actions.getByText('我的人设', { exact: true });
+  await expect(actions.getByRole('button', { name: '新建角色' })).toBeVisible();
+  await expect(more).toHaveText('更多操作');
+  await expect(persona).toBeHidden();
+  await more.focus();
+  await more.press('Enter');
+  await expect(persona).toBeVisible();
+  await expect(actions.getByRole('button', { name: '导入角色卡' })).toBeVisible();
+  await persona.focus();
+  await persona.press('Escape');
+  await expect(persona).toBeHidden();
+  await expect(more).toBeFocused();
+});

@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -248,8 +249,8 @@ export default function Security(): JSX.Element {
       </div>
 
       {/* 筛选区 */}
-      <Card title={t('筛选')} bodyClassName="">
-        <div className="security-filter-row">
+      <Card bodyClassName="">
+        <FilterDisclosure panelClassName="security-filter-row" activeCount={[timeRange !== '24h', eventType].filter(Boolean).length}>
           <Select
             label={t('时间范围')}
             value={timeRange}
@@ -271,7 +272,7 @@ export default function Security(): JSX.Element {
           <div className="security-filter-action">
             <Button size="sm" onClick={handleSearch} disabled={loading}>{loading ? t('查询中...') : t('查询')}</Button>
           </div>
-        </div>
+        </FilterDisclosure>
       </Card>
 
       {/* 事件列表 */}

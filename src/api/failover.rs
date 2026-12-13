@@ -8,7 +8,8 @@
 //! Anthropic（`api/anthropic.rs`）与 OpenAI（`api/openai/chat.rs`、
 //! `api/openai/responses.rs`）两侧 failover 循环共用，口径一致。
 
-use std::time::{Duration, Instant};
+use std::{future::Future, time::Duration};
+use tokio::time::Instant;
 
 /// 单次请求的 failover 最多尝试几个候选渠道（含第一个）。
 ///
@@ -19,8 +20,8 @@ pub const FAILOVER_MAX_ATTEMPTS: usize = 5;
 /// failover 循环的总时间预算（从循环开始计）的**地板值**。
 ///
 /// 取 90s：覆盖「前几个候选各撞一次首事件超时」的常见情况，又不至于让单个
-/// 请求无限期挂住。注意预算只约束「尝试新候选」；已经建立的流不受影响
-/// （流式请求的读空闲与 24h 上限由 bridge 层负责）。
+/// 请求无限期挂住。所有接入点在尝试新候选前检查预算；Responses 同时约束
+/// 正在等待首个可用响应的候选。已经交付的流不受影响（流空闲由 bridge 层负责）。
 ///
 /// **它不是实际预算**：实际预算见 [`default_total_budget`]——首个候选的等待
 /// 窗口是可配的（`sse_first_event_deadline`，默认 30s），固定 90s 会在
@@ -44,6 +45,28 @@ pub fn default_total_budget() -> Duration {
 pub(crate) fn total_budget_for(per_attempt: Duration) -> Duration {
     let needed = per_attempt.saturating_mul(FAILOVER_MAX_ATTEMPTS as u32);
     FAILOVER_TOTAL_BUDGET.max(needed)
+}
+
+/// A gateway deadline is not necessarily evidence that an upstream is unhealthy:
+/// the last candidate may have inherited only a sliver of the request budget.
+#[derive(Debug)]
+pub(crate) struct CandidateDeadline {
+    pub(crate) request_budget_exhausted: bool,
+    wait: Duration,
+}
+
+impl CandidateDeadline {
+    pub(crate) fn into_bridge_error(self) -> crate::bridge::BridgeError {
+        crate::bridge::BridgeError::Timeout {
+            elapsed_ms: self.wait.as_millis() as u64,
+            cause: if self.request_budget_exhausted {
+                "gateway failover deadline reached before the response"
+            } else {
+                "upstream did not produce a response within its initial window"
+            }
+            .into(),
+        }
+    }
 }
 
 /// failover 预算状态：记录循环起点与已尝试次数。
@@ -94,6 +117,38 @@ impl FailoverBudget {
     /// 预算剩余时间（耗尽后为 0）。
     pub fn remaining(&self) -> Duration {
         self.total_budget.saturating_sub(self.started.elapsed())
+    }
+
+    /// Apply both deadlines to pre-response work only; a returned stream is
+    /// no longer managed by this timer. None keeps the bridge's own limit,
+    /// while still enforcing the remaining overall request budget.
+    pub(crate) async fn run_candidate<F, T>(
+        &self,
+        provider_window: Option<Duration>,
+        attempt: F,
+    ) -> Result<T, CandidateDeadline>
+    where
+        F: Future<Output = T>,
+    {
+        let now = Instant::now();
+        let request_end = self.started + self.total_budget;
+        let provider_end = provider_window.map(|window| now + window);
+        let request_budget_exhausted = provider_end.is_none_or(|end| request_end < end);
+        let end = provider_end.map_or(request_end, |end| request_end.min(end));
+        let missed = || CandidateDeadline {
+            request_budget_exhausted,
+            wait: if request_budget_exhausted {
+                self.total_budget
+            } else {
+                end.saturating_duration_since(now)
+            },
+        };
+        if now >= end {
+            return Err(missed());
+        }
+        tokio::time::timeout_at(end, attempt)
+            .await
+            .map_err(|_| missed())
     }
 
     /// 因预算停止时给日志/错误用的一行说明。
@@ -162,6 +217,59 @@ mod tests {
             total_budget_for(Duration::from_secs(90)),
             Duration::from_secs(450)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_first_candidate_leaves_time_for_the_next_candidate() {
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        budget.record_attempt();
+        let first = budget
+            .run_candidate(Some(Duration::from_secs(3)), async {
+                tokio::time::sleep(Duration::from_secs(2)).await; // headers
+                tokio::time::sleep(Duration::from_secs(2)).await; // useful SSE
+                "late"
+            })
+            .await
+            .unwrap_err();
+        assert!(!first.request_budget_exhausted);
+        assert_eq!(first.wait, Duration::from_secs(3));
+        assert!(budget.can_attempt());
+
+        budget.record_attempt();
+        let second = budget
+            .run_candidate(Some(Duration::from_secs(3)), async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                "answer"
+            })
+            .await
+            .unwrap();
+        assert_eq!(second, "answer");
+        assert!(budget.remaining() >= Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn last_candidate_cannot_start_a_fresh_request_window() {
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(5));
+        budget.record_attempt();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let timeout = budget
+            .run_candidate(Some(Duration::from_secs(3)), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(timeout.request_budget_exhausted);
+        assert_eq!(timeout.into_bridge_error().http_status(), 504);
+        assert_eq!(budget.remaining(), Duration::ZERO);
+        assert!(!budget.can_attempt());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_budget_does_not_poll_candidate() {
+        let budget = FailoverBudget::with_limits(5, Duration::ZERO);
+        let attempt = std::future::poll_fn(|_| -> std::task::Poll<()> {
+            panic!("expired attempt was polled")
+        });
+        let result = budget.run_candidate(None, attempt).await;
+        assert!(result.unwrap_err().request_budget_exhausted);
     }
 
     #[test]

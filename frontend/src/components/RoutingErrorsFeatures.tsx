@@ -1,5 +1,6 @@
 // Ported from Agent2API routing-errors-{rules,exceptions,preview,simulation,types}.
 // AIGX 使用原生表单控件与 modal-* 样式承载上游同等交互。
+import FilterDisclosure from './ui/FilterDisclosure';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -197,7 +198,7 @@ function ErrorProviderExceptions({ settings, providers, providerRules, onChange,
   }).filter(group => group.entries.length > 0);
   return <div className="rt-group-card">
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-      {groupIds.length ? <Select aria-label={t('按提供商筛选')} value={effectiveFilter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 240 }}>{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</Select> : null}
+      {groupIds.length ? <FilterDisclosure activeCount={Number(effectiveFilter !== '__all__')}><Select aria-label={t('按提供商筛选')} value={effectiveFilter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 240 }}>{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</Select></FilterDisclosure> : null}
       <Button variant="outline" size="sm" style={{ marginLeft: 'auto' }} onClick={() => onAdd(effectiveFilter === '__all__' ? (providers[0]?.id || '*') : effectiveFilter)}><Plus size={13} />{t('添加规则')}</Button>
     </div>
     {groups.length ? groups.map(group => {

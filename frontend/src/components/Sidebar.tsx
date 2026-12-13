@@ -123,7 +123,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
   }).length;
 
   // 分组渲染：顺序按 SIDEBAR_GROUPS，组内按 SIDEBAR_MENUS 顺序；
-  // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空标题）。
+  // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空分隔）。
   const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
   const groups = SIDEBAR_GROUPS
     .map((g) => ({ ...g, items: visible.filter((m) => m.group === g.id) }))
@@ -139,7 +139,6 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
             <img src={brand.logo_url} alt="" width={32} height={32} />
             <div className="sidebar-head-text">
               <div className="sidebar-title" title={brand.panel_name}>{brand.panel_name}</div>
-              <div className="sidebar-subtitle">{t('AI 中转网关')}</div>
             </div>
           </>
         )}
@@ -176,8 +175,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
           )}
         </button>
         {groups.map((group) => (
-          <React.Fragment key={group.id}>
-            <div className="sidebar-group-title">{t(group.labelKey)}</div>
+          <div key={group.id} className="sidebar-nav-group" role="group" aria-label={t(group.labelKey)}>
             {group.items.map((item) => (
               <NavLink
                 key={item.key}
@@ -190,7 +188,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
                 <span>{t(item.labelKey)}</span>
               </NavLink>
             ))}
-          </React.Fragment>
+          </div>
         ))}
         {/* 恢复入口：隐藏单项后必须给一条回来的路 */}
         {hiddenCount > 0 && (
@@ -267,6 +265,9 @@ export default function Sidebar(): JSX.Element {
   const location = useLocation();
   const { t } = useTranslation();
   const brand = useBranding();
+  const activeItem = roleFilter(SIDEBAR_MENUS, isAdmin()).find(({ key, end }) =>
+    location.pathname === key || (!end && location.pathname.startsWith(`${key}/`)),
+  );
   // 移动端抽屉开关：仅 ≤767px 由汉堡按钮触发
   const [mobileOpen, setMobileOpen] = React.useState<boolean>(false);
   // Ctrl/Cmd+K 全局搜索面板
@@ -325,7 +326,7 @@ export default function Sidebar(): JSX.Element {
         </button>
         <div className="mobile-brand">
           <img src={brand.logo_url} alt="" width={26} height={26} />
-          <span>{brand.panel_name}</span>
+          <span>{activeItem && activeItem.key !== '/' ? t(activeItem.labelKey) : brand.panel_name}</span>
         </div>
         <button type="button" onClick={() => setSearchOpen(true)} aria-label={t('搜索页面与配置项')}>
           <Search size={19} />

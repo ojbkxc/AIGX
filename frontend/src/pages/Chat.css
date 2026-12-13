@@ -869,6 +869,12 @@
   font-size: 11.5px;
   cursor: pointer;
 }
+.asst-dreamland-back {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .asst-top-btn:hover { background: var(--hover-bg); color: var(--text-main); }
 .asst-top-btn.on {
   border-color: var(--accent-color);
@@ -970,15 +976,6 @@
   padding: 20px 12px 32px;
   text-align: center;
 }
-.asst-empty-logo {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: var(--surface-2);
-  color: var(--text-main);
-}
 .asst-empty h3 { margin: 0; color: var(--text-main); font-size: clamp(24px, 3vw, 34px); font-weight: 650; letter-spacing: -0.035em; }
 .asst-empty p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.65; }
 .asst-suggests { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: var(--chat-column-width); margin-top: 5px; }
@@ -997,7 +994,7 @@
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease;
 }
-.asst-suggest:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text-main); }
+.asst-suggest:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--line-strong); color: var(--text-main); }
 .asst-suggest-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asst-suggest-sub { color: var(--text-faint); font-size: 10.5px; }
 .asst-empty-warn {
@@ -1117,9 +1114,8 @@
   flex-direction: column;
   padding: 12px;
   border: 1px solid var(--chat-composer-border);
-  border-radius: 28px;
+  border-radius: 26px;
   background: var(--chat-composer-bg);
-  box-shadow: var(--card-shadow);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 .asst-composer:focus-within {

@@ -113,6 +113,7 @@ describe('Settings 页内搜索', () => {
       const anchor = document.getElementById('settings-sec-cloudsync');
       expect(anchor).not.toBeNull();
       expect(anchor!.classList.contains(SETTINGS_SEARCH_FLASH_CLASS)).toBe(true);
+      expect(document.activeElement).toBe(anchor);
     });
     // 搜索框已清空（露出目标区块）
     expect((document.querySelector('.settings-search-box input') as HTMLInputElement).value).toBe('');

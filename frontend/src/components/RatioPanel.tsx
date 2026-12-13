@@ -1,3 +1,4 @@
+import FilterDisclosure from './ui/FilterDisclosure';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
@@ -636,23 +637,25 @@ export default function RatioPanel(): JSX.Element {
             extraCols={modelExtraCols}
             toolbar={
               <>
-                <div className="ratio-seg" role="tablist" aria-label={t('倍率筛选')}>
-                  {(
-                    [
-                      ['configured', '已配倍率'],
-                      ['nonOne', '非 1.0'],
-                    ] as Array<['configured' | 'nonOne', string]>
-                  ).map(([v, label]) => (
-                    <button
-                      key={v}
-                      type="button"
-                      className={`ratio-seg-btn${modelFilter === v ? ' active' : ''}`}
-                      onClick={() => setModelFilter(v)}
-                    >
-                      {t(label)}
-                    </button>
-                  ))}
-                </div>
+                <FilterDisclosure activeCount={Number(modelFilter === 'nonOne')}>
+                  <div className="ratio-seg" role="tablist" aria-label={t('倍率筛选')}>
+                    {(
+                      [
+                        ['configured', '已配倍率'],
+                        ['nonOne', '非 1.0'],
+                      ] as Array<['configured' | 'nonOne', string]>
+                    ).map(([v, label]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={`ratio-seg-btn${modelFilter === v ? ' active' : ''}`}
+                        onClick={() => setModelFilter(v)}
+                      >
+                        {t(label)}
+                      </button>
+                    ))}
+                  </div>
+                </FilterDisclosure>
                 <Button
                   variant="outline"
                   size="sm"

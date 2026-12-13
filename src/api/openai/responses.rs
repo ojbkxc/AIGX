@@ -33,6 +33,102 @@ enum ResponsesAttempt {
     ConvertedStream(crate::bridge::ChatChunkStream),
 }
 
+type ResponsesByteStream = futures::stream::BoxStream<'static, Result<bytes::Bytes, BridgeError>>;
+
+/// Retry only positively identified provider availability failures. Caller
+/// errors and incomplete responses keep their original protocol semantics.
+fn retryable_responses_body(body: &Value) -> Option<BridgeError> {
+    let event_type = body.get("type").and_then(Value::as_str);
+    let error = match event_type {
+        Some("response.failed") => body.get("response")?.get("error")?,
+        Some("error") => body
+            .get("error")
+            .filter(|error| error.is_object())
+            .unwrap_or(body),
+        _ => {
+            if matches!(
+                body.get("status").and_then(Value::as_str),
+                Some("completed" | "incomplete")
+            ) {
+                return None;
+            }
+            body.get("error").filter(|error| error.is_object())?
+        }
+    };
+    let code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| error.get("type").and_then(Value::as_str))?;
+    let status = match code {
+        "rate_limit_exceeded" | "rate_limit_error" => 429,
+        "server_error" | "internal_server_error" => 502,
+        "overloaded_error" | "server_overloaded" => 503,
+        "timeout" | "upstream_timeout" => 504,
+        _ => return None,
+    };
+    Some(BridgeError::upstream_status(
+        status,
+        "Responses upstream rejected the request before a usable response",
+    ))
+}
+
+/// Keep initial SSE metadata private until the upstream commits to a usable
+/// event. A retry after we forward an output/tool event could duplicate work
+/// or splice two unrelated responses, so the stream is never replayed then.
+async fn guard_responses_prelude(
+    mut stream: ResponsesByteStream,
+    deadline: std::time::Duration,
+) -> Result<ResponsesByteStream, BridgeError> {
+    const MAX_PRELUDE_BYTES: usize = 256 * 1024;
+    const MAX_PRELUDE_CHUNKS: usize = 128;
+    tokio::time::timeout(deadline, async move {
+        use crate::sse::SseEvent;
+        let mut decoder = crate::sse::SseDecoder::new();
+        let mut chunks = Vec::new();
+        let mut retained = 0usize;
+        'prelude: loop {
+            let chunk = stream.next().await.ok_or(BridgeError::StreamAborted)??;
+            retained = retained.saturating_add(chunk.len());
+            chunks.push(chunk);
+            // Bound buffering. Unusual, oversized metadata keeps legacy
+            // passthrough semantics instead of forcing another upstream call.
+            if retained > MAX_PRELUDE_BYTES || chunks.len() > MAX_PRELUDE_CHUNKS {
+                break;
+            }
+            for event in decoder.feed(chunks.last().expect("just appended").as_ref()) {
+                match event {
+                    SseEvent::Data(data) => {
+                        let Ok(body) = serde_json::from_str::<Value>(&data) else {
+                            break 'prelude;
+                        };
+                        match body.get("type").and_then(Value::as_str) {
+                            Some("response.created" | "response.in_progress") => continue,
+                            Some("response.failed" | "error") => {
+                                if let Some(error) = retryable_responses_body(&body) {
+                                    return Err(error);
+                                }
+                            }
+                            _ => {}
+                        }
+                        break 'prelude;
+                    }
+                    SseEvent::Done => return Err(BridgeError::StreamAborted),
+                    SseEvent::Error(message) => return Err(BridgeError::UpstreamDecode(message)),
+                }
+            }
+        }
+        let buffered = futures::stream::iter(chunks.into_iter().map(Ok));
+        let replay: ResponsesByteStream =
+            Box::pin(buffered.chain(crate::bridge::idle_timeout_stream(stream)));
+        Ok(replay)
+    })
+    .await
+    .map_err(|_| BridgeError::Timeout {
+        elapsed_ms: deadline.as_millis() as u64,
+        cause: "no usable Responses SSE event before the initial deadline".into(),
+    })?
+}
+
 /// 单次 Responses 尝试（透传 → 降级转换），在给定 bridge 上执行。
 ///
 /// 拆成独立函数供 E1 的 [`call_with_backup_entries`] 用备用入口重建的
@@ -51,19 +147,28 @@ async fn responses_attempt_with_bridge(
     ),
     BridgeError,
 > {
+    let first_event_window = crate::bridge::first_event_deadline_for(bridge.name());
     match bridge
         .responses_passthrough(attempt_body, is_stream, ctx)
         .await
     {
         Ok(ResponsesPassthrough::Stream(s)) => {
-            crate::bridge::first_event_or_timeout(s).await.map(|s| {
-                (
-                    ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(s)),
-                    None,
-                )
-            })
+            guard_responses_prelude(s, first_event_window)
+                .await
+                .map(|s| {
+                    (
+                        ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(s)),
+                        None,
+                    )
+                })
         }
-        Ok(r) => Ok((ResponsesAttempt::Passthrough(r), None)),
+        Ok(ResponsesPassthrough::Json(body)) => match retryable_responses_body(&body) {
+            Some(error) => Err(error),
+            None => Ok((
+                ResponsesAttempt::Passthrough(ResponsesPassthrough::Json(body)),
+                None,
+            )),
+        },
         // 渠道不支持 Responses 透传（session 型桥的默认实现）：降级为
         // 「Responses → Chat 转换 + chat/chat_stream」。P2-10 起 trait 默认
         // 实现返回 `Unsupported`（可重试/跳过候选），本端点把它与 Config
@@ -82,16 +187,14 @@ async fn responses_attempt_with_bridge(
                     // `cont_req` 同口径）；成功后再由调用方登记到 cont_*。
                     let chat_req = Arc::new(chat_req);
                     if is_stream {
-                        match bridge.chat_stream(&chat_req, ctx).await {
-                            Ok(s) => match crate::bridge::first_event_or_timeout(s).await {
-                                Ok(s) => Ok((
-                                    ResponsesAttempt::ConvertedStream(s),
-                                    Some((bridge, chat_req)),
-                                )),
-                                Err(e) => Err(e),
-                            },
-                            Err(e) => Err(e),
-                        }
+                        let s = bridge.chat_stream(&chat_req, ctx).await?;
+                        let s =
+                            crate::bridge::first_event_or_timeout_with(s, first_event_window)
+                                .await?;
+                        Ok((
+                            ResponsesAttempt::ConvertedStream(s),
+                            Some((bridge, chat_req)),
+                        ))
                     } else {
                         match bridge.chat(&chat_req, ctx).await {
                             Ok(r) => {
@@ -332,7 +435,19 @@ pub(crate) async fn handle_responses(
     let mut used_upstream: Option<String> = None;
     let mut last_error: Option<crate::bridge::BridgeError> = None;
     // 连接稳定性：failover 预算（候选数 + 总时间上限），与 chat 面同口径
-    let mut failover_budget = crate::api::failover::FailoverBudget::new();
+    let mut failover_budget = if is_stream {
+        crate::api::failover::FailoverBudget::new()
+    } else {
+        // Non-streaming requests can be configured to wait longer for the
+        // complete body. Do not shorten that window for the first candidate
+        // even when the streaming windows are shorter.
+        use crate::api::failover::{default_total_budget, FailoverBudget, FAILOVER_MAX_ATTEMPTS};
+        FailoverBudget::with_limits(
+            FAILOVER_MAX_ATTEMPTS,
+            default_total_budget()
+                .max(std::time::Duration::from_secs(crate::config::body_timeout_secs())),
+        )
+    };
     // auto-continue：留住**降级转换成功**那轮的桥与（映射后）请求，续写轮
     // 复用同一渠道（与 chat.rs 的 cont_bridge/cont_req 同口径）。
     //
@@ -409,20 +524,34 @@ pub(crate) async fn handle_responses(
         attempt_body["model"] = Value::String(upstream.clone());
         let attempt_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
-        // T2：SSE 首事件守卫——流式分支等第一个事件（30s 上限），上游挂起/
-        // 立刻断流按失败处理（熔断 + failover）；非流式 Json 直接放行。
+        // For native Responses, hold startup metadata until a usable event.
+        // Known availability failures in HTTP-200 JSON/SSE follow normal failover.
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样
         // 交给既有 failover；透传与降级转换两条路径都吃同一重试器的保护）。
-        let (attempt_result, used_bridge) =
-            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
-                let attempt_body = &attempt_body;
-                let upstream = upstream.as_str();
-                let ctx = &ctx;
-                async move {
-                    responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx).await
-                }
-            })
+        // Count response headers, backup entry handling and the first usable event
+        // against the same window. Do not attach this timeout to the returned stream.
+        let provider_window =
+            is_stream.then(|| crate::bridge::first_event_deadline_for(bridge.name()));
+        let budget_result = failover_budget
+            .run_candidate(
+                provider_window,
+                call_with_backup_entries(&state, ch_ref.as_ref(), Arc::clone(&bridge), |b| {
+                    let attempt_body = &attempt_body;
+                    let upstream = upstream.as_str();
+                    let ctx = &ctx;
+                    async move {
+                        responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx).await
+                    }
+                }),
+            )
             .await;
+        let (attempt_result, used_bridge, request_budget_exhausted) = match budget_result {
+            Ok((result, used_bridge)) => (result, used_bridge, false),
+            Err(deadline) => {
+                let exhausted = deadline.request_budget_exhausted;
+                (Err(deadline.into_bridge_error()), bridge, exhausted)
+            }
+        };
         let attempt: Result<ResponsesAttempt, BridgeError> = match attempt_result {
             Ok((att, cont)) => {
                 // 降级转换成功：登记续写轮复用的桥与请求（可能来自备用入口的那一个）
@@ -464,6 +593,13 @@ pub(crate) async fn handle_responses(
                     attempt_started_at,
                     &e,
                 );
+                if request_budget_exhausted {
+                    // This candidate may have received far less than its own
+                    // timeout; do not penalize its health or clear its affinity.
+                    last_error = Some(e);
+                    used_channel_id = cid;
+                    break;
+                }
                 // 阶段2：失败分类记入断路器/健康追踪/亲和清除
                 if let Some(c) = &cid {
                     let failure_type = ChannelStore::classify_bridge_error(&e);
@@ -1310,6 +1446,130 @@ pub(crate) fn observe_responses_sse_event(json: &Value, billing: &ResponsesBilli
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn responses_http_ok_only_retries_known_failure_envelopes() {
+        let failure = json!({"status":"failed","error":{"code":"server_error"}});
+        assert!(matches!(
+            retryable_responses_body(&failure),
+            Some(BridgeError::UpstreamStatus { status: 502, .. })
+        ));
+        for body in [
+            json!({"status":"completed","output":[]}),
+            json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+            json!({"error":{"code":"invalid_request_error"}}),
+        ] {
+            assert!(retryable_responses_body(&body).is_none());
+        }
+    }
+
+    fn mock_sse(chunks: Vec<&'static [u8]>) -> ResponsesByteStream {
+        Box::pin(futures::stream::iter(
+            chunks.into_iter().map(|b| Ok(Bytes::from_static(b))),
+        ))
+    }
+
+    #[tokio::test]
+    async fn responses_metadata_then_split_provider_failure_is_retryable() {
+        let chunks: Vec<&'static [u8]> = vec![
+            b"data: {\"type\":\"response.created\"}\n\n",
+            b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{",
+            b"\"code\":\"server_error\"}}}\n\n",
+        ];
+        let result = guard_responses_prelude(mock_sse(chunks), Duration::from_secs(1)).await;
+        assert!(matches!(
+            result,
+            Err(BridgeError::UpstreamStatus { status: 502, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn responses_keeps_bytes_after_first_output_or_client_rejection() {
+        let meta: &'static [u8] = b"data: {\"type\":\"response.created\"}\n\n";
+        let delta: &'static [u8] = b"data: {\"type\":\"response.output_text.delta\"}\n\n";
+        let late: &'static [u8] =
+            b"data: {\"type\":\"error\",\"code\":\"server_error\"}\n\n";
+        let invalid: &'static [u8] =
+            b"data: {\"type\":\"error\",\"code\":\"invalid_request_error\"}\n\n";
+        for chunks in [vec![meta, delta, late], vec![meta, invalid]] {
+            let original = chunks.concat();
+            let output = guard_responses_prelude(mock_sse(chunks), Duration::from_secs(1))
+                .await
+                .unwrap()
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .flat_map(|chunk| chunk.unwrap().to_vec())
+                .collect::<Vec<_>>();
+            assert_eq!(original, output);
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_without_usable_event_fails_before_committing() {
+        let meta: &'static [u8] = b"data: {\"type\":\"response.created\"}\n\n";
+        let prelude = mock_sse(vec![meta]);
+        assert!(matches!(
+            guard_responses_prelude(prelude, Duration::from_secs(1)).await,
+            Err(BridgeError::StreamAborted)
+        ));
+        let stalled = Box::pin(mock_sse(vec![meta]).chain(futures::stream::pending()));
+        assert!(matches!(
+            guard_responses_prelude(stalled, Duration::from_millis(1)).await,
+            Err(BridgeError::Timeout { .. })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_headers_and_prelude_yield_to_next_stream_without_leaking() {
+        use crate::api::failover::FailoverBudget;
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let window = Duration::from_secs(3);
+        let stalled_metadata: &'static [u8] =
+            b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"stalled\"}}\n\n";
+        let healthy_metadata: &'static [u8] =
+            b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"healthy\"}}\n\n";
+        let healthy_output: &'static [u8] =
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
+        budget.record_attempt();
+        let first = budget
+            .run_candidate(Some(window), async {
+                tokio::time::sleep(Duration::from_secs(2)).await; // headers
+                let response = mock_sse(vec![stalled_metadata]).chain(futures::stream::pending());
+                guard_responses_prelude(Box::pin(response), window).await
+            })
+            .await;
+        assert!(matches!(first, Err(timeout) if !timeout.request_budget_exhausted));
+
+        assert!(budget.can_attempt());
+        budget.record_attempt();
+        let accepted = budget
+            .run_candidate(
+                Some(window),
+                guard_responses_prelude(mock_sse(vec![healthy_metadata, healthy_output]), window),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Ownership of the committed stream is no longer tied to the failover
+        // timer, even after the budget has elapsed.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let chunks: Vec<_> = accepted.map(|chunk| chunk.unwrap()).collect().await;
+        assert_eq!(
+            chunks,
+            vec![
+                Bytes::from_static(healthy_metadata),
+                Bytes::from_static(healthy_output),
+            ]
+        );
+        assert_eq!(budget.attempts(), 2);
+    }
+
     /// 续写闸（/v1/responses 降级转换链路）：预算够才允许续写，判据与
     /// chat.rs 逐字同一把刀（`bridge::output_budget_allows_visible_text`）。
     /// 这里的断言钉住「本入口用的是哪条闸」—— 换掉判据会让 `Some(32)`

@@ -97,14 +97,49 @@
   overflow: visible;
 }
 
-/* ── 筛选行（对齐 .mm-filters） ── */
+/* One always-visible catalog toolbar; advanced filters sit below it. */
+.mpg-panel > .filter-disclosure {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.mpg-panel .filter-disclosure-bar {
+  padding: 10px 14px;
+}
+
+.mpg-panel .filter-disclosure-toggle {
+  border-radius: var(--r-pill);
+}
+
+.mpg-panel .mpg-currency {
+  width: auto;
+  height: 44px;
+  min-width: 72px;
+  padding: 0 8px;
+}
+
+.mpg-panel .mpg-search > .form-input {
+  height: 44px;
+  padding-inline-start: 34px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+}
+
+.mpg-panel .mpg-search > .models-search-icon {
+  left: 12px;
+}
+
+.mpg-filters:not([hidden]) {
+  border-top: 1px solid var(--border-color);
+  background: var(--surface-subtle);
+}
+
+/* ── Advanced filters ── */
 .mpg-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px 12px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 10px 14px 12px;
 }
 
 /* 分段控件（对齐 .mm-seg） */
@@ -553,10 +588,16 @@
   .mpg-filters {
     padding: 8px 12px 10px;
   }
+  .mpg-panel .filter-disclosure-bar { padding-inline: 10px; }
+  .mpg-filters .mpg-seg-btn { min-height: 40px; }
+  .mpg-filters .mpg-mini-select { min-height: 44px; }
+  .mpg-panel .mpg-search > .form-input { font-size: 16px; }
+
 
   .mpg-search {
-    flex: 1 1 100%;
+    flex: 1 1 160px;
     max-width: none;
+    min-width: 0;
   }
 
   .mpg-table {

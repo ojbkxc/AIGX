@@ -12,7 +12,7 @@
  *   · 顶栏的「调试」入口（ChatDebugger 的入口，A2A 无此概念）。
  * 这些都以附加元素的形式挂在 A2A 的位置上，不改变 A2A 的分区顺序。
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelLeft } from 'lucide-react';
 import {
@@ -281,7 +281,8 @@ export interface AsstTopbarProps {
   title: string;
   /** 顶栏右侧的模型胶囊文案（A2A 此处是 API Key 标签） */
   modelLabel: string;
-  onHistory: () => void;
+  onHistory?: () => void;
+  leading?: ReactNode;
   onSettings: () => void;
   /** AIGX 独有：打开 ChatDebugger 调试视图 */
   onDebugger: () => void;
@@ -296,6 +297,7 @@ export function AsstTopbar({
   title,
   modelLabel,
   onHistory,
+  leading,
   onSettings,
   onDebugger,
   debuggerActive,
@@ -309,16 +311,19 @@ export function AsstTopbar({
   const closeMore = (): void => setMoreOpen(false);
   return (
     <div className="asst-top">
-      <button
-        type="button"
-        className="asst-menu"
-        title={t('会话列表')}
-        aria-label={t('会话列表')}
-        onClick={onHistory}
-      >
-        {/* B-03：与全局导航汉堡区分——会话列表用 PanelLeft 图标 */}
-        <PanelLeft size={15} />
-      </button>
+      {leading}
+      {onHistory && (
+        <button
+          type="button"
+          className="asst-menu"
+          title={t('会话列表')}
+          aria-label={t('会话列表')}
+          onClick={onHistory}
+        >
+          {/* B-03：与全局导航汉堡区分——会话列表用 PanelLeft 图标 */}
+          <PanelLeft size={15} />
+        </button>
+      )}
       <h1 className="asst-title" title={title}>{title}</h1>
       <span className="spacer" />
       <span className="asst-top-model" title={modelLabel}>
@@ -384,18 +389,8 @@ export function AsstEmpty({ suggestions, onSend, warning, failed }: AsstEmptyPro
   const { t } = useTranslation();
   return (
     <div className="asst-empty">
-      <div className="asst-empty-logo">
-        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-          <path fill="currentColor" d="M12 2.7l1.85 5.45 5.45 1.85-5.45 1.85L12 17.3l-1.85-5.45L4.7 10l5.45-1.85L12 2.7z" />
-          <path fill="currentColor" d="M18.8 15l.85 2.35L22 18.2l-2.35.85L18.8 21.4l-.85-2.35L15.6 18.2l2.35-.85L18.8 15z" />
-        </svg>
-      </div>
       <h3>{t('开始一个新对话')}</h3>
-      <p>
-        {t('发消息或做任务，模型可通过 AIGX 网关自由选路。')}
-        <br />
-        {t('历史会话保存在本机，随时切回继续。')}
-      </p>
+      <p>{t('在下方输入消息，或选一个示例开始。')}</p>
       {suggestions.length > 0 && (
         <div className="asst-suggests">
           {suggestions.map((item, index) => (

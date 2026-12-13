@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -1096,7 +1097,7 @@ export function KeysPanel(): JSX.Element {
           <>
             {/* 状态分段筛选（对齐 A2A keys 页）：左侧分段按钮，右侧各档计数。
                 与搜索框叠加过滤（AND）；计数对全量统计、不随筛选收缩。 */}
-            <div className="keys-filterbar">
+            <FilterDisclosure panelClassName="keys-filterbar" activeCount={Number(statusFilter !== 'all')}>
               <div className="keys-segmented" role="group" aria-label={t('按状态筛选')}>
                 {([
                   { key: 'all', label: t('全部') },
@@ -1118,7 +1119,7 @@ export function KeysPanel(): JSX.Element {
               <div className="keys-filter-counts">
                 {t('全部')} {statusCounts.all} · {t('启用')} {statusCounts.enabled} · {t('停用')} {statusCounts.disabled} · {t('设有限制')} {statusCounts.limited}
               </div>
-            </div>
+            </FilterDisclosure>
 
             {/* 批量操作栏（对齐渠道页） */}
             {selected.size > 0 && (

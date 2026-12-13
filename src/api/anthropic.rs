@@ -18,7 +18,9 @@ use serde_json::Value;
 use std::convert::Infallible;
 
 use super::openai::AppState;
-use crate::bridge::{BridgeContext, ChatFormat, ChatMessage, FinishReason, Role};
+use crate::bridge::{
+    BridgeContext, BridgeError, ChatChunkStream, ChatFormat, ChatMessage, FinishReason, Role,
+};
 
 // H8：extract_api_key / extract_client_ip 实现移至 `api::common`，此处通过 use 别名保持调用不变。
 // Anthropic 协议优先 x-api-key，故使用 xapi_first 变体。
@@ -459,6 +461,48 @@ fn parse_anthropic_messages(messages: &[Value], developer_to_system: bool) -> Ve
         });
     }
     result
+}
+
+/// Buffer only the provider's startup metadata until the Messages stream can
+/// deliver content or a valid terminal reason. The caller supplies a single
+/// deadline covering both connection setup and this read. Metadata (especially
+/// usage) is replayed in order only from the winning candidate.
+async fn messages_usable_stream(mut stream: ChatChunkStream) -> Result<ChatChunkStream, BridgeError> {
+    const MAX_PRELUDE_CHUNKS: usize = 64;
+    const MAX_PRELUDE_BYTES: usize = 256 * 1024;
+
+    let mut prefix = Vec::new();
+    let mut metadata_bytes = 0usize;
+    while let Some(item) = stream.next().await {
+        let chunk = item?;
+        let delta = &chunk.delta;
+        let usable = chunk.finish_reason.is_some()
+            || delta.content.as_ref().is_some_and(|text| !text.is_empty())
+            || delta.reasoning.as_ref().is_some_and(|text| !text.is_empty())
+            || delta.tool_calls.as_ref().is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    call.id.as_ref().is_some_and(|id| !id.is_empty())
+                        || call.function_name.as_ref().is_some_and(|name| !name.is_empty())
+                        || call.arguments.as_ref().is_some_and(|args| !args.is_empty())
+                })
+            });
+        if usable {
+            prefix.push(Ok(chunk));
+            return Ok(Box::pin(
+                futures::stream::iter(prefix).chain(crate::bridge::idle_timeout_stream(stream)),
+            ));
+        }
+        metadata_bytes = metadata_bytes
+            .saturating_add(chunk.id.len())
+            .saturating_add(chunk.model.len());
+        if prefix.len() >= MAX_PRELUDE_CHUNKS || metadata_bytes > MAX_PRELUDE_BYTES {
+            return Err(BridgeError::UpstreamDecode(
+                "too many Messages SSE startup chunks without usable output".into(),
+            ));
+        }
+        prefix.push(Ok(chunk));
+    }
+    Err(BridgeError::StreamAborted)
 }
 
 /// POST /v1/messages - Anthropic Messages API
@@ -1028,23 +1072,36 @@ pub async fn handle_messages(
             let attempt_started_at = chrono::Utc::now().timestamp();
             let sticky_hit = affinity_hit_id.as_deref() == cid.as_deref();
             let attempt_start = std::time::Instant::now();
-            // T2：SSE 首事件守卫——建流成功后等第一个事件（30s 上限），
-            // 上游挂起/建流后立刻断流 → 按失败处理（熔断记账 + failover）
-            // E1：备用入口接线——主入口 DNS/连接失败时按序改试
-            // `backup_base_urls`（其余错误原样交给既有 failover）。
-            let (attempt, bridge) = crate::api::openai::chat_stream_with_backup_entries(
-                &state,
-                ch_ref.as_ref(),
-                bridge,
-                None, // This path does not track a per-attempt key ID.
-                &attempt_req,
-                &upstream,
-                &ctx,
-            )
-            .await;
-            let attempt = match attempt {
-                Ok(s) => crate::bridge::first_event_or_timeout(s).await,
-                Err(e) => Err(e),
+            // Apply one startup window to response headers, backup entry
+            // connection attempts and the first usable SSE event. Never attach
+            // this timer to the committed stream.
+            let provider_window = crate::bridge::first_event_deadline_for(bridge.name());
+            let bounded_attempt = failover_budget
+                .run_candidate(Some(provider_window), async {
+                    let (result, used_bridge) =
+                        crate::api::openai::chat_stream_with_backup_entries(
+                            &state,
+                            ch_ref.as_ref(),
+                            bridge.clone(),
+                            None, // This path does not track a per-attempt key ID.
+                            &attempt_req,
+                            &upstream,
+                            &ctx,
+                        )
+                        .await;
+                    let result = match result {
+                        Ok(stream) => messages_usable_stream(stream).await,
+                        Err(error) => Err(error),
+                    };
+                    (result, used_bridge)
+                })
+                .await;
+            let (attempt, bridge, request_budget_exhausted) = match bounded_attempt {
+                Ok((result, used_bridge)) => (result, used_bridge, false),
+                Err(deadline) => {
+                    let exhausted = deadline.request_budget_exhausted;
+                    (Err(deadline.into_bridge_error()), bridge, exhausted)
+                }
             };
             match attempt {
                 Ok(s) => {
@@ -1215,7 +1272,7 @@ pub async fn handle_messages(
                 }
                 Err(e) => {
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
-                    if let Some(c) = &cid {
+                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
                         // P1-7：记录被过滤的渠道及原因
                         filtered_channels.push(crate::log::FilteredChannel {
                             channel_id: c.clone(),
@@ -1258,12 +1315,20 @@ pub async fn handle_messages(
                         finished_at: Some(chrono::Utc::now().timestamp()),
                         status: Some(e.http_status()),
                         error: Some(e.to_string()),
-                        notice: None,
+                        notice: request_budget_exhausted
+                            .then(|| "gateway failover budget exhausted".into()),
                     };
                     if let Some(capture) = route_capture.as_mut() {
                         capture.push_attempt(failure_detail);
                     } else {
                         crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
+                    }
+                    if request_budget_exhausted {
+                        // This candidate may have seen only part of its own
+                        // deadline: do not penalize its health or clear affinity.
+                        last_error = Some(e);
+                        used_channel_id = cid;
+                        break;
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -2006,8 +2071,13 @@ pub async fn handle_messages(
         let mut last_error: Option<crate::bridge::BridgeError> = None;
         // 输出侧护栏命中（非流式）：终止候选循环并按标准错误返回
         let mut output_block: Option<String> = None;
-        // 连接稳定性：failover 总预算（候选上限 + 总时长），与流式/openai 面同口径
-        let mut failover_budget = crate::api::failover::FailoverBudget::new();
+        // Respect the full configured body timeout for the first candidate;
+        // later candidates only inherit the remaining request budget.
+        let mut failover_budget = crate::api::failover::FailoverBudget::with_limits(
+            crate::api::failover::FAILOVER_MAX_ATTEMPTS,
+            crate::api::failover::default_total_budget()
+                .max(crate::bridge::nonstream_request_timeout()),
+        );
         // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 非流式
         // 路径对齐；C5：Hub 兜底候选用 `hub:cloudflare` 占位）。
         let candidate_channel_ids = super::openai::candidate_channel_ids(&candidates);
@@ -2150,16 +2220,27 @@ pub async fn handle_messages(
             let attempt_start = std::time::Instant::now();
             // E1：备用入口接线——主入口 DNS/连接失败时按序改试
             // `backup_base_urls`（其余错误原样交给既有 failover）。
-            let (chat_result, bridge) = crate::api::openai::chat_with_backup_entries(
-                &state,
-                ch_ref.as_ref(),
-                bridge,
-                None, // This path does not track a per-attempt key ID.
-                &attempt_req,
-                &upstream,
-                &ctx,
-            )
-            .await;
+            let bounded_attempt = failover_budget
+                .run_candidate(
+                    None,
+                    crate::api::openai::chat_with_backup_entries(
+                        &state,
+                        ch_ref.as_ref(),
+                        bridge.clone(),
+                        None, // This path does not track a per-attempt key ID.
+                        &attempt_req,
+                        &upstream,
+                        &ctx,
+                    ),
+                )
+                .await;
+            let (chat_result, bridge, request_budget_exhausted) = match bounded_attempt {
+                Ok((result, used_bridge)) => (result, used_bridge, false),
+                Err(deadline) => {
+                    let exhausted = deadline.request_budget_exhausted;
+                    (Err(deadline.into_bridge_error()), bridge, exhausted)
+                }
+            };
             match chat_result {
                 Ok(resp) => {
                     // #47：计费接管点/记账点（见各分支语义）
@@ -2332,7 +2413,7 @@ pub async fn handle_messages(
                 }
                 Err(e) => {
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
-                    if let Some(c) = &cid {
+                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
                         // P1-7：记录被过滤的渠道及原因
                         filtered_channels.push(crate::log::FilteredChannel {
                             channel_id: c.clone(),
@@ -2375,12 +2456,20 @@ pub async fn handle_messages(
                         finished_at: Some(chrono::Utc::now().timestamp()),
                         status: Some(e.http_status()),
                         error: Some(e.to_string()),
-                        notice: None,
+                        notice: request_budget_exhausted
+                            .then(|| "gateway failover budget exhausted".into()),
                     };
                     if let Some(capture) = route_capture.as_mut() {
                         capture.push_attempt(failure_detail);
                     } else {
                         crate::log::push_failure_attempt(&mut failure_attempts, failure_detail);
+                    }
+                    if request_budget_exhausted {
+                        // This candidate may have seen only part of its own
+                        // deadline: do not penalize its health or clear affinity.
+                        last_error = Some(e);
+                        used_channel_id = cid;
+                        break;
                     }
                     if !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
@@ -2898,6 +2987,103 @@ mod tests {
     use super::parse_anthropic_messages;
     use crate::bridge::Role;
     use serde_json::json;
+
+    fn startup_chunk(id: &str, content: Option<&str>) -> crate::bridge::ChatChunk {
+        crate::bridge::ChatChunk {
+            id: id.into(),
+            model: "mock-model".into(),
+            delta: crate::bridge::ChatDelta {
+                content: content.map(str::to_owned),
+                ..Default::default()
+            },
+            finish_reason: None,
+            usage: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_prelude_propagates_status_and_rejects_eof_without_output() {
+        use crate::bridge::{BridgeError, UsageStats};
+        let mut metadata = startup_chunk("rejected", Some(""));
+        metadata.usage = Some(UsageStats::new(9, 0));
+
+        let overload = BridgeError::upstream_status(503, "upstream overloaded");
+        let stream = Box::pin(futures::stream::iter([Ok(metadata.clone()), Err(overload)]));
+        assert!(matches!(
+            super::messages_usable_stream(stream).await,
+            Err(BridgeError::UpstreamStatus { status: 503, .. })
+        ));
+        assert!(matches!(
+            super::messages_usable_stream(Box::pin(futures::stream::iter([Ok(metadata)]))).await,
+            Err(BridgeError::StreamAborted)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn messages_startup_bounds_headers_and_usage_only_frames_for_failover() {
+        use crate::{api::failover::FailoverBudget, bridge::UsageStats};
+        use futures::StreamExt;
+        use std::time::Duration;
+
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let window = Duration::from_secs(3);
+        let mut failed_usage = startup_chunk("failed", None);
+        failed_usage.usage = Some(UsageStats::new(99, 0));
+        budget.record_attempt();
+        let result = budget
+            .run_candidate(Some(window), async {
+                tokio::time::sleep(Duration::from_secs(2)).await; // Upstream headers.
+                let stream =
+                    futures::stream::iter([Ok(failed_usage)]).chain(futures::stream::pending());
+                super::messages_usable_stream(Box::pin(stream)).await
+            })
+            .await;
+        assert!(matches!(result, Err(timeout) if !timeout.request_budget_exhausted));
+
+        assert!(budget.can_attempt());
+        budget.record_attempt();
+        let mut winning_usage = startup_chunk("winning", None);
+        winning_usage.usage = Some(UsageStats::new(7, 0));
+        let stream = Box::pin(futures::stream::iter([
+            Ok(winning_usage),
+            Ok(startup_chunk("winning", Some("hello"))),
+            Err(crate::bridge::BridgeError::StreamAborted),
+        ]));
+        let mut committed = budget
+            .run_candidate(Some(window), super::messages_usable_stream(stream))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Wait longer than the entire startup budget before consuming the
+        // committed stream. Its later error belongs to the client, not failover.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let metadata = committed.next().await.unwrap().unwrap();
+        assert_eq!(metadata.id, "winning");
+        assert_eq!(metadata.usage.unwrap().prompt_tokens, 7);
+        let content = committed.next().await.unwrap().unwrap();
+        assert_eq!(content.delta.content.as_deref(), Some("hello"));
+        assert!(matches!(
+            committed.next().await,
+            Some(Err(crate::bridge::BridgeError::StreamAborted))
+        ));
+        assert_eq!(budget.attempts(), 2);
+    }
+
+    #[tokio::test]
+    async fn messages_startup_accepts_a_terminal_reason_and_bounds_metadata() {
+        let mut terminal = startup_chunk("empty-but-valid", None);
+        terminal.finish_reason = Some(crate::bridge::FinishReason::Stop);
+        let stream = Box::pin(futures::stream::iter([Ok(terminal)]));
+        assert!(super::messages_usable_stream(stream).await.is_ok());
+
+        let metadata = startup_chunk("flood", None);
+        let stream = Box::pin(futures::stream::iter((0..65).map(move |_| Ok(metadata.clone()))));
+        assert!(matches!(
+            super::messages_usable_stream(stream).await,
+            Err(crate::bridge::BridgeError::UpstreamDecode(_))
+        ));
+    }
 
     #[test]
     fn anthropic_image_block_becomes_image_url() {

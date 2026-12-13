@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
@@ -265,12 +265,16 @@ export default function Settings() {
   // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
   //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SettingsSearchResult[]>([]);
+  const searchResults = useMemo(() => searchSettings(SETTINGS_SECTIONS, searchQuery, t, (tab) => {
+    const cat = SETTINGS_CATEGORIES.find((category) => category.key === tab);
+    return cat ? t(cat.label) : tab;
+  }), [searchQuery, t]);
   // 点击结果后待滚动到的区块 id（ref 承载，避免 effect 依赖它触发二次渲染）。
   // jumpTick 只作为「请求一次跳转」的触发器：切换 Tab 后下一帧滚动。
   const pendingJumpRef = useRef<string | null>(null);
   const [jumpTick, setJumpTick] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchResultsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const want = searchParams.get('tab');
     if (want && VALID_SETTINGS_TABS.has(want)) setActiveTab(want as SettingsTab);
@@ -282,25 +286,11 @@ export default function Settings() {
     setSearchParams(next, { replace: true });
   };
 
-  /** 分类 key → 翻译后的分类标签（搜索结果里展示所属分区） */
-  const categoryLabelOf = (tab: string): string => {
-    const cat = SETTINGS_CATEGORIES.find((c) => c.key === tab);
-    return cat ? t(cat.label) : tab;
-  };
-
-  // 搜索词变化即重算结果（AND 匹配标题/描述/分类）
-  useEffect(() => {
-    setSearchResults(searchSettings(SETTINGS_SECTIONS, searchQuery, t, categoryLabelOf));
-    // categoryLabelOf 依赖 t 与 SETTINGS_CATEGORIES（模块常量），随 searchQuery/t 变化即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, t]);
-
   /** 点击搜索结果：切到所属 Tab → 记录待跳转区块 → 清空搜索（露出目标区块） */
   const handleSelectSearchResult = (result: SettingsSearchResult): void => {
     pendingJumpRef.current = result.id;
     selectSettingsTab(result.tab as SettingsTab);
     setSearchQuery('');
-    setSearchResults([]);
     setJumpTick((n) => n + 1);
   };
 
@@ -612,9 +602,18 @@ export default function Settings() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' && searchQuery) {
+              if (e.nativeEvent.isComposing || !searchQuery.trim()) return;
+              if (e.key === 'Escape') {
                 e.preventDefault();
                 setSearchQuery('');
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                const results = searchResultsRef.current?.querySelectorAll<HTMLButtonElement>('button');
+                if (!results?.length) return;
+                e.preventDefault();
+                results[e.key === 'ArrowDown' ? 0 : results.length - 1].focus();
+              } else if (e.key === 'Enter' && searchResults[0]) {
+                e.preventDefault();
+                handleSelectSearchResult(searchResults[0]);
               }
             }}
             autoComplete="off"
@@ -632,7 +631,28 @@ export default function Settings() {
           )}
         </div>
         {searchQuery.trim() && (
-          <div className="settings-search-results" role="listbox" aria-label={t('设置项')}>
+          <div
+            ref={searchResultsRef}
+            className="settings-search-results"
+            role="group"
+            aria-label={t('设置项')}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setSearchQuery('');
+                searchInputRef.current?.focus();
+                return;
+              }
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              const items = Array.from(event.currentTarget.querySelectorAll('button'));
+              const current = items.findIndex((item) => item === event.target);
+              if (current === -1) return;
+              event.preventDefault();
+              if (event.key === 'ArrowDown') items[(current + 1) % items.length].focus();
+              else if (current === 0) searchInputRef.current?.focus();
+              else items[current - 1].focus();
+            }}
+          >
             {searchResults.length === 0 ? (
               <div className="settings-search-empty">{t('无匹配设置项')}</div>
             ) : (
@@ -642,8 +662,6 @@ export default function Settings() {
                   <button
                     key={r.id}
                     type="button"
-                    role="option"
-                    aria-selected={false}
                     className="settings-search-item"
                     onClick={() => handleSelectSearchResult(r)}
                   >

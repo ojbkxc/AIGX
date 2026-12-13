@@ -1279,6 +1279,7 @@ pub const SSE_KEEPALIVE_TEXT: &str = "keepalive";
 /// 首事件之后，返回的流会套上 [`idle_timeout_stream`]：相邻两个事件之间
 /// 的静默超过 `stream_idle_secs` 即判超时并终止，防止上游半途挂起后连接
 /// 一直占到 24h 总超时。
+#[cfg(test)]
 pub async fn first_event_or_timeout<T>(
     stream: BoxStream<'static, Result<T, BridgeError>>,
 ) -> Result<BoxStream<'static, Result<T, BridgeError>>, BridgeError>
@@ -1288,7 +1289,7 @@ where
     first_event_or_timeout_with(stream, sse_first_event_deadline()).await
 }
 
-/// [`first_event_or_timeout`] 的显式窗口变体（provider 级 deadline 用）。
+/// 等待首个上游事件（显式 provider 窗口），并给后续流加空闲超时。
 pub async fn first_event_or_timeout_with<T>(
     stream: BoxStream<'static, Result<T, BridgeError>>,
     deadline: Duration,

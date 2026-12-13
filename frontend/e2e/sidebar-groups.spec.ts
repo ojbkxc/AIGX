@@ -11,9 +11,8 @@ import type { Page } from '@playwright/test';
  * 字段）⇒ 前端沿用缓存，因此断言打缓存即可。
  *
  * 判据：
- *  1. 菜单按 SIDEBAR_GROUPS 四分组渲染：`.sidebar-group-title` 标题 + 平级 `.nav-item`
- *     链接（f03544d6 视觉重塑起不再包 `.sidebar-group` 容器）；空组不渲染
- *     （普通用户看不到管理组时不留空标题）；
+ *  1. 保留菜单分组及顺序，分组名只作为无障碍标签，不显示在展开侧栏或抽屉；
+ *     普通用户看不到的空组不占位；
  *  2. 隐藏一项后该链接离开 DOM（不是 `display:none` 假隐藏），
  *     底部出现「已隐藏 N 项 · 恢复」这条回来的路；
  *  3. 固定项（系统设置）不可隐藏；
@@ -40,21 +39,21 @@ function layoutStored(page: Page): Promise<{ hidden: string[] } | null> {
 }
 
 test.describe('侧栏菜单隐藏', () => {
-  test('分组渲染：四组标题，菜单按 SIDEBAR_MENUS 顺序出现', async ({ page, pageErrors }) => {
+  test('分组渲染：保留菜单顺序且不显示分组名称', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/');
     await openSidebar(page);
 
     const desktopSide = page.locator('.sidebar-desktop .sidebar-aside');
 
-    // 四分组（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统）：
-    // 管理员、无隐藏项时四组都有菜单。新视觉（f03544d6）起是「标题 + 平级菜单」，
-    // 不再有 .sidebar-group 外层容器；旧 .sidebar-group-label 也不存在。
-    await expect(desktopSide.locator('.sidebar-group-title')).toHaveText([
-      '概览', '网关与路由', '分发与商业化', '交互、调试与系统',
-    ]);
-    await expect(desktopSide.locator('.sidebar-group')).toHaveCount(0);
-    await expect(desktopSide.locator('.sidebar-group-label')).toHaveCount(0);
+    const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
+    const names = ['概览', '网关与路由', '分发与商业化', '交互、调试与系统'];
+    const groups = side.locator('.sidebar-nav-group');
+    await expect(groups).toHaveCount(names.length);
+    for (const [index, name] of names.entries()) {
+      await expect(groups.nth(index)).toHaveAttribute('aria-label', name);
+      await expect(side.getByText(name, { exact: true })).toHaveCount(0);
+    }
 
     // 菜单：关键的几项都在，且仍是 .nav-item 链接
     await expect(desktopSide.locator('.nav-item[href="/"]')).toHaveCount(1);
@@ -64,9 +63,9 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/settings"]')).toHaveCount(1);
 
-    // 页面刷新后仍保持四分组
+    // 页面刷新后仍保持四个分组。
     await page.reload();
-    await expect(desktopSide.locator('.sidebar-group-title')).toHaveCount(4);
+    await expect(desktopSide.locator('.sidebar-nav-group')).toHaveCount(4);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -160,7 +159,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.nav-item[href="/ghost-menu"]')).toHaveCount(0);
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     // 老 groups 字段完全不参与渲染：分组数量只由 SIDEBAR_GROUPS 决定（管理员 4 组）
-    await expect(side.locator('.sidebar-group-title')).toHaveCount(4);
+    await expect(side.locator('.sidebar-nav-group')).toHaveCount(4);
     //（normalizeHidden 读时规整、不回写 localStorage：ghost 只在渲染层被丢弃，
     //  存储里的原始值不动，故这里只断言渲染行为）
 

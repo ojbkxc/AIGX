@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -1174,9 +1175,60 @@ export default function Logs(): JSX.Element {
       {/* 筛选/操作条：请求筛选控件仅 requests Tab 显示；删除/清空/计数两个 Tab
           都要有（审计日志同样支持批量删除与清空，此前这些按钮被整体包在
           requests 分支里，导致审计 Tab 勾选后无处可删）。 */}
-      <div className="lg-filters">
+      <div className="lg-filter-tools">
         {tab === 'requests' && (
-          <>
+          <FilterDisclosure
+            panelClassName="lg-filters"
+            activeCount={[filters.range !== 'all', filters.status, filters.user, admin && filters.model,
+              filters.channel, filters.key, filters.client].filter(Boolean).length}
+            primary={<>
+              {admin ? (
+                <div className="lg-search">
+                  <Search size={13} className="lg-search-icon" />
+                  <input
+                    ref={searchRef}
+                    className="form-input"
+                    value={filters.user}
+                    onChange={(e) => setFilters({ ...filters, user: e.target.value })}
+                    placeholder={t('按用户 ID 或邮箱过滤')}
+                    title={t('用户')}
+                    aria-label={t('用户')}
+                  />
+                </div>
+              ) : (
+                <div className="lg-search">
+                  <Search size={13} className="lg-search-icon" />
+                  <input
+                    ref={searchRef}
+                    className="form-input"
+                    value={filters.model}
+                    onChange={(e) => setFilters({ ...filters, model: e.target.value })}
+                    placeholder={t('按模型过滤')}
+                    title={t('模型')}
+                    aria-label={t('模型')}
+                  />
+                </div>
+              )}
+              {/* 关键词：Enter 即查询（与「查询」按钮同口径） */}
+              <div className="lg-search">
+                <input
+                  className="form-input"
+                  value={filters.keyword}
+                  onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      if (page === 1) void load();
+                      else setPage(1);
+                    }
+                  }}
+                  placeholder={t('模型 / 供应商 / 错误信息')}
+                  title={t('关键词')}
+                  aria-label={t('关键词')}
+                />
+              </div>
+              <Button size="sm" onClick={handleSearch}>{t('查询')}</Button>
+            </>}
+          >
             {/* 时间档位：分段控件（对齐 Agent2API requests-page 的 RANGE_OPTIONS；
                 默认 all「全部」= 起止都空，与加这个档位之前的行为一致） */}
             <div className="lg-seg" role="tablist" aria-label={t('时间范围')}>
@@ -1222,18 +1274,6 @@ export default function Logs(): JSX.Element {
                 <div className="lg-search">
                   <Search size={13} className="lg-search-icon" />
                   <input
-                    ref={searchRef}
-                    className="form-input"
-                    value={filters.user}
-                    onChange={(e) => setFilters({ ...filters, user: e.target.value })}
-                    placeholder={t('按用户 ID 或邮箱过滤')}
-                    title={t('用户')}
-                    aria-label={t('用户')}
-                  />
-                </div>
-                <div className="lg-search">
-                  <Search size={13} className="lg-search-icon" />
-                  <input
                     className="form-input"
                     value={filters.model}
                     onChange={(e) => setFilters({ ...filters, model: e.target.value })}
@@ -1264,20 +1304,7 @@ export default function Logs(): JSX.Element {
                   />
                 </div>
               </>
-            ) : (
-              <div className="lg-search">
-                <Search size={13} className="lg-search-icon" />
-                <input
-                  ref={searchRef}
-                  className="form-input"
-                  value={filters.model}
-                  onChange={(e) => setFilters({ ...filters, model: e.target.value })}
-                  placeholder={t('按模型过滤')}
-                  title={t('模型')}
-                  aria-label={t('模型')}
-                />
-              </div>
-            )}
+            ) : null}
             {/* 客户端过滤：匹配 client_name / client_version（管理员与普通用户均可用） */}
             <div className="lg-search">
               <Search size={13} className="lg-search-icon" />
@@ -1294,23 +1321,6 @@ export default function Logs(): JSX.Element {
                 placeholder={t('按客户端过滤')}
                 title={t('客户端')}
                 aria-label={t('客户端')}
-              />
-            </div>
-            {/* 关键词：Enter 即查询（与「查询」按钮同口径） */}
-            <div className="lg-search">
-              <input
-                className="form-input"
-                value={filters.keyword}
-                onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    if (page === 1) void load();
-                    else setPage(1);
-                  }
-                }}
-                placeholder={t('模型 / 供应商 / 错误信息')}
-                title={t('关键词')}
-                aria-label={t('关键词')}
               />
             </div>
             <input
@@ -1330,38 +1340,39 @@ export default function Logs(): JSX.Element {
               onChange={(e) => setFilters({ ...filters, end: e.target.value, range: 'custom' })}
               aria-label={t('结束时间')}
             />
-            <Button size="sm" onClick={handleSearch}>{t('查询')}</Button>
             {!admin && <span className="lg-hint">{t('仅显示你自己的请求记录')}</span>}
             {Boolean(filters.key.trim()) && (
               <span className="lg-hint" title={t('命中 Key 尾号在当前页内过滤')}>
                 {t('当前页命中 {{n}} 条', { n: displayLogs.length })}
               </span>
             )}
-          </>
+          </FilterDisclosure>
         )}
-        {admin && (
-          <>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={handleBatchDelete}
-              disabled={selected.size === 0 || batchDeleting}
-            >
-              <Trash2 size={14} className="lg-icon-gap" />
-              {t('删除选中')} {selected.size > 0 ? `(${selected.size})` : ''}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void handleClearAll()}
-              disabled={batchDeleting}
-            >
-              <Eraser size={14} className="lg-icon-gap" />
-              {t('清空全部')}
-            </Button>
-          </>
-        )}
-        <span className="lg-filters-count">{t('共 {{count}} 条', { count: total })}</span>
+        <div className="lg-filter-actions">
+          {admin && (
+            <>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleBatchDelete}
+                disabled={selected.size === 0 || batchDeleting}
+              >
+                <Trash2 size={14} className="lg-icon-gap" />
+                {t('删除选中')} {selected.size > 0 ? `(${selected.size})` : ''}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleClearAll()}
+                disabled={batchDeleting}
+              >
+                <Eraser size={14} className="lg-icon-gap" />
+                {t('清空全部')}
+              </Button>
+            </>
+          )}
+          <span className="lg-filters-count">{t('共 {{count}} 条', { count: total })}</span>
+        </div>
       </div>
 
       <Card title={`${tab === 'requests' ? t('请求日志') : t('审计日志')} (${total})`}>
