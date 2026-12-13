@@ -151,6 +151,15 @@ API Key:  sk-xxxxxxxxxxxxxxxx
      → 符合重试策略时切换 Key 或渠道
 ```
 
+### 上游 429：如何确认同模型备路
+
+1. **先区分 Key 故障和资源池限流。** `resource pool instance tpm exhausted` 是资源池吞吐不足的信号，不应当作单把 Key 失效。同渠道增加 Key 不等于增加独立容量。只有明确指向凭证的错误才走 Chat Completions 的同渠道 Key 重试。
+2. **逐个模型核对备用渠道。** 用与客户相同的公开模型名和路由组检查候选与排除原因，再核实备用渠道确实映射到相同模型及版本、支持客户使用的协议和输入类型，而且上游确认有独立的授权配额。候选存在不代表备用容量可用；管理面的预演不发请求，也不验证客户 Key 的模型白名单。
+3. **用一条请求的历史回放验收。** 验收应看到同一请求 ID 下「主渠道 429 → 备用渠道成功」，并记录总耗时和流式首字延迟。只有一次尝试的失败日志不能证明切换成功，也不能单凭它认定没有备用配置。Chat Completions 跨渠道切换前可能按上游明确给出的 `Retry-After` 等待（受剩余预算限制，最多 10 秒）；流式响应开始输出后不会拼接另一条回复。
+
+**网页聊天和心动梦境不是数据面验收入口。** 两者使用管理面聊天接口 `/api/channels/chat_test`，不运行 `/v1/chat/completions` 的请求处理链，两条入口应分别验收。
+
+
 ---
 
 ## 完整能力清单
@@ -362,6 +371,7 @@ What sets it apart from the Go-based gateways:
 
 - **Multiple API keys per channel** — enabled keys carry independent cooldown state, and the gateway can rotate keys when the retry policy allows. The legacy standalone account pool is no longer available; it is not the same feature.
 - **Circuit breaker** — a real Closed / Open / HalfOpen state machine with single-flight half-open probing, failure-tiered cooldowns (auth/payment get long cooldowns, rate limits honour `retry_after`), and a **streaming first-event guard** so SSE requests can fail over to the next channel too.
+- **Failover verification** — a shared upstream 429 does not mean a bad Key. Verify that the same model on a backup channel has independently authorized capacity, then use historical request replay to confirm the primary 429 and backup success under one request ID. A routing preview is not a live test, and web chat and Dreamland do not exercise the public Chat Completions request pipeline. See [the verification checklist](#上游-429如何确认同模型备路).
 - **AI-native operations** — an embedded MCP server (`POST /api/mcp`, configurable allowlist, fail-closed) plus a built-in ops Agent (risk-based approval controls) — manage the gateway by talking to it.
 - **Zero-dependency deployment** — one binary plus the static frontend; SQLite is bundled into the binary. Optional SeaORM backends for PostgreSQL / MySQL.
 
