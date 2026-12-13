@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({
   api: {
-    adminListTickets: (params: { id?: string }) => mocks.list(params.id),
+    adminListTickets: (params: { id?: string; search?: string; page?: number }) => mocks.list(params.id, params),
     listTickets: (id?: string) => mocks.list(id),
     adminReplyTicket: mocks.reply,
     replyTicket: mocks.reply,
@@ -118,4 +118,26 @@ describe('工单详情并发操作', () => {
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Second draft');
     expect(mocks.reply).toHaveBeenCalledWith(first.id, 'First reply');
   });
+});
+
+it('管理员按关键词搜索完整列表，而不是只筛当前页', async () => {
+  const later = { ...first, id: 'later', subject: 'Delayed subscription', email: 'mary@example.com' };
+  mocks.list.mockImplementation(async (_id, params) =>
+    params?.search ? { ...ok([later]), total: 1 } : { ...ok([first, second]), total: 35 });
+  renderTickets();
+  await screen.findByText(first.subject);
+  const jump = screen.getByRole('textbox', { name: '跳至页码' });
+  fireEvent.change(jump, { target: { value: '2' } });
+  fireEvent.keyDown(jump, { key: 'Enter' });
+  await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ page: 2 })));
+  fireEvent.change(screen.getByPlaceholderText('搜索工单主题 / 提交人…'), {
+    target: { value: '  MARY@  ' },
+  });
+  expect(await screen.findByText(later.subject)).toBeTruthy();
+  expect(screen.queryByText(first.subject)).toBeNull();
+  expect(screen.getByRole('combobox', { name: '每页条数' })).toBeTruthy();
+  expect(mocks.list).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ search: 'MARY@', page: 1 }));
+  fireEvent.change(screen.getByPlaceholderText('搜索工单主题 / 提交人…'), { target: { value: '' } });
+  expect(await screen.findByText(first.subject)).toBeTruthy();
+  expect(screen.queryByText(later.subject)).toBeNull();
 });

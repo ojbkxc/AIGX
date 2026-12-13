@@ -98,13 +98,19 @@ export default function Tickets(): JSX.Element {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [replyFilter, setReplyFilter] = useState<string>('');
   const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const keyword = query.trim();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(keyword), keyword ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
   // 分页（管理员服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页 /
   // 筛选（状态/回复状态）与关键词变化回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [statusFilter, replyFilter, query],
+    resetDeps: [statusFilter, replyFilter, search],
   });
   // 列设置已迁公共层（tableColumns v2；admin 形态进 defs）
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, ticketsColDefs(admin)));
@@ -146,15 +152,15 @@ export default function Tickets(): JSX.Element {
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
 
-  // 工单列表（useQuery；admin/分页/筛选进 queryKey，变化自动重取。
-  // 关键词 query 是客户端过滤，不进 key（与原 loadList 口径一致）。
+  // 管理员关键词与其他筛选均由服务端在分页前应用。
   const listQuery = useQuery({
-    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter],
+    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter, search],
     queryFn: async (): Promise<{ tickets: TicketItem[]; total: number }> => {
       if (admin) {
         const params: Record<string, string | number> = { page, page_size: size };
         if (statusFilter !== '') params.status = Number(statusFilter);
         if (replyFilter !== '') params.reply_status = Number(replyFilter);
+        if (search) params.search = search;
         const res = await api.adminListTickets(params);
         const data = res?.data;
         // P2-5：形状变更不再静默空白（开发态 console.error）
@@ -175,7 +181,7 @@ export default function Tickets(): JSX.Element {
   useEffect(() => {
     if (listQuery.data) setTotal(listQuery.data.total);
   }, [listQuery.data, setTotal]);
-  const loading = listQuery.isPending;
+  const loading = listQuery.isPending || (admin && keyword !== search);
   // 读取失败：写入页面级 error（与原 loadList 失败口径一致）；
   // P2-9：列表恢复成功后清空该错误，避免「出错 + 有数据」永驻。
   useEffect(() => {
@@ -281,12 +287,6 @@ export default function Tickets(): JSX.Element {
       setPendingAction(null);
     }
   };
-
-  const q = query.trim().toLowerCase();
-  const visibleTickets = q
-    ? tickets.filter((tk) =>
-        (tk.subject || '').toLowerCase().includes(q) || (tk.email || '').toLowerCase().includes(q))
-    : tickets;
 
   // ── 详情视图 ──────────────────────────────────────────
   if (detail) {
@@ -486,7 +486,7 @@ export default function Tickets(): JSX.Element {
               {t('重试')}
             </Button>
           </div>
-        ) : visibleTickets.length === 0 ? (
+        ) : tickets.length === 0 ? (
           <EmptyState message={t('暂无工单')} icon="🎫" />
         ) : (
           <div className="table-wrapper">
@@ -519,7 +519,7 @@ export default function Tickets(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {visibleTickets.map((tk) => (
+                {tickets.map((tk) => (
                   <tr key={tk.id}>
                     {admin && visibleKeySet.has('submitter') && (
                     <td>{tk.email || tk.user_id}</td>
@@ -546,7 +546,7 @@ export default function Tickets(): JSX.Element {
           </div>
         )}
 
-        {admin && !loading && !q && (
+        {admin && !loading && !listQuery.isError && (
           <TablePaginationFooter
             total={total}
             page={page}
