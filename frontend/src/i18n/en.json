@@ -8227,5 +8227,11 @@
   "部分或全部尝试明细未记录。": "Some or all attempt details were not recorded.",
   "最后一条已记录尝试耗时": "Last recorded attempt duration",
   "当前配置预演：候选与命中层": "Current routing preview: candidates and applied layers",
-  "预演按当前配置计算，不发送请求，也不代表历史执行或下次实际结果。": "This preview uses current settings and does not submit a request. It does not reflect historical execution or predict the next request."
+  "预演按当前配置计算，不发送请求，也不代表历史执行或下次实际结果。": "This preview uses current settings and does not submit a request. It does not reflect historical execution or predict the next request.",
+  "已标记应用": "Application recorded",
+  "处理链未运行": "Processing chain did not run",
+  "已检查，未应用": "Evaluated; not applied",
+  "网页聊天": "Web chat",
+  "聊天调试": "Chat debug",
+  "{{surface}}（客户端标注）": "{{surface}} (client-reported)"
 }

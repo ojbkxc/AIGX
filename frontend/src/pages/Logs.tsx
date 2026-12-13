@@ -1,4 +1,4 @@
-import { REQUEST_FLAG_NOTE, requestFlagLabel } from '../lib/request-log-status';
+import { REQUEST_FLAG_NOTE, chatSurfaceLabel, purgeObservationLabel } from '../lib/request-log-status';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -106,6 +106,8 @@ export interface RequestLogItem {
   client_version?: string;
   /** 是否使用破甲控制台（仅 admin 下发，普通用户已被后端剥离） */
   purge_applied?: boolean;
+  purge_evaluated?: boolean;
+  chat_surface?: string;
 }
 
 export interface AuditLogItem {
@@ -139,6 +141,16 @@ export const sourceLabel = (
   if (known) return t ? t(known) : known;
   return keyId?.startsWith('playground:') ? keyId.slice('playground:'.length) : null;
 };
+
+/** The page hint is separate from API identity and is visible only to administrators. */
+export function requestSourceLabel(
+  log: Pick<RequestLogItem, 'key_id' | 'chat_surface'>,
+  admin: boolean,
+  t: (key: string, options?: { surface: string }) => string,
+): string | null {
+  const surface = admin && log.key_id === 'chat_test' ? chatSurfaceLabel(log.chat_surface) : null;
+  return surface ? t('{{surface}}（客户端标注）', { surface: t(surface) }) : sourceLabel(log.key_id, t);
+}
 
 /**
  * 状态码归类：`0`/缺省视为「未记录」（中性），`<400` 成功，其余失败。
@@ -1476,9 +1488,9 @@ export default function Logs(): JSX.Element {
                           {fmtTime(l.created_at)}
                           <div>
                             {renderStatusBadge(l.status_code, true)}
-                            {sourceLabel(l.key_id, t) && (
+                            {requestSourceLabel(l, admin, t) && (
                               <span className="badge badge-info lg-badge-inline" title={l.key_id}>
-                                {sourceLabel(l.key_id, t)}
+                                {requestSourceLabel(l, admin, t)}
                               </span>
                             )}
                           </div>
@@ -1578,7 +1590,7 @@ export default function Logs(): JSX.Element {
                           className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
                           title={t(REQUEST_FLAG_NOTE)}
                         >
-                          {t(requestFlagLabel(l.purge_applied))}
+                          {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
                         </span>
                       </td>
                       )}

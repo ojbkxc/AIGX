@@ -1,8 +1,8 @@
-import { REQUEST_FLAG_NOTE, requestFlagLabel } from '../lib/request-log-status';
+import { REQUEST_FLAG_NOTE, purgeObservationLabel } from '../lib/request-log-status';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
-import { sourceLabel } from '../pages/Logs';
+import { requestSourceLabel } from '../pages/Logs';
 import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
@@ -21,7 +21,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const lang = i18n.language;
   const [tab, setTab] = useState<DetailTab>('overview');
 
-  const src = sourceLabel(log.key_id);
+  const src = requestSourceLabel(log, admin, t);
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: t('请求 ID'), value: String(log.id), mono: true },
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
@@ -59,7 +59,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('尝试次数'), value: t('{{n}} 次', { n: log.attempts ?? 1 }) },
     { label: t('状态码'), value: String(log.status_code ?? '—') },
     // 破甲控制台使用标记（后端仅对管理员下发，普通用户已剥离）
-    ...(admin ? [{ label: t('破甲控制台'), value: `${t(requestFlagLabel(log.purge_applied))} · ${t(REQUEST_FLAG_NOTE)}` }] : []),
+    ...(admin ? [{ label: t('破甲控制台'), value: `${t(purgeObservationLabel(log.purge_applied, log.purge_evaluated))} · ${t(REQUEST_FLAG_NOTE)}` }] : []),
     ...(admin && log.key_id && !src ? [{ label: 'API Key ID', value: log.key_id, mono: true }] : []),
     ...(admin && log.ip ? [{ label: 'IP', value: log.ip, mono: true }] : []),
   ];

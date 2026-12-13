@@ -651,7 +651,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
           // 无密钥渠道：浏览器直连上游，请求不经服务器中转
           await directChannelChatStream(directUpstream, body, onDelta, controller.signal, { toolCallMode });
         } else {
-          await testChannelChatStream(body, onDelta, controller.signal, { toolCallMode });
+          await testChannelChatStream({ ...body, chat_surface: 'chat_debug' }, onDelta, controller.signal, { toolCallMode });
         }
         abortRef.current = null;
         // 流正常收尾：工具卡片从「进行中」切「完成」；结果未回灌时也保留
@@ -663,7 +663,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
         // 原实现直接 `res.data || {}` + `res.stream.map(...)`：HTTP 204 时
         // request() 返回 null（res.data 当场 TypeError）、res.stream 非数组时
         // .map 抛「not a function」，两种都掉进 catch 只显示内部错误串。
-        const chunk = normalizeChatChunk(await api.testChannelChat(body));
+        const chunk = normalizeChatChunk(await api.testChannelChat({ ...body, chat_surface: 'chat_debug' }));
         if (chunk.content) {
           setMessages((prev) => [...prev, { role: 'assistant', content: chunk.content, id: newMessageId() }]);
         } else if (chunk.error) {

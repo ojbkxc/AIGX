@@ -79,6 +79,8 @@ pub(crate) fn record_playground_usage(
     // 管理员豁免计费 → cost=0）
     let log = crate::log::RequestLog {
         purge_applied: false,
+        purge_evaluated: None,
+        chat_surface: None,
         special_route: None,
         upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),
@@ -160,6 +162,8 @@ pub(crate) fn record_playground_failure(
 ) {
     let log = crate::log::RequestLog {
         purge_applied: false,
+        purge_evaluated: None,
+        chat_surface: None,
         special_route: None,
         upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),

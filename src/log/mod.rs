@@ -209,6 +209,12 @@ pub struct RequestLog {
     /// 仅管理员可见，非管理员不展示。
     #[serde(default)]
     pub purge_applied: bool,
+    /// 是否到达请求治理判断点；旧日志或未留痕入口不猜测。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) purge_evaluated: Option<bool>,
+    /// 已登录客户端自报的页面（仅供管理员排障，不是已认证的来源）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat_surface: Option<ChatLogSurface>,
     /// 特殊请求路由留痕（compact / title / vision）。仅命中时出现。
     ///
     /// 回放页把它投影成 `route.compactRoute/titleRoute/visionCompatibility`。
@@ -765,6 +771,25 @@ impl LogDebugSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChatLogSurface {
+    Dreamland,
+    WebChat,
+    ChatDebug,
+}
+
+impl ChatLogSurface {
+    pub(crate) fn from_client_hint(value: &Value) -> Option<Self> {
+        match value.as_str()? {
+            "dreamland" => Some(Self::Dreamland),
+            "web_chat" => Some(Self::WebChat),
+            "chat_debug" => Some(Self::ChatDebug),
+            _ => None,
+        }
+    }
+}
+
 impl Default for RequestLog {
     fn default() -> Self {
         Self::new()
@@ -784,6 +809,12 @@ impl RequestLog {
     /// 响应体遮了、筛选器又漏回来。收成一个函数让它们无法漂移。
     pub fn visible_model(&self) -> &str {
         self.origin_model.as_deref().unwrap_or(self.model.as_str())
+    }
+
+    /// 只由已经执行请求治理判断的写入方调用。保留旧的布尔字段给现存消费者。
+    pub(crate) fn record_purge_evaluation(&mut self, applied: bool) {
+        self.purge_evaluated = Some(true);
+        self.purge_applied = applied;
     }
 
     pub fn new() -> Self {
@@ -814,6 +845,8 @@ impl RequestLog {
             selected_channel: None,
             cache_hit: false,
             purge_applied: false,
+            purge_evaluated: None,
+            chat_surface: None,
             special_route: None,
             debug: None,
             conversation: None,
@@ -2188,6 +2221,8 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
         "account_skips",
         "special_route",
         "purge_applied",
+        "purge_evaluated",
+        "chat_surface",
     ] {
         obj.remove(key);
     }
@@ -2977,6 +3012,44 @@ mod tests {
         let parsed: RequestLog =
             serde_json::from_str(r#"{"id":"x","created_at":1}"#).expect("老日志应能解析");
         assert!(!parsed.purge_applied, "缺字段应默认 false");
+    }
+
+    #[test]
+    fn request_log_observation_preserves_legacy_unknown_and_admin_scope() {
+        let legacy = RequestLog::new();
+        let mut raw = serde_json::to_value(&legacy).unwrap();
+        assert!(raw.get("purge_evaluated").is_none());
+        assert!(raw.get("chat_surface").is_none());
+        let decoded: RequestLog = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(decoded.purge_evaluated, None);
+
+        let mut observed = decoded;
+        observed.purge_evaluated = Some(false);
+        observed.chat_surface = ChatLogSurface::from_client_hint(&serde_json::json!("dreamland"));
+        raw = serde_json::to_value(&observed).unwrap();
+        assert_eq!(raw["purge_evaluated"], false);
+        assert_eq!(raw["chat_surface"], "dreamland");
+        let roundtrip: RequestLog = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(roundtrip.chat_surface, Some(ChatLogSurface::Dreamland));
+        assert_eq!(roundtrip.purge_evaluated, Some(false));
+        strip_non_admin_fields(raw.as_object_mut().unwrap());
+        assert!(raw.get("purge_applied").is_none());
+        assert!(raw.get("purge_evaluated").is_none());
+        assert!(raw.get("chat_surface").is_none());
+
+        observed.record_purge_evaluation(false);
+        assert_eq!(observed.purge_evaluated, Some(true));
+        assert!(!observed.purge_applied);
+        observed.record_purge_evaluation(true);
+        assert!(observed.purge_applied);
+        assert_eq!(
+            ChatLogSurface::from_client_hint(&serde_json::json!({"custom": true})),
+            None
+        );
+        assert_eq!(
+            ChatLogSurface::from_client_hint(&serde_json::json!("arbitrary text")),
+            None
+        );
     }
 
     /// `special_route`：默认 None；序列化含字段并保留；老日志缺字段为 None。

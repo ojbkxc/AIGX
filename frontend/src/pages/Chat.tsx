@@ -862,6 +862,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const body: Record<string, unknown> = {
       channel_id: '',
       protocol: 'openai',
+      chat_surface: dreamlandSessionId ? 'dreamland' : 'web_chat',
       model,
       message,
       history: wireHistory.slice(0, -1),
@@ -1009,7 +1010,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         reasoningStartRef.current.delete(assistantId);
       }
     }
-  }, [addToast, t, resetAttachments]);
+  }, [addToast, dreamlandSessionId, t, resetAttachments]);
 
   const stop = useCallback(() => {
     controllerRef.current?.abort();

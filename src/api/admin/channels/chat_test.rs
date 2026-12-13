@@ -74,6 +74,9 @@ pub struct ChannelChatTestRequest {
     /// OpenAI 拼到 messages 头，Anthropic 塞顶层 `system` 字段。
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// 客户端自报的页面，仅接受固定标签，不参与转发或访问控制。
+    #[serde(default)]
+    pub chat_surface: Option<Value>,
 }
 
 fn default_chat_protocol() -> String {
@@ -465,6 +468,7 @@ impl ChatTestAttemptError {
 /// chat_test 的调度留痕（与数据面 `RequestLog` 同字段，AI 运维调试面据此看链路）。
 #[derive(Debug, Clone, Default)]
 struct ChatTestTrace {
+    chat_surface: Option<crate::log::ChatLogSurface>,
     /// 候选渠道 id（按尝试顺序）
     candidate_channels: Vec<String>,
     /// 被跳过的渠道及原因（冷却/断路器/限速）
@@ -1397,6 +1401,10 @@ pub async fn handle_channel_chat_test(
     // 调度留痕在候选定型（含上面的模型收窄）后再建，`candidate_channels` 才是
     // 真正会按顺序尝试的那份名单。
     let trace = ChatTestTrace {
+        chat_surface: body
+            .chat_surface
+            .as_ref()
+            .and_then(crate::log::ChatLogSurface::from_client_hint),
         candidate_channels: candidates.iter().map(|c| c.id.clone()).collect(),
         filtered_channels: filtered,
         ..Default::default()
@@ -2019,6 +2027,8 @@ fn record_chat_test_usage(
         .unwrap_or(0);
     let log = crate::log::RequestLog {
         purge_applied: false,
+        purge_evaluated: Some(false),
+        chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),
@@ -2084,6 +2094,8 @@ fn record_chat_test_failure(
 ) {
     let log = crate::log::RequestLog {
         purge_applied: false,
+        purge_evaluated: Some(false),
+        chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
         id: uuid::Uuid::new_v4().to_string(),

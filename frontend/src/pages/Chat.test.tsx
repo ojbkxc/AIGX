@@ -15,6 +15,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 
 /** ChatDebugger 是 63KB 的调试器，本测只关心它是否被挂到「调试视图」里，
  *  故整体替换成一个带标记的占位（顺带避免它自己的 api 调用与懒加载）。 */
@@ -311,6 +312,22 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     });
     apiMock.testChannelChatStream.mockResolvedValue(undefined);
   }
+
+  it.each(['web_chat', 'dreamland'] as const)('请求记录携带 %s 客户端页面标注', async (surface) => {
+    seedConversation();
+    render(
+      <MemoryRouter>
+        <Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} />
+      </MemoryRouter>,
+    );
+    await screen.findByText('回复A');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '后续问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce());
+    expect(apiMock.testChannelChatStream.mock.calls[0][0]).toMatchObject({
+      channel_id: '', protocol: 'openai', chat_surface: surface, message: '后续问题',
+    });
+  });
 
   it('P1-1 重新生成：请求体 history 不出现连续重复 user，用户气泡不翻倍', async () => {
     seedConversation();

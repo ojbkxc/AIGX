@@ -1246,7 +1246,7 @@ impl StreamBillingState {
         log.request_id = Some(self.request_id.clone());
         // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
         // 此前未携带该字段导致流式请求恒记 false）。
-        log.purge_applied = self.purge_applied;
+        log.record_purge_evaluation(self.purge_applied);
         log.upstream_request_id = self
             .upstream_request_id
             .lock()
@@ -1486,7 +1486,7 @@ impl ResponsesBillingState {
         log.request_id = Some(self.request_id.clone());
         // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
         // 此前未携带该字段导致流式请求恒记 false）。
-        log.purge_applied = self.purge_applied;
+        log.record_purge_evaluation(self.purge_applied);
         log.upstream_request_id = self
             .upstream_request_id
             .lock()
@@ -1756,7 +1756,7 @@ pub(crate) fn write_attempt_499_log(
     log.input_tokens = estimated_prompt;
     log.output_tokens = 0;
     log.cost = cost;
-    log.purge_applied = purge_applied;
+    log.record_purge_evaluation(purge_applied);
     log.latency_ms = 0;
     log.status_code = 499;
     log.error_msg = Some("client closed before first event".to_string());

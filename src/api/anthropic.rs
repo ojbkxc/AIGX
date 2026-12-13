@@ -1400,8 +1400,9 @@ pub async fn handle_messages(
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 let mut log = crate::log::RequestLog::new();
                 log.special_route = special_route.clone();
-                log.purge_applied =
-                    purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
+                log.record_purge_evaluation(
+                    purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
+                );
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
                 // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
@@ -2543,8 +2544,9 @@ pub async fn handle_messages(
                 };
                 let mut log = crate::log::RequestLog::new();
                 log.special_route = special_route.clone();
-                log.purge_applied =
-                    purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
+                log.record_purge_evaluation(
+                    purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
+                );
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
                 // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
@@ -2729,8 +2731,9 @@ pub async fn handle_messages(
             // 记录请求日志（含 channel_id，问题 4）
             let mut log = crate::log::RequestLog::new();
             log.special_route = special_route.clone();
-            log.purge_applied =
-                purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
+            log.record_purge_evaluation(
+                purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
+            );
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.channel_id = used_channel_id.clone();
