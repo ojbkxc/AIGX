@@ -794,8 +794,9 @@ pub(crate) async fn handle_chat_completions(
             let mut overload_retries: u32 = 0;
             // One provider window covers backup endpoints, response headers, and
             // useful startup output. Returning the stream releases this timer.
-            let provider_window =
-                Some(crate::bridge::first_event_deadline_for(attempt_bridge.name()));
+            let provider_window = Some(crate::bridge::first_event_deadline_for(
+                attempt_bridge.name(),
+            ));
             let budget_result = failover_budget
                 .run_candidate(provider_window, async {
                     loop {
@@ -3014,10 +3015,8 @@ mod tests {
         let result = guard_chat_prelude(Box::pin(placeholder_only)).await;
         assert!(matches!(result, Err(BridgeError::StreamAborted)));
 
-        let before_error = futures::stream::iter([
-            Ok(startup_chunk("id", None)),
-            Err(BridgeError::RateLimited),
-        ]);
+        let before_error =
+            futures::stream::iter([Ok(startup_chunk("id", None)), Err(BridgeError::RateLimited)]);
         assert!(matches!(
             guard_chat_prelude(Box::pin(before_error)).await,
             Err(BridgeError::RateLimited)

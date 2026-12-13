@@ -1202,8 +1202,7 @@ export default function ModelManage(): JSX.Element {
       }
       if (ok > 0) await load();
       addToast(
-        `${t('全部拉取完成')}：${ok} ${t('成功')}` + (fail > 0 ? ` · ${fail} ${t('失败')}` : '')
-        + (cleaned > 0 ? ` · ${t('清理失效映射 {{n}} 条', { n: cleaned })}` : ''),
+        `${t('全部拉取完成')}：${ok} ${t('成功')}` + (fail > 0 ? ` · ${fail} ${t('失败')}` : ''),
         fail > 0 ? 'error' : undefined,
       );
     } finally {

@@ -467,7 +467,9 @@ fn parse_anthropic_messages(messages: &[Value], developer_to_system: bool) -> Ve
 /// deliver content or a valid terminal reason. The caller supplies a single
 /// deadline covering both connection setup and this read. Metadata (especially
 /// usage) is replayed in order only from the winning candidate.
-async fn messages_usable_stream(mut stream: ChatChunkStream) -> Result<ChatChunkStream, BridgeError> {
+async fn messages_usable_stream(
+    mut stream: ChatChunkStream,
+) -> Result<ChatChunkStream, BridgeError> {
     const MAX_PRELUDE_CHUNKS: usize = 64;
     const MAX_PRELUDE_BYTES: usize = 256 * 1024;
 
@@ -478,11 +480,17 @@ async fn messages_usable_stream(mut stream: ChatChunkStream) -> Result<ChatChunk
         let delta = &chunk.delta;
         let usable = chunk.finish_reason.is_some()
             || delta.content.as_ref().is_some_and(|text| !text.is_empty())
-            || delta.reasoning.as_ref().is_some_and(|text| !text.is_empty())
+            || delta
+                .reasoning
+                .as_ref()
+                .is_some_and(|text| !text.is_empty())
             || delta.tool_calls.as_ref().is_some_and(|calls| {
                 calls.iter().any(|call| {
                     call.id.as_ref().is_some_and(|id| !id.is_empty())
-                        || call.function_name.as_ref().is_some_and(|name| !name.is_empty())
+                        || call
+                            .function_name
+                            .as_ref()
+                            .is_some_and(|name| !name.is_empty())
                         || call.arguments.as_ref().is_some_and(|args| !args.is_empty())
                 })
             });
@@ -3078,7 +3086,9 @@ mod tests {
         assert!(super::messages_usable_stream(stream).await.is_ok());
 
         let metadata = startup_chunk("flood", None);
-        let stream = Box::pin(futures::stream::iter((0..65).map(move |_| Ok(metadata.clone()))));
+        let stream = Box::pin(futures::stream::iter(
+            (0..65).map(move |_| Ok(metadata.clone())),
+        ));
         assert!(matches!(
             super::messages_usable_stream(stream).await,
             Err(crate::bridge::BridgeError::UpstreamDecode(_))

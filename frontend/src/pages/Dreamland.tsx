@@ -15,7 +15,7 @@ import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, Ellipsis } from 'lucide-react';
+import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, MoreHorizontal } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -769,7 +769,7 @@ export default function Dreamland(): JSX.Element {
               }}
             >
               <summary className="btn btn-outline">
-                <Ellipsis size={16} aria-hidden="true" /> {t('更多操作')}
+                <MoreHorizontal size={16} aria-hidden="true" /> {t('更多操作')}
               </summary>
               <div className="dreamland-extra-actions-panel">
                 <Button variant="ghost" onClick={() => runSecondaryAction(() => setPersonaPanelOpen(true))}>

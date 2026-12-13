@@ -152,16 +152,14 @@ async fn responses_attempt_with_bridge(
         .responses_passthrough(attempt_body, is_stream, ctx)
         .await
     {
-        Ok(ResponsesPassthrough::Stream(s)) => {
-            guard_responses_prelude(s, first_event_window)
-                .await
-                .map(|s| {
-                    (
-                        ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(s)),
-                        None,
-                    )
-                })
-        }
+        Ok(ResponsesPassthrough::Stream(s)) => guard_responses_prelude(s, first_event_window)
+            .await
+            .map(|s| {
+                (
+                    ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(s)),
+                    None,
+                )
+            }),
         Ok(ResponsesPassthrough::Json(body)) => match retryable_responses_body(&body) {
             Some(error) => Err(error),
             None => Ok((
@@ -188,9 +186,8 @@ async fn responses_attempt_with_bridge(
                     let chat_req = Arc::new(chat_req);
                     if is_stream {
                         let s = bridge.chat_stream(&chat_req, ctx).await?;
-                        let s =
-                            crate::bridge::first_event_or_timeout_with(s, first_event_window)
-                                .await?;
+                        let s = crate::bridge::first_event_or_timeout_with(s, first_event_window)
+                            .await?;
                         Ok((
                             ResponsesAttempt::ConvertedStream(s),
                             Some((bridge, chat_req)),
@@ -444,8 +441,9 @@ pub(crate) async fn handle_responses(
         use crate::api::failover::{default_total_budget, FailoverBudget, FAILOVER_MAX_ATTEMPTS};
         FailoverBudget::with_limits(
             FAILOVER_MAX_ATTEMPTS,
-            default_total_budget()
-                .max(std::time::Duration::from_secs(crate::config::body_timeout_secs())),
+            default_total_budget().max(std::time::Duration::from_secs(
+                crate::config::body_timeout_secs(),
+            )),
         )
     };
     // auto-continue：留住**降级转换成功**那轮的桥与（映射后）请求，续写轮
@@ -540,7 +538,8 @@ pub(crate) async fn handle_responses(
                     let upstream = upstream.as_str();
                     let ctx = &ctx;
                     async move {
-                        responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx).await
+                        responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx)
+                            .await
                     }
                 }),
             )
@@ -1491,8 +1490,7 @@ mod tests {
     async fn responses_keeps_bytes_after_first_output_or_client_rejection() {
         let meta: &'static [u8] = b"data: {\"type\":\"response.created\"}\n\n";
         let delta: &'static [u8] = b"data: {\"type\":\"response.output_text.delta\"}\n\n";
-        let late: &'static [u8] =
-            b"data: {\"type\":\"error\",\"code\":\"server_error\"}\n\n";
+        let late: &'static [u8] = b"data: {\"type\":\"error\",\"code\":\"server_error\"}\n\n";
         let invalid: &'static [u8] =
             b"data: {\"type\":\"error\",\"code\":\"invalid_request_error\"}\n\n";
         for chunks in [vec![meta, delta, late], vec![meta, invalid]] {

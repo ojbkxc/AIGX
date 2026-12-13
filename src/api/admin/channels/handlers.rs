@@ -134,7 +134,10 @@ pub async fn handle_patch_channel(
         {
             ch = state.channel_store.update(&id, ch).map_err(|error| {
                 tracing::error!("Failed to persist model allowlist for channel {id}: {error}");
-                error_response("Failed to save model allowlist", StatusCode::INTERNAL_SERVER_ERROR)
+                error_response(
+                    "Failed to save model allowlist",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
             })?;
             let admin_id = admin_id_from_session(&state, &headers).await;
             record_audit(
@@ -146,7 +149,9 @@ pub async fn handle_patch_channel(
                 Some(serde_json::json!({ "model": model })),
             );
         }
-        return Ok(Json(serde_json::json!({ "success": true, "data": mask_channel(&ch, None) })));
+        return Ok(Json(
+            serde_json::json!({ "success": true, "data": mask_channel(&ch, None) }),
+        ));
     }
     // 多 Key 应用需要「已存渠道」作 prev（按 id 定位旧 Key、迁移 legacy）。
     let prev = ch.clone();
@@ -744,7 +749,10 @@ pub async fn fetch_upstream_models(
                 )
             })?;
             let models = parse_openai_model_ids(&json).ok_or_else(|| {
-                error_response("Invalid upstream model list: expected data[].id", StatusCode::BAD_GATEWAY)
+                error_response(
+                    "Invalid upstream model list: expected data[].id",
+                    StatusCode::BAD_GATEWAY,
+                )
             })?;
             (url, models)
         }
@@ -1230,9 +1238,18 @@ mod tests {
         assert!(super::append_discovered_model(&mut ch, "gpt-example").is_err());
         ch.models.push("existing".to_string());
         assert!(super::append_discovered_model(&mut ch, "wrong").is_err());
-        assert_eq!(super::append_discovered_model(&mut ch, "gpt-example"), Ok(true));
-        assert_eq!(super::append_discovered_model(&mut ch, "GPT-example"), Ok(false));
-        assert_eq!(ch.models, vec!["existing".to_string(), "gpt-example".to_string()]);
+        assert_eq!(
+            super::append_discovered_model(&mut ch, "gpt-example"),
+            Ok(true)
+        );
+        assert_eq!(
+            super::append_discovered_model(&mut ch, "GPT-example"),
+            Ok(false)
+        );
+        assert_eq!(
+            ch.models,
+            vec!["existing".to_string(), "gpt-example".to_string()]
+        );
     }
 
     #[test]
@@ -1242,7 +1259,9 @@ mod tests {
         assert!(parse(&serde_json::json!({"data":[{"name":"wrong-shape"}]})).is_none());
         assert_eq!(parse(&serde_json::json!({"data":[]})), Some(Vec::new()));
         assert_eq!(
-            parse(&serde_json::json!({"data":[{"id":"gpt-example"},{"id":"GPT-example"},{"id":" "}]})),
+            parse(
+                &serde_json::json!({"data":[{"id":"gpt-example"},{"id":"GPT-example"},{"id":" "}]})
+            ),
             Some(vec!["gpt-example".to_string()])
         );
     }

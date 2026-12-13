@@ -191,7 +191,7 @@ function lastPriceUpsertBody(): Record<string, unknown> | undefined {
 }
 
 function showPricingFilters(): void {
-  const toggle = screen.getByRole('button', { name: '筛选', exact: true });
+  const toggle = screen.getByRole('button', { name: '筛选' });
   if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
 }
 
