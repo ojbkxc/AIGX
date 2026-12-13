@@ -401,6 +401,7 @@ export default function Logs(): JSX.Element {
   const size = typeof pageSize === 'number' ? pageSize : 20;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [exporting, setExporting] = useState<'json' | 'csv' | null>(null);
   const addToast = useToast();
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
@@ -556,6 +557,7 @@ export default function Logs(): JSX.Element {
 
   // 请求序号：快速翻页/切筛选时旧响应晚到不覆盖新数据
   const loadSeq = useRef(0);
+  const activeForegroundLoad = useRef<number | null>(null);
 
   /**
    * 命中 Key 尾号过滤（客户端）：后端 RequestLogQuery 没有 key 参数，请求日志的
@@ -573,11 +575,15 @@ export default function Logs(): JSX.Element {
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
   // 发请求（setFilters 的 state 更新是异步的，闭包里的 filters 还是旧值）。
   const load = async (silent = false, override?: Filters) => {
+    // 自动轮询不能取代正在加载的手动查询、筛选或翻页。
+    if (silent && activeForegroundLoad.current !== null) return;
     const f = override ?? appliedFilters;
     const seq = ++loadSeq.current;
     if (!silent) {
+      activeForegroundLoad.current = seq;
       setLoading(true);
       setError('');
+      setLoadError('');
     }
     try {
       let resTotal = 0;
@@ -595,6 +601,8 @@ export default function Logs(): JSX.Element {
         resTotal = res?.total || 0;
         setTotal(resTotal);
       }
+      // 成功的后台刷新可恢复查询错误，但不能抹掉导出或删除错误。
+      setLoadError('');
       // 删空末页唯一条目后钳回有效页（total 变小页码越界显示空页）
       const totalPages = Math.max(1, Math.ceil(resTotal / size));
       if (page > totalPages) {
@@ -604,9 +612,12 @@ export default function Logs(): JSX.Element {
     } catch (err) {
       if (seq !== loadSeq.current) return;
       if (silent) return; // 轮询失败不覆盖页面错误状态，等下一次或手动刷新
-      setError(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (seq === loadSeq.current) setLoading(false);
+      if (activeForegroundLoad.current === seq) {
+        activeForegroundLoad.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -979,7 +990,7 @@ export default function Logs(): JSX.Element {
         subtitle={t('请求日志检索与管理员操作审计')}
       />
 
-      {error && <div className="error-message">{error}</div>}
+      {(error || loadError) && <div className="error-message">{error || loadError}</div>}
 
       <Card bodyClassName="">
         <div className="lg-toolbar">
@@ -1324,7 +1335,7 @@ export default function Logs(): JSX.Element {
       <Card title={`${tab === 'requests' ? t('请求日志') : t('审计日志')} (${total})`}>
         {loading ? (
           <Loading text={t('加载中')} />
-        ) : error && logs.length === 0 ? (
+        ) : loadError && logs.length === 0 ? (
           /* 接口失败与「没数据」不可区分的修复：加载失败且无数据时，卡片区
              明确进入错误态并给重试入口（页级 error-message 已展示完整报错，
              此处不重复文案）。有陈旧数据时保留表格 + 页级横幅。 */
