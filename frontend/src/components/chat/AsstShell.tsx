@@ -415,7 +415,7 @@ export function AsstEmpty({ suggestions, onSelectSuggestion, warning, failed }: 
   return (
     <div className="asst-empty">
       <h3>{t('开始一个新对话')}</h3>
-      <p>{t('在下方输入消息，或选一个示例放入输入框，确认后再发送。')}</p>
+      <p>{t('输入消息或选择示例，确认后发送。')}</p>
       {suggestions.length > 0 && (
         <div className="asst-suggests">
           {suggestions.map((item, index) => {

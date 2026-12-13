@@ -32,7 +32,7 @@
   "模型列表加载失败，重试不会清除你输入的内容。": "Could not load models. Retrying will keep what you typed.",
   "还没有可用模型。请检查供应商连接和模型启用状态。": "No models are available. Check the provider connection and which models are enabled.",
   "你的账号暂时没有可用模型。可以查看模型价格或联系管理员。": "No models are available to your account. Check model pricing or contact an administrator.",
-  "在下方输入消息，或选一个示例放入输入框，确认后再发送。": "Type below or add an example to the draft. Nothing is sent until you choose to send it.",
+  "输入消息或选择示例，确认后发送。": "Type a message or pick an example. Send when ready.",
   "死区词表已修改": "Rewrite rules edited",
   "同义词表已修改": "Synonym table edited",
   "剥离前缀已修改": "Prefixes edited",

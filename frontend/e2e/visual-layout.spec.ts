@@ -204,6 +204,21 @@ for (const theme of ['light', 'dark'] as const) {
     const bottomGap = mainBox.y + mainBox.height - composerBox.y - composerBox.height;
     if (isMobile) {
       expect(bottomGap).toBeLessThan(40);
+      const suggestions = empty.locator('.asst-suggest');
+      expect((await suggestions.first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const rows = await suggestions.evaluateAll((items) =>
+        items.map((item) => Math.round(item.getBoundingClientRect().top)),
+      );
+      expect(rows).toHaveLength(4);
+      expect(rows[0]).toBe(rows[1]);
+      expect(rows[2]).toBe(rows[3]);
+      expect(rows[2]).toBeGreaterThan(rows[0]);
+
+      const add = (await composer.locator('.asst-round').first().boundingBox())!;
+      const model = (await composer.locator('.asst-model-pill').boundingBox())!;
+      const send = (await composer.locator('.asst-send').boundingBox())!;
+      expect(Math.abs(add.y + add.height / 2 - send.y - send.height / 2)).toBeLessThan(2);
+      expect(model.x + model.width).toBeLessThanOrEqual(send.x);
     } else {
       expect(bottomGap).toBeGreaterThan(60);
       const titleBox = (await empty.getByRole('heading').boundingBox())!;
@@ -214,6 +229,22 @@ for (const theme of ['light', 'dark'] as const) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   });
 }
+
+test('320px 英文聊天工具栏为输入和发送保留空间', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await loginAsAdmin(page);
+  await page.addInitScript(() => localStorage.setItem('i18n_lang', 'en'));
+  await page.goto('/chat');
+  const composer = page.locator('.asst-composer');
+  await expect(composer.locator('.effort-pill')).toHaveText('Thinking');
+  await composer.locator('textarea').fill('Draft');
+  const send = composer.locator('.asst-send');
+  await send.click({ trial: true });
+  const modelBox = (await composer.locator('.asst-model-pill').boundingBox())!;
+  const sendBox = (await send.boundingBox())!;
+  expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(sendBox.x);
+  expect(Math.abs(modelBox.y + modelBox.height / 2 - sendBox.y - sendBox.height / 2)).toBeLessThan(2);
+});
 
 test('共享界面支持跳过导航，手机顶部显示当前页面并保留搜索和菜单', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
