@@ -51,9 +51,7 @@ pub(crate) fn total_budget_for(per_attempt: Duration) -> Duration {
 /// full non-streaming attempt. Do not multiply the entire body timeout by
 /// the number of candidates.
 fn nonstream_total_budget(body_window: Duration, startup_window: Duration) -> Duration {
-    let backup_headroom = body_window
-        .min(startup_window)
-        .min(Duration::from_secs(30));
+    let backup_headroom = body_window.min(startup_window).min(Duration::from_secs(30));
     total_budget_for(startup_window).max(body_window.saturating_add(backup_headroom))
 }
 
