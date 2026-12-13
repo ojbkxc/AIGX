@@ -14,7 +14,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Button, Card, Input } from '../components/ui';
 import { ErrorPreviewPanel, ErrorRules, mergeProviderRules } from './RoutingErrorsFeatures';
-import type { ErrorKind, ErrorPreviewInput, ErrorSettings, PluginErrorRule } from './RoutingErrorsFeatures';
+import type { ErrorKind, ErrorPreviewInput, ErrorRule, ErrorSettings, PluginErrorRule } from './RoutingErrorsFeatures';
 import '../components/routing/trace-exec.css';
 
 interface ErrorPolicyView {
@@ -25,7 +25,54 @@ interface ErrorPolicyView {
   legacy: boolean;
   providers: Array<{ id: string; label: string }>;
   /** 已启动插件在握手里申报的默认错误规则（可被提供商规则覆盖） */
-  providerRules?: PluginErrorRule[];
+  providerRules: PluginErrorRule[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function isErrorRule(value: unknown): value is ErrorRule {
+  return isRecord(value) &&
+    ['id', 'name', 'kind', 'code', 'provider', 'model', 'action', 'cooldown', 'scope']
+      .every((key) => typeof value[key] === 'string') &&
+    Array.isArray(value.statuses) && value.statuses.every(Number.isInteger) &&
+    ['enabled', 'exponential'].every((key) => typeof value[key] === 'boolean') &&
+    ['fallbackSeconds', 'fallbackCapSeconds'].every((key) => Number.isFinite(value[key]));
+}
+
+function isErrorSettings(value: unknown): value is ErrorSettings {
+  return isRecord(value) &&
+    Array.isArray(value.rules) && value.rules.length > 0 && value.rules.every(isErrorRule) &&
+    Array.isArray(value.overrides) && value.overrides.every(isErrorRule) &&
+    ['resends', 'switches', 'intervalSeconds', 'waitBudgetSeconds', 'cooldownFloorSeconds',
+      'backoffSeconds', 'backoffCapSeconds', 'sinkSeconds', 'breakerFailures', 'breakerSeconds', 'breakerSuccesses']
+      .every((key) => Number.isFinite(value[key])) &&
+    ['backoff', 'sink', 'breaker'].every((key) => typeof value[key] === 'boolean');
+}
+
+function readErrorPolicyView(value: unknown): ErrorPolicyView | null {
+  if (!isRecord(value) || !isErrorSettings(value.settings) || !isErrorSettings(value.defaults) ||
+      typeof value.revision !== 'string' || !value.revision ||
+      !Array.isArray(value.providers) ||
+      !value.providers.every((item) => isRecord(item) && typeof item.id === 'string' && typeof item.label === 'string')) return null;
+
+  // 插件宿主移除后，生产接口用 {} 表示没有插件规则；旧接口仍可能返回数组。
+  const raw = value.providerRules;
+  if (raw != null && !Array.isArray(raw) && !(isRecord(raw) && Object.keys(raw).length === 0)) return null;
+  const providerRules = Array.isArray(raw) ? raw : [];
+  if (!providerRules.every((item): item is PluginErrorRule => isRecord(item) &&
+      typeof item.pluginRuleId === 'string' && (item.reason === undefined || typeof item.reason === 'string') &&
+      isErrorRule(item))) return null;
+  return {
+    settings: value.settings, defaults: value.defaults, revision: value.revision,
+    configured: value.configured === true, legacy: value.legacy === true,
+    providers: value.providers, providerRules,
+  };
+}
+
+function copyErrorSettings(settings: ErrorSettings): ErrorSettings {
+  const copy = (rule: ErrorRule): ErrorRule => ({ ...rule, statuses: [...rule.statuses] });
+  return { ...settings, rules: settings.rules.map(copy), overrides: settings.overrides.map(copy) };
 }
 
 const LIMIT_FIELDS: Array<{ key: keyof ErrorSettings; label: string; min: number; max: number }> = [
@@ -271,6 +318,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
   const [draft, setDraft] = useState<ErrorSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [notReady, setNotReady] = useState(false);
+  const [invalidResponse, setInvalidResponse] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   /** 分类（对齐 A2A RoutingErrorsPanel：处理规则 / 失败保护 / 安全边界） */
@@ -305,7 +353,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
 
   const adopt = (next: ErrorPolicyView): void => {
     setView(next);
-    setDraft(structuredClone(next.settings));
+    setDraft(copyErrorSettings(next.settings));
     setPreviewInput(current => ({ ...current, provider: current.provider || next.providers[0]?.id || '*' }));
     edited.current = false;
   };
@@ -313,17 +361,16 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
   const load = useCallback(async (): Promise<void> => {
     try {
       const res = await api.getRoutingErrors();
-      const data = (res?.data ?? null) as unknown as ErrorPolicyView | null;
-      // settings 必须是对象：否则 adopt 里 structuredClone(undefined) 会把 draft 变
-      // undefined，随后渲染访问 draft[f.key] 直接抛错、拖垮整张卡（含 RetryTimeoutCard）。
-      if (!data || typeof data.settings !== 'object' || data.settings === null) return;
-      adopt(data);
+      const data = readErrorPolicyView(res?.data);
       setNotReady(false);
       setError('');
+      setInvalidResponse(!data);
+      if (data) adopt(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const is404 = /404|not found/i.test(msg);
       setNotReady(is404);
+      setInvalidResponse(false);
       setError(is404 ? '' : msg);
     } finally {
       setLoading(false);
@@ -356,8 +403,13 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
     setError('');
     try {
       const res = await api.saveRoutingErrors({ settings: draft, revision: view.revision });
-      const data = (res?.data ?? null) as unknown as ErrorPolicyView | null;
-      if (data) adopt(data);
+      const data = readErrorPolicyView(res?.data);
+      if (!data) {
+        setError(t('错误处理设置读取失败'));
+        return;
+      }
+      adopt(data);
+      setInvalidResponse(false);
       addToast(t('错误处理设置已保存，下一个请求生效'));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -389,6 +441,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
       <Card title={t('错误处理')}>
         <div className="empty-state">
           <p>{t('错误处理设置读取失败')}</p>
+          <Button variant="outline" size="sm" onClick={() => void load()}>{t('重新读取')}</Button>
         </div>
       </Card>
     );
@@ -403,7 +456,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
             variant="outline"
             size="sm"
             onClick={() => {
-              const next = structuredClone(view.defaults);
+              const next = copyErrorSettings(view.defaults);
               setDraft(next);
               addToast(t('已填入建议值（保存后才生效，已有账号与冷却记录保持不变）'));
             }}
@@ -475,7 +528,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
           <span className="form-hint">{t('已保留原重试与失败休息参数，错误处理已统一；429 也计入换号上限。')}</span>
         ) : null}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(260px, 340px)', gap: 16, alignItems: 'start' }}>
+        <div className="re-workspace-grid">
           <div style={{ minWidth: 0 }}>
         {tab === 'protection' ? (
           <>
@@ -620,19 +673,19 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
         <>
           <div className="rt-seg" role="tablist" aria-label={t('处理规则范围')} style={{ marginBottom: 12 }}>
             <button type="button" role="tab" aria-selected={ruleScope === 'global'} className={`rt-seg-btn${ruleScope === 'global' ? ' is-on' : ''}`} onClick={() => setRuleScope('global')}>{t('全局处理规则')}</button>
-            <button type="button" role="tab" aria-selected={ruleScope === 'provider'} className={`rt-seg-btn${ruleScope === 'provider' ? ' is-on' : ''}`} onClick={() => setRuleScope('provider')}>{t('提供商处理规则（{{n}}）', { n: mergeProviderRules(draft, view.providerRules ?? []).length })}</button>
+            <button type="button" role="tab" aria-selected={ruleScope === 'provider'} className={`rt-seg-btn${ruleScope === 'provider' ? ' is-on' : ''}`} onClick={() => setRuleScope('provider')}>{t('提供商处理规则（{{n}}）', { n: mergeProviderRules(draft, view.providerRules).length })}</button>
           </div>
-          <ErrorRules settings={draft} providers={view.providers} providerRules={view.providerRules ?? []} scope={ruleScope} onChange={next => { setDraft(next); edited.current = true; }} onPreview={inspect} />
+          <ErrorRules settings={draft} providers={view.providers} providerRules={view.providerRules} scope={ruleScope} onChange={next => { setDraft(next); edited.current = true; }} onPreview={inspect} />
         </>)}
 
           </div>
-          <ErrorPreviewPanel settings={draft} providers={view.providers} providerRules={view.providerRules ?? []} input={previewInput} onChange={setPreviewInput} />
+          <ErrorPreviewPanel settings={draft} providers={view.providers} providerRules={view.providerRules} input={previewInput} onChange={setPreviewInput} />
         </div>
 
-        {error ? <div className="error-message">{error}</div> : null}
+        {error || invalidResponse ? <div className="error-message" role="alert">{error || t('错误处理设置读取失败')}</div> : null}
 
         <div className="settings-actions">
-          <Button variant="primary" disabled={!dirty || busy} onClick={() => void save()}>
+          <Button variant="primary" disabled={!dirty || busy || invalidResponse} onClick={() => void save()}>
             {busy ? t('保存中…') : t('保存修改')}
           </Button>
         </div>

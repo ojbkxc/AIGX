@@ -72,6 +72,10 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
     await expect(pane).toContainText('连接超时 (秒)');
     await expect(pane).toContainText('流空闲超时 (秒)');
     await expect(pane).toContainText('非流式响应体超时 (秒)');
+    await expect(pane.getByRole('tab', { name: '处理规则', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await pane.getByRole('tab', { name: '提供商处理规则（0）', exact: true }).click();
+    await expect(pane.getByText('暂无提供商处理规则，全部跟随全局规则')).toBeVisible();
+    await expect(pane.getByText('处理预览', { exact: true })).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 

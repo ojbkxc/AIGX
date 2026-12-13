@@ -708,6 +708,20 @@
 }
 
 /* ── 错误处理：限流条 / 分组卡 / 安全边界 ───────────────── */
+
+.re-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 950px) {
+  .re-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .re-limit-strip {
   padding: 10px 12px;
   border: 1px solid var(--border-color);

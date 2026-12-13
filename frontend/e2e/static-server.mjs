@@ -1394,10 +1394,8 @@ function handle(req, res, p, bodyText) {
       return sendJson(res, { success: true, data: { cleared } });
     }
 
-    // 错误处理策略（GET/PUT /api/routing/errors）—— 路由页「错误处理」ErrorsCard 读写。
-    // 形状对齐 ErrorPolicyView（RoutingErrorsPanel.tsx:20-29）。缺桩会兜底 EMPTY_LIST
-    // （data=[]），ErrorsCard adopt 取 [].settings=undefined → draft undefined →
-    // 渲染访问 draft[f.key] 崩，拖垮整张卡（含 RetryTimeoutCard）→ e2e 字段全找不到。
+    // 路由错误处理真实接口以空对象表示没有插件规则（不是空数组）。
+    // 保持此形状，让浏览器用例覆盖生产侧的数组/对象兼容。
     if (p === '/api/routing/errors' && (req.method === 'GET' || req.method === 'PUT')) {
       // rules 必须非空：simulateError（RoutingErrorsFeatures.tsx:283）在 rules 空时
       // tier3=settings.rules[0]=undefined → rule=undefined → 读 rule.action 崩。
@@ -1429,7 +1427,7 @@ function handle(req, res, p, bodyText) {
         data: {
           settings: errorSettings, defaults: { ...errorSettings }, revision: '1',
           configured: true, legacy: false,
-          providers: [{ id: '*', label: '全部提供商' }], providerRules: [],
+          providers: [{ id: 'openai_compatible', label: 'OpenAI 兼容' }], providerRules: {},
         },
       });
     }
