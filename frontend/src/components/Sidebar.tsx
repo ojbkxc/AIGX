@@ -1,4 +1,6 @@
 import React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { clearSession } from '../api/auth-session';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
@@ -51,6 +53,7 @@ interface SidebarContentProps {
 /** 侧栏内容（桌面常驻 / 移动抽屉共用） */
 function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout, onApply, onOpenSearch, onNavigate }: SidebarContentProps): JSX.Element {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
   const [userMenuOpen, setUserMenuOpen] = React.useState<boolean>(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
@@ -91,12 +94,9 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     } catch {
       // Ignore logout errors
     }
-    localStorage.removeItem('token');
-    localStorage.removeItem('email');
-    localStorage.removeItem('username');
-    localStorage.removeItem('role');
-    localStorage.removeItem('expires_at');
-    navigate('/login');
+    clearSession();
+    queryClient.clear();
+    navigate('/login', { replace: true });
   };
 
   // 退出登录二次确认：误触不应直接登出丢上下文
@@ -142,6 +142,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
       to={item.key}
       end={item.end}
       className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+      aria-label={t(item.labelKey)}
       title={t(item.labelKey)}
       onClick={(event) => {
         if (!event.defaultPrevented && event.button === 0
@@ -182,24 +183,23 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
         )}
       </div>
 
-      {/* Nav：四大分组菜单（概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统） */}
+      {/* 全局搜索常驻入口：Ctrl/⌘+K 此前只有快捷键、无界面入口，可发现性差 */}
+      <button
+        type="button"
+        className="sidebar-search-btn"
+        onClick={onOpenSearch}
+        aria-label={t('搜索页面与配置项')}
+        title={t('搜索页面与配置项（{{shortcut}}）', { shortcut: navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl+K' })}
+      >
+        <Search size={15} strokeWidth={1.8} />
+        {!collapsed && (
+          <>
+            <span className="sidebar-search-label">{t('搜索')}</span>
+            <kbd className="sidebar-search-kbd">{navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K'}</kbd>
+          </>
+        )}
+      </button>
       <nav className="sidebar-nav" ref={navRef} aria-label={t('导航菜单')}>
-        {/* 全局搜索常驻入口：Ctrl/⌘+K 此前只有快捷键、无界面入口，可发现性差 */}
-        <button
-          type="button"
-          className="sidebar-search-btn"
-          onClick={onOpenSearch}
-          aria-label={t('搜索页面与配置项')}
-          title={t('搜索页面与配置项（{{shortcut}}）', { shortcut: navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl+K' })}
-        >
-          <Search size={15} strokeWidth={1.8} />
-          {!collapsed && (
-            <>
-              <span className="sidebar-search-label">{t('搜索')}</span>
-              <kbd className="sidebar-search-kbd">{navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K'}</kbd>
-            </>
-          )}
-        </button>
         {isDrawer && <div className="sidebar-main-links">{primary.map(renderLink)}</div>}
         {isDrawer && more.length > 0 && (
           <button
@@ -348,6 +348,7 @@ export default function Sidebar(): JSX.Element {
   // Ctrl/Cmd+K 唤起全局搜索
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setMobileOpen(false);

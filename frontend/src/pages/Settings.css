@@ -16,7 +16,7 @@
 /* ── 左栏分类导航 + 右栏内容（对齐 Agent2API settings 的 CATEGORIES 布局）── */
 .settings-layout {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: clamp(180px, 16vw, 228px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -30,10 +30,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 6px;
+  padding: 9px;
   border: 1px solid var(--border-color);
   border-radius: var(--r-lg);
-  background: var(--surface-subtle);
+  background: var(--rail-bg);
 }
 
 .settings-nav-item {
@@ -41,9 +41,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text-muted);
   font-size: 13.5px;

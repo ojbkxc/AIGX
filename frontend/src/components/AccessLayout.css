@@ -10,34 +10,6 @@
   position: relative;
 }
 
-.access-art {
-  position: sticky;
-  top: 16px;
-  align-self: start;
-  height: calc(100vh - 32px);
-  height: calc(100svh - 32px);
-  border-radius: 22px;
-  background: #ccdcff url('/gateway.webp') center 53% / cover;
-  padding: clamp(28px, 3vw, 54px);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  overflow: hidden;
-  isolation: isolate;
-}
-
-.access-art::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(transparent 68%, rgb(5 16 55 / 66%));
-  z-index: -1;
-}
-
-[data-theme="dark"] .access-art::before {
-  background: linear-gradient(#0a194970, #17286036 50%, #071231b3);
-}
-
 .access-wordmark {
   display: flex;
   align-items: center;
@@ -52,31 +24,6 @@
 [data-theme="dark"] .access-wordmark { color: white; }
 .access-wordmark span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .access-wordmark img { object-fit: contain; flex: none; height: 36px; }
-
-.access-caption {
-  color: white;
-  letter-spacing: -.02em;
-  font-size: clamp(25px, 2.25vw, 40px);
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.access-caption span {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font: 600 11px/1.5 'Inter', sans-serif;
-  letter-spacing: .2em;
-  margin-bottom: 12px;
-  color: #c7d9ff;
-}
-
-.access-caption span::before {
-  content: "";
-  width: 30px;
-  height: 1px;
-  background: currentColor;
-}
 
 .login-tools {
   position: absolute;
@@ -149,17 +96,6 @@
     flex-direction: column;
     padding: 12px 20px 30px;
   }
-  .access-art {
-    position: relative;
-    inset: auto;
-    align-self: stretch;
-    height: clamp(100px, 18svh, 174px);
-    margin-inline: -8px;
-    padding: 18px;
-    border-radius: 16px;
-    background-position: center 30%;
-  }
-  .access-caption { display: none; }
   .access-wordmark { max-width: 53%; gap: 8px; font-size: 21px; }
   .access-wordmark img { width: 30px; height: 30px; }
   .login-tools {
@@ -189,17 +125,17 @@
 .captcha-status--error { color: var(--danger-text); cursor: pointer; }
 .captcha-status--error:hover { text-decoration: underline; }
 
-/* Sign-in is a quiet, single-column screen; registration keeps its existing layout. */
+/* 登录和注册共用居中的单栏表单。 */
 .login-page--minimal {
   --access-bg: #fff;
   --access-ink: #171717;
   --access-muted: #595959;
-  --access-stroke: #8c8c8c;
+  --access-stroke: #cecece;
   --access-action: #171717;
   --access-action-ink: #fff;
   --access-action-hover: #383838;
   --access-soft: #f5f5f5;
-  --access-focus: #2563eb;
+  --access-focus: #242424;
 
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto 1fr;
@@ -215,12 +151,12 @@
   --access-bg: #161616;
   --access-ink: #f4f4f4;
   --access-muted: #b8b8b8;
-  --access-stroke: #777;
+  --access-stroke: #555;
   --access-action: #f4f4f4;
   --access-action-ink: #171717;
   --access-action-hover: #dedede;
   --access-soft: #232323;
-  --access-focus: #93b5ff;
+  --access-focus: #ededed;
 }
 
 .login-page--minimal .access-identity {
@@ -260,11 +196,11 @@
   grid-column: 1 / -1;
   align-self: center;
   width: min(100%, 380px);
-  margin: clamp(14px, 4vh, 50px) auto;
+  margin: clamp(8px, 2vh, 32px) auto;
 }
 
 .login-page--minimal .login-brand {
-  margin-bottom: clamp(20px, 4vh, 32px);
+  margin-bottom: clamp(16px, 3vh, 25px);
   text-align: center;
 }
 

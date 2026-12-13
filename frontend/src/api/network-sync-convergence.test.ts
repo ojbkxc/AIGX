@@ -184,6 +184,16 @@ describe('统一错误行为（client.ts 口径）', () => {
     await expect(network.getNetworkStatus()).rejects.toThrow('网络连接失败，请检查网络后重试');
   });
 
+  it('嵌套错误与 problem+json 保留可读提示和状态码', async () => {
+    fetchMock.mockResolvedValueOnce(fakeResponse({ error: { message: '服务暂不可用' } }, 503, 'application/problem+json'));
+    await expect(network.getNetworkStatus()).rejects.toMatchObject({ message: '服务暂不可用', status: 503 });
+  });
+
+  it('代理返回 HTML 时不直接展示整页错误', async () => {
+    fetchMock.mockResolvedValueOnce(fakeResponse('<html>Bad gateway</html>', 502, 'text/html'));
+    await expect(network.getNetworkStatus()).rejects.toMatchObject({ message: 'Request failed with status 502', status: 502 });
+  });
+
   it('204 空响应：解析为 null', async () => {
     fetchMock.mockResolvedValueOnce(fakeResponse(null, 204, ''));
     const res = await network.restartNetwork();

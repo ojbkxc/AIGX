@@ -86,6 +86,7 @@ export interface SidebarLayout {
 export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 概览
   { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
+  { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'overview' },
   { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
   // 网关与路由
   { key: '/channels', labelKey: '供应商渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
@@ -104,8 +105,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
   { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },
   // 交互、调试与系统
-  // 心动梦境：角色卡馆（选角色 → 进对话）。与聊天相邻——都是「跟谁聊」的入口。
-  { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'system' },
+  // 心动梦境：角色卡馆（选角色 → 进对话）。
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'system' },
   { key: '/prompts', labelKey: '提示词库', icon: BookOpen, group: 'system' },
   { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true, group: 'system' },

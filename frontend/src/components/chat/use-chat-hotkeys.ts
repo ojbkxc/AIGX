@@ -3,7 +3,7 @@
  *
  * 对齐 DEMO-SPEC §4 / 缺口 14：
  *   · Esc：生成中 → 停止生成（不 busy 时忽略，交给各组件自己的 Esc 语义）；
- *   · ⌘/Ctrl+K：新对话；
+ *   · ⌘/Ctrl+Shift+O：新对话，输入框内兼容旧快捷键 ⌘/Ctrl+K；
  *   · `/`：聚焦输入框（仅在焦点**不在**可编辑元素时触发，否则会吃掉用户
  *     正在输入的斜杠）。
  *
@@ -46,11 +46,15 @@ export function useChatHotkeys({ busy, onStop, onNewChat, inputRef }: UseChatHot
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       // 输入法组词中：任何快捷键都跳过（组词回车/斜杠不能被当成命令）
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) return;
 
       const mod = event.metaKey || event.ctrlKey;
-      // ⌘/Ctrl+K：新对话（在输入框里也生效，这是全局命令）
-      if (mod && (event.key === 'k' || event.key === 'K')) {
+      // 输入框外 Ctrl+K 交给全局搜索，避免一次按键既切会话又弹搜索框。
+      if (mod && !event.altKey && (
+        (event.shiftKey && event.key.toLowerCase() === 'o') ||
+        (event.key.toLowerCase() === 'k' && event.target === inputRef.current)
+      )) {
         event.preventDefault();
         newChatRef.current();
         return;

@@ -79,31 +79,35 @@ export async function request<T = unknown>(
   if (res.status === 204) {
     return null as T;
   }
-  const text = await res.text();
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (error) {
+    if (opts.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
+    throw Object.assign(new Error('响应读取中断，请稍后重试'), { status: res.status });
+  }
   let data: unknown = null;
   if (text) {
     const contentType = res.headers.get('Content-Type') || '';
-    if (contentType.includes('application/json')) {
+    if (/\bapplication\/(?:[\w.-]+\+)?json\b/i.test(contentType)) {
       try {
         data = JSON.parse(text) as unknown;
       } catch {
-        if (!res.ok) throw new Error(text || `Request failed with status ${res.status}`);
-        data = text;
+        if (res.ok) throw Object.assign(new Error('服务器返回了无效的 JSON'), { status: res.status });
       }
     } else if (res.ok) {
       data = text;
     }
   }
   if (!res.ok) {
-    const msg: unknown =
-      (data && typeof data === 'object' && (((data as Record<string, unknown>).error as string) || ((data as Record<string, unknown>).message as string))) ||
-      (typeof text === 'string' && text) ||
-      `Request failed with status ${res.status}`;
-    // 保留 HTTP 状态码：调用方（如翻译的 429 预算限流）可据此区分
-    // 「可重试/限流」与「参数错/服务错」等不同失败语义。
-    const err = new Error(typeof msg === 'string' ? msg : String(msg)) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
+    // 兼容嵌套错误，避免将代理的整页 HTML 塞进提示框。
+    const envelope = data as { error?: unknown; message?: unknown } | null;
+    const detail = envelope?.error;
+    const nested = typeof detail === 'object' && detail !== null
+      ? (detail as { message?: unknown }).message : detail;
+    const message = [nested, envelope?.message, /^\s*</.test(text) ? '' : text]
+      .find((value): value is string => typeof value === 'string' && !!value.trim());
+    throw Object.assign(new Error(message || `Request failed with status ${res.status}`), { status: res.status });
   }
   return data as T;
 }

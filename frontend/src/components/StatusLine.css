@@ -30,7 +30,6 @@
   left: var(--sidebar-width-collapsed);
 }
 
-/* 呼吸点：常绿呼吸，异常不在此变色（各分段独立变色） */
 .statusline-dot {
   width: 6px;
   height: 6px;
@@ -39,6 +38,9 @@
   flex-shrink: 0;
   animation: statusline-breathe 2s ease-in-out infinite;
 }
+
+.statusline-dot[data-state="error"] { background: var(--danger-color); animation: none; }
+.statusline-dot[data-state="pending"] { background: var(--text-faint); animation: none; }
 
 @keyframes statusline-breathe {
   0%, 100% { opacity: 1; }

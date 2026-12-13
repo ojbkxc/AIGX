@@ -1,4 +1,10 @@
 {
+  "分析数据": "Analyze data",
+  "总结文本": "Summarize text",
+  "编写代码": "Write code",
+  "制定学习计划": "Plan my learning",
+  "收起历史对话": "Hide chat history",
+  "展开历史对话": "Show chat history",
   "有未保存的改动": "Unsaved changes",
   "读取配置失败。重新读取前无法保存限额、请求体上限和超时设置。": "Could not load these settings. Reload before saving usage limits, request size, or timeouts.",
   "请填写有效值。限额必须为非负整数，阈值为 0–100%，请求体上限为正整数。": "Enter a non-negative whole number for usage limits, 0–100% for the alert threshold, or a positive whole number for request size.",

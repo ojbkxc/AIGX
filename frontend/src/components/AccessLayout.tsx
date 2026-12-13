@@ -25,18 +25,8 @@ export default function AccessLayout({ title, register, children }: Props) {
     </div>
   );
   return (
-    <main className={register ? 'login-page' : 'login-page login-page--minimal'}>
-      {register ? (
-        <div className="access-art">
-          {wordmark}
-          <div className="access-caption">
-            <span>AI GATEWAY</span>
-            <p>{t('一个网关，连接多种模型')}</p>
-          </div>
-        </div>
-      ) : (
-        <header className="access-identity">{wordmark}</header>
-      )}
+    <main className="login-page login-page--minimal">
+      <header className="access-identity">{wordmark}</header>
       <div className="login-tools">
         <button type="button" className="login-tool-btn" onClick={() => void setLanguage(next.code)} title={t('切换语言')}>
           <Globe2 size={16} />{next.label}

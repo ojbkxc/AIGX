@@ -54,10 +54,23 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     setChannels([]);
     setTokens([]);
     setModels([]);
-    let disposed = false;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const id = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      window.clearTimeout(id);
+      document.body.style.overflow = previousOverflow;
+      (triggerRef.current as HTMLElement | null)?.focus?.();
+      triggerRef.current = null;
+      setQuery('');
+    };
+  }, [open, admin]);
+
+  // 只导航时无需下载实体，输入关键词后再加载。
+  const wantsEntities = open && !!query.trim();
+  useEffect(() => {
+    if (!wantsEntities) return;
+    let disposed = false;
     if (admin) {
       api.listChannels().then((res) => {
         if (!disposed) setChannels(Array.isArray(res?.data) ? res.data : []);
@@ -71,14 +84,8 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     api.listModels().then((res) => {
       if (!disposed) setModels(Array.isArray(res?.data) ? res.data : []);
     }).catch(() => {});
-    return () => {
-      disposed = true;
-      window.clearTimeout(id);
-      document.body.style.overflow = previousOverflow;
-      (triggerRef.current as HTMLElement | null)?.focus?.();
-      triggerRef.current = null;
-    };
-  }, [open, admin]);
+    return () => { disposed = true; };
+  }, [wantsEntities, admin]);
 
   // FE-15：搜索词变化时向后端按 keyword 查用户（防抖；只认最后一次响应）
   const q0 = query.trim();

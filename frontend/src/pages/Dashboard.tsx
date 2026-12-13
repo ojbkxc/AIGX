@@ -53,7 +53,7 @@ export default function Dashboard(): JSX.Element {
   const admin = isAdmin();
   const queryClient = useQueryClient();
   const fetching = useIsFetching({ queryKey: ['dashboard'] });
-  const scope = admin ? 'all' : 'personal';
+  const scope = admin ? 'all' as const : 'personal' as const;
 
   // 角色变更清缓存：admin↔user 切换时清除仪表盘缓存，避免数据串号。
   // scope 已在 queryKey 中隔离（'all' vs 'personal'），此处清理旧 scope 残留。
@@ -105,31 +105,32 @@ export default function Dashboard(): JSX.Element {
 
   // 全部 hooks 无条件调用（enabled 控制是否发请求，避免 admin 端点在个人视图 403）。
   // scope 维度随 admin 角色走：admin='all' / user='personal'，queryKey 自动隔离。
-  const overviewQ = useOverview(win, { scope });
+  const report = { scope, enabled: view === 'report' };
+  const adminReport = { scope, enabled: admin && report.enabled };
+  const overviewQ = useOverview(win, report);
   // 上期概览（环比 delta 数据源）：窗口紧跟当前段之前，取不到时禁用不发请求
-  const prevOverviewQ = useOverview(prevWin ?? win, { enabled: prevWin != null, scope });
-  const savingsQ = useCacheSavings(win, { scope });
-  const dailyQ = useDailyTrend(win, { scope });
-  const tokenTrendQ = useTokenTrend(win, { scope });
-  const modelsQ = useReportModels(win, { scope });
-  const ratesQ = useCacheRates(win, { scope });
-  const trend24Q = useCacheTrend24h({ scope });
-  const heatmapQ = useHeatmap({ days: 365 }, { scope });
-  const sourcesQ = useTopSources(win, { enabled: admin, scope });
-  const clientsQ = useTopClients(win, { scope });
-  const userRankQ = useUserRanking(win, { enabled: admin, scope });
-  const healthQ = useChannelHealthQ(win, { enabled: admin, scope });
-  const realtimeQ = useRealtime({ enabled: admin, scope });
-  const todayQ = useTodayTokens({ enabled: admin, scope });
-  const usageQ = useUsageSummary({ enabled: admin, scope });
-  const limitsQ = useLimits({ enabled: admin, scope });
+  const prevOverviewQ = useOverview(prevWin ?? win, { enabled: report.enabled && prevWin != null, scope });
+  const savingsQ = useCacheSavings(win, report);
+  const dailyQ = useDailyTrend(win, report);
+  const tokenTrendQ = useTokenTrend(win, report);
+  const modelsQ = useReportModels(win, report);
+  const ratesQ = useCacheRates(win, report);
+  const trend24Q = useCacheTrend24h(report);
+  const heatmapQ = useHeatmap({ days: 365 }, report);
+  const sourcesQ = useTopSources(win, adminReport);
+  const clientsQ = useTopClients(win, report);
+  const userRankQ = useUserRanking(win, adminReport);
+  const healthQ = useChannelHealthQ(win, adminReport);
+  const realtimeQ = useRealtime(adminReport);
+  const todayQ = useTodayTokens(adminReport);
+  const usageQ = useUsageSummary(adminReport);
+  const limitsQ = useLimits(adminReport);
   const meQ = usePersonalMe({ enabled: !admin, scope });
 
-  // 报表自动刷新：按「定时任务」页配置的 reportAutoRefresh 周期重拉仪表盘。
-  // 页面不可见时跳过，配置改动最多滞后一个周期生效。
-  useAutoRefresh('reportAutoRefresh', () => {
-    return queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-  }, admin);
+  // 同一轮尚未结束时让请求继续，避免慢面板被频繁刷新反复取消。
+  const refreshControl = useAutoRefresh('reportAutoRefresh', () =>
+    queryClient.refetchQueries({ queryKey: ['dashboard'], type: 'active' }, { cancelRefetch: false }),
+  adminReport.enabled);
 
   const ov = overviewQ.data;
   const savings = savingsQ.data;
@@ -203,8 +204,8 @@ export default function Dashboard(): JSX.Element {
         <div className="dashboard-toolbar">
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
           {/* 页面自动刷新（beta.7）：报表任务，就地读写 scheduled-tasks */}
-          {admin && <PageAutoRefreshControl taskId="reportAutoRefresh" />}
-          <button className="btn btn-outline btn-sm" onClick={exportCsv} disabled={daily.length === 0} style={{ gap: 6 }}>
+          {admin && <PageAutoRefreshControl {...refreshControl} />}
+          <button className="btn btn-outline btn-sm" onClick={exportCsv} disabled={daily.length === 0 || dailyQ.isPlaceholderData || dailyQ.isError} style={{ gap: 6 }}>
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
@@ -212,7 +213,7 @@ export default function Dashboard(): JSX.Element {
             </svg>
             {t('导出 CSV')}
           </button>
-          <button className="btn btn-outline btn-sm" onClick={refresh} style={{ gap: 6 }}>
+          <button className="btn btn-outline btn-sm" onClick={refresh} disabled={fetching > 0} style={{ gap: 6 }}>
             <RefreshIcon spinning={fetching > 0} />
             {t('刷新')}
           </button>
@@ -222,7 +223,7 @@ export default function Dashboard(): JSX.Element {
   );
 
   // 「报表面板 / 报表设置」切换（报表设置迁自「系统设置 → 报表」，仅管理员）。
-  // 报表查询 hooks 在上方照常求值，切到设置视图只是不渲染报表面板。
+  // 设置视图暂停报表取数，底部状态栏仍独立更新。
   const viewTabs = admin ? (
     <Tabs<'report' | 'settings'>
       ariaLabel={t('仪表盘分区')}

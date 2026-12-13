@@ -109,6 +109,16 @@
     padding: 6px 10px 10px;
   }
 
+  .lg-filter-tools .lg-search {
+    flex: 1 1 145px;
+  }
+
+  .lg-filters .lg-time {
+    flex: 1 1 190px;
+  }
+
+  .lg-range-sep { display: none; }
+
   .lg-search,
   .lg-time {
     width: 100%;

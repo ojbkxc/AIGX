@@ -5,10 +5,7 @@
 // 自身工具栏**：用户看到自动刷新开关，就在它生效的那一页。读写走
 // `GET /api/scheduled-tasks` + `PATCH /api/scheduled-tasks/{id}`，无需后端改动。
 //
-// 与 `hooks/useAutoRefresh.ts` 共用同一份配置：改完这里，页面下一次重读即生效
-// （最多滞后一个周期，与既有行为一致）。
-
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { Switch } from './ui';
@@ -16,55 +13,24 @@ import { useToast } from './Toast';
 import type { ScheduledTaskItem } from '../types';
 
 interface PageAutoRefreshControlProps {
-  /** 前端任务 id：logsAutoRefresh / requestsAutoRefresh / reportAutoRefresh */
-  taskId: string;
+  task: ScheduledTaskItem | undefined;
+  onSaved: (saved: ScheduledTaskItem) => Promise<void>;
 }
 
-export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshControlProps): JSX.Element | null {
+export default function PageAutoRefreshControl({ task, onSaved }: PageAutoRefreshControlProps): JSX.Element | null {
   const { t } = useTranslation();
   const addToast = useToast();
-  const [task, setTask] = useState<ScheduledTaskItem | null>(null);
-  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const mounted = useRef(true);
-  const seq = useRef(0);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      seq.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    const ticket = ++seq.current;
-    void (async () => {
-      try {
-        const res = await api.getScheduledTasks();
-        if (!mounted.current || ticket !== seq.current) return;
-        const found = res?.data?.tasks?.find((item) => item.id === taskId) ?? null;
-        setTask(found);
-        setDraft(found ? String(found.interval) : '');
-      } catch {
-        // 读不到配置就当作关闭：不打断页面本身的手动刷新。
-      }
-    })();
-    return () => {
-      seq.current += 1;
-    };
-  }, [taskId]);
-
   if (!task) return null;
+  const draft = editing ?? String(task.interval);
 
   const save = async (patch: { enabled?: boolean; interval?: number }): Promise<void> => {
     setSaving(true);
     try {
       const res = await api.patchScheduledTask(task.id, patch);
-      if (mounted.current && res?.success && res.data) {
-        setTask(res.data);
-        setDraft(String(res.data.interval));
-      }
+      if (!res?.success || !res.data) throw new Error(res?.error?.message || t('自动刷新设置保存失败'));
+      await onSaved(res.data);
     } catch (err) {
       // P2-35：保存失败不能静默（开关会弹回、无解释，用户只会反复点）
       addToast(
@@ -72,20 +38,22 @@ export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshContro
         'error',
       );
     } finally {
-      if (mounted.current) setSaving(false);
+      setEditing(null);
+      setSaving(false);
     }
   };
 
   /** 提交间隔草稿：越界回滚，未变化则跳过 */
   const commitInterval = (): void => {
-    const parsed = Number.parseInt(draft, 10);
-    if (!draft || Number.isNaN(parsed) || parsed < task.min || parsed > task.max) {
+    if (saving) return;
+    const parsed = Number(draft);
+    if (!draft || !Number.isInteger(parsed) || parsed < task.min || parsed > task.max) {
       // P2-35：越界不能静默回滚 —— 说明合法范围，用户才知道该填什么
       addToast(t('自动刷新间隔必须在 {{min}}~{{max}} 之间', { min: task.min, max: task.max }), 'error');
-      setDraft(String(task.interval));
+      setEditing(null);
       return;
     }
-    if (parsed === task.interval) return;
+    if (parsed === task.interval) { setEditing(null); return; }
     void save({ interval: parsed });
   };
 
@@ -106,12 +74,12 @@ export default function PageAutoRefreshControl({ taskId }: PageAutoRefreshContro
         max={task.max}
         value={draft}
         disabled={saving || !task.enabled}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => setEditing(e.target.value)}
         onBlur={commitInterval}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
-            commitInterval();
+            e.currentTarget.blur();
           }
         }}
         aria-label={t('自动刷新间隔（秒）')}

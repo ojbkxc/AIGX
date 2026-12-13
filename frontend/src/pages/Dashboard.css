@@ -45,6 +45,8 @@
   margin-bottom: 14px;
 }
 
+.report-actions .dashboard-next { margin-bottom: 0; }
+
 .dashboard-next > p {
   margin: 0 0 6px;
   color: var(--text-muted);
@@ -69,8 +71,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border-radius: 8px;
-  padding: 7px 9px;
+  border-radius: var(--r-pill);
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-muted);
@@ -99,9 +102,9 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-auto-rows: auto;
   gap: 0;
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: var(--card-bg);
+  border: none;
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
   box-shadow: var(--card-shadow);
   padding: 18px 0;
 }
@@ -122,8 +125,8 @@
 .report-live .stat-icon-badge, .report-totals .stat-icon-badge {
   display: grid;
   place-items: center;
-  color: var(--metric-color);
-  background: color-mix(in srgb, var(--metric-color) 13%, transparent);
+  color: var(--text-muted);
+  background: transparent;
 }
 .report-live .stat-icon-badge { width: 24px; height: 24px; border-radius: 7px; flex: none; }
 .report-live .stat-title { font-weight: 550; }
@@ -132,13 +135,20 @@
   grid-auto-rows: auto;
 }
 
-.report-overview.stats-grid { margin-bottom: 0; }
+.report-overview.stats-grid { margin-bottom: 0; gap: 10px; }
+.dashboard-page .stat-card { border-radius: var(--r-lg); gap: 6px; }
+.dashboard-page .report-live .stat-card { border-radius: 0; }
+.dashboard-page .stat-value { font-weight: 600; letter-spacing: -0.03em; }
+.report-totals .stat-card { padding-block: 12px; }
+.report-totals .stat-card-top { gap: 6px; }
+.report-totals .stat-icon-badge { width: 24px; height: 24px; }
+.report-live .stat-desc { color: var(--text-faint); }
 .report-overview .stat-value { font-size: clamp(23px, 2.5cqi, 28px); }
 .report-overview .stat-desc { margin-top: auto; }
 .report-io { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 
 .report-today {
-  background: var(--surface-2);
+  background: var(--card-bg);
 }
 
 .report-totals .report-today .stat-icon-badge {
@@ -148,7 +158,7 @@
 .report-meter { height: 5px; margin-top: 10px; border-radius: 8px; background: var(--surface-2); }
 .report-meter span { display: block; height: 100%; border-radius: inherit; background: var(--accent-color); }
 .report-quota.stats-grid { grid-template-columns: 1fr; }
-.report-quota .stat-card { background: linear-gradient(105deg, var(--card-bg) 40%, var(--accent-soft)); }
+.report-quota .stat-card { background: var(--surface-2); }
 .report-quota .btn { align-self: flex-start; }
 
 /* ── 供应商健康面板（规格 §13：紧凑表格 + 可点击 chips + 表头排序）────── */
@@ -302,10 +312,10 @@
   flex-wrap: wrap;
   max-width: 100%;
   gap: 2px;
-  padding: 2px;
-  background: var(--bg-color);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 0;
+  border-radius: 16px;
 }
 
 .range-switcher-btn {
@@ -315,8 +325,8 @@
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1;
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 8px 11px;
+  border-radius: var(--r-pill);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
   white-space: nowrap;
@@ -448,8 +458,14 @@
   .report-live .stat-card:nth-child(4) { border-left: 0; }
   .report-live .stat-card:last-child { grid-column: span 2; }
   .report-overview.stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .quick-toolbar { gap: 4px 6px; }
-  .quick-toolbar a { min-height: 40px; white-space: normal; }
+  .quick-toolbar {
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 3px 0;
+    scrollbar-width: thin;
+  }
+  .quick-toolbar a { min-height: 40px; flex: none; }
 }
 
 @container report (max-width: 590px) {

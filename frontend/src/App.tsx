@@ -12,13 +12,10 @@ import { isAdmin } from './lib/utils';
 import { getString } from './lib/storage';
 import { STORAGE_KEYS } from './lib/storage-keys';
 import { useMobileColumns } from './hooks/useMobileColumns';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import Dashboard from './pages/Dashboard';
 
 const { AUTH } = STORAGE_KEYS;
 
-// 路由级懒加载：首屏只拉 Dashboard 相关代码，管理页按需加载
+// 按入口加载页面，直接进入聊天或管理页时不下载报表和登录表单。
 //
 // `lazyPage`：chunk 加载失败时自动重试一次。常见触发场景是发布新版本后
 // 旧 chunk 被替换（哈希文件名变了），用户停在旧页面点菜单 → 请求旧 chunk
@@ -38,6 +35,9 @@ function lazyPage(loader: () => Promise<{ default: AnyComponent }>) {
   );
 }
 
+const Dashboard = lazyPage(() => import('./pages/Dashboard'));
+const Login = lazyPage(() => import('./pages/Login'));
+const Register = lazyPage(() => import('./pages/Register'));
 const Keys = lazyPage(() => import('./pages/Keys'));
 const Users = lazyPage(() => import('./pages/Users'));
 const Wallet = lazyPage(() => import('./pages/Wallet'));
@@ -112,7 +112,8 @@ function ModelManageRoute(): JSX.Element {
 
 /** 懒加载页面兜底骨架（与全局 loading 视觉一致） */
 function PageFallback(): JSX.Element {
-  return <div className="loading">Loading…</div>;
+  const { t } = useTranslation();
+  return <div className="loading" role="status">{t('加载中…')}</div>;
 }
 
 function isAuthenticated(): boolean {
@@ -178,7 +179,7 @@ function PublicRoute({ children }: PublicRouteProps) {
   if (isAuthenticated()) {
     return <Navigate to="/" replace />;
   }
-  return children;
+  return <Suspense fallback={<PageFallback />}>{children}</Suspense>;
 }
 
 interface AdminRouteProps {

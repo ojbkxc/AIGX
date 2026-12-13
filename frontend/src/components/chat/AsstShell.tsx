@@ -12,13 +12,12 @@
  *   · 顶栏的「调试」入口（ChatDebugger 的入口，A2A 无此概念）。
  * 这些都以附加元素的形式挂在 A2A 的位置上，不改变 A2A 的分区顺序。
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PanelLeft } from 'lucide-react';
+import { BarChart3, BookOpen, Code2, FileText, GitFork, MoreHorizontal, PanelLeft, Pencil, PenSquare, Trash2 } from 'lucide-react';
 import {
   ChatChevronIcon,
   ChatLayersIcon,
-  ChatPlusIcon,
   ChatSearchIcon,
   ChatSlidersIcon,
 } from '../../pages/chat-icons';
@@ -168,6 +167,7 @@ export function AsstSidebar({
           <button
             type="button"
             className="asst-side-open"
+            aria-current={active ? 'true' : undefined}
             onClick={() => onOpen(item.id)}
             title={item.title || t('未命名对话')}
           >
@@ -194,7 +194,7 @@ export function AsstSidebar({
             disabled={disabled}
             onClick={() => { setRenameDraft(item.title || ''); setRenameId(item.id); }}
           >
-            ✎
+            <Pencil size={13} />
           </button>
           <button
             type="button"
@@ -204,7 +204,7 @@ export function AsstSidebar({
             disabled={disabled}
             onClick={() => onFork(item.id)}
           >
-            <ChatLayersIcon size={11} />
+            <GitFork size={13} />
           </button>
           <button
             type="button"
@@ -214,7 +214,7 @@ export function AsstSidebar({
             disabled={disabled}
             onClick={() => onRemove(item.id)}
           >
-            ✕
+            <Trash2 size={13} />
           </button>
         </span>
       </div>
@@ -226,8 +226,8 @@ export function AsstSidebar({
       <div className="asst-side-head">
         {/* 生成中**不**置灰：点它要能给出「请先停止」的反馈（旧页面同口径）。
             静默禁用等于把「为什么点不动」藏起来 —— 行内动作才用 disabled。 */}
-        <button type="button" className="asst-new" onClick={onNew}>
-          <ChatPlusIcon size={14} />
+        <button type="button" className="asst-new" onClick={onNew} aria-keyshortcuts="Control+Shift+O Meta+Shift+O">
+          <PenSquare size={16} />
           {t('新对话')}
         </button>
         {sessions.length > 0 && (
@@ -309,6 +309,28 @@ export function AsstTopbar({
    *  折成两行。桌面端同一组按钮内联常显（CSS 控制显隐，功能入口一个不少）。 */
   const [moreOpen, setMoreOpen] = useState(false);
   const closeMore = (): void => setMoreOpen(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target)
+          && !actions.current?.contains(event.target)) setMoreOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setMoreOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [moreOpen]);
   return (
     <div className="asst-top">
       {leading}
@@ -333,14 +355,15 @@ export function AsstTopbar({
       {/* S-06：窄屏折叠触发器（桌面端由 CSS 隐藏） */}
       <button
         type="button"
+        ref={trigger}
         className="asst-top-more-btn"
         aria-label={t('更多操作')}
         aria-expanded={moreOpen}
         onClick={() => setMoreOpen((open) => !open)}
       >
-        ⋯
+        <MoreHorizontal size={20} />
       </button>
-      <div className={`asst-top-actions${moreOpen ? ' open' : ''}`}>
+      <div ref={actions} className={`asst-top-actions${moreOpen ? ' open' : ''}`}>
         {/* AIGX 独有：调试视图入口（SSE 报文 / tool_calls 调试面） */}
         <button
           type="button"
@@ -377,8 +400,10 @@ export function AsstTopbar({
   );
 }
 
+const suggestionIcons = [BarChart3, FileText, Code2, BookOpen];
+
 export interface AsstEmptyProps {
-  suggestions: Array<{ title: string; sub?: string; content: string }>;
+  suggestions: Array<{ title: string; sub?: string; content: string; icon?: number }>;
   onSelectSuggestion: (text: string) => void;
   /** 没有可发消息的模型时的提示（A2A 的警告位：模型读不出来 / 无工具） */
   warning?: ReactNode;
@@ -393,18 +418,22 @@ export function AsstEmpty({ suggestions, onSelectSuggestion, warning, failed }: 
       <p>{t('在下方输入消息，或选一个示例放入输入框，确认后再发送。')}</p>
       {suggestions.length > 0 && (
         <div className="asst-suggests">
-          {suggestions.map((item, index) => (
+          {suggestions.map((item, index) => {
+            const Icon = item.icon == null ? null : suggestionIcons[item.icon];
+            return (
             <button
               type="button"
               key={`${item.title}-${index}`}
               className="asst-suggest"
               onClick={() => onSelectSuggestion(item.content)}
-              title={item.sub || item.title}
+              title={item.sub || item.content}
             >
+              {Icon && <Icon size={16} strokeWidth={1.7} aria-hidden="true" />}
               <span className="asst-suggest-title">{item.title}</span>
               {item.sub && <span className="asst-suggest-sub">{item.sub}</span>}
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
       {warning && <div className="asst-empty-warn">{warning}</div>}

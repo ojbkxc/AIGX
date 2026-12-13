@@ -1,17 +1,20 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAutoRefresh } from './useAutoRefresh';
 
 const mock = vi.hoisted(() => ({ getScheduledTasks: vi.fn() }));
 vi.mock('../api', () => ({ api: mock }));
 
-let testTime = Date.now();
+function renderRefresh(callback: () => ReturnType<typeof useAutoRefresh>) {
+  const client = new QueryClient();
+  return renderHook(callback, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
-  // Start each test from a time outside the module-level cache TTL.
-  testTime += 120_000;
-  vi.setSystemTime(testTime);
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   mock.getScheduledTasks.mockResolvedValue({
     success: true,
@@ -33,7 +36,7 @@ async function advance(ms: number) {
 describe('useAutoRefresh polling guard', () => {
   it('does not query or poll administrator tasks when the viewer cannot manage them', async () => {
     const refresh = vi.fn();
-    renderHook(() => useAutoRefresh('requests', refresh, false));
+    renderRefresh(() => useAutoRefresh('requests', refresh, false));
     await advance(120_000);
     expect(mock.getScheduledTasks).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
@@ -41,13 +44,27 @@ describe('useAutoRefresh polling guard', () => {
 
   it('continues after the refresh callback throws synchronously', async () => {
     const refresh = vi.fn((): void => undefined).mockImplementationOnce(() => { throw new Error('sync'); });
-    renderHook(() => useAutoRefresh('requests', refresh));
+    renderRefresh(() => useAutoRefresh('requests', refresh));
 
-    await advance(0);
+    await advance(10);
     await advance(1_000);
     expect(refresh).toHaveBeenCalledTimes(1);
     await advance(1_000);
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops on save without waiting for the next config refresh', async () => {
+    const refresh = vi.fn();
+    const { result } = renderRefresh(() => useAutoRefresh('requests', refresh));
+    await advance(10);
+    await advance(1000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { await result.current.onSaved({ ...result.current.task!, enabled: false }); });
+    await advance(10);
+    expect(result.current.task?.enabled).toBe(false);
+    await advance(4000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(mock.getScheduledTasks).toHaveBeenCalledTimes(1);
   });
 
   it('does not overlap a pending refresh and resumes after it settles', async () => {
@@ -55,9 +72,9 @@ describe('useAutoRefresh polling guard', () => {
     const refresh = vi.fn((): void | Promise<void> => undefined).mockImplementationOnce(
       () => new Promise<void>((resolve) => { finish = resolve; }),
     );
-    renderHook(() => useAutoRefresh('requests', refresh));
+    renderRefresh(() => useAutoRefresh('requests', refresh));
 
-    await advance(0);
+    await advance(10);
     await advance(3_000);
     expect(refresh).toHaveBeenCalledTimes(1);
     await act(async () => { finish?.(); });

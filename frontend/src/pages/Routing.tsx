@@ -243,21 +243,16 @@ export default function Routing(): JSX.Element {
   const [replayPage, setReplayPage] = useState(0);
   const [replayMatched, setReplayMatched] = useState(0);
   const [replayLoading, setReplayLoading] = useState(false);
-  /**
-   * 回放静默轮询的节拍（对齐 A2A 的 3s 定时器）：每跳一次让列表 effect 重跑。
-   *
-   * 单独一个 state 而不是在 effect 里 `setInterval` 直接调请求函数：列表
-   * 请求的依赖（筛选/分页）有六个，把定时器塞进同一个 effect 会在每次筛选
-   * 变化时重建定时器，且失败重试的时序会和筛选变化纠缠。这里只让节拍号当
-   * 一个额外依赖 —— 语义仍是「同样的筛选，再读一次」。
-   */
-  const [replayTick, setReplayTick] = useState(0);
-  /** 已被列表 effect 消费的节拍号（判「这次重跑是轮询还是筛选变化」） */
-  const replayTickRef = useRef(0);
   const [replayRefresh, setReplayRefresh] = useState(0);
-  // Skip background ticks while the current request is unresolved. User
-  // changes to filters still start a new request and invalidate old results.
-  const replayPending = useRef(false);
+  const [searchDraft, setSearchDraft] = useState('');
+  useEffect(() => {
+    if (searchDraft.trim() === replaySearch) return;
+    const timer = window.setTimeout(() => {
+      setReplaySearch(searchDraft.trim());
+      setReplayPage(0);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, replaySearch]);
   const [replayError, setReplayError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -353,22 +348,22 @@ export default function Routing(): JSX.Element {
   useEffect(() => {
     if (mode !== 'replay') return undefined;
     let alive = true;
-    /**
-     * 静默重读：`replayTick` 只在**轮询**触发时变，所以「这次 effect 是不是
-     * 轮询引起的」可由「节拍号是否已被消费」判定 —— 轮询不亮加载态
-     * （A2A 的 3s 定时器同样是静默刷新），否则列表每 3 秒闪一次「读取中…」。
-     */
-    const polled = replayTickRef.current !== replayTick;
-    if (polled) replayTickRef.current = replayTick;
-    if (!polled) setReplayLoading(true);
-    replayPending.current = true;
-    setReplayError('');
-    void (async () => {
+    // 上一轮结束后再排下一轮，慢请求也能完成。筛选变化立即取消旧请求。
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let pending = false;
+    const read = async (silent: boolean): Promise<void> => {
+      if (pending || !alive) return;
+      pending = true;
+      if (!silent) {
+        setReplayLoading(true);
+        setReplayError('');
+      }
       try {
         // 「仅在途」档走在途表（A2A 同一档位语义：还没落终态的请求）。
         // 在途表后端只提供全量列表，筛选在前端做（条数天然很少：进程内正在跑的）。
         if (replayRunningOnly) {
-          const res = await api.listInflightRequests();
+          const res = await api.listInflightRequests(controller.signal);
           if (!alive) return;
           const inflight = (res?.data ?? []) as unknown as Array<Record<string, unknown>>;
           const all: ReplayLogRow[] = inflight
@@ -388,6 +383,7 @@ export default function Routing(): JSX.Element {
             .filter((x) => x.id)
             .filter((x) => !replayModel || x.model === replayModel)
             .filter((x) => !replaySearch.trim() || `${x.model ?? ''} ${x.id} ${x.request_id ?? ''} ${x.provider ?? ''}`.includes(replaySearch.trim()));
+          setReplayError('');
           setReplayRows(all);
           setReplayMatched(all.length);
           return;
@@ -402,7 +398,7 @@ export default function Routing(): JSX.Element {
         if (replayMinutes > 0) {
           params.start = Math.floor((Date.now() - replayMinutes * 60_000) / 1000);
         }
-        const res = await api.listRequestLogs(params);
+        const res = await api.listRequestLogs(params, controller.signal);
         if (!alive) return;
         const rows: ReplayLogRow[] = (res?.data ?? [])
           .map((raw) => {
@@ -419,22 +415,32 @@ export default function Routing(): JSX.Element {
             };
           })
           .filter((x) => x.id);
+        setReplayError('');
         setReplayRows(rows);
         setReplayMatched(typeof res?.total === 'number' ? res.total : rows.length);
       } catch (err) {
         if (alive) setReplayError(err instanceof Error ? err.message : String(err));
       } finally {
+        pending = false;
         if (alive) {
-          replayPending.current = false;
           setReplayLoading(false);
+          if (!document.hidden) timer = window.setTimeout(() => void read(true), 3000);
         }
       }
-    })();
+    };
+    const onVisibility = (): void => {
+      window.clearTimeout(timer);
+      if (!document.hidden) void read(true);
+    };
+    void read(false);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive = false;
-      replayPending.current = false;
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayTick, replayRefresh]);
+  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayRefresh]);
 
   /**
    * 进入回放模式后自动选中最新一条（对齐 A2A `routing-request-list.tsx`：
@@ -453,22 +459,6 @@ export default function Routing(): JSX.Element {
     setReplayId(replayRows[0].id);
     setReplayAutoSelectDone(true);
   }, [mode, replayId, replayLoading, replayRows, replayAutoSelectDone]);
-
-  /**
-   * 回放的静默轮询（对齐 A2A 的两个 3s/5s 定时器：列表 3s、模型候选 5s）。
-   *
-   * 只在回放模式、页面可见时打；`replayPage`/筛选不变就原地刷新 —— 这样
-   * 「正在跑的请求」跑完会自己变成终态，而不用手动点刷新。
-   * 依赖里放 `replayRunningOnly` 等筛选：换筛选立刻停旧轮询（effect 重跑）。
-   */
-  useEffect(() => {
-    if (mode !== 'replay') return undefined;
-    const timer = window.setInterval(() => {
-      if (document.hidden || replayPending.current) return;
-      setReplayTick((n) => n + 1);
-    }, 3_000);
-    return () => window.clearInterval(timer);
-  }, [mode]);
 
   /** 总开关：PUT /api/routing 是读-改-写，只传 enabled 不碰其他字段 */
   const toggleEnabled = async (next: boolean): Promise<void> => {
@@ -554,7 +544,7 @@ export default function Routing(): JSX.Element {
   const dirtyCount = (dirty ? 1 : 0) + (errorsDirty ? 1 : 0);
 
   /**
-   * 回放只重读请求列表；配置重读只替换路由档案，不触碰其他编辑器。
+   * 回放只重读请求列表和已选详情；配置重读只替换路由档案，不触碰其他编辑器。
    * 弹窗用本页既有的 ConfirmDialog 实例，不另起一套。
    */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
@@ -1216,8 +1206,8 @@ export default function Routing(): JSX.Element {
                 className="form-input"
                 placeholder={t('搜索请求、模型或账号')}
                 aria-label={t('搜索请求、模型或账号')}
-                value={replaySearch}
-                onChange={(e) => { setReplaySearch(e.target.value); setReplayPage(0); }}
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
               />
           </>}
         >
@@ -1344,7 +1334,7 @@ export default function Routing(): JSX.Element {
       </aside>
       <section className="rt-replay-main">
         {replayId ? (
-          <RouteReplayView requestId={replayId} onReset={() => { setReplayId(null); setReplayAutoSelectDone(true); }} />
+          <RouteReplayView key={replayRefresh} requestId={replayId} onReset={() => { setReplayId(null); setReplayAutoSelectDone(true); }} />
         ) : (
           <RouteReplayPanel />
         )}

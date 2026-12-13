@@ -3,15 +3,13 @@
 // 替代旧 Dashboard.tsx 的「一次 allSettled 拉 15 个接口 + 位置化 pick(i)」：
 // - 每面板一个 useQuery：单面板失败只有该面板显示重试，不再整页数字残缺；
 // - placeholderData=keepPreviousData：切时间档时旧数据留在屏上不闪骨架；
-// - 轮询策略显式下沉到本层（全局默认 refetchInterval=false，见 main.tsx）：
-//   报表面板 60s、realtime 面板 30s，且 refetchIntervalInBackground: false
-//   （页面隐藏自动暂停；在途请求跳过下一拍；数据没变不触发重渲染）。
+// - 管理员报表刷新由页面任务统一驱动。个人报表保留一分钟刷新，状态栏独立刷新实时指标。
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, type ReportWindow } from '../api';
 
 /** 后端统一 {success,data} 外壳；unwrap 拿 data（缺失回退整包，兼容个别端点裸返回） */
 function unwrap<T>(res: unknown): T | null {
-  const v = (res as { data?: unknown })?.data ?? res;
+  const v = res && typeof res === 'object' && 'data' in res ? res.data : res;
   if (v === undefined) return null;
   return v as T;
 }
@@ -36,9 +34,12 @@ function usePanel<T>(
     queryFn: async () => unwrap<T>(await fetcher()),
     placeholderData: keepPreviousData,
     staleTime: (opts.staleSec ?? 60) * 1000,
-    // 显式轮询：默认报表面板 60s；realtime 面板传 pollMs: 30000 覆盖。
-    // 全局默认已关轮询，这里的值就是唯一事实来源。
-    refetchInterval: opts.pollMs ?? 60000,
+    retry: (count, err) => {
+      const status = (err as Error & { status?: number }).status;
+      return count < 1 && err.name !== 'AbortError' && err.message !== 'Unauthorized'
+        && (status == null || status >= 500 || status === 408);
+    },
+    refetchInterval: opts.pollMs ?? (opts.scope === 'personal' ? 60_000 : false),
     refetchIntervalInBackground: false,
     // 管理员专属端点在个人视图必须禁用，否则逐面板 403。
     enabled: opts.enabled ?? true,
@@ -243,9 +244,9 @@ export const useUserRanking = (win: ReportWindow, opts: PanelOpts = {}) =>
 export const useChannelHealth = (win: ReportWindow, opts: PanelOpts = {}) =>
   usePanel<ChannelHealthRow[]>('channel_health', win, () => api.getChannelHealth(win), { staleSec: 45, ...opts });
 
-/** 实时流：唯一轮询面板（30s，页面隐藏自动暂停；数据没变不重渲染） */
+/** 状态栏负责实时轮询，仪表盘共享同一份缓存。 */
 export const useRealtime = (opts: PanelOpts = {}) =>
-  usePanel<RealtimeData>('realtime', {}, () => api.getRealtime(), { staleSec: 25, pollMs: 30000, ...opts });
+  usePanel<RealtimeData>('realtime', {}, () => api.getRealtime(), { staleSec: 25, ...opts });
 
 /** 今日 / 总量 / 配额（非窗口驱动，进页刷新即可） */
 export const useTodayTokens = (opts: PanelOpts = {}) =>

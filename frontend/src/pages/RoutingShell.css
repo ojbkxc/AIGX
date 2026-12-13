@@ -11,7 +11,7 @@
 /* ── 骨架：左 rail + 右内容 ─────────────────────────────── */
 .rt-shell {
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-columns: clamp(198px, 17vw, 240px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -26,10 +26,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px;
+  padding: 10px;
   border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: var(--card-bg);
+  border-radius: var(--r-lg);
+  background: var(--rail-bg);
 }
 @media (max-width: 900px) {
   .rt-shell-rail {
@@ -105,7 +105,7 @@
   border-radius: 8px;
   background: transparent;
   text-align: left;
-  padding: 7px 9px;
+  padding: 9px 10px;
   cursor: pointer;
   color: inherit;
   display: flex;
@@ -119,8 +119,9 @@
   background: var(--hover-bg, rgba(128, 128, 128, 0.1));
 }
 .rt-nav-item.is-on {
-  background: var(--hover-bg, rgba(128, 128, 128, 0.1));
-  border-color: var(--border-color);
+  color: var(--text-main);
+  background: var(--accent-soft);
+  border-color: transparent;
   font-weight: 600;
 }
 .rt-nav-item:focus-visible {
@@ -706,7 +707,7 @@
 .rt-workspace-editor {
   padding: clamp(12px, 2vw, 22px);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--card-bg);
 }
 .rt-workspace-editor-head,

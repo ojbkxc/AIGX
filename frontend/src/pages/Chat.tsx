@@ -24,6 +24,7 @@
  *   · 本轮回复：`/api/channels/chat_test`（SSE，与调试器同一条链路）；
  *   · 助手配置：本机 localStorage（AIGX 无 `/api/assistant/config`）。
  */
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -149,10 +150,10 @@ function loadSuggestionPrompts(): Array<{ title: string; sub: string; content: s
 
 /** 没有自定义提示词时的四项默认建议（new-api 同款语义） */
 const DEFAULT_SUGGESTS: Array<{ title: string; content: string }> = [
-  { title: '帮我分析一组数据的趋势并给出结论', content: '帮我分析一组数据的趋势并给出结论' },
-  { title: '帮我总结一段长文本的要点', content: '帮我总结一段长文本的要点' },
-  { title: '写一个可运行的代码示例并解释关键点', content: '写一个可运行的代码示例并解释关键点' },
-  { title: '我想学习一个新领域，给我一条完整的学习路径', content: '我想学习一个新领域，给我一条完整的学习路径' },
+  { title: '分析数据', content: '帮我分析一组数据的趋势并给出结论' },
+  { title: '总结文本', content: '帮我总结一段长文本的要点' },
+  { title: '编写代码', content: '写一个可运行的代码示例并解释关键点' },
+  { title: '制定学习计划', content: '我想学习一个新领域，给我一条完整的学习路径' },
 ];
 
 /** 助手配置（本机）——与 chat-state 的 AssistantConfig 同形，默认值集中在此 */
@@ -420,6 +421,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   /* ── 界面 ── */
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
@@ -1026,7 +1028,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   useEffect(() => dreamlandSessionId ? stop : undefined, [dreamlandSessionId, stop]);
 
-  /* ── 全局快捷键：Esc 停流 / ⌘·Ctrl+K 新对话 / `/` 聚焦输入 ──
+  /* ── 全局快捷键：Esc 停流 / ⌘·Ctrl+Shift+O 新对话 / `/` 聚焦输入 ──
    * newChat 在下方定义，这里用 ref 承接以保持监听只装一次（见 use-chat-hotkeys）。 */
   const newChatRef = useRef<() => void>(() => undefined);
   useChatHotkeys({
@@ -1569,10 +1571,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const custom = loadSuggestionPrompts();
     if (custom.length) return custom;
     // P2-38：建议卡文案走 i18n（英文界面不得整屏中文，点击后也不该把中文原样发出）
-    return DEFAULT_SUGGESTS.map((item) => ({
+    return DEFAULT_SUGGESTS.map((item, index) => ({
       title: t(item.title),
       content: t(item.content),
-      sub: t('提示词'),
+      icon: index,
     }));
   }, [t]);
 
@@ -1681,7 +1683,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   }, [effortResolution.options, config.reasoning]);
 
   return (
-    <div className="asst-layout">
+    <div className="asst-layout" data-history-collapsed={historyCollapsed}>
       {!dreamlandSessionId && (
         <AsstSidebar
           sessions={sessionItems}
@@ -1707,7 +1709,18 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             <Link to="/dreamland" className="asst-top-btn asst-dreamland-back">
               {t('返回')} · {t('心动梦境')}
             </Link>
-          ) : undefined}
+          ) : (
+            <button
+              type="button"
+              className="asst-history-toggle"
+              onClick={() => setHistoryCollapsed((collapsed) => !collapsed)}
+              aria-expanded={!historyCollapsed}
+              title={historyCollapsed ? t('展开历史对话') : t('收起历史对话')}
+              aria-label={historyCollapsed ? t('展开历史对话') : t('收起历史对话')}
+            >
+              {historyCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+            </button>
+          )}
           onSettings={() => setSettingsOpen(true)}
           onDebugger={() => setDebugOpen((open) => !open)}
           debuggerActive={debugOpen}

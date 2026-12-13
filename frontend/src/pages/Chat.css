@@ -504,17 +504,30 @@
    （配色/间距/选中态/hover），切页宽度不跳动是硬要求。 */
 .asst-side {
   flex: none;
-  width: 208px;
+  width: clamp(202px, 17vw, 246px);
   min-height: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-color);
-  border-radius: var(--r-lg);
-  padding: 12px 10px 8px;
-  margin-right: 18px;
+  border-radius: var(--r-xl);
+  padding: 10px;
+  margin-right: clamp(12px, 1.5vw, 24px);
   background: var(--chat-sidebar-bg);
 }
 
+.asst-history-toggle {
+  display: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  color: var(--text-muted);
+  border-radius: var(--r-md);
+}
+.asst-history-toggle:hover { background: var(--hover-bg); color: var(--text-main); }
+@media (min-width: 901px) {
+  .asst-history-toggle { display: grid; }
+  .asst-layout[data-history-collapsed="true"] > .asst-side { display: none; }
+}
 .asst-side-head { flex: none; padding-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
 
 /* 会话搜索（demo 的侧栏搜索；仅在有会话时出现） */
@@ -529,6 +542,7 @@
   background: var(--chat-composer-bg);
   color: var(--text-faint);
 }
+.asst-side-search:focus-within { outline: 2px solid var(--accent-color); outline-offset: 1px; }
 .asst-side-search input {
   flex: 1 1 auto;
   min-width: 0;
@@ -548,17 +562,17 @@
   gap: 7px;
   width: 100%;
   height: 36px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--accent-color);
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
-.asst-new:hover:not(:disabled) { background: var(--chat-side-item-hover); }
+.asst-new:hover:not(:disabled) { opacity: .85; }
 .asst-new:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .asst-side-list {
@@ -634,7 +648,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -680,17 +694,18 @@
   opacity: 0;
   transition: opacity 0.12s;
 }
+.asst-side-item:focus-within .asst-side-acts,
 .asst-side-item:hover .asst-side-acts,
 .asst-side-item.active .asst-side-acts { opacity: 1; }
 
 .asst-side-act {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 23px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-faint);
   font-size: 10px;
@@ -785,21 +800,31 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
   padding-bottom: 10px;
   border-bottom: 1px solid transparent;
   /* S-06：窄屏「⋯」下拉菜单的定位上下文 */
   position: relative;
 }
 .asst-top .spacer { flex: 1 1 auto; }
+.asst-top > button { flex: none; }
+.asst-top :is(.asst-top-more-btn, .asst-menu) {
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  width: 38px;
+  height: 38px;
+}
+.asst-top :is(.asst-top-more-btn, .asst-menu):hover { background: var(--hover-bg); }
 
 /* S-06：顶栏操作组。桌面端内联常显；窄屏（≤640px）收进「⋯」菜单，避免折行。
    触发器桌面端隐藏，窄屏显示。 */
 .asst-top-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 10px;
+  gap: 3px;
 }
 .asst-top-more-btn {
   display: none;
@@ -860,10 +885,10 @@
 }
 
 .asst-top-btn {
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
   background: transparent;
   color: var(--text-muted);
   font-size: 11.5px;
@@ -887,11 +912,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--hover-bg);
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-pill);
+  background: transparent;
   color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
@@ -926,7 +951,7 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 16px;
 }
 
 /* 回到底部悬浮按钮：绝对定位在消息区右下角 */
@@ -980,8 +1005,9 @@
 .asst-empty p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.65; }
 .asst-suggests { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: var(--chat-column-width); margin-top: 5px; }
 .asst-suggest {
-  display: grid;
-  gap: 1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   max-width: 100%;
   min-height: 40px;
   padding: 8px 14px;
@@ -995,6 +1021,9 @@
   transition: border-color 0.15s ease, color 0.15s ease;
 }
 .asst-suggest:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--line-strong); color: var(--text-main); }
+.asst-suggest svg { flex: none; }
+.asst-suggest:has(.asst-suggest-sub) { display: grid; gap: 2px; }
+.asst-suggest-sub { white-space: normal; overflow-wrap: anywhere; }
 .asst-suggest-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asst-suggest-sub { color: var(--text-faint); font-size: 10.5px; }
 .asst-empty-warn {
@@ -1129,11 +1158,12 @@
   border: 1px solid var(--chat-composer-border);
   border-radius: 26px;
   background: var(--chat-composer-bg);
+  box-shadow: 0 3px 14px rgb(0 0 0 / 7%);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 .asst-composer:focus-within {
   border-color: var(--chat-composer-border-focus);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 3px 16px rgb(0 0 0 / 10%);
 }
 .asst-composer.drag { border-color: var(--accent-color); background: var(--hover-bg); }
 .asst-composer textarea {
@@ -1208,6 +1238,19 @@
 /* 底部工具条 */
 .asst-bar { display: flex; align-items: center; gap: 7px; padding-top: 7px; }
 .asst-bar-spacer { flex: 1 1 auto; }
+.asst-bar .effort-pill {
+  padding: 6px 9px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.asst-bar .effort-pill:is(.active, :hover) { color: var(--text-main); background: var(--hover-bg); }
+@media (max-width: 1100px) {
+  .asst-bar { flex-wrap: wrap; }
+  .asst-bar .asst-send { margin-left: auto; }
+  .asst-top-model { display: none; }
+}
 
 .asst-round {
   flex: none;
@@ -1750,20 +1793,28 @@
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
-    min-width: 140px;
+    min-width: 165px;
     padding: 6px;
     border: 1px solid var(--border-color);
-    border-radius: 8px;
+    border-radius: var(--r-lg);
     background: var(--card-bg);
-    box-shadow: var(--card-shadow);
+    box-shadow: var(--shadow);
   }
   .asst-top-actions.open { display: flex; }
   .asst-top-actions .asst-top-btn,
   .asst-top-actions .asst-settings-btn {
     width: 100%;
     justify-content: flex-start;
-    height: 30px;
+    height: 44px;
+    font-size: 14px;
+    text-align: left;
+    border: 0;
+    border-radius: var(--r-md);
   }
+  .asst-side-act { width: 32px; }
+  .asst-empty { padding-inline: 0; }
+  .asst-suggests { gap: 8px; }
+  .asst-suggest { min-height: 42px; }
   /* 底部工具栏在 390px 宽度下装不下「两个圆钮 + 权限胶囊 + 思考 pill + 模型胶囊
      + 发送键」：实测模型胶囊会把发送键**盖住**（`asst-pill-wrap` 的子树拦截
      pointer events，点停止/发送全失效）。允许换行后发送键独占右侧一行，

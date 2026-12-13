@@ -455,8 +455,8 @@ export const endpoints = {
   listRequestLogs: (params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<ApiList<Record<string, unknown>>> =>
     request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/requests?${buildQuery(params)}`, null, { signal }),
   /** 在途请求（管理员）：正在跑、尚未落日志的请求 */
-  listInflightRequests: (): Promise<ApiList<InflightRequestItem>> =>
-    request<ApiList<InflightRequestItem>>('GET', `${API_BASE}/logs/inflight`),
+  listInflightRequests: (signal?: AbortSignal): Promise<ApiList<InflightRequestItem>> =>
+    request<ApiList<InflightRequestItem>>('GET', `${API_BASE}/logs/inflight`, null, { signal }),
   /** 终止一条在途请求 */
   terminateInflightRequest: (id: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('POST', `${API_BASE}/logs/inflight/${encodeURIComponent(id)}/terminate`),

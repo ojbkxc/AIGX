@@ -363,6 +363,20 @@ describe('Routing 页冒烟', () => {
     expect(apiMock.getRouteReplay).not.toHaveBeenCalled();
   });
 
+  it('回放刷新只刷新列表与所选请求，不重读配置覆盖草稿', async () => {
+    apiMock.listRequestLogs.mockResolvedValue({ data: [{ id: 'req-20', status_code: 200 }] });
+    apiMock.getRouteReplay.mockResolvedValue({ data: null });
+    const { container } = render(<Routing />);
+    await waitFor(() => expect(modeButton(container, '请求回放')).toBeTruthy());
+    fireEvent.click(modeButton(container, '请求回放'));
+    await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('req-20'));
+    const before = apiMock.getRoutingPolicy.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(before);
+    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2));
+    expect(apiMock.getRouteReplay).toHaveBeenCalledTimes(2);
+  });
+
   it('回放左栏：列结构 + 筛选项 + 服务端过滤参数 + 翻页（对齐 A2A RoutingRequestList）', async () => {
     apiMock.listRequestLogs.mockResolvedValue({
       success: true,
@@ -426,7 +440,7 @@ describe('Routing 页冒烟', () => {
     expect(rows[0].textContent).toContain('#ch-1');
 
     // 首次请求参数：page 1 / size 30（A2A 每页 30 条）
-    expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30 });
+    expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30 }, expect.any(AbortSignal));
 
     // 搜索 → 服务端 keyword，且页码归零
     const search = container.querySelector<HTMLInputElement>(
@@ -435,7 +449,7 @@ describe('Routing 页冒烟', () => {
     expect(search).toBeTruthy();
     fireEvent.change(search as HTMLInputElement, { target: { value: 'aaa' } });
     await waitFor(() =>
-      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30, keyword: 'aaa' }),
+      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30, keyword: 'aaa' }, expect.any(AbortSignal)),
     );
 
     // 请求模型下拉：候选取本页出现过的模型
@@ -452,7 +466,7 @@ describe('Routing 页冒烟', () => {
         size: 30,
         keyword: 'aaa',
         model: 'gpt-4o',
-      }),
+      }, expect.any(AbortSignal)),
     );
 
     // 时间范围：60 分钟档 → start = now - 60min（unix 秒）

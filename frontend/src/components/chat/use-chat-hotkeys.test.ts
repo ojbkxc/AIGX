@@ -40,6 +40,15 @@ describe('useChatHotkeys', () => {
     expect(onStop).not.toHaveBeenCalled();
   });
 
+  it('输入框外 Ctrl+K 交给搜索，Ctrl+Shift+O 只创建一次会话', () => {
+    const { onNewChat } = setup();
+    press({ key: 'k', ctrlKey: true }, document.body);
+    expect(onNewChat).not.toHaveBeenCalled();
+    press({ key: 'O', ctrlKey: true, shiftKey: true }, document.body);
+    press({ key: 'O', ctrlKey: true, shiftKey: true, repeat: true }, document.body);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
   it('⌘/Ctrl+K：新对话（输入框里也生效）', () => {
     const { onNewChat, ta } = setup();
     press({ key: 'k', ctrlKey: true }, ta);

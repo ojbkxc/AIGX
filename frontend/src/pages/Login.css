@@ -113,11 +113,11 @@
 /* Controls share one visual hierarchy without changing auth state or tab behavior. */
 .login-page--minimal .login-tabs.ui-tabs {
   width: 100%;
-  margin-bottom: 20px;
-  padding: 3px;
-  border: 1px solid var(--access-stroke);
+  margin-bottom: 16px;
+  padding: 4px;
+  border: 0;
   border-radius: 999px;
-  background: var(--access-bg);
+  background: var(--access-soft);
 }
 
 .login-page--minimal .login-tabs .ui-tab {
@@ -135,15 +135,16 @@
 }
 
 .login-page--minimal .login-tabs .ui-tab.active {
-  font-weight: 650;
-  box-shadow: none;
+  background: var(--access-bg);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
 }
 
 .login-page--minimal .login-form .form-input {
   min-height: 52px;
   padding-inline: 14px;
   border: 1px solid var(--access-stroke);
-  border-radius: 10px;
+  border-radius: 16px;
   font-size: 16px;
   color: var(--access-ink);
   background: var(--access-bg);
@@ -196,7 +197,7 @@
 }
 
 .login-page--minimal .login-register-row {
-  margin-top: 17px;
+  margin-top: 8px;
 }
 
 .login-page--minimal .login-register-link {
@@ -209,7 +210,7 @@
 }
 
 .login-page--minimal .login-divider {
-  margin: 12px 0 14px;
+  margin: 8px 0 12px;
 }
 
 .login-page--minimal .login-divider-text {

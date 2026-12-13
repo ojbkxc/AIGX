@@ -273,9 +273,10 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
           value={draft}
           disabled={disabled}
           aria-label={t('聊天输入框')}
+          title={t('发消息或做任务…（Enter 发送，Shift+Enter 换行，可粘贴图片）')}
           placeholder={disabled
             ? t('等这一轮跑完…')
-            : t('发消息或做任务…（Enter 发送，Shift+Enter 换行，可粘贴图片）')}
+            : t('有什么可以帮忙的？')}
           onChange={(event) => onDraftChange(event.currentTarget.value)}
           onPaste={onPaste}
           onKeyDown={(event) => {

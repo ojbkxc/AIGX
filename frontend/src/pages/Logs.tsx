@@ -614,7 +614,7 @@ export default function Logs(): JSX.Element {
   // 轮询本页（requests tab → 请求日志刷新，audits tab → 系统事件刷新）。
   // 页面不可见时跳过，配置改动最多滞后一个周期生效。
   const autoRefreshTaskId = tab === 'requests' ? 'requestsAutoRefresh' : 'logsAutoRefresh';
-  useAutoRefresh(autoRefreshTaskId, () => load(true), admin);
+  const refreshControl = useAutoRefresh(autoRefreshTaskId, () => load(true), admin);
 
   const handleBatchDelete = () => {
     if (selected.size === 0) return;
@@ -1035,7 +1035,7 @@ export default function Logs(): JSX.Element {
             </button>
           )}
           {/* 页面自动刷新（beta.7）：日志页管 logsAutoRefresh，请求日志 Tab 管 requestsAutoRefresh */}
-          {admin && <PageAutoRefreshControl taskId={autoRefreshTaskId} />}
+          {admin && <PageAutoRefreshControl key={autoRefreshTaskId} {...refreshControl} />}
           {view === 'table' && (
             /* 列设置（公共面板；仅表格视图，时间线视图无列概念） */
             <div className="as-colset lg-colset" ref={colPanelRef}>

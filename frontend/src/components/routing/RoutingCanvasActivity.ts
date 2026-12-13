@@ -46,12 +46,15 @@ export function useRoutingCanvasActivity(active: boolean): RoutingCanvasActivity
       return;
     }
     let cancelled = false;
+    let pending = false;
+    const controller = new AbortController();
     const load = async (): Promise<void> => {
       // 单测里 api mock 可能没有这个端点 → 不报错，保持静态
       if (typeof api.listInflightRequests !== 'function') return;
-      if (document.hidden) return;
+      if (document.hidden || pending) return;
+      pending = true;
       try {
-        const res = await api.listInflightRequests();
+        const res = await api.listInflightRequests(controller.signal);
         if (cancelled || !alive.current) return;
         const rows = Array.isArray(res?.data) ? res.data : [];
         const models = new Set<string>();
@@ -59,11 +62,16 @@ export function useRoutingCanvasActivity(active: boolean): RoutingCanvasActivity
           const model = typeof row?.model === 'string' ? row.model.trim().toLowerCase() : '';
           if (model) models.add(model);
         }
-        setActivity({ running: rows.length, models: [...models] });
+        const names = [...models].sort();
+        setActivity((prev) => prev.running === rows.length && prev.models.length === names.length
+          && names.every((name, i) => name === prev.models[i])
+          ? prev : { running: rows.length, models: names });
       } catch {
         // 端点未就绪（404/405/500/网络）一律按「无在途」处理：
         // 画布宁可静态，也不能因为一次失败把连线画成流动
         if (!cancelled) setActivity(EMPTY);
+      } finally {
+        pending = false;
       }
     };
     void load();
@@ -76,6 +84,7 @@ export function useRoutingCanvasActivity(active: boolean): RoutingCanvasActivity
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
