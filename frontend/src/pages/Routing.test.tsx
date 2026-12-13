@@ -19,7 +19,7 @@
  * 「界面假定的形状与真实投影不匹配」的事故（#31）。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 const apiMock = vi.hoisted(() => ({
@@ -295,15 +295,16 @@ describe('Routing 页冒烟', () => {
     await screen.findByText('分层档案');
     expect(apiMock.getCompactRoutes).not.toHaveBeenCalled();
     fireEvent.click(railButton(container, '压缩上下文'));
-    const toggle = await screen.findByRole('switch', { name: '压缩上下文总开关' });
+    const editor = await screen.findByRole('region', { name: '压缩上下文' });
+    const toggle = within(editor).getByRole('switch');
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(modeButton(container, '请求回放'));
-    expect(screen.queryByRole('switch', { name: '压缩上下文总开关' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '压缩上下文' })).toBeNull();
     fireEvent.click(modeButton(container, '路由配置'));
-    expect(screen.getByRole('switch', { name: '压缩上下文总开关' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(screen.getByRole('region', { name: '压缩上下文' })).getByRole('switch').getAttribute('aria-checked')).toBe('true');
     expect(apiMock.getCompactRoutes).toHaveBeenCalledTimes(1);
     expect(apiMock.saveCompactRoutes).not.toHaveBeenCalled();
   });

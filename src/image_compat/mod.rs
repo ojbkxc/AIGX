@@ -379,17 +379,25 @@ fn set_image_uri(part: &mut Value, next: String) {
 
 /// 带缓存的单张压缩：命中直接返回；未命中再压，成败都入缓存。
 fn compress_with_cache(uri: &str, cfg: &ImageCompatConfig) -> Option<String> {
+    compress_with_cache_at(&CACHE, uri, cfg)
+}
+
+fn compress_with_cache_at(
+    cache: &RwLock<Option<Cache>>,
+    uri: &str,
+    cfg: &ImageCompatConfig,
+) -> Option<String> {
     if !uri.starts_with("data:image/") {
         return None; // http(s) 外链不抓取不压缩
     }
     let key = cache_key(uri, cfg);
-    if let Some(hit) = with_cache(|cache| cache.lookup(&key)) {
+    if let Some(hit) = with_cache_at(cache, |cache| cache.lookup(&key)) {
         return hit;
     }
     // 压缩期间不放缓存锁（编解码可耗时几十到几百 ms，别阻塞其它请求）
     let next = compress_data_uri(uri, cfg).filter(|next| next.as_str() != uri);
     // 「无需压缩 / 坏图」也入缓存（None），避免历史里的同一张图每轮重复解码
-    with_cache(|cache| cache.store(key, next.clone()));
+    with_cache_at(cache, |cache| cache.store(key, next.clone()));
     next
 }
 
@@ -647,8 +655,8 @@ struct Cache {
 static CACHE: RwLock<Option<Cache>> = RwLock::new(None);
 
 /// 在缓存上执行一次操作（缓存懒初始化，单次加锁；不可重入）。
-fn with_cache<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
-    let mut guard = CACHE.write();
+fn with_cache_at<R>(state: &RwLock<Option<Cache>>, f: impl FnOnce(&mut Cache) -> R) -> R {
+    let mut guard = state.write();
     let cache = guard.get_or_insert_with(|| Cache {
         entries: HashMap::new(),
         bytes: 0,
@@ -704,16 +712,10 @@ impl Cache {
     }
 }
 
-/// 压缩缓存当前条目数（仅测试用；不泄露内容）。
-#[cfg(test)]
-pub fn cache_entry_count() -> usize {
-    with_cache(|cache| cache.entries.len())
-}
-
 /// 清空压缩缓存（仅测试用：用例间隔离）。
 #[cfg(test)]
 pub fn clear_cache() {
-    with_cache(|cache| {
+    with_cache_at(&CACHE, |cache| {
         cache.entries.clear();
         cache.bytes = 0;
     });
@@ -1664,23 +1666,22 @@ mod tests {
 
     #[test]
     fn same_image_reuses_cached_result() {
-        clear_cache();
-        // 用高质量噪声 JPEG：重编码（质量 85 + 缩放）必然小于原图，
-        // 断言不依赖 PNG 重压缩的启发式结果。
+        // Use the production lookup/encode/store path with an isolated cache;
+        // other compression tests may be clearing or filling the global one.
+        let cache = RwLock::new(None);
         let uri = jpeg_data_uri(1600, 400, 95);
-        let mut messages = vec![message_with_image(&uri)];
         let mut settings = cfg();
         settings.threshold_kb = 0;
-        let first = compress_messages(&mut messages, &settings);
-        assert_eq!(first.compressed, 1);
-        let after_first = cache_entry_count();
-        let first_uri = uri_of(&messages[0]);
-        // 第二轮（模拟多轮对话重发同一张原图）：结果一致，且不新增缓存条目
-        let mut again = vec![message_with_image(&uri)];
-        let second = compress_messages(&mut again, &settings);
-        assert_eq!(second.compressed, 1);
-        assert_eq!(uri_of(&again[0]), first_uri, "同图应复用同一压缩结果");
-        assert_eq!(cache_entry_count(), after_first, "命中缓存不应新增条目");
+        let first = compress_with_cache_at(&cache, &uri, &settings);
+        assert!(first.as_ref().is_some_and(|result| result != &uri));
+        assert_eq!(with_cache_at(&cache, |cache| cache.entries.len()), 1);
+        let seq = with_cache_at(&cache, |cache| cache.seq);
+
+        let second = compress_with_cache_at(&cache, &uri, &settings);
+        assert_eq!(second, first, "同图应复用同一压缩结果");
+        // A miss performs both a lookup and a store, each advancing seq.
+        assert_eq!(with_cache_at(&cache, |cache| cache.seq), seq + 1);
+        assert_eq!(with_cache_at(&cache, |cache| cache.entries.len()), 1);
     }
 
     #[test]
