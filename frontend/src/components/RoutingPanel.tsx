@@ -77,7 +77,7 @@ interface FormState {
   rpmWeight: string;
 }
 
-export default function RoutingPanel(): JSX.Element {
+export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPolicyItem) => void } = {}): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const [loading, setLoading] = useState(true);
@@ -172,7 +172,11 @@ export default function RoutingPanel(): JSX.Element {
           rpm_weight: rw,
         },
       });
-      if (res?.data) applyItem(res.data as RoutingPolicyItem);
+      if (res?.data) {
+        const saved = res.data as RoutingPolicyItem;
+        applyItem(saved);
+        onSaved?.(saved);
+      }
       addToast(t('路由策略已保存（下一请求即生效，无需重启）'));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

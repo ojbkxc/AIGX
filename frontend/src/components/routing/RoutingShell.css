@@ -60,6 +60,7 @@
     order: 3;
   }
   .rt-pagebar-actions {
+    flex-wrap: wrap;
     order: 2;
   }
 }

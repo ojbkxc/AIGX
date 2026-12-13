@@ -128,8 +128,8 @@ export default function Dashboard(): JSX.Element {
   // 报表自动刷新：按「定时任务」页配置的 reportAutoRefresh 周期重拉仪表盘。
   // 页面不可见时跳过，配置改动最多滞后一个周期生效。
   useAutoRefresh('reportAutoRefresh', () => {
-    queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-  });
+    return queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  }, admin);
 
   const ov = overviewQ.data;
   const savings = savingsQ.data;
@@ -203,7 +203,7 @@ export default function Dashboard(): JSX.Element {
         <div className="dashboard-toolbar">
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
           {/* 页面自动刷新（beta.7）：报表任务，就地读写 scheduled-tasks */}
-          <PageAutoRefreshControl taskId="reportAutoRefresh" />
+          {admin && <PageAutoRefreshControl taskId="reportAutoRefresh" />}
           <button className="btn btn-outline btn-sm" onClick={exportCsv} disabled={daily.length === 0} style={{ gap: 6 }}>
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -251,19 +251,6 @@ export default function Dashboard(): JSX.Element {
     );
   }
 
-  // 首屏（无任何缓存数据时）整体骨架；有数据后切档/刷新由面板各自 placeholder 承接。
-  const firstLoad = admin
-    ? (overviewQ.isPending && realtimeQ.isPending && todayQ.isPending)
-    : (overviewQ.isPending && meQ.isPending);
-  if (firstLoad) {
-    return (
-      <div className="dashboard-page">
-        {header}
-        <SkeletonCards count={6} />
-      </div>
-    );
-  }
-
   const statCardsBlock = (
     <div style={{ marginBottom: 16 }}>
       <h2 className="report-heading">
@@ -299,27 +286,32 @@ export default function Dashboard(): JSX.Element {
   // 快捷操作：紧凑工具栏（不占整卡高度），置于 header 之下、实时卡之上；
   // 管理员与普通用户各一套（规格 §12.1）。
   const quickActions = (
-    <nav className="quick-toolbar" aria-label={t('快捷操作')}>
-      {admin ? (
-        <>
-          <Link to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
-          <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
-          <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
-          <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
-          <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('查看日志')}</Link>
-          <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
-          <Link to="/settings"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
-        </>
-      ) : (
-        <>
-          <Link to="/chat"><MessageSquare size={14} aria-hidden="true" />{t('打开聊天')}</Link>
-          <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
-          <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('用量日志')}</Link>
-          <Link to="/wallet"><Wallet size={14} aria-hidden="true" />{t('钱包充值')}</Link>
-          <Link to="/profile"><User size={14} aria-hidden="true" />{t('个人中心')}</Link>
-        </>
-      )}
-    </nav>
+    <section className="dashboard-next" aria-label={t('快捷操作')}>
+      <p>{admin
+        ? t('接入供应商后启用模型；如果请求失败，先看失败日志。')
+        : t('直接打开聊天即可开始；要从其他应用调用，请先看 API 接入文档。')}</p>
+      <nav className="quick-toolbar" aria-label={t('快捷操作')}>
+        {admin ? (
+          <>
+            <Link className="quick-primary" to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
+            <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
+            <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
+            <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
+            <Link to="/logs?status=error"><FileText size={14} aria-hidden="true" />{t('查看失败日志')}</Link>
+            <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
+            <Link to="/settings?tab=limit"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
+          </>
+        ) : (
+          <>
+            <Link className="quick-primary" to="/chat"><MessageSquare size={14} aria-hidden="true" />{t('打开聊天')}</Link>
+            <Link to="/keys?tab=docs"><KeyRound size={14} aria-hidden="true" />{t('接入 API')}</Link>
+            <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('用量日志')}</Link>
+            <Link to="/wallet"><Wallet size={14} aria-hidden="true" />{t('钱包充值')}</Link>
+            <Link to="/profile"><User size={14} aria-hidden="true" />{t('个人中心')}</Link>
+          </>
+        )}
+      </nav>
+    </section>
   );
 
   // 个人视图只展示自己的配额和区间报表。

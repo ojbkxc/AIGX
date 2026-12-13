@@ -11,7 +11,7 @@
  *   ③ 订单请求失败 → 订单卡错误态，不与「暂无订单」空态同现。
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, cleanup, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
@@ -120,5 +120,33 @@ describe('Wallet 失败态（C 组 P1）', () => {
     await waitFor(() =>
       expect(toastAdd).toHaveBeenCalledWith('部分数据加载失败，请刷新重试', 'error'),
     );
+  });
+});
+
+describe('Wallet payment return', () => {
+  it('treats the return as a hint and refreshes owned balance/orders without starting another payment', async () => {
+    primeAllSuccess();
+    const previousUrl = window.location.href;
+    const previousState = window.history.state;
+    window.history.replaceState({ walletTest: true }, '', '/wallet?pay=success&source=test#wallet-orders');
+    try {
+      render(<Wallet />);
+      await screen.findByText('已返回钱包。请先核对订单状态，不要重复支付。');
+      expect(window.location.href).toContain('/wallet?source=test#wallet-orders');
+      expect(window.history.state).toEqual({ walletTest: true });
+      expect(toastAdd).not.toHaveBeenCalledWith('充值成功，额度已到账');
+
+      apiMock.myOrders.mockRejectedValueOnce(new Error('test order read error'));
+      fireEvent.click(screen.getByRole('button', { name: '刷新余额和订单' }));
+      await screen.findByText('暂时无法刷新余额或订单。请重试，先不要重复支付。');
+      fireEvent.click(screen.getByRole('button', { name: '刷新余额和订单' }));
+      await screen.findByText('已刷新余额和订单。请核对本次订单状态。');
+      expect(apiMock.getMe).toHaveBeenCalledTimes(3);
+      expect(apiMock.myOrders).toHaveBeenCalledTimes(3);
+      expect(apiMock.getEpayInfo).toHaveBeenCalledTimes(1);
+      expect(apiMock.topup).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(previousState, '', previousUrl);
+    }
   });
 });

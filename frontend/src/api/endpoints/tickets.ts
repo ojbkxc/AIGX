@@ -166,8 +166,8 @@ export const endpoints = {
     request<ApiResponse<{ amount: number; pay_money: number; quota: number }>>('POST', `${API_BASE}/topup/amount`, { amount }),
 
   // 通用渠道管理（page/page_size 缺省 = 后端全量返回，兼容旧行为）
-  listChannels: (params: Record<string, string | number> = {}): Promise<ApiList<ChannelItem>> =>
-    request<ApiList<ChannelItem>>('GET', `${API_BASE}/channels${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`),
+  listChannels: (params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<ApiList<ChannelItem>> =>
+    request<ApiList<ChannelItem>>('GET', `${API_BASE}/channels${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`, null, { signal }),
   addChannel: (data: Record<string, unknown>): Promise<ApiResponse<ChannelItem>> =>
     request<ApiResponse<ChannelItem>>('POST', `${API_BASE}/channels`, data),
   updateChannel: (id: string | number, data: Record<string, unknown>): Promise<ApiResponse<ChannelItem>> =>

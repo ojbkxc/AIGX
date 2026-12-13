@@ -1,0 +1,54 @@
+import { test, expect, loginAsAdmin, loginAsUser, newChatSession } from './fixtures';
+
+test('a customer can start from a sample without sending or losing a draft when model loading fails', async ({ page }) => {
+  await loginAsUser(page);
+  let modelReads = 0;
+  await page.route('**/api/models/available', (route) => {
+    modelReads += 1;
+    return modelReads === 1
+      ? route.fulfill({ status: 503, json: { error: { message: 'test unavailable' } } })
+      : route.fulfill({ json: { success: true, data: [] } });
+  });
+  const chatSends: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/api/channels/chat_test')) chatSends.push(req.url());
+  });
+  await page.goto('/chat');
+  await newChatSession(page);
+  await expect(page.getByText('模型列表加载失败，重试不会清除你输入的内容。')).toBeVisible();
+  const composer = page.locator('.asst-composer textarea').first();
+  await composer.fill('我的草稿');
+  const suggestion = page.locator('.asst-suggest').first();
+  await suggestion.click();
+  await expect(composer).toHaveValue(/^我的草稿\n\n.+/s);
+  const retained = await composer.inputValue();
+  expect(chatSends).toEqual([]);
+  await page.locator('.asst-start-recovery').getByRole('button', { name: '重试' }).click();
+  await expect(page.getByText('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')).toBeVisible();
+  await expect(composer).toHaveValue(retained);
+  await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型价格' })).toHaveAttribute('href', '/pricing');
+  await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型管理' })).toHaveCount(0);
+});
+
+test('customer navigation does not request admin schedules and keeps API help available', async ({ page }) => {
+  await loginAsUser(page);
+  const adminRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/scheduled-tasks')) adminRequests.push(req.url());
+  });
+  await page.goto('/');
+  const shortcuts = page.getByRole('navigation', { name: '快捷操作' });
+  await expect(shortcuts.getByRole('link', { name: '打开聊天' })).toBeVisible();
+  await expect(shortcuts.getByRole('link', { name: '接入 API' })).toHaveAttribute('href', '/keys?tab=docs');
+  await shortcuts.getByRole('link', { name: '用量日志' }).click();
+  await expect(page.getByRole('heading', { name: /请求日志/ })).toBeVisible();
+  expect(adminRequests).toEqual([]);
+});
+
+test('admin dashboard takes failed-request investigations directly to filtered logs', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/');
+  await page.getByRole('link', { name: '查看失败日志' }).click();
+  await expect(page).toHaveURL(/\/logs\?status=error$/);
+  await expect(page.locator('.lg-applied-filters')).toContainText('失败');
+});

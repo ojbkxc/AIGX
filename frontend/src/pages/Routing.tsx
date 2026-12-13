@@ -22,14 +22,15 @@
  *
  * ── 草稿保持 ───────────────────────────────────────────────
  * 配置视图的草稿存在本组件 state（rail 切换只是显隐，不丢）；三个特殊面板
- * **同时挂载**但只有当前那块拉数据（`active` 控制），所以切走再切回，
+ * **首次打开后保持挂载**，仅在当前面板启用数据读取，所以切走再切回，
  * 未保存草稿仍在 —— 与 A2A 的 useSpecialEditor 口径一致。
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
+  ChevronDown,
   Copy,
   Eye,
   Heading,
@@ -38,6 +39,7 @@ import {
   Plus,
   RefreshCw,
   ScrollText,
+  Search,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
@@ -45,7 +47,6 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Card, EmptyState, Loading, Switch } from '../components/ui';
-import PageHeader from '../components/PageHeader';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
 import RouteSticky from '../components/RouteSticky';
 import RoutingPanel from '../components/RoutingPanel';
@@ -94,7 +95,7 @@ import {
   type RoutingProfiles,
   type RoutingQueueWithLayers,
 } from '../types/routing-profile';
-import type { RoutingQueueEntryItem, RoutingQueueItem } from '../types';
+import type { RoutingPolicyItem, RoutingQueueEntryItem, RoutingQueueItem } from '../types';
 import './Routing.css';
 import './RoutingShell.css';
 // 对齐 A2A 新增的页头工具条 / 左栏头零件（本页骨架以外的增量样式，
@@ -195,6 +196,19 @@ export default function Routing(): JSX.Element {
 
   const [mode, setMode] = useState<RoutingMode>('config');
   const [panel, setPanel] = useState<ConfigPanel>('global');
+  const [visitedPanels, setVisitedPanels] = useState<ReadonlySet<ConfigPanel>>(() => new Set());
+  const [railOpen, setRailOpen] = useState(true);
+  const [railSearch, setRailSearch] = useState('');
+  const railContentId = useId();
+  const workspaceId = useId();
+  const [baseStrategyOpened, setBaseStrategyOpened] = useState(false);
+  const baseStrategyRef = useRef<HTMLDetailsElement>(null);
+  const [stickyOpened, setStickyOpened] = useState(false);
+  const choosePanel = (next: ConfigPanel): void => {
+    setVisitedPanels((previous) => previous.has(next) ? previous : new Set([...previous, next]));
+    setPanel(next);
+  };
+  const panelIsActive = (target: ConfigPanel): boolean => mode === 'config' && panel === target;
   /**
    * 回放左栏「最近请求」的行。
    *
@@ -240,6 +254,10 @@ export default function Routing(): JSX.Element {
   const [replayTick, setReplayTick] = useState(0);
   /** 已被列表 effect 消费的节拍号（判「这次重跑是轮询还是筛选变化」） */
   const replayTickRef = useRef(0);
+  const [replayRefresh, setReplayRefresh] = useState(0);
+  // Skip background ticks while the current request is unresolved. User
+  // changes to filters still start a new request and invalidate old results.
+  const replayPending = useRef(false);
   const [replayError, setReplayError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -257,7 +275,7 @@ export default function Routing(): JSX.Element {
   const [profilesEndpointReady, setProfilesEndpointReady] = useState(true);
   const [showJson, setShowJson] = useState(false);
 
-  /** 错误处理面板的「有未保存修改」（由面板上报；面板卸载即清零） */
+  /** 错误处理草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
   /** rail 头「新增」按钮的落点：把焦点交给 rail 底部的模型档案输入框 */
   const addModelRef = useRef<HTMLInputElement | null>(null);
@@ -343,6 +361,7 @@ export default function Routing(): JSX.Element {
     const polled = replayTickRef.current !== replayTick;
     if (polled) replayTickRef.current = replayTick;
     if (!polled) setReplayLoading(true);
+    replayPending.current = true;
     setReplayError('');
     void (async () => {
       try {
@@ -405,11 +424,17 @@ export default function Routing(): JSX.Element {
       } catch (err) {
         if (alive) setReplayError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (alive) setReplayLoading(false);
+        if (alive) {
+          replayPending.current = false;
+          setReplayLoading(false);
+        }
       }
     })();
-    return () => { alive = false; };
-  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayTick]);
+    return () => {
+      alive = false;
+      replayPending.current = false;
+    };
+  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayTick, replayRefresh]);
 
   /**
    * 进入回放模式后自动选中最新一条（对齐 A2A `routing-request-list.tsx`：
@@ -439,7 +464,7 @@ export default function Routing(): JSX.Element {
   useEffect(() => {
     if (mode !== 'replay') return undefined;
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || replayPending.current) return;
       setReplayTick((n) => n + 1);
     }, 3_000);
     return () => window.clearInterval(timer);
@@ -497,8 +522,17 @@ export default function Routing(): JSX.Element {
   /** rail 条目总数（对齐 A2A RoutingRail：2 个默认规则项 + 特殊三项 + 模型 + 路由组） */
   const railItemCount = 2 + SPECIAL_RAIL.length + modelNames.length + (profiles?.groups.length ?? 0);
 
+  const railQuery = railSearch.trim().toLocaleLowerCase();
+  const visibleModels = modelNames.filter((name) => name.toLocaleLowerCase().includes(railQuery));
+  const visibleGroups = (profiles?.groups ?? EMPTY_GROUPS).filter((group) =>
+    [group.name, group.id, group.model].some((value) => value?.toLocaleLowerCase().includes(railQuery)));
   const focusAddModel = (): void => {
-    addModelRef.current?.focus();
+    if (railOpen) {
+      addModelRef.current?.focus();
+      return;
+    }
+    setRailOpen(true);
+    window.requestAnimationFrame(() => addModelRef.current?.focus());
   };
 
   /**
@@ -516,26 +550,26 @@ export default function Routing(): JSX.Element {
   const replayCanPrev = replayPage > 0 && !replayLoading;
   const replayCanNext = !replayLoading && (replayPage + 1) * REPLAY_PAGE_SIZE < replayMatched;
 
-  /** 页头黄标计数：档案草稿 + 错误处理草稿（两个独立的保存域，各算一处） */
+  /** 页头黄标计数：档案草稿 + 错误处理草稿；特殊面板在自己的保存栏提示。 */
   const dirtyCount = (dirty ? 1 : 0) + (errorsDirty ? 1 : 0);
 
   /**
-   * 「重新读取」的确认（对齐 A2A reloadConfig：有未保存草稿时先确认再丢弃）。
+   * 回放只重读请求列表；配置重读只替换路由档案，不触碰其他编辑器。
    * 弹窗用本页既有的 ConfirmDialog 实例，不另起一套。
    */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const reloadWithConfirm = (): void => {
     if (mode === 'replay') {
-      void load();
+      setReplayRefresh((revision) => revision + 1);
       return;
     }
-    if (dirtyCount === 0) {
+    if (!dirty) {
       void load();
       return;
     }
     setConfirmState({
       title: t('重新读取配置'),
-      message: t('重新读取会丢弃未保存的修改（档案草稿 / 错误处理草稿）。确认重新读取？'),
+      message: t('重新读取会丢弃未保存的路由档案修改。确认重新读取？'),
       confirmText: t('重新读取'),
       danger: true,
       onConfirm: () => {
@@ -553,24 +587,47 @@ export default function Routing(): JSX.Element {
   const globalDirty = Boolean(profiles && savedProfiles && !sameLayer(profiles.global, savedProfiles.global));
   const modelLayerDirty = (name: string): boolean =>
     Boolean(profiles && savedProfiles && !sameLayer(profiles.models[name], savedProfiles.models[name]));
-  const groupLayerDirty = (id: string): boolean =>
-    Boolean(
-      profiles && savedProfiles
-      && !sameLayer(
-        profiles.groups.find((g) => g.id === id),
-        savedProfiles.groups.find((g) => g.id === id),
-      ),
-    );
+  const savedGroupById = useMemo(
+    () => new Map(savedProfiles?.groups.map((group) => [group.id, group] as const)),
+    [savedProfiles?.groups],
+  );
 
   /** 粘滞会话卡片在配置视图底部，页头「会话粘滞」用它定位（A2A 是弹窗，AIGX 无弹窗体系） */
   const stickyRef = useRef<HTMLDivElement | null>(null);
   const scrollToSticky = (): void => {
+    setStickyOpened(true);
     setMode('config');
-    // 卡片只在全局/路由组视图渲染，先切回全局默认再滚
     setPanel('global');
-    window.setTimeout(() => {
-      stickyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 0);
+    setLayerSel('global');
+    window.requestAnimationFrame(() => {
+      stickyRef.current?.focus({ preventScroll: true });
+      stickyRef.current?.scrollIntoView?.({ block: 'start' });
+    });
+  };
+
+  const openBaseStrategy = (): void => {
+    setPanel('global');
+    setLayerSel('global');
+    setBaseStrategyOpened(true);
+    window.requestAnimationFrame(() => {
+      if (!baseStrategyRef.current) return;
+      baseStrategyRef.current.open = true;
+      baseStrategyRef.current.querySelector('summary')?.focus({ preventScroll: true });
+      baseStrategyRef.current.scrollIntoView?.({ block: 'start' });
+    });
+  };
+
+  const onBaseStrategySaved = (saved: RoutingPolicyItem): void => {
+    // Base settings have an independent save. Never adopt profiles or enabled
+    // from that response over a newer local change.
+    setPolicy((current) => current ? {
+      ...current,
+      strategy: saved.strategy,
+      sticky: saved.sticky,
+      priority: saved.priority,
+      breaker: saved.breaker,
+      scheduler_weights: saved.scheduler_weights,
+    } : current);
   };
 
   /**
@@ -694,6 +751,7 @@ export default function Routing(): JSX.Element {
     }
     setProfiles({ ...profiles, models: { ...profiles.models, [name]: emptyProfile() } });
     setNewModel('');
+    setRailSearch('');
     setLayerSel(`m:${name}`);
   };
 
@@ -777,7 +835,7 @@ export default function Routing(): JSX.Element {
     }
   };
 
-  if (loading) return <Loading text={t('读取路由配置')} />;
+  if (loading && !policy) return <Loading text={t('读取路由配置')} />;
 
   const enabled = policy?.enabled === true;
 
@@ -792,69 +850,26 @@ export default function Routing(): JSX.Element {
 
   const configView = (
     <div>
-      {/* ① 总开关 */}
-      <Card
-        title={t('多规则路由')}
-        actions={
-          <div className="rt-actions-row">
-            <Badge tone={enabled ? 'success' : 'neutral'}>
-              {enabled ? t('已启用') : t('未启用')}
-            </Badge>
-            <Switch
-              checked={enabled}
-              disabled={enabledBusy}
-              ariaLabel={t('多规则路由总开关')}
-              onChange={(v) => void toggleEnabled(v)}
-            />
+      <section className="rt-workspace-editor" aria-label={t('分层档案')}>
+        <header className="rt-workspace-editor-head">
+          <div>
+            <div className="rt-workspace-eyebrow">{t('分层档案')}</div>
+            <h2>{layerSel === 'groups' ? activeGroup?.name || t('路由组') : layerSel === 'global' ? t('全局默认') : modelKey}</h2>
+            <p>{layerSel === 'groups'
+              ? t('调整路由组内的成员和顺序。')
+              : layerSel === 'global'
+                ? t('为没有独立配置的模型设置默认规则。')
+                : t('只覆盖此模型需要调整的规则，其余沿用全局默认。')}</p>
           </div>
-        }
-      >
-        {enabled ? (
-          <div className="rt-notice rt-notice-info">
-            {t('多规则已启用：请求先按「全局 → 模型级 → 路由组」逐字段合并出生效档案，再按它裁剪候选。')}
-          </div>
-        ) : (
-          <div className="rt-notice rt-notice-warn">
-            {t('多规则未启用：行为与旧版完全一致 —— 下面所有档案都被忽略（这是可验证的等价，不是「大概一样」）。档案可以照常编辑，启用后才生效。')}
-          </div>
-        )}
+          {dirty ? <span className="rt-dirty">{t('有未保存的修改')}</span> : null}
+        </header>
         {noProfiles ? (
-          <div className="rt-notice rt-notice-warn rt-mt8">
-            {t('后端未返回 profiles 字段（与契约不符）：本页只能编辑本地草稿，无法读写服务端档案。')}
-          </div>
+          <div className="rt-notice rt-notice-warn" role="status">{t('当前服务未提供路由档案，不能保存到服务器。')}</div>
+        ) : !enabled ? (
+          <div className="rt-workspace-note" role="status">{t('多规则未启用。可以编辑，启用后新请求才会使用档案。')}</div>
         ) : null}
-      </Card>
-
-      {/* ② 基础策略（复用既有 RoutingPanel） */}
-      <div className="rt-mt12">
-        <RoutingPanel />
-      </div>
-
-      {/* ③ 分层档案（草稿存在本组件 state，切 rail 回来仍在） */}
-      <div className="rt-mt12">
-        <Card
-          title={t('分层档案')}
-          actions={dirty ? <span className="rt-dirty">{t('有未保存的修改')}</span> : undefined}
-        >
-          <div className="rt-notice">
-            {t('合并口径（逐字段三态）：自左向右取最右侧「不是继承」的那一层的值。全局 → 模型级 → 路由组，后面的层可以只覆盖其中几个字段，其余继续继承。')}
-          </div>
-
-          {/*
-            画布布局（对齐 A2A RoutingCanvasLayout）：
-              左列 = 本层配置（源卡，连线的起点）  右列 = 路由组节点  底行 = 三句图例。
-            原来这一块的「层」小 rail 由页面左栏承担（全局默认 / 模型路由 / 自定义路由组），
-            两处同义重复，故收进画布一列；层切换仍走左栏，不丢入口。
-          */}
           <div className="rt-mt12">
             <RoutingCanvasLayout
-              title={
-                layerSel === 'groups'
-                  ? t('自定义路由组')
-                  : layerSel === 'global'
-                    ? t('全局默认')
-                    : modelKey ?? ''
-              }
               note={
                 layerSel === 'groups'
                   ? t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。新增账号需要手动加入。')
@@ -887,27 +902,6 @@ export default function Routing(): JSX.Element {
                 ) : null
               ) : currentProfile && profiles ? (
                 <>
-                  {layerSel === 'global' ? (
-                    <div className="rt-notice">
-                      {t('全局层是所有模型的兜底：这里配的值会被模型级/路由组按字段覆盖。')}
-                    </div>
-                  ) : (
-                    <div className="rt-notice rt-notice-info">
-                      {t('模型名请填客户端的请求名 / 别名（不是上游真名）。后端先按请求名精确匹配，未命中再用全局映射名兜底 —— 用别名暴露、上游真名不同的场景下，两个名字都可以建档案。')}
-                      {modelKey ? (
-                        <div className="rt-mt6">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => modelKey && removeModel(modelKey)}
-                          >
-                            <Trash2 size={13} /> {t('删除「{{name}}」的档案', { name: modelKey })}
-                          </Button>
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-
                   <div className="rt-mt10">
                     <ProfileForm
                       value={currentProfile}
@@ -922,6 +916,7 @@ export default function Routing(): JSX.Element {
                       inheritSource={layerSel === 'global' ? t('内置默认') : t('全局')}
                       groupIds={groupIds}
                       provenance={pv?.provenance}
+                      protection={{ labels: policy?.breaker?.enabled ? ['熔断保护'] : [], onOpen: openBaseStrategy }}
                     />
                   </div>
 
@@ -935,48 +930,62 @@ export default function Routing(): JSX.Element {
             </div>
             </RoutingCanvasLayout>
 
-              <div className="rt-savebar">
-                <Button
-                  variant="primary"
-                  onClick={() => void saveProfiles()}
-                  disabled={!dirty || savingProfiles || !profiles}
-                >
-                  {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
-                  {t('保存档案')}
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setProfiles(savedProfiles);
-                    addToast(t('已放弃未保存的修改'));
-                  }}
-                  disabled={!dirty}
-                >
-                  {t('放弃更改')}
-                </Button>
-                <Button variant="outline" onClick={() => void copyJson()} disabled={!profiles}>
-                  <Copy size={13} /> {t('复制 JSON')}
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setShowJson(!showJson)}>
-                  {showJson ? t('收起 JSON') : t('查看 JSON')}
-                </Button>
-                {!profilesEndpointReady ? (
-                  <span className="rt-dirty">
-                    {t('保存端点未就绪：修改只在本页，刷新即丢 —— 可先「复制 JSON」留档')}
-                  </span>
-                ) : null}
-              </div>
-
-              {showJson && profiles ? (
-                <textarea
-                  className="form-input rt-json rt-mt10"
-                  readOnly
-                  value={JSON.stringify(profiles, null, 2)}
-                />
-              ) : null}
             </div>
-        </Card>
-      </div>
+
+        <div className="rt-workspace-save">
+          <span role="status">{dirty ? t('有未保存的修改') : t('已保存')}</span>
+          <div className="rt-workspace-save-actions">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setProfiles(savedProfiles);
+                addToast(t('已放弃未保存的修改'));
+              }}
+              disabled={!dirty || savingProfiles}
+            >
+              {t('放弃更改')}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => void saveProfiles()}
+              disabled={!dirty || savingProfiles || !profiles || noProfiles || !profilesEndpointReady}
+            >
+              {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
+              {t('保存档案')}
+            </Button>
+          </div>
+        </div>
+        {!profilesEndpointReady ? (
+          <div className="rt-notice rt-notice-warn" role="status">
+            {t('保存端点未就绪：修改只在本页，刷新即丢 —— 可先「复制 JSON」留档')}
+          </div>
+        ) : null}
+
+        <details className="rt-workspace-more">
+          <summary>{t('档案工具')}</summary>
+          <div className="rt-workspace-more-actions">
+            <Button variant="outline" size="sm" onClick={() => void copyJson()} disabled={!profiles}>
+              <Copy size={13} /> {t('复制 JSON')}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setShowJson((open) => !open)}>
+              {showJson ? t('收起 JSON') : t('查看 JSON')}
+            </Button>
+            {modelKey ? (
+              <Button variant="outline" size="sm" disabled={savingProfiles} onClick={() => removeModel(modelKey)}>
+                <Trash2 size={13} /> {t('删除「{{name}}」的档案', { name: modelKey })}
+              </Button>
+            ) : null}
+          </div>
+          {showJson && profiles ? (
+            <textarea
+              className="form-input rt-json rt-mt10"
+              aria-label={t('档案 JSON')}
+              readOnly
+              value={JSON.stringify(profiles, null, 2)}
+            />
+          ) : null}
+        </details>
+      </section>
 
       {SHOW_ROUTING_ENHANCED && (<>
       {/* ④ 预览与来源：候选与命中层 */}
@@ -1169,10 +1178,6 @@ export default function Routing(): JSX.Element {
       </div>
       </>)}
 
-      {/* ⑦ 粘滞会话（旧 sticky 档，原样保留）—— 页头「会话粘滞」滚动到这里 */}
-      <div className="rt-mt12" ref={stickyRef}>
-        <RouteSticky />
-      </div>
     </div>
   );
 
@@ -1349,15 +1354,11 @@ export default function Routing(): JSX.Element {
 
   return (
     <div>
-      <PageHeader
-        forceLeftWrapper
-        title={t('路由')}
-        subtitle={t('供应商选路的策略、分层档案（全局 / 按模型 / 路由组）与预演；压缩 / 标题 / 视觉兼容等特殊路由；保存即热生效，无需重启。')}
-      />
+      <header className="rt-workspace-header">
+        <h1>{t('路由')}</h1>
+        <p>{t('配置请求如何选路，或回放一次请求查看实际结果。')}</p>
       {/* 刷新/重新读取收在下方工具条（与 A2A routing-page-bar 的动作位一致），
           这里不再重复一枚同义按钮 */}
-
-      {error && <div className="error-message">{error}</div>}
 
       {/*
         顶部工具条（对齐 A2A routing-page-bar）：模式分段 + 一行策略摘要 + 右侧动作。
@@ -1365,11 +1366,27 @@ export default function Routing(): JSX.Element {
         /logs 请求日志页，回放左栏是窗口内快照，跳完整日志页能查长历史/审计。
       */}
       <div className="rt-pagebar">
-        <div className="rt-modebar" role="tablist" aria-label={t('路由模式')}>
+        <div
+          className="rt-modebar"
+          role="tablist"
+          aria-label={t('路由模式')}
+          onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === 'Home' ? 'config'
+              : event.key === 'End' ? 'replay' : mode === 'config' ? 'replay' : 'config';
+            setMode(next);
+            event.currentTarget.querySelector<HTMLButtonElement>(`[data-routing-tab="${next}"]`)?.focus();
+          }}
+        >
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'config'}
+            aria-controls={`${workspaceId}-config`}
+            id={`${workspaceId}-tab-config`}
+            data-routing-tab="config"
+            tabIndex={mode === 'config' ? 0 : -1}
             className={`rt-mode-btn${mode === 'config' ? ' is-on' : ''}`}
             onClick={() => setMode('config')}
           >
@@ -1382,6 +1399,10 @@ export default function Routing(): JSX.Element {
             type="button"
             role="tab"
             aria-selected={mode === 'replay'}
+            aria-controls={`${workspaceId}-replay`}
+            id={`${workspaceId}-tab-replay`}
+            data-routing-tab="replay"
+            tabIndex={mode === 'replay' ? 0 : -1}
             className={`rt-mode-btn${mode === 'replay' ? ' is-on' : ''}`}
             onClick={() => setMode('replay')}
           >
@@ -1389,7 +1410,13 @@ export default function Routing(): JSX.Element {
           </button>
         </div>
 
-        <span className="rt-pagebar-policy">{policyLine}</span>
+        <span className="rt-pagebar-policy">
+          {mode === 'replay'
+            ? t('回放只读，不影响当前配置。')
+            : panel === 'errors'
+              ? t('全局错误处理规则')
+              : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
+        </span>
 
         <div className="rt-pagebar-actions">
           {/* F1：仅回放模式提供「请求日志」出口（对齐 A2A：mode==='replay' 才出该按钮），
@@ -1402,14 +1429,27 @@ export default function Routing(): JSX.Element {
           <Button variant="outline" size="sm" onClick={scrollToSticky}>
             {t('会话粘滞')}
           </Button>
-          <Button variant="outline" size="sm" onClick={reloadWithConfirm} disabled={loading}>
-            <RefreshCw size={13} /> {mode === 'replay' ? t('刷新') : t('重新读取')}
-          </Button>
+          {mode === 'replay' || panel === 'global' || panel === 'group' ? (
+            <Button variant="outline" size="sm" onClick={reloadWithConfirm} disabled={mode === 'replay' ? replayLoading : loading || savingProfiles}>
+              <RefreshCw size={13} /> {mode === 'replay' ? t('刷新') : t('重新读取')}
+            </Button>
+          ) : null}
         </div>
       </div>
 
-      {mode === 'replay' ? replayView : (
-      <div className="routing-config-view">
+      </header>
+
+      {error ? <div className="error-message" role="alert">{error}</div> : null}
+      <div id={`${workspaceId}-replay`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-replay`} hidden={mode !== 'replay'}>
+        {mode === 'replay' ? replayView : null}
+      </div>
+      <div
+        id={`${workspaceId}-config`}
+        className="routing-config-view"
+        role="tabpanel"
+        aria-labelledby={`${workspaceId}-tab-config`}
+        hidden={mode !== 'config'}
+      >
       {/* 画布外壳（对齐 A2A RoutingConfigShell）：账号路由带点阵底 + 连线层；
           特殊请求路由 / 错误处理走 plain —— 去点阵、不挂连线层 */}
       <RoutingConfigShell plain={!canvasActive}>
@@ -1429,145 +1469,211 @@ export default function Routing(): JSX.Element {
             >
               <Plus size={13} />
             </Button>
-          </div>
-          <div className="rt-rail-title">{t('默认规则')}</div>
-          <button
-            type="button"
-            // data-route-scope / data-active：画布连线层的「作用域 → 源卡」起点判据
-            // （A2A 用 `.routing-config-scope-item[data-active]`，本仓挂在 rail 条目上）
-            data-route-scope="global"
-            data-active={panel === 'global' && layerSel === 'global' ? '' : undefined}
-            className={`rt-nav-item${panel === 'global' && layerSel === 'global' ? ' is-on' : ''}`}
-            onClick={() => { setPanel('global'); setLayerSel('global'); }}
-          >
-            <SlidersHorizontal size={14} className="rt-nav-icon" aria-hidden="true" />
-            <span className="rt-nav-label">{t('全局默认')}</span>
-            {profiles ? (
-              <span className="rt-nav-count">{profileOverrideCount(profiles.global)}</span>
-            ) : null}
-            {globalDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
-          </button>
-          <button
-            type="button"
-            className={`rt-nav-item${panel === 'errors' ? ' is-on' : ''}`}
-            onClick={() => setPanel('errors')}
-          >
-            <RefreshCw size={14} className="rt-nav-icon" aria-hidden="true" />
-            <span className="rt-nav-label">{t('错误处理')}</span>
-            {errorsDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
-          </button>
-
-          <div className="rt-rail-title">{t('特殊请求路由')}</div>
-          {SPECIAL_RAIL.map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              className={`rt-nav-item${panel === key ? ' is-on' : ''}`}
-              onClick={() => setPanel(key)}
-            >
-              <Icon size={14} className="rt-nav-icon" aria-hidden="true" />
-              <span className="rt-nav-label">{t(label)}</span>
-            </button>
-          ))}
-
-          {modelNames.length > 0 ? <div className="rt-rail-title">{t('模型路由')}</div> : null}
-          {modelNames.map((name) => (
-            <button
-              key={`m:${name}`}
-              type="button"
-              data-route-scope={`m:${name}`}
-              data-active={panel === 'global' && layerSel === `m:${name}` ? '' : undefined}
-              className={`rt-nav-item${panel === 'global' && layerSel === `m:${name}` ? ' is-on' : ''}`}
-              title={name}
-              onClick={() => { setPanel('global'); setLayerSel(`m:${name}`); }}
-            >
-              <span className="rt-nav-label">{name}</span>
-              <span className="rt-nav-count">
-                {profileOverrideCount(profiles?.models[name] ?? emptyProfile())}
-              </span>
-              {modelLayerDirty(name) ? (
-                <span className="rt-nav-dirty" title={t('有未保存的修改')} />
-              ) : null}
-            </button>
-          ))}
-
-          {(profiles?.groups.length ?? 0) > 0 ? <div className="rt-rail-title">{t('自定义路由组')}</div> : null}
-          {(profiles?.groups ?? []).map((g) => (
-            <button
-              key={`g:${g.id}`}
-              type="button"
-              data-route-scope={`g:${g.id}`}
-              data-active={panel === 'group' && groupSel === g.id ? '' : undefined}
-              className={`rt-nav-item${panel === 'group' && groupSel === g.id ? ' is-on' : ''}`}
-              title={g.id}
-              onClick={() => { setPanel('group'); setLayerSel('groups'); setGroupSel(g.id); }}
-            >
-              <span className="rt-nav-label">{g.name || g.id}</span>
-              <span className="rt-nav-count" title={t('{{n}} 个成员槽位', { n: g.members.length })}>
-                {g.members.filter((m) => m.included).length}
-              </span>
-              {groupLayerDirty(g.id) ? (
-                <span className="rt-nav-dirty" title={t('有未保存的修改')} />
-              ) : null}
-            </button>
-          ))}
-
-          <div className="rt-rail-add">
-            <input
-              ref={addModelRef}
-              className="form-input"
-              placeholder={t('新增模型档案名')}
-              value={newModel}
-              onChange={(e) => setNewModel(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { addModel(); setPanel('global'); } }}
-            />
             <Button
               variant="outline"
               size="sm"
-              onClick={() => { addModel(); setPanel('global'); }}
-              disabled={!newModel.trim()}
+              className="rt-rail-toggle"
+              aria-expanded={railOpen}
+              aria-controls={railContentId}
+              aria-label={railOpen ? t('收起路由菜单') : t('展开路由菜单')}
+              onClick={() => setRailOpen((open) => !open)}
             >
-              <Plus size={13} /> {t('新增路由配置')}
+              <ChevronDown size={14} aria-hidden="true" />
             </Button>
+          </div>
+          <div id={railContentId} className="rt-rail-body" hidden={!railOpen}>
+            <div className="rt-rail-section" role="group" aria-label={t('默认规则')}>
+            <button
+              type="button"
+              // data-route-scope / data-active：画布连线层的「作用域 → 源卡」起点判据
+              // （A2A 用 `.routing-config-scope-item[data-active]`，本仓挂在 rail 条目上）
+              data-route-scope="global"
+              data-active={panel === 'global' && layerSel === 'global' ? '' : undefined}
+              className={`rt-nav-item${panel === 'global' && layerSel === 'global' ? ' is-on' : ''}`}
+              aria-current={panel === 'global' && layerSel === 'global' ? 'true' : undefined}
+              onClick={() => { choosePanel('global'); setLayerSel('global'); }}
+            >
+              <SlidersHorizontal size={14} className="rt-nav-icon" aria-hidden="true" />
+              <span className="rt-nav-label">{t('全局默认')}</span>
+              {profiles ? (
+                <span className="rt-nav-count">{profileOverrideCount(profiles.global)}</span>
+              ) : null}
+              {globalDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
+            </button>
+            <button
+              type="button"
+              className={`rt-nav-item${panel === 'errors' ? ' is-on' : ''}`}
+              aria-current={panel === 'errors' ? 'true' : undefined}
+              onClick={() => choosePanel('errors')}
+            >
+              <RefreshCw size={14} className="rt-nav-icon" aria-hidden="true" />
+              <span className="rt-nav-label">{t('错误处理')}</span>
+              {errorsDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
+            </button>
+
+            </div>
+            <div className="rt-rail-section" role="group" aria-label={t('特殊请求路由')}>
+            {SPECIAL_RAIL.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                className={`rt-nav-item${panel === key ? ' is-on' : ''}`}
+                aria-current={panel === key ? 'true' : undefined}
+                onClick={() => choosePanel(key)}
+              >
+                <Icon size={14} className="rt-nav-icon" aria-hidden="true" />
+                <span className="rt-nav-label">{t(label)}</span>
+              </button>
+            ))}
+
+            </div>
+            {railItemCount > 2 + SPECIAL_RAIL.length ? (
+              <div className="rt-rail-search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  className="form-input"
+                  type="search"
+                  aria-label={t('搜索模型和路由组')}
+                  placeholder={t('搜索模型和路由组')}
+                  value={railSearch}
+                  onChange={(event) => setRailSearch(event.target.value)}
+                />
+              </div>
+            ) : null}
+            {railQuery && visibleModels.length === 0 && visibleGroups.length === 0 ? (
+              <div className="rt-rail-empty" role="status">{t('没有匹配的路由')}</div>
+            ) : null}
+            {visibleModels.length ? (
+            <div className="rt-rail-section" role="group" aria-label={t('模型路由')}>
+            {visibleModels.map((name) => (
+              <button
+                key={`m:${name}`}
+                type="button"
+                data-route-scope={`m:${name}`}
+                data-active={panel === 'global' && layerSel === `m:${name}` ? '' : undefined}
+                className={`rt-nav-item${panel === 'global' && layerSel === `m:${name}` ? ' is-on' : ''}`}
+                title={name}
+                aria-current={panel === 'global' && layerSel === `m:${name}` ? 'true' : undefined}
+                onClick={() => { choosePanel('global'); setLayerSel(`m:${name}`); }}
+              >
+                <span className="rt-nav-label">{name}</span>
+                <span className="rt-nav-count">
+                  {profileOverrideCount(profiles?.models[name] ?? emptyProfile())}
+                </span>
+                {modelLayerDirty(name) ? (
+                  <span className="rt-nav-dirty" title={t('有未保存的修改')} />
+                ) : null}
+              </button>
+            ))}
+
+            </div>
+            ) : null}
+            {visibleGroups.length ? (
+            <div className="rt-rail-section" role="group" aria-label={t('自定义路由组')}>
+            {visibleGroups.map((g) => (
+              <button
+                key={`g:${g.id}`}
+                type="button"
+                data-route-scope={`g:${g.id}`}
+                data-active={panel === 'group' && groupSel === g.id ? '' : undefined}
+                className={`rt-nav-item${panel === 'group' && groupSel === g.id ? ' is-on' : ''}`}
+                title={g.id}
+                aria-current={panel === 'group' && groupSel === g.id ? 'true' : undefined}
+                onClick={() => { choosePanel('group'); setLayerSel('groups'); setGroupSel(g.id); }}
+              >
+                <span className="rt-nav-label">{g.name || g.id}</span>
+                <span className="rt-nav-count" title={t('{{n}} 个成员槽位', { n: g.members.length })}>
+                  {g.members.filter((m) => m.included).length}
+                </span>
+                {savedProfiles && !sameLayer(g, savedGroupById.get(g.id)) ? (
+                  <span className="rt-nav-dirty" title={t('有未保存的修改')} />
+                ) : null}
+              </button>
+            ))}
+
+            </div>
+            ) : null}
+            <div className="rt-rail-add">
+              <input
+                ref={addModelRef}
+                className="form-input"
+                placeholder={t('新增模型档案名')}
+                value={newModel}
+                onChange={(e) => setNewModel(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { addModel(); setPanel('global'); } }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { addModel(); setPanel('global'); }}
+                disabled={!newModel.trim()}
+              >
+                <Plus size={13} /> {t('新增路由配置')}
+              </Button>
+            </div>
           </div>
         </nav>
 
         <div className="rt-shell-main">
-          {/* 全局默认 / 模型路由 / 路由组：复用既有配置编辑器（由 layerSel 驱动选层）。
-              这里用条件渲染而不是 hidden：plain 视图（特殊请求路由 / 错误处理）必须**真的**
-              没有画布 DOM（点阵与连线层都不挂），否则 `hidden` 元素里仍留着一份图例与 SVG。
-              草稿存在页面 state 里，卸载配置视图不会丢草稿（切回来仍在）。 */}
-          {panel === 'global' || panel === 'group' ? configView : null}
-          {panel === 'errors' ? <RoutingErrorsPanel onDirty={setErrorsDirty} /> : null}
-          {panel === 'compact' ? (
-            <div className="rt-special-split">
-              <div className="rt-special-split-main"><CompactRoutes active={panel === 'compact'} /></div>
-              <SpecialHits kind="compact" active={panel === 'compact'} onOpenReplay={() => setMode('replay')} />
+          {/* Scope drafts live above the canvas. Panel editors are mounted lazily
+              and then hidden, since unmounting them would discard their drafts. */}
+          {canvasActive ? (
+            <div className="rt-workspace-settings">
+              <span>{enabled ? t('多规则已启用') : t('多规则未启用')}</span>
+              <Switch
+                checked={enabled}
+                disabled={enabledBusy || !policy}
+                ariaLabel={t('多规则路由总开关')}
+                onChange={(value) => void toggleEnabled(value)}
+              />
             </div>
           ) : null}
-          {panel === 'title' ? (
-            <div className="rt-special-split">
-              <div className="rt-special-split-main"><TitleRoutes active={panel === 'title'} /></div>
-              <SpecialHits kind="title" active={panel === 'title'} onOpenReplay={() => setMode('replay')} />
+          {canvasActive ? configView : null}
+          <details
+            className="rt-workspace-more rt-workspace-base"
+            ref={baseStrategyRef}
+            hidden={!canvasActive || layerSel !== 'global'}
+            onToggle={(event) => { if (event.currentTarget.open) setBaseStrategyOpened(true); }}
+          >
+            <summary>{t('基础策略')}</summary>
+            {baseStrategyOpened ? <RoutingPanel onSaved={onBaseStrategySaved} /> : null}
+          </details>
+          {stickyOpened ? (
+            <div className="rt-workspace-sticky" ref={stickyRef} tabIndex={-1} hidden={!canvasActive || layerSel !== 'global'}>
+              <RouteSticky />
             </div>
           ) : null}
-          {panel === 'vision' ? (
-            <div className="rt-special-split">
+          {visitedPanels.has('errors') ? (
+            <div hidden={!panelIsActive('errors')}><RoutingErrorsPanel onDirty={setErrorsDirty} /></div>
+          ) : null}
+          {visitedPanels.has('compact') ? (
+            <div className="rt-special-split" hidden={!panelIsActive('compact')}>
+              <div className="rt-special-split-main"><CompactRoutes active={panelIsActive('compact')} /></div>
+              <SpecialHits kind="compact" active={panelIsActive('compact')} onOpenReplay={() => setMode('replay')} />
+            </div>
+          ) : null}
+          {visitedPanels.has('title') ? (
+            <div className="rt-special-split" hidden={!panelIsActive('title')}>
+              <div className="rt-special-split-main"><TitleRoutes active={panelIsActive('title')} /></div>
+              <SpecialHits kind="title" active={panelIsActive('title')} onOpenReplay={() => setMode('replay')} />
+            </div>
+          ) : null}
+          {visitedPanels.has('vision') ? (
+            <div className="rt-special-split" hidden={!panelIsActive('vision')}>
               <div className="rt-special-split-main">
-                <VisionCompat active={panel === 'vision'} />
+                <VisionCompat active={panelIsActive('vision')} />
                 {/* 会话图片压缩/视觉兼容（原「设置 → 聊天」的 ImageCompatPanel，v1.0.93 并入） */}
                 <div className="rt-mt12">
                   <ImageCompatPanel />
                 </div>
               </div>
-              <SpecialHits kind="vision" active={panel === 'vision'} onOpenReplay={() => setMode('replay')} />
+              <SpecialHits kind="vision" active={panelIsActive('vision')} onOpenReplay={() => setMode('replay')} />
             </div>
           ) : null}
         </div>
       </div>
       </RoutingConfigShell>
       </div>
-      )}
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );

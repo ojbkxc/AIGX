@@ -2,15 +2,15 @@
  * 「运行信息」侧栏（`agent-ops-panel.tsx`）回归。
  *
  * 钉四件事——都是**行为面**，不看内部实现：
- *   1. 三段取数各自独立：`/api/purge` 挂了只是「网关状态」空态，渠道与最近请求照常渲染
+ *   1. 各来源独立：`/api/purge` 挂了只是「网关状态」空态，渠道与最近请求照常渲染
  *      （此前没有这块面板，是因为页面右栏被 A2A 客户端检测占着；换成运维面之后，
  *      最容易被写成「一个 catch 全清空」的形态，这条防的就是那个回归）。
  *   2. 最近错误从**同一批**最近请求里筛：非 2xx 或带 error_msg 才算，2xx 干净行不许误报。
- *   3. 三段全挂 → 显式「加载失败 + 重试」，而不是静默空态（静默空态会被读成「一切正常」）。
+ *   3. 所有来源全挂 → 显式「加载失败 + 重试」，而不是静默空态（静默空态会被读成「一切正常」）。
  *   4. 缺字段按「未知」渲染：`inflight` 不下发时显示 `—`，**不能**补 0 冒充「当前无在途」。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 // i18n：把 key 原样返回，断言的是 key（与 tool-call-card.test.tsx 同口径）
 vi.mock('react-i18next', () => ({
@@ -20,12 +20,14 @@ vi.mock('react-i18next', () => ({
 const getPurge = vi.fn();
 const listChannels = vi.fn();
 const listRequestLogs = vi.fn();
+const getRealtime = vi.fn();
 
 vi.mock('../api', () => ({
   api: {
     getPurge: (...a: unknown[]) => getPurge(...a),
     listChannels: (...a: unknown[]) => listChannels(...a),
     listRequestLogs: (...a: unknown[]) => listRequestLogs(...a),
+    getRealtime: (...a: unknown[]) => getRealtime(...a),
   },
 }));
 
@@ -52,14 +54,19 @@ function logRow(patch: Record<string, unknown> = {}) {
   };
 }
 
+beforeEach(() => {
+  getRealtime.mockResolvedValue({ success: true, data: { window_secs: 300, total_requests: 0, errors: 0 } });
+});
+
 afterEach(() => {
   cleanup();
   getPurge.mockReset();
   listChannels.mockReset();
   listRequestLogs.mockReset();
+  getRealtime.mockReset();
 });
 
-describe('运行信息侧栏 — 三段取数各自独立', () => {
+describe('运行信息侧栏 — 各来源独立', () => {
   it('网关状态取数失败时，供应商与最近请求照常渲染（不整栏清空）', async () => {
     getPurge.mockReturnValue(Promise.reject(new Error('boom')));
     listChannels.mockReturnValue(ok([{ status: 'enabled' }, { status: 'disabled' }, { status: 'enabled' }]));
@@ -71,15 +78,16 @@ describe('运行信息侧栏 — 三段取数各自独立', () => {
     await waitFor(() => expect(screen.getByText('2')).toBeTruthy());
     // 最近请求那一行在
     expect(screen.getByText('gpt-4o')).toBeTruthy();
-    // 网关状态段是空态（且**没有**整栏「加载失败」——另两段成功了）
-    expect(screen.getAllByText('暂无数据').length).toBe(1);
+    // 只标记故障来源，不把整个网关说成不可用。
+    expect(screen.getAllByText('此区块加载失败')).toHaveLength(1);
     expect(screen.queryByText('加载失败')).toBeNull();
   });
 
-  it('三段全失败 → 显式「加载失败」+ 重试（不是静默空态）', async () => {
+  it('所有来源失败 → 显式「加载失败」+ 重试（不是静默空态）', async () => {
     getPurge.mockReturnValue(Promise.reject(new Error('a')));
     listChannels.mockReturnValue(Promise.reject(new Error('b')));
     listRequestLogs.mockReturnValue(Promise.reject(new Error('c')));
+    getRealtime.mockRejectedValue(new Error('d'));
 
     render(<AgentOpsPanel />);
 
@@ -100,22 +108,22 @@ describe('运行信息侧栏 — 最近错误从同一批里筛', () => {
 
     render(<AgentOpsPanel />);
 
-    await waitFor(() => expect(screen.getByText('最近错误')).toBeTruthy());
+    await screen.findByText('上游 500');
     // 两条错：500 那条的 error_msg 与「2xx 但带错误文本」那条
     expect(screen.getByText('上游 500')).toBeTruthy();
     expect(screen.getByText('上游拒答')).toBeTruthy();
     // 干净那条的正文不会出现在错误区（正文也不进列表，只显示模型+状态码+耗时）
-    expect(screen.queryAllByText('正常')).toHaveLength(0);
+    expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();
   });
 
-  it('没有任何错误行时，「最近错误」显式显示「正常」', async () => {
+  it('没有错误时，仅描述本次日志样本，不表示整个网关正常', async () => {
     getPurge.mockReturnValue(ok(purgeData()));
     listChannels.mockReturnValue(ok([{ status: 'enabled' }]));
     listRequestLogs.mockReturnValue(ok([logRow()]));
 
     render(<AgentOpsPanel />);
 
-    await waitFor(() => expect(screen.getByText('正常')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('这批最近请求未发现错误')).toBeTruthy());
   });
 });
 
@@ -139,11 +147,100 @@ describe('运行信息侧栏 — 缺字段按未知渲染', () => {
     listRequestLogs.mockReturnValue(ok([logRow()]));
 
     render(<AgentOpsPanel />);
-    await waitFor(() => expect(getPurge).toHaveBeenCalledTimes(1));
+    await screen.findByText('在途请求');
+    await screen.findByText('3');
+    expect(getPurge).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
 
     await waitFor(() => expect(getPurge).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('运行信息侧栏 — 刷新降级', () => {
+  it('关闭运行面板时取消正在读取的请求', async () => {
+    let observedSignal: AbortSignal | undefined;
+    getPurge.mockImplementation((_params: unknown, signal: AbortSignal) => {
+      observedSignal = signal;
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    });
+    listChannels.mockReturnValue(ok([]));
+    listRequestLogs.mockReturnValue(ok([]));
+    const result = render(<AgentOpsPanel />);
+
+    await waitFor(() => expect(observedSignal?.aborted).toBe(false));
+    result.unmount();
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+
+  it('刷新失败保留上一份数据，同时不再报告日志样本正常', async () => {
+    getPurge.mockReturnValueOnce(ok(purgeData())).mockResolvedValue({ success: false, data: {} });
+    listChannels.mockReturnValue(ok([{ status: 'enabled' }]));
+    listRequestLogs.mockReturnValueOnce(ok([logRow()])).mockRejectedValue(new Error('offline'));
+
+    render(<AgentOpsPanel />);
+    await screen.findByText('这批最近请求未发现错误');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await screen.findByText('最近错误状态未能更新');
+    expect(screen.getAllByText('刷新失败，显示上次数据')).toHaveLength(2);
+    expect(screen.getByText('gpt-4o')).toBeTruthy();
+    expect(screen.getByText('本地上游')).toBeTruthy();
+    expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();
+  });
+
+  it('有效空列表说明没有历史请求，不等于服务健康', async () => {
+    getPurge.mockReturnValue(ok(purgeData({ inflight: null })));
+    listChannels.mockReturnValue(ok([]));
+    listRequestLogs.mockReturnValue(ok([]));
+    render(<AgentOpsPanel />);
+
+    await screen.findByText('暂无请求记录');
+    expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();
+    expect(screen.getByText('在途请求').parentElement?.querySelector('dd')?.textContent).toBe('—');
+  });
+});
+
+describe('运行信息侧栏 — 网关请求诊断', () => {
+  function stubOtherSources() {
+    getPurge.mockReturnValue(ok(purgeData()));
+    listChannels.mockReturnValue(ok([]));
+    listRequestLogs.mockReturnValue(ok([logRow()]));
+  }
+
+  it('用完整窗口的计数计算错误率，不用最近五条样本代替', async () => {
+    stubOtherSources();
+    getRealtime.mockResolvedValue({
+      success: true, data: { window_secs: 300, total_requests: 40, errors: 5, avg_latency_ms: 82 },
+    });
+    render(<AgentOpsPanel />);
+    const region = screen.getByRole('region', { name: '请求诊断' });
+    await within(region).findByText('12.5%');
+    expect(within(region).getByText('40')).toBeTruthy();
+    expect(within(region).getByText('5')).toBeTruthy();
+    expect(within(region).getByText('82 ms')).toBeTruthy();
+    expect(await screen.findByText('这批最近请求未发现错误')).toBeTruthy();
+  });
+
+  it('零流量不算 0% 错误率，坏数据也不伪装成零', async () => {
+    stubOtherSources();
+    getRealtime.mockResolvedValueOnce({
+      success: true, data: { window_secs: 300, total_requests: 0, errors: 0, avg_latency_ms: 0 },
+    }).mockResolvedValue({
+      success: true, data: { window_secs: 300, total_requests: 1, errors: 2 },
+    });
+    render(<AgentOpsPanel />);
+    const region = screen.getByRole('region', { name: '请求诊断' });
+    await within(region).findByText('这个时间窗内没有请求');
+    expect(within(region).queryByText('0.0%')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await within(region).findByText('刷新失败，显示上次数据');
+    expect(within(region).getByText('这个时间窗内没有请求')).toBeTruthy();
+    expect(within(region).queryByText('200.0%')).toBeNull();
   });
 });
 

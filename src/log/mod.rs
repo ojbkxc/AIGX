@@ -2718,9 +2718,9 @@ impl LogStore {
         self.writer.send(writer::LogOp::Request(log));
     }
 
-    /// 优雅关闭：阻塞直到异步写入队列排空（同步降级模式下立即返回）。
-    pub fn flush(&self) {
-        self.writer.flush();
+    /// 优雅关闭：异步等待写入队列排空（同步降级模式下立即返回）。
+    pub async fn flush(&self) {
+        self.writer.flush_async().await;
     }
 
     /// 非阻塞尽力 flush：唤醒后台任务立即处理，不等待。

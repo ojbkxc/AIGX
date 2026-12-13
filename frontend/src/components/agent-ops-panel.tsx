@@ -11,10 +11,11 @@
  *                                            `stats_24h.responses`（`src/api/admin/purge.rs`）
  *   · `GET /api/channels`                 → 渠道清单，数 `status === 'enabled'` 得活跃数
  *   · `GET /api/logs/requests?size=N`     → 最近请求（含 `status_code`/`latency_ms`/`error_msg`）
- * 四个请求各自 `allSettled`：任何一段失败只是那一段显示空态，**不牵连**整栏
+ *   · `GET /api/dashboard/realtime`    → 已有时间窗内请求量、HTTP 错误数及平均时延。
+ * 四个请求各自 `allSettled`：失败的来源保留上次数据并显式标注，**不牵连**整栏
  * 与页面（运维面板取不到数不该让对话主流程看起来坏了）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, AlertTriangle, ChevronRight, RefreshCw } from 'lucide-react';
 import { api } from '../api';
@@ -25,7 +26,7 @@ interface RecentRow {
   created_at: number;
   model: string;
   status_code: number;
-  latency_ms: number;
+  latency_ms: number | null;
   error_msg: string | null;
 }
 
@@ -37,8 +38,63 @@ interface GateSummary {
   requests24h: number | null;
 }
 
+interface RuntimeTraffic {
+  seconds: number;
+  total: number;
+  errors: number;
+  avgMs: number | null;
+}
+
+type Source<T> = { data: T | null; failed: boolean };
+interface OpsSnapshot {
+  summary: Source<GateSummary>;
+  channels: Source<{ enabled: number; total: number }>;
+  logs: Source<RecentRow[]>;
+  traffic: Source<RuntimeTraffic>;
+  checkedAt: number | null;
+}
+
+const EMPTY_SNAPSHOT: OpsSnapshot = {
+  summary: { data: null, failed: false },
+  channels: { data: null, failed: false },
+  logs: { data: null, failed: false },
+  traffic: { data: null, failed: false },
+  checkedAt: null,
+};
+
+function nonnegativeNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function readTraffic(value: unknown): RuntimeTraffic | null {
+  if (!value || typeof value !== 'object') return null;
+  const data = value as Record<string, unknown>;
+  const seconds = nonnegativeNumber(data.window_secs);
+  const total = nonnegativeNumber(data.total_requests);
+  const errors = nonnegativeNumber(data.errors);
+  if (
+    seconds === null || seconds === 0 || !Number.isSafeInteger(seconds)
+    || total === null || !Number.isSafeInteger(total)
+    || errors === null || !Number.isSafeInteger(errors) || errors > total
+  ) return null;
+  return { seconds, total, errors, avgMs: nonnegativeNumber(data.avg_latency_ms) };
+}
+
+function updateSource<T>(previous: Source<T>, data: T | null): Source<T> {
+  return data === null ? { data: previous.data, failed: true } : { data, failed: false };
+}
+
+function envelopeData(result: PromiseSettledResult<unknown>): unknown {
+  if (result.status !== 'fulfilled' || !result.value || typeof result.value !== 'object') return null;
+  const envelope = result.value as { success?: boolean; data?: unknown };
+  return envelope.success === false ? null : envelope.data;
+}
+
 const RECENT_LIMIT = 5;
 const REFRESH_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 /** 秒 → 「2 天 3 小时」/「5 分钟」/「12 秒」；null = 未知 */
 export function humanUptime(secs: number | null, t: (k: string) => string): string {
@@ -73,8 +129,8 @@ export function toRecentRows(rows: unknown): RecentRow[] {
       id: String(r.id ?? createdAt),
       created_at: createdAt,
       model: typeof r.model === 'string' ? r.model : '',
-      status_code: Number(r.status_code) || 0,
-      latency_ms: Number(r.latency_ms) || 0,
+      status_code: nonnegativeNumber(r.status_code) ?? 0,
+      latency_ms: nonnegativeNumber(r.latency_ms),
       error_msg: typeof r.error_msg === 'string' && r.error_msg ? r.error_msg : null,
     });
   }
@@ -87,95 +143,89 @@ function isFailed(row: RecentRow): boolean {
 }
 
 /** 右栏运行信息面板。挂载即取数、每 30s 自刷新；卸载即停（窄屏下由抽屉挂载）。 */
-export default function AgentOpsPanel({ onClose }: { onClose?: () => void } = {}): JSX.Element {
+export default function AgentOpsPanel({
+  id, onClose, footer,
+}: { id?: string; onClose?: () => void; footer?: ReactNode } = {}): JSX.Element {
   const { t } = useTranslation();
-  const [summary, setSummary] = useState<GateSummary | null>(null);
-  const [channels, setChannels] = useState<{ enabled: number; total: number } | null>(null);
-  const [recent, setRecent] = useState<RecentRow[] | null>(null);
-  const [failed, setFailed] = useState<RecentRow[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  /** 本次刷新是否整栏失败（四段全挂 = 后端/鉴权有问题，值得显式说一句） */
-  const [allFailed, setAllFailed] = useState(false);
-  const aliveRef = useRef(true);
+  const [snapshot, setSnapshot] = useState<OpsSnapshot>(EMPTY_SNAPSHOT);
+  const [busy, setBusy] = useState(true);
+  const activeLoad = useRef<AbortController | null>(null);
 
   const load = useCallback(async (): Promise<void> => {
+    if (activeLoad.current !== null) return;
+    const controller = new AbortController();
+    activeLoad.current = controller;
     setBusy(true);
-    const [purge, chs, logs] = await Promise.allSettled([
-      api.getPurge(),
-      api.listChannels(),
-      api.listRequestLogs({ size: RECENT_LIMIT }),
+    const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const [runtimeResult, channelsResult, logsResult, trafficResult] = await Promise.allSettled([
+      Promise.resolve().then(() => api.getPurge(undefined, controller.signal)),
+      Promise.resolve().then(() => api.listChannels({}, controller.signal)),
+      Promise.resolve().then(() => api.listRequestLogs({ size: RECENT_LIMIT }, controller.signal)),
+      Promise.resolve().then(() => api.getRealtime(controller.signal)),
     ]);
-    if (!aliveRef.current) return;
+    window.clearTimeout(timeout);
+    if (activeLoad.current !== controller) return;
+    activeLoad.current = null;
 
-    // ── 网关状态（runtime + 24h 计数）──
-    if (purge.status === 'fulfilled') {
-      const data = (purge.value as unknown as {
-        data?: {
-          runtime?: { uptime_secs?: number; inflight?: number; upstream?: string };
-          stats_24h?: { responses?: number };
-        };
-      }).data;
-      const rt = data?.runtime;
-      setSummary({
-        uptimeSecs: Number.isFinite(Number(rt?.uptime_secs)) ? Number(rt?.uptime_secs) : null,
-        // `inflight` 旧后端不下发 → 明确是「未知」而不是 0
-        inflight: Number.isFinite(Number(rt?.inflight)) ? Number(rt?.inflight) : null,
-        upstream: typeof rt?.upstream === 'string' ? rt.upstream : '',
-        requests24h: Number.isFinite(Number(data?.stats_24h?.responses))
-          ? Number(data?.stats_24h?.responses)
-          : null,
-      });
-    } else {
-      setSummary(null);
-    }
+    const runtime = envelopeData(runtimeResult) as {
+      runtime?: { uptime_secs?: unknown; inflight?: unknown; upstream?: unknown };
+      stats_24h?: { responses?: unknown };
+    } | null;
+    const nextSummary = runtime && (runtime.runtime || runtime.stats_24h) ? {
+      uptimeSecs: nonnegativeNumber(runtime.runtime?.uptime_secs),
+      inflight: nonnegativeNumber(runtime.runtime?.inflight),
+      upstream: typeof runtime.runtime?.upstream === 'string' ? runtime.runtime.upstream : '',
+      requests24h: nonnegativeNumber(runtime.stats_24h?.responses),
+    } : null;
+    const channelList = envelopeData(channelsResult);
+    const nextChannels = Array.isArray(channelList) ? {
+      enabled: channelList.filter((channel) => channel?.status === 'enabled').length,
+      total: channelList.length,
+    } : null;
+    const logList = envelopeData(logsResult);
+    const nextLogs = Array.isArray(logList) ? toRecentRows(logList) : null;
 
-    // ── 活跃渠道 ──
-    if (chs.status === 'fulfilled') {
-      const list = (chs.value as unknown as { data?: Array<{ status?: string }> }).data;
-      const arr = Array.isArray(list) ? list : [];
-      setChannels({
-        enabled: arr.filter((c) => (c?.status ?? '') === 'enabled').length,
-        total: arr.length,
-      });
-    } else {
-      setChannels(null);
-    }
-
-    // ── 最近请求 / 最近错误（同一次取数的两个视图，错误从同一批里筛）──
-    if (logs.status === 'fulfilled') {
-      const rows = toRecentRows((logs.value as unknown as { data?: unknown }).data);
-      setRecent(rows);
-      setFailed(rows.filter(isFailed));
-    } else {
-      setRecent(null);
-      setFailed(null);
-    }
-
-    setAllFailed(purge.status === 'rejected' && chs.status === 'rejected' && logs.status === 'rejected');
+    const nextTraffic = readTraffic(envelopeData(trafficResult));
+    const checkedAt = Date.now();
+    setSnapshot((prev) => ({
+      summary: updateSource(prev.summary, nextSummary),
+      channels: updateSource(prev.channels, nextChannels),
+      logs: updateSource(prev.logs, nextLogs),
+      traffic: updateSource(prev.traffic, nextTraffic),
+      checkedAt,
+    }));
     setBusy(false);
   }, []);
 
   useEffect(() => {
-    aliveRef.current = true;
     void load();
-    const timer = window.setInterval(() => { void load(); }, REFRESH_MS);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== 'hidden') void load();
+    };
+    const timer = window.setInterval(refreshWhenVisible, REFRESH_MS);
     return () => {
-      aliveRef.current = false;
+      activeLoad.current?.abort();
+      activeLoad.current = null;
       window.clearInterval(timer);
     };
   }, [load]);
 
-  /** 小标题行（右侧留刷新/收起位） */
+  const { summary, channels, logs, traffic, checkedAt } = snapshot;
+  const allFailed = summary.failed && channels.failed && logs.failed && traffic.failed;
+  const sampledTraffic = traffic.data;
+  const recent = logs.data;
+  const failed = recent?.filter(isFailed);
+  const sectionStatus = (source: Source<unknown>) =>
+    source.failed
+      ? <p className="agent-ops-source-status">{source.data === null ? t('此区块加载失败') : t('刷新失败，显示上次数据')}</p>
+      : null;
+
   const head = (title: string): JSX.Element => (
-    <div className="agent-ops-head">
-      <span className="agent-ops-title">{title}</span>
-    </div>
+    <div className="agent-ops-head"><h2 className="agent-ops-title">{title}</h2></div>
   );
 
-  const loading = busy && summary === null && channels === null && recent === null;
-
   return (
-    <aside className="agent-ops" aria-label={t('运行信息')}>
+    <aside id={id} tabIndex={-1} className="agent-ops" aria-label={t('运行信息')}>
       <div className="agent-ops-bar">
         <span className="agent-ops-brand">
           <Activity size={13} />
@@ -206,62 +256,94 @@ export default function AgentOpsPanel({ onClose }: { onClose?: () => void } = {}
         </span>
       </div>
 
-      {loading && <div className="agent-ops-note">{t('加载中…')}</div>}
+      <p className="agent-ops-note" role="status">
+        {busy
+          ? t('正在刷新运行信息…')
+          : checkedAt !== null && `${t('上次检查')} · ${fmtStamp(checkedAt / 1000)}`}
+      </p>
 
       {allFailed && (
         <div className="agent-ops-note error">
           {t('加载失败')}
-          <button type="button" className="agent-ops-link" onClick={() => { void load(); }}>{t('重试')}</button>
+          <button type="button" className="agent-ops-link" disabled={busy} onClick={() => { void load(); }}>{t('重试')}</button>
         </div>
       )}
 
       <div className="agent-ops-body">
+        <section className="agent-ops-sec" aria-label={t('请求诊断')}>
+          {head(t('请求诊断'))}
+          {sectionStatus(traffic)}
+          {sampledTraffic && (
+            <>
+              <p className="agent-ops-window">
+                {t('最近 {{duration}}', { duration: humanUptime(sampledTraffic.seconds, t) })}
+              </p>
+              <dl className="agent-ops-kv">
+                <div><dt>{t('请求数')}</dt><dd>{sampledTraffic.total}</dd></div>
+                <div><dt>{t('HTTP 错误数')}</dt><dd>{sampledTraffic.errors}</dd></div>
+                <div>
+                  <dt>{t('HTTP 错误率')}</dt>
+                  <dd>{sampledTraffic.total > 0
+                    ? `${((sampledTraffic.errors / sampledTraffic.total) * 100).toFixed(1)}%`
+                    : '—'}</dd>
+                </div>
+                <div>
+                  <dt>{t('平均耗时')}</dt>
+                  <dd>{sampledTraffic.total > 0 && sampledTraffic.avgMs !== null
+                    ? `${sampledTraffic.avgMs} ms`
+                    : '—'}</dd>
+                </div>
+              </dl>
+              {sampledTraffic.total === 0 && <p className="agent-ops-empty">{t('这个时间窗内没有请求')}</p>}
+            </>
+          )}
+        </section>
+
         {/* ── 网关运行状态 ── */}
         <section className="agent-ops-sec">
           {head(t('网关状态'))}
-          {summary ? (
+          {sectionStatus(summary)}
+          {summary.data && (
             <dl className="agent-ops-kv">
               <div>
                 <dt>{t('运行时长')}</dt>
-                <dd>{humanUptime(summary.uptimeSecs, t)}</dd>
+                <dd>{humanUptime(summary.data.uptimeSecs, t)}</dd>
               </div>
               <div>
                 <dt>{t('在途请求')}</dt>
-                <dd>{summary.inflight == null ? '—' : summary.inflight}</dd>
+                <dd>{summary.data.inflight == null ? '—' : summary.data.inflight}</dd>
               </div>
               <div>
                 <dt>{`${t('请求数')} · 24${t('小时')}`}</dt>
-                <dd>{summary.requests24h == null ? '—' : summary.requests24h}</dd>
+                <dd>{summary.data.requests24h == null ? '—' : summary.data.requests24h}</dd>
               </div>
               <div>
                 <dt>{t('上游')}</dt>
-                <dd title={summary.upstream}>{summary.upstream || '—'}</dd>
+                <dd title={summary.data.upstream}>{summary.data.upstream || '—'}</dd>
               </div>
             </dl>
-          ) : (
-            !loading && <div className="agent-ops-empty">{t('暂无数据')}</div>
           )}
         </section>
 
         {/* ── 供应商活跃数 ── */}
         <section className="agent-ops-sec">
           {head(t('供应商'))}
-          {channels ? (
+          {sectionStatus(channels)}
+          {channels.data && (
             <div className="agent-ops-count">
-              <span className="agent-ops-count-main">{channels.enabled}</span>
+              <span className="agent-ops-count-main">{channels.data.enabled}</span>
               <span className="agent-ops-count-sub">
-                {`${t('已启用')} / ${t('共')} ${channels.total} ${t('个')}`}
+                {`${t('已启用')} / ${t('共')} ${channels.data.total} ${t('个')}`}
               </span>
             </div>
-          ) : (
-            !loading && <div className="agent-ops-empty">{t('暂无数据')}</div>
           )}
         </section>
 
         {/* ── 最近请求 ── */}
         <section className="agent-ops-sec">
           {head(t('最近请求'))}
-          {recent && recent.length > 0 ? (
+          {sectionStatus(logs)}
+          {recent && (recent.length > 0 ? (
             <ul className="agent-ops-list">
               {recent.map((row) => (
                 <li key={row.id} className={`agent-ops-row${isFailed(row) ? ' is-bad' : ''}`}>
@@ -271,17 +353,17 @@ export default function AgentOpsPanel({ onClose }: { onClose?: () => void } = {}
                   </span>
                   <span className="agent-ops-row-bottom">
                     <span className="agent-ops-time">{fmtStamp(row.created_at)}</span>
-                    <span className="agent-ops-lat">{`${row.latency_ms} ms`}</span>
+                    <span className="agent-ops-lat">{row.latency_ms === null ? '—' : `${row.latency_ms} ms`}</span>
                   </span>
                 </li>
               ))}
             </ul>
           ) : (
-            !loading && <div className="agent-ops-empty">{t('暂无数据')}</div>
-          )}
+            <div className="agent-ops-empty">{t('暂无请求记录')}</div>
+          ))}
         </section>
 
-        {/* ── 最近错误（同一批里筛出来的；空 = 好事，说「正常」而不是「暂无数据」）── */}
+        {/* ── 最近请求中的错误；这不是对整个网关健康状态的判断。── */}
         <section className="agent-ops-sec">
           {head(t('最近错误'))}
           {failed && failed.length > 0 ? (
@@ -300,10 +382,12 @@ export default function AgentOpsPanel({ onClose }: { onClose?: () => void } = {}
               ))}
             </ul>
           ) : (
-            !loading && failed !== null && <div className="agent-ops-empty ok">{t('正常')}</div>
+            recent && recent.length > 0 && !logs.failed &&
+              <p className="agent-ops-empty">{t('这批最近请求未发现错误')}</p>
           )}
-          {failed === null && !loading && <div className="agent-ops-empty">{t('暂无数据')}</div>}
+          {logs.failed && <p className="agent-ops-source-status">{t('最近错误状态未能更新')}</p>}
         </section>
+        {footer && <div className="agent-ops-footer">{footer}</div>}
       </div>
     </aside>
   );

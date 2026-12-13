@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Eye, EyeOff, ArrowLeftRight, MoreHorizontal, Search,
   Pencil, Gauge, Power, PowerOff, Loader2, MessageSquare, RotateCcw, Trash2,
@@ -1379,6 +1379,14 @@ interface ChannelsProps {
 }
 
 export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.Element {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedChannelId = searchParams.get('channel_id') || '';
+  const leaveLinkedChannel = (): void => {
+    if (!linkedChannelId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('channel_id');
+    setSearchParams(next, { replace: true });
+  };
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -1791,7 +1799,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   // 筛选条件变化时把页码重置到 1（避免「第 3 页 + 新筛选」导致空页）
   useEffect(() => {
     setPage((prev) => (prev === 1 ? prev : 1));
-  }, [search, stateFilter, kindFilter, typeFilter, sortMode, pageSize]);
+  }, [search, stateFilter, kindFilter, typeFilter, sortMode, pageSize, linkedChannelId]);
 
   // 点击外部关闭"更多"菜单
   useEffect(() => {
@@ -1809,6 +1817,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const out = channels.filter((ch) => {
+      // Opaque IDs must never behave like partial name/URL searches.
+      if (linkedChannelId) return String(ch.id) === linkedChannelId;
       if (stateFilter === 'on' && ch.status !== 'enabled') return false;
       if (stateFilter === 'off' && ch.status === 'enabled') return false;
       if (kindFilter === 'account' && ch.channel_type !== 'account') return false;
@@ -1835,7 +1845,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       });
     }
     return out;
-  }, [channels, search, stateFilter, kindFilter, typeFilter, sortMode]);
+  }, [channels, search, stateFilter, kindFilter, typeFilter, sortMode, linkedChannelId]);
 
   // FE-05：筛选/搜索变化后把选择收敛到仍可见的集合（跨页保留，隐藏行不参与批量操作）
   useEffect(() => {
@@ -2563,13 +2573,26 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               <input
                 ref={searchRef}
                 placeholder={t('搜索供应商')}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                aria-label={t('搜索供应商')}
+                value={linkedChannelId
+                  ? channels.find((ch) => String(ch.id) === linkedChannelId)?.name ?? linkedChannelId
+                  : search}
+                onChange={(e) => {
+                  leaveLinkedChannel();
+                  setSearch(e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') setPage(1);
                 }}
               />
             </div>
+
+            {linkedChannelId && (
+              <Button size="sm" variant="outline" onClick={() => {
+                leaveLinkedChannel();
+                setSearch('');
+              }}>{t('全部供应商')}</Button>
+            )}
 
             {/* 列设置（顺序 / 显隐 / 对齐浮层，localStorage 记忆，对齐模型管理页） */}
             <div className="ch-colset" ref={colPanelRef}>
@@ -2637,14 +2660,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       >
         <>
           {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
-          <FilterDisclosure panelClassName="ch-filters" activeCount={[stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
+          <FilterDisclosure panelClassName="ch-filters" activeCount={linkedChannelId ? 0 : [stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
             <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
               {CH_STATE_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
                   className={`ch-seg-btn${stateFilter === v ? ' active' : ''}`}
-                  onClick={() => setStateFilter(v)}
+                  onClick={() => { leaveLinkedChannel(); setStateFilter(v); }}
                 >
                   {t(label)}
                 </button>
@@ -2657,7 +2680,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   key={v}
                   type="button"
                   className={`ch-seg-btn${kindFilter === v ? ' active' : ''}`}
-                  onClick={() => setKindFilter(v)}
+                  onClick={() => { leaveLinkedChannel(); setKindFilter(v); }}
                 >
                   {t(label)}
                 </button>
@@ -2669,7 +2692,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   key={v}
                   type="button"
                   className={`ch-seg-btn${typeFilter === v ? ' active' : ''}`}
-                  onClick={() => setTypeFilter(v)}
+                  onClick={() => { leaveLinkedChannel(); setTypeFilter(v); }}
                 >
                   {t(label)}
                 </button>
@@ -2681,7 +2704,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                   key={v}
                   type="button"
                   className={`ch-seg-btn${sortMode === v ? ' active' : ''}`}
-                  onClick={() => setSortMode(v)}
+                  onClick={() => { leaveLinkedChannel(); setSortMode(v); }}
                 >
                   {t(label)}
                 </button>

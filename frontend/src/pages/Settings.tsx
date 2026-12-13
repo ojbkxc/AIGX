@@ -52,6 +52,7 @@ import {
   jumpToSettingSection,
   type SettingsSearchResult,
 } from '../lib/settings-search';
+import { scopedSettingsPatch, type NumberRule } from '../lib/settings-form-scope';
 import './Settings.css';
 
 interface LimitsForm {
@@ -63,7 +64,10 @@ interface LimitsForm {
 
 interface DataResponse<T> {
   data?: T;
+  success?: boolean;
 }
+
+type LimitScope = 'quota' | 'body';
 
 /**
  * 「超时」分类的四个字段（A2A v3.5.1 TIMEOUT_FIELDS 逐项对齐：连接中 / 等待响应 /
@@ -163,12 +167,22 @@ const THEME_OPTIONS: Array<{ mode: ThemeMode; labelKey: string; hintKey: string;
 ];
 
 const LIMIT_FIELDS: Array<{ field: 'daily_limit' | 'monthly_limit' | 'threshold'; labelKey: string; hintKey: string; min?: number; max?: number }> = [
-  { field: 'daily_limit', labelKey: '每日 Token 限额', hintKey: '每天允许的最大 Token 数。0 或空 = 无限制。', min: 0 },
-  { field: 'monthly_limit', labelKey: '每月 Token 限额', hintKey: '每月允许的最大 Token 数。0 或空 = 无限制。', min: 0 },
+  { field: 'daily_limit', labelKey: '每日 Token 限额', hintKey: '每天允许的最大 Token 数。输入 0 表示不限。', min: 0 },
+  { field: 'monthly_limit', labelKey: '每月 Token 限额', hintKey: '每月允许的最大 Token 数。输入 0 表示不限。', min: 0 },
   { field: 'threshold', labelKey: '告警阈值 (%)', hintKey: '触发告警的限额使用百分比（0-100）。', min: 0, max: 100 },
 ];
 
 /** 设置分类：左栏导航，对齐 Agent2API v3.5.1 settings-model 的 CATEGORIES（顺序逐项一致）。 */
+const QUOTA_RULES: readonly NumberRule<keyof LimitsForm>[] = [
+  { field: 'daily_limit', min: 0, integer: true },
+  { field: 'monthly_limit', min: 0, integer: true },
+  { field: 'threshold', min: 0, max: 100, divisor: 100 },
+];
+const BODY_RULES: readonly NumberRule<keyof LimitsForm>[] = [
+  { field: 'max_request_body_mb', min: 1, integer: true },
+];
+const LIMIT_RULES = { quota: QUOTA_RULES, body: BODY_RULES };
+
 const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof Sun }> = [
   { key: 'account', label: '账户', icon: UserRound },
   { key: 'notifications', label: '通知', icon: Bell },
@@ -206,7 +220,12 @@ export default function Settings() {
     max_request_body_mb: '',
   });
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [savingScope, setSavingScope] = useState<LimitScope | null>(null);
+  const sharedSaving = useRef(false);
+  const readSeq = useRef(0);
+  const [loadLimitsError, setLoadLimitsError] = useState(false);
+  const [savedLimits, setSavedLimits] = useState<LimitsForm | null>(null);
+  const [limitMessages, setLimitMessages] = useState<Partial<Record<LimitScope, { text: string; bad: boolean }>>>({});
   const [error, setError] = useState('');
   // 超时四字段（独立保存：改超时不该顺带重提交每日/每月限额）
   const [timeouts, setTimeoutValues] = useState<Record<TimeoutField, string>>({
@@ -217,6 +236,8 @@ export default function Settings() {
   });
   const [timeoutSaving, setTimeoutSaving] = useState(false);
   const [timeoutError, setTimeoutError] = useState('');
+  const [timeoutSuccess, setTimeoutSuccess] = useState(false);
+  const [savedTimeouts, setSavedTimeouts] = useState<Record<TimeoutField, string> | null>(null);
   const addToast = useToast();
   const { t, i18n } = useTranslation();
 
@@ -355,9 +376,10 @@ export default function Settings() {
   const REPO_URL = 'https://github.com/ojbkxc/AIGX';
 
   useEffect(() => {
-    loadLimits();
-    loadEmailWhitelist();
+    void loadLimits();
+    void loadEmailWhitelist();
     void loadExchangeRate();
+    return () => { readSeq.current += 1; };
   }, []);
 
   /** 读汇率：后端 `data.CNY` 未配置时仍回 7.3 兜底（旧契约），
@@ -472,109 +494,122 @@ export default function Settings() {
   };
 
   const loadLimits = async () => {
+    const seq = ++readSeq.current;
     setLoading(true);
-    setError('');
+    setLoadLimitsError(false);
     try {
       const res = (await api.getLimits()) as DataResponse<Partial<LimitsForm> & { threshold?: number }>;
-      const data = res.data ?? (res as unknown as Partial<LimitsForm> & { threshold?: number });
-      setLimits({
-        daily_limit: data.daily_limit ?? '',
-        monthly_limit: data.monthly_limit ?? '',
-        threshold: data.threshold != null ? String(data.threshold * 100) : '',
-        max_request_body_mb: data.max_request_body_mb != null ? String(data.max_request_body_mb) : '',
-      });
-      // 超时四字段同源（同一份 /limits）：缺省/0 一律渲染成空串，空 = 跟随网关默认
-      const raw = (res.data ?? res) as Record<string, unknown>;
-      const pick = (key: TimeoutField): string => {
-        const value = raw?.[key];
-        return typeof value === 'number' && value > 0 ? String(value) : '';
+      if (seq !== readSeq.current) return;
+      const raw = (res?.data ?? res) as Record<string, unknown> | null;
+      if (!raw || res?.success === false
+        || !['daily_limit', 'monthly_limit', 'threshold'].every((key) => {
+          const current = raw[key];
+          return typeof current === 'number' && Number.isFinite(current);
+        })) {
+        throw new Error('Missing limits configuration');
+      }
+      const value = (key: string): string => raw[key] == null ? '' : String(raw[key]);
+      const form = {
+        daily_limit: value('daily_limit'),
+        monthly_limit: value('monthly_limit'),
+        threshold: String(Number((Number(raw.threshold) * 100).toFixed(8))),
+        max_request_body_mb: value('max_request_body_mb'),
       };
-      setTimeoutValues({
-        connect_timeout_secs: pick('connect_timeout_secs'),
-        headers_timeout_secs: pick('headers_timeout_secs'),
-        stream_idle_secs: pick('stream_idle_secs'),
-        body_timeout_secs: pick('body_timeout_secs'),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const nextTimeouts = Object.fromEntries(TIMEOUT_FIELDS.map(({ field }) => {
+        const current = raw[field];
+        return [field, typeof current === 'number' && current > 0 ? String(current) : ''];
+      })) as Record<TimeoutField, string>;
+      setLimits(form);
+      setSavedLimits(form);
+      setTimeoutValues(nextTimeouts);
+      setSavedTimeouts(nextTimeouts);
+    } catch {
+      if (seq === readSeq.current) setLoadLimitsError(true);
     } finally {
-      setLoading(false);
+      if (seq === readSeq.current) setLoading(false);
     }
   };
 
-  /** 保存超时：只提交非空且落在后端区间内的字段，越界先在前端挡 */
-  const handleSaveTimeouts = async (): Promise<void> => {
-    const payload: Record<string, number> = {};
-    for (const item of TIMEOUT_FIELDS) {
-      const raw = timeouts[item.field].trim();
-      if (raw === '') continue;
-      const value = Number(raw);
-      if (!Number.isInteger(value) || value < 1 || value > item.max) {
-        setTimeoutError(t('{{label}}需在 1~{{max}} 秒之间', { label: t(item.labelKey), max: item.max }));
-        return;
-      }
-      payload[item.field] = value;
-    }
-    if (!Object.keys(payload).length) {
-      setTimeoutError(t('没有可保存的超时设置'));
+  const saveTimeouts = async (): Promise<void> => {
+    if (sharedSaving.current || !savedTimeouts || loadLimitsError) return;
+    const submitted = timeouts;
+    const result = scopedSettingsPatch(submitted, savedTimeouts,
+      TIMEOUT_FIELDS.map(({ field, max }) => ({ field, min: 1, max, integer: true })));
+    setTimeoutSuccess(false);
+    if (!result.ok) {
+      const field = TIMEOUT_FIELDS.find(({ field }) => field === result.field);
+      setTimeoutError(t('{{label}}需在 1~{{max}} 秒之间', { label: t(field?.labelKey ?? ''), max: field?.max ?? 600 }));
       return;
     }
+    if (!Object.keys(result.data).length) return;
+    sharedSaving.current = true;
     setTimeoutSaving(true);
     setTimeoutError('');
     try {
-      await api.updateLimits(payload);
-      addToast(t('超时设置已保存'));
-      await loadLimits();
-    } catch (err) {
-      setTimeoutError(err instanceof Error ? err.message : String(err));
+      const res = await api.updateLimits(result.data);
+      if (res?.success !== true) throw new Error(t('保存失败，草稿已保留'));
+      setSavedTimeouts(submitted);
+      setTimeoutSuccess(true);
+    } catch {
+      setTimeoutError(t('保存失败，草稿已保留'));
     } finally {
+      sharedSaving.current = false;
       setTimeoutSaving(false);
     }
   };
 
   const handleChange = (field: keyof LimitsForm, value: string) => {
-    setLimits({ ...limits, [field]: value });
+    const scope = field === 'max_request_body_mb' ? 'body' : 'quota';
+    setLimits((previous) => ({ ...previous, [field]: value }));
+    setLimitMessages((previous) => ({ ...previous, [scope]: undefined }));
   };
 
-  const handleSave = async () => {
-    // NaN 兜底：任一数值字段填入非数字内容时直接报错，不提交
-    const numericFields = [
-      limits.daily_limit,
-      limits.monthly_limit,
-      limits.threshold,
-      limits.max_request_body_mb,
-    ];
-    if (numericFields.some((v) => v !== '' && Number.isNaN(Number(v)))) {
-      setError(t('请输入有效数字'));
+  const saveLimits = async (scope: LimitScope): Promise<void> => {
+    if (sharedSaving.current || !savedLimits || loadLimitsError) return;
+    const values = limits;
+    const result = scopedSettingsPatch(values, savedLimits, LIMIT_RULES[scope]);
+    const message = (text: string, bad: boolean) =>
+      setLimitMessages((previous) => ({ ...previous, [scope]: { text, bad } }));
+    if (!result.ok) {
+      message(t('请填写有效值。限额必须为非负整数，阈值为 0–100%，请求体上限为正整数。'), true);
       return;
     }
-
-    const payload: Record<string, number> = {};
-    if (limits.daily_limit !== '') payload.daily_limit = Number(limits.daily_limit);
-    if (limits.monthly_limit !== '') payload.monthly_limit = Number(limits.monthly_limit);
-    if (limits.threshold !== '') payload.threshold = Number(limits.threshold) / 100;
-    if (limits.max_request_body_mb !== '') payload.max_request_body_mb = Number(limits.max_request_body_mb);
-
-    // 阈值按原始输入（0-100 百分比）校验；payload.threshold 已除 100，不再用于范围比较
-    if (payload.daily_limit < 0 || payload.monthly_limit < 0 || (limits.threshold !== '' && (Number(limits.threshold) < 0 || Number(limits.threshold) > 100))) {
-      setError(t('请输入有效值。日/月限额必须 >= 0。阈值必须在 0-100 之间。'));
-      return;
-    }
-    if (payload.max_request_body_mb != null && payload.max_request_body_mb <= 0) {
-      setError(t('请求体大小上限必须大于 0'));
-      return;
-    }
-
-    setSaving(true);
-    setError('');
+    if (!Object.keys(result.data).length) return;
+    sharedSaving.current = true;
+    setSavingScope(scope);
+    setLimitMessages((previous) => ({ ...previous, [scope]: undefined }));
     try {
-      await api.updateLimits(payload);
-      addToast(t('设置更新成功'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const res = await api.updateLimits(result.data);
+      if (res?.success !== true) throw new Error(t('保存失败，草稿已保留'));
+      setSavedLimits((previous) => previous && {
+        ...previous,
+        ...Object.fromEntries(LIMIT_RULES[scope].map(({ field }) => [field, values[field]])),
+      });
+      message(t('设置更新成功'), false);
+    } catch {
+      message(t('保存失败，草稿已保留'), true);
     } finally {
-      setSaving(false);
+      sharedSaving.current = false;
+      setSavingScope(null);
     }
+  };
+
+  const limitsReady = savedLimits !== null && !loadLimitsError;
+  const limitActions = (scope: LimitScope) => {
+    const dirty = savedLimits !== null && LIMIT_RULES[scope]
+      .some(({ field }) => limits[field].trim() !== savedLimits[field].trim());
+    const message = limitMessages[scope];
+    return (
+      <div className="settings-actions settings-save-feedback">
+        <button type="button" className="btn btn-primary" onClick={() => void saveLimits(scope)}
+          disabled={!limitsReady || !dirty || savingScope !== null || timeoutSaving}>
+          {savingScope === scope ? t('保存中...') : t('保存更改')}
+        </button>
+        {dirty && <span className="form-hint">{t('有未保存的改动')}</span>}
+        {message && <span role={message.bad ? 'alert' : 'status'}
+          className={message.bad ? 'error-message' : 'form-hint'}>{message.text}</span>}
+      </div>
+    );
   };
 
   if (loading) return <SkeletonList rows={6} />;
@@ -587,6 +622,14 @@ export default function Settings() {
       />
 
       {error && <div className="error-message">{error}</div>}
+      {loadLimitsError && ['general', 'gateway', 'timeout'].includes(activeTab) && (
+        <div className="error-message" role="alert">
+          <p>{t('读取配置失败。重新读取前无法保存限额、请求体上限和超时设置。')}</p>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void loadLimits()}>
+            {t('重新读取')}
+          </button>
+        </div>
+      )}
 
       {/* 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
           点击结果切到对应 Tab 并滚动高亮。 */}
@@ -745,10 +788,12 @@ export default function Settings() {
               <div className="settings-form">
                 {LIMIT_FIELDS.map((f) => (
                   <div key={f.field} className="form-group">
-                    <label>{t(f.labelKey)}</label>
+                    <label htmlFor={`settings-${f.field}`}>{t(f.labelKey)}</label>
                     <input
                       className="form-input"
                       type="number"
+                      id={`settings-${f.field}`}
+                        disabled={!limitsReady}
                       min={f.min}
                       max={f.max}
                       placeholder={t('settingsPlaceholderThreshold')}
@@ -758,11 +803,7 @@ export default function Settings() {
                     <span className="form-hint">{t(f.hintKey)}</span>
                   </div>
                 ))}
-                <div className="settings-actions">
-                  <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                    {saving ? t('保存中...') : t('保存更改')}
-                  </button>
-                </div>
+                {limitActions('quota')}
               </div>
             </div>
           </div>
@@ -1074,15 +1115,11 @@ export default function Settings() {
             <div className="card-body">
               <div className="settings-form">
                 <div className="form-group">
-                  <label>{t('请求体大小上限 (MB)')}</label>
-                  <input className="form-input" type="number" min="1" placeholder="25" value={limits.max_request_body_mb} onChange={(e) => handleChange('max_request_body_mb', e.target.value)} />
+                  <label htmlFor="settings-body-limit">{t('请求体大小上限 (MB)')}</label>
+                  <input className="form-input" type="number" min="1" id="settings-body-limit" disabled={!limitsReady} placeholder="25" value={limits.max_request_body_mb} onChange={(e) => handleChange('max_request_body_mb', e.target.value)} />
                   <span className="form-hint">{t('数据面接口单次请求体最大大小（含音频上传），超出返回 413，防止超大请求打爆内存。默认 25MB。')}</span>
                 </div>
-                <div className="settings-actions">
-                  <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                    {saving ? t('保存中...') : t('保存更改')}
-                  </button>
-                </div>
+                {limitActions('body')}
               </div>
             </div>
           </div>
@@ -1113,7 +1150,7 @@ export default function Settings() {
           <div className="card-header">
             <h2>{t('请求超时')}</h2>
             <p className="card-subtitle">
-              {t('数据面转发到上游时的各阶段等待上限；留空 = 跟随网关默认值。保存后下一个请求生效。')}
+              {t('数据面转发到上游时的各阶段等待上限。未配置时使用默认值，修改时请输入秒数。')}
             </p>
           </div>
           <div className="card-body">
@@ -1125,13 +1162,16 @@ export default function Settings() {
                     id={`timeout-${item.field}`}
                     className="form-input"
                     type="number"
+                    disabled={!limitsReady}
                     min={1}
                     max={item.max}
                     placeholder={t('跟随默认')}
                     value={timeouts[item.field]}
-                    onChange={(e) =>
-                      setTimeoutValues((prev) => ({ ...prev, [item.field]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setTimeoutValues((prev) => ({ ...prev, [item.field]: e.target.value }));
+                      setTimeoutError('');
+                      setTimeoutSuccess(false);
+                    }}
                   />
                   <span className="form-hint">{t(item.hintKey)}</span>
                 </div>
@@ -1139,18 +1179,19 @@ export default function Settings() {
               {timeoutError ? (
                 <div className="form-group">
                   <span className="form-hint" style={{ color: 'var(--danger-color, #dc2626)' }}>
-                    {timeoutError}
+                    <span role="alert">{timeoutError}</span>
                   </span>
                 </div>
               ) : null}
               <div className="settings-actions">
                 <button
                   className="btn btn-primary"
-                  onClick={() => void handleSaveTimeouts()}
-                  disabled={timeoutSaving}
+                  onClick={() => void saveTimeouts()}
+                  disabled={!limitsReady || timeoutSaving || savingScope !== null || !savedTimeouts || !TIMEOUT_FIELDS.some(({ field }) => timeouts[field].trim() !== savedTimeouts[field].trim())}
                 >
                   {timeoutSaving ? t('保存中...') : t('保存更改')}
                 </button>
+                {timeoutSuccess && <span className="form-hint" role="status">{t('超时设置已保存')}</span>}
               </div>
             </div>
           </div>

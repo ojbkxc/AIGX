@@ -13,6 +13,17 @@ pub struct OrderStore {
     by_no: RwLock<HashMap<String, TopUpOrder>>,
 }
 
+/// Settlement result: only `Completed` permits a new success notification.
+#[derive(Debug)]
+pub(crate) enum TopUpSettlement {
+    Completed {
+        order: TopUpOrder,
+        credited_quota: i64,
+    },
+    AlreadyPaid,
+    NotPending,
+}
+
 impl OrderStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
@@ -36,11 +47,11 @@ impl OrderStore {
     }
 
     pub fn insert(&self, order: &TopUpOrder) -> Result<()> {
+        let mut by_no = self.by_no.write();
+        anyhow::ensure!(!by_no.contains_key(&order.trade_no), "order already exists");
         self.store
             .put(&format!("order:{}", order.trade_no), order)?;
-        self.by_no
-            .write()
-            .insert(order.trade_no.clone(), order.clone());
+        by_no.insert(order.trade_no.clone(), order.clone());
         Ok(())
     }
 
@@ -48,78 +59,51 @@ impl OrderStore {
         self.by_no.read().get(trade_no).cloned()
     }
 
-    #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
-    pub fn complete(&self, trade_no: &str) -> Result<Option<TopUpOrder>> {
-        let mut by_no = self.by_no.write();
-        let order = match by_no.get_mut(trade_no) {
-            Some(o) => o,
-            None => return Ok(None),
-        };
-        if order.status != "pending" {
-            return Ok(Some(order.clone()));
-        }
-        order.status = "paid".into();
-        order.paid_time = Some(chrono::Utc::now().timestamp());
-        let snapshot = order.clone();
-        drop(by_no);
-        self.store.put(&format!("order:{trade_no}"), &snapshot)?;
-        Ok(Some(snapshot))
-    }
-
-    /// 原子完成订单（CAS：仅 pending → paid 转换成功才返回订单）。
+    /// Credit (idempotently) first, then persist and publish the paid state.
     ///
-    /// B01 修复：原回调流程为 get(订单) → add_quota → complete 三步非原子，
-    /// notify 与 return 并发到达时同一订单会被处理两次（双倍入账）。
-    /// 本方法在写锁内完成状态判定与转换：仅当订单存在且当前为 pending 时
-    /// 才置为 paid 并持久化，返回订单快照供入账；否则返回 None 表示
-    /// 订单已被处理过（或不存在），调用方绝不能再次加款。
-    pub fn complete_if_pending(&self, trade_no: &str) -> Option<TopUpOrder> {
+    /// The callback must atomically write the balance and an order receipt in
+    /// the user record. A failure/crash after credit but before the order write
+    /// leaves an unpaid order that can safely retry from the durable receipt.
+    /// Hold the order write lock across both operations so notify/return/admin
+    /// cannot concurrently settle the same order or send duplicate notices.
+    pub(crate) fn settle_topup(
+        &self,
+        trade_no: &str,
+        credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
+    ) -> Result<TopUpSettlement> {
         let mut by_no = self.by_no.write();
-        let order = by_no.get_mut(trade_no)?;
-        if order.status != "pending" {
-            // 已处理（幂等）或不存在有效 pending 状态，拒绝二次入账
-            return None;
+        let Some(order) = by_no.get_mut(trade_no) else {
+            return Ok(TopUpSettlement::NotPending);
+        };
+        match order.status.as_str() {
+            "paid" => return Ok(TopUpSettlement::AlreadyPaid),
+            "pending" => {}
+            _ => return Ok(TopUpSettlement::NotPending),
         }
-        order.status = "paid".into();
-        order.paid_time = Some(chrono::Utc::now().timestamp());
-        let snapshot = order.clone();
-        drop(by_no);
-        if let Err(e) = self.store.put(&format!("order:{trade_no}"), &snapshot) {
-            tracing::error!("Failed to persist order {trade_no} completion: {e}");
-            // 持久化失败：回退内存状态，避免出现"内存已 paid 但磁盘 pending"
-            // 的不一致（下次重启后仍可重新入账，宁可重试不可丢单）
-            if let Some(o) = self.by_no.write().get_mut(trade_no) {
-                o.status = "pending".into();
-                o.paid_time = None;
-            }
-            return None;
-        }
-        Some(snapshot)
-    }
-
-    /// 手动补单入账失败后回滚：paid → pending（允许重试补单）。
-    pub fn reopen(&self, trade_no: &str) -> anyhow::Result<()> {
-        let mut by_no = self.by_no.write();
-        let order = by_no
-            .get_mut(trade_no)
-            .ok_or_else(|| anyhow::anyhow!("order not found"))?;
-        order.status = "pending".into();
-        order.paid_time = None;
-        let snapshot = order.clone();
-        drop(by_no);
-        self.store
-            .put(&format!("order:{trade_no}"), &snapshot)
-            .map_err(|e| anyhow::anyhow!("persist failed: {e}"))?;
-        Ok(())
+        let credited_quota = credit_once(order)?;
+        let mut paid = order.clone();
+        paid.status = "paid".into();
+        paid.paid_time = Some(chrono::Utc::now().timestamp());
+        self.store.put(&format!("order:{trade_no}"), &paid)?;
+        *order = paid.clone();
+        Ok(TopUpSettlement::Completed {
+            order: paid,
+            credited_quota,
+        })
     }
 
     /// 删除订单（管理面用）。
     pub fn delete(&self, trade_no: &str) -> bool {
-        let removed = self.by_no.write().remove(trade_no).is_some();
-        if removed {
-            let _ = self.store.delete(&format!("order:{trade_no}"));
+        let mut by_no = self.by_no.write();
+        if !by_no.contains_key(trade_no) {
+            return false;
         }
-        removed
+        if let Err(error) = self.store.delete(&format!("order:{trade_no}")) {
+            tracing::error!("Failed to delete order {trade_no}: {error:#}");
+            return false;
+        }
+        by_no.remove(trade_no);
+        true
     }
 
     pub fn list_by_user(&self, user_id: &str) -> Vec<TopUpOrder> {
@@ -253,52 +237,98 @@ mod tests {
         assert_eq!(got.quota, 100);
     }
 
-    /// CAS 完成：第一次 pending→paid 返回订单，第二次一律 None（防止回调并发双倍入账）。
     #[test]
-    fn complete_if_pending_is_idempotent() {
+    fn failed_credit_leaves_pending_and_can_retry() {
         let dir = TempDir::new().unwrap();
         let s = store(&dir);
         s.insert(&order("t1", "u1", "pending", 100)).unwrap();
-
-        let first = s.complete_if_pending("t1").expect("first must complete");
-        assert_eq!(first.status, "paid");
-        assert!(first.paid_time.is_some());
-
-        assert!(
-            s.complete_if_pending("t1").is_none(),
-            "second must be rejected"
-        );
-        assert!(s.complete_if_pending("nope").is_none(), "missing order");
-
-        // paid 状态已落盘
-        let s2 = store(&dir);
-        assert_eq!(s2.get("t1").unwrap().status, "paid");
+        assert!(s
+            .settle_topup("t1", |_| anyhow::bail!("credit unavailable"))
+            .is_err());
+        assert_eq!(store(&dir).get("t1").unwrap().status, "pending");
+        assert!(s.get("t1").unwrap().paid_time.is_none());
+        assert!(matches!(
+            s.settle_topup("t1", |_| Ok(100)).unwrap(),
+            TopUpSettlement::Completed { credited_quota: 100, .. }
+        ));
+        assert_eq!(store(&dir).get("t1").unwrap().status, "paid");
+        assert!(matches!(
+            s.settle_topup("t1", |_| panic!("must not credit paid order"))
+                .unwrap(),
+            TopUpSettlement::AlreadyPaid
+        ));
     }
 
     #[test]
-    fn complete_if_pending_rejects_non_pending() {
+    fn retry_after_credit_and_restart_never_credits_twice() {
+        use crate::user::{Role, UserStore};
+
         let dir = TempDir::new().unwrap();
-        let s = store(&dir);
-        s.insert(&order("t1", "u1", "expired", 100)).unwrap();
-        assert!(s.complete_if_pending("t1").is_none());
-        assert_eq!(s.get("t1").unwrap().status, "expired");
+        let db = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let user_id = {
+            let users = UserStore::new(Arc::clone(&db));
+            let user = users
+                .create("topup@test.com", "test-only", Role::User, 50)
+                .unwrap();
+            let orders = OrderStore::new(Arc::clone(&db));
+            orders
+                .insert(&order("t1", &user.id, "pending", 100))
+                .unwrap();
+
+            // Model a process stopping exactly after durable credit but before
+            // writing the paid order record.
+            assert_eq!(users.credit_topup_once(&user.id, "t1", 100).unwrap(), 100);
+            user.id
+        };
+
+        let users = UserStore::new(Arc::clone(&db));
+        let orders = OrderStore::new(Arc::clone(&db));
+        assert_eq!(orders.get("t1").unwrap().status, "pending");
+        assert_eq!(users.get_by_id(&user_id).unwrap().quota, 150);
+        let settlement = orders
+            .settle_topup("t1", |o| {
+                // Simulate a legacy-order policy/rate change across the restart:
+                // the durable receipt wins over recomputing the credited amount.
+                users.credit_topup_once(&o.user_id, &o.trade_no, 200)
+            })
+            .unwrap();
+        assert!(matches!(
+            settlement,
+            TopUpSettlement::Completed {
+                credited_quota: 100,
+                ..
+            }
+        ));
+        assert_eq!(users.get_by_id(&user_id).unwrap().quota, 150);
+        assert_eq!(OrderStore::new(db).get("t1").unwrap().status, "paid");
     }
 
-    /// 补单失败回滚：reopen 把 paid 拉回 pending，可再次 CAS 成功。
     #[test]
-    fn reopen_resets_to_pending_for_retry() {
+    fn only_one_concurrent_handler_credits_and_completes() {
         let dir = TempDir::new().unwrap();
         let s = store(&dir);
         s.insert(&order("t1", "u1", "pending", 100)).unwrap();
-        assert!(s.complete_if_pending("t1").is_some());
-
-        s.reopen("t1").unwrap();
-        let after = s.get("t1").unwrap();
-        assert_eq!(after.status, "pending");
-        assert!(after.paid_time.is_none());
-        assert!(s.complete_if_pending("t1").is_some());
-
-        assert!(s.reopen("missing").is_err());
+        s.insert(&order("expired", "u1", "expired", 100)).unwrap();
+        let credits = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    s.settle_topup("t1", |_| {
+                        credits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Ok(100)
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(credits.into_inner(), 1);
+        for no in ["expired", "missing"] {
+            assert!(matches!(
+                s.settle_topup(no, |_| panic!("must not credit nonpending order"))
+                    .unwrap(),
+                TopUpSettlement::NotPending
+            ));
+        }
     }
 
     #[test]

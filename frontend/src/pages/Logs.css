@@ -326,3 +326,12 @@
 .lg-filter-tools .filter-disclosure-bar .form-input {
   height: var(--control-h-sm, 30px);
 }
+
+
+.lg-applied-filters {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 10px;
+}

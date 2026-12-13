@@ -200,10 +200,29 @@ pub fn calc_next_reset(base_ts: i64, plan: &Plan, end_ts: i64) -> i64 {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionHold {
+    id: String,
+    amount: i64,
+    /// A reservation may finish after the next quota cycle has started.
+    cycle: i64,
+    created_at: i64,
+}
+
+/// Billing-only metadata lives in the same stored record, not in the public subscription DTO.
+#[derive(Serialize, Deserialize)]
+struct StoredSubscription {
+    #[serde(flatten)]
+    subscription: UserSubscription,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_holds: Vec<SubscriptionHold>,
+}
+
 #[derive(Default)]
 struct SubscriptionIndex {
     by_id: HashMap<String, UserSubscription>,
     by_user: HashMap<String, HashSet<String>>,
+    holds: HashMap<String, Vec<SubscriptionHold>>,
 }
 
 impl SubscriptionIndex {
@@ -248,7 +267,9 @@ impl SubscriptionStore {
             store,
             index: RwLock::new(SubscriptionIndex::default()),
         };
-        let _ = s.load_index(true);
+        if let Err(error) = s.load_index(true) {
+            tracing::error!(%error, "Could not fully load the subscription index");
+        }
         s
     }
 
@@ -261,8 +282,15 @@ impl SubscriptionStore {
         let keys = self.store.list("usersub:")?;
         let mut loaded = SubscriptionIndex::default();
         for key in &keys {
-            match self.store.get::<UserSubscription>(key) {
-                Ok(Some(sub)) => loaded.insert(sub),
+            match self.store.get::<StoredSubscription>(key) {
+                Ok(Some(record)) => {
+                    if !record.pending_holds.is_empty() {
+                        loaded
+                            .holds
+                            .insert(record.subscription.id.clone(), record.pending_holds);
+                    }
+                    loaded.insert(record.subscription);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     // Cold-start compatibility: keep the successfully loaded
@@ -274,20 +302,48 @@ impl SubscriptionStore {
                 }
             }
         }
+        if cold_start && !loaded.holds.is_empty() {
+            let unresolved: usize = loaded.holds.values().map(Vec::len).sum();
+            tracing::warn!(
+                unresolved,
+                "Recovered subscription holds from storage; retained pending usage reconciliation"
+            );
+        }
         *index = loaded;
         Ok(())
     }
 
-    fn persist(&self, sub: &UserSubscription) -> Result<()> {
-        self.store.put(&format!("usersub:{}", sub.id), sub)?;
+    fn persist(&self, sub: &UserSubscription, holds: &[SubscriptionHold]) -> Result<()> {
+        self.store.put(
+            &format!("usersub:{}", sub.id),
+            &StoredSubscription {
+                subscription: sub.clone(),
+                pending_holds: holds.to_vec(),
+            },
+        )
+    }
+
+    fn commit_snapshot(
+        &self,
+        index: &mut SubscriptionIndex,
+        sub: UserSubscription,
+        holds: Vec<SubscriptionHold>,
+    ) -> Result<()> {
+        self.persist(&sub, &holds)?;
+        if holds.is_empty() {
+            index.holds.remove(&sub.id);
+        } else {
+            index.holds.insert(sub.id.clone(), holds);
+        }
+        index.insert(sub);
         Ok(())
     }
 
     /// 插入新订阅（id 由调用方生成）
     pub fn create(&self, sub: UserSubscription) -> Result<UserSubscription> {
         let mut index = self.index.write();
-        self.persist(&sub)?;
-        index.insert(sub.clone());
+        let holds = index.holds.get(&sub.id).cloned().unwrap_or_default();
+        self.commit_snapshot(&mut index, sub.clone(), holds)?;
         Ok(sub)
     }
 
@@ -350,114 +406,131 @@ impl SubscriptionStore {
             .count() as i64
     }
 
-    /// 直接扣减订阅池（无预留路径）。池不足返回 false。
+    /// Debit completed usage directly (legacy non-reservation path).
     pub fn try_charge(&self, id: &str, amount: i64) -> bool {
+        amount <= 0 || self.charge_or_hold(id, amount, None).unwrap_or(false)
+    }
+
+    /// The returned ID identifies this request's hold, not another equal-sized hold.
+    pub fn try_reserve(&self, id: &str, amount: i64) -> Result<Option<String>> {
         if amount <= 0 {
-            return true;
+            return Ok(None);
         }
+        let hold_id = uuid::Uuid::new_v4().to_string();
+        Ok(self
+            .charge_or_hold(id, amount, Some(hold_id.clone()))?
+            .then_some(hold_id))
+    }
+
+    fn charge_or_hold(&self, id: &str, amount: i64, hold_id: Option<String>) -> Result<bool> {
         let now = chrono::Utc::now().timestamp();
         let mut index = self.index.write();
-        let sub = match index.by_id.get_mut(id) {
-            Some(s) => s,
-            None => return false,
+        let Some(mut sub) = index.by_id.get(id).cloned() else {
+            return Ok(false);
         };
-        // 写锁内重验活跃（防 find_active 快照与扣减之间的 TOCTOU）
         if !sub.is_active_at(now) {
-            return false;
+            return Ok(false);
         }
-        if sub.amount_total > 0 && sub.amount_used + amount > sub.amount_total {
-            return false;
-        }
-        sub.amount_used += amount;
-        sub.updated_at = now;
-        let snapshot = sub.clone();
-        if let Err(e) = self.persist(&snapshot) {
-            tracing::error!(
-                "Failed to persist subscription {} charge: {}",
-                snapshot.id,
-                e
-            );
-        }
-        drop(index);
-        true
-    }
-
-    /// 预留订阅池额度（两段式第一步）。池不足返回 false。
-    pub fn try_reserve(&self, id: &str, amount: i64) -> bool {
-        self.try_charge(id, amount)
-    }
-
-    /// 结算订阅池预留（两段式第二步）：释放预留并将实际消费入账。
-    /// actual 超出 reserved 的部分照常入账（钳制到 total，与钱包 settle 的
-    /// 宽容口径一致，不因估算误差报错）。
-    pub fn settle(&self, id: &str, reserved: i64, actual: i64) {
-        if reserved <= 0 {
-            return;
-        }
-        let now = chrono::Utc::now().timestamp();
-        let mut index = self.index.write();
-        let sub = match index.by_id.get_mut(id) {
-            Some(s) => s,
-            None => return,
+        let Some(used) = sub.amount_used.max(0).checked_add(amount) else {
+            return Ok(false);
         };
-        let release = reserved.min(sub.amount_used);
-        sub.amount_used = sub.amount_used - release + actual.max(0);
-        if sub.amount_total > 0 && sub.amount_used > sub.amount_total {
-            sub.amount_used = sub.amount_total;
+        if sub.amount_total > 0 && used > sub.amount_total {
+            return Ok(false);
         }
+        let mut holds = index.holds.get(id).cloned().unwrap_or_default();
+        let is_hold = hold_id.is_some();
+        if let Some(hold_id) = hold_id {
+            holds.push(SubscriptionHold {
+                id: hold_id,
+                amount,
+                cycle: sub.last_reset_time,
+                created_at: now,
+            });
+        }
+        sub.amount_used = used;
         sub.updated_at = now;
-        let snapshot = sub.clone();
-        if let Err(e) = self.persist(&snapshot) {
-            tracing::error!(
-                "Failed to persist subscription {} settle: {}",
-                snapshot.id,
-                e
-            );
-        }
-        drop(index);
-    }
-
-    /// 释放订阅池预留（请求取消/失败路径），归还到池可用额度。
-    pub fn release(&self, id: &str, amount: i64) {
-        if amount <= 0 {
-            return;
-        }
-        let now = chrono::Utc::now().timestamp();
-        let mut index = self.index.write();
-        let sub = match index.by_id.get_mut(id) {
-            Some(s) => s,
-            None => return,
-        };
-        sub.amount_used -= amount.min(sub.amount_used);
-        sub.updated_at = now;
-        let snapshot = sub.clone();
-        if let Err(e) = self.persist(&snapshot) {
-            tracing::error!(
-                "Failed to persist subscription {} release: {}",
-                snapshot.id,
-                e
-            );
-        }
-        drop(index);
-    }
-
-    /// 扫描到期订阅：active 且 end_time <= now → expired 落库。
-    /// 返回刚过期的列表（调用方负责分组回退）。
-    pub fn expire_due(&self, now: i64) -> Vec<UserSubscription> {
-        let mut expired = Vec::new();
-        let mut index = self.index.write();
-        for sub in index.by_id.values_mut() {
-            if sub.status == "active" && sub.end_time > 0 && sub.end_time <= now {
-                sub.status = "expired".into();
-                sub.updated_at = now;
-                expired.push(sub.clone());
+        if is_hold {
+            // A persistence failure is not insufficient quota. Never fall
+            // back to wallet based on a storage error during reservation.
+            self.commit_snapshot(&mut index, sub, holds)?;
+        } else {
+            // Preserve the legacy direct-charge outcome; this older path has
+            // already served the request and cannot signal an admission error.
+            if let Err(error) = self.persist(&sub, &holds) {
+                tracing::error!(subscription_id = id, %error, "Subscription direct debit was not persisted");
             }
+            index.insert(sub);
         }
-        let snapshots = expired.clone();
-        drop(index);
-        for sub in &snapshots {
-            if let Err(e) = self.persist(sub) {
-                tracing::error!("Failed to persist subscription {} expiry: {}", sub.id, e);
+        Ok(true)
+    }
+
+    /// Settle only the matching hold, at most once, without altering wallet policy.
+    pub fn settle(&self, id: &str, hold_id: &str, actual: i64) {
+        self.finish_hold(id, hold_id, actual.max(0));
+    }
+
+    /// Cancel only this request's hold. A duplicate or stale ID is a no-op.
+    pub fn release(&self, id: &str, hold_id: &str) {
+        self.finish_hold(id, hold_id, 0);
+    }
+
+    fn finish_hold(&self, id: &str, hold_id: &str, actual: i64) {
+        let mut index = self.index.write();
+        let Some(mut sub) = index.by_id.get(id).cloned() else {
+            return;
+        };
+        let mut holds = index.holds.get(id).cloned().unwrap_or_default();
+        let Some(position) = holds.iter().position(|hold| hold.id == hold_id) else {
+            return;
+        };
+        let hold = holds.remove(position);
+        let release = if hold.cycle == sub.last_reset_time {
+            hold.amount.max(0).min(sub.amount_used.max(0))
+        } else {
+            // The old cycle was already cleared. Do not subtract any of the
+            // new cycle's usage; keep the existing actual-charge timing.
+            0
+        };
+        sub.amount_used = sub
+            .amount_used
+            .max(0)
+            .saturating_sub(release)
+            .saturating_add(actual);
+        if sub.amount_total > 0 {
+            sub.amount_used = sub.amount_used.min(sub.amount_total);
+        }
+        sub.updated_at = chrono::Utc::now().timestamp();
+        if let Err(error) = self.commit_snapshot(&mut index, sub, holds) {
+            // The persisted hold remains identifiable after a restart. Do not
+            // silently make it disappear or invent a refund.
+            tracing::error!(
+                subscription_id = id,
+                reservation_id = hold_id,
+                %error,
+                "Subscription hold remains pending after terminal write failed"
+            );
+        }
+    }
+
+    /// Persist expiry before publishing it; an old expiry snapshot must not overwrite a debit.
+    pub fn expire_due(&self, now: i64) -> Vec<UserSubscription> {
+        let mut index = self.index.write();
+        let due: Vec<_> = index
+            .by_id
+            .values()
+            .filter(|sub| sub.status == "active" && sub.end_time > 0 && sub.end_time <= now)
+            .cloned()
+            .collect();
+        let mut expired = Vec::new();
+        for mut sub in due {
+            sub.status = "expired".into();
+            sub.updated_at = now;
+            let holds = index.holds.get(&sub.id).cloned().unwrap_or_default();
+            match self.commit_snapshot(&mut index, sub.clone(), holds) {
+                Ok(()) => expired.push(sub),
+                Err(error) => tracing::error!(
+                    subscription_id = %sub.id, %error, "Subscription expiry was not persisted"
+                ),
             }
         }
         expired
@@ -488,19 +561,20 @@ impl SubscriptionStore {
         &self,
         id: &str,
         change: impl FnOnce(&mut UserSubscription),
-        save: impl FnOnce(&UserSubscription) -> Result<()>,
+        save: impl FnOnce(&UserSubscription, &[SubscriptionHold]) -> Result<()>,
     ) -> Result<UserSubscription> {
         let mut index = self.index.write();
         let current = index
             .by_id
-            .get_mut(id)
+            .get(id)
             .ok_or_else(|| anyhow::anyhow!("subscription not found"))?;
         let mut next = current.clone();
         change(&mut next);
         debug_assert_eq!(next.id, current.id);
         debug_assert_eq!(next.user_id, current.user_id);
-        save(&next)?;
-        *current = next.clone();
+        let holds = index.holds.get(id).map(Vec::as_slice).unwrap_or_default();
+        save(&next, holds)?;
+        index.insert(next.clone());
         Ok(next)
     }
 
@@ -510,12 +584,15 @@ impl SubscriptionStore {
         self.update_control_state(
             id,
             |sub| {
+                if last_reset <= sub.last_reset_time {
+                    return;
+                }
                 sub.amount_used = 0;
                 sub.last_reset_time = last_reset;
                 sub.next_reset_time = next_reset;
                 sub.updated_at = now;
             },
-            |sub| self.persist(sub),
+            |sub, holds| self.persist(sub, holds),
         )?;
         Ok(())
     }
@@ -529,7 +606,7 @@ impl SubscriptionStore {
                 sub.end_time = now;
                 sub.updated_at = now;
             },
-            |sub| self.persist(sub),
+            |sub, holds| self.persist(sub, holds),
         )
     }
 }
@@ -770,13 +847,100 @@ mod tests {
         // 超池拒绝
         assert!(!s.try_charge(&sub.id, 800));
         // 预留 → 结算（实际少于预留）
-        assert!(s.try_reserve(&sub.id, 200));
-        s.settle(&sub.id, 200, 150);
+        let first = s.try_reserve(&sub.id, 200).unwrap().unwrap();
+        s.settle(&sub.id, &first, 150);
         assert_eq!(s.get(&sub.id).unwrap().amount_used, 450);
         // 预留 → 释放（无消费归还）
-        assert!(s.try_reserve(&sub.id, 100));
-        s.release(&sub.id, 100);
+        let second = s.try_reserve(&sub.id, 100).unwrap().unwrap();
+        s.release(&sub.id, &second);
         assert_eq!(s.get(&sub.id).unwrap().amount_used, 450);
+    }
+
+    #[test]
+    fn subscription_holds_survive_reload_and_finish_only_their_own_reservation() {
+        let s = sub_store();
+        let sub = active_sub(&s, 100, 3600);
+        assert!(s.try_charge(&sub.id, 10));
+        let first = s.try_reserve(&sub.id, 20).unwrap().unwrap();
+        let second = s.try_reserve(&sub.id, 20).unwrap().unwrap();
+        assert_ne!(first, second);
+
+        let reopened = SubscriptionStore::new(Arc::clone(&s.store));
+        assert_eq!(reopened.index.read().holds[&sub.id].len(), 2);
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 50);
+        let public = serde_json::to_value(reopened.get(&sub.id).unwrap()).unwrap();
+        assert!(public.get("pending_holds").is_none());
+
+        reopened.release(&sub.id, &first);
+        reopened.release(&sub.id, &first);
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 30);
+        reopened.settle(&sub.id, &second, 7);
+        reopened.settle(&sub.id, &second, 7);
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
+        reopened.load().unwrap();
+        assert!(!reopened.index.read().holds.contains_key(&sub.id));
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
+    }
+
+    #[test]
+    fn late_release_and_duplicate_reset_do_not_erase_new_cycle_charges() {
+        let s = sub_store();
+        let sub = active_sub(&s, 100, 3600);
+        let previous = s.try_reserve(&sub.id, 40).unwrap().unwrap();
+        let rollover = chrono::Utc::now().timestamp();
+        s.apply_reset(&sub.id, rollover, rollover + 600).unwrap();
+        assert!(s.try_charge(&sub.id, 25));
+        let current = s.try_reserve(&sub.id, 10).unwrap().unwrap();
+
+        s.release(&sub.id, &previous);
+        s.apply_reset(&sub.id, rollover, rollover + 600).unwrap();
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 35);
+        s.settle(&sub.id, &current, 4);
+        s.load().unwrap();
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 29);
+    }
+
+    #[test]
+    fn reading_preexisting_used_quota_does_not_guess_any_holds() {
+        let s = sub_store();
+        let mut sub = active_sub(&s, 100, 3600);
+        sub.amount_used = 37;
+        s.store.put(&format!("usersub:{}", sub.id), &sub).unwrap();
+        let reopened = SubscriptionStore::new(Arc::clone(&s.store));
+        assert!(reopened.index.read().holds.is_empty());
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 37);
+    }
+
+    #[test]
+    fn subscription_hold_amount_cannot_wrap_on_an_unlimited_pool() {
+        let s = sub_store();
+        let sub = active_sub(&s, 0, 3600);
+        assert!(s.try_charge(&sub.id, i64::MAX - 4));
+        assert!(s.try_reserve(&sub.id, 5).unwrap().is_none());
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, i64::MAX - 4);
+    }
+
+    #[cfg(not(feature = "sqlite-kv"))]
+    #[test]
+    fn subscription_hold_write_failure_does_not_admit_or_erase_reservations() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let sub = active_sub(&s, 100, 3600);
+        let previous = s.try_reserve(&sub.id, 20).unwrap().unwrap();
+
+        let path = dir.path().join(format!("usersub%3A{}.json", sub.id));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(s.try_reserve(&sub.id, 10).is_err());
+        s.release(&sub.id, &previous);
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 20);
+        assert_eq!(s.index.read().holds[&sub.id].len(), 1);
+
+        std::fs::remove_dir(path).unwrap();
+        s.release(&sub.id, &previous);
+        let reopened = SubscriptionStore::new(Arc::clone(&s.store));
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 0);
+        assert!(reopened.index.read().holds.is_empty());
     }
 
     #[test]
@@ -852,7 +1016,7 @@ mod tests {
                 candidate.status = "cancelled".into();
                 candidate.end_time = now;
             },
-            |candidate| {
+            |candidate, _| {
                 assert_eq!(candidate.amount_used, 0);
                 assert_eq!(candidate.status, "cancelled");
                 assert!(

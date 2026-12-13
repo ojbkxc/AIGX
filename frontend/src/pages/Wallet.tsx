@@ -22,6 +22,7 @@ import { Columns3, CreditCard, Receipt, AlertTriangle } from 'lucide-react';
 import { setQuotaPerYuan } from '../lib/quotaRate';
 import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
+import { readPaymentReturn, walletPathWithoutReturn, walletOrderStatus } from '../lib/wallet-return';
 import './Wallet.css';
 
 interface WalletUser {
@@ -159,6 +160,9 @@ export default function Wallet(): JSX.Element {
   const [epayFailed, setEpayFailed] = useState(false);
   // 订单是否加载失败：失败时显示错误态，不与「暂无订单」空态同时出现
   const [ordersFailed, setOrdersFailed] = useState(false);
+  const [paymentReturn, setPaymentReturn] = useState(() => readPaymentReturn(window.location.search));
+  const [paymentCheck, setPaymentCheck] = useState<'idle' | 'checking' | 'updated' | 'unavailable'>('idle');
+  const paymentRefreshInFlight = useRef(false);
   // 订单表分页（后端一次性返回全部；长列表前端分页）
   const [orderPage, setOrderPage] = useState(1);
   const addToast = useToast();
@@ -201,8 +205,6 @@ export default function Wallet(): JSX.Element {
     if (!list.includes(method)) setMethod(list[0]);
   }, [epay, method]);
 
-  // `silent`：后台刷新（支付回跳后的延迟刷新）不切骨架屏，避免整页闪一下。
-  //
   // 七路请求全部并发，但**区分「请求失败」与「未启用」**（审计 C 组）：
   //   - 关键请求（getMe / getEpayInfo）rejected → 整页错误态（横幅 + 重试），
   //     **绝不**把失败误报成「管理员尚未配置易支付」；
@@ -210,11 +212,12 @@ export default function Wallet(): JSX.Element {
   //   - 可选请求（签到 / 邀请 / 订阅）失败 → 单卡降级 + error Toast，不拖垮整页。
   // 旧实现全 `.catch(()=>null)`，把网络/后端故障静默吞成 null，用户只看到
   // 「未配置支付」，无从判断真因。
-  const load = useCallback(async (silent = false) => {
+  const load = useCallback(async () => {
     // FE-12：加载代次 —— 支付回跳的 3s 后静默刷新若先于首屏慢响应返回，
     // 旧快照不得覆盖新快照（余额停在支付前）。
     const seq = ++loadSeqRef.current;
-    if (!silent) setLoading(true);
+    setLoading(true);
+    setPaymentCheck((previous) => previous === 'checking' ? 'idle' : previous);
     setError('');
     const results = await Promise.allSettled([
       api.getMe(),
@@ -267,34 +270,54 @@ export default function Wallet(): JSX.Element {
       const cr = checkinR.value as { success?: boolean; data?: unknown };
       setCheckin(cr.success ? ((cr.data ?? null) as CheckinState | null) : null);
     }
-    if (optionalFailures.length > 0 && !silent) {
+    if (optionalFailures.length > 0) {
       addToast(tRef.current('部分数据加载失败，请刷新重试'), 'error');
     }
 
-    if (!silent) setLoading(false);
+    setLoading(false);
   }, [addToast]);
 
   useEffect(() => {
     void load();
+    return () => { loadSeqRef.current += 1; };
   }, [load]);
 
-  // 支付网关同步跳转回来时（`/wallet?pay=success|pending|fail`）：
-  // 提示结果、清掉 URL 参数，并在几秒后刷新余额/订单（异步回调可能稍晚到账）。
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const pay = params.get('pay');
-    if (!pay) return;
-    if (pay === 'success') addToast(t('充值成功，额度已到账'));
-    else if (pay === 'pending') addToast(t('支付结果确认中，到账后会自动刷新'));
-    else addToast(t('支付未完成或已取消'), 'error');
-    params.delete('pay');
-    const qs = params.toString();
-    window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : ''));
-    const timer = window.setTimeout(() => {
-      void load(true);
-    }, 3000);
-    return () => window.clearTimeout(timer);
-  }, [addToast, load, t]);
+    const { pathname, search, hash } = window.location;
+    if (new URLSearchParams(search).has('pay')) {
+      window.history.replaceState(window.history.state, '', walletPathWithoutReturn(pathname, search, hash));
+    }
+  }, []);
+
+  // Only re-read authenticated balance and orders. Never retry the payment or
+  // infer which order belongs to this return from an unrelated paid order.
+  const refreshPayment = async (): Promise<void> => {
+    if (paymentRefreshInFlight.current || loading) return;
+    paymentRefreshInFlight.current = true;
+    const seq = loadSeqRef.current;
+    setPaymentCheck('checking');
+    try {
+      const [account, list] = await Promise.allSettled([api.getMe(), api.myOrders()]);
+      if (seq !== loadSeqRef.current) return;
+      const balance = account.status === 'fulfilled' && account.value?.success !== false
+        ? account.value?.data : null;
+      const refreshed = list.status === 'fulfilled' && list.value?.success !== false
+        ? list.value?.data : null;
+      if (balance) {
+        setMe(balance as WalletUser);
+        if (!epayFailed) setError('');
+      }
+      if (Array.isArray(refreshed)) {
+        setOrders(refreshed as unknown as WalletOrder[]);
+        setOrdersFailed(false);
+      }
+      setPaymentCheck(balance && Array.isArray(refreshed) ? 'updated' : 'unavailable');
+    } catch {
+      if (seq === loadSeqRef.current) setPaymentCheck('unavailable');
+    } finally {
+      paymentRefreshInFlight.current = false;
+    }
+  };
 
   // 与后端 pay_money/topup_quota 对齐：档位折扣（金额 → 折扣比例）
   const discountFor = (amt: number): number => {
@@ -571,6 +594,27 @@ export default function Wallet(): JSX.Element {
       />
 
       {error && <div className="error-message">{error}</div>}
+
+      {paymentReturn && (
+        <div className="wallet-payment-return">
+          <p role="status">
+            {paymentCheck === 'updated'
+              ? t('已刷新余额和订单。请核对本次订单状态。')
+              : paymentCheck === 'unavailable'
+                ? t('暂时无法刷新余额或订单。请重试，先不要重复支付。')
+                : paymentReturn === 'returned'
+                  ? t('已返回钱包。请先核对订单状态，不要重复支付。')
+                  : t('未能从支付页确认结果。如已付款，请先核对订单，不要重复支付。')}
+          </p>
+          <div className="wallet-payment-return-actions">
+            <Button variant="outline" size="sm" disabled={paymentCheck === 'checking'} onClick={() => void refreshPayment()}>
+              {t(paymentCheck === 'checking' ? '加载中…' : '刷新余额和订单')}
+            </Button>
+            <a href="#wallet-orders">{t('查看我的订单')}</a>
+            <Button variant="ghost" size="sm" disabled={paymentCheck === 'checking'} onClick={() => setPaymentReturn(null)}>{t('关闭')}</Button>
+          </div>
+        </div>
+      )}
 
       {criticalFailed ? (
         <Card>
@@ -896,7 +940,7 @@ export default function Wallet(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       <Card
-        title={`${t('我的订单')} (${orders.length})`}
+        title={<span id="wallet-orders" tabIndex={-1}>{`${t('我的订单')} (${orders.length})`}</span>}
         actions={
           <div className="as-colset wallet-colset" ref={colPanelRef}>
             <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
@@ -988,10 +1032,10 @@ export default function Wallet(): JSX.Element {
                     <td>
                       <span className={
                         o.status === 'paid' ? 'badge badge-success'
-                          : o.status === 'expired' ? 'badge badge-neutral'
-                            : 'badge badge-warning'
+                          : o.status === 'pending' ? 'badge badge-warning'
+                            : 'badge badge-neutral'
                       }>
-                        {o.status === 'paid' ? t('已支付') : o.status === 'expired' ? t('已过期') : t('待支付')}
+                        {t(walletOrderStatus(o.status))}
                       </span>
                     </td>
                     )}

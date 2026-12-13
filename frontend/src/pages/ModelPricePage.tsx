@@ -824,6 +824,8 @@ function renderCountPriceCell(
 export interface ModelPricePageProps {
   /** 嵌入宿主页（Keys「模型价格」tab）时为 true：隐藏自身 PageHeader，只渲染内容。 */
   embedded?: boolean;
+  /** 从全局搜索进入时，仅定位此公开模型；不改变客户可见性规则。 */
+  modelPreset?: string;
 }
 
 /** 后端能力键 → 本地化标签（PP-36：中文界面不再直出 tools/vision 等英文键）。 */
@@ -890,7 +892,7 @@ function renderOfficialDetail(
   );
 }
 
-export default function ModelPricePage({ embedded = false }: ModelPricePageProps = {}): JSX.Element {
+export default function ModelPricePage({ embedded = false, modelPreset = '' }: ModelPricePageProps = {}): JSX.Element {
   const { t, i18n } = useTranslation();
   const addToast = useToast();
   // 管理员默认也是客户视图（3 列）；打开「显示未定价 / 已下架」后叠加 5 列编辑能力。
@@ -903,13 +905,21 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
   const unit: TokenUnit = '1m';
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(modelPreset);
+  const [exactModel, setExactModel] = useState(modelPreset);
   const [priceType, setPriceType] = useState<'all' | PriceType>('all');
   // 「有缓存价」筛选：只显示 cache_price > 0 的模型（用户核心诉求：缓存价要好找）
   const [cacheFilter, setCacheFilter] = useState<'all' | 'has'>('all');
   // 默认按输入价升序：最便宜在前（P1-3）；混合计价视图下失效（见 priceSortDisabled）
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'input', dir: 'asc' });
   const [expanded, setExpanded] = useState<string | null>(null);
+  useEffect(() => {
+    setQuery(modelPreset);
+    setExactModel(modelPreset);
+    setPriceType('all');
+    setCacheFilter('all');
+    setExpanded(null);
+  }, [modelPreset]);
 
   // ── 管理员行内改价（仅 admin 可见/可用；非 admin 不渲染编辑入口）──
   const queryClient = useQueryClient();
@@ -1287,12 +1297,13 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return baseRows.filter((m) => {
-      if (q && !m.model_name.toLowerCase().includes(q)) return false;
+      const name = m.model_name.toLowerCase();
+      if (q && (exactModel ? name !== q : !name.includes(q))) return false;
       if (priceType !== 'all' && priceTypeOf(m.price_type) !== priceType) return false;
       if (cacheFilter === 'has' && !hasCachePrice(m)) return false;
       return true;
     });
-  }, [baseRows, query, priceType, cacheFilter]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter]);
 
   /**
    * 混合计价视图（P1-3）：未筛选计价类型且可见行跨多种计价类型时，价格排序禁用
@@ -1341,6 +1352,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
   /** 搜索/筛选无命中时的空态引导——一键清除搜索与全部筛选。 */
   const resetFilters = (): void => {
     setQuery('');
+    setExactModel('');
     setPriceType('all');
     setCacheFilter('all');
   };
@@ -1756,7 +1768,7 @@ export default function ModelPricePage({ embedded = false }: ModelPricePageProps
                   className="form-input"
                   placeholder={t('搜索模型')}
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => { setExactModel(''); setQuery(e.target.value); }}
                   aria-label={t('搜索模型')}
                 />
               </div>

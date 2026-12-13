@@ -153,14 +153,9 @@ pub async fn handle_list_request_logs(
     let resolved_filter: Option<String>;
     let user_email: Option<String>;
     let (filter_user, filter_channel) = if admin {
-        resolved_filter = q.user.as_deref().and_then(|u| {
-            // 含 '@' 视为邮箱 → 解析 user_id；否则原样按 UUID 过滤
-            if u.contains('@') {
-                state.user_store.get_by_email(u).map(|usr| usr.id)
-            } else {
-                Some(u.to_string())
-            }
-        });
+        resolved_filter = super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
+            state.user_store.get_by_email(email).map(|matched| matched.id)
+        })?;
         (resolved_filter.as_deref(), q.channel.as_deref())
     } else {
         // 普通用户：必须登录，且只能看自己的
@@ -240,13 +235,12 @@ pub async fn handle_export_request_logs(
     let admin = verify_admin(&state, &headers).await.is_ok();
     let filter_user_id: Option<String> = if admin {
         // 管理员：user 参数支持邮箱（解析为 UUID）或 UUID 原样；与列表页语义一致
-        q.user.as_deref().and_then(|u| {
-            if u.contains('@') {
-                state.user_store.get_by_email(u).map(|usr| usr.id)
-            } else {
-                Some(u.to_string())
-            }
-        })
+        match super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
+            state.user_store.get_by_email(email).map(|matched| matched.id)
+        }) {
+            Ok(filter) => filter,
+            Err(error) => return error.into_response(),
+        }
     } else {
         // 普通用户：忽略 URL 中的 user 参数，强制只导出自己的（安全）
         match verify_user(&state, &headers).await {

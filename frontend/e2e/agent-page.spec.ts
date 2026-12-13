@@ -60,13 +60,17 @@ test.describe('AI 运维页 · 结构', () => {
       await page.locator('.mobile-drawer').press('Escape');
       await expect(page.locator('.mobile-drawer')).toHaveCount(0);
     } else {
-      await expect(page.locator('.agent-ops')).toBeVisible();
+      const panel = page.getByRole('complementary', { name: '运行信息', exact: true });
+      await expect(panel).toBeVisible();
+      await page.getByRole('button', { name: '运行信息', exact: true }).click();
+      await expect(panel).toBeFocused();
+      await expect(panel.getByRole('link', { name: '查看完整请求日志' })).toHaveAttribute('href', '/logs');
     }
 
     // 对话工作台骨架：会话抽屉（sidebar 变体）+ 消息流 + 输入区
     await expect(page.locator('.agent-shell')).toBeVisible();
     await expect(page.locator('.agent-main .agent-messages')).toBeVisible();
-    // 空态：标题 + 建议提示词（可点即发）
+    // 空态：标题 + 点击填入草稿的建议
     await expect(page.locator('.agent-empty-title')).toHaveText('AI 运维工作台');
     await expect(page.locator('.agent-empty-prompt').first()).toBeVisible();
     await expect(page.locator('.agent-input-row')).toBeVisible();
@@ -86,8 +90,8 @@ test.describe('AI 运维页 · 结构', () => {
     await expect(rolePill).toHaveText(/观察员/);
     await expect(rolePill).not.toHaveClass(/operator/);
     // 图标按钮：会话列表 / 助手设置 / 清空对话
-    await expect(page.locator('.agent-icon-btn[title="会话列表"]')).toBeVisible();
-    await expect(page.locator('.agent-icon-btn[title="助手设置"]')).toBeVisible();
+    await expect(page.getByRole('button', { name: '会话列表', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '助手设置', exact: true })).toBeVisible();
     await expect(page.locator('.agent-icon-btn[title="清空对话"]')).toBeVisible();
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
@@ -96,7 +100,7 @@ test.describe('AI 运维页 · 结构', () => {
   test('设置抽屉：点「助手设置」打开面板（不是空壳抽屉）', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/agent');
-    await page.locator('.agent-icon-btn[title="助手设置"]').click();
+    await page.getByRole('button', { name: '助手设置', exact: true }).click();
 
     const drawer = page.locator('.mobile-drawer');
     await expect(drawer).toBeVisible();
@@ -107,6 +111,37 @@ test.describe('AI 运维页 · 结构', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+test('手机宽度下快捷入口可点，建议只填草稿，输入法确认不误发', async ({ page }) => {
+  await loginAsAdmin(page, { sessions: [] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  let sends = 0;
+  await page.route(/\/api\/agent\/sessions\/[^/]+\/chat$/, (route) => {
+    sends += 1;
+    return route.abort();
+  });
+  await page.goto('/agent');
+  const nav = page.getByRole('navigation', { name: 'AI 运维导航' });
+  const trigger = nav.getByRole('button', { name: '运行信息', exact: true });
+  await expect(trigger).toHaveCSS('min-height', '44px');
+  await trigger.click();
+  const drawer = page.getByRole('dialog', { name: '运行信息' });
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  const suggestion = page.locator('.agent-empty-prompt').first();
+  const title = await suggestion.textContent();
+  await suggestion.click();
+  const input = page.getByRole('textbox', { name: '运维指令输入框' });
+  await expect(input).toHaveValue(title?.trim() ?? '');
+  await expect(input).toBeFocused();
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(page.locator('.agent-msg-user')).toHaveCount(0);
+  expect(sends).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test.describe('AI 运维页 · 一轮对话的交付面', () => {

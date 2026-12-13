@@ -550,13 +550,14 @@ pub(crate) async fn handle_list_models(
 
     // 聚合走与控制台下拉同一个函数（见 collect_available_models 的说明）：
     // 客户端能调到的模型，控制台就能选到，反之亦然。
-    // 未定价 / 已下架 / hidden / 分组受限模型剔除（见 retain_customer_models
+    // 未定价 / 已下架 / hidden / 分组或 Key 受限模型剔除（见 retain_customer_models
     // 与 customer_visible）：数据面会分别以 403 拒绝这类调用，清单里保留只会
     // 让客户端选到必然失败的模型。
     let owners = model_owner_index(&state);
     let aggregated = collect_available_models(&state).await;
     let data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
         .into_iter()
+        .filter(|(name, _)| key.allows_model(name))
         .map(|(name, channel_owned_by)| {
             // provider 先取出来再解析元信息：插件目录的上限申报是按 provider
             // 存的（同一模型 id 在两家可以不同），顺序反了就只能按模型名瞎猜。

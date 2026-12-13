@@ -397,6 +397,13 @@ pub(crate) fn verify_api_key_listing(
             };
             openai_error_response("auth_error", &e.to_string(), status)
         })?;
+    if !crate::model_key_source::check_current(&key) {
+        return Err(openai_error_response(
+            "auth_error",
+            "API key has been revoked",
+            StatusCode::UNAUTHORIZED,
+        ));
+    }
     // P1-2：列举入口同样给订阅用户豁免（钱包 0 但有活跃订阅池可用的用户
     // 仍应能拉模型清单）。免费模型在此无意义（没有具体 model），只查订阅。
     if !user_balance_allows_call(state, &key_obj, None) {

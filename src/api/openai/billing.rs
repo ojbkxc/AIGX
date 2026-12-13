@@ -607,7 +607,14 @@ pub(crate) fn stream_billing_tokens(
     }
 }
 
-/// 预留记录（P1：两段式计费；P0-2：用户/key 侧改为逐笔 token）
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SubscriptionAllocation {
+    subscription_id: String,
+    hold_id: String,
+    amount: i64,
+}
+
+/// 预留记录（P1：两段式计费；用户、key 和订阅均使用逐笔 token）
 #[derive(Clone)]
 pub(crate) struct Reservation {
     /// All clones belong to one request. Only the first terminal path can
@@ -620,10 +627,8 @@ pub(crate) struct Reservation {
     /// 订阅池承接的部分（P2 订阅化：优先于用户钱包扣减，结算/释放时
     /// 按 SubscriptionStore 的预留语义同步归还）
     pub reserved_sub: i64,
-    /// 各订阅分别承接的 (id, amount)（多订阅时逐个记录，防止
-    /// 跨订阅结算/释放时金额张冠李戴——原先只留最后一个 ID，前面的
-    /// 订阅池预留会被永久吞掉）
-    pub sub_allocs: Vec<(String, i64)>,
+    /// Each allocation owns a distinct subscription hold.
+    sub_allocs: Vec<SubscriptionAllocation>,
     /// 价格快照（P1-8：结算用预留时冻结的单价/倍率，防改价漂移）
     pub price_snapshot: PriceSnapshot,
 }
@@ -651,18 +656,18 @@ impl Reservation {
 /// must undo every earlier hold, including holds on multiple subscriptions.
 fn reserve_key_or_rollback(
     user_token: u64,
-    subscriptions: &[(String, i64)],
+    subscriptions: &[SubscriptionAllocation],
     reserve_key: impl FnOnce() -> Option<u64>,
     release_user: impl FnOnce(u64),
-    mut release_subscription: impl FnMut(&str, i64),
+    mut release_subscription: impl FnMut(&SubscriptionAllocation),
 ) -> Option<u64> {
     let result = reserve_key();
     if result.is_none() {
         if user_token != 0 {
             release_user(user_token);
         }
-        for (id, amount) in subscriptions {
-            release_subscription(id, *amount);
+        for allocation in subscriptions {
+            release_subscription(allocation);
         }
     }
     result
@@ -704,13 +709,13 @@ pub(crate) fn reserve_usage(
     // 池不足的部分回退用户钱包（须订阅允许 overflow），零订阅时全走钱包。
     let mut remaining_cost = estimated_cost;
     let mut reserved_sub: i64 = 0;
-    let mut sub_allocs: Vec<(String, i64)> = Vec::new();
+    let mut sub_allocs: Vec<SubscriptionAllocation> = Vec::new();
     if let Some(uid) = &api_key.user_id {
         let now = chrono::Utc::now().timestamp();
         let subs = state.subscription_store.find_active(uid, now);
         for sub in &subs {
             let pool = if sub.amount_total > 0 {
-                sub.amount_total - sub.amount_used
+                sub.amount_total.saturating_sub(sub.amount_used.max(0))
             } else {
                 remaining_cost // 不限池：全部承接
             };
@@ -718,19 +723,41 @@ pub(crate) fn reserve_usage(
                 continue;
             }
             let take = pool.min(remaining_cost);
-            if state.subscription_store.try_reserve(&sub.id, take) {
-                reserved_sub += take;
-                remaining_cost -= take;
-                sub_allocs.push((sub.id.clone(), take));
-                if remaining_cost <= 0 {
-                    break;
+            match state.subscription_store.try_reserve(&sub.id, take) {
+                Ok(Some(hold_id)) => {
+                    reserved_sub += take;
+                    remaining_cost -= take;
+                    sub_allocs.push(SubscriptionAllocation {
+                        subscription_id: sub.id.clone(),
+                        hold_id,
+                        amount: take,
+                    });
+                    if remaining_cost <= 0 {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    for allocation in &sub_allocs {
+                        state
+                            .subscription_store
+                            .release(&allocation.subscription_id, &allocation.hold_id);
+                    }
+                    tracing::error!(%error, "Could not persist a subscription hold");
+                    return Err(openai_error_response(
+                        "server_error",
+                        "Unable to reserve subscription quota",
+                        StatusCode::SERVICE_UNAVAILABLE,
+                    ));
                 }
             }
         }
         // 池不够且订阅禁止钱包兜底 → 回滚已预留部分并拒绝
         if remaining_cost > 0 && !state.subscription_store.wallet_overflow_allowed(uid, now) {
-            for (sid, amount) in &sub_allocs {
-                state.subscription_store.release(sid, *amount);
+            for allocation in &sub_allocs {
+                state
+                    .subscription_store
+                    .release(&allocation.subscription_id, &allocation.hold_id);
             }
             return Err(openai_error_response(
                 "insufficient_quota",
@@ -748,8 +775,10 @@ pub(crate) fn reserve_usage(
                 Some(tok) => user_token = tok,
                 None => {
                     // 回滚订阅池预留
-                    for (sid, amount) in &sub_allocs {
-                        state.subscription_store.release(sid, *amount);
+                    for allocation in &sub_allocs {
+                        state
+                            .subscription_store
+                            .release(&allocation.subscription_id, &allocation.hold_id);
                     }
                     return Err(openai_error_response(
                         "insufficient_quota",
@@ -776,7 +805,11 @@ pub(crate) fn reserve_usage(
                 state.user_store.release_quota(uid, token);
             }
         },
-        |id, amount| state.subscription_store.release(id, amount),
+        |allocation| {
+            state
+                .subscription_store
+                .release(&allocation.subscription_id, &allocation.hold_id);
+        },
     )
     .ok_or_else(|| {
         openai_error_response(
@@ -795,26 +828,17 @@ pub(crate) fn reserve_usage(
         price_snapshot,
     })
 }
-/// 结算分配计划（纯函数，单测覆盖）：返回
-/// 「每个订阅实际承接额（与 `sub_allocs` 逐位对应）」与「钱包侧溢出额」。
-///
-/// 口径：
-/// - 按预留顺序承接，每笔承接额 = `min(预留额, 剩余实际消费)`；
-/// - 归属全部订阅预留之后仍有剩余 → 那是**钱包侧溢出**，由调用方去扣余额；
-/// - 剩余归零之后，后面那些订阅的承接额是 **0**，不是「跳过」——
-///   [`crate::plan::subscription::SubscriptionStore::settle`] 的
-///   `actual = 0` 等价于「全额归还预留」。少算这一笔，它们的预留会永久留在
-///   `amount_used` 里：订阅库**没有**超时回收（`main.rs` 的
-///   `release_stale_reservations` 只扫用户库与 key 库），那部分池额度
-///   从此不可用。
-fn plan_sub_settlement(sub_allocs: &[(String, i64)], actual_cost: i64) -> (Vec<i64>, i64) {
+/// Allocate actual usage in the existing order, including zero for every unused hold.
+fn plan_sub_settlement(amounts: impl IntoIterator<Item = i64>, actual_cost: i64) -> (Vec<i64>, i64) {
     let mut remaining = actual_cost.max(0);
-    let mut takes = Vec::with_capacity(sub_allocs.len());
-    for (_, reserved) in sub_allocs {
-        let take = (*reserved).max(0).min(remaining);
-        remaining -= take;
-        takes.push(take);
-    }
+    let takes = amounts
+        .into_iter()
+        .map(|amount| {
+            let take = amount.max(0).min(remaining);
+            remaining -= take;
+            take
+        })
+        .collect();
     (takes, remaining)
 }
 
@@ -833,9 +857,12 @@ fn distribute_settlement(
     // P2 订阅化：结算订阅池预留（多订阅逐个结算，含「承接额为 0 = 全额归还」
     // 的那几笔——不能因为剩余实际消费已经归零就 break，理由见
     // [`plan_sub_settlement`]）。
-    let (sub_takes, wallet_cost) = plan_sub_settlement(&reservation.sub_allocs, actual_cost);
-    for ((sid, reserved), take) in reservation.sub_allocs.iter().zip(sub_takes) {
-        state.subscription_store.settle(sid, *reserved, take);
+    let (sub_takes, wallet_cost) =
+        plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost);
+    for (allocation, take) in reservation.sub_allocs.iter().zip(sub_takes) {
+        state
+            .subscription_store
+            .settle(&allocation.subscription_id, &allocation.hold_id, take);
     }
 
     // 结算用户配额（按 token 精确摘除预留；超额记 overdraft，P0-3）
@@ -984,8 +1011,10 @@ pub(crate) fn release_reservation(
         }
     }
     if reservation.reserved_sub > 0 {
-        for (sid, amount) in &reservation.sub_allocs {
-            state.subscription_store.release(sid, *amount);
+        for allocation in &reservation.sub_allocs {
+            state
+                .subscription_store
+                .release(&allocation.subscription_id, &allocation.hold_id);
         }
     }
     if reservation.key_token != 0 {
@@ -2070,7 +2099,18 @@ mod price_snapshot_tests {
 
     #[test]
     fn denied_key_admission_releases_every_prior_hold_once() {
-        let subs = vec![("a".to_owned(), 30), ("b".to_owned(), 20)];
+        let subs = vec![
+            SubscriptionAllocation {
+                subscription_id: "a".into(),
+                hold_id: "hold-a".into(),
+                amount: 30,
+            },
+            SubscriptionAllocation {
+                subscription_id: "b".into(),
+                hold_id: "hold-b".into(),
+                amount: 20,
+            },
+        ];
         let mut wallet = Vec::new();
         let mut released = Vec::new();
         assert_eq!(
@@ -2079,9 +2119,7 @@ mod price_snapshot_tests {
                 &subs,
                 || None,
                 |t| wallet.push(t),
-                |id, q| {
-                    released.push((id.to_owned(), q));
-                }
+                |allocation| released.push(allocation.clone()),
             ),
             None
         );
@@ -2096,7 +2134,7 @@ mod price_snapshot_tests {
             &subs,
             || None,
             |_| panic!("no wallet hold"),
-            |id, q| released.push((id.to_owned(), q)),
+            |allocation| released.push(allocation.clone()),
         )
         .is_none());
         assert_eq!(released, subs);
@@ -2107,7 +2145,7 @@ mod price_snapshot_tests {
                 &subs,
                 || Some(9),
                 |_| panic!("admitted request keeps its wallet hold"),
-                |_, _| panic!("admitted request keeps its subscription holds"),
+                |_| panic!("admitted request keeps its subscription holds"),
             ),
             Some(9)
         );
@@ -2145,17 +2183,28 @@ mod price_snapshot_tests {
         // Preserve a previous charge and an unrelated request's wallet hold.
         assert!(subs.try_charge("first", 11));
         let _unrelated = users.reserve_quota(&user.id, 8).unwrap();
-        assert!(subs.try_reserve("first", 30));
-        assert!(subs.try_reserve("second", 20));
+        let first = subs.try_reserve("first", 30).unwrap().unwrap();
+        let second = subs.try_reserve("second", 20).unwrap().unwrap();
         let wallet = users.reserve_quota(&user.id, 20).unwrap();
         assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 72);
 
         let result = reserve_key_or_rollback(
             wallet,
-            &[("first".into(), 30), ("second".into(), 20)],
+            &[
+                SubscriptionAllocation {
+                    subscription_id: "first".into(),
+                    hold_id: first,
+                    amount: 30,
+                },
+                SubscriptionAllocation {
+                    subscription_id: "second".into(),
+                    hold_id: second,
+                    amount: 20,
+                },
+            ],
             || keys.reserve_quota(&key.id, 70),
             |token| users.release_quota(&user.id, token),
-            |id, amount| subs.release(id, amount),
+            |allocation| subs.release(&allocation.subscription_id, &allocation.hold_id),
         );
         assert_eq!(result, None);
         assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 92);
@@ -2526,8 +2575,8 @@ mod price_snapshot_tests {
     /// **100 额度**从此不可用。
     #[test]
     fn settlement_plan_releases_trailing_subscriptions() {
-        let subs = vec![("s1".to_string(), 100_i64), ("s2".to_string(), 100_i64)];
-        let (takes, wallet) = plan_sub_settlement(&subs, 60);
+        let subs = [100, 100];
+        let (takes, wallet) = plan_sub_settlement(subs, 60);
         assert_eq!(takes, vec![60, 0], "s2 必须结算 actual=0 以归还预留");
         assert_eq!(wallet, 0, "订阅池全额承接，钱包不动");
     }
@@ -2536,12 +2585,12 @@ mod price_snapshot_tests {
     /// 旧实现在 `user_token == 0` 时把它整段丢掉：少扣）。
     #[test]
     fn settlement_plan_charges_wallet_overflow() {
-        let subs = vec![("s1".to_string(), 100_i64), ("s2".to_string(), 100_i64)];
-        let (takes, wallet) = plan_sub_settlement(&subs, 250);
+        let subs = [100, 100];
+        let (takes, wallet) = plan_sub_settlement(subs, 250);
         assert_eq!(takes, vec![100, 100]);
         assert_eq!(wallet, 50, "溢出 50 额度必须落到钱包侧");
         // 单订阅承接全部估算额（user_token == 0 的形态）：溢出 50
-        let (takes, wallet) = plan_sub_settlement(&[("s1".to_string(), 100)], 150);
+        let (takes, wallet) = plan_sub_settlement([100], 150);
         assert_eq!(takes, vec![100]);
         assert_eq!(wallet, 50);
     }
@@ -2549,10 +2598,10 @@ mod price_snapshot_tests {
     /// 无实际消费（缓存命中免费 / 失败释放）：所有预留都拿到 0，全额归还。
     #[test]
     fn settlement_plan_zero_cost_releases_everything() {
-        let subs = vec![("s1".to_string(), 120_i64), ("s2".to_string(), 80_i64)];
-        assert_eq!(plan_sub_settlement(&subs, 0), (vec![0, 0], 0));
+        let subs = [120, 80];
+        assert_eq!(plan_sub_settlement(subs, 0), (vec![0, 0], 0));
         // 负值（不该出现）也钳成 0，不得反向计费
-        assert_eq!(plan_sub_settlement(&subs, -5), (vec![0, 0], 0));
+        assert_eq!(plan_sub_settlement(subs, -5), (vec![0, 0], 0));
     }
 
     /// B-10：`GuardedStream` 的 cancel 必须 waker 驱动 —— 内层流空闲（Pending）

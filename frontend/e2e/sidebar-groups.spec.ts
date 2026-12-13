@@ -48,7 +48,7 @@ test.describe('侧栏菜单隐藏', () => {
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
     const names = ['概览', '网关与路由', '分发与商业化', '交互、调试与系统'];
-    const groups = side.locator('.sidebar-nav-group');
+    const groups = desktopSide.locator('.sidebar-nav-group');
     await expect(groups).toHaveCount(names.length);
     for (const [index, name] of names.entries()) {
       await expect(groups.nth(index)).toHaveAttribute('aria-label', name);
@@ -159,7 +159,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.nav-item[href="/ghost-menu"]')).toHaveCount(0);
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     // 老 groups 字段完全不参与渲染：分组数量只由 SIDEBAR_GROUPS 决定（管理员 4 组）
-    await expect(side.locator('.sidebar-nav-group')).toHaveCount(4);
+    await expect(page.locator('.sidebar-desktop .sidebar-nav-group')).toHaveCount(4);
     //（normalizeHidden 读时规整、不回写 localStorage：ghost 只在渲染层被丢弃，
     //  存储里的原始值不动，故这里只断言渲染行为）
 
@@ -189,4 +189,41 @@ test.describe('侧栏菜单隐藏', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+test('an acknowledged reset replaces stale browser layout without uploading it', async ({ page }) => {
+  await loginAsAdmin(page, { sessions: [] });
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, JSON.stringify({ hidden: ['/chat'] }));
+  }, LAYOUT_KEY);
+  let puts = 0;
+  await page.route('**/api/sidebar-layout', (route) => {
+    if (route.request().method() === 'PUT') puts += 1;
+    return route.fulfill({ json: { success: true, initialized: true, layout: null } });
+  });
+  await page.goto('/');
+  await expect(page.locator('.sidebar-desktop .nav-item[href="/chat"]')).toHaveCount(1);
+  expect((await layoutStored(page))?.hidden).toEqual([]);
+  expect(puts).toBe(0);
+});
+
+test('an unreadable layout retains the local view and never writes back on focus', async ({ page }) => {
+  await loginAsAdmin(page, { sessions: [] });
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, JSON.stringify({ hidden: ['/chat'] }));
+  }, LAYOUT_KEY);
+  let puts = 0;
+  let reads = 0;
+  await page.route('**/api/sidebar-layout', (route) => {
+    if (route.request().method() === 'PUT') puts += 1;
+    if (route.request().method() === 'GET') reads += 1;
+    return route.fulfill({ status: 503, json: { success: false } });
+  });
+  await page.goto('/');
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  const previous = reads;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => reads).toBeGreaterThan(previous);
+  await expect(page.locator('.sidebar-desktop .nav-item[href="/chat"]')).toHaveCount(0);
+  expect((await layoutStored(page))?.hidden).toEqual(['/chat']);
+  expect(puts).toBe(0);
 });

@@ -85,3 +85,23 @@
   justify-content: center;
   padding: 7px 0;
 }
+
+
+/* Keep desktop group spacing intact; mobile shows only role-relevant pinned links first. */
+.sidebar-extra-links {
+  display: contents;
+}
+
+.sidebar-extra-links[hidden] {
+  display: none;
+}
+
+.sidebar-main-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-more-btn[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}

@@ -7,14 +7,16 @@
 import { API_BASE, request } from '../client';
 import type { SidebarLayout } from '@/lib/sidebar-layout';
 
-/** 端点返回形态。兼容裸 `{layout}` 与 `{data:{layout}}`（见 lib 的 extractLayout）。 */
+/** 端点返回形态。兼容裸 `{layout}` 与 `{data:{layout}}`（兼容旧客户端和旧后端）。 */
 export interface SidebarLayoutEnvelope {
+  success?: boolean;
   layout?: SidebarLayout | null;
-  data?: { layout?: SidebarLayout | null };
+  initialized?: boolean;
+  data?: { layout?: SidebarLayout | null; initialized?: boolean };
 }
 
 export const endpoints = {
-  /** 读服务端权威布局（null = 没存过，前端用默认布局） */
+  /** initialized 区分从未存过与已明确恢复默认。 */
   getSidebarLayout: (): Promise<SidebarLayoutEnvelope> =>
     request<SidebarLayoutEnvelope>('GET', `${API_BASE}/sidebar-layout`),
   /** 整份写回；传 null = 恢复默认（后端落 `{}`，读出仍按 null 处理） */

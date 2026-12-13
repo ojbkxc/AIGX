@@ -280,6 +280,44 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
+  test('模型精确链接优先于历史供应商筛选，不匹配部分 ID', async ({ page }) => {
+    await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
+    await expect(dataRows(page)).toContainText('unpriced-model');
+    await page.goto('/model-manage?model=glm-4.7-flash');
+    await expect(page.getByRole('textbox', { name: '搜索模型' })).toHaveValue('glm-4.7-flash');
+    await expect(dataRows(page)).toHaveCount(1);
+    await expect(dataRows(page)).toContainText('glm-4.7-flash');
+
+    await page.goto('/model-manage?model=glm-4.7');
+    await expect(page.getByRole('textbox', { name: '搜索模型' })).toHaveValue('glm-4.7');
+    await expect(page.getByText('没有匹配「glm-4.7」的模型')).toBeVisible();
+    await expect(dataRows(page)).toHaveCount(0);
+  });
+
+  test('从渠道跳转后，获取模型跟随当前供应商，不会重新聚焦原渠道', async ({ page }) => {
+    // Remember a different sidebar selection before following the provider link.
+    await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
+    await expect(dataRows(page)).toContainText('unpriced-model');
+
+    await page.goto('/model-manage?channel_id=ch-1');
+    await expect(page.locator('.mm-title-name')).toHaveText('lxchat-glm');
+    await expect(dataRows(page)).toContainText('glm-4.7-flash');
+    await page.getByRole('button', { name: '获取模型', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const reviewButton = () => dialog.locator('.mm-fetch-row').first()
+      .getByRole('button', { name: '查看发现结果' });
+    await expect(dialog.locator('.mm-fetch-row').first()).toContainText('lxchat-glm');
+    await expect(reviewButton()).toHaveAttribute('aria-expanded', 'true');
+    await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+
+    await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
+    await expect(dataRows(page)).toContainText('unpriced-model');
+    await page.getByRole('button', { name: '获取模型', exact: true }).click();
+    // Catalog and channel fixtures differ in labels but share the saved ch-2 ID.
+    await expect(dialog.locator('.mm-fetch-row').first()).toContainText('cf-free-gateway');
+    await expect(reviewButton()).toHaveAttribute('aria-expanded', 'true');
+  });
+
   test('「获取模型」：只更新发现记录，选中后才单独添加模型', async ({
     page,
     pageErrors,

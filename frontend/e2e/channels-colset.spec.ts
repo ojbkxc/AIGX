@@ -42,6 +42,21 @@ function readColcfg(page: import('@playwright/test').Page): Promise<Array<{ key:
   }, COLCFG_KEY);
 }
 
+test('渠道精确链接仅展示指定供应商，不打开编辑框', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/channels?channel_id=ch-2');
+  const data = page.locator('td.col-name');
+  await expect(data).toHaveCount(1);
+  await expect(data).toContainText('cf-free-gateway');
+  await expect(page.getByRole('textbox', { name: '搜索供应商' })).toHaveValue('cf-free-gateway');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.getByRole('button', { name: '全部供应商', exact: true }).click();
+  await expect(page).toHaveURL(/\/channels$/);
+  await expect(data.first()).toBeVisible();
+  expect(await data.count()).toBeGreaterThan(1);
+});
+
 test.describe('渠道列设置面板', () => {
   test('面板骨架：四列表头 + 十一行，select/actions 不进面板', async ({ page, pageErrors }) => {
     await loginAsAdmin(page);

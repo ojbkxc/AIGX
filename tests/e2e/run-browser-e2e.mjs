@@ -85,11 +85,12 @@ function solveAltcha(ch) {
   throw new Error('ALTCHA solve failed');
 }
 
-async function api(base, method, reqPath, body, token) {
+async function api(base, method, reqPath, body, token, extraHeaders = {}) {
   const res = await fetch(base + reqPath, {
     method,
     headers: {
       'content-type': 'application/json',
+      ...extraHeaders,
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -259,12 +260,82 @@ try {
     priority: 100,
     weight: 100,
     status: 'enabled',
-    models: ['deepseek-chat'],
+    models: ['deepseek-chat', 'e2e-catalog-secondary'],
   }, adminToken);
   if (!chRes.ok) {
     die(`渠道注册失败: ${chRes.text.slice(0, 300)}`);
   }
   log('mock 渠道已注册 (deepseek-chat)');
+
+  // Normal customer journey against this disposable gateway: admin publishes
+  // models, creates a scoped Key, client obtains its catalog and calls a model.
+  const modelNames = ['deepseek-chat', 'e2e-catalog-secondary'];
+  for (const name of modelNames) {
+    const price = await api(base, 'POST', '/api/pricing', {
+      model_name: name, input_price: 50, output_price: 100, price_type: 'token',
+    }, adminToken);
+    if (!price.ok || price.body?.success === false) {
+      die(`业务链目录定价失败: HTTP ${price.status}`);
+    }
+  }
+  const newKey = async (name, allowedModels) => {
+    const result = await api(base, 'POST', '/api/tokens', { name, allowed_models: allowedModels }, adminToken);
+    const key = result.body?.data?.plain_key;
+    const id = result.body?.data?.id;
+    if (!result.ok || !key || !id) die(`业务链 Key 创建失败: HTTP ${result.status}`);
+    return { key, id };
+  };
+  const restricted = await newKey('browser-e2e-model-scope', ['DEEPSEEK-CHAT']);
+  const ordinary = await newKey('browser-e2e-unrestricted-catalog', []);
+  const ids = (result) => (Array.isArray(result.body?.data) ? result.body.data.map((model) => model.id) : []);
+  const unrestricted = await api(base, 'GET', '/v1/models', undefined, ordinary.key);
+  if (!unrestricted.ok || !modelNames.every((model) => ids(unrestricted).includes(model))) {
+    die(`业务链未准备好两个已上架模型: HTTP ${unrestricted.status}`);
+  }
+  const visible = await api(base, 'GET', '/v1/models', undefined, restricted.key);
+  if (!visible.ok || ids(visible).length !== 1 || ids(visible)[0] !== modelNames[0]) {
+    die(`业务链 Key 模型目录与范围不一致: HTTP ${visible.status}`);
+  }
+  const anthropic = await api(base, 'GET', '/v1/models', undefined, restricted.key, {
+    'anthropic-version': '2023-06-01',
+  });
+  if (!anthropic.ok || ids(anthropic).length !== 1 || ids(anthropic)[0] !== modelNames[0] ||
+      anthropic.body?.data?.[0]?.type !== 'model') {
+    die(`业务链 Anthropic 模型目录与范围不一致: HTTP ${anthropic.status}`);
+  }
+  const reply = await api(base, 'POST', '/v1/chat/completions', {
+    model: modelNames[0],
+    messages: [{ role: 'user', content: '请回复业务链回归测试。' }],
+  }, restricted.key);
+  if (!reply.ok || !reply.body?.choices?.[0]?.message?.content) {
+    die(`业务链已授权模型调用失败: HTTP ${reply.status}`);
+  }
+  let billedRow;
+  for (let i = 0; i < 30; i++) {
+    const queried = await api(base, 'GET', '/api/logs/requests?model=deepseek-chat&size=10', undefined, adminToken);
+    if (!queried.ok) die(`业务链日志读取失败: HTTP ${queried.status}`);
+    billedRow = queried.body?.data?.find((row) => row.key_id === restricted.id && row.status_code === 200);
+    if (billedRow) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const keyList = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+  const keyRow = keyList.body?.data?.find((row) => row.id === restricted.id);
+  if (!keyList.ok || !(billedRow?.cost > 0) || keyRow?.used_quota !== billedRow.cost) {
+    die('业务链结算未对齐：这把新 Key 的单次调用用量应等于请求日志费用');
+  }
+  log('PASS — 模型发布 → 按 Key 范围展示目录 → 真网关调用 → Key 用量与日志费用对账');
+
+  const userFilter = encodeURIComponent('missing-account@example.test');
+  for (const endpoint of [
+    `/api/tokens?all=1&user=${userFilter}`,
+    `/api/logs/requests?user=${userFilter}`,
+    `/api/logs/requests/export?user=${userFilter}&format=json`,
+  ]) {
+    const selected = await api(base, 'GET', endpoint, undefined, adminToken);
+    if (selected.status !== 404) die(`业务链指定账号查无结果: 预期 404，实际 ${selected.status}`);
+  }
+  log('PASS — 管理员指定的账号不存在时，Key、日志和导出不会退回全量');
+
 
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(

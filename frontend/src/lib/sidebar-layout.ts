@@ -14,7 +14,7 @@
  * ── 存在哪里：库是权威，localStorage 是首帧缓存 ───────────────
  * 权威副本在服务端（`GET/PUT /api/sidebar-layout`）。多设备 / 多 origin
  * 时 localStorage 天然隔离，只存本机会出现「在 A 处隐藏的菜单在 B 处照旧显示」。
- * 写：先缓存（立刻生效、刷新不丢），再 fire-and-forget 推库；推失败只 warn。
+ * 写：先缓存在本机，再依用户操作顺序推送；旧响应不能回滚新状态。
  * 读：同步读缓存画首帧，异步对库做同步（syncFromServer）。
  *
  * ── 向后兼容 ────────────────────────────────────────────────
@@ -30,6 +30,7 @@ import {
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
+import { classifyLayoutRead, createLayoutSyncGate } from './layout-sync-gate';
 
 /** 一枚侧栏菜单。key = 路由 path（唯一、稳定）。 */
 export interface SidebarMenu {
@@ -201,9 +202,7 @@ export const STORAGE_KEY = 'aigx-sidebar-layout-v1';
 /** 布局变更后广播的事件名（同源多实例同步用）。 */
 export const LAYOUT_EVENT = 'aigx:sidebar-layout';
 
-/** 最近一次本地写入时刻，用于躲开「自己刚写的还没到库」的竞态窗口。 */
-let lastLocalWriteAt = 0;
-const LOCAL_WRITE_GRACE_MS = 3000;
+const syncGate = createLayoutSyncGate();
 
 /** 读首帧缓存；无缓存 / 坏 JSON 一律退回默认布局。 */
 export function readLayout(): SidebarLayout {
@@ -222,7 +221,7 @@ export function readLayout(): SidebarLayout {
  */
 export function writeLayout(
   layout: SidebarLayout,
-  pushRemote?: (layout: unknown) => Promise<unknown>,
+  pushRemote?: (layout: SidebarLayout) => Promise<unknown>,
 ): SidebarLayout {
   const normalized = normalizeHidden(layout);
   // 向后兼容：写盘时附带默认占位 groups，让旧客户端不至于拿到空数据
@@ -232,9 +231,8 @@ export function writeLayout(
   } catch {
     /* 存不下只影响下次启动，不影响本次会话 */
   }
-  lastLocalWriteAt = Date.now();
   if (pushRemote) {
-    void pushRemote(payload).catch((err: unknown) => {
+    void syncGate.write(() => pushRemote(payload)).catch((err: unknown) => {
       console.warn('侧边栏布局保存到服务端失败（本机已生效，其它设备看不到这次改动）:', err);
     });
   }
@@ -242,67 +240,34 @@ export function writeLayout(
 }
 
 /**
- * 从服务端拉一次布局并与缓存对齐。启动、窗口聚焦时调用。
- * getRemote / pushRemote 由调用方注入（避免 lib ↔ api 循环依赖）。
- * 返回 true 表示缓存被更新过。
+ * Refresh from the server, but never turn a missing or invalid response into a write.
+ * A confirmed reset uses the default; missing personal preferences keep the local view.
  */
-export async function syncFromServer(
-  getRemote: () => Promise<unknown>,
-  pushRemote: (layout: unknown) => Promise<unknown>,
-): Promise<boolean> {
-  if (Date.now() - lastLocalWriteAt < LOCAL_WRITE_GRACE_MS) return false;
+export async function syncFromServer(getRemote: () => Promise<unknown>): Promise<boolean> {
+  const token = syncGate.readToken();
+  if (!token) return false;
   let remote: unknown;
   try {
     remote = await getRemote();
   } catch {
-    return false; // 端点未就绪/离线：继续用缓存
+    return false;
   }
-  if (Date.now() - lastLocalWriteAt < LOCAL_WRITE_GRACE_MS) return false;
+  if (!syncGate.current(token)) return false;
 
-  const layoutValue = extractLayout(remote);
-
-  // 库里有布局：规整后覆盖缓存；与缓存不同才广播重画。
-  if (layoutValue && typeof layoutValue === 'object') {
-    const incoming = normalizeHidden(layoutValue);
-    const incomingText = JSON.stringify(incoming);
-    let cachedText: string | null = null;
-    try {
-      cachedText = localStorage.getItem(STORAGE_KEY);
-    } catch {
-      cachedText = null;
-    }
-    if (cachedText === incomingText) return false;
-    try {
-      localStorage.setItem(STORAGE_KEY, incomingText);
-    } catch {
-      /* 写不进缓存也仍然广播：本次会话按服务端那份渲染 */
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(LAYOUT_EVENT));
-    }
-    return true;
+  const result = classifyLayoutRead(remote);
+  if (result.kind === 'ignore') return false;
+  const incoming = result.kind === 'default' ? defaultLayout() : normalizeHidden(result.value);
+  const incomingText = JSON.stringify(incoming);
+  try {
+    if (localStorage.getItem(STORAGE_KEY) === incomingText) return false;
+    localStorage.setItem(STORAGE_KEY, incomingText);
+  } catch {
+    // The in-process event still carries the verified layout if storage is unavailable.
   }
-
-  // 库里没存过（首次落库）：把本机缓存上行一次（老用户无感迁移）。
-  lastLocalWriteAt = Date.now();
-  const current = readLayout();
-  const payload = { ...current, groups: defaultGroupsPlaceholder() };
-  void pushRemote(payload).catch((err: unknown) => {
-    console.warn('侧边栏布局首次上行失败:', err);
-  });
-  return false;
-}
-
-/** 兼容 `{layout}` 与 `{data:{layout}}` 两种外层形态。 */
-function extractLayout(remote: unknown): unknown {
-  if (!remote || typeof remote !== 'object') return null;
-  const obj = remote as Record<string, unknown>;
-  if ('layout' in obj) return obj.layout;
-  const data = obj.data;
-  if (data && typeof data === 'object' && 'layout' in (data as Record<string, unknown>)) {
-    return (data as Record<string, unknown>).layout;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<SidebarLayout>(LAYOUT_EVENT, { detail: incoming }));
   }
-  return null;
+  return true;
 }
 
 /**

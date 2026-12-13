@@ -44,6 +44,21 @@ pub fn error_response(message: &str, status: StatusCode) -> (StatusCode, Json<Va
     )
 }
 
+/// Admin lists and exports must distinguish an omitted filter (all users)
+/// from an email filter that resolved to no user.
+pub(super) fn resolve_admin_user_filter(
+    requested: Option<&str>,
+    lookup_email: impl FnOnce(&str) -> Option<String>,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    match requested.map(str::trim).filter(|user| !user.is_empty()) {
+        None => Ok(None),
+        Some(user) if user.contains('@') => lookup_email(user)
+            .map(Some)
+            .ok_or_else(|| error_response("User filter not found", StatusCode::NOT_FOUND)),
+        Some(id) => Ok(Some(id.to_owned())),
+    }
+}
+
 /// 可选字段的三态反序列化（`Option<Option<T>>`）：键缺失 = `None`（不动）；
 /// 显式 `null` = `Some(None)`（清空）；有值 = `Some(Some(v))`（覆盖）。
 ///
@@ -330,6 +345,24 @@ pub fn default_size() -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admin_user_filter_never_widens_an_unmatched_account_query() {
+        let lookup = |email: &str| (email == "known@example.test").then(|| "owner-id".into());
+        assert!(super::resolve_admin_user_filter(None, lookup)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            super::resolve_admin_user_filter(Some(" known@example.test "), lookup).unwrap(),
+            Some("owner-id".to_owned())
+        );
+        assert_eq!(
+            super::resolve_admin_user_filter(Some("historical-id"), lookup).unwrap(),
+            Some("historical-id".to_owned())
+        );
+        let failure = super::resolve_admin_user_filter(Some("unknown@example.test"), lookup);
+        assert_eq!(failure.unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
+    }
+
     use super::*;
 
     /// 三态反序列化探针（字段形状与 `PriceBody` / `PriceRequest` 的

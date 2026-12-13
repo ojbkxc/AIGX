@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::config::AppConfig;
+use crate::payment::order_store::TopUpSettlement;
 use crate::pricing::RatioConfig;
 use crate::user;
 use crate::user::checkin::CheckinError;
@@ -719,9 +720,62 @@ fn urlencoding_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
+/// Existing Epay tolerance and legacy quota formula are unchanged. Both
+/// callbacks share the same settlement/notification path.
+async fn settle_epay_topup(
+    state: &AppState,
+    config: &AppConfig,
+    trade_no: &str,
+    callback_money: Option<f64>,
+) -> anyhow::Result<TopUpSettlement> {
+    let Some(order) = state.order_store.get(trade_no) else {
+        return Ok(TopUpSettlement::NotPending);
+    };
+    let tolerance = (order.money * 0.02).max(0.01);
+    if !callback_money.is_some_and(|money| {
+        money.is_finite() && order.money.is_finite() && (money - order.money).abs() <= tolerance
+    }) {
+        tracing::warn!("Epay callback amount invalid or mismatched for order {trade_no}");
+        return Ok(TopUpSettlement::NotPending);
+    }
+
+    let price = config.epay.price;
+    let quota_per_yuan = config.epay.quota_per_yuan();
+    let settled = super::orders::settle_topup(state, trade_no, move |order| {
+        Ok(if order.quota > 0 {
+            order.quota
+        } else if order.money > 0.0 && price > 0.0 {
+            (order.amount as f64 * quota_per_yuan).round() as i64
+        } else {
+            order.quota
+        })
+    })
+    .await?;
+    if let TopUpSettlement::Completed {
+        order,
+        credited_quota,
+    } = &settled
+    {
+        let user_email = state
+            .user_store
+            .get_by_id(&order.user_id)
+            .map(|u| u.email)
+            .unwrap_or_default();
+        state
+            .notify_service
+            .notify_spawn(crate::notify::NotifyEvent::PaymentSuccess {
+                user_email,
+                amount: order.money,
+                quota: *credited_quota,
+            });
+        tracing::info!("Epay top-up settled: order={trade_no} quota={credited_quota}");
+    }
+    Ok(settled)
+}
+
 /// POST/GET /api/user/epay/notify - 易支付异步通知
 /// 参照 VFaka 回调实现：合并 query + body 参数，优先 body（POST 更可靠），
-/// 签名验证后做金额校验（2% 容忍度），使用 order.money / price 计算配额（处理折扣）
+/// 验签并校验金额后，只有订单已持久化为 paid 才确认给支付网关。
 pub async fn handle_epay_notify(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -762,82 +816,25 @@ pub async fn handle_epay_notify(
         return "fail".into_response();
     }
 
-    // 提取回调金额用于校验
-    let callback_money: f64 = params
-        .get("money")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-
-    if let Some(order) = state.order_store.get(&verify.out_trade_no) {
-        // 金额校验：容忍度 max(订单金额 * 2%, 0.01元)，参照 VFaka
-        let tolerance = (order.money * 0.02).max(0.01);
-        let amount_diff = (callback_money - order.money).abs();
-        if amount_diff > tolerance {
-            tracing::error!(
-                "Epay notify amount mismatch: trade_no={} expected={} received={} diff={}",
-                order.trade_no,
-                order.money,
-                callback_money,
-                amount_diff
-            );
-            return "fail".into_response();
+    let callback_money = params.get("money").and_then(|money| money.parse().ok());
+    match settle_epay_topup(&state, &config, &verify.out_trade_no, callback_money).await {
+        Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => {
+            "success".into_response()
         }
-
-        // B01 修复：先原子完成订单（CAS pending → paid），仅当本次回调真正
-        // 抢到订单时才入账。notify 与 return 并发到达时只有一方能成功，
-        // 杜绝双倍入账；重复回调直接幂等跳过。
-        let completed = state.order_store.complete_if_pending(&order.trade_no);
-        if let Some(order) = completed {
-            // F02（契约2）：优先使用下单时锁定的 quota（amount × price × discount）；
-            // 旧订单（quota=0，serde default 反序列化）回退 money/price 反推
-            let quota_to_add = if order.quota > 0 {
-                order.quota
-            } else if order.money > 0.0 && config.epay.price > 0.0 {
-                (order.amount as f64 * config.epay.quota_per_yuan()).round() as i64
-            } else {
-                order.quota
-            };
-            // B01/B02：使用原子加款；失败仅告警不回滚订单状态（订单已支付，
-            // 绝不能让网关重试造成二次加钱），由管理员依据告警人工补偿。
-            if let Err(e) = state.user_store.add_quota(&order.user_id, quota_to_add) {
-                tracing::error!(
-                    "Epay notify: CRITICAL quota compensation required: order={} user={} quota={} error={}",
-                    order.trade_no, order.user_id, quota_to_add, e
-                );
-                state.notify_service.notify_spawn(crate::notify::NotifyEvent::ChannelFailure {
-                    channel_name: format!("payment/order:{}", order.trade_no),
-                    error: format!("add_quota failed, manual compensation required: quota=+{quota_to_add}, err={e}"),
-                });
-            }
-            tracing::info!(
-                "Epay order completed: trade_no={} user={} amount={} money={} quota=+{}",
-                order.trade_no,
-                order.user_id,
-                order.amount,
-                order.money,
-                quota_to_add
+        Ok(TopUpSettlement::NotPending) => "fail".into_response(),
+        Err(error) => {
+            tracing::error!(
+                "Epay top-up settlement failed for {}: {error:#}",
+                verify.out_trade_no
             );
-
-            // 通知：充值成功（异步，不阻塞回调）
-            let user_email = state
-                .user_store
-                .get_by_id(&order.user_id)
-                .map(|u| u.email)
-                .unwrap_or_default();
-            state
-                .notify_service
-                .notify_spawn(crate::notify::NotifyEvent::PaymentSuccess {
-                    user_email,
-                    amount: order.money,
-                    quota: quota_to_add,
-                });
+            // Do not acknowledge an order whose wallet/paid state did not commit.
+            "fail".into_response()
         }
     }
-    "success".into_response()
 }
 
 /// POST/GET /api/user/epay/return - 易支付同步跳转
-/// 参照 VFaka：签名验证 + 金额校验 + 折扣正确计算配额
+/// 使用与异步通知同一结算路径；尚未持久化完成时不得展示成功。
 pub async fn handle_epay_return(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -870,61 +867,23 @@ pub async fn handle_epay_return(
         return Redirect::to(&make_return_path("fail")).into_response();
     }
 
-    // 提取回调金额
-    let callback_money: f64 = params
-        .get("money")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-
-    if verify.trade_status == "TRADE_SUCCESS" {
-        if let Some(order) = state.order_store.get(&verify.out_trade_no) {
-            // 金额校验：容忍度 max(订单金额 * 2%, 0.01元)
-            let tolerance = (order.money * 0.02).max(0.01);
-            if (callback_money - order.money).abs() > tolerance {
-                tracing::error!(
-                    "Epay return amount mismatch: trade_no={} expected={} received={}",
-                    order.trade_no,
-                    order.money,
-                    callback_money
-                );
-                return Redirect::to(&make_return_path("fail")).into_response();
-            }
-
-            // B01 修复：先原子完成订单（CAS pending → paid），仅本次抢到订单
-            // 才入账，与 notify 并发时不会双倍入账。
-            let completed = state.order_store.complete_if_pending(&order.trade_no);
-            if let Some(order) = completed {
-                // F02（契约2）：优先使用下单时锁定的 quota（amount × price × discount）；
-                // 旧订单（quota=0，serde default 反序列化）回退 money/price 反推
-                let quota_to_add = if order.quota > 0 {
-                    order.quota
-                } else if order.money > 0.0 && config.epay.price > 0.0 {
-                    (order.amount as f64 * config.epay.quota_per_yuan()).round() as i64
-                } else {
-                    order.quota
-                };
-                // B01/B02：原子加款；失败仅告警（订单已支付，不回滚、不重复加钱）
-                if let Err(e) = state.user_store.add_quota(&order.user_id, quota_to_add) {
-                    tracing::error!(
-                        "Epay return: CRITICAL quota compensation required: order={} user={} quota={} error={}",
-                        order.trade_no, order.user_id, quota_to_add, e
-                    );
-                    state.notify_service.notify_spawn(crate::notify::NotifyEvent::ChannelFailure {
-                        channel_name: format!("payment/order:{}", order.trade_no),
-                        error: format!("add_quota failed, manual compensation required: quota=+{quota_to_add}, err={e}"),
-                    });
-                }
-                tracing::info!(
-                    "Epay return completed: trade_no={} user={} quota=+{}",
-                    order.trade_no,
-                    order.user_id,
-                    quota_to_add
-                );
-            }
-        }
-        return Redirect::to(&make_return_path("success")).into_response();
+    if verify.trade_status != "TRADE_SUCCESS" {
+        return Redirect::to(&make_return_path("pending")).into_response();
     }
-    Redirect::to(&make_return_path("pending")).into_response()
+    let callback_money = params.get("money").and_then(|money| money.parse().ok());
+    let outcome =
+        match settle_epay_topup(&state, &config, &verify.out_trade_no, callback_money).await {
+            Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => "success",
+            Ok(TopUpSettlement::NotPending) => "fail",
+            Err(error) => {
+                tracing::error!(
+                    "Epay return settlement failed for {}: {error:#}",
+                    verify.out_trade_no
+                );
+                "pending"
+            }
+        };
+    Redirect::to(&make_return_path(outcome)).into_response()
 }
 
 pub async fn handle_list_prices(
@@ -1509,8 +1468,12 @@ pub async fn handle_stripe_topup(
         Err(e) => return e.into_response(),
     };
     let stripe = &state.stripe_client;
-    if !stripe.config().ready() {
-        return error_response("Stripe is not configured", StatusCode::BAD_REQUEST).into_response();
+    if !stripe.config().webhook_ready() {
+        return error_response(
+            "Stripe checkout and payment notification must both be configured",
+            StatusCode::BAD_REQUEST,
+        )
+        .into_response();
     }
     let amount = body.get("amount").and_then(|v| v.as_i64()).unwrap_or(0);
     // 上限 clamp：amount_cents = amount * 100 有 i64 溢出风险（> 9.2×10^16
@@ -1611,11 +1574,12 @@ pub async fn handle_stripe_webhook(
                 .into_response();
         }
     };
-    // Only process checkout.session.completed
-    if event.event_type != "checkout.session.completed" {
+    // Delayed payment methods first complete Checkout as unpaid. The paid
+    // follow-up event uses the same guarded, idempotent settlement path.
+    if !event.is_checkout_payment_event() {
         return Json(serde_json::json!({"received": true})).into_response();
     }
-    let obj = &event.data.object;
+    let obj = event.data.object;
     if !obj.is_paid() {
         return Json(serde_json::json!({"received": true, "status": "unpaid"})).into_response();
     }
@@ -1625,41 +1589,56 @@ pub async fn handle_stripe_webhook(
             return error_response("No trade_no in event", StatusCode::BAD_REQUEST).into_response()
         }
     };
-    // Atomically complete the order and credit quota
-    match state.order_store.complete_if_pending(&trade_no) {
-        Some(order) => {
-            if let Err(e) = state.user_store.add_quota(&order.user_id, order.quota) {
-                tracing::error!("Failed to add quota for order {}: {e}", trade_no);
-                // S2：入账失败必须把订单放回 pending。否则回调重放时
-                // `complete_if_pending` 因状态已是 paid 返回 None，订单将永久
-                // 不入账。reopen 成功后等待 Stripe 重试即可补单。
-                if let Err(reopen_err) = state.order_store.reopen(&trade_no) {
-                    tracing::error!(
-                        "Failed to reopen order {} after add_quota failure: {reopen_err}",
-                        trade_no
-                    );
-                }
-                return error_response("Failed to add quota", StatusCode::INTERNAL_SERVER_ERROR)
-                    .into_response();
-            }
+    let valid = state
+        .order_store
+        .get(&trade_no)
+        .is_some_and(|order| obj.matches_topup(&order));
+    if !valid {
+        tracing::warn!("Stripe paid event did not match a Checkout order: {trade_no}");
+        return error_response("Stripe session does not match order", StatusCode::CONFLICT)
+            .into_response();
+    }
+    match super::orders::settle_topup(&state, &trade_no, move |order| {
+        anyhow::ensure!(
+            obj.matches_topup(order),
+            "Stripe session no longer matches order"
+        );
+        Ok(order.quota)
+    })
+    .await
+    {
+        Ok(TopUpSettlement::Completed {
+            order,
+            credited_quota,
+        }) => {
             tracing::info!(
                 "Stripe payment completed: order={}, user={}, quota={}",
                 trade_no,
                 order.user_id,
-                order.quota
+                credited_quota
             );
             state
                 .notify_service
                 .notify_spawn(crate::notify::NotifyEvent::PaymentSuccess {
-                    user_email: order.user_id.clone(),
+                    user_email: state
+                        .user_store
+                        .get_by_id(&order.user_id)
+                        .map(|user| user.email)
+                        .unwrap_or_default(),
                     amount: order.amount as f64,
-                    quota: order.quota,
+                    quota: credited_quota,
                 });
             Json(serde_json::json!({"received": true, "completed": true})).into_response()
         }
-        None => {
-            // Already processed or doesn't exist ? idempotent success
+        Ok(TopUpSettlement::AlreadyPaid) => {
             Json(serde_json::json!({"received": true, "already_processed": true})).into_response()
+        }
+        Ok(TopUpSettlement::NotPending) => {
+            error_response("Order not found or not pending", StatusCode::CONFLICT).into_response()
+        }
+        Err(error) => {
+            tracing::error!("Stripe top-up settlement failed for {trade_no}: {error:#}");
+            error_response("Failed to settle order", StatusCode::INTERNAL_SERVER_ERROR).into_response()
         }
     }
 }

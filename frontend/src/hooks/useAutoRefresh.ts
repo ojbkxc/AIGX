@@ -94,6 +94,7 @@ async function readAutoRefresh(taskId: string, force = false): Promise<AutoRefre
 export function useAutoRefresh(
   taskId: string,
   refresh: () => void | Promise<void>,
+  allowed = true,
 ): void {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -103,6 +104,7 @@ export function useAutoRefresh(
   // 读取并应用配置：配置没变就不重排定时器（避免无谓的 effect 重跑）。
   // 页面隐藏时暂停配置轮询；重新可见时强制重读一次。
   useEffect(() => {
+    if (!allowed) return undefined;
     let cancelled = false;
     const sync = async (force: boolean): Promise<void> => {
       const next = await readAutoRefresh(taskId, force);
@@ -144,19 +146,21 @@ export function useAutoRefresh(
       stopReconfig();
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [taskId]);
+  }, [taskId, allowed]);
 
   // 数据轮询定时器：配置一变就重排；卸载时清表。任务被关掉时不排定时器
   // （而不是排一个永不触发的），否则「关掉了但定时器还在跑」会让「间隔改了却像没生效」
   // 变得难排查。页面隐藏时**真正停止** interval（不是让它空转），可见时再起。
   useEffect(() => {
-    if (!cfg.enabled || cfg.intervalMs <= 0) return;
+    if (!allowed || !cfg.enabled || cfg.intervalMs <= 0) return;
 
     const tick = (): void => {
       if (document.hidden) return; // 双保险：可见性切换竞态下也不在后台打请求
       if (pollingRef.current) return; // 上一轮没回来就跳过这一拍
       pollingRef.current = true;
-      void Promise.resolve(refreshRef.current())
+      // Schedule invocation inside the promise: a synchronous throw must still release the guard.
+      void Promise.resolve()
+        .then(() => refreshRef.current())
         .catch(() => undefined)
         .finally(() => {
           pollingRef.current = false;
@@ -184,5 +188,5 @@ export function useAutoRefresh(
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cfg]);
+  }, [cfg, allowed]);
 }

@@ -94,6 +94,11 @@ function SettingsRoute(): JSX.Element {
   return <AdminRoute><Settings /></AdminRoute>;
 }
 
+function PricingRoute(): JSX.Element {
+  const [params] = useSearchParams();
+  return <ModelPricePage modelPreset={params.get('model') ?? ''} />;
+}
+
 function ModelManageRoute(): JSX.Element {
   const [params] = useSearchParams();
   // 「元信息覆盖」Tab 已并入模型目录：旧链接落到目录，其余参数原样保留
@@ -213,7 +218,7 @@ export default function App(): JSX.Element {
           <Route path="/mappings" element={<Navigate to="/channels" replace />} />
           {/* 客户视角模型价格页（登录可见，非 admin）：/pricing 原为占位重定向，
               现为真实页面。倍率配置仍在 /model-manage?tab=ratio（管理视角）。 */}
-          <Route path="/pricing" element={<ProtectedLayout><ModelPricePage /></ProtectedLayout>} />
+          <Route path="/pricing" element={<ProtectedLayout><PricingRoute /></ProtectedLayout>} />
           {/* 用户分组的旧入口：真实位置在「套餐与兑换码 → 计费设置 → 用户分组」
         （v1.0.93 从设置页迁出后这里一度重定向到 /settings，而设置页已经没有
         用户分组了 —— 落地即「查无此项」）。直接落到计费设置 Tab。 */}

@@ -14,6 +14,7 @@ use super::super::openai::AppState;
 use super::common::{error_response, verify_admin, verify_user};
 
 // 这里需要引用主 crate 的订单相关类型
+use crate::payment::order_store::TopUpSettlement;
 use crate::payment::subscription_order::SubscriptionOrder;
 use crate::payment::{EpayConfig, TopUpOrder};
 use crate::user::new_trade_no;
@@ -112,6 +113,15 @@ pub async fn handle_topup_request(
         paid_time: None,
     };
 
+    // Persist the pending order before the provider can accept a checkout.
+    // Keep it on an ambiguous provider error so a later paid callback still
+    // has the original owner, expected amount, and frozen quota to settle.
+    if let Err(e) = state.order_store.insert(&order) {
+        tracing::error!("Failed to create order: {e}");
+        return error_response("Failed to create order", StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
+    }
+
     // 调 EpayClient::purchase 下单（mapi.php 优先，submit.php 回退），
     // 返回已签名的提交地址 url + params——前端 Wallet 据此构造 POST 表单跳转。
     let client_ip =
@@ -135,12 +145,6 @@ pub async fn handle_topup_request(
             StatusCode::BAD_GATEWAY,
         )
         .into_response();
-    }
-
-    if let Err(e) = state.order_store.insert(&order) {
-        tracing::error!("Failed to create order: {e}");
-        return error_response("Failed to create order", StatusCode::INTERNAL_SERVER_ERROR)
-            .into_response();
     }
 
     let purchase = purchase.unwrap();
@@ -258,37 +262,38 @@ pub async fn handle_delete_order(
     }
 }
 
+/// Settlement does blocking persistence before reporting success. No handler can
+/// acknowledge a new paid order until its wallet credit is durable.
+pub(super) async fn settle_topup(
+    state: &AppState,
+    trade_no: &str,
+    quota_for: impl FnOnce(&TopUpOrder) -> anyhow::Result<i64> + Send + 'static,
+) -> anyhow::Result<TopUpSettlement> {
+    let orders = state.order_store.clone();
+    let users = state.user_store.clone();
+    let trade_no = trade_no.to_owned();
+    tokio::task::spawn_blocking(move || {
+        orders.settle_topup(&trade_no, |order| {
+            users.credit_topup_once(&order.user_id, &order.trade_no, quota_for(order)?)
+        })
+    })
+    .await?
+}
+
 /// POST /api/orders/:trade_no/complete - 管理端手动补单。
 ///
-/// 对齐 new-api AdminCompleteTopUp：线下收款（如银行转账/微信截图）后
-/// 管理员将 pending 订单标记为 paid 并立即入账。幂等——非 pending 订单
-/// 直接报错，不重复入账。
+/// 非 pending 订单保持原有返回契约；入账与落盘失败可安全重试。
 pub async fn handle_complete_order(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(trade_no): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    match state.order_store.complete_if_pending(&trade_no) {
-        Some(order) => {
-            // 入账：用户配额 += 订单锁定配额（F02：下单时锁定的值）
-            if let Err(e) = state.user_store.add_quota(&order.user_id, order.quota) {
-                tracing::error!(
-                    "Manual complete: failed to add quota for order {} user {}: {e}",
-                    trade_no,
-                    order.user_id
-                );
-                // 回滚订单状态，允许重试
-                if let Err(re) = state.order_store.reopen(&trade_no) {
-                    tracing::error!(
-                        "CRITICAL: failed to reopen order {trade_no} after quota add failure: {re}"
-                    );
-                }
-                return Err(error_response(
-                    "Failed to add quota",
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ));
-            }
+    match settle_topup(&state, &trade_no, |order| Ok(order.quota)).await {
+        Ok(TopUpSettlement::Completed {
+            order,
+            credited_quota,
+        }) => {
             let admin_id = super::common::admin_id_from_session(&state, &headers).await;
             super::common::record_audit(
                 &state,
@@ -296,14 +301,21 @@ pub async fn handle_complete_order(
                 "order.complete",
                 &format!("order:{trade_no}"),
                 None,
-                Some(json!({ "user_id": order.user_id, "quota": order.quota })),
+                Some(json!({ "user_id": order.user_id, "quota": credited_quota })),
             );
             Ok(Json(json!({ "success": true, "data": order_json(&order) })))
         }
-        None => Err(error_response(
+        Ok(TopUpSettlement::AlreadyPaid | TopUpSettlement::NotPending) => Err(error_response(
             "Order not found or not pending",
             StatusCode::BAD_REQUEST,
         )),
+        Err(error) => {
+            tracing::error!("Manual completion failed for top-up {trade_no}: {error:#}");
+            Err(error_response(
+                "Failed to settle order",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ))
+        }
     }
 }
 

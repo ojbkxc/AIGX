@@ -136,12 +136,12 @@ export const endpoints = {
   // 破甲控制台（请求治理总控：归一化/改写/降档/异源/技能注入；热生效）
   // 破甲控制台读取（`skills: 'fresh'` 跳过技能扫描的 30 秒缓存，
   // `models: 'fresh'` 跳过模型管理视图缓存——改了渠道/定价后重算推荐用）
-  getPurge: (params?: { skills?: 'fresh'; models?: 'fresh' }): Promise<ApiResponse<PurgeData>> => {
+  getPurge: (params?: { skills?: 'fresh'; models?: 'fresh' }, signal?: AbortSignal): Promise<ApiResponse<PurgeData>> => {
     const search = new URLSearchParams();
     if (params?.skills) search.set('skills', params.skills);
     if (params?.models) search.set('models', params.models);
     const qs = search.toString();
-    return request<ApiResponse<PurgeData>>('GET', `${API_BASE}/purge${qs ? `?${qs}` : ''}`);
+    return request<ApiResponse<PurgeData>>('GET', `${API_BASE}/purge${qs ? `?${qs}` : ''}`, null, { signal });
   },
   savePurge: (data: PurgeSettings): Promise<ApiResponse<PurgeData>> =>
     request<ApiResponse<PurgeData>>('PUT', `${API_BASE}/purge`, data),
@@ -452,8 +452,8 @@ export const endpoints = {
     request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/groups/${encodeURIComponent(name)}`),
 
   // 日志与审计
-  listRequestLogs: (params: Record<string, string | number> = {}): Promise<ApiList<Record<string, unknown>>> =>
-    request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/requests?${buildQuery(params)}`),
+  listRequestLogs: (params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<ApiList<Record<string, unknown>>> =>
+    request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/requests?${buildQuery(params)}`, null, { signal }),
   /** 在途请求（管理员）：正在跑、尚未落日志的请求 */
   listInflightRequests: (): Promise<ApiList<InflightRequestItem>> =>
     request<ApiList<InflightRequestItem>>('GET', `${API_BASE}/logs/inflight`),

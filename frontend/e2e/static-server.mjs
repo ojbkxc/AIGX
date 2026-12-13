@@ -1438,6 +1438,7 @@ function handle(req, res, p, bodyText) {
       return sendJson(res, {
         success: true,
         data: {
+          daily_limit: 0, monthly_limit: 0, threshold: 0.8, max_request_body_mb: 25,
           max_retries: 2, retry_self_count: 1, retry_interval_ms: 0, retry_on_status: [402],
           api_timeout_secs: 300, connect_timeout_secs: 10, headers_timeout_secs: 60,
           stream_idle_secs: 30, body_timeout_secs: 300,

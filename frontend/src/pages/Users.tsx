@@ -98,6 +98,7 @@ export default function Users(): JSX.Element {
   // A-21：搜索关键字与页码同步进 URL，刷新/分享后保持。
   const [params, setParams] = useSearchParams();
   const initialQuery = params.get('q') ?? '';
+  const targetUserId = params.get('user_id') ?? '';
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -114,7 +115,7 @@ export default function Users(): JSX.Element {
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [keyword],
+    resetDeps: [keyword, targetUserId],
   });
 
   // 列设置已迁公共层（tableColumns v2）
@@ -188,7 +189,7 @@ export default function Users(): JSX.Element {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, size, keyword]);
+  }, [page, size, keyword, targetUserId]);
 
   // 搜索输入防抖：本地 query 立即响应，停顿 300ms 后触发后端 keyword 查询
   // （回第 1 页由 useServerPaging 的 resetDeps:[keyword] 统一处理，无需手动 reset）
@@ -250,7 +251,7 @@ export default function Users(): JSX.Element {
     setError('');
     try {
       const [listRes, meRes, groupRes] = await Promise.all([
-        api.listUsers({ page, size, keyword }),
+        api.listUsers({ page, size, keyword: targetUserId ? '' : keyword, ...(targetUserId ? { user_id: targetUserId } : {}) }),
         api.getMe().catch(() => null),
         api.listGroups().catch(() => null),
       ]);
@@ -471,8 +472,19 @@ export default function Users(): JSX.Element {
               placeholder={t('搜索邮箱 / 昵称 / 备注…')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              disabled={Boolean(targetUserId)}
               style={{ width: 220, maxWidth: '100%' }}
             />
+            {targetUserId && (
+              <Button variant="outline" size="sm" onClick={() => {
+                const next = new URLSearchParams(params);
+                next.delete('user_id');
+                next.delete('page');
+                setParams(next, { replace: true });
+              }}>
+                {t('清除筛选')}
+              </Button>
+            )}
             <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
               <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
                 <button

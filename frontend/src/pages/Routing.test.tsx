@@ -223,7 +223,7 @@ describe('Routing 页冒烟', () => {
     // 切到模型级层 → ProfileForm 渲染三态控件（「路由策略」会同时出现在基础策略卡
     // 与档案表单，故用 getAllByText 防多命中）
     await waitFor(() => expect(screen.getAllByText('路由策略').length).toBeGreaterThanOrEqual(1));
-    expect(container.textContent).toContain('模型名请填客户端的请求名');
+    expect(container.textContent).toContain('只覆盖此模型需要调整的规则，其余沿用全局默认。');
     expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(6);
 
     const clearBtns = Array.from(container.querySelectorAll('.rt-seg button')).filter(
@@ -244,6 +244,68 @@ describe('Routing 页冒烟', () => {
       container.querySelector('input[placeholder="模型名（请求名）"]'),
     ).toBeNull();
     expect(screen.queryAllByText('预演').length).toBe(0);
+  });
+
+  it('按模型名或路由组 ID 筛选，收起再展开不清空筛选', async () => {
+    const { container } = render(<Routing /> as ReactElement);
+    const search = await screen.findByRole('searchbox', { name: '搜索模型和路由组' });
+    fireEvent.change(search, { target: { value: 'G1' } });
+    expect(railButton(container, '快速组')).toBeTruthy();
+    expect(container.querySelector('[data-route-scope="m:gpt-4o"]')).toBeNull();
+    expect(railButton(container, '全局默认')).toBeTruthy();
+    fireEvent.click(railButton(container, '快速组'));
+    expect(railButton(container, '快速组').getAttribute('aria-current')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: '收起路由菜单' }));
+    expect(screen.queryByRole('searchbox', { name: '搜索模型和路由组' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开路由菜单' }));
+    expect((screen.getByRole('searchbox', { name: '搜索模型和路由组' }) as HTMLInputElement).value).toBe('G1');
+    fireEvent.change(search, { target: { value: 'no-match' } });
+    expect(screen.getByText('没有匹配的路由')).toBeTruthy();
+    expect(railButton(container, '错误处理')).toBeTruthy();
+  });
+
+  it('手动刷新回放只刷新请求，不重读或覆盖路由档案草稿', async () => {
+    const { container } = render(<Routing /> as ReactElement);
+    await screen.findByText('分层档案');
+    fireEvent.click(railButton(container, 'gpt-4o'));
+    const clear = Array.from(container.querySelectorAll('.rt-seg button')).find((b) => b.textContent === '清空');
+    if (!clear) throw new Error('profile clear control missing');
+    fireEvent.click(clear);
+    await waitFor(() => expect(container.querySelector('.rt-mode-count')).toBeTruthy());
+
+    fireEvent.click(modeButton(container, '请求回放'));
+    await screen.findByText('暂无可回放的请求');
+    const calls = apiMock.listRequestLogs.mock.calls.length;
+    const policyCalls = apiMock.getRoutingPolicy.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新', exact: true }));
+    await waitFor(() => expect(apiMock.listRequestLogs.mock.calls.length).toBeGreaterThan(calls));
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(policyCalls);
+
+    fireEvent.click(modeButton(container, '路由配置'));
+    expect(railButton(container, 'gpt-4o').getAttribute('aria-current')).toBe('true');
+    expect(container.querySelector('.rt-mode-count')).toBeTruthy();
+  });
+
+  it('特殊路由只在首次打开时读取，切到回放再返回仍保留草稿', async () => {
+    apiMock.getCompactRoutes.mockResolvedValue({
+      success: true, data: { config: { enabled: false, rules: [] }, revision: 'r1' },
+    });
+    const { container } = render(<Routing /> as ReactElement);
+    await screen.findByText('分层档案');
+    expect(apiMock.getCompactRoutes).not.toHaveBeenCalled();
+    fireEvent.click(railButton(container, '压缩上下文'));
+    const toggle = await screen.findByRole('switch', { name: '压缩上下文总开关' });
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(modeButton(container, '请求回放'));
+    expect(screen.queryByRole('switch', { name: '压缩上下文总开关' })).toBeNull();
+    fireEvent.click(modeButton(container, '路由配置'));
+    expect(screen.getByRole('switch', { name: '压缩上下文总开关' }).getAttribute('aria-checked')).toBe('true');
+    expect(apiMock.getCompactRoutes).toHaveBeenCalledTimes(1);
+    expect(apiMock.saveCompactRoutes).not.toHaveBeenCalled();
   });
 
   it('P1-9 总开关：有未保存档案草稿时只同步标量，不覆盖本地 profiles', async () => {
@@ -450,7 +512,7 @@ describe('Routing 页冒烟', () => {
     apiMock.getRoutingPolicy.mockClear();
     fireEvent.click(reload as HTMLElement);
     await waitFor(() =>
-      expect(container.textContent).toContain('重新读取会丢弃未保存的修改'),
+      expect(container.textContent).toContain('重新读取会丢弃未保存的路由档案修改'),
     );
     // 未确认前不发新请求（草稿还在）
     expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();

@@ -379,18 +379,18 @@ export function AsstTopbar({
 
 export interface AsstEmptyProps {
   suggestions: Array<{ title: string; sub?: string; content: string }>;
-  onSend: (text: string) => void;
+  onSelectSuggestion: (text: string) => void;
   /** 没有可发消息的模型时的提示（A2A 的警告位：模型读不出来 / 无工具） */
-  warning?: string;
+  warning?: ReactNode;
   failed?: string;
 }
 
-export function AsstEmpty({ suggestions, onSend, warning, failed }: AsstEmptyProps): JSX.Element {
+export function AsstEmpty({ suggestions, onSelectSuggestion, warning, failed }: AsstEmptyProps): JSX.Element {
   const { t } = useTranslation();
   return (
     <div className="asst-empty">
       <h3>{t('开始一个新对话')}</h3>
-      <p>{t('在下方输入消息，或选一个示例开始。')}</p>
+      <p>{t('在下方输入消息，或选一个示例放入输入框，确认后再发送。')}</p>
       {suggestions.length > 0 && (
         <div className="asst-suggests">
           {suggestions.map((item, index) => (
@@ -398,7 +398,7 @@ export function AsstEmpty({ suggestions, onSend, warning, failed }: AsstEmptyPro
               type="button"
               key={`${item.title}-${index}`}
               className="asst-suggest"
-              onClick={() => onSend(item.content)}
+              onClick={() => onSelectSuggestion(item.content)}
               title={item.sub || item.title}
             >
               <span className="asst-suggest-title">{item.title}</span>

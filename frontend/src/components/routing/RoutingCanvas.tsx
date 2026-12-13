@@ -13,7 +13,7 @@
  * `RoutingCanvasEdges`（实测位置），这里只落结构。
  */
 import { useRef } from 'react';
-import { Info, Pencil, Route as RouteIcon } from 'lucide-react';
+import { Info, Pencil } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import RoutingCanvasEdges from './RoutingCanvasEdges';
 import type { RoutingGroup } from '../../types/routing-profile';
@@ -49,12 +49,10 @@ export function RoutingConfigShell({
  *   流动：有请求在途 ｜ 保存后才会影响真实请求
  */
 export function RoutingCanvasLayout({
-  title,
   note,
   children,
   groups,
 }: {
-  title: string;
   note: string;
   children: React.ReactNode;
   groups: React.ReactNode;
@@ -63,11 +61,6 @@ export function RoutingCanvasLayout({
   return (
     <div className="routing-canvas">
       <section className="routing-config-column">
-        <div className="routing-column-head">
-          <RouteIcon size={14} aria-hidden="true" />
-          <b>{t('路由配置')}</b>
-          <span>{title}</span>
-        </div>
         {children}
         <p className="routing-canvas-note">
           <Info size={13} aria-hidden="true" />

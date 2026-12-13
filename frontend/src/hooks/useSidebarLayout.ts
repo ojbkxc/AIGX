@@ -12,6 +12,7 @@ import {
   type SidebarLayout,
 } from '@/lib/sidebar-layout';
 import { endpoints as sidebarLayoutEndpoints } from '@/api/endpoints/sidebarLayout';
+import { getToken } from '@/api/auth-session';
 
 export interface SidebarLayoutBinding {
   layout: SidebarLayout;
@@ -23,21 +24,23 @@ export function useSidebarLayout(): SidebarLayoutBinding {
   const [layout, setLayout] = useState<SidebarLayout>(() => readLayout());
 
   useEffect(() => {
-    const sync = (): void => setLayout(readLayout());
+    const sync = (event: Event): void => {
+      const next = event instanceof CustomEvent ? event.detail as SidebarLayout | undefined : undefined;
+      setLayout(next ?? readLayout());
+    };
     window.addEventListener('storage', sync);
     window.addEventListener(LAYOUT_EVENT, sync);
     // 窗口聚焦时与服务端对齐一次（跨设备同步；失败静默）
     const onFocus = (): void => {
-      void syncFromServer(
-        () => sidebarLayoutEndpoints.getSidebarLayout(),
-        (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never),
-      );
+      const token = getToken();
+      if (!token) return;
+      void syncFromServer(async () => {
+        const result = await sidebarLayoutEndpoints.getSidebarLayout();
+        return getToken() === token ? result : undefined;
+      });
     };
     window.addEventListener('focus', onFocus);
-    void syncFromServer(
-      () => sidebarLayoutEndpoints.getSidebarLayout(),
-      (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never),
-    );
+    onFocus();
     return () => {
       window.removeEventListener('storage', sync);
       window.removeEventListener(LAYOUT_EVENT, sync);
@@ -47,8 +50,15 @@ export function useSidebarLayout(): SidebarLayoutBinding {
 
   const apply = useCallback((next: SidebarLayout | null): boolean => {
     if (!next) return false;
-    setLayout(writeLayout(next, (payload) => sidebarLayoutEndpoints.saveSidebarLayout(payload as never)));
-    window.dispatchEvent(new CustomEvent(LAYOUT_EVENT));
+    const token = getToken();
+    const saved = writeLayout(next, async (payload) => {
+      // A queued save must not be sent with an account selected after it was created.
+      if (!token || getToken() !== token) return;
+      const result = await sidebarLayoutEndpoints.saveSidebarLayout(payload);
+      if (!result || result.success === false) throw new Error('Sidebar layout save not acknowledged');
+    });
+    setLayout(saved);
+    window.dispatchEvent(new CustomEvent<SidebarLayout>(LAYOUT_EVENT, { detail: saved }));
     return true;
   }, []);
 

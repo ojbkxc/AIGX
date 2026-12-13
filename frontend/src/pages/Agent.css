@@ -1052,6 +1052,7 @@
 }
 
 .agent-ops-title {
+  margin: 0;
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -1257,8 +1258,120 @@
   color: var(--text-main);
 }
 
+.agent-workspace-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  width: 100%;
+  margin-inline: auto;
+  padding: 0 4px 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.agent-workspace-title {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.agent-workspace-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-workspace-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.agent-workspace-nav button:hover,
+.agent-workspace-nav button[aria-expanded='true'] { background: var(--hover-bg); }
+
+.agent-ops-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--text-main);
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+.agent-ops-window {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.agent-ops-source-status {
+  margin: 0;
+  color: var(--warning-text);
+  font-size: 12px;
+}
+
+.agent-empty-prompt:disabled { cursor: default; opacity: 0.65; }
+
 /* ── 响应式 ── */
 @media (max-width: 720px) {
+  .agent-workspace-title { display: none; }
+
+  .agent-workspace-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .agent-workspace-nav button {
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 4px 6px;
+    min-height: 44px;
+    padding: 6px;
+    border: 0;
+    background: var(--surface-2);
+  }
+
+  .agent-ops-drawer {
+    display: flex;
+    overflow: hidden;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+
+  .agent-ops-drawer .agent-ops-icon-btn,
+  .agent-ops-drawer .agent-ops-link,
+  .agent-ops-footer a {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .agent-ops-drawer .agent-ops-err {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+
+  .agent-input { font-size: 16px; }
+  .agent-send-fab { width: 44px; height: 44px; }
+
   .agent-msg-body {
     max-width: 90%;
   }

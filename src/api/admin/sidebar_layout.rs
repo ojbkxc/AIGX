@@ -1,11 +1,11 @@
 //! 侧边栏布局（服务端权威副本，**按用户隔离**）。
 //!
-//! `GET/PUT /api/sidebar-layout`，请求/响应均为 `{ layout: <对象> | null }`。
+//! `GET/PUT /api/sidebar-layout` 返回布局与其用户副本是否已初始化。
 //!
 //! 契约（后端只做最小校验，形状由前端 `lib/sidebar-layout.ts` 拥有，随版本
 //! 增删菜单漂移，后端**不做键白名单**）：
 //! - PUT `layout` 必须是对象或 `null`；`null` = 恢复默认，落 `{}`；
-//! - GET 未存过 / 存的是空对象时回 `null`（前端回落 `defaultLayout()`）；
+//! - 明确重置与从未保存都可能返回 `null`，用 `initialized` 区分；
 //! - 整份当**不透明 JSON** 存 KV，键 `sidebarLayout:{user_id}`。
 //!
 //! 写完触发一次云同步 notify（`schedule_now(cloudSync)`）：布局是跨设备
@@ -49,26 +49,35 @@ fn layout_key(user_id: &str) -> String {
     format!("{LAYOUT_KEY_PREFIX}{user_id}")
 }
 
-/// 空对象 `{}` 与「没存过」同义：前端都按默认布局处理。
+/// 空对象表示默认布局；如果它来自用户键，则是已经落盘的明确重置。
 fn is_empty_object(value: &Value) -> bool {
     value.as_object().is_some_and(|map| map.is_empty())
 }
 
-/// 读某个键上的布局；缺失 / 空对象 → `None`。
-fn read_key(state: &AppState, key: &str) -> Option<Value> {
-    match store(state).get::<Value>(key) {
-        Ok(Some(value)) if !is_empty_object(&value) => Some(value),
-        _ => None,
+fn normalized_layout(value: Value) -> Value {
+    if is_empty_object(&value) {
+        Value::Null
+    } else {
+        value
     }
 }
 
-/// 读该用户的服务端权威布局。
-///
-/// 顺序：用户键 → 旧全局键（升级兼容）→ `null`（前端回落默认）。
-fn load_layout(state: &AppState, user_id: &str) -> Value {
-    read_key(state, &layout_key(user_id))
-        .or_else(|| read_key(state, LEGACY_LAYOUT_KEY))
-        .unwrap_or(Value::Null)
+/// An explicitly reset user entry shadows legacy defaults. A storage error
+/// is not a missing entry and must not cause the client to upload old cache.
+fn load_layout(
+    user_id: &str,
+    mut read: impl FnMut(&str) -> anyhow::Result<Option<Value>>,
+) -> anyhow::Result<(Value, bool)> {
+    if let Some(value) = read(&layout_key(user_id))? {
+        return Ok((normalized_layout(value), true));
+    }
+    let value = read(LEGACY_LAYOUT_KEY)?.unwrap_or(Value::Null);
+    Ok((normalized_layout(value), false))
+}
+
+fn read_failure(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    tracing::warn!("[sidebar-layout] 读取侧边栏布局失败：{error}");
+    error_response("读取侧边栏布局失败", StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// 写完通知云同步调度「下一拍就执行」；调度未安装/失败只告警，不影响本次写入。
@@ -86,9 +95,12 @@ pub async fn handle_get_sidebar_layout(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let me = verify_user(&state, &headers).await?;
+    let (layout, initialized) =
+        load_layout(&me.id, |key| store(&state).get(key)).map_err(read_failure)?;
     Ok(Json(json!({
         "success": true,
-        "layout": load_layout(&state, &me.id),
+        "layout": layout,
+        "initialized": initialized,
     })))
 }
 
@@ -100,8 +112,11 @@ pub async fn handle_put_sidebar_layout(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let me = verify_user(&state, &headers).await?;
     let key = layout_key(&me.id);
-    // 缺字段按 null 处理（等同恢复默认），其余非法顶层类型拒绝。
-    let layout = body.get("layout").cloned().unwrap_or(Value::Null);
+    // Only explicit null resets defaults. Missing fields must not erase a saved preference.
+    let layout = body
+        .get("layout")
+        .cloned()
+        .ok_or_else(|| error_response("缺少 layout 字段", StatusCode::BAD_REQUEST))?;
     let to_store = match &layout {
         Value::Null => json!({}),
         Value::Object(_) => layout.clone(),
@@ -119,10 +134,10 @@ pub async fn handle_put_sidebar_layout(
         )
     })?;
     notify_cloud_sync();
-    // 回读权威值：null 落盘为 `{}`，读侧再统一折回 null。
     Ok(Json(json!({
         "success": true,
-        "layout": load_layout(&state, &me.id),
+        "layout": normalized_layout(to_store),
+        "initialized": true,
     })))
 }
 
@@ -152,9 +167,39 @@ mod tests {
         assert_eq!(a, "sidebarLayout:user-a");
     }
 
+    #[test]
+    fn explicit_reset_does_not_restore_the_legacy_layout() {
+        let mut keys = Vec::new();
+        let layout = load_layout("user-a", |key| {
+            keys.push(key.to_string());
+            Ok(Some(json!({})))
+        })
+        .unwrap();
+        assert_eq!(layout, (Value::Null, true));
+        assert_eq!(keys, vec!["sidebarLayout:user-a".to_string()]);
+    }
+
+    #[test]
+    fn missing_user_layout_can_fall_back_but_a_read_error_cannot() {
+        let legacy = json!({ "hidden": ["/chat"] });
+        let layout = load_layout("user-a", |key| {
+            Ok((key == LEGACY_LAYOUT_KEY).then(|| legacy.clone()))
+        })
+        .unwrap();
+        assert_eq!(layout, (legacy, false));
+
+        let mut queries = 0;
+        let result = load_layout("user-a", |_| {
+            queries += 1;
+            anyhow::bail!("storage unavailable")
+        });
+        assert!(result.is_err());
+        assert_eq!(queries, 1);
+    }
+
     /// 空对象与「没存过」同义（前端按默认布局渲染）。
     #[test]
-    fn empty_object_is_treated_as_absent() {
+    fn detects_empty_layout_object() {
         assert!(is_empty_object(&json!({})));
         assert!(!is_empty_object(&json!({ "groups": [] })));
         assert!(!is_empty_object(&Value::Null));

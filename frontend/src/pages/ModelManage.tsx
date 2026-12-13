@@ -508,7 +508,7 @@ export default function ModelManage(): JSX.Element {
     mmFilters.source === 'channel' ? 'channel' : 'all',
   );
   const [sortMode, setSortMode] = useState<SortMode>(mmFilters.sort as SortMode);
-  const [channelFilter, setChannelFilter] = useState('all');
+  const [channelFilter, setChannelFilter] = useState(() => navKey.startsWith('ch:') ? navKey.slice(3) : 'all');
   const [query, setQuery] = useState<string>(mmFilters.query || '');
   const matchesModelSearch = useMemo(createModelSearchMatcher, []);
   /** 左栏 provider 搜索（对齐 Agent2API prov-rail 的搜索框；只过滤左栏，不动表格筛选） */
@@ -596,7 +596,15 @@ export default function ModelManage(): JSX.Element {
   const [addModelError, setAddModelError] = useState('');
   const [addingModel, setAddingModel] = useState(false);
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedModelId = searchParams.get('model') || '';
+  const leaveLinkedModel = (keepSearch = false): void => {
+    if (!linkedModelId) return;
+    if (keepSearch) setQuery(linkedModelId);
+    const next = new URLSearchParams(searchParams);
+    next.delete('model');
+    setSearchParams(next, { replace: true });
+  };
 
   // 弹窗
   const [aliasTarget, setAliasTarget] = useState<ManagedModel | null>(null);
@@ -1081,8 +1089,9 @@ export default function ModelManage(): JSX.Element {
     setFetchLoading(true);
     setFetchListError('');
     setDiscoveredSelection('');
-    const targetId = searchParams.get('channel_id')
-      || (navKey.startsWith('ch:') ? navKey.slice(3) : (channelFilter === 'all' ? '' : channelFilter));
+    // Use the current view, not the URL seed: the administrator may have
+    // selected another provider after following the link from Channels.
+    const targetId = !linkedModelId && channelFilter !== 'all' ? channelFilter : '';
     setInspectedChannel(targetId);
     try {
       const res = await api.listChannels();
@@ -1293,6 +1302,8 @@ export default function ModelManage(): JSX.Element {
     const navIsProvider = navKey.startsWith('pv:');
     const navProvider = navIsProvider ? navKey.slice(3) : '';
     const out = list.filter((m) => {
+      // An exact search result is intentional, even if saved filters hide it.
+      if (linkedModelId) return m.id === linkedModelId;
       if (navIsChannel && !m.sources.some((s) => s.channel_id === navChannelId)) return false;
       if (navIsProvider && m.provider !== navProvider) return false;
       if (stateFilter === 'on' && !m.enabled) return false;
@@ -1329,11 +1340,11 @@ export default function ModelManage(): JSX.Element {
       });
     }
     return out;
-  }, [view, navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode, matchesModelSearch]);
+  }, [view, navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode, matchesModelSearch, linkedModelId]);
 
   /** 聚合模式：左栏「全部」且无搜索词 → 按提供商分组 + 组内折叠（Agent2API 同款）。
    *  任何筛选/排序/搜索生效时回落到平铺分页表。 */
-  const groupedMode = navKey === 'all' && !query.trim();
+  const groupedMode = !linkedModelId && navKey === 'all' && !query.trim();
 
   const groups = useMemo(() => {
     if (!groupedMode) return [];
@@ -1410,6 +1421,7 @@ export default function ModelManage(): JSX.Element {
 
   /** 面板头标题：当前视图名 */
   const viewTitle = useMemo(() => {
+    if (linkedModelId) return linkedModelId;
     if (navKey === 'all') return t('全部');
     if (navKey.startsWith('ch:')) {
       const cid = navKey.slice(3);
@@ -1420,9 +1432,10 @@ export default function ModelManage(): JSX.Element {
       return (view?.providers ?? []).find((g) => g.id === pid)?.label ?? pid;
     }
     return t('全部');
-  }, [navKey, channelRails, view, t]);
+  }, [navKey, channelRails, view, t, linkedModelId]);
 
   const selectNav = (key: string): void => {
+    leaveLinkedModel();
     setNavKey(key);
     if (key.startsWith('ch:')) setChannelFilter(key.slice(3));
     else if (channelFilter !== 'all') setChannelFilter('all');
@@ -1441,12 +1454,13 @@ export default function ModelManage(): JSX.Element {
   useEffect(() => {
     setPage(1);
     setSelected(new Set());
-  }, [navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode]);
+  }, [navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode, linkedModelId]);
 
   // 渠道页「在模型管理中维护」跳转：预选该渠道
   useEffect(() => {
     const cid = searchParams.get('channel_id');
     if (cid) {
+      setNavKey(`ch:${cid}`);
       setChannelFilter(cid);
       setSourceFilter('all');
     }
@@ -2302,18 +2316,27 @@ export default function ModelManage(): JSX.Element {
             </div>
 
             {/* 第二行：筛选 */}
-            <FilterDisclosure panelClassName="mm-filters" activeCount={[stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
+            <FilterDisclosure panelClassName="mm-filters" activeCount={linkedModelId ? 0 : [stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
               primary={<>
                   <div className="models-search mm-search">
                     <Search size={13} className="models-search-icon" />
                     <input
                       className="form-input"
                       placeholder={t('搜索模型 ID / 名称 / 映射名 / 来源…')}
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      value={linkedModelId || query}
+                      onChange={(e) => {
+                        leaveLinkedModel();
+                        setQuery(e.target.value);
+                      }}
                       aria-label={t('搜索模型')}
                     />
                   </div>
+                  {linkedModelId && (
+                    <Button variant="outline" size="sm" onClick={() => {
+                      leaveLinkedModel();
+                      setQuery('');
+                    }}>{t('清除搜索')}</Button>
+                  )}
               </>}
             >
               <div className="mm-seg" role="tablist" aria-label={t('状态筛选')}>
@@ -2329,7 +2352,7 @@ export default function ModelManage(): JSX.Element {
                     key={v}
                     type="button"
                     className={`mm-seg-btn${stateFilter === v ? ' active' : ''}`}
-                    onClick={() => setStateFilter(v)}
+                    onClick={() => { leaveLinkedModel(true); setStateFilter(v); }}
                   >
                     {t(label)}
                   </button>
@@ -2361,7 +2384,7 @@ export default function ModelManage(): JSX.Element {
                             ? t('这家的目录没有给出可见性判据')
                             : undefined
                     }
-                    onClick={() => setVisibilityFilter(v)}
+                    onClick={() => { leaveLinkedModel(true); setVisibilityFilter(v); }}
                   >
                     {t(label)}
                   </button>
@@ -2381,7 +2404,7 @@ export default function ModelManage(): JSX.Element {
                     key={v}
                     type="button"
                     className={`mm-seg-btn${sortMode === v ? ' active' : ''}`}
-                    onClick={() => setSortMode(v)}
+                    onClick={() => { leaveLinkedModel(true); setSortMode(v); }}
                   >
                     {t(label)}
                   </button>
@@ -2391,7 +2414,7 @@ export default function ModelManage(): JSX.Element {
               <select
                 className="form-input mm-mini-select"
                 value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
+                onChange={(e) => { leaveLinkedModel(true); setSourceFilter(e.target.value as SourceFilter); }}
                 aria-label={t('来源筛选')}
               >
                 <option value="all">{t('全部来源')}</option>
@@ -2400,7 +2423,13 @@ export default function ModelManage(): JSX.Element {
               <select
                 className="form-input mm-mini-select"
                 value={channelFilter}
-                onChange={(e) => setChannelFilter(e.target.value)}
+                onChange={(e) => {
+                  const cid = e.target.value;
+                  leaveLinkedModel(true);
+                  setChannelFilter(cid);
+                  // Keep sidebar and table scope aligned when leaving its channel view.
+                  if (navKey.startsWith('ch:')) setNavKey(cid === 'all' ? 'all' : `ch:${cid}`);
+                }}
                 aria-label={t('供应商筛选')}
               >
                 <option value="all">{t('全部供应商')}</option>
@@ -2413,7 +2442,7 @@ export default function ModelManage(): JSX.Element {
               <select
                 className="form-input mm-mini-select"
                 value={priceFilter}
-                onChange={(e) => setPriceFilter(e.target.value as PriceFilter)}
+                onChange={(e) => { leaveLinkedModel(true); setPriceFilter(e.target.value as PriceFilter); }}
                 aria-label={t('定价筛选')}
               >
                 <option value="all">{t('全部定价')}</option>
@@ -2513,8 +2542,8 @@ export default function ModelManage(): JSX.Element {
               <EmptyState
                 icon="📦"
                 message={
-                  query
-                    ? t('没有匹配「{{q}}」的模型', { q: query })
+                  linkedModelId || query
+                    ? t('没有匹配「{{q}}」的模型', { q: linkedModelId || query })
                     : stateFilter !== 'all' || priceFilter !== 'all' || navKey !== 'all'
                       ? t('没有匹配的模型')
                       : t('暂无模型。请先在供应商或账号池里配置上游。')

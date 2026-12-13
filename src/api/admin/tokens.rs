@@ -243,18 +243,12 @@ pub async fn handle_list_tokens(
             .map(|v| v == "1" || v == "true")
             .unwrap_or(false);
     // 管理员的 user 筛选：邮箱自动解析为 user_id，UUID 原样
-    let admin_user_filter: Option<String> = if is_admin && !view_all {
-        Some(user.id.clone())
-    } else if is_admin {
-        q.user.as_deref().and_then(|u| {
-            if u.contains('@') {
-                state.user_store.get_by_email(u).map(|usr| usr.id)
-            } else {
-                Some(u.to_string())
-            }
-        })
+    let admin_user_filter = if view_all {
+        super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
+            state.user_store.get_by_email(email).map(|matched| matched.id)
+        })?
     } else {
-        None
+        Some(user.id.clone())
     };
     let tokens: Vec<Value> = state
         .api_key_store
@@ -264,8 +258,7 @@ pub async fn handle_list_tokens(
             if view_all && admin_user_filter.is_none() {
                 return true;
             }
-            let owner = admin_user_filter.clone().unwrap_or_else(|| user.id.clone());
-            k.user_id.as_deref() == Some(owner.as_str())
+            k.user_id.as_deref() == admin_user_filter.as_deref()
         })
         .map(|k| {
             let mut v = mask_token(k);

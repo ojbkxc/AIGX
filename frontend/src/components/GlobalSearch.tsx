@@ -5,6 +5,7 @@ import { Search, CornerDownLeft, Satellite, Users, KeyRound, FileText, Boxes, X,
 import { api } from '../api';
 import { isAdmin } from '../lib/utils';
 import { matchConfigEntries } from '../lib/config-index';
+import { searchDestination, type SearchEntity } from '../lib/search-destinations';
 
 export interface SearchNavItem {
   path: string;
@@ -29,10 +30,11 @@ interface GlobalSearchProps {
 export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchProps): JSX.Element | null {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const admin = isAdmin();
   const [query, setQuery] = useState('');
   const [channels, setChannels] = useState<Array<{ id?: string; name?: string; base_url?: string }>>([]);
   const [users, setUsers] = useState<Array<{ id?: string | number; email?: string; username?: string; role?: string }>>([]);
-  const [tokens, setTokens] = useState<Array<{ id?: string; name?: string; key?: string; group?: string }>>([]);
+  const [tokens, setTokens] = useState<Array<{ id?: string; name?: string; group?: string }>>([]);
   const [models, setModels] = useState<Array<{ id?: string; owned_by?: string }>>([]);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -49,29 +51,41 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
     setQuery('');
     setActive(0);
     setUsers([]);
+    setChannels([]);
+    setTokens([]);
+    setModels([]);
+    let disposed = false;
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const id = window.setTimeout(() => inputRef.current?.focus(), 0);
-    if (isAdmin()) {
-      api.listChannels().then((res) => setChannels(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
+    if (admin) {
+      api.listChannels().then((res) => {
+        if (!disposed) setChannels(Array.isArray(res?.data) ? res.data : []);
+      }).catch(() => {});
     }
-    api.listTokens(isAdmin()).then((res) => setTokens(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
-    api.listModels().then((res) => setModels(Array.isArray(res?.data) ? res.data : [])).catch(() => {});
+    api.listTokens(admin).then((res) => {
+      if (!disposed) setTokens(Array.isArray(res?.data)
+        ? res.data.map(({ id, name, group }) => ({ id, name, group: typeof group === 'string' ? group : undefined }))
+        : []);
+    }).catch(() => {});
+    api.listModels().then((res) => {
+      if (!disposed) setModels(Array.isArray(res?.data) ? res.data : []);
+    }).catch(() => {});
     return () => {
+      disposed = true;
       window.clearTimeout(id);
-      document.body.style.overflow = '';
+      document.body.style.overflow = previousOverflow;
       (triggerRef.current as HTMLElement | null)?.focus?.();
       triggerRef.current = null;
     };
-  }, [open]);
+  }, [open, admin]);
 
   // FE-15：搜索词变化时向后端按 keyword 查用户（防抖；只认最后一次响应）
   const q0 = query.trim();
   useEffect(() => {
-    if (!open || !isAdmin() || !q0) {
-      setUsers([]);
-      return undefined;
-    }
     const seq = ++userSeqRef.current;
+    setUsers([]);
+    if (!open || !admin || !q0) return undefined;
     const timer = window.setTimeout(() => {
       api.listUsers({ page: 1, page_size: 50, keyword: q0 })
         .then((res) => {
@@ -82,8 +96,11 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
           if (seq === userSeqRef.current) setUsers([]);
         });
     }, 250);
-    return () => window.clearTimeout(timer);
-  }, [open, q0]);
+    return () => {
+      userSeqRef.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [open, admin, q0]);
 
   // Ctrl/Cmd+K 打开（由父级 Sidebar 转发 onClose，这里只负责唤起）
   useEffect(() => {
@@ -100,11 +117,11 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
   // 页面导航命中（本地，任何角色）；角色过滤与侧栏同口径：
   // 管理员不见 hideForAdmin（「我的订单」→ 走「订单管理」），普通用户不见 adminOnly。
   const pageHits = useMemo(() => {
-    const items = isAdmin()
+    const items = admin
       ? navItems.filter((n) => !n.hideForAdmin)
       : navItems.filter((n) => !n.adminOnly);
     return q ? items.filter((n) => t(n.labelKey).toLowerCase().includes(q)) : items;
-  }, [q, navItems, t]);
+  }, [q, navItems, t, admin]);
 
   // 配置项命中（管理员）：查询词不落在任何**页名**上时，仍要能找到折在
   // 二级/三级 Tab 里的配置。典型场景：用户搜「易支付」「github」「linuxdo」——
@@ -113,40 +130,42 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
   // 空查询不铺配置项：Ctrl+K 刚打开时列全部导航页已经够看，再叠十几条配置会淹掉
   // 用户真正要的那一行。只有开始输入词才把配置面接进来。
   const configHits = useMemo(() => {
-    if (!isAdmin() || !q) return [];
+    if (!admin || !q) return [];
     return matchConfigEntries(q, t, true);
-  }, [q, t]);
+  }, [q, t, admin]);
 
   // 实体命中（管理员：渠道/用户/令牌；普通用户：仅本人令牌；模型任何登录用户可见）
   const hits = useMemo(() => {
     if (!q) return { channel: [], user: [], token: [], model: [] };
     const match = (fields: Array<string | undefined>): boolean => fields.filter(Boolean).join(' ').toLowerCase().includes(q);
-    const channel = isAdmin() ? channels.filter((c) => match([c.name, c.base_url])) : [];
+    const channel = admin ? channels.filter((c) => searchDestination('channel', c.id, admin) && match([c.name, c.base_url])) : [];
     // FE-15：users 已由后端按 keyword 过滤（含备注字段），这里不再二次过滤，
     // 否则备注命中的用户会被本地字段集（无 remark）丢掉。
-    const user = isAdmin() ? users : [];
-    const token = tokens.filter((k) => match([k.name, k.key, k.group]));
-    const model = models.filter((m) => match([m.id, m.owned_by]));
+    const user = admin ? users.filter((u) => searchDestination('user', u.id, admin)) : [];
+    const token = tokens.filter((k) => searchDestination('token', k.id, admin) && match([k.name, k.group]));
+    const model = models.filter((m) => searchDestination('model', m.id, admin) && match([m.id, m.owned_by]));
     return { channel, user, token, model };
-  }, [q, channels, users, tokens, models]);
+  }, [q, channels, users, tokens, models, admin]);
 
-  type EntityKind = 'channel' | 'user' | 'token' | 'model';
   type Row =
     | { kind: 'page'; path: string; title: string; sub: string }
     | { kind: 'config'; path: string; title: string; sub: string }
-    | { kind: 'entity'; entity: EntityKind; path: string; title: string; sub: string };
+    | { kind: 'entity'; entity: SearchEntity; path: string; title: string; sub: string };
   const rows: Row[] = useMemo(() => {
     const out: Row[] = [];
     for (const p of pageHits) out.push({ kind: 'page', path: p.path, title: t(p.labelKey), sub: t('页面') });
     for (const c of configHits) out.push({ kind: 'config', path: c.path, title: t(c.label), sub: t(c.hint) });
-    for (const c of hits.channel.slice(0, 8)) out.push({ kind: 'entity', entity: 'channel', path: '/channels', title: c.name || '—', sub: c.base_url || t('供应商') });
-    for (const u of hits.user.slice(0, 8)) out.push({ kind: 'entity', entity: 'user', path: '/users', title: u.email || u.username || '—', sub: u.role || t('用户') });
-    for (const m of hits.model.slice(0, 8)) out.push({ kind: 'entity', entity: 'model', path: '/model-manage', title: m.id || '—', sub: m.owned_by || t('模型') });
-    for (const k of hits.token.slice(0, 8)) out.push({ kind: 'entity', entity: 'token', path: '/keys', title: k.name || '—', sub: k.group || t('令牌') });
+    for (const c of hits.channel.slice(0, 8)) out.push({ kind: 'entity', entity: 'channel', path: searchDestination('channel', c.id, admin) ?? '/channels', title: c.name || '—', sub: c.base_url || t('供应商') });
+    for (const u of hits.user.slice(0, 8)) out.push({ kind: 'entity', entity: 'user', path: searchDestination('user', u.id, admin) ?? '/users', title: u.email || u.username || '—', sub: u.role || t('用户') });
+    for (const m of hits.model.slice(0, 8)) out.push({ kind: 'entity', entity: 'model', path: searchDestination('model', m.id, admin) ?? '/model-manage', title: m.id || '—', sub: m.owned_by || t('模型') });
+    for (const k of hits.token.slice(0, 8)) out.push({ kind: 'entity', entity: 'token', path: searchDestination('token', k.id, admin) ?? '/keys', title: k.name || '—', sub: k.group || t('令牌') });
     return out;
-  }, [pageHits, configHits, hits, t]);
+  }, [pageHits, configHits, hits, t, admin]);
 
   useEffect(() => { setActive(0); }, [q]);
+  useEffect(() => {
+    setActive((index) => Math.min(index, Math.max(0, rows.length - 1)));
+  }, [rows.length]);
 
   const go = (row: Row | undefined): void => {
     if (!row) return;
@@ -155,6 +174,7 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || rows.length === 0) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, rows.length - 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
     else if (e.key === 'Enter') { e.preventDefault(); go(rows[active]); }

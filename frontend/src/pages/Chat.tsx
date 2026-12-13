@@ -60,6 +60,7 @@ import {
   type FileLike,
 } from '../components/chat/asst-attach';
 import { modelAvailability, modelSupportsImages, resolveEffortOptions } from '../components/chat/asst-model';
+import { chatModelIssue, insertSuggestion } from '../lib/chat-first-run';
 import { deleteMentionsTools } from '../components/chat/asst-message-ops';
 import { streamChat, type AssistantConfig } from './chat-state';
 import { useScrollFollow } from '../components/chat/use-scroll-follow';
@@ -388,7 +389,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
    *  默认覆盖用户在另一端选好的模型）。同步完成（成功或端点不可用）后置 true。 */
   const configSyncedRef = useRef(false);
   const [models, setModels] = useState<string[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsFailed, setModelsFailed] = useState(false);
+  const [hasTriedModels, setHasTriedModels] = useState(false);
+  const refreshingModels = useRef(false);
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<string[]>([]);
   const [files, setFiles] = useState<AsstTextFile[]>([]);
@@ -475,13 +479,15 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /** 逐模型声明的思考档位（`/api/models/meta` 的 `reasoning_levels`；管理员才有） */
   const [declaredLevels, setDeclaredLevels] = useState<Record<string, string[]>>({});
   const refreshModels = useCallback(async () => {
+    if (refreshingModels.current) return;
+    refreshingModels.current = true;
     setModelsLoading(true);
     try {
       const res = await api.listModels();
       const raw = Array.isArray(res) ? res : res?.data;
       const rows = Array.isArray(raw) ? (raw as Array<string | { id?: string; capabilities?: unknown }>) : [];
       const list = rows
-        .map((item) => (typeof item === 'string' ? item : item.id))
+        .map((item) => (typeof item === 'string' ? item : item?.id))
         .filter((name): name is string => Boolean(name));
       const caps: Record<string, string[]> = {};
       for (const item of rows) {
@@ -491,13 +497,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       }
       setModels(list);
       setModelCaps(caps);
+      setModelsFailed(false);
       if (list.length && !configRef.current.model) {
         persistConfig({ ...configRef.current, model: list[0] });
       }
     } catch {
-      setModels([]);
-      setModelCaps({});
+      // Keep the last successful list: a refresh failure does not make a selected model disappear.
+      setModelsFailed(true);
     } finally {
+      refreshingModels.current = false;
+      setHasTriedModels(true);
       setModelsLoading(false);
     }
   }, [persistConfig]);
@@ -1543,7 +1552,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }));
   }, [t]);
 
-  const modelQuestionable = !modelsLoading && models.length === 0;
+  const modelIssue = chatModelIssue(modelsLoading && !hasTriedModels, modelsFailed, models.length);
 
   /* ── 输入区回调（memo 依赖）：稳定引用，流式期间不触发 AsstComposer 重渲染 ── */
   const removeImage = useCallback((index: number) => {
@@ -1570,7 +1579,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const base = editingIndex !== null ? messagesRef.current.slice(0, editingIndex) : undefined;
     void send(draft, images, files, base);
   }, [send, draft, images, files, editingIndex]);
-  const sendSuggestion = useCallback((text: string) => { void send(text, [], []); }, [send]);
+  const previewSuggestion = useCallback((text: string) => {
+    setDraft((previous) => insertSuggestion(previous, text));
+    composerRef.current?.focus();
+  }, []);
 
   /**
    * 正则预设·display：只影响渲染的改写（不改 state / 存储 / 复制内容）。
@@ -1736,8 +1748,26 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                 ) : messages.length === 0 ? (
                   <AsstEmpty
                     suggestions={suggestions}
-                    onSend={sendSuggestion}
-                    warning={modelQuestionable ? t('没有可用的模型：请先在「模型管理」里启用渠道，或到设置里手动指定模型。') : undefined}
+                    onSelectSuggestion={previewSuggestion}
+                    warning={modelIssue ? (
+                      <div className="asst-start-recovery" role="status">
+                        <p>{modelIssue === 'failed'
+                          ? t('模型列表加载失败，重试不会清除你输入的内容。')
+                          : admin
+                            ? t('还没有可用模型。请检查供应商连接和模型启用状态。')
+                            : t('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')}</p>
+                        <div className="asst-start-recovery-actions">
+                          <Button variant="outline" size="sm" onClick={refreshModelsClick} disabled={modelsLoading}>
+                            {t(modelsLoading ? '加载中…' : '重试')}
+                          </Button>
+                          {modelIssue === 'empty' && (
+                            <Link to={admin ? '/model-manage' : '/pricing'}>
+                              {t(admin ? '模型管理' : '模型价格')}
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    ) : undefined}
                   />
                 ) : (
                   <div className="asst-flow" ref={contentRef}>

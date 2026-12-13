@@ -21,6 +21,14 @@ export interface MobileDrawerProps {
  * 打开时记录原焦点并移入抽屉（首个可聚焦元素），Tab 在抽屉内循环，
  * 关闭后还原原焦点。
  */
+const focusableSelector =
+  'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+function visibleDrawerControls(root: HTMLElement | null): HTMLElement[] {
+  return Array.from(root?.querySelectorAll<HTMLElement>(focusableSelector) ?? [])
+    .filter((element) => !element.closest('[hidden], [inert]') && element.getClientRects().length > 0);
+}
+
 export default function MobileDrawer({
   open,
   onClose,
@@ -42,9 +50,7 @@ export default function MobileDrawer({
       }
       // 焦点陷阱：Tab 在抽屉内循环，避免焦点跑到背景页
       if (e.key === 'Tab' && asideRef.current) {
-        const focusable = asideRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-        );
+        const focusable = visibleDrawerControls(asideRef.current);
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
@@ -64,9 +70,7 @@ export default function MobileDrawer({
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const raf = requestAnimationFrame(() => {
-      const focusable = asideRef.current?.querySelector<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      );
+      const [focusable] = visibleDrawerControls(asideRef.current);
       (focusable ?? asideRef.current)?.focus();
     });
     return () => {

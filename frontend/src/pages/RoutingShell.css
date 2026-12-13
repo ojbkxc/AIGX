@@ -34,17 +34,70 @@
 @media (max-width: 900px) {
   .rt-shell-rail {
     position: static;
-    flex-direction: row;
-    flex-wrap: wrap;
   }
 }
-.rt-shell-rail-title {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
+.routing-config-view[hidden],
+.rt-rail-body[hidden],
+.rt-special-split[hidden] {
+  display: none;
+}
+.rt-rail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(66vh, 660px);
+  overflow-y: auto;
+}
+.rt-rail-section {
+  display: grid;
+  gap: 2px;
+}
+.rt-rail-section + .rt-rail-section,
+.rt-rail-search,
+.rt-rail-add {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+.rt-rail-search {
+  position: relative;
+}
+.rt-rail-search svg {
+  position: absolute;
+  inset-inline-start: 8px;
+  top: 50%;
+  transform: translateY(-30%);
   color: var(--text-muted);
-  padding: 4px 6px;
-  text-transform: uppercase;
+  pointer-events: none;
+}
+.rt-rail-search input {
+  box-sizing: border-box;
+  width: 100%;
+  padding-inline-start: 28px;
+}
+.rt-rail-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.rt-rail-body .rt-rail-add {
+  display: grid;
+}
+.rt-rail-toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+@media (max-width: 900px) {
+  .rt-rail-body {
+    max-height: min(42vh, 340px);
+  }
+  .rt-shell-rail .rt-nav-item,
+  .rt-shell-rail .rt-rail-toggle,
+  .rt-shell-rail .rt-rail-add-btn {
+    min-height: 44px;
+  }
+  .rt-shell-rail .rt-rail-toggle,
+  .rt-shell-rail .rt-rail-add-btn {
+    min-width: 44px;
+  }
 }
 .rt-nav-item {
   appearance: none;
@@ -66,8 +119,8 @@
   background: var(--hover-bg, rgba(128, 128, 128, 0.1));
 }
 .rt-nav-item.is-on {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.1));
-  border-color: color-mix(in srgb, var(--primary-color) 35%, transparent);
+  background: var(--hover-bg, rgba(128, 128, 128, 0.1));
+  border-color: var(--border-color);
   font-weight: 600;
 }
 .rt-nav-item:focus-visible {
@@ -633,5 +686,111 @@
 @media (max-width: 767px) {
   .rt-replay-layout {
     grid-template-columns: 1fr;
+  }
+}
+/* Routing workbench: one toolbar, one editor surface, secondary tools on demand. */
+.rt-workspace-header {
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+.rt-workspace-header h1 {
+  margin: 0;
+  font-size: clamp(1.35rem, 2vw, 1.65rem);
+  font-weight: 650;
+}
+.rt-workspace-header > p {
+  margin: 4px 0 14px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+.rt-workspace-editor {
+  padding: clamp(12px, 2vw, 22px);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card-bg);
+}
+.rt-workspace-editor-head,
+.rt-workspace-save,
+.rt-workspace-save-actions,
+.rt-workspace-more-actions,
+.rt-workspace-settings {
+  display: flex;
+  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.rt-workspace-editor-head,
+.rt-workspace-save,
+.rt-workspace-settings {
+  justify-content: space-between;
+}
+.rt-workspace-editor-head {
+  align-items: flex-start;
+}
+.rt-workspace-editor-head h2 {
+  margin: 2px 0;
+  font-size: clamp(1.1rem, 1.8vw, 1.35rem);
+  overflow-wrap: anywhere;
+}
+.rt-workspace-editor-head p,
+.rt-workspace-eyebrow,
+.rt-workspace-note,
+.rt-workspace-settings,
+.rt-workspace-save > span {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+.rt-workspace-editor-head p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.rt-workspace-settings {
+  min-height: 38px;
+  margin-bottom: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+.rt-workspace-note {
+  padding: 8px 0 0;
+}
+.rt-workspace-save,
+.rt-workspace-more {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+.rt-workspace-more > summary {
+  width: fit-content;
+  padding: 4px 0;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.rt-workspace-more > summary:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 3px;
+}
+.rt-workspace-more-actions,
+.rt-workspace-base > .card,
+.rt-workspace-sticky {
+  margin-top: 10px;
+}
+.rt-workspace-sticky,
+.rt-workspace-base {
+  scroll-margin-top: 18px;
+}
+@media (max-width: 640px) {
+  .rt-workspace-editor {
+    padding: 12px;
+  }
+  .rt-workspace-header .rt-pagebar-actions,
+  .rt-workspace-save-actions {
+    margin-inline-start: 0;
+  }
+  .rt-workspace-save-actions {
+    width: 100%;
+  }
+  .rt-workspace-save-actions > button {
+    flex: 1 1 0;
+    min-height: 44px;
   }
 }

@@ -131,6 +131,8 @@ pub struct ListUsersQuery {
     /// 关键字搜索（邮箱/昵称/备注，对齐 new-api 用户列表搜索）
     #[serde(default)]
     pub keyword: String,
+    /// Exact target from admin global search; never a credential or an email.
+    pub user_id: Option<String>,
 }
 
 pub async fn handle_list_users(
@@ -140,15 +142,21 @@ pub async fn handle_list_users(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     let keyword = q.keyword.trim().to_lowercase();
+    let user_id = q.user_id.as_deref().filter(|id| !id.is_empty());
     let all: Vec<Value> = state
         .user_store
         .list()
         .iter()
         .filter(|u| {
-            keyword.is_empty()
-                || u.email.to_lowercase().contains(&keyword)
-                || u.username.to_lowercase().contains(&keyword)
-                || u.remark.to_lowercase().contains(&keyword)
+            user_id.map_or_else(
+                || {
+                    keyword.is_empty()
+                        || u.email.to_lowercase().contains(&keyword)
+                        || u.username.to_lowercase().contains(&keyword)
+                        || u.remark.to_lowercase().contains(&keyword)
+                },
+                |id| u.id.as_str() == id,
+            )
         })
         .map(mask_user)
         .collect();

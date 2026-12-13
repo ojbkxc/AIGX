@@ -264,3 +264,23 @@
   justify-content: flex-end;
   padding: 10px 4px 2px;
 }
+
+
+.wallet-payment-return {
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.wallet-payment-return p { margin: 0 0 10px; }
+
+.wallet-payment-return-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+#wallet-orders { scroll-margin-top: 72px; }

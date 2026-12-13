@@ -364,3 +364,10 @@
     background: transparent;
   }
 }
+
+
+.settings-save-feedback {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}

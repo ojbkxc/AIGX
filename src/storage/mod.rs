@@ -86,6 +86,16 @@ pub(crate) fn clamp_limit(limit: usize) -> i64 {
     }
 }
 
+/// A nontransactional file batch committed exactly this prefix before failing.
+#[derive(Debug, thiserror::Error)]
+#[error("JSON batch stopped after {written} of {total} entries: {source}")]
+pub(crate) struct JsonBatchWriteError {
+    pub(crate) written: usize,
+    pub(crate) total: usize,
+    #[source]
+    pub(crate) source: anyhow::Error,
+}
+
 /// 基于 JSON 文件的 KV 存储（无 rusqlite 时的回退后端）。
 /// 每个键存储为 `{dir}/{encoded_key}.json`。
 ///
@@ -219,11 +229,22 @@ impl JsonFileStore {
             let value = serde_json::from_str(&content)?;
             return Ok(Some(value));
         }
-        let path = self.path_of(key);
-        if !path.exists() {
-            return Ok(None);
+        // A cold read publishes into the cache, so it must serialize with put/delete.
+        // Otherwise a delayed read can put back a stale value after a write wins on disk.
+        let _guard = self.write.lock();
+        self.get_locked(key)
+    }
+
+    /// Read on a cache miss or inside a read-modify-write operation; caller holds write.
+    fn get_locked<T: DeserializeOwned>(&self, key: &str) -> anyhow::Result<Option<T>> {
+        if let Some(content) = self.cache.read().get(key).cloned() {
+            return Ok(Some(serde_json::from_str(&content)?));
         }
-        let content = std::fs::read_to_string(&path)?;
+        let content = match std::fs::read_to_string(self.path_of(key)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         let value = serde_json::from_str(&content)?;
         self.cache.write().insert(key.to_string(), content);
         Ok(Some(value))
@@ -252,9 +273,10 @@ impl JsonFileStore {
     #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
     pub fn delete(&self, key: &str) -> anyhow::Result<()> {
         let _guard = self.write.lock();
-        let path = self.path_of(key);
-        if path.exists() {
-            std::fs::remove_file(&path)?;
+        match std::fs::remove_file(self.path_of(key)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         self.cache.write().remove(key);
         Ok(())
@@ -368,7 +390,7 @@ impl JsonFileStore {
             return Ok(false);
         }
         let path = self.path_of(key);
-        if path.exists() {
+        if path.try_exists()? {
             // 缓存未命中但文件在：把内容补进缓存再拒绝（与 get 的缓存写入
             // 同口径，避免下一次 get 又走一次磁盘）。
             if let Ok(content) = std::fs::read_to_string(&path) {
@@ -399,7 +421,7 @@ impl JsonFileStore {
         F: FnOnce(Option<T>) -> T,
     {
         let _guard = self.write.lock();
-        let existing: Option<T> = self.get(key)?;
+        let existing: Option<T> = self.get_locked(key)?;
         let old = existing.clone();
         let new_value = f(existing);
         self.put_locked(key, &new_value)?;
@@ -415,7 +437,7 @@ impl JsonFileStore {
         F: FnOnce(Option<T>) -> anyhow::Result<T>,
     {
         let _guard = self.write.lock();
-        let existing: Option<T> = self.get(key)?;
+        let existing: Option<T> = self.get_locked(key)?;
         let new_value = f(existing)?;
         self.put_locked(key, &new_value)?;
         Ok(new_value)
@@ -437,17 +459,17 @@ impl JsonFileStore {
         }
     }
 
-    /// 多键写入（JSON 后端逐条写，无事务）。
-    /// 多键写入。
-    ///
-    /// 与 SQLite/PG 后端的 `write_batch` 不同：JSON 后端没有事务，**逐条写、
-    /// 失败即停，已写的不回滚**。这是能力边界，不是可以忽略的差异——调用方
-    /// （`log::writer::apply_ops`）拿到 `Err` 会整批回队重试，故这里的
-    /// 半批落库会在重试时被同一批再写一遍（聚合行因此翻倍）。默认构建
-    /// （sqlite-kv）不会走到这里；只有 `--no-default-features` 构建受影响。
+    /// Write a batch of absolute values under one writer gate. This is not a
+    /// transaction: report the committed prefix so callers can retry just the tail.
     pub fn write_batch(&self, entries: &[(&str, serde_json::Value)]) -> anyhow::Result<()> {
-        for (key, val) in entries {
-            self.put(key, val)?;
+        let _guard = self.write.lock();
+        for (written, (key, val)) in entries.iter().enumerate() {
+            self.put_locked(key, val)
+                .map_err(|source| JsonBatchWriteError {
+                    written,
+                    total: entries.len(),
+                    source,
+                })?;
         }
         Ok(())
     }
@@ -729,13 +751,13 @@ impl FileStore {
 
     /// 多键原子写入（单事务）：中途失败全部回滚，消除「写到一半进程挂了」的中间态。
     ///
-    /// 三个后端现在**都是** all-or-nothing：
+    /// SQL 后端均为 all-or-nothing：
     /// - SQLite：`BEGIN IMMEDIATE ... COMMIT`；
     /// - PostgreSQL：actor 内一个 `BEGIN ... COMMIT`（旧实现是逐条 `self.put()`，
     ///   属于 N 次独立提交——第 k 条失败时前 k-1 条已落库，调用方却按「整批
     ///   没落」重试，聚合行因此被折叠两次，见 `PgStore::put_many_raw` 的注释）；
     /// - JSON（`--no-default-features`）：逐条写，失败即返回错误，**已写的
-    ///   不回滚**——本后端没有事务，这是能力边界而不是可忽略的差异。
+    ///   不回滚**；错误会携带已提交前缀，供调用方决定如何重试。
     pub fn write_batch(&self, entries: &[(&str, serde_json::Value)]) -> anyhow::Result<()> {
         match &self.inner {
             FileStoreInner::Sqlite(sqlite) => sqlite.transaction(|conn| {
@@ -973,6 +995,24 @@ mod tests {
     }
 
     #[test]
+    fn json_batch_reports_committed_prefix_on_destination_failure() {
+        let dir = TempDir::new().unwrap();
+        let store = JsonFileStore::new(dir.path().to_path_buf());
+        std::fs::create_dir(store.path_of("blocked")).unwrap();
+        let err = store
+            .write_batch(&[
+                ("first", serde_json::json!(1)),
+                ("blocked", serde_json::json!(2)),
+                ("tail", serde_json::json!(3)),
+            ])
+            .unwrap_err();
+        let progress = err.downcast_ref::<JsonBatchWriteError>().unwrap();
+        assert_eq!((progress.written, progress.total), (1, 3));
+        assert_eq!(store.get::<u64>("first").unwrap(), Some(1));
+        assert_eq!(store.get::<u64>("tail").unwrap(), None);
+    }
+
+    #[test]
     fn test_delete() {
         let dir = TempDir::new().unwrap();
         let store = FileStore::new(dir.path().to_path_buf());
@@ -1017,6 +1057,35 @@ mod tests {
 
         let val: Option<u64> = store.get("counter").unwrap();
         assert_eq!(val, Some(1));
+    }
+
+    #[test]
+    fn json_store_updates_and_mutates_cold_values_without_reentering_write_gate() {
+        let dir = TempDir::new().unwrap();
+        JsonFileStore::new(dir.path().to_path_buf())
+            .put("counter", &10u64)
+            .unwrap();
+        let reopened = JsonFileStore::new(dir.path().to_path_buf());
+        let old = reopened
+            .update::<u64, _>("counter", |value| value.unwrap_or_default() + 1)
+            .unwrap();
+        assert_eq!(old, Some(10));
+
+        let reopened = JsonFileStore::new(dir.path().to_path_buf());
+        let value = reopened
+            .mutate::<u64, _>("counter", |value| Ok(value.unwrap_or_default() + 1))
+            .unwrap();
+        assert_eq!(value, 12);
+        assert_eq!(reopened.get::<u64>("counter").unwrap(), Some(12));
+    }
+
+    #[test]
+    fn json_store_never_treats_an_unreadable_entry_as_missing() {
+        let dir = TempDir::new().unwrap();
+        let store = JsonFileStore::new(dir.path().to_path_buf());
+        std::fs::create_dir(store.path_of("preferences")).unwrap();
+        assert!(store.get::<serde_json::Value>("preferences").is_err());
+        assert!(store.delete("preferences").is_err());
     }
 
     #[cfg(feature = "sqlite-kv")]

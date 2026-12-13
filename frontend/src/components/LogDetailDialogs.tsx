@@ -1,3 +1,4 @@
+import { REQUEST_FLAG_NOTE, requestFlagLabel } from '../lib/request-log-status';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
@@ -58,7 +59,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('尝试次数'), value: t('{{n}} 次', { n: log.attempts ?? 1 }) },
     { label: t('状态码'), value: String(log.status_code ?? '—') },
     // 破甲控制台使用标记（后端仅对管理员下发，普通用户已剥离）
-    ...(admin ? [{ label: t('破甲控制台'), value: log.purge_applied ? t('是') : t('否') }] : []),
+    ...(admin ? [{ label: t('破甲控制台'), value: `${t(requestFlagLabel(log.purge_applied))} · ${t(REQUEST_FLAG_NOTE)}` }] : []),
     ...(admin && log.key_id && !src ? [{ label: 'API Key ID', value: log.key_id, mono: true }] : []),
     ...(admin && log.ip ? [{ label: 'IP', value: log.ip, mono: true }] : []),
   ];

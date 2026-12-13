@@ -10,7 +10,7 @@ import { isAdmin } from '../lib/utils';
 import {
   ChevronDown, Menu,
   PanelLeftClose, PanelLeftOpen, Sun, Moon, Monitor, Languages, LogOut,
-  RotateCcw, Search,
+  RotateCcw, Search, UserRound, MoreHorizontal,
 } from 'lucide-react';
 import MobileDrawer from './ui/MobileDrawer';
 import GlobalSearch from './GlobalSearch';
@@ -25,6 +25,7 @@ import {
   type SidebarLayout,
   type SidebarMenu,
 } from '../lib/sidebar-layout';
+import { mobileMenuOrder } from '../lib/mobile-menu';
 import './Sidebar.css';
 
 /** 恢复所有隐藏：清空逐项隐藏列表。 */
@@ -44,13 +45,16 @@ interface SidebarContentProps {
   onApply: (next: SidebarLayout | null) => boolean;
   /** 打开全局搜索（Ctrl/⌘+K）：侧栏常驻入口，提升可发现性 */
   onOpenSearch: () => void;
+  onNavigate?: () => void;
 }
 
 /** 侧栏内容（桌面常驻 / 移动抽屉共用） */
-function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout, onApply, onOpenSearch }: SidebarContentProps): JSX.Element {
+function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout, onApply, onOpenSearch, onNavigate }: SidebarContentProps): JSX.Element {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const [userMenuOpen, setUserMenuOpen] = React.useState<boolean>(false);
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const moreId = React.useId();
 
   const accountRef = React.useRef<HTMLButtonElement>(null);
   const navRef = React.useRef<HTMLElement>(null);
@@ -125,9 +129,31 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
   // 分组渲染：顺序按 SIDEBAR_GROUPS，组内按 SIDEBAR_MENUS 顺序；
   // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空分隔）。
   const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
+  const { primary, more } = isDrawer
+    ? mobileMenuOrder(visible, adminUser, location.pathname)
+    : { primary: [], more: visible };
   const groups = SIDEBAR_GROUPS
-    .map((g) => ({ ...g, items: visible.filter((m) => m.group === g.id) }))
+    .map((g) => ({ ...g, items: more.filter((m) => m.group === g.id) }))
     .filter((g) => g.items.length > 0);
+
+  const renderLink = (item: SidebarMenu) => (
+    <NavLink
+      key={item.key}
+      to={item.key}
+      end={item.end}
+      className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+      title={t(item.labelKey)}
+      onClick={(event) => {
+        if (!event.defaultPrevented && event.button === 0
+          && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          onNavigate?.();
+        }
+      }}
+    >
+      <item.icon size={17} strokeWidth={1.8} />
+      <span>{t(item.labelKey)}</span>
+    </NavLink>
+  );
 
   return (
     <aside
@@ -174,22 +200,27 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
             </>
           )}
         </button>
-        {groups.map((group) => (
-          <div key={group.id} className="sidebar-nav-group" role="group" aria-label={t(group.labelKey)}>
-            {group.items.map((item) => (
-              <NavLink
-                key={item.key}
-                to={item.key}
-                end={item.end}
-                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-                title={t(item.labelKey)}
-              >
-                <item.icon size={17} strokeWidth={1.8} />
-                <span>{t(item.labelKey)}</span>
-              </NavLink>
-            ))}
-          </div>
-        ))}
+        {isDrawer && <div className="sidebar-main-links">{primary.map(renderLink)}</div>}
+        {isDrawer && more.length > 0 && (
+          <button
+            type="button"
+            className="sidebar-search-btn sidebar-more-btn"
+            aria-expanded={moreOpen}
+            aria-controls={moreId}
+            onClick={() => setMoreOpen((open) => !open)}
+          >
+            <MoreHorizontal size={16} aria-hidden="true" />
+            <span className="sidebar-search-label">{t('更多')}</span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        )}
+        <div className="sidebar-extra-links" id={isDrawer ? moreId : undefined} hidden={isDrawer && !moreOpen}>
+          {groups.map((group) => (
+            <div key={group.id} className="sidebar-nav-group" role="group" aria-label={t(group.labelKey)}>
+              {group.items.map(renderLink)}
+            </div>
+          ))}
+        </div>
         {/* 恢复入口：隐藏单项后必须给一条回来的路 */}
         {hiddenCount > 0 && (
           <button type="button" className="sidebar-restore-groups" onClick={() => onApply(restoreHidden(layout))}>
@@ -224,6 +255,14 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
           </button>
           {userMenuOpen && (
             <div className="sidebar-user-menu" onClick={(e) => e.stopPropagation()}>
+              <button type="button" onClick={() => {
+                setUserMenuOpen(false);
+                onNavigate?.();
+                navigate('/profile');
+              }}>
+                <UserRound size={15} aria-hidden="true" />
+                <span>{t('个人中心')}</span>
+              </button>
               <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
                 <ThemeIcon size={15} />
                 <span>{t('切换主题')}</span>
@@ -272,6 +311,8 @@ export default function Sidebar(): JSX.Element {
   const [mobileOpen, setMobileOpen] = React.useState<boolean>(false);
   // Ctrl/Cmd+K 全局搜索面板
   const [searchOpen, setSearchOpen] = React.useState<boolean>(false);
+  const closeMobile = React.useCallback(() => setMobileOpen(false), []);
+  const closeSearch = React.useCallback(() => setSearchOpen(false), []);
   // 侧边栏展开/收缩：唯一开关，收缩后为窄图标栏
   const [collapsed, setCollapsed] = React.useState<boolean>(() => {
     try {
@@ -338,13 +379,13 @@ export default function Sidebar(): JSX.Element {
           layout={layout} onApply={apply} onOpenSearch={() => setSearchOpen(true)} />
       </div>
       {/* 移动端抽屉（恒为展开形态） */}
-      <MobileDrawer open={mobileOpen} onClose={() => setMobileOpen(false)} ariaLabel={t('导航菜单')}>
+      <MobileDrawer open={mobileOpen} onClose={closeMobile} ariaLabel={t('导航菜单')}>
         <SidebarContent brand={brand} collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
-          layout={layout} onApply={apply} onOpenSearch={() => { setMobileOpen(false); setSearchOpen(true); }} />
+          layout={layout} onApply={apply} onNavigate={closeMobile} onOpenSearch={() => { closeMobile(); setSearchOpen(true); }} />
       </MobileDrawer>
       <GlobalSearch
         open={searchOpen}
-        onClose={() => setSearchOpen(false)}
+        onClose={closeSearch}
         navItems={SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({ path: key, labelKey, adminOnly, hideForAdmin }))}
       />
     </>

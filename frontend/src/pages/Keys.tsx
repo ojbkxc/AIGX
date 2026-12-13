@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Columns3,
   Eye, EyeOff, MoreHorizontal, Search, Pencil, Power, PowerOff,
@@ -50,6 +50,8 @@ const LS_TCOLS = tableColcfgKey('keys');
 /** 客户端分页每页条数默认档（与公共 usePageSize 的 fallback、ModelManage、A2A table-shell 同为 50；
  *  原值 20 是本页自己写的覆盖，导致同一产品里两个列表的新用户默认页大小不同） */
 const DEFAULT_PAGE_SIZE = 50;
+// Token IDs are generated UUIDv4s, independent of the credential itself.
+const TOKEN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 /** 密钥表列声明（select/actions 锁定） */
 const KEYS_COL_DEFS: TableColumnDef[] = [
   { key: 'select', label: '选择', align: 'center', width: 32, locked: true },
@@ -299,7 +301,10 @@ export function RotatedKeyDialog({
  * 收在本组件内，才能保持「首次访问才挂载」的懒加载语义，且切走/切回
  * 不丢筛选状态（保活挂载）。
  */
-export function KeysPanel(): JSX.Element {
+export function KeysPanel({
+  focusedKeyId = '',
+  onClearKeyFocus,
+}: { focusedKeyId?: string; onClearKeyFocus?: () => void } = {}): JSX.Element {
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -512,6 +517,19 @@ export function KeysPanel(): JSX.Element {
 
   // 前端过滤（后端令牌接口无 search 参数，全量拉回后本地匹配——名称/分组/密钥前缀）
   const q = search.trim().toLowerCase();
+  useEffect(() => {
+    if (!focusedKeyId) return;
+    setSearch('');
+    setStatusFilter('all');
+    setPage(1);
+    setSelected(new Set());
+  }, [focusedKeyId]);
+
+  const clearKeyFocus = () => {
+    setPage(1);
+    setSelected(new Set());
+    onClearKeyFocus?.();
+  };
 
   // 各档计数（对全量 tokens 统计，不随搜索/筛选收缩——用户切换分段前先看到分布）
   const statusCounts = useMemo(() => {
@@ -529,6 +547,7 @@ export function KeysPanel(): JSX.Element {
   // 状态分段 + 关键词叠加过滤（AND）
   const filtered = useMemo(() => {
     return tokens.filter((tk) => {
+      if (focusedKeyId && String(tk.id).toLowerCase() !== focusedKeyId) return false;
       if (statusFilter === 'enabled' && isKeyDisabled(tk)) return false;
       if (statusFilter === 'disabled' && !isKeyDisabled(tk)) return false;
       if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
@@ -537,7 +556,7 @@ export function KeysPanel(): JSX.Element {
         || (tk.group || '').toLowerCase().includes(q)
         || (tk.key || '').toLowerCase().includes(q);
     });
-  }, [tokens, q, statusFilter]);
+  }, [tokens, q, statusFilter, focusedKeyId]);
 
   // FE-05：搜索变化时把选择收敛到仍可见的行 —— 隐藏行不再被批量删除/停用
   //（批量条也不会出现「已选 1 / 0」这种状态）。
@@ -1051,9 +1070,12 @@ export function KeysPanel(): JSX.Element {
                 ref={searchRef}
                 placeholder={t('搜索令牌')}
                 value={search}
-                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                onChange={(e) => { if (focusedKeyId) clearKeyFocus(); setSearch(e.target.value); setPage(1); }}
               />
             </div>
+            {focusedKeyId && (
+              <Button variant="outline" size="sm" onClick={clearKeyFocus}>{t('清除筛选')}</Button>
+            )}
             <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
               <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
                 <button
@@ -1110,7 +1132,7 @@ export function KeysPanel(): JSX.Element {
                     type="button"
                     className={`keys-seg${statusFilter === seg.key ? ' active' : ''}`}
                     aria-pressed={statusFilter === seg.key}
-                    onClick={() => { setStatusFilter(seg.key); setPage(1); }}
+                    onClick={() => { if (focusedKeyId) clearKeyFocus(); setStatusFilter(seg.key); setPage(1); }}
                   >
                     {seg.label}
                   </button>
@@ -1443,7 +1465,7 @@ export function KeysPanel(): JSX.Element {
               onPageChange={setPage}
             />
 
-            {filtered.length === 0 && (search || statusFilter !== 'all') && (
+            {filtered.length === 0 && (focusedKeyId || search || statusFilter !== 'all') && (
               <EmptyState message={t('无匹配结果')} icon="🔍" />
             )}
           </>
@@ -1693,43 +1715,54 @@ function KeysQuickAccess(): JSX.Element {
   const { t } = useTranslation();
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const base = `${origin}/v1`;
-  const [copied, setCopied] = useState<'base' | 'curl' | null>(null);
-  const curl = [
-    `curl ${base}/chat/completions \\`,
-    '  -H "Authorization: Bearer sk-..." \\',
-    '  -H "Content-Type: application/json" \\',
-    `  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`,
-  ].join('\n');
+  const [copyStatus, setCopyStatus] = useState<{ kind: 'base' | 'curl'; ok: boolean } | null>(null);
+  const copyRequest = useRef(0);
+  const clearCopyStatus = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    copyRequest.current += 1;
+    window.clearTimeout(clearCopyStatus.current);
+  }, []);
+  // Model discovery makes the first request independent of this gateway's
+  // model inventory. Secrets are supplied locally through an environment variable.
+  const curl = `curl "${base}/models" -H "Authorization: Bearer $AIGX_API_KEY"`;
   const doCopy = async (kind: 'base' | 'curl', text: string): Promise<void> => {
+    const request = ++copyRequest.current;
+    window.clearTimeout(clearCopyStatus.current);
+    setCopyStatus(null);
     const ok = await copyText(text);
-    if (ok) {
-      setCopied(kind);
-      window.setTimeout(() => setCopied(null), 1500);
-    }
+    if (request !== copyRequest.current) return;
+    setCopyStatus({ kind, ok });
+    if (ok) clearCopyStatus.current = window.setTimeout(() => setCopyStatus(null), 1500);
   };
   return (
-    <div className="keys-quick-access">
+    <section className="keys-quick-access" aria-label={t('快速接入')}>
       <div className="kqa-row">
-        <span className="kqa-label">{t('快速接入')}</span>
+        <span className="kqa-label">{t('Base URL（网关地址）')}</span>
         <code className="kqa-base" title={base}>{base}</code>
         <Button variant="ghost" size="xs" onClick={() => { void doCopy('base', base); }}>
-          {copied === 'base' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制地址')}</>}
+          {copyStatus?.ok && copyStatus.kind === 'base' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制地址')}</>}
         </Button>
         <span className="kqa-spacer" />
         <Link className="kqa-link" to="/keys?tab=docs">{t('接入文档')}</Link>
         <Link className="kqa-link" to="/keys?tab=api">{t('完整接入文档')}</Link>
-        <Link className="kqa-link" to="/pricing">{t('模型价格')}</Link>
+        <Link className="kqa-link" to="/keys?tab=pricing">{t('模型价格')}</Link>
       </div>
       <details className="kqa-curl">
         <summary>{t('查看 curl 示例')}</summary>
+        <p>{t('API Key')}: <code>AIGX_API_KEY</code> · {t('可用模型')}: <code>GET /v1/models</code></p>
         <div className="kqa-curl-body">
           <pre>{curl}</pre>
           <Button variant="outline" size="xs" onClick={() => { void doCopy('curl', curl); }}>
-            {copied === 'curl' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制示例')}</>}
+            {copyStatus?.ok && copyStatus.kind === 'curl' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制示例')}</>}
           </Button>
         </div>
       </details>
-    </div>
+      <div role="status">
+        {copyStatus && !copyStatus.ok && (
+          <p>{t('复制失败，请手动选择复制')}</p>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1746,6 +1779,14 @@ function KeysQuickAccess(): JSX.Element {
  */
 export default function Keys(): JSX.Element {
   const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const requestedId = params.get('key_id') ?? '';
+  const focusedKeyId = TOKEN_ID_PATTERN.test(requestedId) ? requestedId.toLowerCase() : '';
+  const clearKeyFocus = () => {
+    const next = new URLSearchParams(params);
+    next.delete('key_id');
+    setParams(next, { replace: true });
+  };
 
   return (
     <div>
@@ -1768,7 +1809,7 @@ export default function Keys(): JSX.Element {
           keys: (
             <>
               <KeysQuickAccess />
-              <KeysPanel />
+              <KeysPanel focusedKeyId={focusedKeyId} onClearKeyFocus={clearKeyFocus} />
             </>
           ),
           docs: <KeysDocsPanel />,

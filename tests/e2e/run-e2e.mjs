@@ -131,7 +131,6 @@ try {
   check('提示词库页面渲染', promptsHeading > 0 || promptsNewBtn, 'heading/新按钮可见');
 
   // 9. 会话撤销：登出后旧 token 立即失效（P1 收尾验收项）
-  const tokenBefore = await page.evaluate(() => localStorage.getItem('token'));
   await page.evaluate(async () => {
     await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('token') } });
   });
@@ -140,7 +139,7 @@ try {
     const res = await fetch('/api/users/me', { headers: { Authorization: 'Bearer ' + token } });
     return res.status;
   });
-  check('登出后旧 token 立即失效', revokedStatus === 401, 'status=' + revokedStatus + ', token=' + String(tokenBefore && tokenBefore.slice(0, 12)) + '...');
+  check('登出后旧 token 立即失效', revokedStatus === 401, 'status=' + revokedStatus);
 } catch (e) {
   console.error('E2E 异常:', e.message);
   // 异常 = 用例未跑完 = 失败（防假绿：catch 吞异常后只按已执行断言

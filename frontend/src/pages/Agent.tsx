@@ -115,6 +115,7 @@ function useIsNarrowOps(): boolean {
 export default function Agent(): JSX.Element {
   const { t, i18n } = useTranslation();
   const approvalTitleId = `agent-approval-title-${useId().replace(/:/g, '')}`;
+  const opsPanelId = `agent-ops-${useId().replace(/:/g, '')}`;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState('');
@@ -139,6 +140,7 @@ export default function Agent(): JSX.Element {
   const purgeTouchedRef = useRef(false);
   const msgIdRef = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   /** 粘贴守卫（共享 hook）：大段内容粘贴瞬间禁用 Enter 发送 */
   const pasteGuard = usePasteGuard();
   /** 流式阶段：思考中 → 正在生成（cc-haha ToolUseLoader 阶段动词模式） */
@@ -149,9 +151,11 @@ export default function Agent(): JSX.Element {
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** 「助手设置」抽屉（迁自「系统设置 → 运维 → AI 助手」的 AgentSettingsPanel） */
   const [settingsOpen, setSettingsOpen] = useState(false);
-  /** 右栏「运行信息」：桌面常驻，窄屏由输入区按钮打开覆盖层抽屉 */
+  /** 右栏「运行信息」：桌面常驻，窄屏由工作台导航打开覆盖层抽屉 */
   const [opsOpen, setOpsOpen] = useState(false);
   const opsNarrow = useIsNarrowOps();
+  const closeOps = useCallback(() => setOpsOpen(false), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   /** 审批卡遮罩误触提示：点遮罩只提示，不自动拒绝（审批必须显式选择） */
@@ -542,6 +546,9 @@ export default function Agent(): JSX.Element {
   );
 
   const hasMessages = messages.length > 0;
+  const sessionTitle = sessions.find((item) => item.id === sessionId)?.title?.trim()
+    || (sessionId ? t('当前会话') : t('新对话'));
+  const opsLogLink = <Link to="/logs">{t('查看完整请求日志')}</Link>;
 
   return (
     <div className="agent-page">
@@ -571,7 +578,7 @@ export default function Agent(): JSX.Element {
       {/* 助手设置抽屉（迁自「系统设置 → 运维 → AI 助手」）：面板自取数自保存 */}
       <MobileDrawer
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
         width="min(92vw, 460px)"
         ariaLabel={t('助手设置')}
       >
@@ -584,6 +591,32 @@ export default function Agent(): JSX.Element {
       <div className="agent-main">
         {/* S-07：本页可见标题是纯样式 div，读屏/文档大纲缺 h1；补一个仅屏幕阅读器可读的页标题。 */}
         <h1 className="sr-only">{t('AI 运维工作台')}</h1>
+        <div className="agent-workspace-top">
+          <p className="agent-workspace-title" title={sessionTitle}>{sessionTitle}</p>
+          <nav className="agent-workspace-nav" aria-label={t('AI 运维导航')}>
+            <button type="button" aria-label={t('会话列表')} aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen((open) => !open)}>
+              <History size={16} aria-hidden="true" /><span>{t('会话列表')}</span>
+            </button>
+            <button
+              type="button"
+              aria-label={t('运行信息')}
+              aria-controls={!opsNarrow || opsOpen ? opsPanelId : undefined}
+              aria-haspopup={opsNarrow ? 'dialog' : undefined}
+              aria-expanded={opsNarrow ? opsOpen : undefined}
+              onClick={() => {
+                if (opsNarrow) setOpsOpen(true);
+                else document.getElementById(opsPanelId)?.focus();
+              }}
+            >
+              <Activity size={16} aria-hidden="true" /><span>{t('运行信息')}</span>
+            </button>
+            <button type="button" aria-label={t('助手设置')} aria-haspopup="dialog" aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen(true)}>
+              <Settings size={16} aria-hidden="true" /><span>{t('助手设置')}</span>
+            </button>
+          </nav>
+        </div>
         <div className="agent-messages">
           {messages.length === 0 && (
             <div className="agent-empty">
@@ -593,13 +626,17 @@ export default function Agent(): JSX.Element {
                 {[
                   { icon: <Terminal size={13} />, text: t('看下系统状态，哪些供应商挂了？') },
                   { icon: <Eye size={13} />, text: t('今天的用量与成本报表') },
-                  { icon: <MessageSquarePlus size={13} />, text: t('列出全部用户和密钥') },
+                  { icon: <MessageSquarePlus size={13} />, text: t('总结最近的请求错误') },
                 ].map((p, i) => (
                   <button
                     key={i}
                     type="button"
                     className="agent-empty-prompt"
-                    onClick={() => { void send(p.text); }}
+                    disabled={busy || Boolean(input.trim())}
+                    onClick={() => {
+                      setInput(p.text);
+                      inputRef.current?.focus();
+                    }}
                   >
                     {p.icon}<span>{p.text}</span>
                   </button>
@@ -680,13 +717,15 @@ export default function Agent(): JSX.Element {
           <div className="agent-input-shell">
             <textarea
               className="agent-input"
+              ref={inputRef}
               value={input}
+              enterKeyHint="send"
               rows={2}
               aria-label={t('运维指令输入框')}
               placeholder={t('输入运维指令，Enter 发送，Shift+Enter 换行')}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                   // 粘贴大内容时紧接着的 Enter 是误触发，忽略
                   if (pasteGuard.shouldSuppressEnter()) {
                     e.preventDefault();
@@ -726,34 +765,6 @@ export default function Agent(): JSX.Element {
                 <button
                   type="button"
                   className="agent-icon-btn"
-                  title={t('会话列表')}
-                  onClick={() => setDrawerOpen((v) => !v)}
-                >
-                  <History size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="agent-icon-btn"
-                  title={t('助手设置')}
-                  onClick={() => setSettingsOpen(true)}
-                >
-                  <Settings size={15} />
-                </button>
-                {/* 窄屏才有：右栏「运行信息」降级为覆盖层，用这个按钮打开 */}
-                {opsNarrow && (
-                  <button
-                    type="button"
-                    className="agent-icon-btn"
-                    title={t('运行信息')}
-                    aria-label={t('运行信息')}
-                    onClick={() => setOpsOpen(true)}
-                  >
-                    <Activity size={15} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="agent-icon-btn"
                   title={t('清空对话')}
                   aria-label={t('清空对话')}
                   disabled={busy || !hasMessages}
@@ -784,7 +795,7 @@ export default function Agent(): JSX.Element {
                   </span>
                 )}
                 {busy ? (
-                  <button type="button" className="agent-send-fab stop" onClick={stop} title={t('停止')}>
+                  <button type="button" className="agent-send-fab stop" onClick={stop} title={t('停止')} aria-label={t('停止')}>
                     <Square size={14} />
                   </button>
                 ) : (
@@ -794,6 +805,7 @@ export default function Agent(): JSX.Element {
                     onClick={() => void send()}
                     disabled={!input.trim()}
                     title={t('发送')}
+                    aria-label={t('发送')}
                   >
                     <Send size={15} />
                   </button>
@@ -804,20 +816,21 @@ export default function Agent(): JSX.Element {
         </div>
       </div>
 
-      {/* 右栏「运行信息」（只读运维观测面）：桌面常驻；窄屏改由输入区按钮打开覆盖层。
+      {/* 右栏「运行信息」（只读运维观测面）：桌面常驻；窄屏用工作台入口打开覆盖层。
           内容全部来自已有管理员接口（/api/purge runtime、/api/channels、/api/logs/requests），
           不新增后端面；取数失败只影响本栏，不牵连对话主流程。 */}
       {opsNarrow ? (
         <MobileDrawer
           open={opsOpen}
-          onClose={() => setOpsOpen(false)}
-          width="min(88vw, 380px)"
+          onClose={closeOps}
+          width="min(95vw, 400px)"
+          className="agent-ops-drawer"
           ariaLabel={t('运行信息')}
         >
-          <AgentOpsPanel onClose={() => setOpsOpen(false)} />
+          <AgentOpsPanel id={opsPanelId} onClose={closeOps} footer={opsLogLink} />
         </MobileDrawer>
       ) : (
-        <AgentOpsPanel />
+        <AgentOpsPanel id={opsPanelId} footer={opsLogLink} />
       )}
 
       {/* 审批弹卡（cc-haha PermissionDialog 语义：标题/工具/参数/三态选择） */}

@@ -1,5 +1,6 @@
+import { REQUEST_FLAG_NOTE, requestFlagLabel } from '../lib/request-log-status';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide-react';
@@ -8,6 +9,7 @@ import { getToken } from '../api/auth-session';
 import { asArray, isAdmin, fmtCompact } from '../lib/utils';
 import { fmtCost, formatDateTime, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
+import { readLogLinkFilters, writeLogLink } from '../lib/log-filter-link';
 import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import {
   applyTableColumns,
@@ -28,7 +30,7 @@ import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { RequestLogDetail, AuditLogDetail } from '../components/LogDetailDialogs';
-import { Button, Card, Loading, EmptyState, Tooltip } from '../components/ui';
+import { Badge, Button, Card, Loading, EmptyState, Tooltip } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import './Logs.css';
 
@@ -332,6 +334,32 @@ function rangeBounds(range: string, now = new Date()): { start: string; end: str
   }
 }
 
+function resolveLogFilters(params: URLSearchParams, admin: boolean, saved: Filters): Filters {
+  const link = readLogLinkFilters(params);
+  // A share or drill-down must not silently inherit stale text filters from local memory.
+  const hasLinkFilters = link.range || link.status || params.has('client') ||
+    params.has('model') || params.has('channel');
+  const base = hasLinkFilters ? DEFAULT_LOGS_FILTERS : saved;
+  // Preserve existing report drill-down entry points. These text fields are consumed
+  // on entry only and removed when the URL is rewritten; no email/key/keyword in links.
+  const next: Filters = {
+    ...base,
+    model: params.get('model') ?? base.model,
+    client: params.get('client') ?? base.client,
+    channel: admin ? (params.get('channel') ?? base.channel) : '',
+    user: admin ? base.user : '',
+    key: admin ? base.key : '',
+    status: link.status ?? base.status,
+    range: link.range ?? base.range,
+  };
+  if (link.range) {
+    const bounds = link.range === 'custom' ? link : rangeBounds(link.range);
+    next.start = bounds.start;
+    next.end = bounds.end;
+  }
+  return next;
+}
+
 /**
  * 请求日志「模型」单元格：模型名单行截断（td 带全名 title）；
  * 上游实际模型名（origin_model）作弱化副行，仅 admin 可见——后端已对普通用户
@@ -360,13 +388,13 @@ export default function Logs(): JSX.Element {
   const lang = i18n.language;
   // A-21：tab/view/range/status/page 同步进 URL，刷新/分享后保持视图与筛选。
   const [params, setParams] = useSearchParams();
-  const [tab, setTab] = useState<LogTab>(() => (params.get('tab') === 'audits' ? 'audits' : 'requests'));
-  const [view, setView] = useState<LogView>(() => (params.get('view') === 'timeline' ? 'timeline' : 'table'));
+  const [tab, setTab] = useState<LogTab>(() => (admin && params.get('tab') === 'audits' ? 'audits' : 'requests'));
+  const [view, setView] = useState<LogView>(() => (tab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table'));
   const [logs, setLogs] = useState<LogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(() => {
     const p = Number(params.get('page'));
-    return Number.isInteger(p) && p > 1 ? p : 1;
+    return Number.isSafeInteger(p) && p > 1 ? p : 1;
   });
   // 每页条数走公共 usePageSize（SERVER 档位：服务端真分页无「全部」档，绝不退化全量取数）
   const [pageSize, setPageSize] = usePageSize(LS_PSZ, SERVER_PAGE_SIZES, 20);
@@ -396,116 +424,42 @@ export default function Logs(): JSX.Element {
       ? saved.range
       : (saved.start || saved.end ? 'custom' : 'all');
     const kept: Filters = { ...saved, range };
-    // FE-14：下钻链接的 5 个参数（client/model/channel/start/end）与 page 一样
-    // 以 URL 为准 —— 分享/新标签页打开时链接里的筛选必须真的生效。
-    const urlClient = params.get('client');
-    if (urlClient) kept.client = urlClient;
-    const urlModel = params.get('model');
-    if (urlModel) kept.model = urlModel;
-    const urlChannel = params.get('channel');
-    if (urlChannel) kept.channel = urlChannel;
-    const urlStart = params.get('start');
-    const urlEnd = params.get('end');
-    if (urlStart || urlEnd) {
-      kept.start = urlStart ? `${urlStart}T00:00` : '';
-      kept.end = urlEnd ? `${urlEnd}T23:59` : '';
-      kept.range = 'custom';
-    }
-    // A-21：URL 显式给了 range/status 时以 URL 为准（深链分享），否则用记忆值。
-    const urlRange = params.get('range');
-    if (urlRange && RANGE_OPTIONS.some(([v]) => v === urlRange)) {
-      kept.range = urlRange;
-      if (urlRange !== 'custom') {
-        const derived = rangeBounds(urlRange);
-        kept.start = derived.start;
-        kept.end = derived.end;
-      }
-    }
-    const urlStatus = params.get('status');
-    if (urlStatus === 'ok' || urlStatus === 'error') kept.status = urlStatus;
-    // user / channel 是管理员专属筛选维度：非管理员界面不渲染这两个输入，
-    // 记忆里残留的旧值会让列表被看不见的筛选悄悄过滤（服务端照单全收），恢复时清掉
-    return admin ? kept : { ...kept, user: '', channel: '' };
+    return resolveLogFilters(params, admin, kept);
   });
+  const [appliedFilters, setAppliedFilters] = useState(filters);
   useEffect(() => {
-    setFilter(LS_LOGS_FILTERS, filters);
-  }, [filters]);
+    setFilter(LS_LOGS_FILTERS, appliedFilters);
+  }, [appliedFilters]);
 
-  /** 上次写入/确认过的 URL（区分「本页写回」与「外部导航改了 URL」） */
+  /** Last URL written or consumed: distinguish our replace from external navigation. */
   const lastUrlRef = useRef(params.toString());
-
-  // A-21 + FE-13：URL ↔ 状态双向同步。
-  // - 外部导航（侧栏「用量日志」/ Ctrl+K / 前进后退 / 报表下钻）改了 URL →
-  //   以 URL 为准重置视图；原实现只在首帧读参、随后用旧 state 写回，导航被吞掉。
-  // - 本页状态变化 → 写回 URL（replace，不压历史）。
   useEffect(() => {
-    const curStr = params.toString();
-    if (curStr !== lastUrlRef.current) {
-      // 外部导航：URL 是唯一事实来源
-      lastUrlRef.current = curStr;
-      const nextTab: LogTab = params.get('tab') === 'audits' ? 'audits' : 'requests';
-      const nextView: LogView = params.get('view') === 'timeline' ? 'timeline' : 'table';
+    const current = params.toString();
+    if (current !== lastUrlRef.current) {
+      lastUrlRef.current = current;
+      const nextTab: LogTab = admin && params.get('tab') === 'audits' ? 'audits' : 'requests';
+      const nextView: LogView = nextTab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table';
       const p = Number(params.get('page'));
-      const nextPage = Number.isInteger(p) && p > 1 ? p : 1;
-      const nextFilters: Filters = {
-        user: admin ? (params.get('user') ?? '') : '',
-        model: params.get('model') ?? '',
-        channel: admin ? (params.get('channel') ?? '') : '',
-        key: '',
-        client: params.get('client') ?? '',
-        keyword: '',
-        status: '',
-        start: '',
-        end: '',
-        range: 'all',
-      };
-      const urlStart = params.get('start');
-      const urlEnd = params.get('end');
-      const urlRange = params.get('range');
-      if (urlStart || urlEnd) {
-        nextFilters.start = urlStart ? `${urlStart}T00:00` : '';
-        nextFilters.end = urlEnd ? `${urlEnd}T23:59` : '';
-        nextFilters.range = 'custom';
-      } else if (urlRange && RANGE_OPTIONS.some(([v]) => v === urlRange)) {
-        nextFilters.range = urlRange;
-        if (urlRange !== 'custom') {
-          const derived = rangeBounds(urlRange);
-          nextFilters.start = derived.start;
-          nextFilters.end = derived.end;
-        }
-      }
-      const urlStatus = params.get('status');
-      if (urlStatus === 'ok' || urlStatus === 'error') nextFilters.status = urlStatus;
-      const tabChanged = nextTab !== tab;
-      const pageChanged = nextPage !== page;
-      if (tabChanged) setTab(nextTab);
-      if (nextView !== view) setView(nextView);
-      if (pageChanged) setPage(nextPage);
-      setFilters(nextFilters);
-      // tab/page 变化由既有 [tab,page,size] effect 用新状态触发加载；
-      // 仅筛选维度变化时这里显式重查（load 支持 override，避开 setState 异步）。
-      if (!tabChanged && !pageChanged) void load(false, nextFilters);
+      const nextPage = Number.isSafeInteger(p) && p > 1 ? p : 1;
+      const next = resolveLogFilters(params, admin, DEFAULT_LOGS_FILTERS);
+      setTab(nextTab);
+      setView(nextView);
+      setPage(nextPage);
+      setFilters(next);
+      setAppliedFilters(next);
+      setSelected(new Set());
+      if (nextTab === tab && nextPage === page) void load(false, next);
       return;
     }
-    // 本页状态变化 → 写回 URL（replace，避免每次点击都压历史）
-    const next = new URLSearchParams(params);
-    if (tab === 'audits') next.set('tab', 'audits');
-    else next.delete('tab');
-    if (view === 'timeline') next.set('view', 'timeline');
-    else next.delete('view');
-    if (filters.range && filters.range !== 'all') next.set('range', filters.range);
-    else next.delete('range');
-    if (filters.status) next.set('status', filters.status);
-    else next.delete('status');
-    if (page > 1) next.set('page', String(page));
-    else next.delete('page');
+    // Construct from an allowlist, not the current URL or any draft/free-text fields.
+    const next = writeLogLink(appliedFilters, { tab, view, page });
     const nextStr = next.toString();
-    if (nextStr !== curStr) {
+    if (nextStr !== current) {
       lastUrlRef.current = nextStr;
       setParams(next, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, view, filters.range, filters.status, page, params, setParams]);
+  }, [admin, tab, view, appliedFilters, page, params, setParams]);
 
   // 列设置已迁公共层（tableColumns v2）。两个 Tab 列集不同 → 各自一份键；
   // defs 含管理员专属列（check/user/channel），登录态变化时读回走演进/插回，
@@ -608,7 +562,7 @@ export default function Logs(): JSX.Element {
    * `key_id` 只在行数据里，所以在**当前页内**按后缀匹配。只作用于 requests Tab；
    * 上面筛选条会显示命中条数，避免「总数 1000、表里 3 行」的困惑。
    */
-  const keyFilter = filters.key.trim().toLowerCase();
+  const keyFilter = appliedFilters.key.trim().toLowerCase();
   const displayLogs = useMemo(() => {
     if (tab !== 'requests' || !keyFilter) return logs;
     // requests Tab 的 logs 全是请求日志（isRequest 在下方声明，此处不做类型守卫，
@@ -621,7 +575,7 @@ export default function Logs(): JSX.Element {
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
   // 发请求（setFilters 的 state 更新是异步的，闭包里的 filters 还是旧值）。
   const load = async (silent = false, override?: Filters) => {
-    const f = override ?? filters;
+    const f = override ?? appliedFilters;
     const seq = ++loadSeq.current;
     if (!silent) {
       setLoading(true);
@@ -671,9 +625,7 @@ export default function Logs(): JSX.Element {
   // 轮询本页（requests tab → 请求日志刷新，audits tab → 系统事件刷新）。
   // 页面不可见时跳过，配置改动最多滞后一个周期生效。
   const autoRefreshTaskId = tab === 'requests' ? 'requestsAutoRefresh' : 'logsAutoRefresh';
-  useAutoRefresh(autoRefreshTaskId, () => {
-    void load(true);
-  });
+  useAutoRefresh(autoRefreshTaskId, () => load(true), admin);
 
   const handleBatchDelete = () => {
     if (selected.size === 0) return;
@@ -784,19 +736,19 @@ export default function Logs(): JSX.Element {
       setExporting(format);
       // 服务端导出（ExportQuery）只认 user/model/channel/start/end，不含 status/keyword。
       // 这两项生效时改走列表接口逐页取全量、本地生成文件，确保「导出 == 页面所见」。
-      const needsClientFilter = Boolean(filters.status) || Boolean(filters.keyword.trim());
+      const needsClientFilter = Boolean(appliedFilters.status) || Boolean(appliedFilters.keyword.trim());
       if (needsClientFilter) {
         const rows: Record<string, unknown>[] = [];
         const pageSize = 500;
         for (let p = 1; ; p += 1) {
           const params: Record<string, string | number> = { page: p, size: pageSize };
-          if (filters.user) params.user = filters.user;
-          if (filters.model) params.model = filters.model;
-          if (filters.channel) params.channel = filters.channel;
-          if (filters.status) params.status = filters.status;
-          if (filters.keyword.trim()) params.keyword = filters.keyword.trim();
-          if (filters.start) params.start = Math.floor(new Date(filters.start).getTime() / 1000);
-          if (filters.end) params.end = Math.floor(new Date(filters.end).getTime() / 1000);
+          if (appliedFilters.user) params.user = appliedFilters.user;
+          if (appliedFilters.model) params.model = appliedFilters.model;
+          if (appliedFilters.channel) params.channel = appliedFilters.channel;
+          if (appliedFilters.status) params.status = appliedFilters.status;
+          if (appliedFilters.keyword.trim()) params.keyword = appliedFilters.keyword.trim();
+          if (appliedFilters.start) params.start = Math.floor(new Date(appliedFilters.start).getTime() / 1000);
+          if (appliedFilters.end) params.end = Math.floor(new Date(appliedFilters.end).getTime() / 1000);
           const res = await api.listRequestLogs(params);
           const chunk = asArray<Record<string, unknown>>(res?.data, '请求日志导出');
           rows.push(...chunk);
@@ -831,11 +783,11 @@ export default function Logs(): JSX.Element {
 
       // 常规路径：服务端流式导出（大结果集无需逐页拉取）
       const qs = new URLSearchParams({ format });
-      if (filters.user) qs.set('user', filters.user);
-      if (filters.model) qs.set('model', filters.model);
-      if (filters.channel) qs.set('channel', filters.channel);
-      if (filters.start) qs.set('start', String(Math.floor(new Date(filters.start).getTime() / 1000)));
-      if (filters.end) qs.set('end', String(Math.floor(new Date(filters.end).getTime() / 1000)));
+      if (appliedFilters.user) qs.set('user', appliedFilters.user);
+      if (appliedFilters.model) qs.set('model', appliedFilters.model);
+      if (appliedFilters.channel) qs.set('channel', appliedFilters.channel);
+      if (appliedFilters.start) qs.set('start', String(Math.floor(new Date(appliedFilters.start).getTime() / 1000)));
+      if (appliedFilters.end) qs.set('end', String(Math.floor(new Date(appliedFilters.end).getTime() / 1000)));
       const token = getToken();
       const res = await fetch(`/api/logs/requests/export?${qs.toString()}`, {
         headers: { 'Authorization': `Bearer ${token}` },
@@ -854,46 +806,37 @@ export default function Logs(): JSX.Element {
     }
   };
 
-  // 查询按钮触发筛选：已在第 1 页时直接加载，否则重置页码由 useEffect 自动加载（保证单次请求）
+  const applyFilters = (next: Filters, draft: Filters = next): void => {
+    setFilters(draft);
+    setAppliedFilters(next);
+    setSelected(new Set());
+    if (page === 1) void load(false, next);
+    else setPage(1);
+  };
+
   const handleSearch = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    if (page === 1) {
-      void load();
-    } else {
-      setPage(1);
-    }
+    applyFilters(filters);
   };
 
-  // 状态分段控件是离散选择：点击即查询。setFilters 的 state 更新是异步的，
-  // 闭包里的 filters 仍是旧值，故用 override 显式传入新筛选值。
-  // （文本/时间输入仍走「查询」按钮，避免每键一请求。）
-  const applyStatus = (status: string): void => {
-    const next: Filters = { ...filters, status };
-    setFilters(next);
-    if (page === 1) {
-      void load(false, next);
-    } else {
-      setPage(1); // useEffect 重新加载，届时已拿到新 filters
-    }
+  const handleFilterEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    applyFilters(filters);
   };
 
-  /**
-   * 时间档位是离散选择（对齐 A2A requests-page 的 onRangeChange：点即查询）。
-   *
-   * 档位只负责把 `start/end` 换算出来 —— 请求参数与后端契约一个字都没变（仍然是
-   * start/end 的 unix 秒），查询按钮、回车、导出走的也是同一份 filters。
-   * `custom` 不清空已有起止：用户想接着上一次的自定义区间改，替它清掉更烦人。
-   */
+  const applyQuickFilter = (patch: Partial<Filters>): void => {
+    applyFilters({ ...appliedFilters, ...patch }, { ...filters, ...patch });
+  };
+
+  const applyStatus = (status: string): void => applyQuickFilter({ status });
+
   const applyRange = (range: string): void => {
     const bounds = rangeBounds(range);
-    const next: Filters = range === 'custom'
-      ? { ...filters, range }
-      : { ...filters, range, start: bounds.start, end: bounds.end };
-    setFilters(next);
-    if (page === 1) {
-      void load(false, next);
+    if (range === 'custom') {
+      setFilters({ ...filters, range });
     } else {
-      setPage(1);
+      applyQuickFilter({ range, start: bounds.start, end: bounds.end });
     }
   };
 
@@ -903,10 +846,23 @@ export default function Logs(): JSX.Element {
    * 筛掉了。前两档靠「有没有生效的筛选」区分 —— 只看 `total === 0` 会把「筛完没结果」
    * 说成「网关没转发过请求」，那是两句意思完全相反的话。
    */
-  const hasActiveFilter = Boolean(
-    filters.user || filters.model || filters.channel || filters.keyword.trim()
-    || filters.client.trim() || filters.status || filters.start || filters.end,
-  );
+  const hasActiveFilter = Object.keys(appliedFilters).some((key) =>
+    appliedFilters[key as keyof Filters] !== DEFAULT_LOGS_FILTERS[key as keyof Filters]);
+  const hasDraftFilter = Object.keys(DEFAULT_LOGS_FILTERS).some((key) =>
+    filters[key as keyof Filters] !== DEFAULT_LOGS_FILTERS[key as keyof Filters]);
+  const hasFilterEdits = (Object.keys(DEFAULT_LOGS_FILTERS) as Array<keyof Filters>)
+    .some((key) => filters[key] !== appliedFilters[key]);
+  const appliedLabels = [
+    appliedFilters.range !== 'all' && RANGE_OPTIONS.find(([value]) => value === appliedFilters.range)?.[1],
+    appliedFilters.status === 'ok' && '成功',
+    appliedFilters.status === 'error' && '失败',
+    appliedFilters.model && '模型',
+    appliedFilters.channel && '供应商',
+    appliedFilters.user && '用户',
+    appliedFilters.client && '客户端',
+    appliedFilters.key && '命中 Key 尾号',
+    appliedFilters.keyword && '关键词',
+  ].filter((value): value is string => Boolean(value));
   const emptyText = tab === 'requests'
     ? (hasActiveFilter ? t('没有符合筛选条件的请求') : t('暂无请求日志，网关还没有转发过请求'))
     : t('暂无日志');
@@ -1095,7 +1051,7 @@ export default function Logs(): JSX.Element {
             </button>
           )}
           {/* 页面自动刷新（beta.7）：日志页管 logsAutoRefresh，请求日志 Tab 管 requestsAutoRefresh */}
-          <PageAutoRefreshControl taskId={autoRefreshTaskId} />
+          {admin && <PageAutoRefreshControl taskId={autoRefreshTaskId} />}
           {view === 'table' && (
             /* 列设置（公共面板；仅表格视图，时间线视图无列概念） */
             <div className="as-colset lg-colset" ref={colPanelRef}>
@@ -1179,8 +1135,9 @@ export default function Logs(): JSX.Element {
         {tab === 'requests' && (
           <FilterDisclosure
             panelClassName="lg-filters"
-            activeCount={[filters.range !== 'all', filters.status, filters.user, admin && filters.model,
-              filters.channel, filters.key, filters.client].filter(Boolean).length}
+            activeCount={[appliedFilters.range !== 'all', appliedFilters.status, appliedFilters.user,
+              appliedFilters.model, appliedFilters.channel, appliedFilters.key, appliedFilters.client,
+              appliedFilters.keyword].filter(Boolean).length}
             primary={<>
               {admin ? (
                 <div className="lg-search">
@@ -1190,6 +1147,7 @@ export default function Logs(): JSX.Element {
                     className="form-input"
                     value={filters.user}
                     onChange={(e) => setFilters({ ...filters, user: e.target.value })}
+                    onKeyDown={handleFilterEnter}
                     placeholder={t('按用户 ID 或邮箱过滤')}
                     title={t('用户')}
                     aria-label={t('用户')}
@@ -1203,6 +1161,7 @@ export default function Logs(): JSX.Element {
                     className="form-input"
                     value={filters.model}
                     onChange={(e) => setFilters({ ...filters, model: e.target.value })}
+                    onKeyDown={handleFilterEnter}
                     placeholder={t('按模型过滤')}
                     title={t('模型')}
                     aria-label={t('模型')}
@@ -1215,18 +1174,15 @@ export default function Logs(): JSX.Element {
                   className="form-input"
                   value={filters.keyword}
                   onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      if (page === 1) void load();
-                      else setPage(1);
-                    }
-                  }}
+                  onKeyDown={handleFilterEnter}
                   placeholder={t('模型 / 供应商 / 错误信息')}
                   title={t('关键词')}
                   aria-label={t('关键词')}
                 />
               </div>
               <Button size="sm" onClick={handleSearch}>{t('查询')}</Button>
+              <Button size="sm" variant="outline" disabled={!hasActiveFilter && !hasDraftFilter}
+                onClick={() => applyFilters({ ...DEFAULT_LOGS_FILTERS })}>{t('清除筛选')}</Button>
             </>}
           >
             {/* 时间档位：分段控件（对齐 Agent2API requests-page 的 RANGE_OPTIONS；
@@ -1277,6 +1233,7 @@ export default function Logs(): JSX.Element {
                     className="form-input"
                     value={filters.model}
                     onChange={(e) => setFilters({ ...filters, model: e.target.value })}
+                    onKeyDown={handleFilterEnter}
                     placeholder={t('按模型过滤')}
                     title={t('模型')}
                     aria-label={t('模型')}
@@ -1287,6 +1244,7 @@ export default function Logs(): JSX.Element {
                     className="form-input"
                     value={filters.channel}
                     onChange={(e) => setFilters({ ...filters, channel: e.target.value })}
+                    onKeyDown={handleFilterEnter}
                     placeholder={t('按供应商过滤')}
                     title={t('供应商 ID')}
                     aria-label={t('供应商 ID')}
@@ -1298,6 +1256,7 @@ export default function Logs(): JSX.Element {
                     className="form-input"
                     value={filters.key}
                     onChange={(e) => setFilters({ ...filters, key: e.target.value })}
+                    onKeyDown={handleFilterEnter}
                     placeholder={t('按 Key ID 尾号过滤')}
                     title={t('命中 Key：按 Key ID 后缀匹配（当前页内过滤）')}
                     aria-label={t('命中 Key 尾号')}
@@ -1312,12 +1271,7 @@ export default function Logs(): JSX.Element {
                 className="form-input"
                 value={filters.client}
                 onChange={(e) => setFilters({ ...filters, client: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    if (page === 1) void load();
-                    else setPage(1);
-                  }
-                }}
+                onKeyDown={handleFilterEnter}
                 placeholder={t('按客户端过滤')}
                 title={t('客户端')}
                 aria-label={t('客户端')}
@@ -1330,6 +1284,7 @@ export default function Logs(): JSX.Element {
               // 手改起止 = 自定义区间：档位跟着回到 custom，否则界面上会同时出现
               // 「近 7 天」这颗高亮的档位和一个与它不符的起止时间
               onChange={(e) => setFilters({ ...filters, start: e.target.value, range: 'custom' })}
+              onKeyDown={handleFilterEnter}
               aria-label={t('开始时间')}
             />
             <span className="lg-range-sep">~</span>
@@ -1338,15 +1293,22 @@ export default function Logs(): JSX.Element {
               className="form-input lg-time"
               value={filters.end}
               onChange={(e) => setFilters({ ...filters, end: e.target.value, range: 'custom' })}
+              onKeyDown={handleFilterEnter}
               aria-label={t('结束时间')}
             />
             {!admin && <span className="lg-hint">{t('仅显示你自己的请求记录')}</span>}
-            {Boolean(filters.key.trim()) && (
+            {Boolean(keyFilter) && (
               <span className="lg-hint" title={t('命中 Key 尾号在当前页内过滤')}>
                 {t('当前页命中 {{n}} 条', { n: displayLogs.length })}
               </span>
             )}
           </FilterDisclosure>
+        )}
+        {tab === 'requests' && (appliedLabels.length > 0 || hasFilterEdits) && (
+          <div className="lg-applied-filters" aria-label={t('筛选')}>
+            {appliedLabels.map((label) => <Badge key={label}>{t(label)}</Badge>)}
+            {hasFilterEdits && <span className="lg-hint" role="status">{t('点击「查询」应用修改')}</span>}
+          </div>
         )}
         <div className="lg-filter-actions">
           {admin && (
@@ -1361,7 +1323,7 @@ export default function Logs(): JSX.Element {
                 {t('删除选中')} {selected.size > 0 ? `(${selected.size})` : ''}
               </Button>
               <Button
-                variant="outline"
+                variant="danger"
                 size="sm"
                 onClick={() => void handleClearAll()}
                 disabled={batchDeleting}
@@ -1616,11 +1578,12 @@ export default function Logs(): JSX.Element {
                       )}
                       {admin && visibleKeySet.has('purge') && (
                       <td>
-                        {l.purge_applied ? (
-                          <span className="badge badge-warning">{t('破甲')}</span>
-                        ) : (
-                          <span className="badge badge-neutral">—</span>
-                        )}
+                        <span
+                          className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
+                          title={t(REQUEST_FLAG_NOTE)}
+                        >
+                          {t(requestFlagLabel(l.purge_applied))}
+                        </span>
                       </td>
                       )}
                     </tr>

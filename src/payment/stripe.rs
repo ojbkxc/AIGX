@@ -36,7 +36,7 @@ impl StripeConfig {
     /// `checkout.session.completed` 回调免费入账配额。
     /// 入账路径必须同时要求 whsec 非空。
     pub fn webhook_ready(&self) -> bool {
-        !self.secret_key.trim().is_empty() && !self.webhook_secret.trim().is_empty()
+        self.ready() && !self.webhook_secret.trim().is_empty()
     }
 }
 
@@ -196,6 +196,15 @@ pub struct StripeEvent {
     pub data: StripeEventData,
 }
 
+impl StripeEvent {
+    pub(crate) fn is_checkout_payment_event(&self) -> bool {
+        matches!(
+            self.event_type.as_str(),
+            "checkout.session.completed" | "checkout.session.async_payment_succeeded"
+        )
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StripeEventData {
     pub object: StripeObject,
@@ -209,6 +218,8 @@ pub struct StripeObject {
     /// 支付状态
     #[serde(default)]
     pub payment_status: Option<String>,
+    pub amount_total: Option<i64>,
+    pub currency: Option<String>,
     /// metadata
     #[serde(default)]
     pub metadata: serde_json::Value,
@@ -226,7 +237,6 @@ impl StripeObject {
             .map(String::from)
     }
 
-    #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     pub fn user_id(&self) -> Option<String> {
         self.metadata
             .get("user_id")
@@ -240,6 +250,18 @@ impl StripeObject {
             .get("quota")
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse().ok())
+    }
+
+    /// Signed Checkout facts must match the locally persisted order. Quota is
+    /// never taken from webhook metadata.
+    pub(crate) fn matches_topup(&self, order: &super::TopUpOrder) -> bool {
+        order.payment_method == "stripe"
+            && order.amount > 0
+            && order.amount.checked_mul(100).is_some_and(|cents| {
+                self.amount_total == Some(cents) && self.currency.as_deref() == Some("usd")
+            })
+            && self.trade_no().as_deref() == Some(order.trade_no.as_str())
+            && self.user_id().as_deref() == Some(order.user_id.as_str())
     }
 
     pub fn is_paid(&self) -> bool {
@@ -292,6 +314,61 @@ mod tests {
         // 只有空格的占位值不算配置
         c.webhook_secret = "   ".into();
         assert!(!c.webhook_ready());
+    }
+
+    #[test]
+    fn paid_event_supports_delayed_checkout_without_counting_unpaid_sessions() {
+        let event = |event_type, status| -> StripeEvent {
+            serde_json::from_value(serde_json::json!({
+                "type": event_type,
+                "data": {"object": {"payment_status": status}}
+            }))
+            .unwrap()
+        };
+        let can_settle = |event: StripeEvent| {
+            event.is_checkout_payment_event() && event.data.object.is_paid()
+        };
+        assert!(can_settle(event("checkout.session.completed", "paid")));
+        assert!(!can_settle(event("checkout.session.completed", "unpaid")));
+        assert!(can_settle(event("checkout.session.async_payment_succeeded", "paid")));
+        assert!(!can_settle(event("checkout.session.async_payment_failed", "unpaid")));
+    }
+
+    #[test]
+    fn verified_checkout_fields_must_match_the_order() {
+        let order = super::super::TopUpOrder {
+            trade_no: "order-1".into(),
+            user_id: "customer-1".into(),
+            amount: 10,
+            money: 10.0,
+            quota: 2000,
+            payment_method: "stripe".into(),
+            status: "pending".into(),
+            create_time: 0,
+            paid_time: None,
+        };
+        let fields = serde_json::json!({
+            "client_reference_id": order.trade_no,
+            "payment_status": "paid",
+            "amount_total": 1000,
+            "currency": "usd",
+            "metadata": {"user_id": order.user_id}
+        });
+        let valid: StripeObject = serde_json::from_value(fields.clone()).unwrap();
+        assert!(valid.matches_topup(&order));
+        for (field, invalid) in [
+            ("amount_total", serde_json::json!(999)),
+            ("currency", serde_json::json!("cny")),
+            ("metadata", serde_json::json!({"user_id": "customer-2"})),
+        ] {
+            let mut sample = fields.clone();
+            sample[field] = invalid;
+            let received: StripeObject = serde_json::from_value(sample).unwrap();
+            assert!(!received.matches_topup(&order));
+        }
+        let mut other_method = order;
+        other_method.payment_method = "epay".into();
+        assert!(!valid.matches_topup(&other_method));
     }
 
     #[test]

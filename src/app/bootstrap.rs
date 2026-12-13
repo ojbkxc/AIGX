@@ -1125,7 +1125,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         .await?;
         // 破甲统计的「上次运行」快照：进程内累计重启即丢，关机时落一次盘
         crate::purge::save_last_run(&store);
-        log_store.flush();
+        log_store.flush().await;
         tracing::info!("Graceful shutdown complete");
         return Ok(());
     }
@@ -1180,7 +1180,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     }
 
     // 关闭序列最后一步：把日志异步写队列刷干净（内部自带 10s 超时兜底）。
-    log_store.flush();
+    log_store.flush().await;
     tracing::info!("Graceful shutdown complete");
 
     Ok(())

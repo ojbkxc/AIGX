@@ -89,8 +89,8 @@ export const endpoints = {
     request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/user_ranking?${reportWindowQs(q)}`),
   getChannelHealth: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
     request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/channel_health?${reportWindowQs(q)}`),
-  getRealtime: (): Promise<ApiResponse<DashboardItem>> =>
-    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/realtime`),
+  getRealtime: (signal?: AbortSignal): Promise<ApiResponse<DashboardItem>> =>
+    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/realtime`, null, { signal }),
   getCacheSavings: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem>> =>
     request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/cache_savings?${reportWindowQs(q)}`),
   // 报表扩展（Agent2API report 视角；普通用户后端按 user_id 自动收敛数据集）。

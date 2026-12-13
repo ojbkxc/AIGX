@@ -13,10 +13,9 @@
 //!   `daily_agg` 模块头「丢统计不丢计费」的取舍）。
 //! - 无 tokio runtime（单测/启动早期）时**降级为同步写**，语义与改造前
 //!   逐字一致——测试里 `record_request` 后立刻读到聚合行。
-//! - 优雅关闭靠 [`LogWriter::flush`] 阻塞到队列排空；`Drop` 亦会尽力
+//! - 优雅关闭异步等待队列排空；`Drop` 亦会尽力
 //!   刷盘（panic/进程退出路径上后台消费者未必来得及冲完队列）。
-//! - 批量写失败时**回队重试**（见 [`run_consumer`]），`pending` 只按
-//!   实际落库条数递减，计数不虚高。
+//! - 事务失败可以回队；JSON 部分写入时重试未完成的尾部，避免重复累加已写聚合。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -30,7 +29,7 @@ use super::daily_agg::{
     date_key, fold_request, fold_user_row, master_key, user_key, DailyAgg, UserDailyRow,
 };
 use super::RequestLog;
-use crate::storage::FileStore;
+use crate::storage::{FileStore, JsonBatchWriteError};
 
 /// 队列容量：有界，满即丢（见模块头）。
 pub const DEFAULT_CAPACITY: usize = 8192;
@@ -38,6 +37,7 @@ pub const DEFAULT_CAPACITY: usize = 8192;
 const BATCH_MAX: usize = 512;
 /// 后台 flush 周期（毫秒）。
 const FLUSH_INTERVAL_MS: u64 = 100;
+const SHUTDOWN_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// reqlog 容量兜底检查频率（与 `RequestLogStore::PURGE_CHECK_EVERY` 对齐）。
 const PURGE_CHECK_EVERY: u64 = 1000;
 /// 批量写失败回队后的退避时长：避免持久故障下消费者空转（回队成功 →
@@ -93,8 +93,8 @@ impl LogWriter {
             };
         }
         let (tx, rx) = mpsc::channel::<LogOp>(DEFAULT_CAPACITY);
-        // 消费者持有发送端克隆：批量写失败时把 ops 回队重试（见 run_consumer）。
-        let consumer_tx = tx.clone();
+        // A retry handle must not keep the channel alive after all producers have gone.
+        let consumer_tx = tx.downgrade();
         tokio::spawn(run_consumer(
             store.clone(),
             daily_lock.clone(),
@@ -184,6 +184,24 @@ impl LogWriter {
         }
     }
 
+    /// Drain without occupying a runtime worker that the consumer may need.
+    pub async fn flush_async(&self) {
+        if self.tx.is_none() {
+            return;
+        }
+        let drained = tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, async {
+            while self.pending.load(Ordering::Acquire) != 0 {
+                self.flush_now.notify_one();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        if drained.is_err() {
+            let left = self.pending.load(Ordering::Acquire);
+            tracing::warn!("LogWriter shutdown drain timed out with {left} entries pending");
+        }
+    }
+
     /// 同步阻塞直到队列排空（供优雅关闭调用）。
     ///
     /// 无 runtime（同步降级）时立即返回——`send` 本就同步落库，
@@ -192,7 +210,7 @@ impl LogWriter {
         if self.tx.is_none() {
             return;
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + SHUTDOWN_FLUSH_TIMEOUT;
         loop {
             let left = self.pending.load(Ordering::Acquire);
             if left == 0 {
@@ -217,7 +235,13 @@ impl Drop for LogWriter {
         // 无消费者测试模式）；同步降级（tx=None）与无消费者测试模式都不
         // 阻塞（后者队列永远不会排空，等待只会空耗 10s）。
         if self.tx.is_some() && self.rx.is_none() {
-            self.flush();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                // Dropping inside the executor cannot block it. Dropping the
+                // last sender closes the channel after the queued items drain.
+                self.try_flush();
+            } else {
+                self.flush();
+            }
         }
     }
 }
@@ -240,7 +264,7 @@ async fn run_consumer(
     store: Arc<FileStore>,
     lock: Arc<Mutex<()>>,
     mut rx: mpsc::Receiver<LogOp>,
-    tx: mpsc::Sender<LogOp>,
+    tx: mpsc::WeakSender<LogOp>,
     pending: Arc<AtomicUsize>,
     flush_now: Arc<Notify>,
     writes: Arc<AtomicU64>,
@@ -268,15 +292,15 @@ async fn run_consumer(
         let ops = std::mem::take(&mut buf);
         match apply_ops(&store, &lock, &ops) {
             Ok(written) => {
-                // pending 按**实际落库条数**递减：批量写是单事务，成功即整批落库。
+                // 此批明细已落库；JSON 聚合可能部分降级，需要按告警核对。
                 pending.fetch_sub(n, Ordering::AcqRel);
                 bump_writes(&store, &writes, written);
             }
             Err(e) => {
-                // 批量写失败（单事务全回滚，无中间态）：整批回队重试，
+                // SQL 已回滚，或 JSON 没有提交聚合值：整批回队重试，
                 // 回队失败的条（队列满/通道关）只能丢弃。
                 tracing::error!("日志批量写失败（{n} 条，含聚合），回队重试：{e}");
-                let dropped = requeue_ops(&tx, ops);
+                let dropped = tx.upgrade().map_or(n, |sender| requeue_ops(&sender, ops));
                 if dropped > 0 {
                     tracing::error!(
                         "日志批量写失败后回队失败，丢弃 {dropped} 条（队列已满/通道已关）"
@@ -310,14 +334,55 @@ fn requeue_ops(tx: &mpsc::Sender<LogOp>, ops: Vec<LogOp>) -> usize {
     dropped
 }
 
+/// Reuse the original absolute values rather than folding the same events
+/// again. The caller holds the aggregate lock throughout both write attempts.
+fn write_log_entries(
+    entries: &[(&str, Value)],
+    detail_end: usize,
+    mut write: impl FnMut(&[(&str, Value)]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let error = match write(entries) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let prefix = match error.downcast_ref::<JsonBatchWriteError>() {
+        Some(progress) if progress.written > 0 && progress.written < entries.len() => {
+            progress.written
+        }
+        // Atomic failures (or JSON failures before the first write) may be requeued.
+        _ => return Err(error),
+    };
+
+    let retry_error = match write(&entries[prefix..]) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let tail_written = retry_error
+        .downcast_ref::<JsonBatchWriteError>()
+        .map_or(0, |progress| progress.written.min(entries.len() - prefix));
+    let committed = prefix + tail_written;
+    if committed <= detail_end {
+        // Only idempotent detail/index replacements were attempted successfully.
+        return Err(retry_error);
+    }
+    // All details are present. Requeueing would fold committed aggregates twice.
+    // Preserve the known-good prefix and report the gap; key usage below still runs.
+    let remaining = entries.len() - committed;
+    if remaining > 0 {
+        tracing::error!(
+            "JSON 日志聚合部分写入：请求明细已落盘，{remaining} 条聚合待核对；不重复回队：{retry_error:#}"
+        );
+    }
+    Ok(())
+}
+
 /// 把一批操作落库：
 /// - `Request` 写 `reqlog` 明细，并（与 `Daily` 一样）折进按天聚合；
 /// - 聚合主档按 `date` 分组、用户行按 `(uid, date)` 分组——每组只 `get`
 ///   一次、fold 完只 `put` 一次；
 /// - 明细 + 全部聚合行合并成**一次 `write_batch`**（SQLite 单事务）。
 ///
-/// 返回写入的 reqlog 明细条数（供容量兜底计数）；批量写失败返回 `Err`
-/// （单事务全回滚、无中间态，调用方可整批重试/回队）。
+/// 返回已写入的 reqlog 明细条数。只有未提交任何聚合行时才允许整批回队。
 fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, anyhow::Error> {
     if ops.is_empty() {
         return Ok(0);
@@ -365,6 +430,7 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
         }
     }
 
+    let detail_end = entries.len();
     for (day, logs) in by_day {
         let key = master_key(&day);
         // **读失败必须跳过这一行聚合，绝不当空的当日主档。**
@@ -435,9 +501,7 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
         // `write_batch_raw`，超出本任务允许改动的文件范围）。
         let (keys, values): (Vec<String>, Vec<Value>) = entries.into_iter().unzip();
         let refs: Vec<(&str, Value)> = keys.iter().map(String::as_str).zip(values).collect();
-        // 单事务全回滚：Err 时本批一条都没落库，调用方整批回队重试即可。
-        // 失败日志由调用方（消费者 error! / 同步模式 error!）输出，此处不重复记。
-        store.write_batch(&refs)?;
+        write_log_entries(&refs, detail_end, |batch| store.write_batch(batch))?;
     }
     // 本批落库成功后写 Key 用量独立台账（按请求 id 幂等；批量回队重试不双计）。
     // 失败不回滚已落库的 reqlog（丢统计不丢计费），仅告警。
@@ -506,6 +570,71 @@ mod tests {
     const DAY0_STR: &str = "2025-01-01";
     const DAY1: i64 = DAY0 + 86_400; // 2025-01-02
     const DAY1_STR: &str = "2025-01-02";
+
+    fn interrupted_json_batch(written: usize, total: usize) -> anyhow::Error {
+        JsonBatchWriteError {
+            written,
+            total,
+            source: anyhow::anyhow!("injected write failure"),
+        }
+        .into()
+    }
+
+    #[test]
+    fn json_partial_aggregate_retry_writes_only_the_uncommitted_absolute_values() {
+        let entries = [
+            ("detail", serde_json::json!(true)),
+            ("day", serde_json::json!({ "requests": 12 })),
+            ("user", serde_json::json!({ "count": 5 })),
+        ];
+        let mut attempts = 0;
+        let result = write_log_entries(&entries, 1, |batch| {
+            attempts += 1;
+            if attempts == 1 {
+                assert_eq!(batch, entries.as_slice());
+                Err(interrupted_json_batch(2, 3))
+            } else {
+                assert_eq!(batch, &entries[2..]);
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn persistent_json_failure_is_requeued_only_if_no_aggregate_committed() {
+        let entries = [
+            ("detail", serde_json::json!(true)),
+            ("day", serde_json::json!(12)),
+            ("user", serde_json::json!(5)),
+        ];
+        for (initial_prefix, should_requeue) in [(1, true), (2, false)] {
+            let mut attempts = 0;
+            let result = write_log_entries(&entries, 1, |batch| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(interrupted_json_batch(initial_prefix, batch.len()))
+                } else {
+                    assert_eq!(batch, &entries[initial_prefix..]);
+                    Err(interrupted_json_batch(0, batch.len()))
+                }
+            });
+            assert_eq!(result.is_err(), should_requeue);
+            assert_eq!(attempts, 2);
+        }
+    }
+
+    #[test]
+    fn atomic_batch_error_is_returned_for_normal_requeue() {
+        let mut calls = 0;
+        let result = write_log_entries(&[("detail", serde_json::json!(true))], 1, |_| {
+            calls += 1;
+            Err(anyhow::anyhow!("transaction rolled back"))
+        });
+        assert_eq!(calls, 1);
+        assert!(result.is_err());
+    }
 
     /// 1) 同一天 N 条 → 主档 requests == N，用户行 count == N（一次批量 flush）。
     #[test]
@@ -578,6 +707,44 @@ mod tests {
         }
         // 满队列丢弃的条目不进入 pending（应在 4 条容量内）。
         assert!(writer.pending() <= 4, "pending 不应超过容量");
+    }
+
+    #[tokio::test]
+    async fn log_consumer_does_not_keep_an_empty_channel_alive() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let lock = Arc::new(Mutex::new(()));
+        let (tx, rx) = mpsc::channel::<LogOp>(1);
+        let retry_handle = tx.downgrade();
+        drop(tx);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            run_consumer(
+                store,
+                lock,
+                rx,
+                retry_handle,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(Notify::new()),
+                Arc::new(AtomicU64::new(0)),
+            ),
+        )
+        .await
+        .expect("the consumer should exit once there are no senders");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn graceful_log_drain_keeps_single_thread_executor_running() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let writer = LogWriter::new(store.clone(), Arc::new(Mutex::new(())));
+        writer.send(LogOp::Request(log(Some("u1"), "model", 1, DAY0)));
+        assert_eq!(writer.pending(), 1);
+        tokio::time::timeout(std::time::Duration::from_secs(2), writer.flush_async())
+            .await
+            .expect("the drain must let the consumer progress on the same executor");
+        assert_eq!(writer.pending(), 0);
+        assert_eq!(store.list("reqlog:").unwrap().len(), 1);
     }
 
     /// 3b) 批量写失败回队：队列有空间时全部回队（pending 不递减），

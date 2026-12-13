@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin } from './fixtures';
+import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
  * 筛选工具条观感统一（对齐 ModelManage 的 .mm-filters / Channels 的 .ch-filters）。
@@ -70,7 +70,10 @@ for (const width of [390, 1440]) {
 
     const client = panel.getByRole('textbox', { name: '客户端' });
     await client.fill('test-client');
+    const quickFilter = page.waitForRequest((r) => r.url().includes('/api/logs/requests') &&
+      new URL(r.url()).searchParams.get('status') === 'error');
     await status.getByRole('button', { name: '失败', exact: true }).click();
+    expect(new URL((await quickFilter).url()).searchParams.has('client')).toBe(false);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(panel).toBeHidden();
@@ -82,6 +85,7 @@ for (const width of [390, 1440]) {
       page.getByRole('button', { name: '查询', exact: true }).click(),
     ]);
     expect(new URL(request.url()).searchParams.get('status')).toBe('error');
+    expect(new URL(request.url()).searchParams.get('client')).toBe('test-client');
     await toggle.focus();
     await toggle.press('Enter');
     await expect(panel).toBeVisible();
@@ -89,3 +93,44 @@ for (const width of [390, 1440]) {
     await expect(status.locator('.active')).toHaveText('失败');
   });
 }
+
+test('管理员共享链接只包含已应用的安全筛选，清除筛选不会删除日志', async ({ page }) => {
+  await loginAsAdmin(page, { sessions: [] });
+  await page.goto('/logs?status=error&user=private%40example.com&key=secret');
+  await expect(page).toHaveURL(/\/logs\?status=error$/);
+  const user = page.getByRole('textbox', { name: '用户', exact: true });
+  const keyword = page.getByRole('textbox', { name: '关键词', exact: true });
+  await expect(user).toHaveValue('');
+  await user.fill('person@example.com');
+  await keyword.fill('private term');
+  const time = page.getByLabel('开始时间', { exact: true });
+  await time.fill('2026-12-12T11:15');
+  await expect(page).toHaveURL(/\/logs\?status=error$/); // unsaved draft never enters the URL
+  await page.getByRole('button', { name: '查询', exact: true }).click();
+  await expect(page).toHaveURL(/range=custom/);
+  const applied = new URL(page.url()).searchParams;
+  expect([...applied.keys()].sort()).toEqual(['range', 'start', 'status']);
+
+  const deletes: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'DELETE') deletes.push(r.url());
+  });
+  const reset = page.getByRole('button', { name: '清除筛选', exact: true });
+  await expect(page.getByRole('button', { name: '清空全部', exact: true })).toBeVisible();
+  await reset.click();
+  await expect(page).toHaveURL(/\/logs$/);
+  await expect(user).toHaveValue('');
+  await expect(keyword).toHaveValue('');
+  await expect(time).toHaveValue('');
+  await expect(reset).toBeDisabled();
+  expect(deletes).toEqual([]);
+});
+
+test('普通用户打开分享链接仍只看到请求记录和安全重置', async ({ page }) => {
+  await loginAsUser(page);
+  await page.goto('/logs?tab=audits&status=error&range=7');
+  await expect(page.getByRole('heading', { name: /请求日志/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '清除筛选', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '清空全部', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '用户', exact: true })).toHaveCount(0);
+});

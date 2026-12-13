@@ -101,6 +101,10 @@ pub struct User {
     /// 总配额（充值 + 赠送）
     #[serde(default)]
     pub quota: i64,
+    /// Durable credit receipts keyed by top-up order number. Written with the quota so
+    /// a retry after a crash never needs to guess whether the money was posted.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    topup_receipts: HashMap<String, i64>,
     /// 已用配额
     #[serde(default)]
     pub used_quota: i64,
@@ -201,6 +205,13 @@ fn default_group() -> String {
 }
 
 impl User {
+    fn follows_topup_receipts_of(&self, current: &Self) -> bool {
+        current
+            .topup_receipts
+            .iter()
+            .all(|(order, amount)| self.topup_receipts.get(order) == Some(amount))
+    }
+
     /// 剩余可用配额（扣除已用 + 已预留，非负）
     pub fn remaining(&self) -> i64 {
         quota_headroom(self.quota, self.used_quota, self.reserved_total())
@@ -231,6 +242,10 @@ impl User {
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("user snapshot is already current or superseded")]
+struct StaleUserSnapshot;
 
 /// 用户存储
 pub struct UserStore {
@@ -340,38 +355,50 @@ impl UserStore {
     /// 同一临界区克隆，所以「更高版本的快照必然包含更低版本快照的全部修改」，
     /// 丢弃旧快照不会丢字段更新。
     fn persist(&self, user: &User) -> Result<()> {
-        let key = format!("user:{}", user.id);
-        let desired = user.clone();
-        self.store.mutate::<User, _>(&key, move |current| {
-            if let Some(current) = current {
-                if current.version > desired.version {
-                    // 盘上已是更新的状态：保持不动（返回现值即不覆盖）。
-                    return Ok(current);
-                }
-            }
-            Ok(desired)
-        })?;
-        Ok(())
+        Self::persist_snapshot(&self.store, user.clone(), true)
     }
 
-    /// 锁外异步落盘：快照已持有完整副本，丢给 blocking 线程池写存储，
-    /// 消除「写守卫内做同步 IO」的固有风险。失败仅记日志。
-    ///
-    /// P1-4：落盘前读回当前存储值，若其 version 不低于本快照则丢弃本次写入，
-    /// 避免旧快照后落盘把新值覆盖回退（重启后配额回血）。多一次读，可接受。
-    ///
-    /// 这条读-比较-写**不是原子的**（读与写之间仍有窗口，本函数不能改成
-    /// `mutate`：它在 `try_charge` 的每请求热路径上，同步读改写会把请求线程
-    /// 压在存储上）。真正原子的是 [`Self::persist`]——凡违反 P1-4 就会丢
-    /// 计费/配置的路径（update / 改密 / 分组 / 邮箱）都走它。
-    fn persist_async(&self, user: &User) {
-        let key = format!("user:{}", user.id);
-        if let Ok(Some(current)) = self.store.get::<User>(&key) {
-            if current.version >= user.version {
-                return;
+    fn persist_snapshot(store: &FileStore, desired: User, allow_create: bool) -> Result<()> {
+        let key = format!("user:{}", desired.id);
+        let result = store.mutate::<User, _>(&key, move |current| {
+            if let Some(current) = current {
+                // Do not write the same value back; that would add storage IO
+                // for every outdated async snapshot in a burst.
+                if current.version >= desired.version {
+                    return Err(StaleUserSnapshot.into());
+                }
+                anyhow::ensure!(
+                    desired.follows_topup_receipts_of(&current),
+                    "user snapshot would overwrite a durable top-up receipt"
+                );
+            } else if !allow_create {
+                anyhow::bail!("user no longer exists");
             }
+            Ok(desired)
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if error.is::<StaleUserSnapshot>() => Ok(()),
+            Err(error) => Err(error),
         }
-        self.store.put_async(key, user.clone());
+    }
+
+    /// Version check and write must run in the same storage operation. A queued
+    /// old snapshot must not erase a top-up receipt written while it was waiting.
+    fn persist_async(&self, user: &User) {
+        let store = Arc::clone(&self.store);
+        let snapshot = user.clone();
+        let write = move || {
+            let id = snapshot.id.clone();
+            if let Err(error) = Self::persist_snapshot(&store, snapshot, false) {
+                tracing::error!("Failed to persist user {id}: {error:#}");
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(write));
+        } else {
+            write();
+        }
     }
 
     /// 创建用户（email 必填，username 可选）
@@ -392,6 +419,7 @@ impl UserStore {
             password: hash_password(password),
             role,
             quota,
+            topup_receipts: HashMap::new(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -448,6 +476,7 @@ impl UserStore {
             password: hash_password(password),
             role,
             quota,
+            topup_receipts: HashMap::new(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -506,6 +535,7 @@ impl UserStore {
             password: hash_password(&uuid::Uuid::new_v4().to_string()),
             role: Role::User,
             quota,
+            topup_receipts: HashMap::new(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -672,12 +702,60 @@ impl UserStore {
         Ok(())
     }
 
+    /// Durably credit one order, returning the amount actually recorded for it.
+    ///
+    /// Order settlement takes the order lock before this user lock; neither the
+    /// storage closure nor any other user mutation acquires an order lock. Publish
+    /// to memory only after persistence succeeds. Payment handlers run the full
+    /// settlement off the async executor.
+    pub(crate) fn credit_topup_once(&self, id: &str, trade_no: &str, quota: i64) -> Result<i64> {
+        let mut by_id = self.by_id.write();
+        let user = by_id
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+        let key = format!("user:{id}");
+        let trade_no = trade_no.to_owned();
+        let receipt_key = trade_no.clone();
+        let mut desired = user.clone();
+        let saved = self.store.mutate::<User, _>(&key, move |current| {
+            let current = current.ok_or_else(|| anyhow::anyhow!("user no longer exists"))?;
+            if current.topup_receipts.contains_key(&trade_no) {
+                // The balance and receipt are already durable.
+                return Ok(current);
+            }
+            anyhow::ensure!(
+                current.version <= desired.version && desired.follows_topup_receipts_of(&current),
+                "user snapshot is behind storage; unable to settle top-up"
+            );
+            anyhow::ensure!(
+                !desired.topup_receipts.contains_key(&trade_no),
+                "top-up receipt is missing from storage"
+            );
+            desired.quota = desired
+                .quota
+                .checked_add(quota)
+                .ok_or_else(|| anyhow::anyhow!("top-up quota overflow"))?;
+            desired.version = desired
+                .version
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+            desired.topup_receipts.insert(trade_no, quota);
+            Ok(desired)
+        })?;
+        let credited = saved.topup_receipts[&receipt_key];
+        // Never regress pending in-memory deductions on a replay.
+        if saved.version >= user.version {
+            *user = saved;
+        }
+        Ok(credited)
+    }
+
     /// 原子增加配额（充值入账）。
     ///
     /// B02 修复：原 `add_quota` 走非原子的 `update`（读-克隆-改-写回），
     /// 与原子的 `try_charge` 并发时会产生丢失更新（后写覆盖前写）。
-    /// 本方法与 `try_charge` 一样在写锁内完成读-改-写并持久化，
-    /// 保证与扣费路径并发安全。返回更新后的用户快照。
+    /// 本方法与 `try_charge` 一样在写锁内更新内存，异步持久化。
+    /// 支付订单有独立的同步持久化入口 `credit_topup_once`。
     pub fn add_quota_atomic(&self, id: &str, delta: i64) -> Result<User> {
         let mut by_id = self.by_id.write();
         let user = by_id
@@ -1457,6 +1535,38 @@ mod tests {
         assert_eq!(on_disk.username, "newer", "旧快照覆盖了盘上的新值");
         assert_eq!(on_disk.version, newer.version);
         assert_eq!(on_disk.quota, 100);
+    }
+
+    #[test]
+    fn stale_async_snapshot_cannot_erase_a_credit_or_its_receipt() {
+        let s = store();
+        let stale = s.create("credit@test.com", "pw", Role::User, 100).unwrap();
+        assert_eq!(s.credit_topup_once(&stale.id, "t1", 25).unwrap(), 25);
+        // The no-runtime worker runs synchronously, but exercises the same
+        // storage transaction used by queued writes on the async runtime.
+        s.persist_async(&stale);
+        let on_disk: User = s
+            .store
+            .get(&format!("user:{}", stale.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(on_disk.quota, 125);
+        assert_eq!(on_disk.topup_receipts.get("t1"), Some(&25));
+    }
+
+    #[test]
+    fn credit_overflow_leaves_both_memory_and_disk_unchanged() {
+        let s = store();
+        let user = s
+            .create("overflow@test.com", "pw", Role::User, i64::MAX)
+            .unwrap();
+        assert!(s.credit_topup_once(&user.id, "overflow", 1).is_err());
+        let disk: User = s.store.get(&format!("user:{}", user.id)).unwrap().unwrap();
+        assert_eq!(disk.quota, i64::MAX);
+        assert!(disk.topup_receipts.is_empty());
+        let memory = s.get_by_id(&user.id).unwrap();
+        assert_eq!(memory.quota, disk.quota);
+        assert_eq!(memory.version, disk.version);
     }
 
     /// 并发改两份不同字段：落盘必须包含**全部**修改（不允许整条回退）。

@@ -38,7 +38,7 @@ export default function QuotaCards({ monthlyUsed, monthlyLimit, loading, error, 
       </div>
     );
   }
-  const pct = monthlyLimit != null && monthlyLimit > 0 ? Math.min(100, (monthlyUsed / monthlyLimit) * 100) : null;
+  const pct = !loading && monthlyLimit != null && monthlyLimit > 0 ? Math.min(100, (monthlyUsed / monthlyLimit) * 100) : null;
   return (
     <div className="stats-grid report-quota">
       <div className="stat-card">
@@ -66,9 +66,11 @@ export default function QuotaCards({ monthlyUsed, monthlyLimit, loading, error, 
           )}
         </div>
         <div className="stat-desc" style={{ fontSize: '11px' }}>
-          {monthlyLimit == null
-            ? t('未设限额')
-            : `${t('总配额')} ${fmtQuota(monthlyLimit)} · ${t('剩余配额')} ${fmtQuota(Math.max(0, monthlyLimit - monthlyUsed))}`}
+          {loading
+            ? t('正在读取配额…')
+            : monthlyLimit == null
+              ? t('未设限额')
+              : `${t('总配额')} ${fmtQuota(monthlyLimit)} · ${t('剩余配额')} ${fmtQuota(Math.max(0, monthlyLimit - monthlyUsed))}`}
         </div>
         {pct != null && (
           <div style={{ height: 4, background: 'var(--bg-color)', borderRadius: 2, marginTop: 8, overflow: 'hidden' }}>
