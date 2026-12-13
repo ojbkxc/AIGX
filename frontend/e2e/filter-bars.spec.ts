@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
@@ -133,4 +134,42 @@ test('普通用户打开分享链接仍只看到请求记录和安全重置', as
   await expect(page.getByRole('button', { name: '清除筛选', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: '清空全部', exact: true })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '用户', exact: true })).toHaveCount(0);
+});
+
+test('请求日志下载沿用已应用的客户端筛选与 Key 尾号', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/logs');
+
+  const client = page.getByRole('textbox', { name: '客户端', exact: true });
+  const key = page.getByRole('textbox', { name: '命中 Key 尾号', exact: true });
+  const queryButton = page.getByRole('button', { name: '查询', exact: true });
+  await client.fill(' cursor ');
+  await queryButton.click();
+
+  const listExport = (request: import('@playwright/test').Request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/logs/requests' &&
+      url.searchParams.get('page') === '1' && url.searchParams.get('size') === '100' &&
+      url.searchParams.get('client') === 'cursor';
+  };
+  const [csv] = await Promise.all([
+    page.waitForEvent('download'),
+    page.waitForRequest(listExport),
+    page.getByRole('button', { name: '导出 CSV', exact: true }).click(),
+  ]);
+  expect(csv.suggestedFilename()).toBe('request_logs.csv');
+
+  await key.fill(' CHAT ');
+  await queryButton.click();
+  await expect(page.getByText('当前页命中 1 条')).toBeVisible();
+  await client.fill('unapplied-draft');
+  const [json, request] = await Promise.all([
+    page.waitForEvent('download'),
+    page.waitForRequest(listExport),
+    page.getByRole('button', { name: '导出 JSON', exact: true }).click(),
+  ]);
+  const params = new URL(request.url()).searchParams;
+  expect(params.has('key')).toBe(false);
+  const rows = JSON.parse(await readFile(await json.path(), 'utf8'));
+  expect(rows.map((row: { id: string }) => row.id)).toEqual(['log-1']);
 });

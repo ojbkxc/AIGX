@@ -10,6 +10,7 @@ import { asArray, isAdmin, fmtCompact } from '../lib/utils';
 import { fmtCost, formatDateTime, toCsv } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { readLogLinkFilters, writeLogLink } from '../lib/log-filter-link';
+import { matchesRequestKey, requestLogFiltersQuery } from '../lib/request-log-query';
 import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import {
   applyTableColumns,
@@ -191,8 +192,7 @@ export function speedTone(v: number | null): '' | 'good' | 'info' | 'warn' | 'ba
   return 'bad';
 }
 
-/** 服务端导出不支持 status/keyword（ExportQuery 无此二参），
- *  这两项生效时前端改走列表接口逐页取全量后本地生成，保证导出与所见一致。 */
+/** 筛选导出使用列表接口；上限按读取条数而非命中条数计算。 */
 const EXPORT_CLIENT_MAX_ROWS = 50_000;
 /** 与后端 export_csv_filtered 的表头逐列对齐，保证两种导出口径一致 */
 const EXPORT_CSV_COLUMNS = [
@@ -562,14 +562,12 @@ export default function Logs(): JSX.Element {
    * `key_id` 只在行数据里，所以在**当前页内**按后缀匹配。只作用于 requests Tab；
    * 上面筛选条会显示命中条数，避免「总数 1000、表里 3 行」的困惑。
    */
-  const keyFilter = appliedFilters.key.trim().toLowerCase();
+  const keyFilter = admin ? appliedFilters.key.trim().toLowerCase() : '';
   const displayLogs = useMemo(() => {
     if (tab !== 'requests' || !keyFilter) return logs;
     // requests Tab 的 logs 全是请求日志（isRequest 在下方声明，此处不做类型守卫，
     // 直接用请求日志字段；tab 判定已保证数据形状）。
-    return logs.filter((l) =>
-      String((l as RequestLogItem).key_id ?? '').toLowerCase().endsWith(keyFilter),
-    );
+    return logs.filter((l) => matchesRequestKey((l as RequestLogItem).key_id, keyFilter));
   }, [logs, tab, keyFilter]);
 
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
@@ -584,16 +582,7 @@ export default function Logs(): JSX.Element {
     try {
       let resTotal = 0;
       if (tab === 'requests') {
-        const params: Record<string, string | number> = { page, size };
-        if (f.user) params.user = f.user;
-        if (f.model) params.model = f.model;
-        if (f.channel) params.channel = f.channel;
-        if (f.status) params.status = f.status;
-        if (f.keyword.trim()) params.keyword = f.keyword.trim();
-        if (f.client.trim()) params.client = f.client.trim();
-        // 时间范围筛选：datetime-local 值（本地时区）→ unix 秒
-        if (f.start) params.start = Math.floor(new Date(f.start).getTime() / 1000);
-        if (f.end) params.end = Math.floor(new Date(f.end).getTime() / 1000);
+        const params = { ...requestLogFiltersQuery(f), page, size };
         const res = await api.listRequestLogs(params);
         if (seq !== loadSeq.current) return; // 已被更新的请求取代
         setLogs(asArray<LogItem>(res?.data, '请求日志'));
@@ -734,31 +723,30 @@ export default function Logs(): JSX.Element {
   const handleExport = async (format: 'json' | 'csv') => {
     try {
       setExporting(format);
-      // 服务端导出（ExportQuery）只认 user/model/channel/start/end，不含 status/keyword。
-      // 这两项生效时改走列表接口逐页取全量、本地生成文件，确保「导出 == 页面所见」。
-      const needsClientFilter = Boolean(appliedFilters.status) || Boolean(appliedFilters.keyword.trim());
-      if (needsClientFilter) {
+      const query = requestLogFiltersQuery(appliedFilters);
+      // 服务端导出接口不支持状态、关键词、客户端和 Key 尾号。
+      // 任一生效时，按列表筛选分页读取，再对每页使用同一 Key 匹配规则。
+      if (query.status || query.keyword || query.client || keyFilter) {
         const rows: Record<string, unknown>[] = [];
-        const pageSize = 500;
+        // RequestLogStore clamps pages to 100 even when the handler accepts a larger size.
+        const pageSize = 100;
+        let scanned = 0;
         for (let p = 1; ; p += 1) {
-          const params: Record<string, string | number> = { page: p, size: pageSize };
-          if (appliedFilters.user) params.user = appliedFilters.user;
-          if (appliedFilters.model) params.model = appliedFilters.model;
-          if (appliedFilters.channel) params.channel = appliedFilters.channel;
-          if (appliedFilters.status) params.status = appliedFilters.status;
-          if (appliedFilters.keyword.trim()) params.keyword = appliedFilters.keyword.trim();
-          if (appliedFilters.start) params.start = Math.floor(new Date(appliedFilters.start).getTime() / 1000);
-          if (appliedFilters.end) params.end = Math.floor(new Date(appliedFilters.end).getTime() / 1000);
-          const res = await api.listRequestLogs(params);
+          const res = await api.listRequestLogs({ ...query, page: p, size: pageSize });
           const chunk = asArray<Record<string, unknown>>(res?.data, '请求日志导出');
-          rows.push(...chunk);
-          const totalN = Number(res?.total) || 0;
-          if (chunk.length === 0 || rows.length >= totalN) break;
-          if (rows.length >= EXPORT_CLIENT_MAX_ROWS) {
+          scanned += chunk.length;
+          const total = Number(res?.total);
+          const done = chunk.length === 0 || (total > 0 ? scanned >= total : chunk.length < pageSize);
+          if (total > EXPORT_CLIENT_MAX_ROWS || scanned > EXPORT_CLIENT_MAX_ROWS ||
+              (!done && p * pageSize >= EXPORT_CLIENT_MAX_ROWS)) {
             throw new Error(
               t('导出条数超过 {{n}} 条上限，请缩小筛选范围后再导出', { n: EXPORT_CLIENT_MAX_ROWS }),
             );
           }
+          for (const row of chunk) {
+            if (matchesRequestKey(row.key_id, keyFilter)) rows.push(row);
+          }
+          if (done) break;
         }
         if (format === 'json') {
           triggerDownload(
@@ -783,11 +771,7 @@ export default function Logs(): JSX.Element {
 
       // 常规路径：服务端流式导出（大结果集无需逐页拉取）
       const qs = new URLSearchParams({ format });
-      if (appliedFilters.user) qs.set('user', appliedFilters.user);
-      if (appliedFilters.model) qs.set('model', appliedFilters.model);
-      if (appliedFilters.channel) qs.set('channel', appliedFilters.channel);
-      if (appliedFilters.start) qs.set('start', String(Math.floor(new Date(appliedFilters.start).getTime() / 1000)));
-      if (appliedFilters.end) qs.set('end', String(Math.floor(new Date(appliedFilters.end).getTime() / 1000)));
+      for (const [field, value] of Object.entries(query)) qs.set(field, String(value));
       const token = getToken();
       const res = await fetch(`/api/logs/requests/export?${qs.toString()}`, {
         headers: { 'Authorization': `Bearer ${token}` },
