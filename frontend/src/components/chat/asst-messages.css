@@ -178,6 +178,7 @@
 .asst-flow .asst-msg-notice {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
   color: var(--danger-color, #dc2626);
@@ -188,6 +189,7 @@
 .asst-flow .asst-msg-retry {
   display: inline-flex;
   align-items: center;
+  min-height: 32px;
   gap: 4px;
   padding: 2px 8px;
   border: 1px solid var(--border-color);
@@ -202,4 +204,5 @@
 /* 窄屏：用户气泡占满可用宽 */
 @media (max-width: 900px) {
   .asst-flow .asst-msg-usercol { width: 100%; }
+  .asst-flow .asst-msg-retry { min-height: 44px; }
 }

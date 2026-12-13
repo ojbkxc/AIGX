@@ -7,8 +7,16 @@ use axum::{
 use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::*;
 use crate::api::common::extract_client_ip;
+use crate::api::failover::FailoverBudget;
 use crate::bridge::{BridgeContext, EmbeddingRequest};
 use serde_json::Value;
+use std::time::Duration;
+
+fn embeddings_attempt_window(client_timeout: Duration, body_timeout: Duration) -> Duration {
+    // Some embedding bridges use the shared client's timeout rather than a
+    // per-request body override. Preserve both configured first-attempt windows.
+    body_timeout.max(client_timeout)
+}
 
 /// POST /v1/embeddings - 向量嵌入
 ///
@@ -141,7 +149,20 @@ pub(crate) async fn handle_embeddings(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
+    let api_timeout_secs = state.config_manager.get().await.usage.api_timeout_secs;
+    let attempt_window = embeddings_attempt_window(
+        Duration::from_secs(api_timeout_secs.max(1)),
+        crate::bridge::nonstream_request_timeout(),
+    );
+    let mut failover_budget = FailoverBudget::for_complete_response(attempt_window);
+    let mut gateway_deadline_reached = false;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        if !failover_budget.can_attempt() {
+            // An attempt-count cutoff does not erase an actual upstream error.
+            tracing::warn!("embeddings {}", failover_budget.exhausted_reason());
+            break;
+        }
+        failover_budget.record_attempt();
         // 标记渠道已使用（问题 4）
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
@@ -168,13 +189,23 @@ pub(crate) async fn handle_embeddings(
         };
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
-        let (attempt_result, used_bridge) =
-            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
-                let attempt_req = &attempt_req;
-                let ctx = &ctx;
-                async move { b.embed(attempt_req, ctx).await }
-            })
+        let bounded_attempt = failover_budget
+            .run_candidate(
+                Some(attempt_window),
+                call_with_backup_entries(&state, ch_ref.as_ref(), bridge.clone(), |b| {
+                    let attempt_req = &attempt_req;
+                    let ctx = &ctx;
+                    async move { b.embed(attempt_req, ctx).await }
+                }),
+            )
             .await;
+        let (attempt_result, used_bridge) = match bounded_attempt {
+            Ok(result) => result,
+            Err(deadline) => {
+                gateway_deadline_reached = deadline.request_budget_exhausted;
+                (Err(deadline.into_bridge_error()), bridge)
+            }
+        };
         match attempt_result {
             Ok(resp) => {
                 response_opt = Some(resp);
@@ -193,6 +224,13 @@ pub(crate) async fn handle_embeddings(
                     attempt_started_at,
                     &e,
                 );
+                if gateway_deadline_reached {
+                    // The last channel may have inherited only a fraction of
+                    // its normal window. Log the 504 without penalizing it.
+                    last_error = Some(e);
+                    used_channel_id = cid;
+                    break;
+                }
                 // P1-3（失败隔离审计）：副端点此前只 mark_cooldown、不记账——
                 // 同一渠道在 chat 上会熔断、在这里却永远健康。统一按 chat
                 // 口径记渠道失败 + 建立确定性失败隔离（404/余额类）。
@@ -302,7 +340,7 @@ pub(crate) async fn handle_embeddings(
                 latency_ms,
             );
             // 渠道故障通知（仅 5xx，避免 4xx 刷屏）
-            if status_code.as_u16() >= 500 {
+            if status_code.is_server_error() && !gateway_deadline_reached {
                 state
                     .notify_service
                     .notify_spawn(crate::notify::NotifyEvent::ChannelFailure {
@@ -425,5 +463,62 @@ pub(crate) async fn handle_embeddings(
                 "total_tokens": response.usage.total_tokens,
             }
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::failover::FAILOVER_MAX_ATTEMPTS;
+    use crate::bridge::BridgeError;
+
+    #[tokio::test(start_paused = true)]
+    async fn embeddings_budget_preserves_client_window_and_caps_attempts() {
+        let client_timeout = Duration::from_secs(450);
+        let body_timeout = Duration::from_secs(300);
+        let window = embeddings_attempt_window(client_timeout, body_timeout);
+        assert_eq!(window, client_timeout);
+        assert_eq!(
+            embeddings_attempt_window(body_timeout, client_timeout),
+            client_timeout
+        );
+        let mut budget = FailoverBudget::for_complete_response(window);
+        assert!(budget.remaining() >= window);
+
+        for _ in 0..FAILOVER_MAX_ATTEMPTS {
+            assert!(budget.can_attempt());
+            budget.record_attempt();
+        }
+        assert!(!budget.can_attempt());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn embeddings_uses_remaining_budget_for_a_later_slow_candidate() {
+        let started = tokio::time::Instant::now();
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let window = Duration::from_secs(9);
+        budget.record_attempt();
+        let failed = budget
+            .run_candidate(Some(window), async {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                Err::<(), _>(BridgeError::upstream_status(503, "upstream busy"))
+            })
+            .await
+            .expect("actual upstream failure should reach the retry classifier");
+        assert!(matches!(
+            failed,
+            Err(BridgeError::UpstreamStatus { status: 503, .. })
+        ));
+        assert!(budget.can_attempt());
+
+        budget.record_attempt();
+        let missed = budget
+            .run_candidate(Some(window), std::future::pending::<()>())
+            .await
+            .expect_err("a later candidate cannot get a new full window");
+        assert!(missed.request_budget_exhausted);
+        assert_eq!(missed.into_bridge_error().http_status(), 504);
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert!(!budget.can_attempt());
     }
 }

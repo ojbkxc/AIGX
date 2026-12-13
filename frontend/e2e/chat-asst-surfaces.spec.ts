@@ -418,3 +418,45 @@ test.describe('聊天 · 工具轨迹卡片', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
+
+test('流式失败保留部分回答；明确重试前不会重发，重试不清除新草稿', async ({ page }) => {
+  const attempts: Array<Record<string, unknown>> = [];
+  const upstreamDiagnostic = 'UPSTREAM_ERROR_NOT_AN_ANSWER';
+  await page.route('**/api/channels/chat_test', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (!body.stream) {
+      await route.fulfill({ json: { success: true, data: { content: '对话标题' } } });
+      return;
+    }
+    attempts.push(body);
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: attempts.length === 1
+        ? contentFrame('这是收到的部分回答。') + 'event: error\ndata: ' +
+          JSON.stringify({ error: { message: upstreamDiagnostic } }) + '\n\n'
+        : contentFrame('这是重试后的完整回答。') + 'data: [DONE]\n\n',
+    });
+  });
+  await loginAsAdmin(page);
+  await gotoChat(page);
+  await freshSession(page);
+
+  const composer = page.locator('.asst-composer textarea').first();
+  await composer.fill('原来的问题');
+  await composer.press('Enter');
+  const failed = page.getByTestId('msg-error');
+  await expect(failed).toContainText('回复中断');
+  await expect(page.locator('.asst-flow')).toContainText('这是收到的部分回答。');
+  await expect(page.locator('.asst-flow')).not.toContainText(upstreamDiagnostic);
+  await composer.fill('下一条尚未发送的草稿');
+  expect(attempts).toHaveLength(1);
+
+  await failed.getByRole('button', { name: '重试并替换回复' }).click();
+  await expect(page.locator('.asst-flow')).toContainText('这是重试后的完整回答。');
+  await expect(composer).toHaveValue('下一条尚未发送的草稿');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]?.message).toBe('原来的问题');
+  expect(JSON.stringify(attempts[1]?.history)).not.toContain(upstreamDiagnostic);
+  await expect(page.getByText('原来的问题', { exact: true })).toHaveCount(1);
+});

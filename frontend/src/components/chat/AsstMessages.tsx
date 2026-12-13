@@ -179,7 +179,9 @@ function MessageRowImpl({
     hasToolCalls: Boolean(message.toolCalls?.length),
   });
   const streamingLast = isLast && message.toolState === 'streaming';
-  const showErrorNotice = message.toolState === 'error' && !message.toolCalls?.length;
+  const showErrorNotice = message.toolState === 'error';
+  const hasPartialReply = hasContent(message.content) || Boolean(message.reasoning?.trim() || message.toolCalls?.length);
+  const canRetry = showErrorNotice && isLast && !busy;
 
   return (
     <div className={`asst-msg bot${isLast ? ' asst-msg-last' : ''}`}>
@@ -232,15 +234,14 @@ function MessageRowImpl({
           <UsageSummary usage={message.usage!} standalone />
         ) : null}
 
-        {/* 错误态内联 notice + 重试（缺口 23）：错误正文已在 content（⚠️ 前缀），
-            这里只补一个「重试」入口，不重复错误文案。有工具卡时由卡片失败态承担。 */}
-        {showErrorNotice && !streamingLast ? (
-          <div className="asst-msg-notice" data-testid="msg-error">
-            <AlertTriangle size={13} />
-            <span>{t('生成失败')}</span>
-            {actions.regenerate && (
+        {showErrorNotice ? (
+          <div className="asst-msg-notice" data-testid="msg-error" role="status">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{hasPartialReply ? t('回复中断，已保留收到的内容。') : t('没有收到回复内容')}</span>
+            {canRetry && (
               <button type="button" className="asst-msg-retry" onClick={() => onRegenerate(index)}>
-                <RefreshCw size={12} />{t('重试')}
+                <RefreshCw size={12} aria-hidden="true" />
+                {hasPartialReply ? t('重试并替换回复') : t('重试')}
               </button>
             )}
           </div>
@@ -253,7 +254,7 @@ function MessageRowImpl({
                 {isCopied ? <Check size={12} /> : <Copy size={12} />}
               </button>
             )}
-            {actions.regenerate && (
+            {actions.regenerate && !showErrorNotice && (
               <button type="button" className="asst-msg-act" title={t('重新生成')} aria-label={t('重新生成')} onClick={() => onRegenerate(index)}>
                 <RefreshCw size={12} />
               </button>

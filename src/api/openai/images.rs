@@ -38,6 +38,31 @@ fn images_failover_safe(e: &crate::bridge::BridgeError) -> bool {
     is_retryable_bridge_error(e)
 }
 
+/// A 2xx status alone does not prove that an image was delivered. Check the
+/// envelope without decoding large image assets or fetching returned URLs.
+fn require_image_result(result: Value) -> Result<Value, crate::bridge::BridgeError> {
+    let has_image = |item: &Value| {
+        ["b64_json", "url"].iter().any(|key| {
+            item.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+    };
+    if result.get("error").is_some_and(|error| !error.is_null())
+        || !result
+            .get("data")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty() && items.iter().all(has_image))
+    {
+        // The generation might already have run. Treat this as an ambiguous
+        // response, never as permission to send another billable POST.
+        return Err(crate::bridge::BridgeError::UpstreamDecode(
+            "image provider returned an invalid result".into(),
+        ));
+    }
+    Ok(result)
+}
+
 /// POST /v1/images/generations - 图片生成
 ///
 /// 通过 Bridge::generate_image 委托给 Bridge 处理
@@ -191,7 +216,7 @@ pub(crate) async fn handle_images_generations(
                 async move { b.generate_image(attempt_body, ctx).await }
             })
             .await;
-        match attempt_result {
+        match attempt_result.and_then(require_image_result) {
             Ok(result) => {
                 result_opt = Some(result);
                 used_channel_id = cid;
@@ -239,7 +264,11 @@ pub(crate) async fn handle_images_generations(
                     // 或在途丢失类错误（上游可能已出图已计费）：不换渠道
                     // 重发，原样返回给客户端（重试与否由客户端决定）。
                     // E4：Hub 兜底的次生错误不覆盖真实渠道错误
-                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                    if matches!(&e, crate::bridge::BridgeError::UpstreamDecode(_)) {
+                        last_error = Some(e);
+                    } else {
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                    }
                     used_channel_id = cid;
                     break;
                 }
@@ -673,7 +702,7 @@ pub(crate) async fn handle_images_edits(
                 async move { b.edit_image(attempt_parts, ctx).await }
             })
             .await;
-        match attempt_result {
+        match attempt_result.and_then(require_image_result) {
             Ok(result) => {
                 result_opt = Some(result);
                 used_channel_id = cid;
@@ -720,7 +749,11 @@ pub(crate) async fn handle_images_edits(
                     // 客户端错误或在途丢失类错误：不换渠道重发（同
                     // generations——防上游已出图已计费的重复计费）
                     // E4：Hub 兜底的次生错误不覆盖真实渠道错误
-                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                    if matches!(&e, crate::bridge::BridgeError::UpstreamDecode(_)) {
+                        last_error = Some(e);
+                    } else {
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                    }
                     used_channel_id = cid;
                     break;
                 }
@@ -1356,5 +1389,43 @@ mod asset_retention_tests {
             AssetSweepStats::default()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::BridgeError;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_valid_image_results_and_metadata() {
+        let valid = json!({
+            "created": 123,
+            "error": null,
+            "data": [
+                {"url": "https://example.com/image.png", "revised_prompt": "mountains"},
+                {"b64_json": "aW1hZ2U="}
+            ],
+            "usage": {"total_tokens": 10}
+        });
+        assert_eq!(require_image_result(valid.clone()).unwrap(), valid);
+    }
+
+    #[test]
+    fn malformed_success_is_not_billable_or_safe_to_replay() {
+        for invalid in [
+            json!({"error": {"message": "provider internal response"}}),
+            json!({"data": [], "created": 123}),
+            json!({"data": [{"url": " "}, {"b64_json": "aW1hZ2U="}]}),
+            json!({"data": [{"url": null, "b64_json": 123}]}),
+            json!({"error": {}, "data": [{"url": "https://example.com/image.png"}]}),
+        ] {
+            let error = require_image_result(invalid).unwrap_err();
+            assert!(matches!(&error, BridgeError::UpstreamDecode(_)));
+            assert_eq!(error.http_status(), 502);
+            assert!(!images_failover_safe(&error));
+            assert!(!error.to_string().contains("provider internal response"));
+        }
     }
 }

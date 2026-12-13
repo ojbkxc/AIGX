@@ -47,6 +47,16 @@ pub(crate) fn total_budget_for(per_attempt: Duration) -> Duration {
     FAILOVER_TOTAL_BUDGET.max(needed)
 }
 
+/// Reserve a small, bounded opportunity for a compatible backup after a
+/// full non-streaming attempt. Do not multiply the entire body timeout by
+/// the number of candidates.
+fn nonstream_total_budget(body_window: Duration, startup_window: Duration) -> Duration {
+    let backup_headroom = body_window
+        .min(startup_window)
+        .min(Duration::from_secs(30));
+    total_budget_for(startup_window).max(body_window.saturating_add(backup_headroom))
+}
+
 /// A gateway deadline is not necessarily evidence that an upstream is unhealthy:
 /// the last candidate may have inherited only a sliver of the request budget.
 #[derive(Debug)]
@@ -82,6 +92,18 @@ impl FailoverBudget {
     /// 用默认口径（[`FAILOVER_MAX_ATTEMPTS`] / [`default_total_budget`]）新建。
     pub fn new() -> Self {
         Self::with_limits(FAILOVER_MAX_ATTEMPTS, default_total_budget())
+    }
+
+    /// Snapshot the overall deadline and per-candidate non-streaming window together.
+    pub(crate) fn for_nonstream() -> (Self, Duration) {
+        let window = crate::bridge::nonstream_request_timeout();
+        (Self::for_complete_response(window), window)
+    }
+
+    /// Preserve one caller-supplied response window and leave bounded backup headroom.
+    pub(crate) fn for_complete_response(window: Duration) -> Self {
+        let total = nonstream_total_budget(window, crate::bridge::max_first_event_deadline());
+        Self::with_limits(FAILOVER_MAX_ATTEMPTS, total)
     }
 
     /// 显式指定上限（单测 / 未来可配置化用）。
@@ -133,7 +155,7 @@ impl FailoverBudget {
         let now = Instant::now();
         let request_end = self.started + self.total_budget;
         let provider_end = provider_window.map(|window| now + window);
-        let request_budget_exhausted = provider_end.is_none_or(|end| request_end < end);
+        let request_budget_exhausted = provider_end.is_none_or(|end| request_end <= end);
         let end = provider_end.map_or(request_end, |end| request_end.min(end));
         let missed = || CandidateDeadline {
             request_budget_exhausted,
@@ -217,6 +239,66 @@ mod tests {
             total_budget_for(Duration::from_secs(90)),
             Duration::from_secs(450)
         );
+    }
+
+    #[test]
+    fn nonstream_headroom_preserves_body_window_without_multiplying_it() {
+        assert_eq!(
+            nonstream_total_budget(Duration::from_secs(300), Duration::from_secs(30)),
+            Duration::from_secs(330),
+        );
+        assert_eq!(
+            nonstream_total_budget(Duration::from_secs(60), Duration::from_secs(30)),
+            Duration::from_secs(150),
+        );
+        assert_eq!(
+            nonstream_total_budget(Duration::from_secs(3600), Duration::from_secs(60)),
+            Duration::from_secs(3630),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_nonstream_body_timeout_leaves_a_bounded_backup_opportunity() {
+        let body = Duration::from_secs(300);
+        let total = nonstream_total_budget(body, Duration::from_secs(30));
+        let mut budget = FailoverBudget::with_limits(5, total);
+        budget.record_attempt();
+        let timeout = budget
+            .run_candidate(Some(body), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(!timeout.request_budget_exhausted);
+        assert_eq!(timeout.wait, body);
+        assert!(budget.can_attempt());
+
+        budget.record_attempt();
+        let result = budget
+            .run_candidate(Some(body), async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                "backup answer"
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, "backup answer");
+
+        budget.record_attempt();
+        let timeout = budget
+            .run_candidate(Some(body), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(timeout.request_budget_exhausted);
+        assert!(!budget.can_attempt());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_exact_deadline_tie_does_not_penalize_the_last_provider() {
+        let window = Duration::from_secs(3);
+        let budget = FailoverBudget::with_limits(2, window);
+        let timeout = budget
+            .run_candidate(Some(window), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert!(timeout.request_budget_exhausted);
     }
 
     #[tokio::test(start_paused = true)]

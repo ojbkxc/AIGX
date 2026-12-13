@@ -2079,13 +2079,8 @@ pub async fn handle_messages(
         let mut last_error: Option<crate::bridge::BridgeError> = None;
         // 输出侧护栏命中（非流式）：终止候选循环并按标准错误返回
         let mut output_block: Option<String> = None;
-        // Respect the full configured body timeout for the first candidate;
-        // later candidates only inherit the remaining request budget.
-        let mut failover_budget = crate::api::failover::FailoverBudget::with_limits(
-            crate::api::failover::FAILOVER_MAX_ATTEMPTS,
-            crate::api::failover::default_total_budget()
-                .max(crate::bridge::nonstream_request_timeout()),
-        );
+        let (mut failover_budget, body_window) =
+            crate::api::failover::FailoverBudget::for_nonstream();
         // P1-7：调度决策回放——记录候选渠道与被过滤渠道（与 openai 非流式
         // 路径对齐；C5：Hub 兜底候选用 `hub:cloudflare` 占位）。
         let candidate_channel_ids = super::openai::candidate_channel_ids(&candidates);
@@ -2230,7 +2225,7 @@ pub async fn handle_messages(
             // `backup_base_urls`（其余错误原样交给既有 failover）。
             let bounded_attempt = failover_budget
                 .run_candidate(
-                    None,
+                    Some(body_window),
                     crate::api::openai::chat_with_backup_entries(
                         &state,
                         ch_ref.as_ref(),

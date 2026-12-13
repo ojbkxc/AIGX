@@ -8090,5 +8090,7 @@
   "搜索上游发现的模型": "Search discovered models",
   "加入渠道白名单": "Add to channel allowlist",
   "跳到主要内容": "Skip to main content",
-  "在下方输入消息，或选一个示例开始。": "Write a message below or start with an example."
+  "在下方输入消息，或选一个示例开始。": "Write a message below or start with an example.",
+  "回复中断，已保留收到的内容。": "Reply interrupted. The content received so far is still here.",
+  "重试并替换回复": "Retry and replace reply"
 }

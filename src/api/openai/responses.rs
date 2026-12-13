@@ -432,19 +432,11 @@ pub(crate) async fn handle_responses(
     let mut used_upstream: Option<String> = None;
     let mut last_error: Option<crate::bridge::BridgeError> = None;
     // 连接稳定性：failover 预算（候选数 + 总时间上限），与 chat 面同口径
-    let mut failover_budget = if is_stream {
-        crate::api::failover::FailoverBudget::new()
+    let (mut failover_budget, body_window) = if is_stream {
+        (crate::api::failover::FailoverBudget::new(), None)
     } else {
-        // Non-streaming requests can be configured to wait longer for the
-        // complete body. Do not shorten that window for the first candidate
-        // even when the streaming windows are shorter.
-        use crate::api::failover::{default_total_budget, FailoverBudget, FAILOVER_MAX_ATTEMPTS};
-        FailoverBudget::with_limits(
-            FAILOVER_MAX_ATTEMPTS,
-            default_total_budget().max(std::time::Duration::from_secs(
-                crate::config::body_timeout_secs(),
-            )),
-        )
+        let (budget, body_window) = crate::api::failover::FailoverBudget::for_nonstream();
+        (budget, Some(body_window))
     };
     // auto-continue：留住**降级转换成功**那轮的桥与（映射后）请求，续写轮
     // 复用同一渠道（与 chat.rs 的 cont_bridge/cont_req 同口径）。
@@ -529,10 +521,10 @@ pub(crate) async fn handle_responses(
         // Count response headers, backup entry handling and the first usable event
         // against the same window. Do not attach this timeout to the returned stream.
         let provider_window =
-            is_stream.then(|| crate::bridge::first_event_deadline_for(bridge.name()));
+            body_window.unwrap_or_else(|| crate::bridge::first_event_deadline_for(bridge.name()));
         let budget_result = failover_budget
             .run_candidate(
-                provider_window,
+                Some(provider_window),
                 call_with_backup_entries(&state, ch_ref.as_ref(), Arc::clone(&bridge), |b| {
                     let attempt_body = &attempt_body;
                     let upstream = upstream.as_str();

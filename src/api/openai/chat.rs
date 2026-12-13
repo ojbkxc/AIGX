@@ -1881,14 +1881,8 @@ pub(crate) async fn handle_chat_completions(
         let mut last_error: Option<crate::bridge::BridgeError> = None;
         // 输出侧护栏命中（非流式）：终止候选循环并按标准错误返回
         let mut output_block: Option<String> = None;
-        // 连接稳定性：failover 预算（候选数 + 总时间上限），与 anthropic 面同口径
-        use crate::api::failover::{default_total_budget, FailoverBudget, FAILOVER_MAX_ATTEMPTS};
-        // Preserve the full configured nonstream body timeout on the first
-        // candidate while bounding all candidates and their in-place retries.
-        let mut failover_budget = FailoverBudget::with_limits(
-            FAILOVER_MAX_ATTEMPTS,
-            default_total_budget().max(crate::bridge::nonstream_request_timeout()),
-        );
+        let (mut failover_budget, body_window) =
+            crate::api::failover::FailoverBudget::for_nonstream();
         let mut filtered_channels: Vec<crate::log::FilteredChannel> = Vec::new();
         // 失败终态归因（同流式分支）：保留最后一次实际尝试的渠道/provider，
         // 并在 route_replay 关闭时也有界采集失败尝试明细。
@@ -2040,7 +2034,7 @@ pub(crate) async fn handle_chat_completions(
             }
             let mut overload_retries: u32 = 0;
             let budget_result = failover_budget
-                .run_candidate(None, async {
+                .run_candidate(Some(body_window), async {
                     loop {
                         // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
                         let (res, used_bridge) = chat_with_backup_entries(

@@ -10,7 +10,7 @@
  * 4. 工具调用按**每条调用**着色（一成一败不该同色）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import AsstMessages from './AsstMessages';
 
 vi.mock('react-i18next', () => ({
@@ -234,5 +234,35 @@ describe('AsstMessages — 群聊角色归属渲染（批 4）', () => {
       character: { id: 'a', name: '', avatar: '' },
     }]);
     expect(screen.getByText('角色')).toBeTruthy();
+  });
+});
+
+describe('AsstMessages — stream failure recovery', () => {
+  it('offers explicit retry for a failed response without any text to copy', () => {
+    const onRegenerate = vi.fn();
+    renderMessages([
+      { role: 'user', content: '原问题' },
+      { role: 'assistant', content: '', toolState: 'error' },
+    ], { onRegenerate });
+    const notice = screen.getByTestId('msg-error');
+    expect(notice.textContent).toContain('没有收到回复内容');
+    expect(screen.getAllByRole('button', { name: '复制' })).toHaveLength(1);
+    expect(onRegenerate).not.toHaveBeenCalled();
+    fireEvent.click(within(notice).getByRole('button', { name: '重试' }));
+    expect(onRegenerate).toHaveBeenCalledWith(1);
+  });
+
+  it('keeps partial output copyable and labels the one retry action as replacement', () => {
+    const onRegenerate = vi.fn();
+    renderMessages([
+      { role: 'user', content: '原问题' },
+      { role: 'assistant', content: '部分回答', toolState: 'error' },
+    ], { onRegenerate });
+    expect(screen.getByText('部分回答')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '复制' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull();
+    expect(onRegenerate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试并替换回复' }));
+    expect(onRegenerate).toHaveBeenCalledWith(1);
   });
 });

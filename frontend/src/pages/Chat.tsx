@@ -661,8 +661,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     if (id !== activeRef.current) return;
     const msgs = messagesRef.current;
     const excerpts = msgs
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .filter((m) => m.content.trim())
+      .filter((m) => m.role === 'user' ? Boolean(m.content.trim()) :
+        m.role === 'assistant' && m.toolState !== 'error' &&
+        m.toolState !== 'interrupted' && !isTransient(m.content))
       .slice(0, 4)
       .map((m) => ({ role: m.role, text: m.content.slice(0, 2000) }));
     if (!excerpts.some((e) => e.role === 'assistant')) return;
@@ -773,6 +774,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     extraImages: string[],
     extraFiles: AsstTextFile[],
     base?: DebugMessage[],
+    reusePostedContent = false,
   ): Promise<void> => {
     // P0-1 / P2-24：会话未就绪（首启加载中 / 详情读取失败）时禁止发送 ——
     // 失败态下发送会把「新消息 + 空历史」整表 PUT，同样覆盖服务端历史。
@@ -781,7 +783,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       return;
     }
     // 正则预设·send：发送前改写用户输入（真正发出去/落库的内容）。
-    const content = applyRegexPresets(text.trim(), 'send');
+    const content = reusePostedContent ? text : applyRegexPresets(text.trim(), 'send');
     if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
     const model = configRef.current.model;
     if (!model) {
@@ -793,7 +795,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     /** 上游历史：带图/带附件的消息展开成 content blocks，纯文本仍是字符串 */
     const wireHistory: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
       priorMessages
-        .filter((m) => !(m.role === 'assistant' && isTransient(m.content)))
+        .filter((m) => !(m.role === 'assistant' && (m.toolState === 'error' || isTransient(m.content))))
         .map((m) => {
           if (m.role === 'user' && m.attachments?.length) {
             return { role: 'user', content: blocksForAttachments(m.attachments, m.content, []) };
@@ -838,11 +840,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       userMessage,
       { role: 'assistant', content: '…', toolState: 'streaming', id: assistantId, createdAt: Date.now() },
     ]);
-    setDraft('');
-    setEditingIndex(null);
-    // 发送成功即清空附件（A2A 同口径：清空发生在「发送 / 切会话 / 新建对话」，
-    // 不是「切模型」——切模型只提示不丢用户刚贴的图）
-    resetAttachments();
+    // Regeneration reuses the posted turn, not any text or files drafted since.
+    if (!reusePostedContent) {
+      setDraft('');
+      setEditingIndex(null);
+      resetAttachments();
+    }
     setBusy(true);
     busyRef.current = true;
     setStreamPhase('thinking');
@@ -908,7 +911,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       setMessages((prev) => {
         const next = prev.slice();
         const last = next[next.length - 1];
-        if (!last || last.role !== 'assistant') return prev;
+        if (!last || last.role !== 'assistant' || last.id !== assistantId) return prev;
         next[next.length - 1] = patch(last);
         return next;
       });
@@ -923,6 +926,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             started = true;
             setStreamPhase('generating');
           }
+          if (delta.kind === 'error' && delta.isEnd) {
+            // Keep diagnostics outside the answer: they are not text to copy, save as
+            // model output, or send back to a provider on the next turn.
+            sawError = true;
+            return;
+          }
+          if (sawError) return;
           patchLast((last) => {
             const next: DebugMessage = { ...last };
             if (delta.kind === 'reasoning') {
@@ -936,11 +946,6 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               next.toolState = 'streaming';
             } else if (delta.kind === 'usage' && delta.usage) {
               next.usage = delta.usage;
-            } else if (delta.kind === 'error' && delta.isEnd) {
-              sawError = true;
-              const base = last.content === '…' ? '' : last.content;
-              next.content = base ? `${base}\n\n⚠️ ${delta.content}` : `⚠️ ${delta.content}`;
-              next.toolState = 'error';
             } else {
               const base = last.content === '…' ? '' : last.content;
               // 正则预设·receive：流式结束时对**完整累积串**跑一次（逐帧改写会破坏
@@ -956,10 +961,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         let done: DebugMessage;
         if (sawError) {
           // P2-26：错误帧优先于一切收尾判定（含带工具调用的轮次）
-          done = { ...last, toolState: 'error' };
+          done = { ...last, content: last.content === '…' ? '' : last.content, toolState: 'error' };
         } else if (last.toolCalls?.length) done = { ...last, toolState: 'done' };
         else if (!last.reasoning && (last.content === '…' || !last.content.trim())) {
-          done = { ...last, content: `⏹ ${t('没有收到回复内容')}`, toolState: 'error' };
+          done = { ...last, content: '', toolState: 'error' };
         } else {
           done = { ...last, toolState: 'done' };
         }
@@ -978,16 +983,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         return done;
       });
     } catch (err) {
-      const aborted = err instanceof DOMException && err.name === 'AbortError';
+      const aborted = controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
       patchLast((last) => ({
         ...last,
-        content: aborted
-          ? last.content
-          : (last.content && last.content !== '…' ? `${last.content}\n\n⚠️ ` : '⚠️ ')
-            + (err instanceof Error ? err.message : String(err)),
+        content: last.content === '…' ? '' : last.content,
         toolState: aborted ? 'interrupted' : 'error',
       }));
-      if (!aborted) addToast(`${t('发送失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
       controllerRef.current = null;
       setBusy(false);
@@ -1023,7 +1024,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   useEffect(() => {
     if (loading || !loadedRef.current || !activeId || busy) return;
     if (messages.length < 2) return;
-    if (!messages.some((m) => m.role === 'assistant' && m.content.trim() && !isTransient(m.content))) return;
+    if (!messages.some((m) => m.role === 'assistant' && m.toolState !== 'error' &&
+      m.toolState !== 'interrupted' && !isTransient(m.content))) return;
     const current = sessionsRef.current.find((item) => item.id === activeId);
     if (current && current.title && current.title_source === 'user') return;
     if (titledRef.current.has(activeId)) return;
@@ -1337,6 +1339,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   const regenerate = useCallback((index: number): void => {
     const list = messagesRef.current;
+    if (busyRef.current || index !== list.length - 1 || list[index]?.role !== 'assistant') return;
     let prevUserIndex = -1;
     for (let i = index - 1; i >= 0; i -= 1) {
       if (list[i].role === 'user') { prevUserIndex = i; break; }
@@ -1353,6 +1356,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       previousUser.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? [],
       previousUser.files ?? [],
       base,
+      true,
     );
   }, [send]);
 
