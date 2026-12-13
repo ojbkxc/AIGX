@@ -9,20 +9,39 @@ test('角色对话留在梦境，不修改普通聊天的活动会话', async ({
     await route.fulfill({
       json: {
         success: true,
-        data: [{ id: 'sample-tutor', name: '梦境导航角色', firstMessage: '只在梦境继续这段对话。' }],
+        data: [
+          { id: 'sample-tutor', name: '梦境导航角色', firstMessage: '只在梦境继续这段对话。' },
+          { id: 'sample-warm-night', name: '左列角色' },
+          { id: 'new-role', name: '新增角色' },
+        ],
       },
     });
   });
 
+  const fullPortraits: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/dreamland/artwork/') && path.endsWith('.webp') && !path.endsWith('-preview.webp')) {
+      fullPortraits.push(path);
+    }
+  });
   await page.goto('/dreamland');
   const portrait = page.getByRole('button', { name: '预览角色：梦境导航角色' });
-  await expect(portrait.locator('img')).toHaveAttribute('src', '/dreamland/artwork/lin-zhixia.webp');
-  await expect(portrait.locator('img')).toHaveAttribute('srcset', /lin-zhixia-preview\.webp 450w/);
+  await expect(portrait.locator('img')).toHaveAttribute('src', '/dreamland/artwork/lin-zhixia-preview.webp');
+  await expect(portrait.locator('img')).not.toHaveAttribute('srcset', /.+/);
   await expect.poll(() => portrait.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const left = await page.getByRole('button', { name: '预览角色：左列角色' }).boundingBox();
+  const right = await portrait.boundingBox();
+  expect(left && right).toBeTruthy();
+  if ((page.viewportSize()?.width ?? 0) > 640) expect(left!.x).toBeLessThan(right!.x);
+  else expect(left!.y).toBeLessThan(right!.y);
+  await expect(page.locator('.dreamland-grid:not(.dreamland-grid-curated)')).toContainText('新增角色');
+  expect(fullPortraits).toEqual([]);
   await portrait.click();
   const preview = page.getByRole('dialog', { name: '梦境导航角色' });
   await expect(preview).toBeVisible();
-  await expect(preview.locator('img')).not.toHaveAttribute('srcset', /.+/);
+  await expect(preview.locator('img')).toHaveAttribute('src', '/dreamland/artwork/lin-zhixia.webp');
+  await expect.poll(() => fullPortraits).toEqual(['/dreamland/artwork/lin-zhixia.webp']);
   await expect(preview.getByText('只在梦境继续这段对话。')).toBeVisible();
   await expect(page).toHaveURL(/\/dreamland$/);
   await page.keyboard.press('Escape');
@@ -40,7 +59,8 @@ test('角色对话留在梦境，不修改普通聊天的活动会话', async ({
   await expect(page.locator('.asst-flow')).toContainText('只在梦境继续这段对话。');
   await page.getByRole('link', { name: '返回 · 心动梦境' }).click();
   await expect(page).toHaveURL(/\/dreamland$/);
-  await expect(page.getByRole('button', { name: '开始对话', exact: true })).toBeVisible();
+  const returnedCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '梦境导航角色' }) });
+  await expect(returnedCard.getByRole('button', { name: '开始对话', exact: true })).toBeVisible();
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 

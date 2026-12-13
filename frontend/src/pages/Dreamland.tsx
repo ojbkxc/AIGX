@@ -92,62 +92,61 @@ const firstCharOf = (name: string): string => {
   return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
 };
 
-function DreamlandArtwork({ character, priority = false }: { character: DreamCharacter; priority?: boolean }) {
+function DreamlandArtwork({ character, preview = false, eager = false }: {
+  character: DreamCharacter;
+  preview?: boolean;
+  eager?: boolean;
+}) {
   const avatar = character.avatar.trim();
   const avatarSrc = isAvatarUrl(avatar) ? avatar : undefined;
   const cover = getSampleCharacterArtwork(character);
+  const thumbnail = cover?.replace(/\.webp$/, '-preview.webp');
+  const sources = [preview ? cover : thumbnail, preview ? thumbnail : undefined, avatarSrc]
+    .filter((url): url is string => Boolean(url));
   return (
     <DreamlandArtworkMedia
-      key={cover ?? avatar}
-      src={cover ?? avatarSrc}
-      fallback={cover ? avatarSrc : undefined}
-      thumbnail={cover?.replace(/\.webp$/, '-preview.webp')}
+      key={sources.join('|')}
+      sources={sources}
       placeholder={avatar && !avatarSrc ? avatar : firstCharOf(character.name)}
       hue={dreamlandAvatarHue(character.name)}
-      priority={priority}
+      eager={eager || preview}
     />
   );
 }
 
-function DreamlandArtworkMedia({ src, fallback, thumbnail, placeholder, hue, priority }: {
-  src?: string;
-  fallback?: string;
-  thumbnail?: string;
+function DreamlandArtworkMedia({ sources, placeholder, hue, eager }: {
+  sources: string[];
   placeholder: string;
   hue: number;
-  priority: boolean;
+  eager: boolean;
 }) {
   const [broken, setBroken] = useState<string[]>([]);
-  const [thumbnailFailed, setThumbnailFailed] = useState(false);
-  const candidate = src && !broken.includes(src)
-    ? src
-    : fallback && !broken.includes(fallback) ? fallback : undefined;
-  const responsive = !priority && !thumbnailFailed && candidate === src && Boolean(thumbnail);
+  const candidate = sources.find((url) => !broken.includes(url));
   return (
     <span className="dreamland-artwork" aria-hidden="true" style={{ '--dl-hue': hue } as React.CSSProperties}>
       {candidate ? (
         <img
           key={candidate}
           src={candidate}
-          srcSet={responsive ? `${thumbnail} 450w, ${candidate} 900w` : undefined}
-          sizes={responsive ? '(max-width: 640px) calc(100vw - 56px), (max-width: 1023px) 280px, 320px' : undefined}
           alt=""
-          loading={priority ? 'eager' : 'lazy'}
+          loading={eager ? 'eager' : 'lazy'}
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={(event) => {
-            const image = event.currentTarget;
-            if (responsive && image.currentSrc !== image.src) {
-              setThumbnailFailed(true);
-            } else {
-              setBroken((urls) => [...urls, candidate]);
-            }
-          }}
+          onError={() => setBroken((urls) => [...urls, candidate])}
         />
       ) : <span className="dreamland-artwork-placeholder">{placeholder}</span>}
     </span>
   );
 }
+
+// This is a hand-curated order for these ten cards, not a rule based on a role's gender.
+const GALLERY_PAIRS = [
+  ['sample-warm-night', 'sample-tutor'],
+  ['sample-rival', 'sample-elf-archivist'],
+  ['sample-detective', 'sample-android'],
+  ['sample-architect', 'sample-tea-house'],
+  ['sample-restorer', 'sample-swordswoman'],
+] as const;
 
 type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -337,6 +336,26 @@ export default function Dreamland(): JSX.Element {
     }
     return list;
   }, [characters, query, activeTag, roleGender, onlyFavorites, defaultId]);
+
+  const gallerySections = useMemo(() => {
+    const regular = { curated: false, entries: visible.map((character) => ({ character, side: '' })) };
+    if (query.trim() || activeTag || onlyFavorites || roleGender !== 'all') return [regular];
+    const byId = new Map(visible.map((character) => [character.id, character]));
+    const entries = GALLERY_PAIRS.flatMap(([left, right]) => {
+      const row: Array<{ character: DreamCharacter; side: string }> = [];
+      const leftCharacter = byId.get(left);
+      const rightCharacter = byId.get(right);
+      if (leftCharacter) row.push({ character: leftCharacter, side: 'left' });
+      if (rightCharacter) row.push({ character: rightCharacter, side: 'right' });
+      return row;
+    });
+    if (!entries.length) return [regular];
+    const curated = new Set(entries.map(({ character }) => character.id));
+    return [
+      { curated: true, entries },
+      { ...regular, entries: regular.entries.filter(({ character }) => !curated.has(character.id)) },
+    ].filter((section) => section.entries.length > 0);
+  }, [visible, query, activeTag, onlyFavorites, roleGender]);
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
@@ -923,13 +942,14 @@ export default function Dreamland(): JSX.Element {
           }
         />
       ) : (
-        <div className="dreamland-grid">
-          {visible.map((c) => {
+        gallerySections.map(({ curated, entries }, sectionIndex) => (
+        <div className={`dreamland-grid${curated ? ' dreamland-grid-curated' : ''}`} key={curated ? 'featured' : 'regular'}>
+          {entries.map(({ character: c, side }, index) => {
             const picked = pickedIds.includes(c.id);
             return (
               <article
                 key={c.id}
-                className={`dreamland-card${picked ? ' is-picked' : ''}${c.favorite ? ' is-fav' : ''}`}
+                className={`dreamland-card${side ? ` is-gallery-${side}` : ''}${picked ? ' is-picked' : ''}${c.favorite ? ' is-fav' : ''}`}
               >
                 {/* 组队多选：左上角浮动（不与头像抢布局位） */}
                 <button
@@ -951,7 +971,7 @@ export default function Dreamland(): JSX.Element {
                     aria-haspopup="dialog"
                     aria-label={t('预览角色：{{name}}', { name: c.name })}
                   >
-                    <DreamlandArtwork character={c} />
+                    <DreamlandArtwork character={c} eager={sectionIndex === 0 && index === 0} />
                     <span className="dreamland-preview-badge" aria-hidden="true">
                       <Expand size={14} /> {t('角色预览')}
                     </span>
@@ -1066,6 +1086,7 @@ export default function Dreamland(): JSX.Element {
             );
           })}
         </div>
+        ))
       )}
 
       <Modal
@@ -1088,7 +1109,7 @@ export default function Dreamland(): JSX.Element {
         {previewCharacter && (
           <div className="dreamland-character-preview">
             <div className="dreamland-character-stage">
-              <DreamlandArtwork character={previewCharacter} priority />
+              <DreamlandArtwork character={previewCharacter} preview />
             </div>
             <div className="dreamland-character-story">
               {previewCharacter.tagline && <p className="dreamland-preview-tagline">{previewCharacter.tagline}</p>}

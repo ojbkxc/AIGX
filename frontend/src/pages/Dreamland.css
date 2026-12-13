@@ -1032,3 +1032,20 @@
     transform: none;
   }
 }
+
+
+/* The current showcase occupies two side-by-side columns above the mobile breakpoint. */
+.dreamland-grid + .dreamland-grid {
+  margin-top: 18px;
+}
+
+@media (min-width: 641px) {
+  .dreamland-grid.dreamland-grid-curated {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 960px;
+    margin-inline: auto;
+  }
+
+  .dreamland-grid-curated > .is-gallery-left { grid-column: 1; }
+  .dreamland-grid-curated > .is-gallery-right { grid-column: 2; }
+}

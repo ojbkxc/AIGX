@@ -177,7 +177,7 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
     expect(genders.filter((gender) => gender === 'female')).toHaveLength(5);
     for (const { name } of SAMPLE_CHARACTERS) {
       const portrait = screen.getByRole('button', { name: `预览角色：${name}` });
-      expect(portrait.querySelector('img')?.getAttribute('src')).toMatch(/^\/dreamland\/artwork\/.*\.webp$/);
+      expect(portrait.querySelector('img')?.getAttribute('src')).toMatch(/^\/dreamland\/artwork\/.*-preview\.webp$/);
     }
   });
 
@@ -273,13 +273,49 @@ describe('心动梦境 · 角色卡预览', () => {
     render(<Dreamland />);
 
     for (const [name, source] of [
-      ['温言', '/dreamland/artwork/wen-yan.webp'],
-      ['林知夏', '/dreamland/artwork/lin-zhixia.webp'],
+      ['温言', '/dreamland/artwork/wen-yan-preview.webp'],
+      ['林知夏', '/dreamland/artwork/lin-zhixia-preview.webp'],
       ['沈砚', '/custom/portrait.png'],
     ]) {
       const portrait = screen.getByRole('button', { name: `预览角色：${name}` });
       expect(portrait.querySelector('img')?.getAttribute('src')).toBe(source);
     }
+  });
+
+  it('默认画廊只给这批现有角色指定左右位置，新增角色保留原序', () => {
+    localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
+      { id: 'custom-first', name: '自定义甲' },
+      ...[...SAMPLE_CHARACTERS].reverse(),
+      { id: 'custom-second', name: '自定义乙' },
+    ]));
+    const { container } = render(<Dreamland />);
+
+    const readNames = (selector: string) =>
+      Array.from(container.querySelectorAll(selector)).map((node) => node.querySelector('h3')?.textContent);
+    expect(readNames('.dreamland-grid-curated .is-gallery-left')).toEqual(
+      ['温言', '沈砚', '陆见川', '程屿', '周叙白'],
+    );
+    expect(readNames('.dreamland-grid-curated .is-gallery-right')).toHaveLength(5);
+    expect(readNames('.dreamland-grid:not(.dreamland-grid-curated) article')).toEqual(['自定义甲', '自定义乙']);
+
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索角色' }), { target: { value: '沈砚' } });
+    expect(container.querySelector('.dreamland-grid-curated')).toBeNull();
+    expect(readNames('.dreamland-grid article')).toEqual(['沈砚']);
+  });
+
+  it('列表小图失败改用头像；只在打开预览后请求高清图', async () => {
+    localStorage.setItem(DREAMLAND_KEY, JSON.stringify([{ id: 'sample-warm-night', name: '温言', avatar: '🌙' }]));
+    render(<Dreamland />);
+    const card = await screen.findByRole('button', { name: '预览角色：温言' });
+    const image = card.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe('/dreamland/artwork/wen-yan-preview.webp');
+    expect(image.getAttribute('srcset')).toBeNull();
+    fireEvent.error(image);
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/dreamland/portraits/wen-yan.webp');
+
+    fireEvent.click(card);
+    const preview = await screen.findByRole('dialog', { name: '温言' });
+    expect(preview.querySelector('img')?.getAttribute('src')).toBe('/dreamland/artwork/wen-yan.webp');
   });
 
   it('点击头像先预览；在弹窗确认开始对话后才创建会话', async () => {
