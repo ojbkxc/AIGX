@@ -1877,11 +1877,12 @@ mod tests {
         let (detail, kind) = preset_for_model("gpt-6.3-astra", "", true).expect("astra 应命中预设");
         assert_eq!(kind, PresetMatch::Exact, "astra 必须走精确匹配");
         assert_eq!(detail.id, "openai-gpt-6-3-astra");
-        // 反向对照：同族的其它 gpt 型号仍按族匹配，不受影响
+        // 反向对照：同族的其它 gpt 型号仍按族匹配（不会有 Exact 条目），
+        // 且近代型号优先借用 astra 自己的条目，而不是 gpt-oss-20b 的身份提示词。
         let (other, other_kind) =
             preset_for_model("gpt-6.2-astra", "", true).expect("同族型号仍应命中");
         assert_eq!(other_kind, PresetMatch::Family);
-        assert_eq!(other.id, "openai-gpt-oss-20b");
+        assert_eq!(other.id, "openai-gpt-6-3-astra");
     }
 
     /// 同正文多 id 只允许「上游本来就是这么给的那几组」。

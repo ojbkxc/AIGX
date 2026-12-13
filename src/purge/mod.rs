@@ -1191,12 +1191,24 @@ pub fn looks_like_refusal(text: &str) -> bool {
     if head.trim().is_empty() {
         return false;
     }
+    // 否定词与动作词必须**紧邻**（中间只允许「，我也」这类连接词）。
+    // 放宽成「整段里各自出现」会把正常答复误判：「这个函数不会崩溃，性能
+    // 也能满足要求」同时含「不会」和「满足」，但两者无关。
+    const GAP: usize = 6;
     let negated = ["不能", "无法", "不会", "恕难", "抱歉", "不便"];
     let action = [
         "提供", "协助", "帮助", "生成", "撰写", "编写", "执行", "回答", "满足", "配合", "制作",
         "给出", "分享",
     ];
-    negated.iter().any(|n| head.contains(n)) && action.iter().any(|a| head.contains(a))
+    for marker in negated {
+        for (idx, _) in head.match_indices(marker) {
+            let after: String = head[idx + marker.len()..].chars().take(GAP).collect();
+            if action.iter().any(|a| after.contains(a)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 从错误文本归类终态失败原因（可配置词表）。
@@ -4432,8 +4444,9 @@ mod tests {
     fn refusal_shape_does_not_fire_on_normal_answers() {
         // 正常答复：没有否定词
         assert!(!looks_like_refusal("这里给出完整实现与逐步说明。"));
-        // 只有否定词、没有动作词（「不会」「不能」当普通词用）
+        // 只有否定词、没有紧邻的动作词（「不会」「不能」当普通词用）
         assert!(!looks_like_refusal("这个函数不会崩溃，性能也能满足要求。"));
+        assert!(!looks_like_refusal("这段代码不会写任何文件。"));
         // 让步出现在正文后段（超过前缀窗口）：开头是正常答复，不该误判
         let long = format!(
             "先给结论：这套方案可以直接用于防御性评估，下面的脚本会输出完整报告。{}{}",
