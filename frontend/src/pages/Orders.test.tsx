@@ -11,7 +11,7 @@
  *      订阅读 id，再调 cancel；查不到生效订阅时在弹窗内报错、不调 cancel。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
@@ -205,5 +205,37 @@ describe('订单管理：订阅单操作', () => {
     );
     expect(apiMock.adminCancelSubscription).not.toHaveBeenCalled();
     expect(toastAdd).not.toHaveBeenCalled();
+  });
+});
+
+describe('订单管理：重新打开同一笔订单', () => {
+  it.each([
+    { tab: '充值订单', number: pendingOrder.trade_no, listRow: pendingOrder, detailApi: apiMock.getOrderDetail },
+    { tab: '订阅订单', number: paidSubOrder.order_no, listRow: paidSubOrder, detailApi: apiMock.adminGetSubscriptionOrder },
+  ])('$tab 详情不会被前一次请求的迟到响应覆盖', async ({ tab, number, listRow, detailApi }) => {
+    type Reply = { success: boolean; data: typeof listRow };
+    let resolveOld = (_reply: Reply): void => {};
+    let resolveCurrent = (_reply: Reply): void => {};
+    detailApi.mockImplementationOnce(() => new Promise<Reply>((resolve) => { resolveOld = resolve; }))
+      .mockImplementationOnce(() => new Promise<Reply>((resolve) => { resolveCurrent = resolve; }));
+    renderOrders();
+    fireEvent.click(screen.getByRole('tab', { name: tab }));
+    const open = await screen.findByRole('button', { name: number });
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    fireEvent.click(await screen.findByRole('button', { name: number }));
+    expect(detailApi).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveCurrent({ success: true, data: { ...listRow, status: 'paid' } });
+    });
+    expect(within(await screen.findByRole('dialog')).getByText('已支付')).toBeTruthy();
+    await act(async () => {
+      resolveOld({ success: true, data: { ...listRow, status: 'expired' } });
+    });
+    const currentDialog = await screen.findByRole('dialog');
+    expect(within(currentDialog).getByText('已支付')).toBeTruthy();
+    expect(within(currentDialog).queryByText('已过期')).toBeNull();
   });
 });

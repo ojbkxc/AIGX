@@ -101,7 +101,7 @@ function TopUpOrdersPanel(): JSX.Element {
   const [detailOpen, setDetailOpen] = useState(false);
   /** 危险操作二次确认（补单 / 删除），成功后关闭并刷新列表 */
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const detailReqRef = useRef('');
+  const detailSeqRef = useRef(0);
 
   // 服务端分页：keyword / 状态变化自动回第 1 页（后端按过滤后集合计算 total）
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
@@ -149,14 +149,14 @@ function TopUpOrdersPanel(): JSX.Element {
 
   const openDetail = useCallback(async (row: OrderItem) => {
     const no = row.trade_no ?? '';
-    detailReqRef.current = no;
+    const seq = ++detailSeqRef.current;
     setDetail(row);
     setDetailOpen(true);
     if (!no) return;
     try {
       const res = await api.getOrderDetail(no);
-      // 快速连点不同行时只认最后一次请求
-      if (detailReqRef.current === no && res?.data) setDetail(res.data);
+      // 每次打开生成新序号，连点或重新打开同一订单都只认最后一次。
+      if (detailSeqRef.current === seq && res?.data) setDetail(res.data);
     } catch {
       // 详情接口失败：保留列表行数据兜底（列表已含完整字段）
     }
@@ -326,7 +326,7 @@ function TopUpOrdersPanel(): JSX.Element {
 
       <Modal
         open={detailOpen}
-        onClose={() => setDetailOpen(false)}
+        onClose={() => { detailSeqRef.current += 1; setDetailOpen(false); }}
         title={t('充值订单详情')}
         size="md"
       >
@@ -394,7 +394,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
   const [detailOpen, setDetailOpen] = useState(false);
   /** 取消订阅二次确认 */
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const detailReqRef = useRef('');
+  const detailSeqRef = useRef(0);
   /** FE-11：订阅订单列表请求代次 */
   const loadSeqRef = useRef(0);
 
@@ -440,13 +440,13 @@ function SubscriptionOrdersPanel(): JSX.Element {
 
   const openDetail = useCallback(async (row: SubscriptionOrderItem) => {
     const no = row.order_no ?? '';
-    detailReqRef.current = no;
+    const seq = ++detailSeqRef.current;
     setDetail(row);
     setDetailOpen(true);
     if (!no) return;
     try {
       const res = await api.adminGetSubscriptionOrder(no);
-      if (detailReqRef.current === no && res?.data) setDetail(res.data);
+      if (detailSeqRef.current === seq && res?.data) setDetail(res.data);
     } catch {
       // 详情接口失败：保留列表行数据兜底
     }
@@ -625,7 +625,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
 
       <Modal
         open={detailOpen}
-        onClose={() => setDetailOpen(false)}
+        onClose={() => { detailSeqRef.current += 1; setDetailOpen(false); }}
         title={t('订阅订单详情')}
         size="md"
       >
