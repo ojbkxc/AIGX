@@ -21,6 +21,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 
 const apiMock = vi.hoisted(() => ({
   getRoutingPolicy: vi.fn(),
@@ -59,6 +60,10 @@ vi.mock('../components/Toast', () => ({
 }));
 
 import Routing from './Routing';
+
+function renderRouting(path = '/routing') {
+  return render(<MemoryRouter initialEntries={[path]}><Routing /></MemoryRouter>);
+}
 
 const POLICY = {
   success: true,
@@ -174,8 +179,22 @@ describe('Routing 页冒烟', () => {
     return found;
   };
 
+  it('从仪表盘链接直达指定请求，不自动切到更新的请求', async () => {
+    apiMock.listRequestLogs.mockResolvedValue({
+      success: true,
+      data: [{ id: 'newer-request', model: 'gpt-4o', status_code: 200 }],
+    });
+    apiMock.getRouteReplay.mockResolvedValue({ data: null });
+
+    const { container } = renderRouting('/routing?request=dashboard-log');
+    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    expect(modeButton(container, '请求回放').getAttribute('aria-selected')).toBe('true');
+    await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('dashboard-log'));
+    expect(apiMock.getRouteReplay).not.toHaveBeenCalledWith('newer-request');
+  });
+
   it('模式分段两项 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演不出现', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // 顶部模式分段：路由配置 / 请求回放
@@ -247,7 +266,7 @@ describe('Routing 页冒烟', () => {
   });
 
   it('按模型名或路由组 ID 筛选，收起再展开不清空筛选', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     const search = await screen.findByRole('searchbox', { name: '搜索模型和路由组' });
     fireEvent.change(search, { target: { value: 'G1' } });
     expect(railButton(container, '快速组')).toBeTruthy();
@@ -266,7 +285,7 @@ describe('Routing 页冒烟', () => {
   });
 
   it('手动刷新回放只刷新请求，不重读或覆盖路由档案草稿', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await screen.findByText('分层档案');
     fireEvent.click(railButton(container, 'gpt-4o'));
     const clear = Array.from(container.querySelectorAll('.rt-seg button')).find((b) => b.textContent === '清空');
@@ -291,7 +310,7 @@ describe('Routing 页冒烟', () => {
     apiMock.getCompactRoutes.mockResolvedValue({
       success: true, data: { config: { enabled: false, rules: [] }, revision: 'r1' },
     });
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await screen.findByText('分层档案');
     expect(apiMock.getCompactRoutes).not.toHaveBeenCalled();
     fireEvent.click(railButton(container, '压缩上下文'));
@@ -323,7 +342,7 @@ describe('Routing 页冒烟', () => {
         },
       },
     });
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // 制造未保存草稿：点进模型级层，清空一个三态字段
@@ -348,7 +367,7 @@ describe('Routing 页冒烟', () => {
 
   it('回放模式：进入拉最近请求列表；空态提示 + 选中请求后不回退空态', async () => {
     apiMock.getRouteReplay.mockClear();
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // 切到回放模式
@@ -366,7 +385,7 @@ describe('Routing 页冒烟', () => {
   it('回放刷新只刷新列表与所选请求，不重读配置覆盖草稿', async () => {
     apiMock.listRequestLogs.mockResolvedValue({ data: [{ id: 'req-20', status_code: 200 }] });
     apiMock.getRouteReplay.mockResolvedValue({ data: null });
-    const { container } = render(<Routing />);
+    const { container } = renderRouting();
     await waitFor(() => expect(modeButton(container, '请求回放')).toBeTruthy());
     fireEvent.click(modeButton(container, '请求回放'));
     await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('req-20'));
@@ -413,7 +432,7 @@ describe('Routing 页冒烟', () => {
         },
       ],
     });
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     fireEvent.click(modeButton(container, '请求回放'));
@@ -503,7 +522,7 @@ describe('Routing 页冒烟', () => {
   });
 
   it('有未保存修改时「重新读取」先确认（对齐 A2A reloadConfig，不静默丢草稿）', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // 先制造一处草稿修改：切到模型级层（gpt-4o），清空一个三态字段
@@ -544,7 +563,7 @@ describe('Routing 页冒烟', () => {
    * 4. 特殊请求路由走 plain：去点阵、不挂连线层、不显示图例
    */
   it('画布外壳：点阵 + 连线层 + 三句图例，连线的 data 判据落在 DOM 上', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // ① 外壳与画布布局
@@ -587,7 +606,7 @@ describe('Routing 页冒烟', () => {
   });
 
   it('画布连通判据：模型级层引用了 g1（default_group）→ 组节点与成员槽位连通', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     // 切到模型级 gpt-4o（它的 default_group = g1）
@@ -614,7 +633,7 @@ describe('Routing 页冒烟', () => {
       total: 1,
       data: [{ id: 'inflight-1', model: 'gpt-4o', started_at: 1, elapsed_ms: 1000, stream: true }],
     });
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     fireEvent.click(railButton(container, 'gpt-4o'));
@@ -634,7 +653,7 @@ describe('Routing 页冒烟', () => {
   });
 
   it('特殊请求路由走 plain：去点阵、不挂连线层、不显示图例', async () => {
-    const { container } = render(<Routing /> as ReactElement);
+    const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     fireEvent.click(railButton(container, '压缩上下文'));
