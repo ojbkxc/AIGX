@@ -430,6 +430,35 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     });
   });
 
+  it('追问时历史消息同时保留图片与文本附件预览', async () => {
+    seedConversation();
+    const url = 'data:image/png;base64,AAAA';
+    apiMock.getChatSession.mockResolvedValueOnce({ data: {
+      session: { id: 'sess-1', title: '问答', model: 'gpt-4o-mini' },
+      messages: [
+        { role: 'user', content: '对照图片', extra: {
+          attachments: [{ kind: 'image', url }],
+          files: [{ name: 'color.json', size: 13, text: '{"rgb":"red"}' }],
+        } },
+        { role: 'assistant', content: '已对照' },
+      ],
+    } });
+    render(<Chat />);
+    await screen.findByText('已对照');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '什么颜色？' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce());
+    const [body] = apiMock.testChannelChatStream.mock.calls[0];
+    expect(body.message).toBe('什么颜色？');
+    expect(body.history).toEqual([
+      { role: 'user', content: [
+        { type: 'text', text: expect.stringMatching(/对照图片[\s\S]*color\.json[\s\S]*red/) },
+        { type: 'image_url', image_url: { url } },
+      ] },
+      { role: 'assistant', content: '已对照' },
+    ]);
+  });
+
   it('P2-1 编辑带图/带文件消息：图片与文本附件回填到草稿区', async () => {
     const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     apiMock.listChatSessions.mockResolvedValue({

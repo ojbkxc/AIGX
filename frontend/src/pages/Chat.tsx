@@ -811,24 +811,15 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       priorMessages
         .filter((m) => !(m.role === 'assistant' && (m.toolState === 'error' || isTransient(m.content))))
         .map((m) => {
-          if (m.role === 'user' && m.attachments?.length) {
-            return { role: 'user', content: blocksForAttachments(m.attachments, m.content, []) };
-          }
-          // P2-4：历史里的文本附件同样走预览+截断（否则每轮重建 history 时被丢弃，
-          // 模型后续对文件内容无记忆）。
-          if (m.role === 'user' && m.files?.length) {
-            return { role: 'user', content: blocksForAttachments([], m.content, m.files) };
+          if (m.role === 'user' && (m.attachments?.length || m.files?.length)) {
+            return { role: 'user', content: blocksForAttachments(m.attachments ?? [], m.content, m.files ?? []) };
           }
           return { role: m.role, content: m.content };
         });
-    wireHistory.push({
-      role: 'user',
-      content: attachments.length ? blocksForAttachments(attachments, content, extraFiles) : (
-        extraFiles.length
-          ? blocksForAttachments([], content, extraFiles)
-          : content
-      ),
-    });
+    const message = attachments.length || extraFiles.length
+      ? blocksForAttachments(attachments, content, extraFiles)
+      : content;
+    wireHistory.push({ role: 'user', content: message });
     // P1-1 加固：去掉 history 尾部与本轮 user 重复的连续条目（历史构建后、发送前）。
     while (wireHistory.length >= 2) {
       const a = wireHistory[wireHistory.length - 1];
@@ -872,9 +863,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       channel_id: '',
       protocol: 'openai',
       model,
-      message: attachments.length || extraFiles.length
-        ? blocksForAttachments(attachments, content, extraFiles)
-        : content,
+      message,
       history: wireHistory.slice(0, -1),
       stream: true,
     };
