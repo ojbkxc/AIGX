@@ -33,6 +33,15 @@ vi.mock('../components/Toast', () => ({
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => () => undefined }));
 
+// Keep interpolated accessible names realistic without involving locale I/O.
+vi.mock('react-i18next', () => {
+  const t = (key: string, args?: Record<string, unknown>): string =>
+    key.replace(/\{\{(\w+)\}\}/g, (original, name: string) =>
+      args?.[name] == null ? original : String(args[name]),
+    );
+  return { useTranslation: () => ({ t }) };
+});
+
 import Dreamland, { dreamlandAvatarHue } from './Dreamland';
 import { DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender } from '../lib/dreamland';
 
