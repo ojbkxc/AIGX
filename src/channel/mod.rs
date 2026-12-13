@@ -587,14 +587,27 @@ impl Channel {
     }
 
     /// 记录 Key 级失败（错误文案 + 可选冷却），供数据面与管理面共用。
-    pub fn record_key_failure(&mut self, id: &str, error: &str, cooldown_until: Option<i64>) {
-        if let Some(k) = self.api_keys.iter_mut().find(|k| k.id == id) {
-            k.last_error = Some(error.to_string());
-            k.last_used_at = Some(chrono::Utc::now().timestamp());
-            if let Some(until) = cooldown_until {
-                k.cooldown_until = Some(until);
-            }
+    pub fn record_key_failure(
+        &mut self,
+        attempted: &ChannelKey,
+        error: &str,
+        cooldown_until: Option<i64>,
+    ) -> bool {
+        // Editing a credential keeps its stable ID. A delayed response must
+        // never assign the old credential's failure to the new secret.
+        let Some(k) = self
+            .api_keys
+            .iter_mut()
+            .find(|k| k.id == attempted.id && k.secret == attempted.secret)
+        else {
+            return false;
+        };
+        k.last_error = Some(error.to_string());
+        k.last_used_at = Some(chrono::Utc::now().timestamp());
+        if let Some(until) = cooldown_until {
+            k.cooldown_until = Some(k.cooldown_until.map_or(until, |old| old.max(until)));
         }
+        true
     }
 
     /// 管理面「按 Key 逐个尝试」的候选列表：`(key_id, 明文)`。
@@ -1843,18 +1856,19 @@ impl ChannelStore {
     pub fn record_key_failure(
         &self,
         channel_id: &str,
-        key_id: &str,
+        attempted: &ChannelKey,
         error: &str,
         cooldown_until: Option<i64>,
     ) {
         let sanitized = crate::error_translate::sanitize_error_message(error);
         let mut channels = self.channels.write();
         if let Some(ch) = channels.iter_mut().find(|c| c.id == channel_id) {
-            ch.record_key_failure(key_id, &sanitized, cooldown_until);
-            ch.updated_at = chrono::Utc::now().timestamp();
-            self.persist_async(ch);
+            if ch.record_key_failure(attempted, &sanitized, cooldown_until) {
+                ch.updated_at = chrono::Utc::now().timestamp();
+                self.persist_async(ch);
+                self.publish_snapshot(&channels);
+            }
         }
-        self.publish_snapshot(&channels);
     }
 
     /// 渠道测试失败：只写脱敏后的 `last_error` + `updated_at`，**不改 status**。
@@ -2162,7 +2176,9 @@ impl ChannelStore {
             // 只读探测与 legacy 渠道保持无副作用）。
             if record_key_failures && multi && result.message.starts_with("Auth failed") {
                 let until = chrono::Utc::now().timestamp() + 60;
-                self.record_key_failure(&ch.id, key_id, &result.message, Some(until));
+                if let Some(attempted) = ch.key_by_id(key_id) {
+                    self.record_key_failure(&ch.id, attempted, &result.message, Some(until));
+                }
             }
             last_message = result.message;
         }
@@ -3347,16 +3363,45 @@ mod tests {
             last_used_at: None,
             added_at: None,
         }];
-        ch.record_key_failure("k1", "boom", Some(1234));
+        let attempted = ch.api_keys[0].clone();
+        assert!(ch.record_key_failure(&attempted, "boom", Some(1234)));
         assert_eq!(ch.api_keys[0].last_error.as_deref(), Some("boom"));
         assert_eq!(ch.api_keys[0].cooldown_until, Some(1234));
         assert!(ch.api_keys[0].last_used_at.is_some());
-        ch.record_key_failure("missing", "x", Some(9));
+        let mut missing = attempted.clone();
+        missing.id = "missing".into();
+        assert!(!ch.record_key_failure(&missing, "x", Some(9)));
         assert_eq!(
             ch.api_keys[0].last_error.as_deref(),
             Some("boom"),
             "未知 id 不改已有 Key"
         );
+    }
+
+    #[test]
+    fn delayed_key_failure_does_not_cool_replacement_or_shorten_cooldown() {
+        let mut ch = sample("key-revision", 1, vec![]);
+        let key = ChannelKey {
+            id: "k1".into(),
+            secret: "old-fixture".into(),
+            key_hint: String::new(),
+            note: String::new(),
+            status: "enabled".into(),
+            cooldown_until: None,
+            last_error: None,
+            last_used_at: None,
+            added_at: None,
+        };
+        ch.api_keys.push(key.clone());
+        assert!(ch.record_key_failure(&key, "long", Some(4567)));
+        assert!(ch.record_key_failure(&key, "short", Some(1234)));
+        assert_eq!(ch.api_keys[0].cooldown_until, Some(4567));
+        ch.api_keys[0].secret = "replacement-fixture".into();
+        ch.api_keys[0].last_error = None;
+        ch.api_keys[0].cooldown_until = None;
+        assert!(!ch.record_key_failure(&key, "old failure", Some(9999)));
+        assert_eq!(ch.api_keys[0].last_error, None);
+        assert_eq!(ch.api_keys[0].cooldown_until, None);
     }
 
     fn sample(id: &str, prio: i64, models: Vec<&str>) -> Channel {

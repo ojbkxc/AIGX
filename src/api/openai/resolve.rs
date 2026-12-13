@@ -1972,7 +1972,9 @@ pub(crate) fn is_key_auth_failure(e: &crate::bridge::BridgeError) -> bool {
             }
             // 5xx 一律不换 Key：请求可能已被上游受理，换 Key 重发会重复计费，
             // 应交给渠道级 failover（其中的 5xx 语义保持不变）。
-            if *status >= 500 {
+            // Rate limit codes/text can apply to a shared organization,
+            // model, or resource pool. Don't cycle credentials on a 429.
+            if *status == 429 || *status >= 500 {
                 return false;
             }
             let code = parsed
@@ -2013,69 +2015,123 @@ fn chat_key_cursor(channel_id: &str, len: usize) -> usize {
     idx
 }
 
-/// chat 数据面选 Key 并用它重建渠道级 bridge，返回 `(key_id, bridge)`。
-///
-/// 选择配置列表中的可用 Key，即使当前只剩一把也保留其身份以便失败归因。
-/// Legacy 渠道返回 `None`，调用方沿用 plan 阶段构造的 bridge。每个 chat 请求对同一渠道按
-/// [`chat_key_cursor`] 推进一次 → Key 间轮询。选中即把 id 计入本轮「已尝试」，
-/// 认证失败时据此精确归因（不会误伤下一把 Key）。
+/// Keep the in-flight model and endpoint plan together. A credential-only
+/// edit is fine, but a route that changed since planning is no longer usable
+/// for this attempt. Health writes change timestamps, not route identity.
+fn same_chat_key_route(
+    planned: &crate::channel::Channel,
+    current: &crate::channel::Channel,
+) -> bool {
+    current.is_enabled()
+        && planned.id == current.id
+        && planned.created_at == current.created_at
+        && planned.channel_type == current.channel_type
+        && planned.base_url == current.base_url
+        && planned.backup_base_urls == current.backup_base_urls
+        && planned.models == current.models
+        && planned.discovered_models == current.discovered_models
+        && planned.model_mapping == current.model_mapping
+        && planned.quirks == current.quirks
+}
+
+fn current_chat_key_channel<'a>(
+    channels: &'a [crate::channel::Channel],
+    planned: &crate::channel::Channel,
+) -> Option<&'a crate::channel::Channel> {
+    channels
+        .iter()
+        .find(|current| current.id == planned.id)
+        .filter(|current| same_chat_key_route(planned, current))
+}
+
+fn chat_key_is_current(
+    channel: &crate::channel::Channel,
+    attempted: &crate::channel::ChannelKey,
+) -> bool {
+    channel
+        .active_keys()
+        .into_iter()
+        .any(|key| key.id == attempted.id && key.secret == attempted.secret)
+}
+
+/// Select using the current credential list; the first credential rotates
+/// once per channel/request and its exact stored value tags failure writeback.
 pub(crate) fn select_chat_key_bridge(
     state: &AppState,
-    ch: &crate::channel::Channel,
-) -> Option<(String, Arc<dyn Bridge>)> {
+    planned: &crate::channel::Channel,
+) -> Option<(crate::channel::ChannelKey, Arc<dyn Bridge>)> {
+    let snapshot = state.channel_store.snapshot();
+    let ch = current_chat_key_channel(&snapshot, planned)?;
     let keys = ch.active_keys();
     if keys.is_empty() {
         return None;
     }
-    let idx = chat_key_cursor(&ch.id, keys.len());
-    let key = keys[idx];
-    let bridge = build_channel_bridge_at_with_key(state, ch, &ch.base_url, &ch.decode_key(key))?;
-    Some((key.id.clone(), bridge))
-}
-
-/// 同渠道认证失败后换下一把 Key：返回第一把**本轮尚未尝试过**的可用 Key 及其
-/// 重建的 bridge；全部尝试过返回 `None`。
-///
-/// 仅渠道级 `base_url` 类型可重建（账号/插件/CF 无渠道级凭证，`active_keys`
-/// 也为空 → 直接 `None`）。
-pub(crate) fn next_key_bridge(
-    state: &AppState,
-    ch: &crate::channel::Channel,
-    tried: &[String],
-) -> Option<(String, Arc<dyn Bridge>)> {
-    let keys = ch.active_keys();
-    if keys.len() < 2 {
-        return None;
-    }
-    for key in keys {
-        if tried.iter().any(|id| id == &key.id) {
-            continue;
-        }
-        // 个别 Key 可能无法构造 bridge（如 Vertex 服务账号 JSON 解析失败）：
-        // 跳过该把，继续找下一把可用 Key，而不是整轮直接放弃。
-        let Some(bridge) =
+    let start = chat_key_cursor(&ch.id, keys.len());
+    for key in keys.iter().copied().cycle().skip(start).take(keys.len()) {
+        if let Some(bridge) =
             build_channel_bridge_at_with_key(state, ch, &ch.base_url, &ch.decode_key(key))
-        else {
-            continue;
-        };
-        return Some((key.id.clone(), bridge));
+        {
+            return Some((key.clone(), bridge));
+        }
     }
     None
 }
 
-/// Key 认证失败短冷却秒数（仅认证/额度失败写入，避免每请求写盘）。
-const KEY_AUTH_COOLDOWN_SECS: i64 = 60;
+/// One budget covers this entire loop; also cap the number of credentials
+/// even if the upstream rejects each immediately or new keys are added.
+const MAX_CHAT_KEY_ATTEMPTS: usize = 5;
 
-/// 回写 Key 级失败：`last_error` + 短冷却（刷新后该 Key 在冷却期内不参与选路）。
-///
-/// 只在认证类失败时调用；写盘走 [`crate::channel::ChannelStore::record_key_failure`]
-/// 的锁内原地更新（避免 `get → update` 整条替换在并发管理编辑时互相覆盖），
-/// 写盘失败仅记日志（不阻断 failover）。
-pub(crate) fn persist_key_failure(state: &AppState, channel_id: &str, key_id: &str, error: &str) {
-    let until = chrono::Utc::now().timestamp() + KEY_AUTH_COOLDOWN_SECS;
+fn retryable_chat_keys<'a>(
+    ch: &'a crate::channel::Channel,
+    tried: &'a [String],
+) -> impl Iterator<Item = &'a crate::channel::ChannelKey> {
+    ch.active_keys().into_iter().filter(move |key| {
+        tried.len() < MAX_CHAT_KEY_ATTEMPTS && !tried.iter().any(|id| id == &key.id)
+    })
+}
+
+pub(crate) fn next_key_bridge(
+    state: &AppState,
+    planned: &crate::channel::Channel,
+    tried: &[String],
+) -> Option<(crate::channel::ChannelKey, Arc<dyn Bridge>)> {
+    let snapshot = state.channel_store.snapshot();
+    let ch = current_chat_key_channel(&snapshot, planned)?;
+    for key in retryable_chat_keys(ch, tried) {
+        if let Some(bridge) =
+            build_channel_bridge_at_with_key(state, ch, &ch.base_url, &ch.decode_key(key))
+        {
+            return Some((key.clone(), bridge));
+        }
+    }
+    None
+}
+
+const KEY_AUTH_COOLDOWN_SECS: u64 = 60;
+
+fn key_auth_cooldown_secs(error: &crate::bridge::BridgeError) -> u64 {
+    let retry_after = match error {
+        crate::bridge::BridgeError::UpstreamStatus { retry_after, .. } => {
+            retry_after.map(|value| value.as_secs()).unwrap_or(0)
+        }
+        _ => 0,
+    };
+    retry_after.clamp(
+        KEY_AUTH_COOLDOWN_SECS,
+        crate::error_policy::UPSTREAM_RESET_MAX_SECS,
+    )
+}
+
+pub(crate) fn persist_key_failure(
+    state: &AppState,
+    channel_id: &str,
+    attempted: &crate::channel::ChannelKey,
+    error: &crate::bridge::BridgeError,
+) {
+    let until = chrono::Utc::now().timestamp() + key_auth_cooldown_secs(error) as i64;
     state
         .channel_store
-        .record_key_failure(channel_id, key_id, error, Some(until));
+        .record_key_failure(channel_id, attempted, &error.to_string(), Some(until));
 }
 
 /// 渠道级 `base_url` 的 bridge 构造（**主入口与备用入口共用同一口径**）。
@@ -2095,9 +2151,12 @@ pub(crate) fn build_channel_bridge_at(
 }
 
 /// Resolve the credential without changing it when a chat attempt already owns a key.
-fn channel_entry_key(ch: &crate::channel::Channel, key_id: Option<&str>) -> Option<String> {
-    match key_id {
-        Some(id) => ch.key_by_id(id).map(|key| ch.decode_key(key)),
+fn channel_entry_key(
+    ch: &crate::channel::Channel,
+    attempted: Option<&crate::channel::ChannelKey>,
+) -> Option<String> {
+    match attempted {
+        Some(key) => Some(ch.decode_key(key)),
         None if ch.api_keys.is_empty() => Some(ch.decode_api_key()),
         None => select_data_plane_key(ch),
     }
@@ -2170,10 +2229,10 @@ fn next_backup_bridge(
     state: &AppState,
     ch: &crate::channel::Channel,
     tried: usize,
-    key_id: Option<&str>,
+    attempted: Option<&crate::channel::ChannelKey>,
 ) -> Option<(String, Arc<dyn Bridge>)> {
     let entry = ch.trusted_backup_base_urls().into_iter().nth(tried)?;
-    let key = channel_entry_key(ch, key_id)?;
+    let key = channel_entry_key(ch, attempted)?;
     let bridge = build_channel_bridge_at_with_key(state, ch, &entry, &key)?;
     Some((entry, bridge))
 }
@@ -2203,7 +2262,7 @@ async fn call_with_backup_entries_using_key<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
-    key_id: Option<&str>,
+    attempted: Option<&crate::channel::ChannelKey>,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2212,9 +2271,25 @@ where
 {
     let mut tried = 0usize;
     loop {
+        if let Some(key) = attempted {
+            // Recheck between attempts too: a credential can be replaced,
+            // disabled, or cooled while waiting for a 503 retry or DNS.
+            let snapshot = state.channel_store.snapshot();
+            let usable = ch
+                .and_then(|planned| current_chat_key_channel(&snapshot, planned))
+                .is_some_and(|current| chat_key_is_current(current, key));
+            if !usable {
+                return (
+                    Err(crate::bridge::BridgeError::Unsupported(
+                        "Channel credential no longer eligible".into(),
+                    )),
+                    bridge,
+                );
+            }
+        }
         match call(Arc::clone(&bridge)).await {
             Err(error) if crate::bridge::reachability::is_connect_failure(&error) => {
-                match ch.and_then(|ch| next_backup_bridge(state, ch, tried, key_id)) {
+                match ch.and_then(|ch| next_backup_bridge(state, ch, tried, attempted)) {
                     Some((entry, next)) => {
                         tried += 1;
                         tracing::warn!(
@@ -2244,7 +2319,7 @@ pub(crate) async fn chat_with_backup_entries(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
-    key_id: Option<&str>,
+    attempted: Option<&crate::channel::ChannelKey>,
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
@@ -2252,7 +2327,7 @@ pub(crate) async fn chat_with_backup_entries(
     Result<crate::bridge::ChatResponse, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries_using_key(state, ch, bridge, key_id, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, attempted, |b| async move {
         b.chat_with_model(req, model, ctx).await
     })
     .await
@@ -2266,7 +2341,7 @@ pub(crate) async fn chat_stream_with_backup_entries(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
-    key_id: Option<&str>,
+    attempted: Option<&crate::channel::ChannelKey>,
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
@@ -2274,7 +2349,7 @@ pub(crate) async fn chat_stream_with_backup_entries(
     Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries_using_key(state, ch, bridge, key_id, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, attempted, |b| async move {
         b.chat_stream_with_model(req, model, ctx).await
     })
     .await
@@ -2348,6 +2423,16 @@ mod tests {
             429,
             "slow down"
         )));
+        for shared_limit in [
+            "resource pool instance tpm exhausted",
+            "organization quota exceeded",
+            "insufficient quota",
+        ] {
+            assert!(!super::is_key_auth_failure(&BridgeError::upstream_status(
+                429,
+                shared_limit,
+            )));
+        }
         // 4xx + 额度文案（无显式 code）也算可换 Key。
         assert!(super::is_key_auth_failure(&BridgeError::upstream_status(
             400,
@@ -2372,6 +2457,90 @@ mod tests {
             retry_after: None,
         };
         assert!(super::is_key_auth_failure(&with_code));
+        let BridgeError::UpstreamStatus { parsed, .. } = with_code else {
+            unreachable!()
+        };
+        assert!(!super::is_key_auth_failure(&BridgeError::UpstreamStatus {
+            status: 429,
+            message: "shared quota".into(),
+            parsed,
+            wire: crate::bridge::UpstreamWire::OpenAI,
+            retry_after: None,
+        }));
+    }
+
+    #[test]
+    fn key_auth_cooldown_uses_bounded_retry_after() {
+        use crate::bridge::BridgeError;
+        use std::time::Duration;
+        let rejection = |seconds: Option<u64>| {
+            BridgeError::upstream_status_with_retry_after(
+                401,
+                "invalid credentials",
+                seconds.map(Duration::from_secs),
+            )
+        };
+        assert_eq!(super::key_auth_cooldown_secs(&rejection(None)), 60);
+        assert_eq!(super::key_auth_cooldown_secs(&rejection(Some(1))), 60);
+        assert_eq!(super::key_auth_cooldown_secs(&rejection(Some(120))), 120);
+        assert_eq!(
+            super::key_auth_cooldown_secs(&rejection(Some(u64::MAX))),
+            crate::error_policy::UPSTREAM_RESET_MAX_SECS,
+        );
+    }
+
+    #[test]
+    fn chat_retry_uses_only_fresh_ready_keys_and_keeps_a_single_alternate() {
+        let mut ch = sample("chat-key-retry-state", 0);
+        let key = |id: &str| crate::channel::ChannelKey {
+            id: id.into(),
+            secret: format!("fixture-{id}"),
+            key_hint: String::new(),
+            note: String::new(),
+            status: "enabled".into(),
+            cooldown_until: None,
+            last_error: None,
+            last_used_at: None,
+            added_at: None,
+        };
+        ch.api_keys = vec![key("failed"), key("disabled"), key("ready")];
+        let planned = ch.clone();
+        ch.api_keys[0].cooldown_until = Some(i64::MAX);
+        ch.api_keys[1].status = "disabled".into();
+        assert!(super::same_chat_key_route(&planned, &ch));
+        assert!(!super::chat_key_is_current(&ch, &planned.api_keys[0]));
+        assert!(!super::chat_key_is_current(&ch, &planned.api_keys[1]));
+        assert!(super::chat_key_is_current(&ch, &planned.api_keys[2]));
+        let tried = vec!["failed".into()];
+        assert_eq!(
+            super::retryable_chat_keys(&ch, &tried)
+                .map(|key| key.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ready"]
+        );
+        ch.api_keys[2].secret = "replacement-fixture".into();
+        assert!(!super::chat_key_is_current(&ch, &planned.api_keys[2]));
+        assert_eq!(
+            super::retryable_chat_keys(&ch, &tried)
+                .next()
+                .map(|key| key.secret.as_str()),
+            Some("replacement-fixture")
+        );
+        assert!(super::retryable_chat_keys(&ch, &["ready".into()])
+            .next()
+            .is_none());
+        let at_limit = (0..super::MAX_CHAT_KEY_ATTEMPTS)
+            .map(|idx| format!("already-{idx}"))
+            .collect::<Vec<_>>();
+        assert!(super::retryable_chat_keys(&ch, &at_limit).next().is_none());
+        ch.base_url.push_str("/changed");
+        assert!(!super::same_chat_key_route(&planned, &ch));
+        ch.base_url = planned.base_url.clone();
+        ch.model_mapping.insert("alias".into(), "different".into());
+        assert!(!super::same_chat_key_route(&planned, &ch));
+        ch.model_mapping = planned.model_mapping.clone();
+        ch.status = "disabled".into();
+        assert!(!super::same_chat_key_route(&planned, &ch));
     }
 
     /// 数据面选 Key：连续两次对同一渠道轮询到不同 Key（唯一渠道 id 隔离游标）。
@@ -2415,11 +2584,10 @@ mod tests {
         ch.api_keys[1].cooldown_until = None;
         for _ in 0..3 {
             assert_eq!(
-                super::channel_entry_key(&ch, Some("b")).as_deref(),
+                super::channel_entry_key(&ch, ch.key_by_id("b")).as_deref(),
                 Some("sk-b")
             );
         }
-        assert!(super::channel_entry_key(&ch, Some("missing")).is_none());
     }
 
     /// ★本次口径：候选池 = **全部**渠道，disabled 也在池内（只是排最后）。

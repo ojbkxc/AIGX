@@ -773,8 +773,7 @@ pub(crate) async fn handle_chat_completions(
             //
             // 渠道多 Key：认证/额度失败（401/403/402 与 explicit 额度 code）在
             // **同一渠道内换下一把 Key 重试**；5xx/超时/流中断不换 Key（避免
-            // 重复计费），原样交给渠道级 failover。全部 Key 失败才返回最后一个
-            // 错误，由外层既有的 record_channel_failure / mark_cooldown 收口。
+            // 重复计费），原样交给渠道级 failover。Key 的失败不冷却整个渠道。
             //
             // 初始 Key 由 plan 阶段轮询选中但无法反查其 id——这里对多 Key 渠道
             // 按 chat 专用游标显式重选并重建 bridge（每个请求同一渠道只推进一次），
@@ -782,14 +781,15 @@ pub(crate) async fn handle_chat_completions(
             // 那把」，而不会误伤准备切换到的下一把。Legacy 渠道保持
             // plan 阶段 bridge 不变。
             let mut attempt_bridge = bridge;
-            let mut cur_key_id: Option<String> = None;
+            let mut current_key = None;
             let mut key_tried: Vec<String> = Vec::new();
-            if let Some(ch) = ch_ref.as_ref() {
-                if let Some((key_id, next_bridge)) = select_chat_key_bridge(&state, ch) {
-                    cur_key_id = Some(key_id.clone());
-                    key_tried.push(key_id);
-                    attempt_bridge = next_bridge;
-                }
+            let planned_key_pool = ch_ref.as_ref().filter(|ch| !ch.api_keys.is_empty());
+            if let Some((key, next_bridge)) =
+                planned_key_pool.and_then(|ch| select_chat_key_bridge(&state, ch))
+            {
+                key_tried.push(key.id.clone());
+                current_key = Some(key);
+                attempt_bridge = next_bridge;
             }
             let mut overload_retries: u32 = 0;
             // One provider window covers backup endpoints, response headers, and
@@ -800,13 +800,18 @@ pub(crate) async fn handle_chat_completions(
             let budget_result = failover_budget
                 .run_candidate(provider_window, async {
                     loop {
+                        if planned_key_pool.is_some() && current_key.is_none() {
+                            break Err(crate::bridge::BridgeError::Unsupported(
+                                "No eligible channel credential".into(),
+                            ));
+                        }
                         // E1：备用入口接线——主入口 DNS/连接失败时按序改试
                         // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
                         let (res, used_bridge) = chat_stream_with_backup_entries(
                             &state,
                             ch_ref.as_ref(),
                             Arc::clone(&attempt_bridge),
-                            cur_key_id.as_deref(),
+                            current_key.as_ref(),
                             &attempt_req,
                             &upstream,
                             &ctx,
@@ -834,25 +839,20 @@ pub(crate) async fn handle_chat_completions(
                         if !is_key_auth_failure(e) {
                             break res;
                         }
-                        // 失败归因到「刚刚失败的这一把」（`cur_key_id`），且**在判断是否
-                        // 还有下一把之前**就记账——否则全 Key 都失败时最后一把坏 Key
-                        // 永远拿不到 last_error / 冷却。
-                        if let (Some(cid), Some(failed_id)) =
-                            (cid.as_deref(), cur_key_id.as_deref())
-                        {
-                            persist_key_failure(&state, cid, failed_id, &e.to_string());
-                        }
-                        if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
-                            break res;
-                        }
-                        let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                        // Record the exact attempted credential before selecting
+                        // an alternate. Refresh eligibility after the write.
+                        let Some(failed) = current_key.as_ref() else { break res };
+                        persist_key_failure(&state, &ch.id, failed, e);
+                        let Some((next_key, next)) = next_key_bridge(&state, ch, &key_tried) else {
                             break res;
                         };
                         tracing::warn!(
-                            "chat_stream key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                            "chat_stream key failover: channel {cid:?} key {} rejected; trying key {}",
+                            failed.id,
+                            next_key.id
                         );
-                        key_tried.push(next_id.clone());
-                        cur_key_id = Some(next_id);
+                        key_tried.push(next_key.id.clone());
+                        current_key = Some(next_key);
                         attempt_bridge = next;
                     }
                 })
@@ -1058,7 +1058,12 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
+                    let key_failure_only = current_key.is_some() && is_key_auth_failure(&e);
+                    if let Some(c) = cid.as_ref().filter(|_| {
+                        !request_budget_exhausted
+                            && !key_failure_only
+                            && !e.is_applicability_error()
+                    }) {
                         if transient_overload {
                             // P0-1：503 high demand/overloaded 是服务级瞬态，
                             // **不记断路器、不冷却渠道**，只给该模型一个短冷却
@@ -1119,7 +1124,7 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if !is_retryable_bridge_error(&e) {
+                    if !key_failure_only && !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -1132,13 +1137,17 @@ pub(crate) async fn handle_chat_completions(
                     // failover 前按解析值等待（计入预算）：仅当上游明确要求
                     // 等待时才等，且上限 RETRY_AFTER_WAIT_CAP_SECS 并受
                     // failover 总预算剩余时间约束。
-                    let retry_after = bridge_error_retry_after_secs(&e);
+                    let retry_after = if key_failure_only {
+                        0 // Retry-After was applied to the failed key, not the next channel.
+                    } else {
+                        bridge_error_retry_after_secs(&e)
+                    };
                     // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
                     // 渠道**（v1.0.157 决策）；余额类长隔离已由
                     // note_deterministic_isolation 设置；候选不适用（桥不支持
                     // 该端点）同样不冷却。
                     // P0-1（F3）：瞬态过载已记模型级短冷却——不再冷却整条渠道。
-                    if !transient_overload {
+                    if !transient_overload && !key_failure_only {
                         let cooldown_type = ChannelStore::classify_bridge_error(&e);
                         if let Some(cid) = cid.as_deref().filter(|_| {
                             !e.is_applicability_error()
@@ -2041,25 +2050,31 @@ pub(crate) async fn handle_chat_completions(
             // 渠道多 Key：同渠道认证/额度失败换下一把 Key 重试（口径同流式侧；
             // 5xx/超时/流中断不换 Key）。初始 Key 显式重选并记录 id 以便精确归因。
             let mut attempt_bridge = bridge;
-            let mut cur_key_id: Option<String> = None;
+            let mut current_key = None;
             let mut key_tried: Vec<String> = Vec::new();
-            if let Some(ch) = ch_ref.as_ref() {
-                if let Some((key_id, next_bridge)) = select_chat_key_bridge(&state, ch) {
-                    cur_key_id = Some(key_id.clone());
-                    key_tried.push(key_id);
-                    attempt_bridge = next_bridge;
-                }
+            let planned_key_pool = ch_ref.as_ref().filter(|ch| !ch.api_keys.is_empty());
+            if let Some((key, next_bridge)) =
+                planned_key_pool.and_then(|ch| select_chat_key_bridge(&state, ch))
+            {
+                key_tried.push(key.id.clone());
+                current_key = Some(key);
+                attempt_bridge = next_bridge;
             }
             let mut overload_retries: u32 = 0;
             let budget_result = failover_budget
                 .run_candidate(Some(body_window), async {
                     loop {
+                        if planned_key_pool.is_some() && current_key.is_none() {
+                            break Err(crate::bridge::BridgeError::Unsupported(
+                                "No eligible channel credential".into(),
+                            ));
+                        }
                         // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
                         let (res, used_bridge) = chat_with_backup_entries(
                             &state,
                             ch_ref.as_ref(),
                             Arc::clone(&attempt_bridge),
-                            cur_key_id.as_deref(),
+                            current_key.as_ref(),
                             &attempt_req,
                             &upstream,
                             &ctx,
@@ -2083,24 +2098,20 @@ pub(crate) async fn handle_chat_completions(
                         if !is_key_auth_failure(e) {
                             break res;
                         }
-                        // 先归因「刚失败的这把」再判断是否有下一把：全 Key 失败时最后
-                        // 一把坏 Key 也要拿到 last_error / 冷却。
-                        if let (Some(cid), Some(failed_id)) =
-                            (cid.as_deref(), cur_key_id.as_deref())
-                        {
-                            persist_key_failure(&state, cid, failed_id, &e.to_string());
-                        }
-                        if ch.active_keys().len() < 2 || key_tried.len() >= ch.active_keys().len() {
+                        let Some(failed) = current_key.as_ref() else {
                             break res;
-                        }
-                        let Some((next_id, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                        };
+                        persist_key_failure(&state, &ch.id, failed, e);
+                        let Some((next_key, next)) = next_key_bridge(&state, ch, &key_tried) else {
                             break res;
                         };
                         tracing::warn!(
-                            "chat key failover: channel {cid:?} key {cur_key_id:?} auth failure: {e}, trying next key {next_id}"
+                            "chat key failover: channel {cid:?} key {} rejected; trying key {}",
+                            failed.id,
+                            next_key.id
                         );
-                        key_tried.push(next_id.clone());
-                        cur_key_id = Some(next_id);
+                        key_tried.push(next_key.id.clone());
+                        current_key = Some(next_key);
                         attempt_bridge = next;
                     }
                 })
@@ -2305,7 +2316,12 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
+                    let key_failure_only = current_key.is_some() && is_key_auth_failure(&e);
+                    if let Some(c) = cid.as_ref().filter(|_| {
+                        !request_budget_exhausted
+                            && !key_failure_only
+                            && !e.is_applicability_error()
+                    }) {
                         if transient_overload {
                             // P0-1：503 high demand/overloaded 是服务级瞬态，
                             // **不记断路器、不冷却渠道**，只给该模型一个短冷却
@@ -2366,7 +2382,7 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if !is_retryable_bridge_error(&e) {
+                    if !key_failure_only && !is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -2376,13 +2392,17 @@ pub(crate) async fn handle_chat_completions(
                     }
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），同流式侧口径。
-                    let retry_after = bridge_error_retry_after_secs(&e);
+                    let retry_after = if key_failure_only {
+                        0 // Retry-After was applied to the failed key, not the next channel.
+                    } else {
+                        bridge_error_retry_after_secs(&e)
+                    };
                     // P0-2/P0-1：模型级 404 只记负缓存（上方已建）——**不冷却
                     // 渠道**（v1.0.157 决策）；余额类长隔离已由
                     // note_deterministic_isolation 设置；候选不适用（桥不支持
                     // 该端点）同样不冷却。
                     // P0-1（F3）：瞬态过载已记模型级短冷却——不再冷却整条渠道。
-                    if !transient_overload {
+                    if !transient_overload && !key_failure_only {
                         let cooldown_type = ChannelStore::classify_bridge_error(&e);
                         if let Some(cid) = cid.as_deref().filter(|_| {
                             !e.is_applicability_error()
