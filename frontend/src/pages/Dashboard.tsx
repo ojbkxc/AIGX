@@ -25,6 +25,7 @@ import TopClients from '../components/dashboard/TopClients';
 import UserRanking from '../components/dashboard/UserRanking';
 import ChannelHealth from '../components/dashboard/ChannelHealth';
 import LiveCards from '../components/dashboard/LiveCards';
+import GatewaySetup from '../components/dashboard/GatewaySetup';
 import {
   CachePanels, ConsumptionPanel, HeatmapPanel, ModelPanels, TokenTrendPanel,
 } from '../components/dashboard/TrendPanels';
@@ -352,6 +353,8 @@ export default function Dashboard(): JSX.Element {
         {viewTabs}
         {quickActions}
       </div>
+
+      <GatewaySetup />
 
       {/* 实时指标集中展示，避免重复刷新两组相同的数据。 */}
       <LiveCards

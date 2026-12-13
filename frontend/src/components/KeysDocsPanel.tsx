@@ -187,6 +187,11 @@ export default function KeysDocsPanel(): JSX.Element {
         ))}
       </Card>
 
+      <Card title={t('测试第一条 API 请求')}>
+        <p className="docs-note">{t('在你的客户端填入本页网关地址、自己的 API 密钥，以及允许调用的模型，发送一条短消息。收到回复后回仪表盘检查测试结果。')}</p>
+        <p className="docs-note">{t('此操作会产生一次正常的模型调用；接入文档不会读取或复制密钥。')}</p>
+      </Card>
+
       {/* 模型列表 */}
       <Card
         title={t('模型列表')}

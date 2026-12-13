@@ -482,3 +482,34 @@
   .report-totals .stat-card { padding: 14px; }
   .report-totals .stat-icon-badge { flex: none; width: 26px; height: 26px; }
 }
+
+.gateway-setup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0 0 18px;
+  padding: 16px clamp(14px, 3cqi, 24px);
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+}
+.gateway-setup-copy { flex: 1 1 360px; min-width: 0; }
+.gateway-setup h2 { margin: 0; font-size: 15px; }
+.gateway-setup p { margin: 8px 0 0; color: var(--text-muted); font-size: 13px; }
+.gateway-setup-actions, .gateway-setup-receipt, .gateway-setup-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+.gateway-setup-steps {
+  list-style-position: inside;
+  margin: 10px 0 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.gateway-setup-steps li[aria-current='step'] { color: var(--text-main); font-weight: 650; }
+.gateway-setup-steps li[data-complete='true']::marker { content: '✓ '; }
+.gateway-setup-receipt code { min-width: 0; overflow-wrap: anywhere; }

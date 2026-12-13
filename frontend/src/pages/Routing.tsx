@@ -27,6 +27,7 @@
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
@@ -194,7 +195,10 @@ export default function Routing(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
-  const [mode, setMode] = useState<RoutingMode>('config');
+  const [params] = useSearchParams();
+  const requestedReplay = params.get('request');
+  const initialReplay = requestedReplay && /^[a-z0-9_-]{1,128}$/i.test(requestedReplay) ? requestedReplay : null;
+  const [mode, setMode] = useState<RoutingMode>(initialReplay ? 'replay' : 'config');
   const [panel, setPanel] = useState<ConfigPanel>('global');
   const [visitedPanels, setVisitedPanels] = useState<ReadonlySet<ConfigPanel>>(() => new Set());
   const [railOpen, setRailOpen] = useState(true);
@@ -218,10 +222,10 @@ export default function Routing(): JSX.Element {
    * 字段（账号名、在途标记）先留空/占位，缺口记在交付清单里。
    */
   const [replayRows, setReplayRows] = useState<ReplayLogRow[]>([]);
-  const [replayId, setReplayId] = useState<string | null>(null);
+  const [replayId, setReplayId] = useState<string | null>(initialReplay);
   /** 进入回放模式后是否已自动选过首条。清空后置回 false 会再次自动选中，
      *  用户就永远回不到「粘贴请求 ID」的面板，所以清空时要置 true。 */
-  const [replayAutoSelectDone, setReplayAutoSelectDone] = useState(false);
+  const [replayAutoSelectDone, setReplayAutoSelectDone] = useState(initialReplay !== null);
   /** 回放左栏筛选（对齐 A2A RoutingRequestList：搜索 + 请求模型 + 时间范围 + 仅失败 + 翻页） */
   const [replaySearch, setReplaySearch] = useState('');
   const [replayModel, setReplayModel] = useState('');
