@@ -179,31 +179,31 @@ pub async fn handle_subscription_balance_pay(
     let order_type = if had_active_same_plan { "renew" } else { "new" };
 
     let upgrade_group = plan.upgrade_group.trim().to_string();
-    let debit = match state.user_store.begin_subscription_purchase(
-        &user.id,
-        required_quota,
-        &upgrade_group,
-    ) {
-        Ok(Some(debit)) => debit,
-        Ok(None) => {
-            let balance = state
-                .user_store
-                .get_by_id(&user.id)
-                .map(|u| u.remaining())
-                .unwrap_or(0);
-            return Err(error_response(
-                &format!("余额不足：需要 {required_quota}，当前 {balance}"),
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        Err(error) => {
-            tracing::error!(user_id = %user.id, %error, "Failed to persist subscription debit");
-            return Err(error_response(
-                "暂时无法保存购买记录，请稍后重试。",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ));
-        }
-    };
+    let debit =
+        match state
+            .user_store
+            .begin_subscription_purchase(&user.id, required_quota, &upgrade_group)
+        {
+            Ok(Some(debit)) => debit,
+            Ok(None) => {
+                let balance = state
+                    .user_store
+                    .get_by_id(&user.id)
+                    .map(|u| u.remaining())
+                    .unwrap_or(0);
+                return Err(error_response(
+                    &format!("余额不足：需要 {required_quota}，当前 {balance}"),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            Err(error) => {
+                tracing::error!(user_id = %user.id, %error, "Failed to persist subscription debit");
+                return Err(error_response(
+                    "暂时无法保存购买记录，请稍后重试。",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ));
+            }
+        };
 
     let sub = UserSubscription {
         id: uuid::Uuid::new_v4().to_string(),
@@ -263,7 +263,9 @@ pub async fn handle_subscription_balance_pay(
             })))
         }
         Err(e) => {
-            if let Err(rollback) = state.user_store.rollback_subscription_purchase(&user.id, debit)
+            if let Err(rollback) = state
+                .user_store
+                .rollback_subscription_purchase(&user.id, debit)
             {
                 tracing::error!(
                     user_id = %user.id,

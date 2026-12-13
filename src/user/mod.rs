@@ -803,8 +803,8 @@ impl UserStore {
             return Ok(None);
         }
 
-        let previous_group = (!upgrade_group.is_empty() && user.group != upgrade_group)
-            .then(|| user.group.clone());
+        let previous_group =
+            (!upgrade_group.is_empty() && user.group != upgrade_group).then(|| user.group.clone());
         if amount > 0 || previous_group.is_some() {
             let mut next = user.clone();
             next.quota = next
@@ -836,7 +836,9 @@ impl UserStore {
         let user = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
-        let restore_group = debit.previous_group.filter(|_| user.group == debit.upgrade_group);
+        let restore_group = debit
+            .previous_group
+            .filter(|_| user.group == debit.upgrade_group);
         if debit.amount == 0 && restore_group.is_none() {
             return Ok(());
         }
@@ -1609,7 +1611,11 @@ mod tests {
             .unwrap()
             .is_none());
         let memory = s.get_by_id(&original.id).unwrap();
-        let disk: User = s.store.get(&format!("user:{}", original.id)).unwrap().unwrap();
+        let disk: User = s
+            .store
+            .get(&format!("user:{}", original.id))
+            .unwrap()
+            .unwrap();
         for actual in [memory, disk] {
             assert_eq!(actual.quota, original.quota);
             assert_eq!(actual.group, original.group);
@@ -1620,7 +1626,9 @@ mod tests {
     #[test]
     fn subscription_compensation_refunds_only_this_debit() {
         let s = store();
-        let original = s.create("plan-refund@test.com", "pw", Role::User, 100).unwrap();
+        let original = s
+            .create("plan-refund@test.com", "pw", Role::User, 100)
+            .unwrap();
         let debit = s
             .begin_subscription_purchase(&original.id, 40, "premium")
             .unwrap()
@@ -1631,7 +1639,8 @@ mod tests {
         s.add_quota_atomic(&original.id, 15).unwrap();
         s.update(&original.id, |user| user.group = "newer".into())
             .unwrap();
-        s.rollback_subscription_purchase(&original.id, debit).unwrap();
+        s.rollback_subscription_purchase(&original.id, debit)
+            .unwrap();
         let after = s.get_by_id(&original.id).unwrap();
         assert_eq!(after.quota, 115);
         assert_eq!(after.group, "newer");
@@ -1646,7 +1655,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(s.get_by_id(&original.id).unwrap().group, "premium");
-        s.rollback_subscription_purchase(&original.id, debit).unwrap();
+        s.rollback_subscription_purchase(&original.id, debit)
+            .unwrap();
         let after = s.get_by_id(&original.id).unwrap();
         assert_eq!(after.quota, original.quota);
         assert_eq!(after.group, original.group);
