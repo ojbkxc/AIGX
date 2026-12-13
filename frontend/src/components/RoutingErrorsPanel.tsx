@@ -172,84 +172,94 @@ const EMPTY_RTFORM: RetryTimeoutForm = {
   body_timeout_secs: '',
 };
 
-/** 重试 / 超时（原系统设置两分类整卡迁入；随 /limits 读写，保存即生效口径不变）。 */
+const RETRY_TIMEOUT_NUMBERS = [...RETRY_FIELDS.filter((field) => field.type === 'number'), ...TIMEOUT_FIELDS];
+
+function readRetryTimeoutForm(value: unknown): RetryTimeoutForm | null {
+  if (!isRecord(value) || !RETRY_TIMEOUT_NUMBERS.every(({ field }) => Number.isSafeInteger(value[field])) ||
+      !Array.isArray(value.retry_on_status) || !value.retry_on_status.every(Number.isSafeInteger)) return null;
+  const next = { ...EMPTY_RTFORM };
+  for (const { field } of RETRY_TIMEOUT_NUMBERS) next[field] = String(value[field]);
+  next.retry_on_status = value.retry_on_status.join(', ');
+  return next;
+}
+
+/** 重试 / 超时：只有读取成功后才允许提交本卡中实际修改的字段。 */
 function RetryTimeoutCard(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const [form, setForm] = useState<RetryTimeoutForm>({ ...EMPTY_RTFORM });
+  const [loaded, setLoaded] = useState<RetryTimeoutForm | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savePending = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let alive = true;
+    setLoading(true);
+    setError('');
     void (async () => {
       try {
         const res = await api.getLimits();
-        const d = (res?.data ?? res) as Partial<RetryTimeoutForm> & { retry_on_status?: number[] } | undefined;
         if (!alive) return;
-        setForm({
-          max_retries: d?.max_retries != null ? String(d.max_retries) : '',
-          retry_self_count: d?.retry_self_count != null ? String(d.retry_self_count) : '',
-          retry_interval_ms: d?.retry_interval_ms != null ? String(d.retry_interval_ms) : '',
-          retry_on_status: Array.isArray(d?.retry_on_status) ? d.retry_on_status.join(', ') : '',
-          api_timeout_secs: d?.api_timeout_secs != null ? String(d.api_timeout_secs) : '',
-          connect_timeout_secs: d?.connect_timeout_secs != null ? String(d.connect_timeout_secs) : '',
-          headers_timeout_secs: d?.headers_timeout_secs != null ? String(d.headers_timeout_secs) : '',
-          stream_idle_secs: d?.stream_idle_secs != null ? String(d.stream_idle_secs) : '',
-          body_timeout_secs: d?.body_timeout_secs != null ? String(d.body_timeout_secs) : '',
-        });
-      } catch (err) {
-        if (alive) setError(err instanceof Error ? err.message : String(err));
+        const next = readRetryTimeoutForm(res?.data ?? res);
+        setLoaded(next);
+        if (next) setForm(next);
+      } catch {
+        if (alive) setLoaded(null);
       } finally {
         if (alive) setLoading(false);
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [loadAttempt]);
 
+  const dirty = loaded !== null && (Object.keys(form) as Array<keyof RetryTimeoutForm>)
+    .some((field) => form[field].trim() !== loaded[field].trim());
   const handleChange = (field: keyof RetryTimeoutForm, value: string): void => {
-    setForm({ ...form, [field]: value });
+    setForm(current => ({ ...current, [field]: value }));
   };
 
   const save = async (): Promise<void> => {
-    setSaving(true);
+    if (!loaded || !dirty || savePending.current) return;
+    const payload: Record<string, number | number[]> = {};
+    const submitted = { ...loaded };
     setError('');
-    try {
-      const payload: Record<string, number | number[]> = {};
-      // [字段名, 人类标签, 输入串, min, max]（标签取自字段定义，报错可读）
-      const FIELD_LABEL: Record<string, string> = {};
-      for (const f of [...RETRY_FIELDS, ...TIMEOUT_FIELDS]) FIELD_LABEL[f.field] = f.label;
-      const nums: Array<[string, string, number, number, number]> = [
-        ['max_retries', FIELD_LABEL.max_retries, Number(form.max_retries), 0, 10],
-        ['retry_self_count', FIELD_LABEL.retry_self_count, Number(form.retry_self_count), 0, 10],
-        ['retry_interval_ms', FIELD_LABEL.retry_interval_ms, Number(form.retry_interval_ms), 0, 10000],
-        ['api_timeout_secs', FIELD_LABEL.api_timeout_secs, Number(form.api_timeout_secs), 5, 3600],
-        ['connect_timeout_secs', FIELD_LABEL.connect_timeout_secs, Number(form.connect_timeout_secs), 1, 300],
-        ['headers_timeout_secs', FIELD_LABEL.headers_timeout_secs, Number(form.headers_timeout_secs), 1, 600],
-        ['stream_idle_secs', FIELD_LABEL.stream_idle_secs, Number(form.stream_idle_secs), 1, 600],
-        ['body_timeout_secs', FIELD_LABEL.body_timeout_secs, Number(form.body_timeout_secs), 1, 3600],
-      ];
-      for (const [name, label, v, min, max] of nums) {
-        if (form[name as keyof RetryTimeoutForm] !== '') {
-          if (!Number.isFinite(v) || v < min || v > max) {
-            setError(t('{{name}}必须在 {{min}}–{{max}} 之间', { name: t(label), min, max }));
-            setSaving(false);
-            return;
-          }
-          payload[name] = v;
-        }
+    for (const { field, label, min, max } of RETRY_TIMEOUT_NUMBERS) {
+      const raw = form[field].trim();
+      if (raw === loaded[field]) continue;
+      const value = Number(raw);
+      if (!raw || !Number.isSafeInteger(value) || value < (min ?? 0) || value > (max ?? 0)) {
+        setError(t('{{name}}必须是 {{min}}–{{max}} 的整数', { name: t(label), min, max }));
+        return;
       }
-      const statuses = form.retry_on_status
-        .split(/[,，\s]+/)
-        .map((s) => Number(s.trim()))
-        .filter((n) => Number.isInteger(n) && n >= 100 && n < 600);
-      if (statuses.length > 0) payload.retry_on_status = statuses;
+      payload[field] = value;
+      submitted[field] = String(value);
+    }
+    if (form.retry_on_status.trim() !== loaded.retry_on_status) {
+      const tokens = form.retry_on_status.split(/[,，\s]+/).filter(Boolean);
+      const statuses = [...new Set(tokens.map(Number))];
+      if ((form.retry_on_status.trim() !== '' && !tokens.length) ||
+          tokens.some(token => !/^\d{3}$/.test(token) || Number(token) < 100 || Number(token) > 599) ||
+          statuses.length > 50) {
+        setError(t('状态码应为 100–599 的整数，最多 50 个。'));
+        return;
+      }
+      payload.retry_on_status = statuses;
+      submitted.retry_on_status = statuses.join(', ');
+    }
+    savePending.current = true;
+    setSaving(true);
+    try {
       await api.updateLimits(payload);
+      setLoaded(submitted);
+      setForm(submitted);
       addToast(t('重试与超时设置已保存'));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
@@ -264,6 +274,11 @@ function RetryTimeoutCard(): JSX.Element {
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Loader2 size={14} className="confirm-dialog-spin" /> {t('读取中')}
           </span>
+        ) : !loaded ? (
+          <div className="settings-actions">
+            <span className="error-message" role="alert">{t('读取重试与超时设置失败，请重试。')}</span>
+            <Button variant="outline" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{t('重新读取')}</Button>
+          </div>
         ) : (
           <>
             {RETRY_FIELDS.map((f) => (
@@ -271,6 +286,7 @@ function RetryTimeoutCard(): JSX.Element {
                 <label>{t(f.label)}</label>
                 <input
                   className="form-input"
+                  aria-label={t(f.label)}
                   type={f.type}
                   min={f.min}
                   max={f.max}
@@ -287,6 +303,7 @@ function RetryTimeoutCard(): JSX.Element {
                 <label>{t(f.label)}</label>
                 <input
                   className="form-input"
+                  aria-label={t(f.label)}
                   type="number"
                   min={f.min}
                   max={f.max}
@@ -298,9 +315,9 @@ function RetryTimeoutCard(): JSX.Element {
                 <span className="form-hint">{t(f.hint)}</span>
               </div>
             ))}
-            {error ? <div className="error-message">{error}</div> : null}
+            {error ? <div className="error-message" role="alert">{error}</div> : null}
             <div className="settings-actions">
-              <Button variant="primary" onClick={() => void save()} disabled={saving}>
+              <Button variant="primary" onClick={() => void save()} disabled={saving || !dirty}>
                 {saving ? t('保存中…') : t('保存更改')}
               </Button>
             </div>

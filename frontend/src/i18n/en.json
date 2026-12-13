@@ -1,4 +1,6 @@
 {
+  "读取重试与超时设置失败，请重试。": "Could not load the retry and timeout settings. Try again.",
+  "状态码应为 100–599 的整数，最多 50 个。": "Enter up to 50 integer status codes between 100 and 599.",
   "对比 {{model}}": "Compare {{model}}",
   "对比已选": "Compare selected",
   "分析数据": "Analyze data",

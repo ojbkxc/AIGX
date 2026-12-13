@@ -87,11 +87,16 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
 
     await page.goto('/routing');
     await page.locator('.rt-shell-rail .rt-nav-item', { hasText: '错误处理' }).click();
-    // 路由错误处理面板内「重试/超时」卡的可见数字输入与保存钮（避开隐藏的粘滞档输入）
-    await page.locator('.rt-shell-main input[type=number]:visible').first().fill('3');
-    await page.locator('.rt-shell-main').getByRole('button', { name: '保存更改' }).first().click();
-
-    await expect.poll(() => calls.filter((m) => m === 'PUT' || m === 'POST').length, { timeout: 5000 }).toBeGreaterThan(0);
+    const retries = page.getByRole('spinbutton', { name: '最大重试次数（供应商切换）' });
+    await expect(retries).toHaveValue('2');
+    const save = page.locator('.rt-shell-main').getByRole('button', { name: '保存更改', exact: true });
+    await expect(save).toBeDisabled();
+    await retries.fill('3');
+    const saved = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/limits' && request.method() === 'PUT');
+    await save.click();
+    expect((await saved).postDataJSON()).toEqual({ max_retries: 3 });
+    await expect(save).toBeDisabled();
+    await expect.poll(() => calls.filter((m) => m === 'PUT' || m === 'POST').length).toBe(1);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
