@@ -124,7 +124,7 @@ for (const theme of ['light', 'dark'] as const) {
     const composer = page.locator('.asst-composer');
     await expect(empty.getByRole('heading')).toBeVisible();
     await expect(composer).toBeInViewport({ ratio: 1 });
-    await expect(composer).toHaveCSS('border-top-left-radius', '28px');
+    await expect(composer).toHaveCSS('border-top-left-radius', '26px');
     await expect(composer).toHaveCSS('background-color', theme === 'dark' ? 'rgb(40, 40, 40)' : 'rgb(255, 255, 255)');
     await expect(composer.locator('textarea')).toBeEditable();
 
