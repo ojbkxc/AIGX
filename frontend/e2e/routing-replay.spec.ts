@@ -129,6 +129,13 @@ test.describe('路由回放', () => {
     await expect(root.locator('.rr-exec-meta')).toContainText('HTTP 200');
     await expect(root.locator('.rr-exec-reqid')).toHaveText('req-77');
 
+    const summary = root.getByRole('region', { name: '历史请求摘要' });
+    await expect(summary).toContainText('第 1 次：渠道一 失败（HTTP 502）');
+    await expect(summary).toContainText('最终渠道：渠道二');
+    await expect(summary).toContainText('请求结果：成功');
+    await expect(summary).toContainText('不按当前配置推断');
+    await expect(root.locator('.rr-exec-section-note', { hasText: '最后一条已记录尝试耗时' })).toContainText('1.0s');
+
     // 模型改写段：origin_model ≠ model 才渲染
     const rewrite = root.locator('.rr-exec-rewrite');
     await expect(rewrite).toBeVisible();
@@ -172,11 +179,11 @@ test.describe('路由回放', () => {
     await expect(rows.nth(0)).toContainText('ch-1');
     await expect(rows.nth(1)).toContainText('ch-2');
     await expect(rows.nth(2)).toContainText('ch-3');
-    // 本次状态三档：尝试失败（detail 带 error）/ 已尝试 / 待尝试
+    // 本次状态三档：尝试失败 / 已尝试 / 未记录尝试
     await expect(rows.nth(0)).toContainText('尝试失败');
     await expect(rows.nth(0).locator('[data-tone="bad"]')).toHaveCount(1);
     await expect(rows.nth(1)).toContainText('已尝试');
-    await expect(rows.nth(2)).toContainText('待尝试');
+    await expect(rows.nth(2)).toContainText('未记录尝试');
     // 被跳过渠道：id + 未参与 + 原因原文
     const blockedRow = rows.nth(3);
     await expect(blockedRow).toContainText('ch-9');

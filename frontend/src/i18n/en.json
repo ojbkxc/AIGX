@@ -8216,5 +8216,16 @@
   "按次套餐参考": "Per-call plan",
   "输入价和输出价排序仅用于同一计价类型的按量模型": "Input and output price sorting is only available for models billed by tokens.",
   "每次调用的价格；按不同套餐分别标注": "Cost per call, labeled by billing plan",
-  "按量价和按次价单位不同，请在同一列内对比。": "Token and per-call prices use different units. Compare within each column."
+  "按量价和按次价单位不同，请在同一列内对比。": "Token and per-call prices use different units. Compare within each column.",
+  "未判定": "Undetermined",
+  "未记录尝试": "Attempt not recorded",
+  "历史请求摘要": "Historical request summary",
+  "第 {{n}} 次：{{channel}} 失败": "Attempt {{n}}: {{channel}} failed",
+  "最终渠道：{{channel}}": "Final channel: {{channel}}",
+  "请求结果：{{result}}": "Request result: {{result}}",
+  "只显示当时保存的记录，不按当前配置推断。": "Shows only saved records from that request, with no inference from current settings.",
+  "部分或全部尝试明细未记录。": "Some or all attempt details were not recorded.",
+  "最后一条已记录尝试耗时": "Last recorded attempt duration",
+  "当前配置预演：候选与命中层": "Current routing preview: candidates and applied layers",
+  "预演按当前配置计算，不发送请求，也不代表历史执行或下次实际结果。": "This preview uses current settings and does not submit a request. It does not reflect historical execution or predict the next request."
 }

@@ -984,9 +984,9 @@ export default function Routing(): JSX.Element {
       {SHOW_ROUTING_ENHANCED && (<>
       {/* ④ 预览与来源：候选与命中层 */}
       <div className="rt-mt12">
-        <Card title={t('候选与命中层')}>
+        <Card title={t('当前配置预演：候选与命中层')}>
           <div className="rt-notice">
-            {t('预演与真实转发走同一套判定，所以这里的结果就是下一个请求会走的路 —— 界面不会自己再算一遍候选。')}
+            {t('预演按当前配置计算，不发送请求，也不代表历史执行或下次实际结果。')}
           </div>
           <div className="rt-flex-row rt-mt10">
             <input

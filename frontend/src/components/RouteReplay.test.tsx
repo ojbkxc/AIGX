@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import i18n from 'i18next';
+import type { RouteReplayAttemptItem, RouteReplaySnapshot } from '../types/routing-replay';
+import { RouteReplayView } from './RouteReplay';
+
+const apiMock = vi.hoisted(() => ({
+  getRouteReplay: vi.fn(),
+  getRoutingWorkspace: vi.fn(),
+}));
+vi.mock('../api', () => ({ api: apiMock }));
+
+const testI18n = i18n.createInstance();
+void testI18n.init({
+  lng: 'zh',
+  resources: { zh: { translation: {} } },
+  interpolation: { escapeValue: false },
+});
+
+const attempt = (fields: Partial<RouteReplayAttemptItem>): RouteReplayAttemptItem => ({
+  index: 1,
+  channel_id: 'c1',
+  channel_name: '通道一',
+  provider: 'openai',
+  account: '',
+  model: 'example',
+  stickyHit: false,
+  startedAt: 101,
+  finishedAt: 102,
+  status: 200,
+  error: null,
+  notice: null,
+  ...fields,
+});
+
+function open(snapshot: RouteReplaySnapshot) {
+  apiMock.getRouteReplay.mockResolvedValue({ success: true, data: snapshot });
+  return render(
+    <I18nextProvider i18n={testI18n}>
+      <RouteReplayView requestId="req-1" />
+    </I18nextProvider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+describe('历史请求摘要', () => {
+  it('用实际尝试和最终状态展示失败后成功，只读取历史快照', async () => {
+    open({
+      status_code: 200,
+      selected_channel: 'c2',
+      attempts: 2,
+      attempt_details: [
+        attempt({ index: 2, channel_id: 'c2', channel_name: '通道二', startedAt: 105, finishedAt: 108 }),
+        attempt({ index: 1, status: 429 }),
+      ],
+    });
+    const summary = within(await screen.findByRole('region', { name: '历史请求摘要' }));
+    expect(summary.getByText('第 1 次：通道一 失败（HTTP 429）')).toBeTruthy();
+    expect(summary.getByText('最终渠道：通道二')).toBeTruthy();
+    expect(summary.getByText('请求结果：成功')).toBeTruthy();
+    expect(screen.getByText(/最后一条已记录尝试耗时 3.0s/)).toBeTruthy();
+    expect(screen.queryByText(/总耗时/)).toBeNull();
+    expect(apiMock.getRouteReplay).toHaveBeenCalledWith('req-1');
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('后端未保存结果时不标成功，也不会把候选当成实际尝试或承载', async () => {
+    open({ candidate_channels: ['candidate-only'], attempts: 2 });
+    const summary = within(await screen.findByRole('region', { name: '历史请求摘要' }));
+    expect(summary.getByText('请求结果：未判定')).toBeTruthy();
+    expect(summary.getByText('最终渠道：未记录')).toBeTruthy();
+    expect(summary.getByText(/部分或全部尝试明细未记录/)).toBeTruthy();
+    expect(summary.queryByText(/candidate-only/)).toBeNull();
+    expect(screen.getByRole('table', { name: '选路情况' }).textContent).toContain('未记录尝试');
+    expect(screen.queryByText('成功')).toBeNull();
+  });
+
+  it('只显示已保存的失败轮次；部分截断且无状态码时不补猜 HTTP 状态', async () => {
+    open({
+      status_code: 503,
+      selected_channel: 'c1',
+      attempts: 8,
+      attempt_details: [attempt({ index: 3, status: null, error: '断开连接' })],
+      attempt_details_truncated: 7,
+    });
+    const summary = within(await screen.findByRole('region', { name: '历史请求摘要' }));
+    expect(summary.getByText('第 3 次：通道一 失败')).toBeTruthy();
+    expect(summary.getByText('请求结果：失败')).toBeTruthy();
+    expect(summary.getByText(/部分或全部尝试明细未记录/)).toBeTruthy();
+    expect(summary.queryByText(/HTTP/)).toBeNull();
+  });
+});

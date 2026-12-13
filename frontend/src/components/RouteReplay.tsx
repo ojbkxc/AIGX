@@ -74,6 +74,16 @@ export function fmtDuration(ms: number | undefined): string {
   return `${m}m${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')}s`;
 }
 
+/** 只根据保存的状态判定；缺失/非终态不能回落为成功。 */
+function isHttpStatus(status: number | null | undefined): status is number {
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
+}
+
+function replayOutcome(status: number | null | undefined, error?: string | null): 'ok' | 'failed' | 'unknown' {
+  if (error || (isHttpStatus(status) && status >= 400)) return 'failed';
+  return isHttpStatus(status) && status >= 200 && status < 300 ? 'ok' : 'unknown';
+}
+
 function strategyLabel(s: string | undefined, t: (k: string) => string): string {
   switch (s) {
     case 'weighted': return t('加权随机');
@@ -152,7 +162,8 @@ function AttemptStep({ a, t, scale, origin }: {
   /** 时间尺原点（unix 秒，全体尝试里最早开始） */
   origin: number;
 }): JSX.Element {
-  const failed = a.error != null;
+  const outcome = replayOutcome(a.status, a.error);
+  const failed = outcome === 'failed';
   const durMs = a.startedAt > 0 && a.finishedAt != null && a.finishedAt >= a.startedAt
     ? (a.finishedAt - a.startedAt) * 1000
     : undefined;
@@ -171,8 +182,8 @@ function AttemptStep({ a, t, scale, origin }: {
       <div className="rr-step-body">
         <div className="rr-step-head">
           <b>{a.channel_name || a.channel_id || t('未知供应商')}</b>
-          {a.status != null && (
-            <span className={`rr-badge ${failed ? 'rr-badge-bad' : 'rr-badge-ok'}`}>{a.status}</span>
+          {isHttpStatus(a.status) && (
+            <span className={`rr-badge ${failed ? 'rr-badge-bad' : outcome === 'ok' ? 'rr-badge-ok' : 'rr-badge-mute'}`}>{a.status}</span>
           )}
           {a.stickyHit && <span className="rr-badge rr-badge-ok">{t('粘滞命中')}</span>}
           {a.provider && <span className="rr-badge rr-badge-mute">{a.provider}</span>}
@@ -259,7 +270,9 @@ export function RouteReplayView({
     const skipsGroups = Array.isArray(snap.account_skips) ? snap.account_skips : [];
     // 逐次尝试明细（#32）：缺省无此字段 = 整节不渲染；index 连续 1..=n
     const details = Array.isArray(snap.attempt_details)
-      ? snap.attempt_details.filter((a) => a && a.index != null)
+      ? snap.attempt_details
+        .filter((a) => a && Number.isInteger(a.index) && a.index > 0)
+        .sort((a, b) => a.index - b.index)
       : [];
     return { candidates, filtered, selected, skipsGroups, details };
   }, [snap]);
@@ -326,21 +339,29 @@ export function RouteReplayView({
   const captured = toMillis(snap?.created_at);
   const { candidates, filtered, selected, skipsGroups, details } = view;
   const attemptsTruncated = snap?.attempt_details_truncated ?? 0;
+  const storedStatus = snap?.status_code;
+  const outcome = replayOutcome(storedStatus);
+  const firstFailure = details.find((attempt) => replayOutcome(attempt.status, attempt.error) === 'failed');
+  const selectedAttempt = selected ? [...details].reverse().find((attempt) => attempt.channel_id === selected) : undefined;
+  const carrier = selectedAttempt?.channel_name || selected || t('未记录');
+  const incompleteAttempts = attemptsTruncated > 0 || (snap?.attempts ?? 0) > details.length;
+  const outcomeLabel = outcome === 'ok' ? t('成功')
+    : outcome === 'failed' ? t('失败') : t('未判定');
 
   /**
    * 承载段的「原因」：只在同一渠道既出现在候选又被记录过错误时才有话说。
    * 没有就留空 —— 不猜（与「provenance 不许猜」同一条纪律）。
    */
   const carrierReason = ((): string | null => {
-    if (!selected) return null;
+    if (!selected || outcome !== 'failed') return null;
     const hit = filtered.find((f) => f.channel_id === selected);
     if (hit?.reason) return hit.reason;
     const step = details.find((a) => (a.channel_id || '') === selected && a.error);
     return step?.error ?? null;
   })();
 
-  /** 执行耗时：逐次明细里最后一条的耗时（A2A 的「总耗时 / 首帧 / 输出」口径） */
-  const totalMs = ((): number | undefined => {
+  /** 回放投影不带总耗时；这里只显示最后一条已记录尝试自己的耗时。 */
+  const lastAttemptMs = ((): number | undefined => {
     const last = details[details.length - 1];
     if (!last) return undefined;
     if (last.startedAt > 0 && last.finishedAt != null && last.finishedAt >= last.startedAt) {
@@ -377,11 +398,11 @@ export function RouteReplayView({
     });
     const rows = candidates.map((c) => {
       const tried = triedIndex.get(c.id);
-      const failed = Boolean(tried?.error);
+      const failed = tried && replayOutcome(tried.status, tried.error) === 'failed';
       return {
         key: `c-${c.id}`,
         name: c.id,
-        state: tried ? (failed ? t('尝试失败') : t('已尝试')) : t('待尝试'),
+        state: tried ? (failed ? t('尝试失败') : t('已尝试')) : t('未记录尝试'),
         reason: tried?.error || tried?.notice || '',
       };
     });
@@ -401,15 +422,13 @@ export function RouteReplayView({
         <div>
           <h3 className="rr-exec-title">{snap?.origin_model || snap?.model || t('（未记录模型）')}</h3>
           <div className="rr-exec-meta">
-            <span className={`rr-exec-state${(snap?.status_code ?? 0) >= 400 ? ' is-bad' : ''}`}>
-              {(snap?.status_code ?? 0) >= 400 ? t('失败') : t('成功')}
-            </span>
+            <span className="rr-exec-state" data-outcome={outcome}>{outcomeLabel}</span>
             {captured != null ? (
               <time title={formatDateTime(captured, i18n.language)}>
                 {new Date(captured).toLocaleTimeString()}
               </time>
             ) : null}
-            {snap?.status_code != null ? <span>{`HTTP ${snap.status_code}`}</span> : null}
+            {isHttpStatus(storedStatus) ? <span>{`HTTP ${storedStatus}`}</span> : null}
             {snap?.request_id || snap?.log_id != null ? (
               <span className="rr-exec-reqid">{String(snap?.request_id ?? snap?.log_id)}</span>
             ) : null}
@@ -421,6 +440,27 @@ export function RouteReplayView({
           </button>
         ) : null}
       </header>
+
+      <section className="rr-section rr-summary" aria-label={t('历史请求摘要')}>
+        <h4>{t('历史请求摘要')}</h4>
+        <p className="rr-summary-result">
+          {firstFailure ? (
+            <span>
+              {t('第 {{n}} 次：{{channel}} 失败', {
+                n: firstFailure.index,
+                channel: firstFailure.channel_name || firstFailure.channel_id || t('未知供应商'),
+              })}
+              {isHttpStatus(firstFailure.status) ? `（HTTP ${firstFailure.status}）` : null}
+            </span>
+          ) : null}
+          <span>{t('最终渠道：{{channel}}', { channel: carrier })}</span>
+          <strong>{t('请求结果：{{result}}', { result: outcomeLabel })}</strong>
+        </p>
+        <p className="rr-note">
+          {t('只显示当时保存的记录，不按当前配置推断。')}
+          {incompleteAttempts ? ` ${t('部分或全部尝试明细未记录。')}` : null}
+        </p>
+      </section>
 
       {/* ② 模型改写（A2A routing-exec-rewrite）：客户端模型 → 实际使用；无改写不渲染。
           类型徽标 = special_route.kind（压缩/标题/图片兼容），回放投影带出后即显示。 */}
@@ -475,10 +515,10 @@ export function RouteReplayView({
           <h4>{t('执行耗时')}</h4>
           <span className="rr-exec-section-note">
             {[
-              `${t('总耗时')} ${fmtDuration(totalMs)}`,
+              lastAttemptMs != null ? `${t('最后一条已记录尝试耗时')} ${fmtDuration(lastAttemptMs)}` : '',
               `${t('首帧')} ${fmtDuration(firstFrameMs)}`,
               `${t('输出')} ${outputTokens != null ? `${outputTokens} tokens` : '—'}`,
-            ].join(' · ')}
+            ].filter(Boolean).join(' · ')}
           </span>
         </div>
         {details.length ? (
@@ -527,7 +567,7 @@ export function RouteReplayView({
               {routeRows.slice(0, ROUTE_ROWS_VISIBLE).map((row) => (
                 <div className="rr-exec-row" role="row" key={row.key}>
                   <span role="cell" className="rr-mono">{row.name}</span>
-                  <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('未参与') ? 'mute' : 'ok'}>
+                  <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('已尝试') ? 'ok' : 'mute'}>
                     {row.state}
                   </span>
                   <span role="cell" className="rr-exec-reason">{row.reason || '—'}</span>
@@ -541,7 +581,7 @@ export function RouteReplayView({
                   {routeRows.slice(ROUTE_ROWS_VISIBLE).map((row) => (
                     <div className="rr-exec-row" role="row" key={row.key}>
                       <span role="cell" className="rr-mono">{row.name}</span>
-                      <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('未参与') ? 'mute' : 'ok'}>
+                      <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('已尝试') ? 'ok' : 'mute'}>
                         {row.state}
                       </span>
                       <span role="cell" className="rr-exec-reason">{row.reason || '—'}</span>

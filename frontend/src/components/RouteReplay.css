@@ -250,16 +250,33 @@
   font-variant-numeric: tabular-nums;
 }
 .rr-exec-state {
-  color: #0d9488;
+  color: var(--text-muted, #888);
   font-weight: 600;
 }
-.rr-exec-state.is-bad {
+.rr-exec-state[data-outcome='ok'] { color: #0d9488; }
+.rr-exec-state[data-outcome='failed'] {
   color: var(--danger-color, #dc2626);
 }
 .rr-exec-reqid {
   font-family: var(--font-mono, monospace);
   overflow-wrap: anywhere;
 }
+
+.rr-summary {
+  padding: 12px 14px;
+  border-radius: var(--r-lg, 10px);
+  background: var(--surface-2, var(--card-bg));
+  border: 1px solid var(--border-color, var(--border, #e5e5e5));
+}
+.rr-summary-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.rr-summary-result > * { min-width: 0; }
 
 /* 模型改写：客户端模型 → 实际使用 */
 .rr-exec-rewrite-flow {
