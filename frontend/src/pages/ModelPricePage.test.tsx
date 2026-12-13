@@ -400,6 +400,8 @@ describe('ModelPricePage — 纯函数', () => {
       isZeroTokenPrice({ model_name: 'a', price_type: 'token', input_price: 0, output_price: 0, count_price: 0.5 }),
     ).toBe(false);
     expect(isZeroTokenPrice({ model_name: 'a', price_type: 'free' })).toBe(false);
+    expect(isZeroTokenPrice({ model_name: 'a', price_type: 'token' })).toBe(false);
+    expect(isZeroTokenPrice({ model_name: 'a', price_type: 'token', input_price: 0, output_price: null })).toBe(false);
     expect(isZeroTokenPrice({ model_name: 'a', price_type: 'token', input_price: 1, output_price: 0 })).toBe(false);
   });
 });
@@ -539,31 +541,30 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
     expect(cacheLine.textContent).toContain('—');
   });
 
-  it('count 型 + 按量套餐：按量价列显示「每次 ¥input_price」，按次价列「按固定额度」', async () => {
+  it('count 型 + 按量套餐：两种每次价只出现在按次列，并标出套餐', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-image-1')).toBeTruthy());
 
     const row = rowOf('gpt-image-1');
-    // PP-02：token 用户对 count 型实际按 input_price/次 扣 —— 必须看到这个数
-    expect(within(row).getByText('每次')).toBeTruthy();
-    expect(within(row).getByText('¥0.5')).toBeTruthy();
-    expect(within(row).getByText('按量套餐按每次价格扣费')).toBeTruthy();
-    expect(within(row).getByText('按固定额度')).toBeTruthy();
-    expect(
-      within(row).getByTitle('未配置按次价：按次套餐按全局固定额度扣费'),
-    ).toBeTruthy();
+    const [, volume, count] = within(row).getAllByRole('cell');
+    expect(within(volume).getByText('不适用')).toBeTruthy();
+    expect(within(volume).queryByText('¥0.5')).toBeNull();
+    expect(within(count).getByText('¥0.5')).toBeTruthy();
+    expect(within(count).getByText('按量套餐每次价')).toBeTruthy();
+    expect(within(count).getByText('按次套餐参考')).toBeTruthy();
+    expect(within(count).getByTitle('未配置按次价：按次套餐按全局固定额度扣费')).toBeTruthy();
   });
 
-  it('count 型 + 按次套餐：按量价列「—」（不适用），按次价列显示 count_price / 按固定额度', async () => {
+  it('count 型 + 按次套餐：按量价不适用，按次价只显示当前套餐价格', async () => {
     setAdmin();
     stubPricingApi({ ...PRICING_DATA, user_billing_mode: 'count' });
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-image-1')).toBeTruthy());
 
     const row = rowOf('gpt-image-1');
-    expect(within(row).getByTitle('该模型按次计费，无按量价；你按按次计费，见「按次价」列')).toBeTruthy();
+    expect(within(row).getByText('不适用')).toBeTruthy();
     expect(within(row).getByText('按固定额度')).toBeTruthy();
     // token 用户口径的每次价不显示
     expect(within(row).queryByText('¥0.5')).toBeNull();
@@ -580,6 +581,27 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
     expect(
       within(row).getByTitle('未配置按次价：按次套餐按全局固定额度扣费'),
     ).toBeTruthy();
+  });
+
+  it('未配置价格不标免费，按量为零也不宣称按次套餐免费', async () => {
+    setAdmin();
+    stubPricingApi({
+      ...PRICING_DATA,
+      user_billing_mode: 'count',
+      models: [
+        { model_name: 'partial-rate', price_type: 'token', priced: true, input_price: 0, output_price: null },
+        { model_name: 'zero-rate', price_type: 'token', input_price: 0, output_price: 0 },
+      ],
+    });
+    renderPage();
+    await screen.findByText('partial-rate');
+    const partial = rowOf('partial-rate');
+    const zero = rowOf('zero-rate');
+    expect(within(partial).getByText('未配置')).toBeTruthy();
+    expect(partial.querySelector('.mpg-free-badge')).toBeNull();
+    expect(within(zero).getByText('按量免费')).toBeTruthy();
+    expect(within(zero).getByText('按固定额度')).toBeTruthy();
+    expect(zero.querySelector('.mpg-free-badge')).toBeNull();
   });
 
   it('free：按量价整格「免费」，按次价「—」（hover：免费模型不产生费用），绝不显示 0', async () => {
@@ -747,6 +769,24 @@ describe('ModelPricePage — 排序', () => {
     expect(outputDesc?.disabled).toBe(true);
 
     expect(modelOrder()).toEqual(['free-demo', 'glm-4-plus', 'gpt-4o-mini', 'gpt-image-1']);
+  });
+
+  it('按次模型也不提供输入/输出排序，混合对比提示分开看单位', async () => {
+    setAdmin();
+    stubPricingApi();
+    renderPage();
+    await screen.findByText('gpt-image-1');
+
+    fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按次' }));
+    const select = screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
+    expect(select.value).toBe('model');
+    expect(Array.from(select.options).find((option) => option.value === 'input-asc')?.disabled).toBe(true);
+    fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '全部' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '对比 gpt-image-1' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '对比 gpt-4o-mini' }));
+    fireEvent.click(screen.getByRole('button', { name: /对比已选/ }));
+    expect(screen.getByText('按量价和按次价单位不同，请在同一列内对比。')).toBeTruthy();
+    expect(modelOrder()).toEqual(['gpt-4o-mini', 'gpt-image-1']);
   });
 
   it('筛选单一计价类型后：默认输入价升序；可切输出价降序 / 模型名', async () => {

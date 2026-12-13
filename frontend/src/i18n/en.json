@@ -8210,5 +8210,11 @@
   "检查测试结果": "Check test result",
   "测试第一条 API 请求": "Test your first API request",
   "在你的客户端填入本页网关地址、自己的 API 密钥，以及允许调用的模型，发送一条短消息。收到回复后回仪表盘检查测试结果。": "Use the gateway URL on this page, your API key, and a model it permits in your client. Send a short message, then return to the dashboard after you receive a reply.",
-  "此操作会产生一次正常的模型调用；接入文档不会读取或复制密钥。": "This makes a regular model call. The setup docs do not read or copy your API key."
+  "此操作会产生一次正常的模型调用；接入文档不会读取或复制密钥。": "This makes a regular model call. The setup docs do not read or copy your API key.",
+  "按量免费": "Free on the token plan",
+  "按量套餐每次价": "Per call on your token plan",
+  "按次套餐参考": "Per-call plan",
+  "输入价和输出价排序仅用于同一计价类型的按量模型": "Input and output price sorting is only available for models billed by tokens.",
+  "每次调用的价格；按不同套餐分别标注": "Cost per call, labeled by billing plan",
+  "按量价和按次价单位不同，请在同一列内对比。": "Token and per-call prices use different units. Compare within each column."
 }

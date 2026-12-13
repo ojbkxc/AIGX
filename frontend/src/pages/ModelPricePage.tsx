@@ -42,7 +42,7 @@
  * - 「按次价」列：优先 `effective_count_price`（有则显示每次价，null 表示按全局
  *   固定额度计费 → 显示「按固定额度」，绝不回退 `input_price`、不显示 ¥0）；
  * - **按套餐分支**（PP-02）：按量套餐用户对 count 型模型实际按 `input_price/次` 扣
- *   （按量价列显示「每次 ¥X」）；按次套餐用户对**任意**未配 `count_price` 的非免费
+ *   （只在按次价列显示「按量套餐」每次价）；按次套餐用户对**任意**未配 `count_price` 的非免费
  *   模型都按全局固定额度扣（按次价列显示「按固定额度」）。
  * - 实付价 = 基准价 × **模型倍率** × **本组倍率**（`model_ratio` × `user_group_ratio`，
  *   与数据面计费同构）；任一倍率 ≠1 时价格已换算、行下给「实付价 · …」小字、
@@ -270,8 +270,8 @@ export function officialDealOf(
  */
 export function isZeroTokenPrice(row: PublicPricingModel): boolean {
   if (priceTypeOf(row.price_type) !== 'token') return false;
-  const input = row.input_price ?? 0;
-  const output = row.output_price ?? 0;
+  const input = row.input_price;
+  const output = row.output_price;
   const count = countPriceOf(row);
   return (
     input === 0 &&
@@ -410,7 +410,7 @@ function officialPayloadOf(row: PublicPricingModel): {
 
 /**
  * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
- * - 免费徽标：醒目实心绿色 pill，判定与价格单元格**同口径**（`isFreeModel`）；
+ * - 免费徽标只针对当前套餐；按次套餐不会把按量免费当作免费调用；
  *   免费不是折扣 → 同时不渲染折扣徽标（编辑态随表单实时反映）；
  * - 官方价折扣徽标：任意有效折扣（实付价 < 官方价）都显示；≈1 折醒目、其余普通样式；
  * - 已下架标记（行灰显的辅助文字）；
@@ -425,12 +425,15 @@ function renderModelCell(
   onToggle: () => void,
   compare: ReactNode,
   t: (key: string, opts?: Record<string, unknown>) => string,
+  billingMode: BillingMode,
   groupRatio = 1,
   language = 'zh',
   displayRow: PublicPricingModel = row,
 ): ReactNode {
   const unpriced = isUnpriced(row);
-  const free = !unpriced && isFreeModel(displayRow);
+  const free = !unpriced && (billingMode === 'count'
+    ? priceTypeOf(displayRow.price_type) === 'free'
+    : isFreeModel(displayRow));
   // 免费不是折扣：免费时不渲染折扣徽标（即便预览行价格碰巧命中）。
   const deal = free ? null : officialDealOf(displayRow, groupRatio, language);
   const delisted = isDelisted(row);
@@ -624,10 +627,9 @@ function ratioNoteText(
  * 按量价单元格（token 三行小布局）：输入 / 输出 / 缓存。
  *
  * - 缓存价弱化色但可读；未配置显示「—」并 hover 提示「未配置缓存价」；
- * - **count 型 + 按量套餐**：数据面对 count 型恒按 `input_price/次` 扣
- *   （`cost_with_name_inner`），显示「每次 ¥X」+「按量套餐按每次价格扣费」；
- *   按次套餐用户看该列无意义 → 「—」（真实价格在「按次价」列）；
- * - free 型 / token 全 0（实际零计费）整格显示「免费」，绝不显示 0；
+ * - count 型不在该列显示金额（每次与每百万 Token 量纲不同）；
+ * - token 型全零对按次套餐只表示按量免费，不代表按次免扣；
+ * - 显式 free 型整格显示「免费」；按量套餐看到 token 全 0 时也显示「免费」；
  * - 实付 = 基准 × 模型倍率 × 本组倍率；任一倍率 ≠1 时 hover 给公式、行下给说明，
  *   倍率全 1 只显示基准价（不双显）。
  */
@@ -653,56 +655,17 @@ function renderVolumePriceCell(
     );
   }
   if (isFreeModel(row)) {
-    return <span className="mpg-free">{t('免费')}</span>;
+    return (
+      <span className="mpg-free">
+        {pt !== 'free' && billingMode === 'count' ? t('按量免费') : t('免费')}
+      </span>
+    );
   }
   if (pt === 'count') {
-    if (billingMode === 'count') {
-      return (
-        <span
-          className="mpg-muted"
-          title={t('该模型按次计费，无按量价；你按按次计费，见「按次价」列')}
-        >
-          —
-        </span>
-      );
-    }
-    const perCall = toDisplayPrice(row.input_price, fx, '1m', true, currency);
-    const effective = applyRatios(perCall, modelRatio, groupRatio);
-    if (effective == null) {
-      return (
-        <span className="mpg-muted" title={t('该模型按次计费，无按量价')}>
-          —
-        </span>
-      );
-    }
     return (
-      <div className="mpg-price-stack">
-        <span className="mpg-price-line">
-          <span className="mpg-price-label">{t('每次')}</span>
-          <span
-            className="mpg-price"
-            title={
-              totalRatio !== 1
-                ? priceFormulaTitle(perCall as number, symbol, modelRatio, groupRatio, effective, t)
-                : t('该模型按次计费：按量套餐按每次价格扣费（不适用按次价）')
-            }
-          >
-            {symbol}
-            {formatPriceNumber(effective)}
-          </span>
-        </span>
-        <span
-          className="mpg-price-ratio"
-          title={t('该模型按次计费：按量套餐按每次价格扣费（不适用按次价）')}
-        >
-          {t('按量套餐按每次价格扣费')}
-        </span>
-        {totalRatio !== 1 && (
-          <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 模型倍率 × 本组倍率')}>
-            {ratioNoteText(modelRatio, groupRatio, groupName, t)}
-          </span>
-        )}
-      </div>
+      <span className="mpg-muted" title={t('该模型按次计费，无按量价')}>
+        {t('不适用')}
+      </span>
     );
   }
   const input = toDisplayPrice(row.input_price, fx, unit, false, currency);
@@ -712,9 +675,9 @@ function renderVolumePriceCell(
   const cache = hasCachePrice(row)
     ? toDisplayPrice(row.cache_price, fx, unit, false, currency)
     : null;
-  const amount = (v: number | null, cls = 'mpg-price'): ReactNode => {
+  const amount = (v: number | null, cls = 'mpg-price', missing = t('未配置')): ReactNode => {
     const effective = applyRatios(v, modelRatio, groupRatio);
-    if (effective == null) return <span className="mpg-muted">—</span>;
+    if (effective == null) return <span className="mpg-muted">{missing}</span>;
     const title =
       totalRatio !== 1 && v != null
         ? priceFormulaTitle(v, symbol, modelRatio, groupRatio, effective, t)
@@ -745,7 +708,7 @@ function renderVolumePriceCell(
         }
       >
         <span className="mpg-price-label">{t('缓存')}</span>
-        {amount(cache, 'mpg-price mpg-price-cache')}
+        {amount(cache, 'mpg-price mpg-price-cache', '—')}
       </span>
       {totalRatio !== 1 && (
         <span className="mpg-price-ratio" title={t('实付价 = 基准价 × 模型倍率 × 本组倍率')}>
@@ -761,7 +724,8 @@ function renderVolumePriceCell(
  * - free → 「—」；
  * - 未配 count_price：**按次套餐对任意非免费模型都按全局固定额度扣**
  *   （token 型也一样，`resolve_count_billing_quota` 的回退）→「按固定额度」；
- *   count 型 + 按量套餐用户看该列只是信息性说明，同样显示「按固定额度」；
+ * - count 型 + 按量套餐：当前每次价走 input_price，按次套餐的报价单独标为参考；
+ *   两种价格都在每次价列，与每百万 Token 价绝不混列。
  * - 其余（按量套餐 + token 型未配）→「—」（该列不适用）。
  * 实付 = 基准 × 模型倍率 × 本组倍率。
  */
@@ -790,37 +754,43 @@ function renderCountPriceCell(
       </span>
     );
   }
-  const raw = countPriceOf(row);
-  const base = toDisplayPrice(raw, fx, '1m', true, currency);
-  if (base == null) {
-    if (billingMode === 'count' || pt === 'count') {
-      return (
-        <span className="mpg-muted" title={t('未配置按次价：按次套餐按全局固定额度扣费')}>
-          {t('按固定额度')}
-        </span>
-      );
-    }
+  const symbol = currencySymbol(currency);
+  const price = (raw: number | null | undefined, note?: string): ReactNode => {
+    const base = toDisplayPrice(raw, fx, '1m', true, currency);
+    const effective = applyRatios(base, modelRatio, groupRatio);
+    if (base == null || effective == null) return null;
+    const title = totalRatio !== 1
+      ? priceFormulaTitle(base, symbol, modelRatio, groupRatio, effective, t)
+      : note;
     return (
-      <span className="mpg-muted" title={t('未配置按次价')}>
-        —
+      <span className="mpg-price mpg-price-count" title={title}>
+        {symbol}
+        {formatPriceNumber(effective)}
       </span>
     );
+  };
+  const countPlan = price(countPriceOf(row), billingMode === 'token'
+    ? t('按次套餐适用；你当前按按量计费') : undefined)
+    ?? (billingMode === 'count' || pt === 'count' ? (
+      <span className="mpg-muted" title={t('未配置按次价：按次套餐按全局固定额度扣费')}>
+        {t('按固定额度')}
+      </span>
+    ) : (
+      <span className="mpg-muted" title={t('未配置按次价')}>—</span>
+    ));
+  if (pt === 'count' && billingMode === 'token') {
+    return (
+      <div className="mpg-price-stack mpg-per-call-plans">
+        {price(row.input_price) ?? <span className="mpg-muted">{t('未配置')}</span>}
+        <span className="mpg-price-label">{t('按量套餐每次价')}</span>
+        <div className="mpg-other-plan">
+          <span className="mpg-price-label">{t('按次套餐参考')}</span>
+          {countPlan}
+        </div>
+      </div>
+    );
   }
-  const effective = applyRatios(base, modelRatio, groupRatio);
-  if (effective == null) return <span className="mpg-muted">—</span>;
-  const symbol = currencySymbol(currency);
-  const title =
-    totalRatio !== 1
-      ? priceFormulaTitle(base, symbol, modelRatio, groupRatio, effective, t)
-      : billingMode === 'token'
-        ? t('按次套餐适用；你当前按按量计费')
-        : undefined;
-  return (
-    <span className="mpg-price mpg-price-count" title={title}>
-      {symbol}
-      {formatPriceNumber(effective)}
-    </span>
-  );
+  return countPlan;
 }
 
 export interface ModelPricePageProps {
@@ -1333,12 +1303,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   }, [baseRows, query, exactModel, priceType, cacheFilter, comparing, picked]);
 
   /**
-   * 混合计价视图（P1-3）：未筛选计价类型且可见行跨多种计价类型时，价格排序禁用
-   * ——按次价（CNY/次）与 token 价（CNY/每 1M）量纲不同，不可直接比。
-   * 已筛选（单一类型）或搜索后视图只剩一种类型时，价格排序照常生效。
+   * 输入/输出价排序只适用于同口径的按量视图。
+   * 混合计价与纯按次视图均保留模型名排序，不用 input_price 的存储字段代替按次套餐费。
    */
-  const priceSortDisabled =
-    (comparing || priceType === 'all') && new Set(visibleRows.map((m) => priceTypeOf(m.price_type))).size > 1;
+  const visiblePriceTypes = new Set(visibleRows.map((row) => priceTypeOf(row.price_type)));
+  const priceSortDisabled = visiblePriceTypes.size > 0 &&
+    (visiblePriceTypes.size > 1 || !visiblePriceTypes.has('token'));
 
   /** 实际生效的排序：混合视图下价格排序退化为模型名升序（稳定次序）。 */
   const effectiveSort = useMemo<{ key: SortKey; dir: SortDir }>(
@@ -1800,6 +1770,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               setCompareOnly(false);
               setSelected(new Set());
             }}>{t('清空选择')}</button>
+            {comparing && visiblePriceTypes.size > 1 && (
+              <span className="mpg-compare-hint">{t('按量价和按次价单位不同，请在同一列内对比。')}</span>
+            )}
           </div>
         )}
         {/* 筛选行（对齐模型管理 .mm-filters）：控件统一 h30 / font12 */}
@@ -1887,7 +1860,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             aria-label={t('排序')}
             title={
               priceSortDisabled
-                ? t('混合计价类型下不按价格排序，请先筛选计价类型')
+                ? t('输入价和输出价排序仅用于同一计价类型的按量模型')
                 : undefined
             }
           >
@@ -1941,7 +1914,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   </th>
                   <th
                     className="ta-right"
-                    title={t('按次计费用户每次调用的价格；未配置按次价的模型按固定额度回退')}
+                    title={t('每次调用的价格；按不同套餐分别标注')}
                   >
                     {countHeader}
                   </th>
@@ -1984,6 +1957,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             () => toggleDetail(row.model_name),
                             compareBox(row.model_name),
                             t,
+                            billingMode,
                             groupRatio,
                             i18n.language,
                             displayRowOf(row),
@@ -2084,7 +2058,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   </th>
                   <th
                     className="ta-right"
-                    title={t('按次计费用户每次调用的价格；未配置按次价的模型按固定额度回退')}
+                    title={t('每次调用的价格；按不同套餐分别标注')}
                   >
                     {countHeader}
                   </th>
@@ -2112,6 +2086,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             () => toggleDetail(row.model_name),
                             compareBox(row.model_name),
                             t,
+                            billingMode,
                             groupRatio,
                             i18n.language,
                             displayRowOf(row),

@@ -713,14 +713,15 @@ test.describe('模型管理', () => {
     await expect(wbRow.locator('.mpg-official-badge')).toContainText('官方价 8 折');
     await expect(wbRow.locator('.mpg-official-badge')).toHaveClass(/mpg-official-badge-normal/);
 
-    // PP-02：count 型 + 按量套餐 → 按量价列展示「每次 ¥input_price」
-    // （per-call 桩 input_price 0.5 是 token 套餐真实扣费口径）；按次价列仍展示 count_price 0.25
+    // PP-02：两种按次报价都在同一计价单位下展示，避免把 0.5 元每次看成每百万 token。
     const callRow = table.locator('tbody tr').filter({ hasText: 'per-call-model' });
     const callVolume = callRow.locator('td').nth(2);
-    await expect(callVolume).toContainText('每次');
-    await expect(callVolume).toContainText('¥0.5');
-    await expect(callVolume).toContainText('按量套餐按每次价格扣费');
-    await expect(callRow.locator('td').nth(3)).toContainText('¥0.25');
+    await expect(callVolume).toHaveText('不适用');
+    const callPrice = callRow.locator('td').nth(3);
+    await expect(callPrice).toContainText('¥0.5');
+    await expect(callPrice).toContainText('按量套餐每次价');
+    await expect(callPrice).toContainText('按次套餐参考');
+    await expect(callPrice).toContainText('¥0.25');
 
     // free：按量价整格「免费」（绝不显示 0），按次价「—」
     const freeRow = table.locator('tbody tr').filter({ hasText: 'free-model' });

@@ -256,7 +256,7 @@ describe('verify — 实付价 = 基准 × 模型倍率 × 本组倍率', () => 
 });
 
 describe('verify — count 型双口径（PP-02）', () => {
-  it('token 套餐：count 型按量价列显示「每次 ¥input_price」，按次价列显示 count_price', async () => {
+  it('token 套餐：count 型两种每次价同列展示，不出现在百万 Token 价列', async () => {
     stubStatefulApi([
       row({ model_name: 'per-call-model', input_price: 0.5, output_price: null, count_price: 0.25, price_type: 'count' }),
     ]);
@@ -266,9 +266,10 @@ describe('verify — count 型双口径（PP-02）', () => {
     const target = rowEl('per-call-model');
     const volume = target.children[1] as HTMLElement;
     const count = target.children[2] as HTMLElement;
-    expect(volume.textContent).toContain('每次');
-    expect(volume.textContent).toContain('¥0.5');
-    expect(volume.textContent).toContain('按量套餐按每次价格扣费');
+    expect(volume.textContent).toBe('不适用');
+    expect(count.textContent).toContain('¥0.5');
+    expect(count.textContent).toContain('按量套餐每次价');
+    expect(count.textContent).toContain('按次套餐参考');
     expect(count.textContent).toContain('¥0.25');
   });
 

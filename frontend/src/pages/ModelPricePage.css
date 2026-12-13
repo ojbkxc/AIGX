@@ -632,11 +632,25 @@
 }
 .mpg-comparison {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   background: var(--surface-bg);
   padding: 10px 14px;
 }
+.mpg-compare-hint { color: var(--text-muted); font-size: 12px; }
+.mpg-per-call-plans { align-items: flex-end; gap: 3px; }
+.mpg-other-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 3px 6px;
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.mpg-other-plan .mpg-price { color: inherit; font-size: 12px; }
 .mpg-panel[data-comparing="true"] :is(.mpg-search, .filter-disclosure-toggle, .mpg-filters) { display: none; }
 .mpg-table tr:has(.mpg-compare-box:checked) { background: var(--surface-bg); }
 .mpg-table .mpg-model { font-family: inherit; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
