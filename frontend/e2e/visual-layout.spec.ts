@@ -65,7 +65,7 @@ test('侧栏账户菜单可操作且未被收起的边栏裁掉', async ({ page,
   // trial 同时检查按钮中心是否能接收鼠标或触摸，不触发实际的退出登录。
   await sidebar.locator('.sidebar-user-menu-danger').click({ trial: true });
   const before = await page.evaluate(() => localStorage.getItem('theme'));
-  await sidebar.locator('.sidebar-user-menu button').first().click();
+  await sidebar.getByRole('button', { name: /切换主题/ }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('theme'))).not.toEqual(before);
 });
 

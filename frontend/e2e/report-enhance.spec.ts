@@ -116,13 +116,20 @@ test.describe('报表增强 · 客户端排序与下钻', () => {
     // 下钻入口：行内「查看」按钮 / 客户端名（`.row-link`）
     const drillBtn = card.locator('tbody tr').first().locator('td').last().getByRole('button', { name: '查看' });
     await expect(drillBtn).toBeVisible();
+    const filtered = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return request.method() === 'GET' && url.pathname === '/api/logs/requests' &&
+        url.searchParams.get('client') === 'cursor';
+    });
     await drillBtn.click();
 
-    await expect(page).toHaveURL(/\/logs\?.*client=cursor/);
-    // 关键：Logs 页启动时从 localStorage 记忆恢复筛选（不从 URL 读）。
-    // 只 navigate 不写记忆的话，页面打开了、筛选项空着 —— 那是个看着像功能、
-    // 实际什么都不做的链接。这里断「客户端筛选框里真的是 cursor」。
+    await expect(page).toHaveURL(/\/logs(?:\?|$)/);
+    // 入口参数会被消费并从可分享的 URL 中剥离；筛选必须真实用于查询。
+    const query = new URL((await filtered).url()).searchParams;
+    expect(Number(query.get('start'))).toBeGreaterThan(0);
+    expect(Number(query.get('end'))).toBeGreaterThan(Number(query.get('start')));
     await expect(page.locator('input[aria-label="客户端"]')).toHaveValue('cursor');
+    await expect(page).toHaveURL((url) => url.pathname === '/logs' && !url.searchParams.has('client'));
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

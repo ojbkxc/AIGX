@@ -28,6 +28,25 @@ test('a customer can start from a sample without sending or losing a draft when 
   await expect(composer).toHaveValue(retained);
   await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型价格' })).toHaveAttribute('href', '/pricing');
   await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型管理' })).toHaveCount(0);
+  expect(chatSends).toEqual([]);
+});
+
+test('chat requests an automatic title after a completed reply, not when opening history', async ({ page }) => {
+  await loginAsUser(page);
+  await page.goto('/chat');
+  await newChatSession(page);
+  const sentText = '给刚完成的对话生成标题';
+  await page.locator('.asst-composer textarea').first().fill(sentText);
+  const titleRequest = page.waitForRequest((req) =>
+    req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/chat_test' &&
+    req.postDataJSON()?.stream === false && req.postDataJSON()?.message?.includes(sentText));
+  await page.locator('.asst-send').click();
+  await expect(page.locator('.asst-msg.bot').last()).toContainText('两跳链路验证');
+  const request = (await titleRequest).postDataJSON();
+  expect(JSON.parse(request.message)).toEqual([
+    { role: 'user', text: sentText },
+    { role: 'assistant', text: '两跳链路验证' },
+  ]);
 });
 
 test('customer navigation does not request admin schedules and keeps API help available', async ({ page }) => {

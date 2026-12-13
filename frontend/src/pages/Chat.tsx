@@ -380,6 +380,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const openSeqRef = useRef(0);
   const saveTimer = useRef<number | null>(null);
   const titledRef = useRef<Set<string>>(new Set(loadTitledIds()));
+  const titleTurnRef = useRef<{ sessionId: string; assistantId: string } | null>(null);
 
   /* ── 对话 ── */
   const [config, setConfig] = useState<AssistantConfig>(readConfig);
@@ -834,6 +835,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }
 
     const assistantId = makeId();
+    const sessionId = activeRef.current;
     const userMessage: DebugMessage = {
       role: 'user',
       content,
@@ -966,6 +968,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         },
         controller.signal,
       );
+      if (!sawError && !controller.signal.aborted) {
+        titleTurnRef.current = { sessionId, assistantId };
+      }
       patchLast((last) => {
         let done: DebugMessage;
         if (sawError) {
@@ -1029,12 +1034,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     inputRef: composerRef,
   });
 
-  /* 首轮结束后自动总结一次标题（AIGX 独有） */
+  /* 只在当前会话刚完成一轮回复后总结；读取旧会话不应向模型发送历史。 */
   useEffect(() => {
     if (loading || !loadedRef.current || !activeId || busy) return;
-    if (messages.length < 2) return;
-    if (!messages.some((m) => m.role === 'assistant' && m.toolState !== 'error' &&
-      m.toolState !== 'interrupted' && !isTransient(m.content))) return;
+    const turn = titleTurnRef.current;
+    if (!turn) return;
+    titleTurnRef.current = null;
+    if (turn.sessionId !== activeId || messages.length < 2) return;
+    const answer = messages[messages.length - 1];
+    if (answer?.id !== turn.assistantId || answer.role !== 'assistant' ||
+      answer.toolState !== 'done' || isTransient(answer.content)) return;
     const current = sessionsRef.current.find((item) => item.id === activeId);
     if (current && current.title && current.title_source === 'user') return;
     if (titledRef.current.has(activeId)) return;
