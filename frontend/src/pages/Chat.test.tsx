@@ -13,7 +13,7 @@
  * 所以下面每一条断言都能区分改造前后 —— 全绿不代表改造前也绿。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 /** ChatDebugger 是 63KB 的调试器，本测只关心它是否被挂到「调试视图」里，
@@ -26,7 +26,7 @@ vi.mock('../components/ChatDebugger', () => ({
 /** Toast 替身：**必须是稳定引用**。若每次渲染都返回新函数，页面里挂在它上面的
  *  useCallback / useEffect 会每帧重建（真实 Provider 的 addToast 是 useCallback，
  *  稳定）。页面侧也已走 ref 兜底，这里照样钉住稳定，两道都硬。 */
-const toastAdd = (): void => undefined;
+const toastAdd = vi.hoisted(() => vi.fn());
 vi.mock('../components/Toast', () => ({
   useToast: () => toastAdd,
   ToastProvider: ({ children }: { children: ReactElement }) => children,
@@ -362,6 +362,59 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
       (call) => Array.isArray(call[1]) && (call[1] as unknown[]).length === 0,
     );
     expect(emptyPuts.length).toBe(0);
+  });
+
+  it.each(['请求失败', '缺少会话 ID'])('新建对话%s时保留现有草稿，且允许重试', async (failure) => {
+    seedConversation();
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    if (failure === '请求失败') apiMock.createChatSession.mockRejectedValueOnce(new Error('offline'));
+    else apiMock.createChatSession.mockResolvedValueOnce({ data: {} });
+    apiMock.createChatSession.mockResolvedValueOnce({ data: { id: 'sess-retry' } });
+    render(<Chat />);
+    await screen.findByText('回复A');
+
+    const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: '重要的未发送草稿' } });
+    const create = screen.getByRole('button', { name: /新对话/ });
+    fireEvent.click(create);
+    fireEvent.click(create);
+
+    await waitFor(() => expect(toastAdd).toHaveBeenCalledWith('创建会话失败', 'error'));
+    expect(apiMock.createChatSession).toHaveBeenCalledTimes(1);
+    expect(draft.value).toBe('重要的未发送草稿');
+    expect(screen.getByText('回复A')).toBeTruthy();
+    expect(localStorage.getItem('aigx_playground_active')).toBe('sess-1');
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+
+    fireEvent.click(create);
+    await waitFor(() => expect(localStorage.getItem('aigx_playground_active')).toBe('sess-retry'));
+    expect(apiMock.createChatSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('慢速创建成功不抢回用户随后打开的另一段会话', async () => {
+    seedConversation();
+    apiMock.listChatSessions.mockResolvedValue({ data: [
+      { id: 'sess-1', title: '问答', model: '', updated_at: 2 },
+      { id: 'sess-other', title: '另一个对话', model: '', updated_at: 1 },
+    ] });
+    apiMock.getChatSession.mockResolvedValueOnce({ data: {
+      session: { id: 'sess-1', title: '问答', model: '' },
+      messages: [{ role: 'assistant', content: '原会话消息' }],
+    } }).mockResolvedValueOnce({ data: {
+      session: { id: 'sess-other', title: '另一个对话', model: '' },
+      messages: [{ role: 'assistant', content: '后来打开的消息' }],
+    } });
+    let complete!: (result: { data: { id: string } }) => void;
+    apiMock.createChatSession.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+    render(<Chat />);
+    await screen.findByText('原会话消息');
+    fireEvent.click(screen.getByRole('button', { name: /新对话/ }));
+    await waitFor(() => expect(apiMock.createChatSession).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('另一个对话'));
+    await screen.findByText('后来打开的消息');
+    await act(async () => { complete({ data: { id: 'late' } }); });
+    expect(screen.getByText('后来打开的消息')).toBeTruthy();
+    expect(localStorage.getItem('aigx_playground_active')).toBe('sess-other');
   });
 
   it('S-01 新建对话后写 ACTIVE_SESSION_KEY，刷新回落到新会话', async () => {

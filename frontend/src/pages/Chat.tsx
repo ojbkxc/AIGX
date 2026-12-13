@@ -378,6 +378,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const [loadError, setLoadError] = useState<{ id: string; message: string } | null>(null);
   /** 打开会话的请求代次（P2-25）：慢网络下连续切换会话，只认最后一次的响应。 */
   const openSeqRef = useRef(0);
+  const creatingSessionRef = useRef(false);
+  useEffect(() => () => { openSeqRef.current += 1; }, []);
   const saveTimer = useRef<number | null>(null);
   const titledRef = useRef<Set<string>>(new Set(loadTitledIds()));
   const titleTurnRef = useRef<{ sessionId: string; assistantId: string } | null>(null);
@@ -1065,12 +1067,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    await saveActiveNow();
-    // P2-25：请求代次 —— 慢网络下连续切换/连点，只接受最后一次的响应，
-    // 过期响应直接丢弃（否则高亮与内容错位）。
+    // 在等待保存之前记录切换意图，避免慢请求反过来覆盖后一次操作。
     const seq = ++openSeqRef.current;
+    await saveActiveNow();
+    if (seq !== openSeqRef.current || guardBusy()) return;
     const detail = await fetchSessionDetail(id);
-    if (seq !== openSeqRef.current) return;
+    if (seq !== openSeqRef.current || guardBusy()) return;
     activeRef.current = id;
     messagesRef.current = detail.msgs;
     setActiveId(id);
@@ -1125,23 +1127,36 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const newChat = useCallback(async (): Promise<void> => {
     setSidebarOpen(false);
     // P2-24：首启加载期间不允许新建（否则首启结果返回会整体覆盖用户操作）
-    if (loading || guardBusy()) return;
+    if (loading || creatingSessionRef.current || guardBusy()) return;
+    creatingSessionRef.current = true;
+    const seq = ++openSeqRef.current;
+    const previousId = activeRef.current;
+    const isCurrent = () => seq === openSeqRef.current && previousId === activeRef.current;
     if (saveTimer.current !== null) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    await saveActiveNow();
-    let freshId = uid();
+    let freshId: string;
+    let model: string;
     try {
-      const created = await api.createChatSession({ model: configRef.current.model ?? '' });
-      freshId = created.data?.id ?? freshId;
+      await saveActiveNow();
+      if (!isCurrent() || guardBusy()) return;
+      model = configRef.current.model ?? '';
+      const created = await api.createChatSession({ model });
+      if (!isCurrent() || guardBusy()) return;
+      if (!created.data?.id) throw new Error('Missing chat session id');
+      freshId = created.data.id;
     } catch {
-      /* 后端不可用：本地临时会话兜底 */
+      // 不切到无法保存的本地假会话；原会话、草稿和附件都可以原样继续使用。
+      if (isCurrent()) addToast(t('创建会话失败'), 'error');
+      return;
+    } finally {
+      creatingSessionRef.current = false;
     }
     const fresh: PlaygroundSession = {
       id: freshId,
       title: '',
-      model: configRef.current.model ?? '',
+      model,
       updated_at: Math.floor(Date.now() / 1000),
     };
     persistSessions([fresh, ...sessionsRef.current]);
@@ -1153,7 +1168,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     setEditingIndex(null);
     resetAttachments();
     setRoster([]);
-    // 新会话服务端已知为空（刚创建/本地临时），不存在「覆盖历史」风险：
+    // 新会话已经在服务端创建，不存在「覆盖历史」风险：
     // 清掉读取错误并恢复持久化路径
     setLoadError(null);
     loadedRef.current = true;
@@ -1161,7 +1176,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // 新对话「看似丢失」）。与 openSession 的同一行对齐，三入口（新建/Ctrl+K/
     // 删空后新建）都走这里。
     try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
-  }, [guardBusy, loading, persistSessions, saveActiveNow, resetAttachments]);
+  }, [guardBusy, loading, persistSessions, saveActiveNow, resetAttachments, addToast, t]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
   newChatRef.current = () => { void newChat(); };
