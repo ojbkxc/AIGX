@@ -44,6 +44,10 @@ export function useListKeyboard(
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent): void => {
+      // 只处理未被控件接管的单键；保留浏览器快捷键与输入法候选确认。
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229
+        || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+
       const target = e.target as HTMLElement | null;
       const inInput = !!target && (
         target.tagName === 'INPUT'

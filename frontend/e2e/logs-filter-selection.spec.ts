@@ -69,3 +69,16 @@ test('同一条日志在自动刷新后不再匹配时，取消其勾选', async
   await expect(page.locator('tbody tr')).toHaveCount(0);
   await expect(deleteSelected).toBeDisabled();
 });
+
+test('浏览器组合键不会抢占日志表格导航', async ({ page }) => {
+  await openLogs(page);
+  const dispatched = await page.locator('body').evaluate((body) => body.dispatchEvent(new KeyboardEvent(
+    'keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true },
+  )));
+  expect(dispatched).toBe(true);
+  await expect(page.locator('tbody .kbd-active')).toHaveCount(0);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('tbody .kbd-active')).toContainText('hidden-model');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.ui-drawer-panel')).toContainText('request-hidden');
+});
