@@ -530,8 +530,8 @@ fn spawn_passive_model_refresh(state: &AppState) {
 
 /// GET /v1/models - 模型列表（客户端可见的对外清单）
 ///
-/// 鉴权：`verify_api_key_listing` 做完整校验（状态 / 过期 / 额度 / IP / 用户
-/// 余额）但跳过模型白名单 —— 列举请求没有具体 model。
+/// 先校验凭据、状态、过期、Key 额度和 IP，再按模型白名单和用户权益
+/// 收窄结果。无钱包或套餐额度时，只返回可见的显式免费模型。
 ///
 /// 分流：请求带 `anthropic-version` 或 `x-api-key` → Anthropic 原生列表
 /// 形态；否则 OpenAI 形态。两条出口共用同一份 `data`。
@@ -539,7 +539,8 @@ pub(crate) async fn handle_list_models(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let key = verify_api_key_listing(&state, &headers)?;
+    let key = verify_api_key_catalog(&state, &headers)?;
+    let has_paid_capacity = user_balance_allows_call(&state, &key, None);
     // 计费分组：与数据面 `check_group_model_permission` 同一解析（用户 group
     // 优先、回落 key.group）。受限分组不应在清单里看到自己调不通的模型。
     let group = resolve_billing_group(&state, &key);
@@ -558,6 +559,13 @@ pub(crate) async fn handle_list_models(
     let data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
         .into_iter()
         .filter(|(name, _)| key.allows_model(name))
+        .filter(|(name, _)| {
+            has_paid_capacity
+                || state
+                    .pricing_store
+                    .get_price(name)
+                    .is_some_and(|price| price.is_free())
+        })
         .map(|(name, channel_owned_by)| {
             // provider 先取出来再解析元信息：插件目录的上限申报是按 provider
             // 存的（同一模型 id 在两家可以不同），顺序反了就只能按模型名瞎猜。
@@ -580,6 +588,13 @@ pub(crate) async fn handle_list_models(
             )
         })
         .collect();
+    if !has_paid_capacity && data.is_empty() {
+        return Err(openai_error_response(
+            "auth_error",
+            &crate::api::auth::ApiKeyError::UserQuotaExhausted.to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
     let body = serde_json::json!({
         "object": "list",
         "data": data,

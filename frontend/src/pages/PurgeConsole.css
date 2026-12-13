@@ -1205,3 +1205,14 @@
   color: var(--text-primary);
   margin-right: 6px;
 }
+
+.purge-diagnostic-preview {
+  max-height: min(45vh, 18rem);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg);
+}

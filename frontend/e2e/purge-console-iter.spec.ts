@@ -1557,13 +1557,22 @@ test('16 · 三个复制入口真的把内容写进剪贴板', async ({ page }) 
   expect(report).toContain('## 需确认');
   expect(report).toContain('## 提示');
 
-  // ③ 现状快照：四段标题齐全
-  await page.getByTestId('purge-snapshot-copy').click();
+  // ③ 排障：只有明确确认才复制，且只复制对话框里看到的脱敏摘要。
+  const trigger = page.getByTestId('purge-snapshot-copy');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '预览排障摘要' });
+  const preview = dialog.getByTestId('purge-diagnostic-preview');
+  await expect(preview).toContainText('只读排障摘要');
+  await expect(preview).not.toContainText('异源递推空了');
+  await expect(preview).not.toContainText('## 当前生效项');
+  expect((await read()).length).toBe(2);
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  expect((await read()).length).toBe(2);
+  await trigger.click();
+  const expected = await preview.textContent();
+  await dialog.getByRole('button', { name: '复制', exact: true }).click();
   await expect.poll(async () => (await read()).length).toBe(3);
-  const snapshot = (await read())[2];
-  for (const heading of ['## 运行', '## 当前生效项', '## 配置体检', '## 统计']) {
-    expect(snapshot).toContain(heading);
-  }
+  expect((await read())[2]).toBe(expected);
 });
 
 test('15 · 首次未改密的 403 要给改密引导，不是「加载失败」', async ({ page }) => {
@@ -1866,4 +1875,36 @@ test('66 · 只改一条同义词的内容也会列入变更，放弃前需要�
   await expect(dialog).toContainText('同义词表已修改');
   await dialog.locator('[data-confirm-cancel]').click();
   await expect(replacement).toHaveValue('新的替换词');
+});
+
+test('运行状态可以单独重试，不会重载或保存配置', async ({ page }) => {
+  await mockPurge(page);
+  let reads = 0;
+  let writes = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname !== '/api/purge') return;
+    if (request.method() === 'GET') reads += 1;
+    else writes += 1;
+  });
+  let checks = 0;
+  await page.route('**/readyz', async (route) => {
+    checks += 1;
+    if (checks === 1) {
+      await route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' });
+    } else {
+      await route.abort();
+    }
+  });
+  await gotoPurge(page);
+  const status = page.getByTestId('console-readiness');
+  const reload = status.getByRole('button', { name: '刷新运行状态' });
+  await expect(status).toContainText('尚未检查运行状态');
+  const before = reads;
+  await reload.click();
+  await expect(status).toContainText('探测就绪');
+  await reload.click();
+  await expect(status).toContainText('暂时读不到运行状态');
+  await expect(status).toContainText('上次就绪：');
+  expect(reads).toBe(before);
+  expect(writes).toBe(0);
 });

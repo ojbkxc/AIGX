@@ -9,7 +9,6 @@ import {
   PURGE_AI_HANDOFF_KEY,
   PURGE_AI_HANDOFF_TTL_MS,
   PURGE_AI_PROMPT_MAX_CHARS,
-  buildPurgeAiPrompt,
   consumePurgeAiHandoff,
   readPurgeAiHandoff,
   touchedPurge,
@@ -118,56 +117,11 @@ describe('consumePurgeAiHandoff', () => {
   });
 });
 
-describe('buildPurgeAiPrompt', () => {
-  const base = {
-    activeItems: ['system 归一化', '死区词改写（12 条启用）'],
-    warnings: [{ message: '异源递进已开启，但异源模型列表为空', severity: 'error' as const }],
-  };
-
-  it('带上生效项与体检结论（AI 不必为「现在开了什么」多跑一轮只读）', () => {
-    const text = buildPurgeAiPrompt(base);
-    expect(text).toContain('system 归一化');
-    expect(text).toContain('死区词改写（12 条启用）');
-    expect(text).toContain('[error] 异源递进已开启，但异源模型列表为空');
-  });
-
-  it('写死「整份替换」与工具名：缺这两句模型会只传一个字段把词表清零', () => {
-    const text = buildPurgeAiPrompt(base);
-    expect(text).toContain('整份替换');
-    expect(text).toContain('aigx_config_view{key:"purge"}');
-    expect(text).toContain('aigx_config_set{key:"purge"}');
-    // 第一跳必须是体检工具（否则模型要自己从二十多个字段推「哪些开了却不生效」）
-    expect(text).toContain('aigx_purge_check');
-  });
-
-  it('无生效项/无告警时给出明确结论，而不是空白段', () => {
-    const text = buildPurgeAiPrompt({ activeItems: [], warnings: [] });
-    expect(text).toContain('（无生效项）');
-    expect(text).toContain('通过：没有「开了但不生效」或自相矛盾的项目');
-  });
-
-  it('预设命中率段：只报计数，不把 196 行模型名单抄进输入框', () => {
-    const text = buildPurgeAiPrompt({
-      ...base,
-      presetHit: { models_enabled: 196, exact: 62, family: 92, universal: 42, none: 0, would_apply: 196 },
-    });
-    expect(text).toContain('启用模型 196 个');
-    expect(text).toContain('通用兜底 42');
-    expect(text).toContain('真正会前插正文 196 个');
-  });
-
-  it('自定义 ask 覆盖默认那句（同一函数服务两种意图）', () => {
-    const text = buildPurgeAiPrompt({ ...base, ask: '只告诉我怎么关掉通用兜底' });
-    expect(text).toContain('只告诉我怎么关掉通用兜底');
-    expect(text).not.toContain('请先体检（aigx_purge_check）再动手');
-  });
-
-  it('超上限时截断并指向只读工具（正文不静默丢）', () => {
-    const many = Array.from({ length: 200 }, (_, i) => `- 生效项 ${i} ${'x'.repeat(40)}`);
-    const text = buildPurgeAiPrompt({ activeItems: many, warnings: [] });
-    expect(text.length).toBeLessThanOrEqual(PURGE_AI_PROMPT_MAX_CHARS + 60);
-    expect(text).toContain('已截断');
-  });
+it('never restores a legacy full-configuration handoff', () => {
+  const legacyKey = 'aigx_purge_ai_handoff_v1';
+  const store = memStorage({ [legacyKey]: JSON.stringify({ v: 1, prompt: 'private config', at: 1000 }) });
+  expect(consumePurgeAiHandoff(store, 1001)).toBeNull();
+  expect(store.dump()[legacyKey]).toBeUndefined();
 });
 
 describe('touchedPurge', () => {

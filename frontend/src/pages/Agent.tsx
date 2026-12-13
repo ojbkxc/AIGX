@@ -675,7 +675,7 @@ export default function Agent(): JSX.Element {
 
         {error && <div className="agent-error">{error}<button type="button" onClick={() => setError('')}>×</button></div>}
 
-        {/* 破甲 → AI 运维的交接横幅：告诉用户「输入框里那段是破甲控制台的配置摘要」，
+        {/* 破甲 → AI 运维的交接横幅：告诉用户「输入框里那段是只读排障草稿」，
             并给一条「不想问就清掉」的出口（否则用户会以为是不小心粘进来的东西）。
             只在本次交接仍是输入框内容的主体时显示：用户改过或清空后自动收起。 */}
         {handoffPrompt && input === handoffPrompt ? (
@@ -685,7 +685,7 @@ export default function Agent(): JSX.Element {
             data-testid="agent-purge-handoff"
           >
             <span>
-              {t('输入框里是「破甲控制台」的当前配置摘要（未保存的改动已标注）。发送后 AI 会先体检再给方案，写操作仍需你在审批卡上确认。')}
+              {t('输入框里是你确认过的脱敏排障摘要，尚未发送。')}
             </span>
             <button
               type="button"

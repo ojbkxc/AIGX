@@ -260,7 +260,7 @@ try {
     priority: 100,
     weight: 100,
     status: 'enabled',
-    models: ['deepseek-chat', 'e2e-catalog-secondary'],
+    models: ['deepseek-chat', 'e2e-catalog-secondary', 'e2e-catalog-free'],
   }, adminToken);
   if (!chRes.ok) {
     die(`渠道注册失败: ${chRes.text.slice(0, 300)}`);
@@ -278,8 +278,8 @@ try {
       die(`业务链目录定价失败: HTTP ${price.status}`);
     }
   }
-  const newKey = async (name, allowedModels) => {
-    const result = await api(base, 'POST', '/api/tokens', { name, allowed_models: allowedModels }, adminToken);
+  const newKey = async (name, allowedModels, userId) => {
+    const result = await api(base, 'POST', '/api/tokens', { name, allowed_models: allowedModels, user_id: userId }, adminToken);
     const key = result.body?.data?.plain_key;
     const id = result.body?.data?.id;
     if (!result.ok || !key || !id) die(`业务链 Key 创建失败: HTTP ${result.status}`);
@@ -324,6 +324,38 @@ try {
     die('业务链结算未对齐：这把新 Key 的单次调用用量应等于请求日志费用');
   }
   log('PASS — 模型发布 → 按 Key 范围展示目录 → 真网关调用 → Key 用量与日志费用对账');
+
+  // Zero balance must not block discovery of a published free model, and
+  // a free catalog is not permission to discover the paid models.
+  const freeName = 'e2e-catalog-free';
+  const freePrice = await api(base, 'POST', '/api/pricing', {
+    model_name: freeName, input_price: 0, output_price: 0, price_type: 'free',
+  }, adminToken);
+  if (!freePrice.ok) die(`免费目录定价失败: HTTP ${freePrice.status}`);
+  const zeroBalance = await api(base, 'POST', '/api/users', {
+    email: 'zero-catalog@example.test',
+    password: `E2e-${crypto.randomBytes(12).toString('base64url')}`,
+    quota: 0, role: 'user',
+  }, adminToken);
+  const zeroOwner = zeroBalance.body?.data?.id;
+  if (!zeroBalance.ok || !zeroOwner) die(`零余额测试用户创建失败: HTTP ${zeroBalance.status}`);
+  const freeCatalogKey = await newKey('browser-e2e-free-catalog', [freeName, modelNames[0]], zeroOwner);
+  const freeCatalog = await api(base, 'GET', '/v1/models', undefined, freeCatalogKey.key);
+  if (!freeCatalog.ok || ids(freeCatalog).length !== 1 || ids(freeCatalog)[0] !== freeName) {
+    die(`零余额的模型目录应只返回获准使用的免费模型: HTTP ${freeCatalog.status}`);
+  }
+  const freeReply = await api(base, 'POST', '/v1/chat/completions', {
+    model: freeName,
+    messages: [{ role: 'user', content: '确认免费模型正常返回。' }],
+  }, freeCatalogKey.key);
+  if (!freeReply.ok || !freeReply.body?.choices?.[0]?.message?.content) {
+    die(`零余额免费模型调用失败: HTTP ${freeReply.status}`);
+  }
+  const keyUsage = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+  if (!keyUsage.ok || keyUsage.body?.data?.find((row) => row.id === freeCatalogKey.id)?.used_quota !== 0) {
+    die('免费模型回复不应产生 Key 扣额');
+  }
+  log('PASS — 零余额仅发现获准免费模型，实际调用返回且不扣 Key 额度');
 
   const userFilter = encodeURIComponent('missing-account@example.test');
   for (const endpoint of [

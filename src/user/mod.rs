@@ -247,6 +247,14 @@ impl User {
 #[error("user snapshot is already current or superseded")]
 struct StaleUserSnapshot;
 
+/// Single-use compensation data for a local balance purchase. This is not a
+/// cross-store transaction receipt and is intentionally not a public DTO.
+pub(crate) struct SubscriptionPurchaseDebit {
+    amount: i64,
+    pub(crate) previous_group: Option<String>,
+    upgrade_group: String,
+}
+
 /// 用户存储
 pub struct UserStore {
     store: Arc<FileStore>,
@@ -778,29 +786,71 @@ impl UserStore {
         Ok(())
     }
 
-    /// 原子扣减余额（余额购买订阅等场景）。
-    ///
-    /// 与 `try_charge` 同构：写锁内校验 remaining 后再改 quota，
-    /// 负余额直接拒绝。取代原先「独立读预检 + add_quota(-x)」的两步
-    /// 非原子做法——预检与扣减之间的窗口内并发请求可双重消费，
-    /// 把余额刷成负数。
-    pub fn try_decrease_quota(&self, id: &str, amount: i64) -> Result<()> {
-        if amount <= 0 {
-            return Ok(());
-        }
+    /// Check and apply the balance charge and group upgrade together. A rejected
+    /// payment or a failed user snapshot write must not publish a group change.
+    pub(crate) fn begin_subscription_purchase(
+        &self,
+        id: &str,
+        amount: i64,
+        upgrade_group: &str,
+    ) -> Result<Option<SubscriptionPurchaseDebit>> {
+        anyhow::ensure!(amount >= 0, "negative subscription cost");
         let mut by_id = self.by_id.write();
         let user = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
         if user.remaining() < amount {
-            anyhow::bail!("insufficient quota");
+            return Ok(None);
         }
-        user.quota -= amount;
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        // 锁外异步落盘（P1-4：version 单调校验防乱序覆盖）
-        self.persist_async(&snapshot);
+
+        let previous_group = (!upgrade_group.is_empty() && user.group != upgrade_group)
+            .then(|| user.group.clone());
+        if amount > 0 || previous_group.is_some() {
+            let mut next = user.clone();
+            next.quota = next
+                .quota
+                .checked_sub(amount)
+                .ok_or_else(|| anyhow::anyhow!("subscription quota underflow"))?;
+            if previous_group.is_some() {
+                next.group = upgrade_group.to_owned();
+            }
+            next.bump_version();
+            Self::persist_snapshot(&self.store, next.clone(), false)?;
+            *user = next;
+        }
+        Ok(Some(SubscriptionPurchaseDebit {
+            amount,
+            previous_group,
+            upgrade_group: upgrade_group.to_owned(),
+        }))
+    }
+
+    /// Compensate when creating the subscription fails. Retain unrelated
+    /// balance changes and do not overwrite a newer move to another group.
+    pub(crate) fn rollback_subscription_purchase(
+        &self,
+        id: &str,
+        debit: SubscriptionPurchaseDebit,
+    ) -> Result<()> {
+        let mut by_id = self.by_id.write();
+        let user = by_id
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+        let restore_group = debit.previous_group.filter(|_| user.group == debit.upgrade_group);
+        if debit.amount == 0 && restore_group.is_none() {
+            return Ok(());
+        }
+        let mut next = user.clone();
+        next.quota = next
+            .quota
+            .checked_add(debit.amount)
+            .ok_or_else(|| anyhow::anyhow!("subscription refund overflow"))?;
+        if let Some(previous) = restore_group {
+            next.group = previous;
+        }
+        next.bump_version();
+        Self::persist_snapshot(&self.store, next.clone(), false)?;
+        *user = next;
         Ok(())
     }
 
@@ -1548,6 +1598,58 @@ mod tests {
         let on_disk: User = s.store.get(&format!("user:{}", stale.id)).unwrap().unwrap();
         assert_eq!(on_disk.quota, 125);
         assert_eq!(on_disk.topup_receipts.get("t1"), Some(&25));
+    }
+
+    #[test]
+    fn rejected_subscription_does_not_deduct_or_upgrade() {
+        let s = store();
+        let original = s.create("plan-low@test.com", "pw", Role::User, 10).unwrap();
+        assert!(s
+            .begin_subscription_purchase(&original.id, 11, "premium")
+            .unwrap()
+            .is_none());
+        let memory = s.get_by_id(&original.id).unwrap();
+        let disk: User = s.store.get(&format!("user:{}", original.id)).unwrap().unwrap();
+        for actual in [memory, disk] {
+            assert_eq!(actual.quota, original.quota);
+            assert_eq!(actual.group, original.group);
+            assert_eq!(actual.version, original.version);
+        }
+    }
+
+    #[test]
+    fn subscription_compensation_refunds_only_this_debit() {
+        let s = store();
+        let original = s.create("plan-refund@test.com", "pw", Role::User, 100).unwrap();
+        let debit = s
+            .begin_subscription_purchase(&original.id, 40, "premium")
+            .unwrap()
+            .unwrap();
+        let charged = s.get_by_id(&original.id).unwrap();
+        assert_eq!(charged.quota, 60);
+        assert_eq!(charged.group, "premium");
+        s.add_quota_atomic(&original.id, 15).unwrap();
+        s.update(&original.id, |user| user.group = "newer".into())
+            .unwrap();
+        s.rollback_subscription_purchase(&original.id, debit).unwrap();
+        let after = s.get_by_id(&original.id).unwrap();
+        assert_eq!(after.quota, 115);
+        assert_eq!(after.group, "newer");
+    }
+
+    #[test]
+    fn zero_cost_subscription_still_restores_group_on_failure() {
+        let s = store();
+        let original = s.create("plan-free@test.com", "pw", Role::User, 0).unwrap();
+        let debit = s
+            .begin_subscription_purchase(&original.id, 0, "premium")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.get_by_id(&original.id).unwrap().group, "premium");
+        s.rollback_subscription_purchase(&original.id, debit).unwrap();
+        let after = s.get_by_id(&original.id).unwrap();
+        assert_eq!(after.quota, original.quota);
+        assert_eq!(after.group, original.group);
     }
 
     #[test]

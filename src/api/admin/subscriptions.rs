@@ -15,6 +15,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::LazyLock;
 
 use super::super::openai::AppState;
 use super::common::{
@@ -26,6 +28,18 @@ use crate::plan::subscription::{
     calc_next_reset, calc_plan_end, downgrade_user_group, UserSubscription,
 };
 use crate::plan::Plan;
+
+// Bounded process-local stripes: a single account cannot race its own
+// purchase count and create. Different accounts normally proceed independently.
+const PURCHASE_STRIPES: usize = 64;
+static PURCHASE_LOCKS: LazyLock<[tokio::sync::Mutex<()>; PURCHASE_STRIPES]> =
+    LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
+
+fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
+    let mut hash = DefaultHasher::new();
+    user_id.hash(&mut hash);
+    &PURCHASE_LOCKS[(hash.finish() % PURCHASE_STRIPES as u64) as usize]
+}
 
 /// 余额购买请求
 #[derive(Debug, Deserialize)]
@@ -128,6 +142,10 @@ pub async fn handle_subscription_balance_pay(
             StatusCode::BAD_REQUEST,
         ));
     }
+    // Read async configuration before locking; count, debit and create then
+    // execute in the same per-account critical section on this instance.
+    let config = state.config_manager.get().await;
+    let _purchase = purchase_lock(&user.id).lock().await;
     if plan.max_purchase_per_user > 0 {
         let count = state.subscription_store.count_by_plan(&user.id, &plan.id);
         if count >= plan.max_purchase_per_user {
@@ -138,9 +156,7 @@ pub async fn handle_subscription_balance_pay(
         }
     }
 
-    // 元 → 额度：`epay.price` 即「1 元可购买多少额度」（生产 200 表示 1 元 = 200 额度）。
-    // 套餐价（元）× 该倍率；**不要再额外乘 200**，否则扣款放大 100 倍。
-    let config = state.config_manager.get().await;
+    // Use the existing currency-to-quota conversion; this is an ordering fix.
     let unit_price = config.epay.quota_per_yuan();
     let required_quota = if plan.price > 0.0 {
         (plan.price * unit_price + 0.999999) as i64
@@ -162,43 +178,32 @@ pub async fn handle_subscription_balance_pay(
         .any(|s| s.plan_id == plan.id);
     let order_type = if had_active_same_plan { "renew" } else { "new" };
 
-    // 升级分组：先记 prev 快照再改（当前分组已是目标分组时不记快照）
     let upgrade_group = plan.upgrade_group.trim().to_string();
-    let mut prev_user_group = String::new();
-    if !upgrade_group.is_empty() && user.group != upgrade_group {
-        prev_user_group = user.group.clone();
-        state
-            .user_store
-            .update(&user.id, |u| u.group = upgrade_group.clone())
-            .map_err(|e| {
-                error_response(
-                    &format!("分组升级失败: {e}"),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                )
-            })?;
-    }
-
-    // 扣余额（先扣后建：扣失败无副作用；建订阅失败回滚余额）。
-    // try_decrease_quota 写锁内校验+扣减原子完成——原「独立读预检 +
-    // add_quota(-x)」两步非原子，并发购买可同时通过预检把余额刷成
-    // 负数（双重消费）。
-    if required_quota > 0 {
-        if let Err(e) = state
-            .user_store
-            .try_decrease_quota(&user.id, required_quota)
-        {
+    let debit = match state.user_store.begin_subscription_purchase(
+        &user.id,
+        required_quota,
+        &upgrade_group,
+    ) {
+        Ok(Some(debit)) => debit,
+        Ok(None) => {
             let balance = state
                 .user_store
                 .get_by_id(&user.id)
                 .map(|u| u.remaining())
                 .unwrap_or(0);
-            tracing::warn!("balance pay failed for {}: {e}", user.id);
             return Err(error_response(
                 &format!("余额不足：需要 {required_quota}，当前 {balance}"),
                 StatusCode::BAD_REQUEST,
             ));
         }
-    }
+        Err(error) => {
+            tracing::error!(user_id = %user.id, %error, "Failed to persist subscription debit");
+            return Err(error_response(
+                "暂时无法保存购买记录，请稍后重试。",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ));
+        }
+    };
 
     let sub = UserSubscription {
         id: uuid::Uuid::new_v4().to_string(),
@@ -212,8 +217,8 @@ pub async fn handle_subscription_balance_pay(
         source: "balance".into(),
         last_reset_time: if next_reset > 0 { now } else { 0 },
         next_reset_time: next_reset,
-        upgrade_group: upgrade_group.clone(),
-        prev_user_group: prev_user_group.clone(),
+        upgrade_group,
+        prev_user_group: debit.previous_group.clone().unwrap_or_default(),
         downgrade_group: plan.downgrade_group.trim().to_string(),
         allow_wallet_overflow: plan.allow_wallet_overflow,
         billing_mode: plan.billing_mode.clone(),
@@ -258,13 +263,18 @@ pub async fn handle_subscription_balance_pay(
             })))
         }
         Err(e) => {
-            // 回滚余额与分组升级
-            if required_quota > 0 {
-                let _ = state.user_store.add_quota(&user.id, required_quota);
-            }
-            if !prev_user_group.is_empty() {
-                let pg = prev_user_group.clone();
-                let _ = state.user_store.update(&user.id, move |u| u.group = pg);
+            if let Err(rollback) = state.user_store.rollback_subscription_purchase(&user.id, debit)
+            {
+                tracing::error!(
+                    user_id = %user.id,
+                    plan_id = %plan.id,
+                    %rollback,
+                    "Subscription debit compensation failed; reconciliation required"
+                );
+                return Err(error_response(
+                    "购买未完成，余额正在等待核对，请勿重复提交。",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ));
             }
             Err(error_response(
                 &format!("订阅创建失败: {e}"),
@@ -418,4 +428,30 @@ pub async fn handle_subscription_admin_cancel(
         "success": true,
         "data": sub_json(&cancelled, state.plan_store.get(&cancelled.plan_id).as_ref()),
     })))
+}
+
+#[cfg(test)]
+mod purchase_tests {
+    use super::purchase_lock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn one_account_cannot_use_the_last_purchase_slot_twice() {
+        let purchases = AtomicUsize::new(0);
+        let attempt = || async {
+            let _guard = purchase_lock("last-slot-test-account").lock().await;
+            let count = purchases.load(Ordering::Relaxed);
+            // Simulate work between deciding the count and recording a purchase.
+            tokio::task::yield_now().await;
+            if count == 0 {
+                purchases.fetch_add(1, Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        };
+        let (first, second) = tokio::join!(attempt(), attempt());
+        assert_ne!(first, second);
+        assert_eq!(purchases.load(Ordering::Relaxed), 1);
+    }
 }

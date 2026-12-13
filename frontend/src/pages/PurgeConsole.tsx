@@ -36,6 +36,7 @@ import {
 import { SectionGuard } from '../components/SectionBoundary';
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import ConsoleReadiness from '../components/ConsoleReadiness';
 import { FallbackSuggestPanel } from '../components/purge-fallback-suggest';
 import { SkillComposePanel } from '../components/purge-skill-compose';
 import {
@@ -68,10 +69,8 @@ import { downloadText, toCsv } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import { getString } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
-import {
-  buildPurgeAiPrompt,
-  writePurgeAiHandoff,
-} from '../lib/purge-ai-bridge';
+import { buildConsoleDiagnostic } from '../lib/console-diagnostics';
+import { writePurgeAiHandoff } from '../lib/purge-ai-bridge';
 import { useToast } from '../components/Toast';
 import { PurgeCoveragePanel } from '../components/purge-coverage-panel';
 import './PurgeConsole.css';
@@ -1308,6 +1307,8 @@ export default function PurgeConsole(): JSX.Element {
   const [needsPasswordChange, setNeedsPasswordChange] = useState(false);
   /** 加载失败的具体原因（脱敏后展示；空串=没失败或与改密无关时不显示） */
   const [loadErrorDetail, setLoadErrorDetail] = useState('');
+  const [diagnosticReadAt, setDiagnosticReadAt] = useState<number | null>(null);
+  const [diagnosticRefreshFailed, setDiagnosticRefreshFailed] = useState(false);
   /** 批量粘贴面板：null=关，否则是哪张词表（就地展开，不引弹窗栈） */
   const [batchPaste, setBatchPaste] = useState<'dead_zone' | 'synonym' | null>(null);
   /** 预览请求进行中（**同步判据**：state 异步，连点会穿透） */
@@ -1471,6 +1472,8 @@ export default function PurgeConsole(): JSX.Element {
         throw new Error(t('响应缺少配置数据（settings）'));
       }
       setData(res.data);
+      setDiagnosticReadAt(Date.now());
+      setDiagnosticRefreshFailed(false);
       setDraft(normalizeSettingsArrays(settings as PurgeData['settings']));
       setNumRaw(numRawOf(res.data.settings));
       setNumErrors({});
@@ -1492,6 +1495,7 @@ export default function PurgeConsole(): JSX.Element {
       }
       setDirty(false);
     } catch (error) {
+      setDiagnosticRefreshFailed(true);
       // 首次登录未改密时，管理面一律 403 PASSWORD_CHANGE_REQUIRED（不是 401）。
       // 直接报「加载失败」会让人以为接口坏了——这里显式指路。
       const err = error as { status?: number; message?: string } | undefined;
@@ -2328,88 +2332,43 @@ export default function PurgeConsole(): JSX.Element {
     }
   }, [addToast, t]);
 
-  /** 复制破甲现状快照（交接/报障：运行 + 生效项 + 体检 + 统计一次带走） */
-  const copySnapshot = useCallback(async (): Promise<void> => {
-    const current = draftRef.current;
-    if (!current || !data) return;
-    const warnings =
-      configWarningItems.length > 0
-        ? sortWarningsBySeverity(
-            configWarningItems.map((w) => ({
-              message: w.message,
-              severity: w.severity ?? 'error',
-            })),
-          )
-        : configWarnings.map((message) => ({ message, severity: 'error' }));
-    const text = snapshotReportText({
-      runtime: data.runtime,
-      activeItems: buildActiveSummary(current).map((item) => t(item.key, item.params)),
-      warnings,
-      // 用 `data.stats`（全程累计）而不是页面上被窗口切换后的 `stats`：
-      // 快照要的是「这段基线以来一共怎样」，跟当前视图口径无关
-      stats: data.stats as unknown as Record<string, number>,
-      baselineAt: data.stats_since,
+  const previewDiagnostic = useCallback((destination: 'clipboard' | 'agent'): void => {
+    if (!data) return;
+    const summary = buildConsoleDiagnostic({
+      fetchedAt: diagnosticReadAt,
+      uptimeSeconds: data.runtime.uptime_secs,
+      refreshFailed: diagnosticRefreshFailed,
+      hasUnsavedDraft: dirty,
       translate: (key) => t(key),
     });
-    const copied = await copyText(text);
-    addToast(
-      copied ? t('已复现现状快照') : t('复制失败（浏览器可能禁用了剪贴板权限）'),
-      copied ? 'success' : 'error',
-    );
-  }, [addToast, configWarningItems, configWarnings, data, t]);
-
-  /**
-   * 「问 AI」：把当前配置摘要带进 AI 运维（`/agent`）的输入框。
-   *
-   * ── 为什么是「带摘要 + 跳页」而不是「直接调工具」 ──────────────────
-   * 破甲页没有对话上下文，也没有审批卡；高危写（`aigx_config_set`）必须走 Agent 面的
-   * 审批矩阵。这里只负责**把上下文搬到那一页**，写仍然由人在审批卡上点。
-   *
-   * ── 为什么要降级到剪贴板 ────────────────────────────────────────
-   * `sessionStorage` 在隐私模式/禁用存储时会抛 `SecurityError`。交接写不进去时
-   * 仍然跳页（用户的意图是「去问 AI」），但把摘要抄进剪贴板，并在 AI 页提示粘贴
-   * ——「按钮点了没反应」比「要手动粘一次」坏得多。
-   *
-   * 用**草稿**而不是已保存快照：用户此刻看到的就是草稿；但提示里写明「尚未保存」
-   * 的那几项，否则 AI 会以为线上已经是这样（`dirty` 的语义就在这句里兑现）。
-   */
-  const askAi = useCallback(async (): Promise<void> => {
-    const current = draftRef.current;
-    if (!current) return;
-    const warnings =
-      configWarningItems.length > 0
-        ? sortWarningsBySeverity(
-            configWarningItems.map((w) => ({
-              message: w.message,
-              severity: w.severity ?? 'error',
-            })),
-          )
-        : configWarnings.map((message) => ({ message, severity: 'error' }));
-    const base = buildPurgeAiPrompt({
-      activeItems: buildActiveSummary(current).map((item) => t(item.key, item.params)),
-      warnings,
+    const payload = destination === 'agent'
+      ? `${t('请仅根据以下摘要排查页面读取问题，不读取额外配置，也不执行写操作。')}\n\n${summary}`
+      : summary;
+    setConfirmState({
+      title: t('预览排障摘要'),
+      message: (
+        <>
+          <p>{t('摘要只含读取状态与运行时长，不含配置、请求正文或内部地址。')}</p>
+          <pre className="purge-diagnostic-preview" data-testid="purge-diagnostic-preview">{payload}</pre>
+          {destination === 'agent' ? <p>{t('确认后只填入 AI 运维草稿，不自动发送。')}</p> : null}
+        </>
+      ),
+      confirmText: destination === 'agent' ? t('带入 AI 运维草稿') : t('复制'),
+      onConfirm: async () => {
+        if (destination === 'agent') {
+          if (!writePurgeAiHandoff(payload, handoffStorage)) {
+            throw new Error(t('浏览器无法保存交接草稿。可以改用明确的复制操作。'));
+          }
+          navigate('/agent');
+          return;
+        }
+        if (!(await copyText(payload))) {
+          throw new Error(t('复制失败（浏览器可能禁用了剪贴板权限）'));
+        }
+        addToast(t('已复制脱敏排障摘要'), 'success');
+      },
     });
-    // 未保存改动必须显式告知：AI 若按「线上就是这样」去推理，会改错基线。
-    const prompt = dirty
-      ? `${t('注意：以下摘要包含**尚未保存**的改动（页面上还有未保存修改）。')}\n${base}`
-      : base;
-
-    const carried = writePurgeAiHandoff(prompt, handoffStorage);
-    if (!carried) {
-      // 存储不可用：退到剪贴板，并如实告知（复制失败也不算失败——正文随跳转仍在 URL 之外，
-      // 这里只能让用户看到自己没有传过去）。
-      const copied = await copyText(prompt);
-      addToast(
-        copied
-          ? t('当前配置摘要已复制，请在 AI 运维里粘贴后发送')
-          : t('浏览器禁用了站点存储与剪贴板，无法自动带入 —— 请到 AI 运维直接用 aigx_purge_check 体检'),
-        copied ? 'warning' : 'error',
-      );
-    } else {
-      addToast(t('已把当前配置摘要带入 AI 运维'), 'success');
-    }
-    navigate('/agent');
-  }, [addToast, configWarningItems, configWarnings, dirty, navigate, t]);
+  }, [addToast, data, diagnosticReadAt, diagnosticRefreshFailed, dirty, navigate, t]);
 
   /** 复制体检结果为纯文本（工单证据：出了什么问题、按级分组） */
   const copyWarningReport = useCallback(async (): Promise<void> => {
@@ -2875,7 +2834,7 @@ export default function PurgeConsole(): JSX.Element {
   /**
    * 体检面板用的行（结构化优先、旧版纯文本补后）。
    *
-   * 与 `copyWarningReport` / `copySnapshot` 里那份三元表达式同一口径——那两处
+   * 与 `copyWarningReport` 里那份三元表达式同一口径——该入口
    * 是复制出口（要纯文本），这里要带 code 的行。共用 `normalizeHealthRows` 后
    * 三处不再各写一遍「结构化优先」的判据。
    */
@@ -3073,34 +3032,29 @@ export default function PurgeConsole(): JSX.Element {
         )}
         actions={(
           <div className="purge-header-actions">
-            {/* 刷新统计：load 会重置草稿，有未保存编辑时禁用避免吞掉改动 */}
+            {/* Configuration reload stays separate from the read-only readiness check. */}
             <Button
               variant="outline"
               size="sm"
               disabled={saving || dirty || loading}
-              title={dirty ? t('有未保存的修改，保存或重新加载后才能刷新') : undefined}
+              title={dirty ? t('有未保存的修改，请先保存或放弃，再重新载入配置。') : undefined}
               onClick={() => void load()}
             >
-              <RefreshCw size={14} aria-hidden />{t('刷新')}
+              <RefreshCw size={14} aria-hidden />{t('重新载入配置')}
             </Button>
-            {/* 现状快照：交接/报障要全景（运行 + 生效项 + 体检 + 统计） */}
             <Button
               variant="outline"
               size="sm"
               data-testid="purge-snapshot-copy"
-              onClick={() => void copySnapshot()}
+              onClick={() => previewDiagnostic('clipboard')}
             >
-              <Copy size={14} aria-hidden />{t('复制现状快照')}
+              <Copy size={14} aria-hidden />{t('排障摘要')}
             </Button>
-            {/* 「问 AI」：把当前配置摘要带进 AI 运维输入框（一次性交接，见 lib/purge-ai-bridge）。
-                放在「复制现状快照」旁边是刻意的：两者的输入都是同一份摘要，一个给人看、
-                一个给 AI 看；用户要「让 AI 帮我改」时不必自己找入口。 */}
             <Button
               variant="outline"
               size="sm"
               data-testid="purge-ask-ai"
-              title={t('把当前破甲配置摘要带进 AI 运维，让 AI 体检并给你改动方案')}
-              onClick={() => void askAi()}
+              onClick={() => previewDiagnostic('agent')}
             >
               <Sparkles size={14} aria-hidden />{t('问 AI')}
             </Button>
@@ -3110,6 +3064,7 @@ export default function PurgeConsole(): JSX.Element {
           </div>
         )}
       />
+      <ConsoleReadiness />
       <div className="purge-notices">
       {/* 未保存草稿备份：刷新/关页丢掉改动的唯一补救入口 */}
       {draftBackup ? (

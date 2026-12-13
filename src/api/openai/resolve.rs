@@ -364,8 +364,9 @@ pub(crate) fn check_usage_limit(
     )?;
     Ok(Some(lease))
 }
-/// 列举类端点（`/v1/models`）的鉴权：完整校验但跳过模型白名单。
-pub(crate) fn verify_api_key_listing(
+/// Catalog identity checks are model-agnostic; the caller applies model scope
+/// and entitlement to each listed item before returning the catalog.
+pub(crate) fn verify_api_key_catalog(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Arc<crate::api::auth::ApiKey>, (StatusCode, Json<Value>)> {
@@ -404,8 +405,16 @@ pub(crate) fn verify_api_key_listing(
             StatusCode::UNAUTHORIZED,
         ));
     }
-    // P1-2：列举入口同样给订阅用户豁免（钱包 0 但有活跃订阅池可用的用户
-    // 仍应能拉模型清单）。免费模型在此无意义（没有具体 model），只查订阅。
+    Ok(key_obj)
+}
+
+/// Other list-like reads (currently generated assets) retain the original
+/// balance requirement. Free-model discovery does not change these rights.
+pub(crate) fn verify_api_key_listing(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Arc<crate::api::auth::ApiKey>, (StatusCode, Json<Value>)> {
+    let key_obj = verify_api_key_catalog(state, headers)?;
     if !user_balance_allows_call(state, &key_obj, None) {
         return Err(openai_error_response(
             "auth_error",

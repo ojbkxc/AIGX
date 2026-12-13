@@ -1,0 +1,29 @@
+.console-readiness {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.console-readiness-label,
+.console-readiness-time {
+  margin-inline-end: 8px;
+  color: var(--text-muted);
+}
+
+.console-readiness-time {
+  display: block;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 540px) {
+  .console-readiness > button {
+    min-height: 44px;
+  }
+}
