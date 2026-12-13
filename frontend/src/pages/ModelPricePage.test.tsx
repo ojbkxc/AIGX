@@ -710,6 +710,28 @@ describe('ModelPricePage — 筛选栏', () => {
 });
 
 describe('ModelPricePage — 排序', () => {
+  it('按实付价排序，与页面展示的倍率后价格一致，免费始终置顶', async () => {
+    setAdmin();
+    stubPricingApi({
+      models: [
+        { model_name: 'base-low', input_price: 1, output_price: 2, model_ratio: 5, price_type: 'token' },
+        { model_name: 'pay-low', input_price: 4, output_price: 8, model_ratio: 0.5, price_type: 'token' },
+        { model_name: 'zero', input_price: 0, output_price: 0, price_type: 'token' },
+      ],
+      currencies: { USD: 1, CNY: 2.5 },
+      user_billing_mode: 'token',
+    });
+    renderPage();
+    await screen.findByText('base-low');
+    expect(modelOrder()).toEqual(['zero', 'pay-low', 'base-low']);
+    showPricingFilters();
+    const sort = screen.getByRole('combobox', { name: '排序' });
+    fireEvent.change(sort, { target: { value: 'output-desc' } });
+    expect(modelOrder()).toEqual(['zero', 'base-low', 'pay-low']);
+    fireEvent.change(screen.getByRole('combobox', { name: '货币' }), { target: { value: 'USD' } });
+    expect(modelOrder()).toEqual(['zero', 'base-low', 'pay-low']);
+  });
+
   it('混合计价视图：价格排序档位禁用，实际按模型名升序', async () => {
     setAdmin();
     stubPricingApi();

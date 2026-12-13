@@ -1349,24 +1349,24 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   /** 排序（免费置顶 → 模型名 / 输入价 / 输出价；缺失价恒排最后）。 */
   const filtered = useMemo(() => {
     const dir = effectiveSort.dir === 'asc' ? 1 : -1;
-    const sorted = [...visibleRows].sort((a, b) => {
-      // 免费模型恒置顶（默认及任意排序下都优先展示，符合「免费引流」诉求）。
-      const aFree = priceTypeOf(a.price_type) === 'free';
-      const bFree = priceTypeOf(b.price_type) === 'free';
-      if (aFree !== bFree) return aFree ? -1 : 1;
-      if (effectiveSort.key === 'model') return a.model_name.localeCompare(b.model_name) * dir;
-      // 数值列：缺失价（null / 非有限值）恒排最后，升降序都落尾
-      const av = effectiveSort.key === 'input' ? a.input_price : a.output_price;
-      const bv = effectiveSort.key === 'input' ? b.input_price : b.output_price;
-      const aNull = av == null || !Number.isFinite(av);
-      const bNull = bv == null || !Number.isFinite(bv);
-      if (aNull && bNull) return 0;
-      if (aNull) return 1;
-      if (bNull) return -1;
-      return (av - bv) * dir;
+    // 每行只算一次。全表共用同一币种和单位，换算不影响实付价的相对顺序。
+    const ranked = visibleRows.map(row => {
+      const unpriced = isUnpriced(row);
+      const free = !unpriced && isFreeModel(row);
+      const base = effectiveSort.key === 'input' ? row.input_price : row.output_price;
+      const price = effectiveSort.key === 'model' || unpriced
+        ? null : applyRatios(base ?? null, rowModelRatio(row), groupRatio);
+      return { row, free, price };
     });
-    return sorted;
-  }, [visibleRows, effectiveSort]);
+    ranked.sort((a, b) => {
+      if (a.free !== b.free) return a.free ? -1 : 1;
+      if (effectiveSort.key === 'model') return a.row.model_name.localeCompare(b.row.model_name) * dir;
+      if (a.price == null) return b.price == null ? 0 : 1;
+      if (b.price == null) return -1;
+      return (a.price - b.price) * dir;
+    });
+    return ranked.map(item => item.row);
+  }, [visibleRows, effectiveSort, groupRatio]);
 
   const isEmpty = !isLoading && !isError && data != null && filtered.length === 0;
 
