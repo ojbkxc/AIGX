@@ -1050,6 +1050,24 @@
 
 .asst-start-recovery-actions > a { text-decoration: underline; }
 
+.asst-history-recovery {
+  flex: none;
+  width: calc(100% - 16px);
+  max-width: var(--chat-column-width);
+  margin: 0 auto;
+}
+
+.asst-history-recovery .asst-start-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.asst-history-recovery .asst-start-recovery-actions { margin-top: 0; }
+
+
 .asst-empty-warn.bad { border-color: var(--danger-color); color: var(--danger-text); }
 
 /* ─── 会话读取失败态（P0-1）───

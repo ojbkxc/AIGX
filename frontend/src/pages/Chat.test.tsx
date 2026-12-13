@@ -611,6 +611,34 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     for (const body of puts) expect(body.length).toBeGreaterThan(0);
   });
 
+  it('已有历史的会话也能就地重试模型加载，保留输入与历史', async () => {
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [{ id: 'sess-1', title: '既有会话', model: '', updated_at: 1 }],
+    });
+    apiMock.getChatSession.mockResolvedValue({
+      data: {
+        session: { id: 'sess-1', title: '既有会话', model: '' },
+        messages: [{ role: 'assistant', content: '已有的回答' }],
+      },
+    });
+    apiMock.listModels.mockRejectedValueOnce(new Error('offline'));
+    render(<Chat />);
+    await screen.findByText('已有的回答');
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '尚未发送的后续问题' } });
+    expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(true);
+
+    expect(await screen.findByText('模型列表加载失败，重试不会清除你输入的内容。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText('模型列表加载失败，重试不会清除你输入的内容。')).toBeNull();
+    expect(input.value).toBe('尚未发送的后续问题');
+    expect(screen.getByText('已有的回答')).toBeTruthy();
+    expect(apiMock.listModels).toHaveBeenCalledTimes(2);
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+  });
+
   it('切换会话 GET 失败：不改写任一服务端历史（无空表 PUT），显示错误态', async () => {
     localStorage.setItem('aigx_playground_active', 'sess-1');
     apiMock.listChatSessions.mockResolvedValue({

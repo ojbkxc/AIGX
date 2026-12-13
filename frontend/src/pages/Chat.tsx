@@ -1648,6 +1648,26 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
    * 而他选的模型其实好好的。
    */
   const availability = useMemo(() => modelAvailability(models, config.model), [models, config.model]);
+  // 已有历史的会话也可能遇到模型列表错误。共用空态的恢复入口，不切会话、不碰草稿。
+  const modelRecovery = modelIssue ? (
+    <div className="asst-start-recovery" role="status">
+      <p>{modelIssue === 'failed'
+        ? t('模型列表加载失败，重试不会清除你输入的内容。')
+        : admin
+          ? t('还没有可用模型。请检查供应商连接和模型启用状态。')
+          : t('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')}</p>
+      <div className="asst-start-recovery-actions">
+        <Button variant="outline" size="sm" onClick={refreshModelsClick} disabled={modelsLoading}>
+          {t(modelsLoading ? '加载中…' : '重试')}
+        </Button>
+        {modelIssue === 'empty' && (
+          <Link to={admin ? '/model-manage' : '/pricing'}>
+            {t(admin ? '模型管理' : '模型价格')}
+          </Link>
+        )}
+      </div>
+    </div>
+  ) : null;
   const supportsImages = useMemo(
     () => (config.model ? modelSupportsImages({ capabilities: modelCaps[config.model] }) : undefined),
     [config.model, modelCaps],
@@ -1775,25 +1795,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                   <AsstEmpty
                     suggestions={suggestions}
                     onSelectSuggestion={previewSuggestion}
-                    warning={modelIssue ? (
-                      <div className="asst-start-recovery" role="status">
-                        <p>{modelIssue === 'failed'
-                          ? t('模型列表加载失败，重试不会清除你输入的内容。')
-                          : admin
-                            ? t('还没有可用模型。请检查供应商连接和模型启用状态。')
-                            : t('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')}</p>
-                        <div className="asst-start-recovery-actions">
-                          <Button variant="outline" size="sm" onClick={refreshModelsClick} disabled={modelsLoading}>
-                            {t(modelsLoading ? '加载中…' : '重试')}
-                          </Button>
-                          {modelIssue === 'empty' && (
-                            <Link to={admin ? '/model-manage' : '/pricing'}>
-                              {t(admin ? '模型管理' : '模型价格')}
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    ) : undefined}
+                    warning={modelRecovery ?? undefined}
                   />
                 ) : (
                   <div className="asst-flow" ref={contentRef}>
@@ -1851,6 +1853,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                   {t('取消编辑')}
                 </button>
               </div>
+            )}
+
+            {!loading && !loadError && messages.length > 0 && modelRecovery && (
+              <div className="asst-empty-warn asst-history-recovery">{modelRecovery}</div>
             )}
 
             <AsstComposer
