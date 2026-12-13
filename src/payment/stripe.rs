@@ -325,13 +325,18 @@ mod tests {
             }))
             .unwrap()
         };
-        let can_settle = |event: StripeEvent| {
-            event.is_checkout_payment_event() && event.data.object.is_paid()
-        };
+        let can_settle =
+            |event: StripeEvent| event.is_checkout_payment_event() && event.data.object.is_paid();
         assert!(can_settle(event("checkout.session.completed", "paid")));
         assert!(!can_settle(event("checkout.session.completed", "unpaid")));
-        assert!(can_settle(event("checkout.session.async_payment_succeeded", "paid")));
-        assert!(!can_settle(event("checkout.session.async_payment_failed", "unpaid")));
+        assert!(can_settle(event(
+            "checkout.session.async_payment_succeeded",
+            "paid"
+        )));
+        assert!(!can_settle(event(
+            "checkout.session.async_payment_failed",
+            "unpaid"
+        )));
     }
 
     #[test]

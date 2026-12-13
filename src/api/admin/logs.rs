@@ -154,7 +154,10 @@ pub async fn handle_list_request_logs(
     let user_email: Option<String>;
     let (filter_user, filter_channel) = if admin {
         resolved_filter = super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
-            state.user_store.get_by_email(email).map(|matched| matched.id)
+            state
+                .user_store
+                .get_by_email(email)
+                .map(|matched| matched.id)
         })?;
         (resolved_filter.as_deref(), q.channel.as_deref())
     } else {
@@ -236,7 +239,10 @@ pub async fn handle_export_request_logs(
     let filter_user_id: Option<String> = if admin {
         // 管理员：user 参数支持邮箱（解析为 UUID）或 UUID 原样；与列表页语义一致
         match super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
-            state.user_store.get_by_email(email).map(|matched| matched.id)
+            state
+                .user_store
+                .get_by_email(email)
+                .map(|matched| matched.id)
         }) {
             Ok(filter) => filter,
             Err(error) => return error.into_response(),

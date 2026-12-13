@@ -245,7 +245,10 @@ pub async fn handle_list_tokens(
     // 管理员的 user 筛选：邮箱自动解析为 user_id，UUID 原样
     let admin_user_filter = if view_all {
         super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
-            state.user_store.get_by_email(email).map(|matched| matched.id)
+            state
+                .user_store
+                .get_by_email(email)
+                .map(|matched| matched.id)
         })?
     } else {
         Some(user.id.clone())

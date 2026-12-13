@@ -1638,7 +1638,8 @@ pub async fn handle_stripe_webhook(
         }
         Err(error) => {
             tracing::error!("Stripe top-up settlement failed for {trade_no}: {error:#}");
-            error_response("Failed to settle order", StatusCode::INTERNAL_SERVER_ERROR).into_response()
+            error_response("Failed to settle order", StatusCode::INTERNAL_SERVER_ERROR)
+                .into_response()
         }
     }
 }

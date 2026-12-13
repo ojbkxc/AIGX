@@ -40,7 +40,7 @@ describe('useAutoRefresh polling guard', () => {
   });
 
   it('continues after the refresh callback throws synchronously', async () => {
-    const refresh = vi.fn<() => void>().mockImplementationOnce(() => { throw new Error('sync'); });
+    const refresh = vi.fn((): void => undefined).mockImplementationOnce(() => { throw new Error('sync'); });
     renderHook(() => useAutoRefresh('requests', refresh));
 
     await advance(0);
@@ -52,7 +52,7 @@ describe('useAutoRefresh polling guard', () => {
 
   it('does not overlap a pending refresh and resumes after it settles', async () => {
     let finish: (() => void) | undefined;
-    const refresh = vi.fn<() => void | Promise<void>>().mockImplementationOnce(
+    const refresh = vi.fn((): void | Promise<void> => undefined).mockImplementationOnce(
       () => new Promise<void>((resolve) => { finish = resolve; }),
     );
     renderHook(() => useAutoRefresh('requests', refresh));

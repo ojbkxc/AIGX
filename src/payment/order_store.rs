@@ -249,7 +249,10 @@ mod tests {
         assert!(s.get("t1").unwrap().paid_time.is_none());
         assert!(matches!(
             s.settle_topup("t1", |_| Ok(100)).unwrap(),
-            TopUpSettlement::Completed { credited_quota: 100, .. }
+            TopUpSettlement::Completed {
+                credited_quota: 100,
+                ..
+            }
         ));
         assert_eq!(store(&dir).get("t1").unwrap().status, "paid");
         assert!(matches!(

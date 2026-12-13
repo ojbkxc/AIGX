@@ -278,7 +278,7 @@ describe('Routing 页冒烟', () => {
     await screen.findByText('暂无可回放的请求');
     const calls = apiMock.listRequestLogs.mock.calls.length;
     const policyCalls = apiMock.getRoutingPolicy.mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '刷新', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
     await waitFor(() => expect(apiMock.listRequestLogs.mock.calls.length).toBeGreaterThan(calls));
     expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(policyCalls);
 

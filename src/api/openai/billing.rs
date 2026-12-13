@@ -829,7 +829,10 @@ pub(crate) fn reserve_usage(
     })
 }
 /// Allocate actual usage in the existing order, including zero for every unused hold.
-fn plan_sub_settlement(amounts: impl IntoIterator<Item = i64>, actual_cost: i64) -> (Vec<i64>, i64) {
+fn plan_sub_settlement(
+    amounts: impl IntoIterator<Item = i64>,
+    actual_cost: i64,
+) -> (Vec<i64>, i64) {
     let mut remaining = actual_cost.max(0);
     let takes = amounts
         .into_iter()

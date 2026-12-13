@@ -1545,11 +1545,7 @@ mod tests {
         // The no-runtime worker runs synchronously, but exercises the same
         // storage transaction used by queued writes on the async runtime.
         s.persist_async(&stale);
-        let on_disk: User = s
-            .store
-            .get(&format!("user:{}", stale.id))
-            .unwrap()
-            .unwrap();
+        let on_disk: User = s.store.get(&format!("user:{}", stale.id)).unwrap().unwrap();
         assert_eq!(on_disk.quota, 125);
         assert_eq!(on_disk.topup_receipts.get("t1"), Some(&25));
     }
