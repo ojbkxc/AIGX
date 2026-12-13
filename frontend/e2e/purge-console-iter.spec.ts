@@ -1697,6 +1697,31 @@ test('12 · 技能卡显示「实际扫描目录」（放错目录时靠它定�
   await expect(page.getByText(/扫不到任何 SKILL.md/)).toBeVisible();
 });
 
+test('分区搜索支持键盘跳转、打开已收起的分区和 Escape 返回', async ({ page }) => {
+  await mockPurge(page);
+  await gotoPurge(page);
+  const toggle = page.getByTestId('purge-group-toggle-resilience');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const jump = page.getByRole('button', { name: '跳转到分区' });
+  await jump.click();
+  const box = page.getByRole('combobox', { name: '搜索配置项' });
+  await expect(box).toBeFocused();
+  await box.fill('unknown-section');
+  await expect(page.locator('.purge-finder')).toContainText('无匹配结果');
+  await box.press('Escape');
+  await expect(jump).toBeFocused();
+  await jump.click();
+  await expect(box).toHaveValue('');
+  await box.press('ArrowDown');
+  await expect(page.locator('.purge-finder [aria-selected="true"]')).toContainText('改写词表');
+  await box.fill('重试上限');
+  await box.press('Enter');
+  await expect(box).toBeHidden();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByLabel('重试上限')).toBeInViewport();
+});
+
 test('11 · 页内导航条可跳到各区块', async ({ page }) => {
   await mockPurge(page);
   await gotoPurge(page);

@@ -1,6 +1,6 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import {
-  Activity, ArrowUpRight, BarChart3, BookOpen, Gauge, Layers, List,
+  Activity, ArrowUpRight, BarChart3, BookOpen, Gauge, Layers, Search, X,
   Puzzle, RotateCw, Settings2, SlidersHorizontal, TextCursorInput, Wand2,
 } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -83,6 +83,101 @@ const navItems = {
 const settings: PurgeGroupId[] = ['base', 'governance', 'resilience', 'preset', 'skills', 'advanced', 'preview'];
 const reports: PurgeGroupId[] = ['summary', 'stats'];
 
+/** 在分区标题和说明里搜索，不读取表单内容，也不触发保存。 */
+function SectionFinder({ t, onJump }: {
+  t: TFunction;
+  onJump: (anchor: string, section: boolean) => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [index, setIndex] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const needle = query.trim().toLowerCase();
+  const matches = PURGE_GROUPS.filter(({ id, label, hint, anchor }) => anchor &&
+    [t(navItems[id].label), t(label), t(hint)].some(text => text.toLowerCase().includes(needle)));
+  const current = matches[index];
+
+  function close(): void {
+    setOpen(false);
+    setQuery('');
+    setIndex(0);
+  }
+  function select(anchor: string | null): void {
+    close();
+    if (anchor) onJump(anchor, true);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !panel.current?.contains(event.target) &&
+          !trigger.current?.contains(event.target)) close();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open) panel.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [index, query, open]);
+
+  return (
+    <>
+      <button type="button" className="purge-nav-picker" aria-label={t('跳转到分区')}
+        title={t('跳转到分区')} aria-expanded={open} ref={trigger}
+        onClick={() => open ? close() : setOpen(true)}>
+        {open ? <X size={17} /> : <Search size={17} />}
+        <span>{t('搜索')}</span>
+      </button>
+      {open && (
+        <div className="purge-finder" ref={panel}>
+          <input
+            autoFocus role="combobox" className="form-input"
+            aria-label={t('搜索配置项')} placeholder={t('搜索配置项')}
+            aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
+            aria-activedescendant={current ? listId + '-' + current.id : undefined}
+            value={query} onChange={event => { setQuery(event.target.value); setIndex(0); }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+                trigger.current?.focus();
+              } else if (event.key === 'Enter' && current) {
+                event.preventDefault();
+                select(current.anchor);
+              } else if (matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                event.preventDefault();
+                setIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+              }
+            }}
+          />
+          <div id={listId} role="listbox" aria-label={t('跳转到分区')}>
+            {matches.map(({ id, label, hint, anchor }, i) => {
+              const Icon = navItems[id].icon;
+              return (
+                <div role="option" id={listId + '-' + id} key={id} aria-selected={index === i}
+                  onMouseDown={event => event.preventDefault()} onClick={() => select(anchor)}>
+                  <Icon size={17} aria-hidden />
+                  <div><strong>{t(label)}</strong><small>{t(hint)}</small></div>
+                </div>
+              );
+            })}
+          </div>
+          {!matches.length && <p role="status">{t('无匹配结果')}</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
 export const PageNav = memo(function PageNav({ t, warnings, onJump }: {
   t: TFunction;
   warnings: number;
@@ -162,15 +257,7 @@ export const PageNav = memo(function PageNav({ t, warnings, onJump }: {
         </nav>
         <div className="purge-nav-reports">{reports.map(entry)}</div>
       </div>
-      <label className="purge-nav-picker">
-        <List size={18} aria-hidden />
-        <select aria-label={t('跳转到分区')} value="" onChange={(event) => go(event.target.value)}>
-          <option value="" disabled>{t('跳转到分区')}</option>
-          {[...settings, ...reports].map((id) => (
-            <option key={id} value={id}>{t(navItems[id].label)}</option>
-          ))}
-        </select>
-      </label>
+      <SectionFinder t={t} onJump={onJump} />
     </div>
   );
 });
