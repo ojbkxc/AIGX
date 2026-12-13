@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -76,6 +76,7 @@ export default function Tickets(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const admin = isAdmin();
+  const queryClient = useQueryClient();
 
   const [error, setError] = useState('');
 
@@ -83,7 +84,10 @@ export default function Tickets(): JSX.Element {
   const [detail, setDetail] = useState<TicketItem | null>(null);
   const [messages, setMessages] = useState<TicketMessageItem[]>([]);
   const [replyText, setReplyText] = useState('');
-  const [sending, setSending] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const detailGeneration = useRef(0);
+  const mutationPending = useRef(false);
+  const [pendingAction, setPendingAction] = useState<{ id: string; kind: 'reply' | 'close' } | null>(null);
 
   // 新建工单表单
   const [showCreate, setShowCreate] = useState(false);
@@ -182,10 +186,10 @@ export default function Tickets(): JSX.Element {
     }
   }, [listQuery.isError, listQuery.isSuccess, listQuery.error]);
 
-  const openDetail = async (id: string) => {
-    setError('');
+  const loadDetail = async (id: string, generation: number) => {
     try {
       const res = admin ? await api.adminListTickets({ id }) : await api.listTickets(id);
+      if (detailGeneration.current !== generation) return;
       const data = res?.data;
       const ticket = (Array.isArray(data) ? (data as unknown as TicketItem[])[0] : data) as TicketItem | undefined;
       if (!ticket) {
@@ -194,16 +198,25 @@ export default function Tickets(): JSX.Element {
       }
       setDetail(ticket);
       setMessages(Array.isArray(ticket.message) ? (ticket.message as TicketMessageItem[]) : []);
-      setReplyText('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (detailGeneration.current === generation) {
+        setDetailError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
+  const openDetail = (id: string) => {
+    setDetailError('');
+    setReplyText('');
+    return loadDetail(id, ++detailGeneration.current);
+  };
+
   const closeDetail = () => {
+    ++detailGeneration.current;
     setDetail(null);
     setMessages([]);
     setReplyText('');
+    setDetailError('');
   };
 
   const handleCreate = async (e: FormEvent) => {
@@ -235,44 +248,37 @@ export default function Tickets(): JSX.Element {
     }
   };
 
-  const handleReply = async () => {
-    if (!detail) return;
-    if (!replyText.trim()) {
+  const mutateDetail = async (kind: 'reply' | 'close') => {
+    if (!detail || mutationPending.current) return;
+    const message = replyText.trim();
+    if (kind === 'reply' && !message) {
       addToast(t('回复内容不能为空'), 'error');
       return;
     }
-    setSending(true);
-    setError('');
+    const id = detail.id;
+    const generation = detailGeneration.current;
+    mutationPending.current = true;
+    setPendingAction({ id, kind });
+    setDetailError('');
     try {
-      const res = admin
-        ? await api.adminReplyTicket(detail.id, replyText.trim())
-        : await api.replyTicket(detail.id, replyText.trim());
-      const updated = res?.data as TicketItem | undefined;
-      if (updated) setDetail(updated);
-      setReplyText('');
-      addToast(t('回复成功'));
-      // 重新拉取详情（含最新消息）
-      await openDetail(detail.id);
+      const res = kind === 'reply'
+        ? await (admin ? api.adminReplyTicket(id, message) : api.replyTicket(id, message))
+        : await (admin ? api.adminCloseTicket(id) : api.closeTicket(id));
+      addToast(t(kind === 'reply' ? '回复成功' : '工单已关闭'));
+      void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+      if (detailGeneration.current !== generation) return;
+      if (res?.data) setDetail(res.data);
+      if (kind === 'reply') setReplyText('');
+      await loadDetail(id, generation);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (detailGeneration.current === generation) {
+        setDetailError(err instanceof Error ? err.message : String(err));
+      } else {
+        addToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     } finally {
-      setSending(false);
-    }
-  };
-
-  const handleClose = async () => {
-    if (!detail) return;
-    setError('');
-    try {
-      const res = admin
-        ? await api.adminCloseTicket(detail.id)
-        : await api.closeTicket(detail.id);
-      const updated = res?.data as TicketItem | undefined;
-      if (updated) setDetail(updated);
-      addToast(t('工单已关闭'));
-      await openDetail(detail.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      mutationPending.current = false;
+      setPendingAction(null);
     }
   };
 
@@ -296,7 +302,7 @@ export default function Tickets(): JSX.Element {
           <p>{t('工单')} #{String(detail.id).slice(0, 8)}</p>
         </div>
 
-        {error && !listQuery.isError && <div className="error-message">{error}</div>}
+        {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
         <Card
           title={
@@ -329,17 +335,18 @@ export default function Tickets(): JSX.Element {
               <Textarea
                 placeholder={t('输入回复内容…')}
                 value={replyText}
+                disabled={pendingAction?.id === detail.id}
                 onChange={(e) => setReplyText(e.target.value)}
                 rows={3}
               />
               <div className="tk-reply-actions">
-                <Button variant="outline" onClick={handleClose} disabled={sending}>
+                <Button variant="outline" onClick={() => void mutateDetail('close')} disabled={pendingAction !== null}>
                   <X size={15} />
                   {t('关闭工单')}
                 </Button>
-                <Button onClick={handleReply} disabled={sending}>
+                <Button onClick={() => void mutateDetail('reply')} disabled={pendingAction !== null}>
                   <Send size={15} />
-                  {sending ? t('发送中...') : t('发送回复')}
+                  {pendingAction?.id === detail.id && pendingAction.kind === 'reply' ? t('发送中...') : t('发送回复')}
                 </Button>
               </div>
             </div>
@@ -358,6 +365,7 @@ export default function Tickets(): JSX.Element {
       />
 
       {error && <div className="error-message">{error}</div>}
+      {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
       {!admin && (
         <Card bodyClassName="">

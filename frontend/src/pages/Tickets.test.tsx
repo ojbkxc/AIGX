@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import i18n from 'i18next';
+import { i18nReady } from '../i18n';
+import type { TicketItem } from '../types';
+
+const mocks = vi.hoisted(() => ({
+  admin: true,
+  list: vi.fn(),
+  reply: vi.fn(),
+  close: vi.fn(),
+  toast: vi.fn(),
+}));
+
+vi.mock('../api', () => ({
+  api: {
+    adminListTickets: (params: { id?: string }) => mocks.list(params.id),
+    listTickets: (id?: string) => mocks.list(id),
+    adminReplyTicket: mocks.reply,
+    replyTicket: mocks.reply,
+    adminCloseTicket: mocks.close,
+    closeTicket: mocks.close,
+  },
+}));
+vi.mock('../lib/utils', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/utils')>(),
+  isAdmin: () => mocks.admin,
+}));
+vi.mock('../components/Toast', () => ({ useToast: () => mocks.toast }));
+
+import Tickets from './Tickets';
+
+const first: TicketItem = {
+  id: 'first', subject: 'First ticket', user_id: 'u1', status: 0,
+  reply_status: 0, level: 1, created_at: 1, updated_at: 1,
+};
+const second: TicketItem = { ...first, id: 'second', subject: 'Second ticket' };
+const ok = <T,>(data: T) => ({ success: true, data });
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { resolve, promise };
+}
+
+function renderTickets() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={client}><Tickets /></QueryClientProvider>);
+}
+
+async function open(subject: string) {
+  const row = (await screen.findByText(subject)).closest('tr')!;
+  fireEvent.click(within(row).getByRole('button', { name: '展开详情' }));
+}
+
+beforeEach(async () => {
+  await i18nReady;
+  await i18n.changeLanguage('zh');
+  localStorage.clear();
+  vi.resetAllMocks();
+  mocks.admin = true;
+  mocks.list.mockImplementation(async (id?: string) =>
+    id === first.id ? ok(first) : id === second.id ? ok(second) : { ...ok([first, second]), total: 2 });
+});
+afterEach(cleanup);
+
+describe('工单详情并发操作', () => {
+  it('连续打开两笔工单时，迟到的详情不会覆盖最后选择', async () => {
+    const late = deferred<ReturnType<typeof ok<TicketItem>>>();
+    const list = mocks.list.getMockImplementation()!;
+    mocks.list.mockImplementation((id?: string) => id === first.id ? late.promise : list(id));
+    renderTickets();
+    await open(first.subject);
+    await open(second.subject);
+    await screen.findByRole('heading', { name: second.subject });
+    await act(async () => late.resolve(ok(first)));
+    expect(screen.getByRole('heading', { name: second.subject })).toBeTruthy();
+  });
+
+  it('关闭请求未完成时不会重复关闭，也不会同时发送回复', async () => {
+    const closing = deferred<ReturnType<typeof ok<TicketItem>>>();
+    mocks.close.mockReturnValue(closing.promise);
+    renderTickets();
+    await open(first.subject);
+    await screen.findByRole('heading', { name: first.subject });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft' } });
+    const close = screen.getByRole('button', { name: '关闭工单' });
+    fireEvent.click(close);
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }));
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+    expect(mocks.reply).not.toHaveBeenCalled();
+    const closed = { ...first, status: 1 };
+    mocks.list.mockImplementation(async (id?: string) =>
+      id === first.id ? ok(closed) : { ...ok([closed, second]), total: 2 });
+    await act(async () => closing.resolve(ok(closed)));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '关闭工单' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    const row = (await screen.findByText(first.subject)).closest('tr')!;
+    expect(await within(row).findByText('已关闭')).toBeTruthy();
+  });
+
+  it('用户回复完成时，不夺回已切换的工单或清除另一笔草稿', async () => {
+    mocks.admin = false;
+    const sending = deferred<ReturnType<typeof ok<TicketItem>>>();
+    mocks.reply.mockReturnValue(sending.promise);
+    renderTickets();
+    await open(first.subject);
+    await screen.findByRole('heading', { name: first.subject });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'First reply' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await open(second.subject);
+    await screen.findByRole('heading', { name: second.subject });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Second draft' } });
+    await act(async () => sending.resolve(ok(first)));
+    expect(screen.getByRole('heading', { name: second.subject })).toBeTruthy();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Second draft');
+    expect(mocks.reply).toHaveBeenCalledWith(first.id, 'First reply');
+  });
+});
