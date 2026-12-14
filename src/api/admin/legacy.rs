@@ -361,7 +361,20 @@ pub async fn handle_my_orders(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let u = verify_user(&state, &headers).await?;
     let orders = state.order_store.list_by_user(&u.id);
-    Ok(Json(serde_json::json!({ "success": true, "data": orders })))
+    let public_orders: Vec<_> = orders
+        .iter()
+        .map(|order| {
+            let mut value = super::orders::order_json(order);
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("manual_evidence");
+                fields.remove("archived_at");
+            }
+            value
+        })
+        .collect();
+    Ok(Json(
+        serde_json::json!({ "success": true, "data": public_orders }),
+    ))
 }
 
 /// GET /api/aff - 获取当前用户邀请码（对齐 new-api GetAffCode）。
@@ -465,7 +478,10 @@ pub async fn handle_do_checkin(
         })));
     }
     match state.checkin_store.checkin(&u.id, &setting, |amount| {
-        state.user_store.add_quota(&u.id, amount)
+        state
+            .user_store
+            .add_quota_with_kind(&u.id, amount, crate::user::wallet::WalletEventKind::Checkin)
+            .map(|_| ())
     }) {
         Ok(rec) => {
             tracing::info!("Checkin: user {} awarded {} quota", u.id, rec.quota_awarded);
@@ -821,7 +837,9 @@ pub async fn handle_epay_notify(
         Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => {
             "success".into_response()
         }
-        Ok(TopUpSettlement::NotPending) => "fail".into_response(),
+        Ok(TopUpSettlement::NotPending | TopUpSettlement::EvidenceConflict) => {
+            "fail".into_response()
+        }
         Err(error) => {
             tracing::error!(
                 "Epay top-up settlement failed for {}: {error:#}",
@@ -874,7 +892,7 @@ pub async fn handle_epay_return(
     let outcome =
         match settle_epay_topup(&state, &config, &verify.out_trade_no, callback_money).await {
             Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => "success",
-            Ok(TopUpSettlement::NotPending) => "fail",
+            Ok(TopUpSettlement::NotPending | TopUpSettlement::EvidenceConflict) => "fail",
             Err(error) => {
                 tracing::error!(
                     "Epay return settlement failed for {}: {error:#}",
@@ -1516,6 +1534,9 @@ pub async fn handle_stripe_topup(
         status: "pending".into(),
         create_time: chrono::Utc::now().timestamp(),
         paid_time: None,
+        archived_at: None,
+        credited_quota: None,
+        manual_evidence: None,
     };
     if let Err(e) = state.order_store.insert(&order) {
         tracing::error!("Failed to create stripe order: {e}");
@@ -1633,7 +1654,7 @@ pub async fn handle_stripe_webhook(
         Ok(TopUpSettlement::AlreadyPaid) => {
             Json(serde_json::json!({"received": true, "already_processed": true})).into_response()
         }
-        Ok(TopUpSettlement::NotPending) => {
+        Ok(TopUpSettlement::NotPending | TopUpSettlement::EvidenceConflict) => {
             error_response("Order not found or not pending", StatusCode::CONFLICT).into_response()
         }
         Err(error) => {

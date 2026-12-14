@@ -96,9 +96,10 @@ describe('角色过滤：订单入口', () => {
     expect(userKeys()).not.toContain('/orders-admin');
   });
 
-  it('其它菜单不受影响（正控：管理员仍见系统设置/钱包）', () => {
+  it('个人钱包从管理员导航移出，机构订单和系统设置保留', () => {
     expect(adminKeys()).toContain('/settings');
-    expect(adminKeys()).toContain('/wallet');
+    expect(adminKeys()).not.toContain('/wallet');
+    expect(userKeys()).toContain('/wallet');
     expect(adminKeys()).toContain('/keys');
   });
 

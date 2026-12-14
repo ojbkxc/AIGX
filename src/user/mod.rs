@@ -20,6 +20,8 @@ use std::sync::Arc;
 use crate::storage::FileStore;
 
 pub mod checkin;
+pub(crate) mod wallet;
+use wallet::{WalletChange, WalletEventKind, WalletJournal};
 
 /// 内置默认管理员邮箱（首次启动自动创建，用户要求不可更改/删除/禁用）。
 /// main.rs 的 ensure_default_admin 与 admin users.rs 的锁定逻辑共用此常量。
@@ -105,6 +107,10 @@ pub struct User {
     /// a retry after a crash never needs to guess whether the money was posted.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     topup_receipts: HashMap<String, i64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    quota_adjustments: HashMap<String, QuotaAdjustment>,
+    #[serde(default, skip_serializing_if = "WalletJournal::is_empty")]
+    wallet_journal: WalletJournal,
     /// 已用配额
     #[serde(default)]
     pub used_quota: i64,
@@ -204,12 +210,34 @@ fn default_group() -> String {
     "default".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QuotaAdjustment {
+    pub delta: i64,
+    pub reason: String,
+    pub actor: String,
+    pub quota: i64,
+    pub remaining: i64,
+    pub recorded_at: i64,
+}
+
+#[derive(Debug)]
+pub(crate) enum QuotaAdjustmentError {
+    MissingUser,
+    Conflict,
+    InvalidBalance,
+    Storage(anyhow::Error),
+}
+
 impl User {
     fn follows_topup_receipts_of(&self, current: &Self) -> bool {
         current
             .topup_receipts
             .iter()
             .all(|(order, amount)| self.topup_receipts.get(order) == Some(amount))
+            && current
+                .quota_adjustments
+                .iter()
+                .all(|(id, receipt)| self.quota_adjustments.get(id) == Some(receipt))
     }
 
     /// 剩余可用配额（扣除已用 + 已预留，非负）
@@ -253,6 +281,7 @@ pub(crate) struct SubscriptionPurchaseDebit {
     amount: i64,
     pub(crate) previous_group: Option<String>,
     upgrade_group: String,
+    order_no: String,
 }
 
 /// 用户存储
@@ -428,6 +457,8 @@ impl UserStore {
             role,
             quota,
             topup_receipts: HashMap::new(),
+            quota_adjustments: HashMap::new(),
+            wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -451,12 +482,7 @@ impl UserStore {
             password_set: true,
             created_at: chrono::Utc::now().timestamp(),
         };
-        self.persist(&user)?;
-        self.by_id.write().insert(user.id.clone(), user.clone());
-        self.by_email
-            .write()
-            .insert(user.email.clone(), user.id.clone());
-        Ok(user)
+        self.insert_user(user)
     }
 
     /// 创建用户（带邮箱和用户名）
@@ -485,6 +511,8 @@ impl UserStore {
             role,
             quota,
             topup_receipts: HashMap::new(),
+            quota_adjustments: HashMap::new(),
+            wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -508,12 +536,7 @@ impl UserStore {
             password_set: true,
             created_at: chrono::Utc::now().timestamp(),
         };
-        self.persist(&user)?;
-        self.by_id.write().insert(user.id.clone(), user.clone());
-        self.by_email
-            .write()
-            .insert(user.email.clone(), user.id.clone());
-        Ok(user)
+        self.insert_user(user)
     }
 
     /// 为 OAuth 首次登录创建用户：随机密码不可用（password_set=false），
@@ -544,6 +567,8 @@ impl UserStore {
             role: Role::User,
             quota,
             topup_receipts: HashMap::new(),
+            quota_adjustments: HashMap::new(),
+            wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
             next_reservation_token: 0,
@@ -573,12 +598,7 @@ impl UserStore {
             "linuxdo" => user.oauth_linuxdo = identity.to_string(),
             _ => anyhow::bail!("unknown oauth provider {provider}"),
         }
-        self.persist(&user)?;
-        self.by_id.write().insert(user.id.clone(), user.clone());
-        self.by_email
-            .write()
-            .insert(user.email.clone(), user.id.clone());
-        Ok(user)
+        self.insert_user(user)
     }
 
     /// 按 provider 稳定身份查找用户（显式绑定优先）。返回 None 表示该身份未绑定任何人。
@@ -626,7 +646,11 @@ impl UserStore {
     /// 通过邮箱查找用户
     pub fn get_by_email(&self, email: &str) -> Option<User> {
         let id = self.by_email.read().get(email)?.clone();
-        self.by_id.read().get(&id).cloned()
+        self.by_id
+            .read()
+            .get(&id)
+            .filter(|user| user.email == email)
+            .cloned()
     }
 
     /// 兼容旧接口：通过 username 查找（优先 email 索引）
@@ -659,53 +683,149 @@ impl UserStore {
         }
     }
 
+    fn insert_user(&self, user: User) -> Result<User> {
+        let mut users = self.by_id.write();
+        let mut emails = self.by_email.write();
+        anyhow::ensure!(!emails.contains_key(&user.email), "email already exists");
+        self.persist(&user)?;
+        users.insert(user.id.clone(), user.clone());
+        emails.insert(user.email.clone(), user.id.clone());
+        Ok(user)
+    }
+
+    /// A synchronous accepted edit must actually persist, not silently lose a
+    /// stale-write race (unlike best-effort background snapshots).
+    fn commit_user_edit(&self, before: &User, next: User) -> Result<User> {
+        if wallet::book_balance(before) != wallet::book_balance(&next) {
+            return self.commit_wallet_change(before, next, WalletEventKind::OtherAdjustment, None);
+        }
+        let key = format!("user:{}", next.id);
+        self.store.mutate::<User, _>(&key, move |current| {
+            let current = current.ok_or_else(|| anyhow::anyhow!("user no longer exists"))?;
+            anyhow::ensure!(
+                current.version < next.version && next.follows_topup_receipts_of(&current),
+                "user snapshot is behind storage"
+            );
+            Ok(next)
+        })
+    }
+
+    fn commit_wallet_change(
+        &self,
+        before: &User,
+        next: User,
+        kind: WalletEventKind,
+        reference: Option<String>,
+    ) -> Result<User> {
+        let change = WalletChange::new(before, kind, reference);
+        wallet::mutate(&self.store, &before.id, move |current| {
+            anyhow::ensure!(
+                current.version < next.version && next.follows_topup_receipts_of(current),
+                "wallet snapshot is behind storage"
+            );
+            Ok((next, Some(change)))
+        })
+    }
+
+    fn finish_wallet_usage(&self, current: &mut User, mut next: User) {
+        match self.commit_wallet_change(current, next.clone(), WalletEventKind::WalletUsage, None) {
+            Ok(saved) => *current = saved,
+            Err(error) => {
+                // Keep the preexisting charge semantics on storage failure: accrue it
+                // in memory rather than giving away quota. Mark the loss of exact
+                // evidence before any later snapshot or background retry can obscure it.
+                tracing::error!(user = %current.id, %error, "Wallet usage journal unavailable");
+                next.wallet_journal.gap = true;
+                self.persist_async(&next);
+                *current = next;
+            }
+        }
+    }
+
     pub fn update(&self, id: &str, mutator: impl FnOnce(&mut User)) -> Result<User> {
-        // 写锁内完成读-改-写：原实现「读锁克隆→改→写锁覆盖回」与并发的
-        // try_charge/add_quota_atomic（同样在写锁内改 quota）会产生丢失
-        // 更新——update 后写覆盖掉并发的扣费/充值。此处持写锁后再执行
-        // mutator，保证与所有配额变更路径串行化。
         let mut by_id = self.by_id.write();
-        let user = by_id
+        let current = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
-        let old_email = user.email.clone();
-        mutator(user);
-        user.bump_version();
-        // 邮箱变更校验（写锁内做，读到的 by_email 与写入之间无窗口）
-        if user.email != old_email {
-            if user.email.is_empty() {
-                anyhow::bail!("email cannot be empty");
-            }
-            if !is_valid_email(&user.email) {
-                anyhow::bail!("invalid email format");
-            }
-            if self.by_email.read().contains_key(&user.email)
-                && self.by_email.read().get(&user.email) != Some(&id.to_string())
-            {
-                anyhow::bail!("email already exists");
-            }
+        let mut next = current.clone();
+        mutator(&mut next);
+        let changed_email = next.email != current.email;
+        let mut emails = changed_email.then(|| self.by_email.write());
+        if let Some(emails) = &emails {
+            anyhow::ensure!(is_valid_email(&next.email), "invalid email format");
+            anyhow::ensure!(
+                !emails.get(&next.email).is_some_and(|owner| owner != id),
+                "email already exists"
+            );
         }
-        let snapshot = user.clone();
-        drop(by_id);
-        self.persist(&snapshot)?;
-        let mut by_email = self.by_email.write();
-        if !old_email.is_empty() {
-            by_email.remove(&old_email);
+        next.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        let next = self.commit_user_edit(current, next)?;
+        if let Some(emails) = &mut emails {
+            emails.remove(&current.email);
+            emails.insert(next.email.clone(), next.id.clone());
         }
-        if !snapshot.email.is_empty() {
-            by_email.insert(snapshot.email.clone(), snapshot.id.clone());
+        *current = next.clone();
+        Ok(next)
+    }
+
+    pub(crate) fn adjust_quota(
+        &self,
+        id: &str,
+        operation_id: &str,
+        delta: i64,
+        reason: &str,
+        actor: &str,
+    ) -> std::result::Result<(QuotaAdjustment, bool), QuotaAdjustmentError> {
+        let mut users = self.by_id.write();
+        let current = users.get_mut(id).ok_or(QuotaAdjustmentError::MissingUser)?;
+        if let Some(receipt) = current.quota_adjustments.get(operation_id) {
+            if receipt.delta != delta || receipt.reason != reason || receipt.actor != actor {
+                return Err(QuotaAdjustmentError::Conflict);
+            }
+            return Ok((receipt.clone(), false));
         }
-        Ok(snapshot)
+        if delta == 0 || (delta < 0 && delta.unsigned_abs() > current.remaining() as u64) {
+            return Err(QuotaAdjustmentError::InvalidBalance);
+        }
+        let mut next = current.clone();
+        next.quota = next
+            .quota
+            .checked_add(delta)
+            .filter(|quota| (0..=9_007_199_254_740_991).contains(quota))
+            .ok_or(QuotaAdjustmentError::InvalidBalance)?;
+        next.version = next.version.checked_add(1).ok_or_else(|| {
+            QuotaAdjustmentError::Storage(anyhow::anyhow!("user version overflow"))
+        })?;
+        let receipt = QuotaAdjustment {
+            delta,
+            reason: reason.to_owned(),
+            actor: actor.to_owned(),
+            quota: next.quota,
+            remaining: next.remaining(),
+            recorded_at: chrono::Utc::now().timestamp(),
+        };
+        next.quota_adjustments
+            .insert(operation_id.to_owned(), receipt.clone());
+        *current = self
+            .commit_wallet_change(
+                current,
+                next,
+                WalletEventKind::ManualAdjustment,
+                Some(operation_id.to_owned()),
+            )
+            .map_err(QuotaAdjustmentError::Storage)?;
+        Ok((receipt, true))
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        let user = self.get_by_id(id);
-        if let Some(u) = user {
+        let mut users = self.by_id.write();
+        if let Some(user) = users.get(id) {
             self.store.delete(&format!("user:{id}"))?;
-            self.by_id.write().remove(id);
-            if !u.email.is_empty() {
-                self.by_email.write().remove(&u.email);
-            }
+            self.by_email.write().remove(&user.email);
+            users.remove(id);
         }
         Ok(())
     }
@@ -721,18 +841,16 @@ impl UserStore {
         let user = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
-        let key = format!("user:{id}");
         let trade_no = trade_no.to_owned();
         let receipt_key = trade_no.clone();
+        let change = WalletChange::new(user, WalletEventKind::Topup, Some(trade_no.clone()));
         let mut desired = user.clone();
-        let saved = self.store.mutate::<User, _>(&key, move |current| {
-            let current = current.ok_or_else(|| anyhow::anyhow!("user no longer exists"))?;
+        let saved = wallet::mutate(&self.store, id, move |current| {
             if current.topup_receipts.contains_key(&trade_no) {
-                // The balance and receipt are already durable.
-                return Ok(current);
+                return Ok((current.clone(), None));
             }
             anyhow::ensure!(
-                current.version <= desired.version && desired.follows_topup_receipts_of(&current),
+                current.version <= desired.version && desired.follows_topup_receipts_of(current),
                 "user snapshot is behind storage; unable to settle top-up"
             );
             anyhow::ensure!(
@@ -748,7 +866,7 @@ impl UserStore {
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
             desired.topup_receipts.insert(trade_no, quota);
-            Ok(desired)
+            Ok((desired, Some(change)))
         })?;
         let credited = saved.topup_receipts[&receipt_key];
         // Never regress pending in-memory deductions on a replay.
@@ -758,29 +876,41 @@ impl UserStore {
         Ok(credited)
     }
 
-    /// 原子增加配额（充值入账）。
-    ///
-    /// B02 修复：原 `add_quota` 走非原子的 `update`（读-克隆-改-写回），
-    /// 与原子的 `try_charge` 并发时会产生丢失更新（后写覆盖前写）。
-    /// 本方法与 `try_charge` 一样在写锁内更新内存，异步持久化。
-    /// 支付订单有独立的同步持久化入口 `credit_topup_once`。
-    pub fn add_quota_atomic(&self, id: &str, delta: i64) -> Result<User> {
+    /// Credit a balance and journal row together. Wallet payment callbacks must
+    /// use the dedicated order-idempotent credit_topup_once entry point.
+    pub(crate) fn add_quota_with_kind(
+        &self,
+        id: &str,
+        delta: i64,
+        kind: WalletEventKind,
+    ) -> Result<User> {
         let mut by_id = self.by_id.write();
         let user = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
-        user.quota += delta;
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        // 锁外异步落盘（P1-4：version 单调校验防乱序覆盖——旧注释担心的
-        // 「先放锁再写盘、后写覆盖前写」由 persist_async 的 version 比较兜住：
-        // 落盘前读回当前存储，version 不低于本快照则丢弃，杜绝旧值覆盖新值）。
-        self.persist_async(&snapshot);
-        Ok(snapshot)
+        if delta == 0 {
+            return Ok(user.clone());
+        }
+        let mut next = user.clone();
+        next.quota = next
+            .quota
+            .checked_add(delta)
+            .ok_or_else(|| anyhow::anyhow!("wallet quota overflow"))?;
+        next.version = next
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        let saved = self.commit_wallet_change(user, next, kind, None)?;
+        *user = saved.clone();
+        Ok(saved)
     }
 
-    /// 增加配额（充值入账，委托原子实现）
+    #[cfg(test)]
+    pub fn add_quota_atomic(&self, id: &str, delta: i64) -> Result<User> {
+        self.add_quota_with_kind(id, delta, WalletEventKind::OtherAdjustment)
+    }
+
+    #[cfg(test)]
     pub fn add_quota(&self, id: &str, amount: i64) -> Result<()> {
         self.add_quota_atomic(id, amount)?;
         Ok(())
@@ -793,6 +923,7 @@ impl UserStore {
         id: &str,
         amount: i64,
         upgrade_group: &str,
+        order_no: &str,
     ) -> Result<Option<SubscriptionPurchaseDebit>> {
         anyhow::ensure!(amount >= 0, "negative subscription cost");
         let mut by_id = self.by_id.write();
@@ -815,13 +946,18 @@ impl UserStore {
                 next.group = upgrade_group.to_owned();
             }
             next.bump_version();
-            Self::persist_snapshot(&self.store, next.clone(), false)?;
-            *user = next;
+            *user = self.commit_wallet_change(
+                user,
+                next,
+                WalletEventKind::SubscriptionPurchase,
+                Some(order_no.to_owned()),
+            )?;
         }
         Ok(Some(SubscriptionPurchaseDebit {
             amount,
             previous_group,
             upgrade_group: upgrade_group.to_owned(),
+            order_no: order_no.to_owned(),
         }))
     }
 
@@ -851,8 +987,12 @@ impl UserStore {
             next.group = previous;
         }
         next.bump_version();
-        Self::persist_snapshot(&self.store, next.clone(), false)?;
-        *user = next;
+        *user = self.commit_wallet_change(
+            user,
+            next,
+            WalletEventKind::SubscriptionRefund,
+            Some(debit.order_no),
+        )?;
         Ok(())
     }
 
@@ -869,13 +1009,10 @@ impl UserStore {
         if user.remaining() < amount {
             return false;
         }
-        user.used_quota += amount;
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        // 锁外异步落盘；失败只记日志不清零内存态——计费已经在内存里扣了，
-        // 回滚会让用户白嫖，宁可下次写盘纠正。
-        self.persist_async(&snapshot);
+        let mut next = user.clone();
+        next.used_quota = next.used_quota.saturating_add(amount);
+        next.bump_version();
+        self.finish_wallet_usage(user, next);
         true
     }
 
@@ -898,25 +1035,24 @@ impl UserStore {
             Some(u) => u,
             None => return false,
         };
+        let mut next = user.clone();
         let over = accrue_usage(
-            &mut user.used_quota,
-            &mut user.overdraft_quota,
-            Some(user.quota),
+            &mut next.used_quota,
+            &mut next.overdraft_quota,
+            Some(next.quota),
             amount,
         );
         if over > 0 {
             tracing::warn!(
-                user = %user.id,
+                user = %next.id,
                 overdraft_delta = over,
-                used_quota = user.used_quota,
-                quota = user.quota,
+                used_quota = next.used_quota,
+                quota = next.quota,
                 "direct charge exceeded user quota; recorded as overdraft"
             );
         }
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        self.persist_async(&snapshot);
+        next.bump_version();
+        self.finish_wallet_usage(user, next);
         true
     }
 
@@ -968,29 +1104,35 @@ impl UserStore {
             Some(u) => u,
             None => return,
         };
-        // 按 token 精确摘除本次预留（不存在则视为已结算，防御性 no-op）
-        if let Some(pos) = user.reservations.iter().position(|r| r.token == token) {
-            user.reservations.remove(pos);
-        }
+        // A removed reservation is no longer chargeable (including a retry of
+        // a completed settlement). Do not emit a second wallet debit.
+        let Some(pos) = user.reservations.iter().position(|r| r.token == token) else {
+            return;
+        };
+        let mut next = user.clone();
+        next.reservations.remove(pos);
         let over = accrue_usage(
-            &mut user.used_quota,
-            &mut user.overdraft_quota,
-            Some(user.quota),
+            &mut next.used_quota,
+            &mut next.overdraft_quota,
+            Some(next.quota),
             actual,
         );
         if over > 0 {
             tracing::warn!(
-                user = %user.id,
+                user = %next.id,
                 overdraft_delta = over,
-                used_quota = user.used_quota,
-                quota = user.quota,
+                used_quota = next.used_quota,
+                quota = next.quota,
                 "settle_quota exceeded user quota; recorded as overdraft"
             );
         }
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        self.persist_async(&snapshot);
+        next.bump_version();
+        if actual > 0 {
+            self.finish_wallet_usage(user, next);
+        } else {
+            *user = next;
+            self.persist_async(user);
+        }
     }
 
     /// 释放预留配额（P0-2：按 token 精确归还，不产生任何消费）。
@@ -1101,7 +1243,7 @@ impl UserStore {
         })?;
         // 新用户：奖励直接进可用配额（注册即用）
         if quota_for_invitee > 0 {
-            self.add_quota(invitee_id, quota_for_invitee)?;
+            self.add_quota_with_kind(invitee_id, quota_for_invitee, WalletEventKind::Referral)?;
         }
         Ok((quota_for_inviter.max(0), quota_for_invitee.max(0)))
     }
@@ -1117,12 +1259,14 @@ impl UserStore {
         if amount <= 0 {
             return Ok(0);
         }
-        user.aff_quota = 0;
-        user.quota += amount;
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
-        self.persist(&snapshot)?;
+        let mut next = user.clone();
+        next.aff_quota = 0;
+        next.quota = next
+            .quota
+            .checked_add(amount)
+            .ok_or_else(|| anyhow::anyhow!("referral quota overflow"))?;
+        next.bump_version();
+        *user = self.commit_wallet_change(user, next, WalletEventKind::Referral, None)?;
         Ok(amount)
     }
 
@@ -1275,6 +1419,56 @@ mod tests {
         UserStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn rejected_profile_update_never_changes_balance_or_email_index() {
+        let s = store();
+        let user = s.create("profile@test.com", "pw", Role::User, 100).unwrap();
+        let other = s.create("occupied@test.com", "pw", Role::User, 1).unwrap();
+        assert!(s
+            .update(&user.id, |draft| {
+                draft.email.clone_from(&other.email);
+                draft.quota = 1;
+            })
+            .is_err());
+        assert_eq!(s.get_by_email(&user.email).unwrap().quota, 100);
+        assert_eq!(s.get_by_email(&other.email).unwrap().id, other.id);
+        s.store.delete(&format!("user:{}", user.id)).unwrap();
+        assert!(s
+            .update(&user.id, |draft| draft.remark = "not saved".into())
+            .is_err());
+        assert!(s.get_by_id(&user.id).unwrap().remark.is_empty());
+    }
+
+    #[test]
+    fn adjustment_is_durable_idempotent_and_respects_pending_holds() {
+        let dir = TempDir::new().unwrap();
+        let files = Arc::new(FileStore::new(dir.path().to_owned()));
+        let s = UserStore::new(files.clone());
+        let user = s.create("wallet@test.com", "pw", Role::User, 100).unwrap();
+        assert!(s.reserve_quota(&user.id, 40).is_some());
+        assert!(matches!(
+            s.adjust_quota(&user.id, "bad", -61, "return", "admin"),
+            Err(QuotaAdjustmentError::InvalidBalance)
+        ));
+        let (first, applied) = s
+            .adjust_quota(&user.id, "op-1", -20, "return", "admin")
+            .unwrap();
+        assert!(applied);
+        assert_eq!(first.remaining, 40);
+        let restarted = UserStore::new(files);
+        restarted.load().unwrap();
+        let (replay, applied) = restarted
+            .adjust_quota(&user.id, "op-1", -20, "return", "admin")
+            .unwrap();
+        assert!(!applied);
+        assert_eq!(first, replay);
+        assert_eq!(restarted.get_by_id(&user.id).unwrap().quota, 80);
+        assert!(matches!(
+            restarted.adjust_quota(&user.id, "op-1", 20, "different", "admin"),
+            Err(QuotaAdjustmentError::Conflict)
+        ));
     }
 
     #[test]
@@ -1607,7 +1801,7 @@ mod tests {
         let s = store();
         let original = s.create("plan-low@test.com", "pw", Role::User, 10).unwrap();
         assert!(s
-            .begin_subscription_purchase(&original.id, 11, "premium")
+            .begin_subscription_purchase(&original.id, 11, "premium", "test-order")
             .unwrap()
             .is_none());
         let memory = s.get_by_id(&original.id).unwrap();
@@ -1630,7 +1824,7 @@ mod tests {
             .create("plan-refund@test.com", "pw", Role::User, 100)
             .unwrap();
         let debit = s
-            .begin_subscription_purchase(&original.id, 40, "premium")
+            .begin_subscription_purchase(&original.id, 40, "premium", "test-order")
             .unwrap()
             .unwrap();
         let charged = s.get_by_id(&original.id).unwrap();
@@ -1651,7 +1845,7 @@ mod tests {
         let s = store();
         let original = s.create("plan-free@test.com", "pw", Role::User, 0).unwrap();
         let debit = s
-            .begin_subscription_purchase(&original.id, 0, "premium")
+            .begin_subscription_purchase(&original.id, 0, "premium", "test-order")
             .unwrap()
             .unwrap();
         assert_eq!(s.get_by_id(&original.id).unwrap().group, "premium");

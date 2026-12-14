@@ -37,24 +37,26 @@ interface ToolDetailProps {
   onChanged: () => void;
 }
 
+export type McpClient = 'codex' | 'claude' | 'gemini';
+
+export function personalMcpSnippet(client: McpClient, name: string, url: string): string {
+  const authorization = 'Bearer <AIGX API Key>';
+  if (client === 'codex') {
+    return `[mcp_servers.${JSON.stringify(name)}]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(authorization)} }`;
+  }
+  const connection = client === 'gemini' ? { httpUrl: url } : { type: 'http', url };
+  return JSON.stringify({
+    mcpServers: { [name]: { ...connection, headers: { Authorization: authorization } } },
+  }, null, 2);
+}
+
 /** MCP 接入信息卡：服务地址 / 暴露的工具 / 客户端配置示例 */
-function McpConnectCard({ info }: { info: ToolInstallInfo }): JSX.Element {
+export function McpConnectCard({ info }: { info: ToolInstallInfo }): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
-  const snippet = JSON.stringify(
-    {
-      mcpServers: {
-        [info.mcp.server_name]: {
-          type: 'http',
-          url: info.mcp.url,
-          headers: { Authorization: 'Bearer <AIGX API Key>' },
-        },
-      },
-    },
-    null,
-    2,
-  );
+  const [client, setClient] = useState<McpClient>('codex');
+  const snippet = personalMcpSnippet(client, info.mcp.server_name, info.mcp.url);
 
   const copy = async (text: string): Promise<void> => {
     try {
@@ -66,7 +68,7 @@ function McpConnectCard({ info }: { info: ToolInstallInfo }): JSX.Element {
   };
 
   return (
-    <Card title={t('MCP 接入信息')}>
+    <Card title={t('接入我的客户端')}>
       <div className="mcp-connect">
         <div className="mcp-connect-block">
           <div className="mcp-connect-label">{t('服务地址')}</div>
@@ -99,9 +101,15 @@ function McpConnectCard({ info }: { info: ToolInstallInfo }): JSX.Element {
               {t('复制')}
             </Button>
           </div>
-          <p className="mcp-hint">
-            {t('把下面这段合并到客户端配置的 mcpServers 里，并把 Key 换成你自己的。')}
-          </p>
+          <label className="mcp-hint">
+            {t('客户端配置示例')}
+            <select value={client} onChange={(event) => setClient(event.target.value as McpClient)}>
+              <option value="codex">Codex · config.toml</option>
+              <option value="claude">Claude Code · .claude.json</option>
+              <option value="gemini">Gemini CLI · settings.json</option>
+            </select>
+          </label>
+          <p className="mcp-hint">{t('在自己的设备上合并配置，并手动替换 Key 占位符。复制不会写入任何文件。')}</p>
           <pre className="mcp-snippet">{snippet}</pre>
         </div>
       </div>
@@ -298,7 +306,7 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
       ) : service.protocol === 'mcp' && info ? (
         <McpConnectCard info={info} />
       ) : service.protocol === 'skill' ? (
-        <div className="mcp-alert-info">{t('该协议通过 AIGX 面板安装到本机客户端目录。')}</div>
+        <div className="mcp-alert-info">{t('面板只会将 Skill 写入网关主机。自己的设备可使用支持远程 HTTP 的 MCP 客户端接入同一搜索服务。')}</div>
       ) : null}
 
       <Tabs<DetailTab>

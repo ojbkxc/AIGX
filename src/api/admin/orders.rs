@@ -16,7 +16,7 @@ use super::common::{error_response, verify_admin, verify_user};
 // 这里需要引用主 crate 的订单相关类型
 use crate::payment::order_store::TopUpSettlement;
 use crate::payment::subscription_order::SubscriptionOrder;
-use crate::payment::{EpayConfig, TopUpOrder};
+use crate::payment::{EpayConfig, ManualTopUpEvidence, TopUpOrder};
 use crate::user::new_trade_no;
 
 #[derive(Debug, Deserialize)]
@@ -24,6 +24,14 @@ pub struct TopupRequest {
     /// 充值数量（元，按 price 转换为配额）
     pub amount: i64,
     pub payment_method: String,
+    #[serde(default)]
+    pub expected_quote: Option<ExpectedTopupQuote>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExpectedTopupQuote {
+    pub pay_money_cents: i64,
+    pub quota: i64,
 }
 
 /// F02（契约2）：实付金额 = amount × discount。
@@ -92,8 +100,14 @@ pub async fn handle_topup_request(
             .into_response();
     }
     let money = pay_money(epay.config(), body.amount);
-    if money < 0.01 {
-        return error_response("Amount too low", StatusCode::BAD_REQUEST).into_response();
+    if !money.is_finite() || money < 0.01 {
+        return error_response("Invalid payment amount", StatusCode::BAD_REQUEST).into_response();
+    }
+    let quota = topup_quota(epay.config(), body.amount);
+    if let Some(expected) = body.expected_quote {
+        if expected.pay_money_cents != (money * 100.0).round() as i64 || expected.quota != quota {
+            return error_response("Top-up quote changed", StatusCode::CONFLICT).into_response();
+        }
     }
     let callback = callback_address(&state, &config);
     let return_url = format!("{}{}", callback, make_return_path(""));
@@ -106,11 +120,14 @@ pub async fn handle_topup_request(
         amount: body.amount,
         money,
         // F02（契约2）：下单时锁定入账配额，回调直接使用
-        quota: topup_quota(epay.config(), body.amount),
+        quota,
         payment_method: body.payment_method.clone(),
         status: "pending".into(),
         create_time: chrono::Utc::now().timestamp(),
         paid_time: None,
+        archived_at: None,
+        credited_quota: None,
+        manual_evidence: None,
     };
 
     // Persist the pending order before the provider can accept a checkout.
@@ -172,7 +189,7 @@ pub async fn handle_topup_request(
 }
 
 /// 订单 JSON 形状（列表/详情共用）
-fn order_json(o: &TopUpOrder) -> Value {
+pub(super) fn order_json(o: &TopUpOrder) -> Value {
     json!({
         "trade_no": o.trade_no,
         "user_id": o.user_id,
@@ -183,6 +200,10 @@ fn order_json(o: &TopUpOrder) -> Value {
         "status": o.status,
         "create_time": o.create_time,
         "paid_time": o.paid_time,
+        "archived_at": o.archived_at,
+        "credited_quota": o.credited_quota,
+        "recorded_paid_amount": o.credited_quota.filter(|_| o.status == "paid").map(|_| o.money),
+        "manual_evidence": o.manual_evidence,
     })
 }
 
@@ -248,53 +269,110 @@ pub async fn handle_get_order(
     }
 }
 
-/// DELETE /api/orders/:trade_no - 删除订单
+/// Legacy DELETE route now archives without deleting the order or payment identity.
 pub async fn handle_delete_order(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(trade_no): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _config = verify_admin(&state, &headers).await?;
-    if state.order_store.delete(&trade_no) {
-        Ok(Json(json!({ "success": true, "data": null })))
-    } else {
-        Err(error_response("Order not found", StatusCode::NOT_FOUND))
+    verify_admin(&state, &headers).await?;
+    match state.order_store.archive(&trade_no) {
+        Ok(true) => {
+            let admin_id = super::common::admin_id_from_session(&state, &headers).await;
+            super::common::record_audit(
+                &state,
+                &admin_id,
+                "order.archive",
+                &format!("order:{trade_no}"),
+                None,
+                None,
+            );
+            Ok(Json(json!({ "success": true, "data": null })))
+        }
+        Ok(false) => Err(error_response("Order not found", StatusCode::NOT_FOUND)),
+        Err(error) => {
+            tracing::error!("Could not archive top-up order {trade_no}: {error:#}");
+            Err(error_response(
+                "Failed to archive order",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ))
+        }
     }
 }
 
-/// Settlement does blocking persistence before reporting success. No handler can
-/// acknowledge a new paid order until its wallet credit is durable.
+/// Callbacks retain their existing order validation and durable settlement boundary.
 pub(super) async fn settle_topup(
     state: &AppState,
     trade_no: &str,
+    quota_for: impl FnOnce(&TopUpOrder) -> anyhow::Result<i64> + Send + 'static,
+) -> anyhow::Result<TopUpSettlement> {
+    settle_topup_with_evidence(state, trade_no, None, quota_for).await
+}
+
+async fn settle_topup_with_evidence(
+    state: &AppState,
+    trade_no: &str,
+    evidence: Option<ManualTopUpEvidence>,
     quota_for: impl FnOnce(&TopUpOrder) -> anyhow::Result<i64> + Send + 'static,
 ) -> anyhow::Result<TopUpSettlement> {
     let orders = state.order_store.clone();
     let users = state.user_store.clone();
     let trade_no = trade_no.to_owned();
     tokio::task::spawn_blocking(move || {
-        orders.settle_topup(&trade_no, |order| {
+        orders.settle_topup(&trade_no, evidence, |order| {
             users.credit_topup_once(&order.user_id, &order.trade_no, quota_for(order)?)
         })
     })
     .await?
 }
 
-/// POST /api/orders/:trade_no/complete - 管理端手动补单。
-///
-/// 非 pending 订单保持原有返回契约；入账与落盘失败可安全重试。
+#[derive(Deserialize)]
+pub struct CompleteOrderRequest {
+    reference: String,
+    reason: String,
+    paid_cents: i64,
+}
+
+impl CompleteOrderRequest {
+    fn evidence(self, admin_id: String) -> Option<ManualTopUpEvidence> {
+        let reference = self.reference.trim();
+        let reason = self.reason.trim();
+        if !(3..=128).contains(&reference.len())
+            || !reference
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte))
+            || !(4..=300).contains(&reason.chars().count())
+            || reason.chars().any(char::is_control)
+            || self.paid_cents <= 0
+        {
+            return None;
+        }
+        Some(ManualTopUpEvidence {
+            reference: reference.into(),
+            reason: reason.into(),
+            paid_cents: self.paid_cents,
+            admin_id,
+        })
+    }
+}
+
+/// POST /api/orders/:trade_no/complete - reconcile independently verified payment.
 pub async fn handle_complete_order(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(trade_no): Path<String>,
+    Json(body): Json<CompleteOrderRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _config = verify_admin(&state, &headers).await?;
-    match settle_topup(&state, &trade_no, |order| Ok(order.quota)).await {
-        Ok(TopUpSettlement::Completed {
-            order,
-            credited_quota,
-        }) => {
-            let admin_id = super::common::admin_id_from_session(&state, &headers).await;
+    verify_admin(&state, &headers).await?;
+    let admin_id = super::common::admin_id_from_session(&state, &headers).await;
+    let evidence = body.evidence(admin_id.clone()).ok_or_else(|| {
+        error_response(
+            "Payment reference, verified amount and reconciliation reason are required",
+            StatusCode::BAD_REQUEST,
+        )
+    })?;
+    match settle_topup_with_evidence(&state, &trade_no, Some(evidence), |order| Ok(order.quota)).await {
+        Ok(TopUpSettlement::Completed { order, credited_quota }) => {
             super::common::record_audit(
                 &state,
                 &admin_id,
@@ -309,12 +387,13 @@ pub async fn handle_complete_order(
             "Order not found or not pending",
             StatusCode::BAD_REQUEST,
         )),
+        Ok(TopUpSettlement::EvidenceConflict) => Err(error_response(
+            "Payment details do not match the order, conflict with reserved evidence, or the reference is already in use",
+            StatusCode::CONFLICT,
+        )),
         Err(error) => {
             tracing::error!("Manual completion failed for top-up {trade_no}: {error:#}");
-            Err(error_response(
-                "Failed to settle order",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ))
+            Err(error_response("Failed to settle order", StatusCode::INTERNAL_SERVER_ERROR))
         }
     }
 }

@@ -357,6 +357,27 @@ try {
   }
   log('PASS — 零余额仅发现获准免费模型，实际调用返回且不扣 Key 额度');
 
+  // This account and balance exist only in the disposable CI instance.
+  // Profile saves must not move quota; retries reuse one durable ledger event.
+  const walletUser = `/api/users/${encodeURIComponent(zeroOwner)}`;
+  const quotaViaProfile = await api(base, 'PUT', walletUser, { remark: 'unchanged balance', quota: 100 }, adminToken);
+  if (quotaViaProfile.status !== 400) die(`资料更新没有拒绝直接写额度: HTTP ${quotaViaProfile.status}`);
+  const adjustment = { delta: 13, reason: 'CI wallet journal consistency fixture', operation_id: crypto.randomUUID() };
+  const adjustmentPath = `${walletUser}/quota-adjustments`;
+  const firstAdjustment = await api(base, 'POST', adjustmentPath, adjustment, adminToken);
+  const retriedAdjustment = await api(base, 'POST', adjustmentPath, adjustment, adminToken);
+  if (!firstAdjustment.ok || !retriedAdjustment.ok || firstAdjustment.body?.data?.quota !== 13 ||
+      retriedAdjustment.body?.data?.quota !== 13) die('调额未正确入账，或重试发生了重复入账');
+  const adjustmentConflict = await api(base, 'POST', adjustmentPath, { ...adjustment, delta: 14 }, adminToken);
+  if (adjustmentConflict.status !== 409) die(`重复操作编号没有验证原始请求: HTTP ${adjustmentConflict.status}`);
+  const recordedWallet = await api(base, 'GET', `${walletUser}/quota-ledger?limit=25`, undefined, adminToken);
+  const records = recordedWallet.body?.data;
+  if (!recordedWallet.ok || records?.available_quota !== '13' ||
+      records?.entries?.filter((e) => e.kind === 'manual_adjustment' && e.delta_quota === '13').length !== 1) {
+    die(`额度流水或可用额度没有与调额回执对齐: HTTP ${recordedWallet.status}`);
+  }
+  log('PASS — 资料编辑拒绝写额度，调额重试仅入账一次且查得到流水');
+
   const userFilter = encodeURIComponent('missing-account@example.test');
   for (const endpoint of [
     `/api/tokens?all=1&user=${userFilter}`,

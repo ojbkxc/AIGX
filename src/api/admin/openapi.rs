@@ -236,6 +236,9 @@ fn paths_users() -> Value {
             "put": op_params("用户", "更新指定用户", &[path_param("id")]),
             "delete": op_params("用户", "删除指定用户", &[path_param("id")])
         },
+        "/api/users/{id}/quota-adjustments": {
+            "post": op_body("用户", "独立调整用户可用额度（管理员；同操作编号幂等）", "delta / reason / operation_id")
+        },
         "/api/users/{id}/2fa": {
             "delete": op_params("用户", "管理员强制禁用用户 2FA", &[path_param("id")])
         },
@@ -260,6 +263,19 @@ fn paths_users() -> Value {
         },
         "/api/chat/sessions/{id}/fork": {
             "post": op_params("用户", "从指定消息处分叉出新会话（保留前序上下文）", &[path_param("id")])
+        },
+        "/api/user/wallet/ledger": {
+            "get": op_params("用户", "仅本人钱包台账（历史未回填；额度数字以精确十进制字符串返回）", &[
+                query_param("limit", "integer", "每页条数（默认 25，上限 100）"),
+                query_param("cursor", "string", "上一页返回的 next_cursor")
+            ])
+        },
+        "/api/users/{id}/quota-ledger": {
+            "get": op_params("用户", "管理员核对指定用户钱包台账（只读，每次仅一个用户）", &[
+                path_param("id"),
+                query_param("limit", "integer", "每页条数（默认 25，上限 100）"),
+                query_param("cursor", "string", "上一页返回的 next_cursor")
+            ])
         },
         "/api/user/records": {
             "get": op_params("用户", "本人积分流水（签到获得 + API 消耗合并时间线）", &[
@@ -1954,6 +1970,8 @@ mod tests {
         add("/api/usage/summary", &["get", "post"]);
         add("/api/usage/trend", &["get"]);
         add("/api/user/records", &["get"]);
+        add("/api/user/wallet/ledger", &["get"]);
+        add("/api/users/{id}/quota-ledger", &["get"]);
         add("/api/user/epay/notify", &["get", "post"]);
         add("/api/user/epay/return", &["get", "post"]);
         add("/api/user/stripe/webhook", &["post"]);
@@ -1963,6 +1981,7 @@ mod tests {
         add("/api/users/me", &["get"]);
         add("/api/users/self", &["put"]);
         add("/api/users/{id}", &["delete", "put"]);
+        add("/api/users/{id}/quota-adjustments", &["post"]);
         add("/api/users/{id}/2fa", &["delete"]);
         add("/swagger-ui", &["get"]);
         m

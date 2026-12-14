@@ -1,5 +1,7 @@
 import { useState, useEffect, type FormEvent, useRef, useCallback, useMemo} from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { isAdmin } from '../lib/utils';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -23,7 +25,14 @@ import { setQuotaPerYuan } from '../lib/quotaRate';
 import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import { readPaymentReturn, walletPathWithoutReturn, walletOrderStatus } from '../lib/wallet-return';
+import WalletLedger from '../components/WalletLedger';
 import './Wallet.css';
+
+interface WalletQuote {
+  amount: number;
+  pay_money: number;
+  quota: number;
+}
 
 interface WalletUser {
   email?: string;
@@ -184,6 +193,37 @@ export default function Wallet(): JSX.Element {
   const [amount, setAmount] = useState('10');
   const [method, setMethod] = useState('wxpay');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [quoteState, setQuoteState] = useState<{ key: string; value?: WalletQuote; failed?: boolean } | null>(null);
+  const [quoteRevision, setQuoteRevision] = useState(0);
+  const topupAmount = /^\d+$/.test(amount.trim()) && Number.isSafeInteger(Number(amount)) && Number(amount) > 0
+    ? Number(amount) : null;
+  const minTopup = epay?.min_topup || 1;
+  const methods = epay?.pay_methods ?? [];
+  const canQuote = Boolean(epay?.enabled && topupAmount !== null && topupAmount >= minTopup && methods.includes(method));
+  const quoteKey = `${topupAmount}:${method}:${quoteRevision}`;
+  const currentQuote = canQuote && quoteState?.key === quoteKey ? quoteState.value : undefined;
+  const quoteFailed = quoteState?.key === quoteKey && quoteState?.failed;
+
+  useEffect(() => {
+    if (!canQuote || topupAmount === null) return undefined;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void api.topupAmount(topupAmount).then((result) => {
+        if (!active) return;
+        const value = result.data;
+        if (result.success !== true || !value || value.amount !== topupAmount || !Number.isFinite(value.pay_money) ||
+            value.pay_money < 0.01 || !Number.isSafeInteger(Math.round(value.pay_money * 100)) ||
+            !Number.isSafeInteger(value.quota) || value.quota <= 0) {
+          setQuoteState({ key: quoteKey, failed: true });
+        } else {
+          setQuoteState({ key: quoteKey, value });
+        }
+      }).catch(() => { if (active) setQuoteState({ key: quoteKey, failed: true }); });
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [canQuote, quoteKey, topupAmount]);
+
 
   // 兑换码
   const [redeemCode, setRedeemCode] = useState('');
@@ -201,8 +241,8 @@ export default function Wallet(): JSX.Element {
   // 支付方式跟随后台配置：当前选中项不在可用列表里时切到第一个。
   useEffect(() => {
     if (!epay) return;
-    const list = epay.pay_methods?.length ? epay.pay_methods : ['alipay', 'wxpay'];
-    if (!list.includes(method)) setMethod(list[0]);
+    const list = epay.pay_methods ?? [];
+    if (list[0] && !list.includes(method)) setMethod(list[0]);
   }, [epay, method]);
 
   // 七路请求全部并发，但**区分「请求失败」与「未启用」**（审计 C 组）：
@@ -319,19 +359,6 @@ export default function Wallet(): JSX.Element {
     }
   };
 
-  // 与后端 pay_money/topup_quota 对齐：档位折扣（金额 → 折扣比例）
-  const discountFor = (amt: number): number => {
-    const d = epay?.amount_discount;
-    if (!d) return 1;
-    const v = d[String(amt)] ?? d[amt];
-    return typeof v === 'number' && v > 0 ? v : 1;
-  };
-
-  const payMoney = (amt: number): number => {
-    const money = amt * discountFor(amt);
-    return Math.round(money * 100) / 100;
-  };
-
   // 与后端 topup_quota 对齐：**折扣只影响实付金额**，到账按面值折算
   // （充 100 打 9 折 = 付 90、到账仍按 100 元 × price）。两边都乘折扣会让
   // 档位越大到账越少，优惠名不副实。
@@ -352,29 +379,17 @@ export default function Wallet(): JSX.Element {
   /** 「额度（≈¥金额）」双显示。 */
   const fmtQuotaBoth = (quota: number): string => `${fmtQuotaUnit(quota)}（≈${fmtYuan(yuanOf(quota))}）`;
 
-  /** 当前金额档位的实际到账额度（折扣不影响到账）。 */
-  const quotaFor = (amt: number): number => {
-    const n = Number(amt);
-    return Number.isFinite(n) && n > 0 ? Math.round(n * rate()) : 0;
-  };
-
   const handleTopup = async () => {
-    const amt = Math.floor(Number(amount));
-
-    // 空串/NaN 会得到 NaN，NaN <= 0 为 false，会绕过校验直接进 topup → 用 isFinite 兜底
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setTopupError(t('请输入有效金额'));
-      return;
-    }
-    if (epay && amt < (epay.min_topup || 1)) {
-      setTopupError(`${t('最低充值')} ${epay.min_topup} ${t('元')}`);
-      return;
-    }
+    if (!currentQuote || topupAmount === null || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     setTopupError('');
     try {
-      const res = await api.topup(amt, method);
+      const res = await api.topup(topupAmount, method, {
+        pay_money_cents: Math.round(currentQuote.pay_money * 100),
+        quota: currentQuote.quota,
+      });
       const data = (res?.data ?? {}) as Record<string, unknown> & { url?: string };
       const params: Record<string, string> = {};
       for (const [k, v] of Object.entries(data)) {
@@ -400,8 +415,14 @@ export default function Wallet(): JSX.Element {
       document.body.appendChild(formEl);
       formEl.submit();
     } catch (err) {
-      setTopupError(err instanceof Error ? err.message : String(err));
+      if (typeof err === 'object' && err && 'status' in err && err.status === 409) {
+        setQuoteRevision((revision) => revision + 1);
+        setTopupError(t('充值试算已变化，请确认新的实付与到账额度。'));
+      } else {
+        setTopupError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -521,8 +542,8 @@ export default function Wallet(): JSX.Element {
     return (
       <div>
         <PageHeader
-          title={t('钱包充值')}
-          subtitle={t('通过易支付为账户充值额度')}
+          title={t('个人钱包')}
+          subtitle={t('查看当前账户额度、订单和订阅')}
         />
         <SkeletonCards count={3} />
         <SkeletonTable columns={6} rows={6} />
@@ -530,9 +551,8 @@ export default function Wallet(): JSX.Element {
     );
   }
 
-  // 优先用后端 remaining（已扣除 used_quota 与在途预留），避免前端自算漏掉 reserved。
-  const remaining = me ? (me.remaining ?? (me.quota || 0) - (me.used_quota || 0)) : 0;
-  const methods = (epay && epay.pay_methods && epay.pay_methods.length > 0) ? epay.pay_methods : ['alipay', 'wxpay'];
+  // Only the server can identify active reservations in the available balance.
+  const remaining = me?.remaining;
   // 预设档位以后台 `amount_options` 为准（与 /api/epay/info 下发一致），
   // 旧实现写死 [10,50,100,500]，后台改了档位页面不联动。
   const amountPresets =
@@ -589,8 +609,8 @@ export default function Wallet(): JSX.Element {
   return (
     <div>
       <PageHeader
-        title={t('钱包充值')}
-        subtitle={t('通过易支付为账户充值额度')}
+        title={t('个人钱包')}
+        subtitle={t('查看当前账户额度、订单和订阅')}
       />
 
       {error && <div className="error-message">{error}</div>}
@@ -616,6 +636,29 @@ export default function Wallet(): JSX.Element {
         </div>
       )}
 
+      {isAdmin() ? <p className="wallet-note"><Link to="/orders-admin">{t('查看平台订单管理')}</Link></p> : null}
+      {me ? (
+        <Card bodyClassName="wallet-account">
+          <div className="wallet-summary-row">
+            <div>
+              <div className="wallet-label">{t('当前账户')}</div>
+              <div className="wallet-value-18">{me.email || '—'}</div>
+            </div>
+            <div>
+              <div className="wallet-label">{t('可用额度')}</div>
+              <div className="wallet-value-22 wallet-accent">{typeof remaining === 'number' ? fmtQuotaUnit(remaining) : '—'}</div>
+              {typeof remaining === 'number' && epay && typeof epay.price === 'number' && epay.price > 0 ? (
+                <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remaining)) })}</div>
+              ) : null}
+            </div>
+            <div>
+              <div className="wallet-label">{t('已用额度')}</div>
+              <div className="wallet-value-16">{typeof me.used_quota === 'number' ? fmtQuotaUnit(me.used_quota) : '—'}</div>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
       {criticalFailed ? (
         <Card>
           <EmptyState
@@ -637,50 +680,21 @@ export default function Wallet(): JSX.Element {
         </Card>
       ) : (
         <>
-          <Card bodyClassName="wallet-account">
-            <div className="wallet-summary-row">
-              <div>
-                <div className="wallet-label">{t('当前账户')}</div>
-                <div className="wallet-value-18">{me?.email || '—'}</div>
-                {me?.username && <div className="wallet-sub">{me.username}</div>}
-              </div>
-              <div>
-                <div className="wallet-label">{t('账户余额')}</div>
-                <div className="wallet-value-22 wallet-accent">
-                  {fmtYuan(yuanOf(remaining))}
-                </div>
-                <div className="wallet-sub">{fmtQuotaUnit(remaining)}</div>
-              </div>
-              <div>
-                <div className="wallet-label">{t('兑换倍率')}</div>
-                <div className="wallet-value-16">{t('1 元 =')} {rate()} {t('额度')}</div>
-                <div className="wallet-sub">{t('可在「系统设置 → 计费 → 易支付配置」调整')}</div>
-              </div>
-            </div>
-          </Card>
-
           <Card title={t('充值')} bodyClassName="wallet-topup">
             {/* 预设档位（new-api 式）：快捷选择 + 实时换算 */}
             <div className="wallet-amount-grid">
               {amountPresets.map((v) => {
-                const active = Math.floor(Number(amount)) === v;
+                const active = topupAmount === v;
                 return (
                   <button
                     key={v}
                     type="button"
                     className={`wallet-amount-preset ${active ? 'active' : ''}`}
                     aria-pressed={active}
-                    onClick={() => setAmount(String(v))}
+                    disabled={submitting}
+                    onClick={() => { setAmount(String(v)); setTopupError(''); }}
                   >
-                    <span className="wallet-amount-num">{fmtYuan(payMoney(v))}</span>
-                    <span className="wallet-amount-quota">
-                      {fmtQuotaUnit(quotaFor(v))}
-                      {discountFor(v) < 1 && (
-                        <em className="wallet-amount-strike">
-                          {fmtYuan(v)}
-                        </em>
-                      )}
-                    </span>
+                    <span className="wallet-amount-num">{fmtYuan(v)}</span>
                   </button>
                 );
               })}
@@ -693,8 +707,9 @@ export default function Wallet(): JSX.Element {
                 step="1"
                 min={epay.min_topup || 1}
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                hint={`${t('最低')} ${epay.min_topup || 1} ${t('元')} · ${t('实付')} ${fmtYuan(payMoney(Number(amount) || 0))} · ${fmtQuotaBoth(quotaFor(Number(amount) || 0))}`}
+                onChange={(e) => { setAmount(e.target.value); setTopupError(''); }}
+                disabled={submitting}
+                hint={`${t('最低')} ${minTopup} ${t('元')} · ${t('请输入整数金额')}`}
               />
               {/* 支付方式按钮网格（new-api 式） */}
               <div>
@@ -706,26 +721,28 @@ export default function Wallet(): JSX.Element {
                       type="button"
                       className={`wallet-method ${method === m ? 'active' : ''}`}
                       aria-pressed={method === m}
-                      onClick={() => setMethod(m)}
+                      onClick={() => { setMethod(m); setTopupError(''); }}
+                      disabled={submitting}
                     >
                       <span className="wallet-method-icon">{m === 'alipay' ? t('支付宝') : m === 'wxpay' ? t('微信') : m}</span>
                     </button>
                   ))}
                 </div>
               </div>
-              {/* 实付结算块 */}
-              <div className="wallet-pay-summary">
-                <span>{t('实付金额')}</span>
-                <span className="wallet-pay-amount">{fmtYuan(payMoney(Number(amount) || 0))}</span>
-                <span className="wallet-pay-arrow">→</span>
-                <span>{t('到账额度')}</span>
-                <span className="wallet-pay-quota">
-                  {fmtQuotaUnit(quotaFor(Number(amount) || 0))}
-                  <span className="wallet-unit-inline">
-                    ≈{fmtYuan(yuanOf(quotaFor(Number(amount) || 0)))}
-                  </span>
-                </span>
-              </div>
+              {currentQuote ? (
+                <div className="wallet-pay-summary" role="status">
+                  <span>{t('实付金额')}</span>
+                  <span className="wallet-pay-amount">{fmtYuan(currentQuote.pay_money)}</span>
+                  <span className="wallet-pay-arrow" aria-hidden="true">→</span>
+                  <span>{t('到账额度')}</span>
+                  <span className="wallet-pay-quota">{fmtQuotaUnit(currentQuote.quota)}</span>
+                </div>
+              ) : quoteFailed ? (
+                <p role="alert">{t('无法获取充值试算，未创建订单。')}{' '}
+                  <Button type="button" variant="outline" size="sm" onClick={() => setQuoteRevision((revision) => revision + 1)}>{t('重试')}</Button>
+                </p>
+              ) : canQuote ? <p role="status">{t('正在获取充值试算…')}</p> : null}
+              {!methods.length ? <p role="status">{t('暂无可用支付方式')}</p> : null}
               {epay.topup_link && (
                 <p className="wallet-note">
                   {t('其他充值方式')}：
@@ -734,10 +751,10 @@ export default function Wallet(): JSX.Element {
                   </a>
                 </p>
               )}
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting || !currentQuote}>
                 {submitting
                   ? t('正在跳转...')
-                  : `${t('立即充值')} ${fmtYuan(payMoney(Number(amount) || 0))}`}
+                  : t('前往支付')}
               </Button>
             </form>
           </Card>
@@ -936,6 +953,8 @@ export default function Wallet(): JSX.Element {
           </Button>
         </form>
       </Card>
+
+      <WalletLedger key={`${me?.quota}:${me?.used_quota}:${me?.remaining}`} />
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 

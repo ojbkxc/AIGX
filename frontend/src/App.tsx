@@ -41,6 +41,7 @@ const Register = lazyPage(() => import('./pages/Register'));
 const Keys = lazyPage(() => import('./pages/Keys'));
 const Users = lazyPage(() => import('./pages/Users'));
 const Wallet = lazyPage(() => import('./pages/Wallet'));
+const AdminWalletLedger = lazyPage(() => import('./pages/AdminWalletLedger'));
 const Settings = lazyPage(() => import('./pages/Settings'));
 const Profile = lazyPage(() => import('./pages/Profile'));
 const Logs = lazyPage(() => import('./pages/Logs'));
@@ -236,6 +237,7 @@ export default function App(): JSX.Element {
           <Route path="/ip-management" element={<Navigate to="/settings" replace />} />
           <Route path="/users" element={<AdminRoute><Users /></AdminRoute>} />
           <Route path="/wallet" element={<ProtectedLayout><Wallet /></ProtectedLayout>} />
+          <Route path="/wallet-ledger/:userId" element={<AdminRoute><AdminWalletLedger /></AdminRoute>} />
           <Route path="/logs" element={<ProtectedLayout><Logs /></ProtectedLayout>} />
           {/* 套餐与兑换码合并为单页双 Tab；旧路由重定向防书签失效 */}
           <Route path="/products" element={<AdminRoute><Products /></AdminRoute>} />

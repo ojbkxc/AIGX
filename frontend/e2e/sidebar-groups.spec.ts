@@ -70,7 +70,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.nav-item[href="/pricing"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/chat"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/users"]')).toHaveCount(1);
-    await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(1);
+    await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(0);
     await expect(desktopSide.locator('.nav-item[href="/settings"]')).toHaveCount(1);
 
     // 页面刷新后仍保持四个分组。

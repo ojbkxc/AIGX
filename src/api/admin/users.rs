@@ -264,6 +264,12 @@ pub async fn handle_update_user(
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
+    if body.quota.is_some() {
+        return Err(error_response(
+            "请通过独立的配额调整操作修改余额",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
     // 获取管理员 ID 用于审计
     let admin_id = admin_id_from_session_local(&state, &headers).await;
     // 获取用户快照用于记录审计 before
@@ -313,9 +319,6 @@ pub async fn handle_update_user(
                 _ => Role::User,
             };
         }
-        if let Some(q) = body.quota {
-            u.quota = q;
-        }
         if let Some(s) = &body.status {
             u.status = s.clone();
         }
@@ -347,6 +350,96 @@ pub async fn handle_update_user(
             StatusCode::BAD_REQUEST,
         )),
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuotaAdjustmentRequest {
+    delta: i64,
+    reason: String,
+    operation_id: String,
+}
+
+/// Balance adjustment is deliberately separate from profile editing.
+pub async fn handle_adjust_user_quota(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<QuotaAdjustmentRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::user::QuotaAdjustmentError;
+    verify_admin(&state, &headers).await?;
+    let actor = super::common::verify_user(&state, &headers).await?.id;
+    let reason = body.reason.trim();
+    if reason.is_empty()
+        || reason.len() > 1024
+        || body.operation_id.is_empty()
+        || body.operation_id.len() > 128
+        || !body
+            .operation_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        || body.delta == 0
+        || body.delta.unsigned_abs() > 9_007_199_254_740_991
+    {
+        return Err(error_response(
+            "额度、原因或操作编号无效",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let users = state.user_store.clone();
+    let user_id = id.clone();
+    let reason = reason.to_owned();
+    let actor_for_write = actor.clone();
+    let operation_id = body.operation_id.clone();
+    let delta = body.delta;
+    let result = tokio::task::spawn_blocking(move || {
+        users.adjust_quota(&user_id, &operation_id, delta, &reason, &actor_for_write)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "Quota adjustment task failed");
+        error_response(
+            "无法确认额度调整状态，请用原操作编号重试",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?;
+    let (receipt, created) = result.map_err(|error| match error {
+        QuotaAdjustmentError::MissingUser => error_response("用户不存在", StatusCode::NOT_FOUND),
+        QuotaAdjustmentError::Conflict => {
+            error_response("操作编号已用于另一笔调整", StatusCode::CONFLICT)
+        }
+        QuotaAdjustmentError::InvalidBalance => {
+            error_response("可用额度不足或超出额度范围", StatusCode::BAD_REQUEST)
+        }
+        QuotaAdjustmentError::Storage(error) => {
+            tracing::error!(user_id = %id, %error, "Quota adjustment could not be persisted");
+            error_response(
+                "无法确认额度调整状态，请用原操作编号重试",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    })?;
+    let data = serde_json::json!({
+        "user_id": id,
+        "operation_id": body.operation_id,
+        "delta": receipt.delta,
+        "reason": receipt.reason,
+        "quota": receipt.quota,
+        "remaining": receipt.remaining,
+        "recorded_at": receipt.recorded_at,
+        "replayed": !created,
+    });
+    if created {
+        record_audit(
+            &state,
+            &actor,
+            "user.quota_adjustment",
+            &id,
+            None,
+            Some(data.clone()),
+        );
+    }
+    Ok(Json(serde_json::json!({ "success": true, "data": data })))
 }
 
 /// 删除用户

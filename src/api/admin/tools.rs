@@ -553,21 +553,16 @@ pub async fn install_info(
         return Err(error_response("未知的工具服务", StatusCode::BAD_REQUEST));
     }
     let base = base_url(&headers);
-    let tools: Vec<&str> = match service {
-        tool_services::WEB_SEARCH_SERVICE_ID => vec!["web_search", "web_fetch"],
-        tool_services::VISION_SERVICE_ID => vec!["image_analyze"],
-        tool_services::IMAGE_GENERATION_SERVICE_ID => {
-            vec!["generate_images", "edit_images", "get_image_result"]
-        }
-        _ => Vec::new(),
-    };
+    let tools = tool_services::advertised_mcp_tools(services(&state), service);
     let mut value = json!({
         "base_url": base,
         "service": service,
         "name": tool_services::package_name(service),
         "version": tool_services::version(service),
         "timeout_seconds": tool_services::timeout_seconds(services(&state), service),
-        "runtime_available": true,
+        "runtime_available": null,
+        "configured": tool_services::has_service_configuration(services(&state), service),
+        "verification": "not_checked",
         "mcp": {
             "server_name": tool_services::package_name(service),
             "url": format!("{}{}", base.trim_end_matches('/'), tool_services::endpoint(service, "mcp")),

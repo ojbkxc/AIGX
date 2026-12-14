@@ -1,6 +1,7 @@
 import { useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy } from 'lucide-react';
+import { Copy, Wallet } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Card, Input } from '../components/ui';
@@ -25,6 +26,7 @@ interface Me {
   role?: string;
   quota?: number | null;
   used_quota?: number;
+  remaining?: number;
   created_at?: number;
   totp_enabled?: boolean;
   // OAuth 绑定状态（后端 mask_user 只暴露布尔位，不回传身份 id）
@@ -282,6 +284,12 @@ export default function Profile(): JSX.Element {
         subtitle={t('查看账户信息与安全设置')}
       />
 
+      <Card title={t('个人钱包')} actions={
+        <Link className="btn btn-outline btn-sm" to="/wallet"><Wallet size={14} aria-hidden="true" /> {t('打开个人钱包')}</Link>
+      }>
+        <p className="form-hint">{t('充值、订阅和流水仅属于当前登录账户。')}</p>
+      </Card>
+
       <Card title={t('账户信息')}>
         {loading ? (
           <div className="loading">{t('加载中…')}</div>
@@ -314,7 +322,7 @@ export default function Profile(): JSX.Element {
             <div className="form-group">
               <label>{t('配额')}</label>
               <Input
-                value={`${t('已用')} ${fmtQuota(me.used_quota)} / ${t('总量')} ${me.quota != null ? fmtQuota(me.quota) : '∞'} / ${t('剩余配额')} ${me.quota != null ? fmtQuota(me.quota - Number(me.used_quota || 0)) : '∞'}`}
+                value={`${t('已用')} ${fmtQuota(me.used_quota)} / ${t('总量')} ${me.quota != null ? fmtQuota(me.quota) : '∞'} / ${t('剩余配额')} ${typeof me.remaining === 'number' ? fmtQuota(me.remaining) : '—'}`}
                 disabled
               />
             </div>

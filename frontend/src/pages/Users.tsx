@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
-import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, Users as UsersIcon } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Users as UsersIcon } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -22,6 +22,7 @@ import { Tooltip } from '../components/ui';
 import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
 import { asArray, fmtQuota } from '../lib/utils';
 import { formatDateTime } from '../lib/format';
+import QuotaAdjustmentDialog, { type AdjustmentUser, type PendingAdjustment } from '../components/users/QuotaAdjustmentDialog';
 import './Users.css';
 
 interface UserItem {
@@ -32,6 +33,7 @@ interface UserItem {
   group?: string;
   quota?: number;
   used_quota?: number;
+  remaining?: number | null;
   status?: string;
   created_at?: number;
   /** 管理员备注 */
@@ -58,7 +60,7 @@ const EMPTY_FORM: UserFormState = {
   username: '',
   password: '',
   role: 'user',
-  quota: '0',
+  quota: '',
   status: 'active',
   group: 'default',
   remark: '',
@@ -106,6 +108,9 @@ export default function Users(): JSX.Element {
   const [editing, setEditing] = useState<UserItem | null>(null);
   const [form, setForm] = useState<UserFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [adjusting, setAdjusting] = useState<AdjustmentUser | null>(null);
+  // Keep exact requests in memory while this page is open, including after closing a dialog.
+  const pendingAdjustments = useRef(new Map<string, PendingAdjustment>());
   // 搜索关键字（邮箱/昵称/备注，走后端 keyword 过滤以覆盖全量数据）
   const [query, setQuery] = useState(initialQuery);
   const [keyword, setKeyword] = useState(initialQuery.trim());
@@ -283,7 +288,7 @@ export default function Users(): JSX.Element {
       username: u.username || '',
       password: '',
       role: u.role || 'user',
-      quota: String(u.quota ?? 0),
+      quota: '',
       status: u.status || 'active',
       group: u.group || 'default',
       remark: u.remark || '',
@@ -315,9 +320,9 @@ export default function Users(): JSX.Element {
       addToast(t('密码为必填项'), 'error');
       return;
     }
-    // 配额必须为有效数字（空串/非数字输入不提交）
-    if (form.quota.trim() !== '' && !Number.isFinite(Number(form.quota))) {
-      addToast(t('配额必须为数字'), 'error');
+    const initialQuota = !editing && form.quota.trim() !== '' ? Number(form.quota) : undefined;
+    if (initialQuota !== undefined && (!Number.isSafeInteger(initialQuota) || initialQuota < 0)) {
+      addToast(t('初始额度必须为非负整数。'), 'error');
       return;
     }
     setSaving(true);
@@ -330,9 +335,6 @@ export default function Users(): JSX.Element {
           group: form.group,
           remark: form.remark.trim(),
         };
-        // 配额留空 = 不修改。绝不能 Number('') 落成 0：那会把用户额度静默清零，
-        // 而后端 quota 是 Option<i64>（缺省 = 保持原值），语义正好对得上。
-        if (form.quota.trim() !== '') payload.quota = Number(form.quota);
         if (form.email.trim() !== editing.email) payload.email = form.email.trim();
         if (form.username.trim()) payload.username = form.username.trim();
         if (form.password) payload.password = form.password;
@@ -344,7 +346,7 @@ export default function Users(): JSX.Element {
           username: form.username.trim() || undefined,
           password: form.password,
           role: form.role,
-          quota: Number(form.quota || 0),
+          ...(initialQuota !== undefined ? { quota: initialQuota } : {}),
           group: form.group,
           remark: form.remark.trim() || undefined,
         });
@@ -433,6 +435,18 @@ export default function Users(): JSX.Element {
     });
   };
 
+  const serverRemaining = (u: UserItem): string =>
+    typeof u.remaining === 'number' && Number.isSafeInteger(u.remaining) ? fmtQuota(u.remaining) : '—';
+  const openAdjustment = (u: UserItem): void => {
+    const pending = pendingAdjustments.current.get(String(u.id));
+    if (pending) {
+      setAdjusting(pending.user);
+    } else if (typeof u.quota === 'number' && Number.isSafeInteger(u.quota)
+        && typeof u.remaining === 'number' && Number.isSafeInteger(u.remaining)) {
+      setAdjusting({ id: u.id, email: u.email, quota: u.quota, remaining: u.remaining });
+    }
+  };
+
   const q = query.trim().toLowerCase();
   const visibleUsers = users;
 
@@ -459,7 +473,7 @@ export default function Users(): JSX.Element {
               </div>
               <div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('剩余配额')}</div>
-                <div style={{ fontWeight: 600 }}>{me.quota == null ? '∞' : fmtQuota(me.quota - (me.used_quota || 0))}</div>
+                <div style={{ fontWeight: 600 }}>{serverRemaining(me)}</div>
               </div>
             </div>
           </div>
@@ -581,7 +595,7 @@ export default function Users(): JSX.Element {
                     <td>{fmtQuota(u.used_quota)}</td>
                     )}
                     {visibleKeySet.has('remain') && (
-                    <td>{u.quota == null ? '∞' : fmtQuota(u.quota - (u.used_quota || 0))}</td>
+                    <td>{serverRemaining(u)}</td>
                     )}
                     {visibleKeySet.has('status') && (
                     <td>
@@ -649,6 +663,19 @@ export default function Users(): JSX.Element {
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              type="button"
+              onClick={() => { setRowMenuId(null); openAdjustment(u); }}
+              disabled={!pendingAdjustments.current.has(String(u.id))
+                && !(Number.isSafeInteger(u.quota) && Number.isSafeInteger(u.remaining))}
+            >
+              <Scale size={14} />
+              {pendingAdjustments.current.has(String(u.id)) ? t('继续未确认的额度调整') : t('调整用户额度')}
+            </button>
+            <Link to={`/wallet-ledger/${encodeURIComponent(String(u.id))}`} onClick={() => setRowMenuId(null)}>
+              <ScrollText size={14} />
+              {t('查看额度流水')}
+            </Link>
             <button type="button" onClick={() => { setRowMenuId(null); handleDisable2FA(u); }}>
               <KeyRound size={14} />
               {t('重置2FA')}
@@ -669,6 +696,20 @@ export default function Users(): JSX.Element {
       })()}
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {adjusting && (
+        <QuotaAdjustmentDialog
+          key={String(adjusting.id)}
+          user={adjusting}
+          initialPending={pendingAdjustments.current.get(String(adjusting.id))}
+          onPending={(next) => {
+            if (next) pendingAdjustments.current.set(String(adjusting.id), next);
+            else pendingAdjustments.current.delete(String(adjusting.id));
+          }}
+          onClose={() => setAdjusting(null)}
+          onSaved={() => { void load(); }}
+        />
+      )}
 
       {showModal && (
         <FormDialog
@@ -720,13 +761,17 @@ export default function Users(): JSX.Element {
               <option key={g.name} value={g.name}>{g.name}</option>
             ))}
           </Select>
-          <Input
-            label={t('配额')}
-            type="number"
-            value={form.quota}
-            onChange={(e) => setForm({ ...form, quota: e.target.value })}
-            hint={t('单位：额度')}
-          />
+          {!editing && (
+            <Input
+              label={t('初始额度（可选）')}
+              type="number"
+              min={0}
+              step={1}
+              value={form.quota}
+              onChange={(e) => setForm({ ...form, quota: e.target.value })}
+              hint={t('单位：额度')}
+            />
+          )}
           <Input
             label={t('用户备注')}
             hint={t('(可选)')}

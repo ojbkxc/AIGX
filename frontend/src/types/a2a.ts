@@ -15,6 +15,8 @@ export interface ToolServiceItem {
   /** 唯一键（同一服务可有多协议行：id + protocol） */
   key: string;
   enabled: boolean;
+  configured?: boolean;
+  verification?: 'not_checked';
   capability_count: number;
   endpoint: string;
   package_name: string;
@@ -154,6 +156,7 @@ export interface ToolInstallTarget {
   detected: boolean;
   installed: boolean;
   supported?: boolean;
+  probe_failed?: boolean;
   note?: string;
 }
 

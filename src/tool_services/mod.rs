@@ -455,12 +455,44 @@ pub fn capability_count(services: &ToolServices, service: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Advertised tool names come from the same spec used by MCP tools/list.
+pub(crate) fn advertised_mcp_tools(services: &ToolServices, service: &str) -> Vec<String> {
+    let kind = match service {
+        WEB_SEARCH_SERVICE_ID => McpServerKind::WebSearch,
+        VISION_SERVICE_ID => McpServerKind::Vision,
+        IMAGE_GENERATION_SERVICE_ID => McpServerKind::ImageGeneration,
+        _ => return Vec::new(),
+    };
+    mcp::spec(kind, services)
+        .tools
+        .iter()
+        .filter_map(|tool| tool.get("name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Saved configuration only; this doesn't check credentials or call an upstream.
+pub(crate) fn has_service_configuration(services: &ToolServices, service: &str) -> bool {
+    match service {
+        WEB_SEARCH_SERVICE_ID => {
+            let selected = services.load().selection.search;
+            ready_providers(services)
+                .iter()
+                .any(|provider| selected.iter().any(|item| item.as_str() == *provider))
+        }
+        VISION_SERVICE_ID => services.load().vision.is_some(),
+        IMAGE_GENERATION_SERVICE_ID => image_config::load(services).is_some(),
+        _ => false,
+    }
+}
+
 pub fn service_info(services: &ToolServices, service: &str, protocol: &str) -> Value {
     let mut info = json!({
         "id": service,
         "protocol": protocol,
         "key": format!("{service}:{protocol}"),
         "enabled": is_enabled(services, service, protocol),
+        "configured": has_service_configuration(services, service),
+        "verification": "not_checked",
         "capability_count": capability_count(services, service),
         "endpoint": endpoint(service, protocol),
         "package_name": package_name(service),

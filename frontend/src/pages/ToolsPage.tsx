@@ -214,13 +214,14 @@ export default function ToolsPage(): JSX.Element {
                       <th>{t('版本')}</th>
                       <th>{t('服务入口')}</th>
                       <th>{t('操作')}</th>
-                      <th>{t('本机接入')}</th>
+                      <th>{t('网关主机安装')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visible.map((service) => {
                       const serviceTargets = targets[service.key];
                       const probeFailed = serviceTargets === null;
+                      const targetFailed = serviceTargets?.some((target) => target.probe_failed);
                       const installed = (serviceTargets ?? []).filter((tgt) => tgt.installed).length;
                       const busy = toggling === service.key;
                       return (
@@ -242,6 +243,10 @@ export default function ToolsPage(): JSX.Element {
                               <Badge tone={service.enabled ? 'success' : 'neutral'}>
                                 {service.enabled ? t('已启用') : t('已停用')}
                               </Badge>
+                              <span className="form-hint">
+                                {service.configured === true ? t('配置已就绪') : service.configured === false ? t('配置未就绪') : t('配置状态未知')}
+                                {' · '}{t('未验证连通性')}
+                              </span>
                               <Switch
                                 checked={service.enabled}
                                 disabled={busy}
@@ -262,7 +267,7 @@ export default function ToolsPage(): JSX.Element {
                               {t('详情')}
                             </Button>
                           </td>
-                          <td data-col={t('本机接入')}>
+                          <td data-col={t('网关主机安装')}>
                             <div className="tp-install-actions">
                               {probeFailed ? (
                                 <>
@@ -278,7 +283,7 @@ export default function ToolsPage(): JSX.Element {
                                 </>
                               ) : (
                                 <>
-                              <Tooltip label={t('安装 / 更新到本机客户端目录（选客户端与网关 Key）')}>
+                              <Tooltip label={t('写入网关主机上的客户端配置，不会写入当前设备')}>
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -296,7 +301,7 @@ export default function ToolsPage(): JSX.Element {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                disabled={installed === 0 || busy}
+                                disabled={(installed === 0 && !targetFailed) || busy}
                                 onClick={() =>
                                   setUninstallTarget({
                                     service,

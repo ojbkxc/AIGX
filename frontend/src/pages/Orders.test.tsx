@@ -21,7 +21,7 @@ const apiMock = vi.hoisted(() => ({
   listOrders: vi.fn(),
   getOrderDetail: vi.fn(),
   completeOrder: vi.fn(),
-  deleteOrder: vi.fn(),
+  archiveOrder: vi.fn(),
   adminListSubscriptionOrders: vi.fn(),
   adminGetSubscriptionOrder: vi.fn(),
   adminListUserSubscriptions: vi.fn(),
@@ -110,7 +110,7 @@ beforeEach(async () => {
   apiMock.getOrderDetail.mockImplementation(() => ok(pendingOrder));
   apiMock.adminGetSubscriptionOrder.mockImplementation(() => ok(paidSubOrder));
   apiMock.completeOrder.mockImplementation(() => ok(pendingOrder));
-  apiMock.deleteOrder.mockImplementation(() => ok(null));
+  apiMock.archiveOrder.mockImplementation(() => ok(null));
   apiMock.adminListUserSubscriptions.mockImplementation(() => ok([activeSub]));
   apiMock.adminCancelSubscription.mockImplementation(() => ok(activeSub));
 });
@@ -118,51 +118,55 @@ beforeEach(async () => {
 afterEach(() => cleanup());
 
 describe('订单管理：充值单操作', () => {
-  it('补单：先二次确认，确认后调接口、刷新列表并提示成功', async () => {
+  const enterEvidence = (dialog: HTMLElement): void => {
+    fireEvent.change(within(dialog).getByLabelText('支付交易参考号'), { target: { value: 'PROVIDER-42' } });
+    fireEvent.change(within(dialog).getByLabelText('已核对实付金额（元）'), { target: { value: '10.00' } });
+    fireEvent.change(within(dialog).getByLabelText('人工核对原因'), { target: { value: '核对支付平台回单' } });
+  };
+
+  it('补单：凭证和金额匹配后才允许确认，刷新列表并提示成功', async () => {
     renderOrders();
     await screen.findByText('TOPUP-PENDING-1');
-
     fireEvent.click(screen.getByRole('button', { name: '补单' }));
     const dialog = await findConfirmDialog();
-    expect(within(dialog).getByText(/确认将订单 TOPUP-PENDING-1/)).toBeTruthy();
-    // 二次确认前绝不发请求
+    const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: '确认补单并入账' });
+    expect(confirm.disabled).toBe(true);
+    enterEvidence(dialog);
+    fireEvent.change(within(dialog).getByLabelText('已核对实付金额（元）'), { target: { value: '9.99' } });
+    expect(confirm.disabled).toBe(true);
     expect(apiMock.completeOrder).not.toHaveBeenCalled();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: '补单' }));
-    await waitFor(() => expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1'));
+    enterEvidence(dialog);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1', {
+      reference: 'PROVIDER-42', reason: '核对支付平台回单', paid_cents: 1000,
+    }));
     await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
     expect(toastAdd).toHaveBeenCalledWith('补单成功', 'success');
   });
 
-  it('删除：二次确认后调 DELETE 并刷新列表', async () => {
+  it('归档：二次确认后归档并刷新列表', async () => {
     renderOrders();
     await screen.findByText('TOPUP-PENDING-1');
-
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
     const dialog = await findConfirmDialog();
-    expect(within(dialog).getByText(/确定删除订单 TOPUP-PENDING-1/)).toBeTruthy();
-    expect(apiMock.deleteOrder).not.toHaveBeenCalled();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
-    await waitFor(() => expect(apiMock.deleteOrder).toHaveBeenCalledWith('TOPUP-PENDING-1'));
+    expect(within(dialog).getByText(/归档订单 TOPUP-PENDING-1/)).toBeTruthy();
+    expect(apiMock.archiveOrder).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '归档' }));
+    await waitFor(() => expect(apiMock.archiveOrder).toHaveBeenCalledWith('TOPUP-PENDING-1'));
     await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
-    expect(toastAdd).toHaveBeenCalledWith('删除成功', 'success');
+    expect(toastAdd).toHaveBeenCalledWith('订单已归档', 'success');
   });
 
-  it('补单失败：后端错误留在弹窗内，不提示成功、不刷新（反控）', async () => {
-    apiMock.completeOrder.mockImplementation(() =>
-      Promise.reject(new Error('Order not found or not pending')),
-    );
+  it('补单失败保留凭证与错误，不提示成功或刷新', async () => {
+    apiMock.completeOrder.mockRejectedValue(new Error('Order not found or not pending'));
     renderOrders();
     await screen.findByText('TOPUP-PENDING-1');
-
     fireEvent.click(screen.getByRole('button', { name: '补单' }));
     const dialog = await findConfirmDialog();
-    fireEvent.click(within(dialog).getByRole('button', { name: '补单' }));
-
-    await waitFor(() => expect(screen.getByText('Order not found or not pending')).toBeTruthy());
-    // 弹窗没有关闭，用户能看到原因并重试
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    enterEvidence(dialog);
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认补单并入账' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Order not found or not pending');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('支付交易参考号').value).toBe('PROVIDER-42');
     expect(toastAdd).not.toHaveBeenCalled();
     expect(apiMock.listOrders).toHaveBeenCalledTimes(1);
   });

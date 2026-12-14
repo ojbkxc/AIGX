@@ -5,7 +5,7 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::TopUpOrder;
+use super::{ManualTopUpEvidence, TopUpOrder};
 use crate::storage::FileStore;
 
 pub struct OrderStore {
@@ -17,11 +17,12 @@ pub struct OrderStore {
 #[derive(Debug)]
 pub(crate) enum TopUpSettlement {
     Completed {
-        order: TopUpOrder,
+        order: Box<TopUpOrder>,
         credited_quota: i64,
     },
     AlreadyPaid,
     NotPending,
+    EvidenceConflict,
 }
 
 impl OrderStore {
@@ -69,41 +70,80 @@ impl OrderStore {
     pub(crate) fn settle_topup(
         &self,
         trade_no: &str,
+        evidence: Option<ManualTopUpEvidence>,
         credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
     ) -> Result<TopUpSettlement> {
         let mut by_no = self.by_no.write();
-        let Some(order) = by_no.get_mut(trade_no) else {
+        let Some(current) = by_no.get(trade_no) else {
             return Ok(TopUpSettlement::NotPending);
         };
-        match order.status.as_str() {
+        match current.status.as_str() {
             "paid" => return Ok(TopUpSettlement::AlreadyPaid),
             "pending" => {}
             _ => return Ok(TopUpSettlement::NotPending),
         }
+        if let Some(proposed) = &evidence {
+            let expected_cents = (current.money * 100.0).round();
+            let evidence_conflicts = current.manual_evidence.as_ref().is_some_and(|previous| {
+                previous.reference != proposed.reference
+                    || previous.reason != proposed.reason
+                    || previous.paid_cents != proposed.paid_cents
+            });
+            if !expected_cents.is_finite()
+                || proposed.paid_cents <= 0
+                || expected_cents != proposed.paid_cents as f64
+                || current.quota <= 0
+                || evidence_conflicts
+                || by_no.values().any(|other| {
+                    other.trade_no != trade_no
+                        && other.payment_method == current.payment_method
+                        && other.manual_evidence.as_ref().is_some_and(|previous| {
+                            previous.reference.eq_ignore_ascii_case(&proposed.reference)
+                        })
+                })
+            {
+                return Ok(TopUpSettlement::EvidenceConflict);
+            }
+        }
+        let order = by_no
+            .get_mut(trade_no)
+            .expect("order exists under write lock");
+        // Reserve evidence before touching the wallet. If the final order write
+        // fails, this reference is still reserved and the receipt deduplicates retry.
+        if order.manual_evidence.is_none() {
+            if let Some(proposed) = evidence {
+                let mut documented = order.clone();
+                documented.manual_evidence = Some(proposed);
+                self.store.put(&format!("order:{trade_no}"), &documented)?;
+                *order = documented;
+            }
+        }
         let credited_quota = credit_once(order)?;
         let mut paid = order.clone();
         paid.status = "paid".into();
+        paid.credited_quota = Some(credited_quota);
         paid.paid_time = Some(chrono::Utc::now().timestamp());
         self.store.put(&format!("order:{trade_no}"), &paid)?;
         *order = paid.clone();
         Ok(TopUpSettlement::Completed {
-            order: paid,
+            order: Box::new(paid),
             credited_quota,
         })
     }
 
-    /// 删除订单（管理面用）。
-    pub fn delete(&self, trade_no: &str) -> bool {
+    /// Archive affects admin visibility only, never settlement or lookup.
+    pub fn archive(&self, trade_no: &str) -> Result<bool> {
         let mut by_no = self.by_no.write();
-        if !by_no.contains_key(trade_no) {
-            return false;
+        let Some(order) = by_no.get_mut(trade_no) else {
+            return Ok(false);
+        };
+        if order.archived_at.is_none() {
+            let mut archived = order.clone();
+            archived.archived_at = Some(chrono::Utc::now().timestamp());
+            self.store.put(&format!("order:{trade_no}"), &archived)?;
+            *order = archived;
         }
-        if let Err(error) = self.store.delete(&format!("order:{trade_no}")) {
-            tracing::error!("Failed to delete order {trade_no}: {error:#}");
-            return false;
-        }
-        by_no.remove(trade_no);
-        true
+        Ok(true)
     }
 
     pub fn list_by_user(&self, user_id: &str) -> Vec<TopUpOrder> {
@@ -148,10 +188,10 @@ impl OrderStore {
                 {
                     return false;
                 }
-                if !st.is_empty() && o.status.to_lowercase() != st {
-                    return false;
+                if st == "archived" {
+                    return o.archived_at.is_some();
                 }
-                true
+                o.archived_at.is_none() && (st.is_empty() || o.status.to_lowercase() == st)
             })
             .collect();
         let total = filtered.len();
@@ -218,6 +258,9 @@ mod tests {
             status: status.into(),
             create_time: created,
             paid_time: None,
+            archived_at: None,
+            credited_quota: None,
+            manual_evidence: None,
         }
     }
 
@@ -243,12 +286,12 @@ mod tests {
         let s = store(&dir);
         s.insert(&order("t1", "u1", "pending", 100)).unwrap();
         assert!(s
-            .settle_topup("t1", |_| anyhow::bail!("credit unavailable"))
+            .settle_topup("t1", None, |_| anyhow::bail!("credit unavailable"))
             .is_err());
         assert_eq!(store(&dir).get("t1").unwrap().status, "pending");
         assert!(s.get("t1").unwrap().paid_time.is_none());
         assert!(matches!(
-            s.settle_topup("t1", |_| Ok(100)).unwrap(),
+            s.settle_topup("t1", None, |_| Ok(100)).unwrap(),
             TopUpSettlement::Completed {
                 credited_quota: 100,
                 ..
@@ -256,7 +299,7 @@ mod tests {
         ));
         assert_eq!(store(&dir).get("t1").unwrap().status, "paid");
         assert!(matches!(
-            s.settle_topup("t1", |_| panic!("must not credit paid order"))
+            s.settle_topup("t1", None, |_| panic!("must not credit paid order"))
                 .unwrap(),
             TopUpSettlement::AlreadyPaid
         ));
@@ -289,7 +332,7 @@ mod tests {
         assert_eq!(orders.get("t1").unwrap().status, "pending");
         assert_eq!(users.get_by_id(&user_id).unwrap().quota, 150);
         let settlement = orders
-            .settle_topup("t1", |o| {
+            .settle_topup("t1", None, |o| {
                 // Simulate a legacy-order policy/rate change across the restart:
                 // the durable receipt wins over recomputing the credited amount.
                 users.credit_topup_once(&o.user_id, &o.trade_no, 200)
@@ -316,7 +359,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    s.settle_topup("t1", |_| {
+                    s.settle_topup("t1", None, |_| {
                         credits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         Ok(100)
                     })
@@ -327,7 +370,7 @@ mod tests {
         assert_eq!(credits.into_inner(), 1);
         for no in ["expired", "missing"] {
             assert!(matches!(
-                s.settle_topup(no, |_| panic!("must not credit nonpending order"))
+                s.settle_topup(no, None, |_| panic!("must not credit nonpending order"))
                     .unwrap(),
                 TopUpSettlement::NotPending
             ));
@@ -335,15 +378,70 @@ mod tests {
     }
 
     #[test]
-    fn delete_removes_memory_and_disk() {
+    fn archive_preserves_lookup_settlement_and_dedup_across_reload() {
         let dir = TempDir::new().unwrap();
         let s = store(&dir);
-        s.insert(&order("t1", "u1", "pending", 100)).unwrap();
-        assert!(s.delete("t1"));
-        assert!(s.get("t1").is_none());
-        assert!(!s.delete("t1"));
-        // 重启后仍不存在
-        assert!(store(&dir).get("t1").is_none());
+        let original = order("t1", "u1", "pending", 100);
+        s.insert(&original).unwrap();
+        assert!(s.archive("t1").unwrap());
+        assert!(s.archive("t1").unwrap());
+        assert!(!s.archive("missing").unwrap());
+        assert!(s.insert(&original).is_err());
+        assert_eq!(s.list_paged(None, None, 1, 10).1, 0);
+        assert_eq!(s.list_paged(None, Some("archived"), 1, 10).1, 1);
+        let s = store(&dir);
+        assert!(s.get("t1").unwrap().archived_at.is_some());
+        assert!(matches!(
+            s.settle_topup("t1", None, |_| Ok(100)).unwrap(),
+            TopUpSettlement::Completed { .. }
+        ));
+        let paid = store(&dir).get("t1").unwrap();
+        assert_eq!(paid.status, "paid");
+        assert_eq!(paid.credited_quota, Some(100));
+        assert!(paid.archived_at.is_some());
+    }
+
+    #[test]
+    fn manual_evidence_reserves_reference_before_credit_and_survives_retry() {
+        let dir = TempDir::new().unwrap();
+        let s = store(&dir);
+        for id in ["t1", "t2"] {
+            s.insert(&order(id, "u1", "pending", 100)).unwrap();
+        }
+        let evidence = ManualTopUpEvidence {
+            reference: "provider123".into(),
+            reason: "Provider dashboard reconciled".into(),
+            paid_cents: 100,
+            admin_id: "admin".into(),
+        };
+        let mismatch = ManualTopUpEvidence {
+            paid_cents: 99,
+            ..evidence.clone()
+        };
+        assert!(matches!(
+            s.settle_topup("t1", Some(mismatch), |_| panic!("wrong amount"))
+                .unwrap(),
+            TopUpSettlement::EvidenceConflict
+        ));
+        assert!(s
+            .settle_topup("t1", Some(evidence.clone()), |_| anyhow::bail!(
+                "credit unavailable"
+            ))
+            .is_err());
+        let s = store(&dir);
+        assert_eq!(
+            s.get("t1").unwrap().manual_evidence.as_ref(),
+            Some(&evidence)
+        );
+        assert!(matches!(
+            s.settle_topup("t2", Some(evidence.clone()), |_| panic!("reused evidence"))
+                .unwrap(),
+            TopUpSettlement::EvidenceConflict
+        ));
+        assert!(matches!(
+            s.settle_topup("t1", Some(evidence), |_| Ok(100)).unwrap(),
+            TopUpSettlement::Completed { .. }
+        ));
     }
 
     #[test]

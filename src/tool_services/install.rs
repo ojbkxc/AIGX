@@ -245,9 +245,17 @@ fn mcp_snapshot(def: Target) -> Result<(String, Value, PathBuf), String> {
     let path = def
         .mcp_path()
         .ok_or_else(|| "该客户端暂不支持 MCP 配置写入".to_string())?;
-    let original = std::fs::read_to_string(&path).unwrap_or_default();
+    let original = read_mcp_config(&path)?;
     let value = edit::parse(def.format(), &original)?;
     Ok((original, value, path))
+}
+
+fn read_mcp_config(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err("无法读取客户端配置".to_string()),
+    }
 }
 
 fn container<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -283,15 +291,15 @@ fn ensure_container<'a>(
     ensure_container(entry, &path[1..])
 }
 
-fn installed_server(def: Target, name: &str) -> bool {
-    mcp_snapshot(def)
-        .ok()
-        .and_then(|(_, value, _)| {
-            container(&value, def.mcp_container())
-                .and_then(Value::as_object)
-                .map(|servers| servers.contains_key(name))
-        })
-        .unwrap_or(false)
+fn installed_server(def: Target, name: &str) -> Result<bool, String> {
+    let (_, value, _) = mcp_snapshot(def)?;
+    match container(&value, def.mcp_container()) {
+        Some(servers) => servers
+            .as_object()
+            .map(|servers| servers.contains_key(name))
+            .ok_or_else(|| "客户端 MCP 配置必须是对象".to_string()),
+        None => Ok(false),
+    }
 }
 
 pub fn mcp_targets(service: &str) -> Vec<Value> {
@@ -301,13 +309,15 @@ pub fn mcp_targets(service: &str) -> Vec<Value> {
         let Some(path) = def.mcp_path() else {
             continue;
         };
+        let installed = installed_server(def, name);
         rows.push(json!({
             "key": def.id(),
             "label": def.label(),
             "path": path.display().to_string(),
             "detected": def.config_path().exists(),
-            "installed": installed_server(def, name),
-            "supported": true,
+            "installed": installed.as_ref().copied().unwrap_or(false),
+            "supported": installed.is_ok(),
+            "probe_failed": installed.is_err(),
             "note": match def {
                 Target::Codex => Some("写入 [mcp_servers.<name>]；Codex 需重启后生效。"),
                 Target::ClaudeCode => Some("写入用户级 ~/.claude.json 的 mcpServers；项目级 .mcp.json 不受影响。"),
@@ -519,6 +529,16 @@ pub fn uninstall_mcp(service: &str, client_ids: &[String]) -> Vec<InstallOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_config_missing_is_distinct_from_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_mcp_config(&dir.path().join("missing.json")).unwrap(),
+            ""
+        );
+        assert!(read_mcp_config(dir.path()).is_err());
+    }
 
     #[test]
     fn package_names_are_stable() {

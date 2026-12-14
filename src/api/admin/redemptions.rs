@@ -132,7 +132,11 @@ pub async fn handle_redeem(
     };
     match state.redemption_store.redeem(&body.code, &user.id) {
         Ok(quota) => {
-            if let Err(e) = state.user_store.add_quota(&user.id, quota) {
+            if let Err(e) = state.user_store.add_quota_with_kind(
+                &user.id,
+                quota,
+                crate::user::wallet::WalletEventKind::Redemption,
+            ) {
                 tracing::error!("Failed to add quota after redemption: {e}");
                 // B03 修复：入账失败时回滚兑换码为 unused，允许用户重试，
                 // 避免配额永久丢失后反复报 already used。

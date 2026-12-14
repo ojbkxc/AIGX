@@ -61,6 +61,7 @@ export default function ToolInstallDialog({
   const [apiKeyId, setApiKeyId] = useState('');
   const [outputDirectory, setOutputDirectory] = useState('');
   const [referenceDirectories, setReferenceDirectories] = useState('');
+  const [keysFailed, setKeysFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -72,27 +73,22 @@ export default function ToolInstallDialog({
 
   useEffect(() => {
     let alive = true;
+    setKeysFailed(false);
     (async () => {
       try {
         const [targetRes, keyRes] = await Promise.all([
           api.getToolInstallTargets(serviceIdOf(service), mode),
-          uninstall ? Promise.resolve(null) : api.listToolApiKeys().catch(() => null),
+          uninstall ? Promise.resolve(null) : api.listToolApiKeys().catch(() => { if (alive) setKeysFailed(true); return null; }),
         ]);
         if (!alive) return;
         const list = toolPayload<{ targets: ToolInstallTarget[] }>(targetRes)?.targets ?? [];
         // 卸载只列已安装的目标；安装展示全部（unsupported 置灰）
-        const shown = uninstall ? list.filter((item) => item.installed) : list;
+        const shown = uninstall ? list.filter((item) => item.installed || item.probe_failed) : list;
         setTargets(shown);
-        setSelected(
-          new Set(
-            shown
-              .filter((item) => (uninstall ? item.installed : item.detected || item.installed) && item.supported !== false)
-              .map((item) => item.key),
-          ),
-        );
+        setSelected(new Set());
         const keyList = toolPayload<{ keys: ToolApiKeyOption[] }>(keyRes)?.keys ?? [];
         setKeys(keyList);
-        if (keyList.length > 0) setApiKeyId(keyList[0].id);
+        setApiKeyId('');
         const variants = service.variants ?? [];
         setVariant(service.recommended_variant || variants.find((v) => v.recommended)?.id || variants[0]?.id || '');
         // 视觉 / 图片生成默认本地桥接（上游同款）；其余 MCP 默认远程 HTTP
@@ -141,6 +137,7 @@ export default function ToolInstallDialog({
 
   /** 目标状态文案（上游三态） */
   const targetState = (target: ToolInstallTarget): string => {
+    if (target.probe_failed) return t('配置无法读取或解析');
     if (!target.detected) return t('未检测到');
     return target.installed ? t('已安装') : t('已检测到');
   };
@@ -309,7 +306,7 @@ export default function ToolInstallDialog({
                             <Badge tone={target.installed ? 'info' : target.detected ? 'success' : 'neutral'}>
                               {targetState(target)}
                             </Badge>
-                            {disabled ? <Badge tone="neutral">{t('不支持')}</Badge> : null}
+                            {disabled && !target.probe_failed ? <Badge tone="neutral">{t('不支持')}</Badge> : null}
                           </span>
                         </label>
                       );
@@ -388,18 +385,27 @@ export default function ToolInstallDialog({
                 </>
               )}
 
+              <div className="tid-alert" role="status">
+                {t('下列操作只写入网关主机，不会修改你的设备。')}
+                {[...selected].map((id) => {
+                  const target = targets.find((item) => item.key === id);
+                  if (!target) return null;
+                  return <div key={id}>{uninstall ? t('移除本服务') : target.installed ? t('更新本服务') : t('添加本服务')} · <code>{target.path}</code></div>;
+                })}
+              </div>
+
               {!uninstall && (
                 <label className="tid-block">
                   <span className="tid-label">{t('网关 Key（写入客户端配置，用于调用本工具）')}</span>
                   <Select value={apiKeyId} onChange={(e) => setApiKeyId(e.target.value)} aria-label={t('网关 Key')}>
-                    {keys.length === 0 ? <option value="">{t('没有可用的 API Key')}</option> : null}
+                    <option value="">{keysFailed ? t('无法读取 Key 列表，请关闭后重试') : keys.length === 0 ? t('没有可用的 API Key') : t('请先选择 API Key')}</option>
                     {keys.map((k) => (
                       <option key={k.id} value={k.id}>
                         {k.name} ({k.masked})
                       </option>
                     ))}
                   </Select>
-                  <span className="tid-note">{t('Key 明文只会写入所选客户端的本机配置文件。')}</span>
+                  <span className="tid-note">{t('Key 只会写入网关主机上所选客户端的配置；预览和复制模板不包含明文。')}</span>
                 </label>
               )}
 

@@ -33,6 +33,12 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use sea_orm::sqlx;
 use sea_orm::sqlx::Row;
 
+#[cfg(feature = "sqlite-kv")]
+type RawWrites = Vec<(String, String)>;
+#[cfg(feature = "sqlite-kv")]
+type RawMutationWithWrites =
+    Box<dyn FnOnce(Option<String>) -> anyhow::Result<(String, RawWrites)> + Send>;
+
 /// 存储层命令（后台线程内执行 sqlx 异步查询）
 enum Cmd {
     Get {
@@ -88,6 +94,12 @@ enum Cmd {
         key: String,
         f: Box<dyn FnOnce(Option<String>) -> anyhow::Result<String> + Send>,
         reply: SyncSender<anyhow::Result<(Option<String>, String)>>,
+    },
+    #[cfg(feature = "sqlite-kv")]
+    MutateWithWrites {
+        key: String,
+        f: RawMutationWithWrites,
+        reply: SyncSender<anyhow::Result<String>>,
     },
 }
 
@@ -316,6 +328,20 @@ impl PgStore {
         })?;
         rx.recv()?
     }
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn mutate_raw_with_writes(
+        &self,
+        key: &str,
+        f: impl FnOnce(Option<String>) -> anyhow::Result<(String, RawWrites)> + Send + 'static,
+    ) -> anyhow::Result<String> {
+        let (reply, rx) = sync_channel(1);
+        self.send(Cmd::MutateWithWrites {
+            key: key.to_owned(),
+            f: Box::new(f),
+            reply,
+        })?;
+        rx.recv()?
+    }
 }
 
 /// 后台工作线程：独立 runtime 上执行 sqlx 异步查询。
@@ -526,6 +552,38 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                         Ok::<(), anyhow::Error>(())
                     }
                     .await;
+                    let _ = reply.send(r);
+                }
+                #[cfg(feature = "sqlite-kv")]
+                Cmd::MutateWithWrites { key, f, reply } => {
+                    let r = async {
+                        let mut tx = pool.begin().await?;
+                        let row = sqlx::query("SELECT value FROM kv WHERE key = $1 FOR UPDATE")
+                            .bind(&key)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                        let existing = row.map(|r| r.get::<String, _>(0));
+                        let (next, writes) = f(existing)?;
+                        // This method only changes an existing primary record. Refuse a
+                        // concurrent insert or disappearance instead of committing only the journal.
+                        let changed = sqlx::query("UPDATE kv SET value = $2, updated_at = $3 WHERE key = $1")
+                            .bind(&key)
+                            .bind(&next)
+                            .bind(now_ts())
+                            .execute(&mut *tx)
+                            .await?;
+                        anyhow::ensure!(changed.rows_affected() == 1, "journal primary record vanished");
+                        for (key, value) in writes {
+                            sqlx::query("INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)")
+                                .bind(&key)
+                                .bind(&value)
+                                .bind(now_ts())
+                                .execute(&mut *tx)
+                                .await?;
+                        }
+                        tx.commit().await?;
+                        Ok::<String, anyhow::Error>(next)
+                    }.await;
                     let _ = reply.send(r);
                 }
                 Cmd::Mutate { key, f, reply } => {

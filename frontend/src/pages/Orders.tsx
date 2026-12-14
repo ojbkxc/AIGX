@@ -101,6 +101,17 @@ function TopUpOrdersPanel(): JSX.Element {
   const [detailOpen, setDetailOpen] = useState(false);
   /** 危险操作二次确认（补单 / 删除），成功后关闭并刷新列表 */
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [settlement, setSettlement] = useState<OrderItem | null>(null);
+  const [reference, setReference] = useState('');
+  const [reason, setReason] = useState('');
+  const [paidAmount, setPaidAmount] = useState('');
+  const [settling, setSettling] = useState(false);
+  const [settlementError, setSettlementError] = useState('');
+  const expectedAmount = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(paidAmount.trim());
+  const paidCents = expectedAmount ? Math.round(Number(paidAmount) * 100) : 0;
+  const canSettle = /^[a-z0-9_./:-]{3,128}$/i.test(reference.trim())
+    && [...reason.trim()].length >= 4 && Number.isSafeInteger(paidCents) && paidCents > 0
+    && paidCents === Math.round((settlement?.money ?? 0) * 100);
   const detailSeqRef = useRef(0);
 
   // 服务端分页：keyword / 状态变化自动回第 1 页（后端按过滤后集合计算 total）
@@ -162,19 +173,34 @@ function TopUpOrdersPanel(): JSX.Element {
     }
   }, []);
 
-  /** 手动补单：pending → paid 并立即入账（后端非 pending 会报错，错误文案由确认框展示）。 */
-  const completeRow = async (row: OrderItem): Promise<void> => {
-    if (!row.trade_no) return;
-    await api.completeOrder(row.trade_no);
-    addToast(t('补单成功'), 'success');
-    await load();
+  const startSettlement = (row: OrderItem): void => {
+    setReference(row.manual_evidence?.reference ?? '');
+    setReason(row.manual_evidence?.reason ?? '');
+    setPaidAmount(row.manual_evidence ? (row.manual_evidence.paid_cents / 100).toFixed(2) : '');
+    setSettlementError('');
+    setSettlement(row);
   };
 
-  /** 删除充值订单（不可恢复；不存在时后端 404，错误文案由确认框展示）。 */
-  const deleteRow = async (row: OrderItem): Promise<void> => {
+  const completeRow = async (): Promise<void> => {
+    if (!settlement?.trade_no || !canSettle || settling) return;
+    setSettling(true);
+    setSettlementError('');
+    try {
+      await api.completeOrder(settlement.trade_no, { reference: reference.trim(), reason: reason.trim(), paid_cents: paidCents });
+      setSettlement(null);
+      addToast(t('补单成功'), 'success');
+      await load();
+    } catch (err) {
+      setSettlementError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const archiveRow = async (row: OrderItem): Promise<void> => {
     if (!row.trade_no) return;
-    await api.deleteOrder(row.trade_no);
-    addToast(t('删除成功'), 'success');
+    await api.archiveOrder(row.trade_no);
+    addToast(t('订单已归档'), 'success');
     await load();
   };
 
@@ -212,6 +238,7 @@ function TopUpOrdersPanel(): JSX.Element {
             <option value="">{t('全部状态')}</option>
             <option value="pending">{t('待支付')}</option>
             <option value="paid">{t('已支付')}</option>
+            <option value="archived">{t('已归档')}</option>
             <option value="expired">{t('已过期')}</option>
           </select>
         </FilterDisclosure>
@@ -237,8 +264,8 @@ function TopUpOrdersPanel(): JSX.Element {
                 <tr>
                   <th>{t('订单号')}</th>
                   <th className="ta-right">{t('面值')}</th>
-                  <th className="ta-right">{t('实付')}</th>
-                  <th className="ta-right">{t('到账额度')}</th>
+                  <th className="ta-right">{t('订单应付')}</th>
+                  <th className="ta-right">{t('预计入账额度')}</th>
                   <th>{t('支付方式')}</th>
                   <th className="ta-center">{t('状态')}</th>
                   <th>{t('创建时间')}</th>
@@ -264,6 +291,7 @@ function TopUpOrdersPanel(): JSX.Element {
                     <td>{payMethodLabel(o.payment_method)}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
+                      {o.archived_at != null ? <span className="badge badge-neutral">{t('已归档')}</span> : null}
                     </td>
                     <td>{fmtTime(o.create_time, lang)}</td>
                     <td className="ta-center">
@@ -274,33 +302,25 @@ function TopUpOrdersPanel(): JSX.Element {
                             type="button"
                             className="btn btn-outline btn-sm"
                             title={t('手动补单')}
-                            onClick={() =>
-                              setConfirm({
-                                title: t('手动补单'),
-                                message: t('确认将订单 {{no}} 标记为已支付，并把额度入账到用户吗？', { no: o.trade_no }),
-                                confirmText: t('补单'),
-                                onConfirm: () => completeRow(o),
-                              })
-                            }
+                            onClick={() => startSettlement(o)}
                           >
                             {t('补单')}
                           </button>
                         )}
-                        {o.trade_no && (
+                        {o.trade_no && o.archived_at == null && (
                           <button
                             type="button"
-                            className="btn btn-danger btn-sm"
+                            className="btn btn-outline btn-sm"
                             onClick={() =>
                               setConfirm({
-                                title: t('删除订单'),
-                                message: t('确定删除订单 {{no}} 吗？删除后不可恢复。', { no: o.trade_no }),
-                                confirmText: t('删除'),
-                                danger: true,
-                                onConfirm: () => deleteRow(o),
+                                title: t('归档订单'),
+                                message: t('归档订单 {{no}}？记录仍可查询，不影响支付回调或余额。', { no: o.trade_no }),
+                                confirmText: t('归档'),
+                                onConfirm: () => archiveRow(o),
                               })
                             }
                           >
-                            {t('删除')}
+                            {t('归档')}
                           </button>
                         )}
                       </div>
@@ -338,25 +358,45 @@ function TopUpOrdersPanel(): JSX.Element {
             <dd className="ord-mono">{detail.user_id || '—'}</dd>
             <dt>{t('面值')}</dt>
             <dd>{fmtMoney(detail.amount, lang)}</dd>
-            <dt>{t('实付')}</dt>
+            <dt>{t('订单应付')}</dt>
             <dd>{fmtMoney(detail.money, lang)}</dd>
-            <dt>{t('到账额度')}</dt>
+            <dt>{t('预计入账额度')}</dt>
             <dd>{fmtQuota(detail.quota, lang)}</dd>
+            <dt>{t('记录实付')}</dt>
+            <dd>{detail.recorded_paid_amount != null ? fmtMoney(detail.recorded_paid_amount, lang) : detail.status === 'paid' ? t('未记录') : t('未确认')}</dd>
+            <dt>{t('实际入账额度')}</dt>
+            <dd>{detail.credited_quota == null ? t('未记录') : fmtQuota(detail.credited_quota, lang)}</dd>
+            {detail.manual_evidence ? <>
+              <dt>{t('支付交易参考号')}</dt><dd>{detail.manual_evidence.reference}</dd>
+              <dt>{t('人工核对原因')}</dt><dd>{detail.manual_evidence.reason}</dd>
+            </> : null}
             <dt>{t('支付方式')}</dt>
             <dd>{payMethodLabel(detail.payment_method)}</dd>
             <dt>{t('状态')}</dt>
             <dd>
               <StatusBadge status={detail.status} />
+              {detail.archived_at != null ? <span className="badge badge-neutral">{t('已归档')}</span> : null}
             </dd>
             <dt>{t('创建时间')}</dt>
             <dd>{fmtTime(detail.create_time, lang)}</dd>
-            <dt>{t('支付时间')}</dt>
+            <dt>{t('入账时间')}</dt>
             <dd>{fmtTime(detail.paid_time, lang)}</dd>
           </dl>
         )}
       </Modal>
 
-      {/* 补单 / 删除二次确认：失败时 ConfirmDialog 保持打开并显示后端错误文本 */}
+      <Modal open={!!settlement} title={t('手动补单')} onClose={() => { if (!settling) setSettlement(null); }} size="md">
+        <p>{t('先在支付平台核对订单 {{no}} 的实付；补单将给用户入账，不会发起扣款。', { no: settlement?.trade_no })}</p>
+        <p>{t('订单应付')}：{fmtMoney(settlement?.money, lang)} · {t('预计入账额度')}：{fmtQuota(settlement?.quota, lang)}</p>
+        <div className="form-group">
+          <label>{t('支付交易参考号')}<input className="form-input" value={reference} maxLength={128} disabled={settling} onChange={(event) => setReference(event.target.value)} /></label>
+          <label>{t('已核对实付金额（元）')}<input className="form-input" inputMode="decimal" value={paidAmount} maxLength={18} disabled={settling} onChange={(event) => setPaidAmount(event.target.value)} /></label>
+          <label>{t('人工核对原因')}<input className="form-input" value={reason} maxLength={300} disabled={settling} onChange={(event) => setReason(event.target.value)} /></label>
+          {settlementError ? <p role="alert">{settlementError}</p> : null}
+        </div>
+        <button type="button" className="btn btn-primary" disabled={!canSettle || settling} onClick={() => void completeRow()}>{t('确认补单并入账')}</button>
+      </Modal>
+      {/* 归档二次确认：失败时 ConfirmDialog 保持打开并显示后端错误文本 */}
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </>
   );

@@ -351,6 +351,9 @@ mod tests {
             status: "pending".into(),
             create_time: 0,
             paid_time: None,
+            archived_at: None,
+            credited_quota: None,
+            manual_evidence: None,
         };
         let fields = serde_json::json!({
             "client_reference_id": order.trade_no,

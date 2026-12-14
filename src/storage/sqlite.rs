@@ -424,6 +424,34 @@ impl SqliteStore {
         Ok(new_value)
     }
 
+    pub(crate) fn mutate_with_writes<T, F>(&self, key: &str, f: F) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
+        run_blocking(|| {
+            self.transaction(|conn| {
+                let previous = conn
+                    .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?;
+                let current = previous.as_deref().map(serde_json::from_str).transpose()?;
+                let (next, writes) = f(current)?;
+                Self::put_conn(conn, key, &serde_json::to_value(&next)?)?;
+                for (key, value) in writes {
+                    // Unexpected duplicate journal keys indicate a monotonically increasing
+                    // sequence failure; rollback instead of silently overwriting history.
+                    conn.execute(
+                        "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
+                        rusqlite::params![key, serde_json::to_string(&value)?],
+                    )?;
+                }
+                Ok(next)
+            })
+        })
+    }
+
     /// 遍历全部键值（迁移用）：不反序列化为具体类型，直接给原始 JSON 文本。
     ///
     /// 迁移必须走原始文本：`get::<serde_json::Value>()` 对**形状漂移**的存量

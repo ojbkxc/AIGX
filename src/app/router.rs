@@ -181,6 +181,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/checkin", post(api::admin::handle_do_checkin))
         // 用户侧积分流水（签到获得 + API 消耗合并时间线，分页）
         .route("/api/user/records", get(api::admin::handle_user_records))
+        .route(
+            "/api/user/wallet/ledger",
+            get(api::admin::wallet_ledger::handle_wallet_ledger),
+        )
+        .route(
+            "/api/users/:id/quota-ledger",
+            get(api::admin::wallet_ledger::handle_admin_wallet_ledger),
+        )
         // 聊天会话（按用户隔离的对话记录；与 Agent 会话同套机制）
         .route(
             "/api/chat/sessions",
@@ -218,6 +226,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/dreamland/characters/:id/default",
             put(crate::dreamland::handle_set_default_character),
+        )
+        .route(
+            "/api/users/:id/quota-adjustments",
+            post(api::admin::handle_adjust_user_quota),
         )
         .route("/api/users/:id", put(api::admin::handle_update_user))
         .route("/api/users/:id", delete(api::admin::handle_delete_user))

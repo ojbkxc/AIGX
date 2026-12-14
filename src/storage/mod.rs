@@ -488,6 +488,9 @@ pub struct FileStore {
 
 /// 统一后端枚举：SQLite（默认）或 PostgreSQL（database.url 配置后启用）。
 #[cfg(feature = "sqlite-kv")]
+type AtomicKvWrites = Vec<(String, serde_json::Value)>;
+
+#[cfg(feature = "sqlite-kv")]
 enum FileStoreInner {
     Sqlite(sqlite::SqliteStore),
     #[cfg(feature = "postgres")]
@@ -806,6 +809,31 @@ impl FileStore {
                     Ok(serde_json::to_string(&value)?)
                 })?;
                 Ok(serde_json::from_str(&new_raw)?)
+            }
+        }
+    }
+
+    /// Atomically update one existing snapshot and write its auxiliary records.
+    /// Used where advancing the primary snapshot without its journal is an accounting error.
+    pub(crate) fn mutate_with_writes<T, F>(&self, key: &str, f: F) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize + Clone + 'static,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)> + Send + 'static,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_writes(key, f),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(p) => {
+                let raw = p.mutate_raw_with_writes(key, move |previous| {
+                    let current = previous.as_deref().map(serde_json::from_str).transpose()?;
+                    let (next, entries) = f(current)?;
+                    let writes = entries
+                        .into_iter()
+                        .map(|(key, value)| Ok((key, serde_json::to_string(&value)?)))
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    Ok((serde_json::to_string(&next)?, writes))
+                })?;
+                Ok(serde_json::from_str(&raw)?)
             }
         }
     }

@@ -56,6 +56,7 @@ pub mod upgrade; // 数据升级端点（对照 Agent2API /api/upgrade）
 pub mod usage_schedule; // 余额自动查询调度策略（GET/PUT /api/usage-schedule，对齐 beta usageQuerySchedule）
 pub mod users; // 网络层管理模块
 pub mod vision_compat; // 视觉兼容设置面（对照 Agent2API /api/vision-compatibility）
+pub mod wallet_ledger;
 
 pub use auth::{
     handle_captcha, handle_change_password, handle_forgot_password, handle_geo_lang,
@@ -69,8 +70,8 @@ pub use auth::{
 };
 
 pub use users::{
-    handle_admin_disable_2fa, handle_create_user, handle_delete_user, handle_list_users,
-    handle_manage_user, handle_update_self, handle_update_user,
+    handle_adjust_user_quota, handle_admin_disable_2fa, handle_create_user, handle_delete_user,
+    handle_list_users, handle_manage_user, handle_update_self, handle_update_user,
 };
 
 pub use logs::{

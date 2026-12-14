@@ -424,6 +424,21 @@ pub struct TopUpOrder {
     pub create_time: i64,
     #[serde(default)]
     pub paid_time: Option<i64>,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub credited_quota: Option<i64>,
+    #[serde(default)]
+    pub manual_evidence: Option<ManualTopUpEvidence>,
+}
+
+/// Admin-supplied reconciliation evidence, not gateway verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManualTopUpEvidence {
+    pub reference: String,
+    pub reason: String,
+    pub paid_cents: i64,
+    pub admin_id: String,
 }
 
 fn default_pending() -> String {

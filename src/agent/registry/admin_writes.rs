@@ -246,8 +246,8 @@ pub(super) fn tools() -> Vec<ToolDef> {
         ),
         td(
             "aigx_order_delete",
-            "删除订单",
-            "高危写：删除订单（不可逆，需审批）",
+            "归档订单",
+            "需审批：归档充值订单（保留记录、支付回调与入账身份）",
             HighRisk,
             "trade_no",
             &["/api/orders/{id}"],

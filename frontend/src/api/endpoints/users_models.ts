@@ -27,6 +27,19 @@ import type {
 } from '@/types';
 import { API_BASE, buildQuery, request } from '../client';
 
+export interface UserQuotaAdjustment {
+  delta: number;
+  reason: string;
+  operation_id: string;
+}
+
+export interface UserQuotaAdjustmentReceipt extends UserQuotaAdjustment {
+  user_id: string;
+  quota: number;
+  remaining: number;
+  replayed: boolean;
+}
+
 export const endpoints = {
   // ==================== 迁移自 api.js 的顶层方法（页面直调契约） ====================
 
@@ -218,6 +231,8 @@ export const endpoints = {
     request<ApiResponse<User>>('POST', `${API_BASE}/users`, data),
   updateUser: (id: string | number, data: Record<string, unknown>): Promise<ApiResponse<User>> =>
     request<ApiResponse<User>>('PUT', `${API_BASE}/users/${id}`, data),
+  adjustUserQuota: (id: string | number, adjustment: UserQuotaAdjustment): Promise<ApiResponse<UserQuotaAdjustmentReceipt>> =>
+    request<ApiResponse<UserQuotaAdjustmentReceipt>>('POST', `${API_BASE}/users/${encodeURIComponent(String(id))}/quota-adjustments`, adjustment),
   deleteUser: (id: string | number): Promise<ApiResponse<MessageResult>> =>
     request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/users/${id}`),
   getMe: (): Promise<ApiResponse<User>> =>

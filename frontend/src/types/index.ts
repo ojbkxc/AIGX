@@ -436,6 +436,10 @@ export interface OrderItem {
   created_at?: string;
   create_time?: number;
   paid_time?: number | null;
+  recorded_paid_amount?: number | null;
+  archived_at?: number | null;
+  credited_quota?: number | null;
+  manual_evidence?: { reference: string; reason: string; paid_cents: number; admin_id: string } | null;
   [key: string]: unknown;
 }
 

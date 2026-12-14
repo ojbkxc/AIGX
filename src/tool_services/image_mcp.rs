@@ -84,6 +84,19 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
+    #[test]
+    fn install_info_matches_runtime_image_capabilities() {
+        for editing in [false, true] {
+            let (services, _temp) = services(editing);
+            let names = super::super::advertised_mcp_tools(
+                &services,
+                super::super::IMAGE_GENERATION_SERVICE_ID,
+            );
+            assert_eq!(names.iter().any(|name| name == "edit_images"), editing);
+            assert_eq!(names.len(), if editing { 3 } else { 2 });
+        }
+    }
+
     fn services(with_editing: bool) -> (ToolServices, tempfile::TempDir) {
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(FileStore::new(dir.path().to_path_buf()));

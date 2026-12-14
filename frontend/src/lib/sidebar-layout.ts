@@ -101,7 +101,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/orders-admin', labelKey: '订单管理', icon: Receipt, adminOnly: true, group: 'distribution' },
   { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true, group: 'distribution' },
   // 个人（钱包 / 我的订单也在商业化分组）
-  { key: '/wallet', labelKey: '钱包', icon: Wallet, group: 'distribution' },
+  { key: '/wallet', labelKey: '钱包', icon: Wallet, hideForAdmin: true, group: 'distribution' },
   // 管理员隐藏：管理员的订单统一去 /orders-admin「订单管理」（全量）看，
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
   { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },

@@ -35,6 +35,7 @@ const STORAGE_GROUPS: &[(&str, &str)] = &[
     ("channel:", "渠道"),
     ("apikey_", "API Key"),
     ("user:", "用户"),
+    ("wallet_event:v1:", "钱包台账"),
     ("reqlog:", "请求日志"),
     ("auditlog:", "审计日志"),
     ("price:", "模型定价"),

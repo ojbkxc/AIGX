@@ -40,6 +40,7 @@ import type {
 } from '@/types/routing-profile';
 import type { ReportSettingsItem, TzMigrateResult } from '@/types/report-tz';
 import type { ImageCompatSettingsBody, ImageCompatSettingsItem } from '@/types/image-compat';
+import type { WalletLedgerPage } from '@/types/wallet-ledger';
 import { API_BASE, buildQuery, request } from '../client';
 
 /**
@@ -157,13 +158,19 @@ export const endpoints = {
     request<ApiResponse<Record<string, unknown>>>('PUT', `${API_BASE}/epay/config`, data),
 
   // Orders & Topup
+  walletLedger: (opts: { cursor?: string; userId?: string; signal?: AbortSignal } = {}): Promise<ApiResponse<WalletLedgerPage>> => {
+    const path = opts.userId ? `/users/${encodeURIComponent(opts.userId)}/quota-ledger` : '/user/wallet/ledger';
+    const query = new URLSearchParams({ limit: '25' });
+    if (opts.cursor) query.set('cursor', opts.cursor);
+    return request<ApiResponse<WalletLedgerPage>>('GET', `${API_BASE}${path}?${query}`, null, { signal: opts.signal });
+  },
   myOrders: (): Promise<ApiList<OrderItem>> =>
     request<ApiList<OrderItem>>('GET', `${API_BASE}/orders/me`),
-  topup: (amount: number, payment_method: string): Promise<ApiResponse<OrderItem>> =>
-    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/topup`, { amount, payment_method }),
+  topup: (amount: number, payment_method: string, expected_quote?: { pay_money_cents: number; quota: number }): Promise<ApiResponse<OrderItem>> =>
+    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/topup`, { amount, payment_method, expected_quote }),
   /** 管理端手动补单（对齐 new-api AdminCompleteTopUp）：pending → paid 并入账 */
-  completeOrder: (tradeNo: string): Promise<ApiResponse<OrderItem>> =>
-    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}/complete`),
+  completeOrder: (tradeNo: string, evidence: { reference: string; reason: string; paid_cents: number }): Promise<ApiResponse<OrderItem>> =>
+    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}/complete`, evidence),
   /** 充值试算（对齐 new-api RequestAmount）：amount → pay_money/quota */
   topupAmount: (amount: number): Promise<ApiResponse<{ amount: number; pay_money: number; quota: number }>> =>
     request<ApiResponse<{ amount: number; pay_money: number; quota: number }>>('POST', `${API_BASE}/topup/amount`, { amount }),
