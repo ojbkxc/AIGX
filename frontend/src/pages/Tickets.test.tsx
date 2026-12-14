@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
 import type { TicketItem } from '../types';
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   reply: vi.fn(),
   close: vi.fn(),
+  create: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -21,6 +23,7 @@ vi.mock('../api', () => ({
     replyTicket: mocks.reply,
     adminCloseTicket: mocks.close,
     closeTicket: mocks.close,
+    createTicket: mocks.create,
   },
 }));
 vi.mock('../lib/utils', async (importOriginal) => ({
@@ -43,9 +46,13 @@ function deferred<T>() {
   return { resolve, promise };
 }
 
-function renderTickets() {
+function renderTickets(state?: unknown, search?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}><Tickets /></QueryClientProvider>);
+  return render(
+    <MemoryRouter initialEntries={[{ pathname: '/tickets', state, search }]}>
+      <QueryClientProvider client={client}><Tickets /></QueryClientProvider>
+    </MemoryRouter>,
+  );
 }
 
 async function open(subject: string) {
@@ -63,6 +70,43 @@ beforeEach(async () => {
     id === first.id ? ok(first) : id === second.id ? ok(second) : { ...ok([first, second]), total: 2 });
 });
 afterEach(cleanup);
+
+describe('订单求助草稿', () => {
+  it('只预填主题，仍须用户填写内容并主动提交', async () => {
+    mocks.admin = false;
+    mocks.create.mockResolvedValue(ok(first));
+    renderTickets({ orderSupport: 'MANUAL-1234' });
+
+    expect((screen.getByRole('textbox', { name: '主题' }) as HTMLInputElement).value)
+      .toBe('订单求助：MANUAL-1234');
+    const message = screen.getByRole('textbox', { name: '工单内容' });
+    expect((message as HTMLTextAreaElement).value).toBe('');
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    fireEvent.change(message, { target: { value: '请帮我核对订单。' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交工单' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
+      subject: '订单求助：MANUAL-1234', level: 1, message: '请帮我核对订单。',
+    }));
+  });
+
+  it.each(['MANUAL-1234\n', '<invalid>', 'x'.repeat(129), { id: 'MANUAL-1234' }])(
+    '拒绝无效订单号且不使用 URL 查询参数 (%s)',
+    async (orderSupport) => {
+      mocks.admin = false;
+      renderTickets({ orderSupport }, '?orderSupport=MANUAL-1234');
+      await screen.findByRole('heading', { name: '我的工单' });
+      expect(screen.queryByRole('textbox', { name: '主题' })).toBeNull();
+      expect(mocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('管理员访问不预填用户的工单草稿', async () => {
+    renderTickets({ orderSupport: 'MANUAL-1234' });
+    await screen.findByRole('heading', { name: '全部工单' });
+    expect(screen.queryByRole('textbox', { name: '主题' })).toBeNull();
+  });
+});
 
 describe('工单详情并发操作', () => {
   it('连续打开两笔工单时，迟到的详情不会覆盖最后选择', async () => {

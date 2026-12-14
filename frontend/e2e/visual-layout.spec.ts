@@ -289,3 +289,27 @@ test('设置搜索可以用方向键和 Enter 跳转，焦点停在目标区块'
   await expect(page.locator('#settings-sec-language')).toBeFocused();
   await expect(resultList).toBeHidden();
 });
+for (const theme of ['light', 'dark'] as const) {
+  test(`个人中心在 ${theme} 主题保留账务快捷入口和安全设置`, async ({ page, isMobile, pageErrors }) => {
+    await loginAsAdmin(page);
+    await page.addInitScript((mode) => localStorage.setItem('theme', mode), theme);
+    await page.goto('/profile');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const summary = page.getByRole('region', { name: '余额与签到' });
+    await expect(summary.getByRole('link', { name: '打开个人钱包' })).toBeVisible();
+    await expect(summary.getByRole('link', { name: '订单管理', exact: true })).toHaveAttribute('href', '/orders-admin');
+    await expect(summary.getByRole('heading', { name: '每日签到' })).toBeVisible();
+    const security = page.getByRole('region', { name: '账户安全' });
+    await expect(security.getByLabel('新密码', { exact: true })).toBeEditable();
+    await expect(security.getByRole('heading', { name: '第三方账号' })).toBeVisible();
+    const dimensions = await page.locator('.profile-home').evaluate((element) => ({
+      width: element.clientWidth, full: element.scrollWidth,
+    }));
+    expect(dimensions.full - dimensions.width).toBeLessThanOrEqual(1);
+    const wallet = (await summary.locator('.profile-balance').boundingBox())!;
+    const checkin = (await summary.getByRole('region', { name: '每日签到' }).boundingBox())!;
+    if (isMobile) expect(checkin.y).toBeGreaterThanOrEqual(wallet.y + wallet.height);
+    else expect(checkin.x).toBeGreaterThanOrEqual(wallet.x + wallet.width);
+    expect(pageErrors).toEqual([]);
+  });
+}

@@ -25,11 +25,11 @@ pub struct CheckinSetting {
 }
 
 fn default_min_quota() -> i64 {
-    20
+    100
 }
 
 fn default_max_quota() -> i64 {
-    20
+    default_min_quota()
 }
 
 impl Default for CheckinSetting {
@@ -224,6 +224,18 @@ mod tests {
             max_quota: 200,
         };
         (store, setting)
+    }
+
+    #[test]
+    fn checkin_reward_defaults_to_fixed_hundred_without_overwriting_saved_settings() {
+        let defaults = CheckinSetting::default();
+        assert!(!defaults.enabled);
+        assert_eq!((defaults.min_quota, defaults.max_quota), (100, 100));
+
+        let existing: CheckinSetting =
+            serde_json::from_str(r#"{"enabled":true,"min_quota":20,"max_quota":30}"#).unwrap();
+        assert!(existing.enabled);
+        assert_eq!((existing.min_quota, existing.max_quota), (20, 30));
     }
 
     #[test]

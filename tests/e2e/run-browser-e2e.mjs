@@ -609,6 +609,26 @@ try {
       restored.body?.enabled !== savedRouting.body?.enabled) die('恢复上一版本失败，或误改总开关');
   log('PASS — 路由档案拒绝过期写入和恢复，确认后可恢复上一版本');
 
+  // Check-in is enabled only on this disposable CI gateway.
+  const checkinConfig = await api(base, 'PUT', '/api/limits', {
+    checkin: { enabled: true, min_quota: 100, max_quota: 100 },
+  }, adminToken);
+  if (!checkinConfig.ok || checkinConfig.body?.data?.checkin?.min_quota !== 100 ||
+      checkinConfig.body.data.checkin.max_quota !== 100) die('无法配置固定 100 额度签到');
+  const beforeCheckin = await api(base, 'GET', '/api/users/me', undefined, adminToken);
+  const firstCheckin = await api(base, 'POST', '/api/checkin', undefined, adminToken);
+  const duplicateCheckin = await api(base, 'POST', '/api/checkin', undefined, adminToken);
+  const checkinStatus = await api(base, 'GET', '/api/checkin', undefined, adminToken);
+  const afterCheckin = await api(base, 'GET', '/api/users/me', undefined, adminToken);
+  const checkinLedger = await api(base, 'GET', '/api/user/wallet/ledger?limit=25', undefined, adminToken);
+  if (!firstCheckin.ok || firstCheckin.body?.data?.quota_awarded !== 100 ||
+      duplicateCheckin.body?.success !== false || checkinStatus.body?.data?.checked_today !== true ||
+      afterCheckin.body?.data?.remaining !== beforeCheckin.body?.data?.remaining + 100 ||
+      checkinLedger.body?.data?.entries?.filter((row) => row.kind === 'checkin' && row.delta_quota === '100').length !== 1) {
+    die('签到必须当天已签、到账恰好 100 额度且只留一笔奖励流水');
+  }
+  log('PASS — 固定 100 额度每日签到一次，账户余额与流水可核对');
+
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
     process.execPath,

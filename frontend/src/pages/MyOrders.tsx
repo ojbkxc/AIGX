@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import { Button, Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
 import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
@@ -19,9 +19,22 @@ import { api } from '../api';
 import { asArray, isAdmin } from '../lib/utils';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import { tablePageSizeKey } from '../lib/storage-keys';
+import { supportOrderNumber } from '../lib/order-support';
 import './Orders.css';
 
 type MyOrderTab = 'topup' | 'subscription';
+
+function OrderSupportLink({ orderNo }: { orderNo?: string }) {
+  const { t } = useTranslation();
+  const number = supportOrderNumber(orderNo);
+  if (!number) return null;
+
+  return (
+    <Link className="btn btn-outline btn-sm" to="/tickets" state={{ orderSupport: number }}>
+      {t('订单求助')}
+    </Link>
+  );
+}
 
 const STATUS_META: Record<string, { cls: string; label: string }> = {
   paid: { cls: 'badge badge-success', label: '已支付' },
@@ -237,13 +250,16 @@ function MyTopUpPanel(): JSX.Element {
                     </td>
                     <td>{fmtTime(o.create_time, i18n.language)}</td>
                     <td className="ta-center">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openDetail(o)}
-                      >
-                        {t('查看')}
-                      </button>
+                      <span className="ord-actions">
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openDetail(o)}
+                        >
+                          {t('查看')}
+                        </button>
+                        <OrderSupportLink orderNo={o.trade_no} />
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -266,6 +282,7 @@ function MyTopUpPanel(): JSX.Element {
         onClose={() => setDetailOpen(false)}
         title={t('充值订单详情')}
         size="md"
+        footer={supportOrderNumber(detail?.trade_no) ? <OrderSupportLink orderNo={detail?.trade_no} /> : undefined}
       >
         {detail && (
           <dl className="ord-detail-grid">
@@ -376,13 +393,16 @@ function MySubscriptionPanel(): JSX.Element {
                     </td>
                     <td>{fmtTime(o.create_time, i18n.language)}</td>
                     <td className="ta-center">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openDetail(o)}
-                      >
-                        {t('查看')}
-                      </button>
+                      <span className="ord-actions">
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openDetail(o)}
+                        >
+                          {t('查看')}
+                        </button>
+                        <OrderSupportLink orderNo={o.order_no} />
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -405,6 +425,7 @@ function MySubscriptionPanel(): JSX.Element {
         onClose={() => setDetailOpen(false)}
         title={t('订阅订单详情')}
         size="md"
+        footer={supportOrderNumber(detail?.order_no) ? <OrderSupportLink orderNo={detail?.order_no} /> : undefined}
       >
         {detail && (
           <dl className="ord-detail-grid">
@@ -448,6 +469,7 @@ export default function MyOrders(): JSX.Element {
       <PageHeader
         title={t('我的订单')}
         subtitle={t('查看我的充值订单与订阅订单记录，点击订单号查看完整字段。')}
+        actions={<Link className="btn btn-outline" to="/tickets">{t('我的工单')}</Link>}
       />
 
       <SubscriptionOverview />

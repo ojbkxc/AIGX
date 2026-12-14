@@ -1,11 +1,13 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { asArray, isAdmin } from '../lib/utils';
+import { supportOrderNumber } from '../lib/order-support';
 import { Button, Card, Input, Select, Textarea, EmptyState, SkeletonTable, Badge } from '../components/ui';
 import { Tooltip } from '../components/ui';
 import {
@@ -77,6 +79,7 @@ export default function Tickets(): JSX.Element {
   const addToast = useToast();
   const admin = isAdmin();
   const queryClient = useQueryClient();
+  const location = useLocation();
 
   const [error, setError] = useState('');
 
@@ -90,8 +93,11 @@ export default function Tickets(): JSX.Element {
   const [pendingAction, setPendingAction] = useState<{ id: string; kind: 'reply' | 'close' } | null>(null);
 
   // 新建工单表单
-  const [showCreate, setShowCreate] = useState(false);
-  const [createForm, setCreateForm] = useState({ subject: '', level: 1, message: '' });
+  const orderNo = admin ? null : supportOrderNumber((location.state as { orderSupport?: unknown } | null)?.orderSupport);
+  const [showCreate, setShowCreate] = useState(() => Boolean(orderNo));
+  const [createForm, setCreateForm] = useState(() => ({
+    subject: orderNo ? t('订单求助：{{orderNo}}', { orderNo }) : '', level: 1, message: '',
+  }));
   const [creating, setCreating] = useState(false);
 
   // 管理员列表筛选

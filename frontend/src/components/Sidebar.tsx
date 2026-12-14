@@ -10,7 +10,7 @@ import type { BrandingData } from '../types';
 import { api } from '../api';
 import { isAdmin } from '../lib/utils';
 import {
-  ChevronDown, Menu,
+  CalendarCheck, ChevronDown, Menu,
   PanelLeftClose, PanelLeftOpen, Sun, Moon, Monitor, Languages, LogOut,
   RotateCcw, Search, UserRound, MoreHorizontal,
 } from 'lucide-react';
@@ -262,6 +262,14 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
               }}>
                 <UserRound size={15} aria-hidden="true" />
                 <span>{t('个人中心')}</span>
+              </button>
+              <button type="button" onClick={() => {
+                setUserMenuOpen(false);
+                onNavigate?.();
+                navigate('/profile?section=checkin');
+              }}>
+                <CalendarCheck size={15} aria-hidden="true" />
+                <span>{t('每日签到')}</span>
               </button>
               <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
                 <ThemeIcon size={15} />

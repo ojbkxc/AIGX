@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast';
 import { SkeletonList, Switch } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
+import CheckinSettingsCard from '../components/CheckinSettingsCard';
 import { useThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
 import { getZoom, applyZoom, ZOOM_LEVELS } from '../lib/zoom';
 import Security from './Security';
@@ -772,6 +773,7 @@ export default function Settings() {
           <div id="settings-sec-overview">
             <SettingsOverview />
           </div>
+          <CheckinSettingsCard />
           {/* 通用 = 使用限额 + 界面（主题 / 缩放） */}
           <div className="card" id="settings-sec-limits" style={{ marginTop: 16 }}>
             <div className="card-header">

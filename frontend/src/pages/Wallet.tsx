@@ -615,8 +615,12 @@ export default function Wallet(): JSX.Element {
     setCheckingIn(true);
     try {
       const res = await api.doCheckin();
-      const awarded = Number((res?.data as { quota_awarded?: number } | null)?.quota_awarded ?? 0);
-      addToast(`${t('签到成功，获得')} ${fmtQuotaBoth(awarded)}`);
+      const awarded = res.data?.quota_awarded;
+      if (res.success && typeof awarded === 'number' && Number.isSafeInteger(awarded) && awarded > 0) {
+        addToast(`${t('签到成功，获得')} ${fmtQuotaBoth(awarded)}`);
+      } else {
+        addToast(t('未能确认签到结果，请稍后重试。'), 'error');
+      }
       // 刷新余额与签到状态
       const [meRes, statusRes] = await Promise.all([
         api.getMe().catch(() => null),
@@ -924,7 +928,9 @@ export default function Wallet(): JSX.Element {
             <div>
               <div className="wallet-label">{t('奖励区间')}</div>
               <div className="wallet-value-15 wallet-mt4">
-                {fmtQuotaBoth(checkin.min_quota ?? 0)} ~ {fmtQuotaBoth(checkin.max_quota ?? 0)}
+                {checkin.min_quota === checkin.max_quota
+                  ? fmtQuotaBoth(checkin.min_quota ?? 0)
+                  : `${fmtQuotaBoth(checkin.min_quota ?? 0)} ~ ${fmtQuotaBoth(checkin.max_quota ?? 0)}`}
               </div>
             </div>
             <div>

@@ -7,8 +7,8 @@
  *   ② 普通用户访问 /my-orders → 正常渲染「我的订单」（正控：重定向没有误伤）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { i18nReady } from '../i18n';
 import i18n from 'i18next';
 
@@ -24,12 +24,18 @@ import MyOrders from './MyOrders';
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
 
+function TicketDestination() {
+  const location = useLocation();
+  return <div>{location.pathname}{location.search} · {location.state?.orderSupport ?? 'no reference'}</div>;
+}
+
 function renderAt(path: string): ReturnType<typeof render> {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/my-orders" element={<MyOrders />} />
         <Route path="/orders-admin" element={<div>ADMIN_ORDERS_PAGE</div>} />
+        <Route path="/tickets" element={<TicketDestination />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -69,5 +75,30 @@ describe('我的订单：角色口径', () => {
     // 页面标题仍是「我的订单」
     expect(screen.getByRole('heading', { name: '我的订单' })).toBeTruthy();
     await waitFor(() => expect(screen.getByText('暂无充值订单')).toBeTruthy());
+  });
+});
+
+describe('我的订单：工单入口', () => {
+  it('没有订单也能从页首打开工单列表', async () => {
+    localStorage.setItem('role', 'user');
+    renderAt('/my-orders');
+    fireEvent.click(screen.getByRole('link', { name: '我的工单' }));
+    expect(await screen.findByText('/tickets · no reference')).toBeTruthy();
+  });
+
+  it.each([
+    ['充值订单', 'MANUAL-1234'],
+    ['订阅订单', 'SUB-sample-NO1234'],
+  ])('从%s只带所选订单号打开草稿，不写入 URL', async (tab, number) => {
+    localStorage.setItem('role', 'user');
+    apiMock.myOrders.mockReturnValue(ok([{ trade_no: 'MANUAL-1234' }, { trade_no: 'MANUAL-5678' }]));
+    apiMock.mySubscriptionOrders.mockReturnValue(ok([{ order_no: 'SUB-sample-NO1234' }]));
+    renderAt('/my-orders');
+    fireEvent.click(screen.getByRole('tab', { name: tab }));
+    const row = (await screen.findByRole('button', { name: number })).closest('tr')!;
+    const help = within(row).getByRole('link', { name: '订单求助' });
+    expect(help.getAttribute('href')).toBe('/tickets');
+    fireEvent.click(help);
+    expect(await screen.findByText(`/tickets · ${number}`)).toBeTruthy();
   });
 });

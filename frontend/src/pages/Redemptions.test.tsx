@@ -43,7 +43,7 @@ describe('Redemption history', () => {
     expect(screen.queryByText('internal-owner')).toBeNull();
     expect(screen.queryByText('completed-code-ABCD')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '已归档', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^已归档$/ }));
     expect(await screen.findByText('••••ABCD')).toBeTruthy();
     expect(screen.queryByText('completed-code-ABCD')).toBeNull();
     expect(screen.queryByText('internal-owner')).toBeNull();
@@ -70,7 +70,7 @@ describe('Redemption history', () => {
       headers: { 'content-type': 'text/csv; charset=utf-8' },
     }));
     openPage();
-    fireEvent.click(screen.getByRole('button', { name: '已归档', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^已归档$/ }));
     await screen.findByText('暂无已归档兑换码');
     fireEvent.click(screen.getByRole('button', { name: '导出 CSV' }));
     await waitFor(() => expect(download).toHaveBeenCalledWith(

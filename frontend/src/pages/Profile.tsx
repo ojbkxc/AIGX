@@ -1,14 +1,15 @@
 import { useCallback, useState, useEffect } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
-import { Copy, Wallet } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { ArrowUpRight, Copy, ScrollText, UserRound, Wallet } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Card, Input } from '../components/ui';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
-import { fmtQuota } from '../lib/utils';
+import AccountCheckinCard from '../components/AccountCheckinCard';
+import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import { getString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import QRCode from 'react-qr-code';
@@ -18,6 +19,7 @@ import {
   oauthBindErrorI18nKey,
 } from '../api/endpoints/oauth';
 import type { OauthAvailabilityMap } from '../types/oauth';
+import './Profile.css';
 
 const { AUTH } = STORAGE_KEYS;
 
@@ -39,9 +41,10 @@ interface Me {
 }
 
 export default function Profile(): JSX.Element {
-  useQuotaRate();
+  const { rate } = useQuotaRate();
   const { t, i18n } = useTranslation();
   const addToast = useToast();
+  const [params] = useSearchParams();
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const [me, setMe] = useState<Me | null>(null);
@@ -279,95 +282,100 @@ export default function Profile(): JSX.Element {
     }
   };
 
+  const firstLogin = Boolean(getString(AUTH.MUST_CHANGE_PASSWORD));
+  const number = (value: number | null | undefined): string =>
+    typeof value === 'number' && Number.isSafeInteger(value) ? formatNumber(value, i18n.language) : '—';
+  const remaining = number(me?.remaining);
+  const approx = me && remaining !== '—' && rate
+    ? formatCurrency(Number(me.remaining) / rate, i18n.language, 'CNY') : '';
+  const isAdmin = me?.role === 'admin';
+
   return (
-    <div>
-      <PageHeader
-        title={t('个人中心')}
-        subtitle={t('查看账户信息与安全设置')}
-      />
+    <div className="profile-home">
+      <PageHeader title={t('个人中心')} subtitle={t('查看账户信息与安全设置')} />
+      {firstLogin && <p className="profile-notice" role="status">
+        {t('请先修改初始密码。')}{' '}<a href="#profile-password">{t('修改密码')}</a>
+      </p>}
 
-      <Card title={t('个人钱包')} actions={
-        <Link className="btn btn-outline btn-sm" to="/wallet"><Wallet size={14} aria-hidden="true" /> {t('打开个人钱包')}</Link>
-      }>
-        <p className="form-hint">{t('充值、订阅和流水仅属于当前登录账户。')}</p>
-      </Card>
-
-      <Card title={t('账户信息')}>
-        {loading ? (
-          <div className="loading">{t('加载中…')}</div>
-        ) : me ? (
-          <div className="settings-form">
-            <div className="form-group">
-              <label>{t('邮箱')}</label>
-              <Input value={me.email || ''} disabled />
-            </div>
-            <div className="form-group">
-              <label>{t('用户名')}</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Input value={usernameEdit} onChange={(e) => setUsernameEdit(e.target.value)} />
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  style={{ whiteSpace: 'nowrap' }}
-                  disabled={usernameSaving}
-                  onClick={() => void handleUpdateUsername()}
-                >
+      <section aria-label={t('账户信息')} className="profile-section">
+        <Card className="profile-account">
+          {loading && !me ? (
+            <p className="profile-message" role="status">{t('加载中…')}</p>
+          ) : me ? (
+            <div className="profile-identity">
+              <span className="profile-avatar" aria-hidden="true"><UserRound size={23} /></span>
+              <div className="profile-identity-text">
+                <div className="profile-identity-name">
+                  <h2>{me.username || me.email || t('账户信息')}</h2>
+                  <span className="profile-badge">{isAdmin ? t('管理员') : t('普通用户')}</span>
+                </div>
+                {me.email && <p>{me.email}</p>}
+                <span className="profile-caption">{t('注册时间')} · {formatDateTime(me.created_at, i18n.language)}</span>
+              </div>
+              <form className="profile-name-form" onSubmit={(event) => {
+                event.preventDefault(); void handleUpdateUsername();
+              }}>
+                <Input label={t('用户名')} value={usernameEdit} onChange={(e) => setUsernameEdit(e.target.value)} />
+                <button type="submit" className="btn btn-outline btn-sm"
+                  disabled={usernameSaving || usernameEdit.trim() === (me.username ?? '')}>
                   {usernameSaving ? t('保存中...') : t('保存')}
                 </button>
-              </div>
-              {usernameError && <span className="form-hint" style={{ color: 'var(--danger-text, #dc2626)' }}>{usernameError}</span>}
+                {usernameError && <p className="error-message" role="alert">{usernameError}</p>}
+              </form>
             </div>
-            <div className="form-group">
-              <label>{t('角色')}</label>
-              <Input value={me.role === 'admin' ? t('管理员') : t('普通用户')} disabled />
+          ) : (
+            <div className="profile-message" role="alert">
+              <p>{loadError || t('无法加载账户信息')}</p>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>
+                {t('重试')}
+              </button>
             </div>
-            <div className="form-group">
-              <label>{t('配额')}</label>
-              <Input
-                value={`${t('已用')} ${fmtQuota(me.used_quota)} / ${t('总量')} ${me.quota != null ? fmtQuota(me.quota) : '∞'} / ${t('剩余配额')} ${typeof me.remaining === 'number' ? fmtQuota(me.remaining) : '—'}`}
-                disabled
-              />
-            </div>
-            <div className="form-group">
-              <label>{t('注册时间')}</label>
-              <Input
-                value={me.created_at ? new Date(me.created_at > 1e12 ? me.created_at : me.created_at * 1000).toLocaleString(i18n.language) : '—'}
-                disabled
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="empty-state">
-            {loadError ? (
-              <>
-                <p className="error-message">{loadError}</p>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>
-                  {t('重试')}
-                </button>
-              </>
-            ) : (
-              <p>{t('无法加载账户信息')}</p>
-            )}
-          </div>
-        )}
-      </Card>
+          )}
+        </Card>
+      </section>
 
+      <section aria-label={t('余额与签到')} className="profile-section profile-summary">
+        <Card title={t('个人钱包')} className="profile-balance">
+          <dl className="profile-wallet-metrics">
+            <div className="profile-wallet-primary">
+              <dt>{t('剩余配额')}</dt>
+              <dd>{remaining}{approx && <span className="profile-caption">{t('折合约 {{amount}}', { amount: approx })}</span>}</dd>
+            </div>
+            <div><dt>{t('已用')}</dt><dd>{number(me?.used_quota)}</dd></div>
+            <div><dt>{t('总配额')}</dt><dd>{me && me.quota === null ? '∞' : number(me?.quota)}</dd></div>
+          </dl>
+          <nav className="profile-shortcuts" aria-label={t('个人钱包')}>
+            <Link className="btn btn-outline btn-sm" to="/wallet">
+              <Wallet size={14} aria-hidden="true" />{t('打开个人钱包')}<ArrowUpRight size={13} aria-hidden="true" />
+            </Link>
+            <Link className="btn btn-outline btn-sm" to={isAdmin ? '/orders-admin' : '/my-orders'}>
+              <ScrollText size={14} aria-hidden="true" />{t(isAdmin ? '订单管理' : '我的订单')}
+            </Link>
+          </nav>
+        </Card>
+        <AccountCheckinCard focus={params.get('section') === 'checkin'} onClaim={() => { void load(); }} />
+      </section>
+
+      <section className="profile-security" aria-labelledby="profile-security-title">
+        <h2 id="profile-security-title">{t('账户安全')}</h2>
+        <div className="profile-security-grid">
+      <div id="profile-password">
       <Card title={t('修改密码')}>
         <form className="settings-form" onSubmit={(e) => { e.preventDefault(); void handleChangePassword(); }}>
           <div className="form-group">
-            <label>{t('当前密码')}</label>
-            <input className="form-input" type="password" value={oldPw}
+            <label htmlFor="profile-current-password">{t('当前密码')}</label>
+            <input id="profile-current-password" className="form-input" type="password" value={oldPw}
               onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password" />
           </div>
           <div className="form-group">
-            <label>{t('新密码')}</label>
-            <input className="form-input" type="password" value={newPw}
+            <label htmlFor="profile-new-password">{t('新密码')}</label>
+            <input id="profile-new-password" className="form-input" type="password" value={newPw}
               onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" />
             <span className="form-hint">{t('至少 6 位，建议混合字母与数字')}</span>
           </div>
           <div className="form-group">
-            <label>{t('确认新密码')}</label>
-            <input className="form-input" type="password" value={confirmPw}
+            <label htmlFor="profile-confirm-password">{t('确认新密码')}</label>
+            <input id="profile-confirm-password" className="form-input" type="password" value={confirmPw}
               onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" />
           </div>
           {pwError && <div className="error-message">{pwError}</div>}
@@ -378,83 +386,22 @@ export default function Profile(): JSX.Element {
           </div>
         </form>
       </Card>
-
-      <Card title={t('第三方账号')}>
-        <div className="settings-form">
-          <p className="form-hint" style={{ margin: '0 0 4px' }}>
-            {t('绑定后可用对应账号快捷登录。登录时优先按已绑定的第三方身份归属，避免邮箱相同导致串号。')}
-          </p>
-          {([
-            { key: 'github', label: 'GitHub' },
-            { key: 'google', label: 'Google' },
-            { key: 'linuxdo', label: 'LinuxDO' },
-          ] as const).map((p) => {
-            const bound = me?.[`oauth_${p.key}` as keyof Me] === true;
-            // FE-19：账户信息未加载成功时绑定状态未知，显示「—」并禁用操作 ——
-            // 不能把未知状态渲染成「未绑定」（用户会重复发起绑定）。
-            const unknown = me === null;
-            // 可用性未知（null）时 isOauthProviderEnabled 返回 true（回退可绑定）；
-            // 仅后端明确未配置时才禁用绑定入口。已绑定的解绑入口不受影响。
-            const configured = isOauthProviderEnabled(oauthAvailability, p.key);
-            const statusText = unknown
-              ? '—'
-              : bound
-                ? t('已绑定')
-                : configured
-                  ? t('未绑定')
-                  : t('未配置');
-            return (
-              <div key={p.key} className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div>
-                  <label style={{ display: 'block' }}>{p.label}</label>
-                  <span className="form-hint">{statusText}</span>
-                </div>
-                {bound ? (
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    style={{ whiteSpace: 'nowrap' }}
-                    disabled={oauthBusy !== null}
-                    onClick={() => requestOAuthUnbind(p.key, p.label)}
-                  >
-                    {oauthBusy === p.key ? t('处理中...') : t('解绑')}
-                  </button>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      style={{ whiteSpace: 'nowrap' }}
-                      disabled={oauthBusy !== null || unknown || !configured}
-                      title={configured ? undefined : t('该登录方式未配置，暂不可绑定')}
-                      onClick={() => void handleOAuthBind(p.key)}
-                    >
-                      {oauthBusy === p.key ? t('跳转中...') : t('绑定')}
-                    </button>
-                    {!configured && (
-                      <span className="form-hint">{t('该登录方式未配置，暂不可绑定')}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </Card>
+      </div>
 
       <Card title={t('两步验证（TOTP）')}>
         <div className="settings-form">
           <div className="form-group">
-            <label>{t('状态')}</label>
-            <Input value={totpEnabled ? t('已启用') : t('未启用')} disabled />
-            <span className="form-hint">
+            <span className="profile-badge profile-security-status">
+              {!me ? '—' : totpEnabled ? t('已启用') : t('未启用')}
+            </span>
+            <p className="form-hint">
               {totpEnabled
                 ? t('登录时需输入认证器中的 6 位验证码')
                 : t('启用后登录需密码 + 动态验证码双重确认')}
-            </span>
+            </p>
           </div>
 
-          {!totpEnabled && !totpSetup && (
+          {me && !totpEnabled && !totpSetup && (
             <div className="settings-actions">
               <button className="btn btn-primary" onClick={() => void handleTotpSetup()} disabled={totpBusy}>
                 {totpBusy ? t('生成中...') : t('开始设置')}
@@ -503,8 +450,8 @@ export default function Profile(): JSX.Element {
                 </div>
               )}
               <div className="form-group">
-                <label>{t('验证码')}</label>
-                <input className="form-input" type="text" value={totpCode}
+                <label htmlFor="profile-totp-code">{t('验证码')}</label>
+                <input id="profile-totp-code" className="form-input" type="text" value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value)} maxLength={6}
                   inputMode="numeric" autoComplete="one-time-code" />
                 <span className="form-hint">{t('输入认证器显示的 6 位验证码完成启用')}</span>
@@ -524,8 +471,8 @@ export default function Profile(): JSX.Element {
           {totpEnabled && (
             <>
               <div className="form-group">
-                <label>{t('当前密码')}</label>
-                <input className="form-input" type="password" value={totpPw}
+                <label htmlFor="profile-totp-password">{t('当前密码')}</label>
+                <input id="profile-totp-password" className="form-input" type="password" value={totpPw}
                   onChange={(e) => setTotpPw(e.target.value)} autoComplete="current-password" />
                 <span className="form-hint">{t('停用两步验证需确认密码')}</span>
               </div>
@@ -545,6 +492,73 @@ export default function Profile(): JSX.Element {
           )}
         </div>
       </Card>
+
+      <Card title={t('第三方账号')} className="profile-connected">
+        <div className="settings-form">
+          <p className="form-hint" style={{ margin: '0 0 4px' }}>
+            {t('绑定后可用对应账号快捷登录。登录时优先按已绑定的第三方身份归属，避免邮箱相同导致串号。')}
+          </p>
+          {([
+            { key: 'github', label: 'GitHub' },
+            { key: 'google', label: 'Google' },
+            { key: 'linuxdo', label: 'LinuxDO' },
+          ] as const).map((p) => {
+            const bound = me?.[`oauth_${p.key}` as keyof Me] === true;
+            // FE-19：账户信息未加载成功时绑定状态未知，显示「—」并禁用操作 ——
+            // 不能把未知状态渲染成「未绑定」（用户会重复发起绑定）。
+            const unknown = me === null;
+            // 可用性未知（null）时 isOauthProviderEnabled 返回 true（回退可绑定）；
+            // 仅后端明确未配置时才禁用绑定入口。已绑定的解绑入口不受影响。
+            const configured = isOauthProviderEnabled(oauthAvailability, p.key);
+            const statusText = unknown
+              ? '—'
+              : bound
+                ? t('已绑定')
+                : configured
+                  ? t('未绑定')
+                  : t('未配置');
+            return (
+              <div key={p.key} className="profile-provider">
+                <div>
+                  <strong>{p.label}</strong>
+                  <span className="form-hint">{statusText}</span>
+                </div>
+                {bound ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ whiteSpace: 'nowrap' }}
+                    disabled={oauthBusy !== null}
+                    onClick={() => requestOAuthUnbind(p.key, p.label)}
+                  >
+                    {oauthBusy === p.key ? t('处理中...') : t('解绑')}
+                  </button>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ whiteSpace: 'nowrap' }}
+                      disabled={oauthBusy !== null || unknown || !configured}
+                      title={configured ? undefined : t('该登录方式未配置，暂不可绑定')}
+                      onClick={() => void handleOAuthBind(p.key)}
+                    >
+                      {oauthBusy === p.key ? t('跳转中...') : t('绑定')}
+                    </button>
+                    {!configured && (
+                      <span className="form-hint">{t('该登录方式未配置，暂不可绑定')}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+
+        </div>
+      </section>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>

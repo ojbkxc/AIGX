@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn export_keeps_vouchers_and_user_ids_out_of_spreadsheets() {
         let mut row =
-            crate::redemption::Redemption::new("TEST-CREDENTIAL-ABCD", "+label,one", 5, 0);
+            crate::redemption::Redemption::new("TEST-CREDENTIAL-ABCD", 5, "+label,one", 0);
         row.used_by = Some("internal-user-id".into());
         row.used_at = Some(1_700_000_000);
         let id = row.id.clone();
