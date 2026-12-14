@@ -404,6 +404,14 @@ impl EpayClient {
 
 pub(crate) const MANUAL_TOPUP_METHOD: &str = "manual";
 
+/// Frozen settlement terms, recorded only after the callback or manual evidence
+/// is validated and before changing the buyer wallet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct TopUpSettlementIntent {
+    pub quota: i64,
+    pub cashback: Option<cashback::CashbackInstruction>,
+}
+
 /// 充值订单
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopUpOrder {
@@ -438,6 +446,8 @@ pub struct TopUpOrder {
     pub remark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_cashback: Option<cashback::CashbackInstruction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_settlement: Option<TopUpSettlementIntent>,
 }
 
 /// Admin-supplied reconciliation evidence, not gateway verification.

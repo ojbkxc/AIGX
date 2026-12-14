@@ -874,6 +874,15 @@ impl UserStore {
         Ok(())
     }
 
+    /// Cheap candidate filter for the maintenance worker; never used as proof.
+    pub(crate) fn has_topup_receipt_hint(&self, id: &str, trade_no: &str, quota: i64) -> bool {
+        self.by_id
+            .read()
+            .get(id)
+            .and_then(|user| user.topup_receipts.get(trade_no))
+            == Some(&quota)
+    }
+
     /// Read only the persisted receipt for the requested user's exact top-up.
     /// The in-memory quota and potentially truncated journal are not proof.
     pub(crate) fn persisted_topup_receipt(&self, id: &str, trade_no: &str) -> Result<Option<i64>> {

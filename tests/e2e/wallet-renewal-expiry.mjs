@@ -1,6 +1,6 @@
-// Deterministic expiry against CI's disposable SQLite-backed gateway. The only
-// seeded state is the date on the fixture's prior cycle and its renewal cursor;
-// all debiting, ledger writes and provisioning run through the real scheduler.
+// Real scheduler against CI's disposable SQLite gateway. Seed only a prior
+// subscription date and the interrupted top-up's pre-finalization order state.
+// The original deposit receipt and journals are created by the real server.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, original, stop, restart, fixture, log }) {
+export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, original, stop, restart, fixture, topUpRecovery, log }) {
   assert.ok(path.basename(workdir).startsWith('aigx-browser-e2e-'));
   assert.equal(dataDir, path.join(workdir, 'data'));
   assert.equal(new URL(base).hostname, '127.0.0.1');
@@ -19,6 +19,10 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
   const userKey = `user:${userId}`;
   const subKey = `usersub:${subscriptionId}`;
   const walletPrefix = `wallet_event:v1:${Buffer.from(userId, 'utf8').toString('hex')}:%`;
+
+  const recoveryUserKey = `user:${topUpRecovery.userId}`;
+  const recoveryOrderKey = `order:${topUpRecovery.tradeNo}`;
+  const recoveryWalletPrefix = `wallet_event:v1:${Buffer.from(topUpRecovery.userId, 'utf8').toString('hex')}:%`;
 
   const withDb = (readOnly, action) => {
     const db = new DatabaseSync(dbFile, { readOnly });
@@ -41,6 +45,10 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
     subscriptions: rows(db, 'usersub:%').filter((x) => x.user_id === userId && x.plan_id === planId),
     orders: rows(db, 'suborder:%').filter((x) => x.user_id === userId && x.plan_id === planId),
     purchases: rows(db, walletPrefix).filter((x) => x.kind === 'subscription_purchase'),
+    recoveryOrder: get(db, recoveryOrderKey),
+    recoveryUser: get(db, recoveryUserKey),
+    recoveryLedger: rows(db, recoveryWalletPrefix)
+      .filter(x => x.kind === 'topup' && x.reference === topUpRecovery.tradeNo),
   });
   const shutdown = async (child) => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -74,6 +82,20 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
     const update = db.prepare('UPDATE kv SET value = ? WHERE key = ?');
     assert.equal(update.run(JSON.stringify(sub), subKey).changes, 1);
     assert.equal(update.run(JSON.stringify(snapshot.user), userKey).changes, 1);
+    const recovered = snapshot.recoveryOrder;
+    assert.equal(recovered.status, 'paid');
+    assert.equal(recovered.user_id, topUpRecovery.userId);
+    assert.equal(recovered.credited_quota, topUpRecovery.quota);
+    assert.equal(snapshot.recoveryUser.topup_receipts[topUpRecovery.tradeNo], topUpRecovery.quota);
+    assert.equal(snapshot.recoveryLedger.length, 1);
+    assert.ok(!recovered.pending_cashback && !recovered.pending_settlement);
+    // Reconstruct the narrow interruption after the real wallet credit.
+    // Do not change the user, paid evidence, receipt or any wallet ledger row.
+    const interrupted = {
+      ...recovered, status: 'pending', credited_quota: null, paid_time: null,
+      pending_settlement: { quota: topUpRecovery.quota, cashback: null },
+    };
+    assert.equal(update.run(JSON.stringify(interrupted), recoveryOrderKey).changes, 1);
     db.exec('COMMIT');
     return snapshot;
   });
@@ -83,13 +105,13 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
     while (Date.now() < expiry) {
       assert.equal(child.exitCode, null, 'restarted fixture exited before its renewal tick');
       const tail = fs.readFileSync(path.join(workdir, 'server.log')).subarray(offset).toString();
-      if (tail.split('\n').some((line) =>
-        line.includes('subscription-wallet-renewal') &&
-        (line.includes('scheduled task completed') || line.includes('scheduled task idle')),
-      )) return;
+      const lines = tail.split('\n');
+      const finished = (task) => lines.some((line) => line.includes(task) &&
+        (line.includes('scheduled task completed') || line.includes('scheduled task idle')));
+      if (finished('subscription-wallet-renewal') && finished('referral-cashback-retry')) return;
       await delay(1000);
     }
-    throw new Error('wallet renewal scheduler did not complete a tick on the restarted fixture');
+    throw new Error('wallet renewal or top-up scheduler did not complete its tick');
   };
 
   const runAndObserve = async () => {
@@ -134,5 +156,14 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
   assert.equal(replay.orders.length, after.orders.length);
   assert.equal(replay.purchases.length, after.purchases.length);
   assert.equal(replay.user.auto_renew.next_due_at, after.user.auto_renew.next_due_at);
+  for (const result of [after, replay]) {
+    assert.equal(result.recoveryOrder.status, 'paid');
+    assert.equal(result.recoveryOrder.credited_quota, topUpRecovery.quota);
+    assert.ok(!result.recoveryOrder.pending_settlement);
+    assert.equal(result.recoveryUser.quota, old.recoveryUser.quota, 'do not add wallet credit on recovery');
+    assert.equal(result.recoveryUser.topup_receipts[topUpRecovery.tradeNo], topUpRecovery.quota);
+    assert.deepEqual(result.recoveryLedger, old.recoveryLedger, 'do not duplicate the existing ledger credit');
+  }
+  log('PASS — 已入账充值在重启后只补订单状态，不重复增加钱包额度或流水');
   log('PASS — 到期实际续费：一笔额度扣款、一张已付订单、一套新权益；重启后不重复扣');
 }

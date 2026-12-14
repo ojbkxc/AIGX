@@ -5,7 +5,9 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{cashback::CashbackInstruction, ManualTopUpEvidence, TopUpOrder};
+use super::{
+    cashback::CashbackInstruction, ManualTopUpEvidence, TopUpOrder, TopUpSettlementIntent,
+};
 use crate::storage::FileStore;
 use crate::user::UserStore;
 
@@ -129,14 +131,21 @@ impl OrderStore {
         evidence: Option<ManualTopUpEvidence>,
         credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
     ) -> Result<TopUpSettlement> {
-        self.settle_topup_with_cashback(trade_no, evidence, credit_once, |_| None)
+        self.settle_topup_with_cashback(
+            trade_no,
+            evidence,
+            |order| Ok(order.quota),
+            |order, _| credit_once(order),
+            |_| None,
+        )
     }
 
     pub(crate) fn settle_topup_with_cashback(
         &self,
         trade_no: &str,
         evidence: Option<ManualTopUpEvidence>,
-        credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
+        quota_for: impl FnOnce(&TopUpOrder) -> Result<i64>,
+        credit_once: impl FnOnce(&TopUpOrder, i64) -> Result<i64>,
         cashback: impl FnOnce(&TopUpOrder) -> Option<CashbackInstruction>,
     ) -> Result<TopUpSettlement> {
         let mut by_no = self.by_no.write();
@@ -177,29 +186,102 @@ impl OrderStore {
         let order = by_no
             .get_mut(trade_no)
             .expect("order exists under write lock");
-        // Reserve evidence before touching the wallet. If the final order write
-        // fails, this reference is still reserved and the receipt deduplicates retry.
-        if order.manual_evidence.is_none() {
-            if let Some(proposed) = evidence {
-                let mut documented = order.clone();
-                documented.manual_evidence = Some(proposed);
-                self.store.put(&format!("order:{trade_no}"), &documented)?;
-                *order = documented;
+        if order.pending_settlement.is_none() {
+            // Persist the validated evidence, credit terms and any referral
+            // instruction before touching the wallet. If the final order write
+            // fails, the scheduled recovery will have both the intent and proof.
+            let mut prepared = order.clone();
+            if prepared.manual_evidence.is_none() {
+                prepared.manual_evidence = evidence;
             }
+            prepared.pending_settlement = Some(TopUpSettlementIntent {
+                quota: quota_for(&prepared)?,
+                cashback: cashback(&prepared),
+            });
+            self.store.put(&format!("order:{trade_no}"), &prepared)?;
+            *order = prepared;
         }
-        let credited_quota = credit_once(order)?;
+        let quota = order
+            .pending_settlement
+            .as_ref()
+            .expect("prepared order must have a settlement intent")
+            .quota;
+        // A pre-upgrade order can already have a receipt calculated by older
+        // terms. The authenticated callback still honors that credited amount.
+        let credited_quota = credit_once(order, quota)?;
+        let paid = self.finish_prepared_topup(order, credited_quota)?;
+        Ok(TopUpSettlement::Completed {
+            order: Box::new(paid),
+            credited_quota,
+        })
+    }
+
+    fn finish_prepared_topup(
+        &self,
+        order: &mut TopUpOrder,
+        credited_quota: i64,
+    ) -> Result<TopUpOrder> {
         let mut paid = order.clone();
+        let intent = paid.pending_settlement.take();
         paid.status = "paid".into();
         paid.credited_quota = Some(credited_quota);
         paid.paid_time = Some(chrono::Utc::now().timestamp());
         if credited_quota > 0 {
-            paid.pending_cashback = cashback(order);
+            paid.pending_cashback = intent.and_then(|prepared| prepared.cashback);
         }
-        self.store.put(&format!("order:{trade_no}"), &paid)?;
+        self.store.put(&format!("order:{}", paid.trade_no), &paid)?;
         *order = paid.clone();
-        Ok(TopUpSettlement::Completed {
-            order: Box::new(paid),
-            credited_quota,
+        Ok(paid)
+    }
+
+    /// Never initiate a wallet credit from the background. Only finish an order
+    /// that already has a positive, exact, durable receipt for its frozen terms.
+    fn recover_credited_topup(&self, trade_no: &str, users: &UserStore) -> Result<bool> {
+        let mut by_no = self.by_no.write();
+        let Some(order) = by_no
+            .get_mut(trade_no)
+            .filter(|order| order.status == "pending")
+        else {
+            return Ok(false);
+        };
+        let Some(intent) = order
+            .pending_settlement
+            .as_ref()
+            .filter(|intent| intent.quota > 0)
+        else {
+            return Ok(false);
+        };
+        let quota = intent.quota;
+        if users.persisted_topup_receipt(&order.user_id, trade_no)? != Some(quota) {
+            return Ok(false);
+        }
+        self.finish_prepared_topup(order, quota)?;
+        Ok(true)
+    }
+
+    pub(crate) fn recover_credited_topups(&self, users: &UserStore) -> u64 {
+        // The in-memory receipt only narrows candidates. The authoritative
+        // persistent receipt is independently read under the order lock.
+        let candidates: Vec<_> = self
+            .by_no
+            .read()
+            .values()
+            .filter_map(|order| {
+                let pending = order.pending_settlement.as_ref()?;
+                (order.status == "pending"
+                    && pending.quota > 0
+                    && users.has_topup_receipt_hint(&order.user_id, &order.trade_no, pending.quota))
+                .then(|| order.trade_no.clone())
+            })
+            .collect();
+        candidates.iter().fold(0, |completed, trade_no| {
+            match self.recover_credited_topup(trade_no, users) {
+                Ok(done) => completed + u64::from(done),
+                Err(error) => {
+                    tracing::warn!(%error, "Top-up order recovery will be retried");
+                    completed
+                }
+            }
         })
     }
 
@@ -397,6 +479,7 @@ mod tests {
             credited_quota: None,
             manual_evidence: None,
             pending_cashback: None,
+            pending_settlement: None,
             remark: None,
         }
     }
@@ -415,6 +498,82 @@ mod tests {
         let got = s2.get("t1").expect("persisted order must reload");
         assert_eq!(got.user_id, "u1");
         assert_eq!(got.quota, 100);
+    }
+
+    #[test]
+    fn background_recovers_only_exactly_credited_prepared_orders_after_restart() {
+        use crate::user::Role;
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let (buyer_id, inviter_id) = {
+            let users = UserStore::new(Arc::clone(&db));
+            let orders = OrderStore::new(Arc::clone(&db));
+            let buyer = users
+                .create("recover-buyer@test.com", "test-only", Role::User, 50)
+                .unwrap();
+            let inviter = users
+                .create("recover-inviter@test.com", "test-only", Role::User, 0)
+                .unwrap();
+            users
+                .update(&buyer.id, |account| account.inviter_id = inviter.id.clone())
+                .unwrap();
+            for number in ["complete", "no-receipt", "wrong-quota", "legacy"] {
+                orders
+                    .insert(&order(number, &buyer.id, "pending", 100))
+                    .unwrap();
+            }
+            assert_eq!(
+                users.credit_topup_once(&buyer.id, "legacy", 100).unwrap(),
+                100
+            );
+            for (number, amount) in [
+                ("complete", Some(100)),
+                ("no-receipt", None),
+                ("wrong-quota", Some(99)),
+            ] {
+                let stopped = orders.settle_topup_with_cashback(
+                    number,
+                    None,
+                    |_| Ok(100),
+                    |order, _| {
+                        if let Some(amount) = amount {
+                            users.credit_topup_once(&order.user_id, number, amount)?;
+                        }
+                        // Simulate interruption before writing the final order status.
+                        anyhow::bail!("test interruption")
+                    },
+                    |order| users.cashback_instruction(&order.user_id, 100, 200.0),
+                );
+                assert!(stopped.is_err());
+                assert_eq!(orders.get(number).unwrap().status, "pending");
+            }
+            assert_eq!(users.get_by_id(&buyer.id).unwrap().quota, 349);
+            (buyer.id, inviter.id)
+        };
+        {
+            let users = UserStore::new(Arc::clone(&db));
+            let orders = OrderStore::new(Arc::clone(&db));
+            assert_eq!(orders.recover_credited_topups(&users), 1);
+            assert_eq!(orders.recover_credited_topups(&users), 0);
+            let paid = orders.get("complete").unwrap();
+            assert_eq!(paid.credited_quota, Some(100));
+            assert!(paid.pending_settlement.is_none());
+            assert!(paid.pending_cashback.is_some());
+            assert_eq!(orders.retry_cashback(&users), 1);
+            assert_eq!(orders.retry_cashback(&users), 0);
+            assert_eq!(users.get_by_id(&buyer_id).unwrap().quota, 349);
+            assert_eq!(users.get_by_id(&inviter_id).unwrap().quota, 10);
+            for number in ["no-receipt", "wrong-quota", "legacy"] {
+                assert_eq!(orders.get(number).unwrap().status, "pending");
+            }
+        }
+        let users = UserStore::new(Arc::clone(&db));
+        let orders = OrderStore::new(db);
+        assert_eq!(orders.recover_credited_topups(&users), 0);
+        assert_eq!(orders.retry_cashback(&users), 0);
+        assert_eq!(users.get_by_id(&buyer_id).unwrap().quota, 349);
+        assert_eq!(users.get_by_id(&inviter_id).unwrap().quota, 10);
+        assert_eq!(orders.get("complete").unwrap().status, "paid");
     }
 
     #[test]
@@ -447,7 +606,8 @@ mod tests {
                 .settle_topup_with_cashback(
                     number,
                     None,
-                    |order| users.credit_topup_once(&order.user_id, number, 100),
+                    |_| Ok(100),
+                    |order, quota| users.credit_topup_once(&order.user_id, number, quota),
                     |order| users.cashback_instruction(&order.user_id, 100, 200.0),
                 )
                 .unwrap(),
@@ -520,7 +680,8 @@ mod tests {
                 .settle_topup_with_cashback(
                     "already-paid",
                     None,
-                    |_| panic!("must not credit buyer again"),
+                    |_| panic!("must not compute a new quote"),
+                    |_, _| panic!("must not credit buyer again"),
                     |_| panic!("must not create a new referral obligation"),
                 )
                 .unwrap(),

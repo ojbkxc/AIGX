@@ -569,6 +569,9 @@ try {
     die('已入账订单需按持久钱包凭证核对，手工实付应来自人工核对的金额');
   }
   log('PASS — 充值订单详情与持久钱包凭证对账，且不误报实付');
+  const topUpRecoveryFixture = {
+    userId: zeroOwner, tradeNo: pending.trade_no, quota: pending.quota,
+  };
   log('PASS — 发起手工订单不入账；实付仅金额即可、金额不符拒绝、重复确认只记一次流水');
 
   {
@@ -1066,7 +1069,8 @@ try {
     log('浏览器 E2E 全部通过');
     await renewalFixture.enable();
     await verifyWalletRenewalExpiry({
-      workdir, dataDir, base, original: aigx, stop: killTree, fixture: renewalFixture, log,
+      workdir, dataDir, base, original: aigx, stop: killTree, fixture: renewalFixture,
+      topUpRecovery: topUpRecoveryFixture, log,
       restart: () => {
         const rebooted = spawn(AIGX_BIN, [], {
           cwd: REPO,

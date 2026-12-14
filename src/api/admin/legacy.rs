@@ -1635,6 +1635,7 @@ pub async fn handle_stripe_topup(
         credited_quota: None,
         manual_evidence: None,
         pending_cashback: None,
+        pending_settlement: None,
         remark: None,
     };
     if let Err(e) = state.order_store.insert(&order) {

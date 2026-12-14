@@ -130,6 +130,7 @@ pub async fn handle_topup_request(
         credited_quota: None,
         manual_evidence: None,
         pending_cashback: None,
+        pending_settlement: None,
         remark: None,
     };
 
@@ -407,7 +408,8 @@ pub(super) async fn settle_topup_with_cashback(
         let result = orders.settle_topup_with_cashback(
             &trade_no,
             evidence,
-            |order| users.credit_topup_once(&order.user_id, &order.trade_no, quota_for(order)?),
+            quota_for,
+            |order, quota| users.credit_topup_once(&order.user_id, &order.trade_no, quota),
             |order| {
                 basis.paid_cents(order).and_then(|paid_cents| {
                     users.cashback_instruction(&order.user_id, paid_cents, quota_per_yuan)
@@ -458,6 +460,7 @@ fn manual_order(body: &CreateManualOrderRequest, epay: &EpayConfig) -> Option<To
         credited_quota: None,
         manual_evidence: None,
         pending_cashback: None,
+        pending_settlement: None,
         remark: body
             .remark
             .as_deref()

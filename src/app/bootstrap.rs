@@ -744,12 +744,21 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                     let orders = orders.clone();
                     let users = users.clone();
                     Box::pin(async move {
-                        match tokio::task::spawn_blocking(move || orders.retry_cashback(&users))
-                            .await
+                        match tokio::task::spawn_blocking(move || {
+                            let recovered = orders.recover_credited_topups(&users);
+                            if recovered > 0 {
+                                tracing::info!(
+                                    recovered,
+                                    "Finished already-credited top-up orders"
+                                );
+                            }
+                            recovered + orders.retry_cashback(&users)
+                        })
+                        .await
                         {
                             Ok(completed) => completed,
                             Err(error) => {
-                                tracing::warn!(%error, "Referral cashback retry worker failed");
+                                tracing::warn!(%error, "Top-up maintenance worker failed");
                                 0
                             }
                         }
