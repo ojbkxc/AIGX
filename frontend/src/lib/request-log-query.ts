@@ -7,10 +7,11 @@ type RequestLogFilters = {
   client: string;
   start: string;
   end: string;
+  key?: string;
 };
 
-/** The table and the paginated export must send exactly the same server-side filters. */
-export function requestLogFiltersQuery(filters: RequestLogFilters): Record<string, string | number> {
+/** The table and the export must send exactly the same server-side filters. */
+export function requestLogFiltersQuery(filters: RequestLogFilters, admin = false): Record<string, string | number> {
   const query: Record<string, string | number> = {};
   for (const field of ['user', 'model', 'channel', 'status'] as const) {
     if (filters[field]) query[field] = filters[field];
@@ -24,9 +25,7 @@ export function requestLogFiltersQuery(filters: RequestLogFilters): Record<strin
     const seconds = Math.floor(new Date(filters[field]).getTime() / 1000);
     if (Number.isFinite(seconds)) query[field] = seconds;
   }
+  const keySuffix = admin ? filters.key?.trim() : '';
+  if (keySuffix) query.key_suffix = keySuffix;
   return query;
-}
-
-export function matchesRequestKey(keyId: unknown, normalizedSuffix: string): boolean {
-  return !normalizedSuffix || (typeof keyId === 'string' && keyId.toLowerCase().endsWith(normalizedSuffix));
 }

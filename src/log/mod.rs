@@ -954,6 +954,93 @@ pub struct RequestLogStore {
     id_index_lock: std::sync::Mutex<()>,
 }
 
+/// Extra request-log filters shared by list and both export formats.
+#[derive(Default)]
+pub struct RequestLogExtraFilters {
+    status: Option<String>,
+    keyword: Option<String>,
+    client: Option<String>,
+    key_suffix: Option<String>,
+}
+
+impl RequestLogExtraFilters {
+    pub fn new(
+        status: Option<&str>,
+        keyword: Option<&str>,
+        client: Option<&str>,
+        key_suffix: Option<&str>,
+    ) -> Self {
+        fn normalized(value: Option<&str>) -> Option<String> {
+            value
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+        }
+        Self {
+            status: status
+                .filter(|s| matches!(*s, "ok" | "error"))
+                .map(str::to_owned),
+            keyword: normalized(keyword),
+            client: normalized(client),
+            key_suffix: normalized(key_suffix),
+        }
+    }
+
+    fn is_empty(&self, admin: bool) -> bool {
+        self.status.is_none()
+            && self.keyword.is_none()
+            && self.client.is_none()
+            && (!admin || self.key_suffix.is_none())
+    }
+
+    fn matches(&self, l: &RequestLog, admin: bool) -> bool {
+        if admin
+            && self.key_suffix.as_ref().is_some_and(|suffix| {
+                !l.key_id
+                    .as_deref()
+                    .is_some_and(|key| key.to_lowercase().ends_with(suffix.as_str()))
+            })
+        {
+            return false;
+        }
+
+        let status_match = match self.status.as_deref() {
+            Some("ok") => (200..300).contains(&l.status_code),
+            // P2-11：缓存命中用 `error_msg="cache_hit"` 做标记（成功 200），
+            // 「仅失败」筛选必须排除它，否则缓存命中会混进失败列表。
+            Some("error") => {
+                !(200..300).contains(&l.status_code) || (l.error_msg.is_some() && !l.cache_hit)
+            }
+            _ => true,
+        };
+        status_match
+            && self.client.as_ref().is_none_or(|client| {
+                l.client_name.to_lowercase().contains(client.as_str())
+                    || l.client_version.to_lowercase().contains(client.as_str())
+            })
+            && self.keyword.as_ref().is_none_or(|k| {
+                let k = k.as_str();
+                let model = if admin {
+                    l.model.as_str()
+                } else {
+                    l.visible_model()
+                };
+                model.to_lowercase().contains(k)
+                    || (admin
+                        && l.channel_name
+                            .as_deref()
+                            .is_some_and(|c| c.to_lowercase().contains(k)))
+                    || l.error_msg
+                        .as_deref()
+                        .is_some_and(|e| e.to_lowercase().contains(k))
+                    || l.user_id
+                        .as_deref()
+                        .is_some_and(|u| u.to_lowercase().contains(k))
+                    || l.client_name.to_lowercase().contains(k)
+                    || l.client_version.to_lowercase().contains(k)
+            })
+    }
+}
+
 #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
 impl RequestLogStore {
     /// 用户索引完备性标记：存在 = 历史日志已全部补建 `reqlogu:` 索引。
@@ -1877,8 +1964,6 @@ impl RequestLogStore {
     /// - `client`：大小写不敏感，匹配 client_name / client_version（专用客户端维度过滤）
     /// - `admin`：视角（与响应剥离同一判据，见 [`strip_non_admin_fields`]）
     ///
-    /// 不要扩展 `list_with_filter` 的签名：那是热路径（无筛选时走索引快路径），
-    /// 多出的条件会让所有调用点都被迫传 None。扩展筛选只在真正用到时退化全扫。
     #[allow(clippy::too_many_arguments)]
     pub fn list_with_filter_ext(
         &self,
@@ -1887,21 +1972,12 @@ impl RequestLogStore {
         channel_id: Option<&str>,
         start: Option<i64>,
         end: Option<i64>,
-        status: Option<&str>,
-        keyword: Option<&str>,
-        client: Option<&str>,
+        extra: &RequestLogExtraFilters,
         page: usize,
         size: usize,
         admin: bool,
     ) -> (Vec<RequestLog>, usize) {
-        let kw = keyword
-            .map(|k| k.trim().to_lowercase())
-            .filter(|k| !k.is_empty());
-        let client_kw = client
-            .map(|c| c.trim().to_lowercase())
-            .filter(|c| !c.is_empty());
-        // 无扩展条件时直接走基础路径（保留索引快路径）
-        if status.is_none() && kw.is_none() && client_kw.is_none() {
+        if extra.is_empty(admin) {
             return self
                 .list_with_filter(user_id, model, channel_id, start, end, page, size, admin);
         }
@@ -1911,51 +1987,7 @@ impl RequestLogStore {
             .list_all()
             .into_iter()
             .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
-            .filter(|l| match status {
-                Some("ok") => (200..300).contains(&l.status_code),
-                // P2-11：缓存命中用 `error_msg="cache_hit"` 做标记（成功 200），
-                // 「仅失败」筛选必须排除它，否则缓存命中会混进失败列表。
-                Some("error") => {
-                    !(200..300).contains(&l.status_code) || (l.error_msg.is_some() && !l.cache_hit)
-                }
-                _ => true,
-            })
-            .filter(|l| match &client_kw {
-                None => true,
-                Some(c) => {
-                    l.client_name.to_lowercase().contains(c)
-                        || l.client_version.to_lowercase().contains(c)
-                }
-            })
-            .filter(|l| match &kw {
-                None => true,
-                Some(k) => {
-                    // 模型名：admin 比上游真名，非管理员比**他看到的那个名字**。
-                    let model_hit = if admin {
-                        l.model.to_lowercase().contains(k)
-                    } else {
-                        l.visible_model().to_lowercase().contains(k)
-                    };
-                    // 渠道名：仅 admin（非管理员响应里根本没有这个字段）。
-                    let channel_hit = admin
-                        && l.channel_name
-                            .as_deref()
-                            .map(|c| c.to_lowercase().contains(k))
-                            .unwrap_or(false);
-                    model_hit
-                        || channel_hit
-                        || l.error_msg
-                            .as_deref()
-                            .map(|e| e.to_lowercase().contains(k))
-                            .unwrap_or(false)
-                        || l.user_id
-                            .as_deref()
-                            .map(|u| u.to_lowercase().contains(k))
-                            .unwrap_or(false)
-                        || l.client_name.to_lowercase().contains(k)
-                        || l.client_version.to_lowercase().contains(k)
-                }
-            })
+            .filter(|l| extra.matches(l, admin))
             .collect();
         let total = filtered.len();
         let start_idx = (page - 1) * size;
@@ -2000,10 +2032,33 @@ impl RequestLogStore {
         end: Option<i64>,
         admin: bool,
     ) -> String {
+        self.export_json_with_extra(
+            user_id,
+            model,
+            channel_id,
+            start,
+            end,
+            admin,
+            &RequestLogExtraFilters::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_json_with_extra(
+        &self,
+        user_id: Option<&str>,
+        model: Option<&str>,
+        channel_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+        admin: bool,
+        extra: &RequestLogExtraFilters,
+    ) -> String {
         let all = self.list_all();
         let filtered: Vec<Value> = all
             .iter()
             .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
+            .filter(|l| extra.matches(l, admin))
             .map(|l| {
                 let mut v = serde_json::to_value(l).unwrap_or(Value::Null);
                 if !admin {
@@ -2094,6 +2149,28 @@ impl RequestLogStore {
         end: Option<i64>,
         admin: bool,
     ) -> String {
+        self.export_csv_with_extra(
+            user_id,
+            model,
+            channel_id,
+            start,
+            end,
+            admin,
+            &RequestLogExtraFilters::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_csv_with_extra(
+        &self,
+        user_id: Option<&str>,
+        model: Option<&str>,
+        channel_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+        admin: bool,
+        extra: &RequestLogExtraFilters,
+    ) -> String {
         let all = self.list_all();
         let mut buf = String::from(
             "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version\n",
@@ -2101,6 +2178,7 @@ impl RequestLogStore {
         for l in all
             .iter()
             .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
+            .filter(|l| extra.matches(l, admin))
         {
             // 非 admin：`model` 列 = 请求侧原名（[`RequestLog::visible_model`]，
             // 与响应遮罩 / 筛选同一判据），`origin_model` 列置空（避免请求名在
@@ -2124,7 +2202,7 @@ impl RequestLogStore {
             buf.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 csv_escape(&l.id),
-                csv_escape(&l.created_at.to_string()),
+                l.created_at,
                 csv_escape(l.user_id.as_deref().unwrap_or("")),
                 csv_escape(l.key_id.as_deref().unwrap_or("")),
                 csv_escape(channel_id_col),
@@ -2293,6 +2371,17 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
 /// - 字段内的双引号用两个双引号转义（`"` → `""`）；
 /// - 其余字段原样输出。
 fn csv_escape(s: &str) -> String {
+    // Quoting alone does not stop a spreadsheet interpreting text as a formula.
+    let safe;
+    let s = if s.starts_with(['\t', '\r', '\n'])
+        || s.trim_start()
+            .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+    {
+        safe = format!("'{s}");
+        safe.as_str()
+    } else {
+        s
+    };
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         let escaped = s.replace('"', "\"\"");
         format!("\"{}\"", escaped)
@@ -4098,9 +4187,7 @@ mod tests {
             None,
             None,
             None,
-            Some("error"),
-            None,
-            None,
+            &RequestLogExtraFilters::new(Some("error"), None, None, None),
             1,
             10,
             true,
@@ -4114,14 +4201,97 @@ mod tests {
             None,
             None,
             None,
-            Some("ok"),
-            None,
-            None,
+            &RequestLogExtraFilters::new(Some("ok"), None, None, None),
             1,
             10,
             true,
         );
         assert_eq!(ok_total, 1, "缓存命中仍属成功请求");
+    }
+
+    #[test]
+    fn request_log_formats_share_combined_filters_and_role_scope() {
+        let s = store();
+        let mut expected = RequestLog::new();
+        expected.user_id = Some("u1".to_string());
+        expected.key_id = Some("key-one-AbCd".to_string());
+        expected.status_code = 500;
+        expected.client_name = "Agent, Desktop".to_string();
+        expected.model = "private-upstream".to_string();
+        expected.origin_model = Some("visible-model".to_string());
+        expected.error_msg = Some("timeout".to_string());
+        let expected_id = expected.id.clone();
+        s.requests.add(expected.clone()).unwrap();
+
+        let mut same_owner = expected.clone();
+        same_owner.id = RequestLog::new().id;
+        same_owner.key_id = Some("key-other".to_string());
+        s.requests.add(same_owner).unwrap();
+
+        let mut other_owner = expected.clone();
+        other_owner.id = RequestLog::new().id;
+        other_owner.user_id = Some("u2".to_string());
+        s.requests.add(other_owner).unwrap();
+
+        let mut success = expected;
+        success.id = RequestLog::new().id;
+        success.status_code = 200;
+        success.error_msg = Some("cache_hit".to_string());
+        success.cache_hit = true;
+        s.requests.add(success).unwrap();
+
+        let extra = RequestLogExtraFilters::new(
+            Some("error"),
+            Some("  TIMEOUT "),
+            Some(" desktop "),
+            Some(" aBcD "),
+        );
+        for (admin, count) in [(true, 1), (false, 2)] {
+            let (listed, total) = s.requests.list_with_filter_ext(
+                Some("u1"),
+                None,
+                None,
+                None,
+                None,
+                &extra,
+                1,
+                1,
+                admin,
+            );
+            assert_eq!(total, count);
+            assert_eq!(listed.len(), 1, "the filter runs before pagination");
+            let json = s.requests.export_json_with_extra(
+                Some("u1"),
+                None,
+                None,
+                None,
+                None,
+                admin,
+                &extra,
+            );
+            let json: Vec<Value> = serde_json::from_str(&json).unwrap();
+            assert_eq!(json.len(), count);
+            assert!(json.iter().any(|row| row["id"] == expected_id));
+            let csv =
+                s.requests
+                    .export_csv_with_extra(Some("u1"), None, None, None, None, admin, &extra);
+            assert_eq!(csv.lines().count(), count + 1);
+            assert!(csv.lines().any(|line| line.starts_with(&expected_id)));
+            assert!(csv.contains("\"Agent, Desktop\""));
+            if !admin {
+                assert!(!csv.contains("private-upstream"));
+                assert!(json.iter().all(|row| row["model"] == "visible-model"));
+            }
+        }
+    }
+
+    #[test]
+    fn request_log_csv_keeps_formula_like_text_inert() {
+        assert_eq!(csv_escape(" normal"), " normal");
+        assert_eq!(csv_escape("+label"), "'+label");
+        assert_eq!(csv_escape("  @label"), "'  @label");
+        assert_eq!(csv_escape("\tlabel"), "'\tlabel");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
     }
 
     /// ★同一条预言机在 `keyword` 上：非管理员不得用渠道名子串把渠道问出来
@@ -4148,9 +4318,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    None,
-                    Some(kw),
-                    None,
+                    &RequestLogExtraFilters::new(None, Some(kw), None, None),
                     1,
                     10,
                     admin,

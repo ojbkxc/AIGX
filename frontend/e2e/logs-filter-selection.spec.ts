@@ -3,12 +3,15 @@ import { test, expect, loginAsAdmin } from './fixtures';
 
 async function openLogs(page: Page): Promise<void> {
   await loginAsAdmin(page);
-  await page.route('**/api/logs/requests?*', (route) => route.fulfill({
-    json: { success: true, total: 2, data: [
-      { id: 'request-hidden', model: 'hidden-model', key_id: 'key-1111', status_code: 200 },
-      { id: 'request-visible', model: 'visible-model', key_id: 'key-2222', status_code: 200 },
-    ] },
-  }));
+  const rows = [
+    { id: 'request-hidden', model: 'hidden-model', key_id: 'key-1111', status_code: 200 },
+    { id: 'request-visible', model: 'visible-model', key_id: 'key-2222', status_code: 200 },
+  ];
+  await page.route('**/api/logs/requests?*', (route) => {
+    const suffix = new URL(route.request().url()).searchParams.get('key_suffix');
+    const data = suffix ? rows.filter((row) => row.key_id.endsWith(suffix)) : rows;
+    return route.fulfill({ json: { success: true, total: data.length, data } });
+  });
   await page.goto('/logs');
   await expect(page.getByRole('row').filter({ hasText: 'hidden-model' })).toBeVisible();
 }
@@ -61,9 +64,7 @@ test('同一条日志在自动刷新后不再匹配时，取消其勾选', async
   await expect(deleteSelected).toBeEnabled();
 
   await page.route('**/api/logs/requests?*', (route) => route.fulfill({
-    json: { success: true, total: 1, data: [
-      { id: 'request-visible', model: 'visible-model', key_id: 'key-3333', status_code: 200 },
-    ] },
+    json: { success: true, total: 0, data: [] },
   }));
   await page.clock.runFor(5_100);
   await expect(page.locator('tbody tr')).toHaveCount(0);

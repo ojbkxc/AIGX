@@ -752,6 +752,10 @@ fn paths_logs() -> Value {
                 query_param("channel", "string", "按渠道 ID"),
                 query_param("start", "integer", "起始 unix 时间戳"),
                 query_param("end", "integer", "截止 unix 时间戳"),
+                query_param("status", "string", "状态（ok 或 error）"),
+                query_param("keyword", "string", "关键词"),
+                query_param("client", "string", "客户端名称或版本"),
+                query_param("key_suffix", "string", "网关 Key ID 尾号（仅管理员）"),
                 query_param("page", "integer", "页码（默认 1）"),
                 query_param("size", "integer", "每页条数（默认 20）")
             ]),
@@ -778,6 +782,10 @@ fn paths_logs() -> Value {
                 query_param("user", "string", "按用户过滤"),
                 query_param("model", "string", "按模型过滤"),
                 query_param("channel", "string", "按渠道过滤"),
+                query_param("status", "string", "状态（ok 或 error）"),
+                query_param("keyword", "string", "关键词"),
+                query_param("client", "string", "客户端名称或版本"),
+                query_param("key_suffix", "string", "网关 Key ID 尾号（仅管理员）"),
                 query_param("start", "integer", "起始时间戳"),
                 query_param("end", "integer", "截止时间戳")
             ])

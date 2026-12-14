@@ -306,7 +306,7 @@ try {
   const reply = await api(base, 'POST', '/v1/chat/completions', {
     model: modelNames[0],
     messages: [{ role: 'user', content: '请回复业务链回归测试。' }],
-  }, restricted.key);
+  }, restricted.key, { 'x-client-name': 'AIGX Log Export E2E' });
   if (!reply.ok || !reply.body?.choices?.[0]?.message?.content) {
     die(`业务链已授权模型调用失败: HTTP ${reply.status}`);
   }
@@ -324,6 +324,33 @@ try {
     die('业务链结算未对齐：这把新 Key 的单次调用用量应等于请求日志费用');
   }
   log('PASS — 模型发布 → 按 Key 范围展示目录 → 真网关调用 → Key 用量与日志费用对账');
+
+  const logFilters = new URLSearchParams({
+    status: 'ok',
+    keyword: modelNames[0],
+    client: 'log export e2e',
+    key_suffix: restricted.id.slice(-8).toUpperCase(),
+  });
+  const filteredLogs = await api(base, 'GET', `/api/logs/requests?${logFilters}&size=1`, undefined, adminToken);
+  const filteredJson = await api(base, 'GET', `/api/logs/requests/export?${logFilters}&format=json`, undefined, adminToken);
+  const filteredCsv = await api(base, 'GET', `/api/logs/requests/export?${logFilters}&format=csv`, undefined, adminToken);
+  if (!filteredLogs.ok || filteredLogs.body?.total !== 1 || filteredLogs.body?.data?.[0]?.id !== billedRow.id ||
+      !filteredJson.ok || filteredJson.body?.length !== 1 || filteredJson.body[0]?.id !== billedRow.id ||
+      !filteredCsv.ok || !filteredCsv.text.includes(`\n${billedRow.id},`) ||
+      filteredCsv.text.trimEnd().split('\n').length !== 2) {
+    die('请求日志列表和 CSV、JSON 导出必须命中同一条记录');
+  }
+  for (const [field, mismatch] of [
+    ['status', 'error'], ['keyword', 'no-matching-log'], ['client', 'no-matching-client'], ['key_suffix', '-no-match'],
+  ]) {
+    const f = new URLSearchParams(logFilters);
+    f.set(field, mismatch);
+    const empty = await api(base, 'GET', `/api/logs/requests/export?${f}&format=json`, undefined, adminToken);
+    if (!empty.ok || !Array.isArray(empty.body) || empty.body.length !== 0) {
+      die(`筛选条件 ${field} 应能单独缩小导出结果`);
+    }
+  }
+  log('PASS — 请求日志列表、CSV 与 JSON 导出共用状态、关键词、客户端和 Key 尾号筛选');
 
   // Zero balance must not block discovery of a published free model, and
   // a free catalog is not permission to discover the paid models.

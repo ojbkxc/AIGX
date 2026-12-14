@@ -14,6 +14,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::log::RequestLogExtraFilters;
+
 use super::super::openai::AppState;
 use super::common::{default_page, default_size, error_response, verify_admin, verify_user};
 
@@ -79,6 +81,9 @@ pub struct RequestLogQuery {
     /// 客户端过滤：大小写不敏感，匹配 client_name / client_version
     #[serde(default)]
     pub client: Option<String>,
+    /// 按网关 Key ID 后缀筛选，仅管理员可用（不是 API 密钥明文）。
+    #[serde(default)]
+    pub key_suffix: Option<String>,
     #[serde(default)]
     pub start: Option<i64>,
     #[serde(default)]
@@ -129,6 +134,14 @@ pub struct ExportQuery {
     #[serde(default)]
     pub channel: Option<String>,
     #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub keyword: Option<String>,
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub key_suffix: Option<String>,
+    #[serde(default)]
     pub start: Option<i64>,
     #[serde(default)]
     pub end: Option<i64>,
@@ -172,9 +185,12 @@ pub async fn handle_list_request_logs(
         filter_channel,
         q.start,
         q.end,
-        q.status.as_deref(),
-        q.keyword.as_deref(),
-        q.client.as_deref(),
+        &RequestLogExtraFilters::new(
+            q.status.as_deref(),
+            q.keyword.as_deref(),
+            q.client.as_deref(),
+            q.key_suffix.as_deref(),
+        ),
         q.page,
         q.effective_size(),
         admin,
@@ -391,53 +407,15 @@ pub async fn handle_export_request_logs(
         }
     };
     let fmt = q.format.as_deref().unwrap_or("json").to_lowercase();
-    let u = filter_user_id.as_deref();
-    let m = q.model.as_deref();
-    // 渠道过滤仅管理员：非管理员响应里 `channel_id` 已被剥离，允许按它筛等于
-    // 又开一条「命中几条 = 这个渠道 id 对不对」的探测通道（与列表页同一处理）。
-    let c = if admin { q.channel.as_deref() } else { None };
-
-    let result = match fmt.as_str() {
-        "csv" => {
-            let csv = state
-                .log_store
-                .requests
-                .export_csv_filtered(u, m, c, q.start, q.end, admin);
-            (
-                StatusCode::OK,
-                [
-                    (
-                        axum::http::header::CONTENT_TYPE,
-                        "text/csv; charset=utf-8".to_string(),
-                    ),
-                    (
-                        axum::http::header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"request_logs.csv\"".to_string(),
-                    ),
-                ],
-                csv,
-            )
-        }
-        "json" => {
-            let json = state
-                .log_store
-                .requests
-                .export_json_filtered(u, m, c, q.start, q.end, admin);
-            (
-                StatusCode::OK,
-                [
-                    (
-                        axum::http::header::CONTENT_TYPE,
-                        "application/json; charset=utf-8".to_string(),
-                    ),
-                    (
-                        axum::http::header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"request_logs.json\"".to_string(),
-                    ),
-                ],
-                json,
-            )
-        }
+    let (content_type, disposition) = match fmt.as_str() {
+        "csv" => (
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"request_logs.csv\"",
+        ),
+        "json" => (
+            "application/json; charset=utf-8",
+            "attachment; filename=\"request_logs.json\"",
+        ),
         _ => {
             return error_response(
                 "Unsupported format, use 'csv' or 'json'",
@@ -447,7 +425,45 @@ pub async fn handle_export_request_logs(
         }
     };
 
-    axum::response::IntoResponse::into_response(result)
+    let store = state.log_store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let user = filter_user_id.as_deref();
+        let model = q.model.as_deref();
+        let channel = if admin { q.channel.as_deref() } else { None };
+        let extra = RequestLogExtraFilters::new(
+            q.status.as_deref(),
+            q.keyword.as_deref(),
+            q.client.as_deref(),
+            q.key_suffix.as_deref(),
+        );
+        if fmt == "csv" {
+            store
+                .requests
+                .export_csv_with_extra(user, model, channel, q.start, q.end, admin, &extra)
+        } else {
+            store
+                .requests
+                .export_json_with_extra(user, model, channel, q.start, q.end, admin, &extra)
+        }
+    })
+    .await;
+
+    match result {
+        Ok(body) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (axum::http::header::CONTENT_DISPOSITION, disposition),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(_) => error_response(
+            "Request log export failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .into_response(),
+    }
 }
 
 /// 批量删除请求日志（仅管理员）

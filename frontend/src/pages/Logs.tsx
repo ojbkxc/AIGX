@@ -9,10 +9,10 @@ import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { asArray, isAdmin, fmtCompact } from '../lib/utils';
-import { fmtCost, formatDateTime, toCsv } from '../lib/format';
+import { fmtCost, formatDateTime } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { readLogLinkFilters, writeLogLink } from '../lib/log-filter-link';
-import { matchesRequestKey, requestLogFiltersQuery } from '../lib/request-log-query';
+import { requestLogFiltersQuery } from '../lib/request-log-query';
 import { FILTERS, tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import {
   applyTableColumns,
@@ -206,15 +206,6 @@ export function speedTone(v: number | null): '' | 'good' | 'info' | 'warn' | 'ba
   return 'bad';
 }
 
-/** 筛选导出使用列表接口；上限按读取条数而非命中条数计算。 */
-const EXPORT_CLIENT_MAX_ROWS = 50_000;
-/** 与后端 export_csv_filtered 的表头逐列对齐，保证两种导出口径一致 */
-const EXPORT_CSV_COLUMNS = [
-  'id', 'created_at', 'user_id', 'key_id', 'channel_id', 'channel_name',
-  'model', 'origin_model', 'input_tokens', 'output_tokens', 'cost',
-  'channel_cost', 'latency_ms', 'status_code', 'error_msg', 'ip',
-] as const;
-
 type LogItem = RequestLogItem | AuditLogItem;
 
 /** 触发浏览器下载（Safari/Firefox 同帧 revoke 会取消下载，延迟释放） */
@@ -231,7 +222,7 @@ interface Filters {
   user: string;
   model: string;
   channel: string;
-  /** 命中 Key 尾号（按 `key_id` 后缀匹配；后端查询参数无 key，故在**当前页内**过滤） */
+  /** 命中 Key 尾号（仅管理员，按网关 Key ID 后缀匹配） */
   key: string;
   /** 状态：'' 全部 / 'ok' / 'error' */
   status: string;
@@ -590,21 +581,8 @@ export default function Logs(): JSX.Element {
   const loadSeq = useRef(0);
   const activeForegroundLoad = useRef<number | null>(null);
 
-  /**
-   * 命中 Key 尾号过滤（客户端）：后端 RequestLogQuery 没有 key 参数，请求日志的
-   * `key_id` 只在行数据里，所以在**当前页内**按后缀匹配。只作用于 requests Tab；
-   * 上面筛选条会显示命中条数，避免「总数 1000、表里 3 行」的困惑。
-   */
-  const keyFilter = admin ? appliedFilters.key.trim().toLowerCase() : '';
-  const displayLogs = useMemo(() => {
-    if (tab !== 'requests' || !keyFilter) return logs;
-    // requests Tab 的 logs 全是请求日志（isRequest 在下方声明，此处不做类型守卫，
-    // 直接用请求日志字段；tab 判定已保证数据形状）。
-    return logs.filter((l) => matchesRequestKey((l as RequestLogItem).key_id, keyFilter));
-  }, [logs, tab, keyFilter]);
-
   // 键盘快捷键与表格行使用同一份列表；时间线没有可打开的表格行。
-  const keyboardLogs = tab === 'requests' && view === 'timeline' ? [] : displayLogs;
+  const keyboardLogs = tab === 'requests' && view === 'timeline' ? [] : logs;
   const { searchRef, rowRefs, activeIndex, setActiveIndex } = useListKeyboard(
     keyboardLogs.length,
     (i) => { if (keyboardLogs[i]) setDetail(keyboardLogs[i]); },
@@ -616,7 +594,7 @@ export default function Logs(): JSX.Element {
   useEffect(() => {
     setSelected((prev) => {
       if (prev.size === 0) return prev;
-      const visible = new Set(displayLogs.map((l) => l.id));
+      const visible = new Set(logs.map((l) => l.id));
       let changed = false;
       const next = new Set<string | number>();
       for (const id of prev) {
@@ -625,7 +603,7 @@ export default function Logs(): JSX.Element {
       }
       return changed ? next : prev;
     });
-  }, [displayLogs]);
+  }, [logs]);
 
   // override：状态分段控件这类「离散选择」点击即查询时，需用尚未提交的新筛选值
   // 发请求（setFilters 的 state 更新是异步的，闭包里的 filters 还是旧值）。
@@ -643,7 +621,7 @@ export default function Logs(): JSX.Element {
     try {
       let resTotal = 0;
       if (tab === 'requests') {
-        const params = { ...requestLogFiltersQuery(f), page, size };
+        const params = { ...requestLogFiltersQuery(f, admin), page, size };
         const res = await api.listRequestLogs(params);
         if (seq !== loadSeq.current) return; // 已被更新的请求取代
         setLogs(asArray<LogItem>(res?.data, '请求日志'));
@@ -684,7 +662,7 @@ export default function Logs(): JSX.Element {
 
   const handleBatchDelete = () => {
     // 仅处理当前可见的勾选行，不依赖收敛选择状态的 effect 已先运行。
-    const ids = displayLogs.filter((log) => selected.has(log.id)).map((log) => String(log.id));
+    const ids = logs.filter((log) => selected.has(log.id)).map((log) => String(log.id));
     if (ids.length === 0) return;
     const targetLabel = tab === 'requests' ? t('请求日志') : t('审计日志');
     setConfirmState({
@@ -781,61 +759,15 @@ export default function Logs(): JSX.Element {
 
   const toggleSelectAll = (): void => {
     setSelected((prev) => {
-      if (prev.size === displayLogs.length) return new Set();
-      return new Set(displayLogs.map((l) => l.id));
+      if (prev.size === logs.length) return new Set();
+      return new Set(logs.map((l) => l.id));
     });
   };
 
   const handleExport = async (format: 'json' | 'csv') => {
     try {
       setExporting(format);
-      const query = requestLogFiltersQuery(appliedFilters);
-      // 服务端导出接口不支持状态、关键词、客户端和 Key 尾号。
-      // 任一生效时，按列表筛选分页读取，再对每页使用同一 Key 匹配规则。
-      if (query.status || query.keyword || query.client || keyFilter) {
-        const rows: Record<string, unknown>[] = [];
-        // RequestLogStore clamps pages to 100 even when the handler accepts a larger size.
-        const pageSize = 100;
-        let scanned = 0;
-        for (let p = 1; ; p += 1) {
-          const res = await api.listRequestLogs({ ...query, page: p, size: pageSize });
-          const chunk = asArray<Record<string, unknown>>(res?.data, '请求日志导出');
-          scanned += chunk.length;
-          const total = Number(res?.total);
-          const done = chunk.length === 0 || (total > 0 ? scanned >= total : chunk.length < pageSize);
-          if (total > EXPORT_CLIENT_MAX_ROWS || scanned > EXPORT_CLIENT_MAX_ROWS ||
-              (!done && p * pageSize >= EXPORT_CLIENT_MAX_ROWS)) {
-            throw new Error(
-              t('导出条数超过 {{n}} 条上限，请缩小筛选范围后再导出', { n: EXPORT_CLIENT_MAX_ROWS }),
-            );
-          }
-          for (const row of chunk) {
-            if (matchesRequestKey(row.key_id, keyFilter)) rows.push(row);
-          }
-          if (done) break;
-        }
-        if (format === 'json') {
-          triggerDownload(
-            new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json;charset=utf-8' }),
-            'request_logs.json',
-          );
-        } else {
-          const ordered = rows.map((r) => {
-            const o: Record<string, unknown> = {};
-            for (const col of EXPORT_CSV_COLUMNS) o[col] = r[col] ?? '';
-            return o;
-          });
-          // 与 lib/format.downloadText 一致加 BOM，Excel 才能正确识别 UTF-8
-          triggerDownload(
-            new Blob(['\uFEFF' + toCsv(ordered)], { type: 'text/csv;charset=utf-8' }),
-            'request_logs.csv',
-          );
-        }
-        addToast(t('导出成功'));
-        return;
-      }
-
-      // 常规路径：服务端流式导出（大结果集无需逐页拉取）
+      const query = requestLogFiltersQuery(appliedFilters, admin);
       const qs = new URLSearchParams({ format });
       for (const [field, value] of Object.entries(query)) qs.set(field, String(value));
       const token = getToken();
@@ -846,7 +778,9 @@ export default function Logs(): JSX.Element {
         const errData = await res.json().catch(() => null);
         throw new Error(errData?.error || errData?.message || `${t('导出失败')} (${res.status})`);
       }
-      const blob = await res.blob();
+      const body = await res.blob();
+      // Excel needs the UTF-8 marker; keep the API's CSV schema unchanged.
+      const blob = format === 'csv' ? new Blob(['\uFEFF', body], { type: body.type }) : body;
       triggerDownload(blob, `request_logs.${format}`);
       addToast(t('导出成功'));
     } catch (err) {
@@ -1312,7 +1246,7 @@ export default function Logs(): JSX.Element {
                     onChange={(e) => setFilters({ ...filters, key: e.target.value })}
                     onKeyDown={handleFilterEnter}
                     placeholder={t('按 Key ID 尾号过滤')}
-                    title={t('命中 Key：按 Key ID 后缀匹配（当前页内过滤）')}
+                    title={t('按 Key ID 尾号过滤')}
                     aria-label={t('命中 Key 尾号')}
                   />
                 </div>
@@ -1351,11 +1285,6 @@ export default function Logs(): JSX.Element {
               aria-label={t('结束时间')}
             />
             {!admin && <span className="lg-hint">{t('仅显示你自己的请求记录')}</span>}
-            {Boolean(keyFilter) && (
-              <span className="lg-hint" title={t('命中 Key 尾号在当前页内过滤')}>
-                {t('当前页命中 {{n}} 条', { n: displayLogs.length })}
-              </span>
-            )}
           </FilterDisclosure>
         )}
         {tab === 'requests' && (appliedLabels.length > 0 || hasFilterEdits) && (
@@ -1440,7 +1369,7 @@ export default function Logs(): JSX.Element {
                           {c.key === 'check' ? (
                             <input
                               type="checkbox"
-                              checked={displayLogs.length > 0 && selected.size === displayLogs.length}
+                              checked={logs.length > 0 && selected.size === logs.length}
                               onChange={toggleSelectAll}
                               aria-label={t('全选')}
                             />
@@ -1479,7 +1408,7 @@ export default function Logs(): JSX.Element {
                           {c.key === 'check' ? (
                             <input
                               type="checkbox"
-                              checked={displayLogs.length > 0 && selected.size === displayLogs.length}
+                              checked={logs.length > 0 && selected.size === logs.length}
                               onChange={toggleSelectAll}
                               aria-label={t('全选')}
                             />
@@ -1501,7 +1430,7 @@ export default function Logs(): JSX.Element {
                 )}
               </thead>
               <tbody>
-                {displayLogs.map((l, i) =>
+                {logs.map((l, i) =>
                   isRequest(l) ? (
                     <tr
                       key={l.id}
