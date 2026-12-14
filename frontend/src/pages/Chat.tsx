@@ -1850,6 +1850,11 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               {historyCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
             </button>
           )}
+          extraAction={!dreamlandSessionId && (
+            <a href="/chat/images" target="_blank" rel="noopener noreferrer" className="asst-top-btn">
+              {t('图片生成')}
+            </a>
+          )}
           onSettings={() => setSettingsOpen(true)}
           onDebugger={() => setDebugOpen((open) => !open)}
           debuggerActive={debugOpen}
