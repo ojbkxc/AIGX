@@ -18,6 +18,7 @@ import TrendBars, { type BarRow, type TrendShape } from './TrendBars';
 import TokenTrendChart from './TokenTrendChart';
 import DonutChart, { type DonutDatum } from './DonutChart';
 import CacheTrend24h from './CacheTrend24h';
+import { requestCacheRate } from './cache-report';
 import Heatmap from './Heatmap';
 import {
   DonutSettingsControl, donutMinPercent, readDonutSettings, saveDonutSettings,
@@ -220,25 +221,32 @@ export function CachePanels({ ratesQuery, trendQuery, savings, lang }: {
             {t('估算节省')} {fmtCost(savings.saved_estimate, lang)}{savings.approx ? ` (${t('近似')})` : ''}
           </span>
         ) : null}
-        emptyText={t('所选范围内没有缓存请求')}>
+        emptyText={t('无请求样本')}>
         {(data: CacheRateWindowData[]) => (
-          <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))' }}>
-            {data.map((w) => (
-              <div key={w.window} className="stat-card">
-                <div className="stat-title">{w.window}</div>
-                <div className="stat-value" style={{ fontSize: '22px' }}>{fmtPct(w.rate)}</div>
-                <div className="stat-desc" style={{ fontSize: '11px' }}>
-                  {t('命中')} {fmtInt(w.hit_requests, lang)} / {fmtInt(w.requests, lang)} {t('次请求')}
-                  {w.sampled ? ` · ${t('抽样')}` : ''}
+          <>
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 12px' }}>
+              {t('命中请求数 ÷ 总请求数；不表示缓存命中的 Token 比例。')}
+            </p>
+            <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))' }}>
+              {data.map((w) => (
+                <div key={w.window} className="stat-card">
+                  <div className="stat-title">{w.window}</div>
+                  <div className="stat-value" style={{ fontSize: '22px' }}>{fmtPct(requestCacheRate(w))}</div>
+                  <div className="stat-desc" style={{ fontSize: '11px' }}>
+                    {w.requests === 0 ? t('无请求样本') : requestCacheRate(w) == null || w.hit_requests == null
+                      ? t('暂无数据')
+                      : `${t('命中')} ${fmtInt(w.hit_requests, lang)} / ${fmtInt(w.requests, lang)} ${t('次请求')}`}
+                    {w.sampled ? ` · ${t('抽样')}` : ''}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          </>
         )}
       </PanelWrap>
 
       <PanelWrap title={t('近 24 小时缓存命中')} query={trendQuery} style={{ marginTop: 16 }}
-        emptyText={t('近 24 小时没有请求')}>
+        emptyText={t('近 24 小时无请求样本')}>
         {(data: CacheTrendHour[]) => <CacheTrend24h data={data} lang={lang} />}
       </PanelWrap>
     </>

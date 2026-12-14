@@ -3,11 +3,14 @@
 // 读数直接标在点上并互相避让（放不下就跳过，悬停热区仍可补读）；
 // 整点刻度每 3 小时一档；hover 多行（时刻/命中率/总 token/按模型分解）。
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { requestCacheRate } from './cache-report';
 import { axisMax, fmtPct, fmtTokens, textWidth, TIP_MODEL_LIMIT } from '../../lib/format';
 import { useMeasuredWidth } from './TrendBars';
 import type { CacheTrendHour } from '../../hooks/useDashboard';
 
 export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; lang?: string }): JSX.Element | null {
+  const { t } = useTranslation();
   const [ref, measured] = useMeasuredWidth<HTMLDivElement>();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const list = data.filter((h) => h.hour);
@@ -19,10 +22,10 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
   const plotW = Math.max(40, width - pad.left - pad.right);
   const plotH = height - pad.top - pad.bottom;
 
-  const rates = list.map((h) => (Number(h.rate) || 0) / 100);
+  const ratePercentages = list.map(requestCacheRate);
+  const rates = ratePercentages.map((rate) => rate === null ? null : rate / 100);
   const tokens = list.map((h) => Number(h.total_tokens) || 0);
-  // 命中率上限按真实峰值抬（分母口径差时可能合法超 100%，夹顶等于谎报）
-  const rateMax = Math.max(1, axisMax(Math.max(...rates)));
+  const rateMax = Math.max(1, axisMax(Math.max(...rates.map((rate) => rate ?? 0))));
   const tokenPeak = Math.max(...tokens);
   const tokenMax = axisMax(tokenPeak) || 1;
   const hasTokens = tokenPeak > 0;
@@ -43,6 +46,18 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
 
   const lineOf = (vals: number[], yOf: (v: number) => number) =>
     vals.map((v, i) => `${Math.round(xAt(i) * 10) / 10},${Math.round(yOf(v) * 10) / 10}`).join(' ');
+
+  if (rates.every((rate) => rate === null) && !hasTokens) {
+    return <div className="empty-state" style={{ padding: 22 }}><p>{t('近 24 小时无请求样本')}</p></div>;
+  }
+
+  // A padded or unavailable hour breaks the rate line; a measured 0% does not.
+  const rateRuns: string[][] = [];
+  rates.forEach((rate, i) => {
+    if (rate === null) return;
+    if (i === 0 || rates[i - 1] === null) rateRuns.push([]);
+    rateRuns[rateRuns.length - 1]?.push(`${xAt(i)},${yRate(rate)}`);
+  });
 
   // 点标读数 + 避让（先标长串 token，再标短命中率）
   const boxes: Array<{ l: number; r: number; t: number; b: number }> = [];
@@ -68,12 +83,11 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
     });
   }
   const rateLabels: Array<{ x: number; y: number; text: string; anchor: 'start' | 'middle' | 'end' }> = [];
-  list.forEach((h, i) => {
-    const used = (h.input_tokens ?? 0) + (h.hit_input_tokens ?? 0) > 0 || (h.requests ?? 0) > 0;
-    if (!used) return; // 补零的 0% 不标，否则连成一排毫无信息量
-    const y = yRate(rates[i]);
+  rates.forEach((rate, i) => {
+    if (rate === null) return;
+    const y = yRate(rate);
     const below = y + 15 <= pad.top + plotH + 8;
-    const p = place(xAt(i), below ? y + 13 : y - 7, fmtPct(rates[i] * 100));
+    const p = place(xAt(i), below ? y + 13 : y - 7, fmtPct(rate * 100));
     if (p) rateLabels.push(p);
   });
 
@@ -81,10 +95,12 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
   const dotR = list.length === 1 ? 4.5 : 2.5;
 
   const hover = hoverIdx != null ? list[hoverIdx] : null;
+  const hoverRate = hoverIdx != null ? ratePercentages[hoverIdx] : null;
   const tipLines = hover
     ? [
         `${(hover.hour || '').slice(5, 10)} ${(hover.hour || '').slice(11, 13)}:00`,
-        `${fmtPct(hover.rate)} · ${fmtTokens(hover.total_tokens, lang)} tokens`,
+        hoverRate == null ? t('无请求样本') : `${t('请求命中率')} · ${fmtPct(hoverRate)}`,
+        `${t('总 Token')} · ${fmtTokens(hover.total_tokens, lang)}`,
         ...(hover.models ?? []).slice(0, TIP_MODEL_LIMIT).map((m) => `${m.model}: ${fmtTokens(m.tokens, lang)}`),
       ]
     : [];
@@ -93,6 +109,11 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
 
   return (
     <div ref={ref} style={{ width: '100%' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', color: 'var(--text-muted)', fontSize: 12 }}>
+        <span>{t('左轴：请求命中率')}</span>
+        {hasTokens && <span>{t('右轴：总 Token')}</span>}
+        {list.some((hour) => hour.sampled) && <span>{t('抽样')}</span>}
+      </div>
       <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block' }} onMouseLeave={() => setHoverIdx(null)}>
         {grid.map((g, i) => (
           <g key={i}>
@@ -106,10 +127,14 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
         {hasTokens ? (
           <polyline points={lineOf(tokens, yTokens)} fill="none" stroke="#f59e0b" strokeWidth="1.8" opacity={0.85} />
         ) : null}
-        <polyline points={lineOf(rates, yRate)} fill="none" stroke="#7ca4f5" strokeWidth="2" />
+        {rateRuns.map((run, i) => run.length > 1 && (
+          <polyline key={i} data-series="request-hit-rate" points={run.join(' ')} fill="none" stroke="#7ca4f5" strokeWidth="2" />
+        ))}
         {list.map((h, i) => (
           <g key={h.hour}>
-            <circle cx={xAt(i)} cy={yRate(rates[i])} r={hoverIdx === i ? dotR + 1 : dotR} fill="#7ca4f5" />
+            {rates[i] !== null && (
+              <circle data-series="request-hit-rate" cx={xAt(i)} cy={yRate(rates[i])} r={hoverIdx === i ? dotR + 1 : dotR} fill="#7ca4f5" />
+            )}
             {hasTokens ? <circle cx={xAt(i)} cy={yTokens(tokens[i])} r={dotR} fill="#f59e0b" /> : null}
           </g>
         ))}
@@ -159,17 +184,6 @@ export default function CacheTrend24h({ data, lang }: { data: CacheTrendHour[]; 
             ))}
           </g>
         )}
-        {/* 图例 */}
-        <g fontSize="10" fill="var(--text-muted)">
-          <line x1={width - 190} y1={10} x2={width - 176} y2={10} stroke="#7ca4f5" strokeWidth="2" />
-          <text x={width - 172} y={13}>%</text>
-          {hasTokens ? (
-            <>
-              <line x1={width - 150} y1={10} x2={width - 136} y2={10} stroke="#f59e0b" strokeWidth="2" />
-              <text x={width - 132} y={13}>tokens</text>
-            </>
-          ) : null}
-        </g>
       </svg>
     </div>
   );

@@ -8235,5 +8235,11 @@
   "已检查，未应用": "Evaluated; not applied",
   "网页聊天": "Web chat",
   "聊天调试": "Chat debug",
-  "{{surface}}（客户端标注）": "{{surface}} (client-reported)"
+  "{{surface}}（客户端标注）": "{{surface}} (client-reported)",
+  "无请求样本": "No request samples",
+  "近 24 小时无请求样本": "No request samples in the last 24 hours",
+  "命中请求数 ÷ 总请求数；不表示缓存命中的 Token 比例。": "Cache-hit requests divided by total requests; this is not a cached-token ratio.",
+  "请求命中率": "Request hit rate",
+  "左轴：请求命中率": "Left axis: request hit rate",
+  "右轴：总 Token": "Right axis: total tokens"
 }
