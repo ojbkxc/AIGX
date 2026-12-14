@@ -40,6 +40,7 @@ function lazyPage(loader: () => Promise<{ default: AnyComponent }>) {
 const Dashboard = lazyPage(() => import('./pages/Dashboard'));
 const Login = lazyPage(() => import('./pages/Login'));
 const Register = lazyPage(() => import('./pages/Register'));
+const LegalPage = lazyPage(() => import('./pages/LegalPage'));
 const Keys = lazyPage(() => import('./pages/Keys'));
 const Users = lazyPage(() => import('./pages/Users'));
 const Wallet = lazyPage(() => import('./pages/Wallet'));
@@ -210,6 +211,8 @@ export default function App(): JSX.Element {
         <Routes>
           <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
           <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
+          <Route path="/terms" element={<LegalPage kind="terms" />} />
+          <Route path="/privacy" element={<LegalPage kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />

@@ -22,13 +22,10 @@
  * **换算不触发重新请求**：整份快照一次拉取，显示货币是纯展示维度，
  * queryKey 固定 `['pricing', 'public']`，切换货币零网络开销。
  *
- * ## 布局（对齐「模型管理」范式）
+ * ## 布局
  *
- * 标题用 PageHeader（h1 20px/700、副标题 13px muted、右侧刷新按钮）；
- * 筛选行仿 `.mm-filters`：搜索 + 计价类型分段（全部/按量/按次/免费）+
- * 「有缓存价」分段 + 货币（只 CNY/USD）+ 排序下拉；
- * 控件统一 h30 / font12；表格仿 `.mm-table`（12.5px、fixed 布局、sticky 表头
- * 10.5px/600、td padding 8/10）。
+ * 搜索与币种始终可用；常用计价类型切换在结果上方，缓存和排序按需展开。
+ * 桌面保留可横向比较的表格，手机按模型分卡呈现。
  *
  * ## 缓存价显示（用户核心诉求：别再藏起来）
  *
@@ -100,10 +97,10 @@
  * 排序控件退化为模型名升序。移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Coins, RefreshCw, Search } from 'lucide-react';
+import { ChevronDown, ChevronUp, Coins, RefreshCw, Search, X } from 'lucide-react';
 import { api } from '../api';
 import type { PublicPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
@@ -974,6 +971,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [compareOnly, setCompareOnly] = useState(false);
   const [query, setQuery] = useState(modelPreset);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [exactModel, setExactModel] = useState(modelPreset);
   const [priceType, setPriceType] = useState<'all' | PriceType>('all');
   // 「有缓存价」筛选：只显示 cache_price > 0 的模型（用户核心诉求：缓存价要好找）
@@ -1353,6 +1351,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setExactModel('');
     setPriceType('all');
     setCacheFilter('all');
+    searchRef.current?.focus();
   };
 
   // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
@@ -1638,33 +1637,42 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const sortValue =
     effectiveSort.key === 'model' ? 'model' : `${effectiveSort.key}-${effectiveSort.dir}`;
 
+  const hasCustomSort = sortValue !== (priceSortDisabled ? 'model' : 'input-asc');
+  const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort);
+  const canReset = Boolean(query.trim() || priceType !== 'all' || advancedCount > 0);
+  const updateSearch = (value: string) => {
+    setExactModel('');
+    setQuery(value);
+  };
+  const currencyPicker = (
+    <select
+      className="form-input mpg-mini-select mpg-currency"
+      value={currency}
+      onChange={(e) => setCurrency(e.target.value)}
+      aria-label={t('货币')}
+    >
+      {currencyCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+    </select>
+  );
+  const refreshButton = (
+    <Button className="mpg-refresh" variant="outline" size="sm"
+      onClick={() => void refetch()} disabled={isFetching}>
+      <RefreshCw size={14} aria-hidden="true" />
+      {isFetching ? t('加载中...') : t('刷新')}
+    </Button>
+  );
+
   return (
     <div className="mpg-page">
       <PageHeader
         title={t('模型价格')}
         hidden={embedded}
-        subtitle={t('单价 {{symbol}}/{{unit}}；按次模型显示每次价', {
-          symbol,
-          unit: unitLabel,
-        })}
-        actions={
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void refetch()}
-              disabled={isFetching}
-              style={{ gap: 6 }}
-            >
-              <RefreshCw size={13} />
-              {isFetching ? t('加载中...') : t('刷新')}
-            </Button>
-          </div>
-        }
+        subtitle={t('搜索和对比模型价格')}
+        actions={refreshButton}
       />
 
       {isError && (
-        <div className="error-message mpg-error">
+        <div className="error-message mpg-error" role="alert">
           <span className="mpg-error-text">
             {error instanceof Error ? error.message : t('价格加载失败，请稍后重试')}
           </span>
@@ -1681,7 +1689,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         </div>
       )}
 
-      {/* 顶部醒目提示：当前计费方式（来自 user_billing_mode），让客户知道自己按哪种扣 */}
+      {/* 说明当前账户计费方式，和目录筛选保持独立。 */}
       {data && (
         <div className={`mpg-billing mpg-billing-${billingMode}`} role="status">
           <span className="mpg-billing-tag">
@@ -1737,24 +1745,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         </div>
       )}
 
-      {/* 计数 + 管理端「显示未定价 / 已下架」开关（默认关 = 客户视图） */}
-      {data && (
-        <div className="mpg-viewbar">
-          <span className="mpg-count">{countText}</span>
-          {admin && (
-            <span className="mpg-view-toggle">
-              <Switch
-                checked={showAll}
-                onChange={setShowAll}
-                ariaLabel={t('显示未定价 / 已下架')}
-                title={t('显示未定价 / 已下架')}
-              />
-              <span>{t('显示未定价 / 已下架')}</span>
-            </span>
-          )}
-        </div>
-      )}
-
       <div className="mpg-panel" data-comparing={comparing}>
         {picked.length > 0 && (
           <div className="mpg-comparison">
@@ -1775,53 +1765,82 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             )}
           </div>
         )}
-        {/* 筛选行（对齐模型管理 .mm-filters）：控件统一 h30 / font12 */}
-        <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
-          activeCount={[priceType !== 'all', cacheFilter !== 'all', sortValue !== 'model'].filter(Boolean).length}
-          primary={<>
-              <div className="models-search mpg-search">
-                <Search size={13} className="models-search-icon" />
+        {comparing && <div className="mpg-compare-display">{currencyPicker}</div>}
+        <div hidden={comparing}>
+          <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
+            activeCount={advancedCount}
+            primary={<>
+              <div className="mpg-search">
+                <Search size={17} className="models-search-icon" aria-hidden="true" />
                 <input
                   className="form-input"
+                  ref={searchRef}
                   placeholder={t('搜索模型')}
                   value={query}
-                  onChange={(e) => { setExactModel(''); setQuery(e.target.value); }}
+                  onChange={(e) => updateSearch(e.target.value)}
                   aria-label={t('搜索模型')}
                 />
+                {query && (
+                  <button
+                    type="button"
+                    className="mpg-clear-search"
+                    aria-label={t('清除搜索')}
+                    onClick={() => { updateSearch(''); searchRef.current?.focus(); }}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                )}
               </div>
-              <select
-                className="form-input mpg-mini-select mpg-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                aria-label={t('货币')}
+              {currencyPicker}
+              {embedded && refreshButton}
+            </>}
+          >
+            <div className="mpg-seg" role="group" aria-label={t('缓存价筛选')}>
+              <button
+                type="button"
+                className={`mpg-seg-btn${cacheFilter === 'all' ? ' active' : ''}`}
+                aria-pressed={cacheFilter === 'all'}
+                onClick={() => setCacheFilter('all')}
               >
-                {currencyCodes.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
-              {!comparing && !isEmpty && (query.trim() || priceType !== 'all' || cacheFilter !== 'all') && (
-                <button type="button" className="btn btn-outline btn-sm" onClick={resetFilters}>
-                  {t('清除搜索与筛选')}
-                </button>
-              )}
-              {/* 嵌入模式隐藏了 PageHeader（刷新按钮随标题一起消失），这里补回刷新入口 */}
-              {embedded && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void refetch()}
-                  disabled={isFetching}
-                  style={{ gap: 6 }}
-                >
-                  <RefreshCw size={13} />
-                  {t('刷新')}
-                </Button>
-              )}
-          </>}
-        >
-          <div className="mpg-seg" role="group" aria-label={t('计价类型')}>
+                {t('全部')}
+              </button>
+              <button
+                type="button"
+                className={`mpg-seg-btn${cacheFilter === 'has' ? ' active' : ''}`}
+                aria-pressed={cacheFilter === 'has'}
+                title={t('只显示配置了缓存价（大于 0）的模型')}
+                onClick={() => setCacheFilter('has')}
+              >
+                {t('有缓存价')}
+              </button>
+            </div>
+            <select
+              className="form-input mpg-mini-select"
+              value={sortValue}
+              onChange={(e) => changeSort(e.target.value)}
+              aria-label={t('排序')}
+              title={
+                priceSortDisabled
+                  ? t('输入价和输出价排序仅用于同一计价类型的按量模型')
+                  : undefined
+              }
+            >
+              <option value="model">{t('模型名')}</option>
+              <option value="input-asc" disabled={priceSortDisabled}>
+                {t('输入价升序')}
+              </option>
+              <option value="input-desc" disabled={priceSortDisabled}>
+                {t('输入价降序')}
+              </option>
+              <option value="output-asc" disabled={priceSortDisabled}>
+                {t('输出价升序')}
+              </option>
+              <option value="output-desc" disabled={priceSortDisabled}>
+                {t('输出价降序')}
+              </option>
+            </select>
+          </FilterDisclosure>
+          <div className="mpg-quick" role="group" aria-label={t('计价类型')}>
             {PRICE_TYPE_OPTIONS.map(([value, label]) => (
               <button
                 key={value}
@@ -1834,51 +1853,28 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               </button>
             ))}
           </div>
-          <div className="mpg-seg" role="group" aria-label={t('缓存价筛选')}>
-            <button
-              type="button"
-              className={`mpg-seg-btn${cacheFilter === 'all' ? ' active' : ''}`}
-              aria-pressed={cacheFilter === 'all'}
-              onClick={() => setCacheFilter('all')}
-            >
-              {t('全部')}
-            </button>
-            <button
-              type="button"
-              className={`mpg-seg-btn${cacheFilter === 'has' ? ' active' : ''}`}
-              aria-pressed={cacheFilter === 'has'}
-              title={t('只显示配置了缓存价（大于 0）的模型')}
-              onClick={() => setCacheFilter('has')}
-            >
-              {t('有缓存价')}
-            </button>
+        </div>
+        {data && (
+          <div className="mpg-viewbar">
+            <span className="mpg-count" aria-live="polite">{countText}</span>
+            {!comparing && !isEmpty && canReset && (
+              <button type="button" className="mpg-reset" onClick={resetFilters}>
+                {t('清除搜索与筛选')}
+              </button>
+            )}
+            {admin && (
+              <span className="mpg-view-toggle">
+                <Switch
+                  checked={showAll}
+                  onChange={setShowAll}
+                  ariaLabel={t('显示未定价 / 已下架')}
+                  title={t('显示未定价 / 已下架')}
+                />
+                <span>{t('显示未定价 / 已下架')}</span>
+              </span>
+            )}
           </div>
-          <select
-            className="form-input mpg-mini-select"
-            value={sortValue}
-            onChange={(e) => changeSort(e.target.value)}
-            aria-label={t('排序')}
-            title={
-              priceSortDisabled
-                ? t('输入价和输出价排序仅用于同一计价类型的按量模型')
-                : undefined
-            }
-          >
-            <option value="model">{t('模型名')}</option>
-            <option value="input-asc" disabled={priceSortDisabled}>
-              {t('输入价升序')}
-            </option>
-            <option value="input-desc" disabled={priceSortDisabled}>
-              {t('输入价降序')}
-            </option>
-            <option value="output-asc" disabled={priceSortDisabled}>
-              {t('输出价升序')}
-            </option>
-            <option value="output-desc" disabled={priceSortDisabled}>
-              {t('输出价降序')}
-            </option>
-          </select>
-        </FilterDisclosure>
+        )}
 
         {isLoading && !data ? (
           <div className="mpg-skeleton">

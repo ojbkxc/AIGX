@@ -8,11 +8,10 @@ import './AccessLayout.css';
 
 interface Props {
   title: string;
-  register?: boolean;
   children: ReactNode;
 }
 
-export default function AccessLayout({ title, register, children }: Props) {
+export default function AccessLayout({ title, children }: Props) {
   const { t, i18n } = useTranslation();
   const { panel_name: name, logo_url: logo } = useBranding();
   const mode = useThemeMode();
@@ -39,10 +38,14 @@ export default function AccessLayout({ title, register, children }: Props) {
       <section className="login-card" aria-labelledby="access-title">
         <header className="login-brand">
           <h1 id="access-title">{title}</h1>
-          <p>{register ? t('注册 {{name}} 账号', { name }) : t('登录 {{name}} 控制台', { name })}</p>
         </header>
         {children}
       </section>
+      <footer className="access-footer">
+        <a href="/terms" target="_blank" rel="noopener noreferrer">{t('使用条款')}</a>
+        <span aria-hidden="true">·</span>
+        <a href="/privacy" target="_blank" rel="noopener noreferrer">{t('隐私政策')}</a>
+      </footer>
     </main>
   );
 }

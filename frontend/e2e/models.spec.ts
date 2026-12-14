@@ -732,33 +732,33 @@ test.describe('模型管理', () => {
     await expect(filtersToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(page.getByRole('combobox', { name: '货币' })).toBeVisible();
     await expect(page.getByRole('textbox', { name: '搜索模型' })).toBeVisible();
-    await filtersToggle.click();
-    // 筛选：计价类型「按次」只剩 per-call-model
-    // 注意：页面有两个分段控件（计价类型 / 缓存价筛选），都含「全部」按钮，
-    // 必须按 aria-label 精确定位，否则 .first() 会点错控件。
-    const typeSeg = page.locator('[aria-label="计价类型"]');
+    // 常用计价类型直接可点；缓存和排序留在筛选里。
+    const typeSeg = page.getByRole('group', { name: '计价类型' });
     const cacheSeg = page.locator('[aria-label="缓存价筛选"]');
-    await page.locator('.mpg-seg-btn', { hasText: '按次' }).click();
+    await expect(cacheSeg).toBeHidden();
+    await typeSeg.getByRole('button', { name: '按次', exact: true }).click();
+    await expect(typeSeg).toBeVisible();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('per-call-model');
-    await filtersToggle.click();
-    await expect(typeSeg).toBeHidden();
-    await expect(table.locator('tbody tr')).toHaveCount(1);
-    await filtersToggle.click();
-    await typeSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
+    await typeSeg.getByRole('button', { name: '全部', exact: true }).click();
     await expect(table.locator('tbody tr')).toHaveCount(6);
-    // 「有缓存价」只剩 glm（缓存价 > 0）
-    await cacheSeg.locator('.mpg-seg-btn', { hasText: '有缓存价' }).click();
+    await filtersToggle.click();
+    await cacheSeg.getByRole('button', { name: '有缓存价' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText('glm-4.7-flash');
-    await cacheSeg.locator('.mpg-seg-btn', { hasText: '全部' }).click();
+    await filtersToggle.click();
+    await expect(cacheSeg).toBeHidden();
+    await expect(filtersToggle).toHaveAccessibleDescription('1');
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await page.getByRole('button', { name: '清除搜索与筛选' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(6);
 
     // 搜索真的过滤
     const search = page.locator('.mpg-search input.form-input');
     await search.fill('glm');
     await expect(table.locator('tbody tr')).toHaveCount(1);
-    await search.fill('');
+    await page.getByRole('button', { name: '清除搜索', exact: true }).click();
+    await expect(search).toBeFocused();
     await expect(table.locator('tbody tr')).toHaveCount(6);
 
     // 操作列：每行「编辑价格」入口；点开行内编辑区含「按次价」字段

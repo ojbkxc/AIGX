@@ -197,7 +197,6 @@ function showPricingFilters(): void {
 
 /** 计价类型分段控件（role=group aria-label=计价类型）。 */
 function priceTypeGroup(): HTMLElement {
-  showPricingFilters();
   return screen.getByRole('group', { name: '计价类型' });
 }
 
@@ -679,7 +678,12 @@ describe('ModelPricePage — 筛选栏', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
+    const advanced = screen.getByRole('button', { name: '筛选' });
+    expect(advanced.getAttribute('aria-expanded')).toBe('false');
+    expect(advanced.getAttribute('aria-describedby')).toBeNull();
     fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按次' }));
+    expect(advanced.getAttribute('aria-expanded')).toBe('false');
+    expect(advanced.getAttribute('aria-describedby')).toBeNull();
 
     await waitFor(() => {
       expect(screen.getByText('gpt-image-1')).toBeTruthy();
@@ -702,6 +706,24 @@ describe('ModelPricePage — 筛选栏', () => {
       expect(screen.queryByText('gpt-image-1')).toBeNull();
       expect(screen.queryByText('free-demo')).toBeNull();
     });
+  });
+
+  it('清除搜索保留计价筛选和币种，焦点回到搜索框', async () => {
+    stubPricingApi();
+    renderPage();
+    await screen.findByText('gpt-image-1');
+    fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按次' }));
+    const currency = screen.getByRole<HTMLSelectElement>('combobox', { name: '货币' });
+    fireEvent.change(currency, { target: { value: 'USD' } });
+    const search = screen.getByRole<HTMLInputElement>('textbox', { name: '搜索模型' });
+    fireEvent.change(search, { target: { value: 'nonexistent' } });
+    await screen.findByText('无匹配结果');
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    await screen.findByText('gpt-image-1');
+    expect(screen.queryByText('gpt-4o-mini')).toBeNull();
+    expect(search.value).toBe('');
+    expect(document.activeElement).toBe(search);
+    expect(currency.value).toBe('USD');
   });
 
   it('搜索无命中：无匹配结果 + 清除引导（同时清搜索与筛选）', async () => {
@@ -778,6 +800,7 @@ describe('ModelPricePage — 排序', () => {
     await screen.findByText('gpt-image-1');
 
     fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: '按次' }));
+    showPricingFilters();
     const select = screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
     expect(select.value).toBe('model');
     expect(Array.from(select.options).find((option) => option.value === 'input-asc')?.disabled).toBe(true);
@@ -787,6 +810,10 @@ describe('ModelPricePage — 排序', () => {
     fireEvent.click(screen.getByRole('button', { name: /对比已选/ }));
     expect(screen.getByText('按量价和按次价单位不同，请在同一列内对比。')).toBeTruthy();
     expect(modelOrder()).toEqual(['gpt-4o-mini', 'gpt-image-1']);
+    expect(screen.getByRole('combobox', { name: '货币' })).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '搜索模型' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /返回列表/ }));
+    expect(screen.getByRole('button', { name: '筛选' }).getAttribute('aria-expanded')).toBe('true');
   });
 
   it('筛选单一计价类型后：默认输入价升序；可切输出价降序 / 模型名', async () => {
@@ -1765,18 +1792,19 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     expect(screen.queryByText('暂无可展示的模型')).toBeNull();
   });
 
-  it('副标题跟随货币：切 USD 后文案更新，单位恒为每百万 Token', async () => {
+  it('表头跟随货币，按量价每百万 Token 与每次价不混用', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    expect(screen.getByText('单价 ¥/百万 Token；按次模型显示每次价')).toBeTruthy();
+    expect(screen.getByText('搜索和对比模型价格')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按量价（¥/百万 Token）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按次价（¥/次）' })).toBeTruthy();
 
     fireEvent.change(screen.getByRole('combobox', { name: '货币' }), { target: { value: 'USD' } });
-    await waitFor(() =>
-      expect(screen.getByText('单价 $/百万 Token；按次模型显示每次价')).toBeTruthy(),
-    );
+    expect(await screen.findByRole('columnheader', { name: '按量价（$/百万 Token）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按次价（$/次）' })).toBeTruthy();
   });
 });
 

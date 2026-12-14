@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AccessLayout from '../components/AccessLayout';
 import { Eye, EyeOff } from 'lucide-react';
@@ -8,8 +8,7 @@ import { setString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import { useAltcha } from '../hooks/useAltcha';
 import { Modal, Tabs } from '../components/ui';
-import AltchaWidget from '../components/AltchaWidget';
-import TurnstileWidget from '../components/TurnstileWidget';
+import AccessCaptcha from '../components/AccessCaptcha';
 import {
   fetchOauthAvailabilitySafe,
   isOauthProviderEnabled,
@@ -447,29 +446,7 @@ export default function Login(): JSX.Element {
         </form>
       ) : (
         <>
-          {/* 机器人校验：ALTCHA 挂载即自动求解；Turnstile 渲染 Cloudflare 组件。
-              提供方由后端 challenge 的 provider 字段决定，前端不自选。 */}
-          {altcha.provider === 'turnstile' ? (
-            <div>
-              <TurnstileWidget
-                key={altcha.widgetKey}
-                siteKey={altcha.siteKey}
-                onToken={altcha.setTurnstileToken}
-                onError={altcha.markError}
-              />
-              {altcha.state === 'error' && (
-                <button
-                  type="button"
-                  onClick={altcha.reset}
-                  className="login-retry-btn"
-                >
-                  {t('机器人校验失败，点击重试')}
-                </button>
-              )}
-            </div>
-          ) : (
-            <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
-          )}
+          <AccessCaptcha challenge={altcha} />
 
           {/* 登录方式切换：密码 / 邮箱验证码 */}
           <Tabs<'password' | 'code'>
@@ -521,6 +498,7 @@ export default function Login(): JSX.Element {
                       type="button"
                       className="password-input-toggle"
                       onClick={() => setShowPassword((v) => !v)}
+                      aria-pressed={showPassword}
                       aria-label={showPassword ? t('隐藏密码') : t('显示密码')}
                       title={showPassword ? t('隐藏密码') : t('显示密码')}
                     >
@@ -592,13 +570,15 @@ export default function Login(): JSX.Element {
         </>
       )}
 
-      <div className="login-register-row">
-        <a href="/register" className="login-register-link">
-          {t('还没有账号？立即注册')}
-        </a>
-      </div>
+      {!totpPending && (
+        <div className="login-register-row">
+          <Link to="/register" className="login-register-link">
+            {t('还没有账号？立即注册')}
+          </Link>
+        </div>
+      )}
 
-      {showOauthSection && (
+      {!totpPending && showOauthSection && (
         <>
           <div className="login-divider">
             <div className="login-divider-line" />

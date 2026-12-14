@@ -3,10 +3,10 @@ import { useState, useEffect, useRef, type ChangeEvent, type FormEvent } from 'r
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AccessLayout from '../components/AccessLayout';
-import { ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { api, type RegisterOptions } from '../api';
 import { useAltcha } from '../hooks/useAltcha';
-import AltchaWidget from '../components/AltchaWidget';
+import AccessCaptcha from '../components/AccessCaptcha';
 import './Register.css';
 
 type UsernameStatus = 'idle' | 'checking' | 'available' | 'taken' | 'error';
@@ -41,12 +41,11 @@ export default function Register() {
   const altcha = useAltcha();
 
   // 邀请码：从 ?aff= 或 ?aff_code= 查询参数读入（new-api 前端从 localStorage 读）
-  const [affCode, setAffCode] = useState('');
-  useEffect(() => {
+  const [affCode, setAffCode] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    const aff = params.get('aff') || params.get('aff_code') || '';
-    if (aff) setAffCode(aff);
-  }, []);
+    return params.get('aff') || params.get('aff_code') || '';
+  });
+  const [showOptional, setShowOptional] = useState(Boolean(affCode));
 
   // 注册选项（公共端点）：注册开关 / 邮箱白名单 / 机器人校验。
   // 拉取失败时按「注册开放、单邮箱输入框」降级，避免整页不可用。
@@ -232,13 +231,12 @@ export default function Register() {
   };
 
   return (
-    <AccessLayout title={t('创建账号')} register>
+    <AccessLayout title={t('创建账号')}>
       {error && (
         <div role="alert" className="error-message">{error}</div>
       )}
 
-      {/* 机器人校验：挂载即自动求解，真人不需操作；失败可点击重试 */}
-      <AltchaWidget state={altcha.state} onRetry={altcha.reset} />
+      {!registerClosed && <AccessCaptcha challenge={altcha} />}
 
       <form onSubmit={handleSubmit} className="login-form">
         {/* 注册已关闭（register_enabled=false）：提示 + 表单整体禁用 */}
@@ -297,19 +295,6 @@ export default function Register() {
           )}
         </div>
         <div className="form-group">
-          <label htmlFor="username">{t('昵称（可选）')}</label>
-          <input
-            id="username"
-            type="text"
-            className="form-input"
-            placeholder={t('设置一个昵称（选填）')}
-            value={username}
-            onChange={handleUsernameChange}
-            disabled={loading || registerClosed}
-          />
-          {renderUsernameHint()}
-        </div>
-        <div className="form-group">
           <label htmlFor="password">{t('密码 *')}</label>
           <div className="password-input-wrap">
             <input
@@ -347,25 +332,51 @@ export default function Register() {
             disabled={loading || registerClosed}
           />
         </div>
-        <div className="form-group">
-          <label htmlFor="affCode">{t('邀请码（可选）')}</label>
-          <input
-            id="affCode"
-            type="text"
-            className="form-input"
-            placeholder={t('填写邀请码，双方均可获得奖励')}
-            value={affCode}
-            onChange={(e) => setAffCode(e.target.value.trim())}
-            disabled={loading || registerClosed}
-            style={{ fontFamily: 'monospace', letterSpacing: 1 }}
-          />
+        <button
+          type="button"
+          className="register-optional-toggle"
+          aria-expanded={showOptional}
+          aria-controls="register-optional"
+          onClick={() => setShowOptional((open) => !open)}
+          disabled={registerClosed}
+        >
+          {t('昵称和邀请码（选填）')}
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+        <div id="register-optional" hidden={!showOptional}>
+          <div className="form-group">
+            <label htmlFor="username">{t('昵称（可选）')}</label>
+            <input
+              id="username"
+              type="text"
+              className="form-input"
+              placeholder={t('设置一个昵称（选填）')}
+              value={username}
+              onChange={handleUsernameChange}
+              disabled={loading || registerClosed}
+            />
+            {renderUsernameHint()}
+          </div>
+          <div className="form-group">
+            <label htmlFor="affCode">{t('邀请码（可选）')}</label>
+            <input
+              id="affCode"
+              type="text"
+              className="form-input"
+              placeholder={t('填写邀请码')}
+              value={affCode}
+              onChange={(e) => setAffCode(e.target.value.trim())}
+              disabled={loading || registerClosed}
+              style={{ fontFamily: 'monospace', letterSpacing: 1 }}
+            />
+          </div>
         </div>
         <button
           type="submit"
           className="btn btn-primary login-submit"
           disabled={loading || registerClosed}
         >
-          {loading ? t('注册中...') : <>{t('注册')} <ArrowRight size={17} /></>}
+          {loading ? t('注册中...') : t('创建账号')}
         </button>
       </form>
 
