@@ -664,8 +664,14 @@ mod tests {
         for (key, raw) in [
             ("reqlog:999:legacy", r#"{"created_at":7,"user_id":"owner"}"#),
             ("reqlog:8:owner", r#"{"created_at":8,"user_id":"owner"}"#),
-            ("reqlog:20:out-of-range", r#"{"created_at":20,"user_id":"owner"}"#),
-            ("reqlog:8:wrong-user", r#"{"created_at":8,"user_id":"OWNER"}"#),
+            (
+                "reqlog:20:out-of-range",
+                r#"{"created_at":20,"user_id":"owner"}"#,
+            ),
+            (
+                "reqlog:8:wrong-user",
+                r#"{"created_at":8,"user_id":"OWNER"}"#,
+            ),
             ("reqlog:8:unknown", r#"{"created_at":"8","user_id":3}"#),
             ("reqlog:empty", "invalid json"),
             ("other:8", r#"{"created_at":8,"user_id":"owner"}"#),

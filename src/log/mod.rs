@@ -3222,9 +3222,9 @@ mod tests {
         assert!(rows.is_empty());
         assert_eq!(total, 0);
 
-        let (rows, total) = s
-            .requests
-            .list_with_filter(None, None, None, Some(7), Some(7), 1, 10, true);
+        let (rows, total) =
+            s.requests
+                .list_with_filter(None, None, None, Some(7), Some(7), 1, 10, true);
         assert_eq!(total, 1);
         assert_eq!(rows[0].id, "restored");
     }
