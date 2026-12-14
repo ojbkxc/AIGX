@@ -177,7 +177,8 @@ impl<'a> ChannelPageQuery<'a> {
         // Sort references rather than cloned credentials, mapping tables or model
         // arrays. The display sequence belongs to the full snapshot, not a filter.
         let mut created_order: Vec<_> = snapshot.iter().collect();
-        created_order.sort_unstable_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        created_order
+            .sort_unstable_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         let mut matches: Vec<_> = created_order
             .into_iter()
             .enumerate()
@@ -190,7 +191,8 @@ impl<'a> ChannelPageQuery<'a> {
                 Sort::Default => {}
                 // Case-insensitive Unicode ordering, independent of server locale.
                 Sort::Name => {
-                    matches.sort_by_cached_key(|(seq, channel)| (channel.name.to_lowercase(), *seq));
+                    matches
+                        .sort_by_cached_key(|(seq, channel)| (channel.name.to_lowercase(), *seq));
                 }
                 mode => matches.sort_unstable_by(|(seq_a, a), (seq_b, b)| {
                     let result = match mode {
@@ -229,7 +231,11 @@ impl<'a> ChannelPageQuery<'a> {
     }
 }
 
-fn known_first<T>(a: Option<T>, b: Option<T>, compare: impl FnOnce(&T, &T) -> Ordering) -> Ordering {
+fn known_first<T>(
+    a: Option<T>,
+    b: Option<T>,
+    compare: impl FnOnce(&T, &T) -> Ordering,
+) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => compare(&a, &b),
         (Some(_), None) => Ordering::Less,
@@ -240,8 +246,8 @@ fn known_first<T>(a: Option<T>, b: Option<T>, compare: impl FnOnce(&T, &T) -> Or
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::ChannelRequest;
+    use super::*;
 
     fn params(values: &[(&str, &str)]) -> HashMap<String, String> {
         values
@@ -339,8 +345,13 @@ mod tests {
         assert_eq!(filtered["total"], 2);
         assert_eq!(filtered["complete"], true);
         assert!(filtered.get("data").is_none());
-        assert!(!filtered.to_string().contains("selection-must-not-return-this"));
-        assert_eq!(query.selection(&snapshot, "testable").unwrap()["ids"], json!(["a", "b"]));
+        assert!(!filtered
+            .to_string()
+            .contains("selection-must-not-return-this"));
+        assert_eq!(
+            query.selection(&snapshot, "testable").unwrap()["ids"],
+            json!(["a", "b"])
+        );
         assert!(query.selection(&snapshot, "disabled").is_none());
 
         let large: Vec<_> = (0..=MAX_SELECTION_IDS)

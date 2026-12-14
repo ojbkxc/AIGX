@@ -99,7 +99,7 @@ test.describe('渠道页模型摘要', () => {
     await expect(summary.locator('.ch-model-summary-counts')).toContainText('已配置 2 个模型');
     await expect(summary.locator('.ch-model-badge')).toHaveText(['glm-4.7-flash', 'glm-4-plus']);
     // 跳转入口指向模型管理并带 channel_id（模型清单的维护点唯一）
-    await expect(summary.locator('a.btn')).toHaveAttribute('href', /\/model-manage\?channel_id=ch-1$/);
+    await expect(summary.locator('a.btn')).toHaveAttribute('href', '/model-manage?channel_id=ch-1&setup=1');
     // 逗号分隔的模型输入框确已下线（旧控件）
     await expect(modal.locator('input[placeholder*="逗号"]')).toHaveCount(0);
     await expect(modal).not.toContainText('支持的模型（逗号分隔');

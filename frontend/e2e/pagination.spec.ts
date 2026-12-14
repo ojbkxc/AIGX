@@ -4,8 +4,8 @@ import type { Page } from '@playwright/test';
 /**
  * 分页统一控件 E2E（TablePaginationFooter + 公共 Pagination）。
  *
- * 被测页选渠道管理（客户端分页、行数可控）：用 `page.route` 把 `/api/channels`
- * 换成 45 条生成数据（默认每页 20 → 3 页），避免改动 static-server 的全局桩
+ * 被测页选渠道管理（服务端分页、行数可控）：用 `page.route` 从 45 条生成数据
+ * （默认每页 20 → 3 页）返回请求页，避免改动 static-server 的全局桩
  * （全局 CHANNELS 只有 6 条，改它会污染其他渠道用例）。
  *
  * 断言全部走语义选择器（role / aria-label / aria-current），不依赖分页 class：
@@ -47,11 +47,26 @@ async function openChannels(page: Page, opts: { sessions?: SeedSession[] } = {})
   await loginAsAdmin(page, { sessions: opts.sessions ?? [] });
   await page.route(/\/api\/channels(\?.*)?$/, (route) => {
     if (route.request().method() !== 'GET') return route.continue();
-    const data = makeChannels(TOTAL);
+    const params = new URL(route.request().url()).searchParams;
+    const requestedPage = Number(params.get('page'));
+    const pageSize = Number(params.get('page_size'));
+    if (params.get('view') !== 'page' ||
+        !Number.isSafeInteger(requestedPage) || requestedPage < 1 ||
+        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      return route.fulfill({ status: 400, json: { success: false, message: 'Expected a channel page request' } });
+    }
+    const start = (requestedPage - 1) * pageSize;
     return route.fulfill({
       status: 200,
-      contentType: 'application/json; charset=utf-8',
-      body: JSON.stringify({ success: true, data, total: data.length, page: 1, size: data.length }),
+      json: {
+        success: true,
+        view: 'page',
+        data: makeChannels(TOTAL).slice(start, start + pageSize),
+        total: TOTAL,
+        all_total: TOTAL,
+        page: requestedPage,
+        page_size: pageSize,
+      },
     });
   });
   await page.goto('/channels');

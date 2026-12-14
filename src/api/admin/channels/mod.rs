@@ -616,16 +616,24 @@ pub async fn handle_list_channels(
             state.channel_store.get(id).as_ref(),
         )));
     }
-    if matches!(params.get("view").map(String::as_str), Some("page" | "selection")) {
+    if matches!(
+        params.get("view").map(String::as_str),
+        Some("page" | "selection")
+    ) {
         let query = list_page::ChannelPageQuery::parse(&params)
             .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
         let snapshot = state.channel_store.snapshot();
         if params.get("view").is_some_and(|value| value == "selection") {
-            let scope = params.get("scope").map(String::as_str).unwrap_or("filtered");
+            let scope = params
+                .get("scope")
+                .map(String::as_str)
+                .unwrap_or("filtered");
             return query
                 .selection(snapshot.as_slice(), scope)
                 .map(Json)
-                .ok_or_else(|| error_response("Invalid channel selection scope", StatusCode::BAD_REQUEST));
+                .ok_or_else(|| {
+                    error_response("Invalid channel selection scope", StatusCode::BAD_REQUEST)
+                });
         }
         return Ok(Json(query.render(snapshot.as_slice())));
     }

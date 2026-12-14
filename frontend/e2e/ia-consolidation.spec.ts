@@ -22,6 +22,47 @@ const gwTitle = (page: Page) => page.locator('.gw-header h1');
 // 侧栏（桌面常驻 + 移动抽屉各一实例，取第一个即可读文案；两态 DOM 均在）
 const sidebar = (page: Page) => page.locator('.sidebar-aside').first();
 
+// 统一列表验收必须走当前服务端分页契约，不能以旧全量列表响应代替。
+async function mockUnifiedChannelPage(page: Page): Promise<void> {
+  const rows = [
+    {
+      id: 'ch-key-1', seq: 1, name: 'e2e-key-supplier', channel_type: 'openai_compatible',
+      base_url: 'https://key.example.com/v1', api_key: '****', priority: 10, weight: 1,
+      status: 'enabled', hidden: false, models: ['glm-4'], model_mapping: {}, response_time: 200, test_time: 0,
+      balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
+    },
+    {
+      id: 'ch-pool-1', seq: 2, name: 'e2e-account-pool', channel_type: 'account',
+      base_url: '', api_key: '', priority: 0, weight: 1,
+      status: 'enabled', hidden: false, models: [], response_time: 0, test_time: 0,
+      balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
+    },
+  ];
+  await page.route(/\/api\/channels(\?.*)?$/, (route) => {
+    const request = route.request();
+    if (request.method() !== 'GET') return route.fallback();
+    const params = new URL(request.url()).searchParams;
+    const pageNumber = Number(params.get('page'));
+    const pageSize = Number(params.get('page_size'));
+    if (params.get('view') !== 'page' || !Number.isSafeInteger(pageNumber) || pageNumber < 1 ||
+        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      return route.fulfill({ status: 400, json: { success: false, message: 'Expected bounded channel page' } });
+    }
+    const offset = (pageNumber - 1) * pageSize;
+    return route.fulfill({
+      json: {
+        success: true,
+        view: 'page',
+        data: rows.slice(offset, offset + pageSize),
+        page: pageNumber,
+        page_size: pageSize,
+        total: rows.length,
+        all_total: rows.length,
+      },
+    });
+  });
+}
+
 test.describe('IA 整合 · 侧栏与路由', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
@@ -97,29 +138,7 @@ test.describe('IA 整合 · 供应商页', () => {
   });
 
   test('统一列表：形态列回显账号池存量行，账号池管理入口已下线', async ({ page, pageErrors }) => {
-    // 两条样本：一条 API Key 型 + 一条 channel_type='account'（账号池存量行）
-    await page.route(/\/api\/channels(\?.*)?$/, (route) => {
-      if (route.request().method() !== 'GET') return route.continue();
-      const data = [
-        {
-          id: 'ch-key-1', seq: 1, name: 'e2e-key-supplier', channel_type: 'openai_compatible',
-          base_url: 'https://key.example.com/v1', api_key: 'sk-e2e-1', priority: 10, weight: 1,
-          status: 'enabled', models: ['glm-4'], model_mapping: {}, response_time: 200, test_time: 0,
-          balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
-        },
-        {
-          id: 'ch-pool-1', seq: 2, name: 'e2e-account-pool', channel_type: 'account',
-          base_url: '', api_key: null, priority: 0, weight: 1,
-          status: 'enabled', models: [], response_time: 0, test_time: 0,
-          balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
-        },
-      ];
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ success: true, data, total: data.length, page: 1, size: data.length }),
-      });
-    });
+    await mockUnifiedChannelPage(page);
 
     await page.goto('/channels');
 
@@ -157,28 +176,7 @@ test.describe('IA 整合 · 供应商页', () => {
   });
 
   test('证据截图：供应商统一列表（desktop + 390px）', async ({ page }, testInfo) => {
-    await page.route(/\/api\/channels(\?.*)?$/, (route) => {
-      if (route.request().method() !== 'GET') return route.continue();
-      const data = [
-        {
-          id: 'ch-key-1', seq: 1, name: 'e2e-key-supplier', channel_type: 'openai_compatible',
-          base_url: 'https://key.example.com/v1', api_key: 'sk-e2e-1', priority: 10, weight: 1,
-          status: 'enabled', models: ['glm-4'], model_mapping: {}, response_time: 200, test_time: 0,
-          balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
-        },
-        {
-          id: 'ch-pool-1', seq: 2, name: 'e2e-account-pool', channel_type: 'account',
-          base_url: '', api_key: null, priority: 0, weight: 1,
-          status: 'enabled', models: [], response_time: 0, test_time: 0,
-          balance_query_interval_secs: null, balance_last_query_at: null, balance_last_error: null,
-        },
-      ];
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ success: true, data, total: data.length, page: 1, size: data.length }),
-      });
-    });
+    await mockUnifiedChannelPage(page);
     await page.goto('/channels');
     await expect(page.locator('.channels-table tbody tr')).toHaveCount(2);
     await page.screenshot({ path: `.e2e-shots/ia-supplier-${testInfo.project.name}.png`, fullPage: true });
