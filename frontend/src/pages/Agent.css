@@ -1446,3 +1446,35 @@
 .agent-drawer-pad {
   padding: 16px;
 }
+
+.agent-ops-source-status small {
+  display: block;
+  margin-top: 3px;
+}
+
+.agent-ops-action-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-ops-action-links a,
+.agent-ops-replay-link {
+  color: var(--text-main);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.agent-ops-action-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  text-decoration: none;
+}
+
+.agent-ops-replay-link {
+  overflow-wrap: anywhere;
+}

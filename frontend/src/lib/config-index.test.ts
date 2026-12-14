@@ -67,6 +67,12 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(matchConfigEntries('账户', zhT, false).find((e) => e.id === 'profile')?.path).toBe('/profile');
   });
 
+  it('自动维护的搜索已迁移到关于，普通用户不会拿到管理入口', () => {
+    const entry = matchConfigEntries('定时任务', zhT, true).find((item) => item.id === 'automatic-maintenance');
+    expect(entry?.path).toBe('/settings?tab=about&section=settings-sec-maintenance');
+    expect(matchConfigEntries('定时任务', zhT, false)).toEqual([]);
+  });
+
   it('空查询返回全部（总览要一屏列全），且不含重复 id', () => {
     const all = matchConfigEntries('', zhT, true);
     expect(all.length).toBe(CONFIG_INDEX.length);

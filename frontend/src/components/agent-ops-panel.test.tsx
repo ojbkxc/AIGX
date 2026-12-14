@@ -101,17 +101,21 @@ describe('运行信息侧栏 — 最近错误从同一批里筛', () => {
     getPurge.mockReturnValue(ok(purgeData()));
     listChannels.mockReturnValue(ok([{ status: 'enabled' }]));
     listRequestLogs.mockReturnValue(ok([
-      logRow({ id: 'a', status_code: 500, error_msg: '上游 500' }),
+      logRow({ id: 'a', request_id: 'req+one & two', status_code: 500, error_msg: '上游 500' }),
       logRow({ id: 'b', status_code: 200, error_msg: null }),
       logRow({ id: 'c', status_code: 200, error_msg: '上游拒答' }),
     ]));
 
     render(<AgentOpsPanel />);
 
-    await screen.findByText('上游 500');
-    // 两条错：500 那条的 error_msg 与「2xx 但带错误文本」那条
-    expect(screen.getByText('上游 500')).toBeTruthy();
-    expect(screen.getByText('上游拒答')).toBeTruthy();
+    const replay = await screen.findByRole('link', { name: '查看此请求回放' });
+    expect(replay.getAttribute('href')).toBe('/routing?request=req%2Bone+%26+two');
+    expect(replay.getAttribute('target')).toBe('_blank');
+    expect(screen.getByText('请在请求日志查看错误详情')).toBeTruthy();
+    expect(screen.queryByText('上游 500')).toBeNull();
+    expect(screen.queryByText('上游拒答')).toBeNull();
+    const health = screen.getByRole('link', { name: '查看渠道健康' });
+    expect(health.getAttribute('href')).toBe('/channels?tab=health');
     // 干净那条的正文不会出现在错误区（正文也不进列表，只显示模型+状态码+耗时）
     expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();
   });
@@ -187,6 +191,7 @@ describe('运行信息侧栏 — 刷新降级', () => {
 
     await screen.findByText('最近错误状态未能更新');
     expect(screen.getAllByText('刷新失败，显示上次数据')).toHaveLength(2);
+    expect(screen.getAllByText(/数据读取时间/)).toHaveLength(2);
     expect(screen.getByText('gpt-4o')).toBeTruthy();
     expect(screen.getByText('本地上游')).toBeTruthy();
     expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();

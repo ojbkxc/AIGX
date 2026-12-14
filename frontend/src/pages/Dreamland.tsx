@@ -221,6 +221,8 @@ export default function Dreamland(): JSX.Element {
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [startingId, setStartingId] = useState('');
+  // State is for rendering; the ref closes the gap between two rapid clicks.
+  const startingRef = useRef(false);
   const [previewId, setPreviewId] = useState('');
   const previewCharacter = characters.find((character) => character.id === previewId);
   /** 多开场白选择弹窗：非 null 时显示，选完再 startChat(c, index)。 */
@@ -529,6 +531,7 @@ export default function Dreamland(): JSX.Element {
   /** 开始对话：有多开场白时先弹选择。`forcePicker` = 「重开一条线」入口，
    *  没有备用开场白也要弹（让用户明确选一条线重启，而不是直接进）。 */
   const beginChat = (c: DreamCharacter, forcePicker = false): void => {
+    if (startingRef.current) return;
     if (forcePicker || c.alternateGreetings.length > 0) {
       setGreetingPick(c);
       return;
@@ -537,28 +540,40 @@ export default function Dreamland(): JSX.Element {
   };
 
   const startChat = async (c: DreamCharacter, greetingIndex = 0): Promise<void> => {
-    if (startingId) return;
+    if (startingRef.current) return;
+    startingRef.current = true;
     setStartingId(c.id);
     setGreetingPick(null);
-    await launchChat([c], composeSystemPrompt(c), pickGreeting(c, greetingIndex), c.name);
+    try {
+      await launchChat([c], composeSystemPrompt(c), pickGreeting(c, greetingIndex), c.name);
+    } finally {
+      startingRef.current = false;
+      setStartingId('');
+    }
   };
 
   /** 组队开聊：≥2 角色合成群聊提示词，开场白每人一段（带【名】前缀）。 */
   const startGroupChat = async (): Promise<void> => {
     const picked = characters.filter((c) => pickedIds.includes(c.id));
-    if (startingId) return;
+    if (startingRef.current) return;
     if (picked.length < 2) {
       // R-03：勾选的角色已被删除/重置时不再静默 return，明确提示。
       addToast(t('请至少选择 2 位角色'), 'warning');
       return;
     }
     const submittedSelection = pickedIds;
+    startingRef.current = true;
     setStartingId('group');
-    const title = t('群聊：{{names}}', { names: picked.map((c) => c.name).join('、') });
-    const created = await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
-    if (created) {
-      // 只清空本次提交的勾选；请求期间重新勾选或取消的结果属于用户的新选择。
-      setPickedIds((current) => (current === submittedSelection ? [] : current));
+    try {
+      const title = t('群聊：{{names}}', { names: picked.map((c) => c.name).join('、') });
+      const created = await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
+      if (created) {
+        // 只清空本次提交的勾选；请求期间重新勾选或取消的结果属于用户的新选择。
+        setPickedIds((current) => (current === submittedSelection ? [] : current));
+      }
+    } finally {
+      startingRef.current = false;
+      setStartingId('');
     }
   };
 
@@ -577,12 +592,10 @@ export default function Dreamland(): JSX.Element {
       sessionId = created.success === false ? '' : (created.data?.id ?? '');
     } catch {
       addToast(t('会话创建失败，请稍后重试'), 'error');
-      setStartingId('');
       return false;
     }
     if (!sessionId) {
       addToast(t('会话创建失败，请稍后重试'), 'error');
-      setStartingId('');
       return false;
     }
     try {
@@ -600,7 +613,6 @@ export default function Dreamland(): JSX.Element {
       updatedAt: Date.now(),
     });
     if (!persisted) addToast(t('此设备无法保存角色缓存，将直接读取会话角色。'));
-    setStartingId('');
     if (galleryMounted.current) navigate(`/dreamland/conversation/${encodeURIComponent(sessionId)}`);
     return true;
   };
@@ -1055,7 +1067,7 @@ export default function Dreamland(): JSX.Element {
                 )}
 
                 <footer className="dreamland-card-actions">
-                  <Button onClick={() => beginChat(c)} disabled={startingId === c.id}>
+                  <Button onClick={() => beginChat(c)} disabled={Boolean(startingId)}>
                     <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
                   </Button>
 
@@ -1066,7 +1078,7 @@ export default function Dreamland(): JSX.Element {
                       onClick={() => beginChat(c, true)}
                       title={t('重开一条线：新会话 + 选一条开场白')}
                       aria-label={t('重开一条线：新会话 + 选一条开场白')}
-                      disabled={startingId === c.id}
+                      disabled={Boolean(startingId)}
                     >
                       <RotateCcw size={16} />
                     </button>

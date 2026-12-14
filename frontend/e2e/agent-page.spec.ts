@@ -82,13 +82,13 @@ test.describe('AI 运维页 · 结构', () => {
     await expect(sendBtn).toBeDisabled();
     await textarea.fill('看一下渠道健康');
     await expect(sendBtn).toBeEnabled();
-    // 角色胶囊：默认运维员（可写工具，高危仍审批）；点一下切到观察员（只读）
+    // 新会话默认只读；用户明确切换才启用原有运维角色。
     const rolePill = page.locator('.agent-role-pill').first();
-    await expect(rolePill).toHaveText(/运维员/);
-    await expect(rolePill).toHaveClass(/operator/);
-    await rolePill.click();
     await expect(rolePill).toHaveText(/观察员/);
     await expect(rolePill).not.toHaveClass(/operator/);
+    await rolePill.click();
+    await expect(rolePill).toHaveText(/运维员/);
+    await expect(rolePill).toHaveClass(/operator/);
     // 图标按钮：会话列表 / 助手设置 / 清空对话
     await expect(page.getByRole('button', { name: '会话列表', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '助手设置', exact: true })).toBeVisible();
@@ -168,4 +168,36 @@ test.describe('AI 运维页 · 一轮对话的交付面', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+
+test('首次会话尚未创建时可停止，恢复草稿且不发运维指令', async ({ page }) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let sent = 0;
+  await page.route('**/api/agent/sessions', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    expect(route.request().postDataJSON().role).toBe('observer');
+    await held;
+    return route.fulfill({ json: { success: true, data: { id: 'new-session' } } });
+  });
+  await page.route('**/api/agent/sessions/*/chat', async (route) => {
+    sent += 1;
+    await route.abort();
+  });
+  await loginAsAdmin(page, { sessions: [] });
+  await page.goto('/agent');
+  const input = page.getByRole('textbox', { name: '运维指令输入框' });
+  await input.fill('查看当前请求状况');
+  const creating = page.waitForRequest((request) => request.url().endsWith('/api/agent/sessions') && request.method() === 'POST');
+  await page.locator('.agent-send-fab').click();
+  await creating;
+  try {
+    await page.getByRole('button', { name: '停止' }).click();
+  } finally {
+    release();
+  }
+  await expect(input).toHaveValue('查看当前请求状况');
+  await expect(page.locator('.agent-msg-user')).toHaveCount(0);
+  expect(sent).toBe(0);
 });

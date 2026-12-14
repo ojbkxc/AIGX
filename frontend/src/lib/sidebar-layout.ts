@@ -26,7 +26,7 @@
 import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
-  Route as RouteIcon, Flame, Wrench, CalendarClock, Sparkles,
+  Route as RouteIcon, Flame, Wrench, Sparkles,
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
@@ -110,7 +110,6 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true, group: 'system' },
   { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true, group: 'system' },
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true, group: 'system' },
-  { key: '/maintenance', labelKey: '自动维护', icon: CalendarClock, adminOnly: true, group: 'system' },
   { key: '/tickets', labelKey: '工单', icon: Headphones, group: 'system' },
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
   { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true, group: 'system' },
@@ -170,6 +169,7 @@ export const LEGACY_MENU_KEYS: readonly string[] = [
   '/account-sessions',
   '/checkin',
   '/diagnostics',
+  '/maintenance',
 ];
 
 /**

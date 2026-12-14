@@ -132,6 +132,7 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
   } = props;
 
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
   /** 合并内部自增高 ref 与外部 ref（`/` 聚焦用）：两个 ref 指向同一节点 */
   const setTaRef = useCallback((node: HTMLTextAreaElement | null) => {
     taRef.current = node;
@@ -216,6 +217,14 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
     }
     if (picked.length) {
       event.preventDefault();
+      // Clipboard payloads can carry both a screenshot/file and selected text.
+      // Keep both without invoking the browser's default file-paste action.
+      const text = event.clipboardData.getData?.('text/plain');
+      if (text) {
+        const input = event.currentTarget;
+        input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+        onDraftChange(input.value);
+      }
       routeFiles(picked);
     }
   };
@@ -279,11 +288,16 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
             : t('有什么可以帮忙的？')}
           onChange={(event) => onDraftChange(event.currentTarget.value)}
           onPaste={onPaste}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
+          onBlur={() => { composingRef.current = false; }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (canSend) onSend();
-            }
+            // WebKit can report isComposing=false for the Enter that confirms
+            // an IME candidate; keyCode 229 still marks the composing keystroke.
+            if (event.key !== 'Enter' || event.shiftKey || composingRef.current ||
+                event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            if (canSend) onSend();
           }}
         />
 

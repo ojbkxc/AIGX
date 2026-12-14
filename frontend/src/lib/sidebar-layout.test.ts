@@ -27,10 +27,12 @@ describe('平铺布局：hidden 字段规整', () => {
   it('已删旧页面的历史 key（/plugins 等）被剔除', () => {
     // 老存盘里可能躺着插件管理 / 账号池 / 签到 / 独立诊断页的 key
     const layout = normalizeHidden({
-      hidden: ['/plugins', '/chat', '/accounts', '/account-sessions', '/checkin', '/diagnostics', '/keys'],
+      hidden: ['/plugins', '/chat', '/accounts', '/account-sessions', '/checkin', '/diagnostics', '/maintenance', '/keys'],
     });
     expect(layout.hidden).toEqual(['/chat', '/keys']);
     expect(LEGACY_MENU_KEYS).toContain('/plugins');
+    expect(LEGACY_MENU_KEYS).toContain('/maintenance');
+    expect(SIDEBAR_MENUS.some(({ key }) => key === '/maintenance')).toBe(false);
     // 正控：合法 key 一个不少
     for (const legacy of LEGACY_MENU_KEYS) expect(normalizeHidden({ hidden: [legacy] }).hidden).toEqual([]);
   });

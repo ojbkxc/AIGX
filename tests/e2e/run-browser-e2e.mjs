@@ -799,6 +799,51 @@ try {
   }
   log('PASS — 签到只计算本人的成功调用，第三次后可手动领取一次随机额度');
 
+  // Disposable synthetic support ticket: list removal never drops messages.
+  {
+    const tickets = '/api/tickets';
+    const adminTickets = '/api/admin/tickets';
+    const submitted = await api(base, 'POST', tickets, {
+      subject: 'e2e closed ticket archive', level: 0, message: 'e2e original message',
+    }, customerToken);
+    const id = submitted.body?.data?.id;
+    if (!submitted.ok || !id) die('工单删除测试未能创建临时工单');
+    const ownerHide = () => api(base, 'POST', tickets + '/archive', { id }, customerToken);
+    const adminHide = () => api(base, 'POST', adminTickets + '/archive', { id }, adminToken);
+    const includesTicket = (result) => result.ok && Array.isArray(result.body?.data)
+      && result.body.data.some((item) => item.id === id);
+    const foreign = await api(base, 'POST', tickets + '/archive', { id }, adminToken);
+    const forbidden = await api(base, 'POST', adminTickets + '/archive', { id }, customerToken);
+    if (foreign.status !== 404 || ![401, 403].includes(forbidden.status)
+        || (await ownerHide()).status !== 409 || (await adminHide()).status !== 409) {
+      die('正在处理、非本人或非管理员的工单删除必须拒绝');
+    }
+    const closedTicket = await api(base, 'POST', tickets + '/close', { id }, customerToken);
+    if (!closedTicket.ok || (await ownerHide()).body?.data?.changed !== true
+        || (await ownerHide()).body?.data?.changed !== false) {
+      die('删除已关闭工单应成功且可幂等重试');
+    }
+    const ownerList = await api(base, 'GET', tickets, undefined, customerToken);
+    const adminList = await api(base, 'GET', adminTickets, undefined, adminToken);
+    if (!ownerList.ok || includesTicket(ownerList) || !includesTicket(adminList)
+        || (await adminHide()).body?.data?.changed !== true) {
+      die('用户删除不应影响管理员列表');
+    }
+    const adminAfter = await api(base, 'GET', adminTickets, undefined, adminToken);
+    const retained = await api(base, 'GET', adminTickets + '?id=' + encodeURIComponent(id), undefined, adminToken);
+    if (!adminAfter.ok || includesTicket(adminAfter)
+        || retained.body?.data?.message?.[0]?.message !== 'e2e original message') {
+      die('关单删除应只隐藏列表条目，保留工单和原始消息');
+    }
+    const reopened = await api(base, 'POST', adminTickets + '/reply', { id, message: 'e2e follow-up' }, adminToken);
+    if (reopened.body?.data?.status !== 0 || (await ownerHide()).status !== 409
+        || !includesTicket(await api(base, 'GET', tickets, undefined, customerToken))
+        || !includesTicket(await api(base, 'GET', adminTickets, undefined, adminToken))) {
+      die('被重开的工单必须可见且不可删除');
+    }
+    log('PASS — 工单删除只隐藏已关闭记录，权限、重复操作、历史保留和重开恢复可见均通过');
+  }
+
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
     process.execPath,

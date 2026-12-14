@@ -14,9 +14,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use super::super::openai::AppState;
-use super::common::{error_response, verify_admin, verify_user};
+use super::common::{
+    admin_id_from_session, error_response, record_audit, verify_admin, verify_user,
+};
 
-use crate::ticket::Ticket;
+use crate::ticket::{HideTicketError, Ticket};
 
 /// 消息 JSON 形状（is_me 对齐 v2board：发起人视角标记）
 fn message_json(ticket: &Ticket, msg: &crate::ticket::TicketMessage) -> Value {
@@ -354,6 +356,62 @@ pub async fn handle_admin_close_ticket(
         .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
 }
 
+fn hide_ticket(
+    state: &AppState,
+    id: &str,
+    owner: Option<&str>,
+    actor: &str,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let changed = state
+        .ticket_store
+        .hide_closed(id, owner)
+        .map_err(|err| match err {
+            HideTicketError::NotFound => error_response("工单不存在", StatusCode::NOT_FOUND),
+            HideTicketError::NotClosed => {
+                error_response("只能删除已关闭的工单", StatusCode::CONFLICT)
+            }
+            HideTicketError::Storage(err) => {
+                tracing::warn!(%err, "Failed to persist archived ticket");
+                error_response(
+                    "暂时无法删除工单，请重试",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            }
+        })?;
+    if changed {
+        record_audit(
+            state,
+            actor,
+            "ticket.archive",
+            id,
+            None,
+            Some(json!({ "scope": if owner.is_some() { "owner" } else { "admin" } })),
+        );
+    }
+    Ok(Json(
+        json!({ "success": true, "data": { "changed": changed } }),
+    ))
+}
+
+pub async fn handle_user_archive_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CloseTicketRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let me = verify_user(&state, &headers).await?;
+    hide_ticket(&state, &body.id, Some(&me.id), &me.id)
+}
+
+pub async fn handle_admin_archive_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CloseTicketRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let actor = admin_id_from_session(&state, &headers).await;
+    hide_ticket(&state, &body.id, None, &actor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +426,8 @@ mod tests {
             reply_status: 0,
             created_at: 1,
             updated_at: 1,
+            hidden_by_owner: false,
+            hidden_by_admin: false,
         }
     }
 

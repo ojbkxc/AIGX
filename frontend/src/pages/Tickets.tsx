@@ -41,6 +41,7 @@ function ticketsColDefs(admin: boolean): TableColumnDef[] {
   ];
 }
 import type { TicketItem, TicketMessageItem } from '../types';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import './Tickets.css';
 
 const LEVELS = [0, 1, 2] as const;
@@ -84,6 +85,7 @@ export default function Tickets(): JSX.Element {
   const [error, setError] = useState('');
 
   // 列表态 / 详情态
+  const [archiveConfirm, setArchiveConfirm] = useState<ConfirmState | null>(null);
   const [detail, setDetail] = useState<TicketItem | null>(null);
   const [messages, setMessages] = useState<TicketMessageItem[]>([]);
   const [replyText, setReplyText] = useState('');
@@ -225,6 +227,7 @@ export default function Tickets(): JSX.Element {
 
   const closeDetail = () => {
     ++detailGeneration.current;
+    setArchiveConfirm(null);
     setDetail(null);
     setMessages([]);
     setReplyText('');
@@ -294,6 +297,26 @@ export default function Tickets(): JSX.Element {
     }
   };
 
+  const confirmArchive = () => {
+    if (!detail || detail.status !== 1 || mutationPending.current) return;
+    const id = detail.id;
+    const generation = detailGeneration.current;
+    setArchiveConfirm({
+      title: t('删除已关闭工单？'),
+      confirmText: t('删除工单'),
+      danger: true,
+      message: t('仅从当前列表移除，工单和对话记录仍会保留。'),
+      onConfirm: async () => {
+        if (detailGeneration.current !== generation) return;
+        const response = await (admin ? api.adminArchiveTicket(id) : api.archiveTicket(id));
+        if (!response?.success) throw new Error(t('未能确认删除工单'));
+        await queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+        if (detailGeneration.current === generation) closeDetail();
+        addToast(t('工单已从列表移除'));
+      },
+    });
+  };
+
   // ── 详情视图 ──────────────────────────────────────────
   if (detail) {
     const closed = detail.status === 1;
@@ -336,6 +359,13 @@ export default function Tickets(): JSX.Element {
             )}
           </div>
 
+          {closed && (
+            <div className="tk-reply-actions">
+              <Button variant="outline" onClick={confirmArchive} disabled={pendingAction !== null}>
+                {t('删除工单')}
+              </Button>
+            </div>
+          )}
           {!closed && (
             <div className="tk-reply-box">
               <Textarea
@@ -358,6 +388,7 @@ export default function Tickets(): JSX.Element {
             </div>
           )}
         </Card>
+        <ConfirmDialog state={archiveConfirm} onClose={() => setArchiveConfirm(null)} />
       </div>
     );
   }

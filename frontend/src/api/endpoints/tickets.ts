@@ -121,6 +121,10 @@ export const endpoints = {
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/admin/tickets/reply`, { id, message }),
   adminCloseTicket: (id: string): Promise<ApiResponse<TicketItem>> =>
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/admin/tickets/close`, { id }),
+  archiveTicket: (id: string): Promise<ApiResponse<{ changed: boolean }>> =>
+    request('POST', `${API_BASE}/tickets/archive`, { id }),
+  adminArchiveTicket: (id: string): Promise<ApiResponse<{ changed: boolean }>> =>
+    request('POST', `${API_BASE}/admin/tickets/archive`, { id }),
   /** 签到状态与当月记录（对齐 new-api GET /api/user/checkin） */
   checkinStatus: (): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/checkin`),

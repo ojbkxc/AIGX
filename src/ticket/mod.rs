@@ -43,6 +43,10 @@ pub struct Ticket {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub hidden_by_owner: bool,
+    #[serde(default)]
+    pub hidden_by_admin: bool,
 }
 
 fn default_status() -> i32 {
@@ -58,6 +62,13 @@ pub struct TicketMessage {
     pub message: String,
     #[serde(default)]
     pub created_at: i64,
+}
+
+#[derive(Debug)]
+pub enum HideTicketError {
+    NotFound,
+    NotClosed,
+    Storage(anyhow::Error),
 }
 
 pub struct TicketStore {
@@ -125,6 +136,8 @@ impl TicketStore {
             reply_status: REPLY_WAIT_ADMIN,
             created_at: now,
             updated_at: now,
+            hidden_by_owner: false,
+            hidden_by_admin: false,
         };
         let msg = TicketMessage {
             id: uuid::Uuid::new_v4().to_string(),
@@ -154,18 +167,57 @@ impl TicketStore {
             .by_id
             .read()
             .values()
-            .filter(|t| t.user_id == user_id)
+            .filter(|t| t.user_id == user_id && !t.hidden_by_owner)
             .cloned()
             .collect();
         list.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
         list
     }
 
-    /// 全部工单（按 updated_at 倒序）
+    /// 管理员默认列表（不含已从管理列表移除的工单，按 updated_at 倒序）
     pub fn list_all(&self) -> Vec<Ticket> {
-        let mut list: Vec<Ticket> = self.by_id.read().values().cloned().collect();
+        let mut list: Vec<Ticket> = self
+            .by_id
+            .read()
+            .values()
+            .filter(|t| !t.hidden_by_admin)
+            .cloned()
+            .collect();
         list.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
         list
+    }
+
+    /// Hide a closed ticket from the caller's list without deleting its history.
+    /// Check ownership and closure under the same lock as reply/reopen/close.
+    pub fn hide_closed(
+        &self,
+        ticket_id: &str,
+        owner: Option<&str>,
+    ) -> std::result::Result<bool, HideTicketError> {
+        let mut tickets = self.by_id.write();
+        let ticket = tickets
+            .get_mut(ticket_id)
+            .ok_or(HideTicketError::NotFound)?;
+        if owner.is_some_and(|owner| owner != ticket.user_id) {
+            return Err(HideTicketError::NotFound);
+        }
+        if ticket.status != STATUS_CLOSED {
+            return Err(HideTicketError::NotClosed);
+        }
+        let mut next = ticket.clone();
+        let hidden = if owner.is_some() {
+            &mut next.hidden_by_owner
+        } else {
+            &mut next.hidden_by_admin
+        };
+        if *hidden {
+            return Ok(false);
+        }
+        *hidden = true;
+        self.persist_ticket(&next)
+            .map_err(HideTicketError::Storage)?;
+        *ticket = next;
+        Ok(true)
     }
 
     pub fn messages(&self, ticket_id: &str) -> Vec<TicketMessage> {
@@ -186,8 +238,9 @@ impl TicketStore {
     /// - 已关闭工单不可回复（管理员通过 admin 回复可重新打开）。
     /// - 连续两条来自同一方（last_message.user_id == user_id）拒绝。
     pub fn reply(&self, ticket_id: &str, user_id: &str, message: &str) -> Result<Ticket> {
-        let ticket = self
-            .get(ticket_id)
+        let mut tickets = self.by_id.write();
+        let ticket = tickets
+            .get_mut(ticket_id)
             .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
         if ticket.status == STATUS_CLOSED {
             anyhow::bail!("ticket is closed");
@@ -202,8 +255,9 @@ impl TicketStore {
 
     /// 管理员回复：可重新打开已关闭工单，无「等待对方」限制。
     pub fn reply_by_admin(&self, ticket_id: &str, admin_id: &str, message: &str) -> Result<Ticket> {
-        let ticket = self
-            .get(ticket_id)
+        let mut tickets = self.by_id.write();
+        let ticket = tickets
+            .get_mut(ticket_id)
             .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
         self.append_message(ticket, admin_id, message, true)
     }
@@ -211,11 +265,12 @@ impl TicketStore {
     /// 追加消息并更新工单的 reply_status / status / updated_at。
     fn append_message(
         &self,
-        mut ticket: Ticket,
+        stored: &mut Ticket,
         user_id: &str,
         message: &str,
         is_admin: bool,
     ) -> Result<Ticket> {
+        let mut ticket = stored.clone();
         let now = chrono::Utc::now().timestamp();
         let msg = TicketMessage {
             id: uuid::Uuid::new_v4().to_string(),
@@ -232,11 +287,13 @@ impl TicketStore {
         };
         if is_admin {
             ticket.status = STATUS_OPEN;
+            ticket.hidden_by_owner = false;
+            ticket.hidden_by_admin = false;
         }
         ticket.updated_at = now;
         self.persist_message(&msg)?;
         self.persist_ticket(&ticket)?;
-        self.by_id.write().insert(ticket.id.clone(), ticket.clone());
+        *stored = ticket.clone();
         self.messages
             .write()
             .entry(ticket.id.clone())
@@ -247,13 +304,15 @@ impl TicketStore {
 
     /// 关闭工单
     pub fn close(&self, ticket_id: &str) -> Result<Ticket> {
-        let mut ticket = self
-            .get(ticket_id)
+        let mut tickets = self.by_id.write();
+        let stored = tickets
+            .get_mut(ticket_id)
             .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
+        let mut ticket = stored.clone();
         ticket.status = STATUS_CLOSED;
         ticket.updated_at = chrono::Utc::now().timestamp();
         self.persist_ticket(&ticket)?;
-        self.by_id.write().insert(ticket.id.clone(), ticket.clone());
+        *stored = ticket.clone();
         Ok(ticket)
     }
 
@@ -266,8 +325,8 @@ impl TicketStore {
             .filter(|t| t.user_id == user_id)
             .map(|t| t.id.clone())
             .collect();
-        let mut messages = self.messages.write();
         let mut by_id = self.by_id.write();
+        let mut messages = self.messages.write();
         for id in &ids {
             by_id.remove(id);
             if let Some(list) = messages.remove(id) {
@@ -319,6 +378,59 @@ mod tests {
         // 管理员回复重新打开
         let reopened = s.reply_by_admin(&t.id, "admin", "补答").unwrap();
         assert_eq!(reopened.status, STATUS_OPEN);
+    }
+
+    #[test]
+    fn hidden_closed_tickets_keep_records_and_reappear_if_reopened() {
+        let s = store();
+        let t = s.create("owner", "subject", 1, "message").unwrap();
+        assert!(matches!(
+            s.hide_closed(&t.id, Some("other")),
+            Err(HideTicketError::NotFound)
+        ));
+        assert!(matches!(
+            s.hide_closed(&t.id, None),
+            Err(HideTicketError::NotClosed)
+        ));
+        s.close(&t.id).unwrap();
+        assert!(s.hide_closed(&t.id, Some("owner")).unwrap());
+        assert!(!s.hide_closed(&t.id, Some("owner")).unwrap());
+        assert!(s.list_by_user("owner").is_empty());
+        assert_eq!(s.list_all().len(), 1);
+        assert!(s.hide_closed(&t.id, None).unwrap());
+        assert!(s.list_all().is_empty());
+        s.load().unwrap();
+        assert!(s.list_all().is_empty());
+        assert!(s.list_by_user("owner").is_empty());
+        assert_eq!(s.messages(&t.id).len(), 1);
+        s.reply_by_admin(&t.id, "admin", "follow-up").unwrap();
+        assert_eq!(s.list_all().len(), 1);
+        assert_eq!(s.list_by_user("owner").len(), 1);
+        assert!(matches!(
+            s.hide_closed(&t.id, Some("owner")),
+            Err(HideTicketError::NotClosed)
+        ));
+    }
+
+    #[test]
+    fn concurrent_archive_cannot_hide_a_reopened_ticket() {
+        let s = Arc::new(store());
+        let t = s.create("owner", "subject", 1, "message").unwrap();
+        s.close(&t.id).unwrap();
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let archive = scope.spawn(|| {
+                gate.wait();
+                s.hide_closed(&t.id, Some("owner"))
+            });
+            gate.wait();
+            s.reply_by_admin(&t.id, "admin", "please retry").unwrap();
+            let result = archive.join().unwrap();
+            assert!(matches!(result, Ok(true) | Err(HideTicketError::NotClosed)));
+        });
+        let visible = s.list_by_user("owner");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].status, STATUS_OPEN);
     }
 
     #[test]

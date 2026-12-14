@@ -23,6 +23,7 @@ import { api } from '../api';
 /** 最近请求一行（只取本栏展示需要的字段，其余不猜） */
 interface RecentRow {
   id: string;
+  requestId: string | null;
   created_at: number;
   model: string;
   status_code: number;
@@ -45,7 +46,7 @@ interface RuntimeTraffic {
   avgMs: number | null;
 }
 
-type Source<T> = { data: T | null; failed: boolean };
+type Source<T> = { data: T | null; failed: boolean; readAt: number | null };
 interface OpsSnapshot {
   summary: Source<GateSummary>;
   channels: Source<{ enabled: number; total: number }>;
@@ -55,10 +56,10 @@ interface OpsSnapshot {
 }
 
 const EMPTY_SNAPSHOT: OpsSnapshot = {
-  summary: { data: null, failed: false },
-  channels: { data: null, failed: false },
-  logs: { data: null, failed: false },
-  traffic: { data: null, failed: false },
+  summary: { data: null, failed: false, readAt: null },
+  channels: { data: null, failed: false, readAt: null },
+  logs: { data: null, failed: false, readAt: null },
+  traffic: { data: null, failed: false, readAt: null },
   checkedAt: null,
 };
 
@@ -82,8 +83,8 @@ function readTraffic(value: unknown): RuntimeTraffic | null {
   return { seconds, total, errors, avgMs: nonnegativeNumber(data.avg_latency_ms) };
 }
 
-function updateSource<T>(previous: Source<T>, data: T | null): Source<T> {
-  return data === null ? { data: previous.data, failed: true } : { data, failed: false };
+function updateSource<T>(previous: Source<T>, data: T | null, checkedAt: number): Source<T> {
+  return data === null ? { ...previous, failed: true } : { data, failed: false, readAt: checkedAt };
 }
 
 function envelopeData(result: PromiseSettledResult<unknown>): unknown {
@@ -127,6 +128,9 @@ export function toRecentRows(rows: unknown): RecentRow[] {
     if (!Number.isFinite(createdAt) || createdAt <= 0) continue;
     out.push({
       id: String(r.id ?? createdAt),
+      requestId: typeof r.request_id === 'string' && r.request_id.trim() === r.request_id && r.request_id.length > 0
+        && r.request_id !== '.' && r.request_id !== '..' && r.request_id.length <= 256
+        && [...r.request_id].every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127) ? r.request_id : null,
       created_at: createdAt,
       model: typeof r.model === 'string' ? r.model : '',
       status_code: nonnegativeNumber(r.status_code) ?? 0,
@@ -188,10 +192,10 @@ export default function AgentOpsPanel({
     const nextTraffic = readTraffic(envelopeData(trafficResult));
     const checkedAt = Date.now();
     setSnapshot((prev) => ({
-      summary: updateSource(prev.summary, nextSummary),
-      channels: updateSource(prev.channels, nextChannels),
-      logs: updateSource(prev.logs, nextLogs),
-      traffic: updateSource(prev.traffic, nextTraffic),
+      summary: updateSource(prev.summary, nextSummary, checkedAt),
+      channels: updateSource(prev.channels, nextChannels, checkedAt),
+      logs: updateSource(prev.logs, nextLogs, checkedAt),
+      traffic: updateSource(prev.traffic, nextTraffic, checkedAt),
       checkedAt,
     }));
     setBusy(false);
@@ -216,9 +220,12 @@ export default function AgentOpsPanel({
   const recent = logs.data;
   const failed = recent?.filter(isFailed);
   const sectionStatus = (source: Source<unknown>) =>
-    source.failed
-      ? <p className="agent-ops-source-status">{source.data === null ? t('此区块加载失败') : t('刷新失败，显示上次数据')}</p>
-      : null;
+    source.failed ? (
+      <p className="agent-ops-source-status">
+        <span>{source.data === null ? t('此区块加载失败') : t('刷新失败，显示上次数据')}</span>
+        {source.readAt != null && <small>{t('数据读取时间')} · {fmtStamp(source.readAt / 1000)}</small>}
+      </p>
+    ) : null;
 
   const head = (title: string): JSX.Element => (
     <div className="agent-ops-head"><h2 className="agent-ops-title">{title}</h2></div>
@@ -270,6 +277,16 @@ export default function AgentOpsPanel({
       )}
 
       <div className="agent-ops-body">
+        <section className="agent-ops-sec" aria-label={t('运维入口')}>
+          {head(t('运维入口'))}
+          <p className="agent-ops-window">{t('运行信息仅供查看。以下页面在新标签页打开，由你确认并执行操作。')}</p>
+          <div className="agent-ops-action-links">
+            <a href="/channels?tab=health" target="_blank" rel="noopener noreferrer">{t('查看渠道健康')}</a>
+            <a href="/routing" target="_blank" rel="noopener noreferrer">{t('查看路由配置')}</a>
+            <a href="/tools" target="_blank" rel="noopener noreferrer">{t('MCP & Skills')}</a>
+          </div>
+        </section>
+
         <section className="agent-ops-sec" aria-label={t('请求诊断')}>
           {head(t('请求诊断'))}
           {sectionStatus(traffic)}
@@ -375,9 +392,10 @@ export default function AgentOpsPanel({
                     <code className="agent-ops-model">{row.model || '—'}</code>
                     <span className="agent-ops-code">{row.status_code || '—'}</span>
                   </span>
-                  <span className="agent-ops-err" title={row.error_msg ?? ''}>
-                    {row.error_msg ?? t('错误')}
-                  </span>
+                  {row.requestId ? (
+                    <a className="agent-ops-replay-link" href={`/routing?${new URLSearchParams({ request: row.requestId })}`}
+                      target="_blank" rel="noopener noreferrer">{t('查看此请求回放')}</a>
+                  ) : <span className="agent-ops-err">{t('请在请求日志查看错误详情')}</span>}
                 </li>
               ))}
             </ul>

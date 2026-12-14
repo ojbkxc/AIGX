@@ -1,3 +1,5 @@
+import { MAINTENANCE_SECTION } from './settings-navigation';
+
 /**
  * AIGX · 设置页页内搜索索引与跳转工具。
  *
@@ -90,6 +92,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-feedback', tab: 'about', titleKey: '反馈与需求' },
   { id: 'settings-sec-system', tab: 'about', titleKey: '系统信息' },
   { id: 'settings-sec-update', tab: 'about', titleKey: '更新' },
+  { id: MAINTENANCE_SECTION, tab: 'about', titleKey: '自动维护', descKey: '定时任务与执行记录' },
 ];
 
 /** 一条可展示的搜索结果（已翻译文案 + 分类标签） */

@@ -15,6 +15,7 @@ import { STORAGE_KEYS } from './lib/storage-keys';
 import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
 
+import { MAINTENANCE_SETTINGS_PATH } from './lib/settings-navigation';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
 
@@ -71,7 +72,6 @@ const ModelManage = lazyPage(() => import('./pages/ModelManage'));
 // 路由域独立成页（#40）：分层档案 + 预演 + 回放 + 粘滞需要同屏上下文
 const Routing = lazyPage(() => import('./pages/Routing'));
 const PurgeConsole = lazyPage(() => import('./pages/PurgeConsole'));
-const Maintenance = lazyPage(() => import('./pages/Maintenance'));
 const Prompts = lazyPage(() => import('./pages/Prompts'));
 const Agent = lazyPage(() => import('./pages/Agent'));
 const Tickets = lazyPage(() => import('./pages/Tickets'));
@@ -273,14 +273,13 @@ export default function App(): JSX.Element {
           <Route path="/purge" element={<AdminRoute><PurgeConsole /></AdminRoute>} />
           <Route path="/settings" element={<SettingsRoute />} />
           <Route path="/agent" element={<AdminRoute><Agent /></AdminRoute>} />
-          {/* 自动维护：顶级页（beta.7 对齐上游） */}
-          <Route path="/maintenance" element={<AdminRoute><Maintenance /></AdminRoute>} />
+          {/* 旧自动维护入口：目标仍通过系统设置的管理员守卫。 */}
+          <Route path="/maintenance" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 签到中心已下线（上游签到随账号池删除）：旧路由落到供应商列表 */}
           <Route path="/checkin" element={<Navigate to="/channels" replace />} />
-          {/* 定时任务已升级为顶级「自动维护」页（旧路由重定向防书签失效） */}
-          <Route path="/scheduled-tasks" element={<Navigate to="/maintenance" replace />} />
+          <Route path="/scheduled-tasks" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
               为粒度）；独立路由重定向防书签失效 */}
           <Route path="/diagnostics" element={<Navigate to="/channels?tab=health" replace />} />

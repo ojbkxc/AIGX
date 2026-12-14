@@ -119,9 +119,9 @@ pub use orders::{
 };
 
 pub use tickets::{
-    handle_admin_close_ticket, handle_admin_list_tickets, handle_admin_reply_ticket,
-    handle_user_close_ticket, handle_user_list_tickets, handle_user_reply_ticket,
-    handle_user_save_ticket,
+    handle_admin_archive_ticket, handle_admin_close_ticket, handle_admin_list_tickets,
+    handle_admin_reply_ticket, handle_user_archive_ticket, handle_user_close_ticket,
+    handle_user_list_tickets, handle_user_reply_ticket, handle_user_save_ticket,
 };
 
 pub use plans::{handle_delete_plan, handle_issue_plan_key, handle_list_plans, handle_upsert_plan};

@@ -131,7 +131,7 @@ export default function Agent(): JSX.Element {
     return saved === 'low' || saved === 'medium' || saved === 'high' ? (saved as Effort) : 'off';
   });
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [role, setRole] = useState<'observer' | 'operator'>('operator');
+  const [role, setRole] = useState<'observer' | 'operator'>('observer');
   /** sessionId 的 ref 镜像：配置加载竞态保护用（恢复历史后禁止被配置初值覆盖模型） */
   const sessionIdRef = useRef<string | null>(null);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -139,6 +139,7 @@ export default function Agent(): JSX.Element {
   /** 本轮是否碰过破甲工具（流式期间写入 ref，收尾时转成 state 触发「去破甲控制台」入口） */
   const purgeTouchedRef = useRef(false);
   const msgIdRef = useRef(0);
+  const followOutput = useRef(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   /** 粘贴守卫（共享 hook）：大段内容粘贴瞬间禁用 Enter 发送 */
@@ -256,28 +257,36 @@ export default function Agent(): JSX.Element {
     void loadSessions();
   }, [loadSessions]);
 
-  const respondApproval = useCallback(async (action: 'allow' | 'deny' | 'remember') => {
-    if (!pending) return;
+  const approvalInFlight = useRef(false);
+  const [approvalSending, setApprovalSending] = useState(false);
+  const respondApproval = useCallback(async (action: 'allow' | 'deny') => {
+    if (!pending || approvalInFlight.current) return;
     const rid = pending.requestId;
-    setPending(null);
+    approvalInFlight.current = true;
+    setApprovalSending(true);
     try {
-      await api.agentApprove(rid, action);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const response = await api.agentApprove(rid, action);
+      if (!response.success) throw new Error(t('未能确认审批结果，请核对运维记录。'));
+    } catch {
+      // The server may already have received the write. Never re-send it automatically.
+      setError(t('未能确认审批结果，请核对运维记录。'));
+    } finally {
+      setPending((current) => current?.requestId === rid ? null : current);
+      approvalInFlight.current = false;
+      setApprovalSending(false);
     }
-  }, [pending]);
+  }, [pending, t]);
 
-  // 审批卡（高危写操作）的键盘可达性：Esc 视为「拒绝并关闭」。
-  // 焦点陷阱由卡片内按钮 + autoFocus 承担；不强制抢焦点以免打断读屏。
-  // 注意：审批卡由 SSE 事件 setPending 打开，用户按 Esc 关闭仅收起本地面板，
-  // 不向服务端回「拒绝」——服务端仍持有该 request_id，用户可重新触发审批。
-  const closeApproval = useCallback(() => setPending(null), []);
+  // Do not silently discard the only prompt while the server awaits a decision.
+  const closeApproval = useCallback(() => setApprovalWarn(true), []);
   useDialogBehavior({ open: pending !== null, onClose: closeApproval });
 
   /** 清空当前对话（断开会话关联，下条消息开新会话；服务端会话保留作审计载体） */
   const clearAll = useCallback(() => {
+    followOutput.current = true;
     setMessages([]);
     setSessionId(null);
+    setRole('observer');
     // 残留审批卡指向旧会话的 request_id，必须一并清掉（点了会误审批旧请求）
     setPending(null);
   }, []);
@@ -325,6 +334,7 @@ export default function Agent(): JSX.Element {
           toolItems: items.length ? items : undefined,
         });
       }
+      followOutput.current = true;
       setMessages(restored);
       setError('');
       setDrawerOpen(false);
@@ -403,9 +413,12 @@ export default function Agent(): JSX.Element {
 
   const send = useCallback(async (override?: string) => {
     const text = (override ?? input).trim();
-    if (!text || busy) return;
-    // P2-31：记下被清空的草稿 —— 会话创建失败时退还，长指令不白写
-    const restoreDraft = input;
+    if (!text || busy || abortRef.current) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    followOutput.current = true;
+    // Restore only an empty composer if delivery never starts; a newer draft wins.
+    const restoreDraft = override === undefined ? input : input || text;
     setInput('');
     setBusy(true);
     setError('');
@@ -420,13 +433,15 @@ export default function Agent(): JSX.Element {
       try {
         const res = await api.createAgentSession('', role);
         const data = (res as unknown as { data?: { id: string } }).data;
+        if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
         if (!data?.id) throw new Error(t('创建会话失败'));
         sid = data.id;
         setSessionId(sid);
       } catch (e) {
+        abortRef.current = null;
         setBusy(false);
-        setError(e instanceof Error ? e.message : String(e));
-        setInput(restoreDraft);
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+        setInput((current) => current || restoreDraft);
         return;
       }
     }
@@ -437,12 +452,11 @@ export default function Agent(): JSX.Element {
     const asstId = String(++msgIdRef.current);
     setMessages((prev) => [...prev, { id: asstId, role: 'assistant', content: '' }]);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
     /** 用户中止（不是错误：卡片按「已取消」收尾，不报错也不洗成完成） */
     let aborted = false;
     try {
       await api.agentChatStream(sid, text, (ev: AgentEvent) => {
+        if (controller.signal.aborted) return;
         // 每个流式事件都推进停滞计时（StreamPhase 用）
         setLastEventAt(Date.now());
         if (ev.type === 'approval_request' && typeof ev.request_id === 'string') {
@@ -495,6 +509,7 @@ export default function Agent(): JSX.Element {
           }),
         );
       }, controller.signal, model || undefined, effort === 'off' ? undefined : effort, role);
+      aborted = controller.signal.aborted;
       // 会话可能被自动命名，刷新抽屉列表
       void loadSessions();
     } catch (e) {
@@ -512,6 +527,7 @@ export default function Agent(): JSX.Element {
           : m
       )));
       setBusy(false);
+      setPending(null);
       abortRef.current = null;
       // 「本轮碰过破甲吗」：流式期间在事件回调里只置 ref（零重渲染），收尾时读一次
       // 再落 state。判据在 `touchedPurge`（工具名 + `aigx_config_set` 的 key 参数），
@@ -524,10 +540,11 @@ export default function Agent(): JSX.Element {
     abortRef.current?.abort();
   }, []);
 
-  // 消息流自动滚底
+  // Follow streaming only when the reader stays near the end.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (followOutput.current) bottomRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages, pending]);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   /** 工具轨迹卡片（决策回放：调用 → 审批 → 结果，一次调用一张卡）。
    *
@@ -617,7 +634,10 @@ export default function Agent(): JSX.Element {
             </button>
           </nav>
         </div>
-        <div className="agent-messages">
+        <div className="agent-messages" onScroll={(event) => {
+          const element = event.currentTarget;
+          followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight < 64;
+        }}>
           {messages.length === 0 && (
             <div className="agent-empty">
               <div className="agent-empty-title">{t('AI 运维工作台')}</div>
@@ -748,7 +768,7 @@ export default function Agent(): JSX.Element {
                     setRole((r) => (r === 'observer' ? 'operator' : 'observer'));
                     // 切到运维员时顺手请求桌面通知授权：切走标签页时审批挂起才能提醒。
                     // 通知是增强能力：被拒不影响角色切换，静默降级（绝不 setError 污染页面错误态）。
-                    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                    if (role === 'observer' && typeof Notification !== 'undefined' && Notification.permission === 'default') {
                       void Notification.requestPermission();
                     }
                   }}
@@ -867,9 +887,8 @@ export default function Agent(): JSX.Element {
               <div className="agent-approval-warn">{t('请显式选择「允许」或「拒绝」')}</div>
             )}
             <div className="agent-approval-actions">
-              <button type="button" className="agent-approval-deny" autoFocus onClick={() => void respondApproval('deny')}>{t('拒绝')}</button>
-              <button type="button" className="agent-approval-remember" onClick={() => void respondApproval('remember')}>{t('本会话总是允许')}</button>
-              <button type="button" className="agent-approval-once" onClick={() => void respondApproval('allow')}>{t('允许一次')}</button>
+              <button type="button" className="agent-approval-deny" disabled={approvalSending} autoFocus onClick={() => void respondApproval('deny')}>{t('拒绝')}</button>
+              <button type="button" className="agent-approval-once" disabled={approvalSending} onClick={() => void respondApproval('allow')}>{t('允许一次')}</button>
             </div>
           </div>
         </div>

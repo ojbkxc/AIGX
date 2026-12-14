@@ -21,7 +21,7 @@ const ADMIN_PAGES: Array<[path: string, marker: string]> = [
   ['/products?tab=redemptions', '兑换'],
   // 路由代理已并入路由工作台；旧入口由 proxies.spec.ts 单独验收。
   ['/routing?tab=proxy', '代理'],
-  ['/scheduled-tasks', '定时'],
+  ['/scheduled-tasks', '自动维护'],
   ['/purge', '破甲'],
   // AI 运维（`/agent`）此前**不在任何 spec 的 goto 列表里**：聊天页有 chat-*.spec，
   // 而 AI 运维页（整页重写 + 客户端配置面）连「能否渲染、路由/懒加载有没有崩」都

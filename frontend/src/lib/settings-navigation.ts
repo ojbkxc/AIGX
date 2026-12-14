@@ -2,6 +2,9 @@
 export const SETTINGS_TABS = ['general', 'display', 'gateway', 'security', 'epay', 'data', 'about'] as const;
 export type SettingsTab = typeof SETTINGS_TABS[number];
 
+export const MAINTENANCE_SECTION = 'settings-sec-maintenance';
+export const MAINTENANCE_SETTINGS_PATH = `/settings?tab=about&section=${MAINTENANCE_SECTION}`;
+
 const internalAliases: Record<string, { tab: SettingsTab; section: string }> = {
   notifications: { tab: 'general', section: 'settings-sec-notify' },
   network: { tab: 'gateway', section: 'settings-sec-network' },
@@ -20,7 +23,7 @@ const externalAliases: Record<string, string> = {
   providers: '/channels',
   'proxy-pool': '/routing?tab=proxy',
   billing: '/products?tab=billing',
-  scheduled: '/maintenance',
+  scheduled: MAINTENANCE_SETTINGS_PATH,
 };
 
 export function resolveSettingsLocation(params: URLSearchParams): {

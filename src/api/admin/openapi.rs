@@ -1361,6 +1361,9 @@ fn paths_accounts_network() -> Value {
         "/api/admin/tickets": {
             "get": op("工单", "管理面工单列表")
         },
+        "/api/admin/tickets/archive": {
+            "post": op_body("工单", "从当前角色列表移除已关闭工单，保留消息与记录", "{id}")
+        },
         "/api/admin/tickets/close": {
             "post": op_body("工单", "管理员关闭工单", "")
         },
@@ -1404,6 +1407,9 @@ fn paths_accounts_network() -> Value {
         "/api/tickets": {
             "get": op("工单", "工单列表"),
             "post": op_body("工单", "提交工单", "")
+        },
+        "/api/tickets/archive": {
+            "post": op_body("工单", "从当前角色列表移除已关闭工单，保留消息与记录", "{id}")
         },
         "/api/tickets/close": {
             "post": op_body("工单", "关闭工单", "")
@@ -1697,6 +1703,7 @@ mod tests {
         add("/api/maintenance/run/{task}", &["post"]);
         add("/api/maintenance/records/{id}/retry", &["post"]);
         add("/api/admin/tickets", &["get"]);
+        add("/api/admin/tickets/archive", &["post"]);
         add("/api/admin/tickets/close", &["post"]);
         add("/api/admin/tickets/reply", &["post"]);
         add("/api/prompts/fetch", &["post"]);
@@ -1712,6 +1719,7 @@ mod tests {
         add("/api/public/geo-lang", &["get"]);
         add("/api/public/quota-rate", &["get"]);
         add("/api/tickets", &["get", "post"]);
+        add("/api/tickets/archive", &["post"]);
         add("/api/tickets/close", &["post"]);
         add("/api/tickets/reply", &["post"]);
         add("/api/update/apply", &["post"]);

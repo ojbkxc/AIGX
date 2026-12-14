@@ -631,6 +631,7 @@
 /* ─── 编辑态提示条（P1-1）─── */
 .asst-edit-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -642,7 +643,8 @@
   border-radius: 8px;
   background: var(--hover-bg);
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* ─── 输入区 ───
@@ -1380,16 +1382,16 @@
   .asst-pill-wrap:has(> .asst-mode-pill:disabled),
   .asst-model-pill .asst-pill-sep,
   .asst-model-pill .asst-pill-level { display: none; }
-  .asst-round { width: 36px; height: 36px; border-color: transparent; }
-  .asst-bar .effort-pill { padding-inline: 6px; min-height: 36px; }
+  .asst-round { width: 44px; height: 44px; border-color: transparent; }
+  .asst-bar .effort-pill { padding-inline: 6px; min-height: 44px; }
   .asst-pill-wrap:has(> .asst-model-pill) {
     flex: 1 1 72px;
     min-width: 0;
     text-align: right;
   }
-  .asst-model-pill { height: 36px; padding-inline: 6px; }
+  .asst-model-pill { height: 44px; padding-inline: 6px; }
   .asst-pill-model { min-width: 0; font-family: inherit; font-size: 13px; }
-  .asst-send { width: 38px; height: 38px; }
+  .asst-send { width: 44px; height: 44px; }
 }
 
 /* ── 抽屉内容 / 反推角色卡预览（原内联 style 抽类）── */

@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, lazy, Suspense, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
@@ -49,9 +49,11 @@ import {
   jumpToSettingSection,
   type SettingsSearchResult,
 } from '../lib/settings-search';
-import { resolveSettingsLocation, type SettingsTab } from '../lib/settings-navigation';
+import { MAINTENANCE_SECTION, resolveSettingsLocation, type SettingsTab } from '../lib/settings-navigation';
 import { scopedSettingsPatch, type NumberRule } from '../lib/settings-form-scope';
 import './Settings.css';
+
+const Maintenance = lazy(() => import('./Maintenance'));
 
 interface LimitsForm {
   daily_limit: string;
@@ -166,9 +168,10 @@ const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof
 ];
 
 /** Deep links open before focus moves. Manual close keeps drafts and loaded data. */
-function SettingsDisclosure({ title, focusSection, children }: {
+function SettingsDisclosure({ title, focusSection, keepMounted = true, children }: {
   title: string;
   focusSection?: string;
+  keepMounted?: boolean;
   children: ReactNode;
 }): JSX.Element {
   const disclosure = useRef<HTMLDetailsElement>(null);
@@ -181,10 +184,10 @@ function SettingsDisclosure({ title, focusSection, children }: {
   }, [focusSection]);
   return (
     <details ref={disclosure} className="settings-disclosure" onToggle={(event) => {
-      if (event.currentTarget.open) setVisited(true);
+      if (event.currentTarget.open || !keepMounted) setVisited(event.currentTarget.open);
     }}>
       <summary><span>{title}</span><ChevronDown size={16} aria-hidden="true" /></summary>
-      {(visited || focusSection) && <div className="settings-disclosure-body">{children}</div>}
+      {visited && <div className="settings-disclosure-body">{children}</div>}
     </details>
   );
 }
@@ -1028,6 +1031,13 @@ export default function Settings() {
         <>
           <div id="settings-sec-system"><SystemInfoPanel /></div>
           <div id="settings-sec-update"><UpdatePanel /></div>
+          <SettingsDisclosure title={t('自动维护')} focusSection={openFor(MAINTENANCE_SECTION)} keepMounted={false}>
+            <div id={MAINTENANCE_SECTION}>
+              <Suspense fallback={<SkeletonList rows={3} />}>
+                <Maintenance />
+              </Suspense>
+            </div>
+          </SettingsDisclosure>
           <SettingsDisclosure title={t('反馈与需求')} focusSection={openFor('settings-sec-feedback')}>
             <div className="card" id="settings-sec-feedback">
               <div className="card-header">

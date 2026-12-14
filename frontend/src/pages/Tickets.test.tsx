@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   reply: vi.fn(),
   close: vi.fn(),
+  archiveOwner: vi.fn(),
+  archiveAdmin: vi.fn(),
   create: vi.fn(),
   toast: vi.fn(),
 }));
@@ -23,6 +25,8 @@ vi.mock('../api', () => ({
     replyTicket: mocks.reply,
     adminCloseTicket: mocks.close,
     closeTicket: mocks.close,
+    archiveTicket: mocks.archiveOwner,
+    adminArchiveTicket: mocks.archiveAdmin,
     createTicket: mocks.create,
   },
 }));
@@ -184,4 +188,41 @@ it('管理员按关键词搜索完整列表，而不是只筛当前页', async (
   fireEvent.change(screen.getByPlaceholderText('搜索工单主题 / 提交人…'), { target: { value: '' } });
   expect(await screen.findByText(first.subject)).toBeTruthy();
   expect(screen.queryByText(later.subject)).toBeNull();
+});
+
+describe('关闭工单的删除', () => {
+  it('打开中的工单没有删除入口', async () => {
+    renderTickets();
+    await open(first.subject);
+    await screen.findByRole('heading', { name: first.subject });
+    expect(screen.queryByRole('button', { name: '删除工单' })).toBeNull();
+  });
+
+  it.each([false, true])('仅确认后按当前角色删除 (管理员=%s)', async (admin) => {
+    mocks.admin = admin;
+    const closed = { ...first, status: 1 };
+    let archived = false;
+    mocks.list.mockImplementation(async (id?: string) =>
+      id ? ok(closed) : { ...ok(archived ? [second] : [closed, second]), total: archived ? 1 : 2 });
+    const action = admin ? mocks.archiveAdmin : mocks.archiveOwner;
+    const other = admin ? mocks.archiveOwner : mocks.archiveAdmin;
+    action.mockImplementation(async () => {
+      archived = true;
+      return ok({ changed: true });
+    });
+    renderTickets();
+    await open(closed.subject);
+    await screen.findByRole('heading', { name: closed.subject });
+    fireEvent.click(screen.getByRole('button', { name: '删除工单' }));
+    const modal = await screen.findByRole('dialog', { name: '删除已关闭工单？' });
+    fireEvent.click(within(modal).getByRole('button', { name: '取消' }));
+    expect(action).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '删除工单' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '删除工单' }));
+    await screen.findByText(second.subject);
+    expect(screen.queryByText(closed.subject)).toBeNull();
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(action).toHaveBeenCalledWith(closed.id);
+    expect(other).not.toHaveBeenCalled();
+  });
 });

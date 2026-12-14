@@ -135,6 +135,32 @@ function toolFrame(calls: unknown[]): string {
   return `data: ${JSON.stringify({ tool_calls: calls })}\n\n`;
 }
 
+test('混合粘贴保留文字与文件，手机发送按钮有足够触控面积', async ({ page }) => {
+  await loginAsAdmin(page);
+  await gotoChat(page);
+  await freshSession(page);
+
+  const draft = page.getByRole('textbox', { name: '聊天输入框' });
+  await draft.fill('前面旧词后面');
+  await draft.evaluate((node) => {
+    const input = node as HTMLTextAreaElement;
+    input.setSelectionRange(2, 4);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '新词');
+    clipboardData.items.add(new File(['note'], 'mixed.txt', { type: 'text/plain' }));
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(draft).toHaveValue('前面新词后面');
+  await expect(fileChips(page)).toHaveText(/mixed\.txt/);
+  const send = page.getByRole('button', { name: '发送' });
+  await expect(send).toBeEnabled();
+  if ((page.viewportSize()?.width ?? 1024) <= 900) {
+    const bounds = await send.boundingBox();
+    expect(bounds?.width).toBeGreaterThanOrEqual(44);
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+  }
+});
+
 test.describe('聊天 · 附件（粘贴 / 拖入 / 上限 / 移除）', () => {
   test('粘贴图片与拖入文本文件都进附件行；移除后数量下降', async ({ page, pageErrors }) => {
     await loginAsAdmin(page);

@@ -73,6 +73,38 @@ afterEach(() => {
 });
 
 describe('/chat 对话形态', () => {
+  it.each(['chat', 'dreamland'])('粘贴混合文字和文件不丢文本，通过选区替换且不会自动发送 (%s)', async (surface) => {
+    render(<MemoryRouter><Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} /></MemoryRouter>);
+    const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
+    fireEvent.change(input, { target: { value: '前面旧词后面' } });
+    input.setSelectionRange(2, 4);
+    const file = Object.assign(new File(['sample'], 'mixed.txt', { type: 'text/plain' }), { text: async () => 'sample' });
+    fireEvent.paste(input, {
+      clipboardData: { getData: () => '新词', items: [{ kind: 'file', getAsFile: () => file }] },
+    });
+    expect(await screen.findByText('mixed.txt')).toBeTruthy();
+    expect(input.value).toBe('前面新词后面');
+    expect(input.selectionStart).toBe(4);
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+  });
+
+  it('确认输入法候选和 Shift+Enter 不发送，普通 Enter 仍然发送', async () => {
+    apiMock.testChannelChatStream.mockResolvedValueOnce(undefined);
+    render(<MemoryRouter><Chat /></MemoryRouter>);
+    const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
+    fireEvent.change(input, { target: { value: '正在写中文' } });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: '发送' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })).toBe(true);
+    fireEvent.compositionStart(input);
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    fireEvent.compositionEnd(input);
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce());
+  });
+
   it('左栏 + 顶栏 + 空态齐备（A2A 分区）', async () => {
     render(<Chat />);
 

@@ -1,4 +1,6 @@
 {
+  "查看模型目录和软件更新的维护设置及执行记录。": "Review maintenance settings and run history for the model catalog and software updates.",
+  "定时任务与执行记录": "Scheduled tasks and run history",
   "管理站点、网关和安全配置。也可以直接搜索设置项。": "Manage site, gateway and security settings, or search for a specific setting.",
   "关于与更新": "About & updates",
   "请求与流量": "Requests & traffic",
@@ -8600,5 +8602,17 @@
   "计费实际生效的分组倍率": "Group multiplier used for billing",
   "×1 不变，留空不修改。": "×1 means no adjustment. Leave blank to keep the current value.",
   "预览更改": "Preview changes",
-  "管理套餐和一次性兑换码。核销兑换码后，额度直接进入用户钱包。": "Manage plans and one-time redemption codes. Redeemed credits go straight into the user’s wallet."
+  "管理套餐和一次性兑换码。核销兑换码后，额度直接进入用户钱包。": "Manage plans and one-time redemption codes. Redeemed credits go straight into the user’s wallet.",
+  "删除已关闭工单？": "Remove this closed ticket?",
+  "删除工单": "Remove ticket",
+  "仅从当前列表移除，工单和对话记录仍会保留。": "This removes it from the current list without deleting the ticket or conversation history.",
+  "未能确认删除工单": "Ticket removal could not be confirmed",
+  "工单已从列表移除": "Ticket removed from this list",
+  "运维入口": "Operations shortcuts",
+  "运行信息仅供查看。以下页面在新标签页打开，由你确认并执行操作。": "This panel is read-only. These pages open in a new tab so you can review and perform changes yourself.",
+  "查看渠道健康": "View channel health",
+  "查看路由配置": "View routing settings",
+  "请在请求日志查看错误详情": "Open the request logs for error details",
+  "数据读取时间": "Data last fetched",
+  "未能确认审批结果，请核对运维记录。": "Approval result could not be confirmed. Check the operations log."
 }

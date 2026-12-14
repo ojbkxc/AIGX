@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin } from './fixtures';
+import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 import type { Page } from '@playwright/test';
 
 /**
@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test';
  *
  * 覆盖 docs/IA-CONSOLIDATION-SPEC.md §7.2 的落点：
  * - 侧栏整合：上游渠道与账号池合并为「供应商」；签到中心 / 系统设置「账户」
- *   顶级入口下线；「定时任务」升级为顶级「自动维护」页。
+ *   顶级入口下线；「自动维护」并入系统设置。
  * - 旧路由重定向：/account-sessions、/checkin、/scheduled-tasks、
  *   /settings?tab=account、/model-manage?tab=meta。
  * - 供应商页：h1 + 2 Tab（供应商/健康，无「网关」）、旧 tab= 别名归一。
@@ -32,7 +32,7 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await expect(page.locator('.main-content')).toBeVisible();
 
     const nav = sidebar(page);
-    for (const gone of ['渠道与账号池', '签到中心', '定时任务']) {
+    for (const gone of ['渠道与账号池', '签到中心', '定时任务', '自动维护']) {
       await expect(nav).not.toContainText(gone);
     }
     for (const kept of ['供应商渠道', '用户管理', '系统设置', '模型管理']) {
@@ -51,7 +51,7 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await expect(page).toHaveURL(/\/channels(\?|$)/);
 
     await page.goto('/scheduled-tasks');
-    await expect(page).toHaveURL(/\/maintenance$/);
+    await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
 
     await page.goto('/settings?tab=account');
     await expect(page).toHaveURL(/\/profile$/);
@@ -203,20 +203,29 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('系统设置左栏不含「定时任务」，?tab=scheduled 重定向到自动维护页', async ({ page, pageErrors }) => {
-    await page.goto('/settings');
+  test('自动维护迁入关于与更新，搜索和两个旧维护入口打开同一面板', async ({ page, pageErrors }) => {
+    await page.goto('/settings?tab=about');
     const nav = page.locator('.settings-nav');
-    await expect(nav).toBeVisible();
-    await expect(nav).not.toContainText('定时任务');
-    await expect(nav).not.toContainText('账户');
-    await expect(nav).toContainText('关于与更新');
+    await expect(nav.getByRole('button', { name: '关于与更新' })).toBeVisible();
+    await expect(nav.getByRole('button', { name: '自动维护' })).toHaveCount(0);
+    await expect(sidebar(page)).not.toContainText('自动维护');
+    const panel = page.locator('#settings-sec-maintenance');
+    await expect(panel).toBeHidden();
 
-    // 旧 ?tab=scheduled 书签重定向到顶级「自动维护」页
-    await page.goto('/settings?tab=scheduled');
-    await expect(page).toHaveURL(/\/maintenance$/);
-    // 侧栏「管理」组含「自动维护」入口
-    await expect(sidebar(page)).toContainText('自动维护');
+    const ongoing = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === '/api/maintenance' && request.method() === 'GET',
+    );
+    await page.getByRole('searchbox', { name: '搜索设置项' }).fill('定时任务');
+    await page.getByRole('button', { name: /自动维护.*定时任务/ }).click();
+    await ongoing;
+    await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
+    await expect(panel.getByRole('heading', { name: '自动维护', exact: true })).toBeVisible();
 
+    for (const old of ['/settings?tab=scheduled', '/maintenance']) {
+      await page.goto(old);
+      await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
+      await expect(panel.getByRole('heading', { name: '自动维护', exact: true })).toBeVisible();
+    }
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
@@ -237,4 +246,18 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+test('普通用户不能通过旧书签或设置直链访问自动维护', async ({ page }) => {
+  await loginAsUser(page);
+  const maintenanceRequests: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/maintenance')) maintenanceRequests.push(request.url());
+  });
+  for (const old of ['/maintenance', '/scheduled-tasks', '/settings?tab=scheduled', '/settings?tab=about&section=settings-sec-maintenance']) {
+    await page.goto(old);
+    await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
+    await expect(page.locator('#settings-sec-maintenance')).toHaveCount(0);
+  }
+  expect(maintenanceRequests).toEqual([]);
 });

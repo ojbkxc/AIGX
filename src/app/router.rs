@@ -251,6 +251,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::handle_user_reply_ticket),
         )
         .route(
+            "/api/tickets/archive",
+            post(api::admin::handle_user_archive_ticket),
+        )
+        .route(
             "/api/tickets/close",
             post(api::admin::handle_user_close_ticket),
         )
@@ -261,6 +265,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/admin/tickets/reply",
             post(api::admin::handle_admin_reply_ticket),
+        )
+        .route(
+            "/api/admin/tickets/archive",
+            post(api::admin::handle_admin_archive_ticket),
         )
         .route(
             "/api/admin/tickets/close",

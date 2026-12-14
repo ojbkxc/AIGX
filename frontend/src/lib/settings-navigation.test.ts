@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { resolveSettingsLocation, SETTINGS_TABS } from './settings-navigation';
+import { MAINTENANCE_SETTINGS_PATH, resolveSettingsLocation, SETTINGS_TABS } from './settings-navigation';
 import { searchSettings, SETTINGS_SECTIONS } from './settings-search';
 
 const resolve = (query: string) => resolveSettingsLocation(new URLSearchParams(query));
@@ -26,7 +26,7 @@ it('directs former placeholder categories to their actual pages', () => {
   expect(resolve('tab=account').destination).toBe('/profile');
   expect(resolve('tab=providers').destination).toBe('/channels');
   expect(resolve('tab=proxy-pool').destination).toBe('/routing?tab=proxy');
-  expect(resolve('tab=scheduled').destination).toBe('/maintenance');
+  expect(resolve('tab=scheduled').destination).toBe(MAINTENANCE_SETTINGS_PATH);
   expect(resolve('tab=toString').normalize).toBe(true);
 });
 
@@ -37,5 +37,6 @@ it('indexes real destinations and does not offer Cline or ZCode placeholders', (
   expect(search('网络代理')[0]?.path).toBe('/routing?tab=proxy');
   expect(search('个人中心')[0]?.path).toBe('/profile');
   expect(search('每日签到')[0]?.id).toBe('settings-sec-checkin');
+  expect(search('定时任务')[0]?.id).toBe('settings-sec-maintenance');
   for (const entry of SETTINGS_SECTIONS.filter((e) => !e.path)) expect(SETTINGS_TABS).toContain(entry.tab);
 });

@@ -1,3 +1,5 @@
+import { MAINTENANCE_SETTINGS_PATH } from './settings-navigation';
+
 /**
  * 配置项索引 —— 「管理员想配某个东西时，它在哪」的单一真相。
  *
@@ -199,6 +201,15 @@ export const CONFIG_INDEX: ConfigEntry[] = [
     path: '/settings?tab=data&section=settings-sec-data-mgmt',
     category: 'ops',
     hint: '系统设置 ▸ 数据',
+    adminOnly: true,
+  },
+  {
+    id: 'automatic-maintenance',
+    label: '自动维护',
+    aliases: ['定时任务', '维护设置', '执行记录', 'maintenance', 'scheduler'],
+    path: MAINTENANCE_SETTINGS_PATH,
+    category: 'ops',
+    hint: '系统设置 ▸ 关于与更新',
     adminOnly: true,
   },
   {

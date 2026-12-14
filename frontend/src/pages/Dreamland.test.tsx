@@ -350,6 +350,23 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
     return { a, b, c, start: screen.getByRole('button', { name: '组队开聊' }) as HTMLButtonElement };
   }
 
+  it('单角色开场白仍在保存时不会重复创建其他对话，失败后恢复入口', async () => {
+    let rejectGreeting!: (reason: Error) => void;
+    apiMock.replaceChatMessages.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectGreeting = reject; }));
+    const { start } = renderGroupSelection();
+    const [first, second] = screen.getAllByRole<HTMLButtonElement>('button', { name: '开始对话' });
+    fireEvent.click(first);
+    await waitFor(() => expect(apiMock.replaceChatMessages).toHaveBeenCalledOnce());
+    expect(first.disabled).toBe(true);
+    expect(second.disabled).toBe(true);
+    expect(start.disabled).toBe(true);
+    fireEvent.click(second);
+    fireEvent.click(start);
+    expect(apiMock.createChatSession).toHaveBeenCalledOnce();
+    rejectGreeting(new Error('greeting unavailable'));
+    await waitFor(() => expect(second.disabled).toBe(false));
+  });
+
   it('建会话请求失败或没有会话 ID 时，保留勾选供用户重试', async () => {
     apiMock.createChatSession.mockRejectedValueOnce(new Error('unavailable'))
       .mockResolvedValueOnce({ data: { id: '' } })
