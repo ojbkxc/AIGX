@@ -458,6 +458,8 @@ export const endpoints = {
     request<ApiResponse<{ id: string; request_id?: string | null; status_code: number; latency_ms: number; verified: boolean } | null>>(
       'GET', `${API_BASE}/logs/gateway-verification?${buildQuery(params)}`, null, { signal },
     ),
+  getExactRequestLog: (id: string, signal?: AbortSignal): Promise<ApiResponse<Record<string, unknown>>> =>
+    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/logs/requests/exact?${buildQuery({ request: id })}`, null, { signal }),
   /** 在途请求（管理员）：正在跑、尚未落日志的请求 */
   listInflightRequests: (signal?: AbortSignal): Promise<ApiList<InflightRequestItem>> =>
     request<ApiList<InflightRequestItem>>('GET', `${API_BASE}/logs/inflight`, null, { signal }),

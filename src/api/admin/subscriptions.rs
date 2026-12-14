@@ -45,6 +45,7 @@ fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
 #[derive(Debug, Deserialize)]
 pub struct BalancePayRequest {
     pub plan_id: String,
+    pub operation_id: String,
 }
 
 /// 管理端绑定请求
@@ -123,6 +124,35 @@ pub async fn handle_subscription_balance_pay(
     Json(body): Json<BalancePayRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
+    if body.operation_id.is_empty()
+        || body.operation_id.len() > 128
+        || !body
+            .operation_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err(error_response("购买操作编号无效", StatusCode::BAD_REQUEST));
+    }
+    let config = state.config_manager.get().await;
+    let _purchase = purchase_lock(&user.id).lock().await;
+    let (existing, another_pending) = state
+        .user_store
+        .balance_purchase(&user.id, &body.operation_id);
+    if let Some(existing) = existing {
+        if existing.plan.id != body.plan_id {
+            return Err(error_response(
+                "该操作编号属于另一个套餐",
+                StatusCode::CONFLICT,
+            ));
+        }
+        return fulfill_balance_purchase(&state, &body.operation_id, existing).await;
+    }
+    if another_pending {
+        return Err(error_response(
+            "还有未完成的订阅购买，请用原操作编号继续",
+            StatusCode::CONFLICT,
+        ));
+    }
     let plan = state
         .plan_store
         .get(&body.plan_id)
@@ -142,10 +172,6 @@ pub async fn handle_subscription_balance_pay(
             StatusCode::BAD_REQUEST,
         ));
     }
-    // Read async configuration before locking; count, debit and create then
-    // execute in the same per-account critical section on this instance.
-    let config = state.config_manager.get().await;
-    let _purchase = purchase_lock(&user.id).lock().await;
     if plan.max_purchase_per_user > 0 {
         let count = state.subscription_store.count_by_plan(&user.id, &plan.id);
         if count >= plan.max_purchase_per_user {
@@ -156,10 +182,12 @@ pub async fn handle_subscription_balance_pay(
         }
     }
 
-    // Use the existing currency-to-quota conversion; this is an ordering fix.
-    let unit_price = config.epay.quota_per_yuan();
-    let required_quota = if plan.price > 0.0 {
-        (plan.price * unit_price + 0.999999) as i64
+    let price = plan.price * config.epay.quota_per_yuan();
+    if !price.is_finite() || !(0.0..i64::MAX as f64).contains(&price) {
+        return Err(error_response("套餐金额配置无效", StatusCode::BAD_REQUEST));
+    }
+    let required_quota = if price > 0.0 {
+        (price + 0.999999) as i64
     } else {
         0
     };
@@ -180,33 +208,6 @@ pub async fn handle_subscription_balance_pay(
 
     let upgrade_group = plan.upgrade_group.trim().to_string();
     let order_no = crate::user::new_trade_no("SUB", &user.id);
-    let debit = match state.user_store.begin_subscription_purchase(
-        &user.id,
-        required_quota,
-        &upgrade_group,
-        &order_no,
-    ) {
-        Ok(Some(debit)) => debit,
-        Ok(None) => {
-            let balance = state
-                .user_store
-                .get_by_id(&user.id)
-                .map(|u| u.remaining())
-                .unwrap_or(0);
-            return Err(error_response(
-                &format!("余额不足：需要 {required_quota}，当前 {balance}"),
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        Err(error) => {
-            tracing::error!(user_id = %user.id, %error, "Failed to persist subscription debit");
-            return Err(error_response(
-                "暂时无法保存购买记录，请稍后重试。",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ));
-        }
-    };
-
     let sub = UserSubscription {
         id: uuid::Uuid::new_v4().to_string(),
         user_id: user.id.clone(),
@@ -220,7 +221,7 @@ pub async fn handle_subscription_balance_pay(
         last_reset_time: if next_reset > 0 { now } else { 0 },
         next_reset_time: next_reset,
         upgrade_group,
-        prev_user_group: debit.previous_group.clone().unwrap_or_default(),
+        prev_user_group: String::new(),
         downgrade_group: plan.downgrade_group.trim().to_string(),
         allow_wallet_overflow: plan.allow_wallet_overflow,
         billing_mode: plan.billing_mode.clone(),
@@ -228,63 +229,84 @@ pub async fn handle_subscription_balance_pay(
         updated_at: now,
     };
 
-    match state.subscription_store.create(sub) {
-        Ok(created) => {
-            tracing::info!(
-                "Subscription purchased: user {} plan {} ({}) charged {} quota, ends {}",
-                user.id,
-                plan.id,
-                plan.name,
-                required_quota,
-                end_time
-            );
-            // 旁路记录订阅订单（best-effort：失败只记日志，不影响订阅本身）。
-            let order = SubscriptionOrder {
-                order_no,
-                user_id: user.id.clone(),
-                order_type: order_type.to_string(),
-                plan_id: plan.id.clone(),
-                plan_name: plan.name.clone(),
-                period: period_from_duration(&plan.duration_unit, plan.duration_value),
-                amount: plan.price,
-                status: "paid".into(),
-                create_time: now,
-                paid_time: Some(now),
-            };
-            if let Err(e) = state.subscription_order_store.create(order) {
-                tracing::error!(
-                    "Failed to record subscription order for user {} plan {}: {e}",
-                    user.id,
-                    plan.id
-                );
-            }
-            Ok(Json(json!({
-                "success": true,
-                "data": sub_json(&created, Some(&plan)),
-            })))
+    let order = SubscriptionOrder {
+        order_no,
+        user_id: user.id.clone(),
+        order_type: order_type.to_string(),
+        plan_id: plan.id.clone(),
+        plan_name: plan.name.clone(),
+        period: period_from_duration(&plan.duration_unit, plan.duration_value),
+        amount: plan.price,
+        status: "paid".into(),
+        create_time: now,
+        paid_time: Some(now),
+    };
+    let users = state.user_store.clone();
+    let user_id = user.id.clone();
+    let operation_id = body.operation_id.clone();
+    let pending = crate::user::BalancePurchase {
+        plan,
+        subscription: sub,
+        order,
+        completed: false,
+    };
+    let committed = tokio::task::spawn_blocking(move || {
+        users.begin_durable_balance_purchase(&user_id, &operation_id, required_quota, pending)
+    })
+    .await;
+    match committed {
+        Ok(Ok(Some(purchase))) => {
+            fulfill_balance_purchase(&state, &body.operation_id, purchase).await
         }
-        Err(e) => {
-            if let Err(rollback) = state
-                .user_store
-                .rollback_subscription_purchase(&user.id, debit)
-            {
-                tracing::error!(
-                    user_id = %user.id,
-                    plan_id = %plan.id,
-                    %rollback,
-                    "Subscription debit compensation failed; reconciliation required"
-                );
-                return Err(error_response(
-                    "购买未完成，余额正在等待核对，请勿重复提交。",
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ));
-            }
-            Err(error_response(
-                &format!("订阅创建失败: {e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ))
-        }
+        Ok(Ok(None)) => Err(error_response("余额不足", StatusCode::BAD_REQUEST)),
+        _ => Err(balance_purchase_retry()),
     }
+}
+
+fn balance_purchase_retry() -> (StatusCode, Json<Value>) {
+    error_response(
+        "暂时无法确认购买状态，请使用原操作编号重试",
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+async fn fulfill_balance_purchase(
+    state: &AppState,
+    operation_id: &str,
+    purchase: crate::user::BalancePurchase,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let operation_id = operation_id.to_owned();
+    let users = state.user_store.clone();
+    let orders = state.subscription_order_store.clone();
+    let subscriptions = state.subscription_store.clone();
+    tokio::task::spawn_blocking(move || {
+        if !purchase.completed {
+            // Stable IDs make each downstream stage resumable. Never replace an
+            // existing entitlement's usage/cancellation state during a replay.
+            let order = orders.get_or_create_purchase(purchase.order.clone())?;
+            anyhow::ensure!(
+                order.user_id == purchase.order.user_id && order.plan_id == purchase.plan.id,
+                "purchase order does not match its debit receipt"
+            );
+            let sub = subscriptions.get_or_create_purchase(purchase.subscription.clone())?;
+            anyhow::ensure!(
+                sub.user_id == purchase.order.user_id && sub.plan_id == purchase.plan.id,
+                "subscription does not match its debit receipt"
+            );
+            users.complete_durable_balance_purchase(&purchase.order.user_id, &operation_id)?;
+        }
+        Ok::<_, anyhow::Error>(Json(json!({
+            "success": true,
+            "operation_id": operation_id,
+            "data": sub_json(&purchase.subscription, Some(&purchase.plan)),
+        })))
+    })
+    .await
+    .map_err(|_| balance_purchase_retry())?
+    .map_err(|error| {
+        tracing::error!(%error, "Subscription purchase needs recovery");
+        balance_purchase_retry()
+    })
 }
 
 /// POST /api/subscription/admin/bind — 管理员给用户绑定订阅（对齐 AdminBindSubscription）。

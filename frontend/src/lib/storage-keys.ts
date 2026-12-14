@@ -109,6 +109,8 @@ export const FILTERS = {
 
 /** 业务偏好 */
 export const BIZ = {
+  /** Per verified account; only plan and operation IDs, never payment or session data. */
+  SUBSCRIPTION_OPERATION_PREFIX: 'aigx-wallet.subscription-operation.v1.',
   OFFICIAL_PRICES: 'aigx-official-prices',
   REPORT_DONUT_SETTINGS: 'aigx-report-donut-settings',
   PROMPTS: 'aigx_prompts',
@@ -147,6 +149,7 @@ export const SESSION = {
 /** 通配族键类型：`aigx-tbl-cols.<页面域>` / `aigx-tbl-pagesize.<页面域>` */
 export type ColcfgKey = `${typeof TABLE_COLUMNS.COLCFG_PREFIX}${string}`;
 export type PageSizeKey = `${typeof TABLE_COLUMNS.PAGE_SIZE_PREFIX}${string}`;
+export type SubscriptionOperationKey = `${typeof BIZ.SUBSCRIPTION_OPERATION_PREFIX}${string}`;
 
 /** 固定键的联合类型（各 namespace 的字面量值并集） */
 export type FixedStorageKey =
@@ -161,7 +164,7 @@ export type FixedStorageKey =
   | (typeof SESSION)[keyof typeof SESSION];
 
 /** 存储键全集：固定键 + 两个通配族 */
-export type StorageKey = FixedStorageKey | ColcfgKey | PageSizeKey;
+export type StorageKey = FixedStorageKey | ColcfgKey | PageSizeKey | SubscriptionOperationKey;
 
 /** 产出列配置键（通配族，页面域来自 COLCFG_DOMAINS 或新页面） */
 export function tableColcfgKey(domain: string): ColcfgKey {
@@ -171,6 +174,10 @@ export function tableColcfgKey(domain: string): ColcfgKey {
 /** 产出每页条数键（通配族） */
 export function tablePageSizeKey(domain: string): PageSizeKey {
   return `${TABLE_COLUMNS.PAGE_SIZE_PREFIX}${domain}`;
+}
+
+export function subscriptionOperationKey(accountId: string): SubscriptionOperationKey {
+  return `${BIZ.SUBSCRIPTION_OPERATION_PREFIX}${encodeURIComponent(accountId)}`;
 }
 
 /** 全部命名空间的聚合出口（调用方统一从这里取键） */

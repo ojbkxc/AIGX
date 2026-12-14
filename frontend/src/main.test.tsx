@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ ready: Promise.resolve(), render: vi.fn(), setQuota: vi.fn() }));
+const mocks = vi.hoisted(() => ({ ready: Promise.resolve(), render: vi.fn(), settleQuota: vi.fn() }));
 
 vi.mock('react-dom/client', () => ({
   default: { createRoot: () => ({ render: mocks.render }) },
@@ -9,7 +9,7 @@ vi.mock('./App', () => ({ default: () => null }));
 vi.mock('./i18n', () => ({ i18nReady: mocks.ready }));
 vi.mock('./lib/theme', () => ({ initTheme: vi.fn() }));
 vi.mock('./lib/zoom', () => ({ initZoom: vi.fn() }));
-vi.mock('./lib/quotaRate', () => ({ setQuotaPerYuan: mocks.setQuota }));
+vi.mock('./lib/quotaRate', () => ({ settleInitialQuotaRate: mocks.settleQuota }));
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe('app bootstrap', () => {
-  it('starts quota loading before translations are ready and renders after both', async () => {
+  it('renders once translations are ready while the quota fetch is still pending', async () => {
     const translation = deferred<void>();
     const quota = deferred<{ ok: boolean; json: () => Promise<unknown> }>();
     mocks.ready = translation.promise;
@@ -43,18 +43,17 @@ describe('app bootstrap', () => {
     expect(mocks.render).not.toHaveBeenCalled();
 
     translation.resolve();
-    await translation.promise;
-    expect(mocks.render).not.toHaveBeenCalled();
-    quota.resolve({ ok: true, json: async () => ({ data: { quota_per_yuan: 123 } }) });
     await vi.waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(1));
-    expect(mocks.setQuota).toHaveBeenCalledWith(123);
-    expect(mocks.setQuota.mock.invocationCallOrder[0]).toBeLessThan(mocks.render.mock.invocationCallOrder[0]);
+    expect(mocks.settleQuota).not.toHaveBeenCalled();
+    quota.resolve({ ok: true, json: async () => ({ data: { quota_per_yuan: 123 } }) });
+    await vi.waitFor(() => expect(mocks.settleQuota).toHaveBeenCalledWith(123));
+    expect(mocks.render).toHaveBeenCalledTimes(1);
   });
 
   it('still renders when quota loading fails', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network error')));
     await import('./main');
     await vi.waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(1));
-    expect(mocks.setQuota).not.toHaveBeenCalled();
+    expect(mocks.settleQuota).toHaveBeenCalledWith();
   });
 });

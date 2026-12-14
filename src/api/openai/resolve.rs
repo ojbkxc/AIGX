@@ -2255,7 +2255,23 @@ where
 pub(crate) async fn call_with_precommit_key_recovery<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
+    bridge: Arc<dyn Bridge>,
+    call: F,
+) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
+where
+    F: FnMut(Arc<dyn Bridge>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
+{
+    call_with_key_recovery_if(state, ch, bridge, is_key_auth_failure, call).await
+}
+
+/// Share credential identity, availability and retry caps with an endpoint
+/// that supplies a narrower protocol-specific rejection predicate.
+pub(crate) async fn call_with_key_recovery_if<T, F, Fut>(
+    state: &AppState,
+    ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
+    should_recover: fn(&crate::bridge::BridgeError) -> bool,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2282,7 +2298,7 @@ where
         let Err(error) = &result else {
             return (result, used_bridge);
         };
-        if !is_key_auth_failure(error) {
+        if !should_recover(error) {
             return (result, used_bridge);
         }
         persist_key_failure(state, &ch.id, &key, error);

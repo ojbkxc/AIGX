@@ -1,4 +1,5 @@
 import { useCallback, useState, useEffect } from 'react';
+import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { Copy, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -38,6 +39,7 @@ interface Me {
 }
 
 export default function Profile(): JSX.Element {
+  useQuotaRate();
   const { t, i18n } = useTranslation();
   const addToast = useToast();
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);

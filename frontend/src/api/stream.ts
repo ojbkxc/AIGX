@@ -13,6 +13,7 @@ import { extractToolCalls, extractUsage, type ToolCallWireMode } from '@/lib/too
 import { readSseBody, splitSseFrames, type SseFrame } from '@/lib/stream';
 import type { ChatStreamCallback, PlaygroundChatRequest } from '@/types';
 
+import { parseRequestId } from '../lib/request-id';
 import { API_BASE, authHeaders } from './client';
 import { handleUnauthorized } from './auth-session';
 
@@ -149,9 +150,16 @@ export function parseSseFrame(
 }
 
 const INPUT_POLICY_MESSAGE = 'This message was blocked by the configured input content policy';
-export class ContentPolicyBlockedError extends Error {
-  constructor() {
-    super(INPUT_POLICY_MESSAGE);
+export class ChatRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly requestId: string | null = null) {
+    super(message);
+    this.name = 'ChatRequestError';
+  }
+}
+
+export class ContentPolicyBlockedError extends ChatRequestError {
+  constructor(requestId: string | null = null) {
+    super(INPUT_POLICY_MESSAGE, 403, requestId);
     this.name = 'ContentPolicyBlockedError';
   }
 }
@@ -189,9 +197,11 @@ export async function testChannelChatStream(
     const text = await res.text().catch(() => '');
     let msg = text;
     let blockedInput = false;
+    let requestId = parseRequestId(res.headers.get('X-AIGX-Request-ID'));
     if (text) {
       try {
         const parsed = JSON.parse(text) as Record<string, unknown>;
+        requestId = parseRequestId(parsed?.request_id) ?? requestId;
         blockedInput = res.status === 403 && Boolean(parsed && (
           parsed.code === 'content_policy_blocked' || parsed.error === INPUT_POLICY_MESSAGE
         ));
@@ -203,8 +213,8 @@ export async function testChannelChatStream(
         // 非 JSON 错误体，直接抛原文
       }
     }
-    if (blockedInput) throw new ContentPolicyBlockedError();
-    throw new Error(msg || `Request failed with status ${res.status}`);
+    if (blockedInput) throw new ContentPolicyBlockedError(requestId);
+    throw new ChatRequestError(msg || `Request failed with status ${res.status}`, res.status, requestId);
   }
 
   await readSseResponse(res, onDelta, signal, opts);

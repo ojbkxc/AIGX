@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { isAdmin } from '../lib/utils';
 import { api } from '../api';
+import { getToken } from '../api/auth-session';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable, Pagination } from '../components/ui';
@@ -16,7 +17,7 @@ import {
   type TableColumnItem,
   type TableColumnState,
 } from '../lib/tableColumns';
-import { tableColcfgKey } from '../lib/storage-keys';
+import { subscriptionOperationKey, tableColcfgKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { Tooltip } from '../components/ui';
@@ -25,6 +26,16 @@ import { setQuotaPerYuan } from '../lib/quotaRate';
 import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import { readPaymentReturn, walletPathWithoutReturn, walletOrderStatus } from '../lib/wallet-return';
+import {
+  clearPendingSubscription,
+  confirmsSubscription,
+  isDefinitiveSubscriptionRejection,
+  readPendingSubscription,
+  savePendingSubscription,
+  SubscriptionPurchaseConflict,
+  withSubscriptionPurchaseLock,
+  type PendingSubscriptionPurchase,
+} from '../lib/subscription-purchase';
 import WalletLedger from '../components/WalletLedger';
 import './Wallet.css';
 
@@ -35,6 +46,7 @@ interface WalletQuote {
 }
 
 interface WalletUser {
+  id?: string | number;
   email?: string;
   username?: string;
   quota?: number;
@@ -110,6 +122,12 @@ interface WalletOrder {
   payment_method?: string;
   status?: string;
   create_time?: number;
+}
+
+function walletAccountId(user: Pick<WalletUser, 'id'> | null | undefined): string | null {
+  const id = user?.id;
+  return typeof id === 'string' && id.trim() ? id
+    : typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : null;
 }
 
 const LS_TCOLS = tableColcfgKey('wallet-orders');
@@ -232,6 +250,41 @@ export default function Wallet(): JSX.Element {
   const [subPlans, setSubPlans] = useState<SubPlan[]>([]);
   const [mySubs, setMySubs] = useState<MySubscription[]>([]);
   const [buyingSubId, setBuyingSubId] = useState<string | null>(null);
+  const [subscriptionPurchaseError, setSubscriptionPurchaseError] = useState('');
+  const [subscriptionStorage, setSubscriptionStorage] = useState<{
+    accountId: string;
+    pending: PendingSubscriptionPurchase | null;
+    unavailable: boolean;
+  } | null>(null);
+  const subscriptionRunning = useRef(false);
+  const currentSubscriptionAccount = useRef<string | null>(null);
+  const accountId = walletAccountId(me);
+  const currentSubscriptionStorage = subscriptionStorage?.accountId === accountId ? subscriptionStorage : null;
+  const pendingSubscription = currentSubscriptionStorage?.pending ?? null;
+  const refreshSubscriptionStorage = useCallback((id: string) => {
+    if (currentSubscriptionAccount.current !== id) return;
+    try {
+      setSubscriptionStorage({ accountId: id, pending: readPendingSubscription(id), unavailable: false });
+    } catch {
+      setSubscriptionStorage({ accountId: id, pending: null, unavailable: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    currentSubscriptionAccount.current = accountId;
+    setSubscriptionPurchaseError('');
+    if (accountId) refreshSubscriptionStorage(accountId);
+    const onStorage = (event: StorageEvent): void => {
+      if (accountId && (event.key === subscriptionOperationKey(accountId) || event.key === null)) {
+        refreshSubscriptionStorage(accountId);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      currentSubscriptionAccount.current = null;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [accountId, refreshSubscriptionStorage]);
   // 兑换码/充值表单内联错误（页面顶部 error 离表单太远，用户看不到）
   const [redeemError, setRedeemError] = useState('');
   const [topupError, setTopupError] = useState('');
@@ -427,8 +480,104 @@ export default function Wallet(): JSX.Element {
     }
   };
 
-  /** 余额购买订阅（#85）：扣余额 → 建订阅实例（独立配额池 + 时长 + 分组升级） */
+  /** Keep one durable operation per verified account until its outcome is certain. */
+  const submitSubscription = async (id: string, planId: string, retryOperationId?: string): Promise<void> => {
+    if (subscriptionRunning.current || currentSubscriptionAccount.current !== id) return;
+    const session = getToken();
+    const isSameAccount = (): boolean => currentSubscriptionAccount.current === id && getToken() === session;
+    subscriptionRunning.current = true;
+    setBuyingSubId(planId);
+    setSubscriptionPurchaseError('');
+    try {
+      const started = await withSubscriptionPurchaseLock(id, async () => {
+        // Cross-tab sign-out or an account change while the confirmation was
+        // open must not send a purchase under another account's credentials.
+        let verified: Awaited<ReturnType<typeof api.getMe>>;
+        try {
+          verified = await api.getMe();
+        } catch {
+          if (isSameAccount()) setSubscriptionPurchaseError(t('无法核对当前账户，未提交订阅购买。请刷新钱包后重试。'));
+          return;
+        }
+        if (!isSameAccount() || !verified.success || walletAccountId(verified.data) !== id) {
+          if (currentSubscriptionAccount.current === id) {
+            setSubscriptionPurchaseError(t('无法核对当前账户，未提交订阅购买。请刷新钱包后重试。'));
+          }
+          return;
+        }
+
+        let operation: PendingSubscriptionPurchase;
+        try {
+          operation = savePendingSubscription(id, planId, retryOperationId);
+          refreshSubscriptionStorage(id);
+        } catch (error) {
+          refreshSubscriptionStorage(id);
+          if (isSameAccount()) {
+            setSubscriptionPurchaseError(t(error instanceof SubscriptionPurchaseConflict
+              ? '本设备已有其他购买操作，请先核对该操作。'
+              : '无法保存订阅购买记录，未提交购买。请先恢复浏览器存储或联系管理员。'));
+          }
+          return;
+        }
+
+        const finalizeLocalOperation = (): void => {
+          try {
+            clearPendingSubscription(id, operation.operation_id);
+          } catch {
+            // Keeping the same ID is safe even after a verified response.
+          }
+          refreshSubscriptionStorage(id);
+        };
+        const controller = new AbortController();
+        const deadline = window.setTimeout(() => controller.abort(), 30_000);
+        try {
+          const result = await api.subscriptionBalancePay(operation.plan_id, operation.operation_id, controller.signal);
+          if (!confirmsSubscription(result, operation, id)) {
+            if (isSameAccount()) setSubscriptionPurchaseError(t('暂时无法确认订阅购买结果。请使用原操作继续核对，不要发起新购买。'));
+            return;
+          }
+          finalizeLocalOperation();
+          if (!isSameAccount()) return;
+          addToast(t('订阅购买成功'));
+          const [meRes, subsRes] = await Promise.all([
+            api.getMe().catch(() => null),
+            api.subscriptionSelf().catch(() => null),
+          ]);
+          if (!isSameAccount()) return;
+          if (meRes?.success && walletAccountId(meRes.data) === id) setMe(meRes.data as WalletUser);
+          if (subsRes?.success && Array.isArray(subsRes.data)) setMySubs(subsRes.data as unknown as MySubscription[]);
+        } catch (error) {
+          if (isDefinitiveSubscriptionRejection(error)) {
+            finalizeLocalOperation();
+            if (isSameAccount()) {
+              setSubscriptionPurchaseError(error instanceof Error ? error.message : t('订阅购买未提交，请检查余额和套餐。'));
+            }
+          } else if (isSameAccount()) {
+            const conflict = !!error && typeof error === 'object' && 'status' in error && error.status === 409;
+            setSubscriptionPurchaseError(t(conflict
+              ? '订阅操作与服务器记录冲突。请保留原操作编号，勿发起新购买；持续冲突请联系管理员。'
+              : '暂时无法确认订阅购买结果。请使用原操作继续核对，不要发起新购买。'));
+          }
+        } finally {
+          window.clearTimeout(deadline);
+        }
+      });
+      if (!started && isSameAccount()) {
+        refreshSubscriptionStorage(id);
+        setSubscriptionPurchaseError(t('另一标签页正在处理此账户的订阅，请稍后核对结果。'));
+      }
+    } catch {
+      if (isSameAccount()) {
+        setSubscriptionPurchaseError(t('暂时无法确认订阅购买结果。请使用原操作继续核对，不要发起新购买。'));
+      }
+    } finally {
+      subscriptionRunning.current = false;
+      setBuyingSubId(null);
+    }
+  };
+
   const handleBuySubscription = (p: SubPlan) => {
+    if (!accountId || !currentSubscriptionStorage || currentSubscriptionStorage.unavailable || pendingSubscription) return;
     setConfirmState({
       title: t('确认购买订阅'),
       message: (
@@ -439,24 +588,25 @@ export default function Wallet(): JSX.Element {
         </>
       ),
       confirmText: t('确认购买'),
-      onConfirm: async () => {
-        setBuyingSubId(p.id);
-        try {
-          await api.subscriptionBalancePay(p.id);
-          addToast(t('订阅购买成功'));
-          // 刷新余额与订阅列表
-          const [meRes, subsRes] = await Promise.all([
-            api.getMe().catch(() => null),
-            api.subscriptionSelf().catch(() => null),
-          ]);
-          if (meRes) setMe(meRes.data as WalletUser | null);
-          if (subsRes && Array.isArray(subsRes.data)) setMySubs(subsRes.data as unknown as MySubscription[]);
-        } catch (err) {
-          addToast(err instanceof Error ? err.message : String(err), 'error');
-        } finally {
-          setBuyingSubId(null);
-        }
-      },
+      onConfirm: () => submitSubscription(accountId, p.id),
+    });
+  };
+
+  const handleRetrySubscription = (operation: PendingSubscriptionPurchase) => {
+    if (!accountId) return;
+    const plan = subPlans.find((p) => p.id === operation.plan_id);
+    setConfirmState({
+      title: t('继续核对原订阅购买'),
+      message: (
+        <>
+          {t('继续使用原操作编号核对「{{name}}」。如原请求未执行，此次可能完成原购买。', {
+            name: plan?.name ?? operation.plan_id,
+          })}
+          {plan ? <><br />{t('当前售价')}：{fmtYuan(Number(plan.price || 0))}</> : null}
+        </>
+      ),
+      confirmText: t('确认继续'),
+      onConfirm: () => submitSubscription(accountId, operation.plan_id, operation.operation_id),
     });
   };
 
@@ -798,8 +948,27 @@ export default function Wallet(): JSX.Element {
       )}
 
       {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
-      {subPlans.length > 0 && (
+      {(subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (
         <Card title={t('订阅套餐')} bodyClassName="">
+          {currentSubscriptionStorage?.unavailable && !subscriptionPurchaseError && (
+            <p className="error-message" role="alert">{t('无法保存订阅购买记录，未提交购买。请先恢复浏览器存储或联系管理员。')}</p>
+          )}
+          {subscriptionPurchaseError && <p className="error-message" role="alert">{subscriptionPurchaseError}</p>}
+          {pendingSubscription && (
+            <div className="wallet-payment-return">
+              <p role="status">
+                {t('订阅「{{name}}」的上一次购买尚待核对，请勿重复购买。', {
+                  name: subPlans.find((p) => p.id === pendingSubscription.plan_id)?.name ?? pendingSubscription.plan_id,
+                })}
+              </p>
+              <div className="wallet-payment-return-actions">
+                <Button variant="outline" size="sm" disabled={buyingSubId !== null} onClick={() => handleRetrySubscription(pendingSubscription)}>
+                  {buyingSubId !== null ? t('购买中...') : t('继续核对原订阅购买')}
+                </Button>
+                <span>{t('购买操作编号')}：<code className="key-value">{pendingSubscription.operation_id}</code></span>
+              </div>
+            </div>
+          )}
           <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
             {subPlans.map((p) => (
               <div key={p.id} className="plan-card wallet-plan-card">
@@ -833,7 +1002,8 @@ export default function Wallet(): JSX.Element {
                 <Button
                   size="sm"
                   className="wallet-plan-buy"
-                  disabled={buyingSubId === p.id || p.allow_balance_pay === false}
+                  disabled={buyingSubId !== null || p.allow_balance_pay === false || !currentSubscriptionStorage
+                    || currentSubscriptionStorage.unavailable || Boolean(pendingSubscription)}
                   onClick={() => handleBuySubscription(p)}
                 >
                   {p.allow_balance_pay === false

@@ -271,6 +271,68 @@ pub async fn handle_gateway_verification(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct ExactRequestLogQuery {
+    request: String,
+}
+
+fn valid_support_request_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 128
+        && bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+}
+
+fn exact_visible_request_log(
+    store: &crate::log::RequestLogStore,
+    request: &str,
+    owner: Option<&str>,
+) -> Option<crate::log::RequestLog> {
+    if !valid_support_request_id(request) {
+        return None;
+    }
+    store
+        .get_by_request_id(request)
+        .filter(|log| owner.is_none_or(|id| log.user_id.as_deref() == Some(id)))
+}
+
+/// Exact lookup for a support ID, with the same visibility/redaction as list.
+pub async fn handle_exact_request_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ExactRequestLogQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let admin = verify_admin(&state, &headers).await.is_ok();
+    let owner = if admin {
+        None
+    } else {
+        Some(verify_user(&state, &headers).await?.id)
+    };
+    let store = state.log_store.clone();
+    let row = tokio::task::spawn_blocking(move || {
+        exact_visible_request_log(&store.requests, &query.request, owner.as_deref())
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Request log lookup failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?;
+    // Same 404 for unknown/expired/foreign IDs, including ownerless admin logs.
+    let row = row.ok_or_else(|| error_response("Request log not found", StatusCode::NOT_FOUND))?;
+    let mut data = logs_with_user_email(
+        &state,
+        vec![serde_json::to_value(row).unwrap_or(Value::Null)],
+        admin,
+    );
+    Ok(Json(
+        serde_json::json!({ "success": true, "data": data.pop() }),
+    ))
+}
+
 /// 列出审计日志（仅管理员，审计日志保持 admin only）
 pub async fn handle_list_audit_logs(
     State(state): State<AppState>,
@@ -1501,6 +1563,23 @@ mod tests {
     }
 
     // ── aigx_logs_purge：before 边界 + 单次限量 + pre-audit 存活 ──────────────
+
+    #[test]
+    fn exact_request_does_not_distinguish_missing_foreign_or_ownerless_for_members() {
+        let store = test_log_store("exact_request_access");
+        let mut row = crate::log::RequestLog::new();
+        row.request_id = Some("req-owner".into());
+        row.user_id = Some("owner".into());
+        store.requests.add(row).unwrap();
+        let mut ownerless = crate::log::RequestLog::new();
+        ownerless.request_id = Some("req-admin".into());
+        store.requests.add(ownerless).unwrap();
+        assert!(exact_visible_request_log(&store.requests, "req-owner", Some("owner")).is_some());
+        assert!(exact_visible_request_log(&store.requests, "req-owner", None).is_some());
+        for id in ["req-missing", "req-owner", "req-admin", "bad/id"] {
+            assert!(exact_visible_request_log(&store.requests, id, Some("unrelated")).is_none());
+        }
+    }
 
     /// 每用例独占一个干净目录（先清后建，避免复用进程内残留的 aigx.db）。
     fn test_log_store(tag: &str) -> crate::log::LogStore {

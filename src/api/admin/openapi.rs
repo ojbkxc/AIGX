@@ -719,7 +719,7 @@ fn paths_payment() -> Value {
             "get": op("订阅", "本人订阅状态")
         },
         "/api/subscription/balance/pay": {
-            "post": op_body("订阅", "余额购买订阅", "plan_id: string")
+            "post": op_body("订阅", "余额购买订阅（使用相同操作编号恢复）", "plan_id / operation_id")
         },
         "/api/subscription/admin/bind": {
             "post": op_body("订阅", "管理端为用户绑定订阅（写操作）", "user_id/plan_id: string")
@@ -757,6 +757,11 @@ fn paths_logs() -> Value {
             "delete": op_params("日志", "按条件删除请求日志", &[
                 query_param("start", "integer", "起始 unix 时间戳"),
                 query_param("end", "integer", "截止 unix 时间戳")
+            ])
+        },
+        "/api/logs/requests/exact": {
+            "get": op_params("日志", "按请求编号查询授权可见的单条记录", &[
+                query_param("request", "string", "站点生成的请求编号")
             ])
         },
         "/api/logs/gateway-verification": {
@@ -1862,6 +1867,7 @@ mod tests {
         add("/api/logs/cleanup", &["post"]);
         add("/api/logs/requests", &["delete", "get"]);
         add("/api/logs/gateway-verification", &["get"]);
+        add("/api/logs/requests/exact", &["get"]);
         add("/api/logs/requests/clear", &["delete"]);
         add("/api/logs/requests/export", &["get"]);
         add("/api/logs/retention", &["get", "put"]);

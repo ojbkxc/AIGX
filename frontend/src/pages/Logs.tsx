@@ -1,4 +1,6 @@
 import { REQUEST_FLAG_NOTE, chatSurfaceLabel, purgeObservationLabel } from '../lib/request-log-status';
+import { parseRequestId } from '../lib/request-id';
+import { useQuotaRate } from '../lib/quotaRate';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,7 +33,7 @@ import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { RequestLogDetail, AuditLogDetail } from '../components/LogDetailDialogs';
-import { Badge, Button, Card, Loading, EmptyState, Tooltip } from '../components/ui';
+import { Badge, Button, Card, Loading, EmptyState, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import './Logs.css';
 
@@ -394,12 +396,51 @@ export function ModelCell({ model, originModel, admin }: {
   );
 }
 
+export function LinkedRequestLog({ id, admin, onClose }: { id: string; admin: boolean; onClose: () => void }): JSX.Element {
+  const { t } = useTranslation();
+  const [state, setState] = useState<{ state: 'loading' | 'missing' | 'error' } | { state: 'found'; row: RequestLogItem }>({ state: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setState({ state: 'loading' });
+    void api.getExactRequestLog(id, controller.signal).then((res) => {
+      if (!active) return;
+      const row = res.data as unknown as RequestLogItem | undefined;
+      if (res.success && row && (typeof row.id === 'string' || typeof row.id === 'number')) setState({ state: 'found', row });
+      else setState({ state: 'error' });
+    }).catch((error: unknown) => {
+      if (!active) return;
+      const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+      setState({ state: status === 404 ? 'missing' : 'error' });
+    });
+    return () => { active = false; controller.abort(); };
+  }, [id, attempt]);
+
+  if (state.state === 'found') return <RequestLogDetail log={state.row} admin={admin} onClose={onClose} />;
+  return (
+    <Modal open title={t('查找请求记录')} onClose={onClose} size="sm">
+      {state.state === 'loading' && <p role="status">{t('正在打开请求记录…')}</p>}
+      {state.state === 'missing' && <p>{t('未找到可查看的请求记录。请核对请求 ID，或返回日志列表。')}</p>}
+      {state.state === 'error' && <p role="alert">{t('暂时无法读取请求记录。')}</p>}
+      {state.state !== 'loading' && <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>{t('重试')}</Button>}
+    </Modal>
+  );
+}
+
 export default function Logs(): JSX.Element {
+  useQuotaRate();
   const admin = isAdmin();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   // A-21：tab/view/range/status/page 同步进 URL，刷新/分享后保持视图与筛选。
   const [params, setParams] = useSearchParams();
+  const linkedRequest = parseRequestId(params.get('request'));
+  const closeLinkedRequest = (): void => {
+    const next = new URLSearchParams(params);
+    next.delete('request');
+    setParams(next, { replace: true });
+  };
   const [tab, setTab] = useState<LogTab>(() => (admin && params.get('tab') === 'audits' ? 'audits' : 'requests'));
   const [view, setView] = useState<LogView>(() => (tab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table'));
   const [logs, setLogs] = useState<LogItem[]>([]);
@@ -466,13 +507,14 @@ export default function Logs(): JSX.Element {
     }
     // Construct from an allowlist, not the current URL or any draft/free-text fields.
     const next = writeLogLink(appliedFilters, { tab, view, page });
+    if (linkedRequest) next.set('request', linkedRequest);
     const nextStr = next.toString();
     if (nextStr !== current) {
       lastUrlRef.current = nextStr;
       setParams(next, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [admin, tab, view, appliedFilters, page, params, setParams]);
+  }, [admin, tab, view, appliedFilters, page, params, setParams, linkedRequest]);
 
   // 列设置已迁公共层（tableColumns v2）。两个 Tab 列集不同 → 各自一份键；
   // defs 含管理员专属列（check/user/channel），登录态变化时读回走演进/插回，
@@ -1662,10 +1704,11 @@ export default function Logs(): JSX.Element {
       </Card>
 
       {/* 行点击详情弹窗 */}
-      {detail && isRequest(detail) && (
+      {linkedRequest && <LinkedRequestLog key={linkedRequest} id={linkedRequest} admin={admin} onClose={closeLinkedRequest} />}
+      {!linkedRequest && detail && isRequest(detail) && (
         <RequestLogDetail log={detail} admin={admin} onClose={() => setDetail(null)} />
       )}
-      {detail && !isRequest(detail) && (
+      {!linkedRequest && detail && !isRequest(detail) && (
         <AuditLogDetail log={detail} onClose={() => setDetail(null)} />
       )}
 

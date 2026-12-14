@@ -109,6 +109,8 @@ pub struct User {
     topup_receipts: HashMap<String, i64>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     quota_adjustments: HashMap<String, QuotaAdjustment>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    balance_purchases: HashMap<String, BalancePurchase>,
     #[serde(default, skip_serializing_if = "WalletJournal::is_empty")]
     wallet_journal: WalletJournal,
     /// 已用配额
@@ -238,6 +240,12 @@ impl User {
                 .quota_adjustments
                 .iter()
                 .all(|(id, receipt)| self.quota_adjustments.get(id) == Some(receipt))
+            && current.balance_purchases.iter().all(|(id, receipt)| {
+                self.balance_purchases.get(id).is_some_and(|next| {
+                    next.order.order_no == receipt.order.order_no
+                        && (!receipt.completed || next.completed)
+                })
+            })
     }
 
     /// 剩余可用配额（扣除已用 + 已预留，非负）
@@ -275,8 +283,19 @@ impl User {
 #[error("user snapshot is already current or superseded")]
 struct StaleUserSnapshot;
 
+/// Durable debit receipt and frozen downstream intent. A pending receipt is
+/// never discarded on ambiguous downstream errors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct BalancePurchase {
+    pub plan: crate::plan::Plan,
+    pub subscription: crate::plan::subscription::UserSubscription,
+    pub order: crate::payment::subscription_order::SubscriptionOrder,
+    pub completed: bool,
+}
+
 /// Single-use compensation data for a local balance purchase. This is not a
 /// cross-store transaction receipt and is intentionally not a public DTO.
+#[cfg(test)]
 pub(crate) struct SubscriptionPurchaseDebit {
     amount: i64,
     pub(crate) previous_group: Option<String>,
@@ -458,6 +477,7 @@ impl UserStore {
             quota,
             topup_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
+            balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -512,6 +532,7 @@ impl UserStore {
             quota,
             topup_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
+            balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -568,6 +589,7 @@ impl UserStore {
             quota,
             topup_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
+            balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -941,8 +963,116 @@ impl UserStore {
         Ok(())
     }
 
+    pub(crate) fn balance_purchase(
+        &self,
+        id: &str,
+        operation_id: &str,
+    ) -> (Option<BalancePurchase>, bool) {
+        let users = self.by_id.read();
+        let Some(user) = users.get(id) else {
+            return (None, false);
+        };
+        (
+            user.balance_purchases.get(operation_id).cloned(),
+            user.balance_purchases
+                .values()
+                .any(|entry| !entry.completed),
+        )
+    }
+
+    pub(crate) fn begin_durable_balance_purchase(
+        &self,
+        id: &str,
+        operation_id: &str,
+        amount: i64,
+        mut purchase: BalancePurchase,
+    ) -> Result<Option<BalancePurchase>> {
+        anyhow::ensure!(
+            amount >= 0
+                && purchase.subscription.user_id == id
+                && purchase.order.user_id == id
+                && !purchase.completed,
+            "invalid subscription purchase"
+        );
+        let mut users = self.by_id.write();
+        let user = users
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+        if let Some(existing) = user.balance_purchases.get(operation_id) {
+            anyhow::ensure!(
+                existing.plan.id == purchase.plan.id,
+                "operation plan changed"
+            );
+            return Ok(Some(existing.clone()));
+        }
+        anyhow::ensure!(
+            !user
+                .balance_purchases
+                .values()
+                .any(|entry| !entry.completed),
+            "another purchase needs recovery"
+        );
+        if user.remaining() < amount {
+            return Ok(None);
+        }
+        let mut next = user.clone();
+        let upgrade = &purchase.subscription.upgrade_group;
+        if !upgrade.is_empty() && &user.group != upgrade {
+            purchase
+                .subscription
+                .prev_user_group
+                .clone_from(&user.group);
+            next.group.clone_from(upgrade);
+        }
+        next.quota = next
+            .quota
+            .checked_sub(amount)
+            .ok_or_else(|| anyhow::anyhow!("subscription quota underflow"))?;
+        next.version = next
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        next.balance_purchases
+            .insert(operation_id.to_owned(), purchase.clone());
+        *user = self.commit_wallet_change(
+            user,
+            next,
+            WalletEventKind::SubscriptionPurchase,
+            Some(purchase.order.order_no.clone()),
+        )?;
+        Ok(Some(purchase))
+    }
+
+    pub(crate) fn complete_durable_balance_purchase(
+        &self,
+        id: &str,
+        operation_id: &str,
+    ) -> Result<()> {
+        // Preserve all balance/activity mutations that occurred during provisioning.
+        let mut users = self.by_id.write();
+        let user = users
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+        let mut next = user.clone();
+        let entry = next
+            .balance_purchases
+            .get_mut(operation_id)
+            .ok_or_else(|| anyhow::anyhow!("pending purchase not found"))?;
+        if !entry.completed {
+            entry.completed = true;
+            next.version = next
+                .version
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+            self.commit_user_edit(&next)?;
+            *user = next;
+        }
+        Ok(())
+    }
+
     /// Check and apply the balance charge and group upgrade together. A rejected
     /// payment or a failed user snapshot write must not publish a group change.
+    #[cfg(test)]
     pub(crate) fn begin_subscription_purchase(
         &self,
         id: &str,
@@ -988,6 +1118,7 @@ impl UserStore {
 
     /// Compensate when creating the subscription fails. Retain unrelated
     /// balance changes and do not overwrite a newer move to another group.
+    #[cfg(test)]
     pub(crate) fn rollback_subscription_purchase(
         &self,
         id: &str,
@@ -1494,6 +1625,88 @@ mod tests {
             restarted.adjust_quota(&user.id, "op-1", 20, "different", "admin"),
             Err(QuotaAdjustmentError::Conflict)
         ));
+    }
+
+    #[test]
+    fn balance_purchase_recovers_after_debit_and_order_without_double_charge() {
+        let dir = TempDir::new().unwrap();
+        let files = Arc::new(FileStore::new(dir.path().to_owned()));
+        let users = UserStore::new(files.clone());
+        let user = users
+            .create("subscription@test.com", "pw", Role::User, 100)
+            .unwrap();
+        let purchase: BalancePurchase = serde_json::from_value(serde_json::json!({
+            "plan": {"id": "plan", "name": "Plan", "created_at": 1, "updated_at": 1},
+            "subscription": {"id": "stable-sub", "user_id": user.id, "plan_id": "plan",
+                "start_time": 1, "end_time": 100, "created_at": 1, "upgrade_group": "premium"},
+            "order": {"order_no": "stable-order", "user_id": user.id, "plan_id": "plan",
+                "plan_name": "Plan", "order_type": "new", "period": "month", "create_time": 1,
+                "status": "paid"},
+            "completed": false
+        }))
+        .unwrap();
+        assert!(users
+            .begin_durable_balance_purchase(&user.id, "op-1", 101, purchase.clone())
+            .unwrap()
+            .is_none());
+        assert!(!users.balance_purchase(&user.id, "op-1").1);
+        users
+            .begin_durable_balance_purchase(&user.id, "op-1", 40, purchase.clone())
+            .unwrap()
+            .unwrap();
+        assert!(users
+            .begin_durable_balance_purchase(&user.id, "op-2", 40, purchase.clone())
+            .is_err());
+        drop(users);
+        let users = UserStore::new(files.clone());
+        users.load().unwrap();
+        let receipt = users.balance_purchase(&user.id, "op-1").0.unwrap();
+        assert_eq!(receipt.subscription.prev_user_group, "default");
+        assert!(!receipt.completed);
+        users
+            .begin_durable_balance_purchase(&user.id, "op-1", 40, purchase)
+            .unwrap()
+            .unwrap();
+        let orders = crate::payment::subscription_order::SubscriptionOrderStore::new(files.clone());
+        orders
+            .get_or_create_purchase(receipt.order.clone())
+            .unwrap();
+        drop(orders);
+        let orders = crate::payment::subscription_order::SubscriptionOrderStore::new(files.clone());
+        orders.load().unwrap();
+        let subs = crate::plan::subscription::SubscriptionStore::new(files.clone());
+        assert_eq!(
+            orders
+                .get_or_create_purchase(receipt.order.clone())
+                .unwrap()
+                .order_no,
+            "stable-order"
+        );
+        let mut already_used = subs
+            .get_or_create_purchase(receipt.subscription.clone())
+            .unwrap();
+        already_used.amount_used = 9;
+        subs.create(already_used).unwrap();
+        assert_eq!(
+            subs.get_or_create_purchase(receipt.subscription)
+                .unwrap()
+                .amount_used,
+            9
+        );
+        users
+            .complete_durable_balance_purchase(&user.id, "op-1")
+            .unwrap();
+        drop(users);
+        let users = UserStore::new(files);
+        users.load().unwrap();
+        assert!(
+            users
+                .balance_purchase(&user.id, "op-1")
+                .0
+                .unwrap()
+                .completed
+        );
+        assert_eq!(users.get_by_id(&user.id).unwrap().quota, 60);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 // 铺满全页）。权限矩阵：管理员 = A2A 全量报表 ∪ AIGX 渠道/租户维（一张不落）；
 // 普通用户 = 个人账单口径（report_scope 收敛），admin 专属端点 enabled=false
 // 根本不发请求。时间档六档含自定义区间（start/end 参数，热力图固定 365 天）。
+import { useQuotaRate } from '../lib/quotaRate';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
@@ -49,6 +50,7 @@ function RefreshIcon({ spinning }: { spinning: boolean }): JSX.Element {
 }
 
 export default function Dashboard(): JSX.Element {
+  useQuotaRate();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const admin = isAdmin();

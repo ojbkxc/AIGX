@@ -936,6 +936,40 @@ pub(crate) fn text_has_balance_evidence(
     HINTS.iter().any(|h| lower.contains(h))
 }
 
+#[derive(Clone, Copy)]
+struct CooldownProbe {
+    started: Instant,
+    owner: u64,
+}
+
+fn next_dispatch_probe_owner() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) struct WebsiteDispatchProbe {
+    store: Arc<ChannelStore>,
+    channel_id: String,
+    owner: u64,
+    cooldown_probe: bool,
+    breaker_probe: bool,
+}
+
+impl Drop for WebsiteDispatchProbe {
+    fn drop(&mut self) {
+        if self.breaker_probe {
+            self.store
+                .circuit_breaker
+                .release_owned_probe(&self.channel_id, self.owner);
+        }
+        if self.cooldown_probe {
+            self.store
+                .release_owned_cooldown_probe(&self.channel_id, self.owner);
+        }
+    }
+}
+
 /// 渠道存储 — 管理通用上游渠道，支持 CRUD、按模型调度选取与健康检查。
 ///
 /// 参照 aisix Hub 的两级分发 + new-api channel_cache 的选取逻辑。
@@ -965,9 +999,9 @@ pub struct ChannelStore {
     /// 成功恢复（clear_cooldown / record_channel_success）时清零。
     cooldown_failures: dashmap::DashMap<String, u32>,
     /// 半开探测在途标记：冷却到期后只放行首个试探请求，其余继续拦截。
-    /// 值为占位时刻（用于 TTL 惰性清除防泄漏）。
+    /// 值含占位时刻与身份；超过 TTL 的旧占位只由真实派发替换。
     /// 试探成功由 clear_cooldown 清除；试探失败由 mark_cooldown 清除并重新冷却。
-    half_open_inflight: dashmap::DashMap<String, Instant>,
+    half_open_inflight: dashmap::DashMap<String, CooldownProbe>,
     /// `mark_used` 的**锁外**节流表：channel_id → 最近一次「刷新 `last_used_at`
     /// 并落盘」的 unix 时间戳（秒）。
     ///
@@ -1687,8 +1721,7 @@ impl ChannelStore {
     ///
     /// **纯查询约束**：本方法不得写 `half_open_inflight`——它被看板轮询、诊断、
     /// `/v1/models` 过滤等查询型调用点使用，写副作用会误占半开名额，使真实流量
-    /// 被拦、半开探测失效。真正有副作用的放行决策在 [`Self::is_dispatch_allowed`]，
-    /// 仅候选构造阶段调用。
+    /// 被拦、半开探测失效。真正的放行由生产选择器或网站的实际派发执行。
     pub fn is_in_cooldown(&self, id: &str) -> bool {
         match self.cooldowns.get(id) {
             Some(entry) => *entry > Instant::now() || self.half_open_occupied(id),
@@ -1696,31 +1729,15 @@ impl ChannelStore {
         }
     }
 
-    /// 半开占位是否仍有效（纯查询 + 惰性 TTL 清除）。
-    ///
-    /// 冷却到期后 [`Self::is_dispatch_allowed`] 会占位 `half_open_inflight[id]`。
-    /// 占位本应在试探成功（`clear_cooldown`）或失败（`mark_cooldown`）时清除；
-    /// 若试探在两条路径上均未走到（请求被取消等），占位会残留。本方法在查询时
-    /// 检查占位时刻距现在是否超过 [`HALF_OPEN_TTL`]，超时则移除占位并返回 false，
-    /// 防泄漏阻塞后续请求。
+    /// Expired markers are replaced atomically by the next dispatch. A
+    /// query must not erase a newer probe while checking an old marker.
     fn half_open_occupied(&self, id: &str) -> bool {
-        match self.half_open_inflight.get(id) {
-            Some(entry) => {
-                let elapsed = Instant::now().duration_since(*entry);
-                if elapsed > HALF_OPEN_TTL {
-                    // 过期占位：移除防泄漏（占位者未走到成功/失败路径）。
-                    drop(entry);
-                    self.half_open_inflight.remove(id);
-                    false
-                } else {
-                    true
-                }
-            }
-            None => false,
-        }
+        self.half_open_inflight
+            .get(id)
+            .is_some_and(|lease| lease.started.elapsed() <= HALF_OPEN_TTL)
     }
 
-    /// 渠道是否可被调度放行（**唯一有副作用的放行决策**，仅供候选构造阶段调用）。
+    /// 既有生产选择器使用的有副作用放行决策。
     ///
     /// 与 [`Self::is_in_cooldown`] 的区别：本方法在冷却到期时**原子占位**半开名额
     /// 并放行首个试探请求，其余并发请求被拦截。看板/诊断/模型列表等查询型调用点
@@ -1734,32 +1751,65 @@ impl ChannelStore {
     /// `record_channel_success` 清除占位恢复，试探失败由 `mark_cooldown`
     /// 清除占位并重新冷却。
     pub fn is_dispatch_allowed(&self, id: &str) -> bool {
-        match self.cooldowns.get(id) {
-            Some(entry) => {
-                if *entry > Instant::now() {
-                    return false;
-                }
-                // 冷却到期 → 半开：占位放行，仅首个试探拿到名额。
-                match self.half_open_inflight.entry(id.to_string()) {
-                    dashmap::mapref::entry::Entry::Vacant(slot) => {
-                        slot.insert(Instant::now());
-                        true
-                    }
-                    dashmap::mapref::entry::Entry::Occupied(mut slot) => {
-                        // 占位仍在有效期内 = 别人正在试探 → 拦截，**不动时刻**。
-                        if Instant::now().duration_since(*slot.get()) <= HALF_OPEN_TTL {
-                            return false;
-                        }
-                        // 占位已超 TTL（占位者没走到成功/失败路径）→ 接手，
-                        // 时刻重置为本次，语义与 `half_open_occupied` 的惰性
-                        // 清除一致，但不需要先删后插（避免中间态）。
-                        *slot.get_mut() = Instant::now();
-                        true
-                    }
-                }
-            }
-            None => true,
+        self.acquire_owned_cooldown_probe(id, 0).is_ok()
+    }
+
+    fn acquire_owned_cooldown_probe(&self, id: &str, owner: u64) -> Result<bool, &'static str> {
+        let Some(expiry) = self.cooldowns.get(id) else {
+            return Ok(false);
+        };
+        let probe = CooldownProbe {
+            started: Instant::now(),
+            owner,
+        };
+        if *expiry > probe.started {
+            return Err("channel_cooldown");
         }
+        match self.half_open_inflight.entry(id.to_string()) {
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(probe);
+            }
+            dashmap::mapref::entry::Entry::Occupied(mut slot) => {
+                if probe.started.saturating_duration_since(slot.get().started) <= HALF_OPEN_TTL {
+                    return Err("cooldown_probe_in_flight");
+                }
+                *slot.get_mut() = probe;
+            }
+        }
+        Ok(true)
+    }
+
+    fn release_owned_cooldown_probe(&self, id: &str, owner: u64) {
+        self.half_open_inflight
+            .remove_if(id, |_, probe| probe.owner == owner);
+    }
+
+    /// Website calls plan read-only. Holding the selected probe in the
+    /// response or dispatch future makes retry, timeout and cancellation safe.
+    pub(crate) fn claim_website_dispatch(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<Option<Arc<WebsiteDispatchProbe>>, &'static str> {
+        let owner = next_dispatch_probe_owner();
+        let cooldown_probe = self.acquire_owned_cooldown_probe(id, owner)?;
+        let breaker_probe = match self.circuit_breaker.acquire_owned_probe(id, owner) {
+            Ok(acquired) => acquired,
+            Err(reason) => {
+                if cooldown_probe {
+                    self.release_owned_cooldown_probe(id, owner);
+                }
+                return Err(reason);
+            }
+        };
+        Ok((cooldown_probe || breaker_probe).then(|| {
+            Arc::new(WebsiteDispatchProbe {
+                store: Arc::clone(self),
+                channel_id: id.to_string(),
+                owner,
+                cooldown_probe,
+                breaker_probe,
+            })
+        }))
     }
 
     /// 将渠道置入冷却期（暂时不调度，冷却到期后自动恢复）。
@@ -3339,7 +3389,7 @@ impl ChannelStore {
         } else if self
             .half_open_inflight
             .get(id)
-            .is_some_and(|lease| now.saturating_duration_since(*lease) <= HALF_OPEN_TTL)
+            .is_some_and(|lease| now.saturating_duration_since(lease.started) <= HALF_OPEN_TTL)
         {
             Some("cooldown_probe_in_flight")
         } else {
@@ -4617,7 +4667,57 @@ mod tests {
             );
 
             // 占位 TTL 过期分支：无法在测试中快进 120s（避免 sleep 120s 拖慢），
-            // 过期清除由 half_open_occupied 惰性触发，逻辑与未过期分支对称。
+            // 新派发会接管过期名额，查询不会清掉并发取得的租约。
+        });
+    }
+
+    #[test]
+    fn website_probe_refusal_rolls_back_the_first_lease_only() {
+        use crate::channel::circuit_breaker::FailureType;
+
+        with_secret_dir("website-probe-rollback", || {
+            let s = Arc::new(store());
+            s.mark_cooldown("probe", String::new(), 0);
+            s.circuit_breaker().update_params(1, 0, 1);
+            s.circuit_breaker()
+                .record_failure("probe", FailureType::ServerError);
+            assert!(s.circuit_breaker().allow_request("probe"));
+
+            assert!(matches!(
+                s.claim_website_dispatch("probe"),
+                Err("breaker_probe_in_flight")
+            ));
+            assert!(!s.is_in_cooldown("probe"));
+            assert!(!s.circuit_breaker().allows_read_only("probe"));
+        });
+    }
+
+    #[test]
+    fn website_probe_drop_does_not_release_replacement_or_report_health() {
+        use crate::channel::circuit_breaker::FailureType;
+
+        with_secret_dir("website-probe-owner", || {
+            let s = Arc::new(store());
+            s.mark_cooldown("probe", String::new(), 0);
+            s.circuit_breaker().update_params(1, 0, 1);
+            s.circuit_breaker()
+                .record_failure("probe", FailureType::ServerError);
+            let old = s.claim_website_dispatch("probe").unwrap().unwrap();
+
+            // Reopening both gates invalidates the old owner's leases. A
+            // subsequent grant must remain in flight when that owner drops.
+            s.mark_cooldown("probe", String::new(), 0);
+            s.circuit_breaker()
+                .record_failure("probe", FailureType::ServerError);
+            let current = s.claim_website_dispatch("probe").unwrap().unwrap();
+            drop(old);
+            assert!(s.is_in_cooldown("probe"));
+            assert!(!s.circuit_breaker().allows_read_only("probe"));
+
+            drop(current);
+            assert!(!s.is_in_cooldown("probe"));
+            assert!(s.circuit_breaker().allows_read_only("probe"));
+            assert_eq!(s.circuit_breaker().get_state("probe"), "halfopen");
         });
     }
 
@@ -4638,7 +4738,13 @@ mod tests {
 
             // ① 过期占位（占位者早就没影了）→ 必须放行一个试探
             let stale = Instant::now() - HALF_OPEN_TTL - Duration::from_secs(1);
-            s.half_open_inflight.insert("a".to_string(), stale);
+            s.half_open_inflight.insert(
+                "a".to_string(),
+                CooldownProbe {
+                    started: stale,
+                    owner: 0,
+                },
+            );
             assert!(
                 s.is_dispatch_allowed("a"),
                 "占位已过 HALF_OPEN_TTL，应接手放行新试探"
@@ -4646,10 +4752,16 @@ mod tests {
 
             // ② 有效期内被拦截的调用不得把占位时刻往后推
             let occupied_at = Instant::now() - Duration::from_secs(5);
-            s.half_open_inflight.insert("a".to_string(), occupied_at);
+            s.half_open_inflight.insert(
+                "a".to_string(),
+                CooldownProbe {
+                    started: occupied_at,
+                    owner: 0,
+                },
+            );
             assert!(!s.is_dispatch_allowed("a"), "有效占位期间应拦截");
             assert!(!s.is_dispatch_allowed("a"), "有效占位期间应持续拦截");
-            let after = *s.half_open_inflight.get("a").unwrap();
+            let after = s.half_open_inflight.get("a").unwrap().started;
             assert_eq!(
                 after, occupied_at,
                 "被拦截的调用不得刷新占位时刻（否则 TTL 永不超时）"

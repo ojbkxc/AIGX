@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
@@ -57,6 +58,7 @@ interface RedemptionItem {
 }
 
 export default function Redemptions({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
+  useQuotaRate();
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,

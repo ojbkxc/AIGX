@@ -16,6 +16,7 @@ import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
+import { subscriptionOperationKey } from '../lib/storage-keys';
 
 const apiMock = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -47,7 +48,7 @@ import Wallet from './Wallet';
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
 
 function primeAllSuccess(): void {
-  apiMock.getMe.mockReturnValue(ok({ email: 'u@example.com', quota: 1000 }));
+  apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', email: 'u@example.com', quota: 1000 }));
   apiMock.getEpayInfo.mockReturnValue(ok({ enabled: true, price: 200, pay_methods: ['wxpay'] }));
   apiMock.myOrders.mockReturnValue(ok([]));
   apiMock.topupAmount.mockImplementation((amount) => ok({ amount, pay_money: amount, quota: amount * 200 }));
@@ -64,6 +65,8 @@ beforeEach(async () => {
   // （jsdom 下为 en），断言中文文案就会随机失败。
   await i18nReady;
   localStorage.setItem('i18n_lang', 'zh');
+  localStorage.removeItem(subscriptionOperationKey('wallet-user'));
+  localStorage.removeItem(subscriptionOperationKey('other-wallet-user'));
   await i18n.changeLanguage('zh');
   toastAdd.mockReset();
   Object.values(apiMock).forEach((fn) => fn.mockReset());
@@ -187,4 +190,124 @@ it('不用旧报价提交小数金额；支付未配置时仍可查个人额度'
   render(<MemoryRouter><Wallet /></MemoryRouter>);
   await screen.findByText('380 额度');
   expect(screen.getByText(/管理员尚未配置易支付/)).toBeTruthy();
+});
+
+describe('Wallet subscription purchase operation', () => {
+  const operationKey = subscriptionOperationKey('wallet-user');
+  const firstPlan = { id: 'monthly', name: '月度方案', price: 10, allow_balance_pay: true };
+  const secondPlan = { id: 'annual', name: '年度方案', price: 100, allow_balance_pay: true };
+  const unresolved = '暂时无法确认订阅购买结果。请使用原操作继续核对，不要发起新购买。';
+
+  function primePurchase(): void {
+    primeAllSuccess();
+    apiMock.subscriptionPlans.mockReturnValue(ok([firstPlan, secondPlan]));
+  }
+
+  async function startFirstPlan(): Promise<void> {
+    const [buy] = await screen.findAllByRole('button', { name: '余额购买' });
+    await waitFor(() => expect((buy as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(buy);
+    fireEvent.click(screen.getByRole('button', { name: '确认购买' }));
+  }
+
+  async function retryOriginal(): Promise<void> {
+    const retry = await screen.findByRole('button', { name: '继续核对原订阅购买' });
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('button', { name: '确认继续' }));
+  }
+
+  it('writes the operation before the first mutation, survives reload and retries the same plan when it is no longer listed', async () => {
+    primePurchase();
+    let originalId = '';
+    apiMock.subscriptionBalancePay.mockImplementationOnce((plan: string, op: string) => {
+      originalId = op;
+      expect(JSON.parse(localStorage.getItem(operationKey) ?? '')).toEqual({ plan_id: plan, operation_id: op });
+      return Promise.reject(Object.assign(new Error('ambiguous server failure'), { status: 503 }));
+    });
+    const first = render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await startFirstPlan();
+    await screen.findByText(unresolved);
+    expect(originalId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
+
+    first.unmount();
+    apiMock.subscriptionPlans.mockReturnValue(ok([secondPlan]));
+    apiMock.subscriptionBalancePay
+      .mockRejectedValueOnce(new DOMException('deadline exceeded', 'AbortError'))
+      .mockResolvedValueOnce({
+        success: true, operation_id: originalId, data: { id: 'subscription-1', plan_id: 'monthly', user_id: 'wallet-user' },
+      });
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    expect((await screen.findByRole('button', { name: '余额购买' }) as HTMLButtonElement).disabled).toBe(true);
+    await retryOriginal();
+    await screen.findByText(unresolved);
+    expect(JSON.parse(localStorage.getItem(operationKey) ?? '').operation_id).toBe(originalId);
+    expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
+    await retryOriginal();
+    await waitFor(() => expect(toastAdd).toHaveBeenCalledWith('订阅购买成功'));
+    const attempts = apiMock.subscriptionBalancePay.mock.calls;
+    expect(attempts.map((args) => args.slice(0, 2))).toEqual([
+      ['monthly', originalId],
+      ['monthly', originalId],
+      ['monthly', originalId],
+    ]);
+    expect(localStorage.getItem(operationKey)).toBeNull();
+  });
+
+  it('does not clear or display success for an unrelated response or a 409 conflict', async () => {
+    primePurchase();
+    apiMock.subscriptionBalancePay
+      .mockResolvedValueOnce({
+        success: true, operation_id: 'different-operation', data: { id: 'another-sub', plan_id: 'monthly' },
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('already pending'), { status: 409 }));
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await startFirstPlan();
+    await screen.findByText(unresolved);
+    const original = localStorage.getItem(operationKey);
+    expect(original).toBeTruthy();
+    await retryOriginal();
+    await screen.findByText(/订阅操作与服务器记录冲突/);
+    expect(localStorage.getItem(operationKey)).toBe(original);
+    expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
+  });
+
+  it('only clears a rejected pre-debit operation, allowing a newly confirmed purchase', async () => {
+    primePurchase();
+    apiMock.subscriptionBalancePay.mockRejectedValueOnce(
+      Object.assign(new Error('余额不足'), { status: 400 }),
+    );
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await startFirstPlan();
+    await screen.findByText('余额不足');
+    expect(localStorage.getItem(operationKey)).toBeNull();
+    expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
+    await waitFor(() => expect((screen.getAllByRole('button', { name: '余额购买' })[0] as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('does not submit under a different verified account or without durable browser storage', async () => {
+    primePurchase();
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await screen.findByText('月度方案');
+    apiMock.getMe.mockReturnValueOnce(ok({ id: 'other-wallet-user' }));
+    await startFirstPlan();
+    await screen.findByText('无法核对当前账户，未提交订阅购买。请刷新钱包后重试。');
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+    expect(localStorage.getItem(operationKey)).toBeNull();
+
+    const realSetItem = Storage.prototype.setItem;
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === operationKey) throw new DOMException('storage disabled', 'QuotaExceededError');
+      return realSetItem.call(this, key, value);
+    });
+    try {
+      await startFirstPlan();
+      await screen.findByText(/无法保存订阅购买记录/);
+      expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+      expect(localStorage.getItem(operationKey)).toBeNull();
+    } finally {
+      write.mockRestore();
+    }
+  });
 });

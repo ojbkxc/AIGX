@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseSseFrame, readSseResponse, testChannelChatStream } from './index';
 import type { ChatStreamDelta } from '../types';
-import { ContentPolicyBlockedError } from './stream';
+import { ChatRequestError, ContentPolicyBlockedError } from './stream';
 
 const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
 
@@ -365,5 +365,25 @@ describe('testChannelChatStream — confirmed content policy rejection', () => {
       await expect(request).rejects.not.toBeInstanceOf(ContentPolicyBlockedError);
     }
     expect(onDelta).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('first-party chat support IDs', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([
+    [{ error: 'blocked', code: 'content_policy_blocked', request_id: 'req-42' }, {}, 'req-42', true],
+    [{ error: 'busy' }, { 'X-AIGX-Request-ID': 'req-57' }, 'req-57', false],
+    [{ error: 'busy', request_id: 'https://example.test' }, { 'X-Request-ID': 'upstream-99' }, null, false],
+    [{ error: { message: 'busy', request_id: 'upstream-99' } }, {}, null, false],
+    [{ error: 'busy', request_id: 'req-99\n' }, {}, null, false],
+  ] as const)('retains only a validated first-party ID (%j)', async (body, headers, requestId, blocked) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body), {
+      status: blocked ? 403 : 502, headers: { 'Content-Type': 'application/json', ...headers },
+    }));
+    const pending = testChannelChatStream({ message: 'example' }, vi.fn());
+    await expect(pending).rejects.toBeInstanceOf(blocked ? ContentPolicyBlockedError : ChatRequestError);
+    await expect(pending).rejects.toMatchObject({ requestId, status: blocked ? 403 : 502 });
   });
 });

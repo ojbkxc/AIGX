@@ -136,6 +136,7 @@ struct UpstreamState {
     /// 兜底"租约持有者未被实际调度"场景（候选过滤阶段抢到租约但
     /// failover 循环未尝试该渠道）。
     probe_lease_until: Option<Instant>,
+    probe_lease_owner: Option<u64>,
     /// HalfOpen 期连续成功计数（A2A routingBreakerSuccessThreshold）：
     /// 达到 `success_threshold` 才真正关闭断路器；0 = 一次成功即关（现状）。
     half_open_successes: AtomicU32,
@@ -149,6 +150,7 @@ impl Default for UpstreamState {
             failure_type: None,
             rate_limit_until: None,
             probe_lease_until: None,
+            probe_lease_owner: None,
             half_open_successes: AtomicU32::new(0),
         }
     }
@@ -327,7 +329,7 @@ impl CircuitBreaker {
         if Self::is_half_open(&entry, threshold, cooldown) {
             // HalfOpen：先释放只读锁再抢租约（DashMap 同 key 读写锁嵌套会死锁）
             drop(entry);
-            return self.acquire_probe_lease(channel_id);
+            return self.acquire_probe_lease(channel_id, None).is_ok();
         }
         Self::state_allows(&entry, threshold, cooldown)
     }
@@ -383,16 +385,61 @@ impl CircuitBreaker {
     ///
     /// 第一个到达的请求抢到租约放行试探，租约期内其余请求拒绝；租约
     /// 过期（持有者未被实际调度/结果丢失）后允许重新夺取，不永久卡死。
-    fn acquire_probe_lease(&self, channel_id: &str) -> bool {
+    fn acquire_probe_lease(
+        &self,
+        channel_id: &str,
+        owner: Option<u64>,
+    ) -> Result<bool, &'static str> {
         let Some(mut entry) = self.states.get_mut(channel_id) else {
-            return true; // 竞态下条目消失（states 无删除路径，防御放行）
+            return Ok(false);
         };
+        let (threshold, cooldown) = (self.threshold(), self.cooldown());
+        // The state may have become Open/Closed while upgrading the map lock.
+        if !Self::is_half_open(&entry, threshold, cooldown) {
+            return if Self::state_allows(&entry, threshold, cooldown) {
+                Ok(false)
+            } else {
+                Err("circuit_unavailable")
+            };
+        }
         let now = Instant::now();
-        match entry.probe_lease_until {
-            Some(t) if t > now => false, // 已有在飞试探
-            _ => {
-                entry.probe_lease_until = Some(now + PROBE_LEASE_TTL);
-                true // 抢到试探权
+        if entry.probe_lease_until.is_some_and(|until| until > now) {
+            return Err("breaker_probe_in_flight");
+        }
+        entry.probe_lease_until = Some(now + PROBE_LEASE_TTL);
+        entry.probe_lease_owner = owner;
+        Ok(true)
+    }
+
+    /// Claim only on the selected dispatch, not while planning backups.
+    pub(super) fn acquire_owned_probe(
+        &self,
+        channel_id: &str,
+        owner: u64,
+    ) -> Result<bool, &'static str> {
+        if !self.is_enabled() {
+            return Ok(false);
+        }
+        let Some(entry) = self.states.get(channel_id) else {
+            return Ok(false);
+        };
+        let (threshold, cooldown) = (self.threshold(), self.cooldown());
+        if Self::is_half_open(&entry, threshold, cooldown) {
+            drop(entry);
+            return self.acquire_probe_lease(channel_id, Some(owner));
+        }
+        if Self::state_allows(&entry, threshold, cooldown) {
+            Ok(false)
+        } else {
+            Err("circuit_unavailable")
+        }
+    }
+
+    pub(super) fn release_owned_probe(&self, channel_id: &str, owner: u64) {
+        if let Some(mut entry) = self.states.get_mut(channel_id) {
+            if entry.probe_lease_owner == Some(owner) {
+                entry.probe_lease_owner = None;
+                entry.probe_lease_until = None;
             }
         }
     }
@@ -445,6 +492,7 @@ impl CircuitBreaker {
             return;
         };
         entry.probe_lease_until = None; // T5：试探结束，释放单飞租约
+        entry.probe_lease_owner = None;
         let threshold = self.threshold();
         let in_half_open = entry.failure_count.load(Ordering::Relaxed) >= threshold
             && matches!(entry.last_failure_time, Some(last) if last.elapsed() >= self.cooldown());
@@ -503,6 +551,7 @@ impl CircuitBreaker {
         // T5：试探结束（无论成败）清租约——失败回 Open 后旧租约
         // 不能挡住下一轮 HalfOpen 试探
         entry.probe_lease_until = None;
+        entry.probe_lease_owner = None;
 
         match &failure_type {
             // 永久性故障：放大计数 + 长冷却，避免反复重试坏密钥/空余额渠道
@@ -562,6 +611,7 @@ impl CircuitBreaker {
             entry.failure_type = Some(FailureType::ServerError);
             entry.rate_limit_until = None;
             entry.probe_lease_until = None; // T5：熔断重开，旧租约作废
+            entry.probe_lease_owner = None;
             entry.half_open_successes.store(0, Ordering::Relaxed);
             tripped.push(entry.key().clone());
         }
@@ -713,6 +763,7 @@ impl CircuitBreaker {
             entry.failure_type = None;
             entry.rate_limit_until = None;
             entry.probe_lease_until = None; // T5：手动重置，租约一并清除
+            entry.probe_lease_owner = None;
             entry.half_open_successes.store(0, Ordering::Relaxed);
         }
     }
