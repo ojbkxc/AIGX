@@ -17,7 +17,7 @@ import type { Page } from '@playwright/test';
  * 选择器一律走语义（role / title / 稳定文案），不依赖易变 class 名。
  */
 
-// 供应商渠道页 h1（Gateways 的 page-header，embedded 的 Channels 不再出 h1）
+// 供应渠道页 h1（Gateways 的 page-header，embedded 的 Channels 不再出 h1）
 const gwTitle = (page: Page) => page.locator('.gw-header h1');
 // 侧栏（桌面常驻 + 移动抽屉各一实例，取第一个即可读文案；两态 DOM 均在）
 const sidebar = (page: Page) => page.locator('.sidebar-aside').first();
@@ -35,7 +35,7 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     for (const gone of ['渠道与账号池', '签到中心', '定时任务', '自动维护']) {
       await expect(nav).not.toContainText(gone);
     }
-    for (const kept of ['供应商渠道', '用户管理', '系统设置', '模型管理']) {
+    for (const kept of ['供应渠道', '用户管理', '系统设置', '模型管理']) {
       await expect(nav).toContainText(kept);
     }
 
@@ -68,12 +68,12 @@ test.describe('IA 整合 · 供应商页', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('/channels h1 为供应商渠道，恰好 2 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
+  test('/channels h1 为供应渠道，恰好 2 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
     await page.goto('/channels');
-    await expect(gwTitle(page)).toHaveText('供应商渠道');
+    await expect(gwTitle(page)).toHaveText('供应渠道');
 
     await expect(page.getByRole('tab')).toHaveCount(2);
-    for (const name of ['供应商渠道', '健康与熔断']) {
+    for (const name of ['供应渠道', '健康与熔断']) {
       await expect(page.getByRole('tab', { name })).toHaveCount(1);
     }
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
@@ -87,8 +87,8 @@ test.describe('IA 整合 · 供应商页', () => {
     for (const alias of ['upstream', 'gateway', 'accounts', 'checkin']) {
       await page.goto(`/channels?tab=${alias}`);
       // 供应商 Tab 选中 + 标题在
-      await expect(page.getByRole('tab', { name: '供应商渠道' })).toHaveAttribute('aria-selected', 'true');
-      await expect(gwTitle(page)).toHaveText('供应商渠道');
+      await expect(page.getByRole('tab', { name: '供应渠道' })).toHaveAttribute('aria-selected', 'true');
+      await expect(gwTitle(page)).toHaveText('供应渠道');
       // URL 归一：tab 参数被清掉（replace），不再残留别名
       await expect(page).toHaveURL(/\/channels(\?|$)/);
       await expect(page).not.toHaveURL(/tab=/);

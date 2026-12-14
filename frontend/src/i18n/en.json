@@ -8612,7 +8612,7 @@
   "累计注册奖励": "Total signup rewards",
   "邀请链接暂不可用": "Invite link unavailable",
   "充值返现": "Top-up cashback",
-  "受邀用户实际支付的合规人民币充值会返额度到你的钱包，无需领取。兑换码和余额购买套餐不返现。": "Eligible CNY top-ups by people you invite earn quota directly in your wallet. Voucher redemptions and plans bought with existing balance do not earn cashback.",
+  "受邀用户完成符合条件的充值后，返现额度自动到账，无需领取。兑换码和余额购买套餐不参与返现。": "When someone you invite completes an eligible top-up, the cashback is credited to your wallet automatically. Voucher redemptions and plans purchased with wallet balance do not earn cashback.",
   "正在加载返现记录…": "Loading cashback activity…",
   "返现数据暂时无法加载": "Cashback data is temporarily unavailable",
   "重试返现记录": "Retry loading cashback",
@@ -8737,5 +8737,8 @@
   "钱包凭证额度": "Credits on wallet receipt",
   "路由网络": "Routing & network",
   "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
-  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network.",
+  "供应渠道": "Provider channels",
+  "上游渠道": "Upstream channels",
+  "渠道、密钥和模型映射都在「供应渠道」管理。": "Manage channels, keys and model mappings in Provider channels."
 }

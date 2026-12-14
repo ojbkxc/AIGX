@@ -59,7 +59,11 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
   });
 
   it('提供商和网络代理直接落到真实面板；用户只能搜到个人中心', () => {
-    expect(matchConfigEntries('提供商', zhT, true).find((e) => e.id === 'providers')?.path).toBe('/channels');
+    for (const label of ['供应渠道', '供应商渠道', '提供商']) {
+      expect(matchConfigEntries(label, zhT, true).find((e) => e.id === 'providers')).toMatchObject({
+        path: '/channels', label: '供应渠道',
+      });
+    }
     for (const alias of ['代理池', '网络代理', '路由代理', 'routing proxies']) {
       expect(matchConfigEntries(alias, zhT, true).find((e) => e.id === 'routing-proxy')).toMatchObject({
         label: '网络代理', path: '/routing?tab=proxy',

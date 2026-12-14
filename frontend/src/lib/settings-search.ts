@@ -35,7 +35,7 @@ export interface SettingsSection {
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   // 账户 / 通知
   { id: 'settings-sec-account', tab: 'general', titleKey: '个人中心', descKey: '账户资料、密码与登录态在「个人中心」管理。', path: '/profile' },
-  { id: 'settings-sec-providers', tab: 'gateway', titleKey: '提供商', descKey: '提供商渠道、密钥与模型映射在「渠道」页维护。', path: '/channels' },
+  { id: 'settings-sec-providers', tab: 'gateway', titleKey: '供应渠道', descKey: '渠道、密钥和模型映射都在「供应渠道」管理。', path: '/channels' },
   { id: 'settings-sec-proxy-pool', tab: 'gateway', titleKey: '网络代理', descKey: '在「路由网络」管理网络代理与代理池。', path: '/routing?tab=proxy' },
 
   // 通用

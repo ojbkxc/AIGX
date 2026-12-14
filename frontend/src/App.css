@@ -210,7 +210,7 @@
   --code-fg: var(--code-color);
   /* accent 背景上的文字与图标色 */
   --accent-contrast: #ffffff;
-  --sidebar-width: clamp(216px, 17vw, 260px);
+  --sidebar-width: clamp(196px, 15vw, 228px);
   --sidebar-width-collapsed: 64px;
   --font-size-sm: 13px;
   --font-size-md: 14px;
@@ -283,6 +283,8 @@
   --hairline: var(--border-color);
   --mono-font: var(--font-mono);
   --nav-hover: var(--sidebar-menu-hover);
+  --nav-label-size: 12px;
+  --nav-touch-label-size: 13px;
   --primary: var(--primary-color);
   --radius-md: var(--r-md);
   --row-hover: var(--hover-bg);
@@ -1463,7 +1465,7 @@ code {
 
   .mobile-brand span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-brand img { flex: none; height: 26px; object-fit: contain; }
-  .mobile-drawer { width: min(84vw, 300px); }
+  .mobile-drawer { width: min(76vw, 264px); }
   html { scroll-padding-top: 68px; }
 
   .sidebar-desktop {
@@ -1612,7 +1614,7 @@ code {
   border-top: 1px solid var(--border-color);
 }
 
-.sidebar-aside-drawer .nav-item { min-height: 44px; font-size: 14px; }
+.sidebar-aside-drawer .nav-item { min-height: 44px; font-size: var(--nav-touch-label-size); }
 
 /* 菜单项（展开/收缩共用一套，收缩态只藏文字） */
 .nav-item {
@@ -1625,7 +1627,7 @@ code {
   padding: 8px 12px;
   border-radius: 12px;
   color: var(--text-main);
-  font-size: 13px;
+  font-size: var(--nav-label-size);
   line-height: 1.45;
   font-weight: 400;
   text-decoration: none;
@@ -1788,10 +1790,14 @@ code {
   border-radius: 7px;
   background: transparent;
   color: var(--text-main);
-  font-size: 12.5px;
+  font-size: var(--nav-label-size);
   cursor: pointer;
   text-align: left;
   white-space: nowrap;
+}
+
+.sidebar-aside-drawer .sidebar-user-menu button {
+  min-height: 44px;
 }
 
 .sidebar-user-menu button:hover {

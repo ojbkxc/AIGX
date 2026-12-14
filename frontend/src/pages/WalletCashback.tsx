@@ -46,7 +46,7 @@ export default function WalletCashback({ formatQuota }: { formatQuota: (value: n
   return (
     <section className="wallet-cashback-section" aria-labelledby="wallet-cashback-title">
       <h3 id="wallet-cashback-title">{t('充值返现')}</h3>
-      <p className="wallet-referral-description">{t('受邀用户实际支付的合规人民币充值会返额度到你的钱包，无需领取。兑换码和余额购买套餐不返现。')}</p>
+      <p className="wallet-referral-description">{t('受邀用户完成符合条件的充值后，返现额度自动到账，无需领取。兑换码和余额购买套餐不参与返现。')}</p>
       {state.kind === 'loading' && <p className="wallet-referral-status" role="status">{t('正在加载返现记录…')}</p>}
       {state.kind === 'error' && (
         <div className="wallet-referral-error">

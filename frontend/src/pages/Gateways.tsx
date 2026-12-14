@@ -7,15 +7,15 @@ import GatewayRuntimePanel from '../components/GatewayRuntimePanel';
 import './Gateways.css';
 
 // 二级懒加载：非默认 Tab 的重子页各自拆成独立 chunk，不再打进 Gateways 主
-// chunk。默认 Tab 对应的 Channels（供应商渠道）保持静态引用——它是打开本页即要
+// chunk。默认 Tab 对应的 Channels（供应渠道）保持静态引用——它是打开本页即要
 // 显示的，避免首次进入多一次 chunk 往返。
 const Diagnostics = lazy(() => import('./Diagnostics'));
 
 /**
- * 供应商渠道 —— 单页双 Tab（供应商渠道 / 健康与熔断）。
+ * 供应渠道 —— 单页双 Tab（供应渠道 / 健康与熔断）。
  *
  * Tab 清单（合并史）：
- * - 供应商渠道：上游渠道统一列表（API Key 型供应商保存 Key / 模型映射 / 成本价）。
+ * - 供应渠道：上游渠道统一列表（API Key 型供应商保存 Key / 模型映射 / 成本价）。
  *   账号池 / 签到 / 独立「网关」Tab 均已下线（后端 account_session / checkin
  *   模块删除），旧 `?tab=accounts|checkin|gateway|upstream` 深链归一回落本 Tab。
  *   网关运行参数改为列表页顶部单行 Status Bar 胶囊栏（只读）。
@@ -44,19 +44,19 @@ export default function Gateways(): JSX.Element {
       <PageHeader
         className="gw-header"
         forceLeftWrapper
-        title={t('供应商渠道')}
+        title={t('供应渠道')}
         subtitle={t(
           'API Key 型供应商保存 Key / 模型映射 / 成本价。健康页承接体检、测活与熔断器快照。'
         )}
       />
 
       <TabPageShell<GatewayTab>
-        ariaLabel={t('供应商渠道')}
+        ariaLabel={t('供应渠道')}
         tabsClassName="gw-tabs"
         defaultKey="providers"
         aliases={TAB_ALIASES}
         items={[
-          { key: 'providers', label: t('供应商渠道') },
+          { key: 'providers', label: t('供应渠道') },
           { key: 'health', label: t('健康与熔断') },
         ]}
         panels={{

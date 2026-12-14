@@ -383,6 +383,8 @@ describe('Wallet referral program and top-up cashback', () => {
     expect(screen.getByText('已邀请人数').nextElementSibling?.textContent).toBe('3');
     const program = screen.getByRole('heading', { name: '邀请计划' }).closest('.card');
     expect(program?.contains(await screen.findByRole('table', { name: '最近返现记录' }))).toBe(true);
+    expect(program?.textContent).toContain('符合条件的充值');
+    expect(program?.textContent).not.toContain('人民币');
     expect(program?.contains(screen.getByText('待领取奖励'))).toBe(true);
     expect(screen.getByText('返现比例').nextElementSibling?.textContent).toBe('5%');
     expect(screen.getByText('累计返现').nextElementSibling?.textContent).toBe('123 额度');
