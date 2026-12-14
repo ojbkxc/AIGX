@@ -10,13 +10,14 @@ import { useState } from 'react';
 import { render, fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from 'i18next';
 import FormDialog from './FormDialog';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 const OVERLAY = '.ui-modal-overlay';
 const ERROR_BAR = '.ui-form-dialog-error';
 
 beforeEach(async () => {
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

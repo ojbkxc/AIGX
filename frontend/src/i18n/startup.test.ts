@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const loaders = { zh: vi.fn(), en: vi.fn() };
 const chinese = { default: [[], [['日志', '简体日志']]] };
-const english = { default: { 日志: 'Logs' } };
+const english = { default: [[], ['日志'], ['Logs']] };
 const geoFetch = vi.fn();
 const geoResult = (lang: 'en' | 'zh') => ({ ok: true, json: async () => ({ data: { lang } }) });
 
@@ -21,7 +21,7 @@ beforeEach(() => {
     return { ...original, default: original.default.createInstance() };
   });
   vi.doMock('virtual:aigx-zh-resources', () => loaders.zh());
-  vi.doMock('./en.json', () => loaders.en());
+  vi.doMock('virtual:aigx-en-resources', () => loaders.en());
   localStorage.clear();
   vi.stubGlobal('fetch', geoFetch.mockReset());
   geoFetch.mockResolvedValue({ ok: false });
@@ -35,15 +35,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('honors explicit language without requesting GeoIP or the other dictionary (all paths)', async () => {
-  window.history.replaceState({}, '', '/settings?tab=timeout');
-  localStorage.setItem('i18n_lang', 'en');
+it.each([
+  { lang: 'en', path: '/settings?tab=timeout', idle: 'zh', text: 'Logs', html: 'en' },
+  { lang: 'zh', path: '/wallet?tab=bills', idle: 'en', text: '简体日志', html: 'zh-CN' },
+] as const)('loads only the selected language on a direct link to $path', async ({ lang, path, idle, text, html }) => {
+  window.history.replaceState({}, '', path);
+  localStorage.setItem('i18n_lang', lang);
   const locale = await import('./index');
   await locale.i18nReady;
-  expect(locale.default.t('日志')).toBe('Logs');
-  expect(document.documentElement.lang).toBe('en');
+  expect(locale.default.t('日志')).toBe(text);
+  expect(document.documentElement.lang).toBe(html);
   expect(geoFetch).not.toHaveBeenCalled();
-  expect(loaders.zh).not.toHaveBeenCalled();
+  expect(loaders[lang]).toHaveBeenCalledTimes(1);
+  expect(loaders[idle]).not.toHaveBeenCalled();
 });
 
 it('uses a quick GeoIP recommendation on first render without persisting it', async () => {

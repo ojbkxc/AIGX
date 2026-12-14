@@ -498,6 +498,24 @@ describe('SessionCharacterBinding 存储', () => {
     expect(loadSessionBinding('s2')?.systemPrompt).toBe('沈砚');
   });
 
+  it('owner writes and deletes never claim, overwrite, or erase an unowned binding', () => {
+    const legacyKey = SESSION_BINDING_PREFIX + 's1';
+    const legacy = JSON.stringify(binding({ systemPrompt: 'unowned legacy' }));
+    localStorage.setItem(legacyKey, legacy);
+
+    expect(loadSessionBinding('s1', 'account-a')).toBeNull();
+    expect(saveSessionBinding(binding({ ownerId: 'account-a', systemPrompt: 'account A only' }))).toBe(true);
+    expect(saveSessionBinding(binding({ ownerId: 'account-b', systemPrompt: 'account B only' }))).toBe(true);
+    expect(loadSessionBinding('s1', 'account-a')?.systemPrompt).toBe('account A only');
+    expect(loadSessionBinding('s1', 'account-b')?.systemPrompt).toBe('account B only');
+    expect(localStorage.getItem(legacyKey)).toBe(legacy);
+
+    clearSessionBinding('s1', 'account-a');
+    expect(loadSessionBinding('s1', 'account-a')).toBeNull();
+    expect(loadSessionBinding('s1', 'account-b')?.systemPrompt).toBe('account B only');
+    expect(localStorage.getItem(legacyKey)).toBe(legacy);
+  });
+
   it('clearSessionBinding 后 load 返回 null', () => {
     saveSessionBinding(binding({ sessionId: 's1' }));
     clearSessionBinding('s1');

@@ -15,7 +15,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import i18n from 'i18next';
 import Settings from './Settings';
 import { SETTINGS_SEARCH_FLASH_CLASS } from '../lib/settings-search';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -45,6 +45,7 @@ beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   localStorage.setItem('role', 'admin');
+  await i18nReady;
   await i18n.changeLanguage('zh');
   fetchMock = vi.fn();
   fetchMock.mockImplementation(async () => jsonResponse({ success: true, data: {} }));

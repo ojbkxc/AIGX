@@ -4,12 +4,13 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import i18n from 'i18next';
 import TopClients from './TopClients';
 import { FILTERS } from '../../lib/storage-keys';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 import type { TopClient } from '../../hooks/useDashboard';
 
 beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

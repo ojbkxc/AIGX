@@ -29,6 +29,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { getToken } from '../api/auth-session';
 import { ChatRequestError, ContentPolicyBlockedError } from '../api/stream';
 import { copyText } from '../lib/clipboard';
 import type { DebugMessage } from '../components/chat/types';
@@ -89,7 +90,6 @@ import {
 } from './chat-session';
 import {
   ACTIVE_SESSION_KEY,
-  DREAMLAND_PROMPT_KEY,
   REVERSE_CARD_PROMPT,
   buildGroupRuntimeSystemPrompt,
   buildRuntimeSystemPrompt,
@@ -100,8 +100,6 @@ import {
   loadSessionBinding,
   matchSpeakingCharacter,
   parseReverseEngineeredCard,
-  pushCharacterToServer,
-  resolveSessionSystemPrompt,
   saveCharacters,
   saveSessionBinding,
   type DreamCharacter,
@@ -230,6 +228,8 @@ function isTransient(text: string | undefined): boolean {
  * （见 docs/ui/UI-AUDIT-2.md P0-1 的运行时实证）。
  */
 type ActiveCast = {
+  ownerId?: string;
+  ownerToken?: string | null;
   sessionId: string;
   required: boolean;
   binding: SessionCharacterBinding | null;
@@ -246,20 +246,24 @@ type SessionDetail = {
 };
 
 async function fetchSessionDetail(id: string, dreamlandRoute = false): Promise<SessionDetail> {
+  const ownerToken = getToken();
   const empty: ActiveCast = { sessionId: id, required: dreamlandRoute, binding: null, cards: [] };
   try {
     const detail = await api.getChatSession(id);
     const session = detail.data?.session;
     if (detail.success === false || (session?.id && session.id !== id)) throw new Error('Session not available');
+    if (getToken() !== ownerToken) throw new Error('Session changed');
+    const ownerId = ownerToken && typeof session?.user_id === 'string' && session.user_id.trim()
+      ? session.user_id : undefined;
     const serverIds = session?.dreamland_character_ids ?? [];
-    const local = loadSessionBinding(id);
-    const sameOwner = local && (!local.ownerId || local.ownerId === session?.user_id);
+    const local = ownerId ? loadSessionBinding(id, ownerId) : null;
     const sameCast = !serverIds.length || (local?.characterIds.length === serverIds.length &&
       serverIds.every((characterId, i) => local.characterIds[i] === characterId));
-    let binding = sameOwner && sameCast && local?.systemPrompt.trim() ? local : null;
+    let binding = sameCast && local?.systemPrompt.trim() ? local : null;
     let cards: DreamCharacter[] = [];
     if (serverIds.length) {
       const server = await loadCharactersFromServer(api, { cache: false });
+      if (getToken() !== ownerToken) throw new Error('Session changed');
       const matched = serverIds.map((characterId) => server.items.find((item) => item.id === characterId))
         .filter((item): item is DreamCharacter => Boolean(item));
       // A successful authoritative read with a missing role invalidates even a
@@ -280,50 +284,12 @@ async function fetchSessionDetail(id: string, dreamlandRoute = false): Promise<S
         (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
         binding?.characters ?? [],
       ),
-      cast: { sessionId: id, required: dreamlandRoute || serverIds.length > 0 || Boolean(local), binding, cards },
+      cast: { sessionId: id, ownerId, ownerToken, required: dreamlandRoute || serverIds.length > 0 || Boolean(local), binding, cards },
       model: session?.model ?? '',
       title: session?.title ?? '',
     };
   } catch {
     return { ok: false, msgs: [], model: '', title: '', cast: empty };
-  }
-}
-
-/** 消费 Dreamland → /chat 的一次性角色提示交接（写会话级 binding，只认 sessionId 匹配）。
- *  首启与「读取失败后重试」成功后都调用（重试不应丢交接）。 */
-function consumeDreamlandHandoff(active: string): void {
-  try {
-    const raw = localStorage.getItem(DREAMLAND_PROMPT_KEY);
-    if (!raw) return;
-    const pending = JSON.parse(raw) as {
-      sessionId?: string;
-      prompt?: string;
-      name?: string;
-      characters?: Array<{ id: string; name: string; avatar: string }>;
-      characterIds?: string[];
-    };
-    localStorage.removeItem(DREAMLAND_PROMPT_KEY);
-    if (
-      pending?.sessionId === active &&
-      typeof pending.prompt === 'string' &&
-      pending.prompt.trim()
-    ) {
-      const characters = Array.isArray(pending.characters) && pending.characters.length
-        ? pending.characters
-        : [{ id: '', name: pending.name ?? '', avatar: '' }];
-      const characterIds = Array.isArray(pending.characterIds)
-        ? pending.characterIds.filter((x): x is string => typeof x === 'string')
-        : characters.map((c) => c.id).filter(Boolean);
-      saveSessionBinding({
-        sessionId: active,
-        characters,
-        characterIds,
-        systemPrompt: pending.prompt,
-        updatedAt: Date.now(),
-      });
-    }
-  } catch {
-    /* 交接数据坏掉就当没发生过，不拦聊天 */
   }
 }
 
@@ -479,7 +445,11 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   /** 反推角色卡（批 6）：busy 标记 + 结果预览（card=null 时展示原始输出） */
   const [reverseBusy, setReverseBusy] = useState(false);
-  const [reversePreview, setReversePreview] = useState<{ card: DreamCharacter | null; raw: string } | null>(null);
+  const [reversePreview, setReversePreview] = useState<{
+    card: DreamCharacter | null;
+    raw: string;
+    ownerToken: string;
+  } | null>(null);
 
   const persistConfig = useCallback((next: AssistantConfig, note?: string) => {
     setConfig(next);
@@ -711,15 +681,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       setLoadError(null);
       acceptLoadedMessages(detail.msgs);
       if (detail.model && !configRef.current.model) persistConfig({ ...configRef.current, model: detail.model });
-      // 心动梦境交接：Dreamland 建会话后把角色提示写进 `aigx_dreamland_prompt`，
-      // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
-      // 会话时，残留的角色提示绝不能糊到无关对话上。
-      // R1：角色提示写**会话级 binding**，绝不再污染全局 AssistantConfig.systemPrompt。
-      if (!dreamlandSessionId) consumeDreamlandHandoff(active);
-      // 顶栏名册：会话绑定的角色（梦境单角色/群聊）
-      const cast = !detail.cast.required && !dreamlandSessionId
-        ? { ...detail.cast, binding: loadSessionBinding(active) }
-        : detail.cast;
+      const cast = detail.cast;
       setRoster(cast.binding?.characters ?? []);
       acceptCast(cast);
       loadedRef.current = true;
@@ -769,7 +731,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   /* ── 从对话反推角色卡（批 6，AIGX 独有；抄 summarizeTitle 的非流式形态）── */
   const reverseEngineerCard = useCallback(async (): Promise<void> => {
-    if (reverseBusy) return;
+    const ownerToken = getToken();
+    const sourceToken = castRef.current?.ownerToken;
+    if (reverseBusy || !ownerToken || (sourceToken !== undefined && sourceToken !== ownerToken)) return;
     const excerpts = messagesRef.current
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
       .slice(0, 8)
@@ -792,23 +756,35 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       });
       const raw = res?.data?.content ?? (res?.stream ?? []).map((c) => c.content ?? '').join('');
       // 解析失败不猜：card=null 时预览层展示原始输出，让人工判断
-      setReversePreview({ card: parseReverseEngineeredCard(raw ?? ''), raw: raw ?? '' });
+      if (getToken() !== ownerToken) return;
+      setReversePreview({ card: parseReverseEngineeredCard(raw ?? ''), raw: raw ?? '', ownerToken });
     } catch {
-      addToast(t('反推失败'), 'error');
+      if (getToken() === ownerToken) addToast(t('反推失败'), 'error');
     } finally {
       setReverseBusy(false);
     }
   }, [reverseBusy, addToast, t]);
 
   /** 把反推出的卡存进梦境（本机 + 服务端 fire-and-forget；同 id 覆盖）。 */
-  const saveReversedCard = useCallback((card: DreamCharacter): void => {
-    const list = loadCharacters();
-    const byId = new Map(list.map((c) => [c.id, c]));
-    byId.set(card.id, card);
-    saveCharacters([...byId.values()]);
-    void pushCharacterToServer(api, card);
-    setReversePreview(null);
-    addToast(t('已存入梦境'));
+  const saveReversedCard = useCallback((card: DreamCharacter, token: string): void => {
+    if (getToken() !== token) {
+      setReversePreview(null);
+      addToast(t('暂时无法确认当前账号，未加载角色或人设。'), 'error');
+      return;
+    }
+    void api.getMe().then(async (account) => {
+      const ownerId = account.success === true && account.data?.id != null ? String(account.data.id) : '';
+      if (getToken() !== token) return;
+      if (!ownerId) throw new Error('Owner not verified');
+      const result = await api.upsertDreamlandCharacter(card);
+      if (getToken() !== token) return;
+      if (result.success === false) throw new Error('Card not saved');
+      const byId = new Map(loadCharacters(ownerId).map((item) => [item.id, item]));
+      byId.set(card.id, card);
+      saveCharacters([...byId.values()], ownerId);
+      setReversePreview(null);
+      addToast(t('已存入梦境'));
+    }).catch(() => { if (getToken() === token) addToast(t('保存失败'), 'error'); });
   }, [addToast, t]);
 
   /* ── 附件收集（判据全在 `asst-attach.ts`：上限、类型、读取中占额度）── */
@@ -855,6 +831,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       return;
     }
     const ownedCast = castRef.current?.sessionId === activeRef.current ? castRef.current : null;
+    if (ownedCast?.ownerToken !== undefined && ownedCast.ownerToken !== getToken()) {
+      addToast(t('暂时无法确认当前账号，未加载角色或人设。'), 'error');
+      return;
+    }
     const isCastConversation = ownedCast?.required || Boolean(dreamlandSessionId);
     const continueOrdinary = ordinarySessionRef.current === activeRef.current;
     if (isCastConversation && !ownedCast?.binding && !ownedCast?.cards.length && !continueOrdinary) {
@@ -947,18 +927,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     };
     const cfg = configRef.current;
     const binding = continueOrdinary ? null : ownedCast?.binding;
-    const storedCast = binding?.characterIds.length && !binding.ownerId ? loadCharacters() : [];
-    const localCards = storedCast.length && binding
-      ? binding.characterIds.map((id) => storedCast.find((card) => card.id === id))
-        .filter((card): card is DreamCharacter => Boolean(card))
-      : [];
-    const cards = continueOrdinary ? [] : ownedCast?.cards.length ? ownedCast.cards
-      : binding && localCards.length === binding.characterIds.length ? localCards : [];
+    const cards = continueOrdinary ? [] : ownedCast?.cards ?? [];
     const recent = wireHistory
       .slice(-8)
       .map((m) => (typeof m.content === 'string' ? m.content : ''));
     // A3：当前人设 → {{user}} 用其名（无则「你」），四段正文注入【用户人设】段
-    const activePersona = getActivePersona();
+    const personaOwner = !continueOrdinary && ownedCast?.ownerToken === getToken() ? ownedCast?.ownerId : undefined;
+    const activePersona = personaOwner && (binding || cards.length) ? getActivePersona(personaOwner) : null;
     const macros = { user: activePersona?.name || '你', char: cards[0]?.name ?? '', nickname: cards[0]?.nickname };
     const persona = activePersona
       ? {
@@ -980,10 +955,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     } else if (isCastConversation || continueOrdinary) {
       systemPrompt = continueOrdinary ? '' : binding?.systemPrompt.trim() ?? '';
     } else {
-      systemPrompt = resolveSessionSystemPrompt(activeRef.current, {
-        enabled: cfg.systemPromptEnabled,
-        prompt: cfg.systemPrompt,
-      });
+      // Ordinary chat must never guess a Dreamland owner from an old browser
+      // session key. Only a verified cast above may supply a saved binding.
+      systemPrompt = cfg.systemPromptEnabled ? cfg.systemPrompt.trim() : '';
     }
     body.history = history;
     if (systemPrompt) body.system_prompt = systemPrompt;
@@ -1211,14 +1185,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     setLoadError(null);
     loadedRef.current = true;
     acceptLoadedMessages(detail.msgs);
-    if (dreamlandSessionId) {
-      persistSessions([{ id, title: detail.title, model: detail.model, updated_at: 0 }]);
-    } else {
-      consumeDreamlandHandoff(id);
-    }
-    const cast = !detail.cast.required && !dreamlandSessionId
-      ? { ...detail.cast, binding: loadSessionBinding(id) }
-      : detail.cast;
+    if (dreamlandSessionId) persistSessions([{ id, title: detail.title, model: detail.model, updated_at: 0 }]);
+    const cast = detail.cast;
     setRoster(cast.binding?.characters ?? []);
     acceptCast(cast);
     if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
@@ -1296,7 +1264,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         }
       }
       // 会话删掉后清掉它的角色绑定，避免 sessionId 复用时读到旧角色（R1）
-      clearSessionBinding(id);
+      const cast = castRef.current;
+      if (cast?.sessionId === id && cast.ownerId && cast.ownerToken === getToken()) clearSessionBinding(id, cast.ownerId);
       const rest = sessionsRef.current.filter((item) => item.id !== id);
       persistSessions(rest);
       if (id === activeRef.current) {
@@ -1345,7 +1314,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             continue;
           }
         }
-        clearSessionBinding(item.id);
+        const cast = castRef.current;
+        if (cast?.sessionId === item.id && cast.ownerId && cast.ownerToken === getToken()) clearSessionBinding(item.id, cast.ownerId);
       }
       if (failed.length > 0) {
         addToast(t('{{n}} 个会话删除失败，已保留在本地', { n: failed.length }), 'error');
@@ -1516,7 +1486,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       const dropped = res.data?.dropped ?? 0;
       if (dreamlandSessionId) {
         const binding = castRef.current?.sessionId === source ? castRef.current.binding : null;
-        if (binding) saveSessionBinding({ ...binding, sessionId: session.id, updatedAt: Date.now() });
+        if (binding?.ownerId && session.user_id === binding.ownerId) saveSessionBinding({ ...binding, sessionId: session.id, updatedAt: Date.now() });
         if (conversationMounted.current) openDreamlandSession?.(session.id);
       } else {
         persistSessions([toSessionItem(session), ...sessionsRef.current]);
@@ -2115,7 +2085,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       )}
 
       {/* 反推角色卡预览（批 6）：成功→预览+存入梦境；失败→展示原始输出，不造空卡 */}
-      {reversePreview && (
+      {reversePreview && reversePreview.ownerToken === getToken() && (
         <MobileDrawer
           open
           onClose={() => setReversePreview(null)}
@@ -2136,7 +2106,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                   {t('解析成功。确认无误后存入「心动梦境」。')}
                 </p>
                 <div className="asst-reverse-preview-actions">
-                  <Button onClick={() => saveReversedCard(reversePreview.card as DreamCharacter)}>
+                  <Button onClick={() => saveReversedCard(reversePreview.card as DreamCharacter, reversePreview.ownerToken)}>
                     {t('存入梦境')}
                   </Button>
                   <Button variant="outline" onClick={() => setReversePreview(null)}>

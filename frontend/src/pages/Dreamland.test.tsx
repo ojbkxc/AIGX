@@ -7,11 +7,12 @@
  * 被调用」——只断言这一层，不深入实现。
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
 const apiMock = vi.hoisted(() => ({
+  getMe: vi.fn(async () => ({ success: true, data: { id: 'test-owner' } })),
   // 仅提供 upsert：listDreamlandCharacters 缺省 → loadCharactersFromServer 走 available:false，保留本地缓存
   upsertDreamlandCharacter: vi.fn(async (_card: { id: string; name: string; favorite: boolean }) => ({})),
   deleteDreamlandCharacter: vi.fn(async (_id: string) => ({})),
@@ -23,7 +24,8 @@ const apiMock = vi.hoisted(() => ({
     },
   ),
   listChatSessions: vi.fn(async (): Promise<{ success: boolean; data: unknown[] }> => ({ success: true, data: [] })),
-  createChatSession: vi.fn(async (): Promise<{ success?: boolean; data: { id: string } }> => ({ data: { id: 'sess' } })),
+  createChatSession: vi.fn(async (): Promise<{ success?: boolean; data: { id: string; user_id?: string } }> =>
+    ({ data: { id: 'sess', user_id: 'test-owner' } })),
   replaceChatMessages: vi.fn(async () => ({ data: { count: 0 } })),
 }));
 
@@ -48,7 +50,11 @@ vi.mock('react-i18next', () => {
 });
 
 import Dreamland, { dreamlandAvatarHue } from './Dreamland';
-import { DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender, markSamplesSeeded } from '../lib/dreamland';
+import { dreamlandOwnerKey } from '../lib/storage-keys';
+import { PERSONAS_KEY, ACTIVE_PERSONA_KEY } from '../lib/personas';
+import { DREAMLAND_KEY as LEGACY_DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender, markSamplesSeeded } from '../lib/dreamland';
+
+const DREAMLAND_KEY = dreamlandOwnerKey(LEGACY_DREAMLAND_KEY, 'test-owner');
 
 function seedOneCard(overrides: Record<string, unknown> = {}): void {
   localStorage.setItem(
@@ -84,6 +90,8 @@ function seedOneCard(overrides: Record<string, unknown> = {}): void {
 
 beforeEach(() => {
   localStorage.clear();
+  localStorage.setItem('token', 'fixture-token-a');
+  apiMock.getMe.mockResolvedValue({ success: true, data: { id: 'test-owner' } });
   apiMock.upsertDreamlandCharacter.mockClear();
   // 每个用例默认从「端点未就绪」开始；需要服务端行为的用例自行覆写实现
   apiMock.listDreamlandCharacters.mockReset();
@@ -95,10 +103,16 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function renderVerified(ui: ReactElement) {
+  const view = render(ui);
+  await screen.findByRole('button', { name: '最近对话' });
+  return view;
+}
+
 describe('心动梦境 · 大厅入口', () => {
   it('opens management explicitly and keeps the character CTA primary', async () => {
     seedOneCard();
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
     await screen.findByRole('button', { name: '开始对话' });
     const manage = container.querySelector<HTMLElement>('summary')!;
     expect(manage.textContent?.trim()).toBe('角色管理');
@@ -123,7 +137,7 @@ describe('心动梦境 · 大厅入口', () => {
         { id: 'dream / one', title: '熟悉的故事', dreamland_character_ids: ['c1'] },
       ],
     });
-    render(<MemoryRouter><Dreamland /></MemoryRouter>);
+    await renderVerified(<MemoryRouter><Dreamland /></MemoryRouter>);
     expect(apiMock.listChatSessions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '最近对话' }));
     const dialog = await screen.findByRole('dialog', { name: '最近对话' });
@@ -137,7 +151,7 @@ describe('心动梦境 · 大厅入口', () => {
   it('distinguishes a history load failure from an empty list and retries explicitly', async () => {
     seedOneCard();
     apiMock.listChatSessions.mockRejectedValueOnce(new Error('unavailable'));
-    render(<MemoryRouter><Dreamland /></MemoryRouter>);
+    await renderVerified(<MemoryRouter><Dreamland /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '最近对话' }));
     expect((await screen.findByRole('alert')).textContent).toContain('暂时无法读取梦境对话。');
     expect(screen.queryByText('还没有梦境对话。选一位角色开始。')).toBeNull();
@@ -147,9 +161,9 @@ describe('心动梦境 · 大厅入口', () => {
   });
 
   it('adds examples from the actual empty library without deleting anything', async () => {
-    markSamplesSeeded();
+    markSamplesSeeded('test-owner');
     apiMock.listDreamlandCharacters.mockResolvedValueOnce({ success: true, data: [] });
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     expect(await screen.findByText('还没有角色')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加示例角色' }));
     expect(await screen.findByRole('button', { name: '预览角色：温言' })).toBeTruthy();
@@ -159,7 +173,7 @@ describe('心动梦境 · 大厅入口', () => {
 
   it('clears all filters and restores search focus instead of offering creation on no matches', async () => {
     seedOneCard();
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     await screen.findByRole('button', { name: '开始对话' });
     const search = screen.getByRole<HTMLInputElement>('textbox', { name: '搜索角色' });
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
@@ -181,7 +195,7 @@ describe('心动梦境 · 可收起的筛选', () => {
       { id: 'sample-tea-house', name: '阿棠' },
       { id: 'my-character', name: '自定义角色' },
     ]));
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     await screen.findByRole('heading', { name: '温言' });
 
     const toggle = screen.getByRole('button', { name: '筛选' });
@@ -210,7 +224,7 @@ describe('心动梦境 · 可收起的筛选', () => {
 describe('心动梦境 · 收藏落服务端（P1）', () => {
   it('点星后调用 pushCharacterToServer（upsert），且带 favorite=true', async () => {
     seedOneCard();
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     // 星标按钮：未收藏时 aria-label=收藏
     const star = await screen.findByRole('button', { name: '收藏' });
     fireEvent.click(star);
@@ -222,9 +236,34 @@ describe('心动梦境 · 收藏落服务端（P1）', () => {
 });
 
 describe('心动梦境 · 导入落服务端（P2）', () => {
+  it('晚到的旧账号导入不写本地或上传到切换后的账号', async () => {
+    seedOneCard();
+    const { container } = await renderVerified(<Dreamland />);
+    await screen.findByRole('heading', { name: '温言' });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([], 'pending.json', { type: 'application/json' });
+    let finish!: (value: string) => void;
+    const read = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    Object.defineProperty(file, 'text', { value: read });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(read).toHaveBeenCalledOnce();
+
+    // Resolve before the cross-tab storage event arrives: mutation callbacks
+    // must also verify the session themselves, not just rely on remount.
+    localStorage.setItem('token', 'fixture-token-b');
+    await act(async () => {
+      finish(JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data: {
+        name: '只属于账号 A 的导入', description: 'fixture',
+      } }));
+    });
+    expect(apiMock.upsertDreamlandCharacter).not.toHaveBeenCalled();
+    expect(localStorage.getItem(DREAMLAND_KEY)).not.toContain('只属于账号 A 的导入');
+    expect(screen.queryByText('只属于账号 A 的导入')).toBeNull();
+  });
+
   it('导入 JSON 卡后调用 upsert，且只推本次导入的卡', async () => {
     seedOneCard();
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
     // 等首屏渲染出卡片（星标按钮存在）
     await screen.findByRole('button', { name: '收藏' });
 
@@ -248,7 +287,7 @@ describe('心动梦境 · 导入落服务端（P2）', () => {
 describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空白页回归）', () => {
   it('服务端可用但为空 + 本机首次进入 → 渲染内置示例并推服务端', async () => {
     apiMock.listDreamlandCharacters.mockResolvedValue({ success: true, data: [], default_id: null });
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
 
     expect(await screen.findByText('温言')).toBeTruthy();
     expect(SAMPLE_CHARACTERS).toHaveLength(10);
@@ -266,9 +305,9 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
   });
 
   it('服务端空 + 已播种过（用户主动删光）→ 空态，不复活示例、不推服务端', async () => {
-    localStorage.setItem('aigx_dreamland_samples_seeded', '1');
+    markSamplesSeeded('test-owner');
     apiMock.listDreamlandCharacters.mockResolvedValue({ success: true, data: [], default_id: null });
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
 
     expect(await screen.findByText('还没有角色')).toBeTruthy();
     expect(screen.queryByText('温言')).toBeNull();
@@ -282,7 +321,7 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
       data: [{ id: 'srv-1', name: '服务端角色', avatar: '🙂', tags: [] }],
       default_id: null,
     });
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
 
     expect(await screen.findByText('服务端角色')).toBeTruthy();
     expect(screen.queryByText('温言')).toBeNull();
@@ -297,7 +336,7 @@ describe('心动梦境 · 服务端空列表不得抹掉内置示例（线上空
  * ──────────────────────────────────────────────────────────────── */
 
 describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
-  it('dreamlandAvatarHue：同名同色、范围 0–359、空名回落 210、同字异序错开', () => {
+  it('dreamlandAvatarHue：同名同色、范围 0–359、空名回落 210、同字异序错开', async () => {
     // P3-3：原来这里是 dreamlandAvatarHue('温言') 自比较（恒真）。钉住 FNV-1a
     // 的黄金值才能真正防住「算法被改掉」——同名同色由纯函数性质保证。
     expect(dreamlandAvatarHue('温言')).toBe(356);
@@ -314,9 +353,9 @@ describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
     expect(dreamlandAvatarHue('温言')).not.toBe(dreamlandAvatarHue('言温'));
   });
 
-  it('自定义角色无图时保留 emoji 和名字对应的 --dl-hue', () => {
+  it('自定义角色无图时保留 emoji 和名字对应的 --dl-hue', async () => {
     seedOneCard();
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     const avatar = container.querySelector<HTMLElement>('.dreamland-artwork');
     expect(avatar).toBeTruthy();
@@ -326,10 +365,10 @@ describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
     expect(hue).toBe(dreamlandAvatarHue('温言'));
   });
 
-  it('图片头像（URL/data URI/站内路径）按原地址渲染，不显示占位', () => {
+  it('图片头像（URL/data URI/站内路径）按原地址渲染，不显示占位', async () => {
     for (const avatar of ['https://example.com/a.png', 'data:image/png;base64,xxx', '/static/a.png']) {
       seedOneCard({ avatar });
-      const { container, unmount } = render(<Dreamland />);
+      const { container, unmount } = await renderVerified(<Dreamland />);
 
       const el = container.querySelector('.dreamland-artwork');
       expect(el).toBeTruthy();
@@ -339,22 +378,22 @@ describe('心动梦境 · 头像占位（名字哈希渐变）', () => {
     }
   });
 
-  it('空头像占位显示名字首字，拉丁字母转大写', () => {
+  it('空头像占位显示名字首字，拉丁字母转大写', async () => {
     seedOneCard({ avatar: '', name: 'marek' });
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     expect(container.querySelector('.dreamland-artwork-placeholder')?.textContent).toBe('M');
   });
 });
 
 describe('心动梦境 · 角色卡预览', () => {
-  it('按内置 ID 迁移旧 emoji/空头像，但保留内置角色的自定义图片', () => {
+  it('按内置 ID 迁移旧 emoji/空头像，但保留内置角色的自定义图片', async () => {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
       { id: 'sample-warm-night', name: '温言', avatar: '🌙' },
       { id: 'sample-tutor', name: '林知夏', avatar: '' },
       { id: 'sample-rival', name: '沈砚', avatar: '/custom/portrait.png' },
     ]));
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
 
     for (const [name, source] of [
       ['温言', '/dreamland/artwork/wen-yan-preview.webp'],
@@ -366,13 +405,13 @@ describe('心动梦境 · 角色卡预览', () => {
     }
   });
 
-  it('桌面仅首排男左女右，其余卡片保留原序', () => {
+  it('桌面仅首排男左女右，其余卡片保留原序', async () => {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
       { id: 'custom-first', name: '自定义甲' },
       ...[...SAMPLE_CHARACTERS].reverse(),
       { id: 'custom-second', name: '自定义乙' },
     ]));
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     const readNames = () =>
       Array.from(container.querySelectorAll('.dreamland-grid article h3')).map((node) => node.textContent);
@@ -389,7 +428,7 @@ describe('心动梦境 · 角色卡预览', () => {
 
   it('列表小图失败改用头像；只在打开预览后请求高清图', async () => {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([{ id: 'sample-warm-night', name: '温言', avatar: '🌙' }]));
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     const card = await screen.findByRole('button', { name: '预览角色：温言' });
     const image = card.querySelector('img')!;
     expect(image.getAttribute('src')).toBe('/dreamland/artwork/wen-yan-preview.webp');
@@ -404,7 +443,7 @@ describe('心动梦境 · 角色卡预览', () => {
 
   it('点击头像先预览；在弹窗确认开始对话后才创建会话', async () => {
     seedOneCard({ firstMessage: '初次见面。' });
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
 
     const open = await screen.findByRole('button', { name: '预览角色：温言' });
     expect(open.getAttribute('aria-haspopup')).toBe('dialog');
@@ -421,13 +460,13 @@ describe('心动梦境 · 角色卡预览', () => {
 
 describe('心动梦境 · 组队建会话保留勾选', () => {
   const pickName = /^群聊角色：/;
-  function renderGroupSelection() {
+  async function renderGroupSelection() {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
       { id: 'group-a', name: '甲' },
       { id: 'group-b', name: '乙' },
       { id: 'group-c', name: '丙' },
     ]));
-    render(<Dreamland />);
+    await renderVerified(<Dreamland />);
     const [a, b, c] = screen.getAllByRole('button', { name: pickName });
     fireEvent.click(a);
     fireEvent.click(b);
@@ -437,7 +476,7 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
   it('单角色开场白仍在保存时不会重复创建其他对话，失败后恢复入口', async () => {
     let rejectGreeting!: (reason: Error) => void;
     apiMock.replaceChatMessages.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectGreeting = reject; }));
-    const { start } = renderGroupSelection();
+    const { start } = await renderGroupSelection();
     const [first, second] = screen.getAllByRole<HTMLButtonElement>('button', { name: '开始对话' });
     fireEvent.click(first);
     await waitFor(() => expect(apiMock.replaceChatMessages).toHaveBeenCalledOnce());
@@ -455,7 +494,7 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
     apiMock.createChatSession.mockRejectedValueOnce(new Error('unavailable'))
       .mockResolvedValueOnce({ data: { id: '' } })
       .mockResolvedValueOnce({ success: false, data: { id: 'rejected-id' } });
-    const { a, b, start } = renderGroupSelection();
+    const { a, b, start } = await renderGroupSelection();
     fireEvent.click(start);
     expect(screen.getByText('已选 2 位角色')).toBeTruthy();
     await waitFor(() => expect(start.disabled).toBe(false));
@@ -470,9 +509,27 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
     expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
   });
 
+  it('拒绝缺少或不匹配服务端 user_id 的会话，不写入开场白或本地绑定', async () => {
+    const legacyKey = 'aigx_dreamland_session:refused';
+    const legacy = JSON.stringify({ sessionId: 'refused', systemPrompt: 'unowned' });
+    localStorage.setItem(legacyKey, legacy);
+    apiMock.createChatSession.mockResolvedValueOnce({ data: { id: 'refused' } })
+      .mockResolvedValueOnce({ data: { id: 'refused', user_id: 'other-owner' } });
+    const { start } = await renderGroupSelection();
+    fireEvent.click(start);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(apiMock.createChatSession).toHaveBeenCalledTimes(2);
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+    expect(localStorage.getItem(legacyKey)).toBe(legacy);
+    expect(localStorage.getItem(dreamlandOwnerKey(legacyKey, 'test-owner'))).toBeNull();
+    expect(screen.getByText('已选 2 位角色')).toBeTruthy();
+  });
+
   it('收到新会话 ID 后清空未改动的勾选，即使开场白未成功保存', async () => {
     apiMock.replaceChatMessages.mockRejectedValueOnce(new Error('greeting unavailable'));
-    const { a, b, start } = renderGroupSelection();
+    const { a, b, start } = await renderGroupSelection();
     fireEvent.click(start);
     expect(screen.getByText('已选 2 位角色')).toBeTruthy();
     await waitFor(() => expect(screen.queryByText('已选 2 位角色')).toBeNull());
@@ -481,13 +538,13 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
   });
 
   it('旧请求成功也不会清空请求期间更新的勾选', async () => {
-    let complete!: (result: { data: { id: string } }) => void;
+    let complete!: (result: { data: { id: string; user_id: string } }) => void;
     apiMock.createChatSession.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
-    const { a, b, c, start } = renderGroupSelection();
+    const { a, b, c, start } = await renderGroupSelection();
     fireEvent.click(start);
     fireEvent.click(a);
     fireEvent.click(c);
-    complete({ data: { id: 'created-group' } });
+    complete({ data: { id: 'created-group', user_id: 'test-owner' } });
     await waitFor(() => expect(start.disabled).toBe(false));
 
     expect(a.getAttribute('aria-pressed')).toBe('false');
@@ -500,7 +557,7 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
 it('从提示词库仅追加到场景草稿，未点保存不会写角色或系统提示', async () => {
   seedOneCard();
   localStorage.setItem('aigx_prompts', JSON.stringify([{ name: '森林模板', content: '你们来到森林。', enabled: true }]));
-  render(<Dreamland />);
+  await renderVerified(<Dreamland />);
   fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
   const scene = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '场景' });
   fireEvent.change(scene, { target: { value: '之前在山上。' } });
@@ -516,7 +573,7 @@ it('从提示词库仅追加到场景草稿，未点保存不会写角色或系�
 describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
   it('图标行 7 个 ghost 按钮全带 aria-label，删除挂 is-danger，主按钮唯一实心', async () => {
     seedOneCard();
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
     await screen.findByRole('button', { name: '收藏' });
 
     const more = container.querySelector('.dreamland-card-actions-more');
@@ -550,9 +607,9 @@ describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
 });
 
 describe('心动梦境 · 标签折叠与收藏角标', () => {
-  it('标签最多显示 3 个，其余折叠为 +N', () => {
+  it('标签最多显示 3 个，其余折叠为 +N', async () => {
     seedOneCard({ tags: ['a', 'b', 'c', 'd', 'e'] });
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     const badges = container.querySelectorAll('.dreamland-card-tags .badge');
     expect(badges.length).toBe(3);
@@ -561,7 +618,7 @@ describe('心动梦境 · 标签折叠与收藏角标', () => {
 
   it('点星收藏 → 卡片挂 is-fav、星标挂 is-on；再点取消', async () => {
     seedOneCard();
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     const card = container.querySelector('article.dreamland-card') as HTMLElement;
     expect(card.classList.contains('is-fav')).toBe(false);
@@ -592,11 +649,53 @@ describe('心动梦境 · 标签折叠与收藏角标', () => {
       ],
       default_id: 'srv-1',
     });
-    const { container } = render(<Dreamland />);
+    const { container } = await renderVerified(<Dreamland />);
 
     await screen.findByText('服务端角色');
     expect(container.querySelector('.dreamland-default-badge')?.textContent).toBe('默认');
     // 已是默认角色 → 「设为默认」图标按钮不再渲染
     expect(screen.queryByRole('button', { name: '设为默认角色' })).toBeNull();
+  });
+});
+
+describe('Dreamland ownership on a shared browser', () => {
+  it('never flashes or claims legacy or another account’s cards and personas even when refresh fails', async () => {
+    const ownerA = 'test-owner';
+    const ownerB = 'other-owner';
+    const legacy = JSON.stringify([{ id: 'legacy', name: 'Legacy private role' }]);
+    localStorage.setItem(LEGACY_DREAMLAND_KEY, legacy);
+    localStorage.setItem(PERSONAS_KEY, JSON.stringify([{ id: 'p-legacy', name: 'Legacy private persona' }]));
+    localStorage.setItem(ACTIVE_PERSONA_KEY, 'p-legacy');
+    seedOneCard({ name: 'Account A private character' });
+    localStorage.setItem(dreamlandOwnerKey(PERSONAS_KEY, ownerA), JSON.stringify([{ id: 'p-a', name: 'Account A private persona' }]));
+    localStorage.setItem(dreamlandOwnerKey(ACTIVE_PERSONA_KEY, ownerA), 'p-a');
+    localStorage.setItem(dreamlandOwnerKey(LEGACY_DREAMLAND_KEY, ownerB), JSON.stringify([{ id: 'b-card', name: 'Account B private character' }]));
+    localStorage.setItem(dreamlandOwnerKey(PERSONAS_KEY, ownerB), JSON.stringify([{ id: 'p-b', name: 'Account B private persona' }]));
+    localStorage.setItem(dreamlandOwnerKey(ACTIVE_PERSONA_KEY, ownerB), 'p-b');
+
+    const { container } = render(<Dreamland />);
+    expect(container.textContent).not.toContain('private character');
+    await screen.findByRole('heading', { name: 'Account A private character' });
+    fireEvent.click(container.querySelector('summary')!);
+    fireEvent.click(screen.getByText('我的人设'));
+    await screen.findByText('Account A private persona');
+    expect(container.textContent).not.toContain('Legacy private');
+
+    let verifyB!: (result: { success: boolean; data: { id: string } }) => void;
+    apiMock.getMe.mockReturnValueOnce(new Promise((resolve) => { verifyB = resolve; }));
+    localStorage.setItem('token', 'fixture-token-b');
+    fireEvent(window, new StorageEvent('storage', { key: 'token', oldValue: 'fixture-token-a', newValue: 'fixture-token-b' }));
+    expect(container.textContent).not.toContain('private character');
+    expect(container.textContent).not.toContain('private persona');
+    verifyB({ success: true, data: { id: ownerB } });
+    await screen.findByRole('heading', { name: 'Account B private character' });
+    fireEvent.click(container.querySelector('summary')!);
+    fireEvent.click(screen.getByText('我的人设'));
+    await screen.findByText('Account B private persona');
+    expect(container.textContent).not.toContain('Account A');
+    expect(container.textContent).not.toContain('Legacy private');
+    expect(localStorage.getItem(LEGACY_DREAMLAND_KEY)).toBe(legacy);
+    expect(localStorage.getItem(ACTIVE_PERSONA_KEY)).toBe('p-legacy');
+    expect(apiMock.upsertDreamlandCharacter).not.toHaveBeenCalled();
   });
 });

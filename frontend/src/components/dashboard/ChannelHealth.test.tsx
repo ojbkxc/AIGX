@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import i18n from 'i18next';
 import ChannelHealth from './ChannelHealth';
 import { getSchedulerStatus } from '../../api';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 vi.mock('../../api', () => ({
   getSchedulerStatus: vi.fn(),
@@ -14,6 +14,7 @@ vi.mock('../../api', () => ({
 // 断言依赖中文文案 → 每个用例前钉回 zh
 beforeEach(async () => {
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
   vi.mocked(getSchedulerStatus).mockReset();
 });

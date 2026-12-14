@@ -75,6 +75,58 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 
+describe('工单：按角色显示与失败恢复', () => {
+  it('普通用户看不到提交人或后台搜索；列表错误只提示一次并能重试', async () => {
+    mocks.admin = false;
+    mocks.list.mockRejectedValueOnce(new Error('internal ticket-store path'));
+    renderTickets();
+    expect((await screen.findByRole('alert')).textContent).toContain('工单列表加载失败，请重试。');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.queryByText(/internal ticket-store path|暂无工单/)).toBeNull();
+    expect(screen.queryByPlaceholderText('搜索工单主题 / 提交人…')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText(first.subject)).toBeTruthy();
+    expect(screen.queryByRole('columnheader', { name: '提交人' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('响应无有效列表时不误报暂无工单', async () => {
+    mocks.admin = false;
+    mocks.list.mockResolvedValueOnce({ success: true, data: null });
+    renderTickets();
+    expect((await screen.findByRole('alert')).textContent).toContain('工单列表加载失败');
+    expect(screen.queryByText('暂无工单')).toBeNull();
+  });
+
+  it('提交结果不明确时保留草稿，刷新列表不会再次提交', async () => {
+    mocks.admin = false;
+    mocks.create.mockRejectedValueOnce(new Error('internal ticket-store path'));
+    renderTickets({ orderSupport: 'MANUAL-1234' });
+    const message = screen.getByRole('textbox', { name: '工单内容' }) as HTMLTextAreaElement;
+    fireEvent.change(message, { target: { value: '请帮我核对订单。' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交工单' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('草稿已保留');
+    expect(screen.queryByText('internal ticket-store path')).toBeNull();
+    expect(message.value).toBe('请帮我核对订单。');
+    await screen.findByText(first.subject);
+    fireEvent.click(screen.getByRole('button', { name: '刷新列表' }));
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('详情请求失败时不显示服务端错误，仍可再次打开同一笔工单', async () => {
+    mocks.admin = false;
+    renderTickets();
+    await screen.findByText(first.subject);
+    mocks.list.mockRejectedValueOnce(new Error('internal ticket-store path'));
+    await open(first.subject);
+    expect((await screen.findByRole('alert')).textContent).toContain('无法打开工单');
+    expect(screen.queryByText('internal ticket-store path')).toBeNull();
+    await open(first.subject);
+    expect(await screen.findByRole('heading', { name: first.subject })).toBeTruthy();
+  });
+});
+
 describe('订单求助草稿', () => {
   it('只预填主题，仍须用户填写内容并主动提交', async () => {
     mocks.admin = false;

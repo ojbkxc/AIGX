@@ -1,5 +1,5 @@
 import QuotaAmount from '../components/QuotaAmount';
-import { useState, useEffect, type FormEvent, useRef, useCallback, useMemo} from 'react';
+import { useState, useEffect, type FormEvent, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { isAdmin } from '../lib/utils';
@@ -10,24 +10,12 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import WalletCashback from './WalletCashback';
-import {
-  applyTableColumns,
-  readTableColumns,
-  resetTableColumns,
-  writeTableColumns,
-  type TableColumnDef,
-  type TableColumnItem,
-  type TableColumnState,
-} from '../lib/tableColumns';
-import { subscriptionOperationKey, tableColcfgKey } from '../lib/storage-keys';
-import TableColumnSettings from '../components/ui/TableColumnSettings';
-import { useColumnResize } from '../components/ui/useColumnResize';
-import { Tooltip } from '../components/ui';
-import { Columns3, CreditCard, Receipt, AlertTriangle } from 'lucide-react';
+import { subscriptionOperationKey } from '../lib/storage-keys';
+import { CreditCard, AlertTriangle } from 'lucide-react';
 import { setQuotaPerYuan } from '../lib/quotaRate';
 import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
-import { readPaymentReturn, walletPathWithoutReturn, walletOrderStatus } from '../lib/wallet-return';
+import { readPaymentReturn, walletPathWithoutReturn } from '../lib/wallet-return';
 import { WALLET_SECTIONS, walletOverflowPolicy, walletSectionAt, walletSectionHref, type WalletSection } from '../lib/wallet-workspace';
 import {
   clearPendingSubscription,
@@ -41,6 +29,7 @@ import {
 } from '../lib/subscription-purchase';
 import WalletLedger from '../components/WalletLedger';
 import WalletAutoRenew from '../components/WalletAutoRenew';
+import WalletOrderPreview, { type WalletOrder } from './WalletOrderPreview';
 import './Wallet.css';
 
 type SectionRead = 'loading' | 'ready' | 'error';
@@ -119,16 +108,6 @@ interface MySubscription {
   [key: string]: unknown;
 }
 
-interface WalletOrder {
-  trade_no: string;
-  money?: number;
-  amount?: number;
-  quota?: number | null;
-  payment_method?: string;
-  status?: string;
-  create_time?: number;
-}
-
 function walletAccountId(user: Pick<WalletUser, 'id'> | null | undefined): string | null {
   const id = user?.id;
   return typeof id === 'string' && id.trim() ? id
@@ -142,58 +121,11 @@ const WALLET_SECTION_LABELS: Record<WalletSection, string> = {
   bills: '账单中心',
   referrals: '邀请奖励',
 };
-const LS_TCOLS = tableColcfgKey('wallet-orders');
-/** 钱包只预览最近订单，历史在独立的我的订单页 */
-const WALLET_ORDER_PREVIEW_LIMIT = 5;
-/** 订单表列声明（订单号/操作语义锁定——订单无操作列，单号即主键） */
-const WALLET_ORDER_COL_DEFS: TableColumnDef[] = [
-  { key: 'trade_no', label: '订单号', width: 240, locked: true },
-  { key: 'amount', label: '面值', align: 'right', width: 100 },
-  { key: 'money', label: '实付', align: 'right', width: 100 },
-  { key: 'quota', label: '到账额度', align: 'right', width: 110 },
-  { key: 'pay', label: '支付方式', width: 110 },
-  { key: 'status', label: '状态', align: 'center', width: 90 },
-  { key: 'created', label: '创建时间', width: 160 },
-];
 export default function Wallet(): JSX.Element {
   const location = useLocation();
   const navigate = useNavigate();
   const section = walletSectionAt(location.search, location.hash);
   const sectionLink = (next: WalletSection) => walletSectionHref(next, location.search);
-  // 订单表列设置（公共层；订阅小表 5 列固定不接）
-  const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, WALLET_ORDER_COL_DEFS));
-  const [colPanelOpen, setColPanelOpen] = useState(false);
-  const colPanelRef = useRef<HTMLDivElement | null>(null);
-  const commitOrderCols = useCallback((next: TableColumnItem[], persist: boolean) => {
-    setColState((prev) => {
-      const nextState: TableColumnState = { ...prev, items: next };
-      if (persist) writeTableColumns(LS_TCOLS, nextState);
-      return nextState;
-    });
-  }, []);
-  const resetOrderCols = useCallback(() => setColState(resetTableColumns(LS_TCOLS, WALLET_ORDER_COL_DEFS)), []);
-  const orderCols = useMemo(() => applyTableColumns(colState, WALLET_ORDER_COL_DEFS), [colState]);
-  const orderKeySet = useMemo(() => new Set(orderCols.map((c) => c.key)), [orderCols]);
-  const orderResize = useColumnResize({
-    widths: Object.fromEntries(colState.items.filter((i) => i.width != null).map((i) => [i.key, i.width as number])),
-    setWidths: (next) => {
-      commitOrderCols(
-        colState.items.map((i) => {
-          const w = next[i.key];
-          const defW = WALLET_ORDER_COL_DEFS.find((d) => d.key === i.key)?.width;
-          if (w == null || (defW != null && w === defW)) {
-            const { width: _drop, ...rest } = i;
-            return rest;
-          }
-          return { ...i, width: w };
-        }),
-        true,
-      );
-    },
-    defaultWidths: Object.fromEntries(WALLET_ORDER_COL_DEFS.map((d) => [d.key, d.width])),
-    lockedKeys: new Set(WALLET_ORDER_COL_DEFS.filter((d) => d.locked).map((d) => d.key)),
-    onCommit: () => { /* 落盘已在 setWidths 内做 */ },
-  });
   const [me, setMe] = useState<WalletUser | null>(null);
   const [epay, setEpay] = useState<EpayConfig | null>(null);
   const [orders, setOrders] = useState<WalletOrder[]>([]);
@@ -820,20 +752,6 @@ export default function Wallet(): JSX.Element {
     </nav>
   );
 
-  if (loading) {
-    return (
-      <div>
-        <PageHeader
-          title={t('个人钱包')}
-          subtitle={t('查看当前账户额度、订单和订阅')}
-        />
-        {workspaceNav}
-        <SkeletonCards count={3} />
-        <SkeletonTable columns={6} rows={6} />
-      </div>
-    );
-  }
-
   // Only the server can identify active reservations in the available balance.
   const remaining = me?.remaining;
   // 预设档位以后台 `amount_options` 为准（与 /api/epay/info 下发一致），
@@ -886,9 +804,6 @@ export default function Wallet(): JSX.Element {
     return { cls: 'badge badge-success', text: t('生效中') };
   };
 
-  // /api/orders/me already returns orders newest-first by create_time.
-  const recentOrders = orders.slice(0, WALLET_ORDER_PREVIEW_LIMIT);
-
   // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
   // 不能落到下方「未配置易支付」分支把故障误报成未启用。
   const criticalFailed = epayFailed || accountFailed;
@@ -902,6 +817,10 @@ export default function Wallet(): JSX.Element {
 
       {workspaceNav}
 
+      {loading ? <>
+        <SkeletonCards count={3} />
+        <SkeletonTable columns={6} rows={6} />
+      </> : <>
       {paymentReturn && (
         <div className="wallet-payment-return">
           <p role="status">
@@ -1294,119 +1213,17 @@ export default function Wallet(): JSX.Element {
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
-      {section === 'bills' && <Card
-        title={<span id="wallet-orders" tabIndex={-1}>{ordersLoading || ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
-        actions={
-          <div className="wallet-payment-return-actions">
-            <Link className="btn btn-outline btn-sm" to="/my-orders">{t('查看全部订单')}</Link>
-            <div className="as-colset wallet-colset" ref={colPanelRef}>
-              <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
-                <button
-                  type="button"
-                  className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
-                  onClick={() => setColPanelOpen((v) => !v)}
-                  aria-label={t('列设置')}
-                >
-                  <Columns3 size={14} />
-                </button>
-              </Tooltip>
-              {colPanelOpen && (
-                <TableColumnSettings
-                  open
-                  onClose={() => setColPanelOpen(false)}
-                  defs={WALLET_ORDER_COL_DEFS}
-                  items={colState.items}
-                  onChange={commitOrderCols}
-                  onReset={resetOrderCols}
-                  anchorRef={colPanelRef}
-                />
-              )}
-            </div>
-          </div>
-        }
-      >
-        {ordersLoading ? <p role="status">{t('加载中…')}</p> : ordersFailed ? (
-          <EmptyState
-            message={t('订单加载失败，请刷新重试。')}
-            icon={<AlertTriangle size={32} strokeWidth={1.6} aria-hidden="true" />}
-            action={
-              <Button variant="outline" size="sm" onClick={() => void loadOrders()}>
-                {t('重试')}
-              </Button>
-            }
-          />
-        ) : orders.length === 0 ? (
-          <EmptyState message={t('暂无订单')} icon={<Receipt size={32} strokeWidth={1.6} aria-hidden="true" />} />
-        ) : (
-          <div className="table-wrapper table-wrapper-scroll">
-            <table className="dense-table">
-              <colgroup>
-                {orderCols.map((c) => (
-                  <col key={c.key} data-col-key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr>
-                  {orderCols.map((c, idx) => {
-                    const grip = orderResize.gripProps(c.key, {
-                      isLast: idx === orderCols.length - 1,
-                      locked: c.locked,
-                      defaultWidth: c.width,
-                    });
-                    return (
-                      <th key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined}>
-                        {t(WALLET_ORDER_COL_DEFS.find((d) => d.key === c.key)?.label ?? c.key)}
-                        {c.key !== 'trade_no' && (
-                          <span className="as-col-grip" title={t('拖动调整列宽 · 双击还原')} {...grip} />
-                        )}
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {recentOrders.map((o) => (
-                  <tr key={o.trade_no}>
-                    {orderKeySet.has('trade_no') && (
-                    <td><code className="key-value wallet-order-code">{o.trade_no}</code></td>
-                    )}
-                    {orderKeySet.has('amount') && (
-                    <td>{o.amount != null ? fmtYuan(Number(o.amount)) : '—'}</td>
-                    )}
-                    {orderKeySet.has('money') && (
-                    <td>{o.money != null ? fmtYuan(Number(o.money)) : '—'}</td>
-                    )}
-                    {orderKeySet.has('quota') && (
-                    <td>
-                      {o.quota != null && o.quota > 0
-                        ? <><QuotaAmount value={o.quota} unit />（≈{fmtYuan(yuanOf(o.quota))}）</>
-                        : '—'}
-                    </td>
-                    )}
-                    {orderKeySet.has('pay') && (
-                    <td>{o.payment_method}</td>
-                    )}
-                    {orderKeySet.has('status') && (
-                    <td>
-                      <span className={
-                        o.status === 'paid' ? 'badge badge-success'
-                          : o.status === 'pending' ? 'badge badge-warning'
-                            : 'badge badge-neutral'
-                      }>
-                        {t(walletOrderStatus(o.status))}
-                      </span>
-                    </td>
-                    )}
-                    {orderKeySet.has('created') && (
-                    <td>{formatDateTime(o.create_time, i18n.language)}</td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>}
+      </>}
+
+      <WalletOrderPreview
+        visible={!loading && section === 'bills'}
+        orders={orders}
+        ordersLoading={ordersLoading}
+        ordersFailed={ordersFailed}
+        onRetry={() => void loadOrders()}
+        fmtYuan={fmtYuan}
+        yuanOf={yuanOf}
+      />
     </div>
   );
 }

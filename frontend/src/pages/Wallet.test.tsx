@@ -16,7 +16,7 @@ import type { ReactElement } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
-import { subscriptionOperationKey } from '../lib/storage-keys';
+import { subscriptionOperationKey, tableColcfgKey } from '../lib/storage-keys';
 
 const apiMock = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -499,6 +499,38 @@ describe('Wallet compact transaction histories', () => {
     expect(screen.queryByText('TOPUP-RECENT-6')).toBeNull();
     expect(screen.queryByText('TOPUP-RECENT-7')).toBeNull();
     expect(screen.getByRole('link', { name: '查看全部订单' }).getAttribute('href')).toBe('/my-orders');
+  });
+
+  it('retains column preferences across wallet tabs without refetching or starting payment', async () => {
+    const storageKey = tableColcfgKey('wallet-orders');
+    localStorage.removeItem(storageKey);
+    try {
+      primeAllSuccess();
+      apiMock.myOrders.mockReturnValue(ok([{ trade_no: 'TOPUP-PREFERENCES', money: 12, status: 'paid' }]));
+      render(<MemoryRouter initialEntries={['/wallet?tab=bills']}><Wallet /></MemoryRouter>);
+
+      await screen.findByText('TOPUP-PREFERENCES');
+      const cardTitle = screen.getByText('我的订单 (1)');
+      expect(cardTitle.id).toBe('wallet-orders');
+      expect(cardTitle.tabIndex).toBe(-1);
+      expect(screen.getByRole('columnheader', { name: '实付' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+      expect((screen.getByRole('checkbox', { name: '显示：订单号' }) as HTMLInputElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole('checkbox', { name: '显示：实付' }));
+      expect(screen.queryByRole('columnheader', { name: '实付' })).toBeNull();
+      expect(localStorage.getItem(storageKey)).toContain('"money"');
+
+      fireEvent.mouseDown(screen.getByRole('link', { name: '钱包概览' }));
+      fireEvent.click(screen.getByRole('link', { name: '钱包概览' }));
+      expect(document.getElementById('wallet-orders')).toBeNull();
+      fireEvent.click(screen.getByRole('link', { name: '账单中心' }));
+      expect(await screen.findByText('TOPUP-PREFERENCES')).toBeTruthy();
+      expect(screen.queryByRole('columnheader', { name: '实付' })).toBeNull();
+      expect(apiMock.myOrders).toHaveBeenCalledTimes(1);
+      expect(apiMock.topup).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
   });
 
   it('keeps the ledger preview at five and uses existing cursors only after viewing all', async () => {

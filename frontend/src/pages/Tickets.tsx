@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import { asArray, isAdmin } from '../lib/utils';
+import { isAdmin } from '../lib/utils';
 import { supportOrderNumber } from '../lib/order-support';
 import { Button, Card, Input, Select, Textarea, EmptyState, SkeletonTable, Badge } from '../components/ui';
 import { Tooltip } from '../components/ui';
@@ -99,7 +99,7 @@ export default function Tickets(): JSX.Element {
   const queryClient = useQueryClient();
   const location = useLocation();
 
-  const [error, setError] = useState('');
+  const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
 
   // 列表态 / 详情态
   const [archiveConfirm, setArchiveConfirm] = useState<ConfirmState | null>(null);
@@ -191,18 +191,16 @@ export default function Tickets(): JSX.Element {
         if (replyFilter !== '') params.reply_status = Number(replyFilter);
         if (search) params.search = search;
         const res = await api.adminListTickets(params);
-        const data = res?.data;
-        // P2-5：形状变更不再静默空白（开发态 console.error）
-        const list = asArray<TicketItem>(data, '工单列表');
+        if (res?.success !== true || !Array.isArray(res.data)) throw new Error('Invalid ticket list');
+        const list = res.data;
         return {
           tickets: list,
           total: (res as unknown as { total?: number })?.total ?? list.length,
         };
       }
       const res = await api.listTickets();
-      const data = res?.data;
-      const list = asArray<TicketItem>(data, '我的工单列表');
-      return { tickets: list, total: list.length };
+      if (res?.success !== true || !Array.isArray(res.data)) throw new Error('Invalid ticket list');
+      return { tickets: res.data, total: res.data.length };
     },
   });
   const tickets = listQuery.data?.tickets ?? [];
@@ -211,15 +209,6 @@ export default function Tickets(): JSX.Element {
     if (listQuery.data) setTotal(listQuery.data.total);
   }, [listQuery.data, setTotal]);
   const loading = listQuery.isPending || (admin && keyword !== search);
-  // 读取失败：写入页面级 error（与原 loadList 失败口径一致）；
-  // P2-9：列表恢复成功后清空该错误，避免「出错 + 有数据」永驻。
-  useEffect(() => {
-    if (listQuery.isError) {
-      setError(listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error));
-    } else if (listQuery.isSuccess) {
-      setError('');
-    }
-  }, [listQuery.isError, listQuery.isSuccess, listQuery.error]);
 
   const loadDetail = useCallback(async (id: string, generation: number, silent = false) => {
     if (silent && (activeRead.current !== null || mutationPending.current)) return;
@@ -231,11 +220,11 @@ export default function Tickets(): JSX.Element {
       const res = admin ? await api.adminListTickets({ id }) : await api.listTickets(id);
       if (!current()) return;
       const ticket = Array.isArray(res?.data) ? res.data[0] : res?.data;
-      if (res?.success !== true || !ticket || ticket.id !== id) throw new Error(t('工单不存在'));
+      if (res?.success !== true || !ticket || ticket.id !== id) throw new Error('Missing ticket detail');
       setDetail(ticket);
       if (!silent) setDetailError('');
-    } catch (err) {
-      if (current() && !silent) setDetailError(err instanceof Error ? err.message : String(err));
+    } catch {
+      if (current() && !silent) setDetailError(t('无法打开工单。请重新打开，或刷新对话后再试。'));
     } finally {
       if (activeRead.current === sequence) activeRead.current = null;
       if (current() && !silent) setRefreshingDetail(false);
@@ -294,19 +283,20 @@ export default function Tickets(): JSX.Element {
       return;
     }
     setCreating(true);
-    setError('');
+    setCreateUnconfirmed(false);
     try {
-      await api.createTicket({
+      const result = await api.createTicket({
         subject: createForm.subject.trim(),
         level: createForm.level,
         message: createForm.message.trim(),
       });
+      if (result?.success !== true) throw new Error('Unconfirmed ticket creation');
       addToast(t('工单已提交'));
       setShowCreate(false);
       setCreateForm({ subject: '', level: 1, message: '' });
       await listQuery.refetch();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setCreateUnconfirmed(true);
     } finally {
       setCreating(false);
     }
@@ -334,7 +324,7 @@ export default function Tickets(): JSX.Element {
         const res = await api.requestTicketHuman(id);
         const at = res?.data?.human_requested_at;
         if (res?.success !== true || res.data?.id !== id || !ticketDate(at)) {
-          throw new Error(t('未能确认人工申请，请刷新后重试。'));
+          throw new Error('Unconfirmed human support request');
         }
         if (detailGeneration.current === generation) {
           setDetail((current) => current?.id === id ? { ...current, human_requested_at: at, support_outcome: 'human_required' } : current);
@@ -343,7 +333,7 @@ export default function Tickets(): JSX.Element {
         const res = kind === 'reply' && message
           ? await (admin ? api.adminReplyTicket(id, message) : api.replyTicket(id, message))
           : await (admin ? api.adminCloseTicket(id) : api.closeTicket(id));
-        if (res?.success !== true || res.data?.id !== id) throw new Error(t('未能确认操作结果，请刷新工单。'));
+        if (res?.success !== true || res.data?.id !== id) throw new Error('Unconfirmed ticket update');
         const saved = res.data;
         if (detailGeneration.current === generation) {
           setDetail((current) => current?.id === id ? { ...current, ...saved } : current);
@@ -360,9 +350,9 @@ export default function Tickets(): JSX.Element {
       }
       void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
       if (detailGeneration.current === generation) await loadDetail(id, generation);
-    } catch (err) {
+    } catch {
       if (detailGeneration.current === generation) {
-        setDetailError(err instanceof Error ? err.message : String(err));
+        setDetailError(t(kind === 'human' ? '未能确认人工申请，请刷新对话确认状态。' : '未能确认操作结果，请刷新工单。'));
       }
     } finally {
       mutationPending.current = false;
@@ -385,7 +375,7 @@ export default function Tickets(): JSX.Element {
         setPendingAction({ id, kind: 'archive' });
         try {
           const response = await (admin ? api.adminArchiveTicket(id) : api.archiveTicket(id));
-          if (!response?.success) throw new Error(t('未能确认删除工单'));
+          if (!response?.success) throw new Error('Unconfirmed ticket archive');
           await queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
           setDrafts((old) => {
             if (!old.has(id)) return old;
@@ -395,6 +385,8 @@ export default function Tickets(): JSX.Element {
           });
           if (detailGeneration.current === generation) closeDetail();
           addToast(t('工单已从列表移除'));
+        } catch {
+          throw new Error(t('未能确认删除工单'));
         } finally {
           mutationPending.current = false;
           setPendingAction(null);
@@ -545,7 +537,6 @@ export default function Tickets(): JSX.Element {
         subtitle={t(admin ? '查看并处理用户反馈。' : '需要帮助？提交工单或查看回复。')}
       />
 
-      {error && <div className="error-message">{error}</div>}
       {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
       {!admin && (
@@ -559,6 +550,14 @@ export default function Tickets(): JSX.Element {
 
       {!admin && showCreate && (
         <Card title={t('提交工单')}>
+          {createUnconfirmed && (
+            <div className="tk-request-error">
+              <div className="error-message" role="alert">{t('未能确认提交。草稿已保留，请刷新工单列表确认后再提交。')}</div>
+              <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()} disabled={listQuery.isFetching}>
+                {t('刷新列表')}
+              </Button>
+            </div>
+          )}
           <form onSubmit={handleCreate}>
             <div className="tk-create-grid">
               <Input
@@ -594,7 +593,7 @@ export default function Tickets(): JSX.Element {
       )}
 
       <Card
-        title={`${admin ? t('全部工单') : t('我的工单')} (${total})`}
+        title={`${admin ? t('全部工单') : t('我的工单')}${listQuery.isError || !listQuery.data ? '' : ` (${total})`}`}
         actions={
           admin ? (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -658,12 +657,11 @@ export default function Tickets(): JSX.Element {
           <SkeletonTable columns={admin ? 8 : 7} rows={6} />
         ) : listQuery.isError ? (
           // P2-9：失败时单独渲染错误态（带重试），不与「暂无工单」空态同现
-          <div className="keys-load-error">
-            <div className="error-message">
-              {t('工单列表加载失败：')}
-              {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
+          <div className="tk-request-error">
+            <div className="error-message" role="alert">
+              {t('工单列表加载失败，请重试。')}
             </div>
-            <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
+            <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()} disabled={listQuery.isFetching}>
               {t('重试')}
             </Button>
           </div>

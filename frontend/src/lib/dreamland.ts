@@ -1,3 +1,4 @@
+import { dreamlandOwnerKey } from './storage-keys';
 import { composePersonaBlock, type Persona } from './personas';
 
 /**
@@ -486,9 +487,9 @@ function isCharacter(value: unknown): value is DreamCharacter {
 }
 
 /** 读全部角色卡。坏数据逐条跳过，不整份丢弃（一条坏记录不该清空整个梦境）。 */
-export function loadCharacters(): DreamCharacter[] {
+export function loadCharacters(owner?: string): DreamCharacter[] {
   try {
-    const raw = localStorage.getItem(DREAMLAND_KEY);
+    const raw = localStorage.getItem(owner ? dreamlandOwnerKey(DREAMLAND_KEY, owner) : DREAMLAND_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -503,26 +504,26 @@ export function loadCharacters(): DreamCharacter[] {
  * 用于区分「首次进入需要播种示例」与「用户主动清空」：
  * 后者服务端/本机均为空，不自动复活，否则删光了刷新又长回来。
  */
-export function hasSeededSamples(): boolean {
+export function hasSeededSamples(owner?: string): boolean {
   try {
-    return localStorage.getItem(DREAMLAND_SAMPLES_SEEDED_KEY) === '1';
+    return localStorage.getItem(owner ? dreamlandOwnerKey(DREAMLAND_SAMPLES_SEEDED_KEY, owner) : DREAMLAND_SAMPLES_SEEDED_KEY) === '1';
   } catch {
     return false;
   }
 }
 
 /** 标记内置示例已进过体系（见 hasSeededSamples 的说明）。 */
-export function markSamplesSeeded(): void {
+export function markSamplesSeeded(owner?: string): void {
   try {
-    localStorage.setItem(DREAMLAND_SAMPLES_SEEDED_KEY, '1');
+    localStorage.setItem(owner ? dreamlandOwnerKey(DREAMLAND_SAMPLES_SEEDED_KEY, owner) : DREAMLAND_SAMPLES_SEEDED_KEY, '1');
   } catch {
     /* 写不进去就算了（隐私模式）：最多是下次再播一次，不炸页 */
   }
 }
 
-export function saveCharacters(items: DreamCharacter[]): void {
+export function saveCharacters(items: DreamCharacter[], owner?: string): void {
   try {
-    localStorage.setItem(DREAMLAND_KEY, JSON.stringify(items));
+    localStorage.setItem(owner ? dreamlandOwnerKey(DREAMLAND_KEY, owner) : DREAMLAND_KEY, JSON.stringify(items));
   } catch {
     /* 配额满/隐私模式：写不进去就算了，不炸页面 */
   }
@@ -542,7 +543,7 @@ export function saveCharacters(items: DreamCharacter[]): void {
  *  卡参数用 `DreamCharacter`（真实 api 的入参 `DreamlandCardWire` 与它结构兼容），
  *  避免 `unknown` 在逆变位置拒绝具体类型。 */
 export interface DreamlandApiLike {
-  listDreamlandCharacters?: () => Promise<{ data?: unknown[]; default_id?: string | null }>;
+  listDreamlandCharacters?: () => Promise<{ success?: boolean; data?: unknown[]; default_id?: string | null }>;
   upsertDreamlandCharacter?: (card: DreamCharacter) => Promise<unknown>;
   deleteDreamlandCharacter?: (id: string) => Promise<unknown>;
   setDefaultDreamlandCharacter?: (id: string) => Promise<unknown>;
@@ -561,6 +562,7 @@ export async function loadCharactersFromServer(
   if (typeof fn !== 'function') return { available: false, items: [], defaultId: '' };
   try {
     const res = await fn();
+    if (res?.success === false) return { available: false, items: [], defaultId: '' };
     const raw = Array.isArray(res?.data) ? res.data : [];
     const items = raw.filter(isCharacter).map((c) => normalizeCharacter(c as DreamCharacter));
     if (options.cache !== false) saveCharacters(items);
@@ -636,15 +638,19 @@ function bindingKey(sessionId: string): string {
 }
 
 /** 读会话绑定。坏 JSON / 形状非法 → null（调用方回退全局配置）。 */
-export function loadSessionBinding(sessionId: string): SessionCharacterBinding | null {
+export function loadSessionBinding(sessionId: string, ownerId?: string): SessionCharacterBinding | null {
   if (!sessionId) return null;
   try {
-    const raw = localStorage.getItem(bindingKey(sessionId));
+    const legacyKey = bindingKey(sessionId);
+    const raw = ownerId
+      ? localStorage.getItem(dreamlandOwnerKey(legacyKey, ownerId)) ?? localStorage.getItem(legacyKey)
+      : localStorage.getItem(legacyKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return null;
     const obj = parsed as Record<string, unknown>;
     if (typeof obj.sessionId === 'string' && obj.sessionId !== sessionId) return null;
+    if (ownerId && obj.ownerId !== ownerId) return null;
     const chars = Array.isArray(obj.characters)
       ? obj.characters
           .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
@@ -675,7 +681,9 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
 /** Returns false if this browser could not keep the local copy. */
 export function saveSessionBinding(binding: SessionCharacterBinding): boolean {
   try {
-    localStorage.setItem(bindingKey(binding.sessionId), JSON.stringify(binding));
+    const legacyKey = bindingKey(binding.sessionId);
+    const key = binding.ownerId ? dreamlandOwnerKey(legacyKey, binding.ownerId) : legacyKey;
+    localStorage.setItem(key, JSON.stringify(binding));
     return true;
   } catch {
     return false;
@@ -683,10 +691,18 @@ export function saveSessionBinding(binding: SessionCharacterBinding): boolean {
 }
 
 /** 删会话时清掉绑定（避免 sessionId 复用时读到旧角色）。 */
-export function clearSessionBinding(sessionId: string): void {
+export function clearSessionBinding(sessionId: string, ownerId?: string): void {
   if (!sessionId) return;
   try {
-    localStorage.removeItem(bindingKey(sessionId));
+    const legacyKey = bindingKey(sessionId);
+    if (!ownerId) {
+      localStorage.removeItem(legacyKey);
+      return;
+    }
+    localStorage.removeItem(dreamlandOwnerKey(legacyKey, ownerId));
+    // Old per-session records may lack an owner. Never delete those or records
+    // tagged to another account, even when the authenticated session ID matches.
+    if (loadSessionBinding(sessionId, ownerId)) localStorage.removeItem(legacyKey);
   } catch {
     /* noop */
   }

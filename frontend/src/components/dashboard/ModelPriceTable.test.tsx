@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import i18n from 'i18next';
 import ModelPriceTable, { priceRowOf } from './ModelPriceTable';
 import { api } from '../../api';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 /**
  * 用户价格表（业主原话「登陆后没看每个模型的价格」）。
@@ -19,6 +19,7 @@ import '../../i18n';
 
 beforeEach(async () => {
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

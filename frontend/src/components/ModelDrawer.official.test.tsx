@@ -149,6 +149,29 @@ describe('ModelDrawer — 计价保存回传官方价', () => {
     });
   });
 
+  it('switches to per-call pricing without multiplying the entered amount or losing hidden metadata', async () => {
+    const spy = vi.spyOn(api, 'upsertModelPrice').mockResolvedValue({ success: true, data: {} } as never);
+    renderDrawer();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'count' } });
+    const [priceInput] = screen.getAllByRole('spinbutton');
+    fireEvent.change(priceInput, { target: { value: '0.0123' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存计价设置' }));
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0][0]).toEqual({
+      model: 'gpt-4o-mini',
+      price_type: 'count',
+      input_price: 0.0123,
+      output_price: 0,
+      cache_price: null,
+      count_price: 0.4,
+      model_ratio: undefined,
+      official_input_price: 25,
+      official_output_price: 100,
+      official_cache_price: 12.5,
+    });
+  });
+
   it('官方价非法（负数）：拦截提交并提示', async () => {
     const spy = vi
       .spyOn(api, 'upsertModelPrice')

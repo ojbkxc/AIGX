@@ -17,6 +17,8 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, MoreHorizontal, History } from 'lucide-react';
 import { api } from '../api';
+import { getToken } from '../api/auth-session';
+import { AUTH } from '../lib/storage-keys';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Input, Textarea, Badge, EmptyState, Modal, Skeleton } from '../components/ui';
@@ -200,9 +202,58 @@ type RoleGenderFilter = (typeof ROLE_GENDERS)[number];
 
 export default function Dreamland(): JSX.Element {
   const { t } = useTranslation();
+  const [token, setToken] = useState(getToken);
+  const [verified, setVerified] = useState<{ token: string; id: string }>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setToken(getToken());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTH.TOKEN || event.key === null) refresh();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', refresh);
+    refresh();
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    setVerified(undefined);
+    setFailed(false);
+    if (!token) { setFailed(true); return; }
+    let live = true;
+    void api.getMe().then((response) => {
+      if (!live || getToken() !== token) return;
+      const id = response.success === true && response.data?.id != null ? String(response.data.id).trim() : '';
+      if (id) setVerified({ token, id });
+      else setFailed(true);
+    }).catch(() => { if (live && getToken() === token) setFailed(true); });
+    return () => { live = false; };
+  }, [token, retry]);
+
+  if (!verified || verified.token !== token || verified.token !== getToken()) {
+    return (
+      <div className="dreamland-page">
+        <PageHeader title={t('心动梦境')} />
+        {failed ? (
+          <p role="alert">{t('暂时无法确认当前账号，未加载角色或人设。')} <Button onClick={() => setRetry((n) => n + 1)}>{t('重试')}</Button></p>
+        ) : <p role="status">{t('加载中…')}</p>}
+      </div>
+    );
+  }
+  return <OwnerDreamland key={verified.id} ownerId={verified.id} ownerToken={verified.token} />;
+}
+
+function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: string }): JSX.Element {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const addToast = useToast();
   const galleryMounted = useRef(false);
+  const ownerIsCurrent = useCallback(() => getToken() === ownerToken, [ownerToken]);
   useEffect(() => {
     galleryMounted.current = true;
     return () => { galleryMounted.current = false; };
@@ -229,10 +280,10 @@ export default function Dreamland(): JSX.Element {
   const [historyRetry, setHistoryRetry] = useState(0);
   const [history, setHistory] = useState<ChatSessionSummary[] | 'error' | null>(null);
   useEffect(() => {
-    if (!historyOpen) return;
+    if (!historyOpen || !ownerIsCurrent()) return;
     let cancelled = false;
     void api.listChatSessions().then((response) => {
-      if (cancelled) return;
+      if (cancelled || !ownerIsCurrent()) return;
       if (response.success !== true || !Array.isArray(response.data)) {
         setHistory('error');
         return;
@@ -244,9 +295,9 @@ export default function Dreamland(): JSX.Element {
         Array.isArray(session.dreamland_character_ids) &&
         session.dreamland_character_ids.some((id) => typeof id === 'string' && id.trim() !== ''),
       ).slice(0, 12));
-    }).catch(() => { if (!cancelled) setHistory('error'); });
+    }).catch(() => { if (!cancelled && ownerIsCurrent()) setHistory('error'); });
     return () => { cancelled = true; };
-  }, [historyOpen, historyRetry]);
+  }, [historyOpen, historyRetry, ownerIsCurrent]);
 
   /** 服务端默认角色 id（A6 消费 default_id）：置顶 + 默认徽标 + 设为默认。 */
   const [defaultId, setDefaultId] = useState('');
@@ -289,14 +340,15 @@ export default function Dreamland(): JSX.Element {
 
   /* ── 首启：先读本机缓存渲染；再对齐服务端（权威）；空则放内置示例角色 ── */
   useEffect(() => {
-    const stored = loadCharacters();
+    if (!ownerIsCurrent()) return;
+    const stored = loadCharacters(ownerId);
     if (stored.length) {
       setCharacters(stored);
-    } else if (!hasSeededSamples()) {
+    } else if (!hasSeededSamples(ownerId)) {
       const now = Date.now();
       const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
       setCharacters(seeded);
-      saveCharacters(seeded);
+      saveCharacters(seeded, ownerId);
     } else {
       // 示例已进过体系且本机为空 = 用户主动清空过：不自动复活
       setCharacters([]);
@@ -307,46 +359,50 @@ export default function Dreamland(): JSX.Element {
     //   · 未播种过 → 把内置示例推上服务端（多端一致，下次挂载不再空）；
     //   · 已播种过 → 用户删光了，尊重空列表。
     let cancelled = false;
-    void loadCharactersFromServer(api).then(({ available, items, defaultId: serverDefaultId }) => {
-      if (cancelled) return;
+    void loadCharactersFromServer(api, { cache: false }).then(({ available, items, defaultId: serverDefaultId }) => {
+      if (cancelled || !ownerIsCurrent()) return;
       setServerChecked(true);
       if (!available) return;
       if (items.length > 0) {
-        markSamplesSeeded(); // 服务端有卡 = 示例（或用户自己的卡）已进过体系
+        markSamplesSeeded(ownerId); // 服务端有卡 = 示例（或用户自己的卡）已进过体系
         setCharacters(items);
+        saveCharacters(items, ownerId);
         if (serverDefaultId) setDefaultId(serverDefaultId);
         return;
       }
-      if (hasSeededSamples()) {
+      if (hasSeededSamples(ownerId)) {
         setCharacters([]);
-        saveCharacters([]);
+        saveCharacters([], ownerId);
         return;
       }
       const now = Date.now();
       const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
       setCharacters(seeded);
-      saveCharacters(seeded);
-      markSamplesSeeded();
+      saveCharacters(seeded, ownerId);
+      markSamplesSeeded(ownerId);
       for (const c of seeded) void pushCharacterToServer(api, c);
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [ownerId, ownerIsCurrent]);
 
   const persist = useCallback((next: DreamCharacter[]) => {
+    if (!ownerIsCurrent()) return;
     setCharacters(next);
-    saveCharacters(next);
-  }, []);
+    saveCharacters(next, ownerId);
+  }, [ownerId, ownerIsCurrent]);
 
   /* ── 用户人设（A3）：首启读列表与当前选中 ── */
   useEffect(() => {
-    setPersonas(loadPersonas());
-    setActivePersonaId(getActivePersona()?.id ?? '');
-  }, []);
+    if (!ownerIsCurrent()) return;
+    setPersonas(loadPersonas(ownerId));
+    setActivePersonaId(getActivePersona(ownerId)?.id ?? '');
+  }, [ownerId, ownerIsCurrent]);
 
   const persistPersonas = useCallback((next: Persona[]) => {
+    if (!ownerIsCurrent()) return;
     setPersonas(next);
-    savePersonas(next);
-  }, []);
+    savePersonas(next, ownerId);
+  }, [ownerId, ownerIsCurrent]);
 
   const addPersona = (): void => {
     setPersonaEditing({
@@ -361,6 +417,7 @@ export default function Dreamland(): JSX.Element {
   };
 
   const savePersonaDraft = (): void => {
+    if (!ownerIsCurrent()) return;
     if (!personaEditing) return;
     const name = personaEditing.name.trim();
     if (!name) {
@@ -385,10 +442,11 @@ export default function Dreamland(): JSX.Element {
       confirmText: t('删除'),
       danger: true,
       onConfirm: () => {
+        if (!ownerIsCurrent()) return;
         persistPersonas(personas.filter((item) => item.id !== p.id));
         if (activePersonaId === p.id) {
           setActivePersonaId('');
-          setActivePersona('');
+          setActivePersona('', ownerId);
         }
         setConfirmState(null);
         addToast(t('人设已删除'));
@@ -397,9 +455,10 @@ export default function Dreamland(): JSX.Element {
   };
 
   const choosePersona = (id: string): void => {
+    if (!ownerIsCurrent()) return;
     const next = activePersonaId === id ? '' : id;
     setActivePersonaId(next);
-    setActivePersona(next);
+    setActivePersona(next, ownerId);
   };
 
   const tags = useMemo(() => collectTags(characters), [characters]);
@@ -432,6 +491,7 @@ export default function Dreamland(): JSX.Element {
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
+    if (!ownerIsCurrent()) return;
     const next = toggleFavorite(characters, c.id);
     persist(next);
     // 落服务端：否则下次挂载 loadCharactersFromServer 覆盖本地，收藏丢失。
@@ -440,6 +500,7 @@ export default function Dreamland(): JSX.Element {
   };
 
   const duplicate = (c: DreamCharacter): void => {
+    if (!ownerIsCurrent()) return;
     const copy = duplicateCharacter(c);
     persist([copy, ...characters]);
     void pushCharacterToServer(api, copy);
@@ -447,6 +508,7 @@ export default function Dreamland(): JSX.Element {
   };
 
   const setDefault = (c: DreamCharacter): void => {
+    if (!ownerIsCurrent()) return;
     setDefaultId(c.id);
     void setDefaultOnServer(api, c.id);
     addToast(t('已设为默认角色'));
@@ -519,6 +581,7 @@ export default function Dreamland(): JSX.Element {
   };
 
   const submit = (): void => {
+    if (!ownerIsCurrent()) return;
     const name = form.name.trim();
     if (!name) {
       addToast(t('先给角色起个名字'), 'warning');
@@ -548,6 +611,7 @@ export default function Dreamland(): JSX.Element {
       confirmText: t('删除'),
       danger: true,
       onConfirm: () => {
+        if (!ownerIsCurrent()) return;
         persist(characters.filter((item) => item.id !== c.id));
         void deleteCharacterOnServer(api, c.id);
         setConfirmState(null);
@@ -619,13 +683,13 @@ export default function Dreamland(): JSX.Element {
     title: string,
   ): Promise<boolean> => {
     let sessionId = '';
-    let ownerId: string | undefined;
+    if (!ownerIsCurrent()) return false;
     try {
       const created = await api.createChatSession({ title, dreamland_character_ids: cast.map((c) => c.id) });
-      ownerId = created.data?.user_id;
-      sessionId = created.success === false ? '' : (created.data?.id ?? '');
+      if (!ownerIsCurrent()) return false;
+      sessionId = created.success !== false && created.data?.user_id === ownerId ? created.data.id : '';
     } catch {
-      addToast(t('会话创建失败，请稍后重试'), 'error');
+      if (ownerIsCurrent()) addToast(t('会话创建失败，请稍后重试'), 'error');
       return false;
     }
     if (!sessionId) {
@@ -636,8 +700,9 @@ export default function Dreamland(): JSX.Element {
       const saved = await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: greeting }], false);
       if (saved.success === false) throw new Error('Dreamland greeting not saved');
     } catch {
-      addToast(t('开场白未保存。角色已选定，你仍可开始聊天。'), 'error');
+      if (ownerIsCurrent()) addToast(t('开场白未保存。角色已选定，你仍可开始聊天。'), 'error');
     }
+    if (!ownerIsCurrent()) return false;
     const persisted = saveSessionBinding({
       sessionId,
       ownerId,
@@ -768,7 +833,7 @@ export default function Dreamland(): JSX.Element {
 
   /** 批量导入：多文件逐张解析，同 id 覆盖，合并进现有卡库。 */
   const importFiles = async (files: File[]): Promise<void> => {
-    if (!files.length) return;
+    if (!files.length || !ownerIsCurrent()) return;
     let imported = 0;
     let sawJsonError = false;
     let sawFormatError = false;
@@ -789,6 +854,9 @@ export default function Dreamland(): JSX.Element {
         sawFormatError = true;
       }
     }
+    // Parsing a user file is asynchronous. Never submit old-account cards
+    // with the current request client's new login credentials.
+    if (!ownerIsCurrent()) return;
     if (imported) {
       persist([...byId.values()]);
       // 落服务端：只推本次导入的卡，否则下次挂载被服务端覆盖而丢失。
@@ -818,11 +886,12 @@ export default function Dreamland(): JSX.Element {
 
   const missingSamples = useMemo(() => missingSampleCharacters(characters), [characters]);
   const addMissingSamples = (): void => {
+    if (!ownerIsCurrent()) return;
     if (missingSamples.length === 0) return;
     const now = Date.now();
     const added = missingSamples.map((card) => ({ ...card, createdAt: now, updatedAt: now }));
     persist([...characters, ...added]);
-    markSamplesSeeded();
+    markSamplesSeeded(ownerId);
     for (const card of added) void pushCharacterToServer(api, card);
     addToast(t('已补齐内置角色'));
   };

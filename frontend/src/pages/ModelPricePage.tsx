@@ -868,7 +868,7 @@ function renderCountPriceCell(
     );
   };
   const countPlan = price(countPriceOf(row), billingMode === 'token'
-    ? t('按次套餐适用；你当前按按量计费') : undefined)
+    ? t('适用于按次套餐；你当前未使用按次套餐') : undefined)
     ?? (billingMode === 'count' || pt === 'count' ? (
       <span className="mpg-muted" title={t('未配置按次价：按次套餐按全局固定额度扣费')}>
         {t('按固定额度')}
@@ -1177,7 +1177,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     }
   };
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ['pricing', 'public'],
     queryFn: () => api.getPublicPricing(),
   });
@@ -1680,7 +1680,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       {isError && (
         <div className="error-message mpg-error" role="alert">
           <span className="mpg-error-text">
-            {error instanceof Error ? error.message : t('价格加载失败，请稍后重试')}
+            {t(data ? '价格刷新失败，当前显示上次加载的价格。请重试。' : '价格加载失败，请稍后重试')}
           </span>
           <Button
             variant="outline"

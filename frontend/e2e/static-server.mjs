@@ -1702,9 +1702,9 @@ function handle(req, res, p, bodyText) {
       // title 缺省给「新会话」（与前端默认一致），显式给值就原样存：
       // 删除类用例需要「按标题点名一个一次性会话」——服务端忽略 title 的话，
       // 列表里全是「新会话」，没法只删自己造的那条（会误删种子会话）。
-      const session = { id, title: (typeof body.title === 'string' && body.title) || '新会话', model: body.model ?? '', created_at: now, updated_at: now, messages: [] };
+      const session = { id, user_id: ME_ADMIN.id, title: (typeof body.title === 'string' && body.title) || '新会话', model: body.model ?? '', created_at: now, updated_at: now, messages: [] };
       chatSessions.set(id, session);
-      return sendJson(res, { success: true, data: { id, title: session.title, model: session.model } });
+      return sendJson(res, { success: true, data: { id, user_id: session.user_id, title: session.title, model: session.model } });
     }
     {
       const m = p.match(/^\/api\/chat\/sessions\/([^/]+)(\/rename|\/messages)?$/);

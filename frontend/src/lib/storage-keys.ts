@@ -180,6 +180,11 @@ export function subscriptionOperationKey(accountId: string): SubscriptionOperati
   return `${BIZ.SUBSCRIPTION_OPERATION_PREFIX}${encodeURIComponent(accountId)}`;
 }
 
+/** Verified account partition for new Dreamland browser caches. Legacy keys are never migrated here. */
+export function dreamlandOwnerKey(legacyKey: string, owner: string): string {
+  return `aigx.dreamland.owner.v1.${encodeURIComponent(owner)}.${legacyKey}`;
+}
+
 /** 全部命名空间的聚合出口（调用方统一从这里取键） */
 export const STORAGE_KEYS = {
   AUTH,

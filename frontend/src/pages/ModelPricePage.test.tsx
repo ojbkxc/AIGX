@@ -1771,17 +1771,25 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
   });
 
   it('接口失败：渲染错误提示条 + 行内重试按钮，不静默显示空表', async () => {
-    setAdmin();
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).includes('/api/pricing/public')) {
-        return jsonResponse({ error: 'pricing unavailable' }, 500);
-      }
-      throw new Error(`unexpected fetch: ${url}`);
-    });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'pricing unavailable' }, 500));
     renderPage();
-    await waitFor(() => expect(screen.getByText('pricing unavailable')).toBeTruthy());
-    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toContain('价格加载失败，请稍后重试');
+    expect(screen.queryByText('pricing unavailable')).toBeNull();
     expect(screen.queryByText('暂无可展示的模型')).toBeNull();
+    stubPricingApi();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('gpt-4o-mini')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('已有价格刷新失败：保留原数值，但标出是上次加载的价格', async () => {
+    stubPricingApi();
+    renderPage();
+    expect(await screen.findByText('gpt-4o-mini')).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'pricing unavailable' }, 500));
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('当前显示上次加载的价格');
+    expect(within(rowOf('gpt-4o-mini')).getByText('¥2.5')).toBeTruthy();
   });
 
   it('表头跟随货币，按量价每百万 Token 与每次价不混用', async () => {

@@ -1,6 +1,6 @@
 import i18n, { type BackendModule, type InitOptions } from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { unpackLanguageResources, type LanguageResources } from './packed';
+import { unpackLanguageColumns, unpackLanguageResources, type LanguageResources } from './packed';
 
 export type AppLanguage = 'zh' | 'en';
 
@@ -14,7 +14,7 @@ const STORAGE_KEY = 'i18n_lang';
 const GEO_REQUEST_LIMIT_MS = 1500;
 const bundleImports: Record<AppLanguage, () => Promise<LanguageResources>> = {
   zh: async () => unpackLanguageResources((await import('virtual:aigx-zh-resources')).default),
-  en: async () => (await import('./en.json')).default,
+  en: async () => unpackLanguageColumns((await import('virtual:aigx-en-resources')).default),
 };
 const bundles = new Map<AppLanguage, Promise<LanguageResources>>();
 

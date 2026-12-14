@@ -37,6 +37,8 @@ vi.mock('../components/Toast', () => ({
 const apiMock = vi.hoisted(() => ({
   listModels: vi.fn(),
   listModelMeta: vi.fn(),
+  getMe: vi.fn(),
+  upsertDreamlandCharacter: vi.fn(),
   listChatSessions: vi.fn(),
   getChatSession: vi.fn(),
   createChatSession: vi.fn(),
@@ -55,10 +57,14 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../api', () => ({ api: apiMock, testChannelChatStream: apiMock.testChannelChatStream }));
 
 import Chat from './Chat';
+import { dreamlandOwnerKey } from '../lib/storage-keys';
 
 beforeEach(() => {
   localStorage.clear();
   apiMock.listModelMeta.mockResolvedValue({ data: {} });
+  localStorage.setItem('token', 'fixture-token');
+  apiMock.getMe.mockResolvedValue({ success: true, data: { id: 'test-owner' } });
+  apiMock.upsertDreamlandCharacter.mockResolvedValue({ success: true });
   apiMock.listModels.mockResolvedValue({ data: [{ id: 'gpt-4o-mini' }, { id: 'claude-3-5-sonnet' }] });
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
@@ -242,6 +248,7 @@ describe('/chat 对话形态', () => {
       'aigx_dreamland_session:sess-1',
       JSON.stringify({
         sessionId: 'sess-1',
+        ownerId: 'test-owner',
         characters: [
           { id: 'a', name: '温言', avatar: '🌙' },
           { id: 'b', name: '沈砚', avatar: '' },
@@ -254,7 +261,7 @@ describe('/chat 对话形态', () => {
       data: [{ id: 'sess-1', title: '群聊', model: 'gpt-4o-mini', updated_at: 1 }],
     });
     apiMock.getChatSession.mockResolvedValue({
-      data: { session: { id: 'sess-1', title: '群聊', model: '' }, messages: [] },
+      data: { session: { id: 'sess-1', user_id: 'test-owner', title: '群聊', model: '' }, messages: [] },
     });
 
     render(<Chat />);
@@ -296,7 +303,7 @@ describe('/chat 对话形态', () => {
     await waitFor(() => expect(screen.getByText('夜航')).toBeTruthy());
     fireEvent.click(screen.getByText('存入梦境'));
     await waitFor(() => {
-      const list = JSON.parse(localStorage.getItem('aigx_dreamland_characters') ?? '[]') as Array<{ name: string }>;
+      const list = JSON.parse(localStorage.getItem(dreamlandOwnerKey('aigx_dreamland_characters', 'test-owner')) ?? '[]') as Array<{ name: string }>;
       expect(list.some((c) => c.name === '夜航')).toBe(true);
     });
   });
@@ -325,10 +332,10 @@ describe('/chat 对话形态', () => {
     // 只断言抽屉里的 pre）；梦境存储没有被写入任何卡
     await waitFor(() => expect(screen.getByText(/未造空卡/)).toBeTruthy());
     expect(document.querySelector('pre')?.textContent).toContain('抱歉，我无法完成这个任务。');
-    expect(JSON.parse(localStorage.getItem('aigx_dreamland_characters') ?? '[]')).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(dreamlandOwnerKey('aigx_dreamland_characters', 'test-owner')) ?? '[]')).toEqual([]);
   });
 
-  it('心动梦境交接写会话级 binding，不改全局助手配置（R1）', async () => {
+  it('不读取或删除没有所有者的旧梦境交接', async () => {
     // 场景：用户带着一条 Dreamland 交接进入 /chat，活动会话 sess-1 匹配交接 sessionId。
     localStorage.setItem('aigx_playground_active', 'sess-1');
     // 预置一份全局助手配置（含另一个 systemPrompt）——交接后必须原样不动
@@ -352,15 +359,9 @@ describe('/chat 对话形态', () => {
     render(<Chat />);
     await screen.findAllByText('梦境');
 
-    // 交接键消费后删除
-    await waitFor(() => expect(localStorage.getItem('aigx_dreamland_prompt')).toBeNull());
-    // 会话级 binding 落了角色提示与名册
-    const binding = JSON.parse(localStorage.getItem('aigx_dreamland_session:sess-1') ?? 'null') as {
-      systemPrompt?: string;
-      characters?: Array<{ name: string }>;
-    };
-    expect(binding?.systemPrompt).toBe('扮演温言');
-    expect(binding?.characters?.[0]?.name).toBe('温言');
+    expect(localStorage.getItem('aigx_dreamland_prompt')).toContain('扮演温言');
+    expect(localStorage.getItem('aigx_dreamland_session:sess-1')).toBeNull();
+    expect(screen.queryByText('温言')).toBeNull();
     // 全局助手配置未被污染（R1 的核心断言）
     const cfg = JSON.parse(localStorage.getItem('aigx_chat_assistant_cfg') ?? 'null') as {
       systemPrompt?: string;
@@ -376,7 +377,7 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     });
     apiMock.getChatSession.mockResolvedValue({
       data: {
-        session: { id: 'sess-1', title: '问答', model: 'gpt-4o-mini' },
+        session: { id: 'sess-1', user_id: 'test-owner', title: '问答', model: 'gpt-4o-mini' },
         messages: [
           { role: 'user', content: '我的问题' },
           { role: 'assistant', content: '回复A' },
@@ -388,7 +389,7 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
 
   it.each(['web_chat', 'dreamland'] as const)('请求记录携带 %s 客户端页面标注', async (surface) => {
     if (surface === 'dreamland') localStorage.setItem('aigx_dreamland_session:sess-1', JSON.stringify({
-      sessionId: 'sess-1', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
+      sessionId: 'sess-1', ownerId: 'test-owner', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
     }));
     seedConversation();
     render(
@@ -405,9 +406,30 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     });
   });
 
+  it.each([undefined, 'other-account'])('普通对话不发送无归属或其他账号的角色系统提示 (%s)', async (ownerId) => {
+    const key = 'aigx_dreamland_session:sess-1';
+    const legacy = JSON.stringify({
+      sessionId: 'sess-1', ownerId, characters: [{ id: 'c1', name: '旧角色', avatar: '' }],
+      systemPrompt: '不能发送的旧私人角色提示', updatedAt: 1,
+    });
+    localStorage.setItem(key, legacy);
+    localStorage.setItem('aigx_playground_active', 'sess-1');
+    seedConversation();
+    render(<Chat />);
+    await screen.findByText('回复A');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '普通后续问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce());
+    expect(JSON.stringify(apiMock.testChannelChatStream.mock.calls[0][0])).not.toContain('不能发送的旧私人角色提示');
+    expect(screen.queryByText('旧角色')).toBeNull();
+    expect(localStorage.getItem(key)).toBe(legacy);
+    expect(apiMock.listModelMeta).not.toHaveBeenCalled();
+    expect(apiMock.getAgentConfig).not.toHaveBeenCalled();
+  });
+
   it.each(['web_chat', 'dreamland'] as const)('%s: 输入策略拒绝保留草稿及附件，不写入历史或自动重发', async (surface) => {
     if (surface === 'dreamland') localStorage.setItem('aigx_dreamland_session:sess-1', JSON.stringify({
-      sessionId: 'sess-1', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
+      sessionId: 'sess-1', ownerId: 'test-owner', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
     }));
     seedConversation();
     let reject!: (error: Error) => void;

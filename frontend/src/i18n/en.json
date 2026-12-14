@@ -8894,5 +8894,12 @@
   "由网关自动连接模型，无需填写 API Key。": "The gateway connects to the model automatically. No API key is needed here.",
   "会话标题设置": "Conversation title settings",
   "读取工具清单失败": "Could not load the tool list",
-  "这段说明会放在对话开头，用来指导模型如何回复。": "These instructions are placed at the start of the conversation to guide the model’s replies."
+  "这段说明会放在对话开头，用来指导模型如何回复。": "These instructions are placed at the start of the conversation to guide the model’s replies.",
+  "暂时无法确认当前账号，未加载角色或人设。": "We could not verify the current account, so characters and personas were not loaded.",
+  "未能确认人工申请，请刷新对话确认状态。": "Could not confirm the human support request. Refresh the conversation to check its status.",
+  "工单列表加载失败，请重试。": "Could not load the ticket list. Please try again.",
+  "未能确认提交。草稿已保留，请刷新工单列表确认后再提交。": "Could not confirm submission. Your draft is still here. Refresh the ticket list to check before submitting again.",
+  "无法打开工单。请重新打开，或刷新对话后再试。": "Could not open the ticket. Open it again or refresh the conversation.",
+  "适用于按次套餐；你当前未使用按次套餐": "Applies to pay-per-call plans. You aren’t currently using one.",
+  "价格刷新失败，当前显示上次加载的价格。请重试。": "Could not refresh prices. You’re seeing the last loaded prices. Please try again."
 }

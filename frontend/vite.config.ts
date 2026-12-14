@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { packLanguageResources } from './src/i18n/packed';
+import { packLanguageColumns, packLanguageResources } from './src/i18n/packed';
 
 // tailwindcss @tailwindcss/vite 插件将在依赖安装后的 Phase 2 启用：
 // import tailwindcss from '@tailwindcss/vite';
@@ -44,34 +44,43 @@ function emitStaticVersion(): import('vite').Plugin {
   };
 }
 
-/** Keep the editable dictionaries intact. The browser gets only one copy of
- * identical Chinese keys/values, and reconstructs every entry before use. */
-function packChineseResources(): import('vite').Plugin {
-  const moduleId = 'virtual:aigx-zh-resources';
-  const resolvedId = '\0' + moduleId;
-  const dictionary = resolve(__dirname, 'src/i18n/zh.json');
+/** Build exact, default-only virtual modules from the editable dictionaries.
+ * Both remain single lazy chunks; module extraction does not guess at t() keys. */
+function packLocaleResources(): import('vite').Plugin {
+  const prefix = 'virtual:aigx-';
+  const entries = (['zh', 'en'] as const).map((lang) => {
+    const moduleId = `${prefix}${lang}-resources`;
+    return {
+      lang,
+      moduleId,
+      resolvedId: '\0' + moduleId,
+      dictionary: resolve(__dirname, `src/i18n/${lang}.json`),
+    };
+  });
   return {
-    name: 'pack-aigx-chinese-resources',
+    name: 'pack-aigx-locale-resources',
     resolveId(id) {
-      return id === moduleId ? resolvedId : null;
+      return entries.find((entry) => entry.moduleId === id)?.resolvedId ?? null;
     },
     load(id) {
-      if (id !== resolvedId) return null;
-      this.addWatchFile(dictionary);
-      const data = JSON.parse(readFileSync(dictionary, 'utf8'));
-      const packed = JSON.stringify(packLanguageResources(data));
-      return `export default ${packed};`;
+      const entry = entries.find(({ resolvedId }) => resolvedId === id);
+      if (!entry) return null;
+      this.addWatchFile(entry.dictionary);
+      const data = JSON.parse(readFileSync(entry.dictionary, 'utf8'));
+      const packed = entry.lang === 'zh' ? packLanguageResources(data) : packLanguageColumns(data);
+      return `export default ${JSON.stringify(packed)};`;
     },
     handleHotUpdate({ file, server }) {
-      if (file !== dictionary) return;
-      const module = server.moduleGraph.getModuleById(resolvedId);
+      const entry = entries.find(({ dictionary }) => dictionary === file);
+      if (!entry) return;
+      const module = server.moduleGraph.getModuleById(entry.resolvedId);
       if (module) return [module];
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), packChineseResources(), emitStaticVersion()],
+  plugins: [react(), packLocaleResources(), emitStaticVersion()],
   // 把版本号烧进 bundle：`useVersionGuard` 用它和部署产物里的 version.json 比对，
   // 检测「浏览器还跑着旧 JS、后端已升级」。
   define: {

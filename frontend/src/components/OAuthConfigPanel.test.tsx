@@ -8,7 +8,7 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { render, fireEvent, cleanup, screen, waitFor } from '@testing-library/react';
 import OAuthConfigPanel from './OAuthConfigPanel';
-import i18n from '../i18n';
+import i18n, { i18nReady } from '../i18n';
 import { api } from '../api';
 import type { ApiResponse } from '../types';
 import type { OauthConfig } from '../types/oauth';
@@ -62,6 +62,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

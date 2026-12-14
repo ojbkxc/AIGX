@@ -4,11 +4,12 @@ import i18n from 'i18next';
 import { RankCountControl, RankShareFooter, rankShare, rankSlice } from './rank-controls';
 import { drillRangeOf, logsDrilldownPath, primeLogsFilters } from './logs-drilldown';
 import { FILTERS } from '../../lib/storage-keys';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

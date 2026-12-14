@@ -1,3 +1,4 @@
+import { dreamlandOwnerKey } from './storage-keys';
 /**
  * 心动梦境 · 用户人设（Persona）——增强档（四段）。
  *
@@ -71,9 +72,9 @@ export function normalizePersona(raw: unknown): Persona | null {
 }
 
 /** 读全部人设。坏 JSON/非数组 → []；坏记录逐条跳过。 */
-export function loadPersonas(): Persona[] {
+export function loadPersonas(owner?: string): Persona[] {
   try {
-    const raw = localStorage.getItem(PERSONAS_KEY);
+    const raw = localStorage.getItem(owner ? dreamlandOwnerKey(PERSONAS_KEY, owner) : PERSONAS_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -84,30 +85,30 @@ export function loadPersonas(): Persona[] {
 }
 
 /** 写全部人设（隐私模式写不进时静默）。 */
-export function savePersonas(list: Persona[]): void {
+export function savePersonas(list: Persona[], owner?: string): void {
   try {
-    localStorage.setItem(PERSONAS_KEY, JSON.stringify(list));
+    localStorage.setItem(owner ? dreamlandOwnerKey(PERSONAS_KEY, owner) : PERSONAS_KEY, JSON.stringify(list));
   } catch {
     /* 配额满/隐私模式：静默 */
   }
 }
 
 /** 当前选中人设；未选/坏数据/不存在 → null。 */
-export function getActivePersona(): Persona | null {
+export function getActivePersona(owner?: string): Persona | null {
   try {
-    const id = localStorage.getItem(ACTIVE_PERSONA_KEY);
+    const id = localStorage.getItem(owner ? dreamlandOwnerKey(ACTIVE_PERSONA_KEY, owner) : ACTIVE_PERSONA_KEY);
     if (!id) return null;
-    return loadPersonas().find((p) => p.id === id) ?? null;
+    return loadPersonas(owner).find((p) => p.id === id) ?? null;
   } catch {
     return null;
   }
 }
 
 /** 选中某个人设为当前（空 id = 清除）。 */
-export function setActivePersona(id: string): void {
+export function setActivePersona(id: string, owner?: string): void {
   try {
-    if (id) localStorage.setItem(ACTIVE_PERSONA_KEY, id);
-    else localStorage.removeItem(ACTIVE_PERSONA_KEY);
+    if (id) localStorage.setItem(owner ? dreamlandOwnerKey(ACTIVE_PERSONA_KEY, owner) : ACTIVE_PERSONA_KEY, id);
+    else localStorage.removeItem(owner ? dreamlandOwnerKey(ACTIVE_PERSONA_KEY, owner) : ACTIVE_PERSONA_KEY);
   } catch {
     /* 静默 */
   }

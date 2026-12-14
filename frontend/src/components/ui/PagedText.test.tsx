@@ -12,7 +12,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import i18n from 'i18next';
 import PagedText, { utf8ByteLength, splitRangesByBytes, formatByteSize } from './PagedText';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 
 const copyTextMock = vi.fn();
 vi.mock('../../lib/clipboard', () => ({
@@ -21,6 +21,7 @@ vi.mock('../../lib/clipboard', () => ({
 
 beforeEach(async () => {
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
   copyTextMock.mockReset();
   copyTextMock.mockResolvedValue(true);

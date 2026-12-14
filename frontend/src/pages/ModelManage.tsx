@@ -34,7 +34,7 @@ import ModelTestDialog from '../components/ModelTestDialog';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
 import { fmtCompact } from '../lib/utils';
-import { formatPerMillion } from '../lib/pricingUnits';
+import { modelManagementPriceCell } from '../lib/model-management-pricing';
 import { createModelSearchMatcher } from '../lib/model-search';
 import { copyText as copyTextShared } from '../lib/clipboard';
 import { getFilter, setFilter } from '../lib/filterMemory';
@@ -259,41 +259,6 @@ const CAP_SRC_LABEL: Record<string, string> = {
 };
 
 // ── 小工具 ───────────────────────────────────────────────────────────
-
-/**
- * 界面口径是**元 / 百万 Token**，后端存储也是 CNY / 百万 token（2026-12 重标定后同口径）。
- * 换算已恒等（`lib/pricingUnits.ts`），显示即存储值。
- */
-
-/** 列宽紧张时的展示格式：去浮点尾巴，且**不裁整数的零**（1000 不会变成 1）。 */
-function fmtPrice(n: number | null | undefined): string {
-  if (n == null) return '—';
-  // 去尾零：0.0010 → 0.001，列宽紧张时不被截断
-  if (n < 0.01) return String(parseFloat(n.toFixed(4)));
-  if (n < 1) return String(parseFloat(n.toFixed(3)));
-  return n.toFixed(2);
-}
-
-/** 每百万 Token 的展示格式（比列宽宽松，保留足够小数位给缓存读这类小数）。 */
-function fmtPerMillion(storage: number | null | undefined): string {
-  return formatPerMillion(storage);
-}
-
-/** 定价条目是否全 0（免费模型）——与「未定价」（price 为 null）区分开展示。
- *  **双计价例外**（PP-38，与 ModelPriceTable / 价格页同口径）：配了正按次价的
- *  模型不是免费 —— 按次套餐仍会扣费，标「免费」会误导客户。 */
-function isFreePrice(p: { input_price: number; output_price: number; cache_price?: number | null; count_price?: number | null; price_type: string }): boolean {
-  // 计价方式=免费是显式第三态，与「价格恰好为 0」等价展示
-  if (p.price_type === 'free') return true;
-  const countPositive = p.count_price != null && Number.isFinite(p.count_price) && p.count_price > 0;
-  if (p.price_type === 'count') return p.input_price === 0 && !countPositive;
-  return (
-    p.input_price === 0 &&
-    p.output_price === 0 &&
-    (p.cache_price == null || p.cache_price === 0) &&
-    !countPositive
-  );
-}
 
 /** provider 单调色（Agent2API monogram：哈希取色相，首尾字母做字形） */
 function providerHue(id: string): number {
@@ -1671,7 +1636,8 @@ export default function ModelManage(): JSX.Element {
           </td>
         );
       }
-      case 'price':
+      case 'price': {
+        const cell = modelManagementPriceCell(row.price);
         return (
           <td
             key={col}
@@ -1679,9 +1645,9 @@ export default function ModelManage(): JSX.Element {
             role="button"
             tabIndex={0}
             title={
-              row.price && !isFreePrice(row.price) && row.price.price_type !== 'count'
+              cell.kind === 'token'
                 ? `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}\n`
-                  + `${t('换算成每百万')}：${fmtPerMillion(row.price.input_price)} / ${fmtPerMillion(row.price.output_price)} ${t('元 / 百万 Token')}`
+                  + `${t('换算成每百万')}：${cell.perMillion} ${t('元 / 百万 Token')}`
                 : `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}`
             }
             onClick={() => openDrawer(row, 'pricing')}
@@ -1692,8 +1658,8 @@ export default function ModelManage(): JSX.Element {
               }
             }}
           >
-            {row.price ? (
-              isFreePrice(row.price) ? (
+            {cell.kind !== 'unpriced' ? (
+              cell.kind === 'free' ? (
                 <span className="mm-price-free" title={t('价格已配置为 0，调用不计费')}>
                   {t('免费')}
                 </span>
@@ -1704,9 +1670,7 @@ export default function ModelManage(): JSX.Element {
                 // 见交付说明第 ③ 段（倍率列本身已按 A2A 改用 credits，这里是它原来的位置）。
                 <span className="mm-price" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.25 }}>
                   <span>
-                    {row.price.price_type === 'count'
-                      ? `¥${fmtPrice(row.price.input_price)}/${t('次')}`
-                      : `¥${fmtPrice(row.price.input_price)}/¥${fmtPrice(row.price.output_price)}`}
+                    {cell.kind === 'count' ? `${cell.compact}/${t('次')}` : cell.compact}
                   </span>
                   {row.model_ratio !== 1 && (
                     <span className="mm-price-ratio" style={{ fontSize: 10.5, opacity: 0.85 }} title={`${t('定价倍率')}：×${row.model_ratio}`}>
@@ -1733,6 +1697,7 @@ export default function ModelManage(): JSX.Element {
             )}
           </td>
         );
+      }
       case 'source': {
         // 行内展示「清单来源」三态/四档（manual/remote/builtin/modelsdev，对齐 A2A models-cells）；
         // 承载方（渠道/账号名）收进 td 的 title（A2A 承载方另处）。

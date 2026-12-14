@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import i18n from 'i18next';
 import { ConsumptionPanel, ModelPanels } from './TrendPanels';
-import '../../i18n';
+import { i18nReady } from '../../i18n';
 import { setQuotaPerYuan } from '../../lib/quotaRate';
 import type { DailyTrendRow, ReportModelRow, TopSource } from '../../hooks/useDashboard';
 
@@ -10,6 +10,7 @@ beforeEach(async () => {
   setQuotaPerYuan(200);
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
+  await i18nReady;
   await i18n.changeLanguage('zh');
 });
 

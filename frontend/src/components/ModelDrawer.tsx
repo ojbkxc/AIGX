@@ -28,26 +28,14 @@ import {
 import { api } from '../api';
 import { useToast } from './Toast';
 import { Button, Switch, Tabs } from './ui';
-import { parsePerMillionInput, toPerMillion } from '../lib/pricingUnits';
+import { makeModelPricingDraft, serializeModelPricingDraft, type ModelPricingDraft } from '../lib/model-management-pricing';
 import { useDialogBehavior, useFocusTrap } from '../lib/useDialogBehavior';
 import { copyText } from '../lib/clipboard';
-import type { AliasEntry, ManagedModel, ManagedModelPrice, ManageView } from '../types';
+import type { AliasEntry, ManagedModel, ManageView } from '../types';
 import type { ModelTestTarget } from './ModelTestDialog';
 import ConfirmDialog from './ConfirmDialog';
 
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing';
-
-/**
- * 定价条目 + 按次价 + 官方基准价。后端 `ModelPrice` 已下发 `count_price`（CNY / 次，
- * 与 `price_type` 正交）和 `official_*`（CNY / 百万，仅展示折扣、不参与计费），但共享
- * 类型 `ManagedModelPrice` 尚未声明这些字段；本抽屉独占文件内就地收窄，避免改共享 types。
- */
-type PricedModel = ManagedModelPrice & {
-  count_price?: number | null;
-  official_input_price?: number | null;
-  official_output_price?: number | null;
-  official_cache_price?: number | null;
-};
 
 /** 一条映射能绑的候选等级（三级回落，对齐 A2A `levels()`） */
 const FALLBACK_REASONING_LEVELS: readonly string[] = [
@@ -426,93 +414,34 @@ function PricingTab({
 }): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
-  const [input, setInput] = useState('');
-  const [output, setOutput] = useState('');
-  const [cache, setCache] = useState('');
-  const [countPrice, setCountPrice] = useState('');
-  const [priceType, setPriceType] = useState('token');
-  const [ratio, setRatio] = useState('');
-  // 官方基准价（CNY / 百万 token，仅展示折扣、不参与计费）：空串 = 未登记（显式 null）。
-  const [officialInput, setOfficialInput] = useState('');
-  const [officialOutput, setOfficialOutput] = useState('');
-  const [officialCache, setOfficialCache] = useState('');
+  const [draft, setDraft] = useState(() => makeModelPricingDraft(model));
+  const { input, output, cache, countPrice, priceType, ratio, officialInput, officialOutput, officialCache } = draft;
+  const updateDraft = (field: keyof ModelPricingDraft, value: string): void => {
+    setDraft((previous) => ({ ...previous, [field]: value }));
+  };
   const [saving, setSaving] = useState(false);
   /** P2-20：删除定价/移除自定义登记需二次确认 */
   const [confirmDeletePrice, setConfirmDeletePrice] = useState(false);
   const [confirmRemoveCustom, setConfirmRemoveCustom] = useState(false);
 
   useEffect(() => {
-    const p = model.price as PricedModel | null;
-    setInput(p && p.input_price ? String(toPerMillion(p.input_price)) : '');
-    setOutput(p && p.output_price ? String(toPerMillion(p.output_price)) : '');
-    setCache(p && p.cache_price != null ? String(toPerMillion(p.cache_price)) : '');
-    // 按次价（CNY / 次）：与 price_type 正交，独立于 token 价；空 = 未配置。
-    // 不预填 → 保存时不回传 → 后端 full-overwrite 会把已有按次价抹成 None。
-    setCountPrice(p && p.count_price != null ? String(p.count_price) : '');
-    setPriceType(p?.price_type || 'token');
-    setRatio(
-      typeof model.model_ratio === 'number' && model.model_ratio !== 1
-        ? String(model.model_ratio)
-        : '',
-    );
-    // 官方价预填：保存时原样回传（空 = 显式 null），否则后端整条 upsert 会清空登记。
-    setOfficialInput(p?.official_input_price != null ? String(p.official_input_price) : '');
-    setOfficialOutput(p?.official_output_price != null ? String(p.official_output_price) : '');
-    setOfficialCache(p?.official_cache_price != null ? String(p.official_cache_price) : '');
+    setDraft(makeModelPricingDraft(model));
   }, [model]);
 
   async function save(): Promise<void> {
-    const free = priceType === 'free';
-    const count = priceType === 'count';
-    // count 型只认 input_price（语义=每次价），output/cache 不参与计费 → 归零/置空。
-    const inVal = free ? 0 : parsePerMillionInput(input);
-    const outVal = free || count ? 0 : parsePerMillionInput(output);
-    const cacheVal = free || count || cache.trim() === '' ? null : parsePerMillionInput(cache);
-    // 按次价：空 = 未配置；free 下沿用已加载值（字段隐藏），避免误抹已有按次价。
-    const countVal = countPrice.trim() === '' ? null : Number(countPrice);
-    if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || inVal < 0 || outVal < 0) {
-      addToast(t('价格必须是非负数字'), 'error');
-      return;
-    }
-    if (countVal !== null && (!Number.isFinite(countVal) || countVal < 0)) {
-      addToast(t('价格必须是非负数字'), 'error');
-      return;
-    }
-    const ratioVal = free || ratio.trim() === '' ? undefined : Number(ratio);
-    if (ratioVal !== undefined && (!Number.isFinite(ratioVal) || ratioVal < 0)) {
-      addToast(t('模型倍率必须是非负数字'), 'error');
-      return;
-    }
-    // 官方价：空 = 未登记（显式 null）；非法 / 负数报错。
-    const parseOptionalNonNeg = (raw: string): number | null | undefined => {
-      const text = raw.trim();
-      if (text === '') return null;
-      const n = Number(text);
-      return Number.isFinite(n) && n >= 0 ? n : undefined;
-    };
-    const officialIn = parseOptionalNonNeg(officialInput);
-    const officialOut = parseOptionalNonNeg(officialOutput);
-    const officialCacheVal = parseOptionalNonNeg(officialCache);
-    if (officialIn === undefined || officialOut === undefined || officialCacheVal === undefined) {
-      addToast(t('官方价必须是非负数字（留空表示未登记）'), 'error');
+    const request = serializeModelPricingDraft(model, draft);
+    if (!request.ok) {
+      const message = request.error === 'ratio'
+        ? t('模型倍率必须是非负数字')
+        : request.error === 'official'
+          ? t('官方价必须是非负数字（留空表示未登记）')
+          : t('价格必须是非负数字');
+      addToast(message, 'error');
       return;
     }
     setSaving(true);
     try {
-      // 官方基准价随请求回传：后端 upsert 是整条替换（未传 = 写 null），
-      // 不回传会把管理员登记的 official_* 静默清空、价格页「官方价」徽标消失。
-      const res = await api.upsertModelPrice({
-        model: model.id,
-        input_price: inVal,
-        output_price: outVal,
-        cache_price: cacheVal,
-        count_price: countVal,
-        price_type: priceType,
-        model_ratio: ratioVal === model.model_ratio ? undefined : ratioVal,
-        official_input_price: officialIn,
-        official_output_price: officialOut,
-        official_cache_price: officialCacheVal,
-      });
+      const res = await api.upsertModelPrice(request.body);
       onChanged(res?.data);
       addToast(t('价格已保存'));
     } catch (err) {
@@ -558,7 +487,7 @@ function PricingTab({
         </h4>
         <div className="mmd-form">
           <label className="mmd-label">{t('计价方式')}</label>
-          <select className="form-input" value={priceType} disabled={saving} onChange={(e) => setPriceType(e.target.value)}>
+          <select className="form-input" value={priceType} disabled={saving} onChange={(e) => updateDraft('priceType', e.target.value)}>
             <option value="token">{t('按量计价')}</option>
             <option value="count">{t('按次计价')}</option>
             <option value="free">{t('免费')}</option>
@@ -567,40 +496,40 @@ function PricingTab({
             <div className="mmd-price-grid">
               <div>
                 <label className="mmd-label">{priceType === 'count' ? t('每次价格（元）') : t('输入价格（元 / 百万 Token）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={input} disabled={saving} onChange={(e) => setInput(e.target.value)} />
+                <input className="form-input" type="number" min={0} step="any" value={input} disabled={saving} onChange={(e) => updateDraft('input', e.target.value)} />
               </div>
               {priceType !== 'count' ? (
                 <>
                   <div>
                     <label className="mmd-label">{t('输出价格（元 / 百万 Token）')}</label>
-                    <input className="form-input" type="number" min={0} step="any" value={output} disabled={saving} onChange={(e) => setOutput(e.target.value)} />
+                    <input className="form-input" type="number" min={0} step="any" value={output} disabled={saving} onChange={(e) => updateDraft('output', e.target.value)} />
                   </div>
                   <div>
                     <label className="mmd-label">{t('缓存价格（元 / 百万 Token）')}</label>
-                    <input className="form-input" type="number" min={0} step="any" value={cache} disabled={saving} onChange={(e) => setCache(e.target.value)} />
+                    <input className="form-input" type="number" min={0} step="any" value={cache} disabled={saving} onChange={(e) => updateDraft('cache', e.target.value)} />
                   </div>
                   {/* 官方基准价（PP-04）：仅 token 型（单位元/百万）；留空 = 未登记（null）。 */}
                   <div>
                     <label className="mmd-label" htmlFor="mmd-official-input">{t('官方输入价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-input" className="form-input" type="number" min={0} step="any" value={officialInput} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialInput(e.target.value)} />
+                    <input id="mmd-official-input" className="form-input" type="number" min={0} step="any" value={officialInput} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialInput', e.target.value)} />
                   </div>
                   <div>
                     <label className="mmd-label" htmlFor="mmd-official-output">{t('官方输出价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-output" className="form-input" type="number" min={0} step="any" value={officialOutput} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialOutput(e.target.value)} />
+                    <input id="mmd-official-output" className="form-input" type="number" min={0} step="any" value={officialOutput} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialOutput', e.target.value)} />
                   </div>
                   <div>
                     <label className="mmd-label" htmlFor="mmd-official-cache">{t('官方缓存价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-cache" className="form-input" type="number" min={0} step="any" value={officialCache} placeholder={t('未登记')} disabled={saving} onChange={(e) => setOfficialCache(e.target.value)} />
+                    <input id="mmd-official-cache" className="form-input" type="number" min={0} step="any" value={officialCache} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialCache', e.target.value)} />
                   </div>
                 </>
               ) : null}
               <div>
                 <label className="mmd-label">{t('按次价（元 / 次，可空）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={countPrice} disabled={saving} placeholder={t('未配置按次价')} onChange={(e) => setCountPrice(e.target.value)} />
+                <input className="form-input" type="number" min={0} step="any" value={countPrice} disabled={saving} placeholder={t('未配置按次价')} onChange={(e) => updateDraft('countPrice', e.target.value)} />
               </div>
               <div>
                 <label className="mmd-label">{t('模型倍率（缺省 1.0）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={ratio} disabled={saving} onChange={(e) => setRatio(e.target.value)} />
+                <input className="form-input" type="number" min={0} step="any" value={ratio} disabled={saving} onChange={(e) => updateDraft('ratio', e.target.value)} />
               </div>
             </div>
           ) : null}

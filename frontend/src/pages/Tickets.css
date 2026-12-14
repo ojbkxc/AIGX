@@ -31,6 +31,14 @@
   color: var(--text-muted);
 }
 
+.tk-request-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0 24px;
+}
+
 .tk-create-grid {
   display: grid;
   grid-template-columns: 1fr 160px;
