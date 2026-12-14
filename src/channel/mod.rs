@@ -564,11 +564,17 @@ impl Channel {
     /// 多 Key 渠道据此选 key；`api_keys` 为空时返回空列表，调用方应回落
     /// legacy 单 Key（[`Self::decode_api_key`]）。
     pub fn active_keys(&self) -> Vec<&ChannelKey> {
+        self.active_keys_from(0).collect()
+    }
+
+    /// Visit the current key list once, wrapping at the end.
+    pub(crate) fn active_keys_from(&self, start: usize) -> impl Iterator<Item = &ChannelKey> {
         let now = chrono::Utc::now().timestamp();
-        self.api_keys
-            .iter()
-            .filter(|k| k.status == "enabled" && k.cooldown_until.map(|t| t <= now).unwrap_or(true))
-            .collect()
+        let (before, after) = self.api_keys.split_at(start.min(self.api_keys.len()));
+        let is_ready = move |key: &&ChannelKey| {
+            key.status == "enabled" && key.cooldown_until.map(|t| t <= now).unwrap_or(true)
+        };
+        after.iter().chain(before).filter(is_ready)
     }
 
     /// 按稳定 id 查找一把 Key。

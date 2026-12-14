@@ -2085,9 +2085,20 @@ fn retryable_chat_keys<'a>(
     ch: &'a crate::channel::Channel,
     tried: &'a [String],
 ) -> impl Iterator<Item = &'a crate::channel::ChannelKey> {
-    ch.active_keys().into_iter().filter(move |key| {
-        tried.len() < MAX_CHAT_KEY_ATTEMPTS && !tried.iter().any(|id| id == &key.id)
-    })
+    // Continue after the failed key even after it entered cooldown. Starting
+    // every retry at index zero concentrates concurrent retries on the same key.
+    let offset = tried
+        .last()
+        .and_then(|last| ch.api_keys.iter().position(|key| &key.id == last))
+        .map_or(0, |index| index + 1);
+    let count = if tried.len() < MAX_CHAT_KEY_ATTEMPTS {
+        ch.api_keys.len()
+    } else {
+        0
+    };
+    ch.active_keys_from(offset)
+        .take(count)
+        .filter(move |key| !tried.iter().any(|id| id == &key.id))
 }
 
 pub(crate) fn next_key_bridge(
@@ -2487,6 +2498,35 @@ mod tests {
             super::key_auth_cooldown_secs(&rejection(Some(u64::MAX))),
             crate::error_policy::UPSTREAM_RESET_MAX_SECS,
         );
+    }
+
+    #[test]
+    fn chat_key_retry_continues_from_each_failed_key_and_wraps() {
+        let mut ch = sample("chat-key-retry-spread", 0);
+        let key = |id: &str| crate::channel::ChannelKey {
+            id: id.into(),
+            secret: format!("fixture-{id}"),
+            key_hint: String::new(),
+            note: String::new(),
+            status: "enabled".into(),
+            cooldown_until: None,
+            last_error: None,
+            last_used_at: None,
+            added_at: None,
+        };
+        ch.api_keys = ["a", "b", "c", "d", "e"].into_iter().map(key).collect();
+        ch.api_keys[1].cooldown_until = Some(i64::MAX);
+        ch.api_keys[3].status = "disabled".into();
+
+        let ordered = |tried: &[String]| {
+            super::retryable_chat_keys(&ch, tried)
+                .map(|key| key.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ordered(&["b".into()]), ["c", "e", "a"]);
+        assert_eq!(ordered(&["d".into()]), ["e", "a", "c"]);
+        assert_eq!(ordered(&["a".into(), "e".into()]), ["c"]);
+        assert_eq!(ordered(&["removed".into()]), ["a", "c", "e"]);
     }
 
     #[test]
