@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import MessageViewer from './MessageViewer';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 describe('MessageViewer — Markdown 渲染', () => {
   it('粗体与行内 code', () => {
@@ -70,7 +70,8 @@ describe('MessageViewer — 思考区新范式', () => {
     expect((label?.textContent ?? '').length).toBeGreaterThan(0);
   });
 
-  it('完成态显示用时（reasoningMs）', () => {
+  it('完成态显示用时（reasoningMs）', async () => {
+    await i18nReady;
     render(<MessageViewer content="正文" reasoning="想好了" reasoningStatus="done" reasoningMs={3200} />);
     const label = document.querySelector('.md-reasoning-label');
     // 用时数字与语言无关（插值后任何语言都含 "3.2"）
