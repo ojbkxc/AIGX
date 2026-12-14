@@ -1,7 +1,7 @@
 /**
  * AIGX · 设置页页内搜索索引与跳转工具。
  *
- * 背景（对齐 A2A settings-search）：设置项折在 17 个分类 Tab 里，管理员按
+ * 背景（对齐 A2A settings-search）：设置项分布在多个分类里，管理员按
  * 记忆去「系统设置」找某一项，往往先落到一个不含它的 Tab。这里维护一张
  * 「区块 id + 标题 + 描述 + 所属 Tab」的本地表，并在 Settings.tsx 的渲染处
  * 给对应区块打上 id 锚点——搜索框据此过滤、点击据此切 Tab 并滚动高亮。
@@ -20,6 +20,8 @@ export interface SettingsSection {
   titleKey: string;
   /** 可选补充描述 / 关键词（用于提高命中率） */
   descKey?: string;
+  /** Direct destinations are outside Settings; internal entries use the anchor above. */
+  path?: string;
 }
 
 /**
@@ -30,16 +32,18 @@ export interface SettingsSection {
  */
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   // 账户 / 通知
-  { id: 'settings-sec-account', tab: 'account', titleKey: '账户' },
-  { id: 'settings-sec-notify', tab: 'notifications', titleKey: '通知' },
+  { id: 'settings-sec-account', tab: 'general', titleKey: '个人中心', descKey: '账户资料、密码与登录态在「个人中心」管理。', path: '/profile' },
+  { id: 'settings-sec-providers', tab: 'gateway', titleKey: '提供商', descKey: '提供商渠道、密钥与模型映射在「渠道」页维护。', path: '/channels' },
+  { id: 'settings-sec-proxy-pool', tab: 'gateway', titleKey: '路由代理', descKey: '网络代理与代理池在路由页管理。', path: '/routing?tab=proxy' },
 
   // 通用
   { id: 'settings-sec-overview', tab: 'general', titleKey: '配置总览' },
   { id: 'settings-sec-limits', tab: 'general', titleKey: '使用限额' },
   { id: 'settings-sec-fx', tab: 'general', titleKey: '汇率与计价' },
-  { id: 'settings-sec-email-wl', tab: 'general', titleKey: '邮箱白名单' },
   { id: 'settings-sec-branding', tab: 'general', titleKey: '品牌' },
   { id: 'settings-sec-legal', tab: 'general', titleKey: '公开条款和隐私政策' },
+  { id: 'settings-sec-checkin', tab: 'general', titleKey: '每日签到' },
+  { id: 'settings-sec-notify', tab: 'general', titleKey: '通知' },
 
   // 显示
   { id: 'settings-sec-theme', tab: 'display', titleKey: '主题' },
@@ -49,10 +53,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-gateway', tab: 'gateway', titleKey: '网关' },
   { id: 'settings-sec-network', tab: 'gateway', titleKey: '网络层' },
   { id: 'settings-sec-sanitize', tab: 'gateway', titleKey: '指纹脱敏' },
-  { id: 'settings-sec-cline', tab: 'gateway', titleKey: 'Cline 伪装头' },
   { id: 'settings-sec-clientid', tab: 'gateway', titleKey: '客户端识别' },
   { id: 'settings-sec-guardrail', tab: 'gateway', titleKey: '内容护栏' },
-  { id: 'settings-sec-zcode', tab: 'gateway', titleKey: 'ZCode 验证码令牌池' },
   { id: 'settings-sec-prompt', tab: 'gateway', titleKey: '系统提示词' },
   { id: 'settings-sec-prompt-rules', tab: 'gateway', titleKey: '系统提示词规则' },
   { id: 'settings-sec-webtools', tab: 'gateway', titleKey: '网页工具调用' },
@@ -63,11 +65,9 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-modelmeta', tab: 'gateway', titleKey: 'models.dev 模型元数据' },
   { id: 'settings-sec-bodylimit', tab: 'gateway', titleKey: '请求体大小上限' },
 
-  // 网络代理 / 提供商 / 超时 / 限流
-  { id: 'settings-sec-proxy-pool', tab: 'proxy-pool', titleKey: '网络代理' },
-  { id: 'settings-sec-providers', tab: 'providers', titleKey: '提供商' },
-  { id: 'settings-sec-timeout', tab: 'timeout', titleKey: '请求超时' },
-  { id: 'settings-sec-limit', tab: 'limit', titleKey: '限流配置' },
+  // 请求与流量
+  { id: 'settings-sec-timeout', tab: 'gateway', titleKey: '请求超时' },
+  { id: 'settings-sec-limit', tab: 'gateway', titleKey: '限流配置' },
 
   // 安全
   { id: 'settings-sec-security-policy', tab: 'security', titleKey: '安全策略' },
@@ -75,8 +75,10 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-ip', tab: 'security', titleKey: 'IP 管理' },
 
   // OAuth / 易支付
-  { id: 'settings-sec-oauth', tab: 'oauth', titleKey: 'OAuth 登录' },
+  { id: 'settings-sec-oauth', tab: 'security', titleKey: 'OAuth 登录' },
+  { id: 'settings-sec-email-wl', tab: 'security', titleKey: '邮箱白名单' },
   { id: 'settings-sec-epay', tab: 'epay', titleKey: '易支付' },
+  { id: 'settings-link-ratios', tab: 'epay', titleKey: '定价倍率', descKey: '批量调整倍率', path: '/products?tab=billing&section=ratios' },
 
   // 数据
   { id: 'settings-sec-data-mgmt', tab: 'data', titleKey: '数据管理' },
@@ -84,10 +86,10 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-logretention', tab: 'data', titleKey: '日志保留' },
 
   // 正则 / 反馈 / 版本 / 更新
-  { id: 'settings-sec-regex', tab: 'regex', titleKey: '正则预设' },
-  { id: 'settings-sec-feedback', tab: 'feedback', titleKey: '反馈与需求' },
-  { id: 'settings-sec-system', tab: 'system', titleKey: '系统信息' },
-  { id: 'settings-sec-update', tab: 'update', titleKey: '更新' },
+  { id: 'settings-sec-regex', tab: 'gateway', titleKey: '正则预设' },
+  { id: 'settings-sec-feedback', tab: 'about', titleKey: '反馈与需求' },
+  { id: 'settings-sec-system', tab: 'about', titleKey: '系统信息' },
+  { id: 'settings-sec-update', tab: 'about', titleKey: '更新' },
 ];
 
 /** 一条可展示的搜索结果（已翻译文案 + 分类标签） */
@@ -97,6 +99,7 @@ export interface SettingsSearchResult {
   title: string;
   description: string;
   category: string;
+  path?: string;
 }
 
 /**
@@ -122,9 +125,9 @@ export function searchSettings(
     const title = t(sec.titleKey);
     const description = sec.descKey ? t(sec.descKey) : '';
     const category = categoryLabel(sec.tab);
-    const hay = `${title} ${description} ${category}`.toLowerCase();
+    const hay = `${title} ${sec.titleKey} ${description} ${sec.descKey ?? ''} ${category}`.toLowerCase();
     if (tokens.every((tok) => hay.includes(tok))) {
-      results.push({ id: sec.id, tab: sec.tab, title, description, category });
+      results.push({ id: sec.id, tab: sec.tab, title, description, category, ...(sec.path && { path: sec.path }) });
     }
   }
   return results;

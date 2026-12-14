@@ -1,7 +1,7 @@
-import { test, expect, loginAsAdmin } from './fixtures';
+import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
- * 网络代理（系统设置「网络代理」分类）—— 功能级回归。
+ * 路由代理（路由工作台）—— 功能级回归。
  *
  * 覆盖 ds2api + Agent2API 对齐的代理池管理：
  * - 列表渲染（含禁用条目 + 引用计数）
@@ -11,19 +11,30 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * - 引用编码复制
  */
 
-test.describe('网络代理', () => {
+test.describe('路由代理', () => {
   test.beforeEach(async ({ page }) => {
     // mock server 的代理池是进程内数组：desktop/mobile 串行共用，
     // CRUD 用例的残留会跨 project 污染后续断言（toHaveCount(2) 实得 5）。
     // 每用例先经 page.request（挂 baseURL）复位回预置两条。
     await page.request.post('/api/__e2e/reset-proxy-pool');
     await loginAsAdmin(page, { sessions: [] });
-    // 代理池已收敛进系统设置（/proxy-pool 旧路由 Navigate 到设置 Tab）：
-    // 无独立页头（标题由 Settings 分类提供），改断言面板骨架——
-    // 用途说明 + 工具行（列表/表单上方的 4 个操作按钮）。
-    await page.goto('/settings?tab=proxy-pool');
+    await page.goto('/routing?tab=proxy');
+    await expect(page.getByRole('tab', { name: '路由代理' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.proxy-panel-desc')).toBeVisible();
     await expect(page.locator('.proxy-toolbar')).toBeVisible();
+  });
+
+  test('旧入口跳转同一工作台，切页和浏览器后退后返回代理', async ({ page }) => {
+    for (const url of ['/proxy-pool', '/settings?tab=proxy-pool']) {
+      await page.goto(url);
+      await expect(page).toHaveURL(/\/routing\?tab=proxy$/);
+      await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
+    }
+    await page.getByRole('tab', { name: '路由配置' }).click();
+    await expect(page.getByRole('tab', { name: '路由配置' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.proxy-panel')).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
   });
 
   test('列表渲染预置两条代理', async ({ page, pageErrors }) => {
@@ -86,4 +97,16 @@ test.describe('网络代理', () => {
     await expect(page.locator('.proxy-name-text', { hasText: '香港节点' })).toHaveCount(0);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+test('普通用户从代理旧链接进入时不能读取管理数据', async ({ page }) => {
+  await loginAsUser(page);
+  let reads = 0;
+  await page.route('**/api/proxy-pool', async (route) => {
+    reads += 1;
+    await route.abort();
+  });
+  await page.goto('/proxy-pool');
+  await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
+  expect(reads).toBe(0);
 });

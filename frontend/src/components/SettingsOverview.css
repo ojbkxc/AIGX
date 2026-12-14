@@ -1,31 +1,4 @@
-/* 配置总览：搜索框 + 分组表。样式刻意贴住 .settings-pane 里已有的 card 节奏。 */
-
-.config-overview-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: var(--input-bg, var(--card-bg));
-  color: var(--text-muted);
-}
-
-.config-overview-search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13.5px;
-  color: var(--text-main);
-}
-
-.config-overview-search input::placeholder {
-  color: var(--text-muted);
-}
+/* 配置总览的分组直达列表。 */
 
 .config-overview-group {
   margin-top: 16px;
@@ -65,6 +38,7 @@
   background: transparent;
   font-family: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.15s ease;
 }
@@ -102,13 +76,6 @@
 .config-overview-row:hover .config-overview-go,
 .config-overview-row:focus-visible .config-overview-go {
   opacity: 1;
-}
-
-.config-overview-empty {
-  padding: 20px 0;
-  font-size: 13px;
-  color: var(--text-muted);
-  text-align: center;
 }
 
 /* 窄屏：位置说明换行到名字下面，避免两列挤成省略号 */

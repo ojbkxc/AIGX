@@ -60,6 +60,10 @@ vi.mock('../components/Toast', () => ({
   ToastProvider: ({ children }: { children: ReactElement }) => children,
 }));
 
+vi.mock('./ProxyPool', () => ({
+  default: () => <h2>出口代理列表</h2>,
+}));
+
 import Routing from './Routing';
 
 function renderRouting(path = '/routing') {
@@ -245,7 +249,23 @@ describe('Routing 页冒烟', () => {
     expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
   });
 
-  it('模式分段两项 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演只读', async () => {
+  it('代理直达不加载路由档案或回放，键盘可以返回配置', async () => {
+    renderRouting('/routing?tab=proxy&from=settings');
+    const proxyTab = screen.getByRole('tab', { name: '路由代理' });
+    expect(proxyTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: '出口代理列表' })).toBeTruthy();
+    expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
+    expect(apiMock.listRequestLogs).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(proxyTab, { key: 'ArrowRight' });
+    const configTab = screen.getByRole('tab', { name: '路由配置' });
+    expect(configTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(configTab);
+    await waitFor(() => expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('heading', { name: '出口代理列表' })).toBeNull();
+  });
+
+  it('模式分段 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演只读', async () => {
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 

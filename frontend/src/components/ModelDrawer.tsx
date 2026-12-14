@@ -508,7 +508,7 @@ function PricingTab({
         cache_price: cacheVal,
         count_price: countVal,
         price_type: priceType,
-        model_ratio: ratioVal,
+        model_ratio: ratioVal === model.model_ratio ? undefined : ratioVal,
         official_input_price: officialIn,
         official_output_price: officialOut,
         official_cache_price: officialCacheVal,

@@ -12,6 +12,7 @@ import { ToastProvider } from './components/Toast';
 import { isAdmin } from './lib/utils';
 import { getString } from './lib/storage';
 import { STORAGE_KEYS } from './lib/storage-keys';
+import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
 
 const { AUTH } = STORAGE_KEYS;
@@ -93,8 +94,8 @@ const MyOrders = lazyPage(() => import('./pages/MyOrders'));
  */
 function SettingsRoute(): JSX.Element {
   const [params] = useSearchParams();
-  // 系统设置「账户」Tab 已移除：改密与 must_change_password 清标记统一在个人中心
-  if (params.get('tab') === 'account') return <Navigate to="/profile" replace />;
+  const { destination } = resolveSettingsLocation(params);
+  if (destination) return <Navigate to={destination} replace />;
   return <AdminRoute><Settings /></AdminRoute>;
 }
 
@@ -105,6 +106,12 @@ function PricingRoute(): JSX.Element {
 
 function ModelManageRoute(): JSX.Element {
   const [params] = useSearchParams();
+  if (params.get('tab') === 'ratio') {
+    const next = new URLSearchParams(params);
+    next.set('tab', 'billing');
+    next.set('section', 'ratios');
+    return <Navigate to={`/products?${next.toString()}`} replace />;
+  }
   // 「元信息覆盖」Tab 已并入模型目录：旧链接落到目录，其余参数原样保留
   if (params.get('tab') === 'meta') {
     const next = new URLSearchParams(params);
@@ -219,8 +226,8 @@ export default function App(): JSX.Element {
           {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
           <Route path="/accounts" element={<Navigate to="/channels" replace />} />
           <Route path="/account-sessions" element={<Navigate to="/channels" replace />} />
-          {/* 网络代理已并入系统设置「网络代理」Tab，旧路由重定向防书签失效 */}
-          <Route path="/proxy-pool" element={<Navigate to="/settings?tab=proxy-pool" replace />} />
+          {/* 旧代理池书签打开同一个管理面板。 */}
+          <Route path="/proxy-pool" element={<Navigate to="/routing?tab=proxy" replace />} />
           <Route path="/keys" element={<ProtectedLayout><Keys /></ProtectedLayout>} />
           {/* 已合并的旧路由 → 重定向到合并后位置 */}
           <Route path="/mappings" element={<Navigate to="/channels" replace />} />

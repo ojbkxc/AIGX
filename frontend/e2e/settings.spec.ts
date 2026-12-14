@@ -1,21 +1,6 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 import type { Page } from "@playwright/test";
 
-/**
- * 系统设置 —— 分类导航回归（A2A v3.5.1 十二分类对齐 + 顶级页收敛终态）。
- *
- * 口径（对齐 Agent2API v3.5.1 settings-model 的 CATEGORIES，顺序逐项一致）：
- *   账户 / 通知 / 通用 / 显示 / 网关 / 提供商 / 超时 / 安全 / 数据 /
- *   反馈与需求 / 版本信息 / 更新
- * - 账户、提供商在 AIGX 是**入口占位**（真实面在 /profile 个人中心、/channels 渠道），
- *   但导航分类本身合法存在（A2A 同款分类表）。
- * - 通知本轮在设置页实挂 Notify 面板；网络代理 / 限流 / 易支付 由顶级页收敛回
- *   设置页 Tab（/proxy-pool / /limit / /epay 旧路由 Navigate 兼容旧书签）。
- * - 仍已迁出：AI 助手→/agent 抽屉、聊天→/chat、报表→仪表盘 Tab、
- *   计费→/products 计费设置 Tab。
- * - 已删除：流兼容 / 自动续写（A2A 无对应）。
- */
-
 /** 设置左栏分类导航 */
 const nav = (page: import('@playwright/test').Page) => page.locator('.settings-nav');
 
@@ -30,7 +15,7 @@ async function openRoutingErrors(page: Page): Promise<void> {
   await advanced.getByRole('button', { name: '错误处理', exact: true }).click();
 }
 
-test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 正则预设 = 17）', () => {
+test.describe('系统设置 · 常用入口和高级分组', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/settings');
@@ -39,34 +24,40 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
 
   test('左栏渲染终态分类，默认落在通用', async ({ page, pageErrors }) => {
     await expect(nav(page)).toBeVisible();
-    // 17 个分类全在，且导航项总数恰为 17（多一个少一个都要红）
-    // 原 13 项（A2A 十二分类 + OAuth 登录）之外，本轮把顶级页网络代理 / 限流 /
-    // 易支付 收敛回设置页，位置与 Settings 左栏（SETTINGS_CATEGORIES）逐项一致。
-    for (const label of [
-      '账户', '通知', '通用', '显示', '网关', '网络代理', '提供商', '超时',
-      '限流', '安全', 'OAuth 登录', '易支付', '数据', '正则预设', '反馈与需求', '版本信息', '更新',
-    ]) {
-      await expect(nav(page).locator('.settings-nav-item', { hasText: label })).toHaveCount(1);
+    await expect(nav(page).getByRole('button')).toHaveText([
+      '通用', '显示', '网关', '安全', '易支付', '数据', '关于与更新',
+    ]);
+    for (const gone of ['账户', '通知', '提供商', '超时', '限流', 'OAuth 登录', '正则预设', '版本信息', '更新']) {
+      await expect(nav(page).getByRole('button', { name: gone, exact: true })).toHaveCount(0);
     }
-    await expect(nav(page).locator('.settings-nav-item')).toHaveCount(17);
-    // 仍然迁走的分类不出现在设置左栏
-    for (const gone of ['AI 助手', '聊天', '报表', '重试', '限流与缓存', '计费', '系统信息']) {
-      await expect(nav(page).locator('.settings-nav-item', { hasText: gone })).toHaveCount(0);
-    }
+    await expect(page.locator('#settings-sec-legal')).toBeVisible();
+    await expect(page.locator('#settings-sec-checkin')).toBeVisible();
+    await expect(page.locator('#settings-sec-overview')).toBeHidden();
     // 默认分类高亮，右栏是通用（使用限额）
     await expect(page.locator('.settings-nav-item.active')).toContainText('通用');
     await expect(page.locator('.settings-pane')).toContainText('使用限额');
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('重试在路由页「错误处理」、超时两处同源：设置「超时」分类 + 路由 rail 各一套字段', async ({ page, pageErrors }) => {
-    // 设置右栏（默认通用态）不含任何超时/重试字段——超时是**独立分类**（A2A TimeoutPane），
-    // 不再埋在通用里（本轮之前「超时」被并进路由页，现已回到设置分类）
-    await expect(page.locator('.settings-pane')).not.toContainText('请求总超时');
+  test('配置总览直接打开路由代理，不重复显示搜索框', async ({ page }) => {
+    await page.getByText('配置总览', { exact: true }).click();
+    const overview = page.locator('#settings-sec-overview');
+    await expect(overview).toBeVisible();
+    await expect(overview.getByRole('searchbox')).toHaveCount(0);
+    await expect(page.getByRole('searchbox', { name: '搜索设置项' })).toBeVisible();
+    await overview.getByRole('link', { name: /路由代理/ }).click();
+    await expect(page).toHaveURL(/\/routing\?tab=proxy$/);
+    await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
+  });
 
-    // 设置 → 超时：A2A TIMEOUT_FIELDS 四项（取值范围按 AIGX 后端区间）
-    await nav(page).getByRole('button', { name: '超时', exact: true }).click();
-    await expect(page).toHaveURL(/\?tab=timeout$/);
+  test('超时留在网关高级分组，并兼容旧链接；重试仍在路由错误处理', async ({ page, pageErrors }) => {
+    await expect(page.locator('.settings-pane')).not.toContainText('请求总超时');
+    await nav(page).getByRole('button', { name: '网关', exact: true }).click();
+    await expect(page.locator('#settings-sec-timeout')).toBeHidden();
+    await page.getByText('请求与流量', { exact: true }).click();
+    await expect(page.locator('#settings-sec-timeout')).toBeVisible();
+    await page.goto('/settings?tab=timeout');
+    await expect(nav(page).locator('[aria-current="page"]')).toHaveText('网关');
     const timeoutPane = page.locator('.settings-pane');
     await expect(timeoutPane.getByRole('heading', { name: '请求超时', exact: true })).toBeVisible();
     for (const field of ['连接中超时', '等待响应超时', '流式响应空闲超时', '非流式响应超时']) {
@@ -140,12 +131,38 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('反馈与需求分类：issue 入口 + 站内工单跳转（真落地，非空壳）', async ({ page, pageErrors }) => {
-    await nav(page).locator('.settings-nav-item', { hasText: '反馈与需求' }).click();
+  test('关于与更新包含版本、更新和可展开的反馈', async ({ page, pageErrors }) => {
+    await nav(page).getByRole('button', { name: '关于与更新', exact: true }).click();
+    await expect(page.locator('#settings-sec-system')).toBeVisible();
+    await expect(page.locator('#settings-sec-update')).toBeVisible();
+    await expect(page.locator('#settings-sec-feedback')).toBeHidden();
+    await page.getByText('反馈与需求', { exact: true }).click();
     const pane = page.locator('.settings-pane');
     await expect(pane).toContainText('问题反馈');
     await expect(pane).toContainText('功能建议');
     await expect(pane).toContainText('提交工单（站内通道）');
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+  });
+
+  test('查找把旧占位页直接跳到对应菜单，且能打开折叠项', async ({ page }) => {
+    const search = page.getByRole('searchbox', { name: '搜索设置项' });
+    await search.fill('内容护栏');
+    await page.getByRole('button', { name: /内容护栏/ }).click();
+    await expect(page).toHaveURL(/tab=gateway.*section=settings-sec-guardrail/);
+    await expect(page.locator('#settings-sec-guardrail')).toBeVisible();
+    await expect(page.locator('#settings-sec-guardrail')).toBeFocused();
+
+    await search.fill('Cline');
+    await expect(page.getByText('无匹配设置项')).toBeVisible();
+    await search.fill('ZCode');
+    await expect(page.getByText('无匹配设置项')).toBeVisible();
+    await search.fill('提供商');
+    await page.getByRole('button', { name: /提供商.*网关/ }).click();
+    await expect(page).toHaveURL(/\/channels$/);
+
+    await page.goto('/settings');
+    await search.fill('个人中心');
+    await page.getByRole('button', { name: /个人中心/ }).click();
+    await expect(page).toHaveURL(/\/profile$/);
   });
 });

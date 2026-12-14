@@ -1341,8 +1341,8 @@ describe('ModelPricePage — 官方价编辑与展示（PP-04/05/06）', () => {
       official_input_price: 30,
       official_output_price: null,
       official_cache_price: 12.5,
-      model_ratio: 2,
     });
+    expect(lastPriceUpsertBody()).not.toHaveProperty('model_ratio');
   });
 
   it('官方价非法（负数）：拦截提交并提示', async () => {

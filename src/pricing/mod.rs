@@ -185,6 +185,51 @@ pub struct RatioConfig {
     pub group_ratio: HashMap<String, f64>,
 }
 
+/// Expected and desired exact stored values. Null means absence, not zero.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RatioChange {
+    #[serde(deserialize_with = "nullable_ratio")]
+    pub expected: Option<f64>,
+    #[serde(deserialize_with = "nullable_ratio")]
+    pub value: Option<f64>,
+}
+
+fn nullable_ratio<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RatioPatch {
+    #[serde(default)]
+    pub model_ratio: HashMap<String, RatioChange>,
+    #[serde(default)]
+    pub group_ratio: HashMap<String, RatioChange>,
+}
+
+impl RatioPatch {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.model_ratio.is_empty() && self.group_ratio.is_empty() {
+            return Err("No ratio changes".to_owned());
+        }
+        for (name, change) in self.model_ratio.iter().chain(&self.group_ratio) {
+            if name.trim().is_empty()
+                || change
+                    .value
+                    .is_some_and(|value| !value.is_finite() || value < 0.0)
+            {
+                return Err(
+                    "Ratio keys must be non-empty and values finite and non-negative".to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 impl RatioConfig {
     pub fn model_ratio(&self, model: &str) -> f64 {
         if let Some(v) = self.model_ratio.get(model) {
@@ -654,10 +699,56 @@ impl PricingStore {
     /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
     /// 免费、Inf 会让扣费恒失败；坏值不落盘、不进内存。
     pub fn update_ratios(&self, ratios: RatioConfig) -> anyhow::Result<RatioConfig> {
-        ratios.validate().map_err(anyhow::Error::msg)?;
-        self.store.put(RATIO_KEY, &ratios)?;
-        *self.ratios.write() = ratios.clone();
-        Ok(ratios)
+        let mut current = self.ratios.write();
+        self.persist_ratios(&mut current, ratios)
+    }
+
+    /// Re-read and mutate under the same lock used by full replacements.
+    pub fn edit_ratios(&self, edit: impl FnOnce(&mut RatioConfig) -> bool) -> anyhow::Result<()> {
+        let mut current = self.ratios.write();
+        let mut next = current.clone();
+        if edit(&mut next) {
+            self.persist_ratios(&mut current, next)?;
+        }
+        Ok(())
+    }
+
+    pub fn patch_ratios(
+        &self,
+        patch: &RatioPatch,
+    ) -> anyhow::Result<Option<(RatioConfig, RatioConfig)>> {
+        patch.validate().map_err(anyhow::Error::msg)?;
+        let mut current = self.ratios.write();
+        let before = current.clone();
+        let mut next = before.clone();
+        for (target, changes) in [
+            (&mut next.model_ratio, &patch.model_ratio),
+            (&mut next.group_ratio, &patch.group_ratio),
+        ] {
+            for (key, change) in changes {
+                if target.get(key).copied() != change.expected {
+                    return Ok(None);
+                }
+                if let Some(value) = change.value {
+                    target.insert(key.clone(), value);
+                } else {
+                    target.remove(key);
+                }
+            }
+        }
+        let after = self.persist_ratios(&mut current, next)?;
+        Ok(Some((before, after)))
+    }
+
+    fn persist_ratios(
+        &self,
+        current: &mut RatioConfig,
+        next: RatioConfig,
+    ) -> anyhow::Result<RatioConfig> {
+        next.validate().map_err(anyhow::Error::msg)?;
+        self.store.put(RATIO_KEY, &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     // ── 计费计算 ──────────────────────────────────────────────────
@@ -1023,6 +1114,51 @@ mod tests {
         PricingStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn ratio_patch_preserves_unrelated_changes_and_rejects_an_entire_stale_batch() {
+        let s = store();
+        let baseline: RatioConfig = serde_json::from_value(serde_json::json!({
+            "model_ratio": {"x": 2.0},
+            "group_ratio": {"vip": 0.8}
+        }))
+        .unwrap();
+        s.update_ratios(baseline).unwrap();
+        s.edit_ratios(|next| {
+            next.model_ratio.insert("unrelated".to_owned(), 3.0);
+            true
+        })
+        .unwrap();
+        let patch = serde_json::from_value(serde_json::json!({
+            "model_ratio": {"x": {"expected": 2.0, "value": 0.0}},
+            "group_ratio": {"vip": {"expected": 0.8, "value": null}}
+        }))
+        .unwrap();
+        let (_, updated) = s.patch_ratios(&patch).unwrap().unwrap();
+        assert_eq!(updated.model_ratio("x"), 0.0);
+        assert_eq!(updated.model_ratio("unrelated"), 3.0);
+        assert_eq!(updated.group_ratio("vip"), 1.0);
+        let stale = serde_json::from_value(serde_json::json!({
+            "model_ratio": {"x": {"expected": 0.0, "value": 1.0}},
+            "group_ratio": {"vip": {"expected": 0.8, "value": 0.7}}
+        }))
+        .unwrap();
+        assert!(s.patch_ratios(&stale).unwrap().is_none());
+        assert_eq!(s.get_ratios().model_ratio("x"), 0.0);
+        // Existing clients may still explicitly replace the full snapshot.
+        s.update_ratios(RatioConfig::default()).unwrap();
+        assert_eq!(s.get_ratios().model_ratio("unrelated"), 1.0);
+    }
+
+    #[test]
+    fn ratio_patch_requires_explicit_nullable_values() {
+        for missing in [
+            serde_json::json!({"expected": 1.0}),
+            serde_json::json!({"value": 1.0}),
+        ] {
+            assert!(serde_json::from_value::<RatioChange>(missing).is_err());
+        }
     }
 
     #[test]

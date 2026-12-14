@@ -4,3 +4,30 @@
 .pd-tabs {
   margin-bottom: 12px;
 }
+
+.pd-ratios {
+  margin-top: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card-bg);
+}
+.pd-ratios summary {
+  cursor: pointer;
+  padding: 12px 16px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.pd-ratios details[open] summary {
+  border-bottom: 1px solid var(--border-color);
+}
+.pd-ratios .ratio-panel {
+  border: none;
+  box-shadow: none;
+}
+
+.pd-billing-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}

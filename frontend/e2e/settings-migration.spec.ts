@@ -36,23 +36,16 @@ test.describe('设置迁移 · 通知融入系统设置', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('旧书签 /settings?tab=notify 回退通用；通知分类实挂 Notify 面板（不再只是跳板）', async ({ page, pageErrors }) => {
-    // 通知的合法 tab 键是 notifications，旧书签用的 notify 不在 VALID_SETTINGS_TABS
-    // （Settings.tsx）里 → 手改 URL 不会把设置页置空，URL 与界面状态对齐回退「通用」。
+  test('通用的通知分组可展开，旧通知书签仍打开同一个面板', async ({ page, pageErrors }) => {
     await page.goto('/settings?tab=notify');
-    await expect(page.locator('.settings-layout')).toBeVisible();
     await expect(page.locator('.settings-nav-item.active')).toHaveText('通用');
-    await expect(page.locator('.settings-pane')).toContainText('使用限额');
-
-    // 通知分类实挂通知表单（反转旧口径的「只是跳板」）：点「通知」导航项，
-    // 通知面板直接渲染在设置右栏，不再是占位卡 + 跳板按钮。
-    const notifyItem = page.locator('.settings-nav-item', { hasText: '通知' });
-    await expect(notifyItem).toHaveCount(1);
-    await notifyItem.click();
-    await expect(page.locator('.settings-nav-item.active')).toHaveText('通知');
+    await expect(page.locator('.notify-shell')).toBeHidden();
+    await page.locator('.settings-pane summary').getByText('通知', { exact: true }).click();
     await expect(page.locator('.notify-shell')).toBeVisible();
     await expect(page.locator('.notify-shell')).toContainText('启用通知');
-
+    await page.goto('/settings?tab=notifications');
+    await expect(page.locator('.settings-nav-item.active')).toHaveText('通用');
+    await expect(page.locator('.notify-shell')).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });

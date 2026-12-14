@@ -586,6 +586,8 @@
 /* ── 顶部模式分段（路由配置 / 请求回放，对齐 Agent2API） ── */
 .rt-modebar {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   padding: 3px;
   border: 1px solid var(--border-color);

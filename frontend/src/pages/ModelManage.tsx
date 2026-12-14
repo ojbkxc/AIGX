@@ -27,13 +27,12 @@ import {
 import { api } from '../api';
 
 import { useToast } from '../components/Toast';
-import { Button, Loading, EmptyState, Switch, TabPageShell, Combobox, Tooltip, Modal } from '../components/ui';
+import { Button, Loading, EmptyState, Switch, Combobox, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
-import RatioPanel from '../components/RatioPanel';
 import { fmtCompact } from '../lib/utils';
 import { formatPerMillion } from '../lib/pricingUnits';
 import { createModelSearchMatcher } from '../lib/model-search';
@@ -74,7 +73,6 @@ const LS_TCOLS = tableColcfgKey('models');
 const LS_PSZ = tablePageSizeKey('models');
 /** 公共层列声明（定义在 COL_DEFAULT_ALIGN 之后；见下方 MM_COL_DEFS） */
 
-type MainTab = 'catalog' | 'ratio';
 /** 启停筛选（多一档「有映射」，对齐 Agent2API MODEL_STATE_OPTIONS） */
 type StateFilter = 'all' | 'on' | 'off' | 'mapped';
 /**
@@ -2154,17 +2152,6 @@ export default function ModelManage(): JSX.Element {
       {/* 错误条只在已有数据时置顶展示；无数据时下方渲染独立错误态（不显示空态） */}
       {error && filtered.length > 0 && <div className="error-message">{error}</div>}
 
-      <TabPageShell<MainTab>
-        defaultKey="catalog"
-        syncUrl={false}
-        keepAlive={false}
-        ariaLabel={t('模型管理')}
-        items={[
-          { key: 'catalog', label: t('模型目录') },
-          { key: 'ratio', label: t('定价倍率') },
-        ]}
-        panels={{
-          catalog: (
         <div className="mm-layout">
           {/* 左栏：分组导航（对齐 Agent2API prov-rail） */}
           <nav className="mm-rail" aria-label={t('提供商分组')}>
@@ -2669,10 +2656,7 @@ export default function ModelManage(): JSX.Element {
             )}
           </div>
         </div>
-          ),
-          ratio: <RatioPanel />,
-        }}
-      />
+
 
       {/* ── 覆盖管理弹窗（原「元信息覆盖」Tab 的列表/新增/删除入口，Tab 已并入目录） ── */}
       <Modal

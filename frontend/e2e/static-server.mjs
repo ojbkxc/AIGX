@@ -1307,6 +1307,9 @@ function handle(req, res, p, bodyText) {
     }
 
     // 公开定价快照（读端点，页面自身直打 → R1 由价格页用例覆盖，不经 page.route）
+    if (p === '/api/ratios' && req.method === 'GET') {
+      return sendJson(res, { success: true, data: { model_ratio: {}, group_ratio: {} } });
+    }
     if (p === '/api/pricing/public' && req.method === 'GET') {
       return sendJson(res, { success: true, data: PUBLIC_PRICING });
     }

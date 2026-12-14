@@ -371,3 +371,44 @@
   flex-wrap: wrap;
   gap: 8px 12px;
 }
+
+.settings-pane {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.settings-disclosure {
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+}
+
+.settings-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  padding: 8px 14px;
+  border-radius: inherit;
+  color: var(--text-main);
+  list-style: none;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-disclosure > summary::-webkit-details-marker { display: none; }
+.settings-disclosure > summary:hover { background: var(--btn-secondary-hover); }
+.settings-disclosure > summary:focus-visible { outline: 2px solid var(--accent-color); }
+.settings-disclosure[open] > summary svg { transform: rotate(180deg); }
+
+.settings-disclosure-body {
+  display: flow-root;
+  min-width: 0;
+  padding: 0 12px 12px;
+}
+
+@media (max-width: 600px) {
+  .settings-disclosure-body { padding-inline: 6px; }
+}

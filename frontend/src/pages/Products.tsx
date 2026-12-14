@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import RatioPanel from '../components/RatioPanel';
 import { useTranslation } from 'react-i18next';
 import { TabPageShell } from '../components/ui';
 import PageHeader from '../components/PageHeader';
@@ -35,6 +37,19 @@ const DEFAULT_PRICE_SYNC: PriceSyncConfig = { enabled: false, sync_url: '', inte
 function BillingSettings(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
+  const [params] = useSearchParams();
+  const ratiosOpen = params.get('section') === 'ratios';
+  const revealRatios = params.get('tab') === 'billing' && ratiosOpen;
+  const [loadRatiosPanel, setLoadRatiosPanel] = useState(revealRatios);
+  const ratiosSection = useRef<HTMLElement>(null);
+  const ratiosDetails = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (ratiosDetails.current) ratiosDetails.current.open = revealRatios;
+    if (!revealRatios) return;
+    setLoadRatiosPanel(true);
+    ratiosSection.current?.focus({ preventScroll: true });
+    ratiosSection.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [revealRatios]);
 
   // 按次计费（billing_flat_quota，走通用 limits 端点；只取/存这一个字段）
   const [flatQuota, setFlatQuota] = useState('');
@@ -133,6 +148,10 @@ function BillingSettings(): JSX.Element {
 
   return (
     <div>
+      <div className="pd-billing-links">
+        <Link className="btn btn-secondary" to="/settings?tab=epay&section=settings-sec-epay">{t('易支付')}</Link>
+        <Link className="btn btn-secondary" to="/settings?tab=general&section=settings-sec-fx">{t('汇率与计价')}</Link>
+      </div>
       {/* 用户分组（旧 /groups 深链经 App.tsx 重定向落到本 Tab） */}
       <Groups />
 
@@ -153,7 +172,7 @@ function BillingSettings(): JSX.Element {
                 onChange={(e) => setFlatQuota(e.target.value)}
               />
               <span className="form-hint">
-                {t('订阅计费模式为「按次」时，每次请求固定扣减的额度（全局统一，默认 2）。')}
+                {t('按次套餐仅在模型未配置按次价时使用此额度（单位：额度/次，默认 2）。')}
               </span>
             </div>
             <div className="settings-actions">
@@ -233,6 +252,15 @@ function BillingSettings(): JSX.Element {
           )}
         </div>
       </div>
+      <section ref={ratiosSection} tabIndex={-1} aria-label={t('高级计费设置')} className="pd-ratios">
+        <details ref={ratiosDetails} onToggle={(e) => {
+          const open = e.currentTarget.open;
+          if (open) setLoadRatiosPanel(true);
+        }}>
+          <summary>{t('高级计费设置')} · {t('批量调整倍率')}</summary>
+          {(loadRatiosPanel || ratiosOpen) && <RatioPanel />}
+        </details>
+      </section>
     </div>
   );
 }
@@ -245,7 +273,7 @@ export default function Products(): JSX.Element {
       <PageHeader
         title={t('套餐与兑换码')}
         subtitle={t(
-          '套餐定义带额度与有效期的商品模板；兑换码是同一份额度的一次性发放凭证，兑换后生成对应额度的密钥。'
+          '管理套餐和一次性兑换码。核销兑换码后，额度直接进入用户钱包。'
         )}
       />
 

@@ -52,7 +52,7 @@ use super::common::{
 use super::pricing::{merge_price_entry, price_payload_equal};
 use crate::model::capability_overrides;
 use crate::model::manage::{build_view, view_json, ManageView};
-use crate::pricing::{ModelPrice, RatioConfig};
+use crate::pricing::ModelPrice;
 
 /// 思考等级候选表（与 A2A `model_rules::REASONING_LEVELS` 逐字一致；
 /// 随 manage 响应一并发给前端，前端不自己抄一份）。
@@ -580,11 +580,10 @@ pub async fn handle_upsert_model_price(
         ));
     }
     if let Some(ratio) = body.model_ratio {
-        let mut ratios: RatioConfig = state.pricing_store.get_ratios();
-        // 倍率键同样用归一后的存储键：否则大小写变体下倍率查不到（读侧虽
-        // 有大小写兜底，但会留下孤儿键）。
-        ratios.model_ratio.insert(canonical.clone(), ratio);
-        if let Err(e) = state.pricing_store.update_ratios(ratios) {
+        // Apply only the canonical model key under the ratio write lock.
+        if let Err(e) = state.pricing_store.edit_ratios(|ratios| {
+            ratios.model_ratio.insert(canonical.clone(), ratio) != Some(ratio)
+        }) {
             return Err(error_response(
                 &format!("保存模型倍率失败：{e}"),
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -650,16 +649,15 @@ pub async fn handle_remove_price(
         ));
     }
     // 倍率也一并清掉，否则删完价格还留一条孤儿倍率
-    let mut ratios: RatioConfig = state.pricing_store.get_ratios();
-    let removed_ratio = ratios.model_ratio.remove(&canonical).is_some()
-        || ratios.model_ratio.remove(model).is_some();
-    if removed_ratio {
-        if let Err(e) = state.pricing_store.update_ratios(ratios) {
-            return Err(error_response(
-                &format!("清理模型倍率失败：{e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ));
-        }
+    if let Err(e) = state.pricing_store.edit_ratios(|ratios| {
+        let canonical_removed = ratios.model_ratio.remove(&canonical).is_some();
+        let requested_removed = ratios.model_ratio.remove(model).is_some();
+        canonical_removed || requested_removed
+    }) {
+        return Err(error_response(
+            &format!("清理模型倍率失败：{e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
     }
     // 审计（PP-08）：删除是资金敏感操作，保留删除前快照。
     let admin_id = admin_id_from_session(&state, &headers).await;

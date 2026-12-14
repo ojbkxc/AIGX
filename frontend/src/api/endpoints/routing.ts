@@ -445,6 +445,14 @@ export const endpoints = {
   updateRatios: (data: Record<string, unknown>): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('PUT', `${API_BASE}/ratios`, data),
 
+  patchRatios: (data: {
+    model_ratio?: Record<string, { expected: number | null; value: number | null }>;
+    group_ratio?: Record<string, { expected: number | null; value: number | null }>;
+  }) => request<ApiResponse<{
+    model_ratio: Record<string, number>;
+    group_ratio: Record<string, number>;
+  }>>('PATCH', `${API_BASE}/ratios`, data),
+
   // 用户分组管理
   upsertGroup: (data: Record<string, unknown>): Promise<ApiResponse<GroupItem>> =>
     request<ApiResponse<GroupItem>>('POST', `${API_BASE}/groups`, data),

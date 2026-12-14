@@ -586,26 +586,26 @@ test.describe('模型管理', () => {
     // 新增入口也在弹窗里
     await expect(modal.getByRole('button', { name: '新增覆盖' })).toBeVisible();
 
-    // 关闭后回到目录，Tab 仍只有两个（目录 / 定价倍率）
+    // 关闭后仍在模型目录，倍率配置已移到计费设置。
     //（× 关闭钮与页脚「关闭」按钮同名「关闭」，用 .modal-close 精确定位）
     await modal.locator('.modal-close, .ui-modal-close').click();
     await expect(modal).toHaveCount(0);
-    await expect(page.getByRole('tab')).toHaveCount(2);
+    await expect(page.getByRole('tab', { name: '定价倍率' })).toHaveCount(0);
     await expect(page.locator('.mm-layout')).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('定价倍率 Tab 渲染倍率表格', async ({ page, pageErrors }) => {
-    await page.getByRole('tab', { name: '定价倍率' }).click();
-    // 面板骨架：标题栏 + 两张倍率表（模型倍率 / 分组倍率）
-    await expect(page.locator('.ratio-panel')).toBeVisible();
-    await expect(page.locator('.ratio-panel')).toContainText('模型倍率');
-    await expect(page.locator('.ratio-panel')).toContainText('分组倍率');
-    // 目录 Tab 的左栏布局不应再显示
-    await expect(page.locator('.mm-layout')).toHaveCount(0);
-
-    await page.getByRole('tab', { name: '模型目录' }).click();
+  test('旧倍率链接打开高级计费，再返回保留模型目录', async ({ page, pageErrors }) => {
     await expect(page.locator('.mm-layout')).toBeVisible();
+    await page.goto('/model-manage?tab=ratio');
+    await expect(page).toHaveURL(/\/products\?tab=billing&section=ratios/);
+    await expect(page.locator('.pd-ratios details')).toHaveJSProperty('open', true);
+    await expect(page.locator('.ratio-panel')).toContainText('批量调整倍率');
+    await expect(page.locator('.ratio-panel')).toContainText('模型倍率');
+    await page.goBack();
+    await expect(page.locator('.mm-layout')).toBeVisible();
+    await page.goForward();
+    await expect(page.locator('.pd-ratios details')).toHaveJSProperty('open', true);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 

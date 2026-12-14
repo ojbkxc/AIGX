@@ -1118,6 +1118,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 倍率配置
         .route("/api/ratios", get(api::admin::handle_get_ratios))
         .route("/api/ratios", put(api::admin::handle_update_ratios))
+        .route("/api/ratios", patch(api::admin::handle_patch_ratios))
         // 兑换码
         .route("/api/redemptions", get(api::admin::handle_list_redemptions))
         .route(

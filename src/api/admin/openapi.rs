@@ -422,7 +422,8 @@ fn paths_pricing() -> Value {
         },
         "/api/ratios": {
             "get": op("定价", "查询模型倍率"),
-            "put": op_body("定价", "更新模型倍率", "ratios: object（模型 → 倍率）")
+            "put": op_body("定价", "全量替换倍率", "model_ratio / group_ratio"),
+            "patch": op_body("定价", "按键更新倍率，原值冲突时拒绝整次写入", "model_ratio / group_ratio: { key: { expected, value } }；null = 无配置")
         },
         "/api/ratelimit/config": {
             "get": op("定价", "查询限流配置"),
@@ -1981,7 +1982,7 @@ mod tests {
         add("/api/pricing/sync", &["post"]);
         add("/api/pricing/sync-config", &["get", "put"]);
         add("/api/ratelimit/config", &["get", "put"]);
-        add("/api/ratios", &["get", "put"]);
+        add("/api/ratios", &["get", "patch", "put"]);
         add("/api/redemptions", &["get"]);
         add("/api/redemptions/archive-used", &["post"]);
         add("/api/redemptions/export", &["get"]);

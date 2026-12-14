@@ -288,6 +288,35 @@ try {
   if (!restoredLegal.ok) die('恢复初始政策展示设置失败');
   log('PASS — 匿名只读已启用的文档，管理员可改开关和正文，无效更新不写入');
 
+  // Configuration writes are checked with synthetic ratio keys on this
+  // disposable process, before any model or customer requests.
+  const ratioPath = '/api/ratios';
+  const patchRatios = (data, token = adminToken) => api(base, 'PATCH', ratioPath, data, token);
+  const ratioModel = 'e2e-model-ratio-cas';
+  const ratioGroup = 'e2e-group-ratio-cas';
+  const modelChange = (expected, value) => ({ model_ratio: { [ratioModel]: { expected, value } } });
+  const groupChange = (expected, value) => ({ group_ratio: { [ratioGroup]: { expected, value } } });
+  const anonymousPatch = await patchRatios(modelChange(null, 0.5), '');
+  if (![401, 403].includes(anonymousPatch.status)) die('倍率补丁必须限管理员');
+  const configuredGroup = await patchRatios(groupChange(null, 0.8));
+  const configuredModel = await patchRatios(modelChange(null, 0.5));
+  if (!configuredGroup.ok || !configuredModel.ok || configuredModel.body?.data?.group_ratio?.[ratioGroup] !== 0.8) {
+    die('改模型倍率不应覆盖其他分组的倍率');
+  }
+  const conflict = await patchRatios({
+    ...modelChange(0.5, 0),
+    ...groupChange(1, 0.7),
+  });
+  const exact = await api(base, 'GET', ratioPath, undefined, adminToken);
+  if (conflict.status !== 409 || exact.body?.data?.model_ratio?.[ratioModel] !== 0.5 ||
+      exact.body?.data?.group_ratio?.[ratioGroup] !== 0.8) {
+    die('过时的倍率批次必须全部拒绝，不能部分生效');
+  }
+  const cleared = await patchRatios({ ...modelChange(0.5, null), ...groupChange(0.8, null) });
+  if (!cleared.ok || cleared.body?.data?.model_ratio?.[ratioModel] !== undefined ||
+      cleared.body?.data?.group_ratio?.[ratioGroup] !== undefined) die('移除倍率应恢复默认值而不是设置为零');
+  log('PASS — 倍率按项写入、冲突时整批拒绝、清理和管理员权限验证');
+
   // ── 注册 loopback mock 渠道（run-e2e.mjs：渠道行>0、搜 deepseek、对话收发）──
   const chRes = await api(base, 'POST', '/api/channels', {
     name: 'browser-e2e-mock',

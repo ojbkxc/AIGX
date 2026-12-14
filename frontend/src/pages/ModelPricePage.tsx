@@ -991,6 +991,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // ── 管理员行内改价（仅 admin 可见/可用；非 admin 不渲染编辑入口）──
   const queryClient = useQueryClient();
   const [editingModel, setEditingModel] = useState<string | null>(null);
+  const editingRatioBaseline = useRef<number>();
   const [editDraft, setEditDraft] = useState<PriceEditDraft>({
     editType: 'token',
     editInput: '',
@@ -1025,6 +1026,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     if (savingModel !== null) return;
     const pt = priceTypeOf(row.price_type);
     setEditingModel(row.model_name);
+    editingRatioBaseline.current = row.model_ratio ?? undefined;
     // 未定价行（无 price_type / 无价）：默认按量编辑，管理员填价即可上架。
     setEditDraft({
       editType: isUnpriced(row) ? 'token' : pt,
@@ -1050,7 +1052,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       addToast(t(result.error), 'error');
       return;
     }
-    if (result.payload) await persistPrice(row.model_name, result.payload);
+    if (result.payload) {
+      const { model_ratio: ratio, ...price } = result.payload;
+      await persistPrice(row.model_name, ratio !== editingRatioBaseline.current && editType !== 'free'
+        ? { ...price, model_ratio: ratio }
+        : price);
+    }
   };
 
   /** 一键设为免费：需二次确认（不可撤销）。确认后 input/output 归 0、显式清空缓存/按次价。 */
@@ -1581,7 +1588,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               />
             </div>
           )}
-          {editType === 'token' && (
+          {editType !== 'free' && (
             <div className="mpg-edit-field">
               <label htmlFor={`mpg-ratio-${row.model_name}`}>
                 {t('模型倍率（缺省 1.0）')}
@@ -1596,6 +1603,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 placeholder="1.0"
                 onChange={(e) => updateDraft('editRatio', e.target.value)}
               />
+              <small className="form-hint">{t('×1 不变，留空不修改。')}</small>
             </div>
           )}
           <div className="mpg-edit-actions">

@@ -1,4 +1,4 @@
-/* ProxyPool.css — 网络代理面板（嵌入系统设置分类）
+/* ProxyPool.css — 路由代理面板
    视觉基线对齐「模型管理」：标题栏 + 分段筛选 + 紧凑表格 + 行内操作；表单收敛为 Modal。 */
 
 .proxy-panel {
@@ -25,12 +25,13 @@
 }
 
 .proxy-title-name {
+  margin: 0;
   font-size: 14.5px;
   font-weight: 650;
   color: var(--text-main);
 }
 
-/* 用途说明（原独立页页头描述；标题由 Settings 分类提供，这里是副标题） */
+/* 出口代理用途 */
 .proxy-panel-desc {
   margin: 0;
   font-size: 12px;

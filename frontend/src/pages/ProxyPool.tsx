@@ -1,5 +1,5 @@
 /**
- * ProxyPool — 网络代理面板（嵌入系统设置分类，标题由外层分类提供；
+ * ProxyPool — 路由代理面板（嵌入路由工作台，标题由外层分类提供；
  * 对照 Agent2API「网络代理」页 + ds2api 代理管理）。
  *
  * 集中管理一组命名代理（http/https/socks5），账号池的 proxy 字段用
@@ -336,9 +336,9 @@ export default function ProxyPool(): JSX.Element {
     <div className="proxy-panel">
       <div className="proxy-titlebar">
         <div className="proxy-title">
-          <span className="proxy-title-name">{t('网络代理')}</span>
+          <h2 className="proxy-title-name">{t('路由代理')}</h2>
           <span className="proxy-panel-desc">
-            {t('集中管理出口代理：账号池的代理字段填 pool:<id> 引用单条，或填 rotate / rotate:<id>,<id> 轮询换出口 IP')}
+            {t('在这里管理出口代理和检测连接。已有绑定不会因入口移动而改变。')}
           </span>
           <span className="proxy-meta">
             {t('共 {{n}} 条', { n: items.length })}

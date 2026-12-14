@@ -207,11 +207,9 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     await page.goto('/settings');
     const nav = page.locator('.settings-nav');
     await expect(nav).toBeVisible();
-    // v1.0.82 起「定时任务」分类已升级为顶级「自动维护」页，设置页不再有该分类。
-    // 注意「账户」在 v3.5.1 对齐后**是**合法分类（A2A 的 12 分类含 account /
-    // notifications，AIGX 按同一顺序重排），旧断言「不含账户」已随这次对齐失效。
     await expect(nav).not.toContainText('定时任务');
-    await expect(nav).toContainText('账户');
+    await expect(nav).not.toContainText('账户');
+    await expect(nav).toContainText('关于与更新');
 
     // 旧 ?tab=scheduled 书签重定向到顶级「自动维护」页
     await page.goto('/settings?tab=scheduled');
@@ -222,17 +220,16 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('模型管理双 Tab；?tab=meta 回落目录；「覆盖管理」入口可开弹窗', async ({ page, pageErrors }) => {
+  test('模型管理仅显示目录；?tab=meta 回落目录；「覆盖管理」入口可开弹窗', async ({ page, pageErrors }) => {
     await page.goto('/model-manage');
-    await expect(page.getByRole('tab')).toHaveCount(2);
-    await expect(page.getByRole('tab', { name: '模型目录' })).toHaveCount(1);
-    await expect(page.getByRole('tab', { name: '定价倍率' })).toHaveCount(1);
+    await expect(page.locator('.mm-layout')).toBeVisible();
+    await expect(page.getByRole('tab', { name: '定价倍率' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '元信息覆盖' })).toHaveCount(0);
 
     // 旧 ?tab=meta 回落目录
     await page.goto('/model-manage?tab=meta');
     await expect(page).toHaveURL(/\/model-manage\?tab=catalog/);
-    await expect(page.getByRole('tab', { name: '模型目录' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.mm-layout')).toBeVisible();
 
     // 「覆盖管理」入口存在且能打开弹窗（弹窗已迁 ui/Modal，用对话框语义定位）
     await page.getByRole('button', { name: '覆盖管理' }).click();

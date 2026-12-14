@@ -134,12 +134,14 @@ export default function Groups(): JSX.Element {
   /** P1-8：倍率表未成功读取时锁住倍率编辑/保存 —— 「没读到原值」不得回填成 1，
    *  否则用户只改描述点保存会把真实倍率（如 ×2）静默删掉（计费口径损坏）。 */
   const [ratioLocked, setRatioLocked] = useState(false);
+  const [ratioBaseline, setRatioBaseline] = useState<GroupRatioMap>({});
 
   const openAdd = () => {
     setEditing(null);
     setForm({ name: '', ratio: '1', allowed_models: '', description: '' });
     setModalError('');
     setRatioLocked(false);
+    setRatioBaseline(groupRatios);
     setShowModal(true);
   };
 
@@ -150,6 +152,7 @@ export default function Groups(): JSX.Element {
     // 而是锁住倍率字段与保存，等用户重试加载成功后再编辑。
     const ratiosKnown = ratiosQuery.data !== undefined;
     setRatioLocked(!ratiosKnown);
+    setRatioBaseline(groupRatios);
     setForm({
       name: g.name || '',
       // 展示计费口径的倍率（RatioConfig），不回退到分组条目上那份不生效的旧值
@@ -167,20 +170,13 @@ export default function Groups(): JSX.Element {
     setEditing(null);
   };
 
-  /** 把分组倍率写进计费实际读取的 RatioConfig（分组条目上的 ratio 字段仅为兼容保留） */
-  const syncGroupRatio = async (name: string, ratio: number | null) => {
-    const res = await api.getRatios();
-    const current = (res?.data ?? {}) as {
-      model_ratio?: Record<string, number>;
-      group_ratio?: GroupRatioMap;
-    };
-    const nextGroup = { ...(current.group_ratio ?? {}) };
-    if (ratio == null || ratio === 1) delete nextGroup[name];
-    else nextGroup[name] = ratio;
-    await api.updateRatios({
-      model_ratio: current.model_ratio ?? {},
-      group_ratio: nextGroup,
-    });
+  /** Update only this group; never publish a copy of the model map. */
+  const syncGroupRatio = async (name: string, expected: number | null, value: number | null) => {
+    if (expected === value) return;
+    const response = await api.patchRatios({ group_ratio: { [name]: { expected, value } } });
+    if (!response.success) throw new Error(t('未能确认倍率配置已保存'));
+    void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
+    void queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
   };
 
   // payload 与后端 GroupRequest 对齐
@@ -195,6 +191,7 @@ export default function Groups(): JSX.Element {
       return;
     }
     setSaving(true);
+    let metadataSaved = false;
     setModalError('');
     try {
       const allowedModels = form.allowed_models
@@ -216,14 +213,27 @@ export default function Groups(): JSX.Element {
         allowed_models: allowedModels,
         description: form.description || '',
       };
+      const stored = ratioBaseline[payload.name] ?? null;
+      const sameGroup = editing?.name === payload.name;
+      const unchanged = sameGroup && ratio === (stored ?? 1);
       await api.upsertGroup(payload);
-      await syncGroupRatio(form.name.trim(), ratio);
+      metadataSaved = true;
+      if (!unchanged && (stored !== null || ratio !== 1)) {
+        await syncGroupRatio(payload.name, stored, ratio === 1 ? null : ratio);
+      }
       addToast(t('用户分组已保存'));
       closeModal();
       void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
       void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (metadataSaved) {
+        void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
+        void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
+      }
+      setModalError(metadataSaved
+        ? t('分组资料已保存，但倍率未确认更新。请重新读取倍率后再试。') + ' ' + message
+        : message);
     } finally {
       setSaving(false);
     }
@@ -243,10 +253,15 @@ export default function Groups(): JSX.Element {
         setError('');
         try {
           await api.deleteGroup(name);
-          // 连带清掉计费倍率，避免留下孤儿倍率作用到同名新分组
-          await syncGroupRatio(name, null).catch(() => { /* 清理失败不阻塞删除 */ });
-          addToast(t('用户分组已删除'));
           void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
+          const stored = groupRatios[name] ?? null;
+          try {
+            if (!ratiosQuery.data) throw new Error(t('倍率配置读取失败'));
+            await syncGroupRatio(name, stored, null);
+            addToast(t('用户分组已删除'));
+          } catch {
+            setError(t('分组已删除，但倍率未确认移除。请在高级计费设置检查该名称。'));
+          }
           void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -366,7 +381,7 @@ export default function Groups(): JSX.Element {
                           <span
                             className="ratio-badge"
                             data-high={(groupRatios[g.name] ?? 1) > 1}
-                            title={t('计费实际生效的分组倍率（与「定价倍率」页同一份配置）')}
+                            title={t('计费实际生效的分组倍率')}
                           >
                             ×{groupRatios[g.name] != null ? groupRatios[g.name] : 1}
                           </span>
@@ -449,7 +464,7 @@ export default function Groups(): JSX.Element {
           <span className="form-hint">
             {ratioLocked
               ? t('倍率表读取失败，倍率暂不可编辑；请关闭弹窗后重试加载倍率')
-              : t('最终费用 = 基础费用 × 模型倍率 × 分组倍率')}
+              : t('倍率是系数，不是单价。×1 不变，×0.8 为八折。')}
           </span>
         </div>
         <div className="form-group">

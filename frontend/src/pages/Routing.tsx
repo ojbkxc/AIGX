@@ -35,6 +35,7 @@ import {
   ChevronDown,
   Copy,
   Eye,
+  Globe,
   Heading,
   History,
   Loader2,
@@ -80,6 +81,7 @@ import SpecialHits from '../components/routing/special/SpecialHits';
 // v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
 import ImageCompatPanel from '../components/ImageCompatPanel';
 import RoutingWorkspace from '../components/routing/RoutingWorkspace';
+import ProxyPool from './ProxyPool';
 import { PreviewEmpty, PreviewExclusions } from '../components/routing/PreviewEvidence';
 import {
   EMPTY_NEEDS,
@@ -106,7 +108,8 @@ import './RoutingShell.css';
 import '../components/routing/RoutingShell.css';
 
 /** 顶部模式分段（对齐 Agent2API：路由配置 / 请求回放） */
-type RoutingMode = 'config' | 'replay';
+type RoutingMode = 'config' | 'replay' | 'proxy';
+const ROUTING_MODES = ['config', 'replay', 'proxy'] as const;
 
 // request identifies the exact retained entry; this marker is only for the
 // two no-selection views and never belongs in a copied request link.
@@ -211,14 +214,17 @@ export default function Routing(): JSX.Element {
   const requestedReplay = params.get('request');
   const replayId = validReplayId(requestedReplay) ? requestedReplay : null;
   const replayViewParam = params.get(REPLAY_VIEW_PARAM);
-  const mode: RoutingMode = replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
+  const mode: RoutingMode = params.get('tab') === 'proxy' ? 'proxy'
+    : replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
   const [replayDraft, setReplayDraft] = useState('');
 
-  const writeReplayLocation = useCallback((next: 'config' | 'latest' | 'choose' | 'request', id?: string, replace = false): void => {
+  const writeRoutingLocation = useCallback((next: 'config' | 'latest' | 'choose' | 'request' | 'proxy', id?: string, replace = false): void => {
     if (next === 'request' && !validReplayId(id ?? null)) return;
     const query = new URLSearchParams(location.search);
     query.delete('request');
     query.delete(REPLAY_VIEW_PARAM);
+    if (query.get('tab') === 'proxy') query.delete('tab');
+    if (next === 'proxy') query.set('tab', 'proxy');
     if (next === 'request' && id) query.set('request', id);
     if (next === 'latest' || next === 'choose') query.set(REPLAY_VIEW_PARAM, next);
     const search = query.size ? `?${query.toString()}` : '';
@@ -226,10 +232,10 @@ export default function Routing(): JSX.Element {
   }, [location.pathname, location.search, location.hash, navigate]);
 
   const setMode = (next: RoutingMode): void => {
-    if (next !== mode) writeReplayLocation(next === 'config' ? 'config' : 'latest');
+    if (next !== mode) writeRoutingLocation(next === 'replay' ? 'latest' : next);
   };
   const selectReplay = (id: string): void => {
-    if (id !== replayId) writeReplayLocation('request', id);
+    if (id !== replayId) writeRoutingLocation('request', id);
   };
   const copyReplayLink = async (id: string): Promise<void> => {
     const link = new URL(location.pathname, window.location.origin);
@@ -391,9 +397,12 @@ export default function Routing(): JSX.Element {
     }
   }, []);
 
+  const policyLoadStarted = useRef(false);
   useEffect(() => {
+    if (mode === 'proxy' || policyLoadStarted.current) return;
+    policyLoadStarted.current = true;
     void load();
-  }, [load]);
+  }, [load, mode]);
 
   const policyRevision = policy?.revision;
   useEffect(() => {
@@ -519,8 +528,8 @@ export default function Routing(): JSX.Element {
     // the previous actual destination rather than immediately re-opening it.
     if (mode !== 'replay' || replayViewParam !== 'latest' || replayId || replayLoading) return;
     const first = replayRows.find((row) => validReplayId(row.id));
-    if (first) writeReplayLocation('request', first.id, true);
-  }, [mode, replayId, replayViewParam, replayLoading, replayRows, writeReplayLocation]);
+    if (first) writeRoutingLocation('request', first.id, true);
+  }, [mode, replayId, replayViewParam, replayLoading, replayRows, writeRoutingLocation]);
 
   /** 总开关：PUT /api/routing 是读-改-写，只传 enabled 不碰其他字段 */
   const toggleEnabled = async (next: boolean): Promise<void> => {
@@ -996,8 +1005,6 @@ export default function Routing(): JSX.Element {
       if (mounted.current) setPvLoading(false);
     }
   };
-
-  if (loading && !policy) return <Loading text={t('读取路由配置')} />;
 
   const enabled = policy?.enabled === true;
 
@@ -1529,7 +1536,7 @@ export default function Routing(): JSX.Element {
           <RouteReplayView
             key={`${replayId}:${replayRefresh}`}
             requestId={replayId}
-            onReset={() => writeReplayLocation('choose')}
+            onReset={() => writeRoutingLocation('choose')}
             onCopyLink={() => void copyReplayLink(replayId)}
           />
         ) : (
@@ -1565,8 +1572,11 @@ export default function Routing(): JSX.Element {
           onKeyDown={(event) => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
-            const next = event.key === 'Home' ? 'config'
-              : event.key === 'End' ? 'replay' : mode === 'config' ? 'replay' : 'config';
+            const index = ROUTING_MODES.indexOf(mode);
+            const step = event.key === 'ArrowRight' ? 1 : -1;
+            const next = event.key === 'Home' ? ROUTING_MODES[0]
+              : event.key === 'End' ? ROUTING_MODES[ROUTING_MODES.length - 1]
+                : ROUTING_MODES[(index + step + ROUTING_MODES.length) % ROUTING_MODES.length];
             setMode(next);
             event.currentTarget.querySelector<HTMLButtonElement>(`[data-routing-tab="${next}"]`)?.focus();
           }}
@@ -1600,14 +1610,29 @@ export default function Routing(): JSX.Element {
           >
             <History size={14} aria-hidden="true" /> {t('请求回放')}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'proxy'}
+            aria-controls={`${workspaceId}-proxy`}
+            id={`${workspaceId}-tab-proxy`}
+            data-routing-tab="proxy"
+            tabIndex={mode === 'proxy' ? 0 : -1}
+            className={`rt-mode-btn${mode === 'proxy' ? ' is-on' : ''}`}
+            onClick={() => setMode('proxy')}
+          >
+            <Globe size={14} aria-hidden="true" /> {t('路由代理')}
+          </button>
         </div>
 
         <span className="rt-pagebar-policy">
-          {mode === 'replay'
-            ? t('回放只读，不影响当前配置。')
-            : panel === 'errors'
-              ? t('全局错误处理规则')
-              : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
+          {mode === 'proxy'
+            ? t('管理上游请求的出口代理。')
+            : mode === 'replay'
+              ? t('回放只读，不影响当前配置。')
+              : panel === 'errors'
+                ? t('全局错误处理规则')
+                : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
         </span>
 
         <div className="rt-pagebar-actions">
@@ -1628,7 +1653,10 @@ export default function Routing(): JSX.Element {
 
       </header>
 
-      {error ? <div className="error-message" role="alert">{error}</div> : null}
+      {mode !== 'proxy' && error ? <div className="error-message" role="alert">{error}</div> : null}
+      <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
+        {mode === 'proxy' ? <ProxyPool /> : null}
+      </div>
       <div id={`${workspaceId}-replay`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-replay`} hidden={mode !== 'replay'}>
         {mode === 'replay' ? replayView : null}
       </div>
@@ -1641,6 +1669,7 @@ export default function Routing(): JSX.Element {
       >
       {/* 画布外壳（对齐 A2A RoutingConfigShell）：账号路由带点阵底 + 连线层；
           特殊请求路由 / 错误处理走 plain —— 去点阵、不挂连线层 */}
+      {loading && !policy ? <Loading text={t('读取路由配置')} /> : (
       <RoutingConfigShell plain={!canvasActive || !showGraph}>
       <div className="rt-shell">
         <nav className="rt-shell-rail" aria-label={t('路由分区')}>
@@ -1865,6 +1894,7 @@ export default function Routing(): JSX.Element {
         </div>
       </div>
       </RoutingConfigShell>
+      )}
       </div>
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>

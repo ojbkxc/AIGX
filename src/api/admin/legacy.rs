@@ -1107,6 +1107,40 @@ pub async fn handle_update_ratios(
     }
 }
 
+/// Apply only changed keys, atomically rejecting a stale expected value.
+pub async fn handle_patch_ratios(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(patch): Json<crate::pricing::RatioPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    patch
+        .validate()
+        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    match state.pricing_store.patch_ratios(&patch) {
+        Ok(Some((before, after))) => {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "ratio.update",
+                "ratio_config",
+                serde_json::to_value(before).ok(),
+                serde_json::to_value(&after).ok(),
+            );
+            Ok(Json(serde_json::json!({ "success": true, "data": after })))
+        }
+        Ok(None) => Err(error_response(
+            "倍率已被其他操作修改，本次未保存。请重新读取后再调整。",
+            StatusCode::CONFLICT,
+        )),
+        Err(e) => Err(error_response(
+            &format!("Failed to patch ratios: {e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )),
+    }
+}
+
 // ============================================================
 // 用户分组管理（功能 2 - 核心数据层）
 // ============================================================

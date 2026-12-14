@@ -19,9 +19,8 @@ const ADMIN_PAGES: Array<[path: string, marker: string]> = [
   ['/model-manage?tab=ratio', '倍率'],
   ['/products', '套餐'],
   ['/products?tab=redemptions', '兑换'],
-  // 网络代理已收敛进系统设置「网络代理」分类（/proxy-pool 旧路由 Navigate 到该 Tab），
-  // 故直链 /settings?tab=proxy-pool 验证代理池面板可达。
-  ['/settings?tab=proxy-pool', '代理'],
+  // 路由代理已并入路由工作台；旧入口由 proxies.spec.ts 单独验收。
+  ['/routing?tab=proxy', '代理'],
   ['/scheduled-tasks', '定时'],
   ['/purge', '破甲'],
   // AI 运维（`/agent`）此前**不在任何 spec 的 goto 列表里**：聊天页有 chat-*.spec，

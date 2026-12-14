@@ -11,7 +11,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import i18n from 'i18next';
 import Groups from './Groups';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 /** Groups 已迁 useQuery：每个用例独立 QueryClient（retry=false 让失败即时可见） */
 function renderGroups(): ReturnType<typeof render> {
@@ -55,7 +55,7 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
       if (upsert === 'fail') return jsonResponse({ error: '分组名已存在' }, 500);
       return jsonResponse({ success: true, data: { name: 'ok' } });
     }
-    if (url.endsWith('/api/ratios') && method === 'PUT') {
+    if (url.endsWith('/api/ratios') && method === 'PATCH') {
       return jsonResponse({ success: true, data: {} });
     }
     throw new Error(`unexpected fetch: ${method} ${url}`);
@@ -72,6 +72,7 @@ function lastUpsertBody(): Record<string, unknown> {
 }
 
 beforeEach(async () => {
+  await i18nReady;
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
@@ -158,6 +159,32 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
   });
 
+  it('keeps an untouched multiplier out of the request when saving group details', async () => {
+    stubGroupsApi();
+    renderGroups();
+    await screen.findByText('×2');
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    fireEvent.change(screen.getByPlaceholderText('分组描述'), { target: { value: 'Updated description' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    expect(lastUpsertBody().description).toBe('Updated description');
+    expect(fetchMock.mock.calls.some((call) => ['PATCH', 'PUT'].includes(call[1]?.method))).toBe(false);
+  });
+
+  it('only patches the changed group, never the current model ratio map', async () => {
+    stubGroupsApi();
+    renderGroups();
+    await screen.findByText('×2');
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    fireEvent.change(screen.getByPlaceholderText('1.0'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    const write = fetchMock.mock.calls.find((call) => call[1]?.method === 'PATCH');
+    expect(write?.[0]).toBe('/api/ratios');
+    expect(JSON.parse(write![1].body)).toEqual({ group_ratio: { vip: { expected: 2, value: 0 } } });
+    expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(false);
+  });
+
   it('P1-8 倍率读取失败：编辑保存被拒绝，不写分组也不删倍率', async () => {
     // 倍率表 GET 失败（分组列表正常）——旧实现会静默成空表、回填 ×1，
     // 保存时把服务端真实的 vip=×2 倍率 delete 掉（计费口径静默损坏）。
@@ -193,7 +220,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     // 关键断言：没有任何写请求（尤其没有 PUT /api/ratios 删倍率），弹窗不关
     const writes = fetchMock.mock.calls.filter((c) => {
       const method = (c[1] as RequestInit | undefined)?.method;
-      return method === 'POST' || method === 'PUT';
+      return method === 'POST' || method === 'PATCH' || method === 'PUT';
     });
     expect(writes.length).toBe(0);
     expect(screen.getByRole('heading', { name: '编辑分组' })).toBeTruthy();

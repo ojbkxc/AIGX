@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CONFIG_INDEX, matchConfigEntries } from './config-index';
+import { SETTINGS_TABS } from './settings-navigation';
 
 /**
  * 配置项索引 —— 可发现性的判据层。
@@ -38,7 +39,7 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
       const hits = matchConfigEntries(word, zhT, true);
       const oauth = hits.find((e) => e.id === 'oauth');
       expect(oauth, `搜「${word}」必须命中 OAuth 配置`).toBeTruthy();
-      expect(oauth!.path).toBe('/settings?tab=oauth&section=settings-sec-oauth');
+      expect(oauth!.path).toBe('/settings?tab=security&section=settings-sec-oauth');
     }
   });
 
@@ -55,6 +56,15 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(hits.map((e) => e.id)).toContain('user-groups');
     const settingHits = matchConfigEntries('系统设置', zhT, true);
     expect(settingHits.map((e) => e.id)).toContain('epay');
+  });
+
+  it('提供商和路由代理直接落到真实面板；用户只能搜到个人中心', () => {
+    expect(matchConfigEntries('提供商', zhT, true).find((e) => e.id === 'providers')?.path).toBe('/channels');
+    for (const alias of ['代理池', '网络代理']) {
+      expect(matchConfigEntries(alias, zhT, true).find((e) => e.id === 'routing-proxy')?.path).toBe('/routing?tab=proxy');
+      expect(matchConfigEntries(alias, zhT, false)).toEqual([]);
+    }
+    expect(matchConfigEntries('账户', zhT, false).find((e) => e.id === 'profile')?.path).toBe('/profile');
   });
 
   it('空查询返回全部（总览要一屏列全），且不含重复 id', () => {
@@ -94,11 +104,7 @@ describe('config-index — 索引本身的结构约束', () => {
     //   /settings 的 SettingsTab 见 Settings.tsx 的 SETTINGS_CATEGORIES
     // 这里只钉我们实际用到的几个，防止改名后路径静默变成「落到默认 Tab」。
     const productsTabs = new Set(['plans', 'redemptions', 'billing']);
-    const settingsTabs = new Set([
-      'account', 'notifications', 'general', 'display', 'gateway', 'proxy-pool',
-      'providers', 'timeout', 'limit', 'security', 'oauth', 'epay', 'data',
-      'feedback', 'system', 'update',
-    ]);
+    const settingsTabs = new Set<string>(SETTINGS_TABS);
     for (const entry of CONFIG_INDEX) {
       const url = new URL(entry.path, 'http://x');
       const tab = url.searchParams.get('tab');

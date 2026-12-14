@@ -1,12 +1,10 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
 import {
   Monitor, Sun, Moon,
-  SlidersHorizontal, Network, ShieldCheck, Download,
-  MessageSquare, Info, Database, Bell, Layers, Timer, UserRound, KeyRound,
-  Globe, Gauge, CreditCard, Regex, Search,
+  SlidersHorizontal, Network, ShieldCheck, Info, Database, CreditCard, Search, ChevronDown,
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -20,10 +18,7 @@ import Security from './Security';
 import IpManagement from './IpManagement';
 import NetworkLayer from './NetworkLayer';
 import LogRetention from './LogRetention';
-// 网络代理 / 限流 / 易支付 / 通知 已由顶级页收敛为系统设置内 Tab，
-// 顶级路由（App.tsx）以 Navigate 兼容旧书签，组件在这里直接挂载。
 import Notify from './Notify';
-import ProxyPool from './ProxyPool';
 import LimitPage from './LimitPage';
 import Epay from './Epay';
 import UpdatePanel from '../components/UpdatePanel';
@@ -54,6 +49,7 @@ import {
   jumpToSettingSection,
   type SettingsSearchResult,
 } from '../lib/settings-search';
+import { resolveSettingsLocation, type SettingsTab } from '../lib/settings-navigation';
 import { scopedSettingsPatch, type NumberRule } from '../lib/settings-form-scope';
 import './Settings.css';
 
@@ -136,32 +132,6 @@ interface ExchangeRatesShape {
  */
 const DEFAULT_FX_RATE_CNY = 7.3;
 
-/**
- * 设置分区：对齐 Agent2API settings-page 的 CATEGORIES（通用 / 显示 / 网关 /
- * 安全 / 数据 / 反馈与需求 / 版本信息 / 更新）。v1.0.93 曾把 AI 助手/聊天/报表/
- * 重试/超时/限流与缓存/计费/通知 八分类迁往顶级页或路由页；本轮把网络代理、
- * 限流、易支付、通知 四项收敛回本页 Tab（顶级路由以 Navigate 兼容旧书签）。
- * 账户不建（对应物 /profile 个人中心已完整），提供商不建（已是顶级 /channels）。
- */
-type SettingsTab =
-  | 'account'
-  | 'notifications'
-  | 'general'
-  | 'display'
-  | 'gateway'
-  | 'proxy-pool'
-  | 'providers'
-  | 'timeout'
-  | 'limit'
-  | 'security'
-  | 'oauth'
-  | 'epay'
-  | 'data'
-  | 'feedback'
-  | 'system'
-  | 'update'
-  | 'regex';
-
 const THEME_OPTIONS: Array<{ mode: ThemeMode; labelKey: string; hintKey: string; icon: typeof Sun }> = [
   { mode: 'light', labelKey: '浅色模式', hintKey: 'settingsThemeLightHint', icon: Sun },
   { mode: 'dark', labelKey: '深色模式', hintKey: 'settingsThemeDarkHint', icon: Moon },
@@ -186,33 +156,38 @@ const BODY_RULES: readonly NumberRule<keyof LimitsForm>[] = [
 const LIMIT_RULES = { quota: QUOTA_RULES, body: BODY_RULES };
 
 const SETTINGS_CATEGORIES: Array<{ key: SettingsTab; label: string; icon: typeof Sun }> = [
-  { key: 'account', label: '账户', icon: UserRound },
-  { key: 'notifications', label: '通知', icon: Bell },
   { key: 'general', label: '通用', icon: SlidersHorizontal },
-  { key: 'display', label: '外观', icon: Monitor },
+  { key: 'display', label: '显示', icon: Monitor },
   { key: 'gateway', label: '网关', icon: Network },
-  // 网络代理（原顶级 /proxy-pool 页，本轮收敛回本页）
-  { key: 'proxy-pool', label: '网络代理', icon: Globe },
-  { key: 'providers', label: '提供商', icon: Layers },
-  { key: 'timeout', label: '超时', icon: Timer },
-  // 限流（原顶级 /limit 页，本轮收敛回本页）
-  { key: 'limit', label: '限流', icon: Gauge },
   { key: 'security', label: '安全', icon: ShieldCheck },
-  // OAuth 登录（GitHub / Google / LinuxDO）对接参数：后端 /api/oauth/config 一直存在，
-  // 前端此前没有入口，管理员在线上找不到这三家的配置（v1.0.124 补）。
-  { key: 'oauth', label: 'OAuth 登录', icon: KeyRound },
-  // 易支付（原顶级 /epay 页，本轮收敛回本页）
   { key: 'epay', label: '易支付', icon: CreditCard },
   { key: 'data', label: '数据', icon: Database },
-  // 全局正则预设（作用于聊天消息流 send/receive/display，纯前端本地存储）
-  { key: 'regex', label: '正则预设', icon: Regex },
-  { key: 'feedback', label: '反馈与需求', icon: MessageSquare },
-  { key: 'system', label: '版本信息', icon: Info },
-  { key: 'update', label: '更新', icon: Download },
+  { key: 'about', label: '关于与更新', icon: Info },
 ];
 
-/** URL ?tab= 只认已注册分类，避免手改 URL 把设置页置空 */
-const VALID_SETTINGS_TABS = new Set<string>(SETTINGS_CATEGORIES.map((c) => c.key));
+/** Deep links open before focus moves. Manual close keeps drafts and loaded data. */
+function SettingsDisclosure({ title, focusSection, children }: {
+  title: string;
+  focusSection?: string;
+  children: ReactNode;
+}): JSX.Element {
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const [visited, setVisited] = useState(Boolean(focusSection));
+  useLayoutEffect(() => {
+    if (focusSection && disclosure.current) {
+      disclosure.current.open = true;
+      setVisited(true);
+    }
+  }, [focusSection]);
+  return (
+    <details ref={disclosure} className="settings-disclosure" onToggle={(event) => {
+      if (event.currentTarget.open) setVisited(true);
+    }}>
+      <summary><span>{title}</span><ChevronDown size={16} aria-hidden="true" /></summary>
+      {(visited || focusSection) && <div className="settings-disclosure-body">{children}</div>}
+    </details>
+  );
+}
 
 export default function Settings() {
   const [limits, setLimits] = useState<LimitsForm>({
@@ -243,52 +218,21 @@ export default function Settings() {
   const addToast = useToast();
   const { t, i18n } = useTranslation();
 
-  // 当前激活的配置分类：左侧导航（对齐 Agent2API 的 CATEGORIES），
-  // 每类只渲染自己那块，不再靠子标签层层下钻。
-  // Tab 状态走 URL ?tab=（旧 /scheduled-tasks 与 ?tab=scheduled 重定向到「自动维护」页；
-  // billing 的子标签仍为内部 state，不进 URL）。
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  // beta.7：定时任务分类已升级为顶级「自动维护」页，旧书签 ?tab=scheduled 重定向过去。
+  const location = resolveSettingsLocation(searchParams);
+  const { tab: activeTab, destination, normalize } = location;
   useEffect(() => {
-    if (searchParams.get('tab') === 'scheduled') navigate('/maintenance', { replace: true });
-  }, [searchParams, navigate]);
-  // 已知历史 tab 值的重定向表：这些分类后来迁去了独立页/别的 tab，旧书签不该静默落到
-  // 「通用」——用户会得到「这个分类搬去哪了」的明确去向，而不是一个对不上的页面。
-  // account 由 App.tsx 的 SettingsRoute 处理（→/profile），这里不再重复。
-  useEffect(() => {
-    const want = searchParams.get('tab');
-    if (!want) return;
-    // scheduled 由上面那个 effect 处理（→/maintenance）：这里不能再把它当「非法值」
-    // replace 成 ?tab=general，否则同一 tick 内后生效的 replace 会覆盖掉 /maintenance 迁移。
-    if (want === 'scheduled') return;
-    const legacy: Record<string, string> = {
-      billing: '/products?tab=billing',
-    };
-    if (want === 'network' || want === 'network-layer') {
-      const next = new URLSearchParams(searchParams);
-      next.set('tab', 'gateway');
-      setSearchParams(next, { replace: true });
-      return;
-    }
-    if (Object.prototype.hasOwnProperty.call(legacy, want)) {
-      navigate(legacy[want], { replace: true });
-      return;
-    }
-    // 非法 tab（手改 URL / 已被删除的历史值）：URL 与界面状态要对得上——
-    // 界面落到「通用」，URL 也替换成 ?tab=general，否则刷新/分享这条 URL 的人
-    // 看到的是通用面板、地址栏却还是个无效值。
-    if (!VALID_SETTINGS_TABS.has(want)) {
+    if (destination) {
+      navigate(destination, { replace: true });
+    } else if (normalize) {
       const next = new URLSearchParams(searchParams);
       next.set('tab', 'general');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, navigate, setSearchParams]);
-  const requestedTab = searchParams.get('tab');
-  const activeTab = requestedTab && VALID_SETTINGS_TABS.has(requestedTab) ? requestedTab as SettingsTab : 'general';
-  const requestedSection = searchParams.get('section');
-  // Only an indexed section in the currently mounted category is eligible for focus.
-  const section = SETTINGS_SECTIONS.find((entry) => entry.tab === activeTab && entry.id === requestedSection);
+  }, [destination, normalize, searchParams, navigate, setSearchParams]);
+
+  const section = SETTINGS_SECTIONS.find((entry) => !entry.path && entry.tab === activeTab && entry.id === location.section);
 
   // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
   //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
@@ -309,6 +253,11 @@ export default function Settings() {
   };
 
   const handleSelectSearchResult = (result: SettingsSearchResult): void => {
+    if (result.path) {
+      setSearchQuery('');
+      navigate(result.path);
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     next.set('tab', result.tab);
     next.set('section', result.id);
@@ -322,6 +271,9 @@ export default function Settings() {
     const frame = window.requestAnimationFrame(() => jumpToSettingSection(section.id));
     return () => window.cancelAnimationFrame(frame);
   }, [section, loading, jumpTick]);
+
+  const openFor = (...ids: string[]): string | undefined =>
+    section && ids.includes(section.id) ? `${section.id}:${jumpTick}` : undefined;
 
   // 界面分区：主题三态（system/light/dark），与登录页/侧边栏切换共享同一份持久化
   const theme = useThemeMode();
@@ -608,17 +560,17 @@ export default function Settings() {
     );
   };
 
-  if (loading) return <SkeletonList rows={6} />;
+  if (loading || destination) return <SkeletonList rows={6} />;
 
   return (
     <div>
       <PageHeader
         title={t('系统设置')}
-        subtitle={t('settingsPageSubtitle')}
+        subtitle={t('管理站点、网关和安全配置。也可以直接搜索设置项。')}
       />
 
       {error && <div className="error-message">{error}</div>}
-      {loadLimitsError && ['general', 'gateway', 'timeout'].includes(activeTab) && (
+      {loadLimitsError && ['general', 'gateway'].includes(activeTab) && (
         <div className="error-message" role="alert">
           <p>{t('读取配置失败。重新读取前无法保存限额、请求体上限和超时设置。')}</p>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => void loadLimits()}>
@@ -718,7 +670,7 @@ export default function Settings() {
       </div>
 
       <div className="settings-layout">
-        {/* 左栏分类导航：对齐 Agent2API 的 CATEGORIES（超时/重试从「API 配置」里拆出来） */}
+        {/* Seven primary categories; rarely used panels sit behind contextual disclosures. */}
         <nav ref={categoryNav} className="settings-nav" aria-label={t('设置分区')}>
           {SETTINGS_CATEGORIES.map((c) => {
             const Icon = c.icon;
@@ -739,191 +691,111 @@ export default function Settings() {
         </nav>
 
         <div className="settings-pane">
-      {/* 账户（A2A v3.5.1 AccountPane）：AIGX 的账户面完整落在 /profile 个人中心，
-          这里只落**结构占位**——分类、标题、入口与文案按 A2A 摆好，点进去是真的，
-          但不在设置里重复建一套表单（重复建必然两处漂移）。 */}
-      {activeTab === 'account' && (
-        <div className="card" id="settings-sec-account">
-          <div className="card-header">
-            <h2>{t('账户')}</h2>
-            <p className="card-subtitle">{t('账户资料、密码与登录态在「个人中心」管理。')}</p>
-          </div>
-          <div className="card-body">
-            <div className="settings-actions">
-              <button type="button" className="btn btn-primary" onClick={() => navigate('/profile')}>
-                {t('前往个人中心')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 通知（A2A v3.5.1 notifications 分类）：余额预警 / 签到提醒 / 投递渠道
-          直接挂载在本 Tab（原顶级「通知」页收敛回设置页） */}
-      {activeTab === 'notifications' && (
-        <div id="settings-sec-notify">
-          <Notify />
-        </div>
-      )}
-
       {activeTab === 'general' && (
         <>
-          {/* 配置总览：设置页默认落点的第一张卡，回答「有哪些配置、各自在哪一页」。
-              加它的原因见 components/SettingsOverview.tsx 头注释——易支付 / OAuth /
-              网络代理 / 限流 / 通知 现在都收在本页，管理员一进来就能看到全部配置的入口。 */}
-          <div id="settings-sec-overview">
-            <SettingsOverview />
-          </div>
-          <CheckinSettingsCard />
-          {/* 通用 = 使用限额 + 界面（主题 / 缩放） */}
-          <div className="card" id="settings-sec-limits" style={{ marginTop: 16 }}>
-            <div className="card-header">
-              <h2>{t('使用限额')}</h2>
-              <p className="card-subtitle">{t('settingsGeneralHint')}</p>
+          <div id="settings-sec-branding"><BrandingSettingsPanel /></div>
+          <div id="settings-sec-legal"><LegalSettingsPanel /></div>
+          <div id="settings-sec-checkin"><CheckinSettingsCard /></div>
+          <SettingsDisclosure title={t('通知')} focusSection={openFor('settings-sec-notify')}>
+            <div id="settings-sec-notify"><Notify /></div>
+          </SettingsDisclosure>
+            <div className="card" id="settings-sec-limits" style={{ marginTop: 16 }}>
+              <div className="card-header">
+                <h2>{t('使用限额')}</h2>
+                <p className="card-subtitle">{t('settingsGeneralHint')}</p>
+              </div>
+              <div className="card-body">
+                <div className="settings-form">
+                  {LIMIT_FIELDS.map((f) => (
+                    <div key={f.field} className="form-group">
+                      <label htmlFor={`settings-${f.field}`}>{t(f.labelKey)}</label>
+                      <input
+                        className="form-input"
+                        type="number"
+                        id={`settings-${f.field}`}
+                          disabled={!limitsReady}
+                        min={f.min}
+                        max={f.max}
+                        placeholder={t('settingsPlaceholderThreshold')}
+                        value={limits[f.field]}
+                        onChange={(e) => handleChange(f.field, e.target.value)}
+                      />
+                      <span className="form-hint">{t(f.hintKey)}</span>
+                    </div>
+                  ))}
+                  {limitActions('quota')}
+                </div>
+              </div>
             </div>
-            <div className="card-body">
-              <div className="settings-form">
-                {LIMIT_FIELDS.map((f) => (
-                  <div key={f.field} className="form-group">
-                    <label htmlFor={`settings-${f.field}`}>{t(f.labelKey)}</label>
+
+            {/* 汇率：A2A v3.5.1 的「计量单位」面板里带计价货币与汇率刷新；
+                AIGX 侧等价物是 USD→CNY 汇率（后端 USD 为基准、写入忽略 USD）。 */}
+          <SettingsDisclosure title={t('汇率与计价')} focusSection={openFor('settings-sec-fx')}>
+            <div className="card" id="settings-sec-fx" style={{ marginTop: 16 }}>
+              <div className="card-header">
+                <h2>{t('汇率与计价')}</h2>
+                <p className="card-subtitle">
+                  {t('模型价格以人民币（CNY）为基准；这里配置 1 USD 折算多少 CNY，仅用于 USD 视图的展示换算，不参与计费与结算。')}
+                </p>
+              </div>
+              <div className="card-body">
+                <div className="settings-form">
+                  <div className="form-group" style={{ maxWidth: 320 }}>
+                    <label htmlFor="fxCnyRate">{t('人民币汇率（1 USD = ? CNY）')}</label>
                     <input
+                      id="fxCnyRate"
                       className="form-input"
                       type="number"
-                      id={`settings-${f.field}`}
-                        disabled={!limitsReady}
-                      min={f.min}
-                      max={f.max}
-                      placeholder={t('settingsPlaceholderThreshold')}
-                      value={limits[f.field]}
-                      onChange={(e) => handleChange(f.field, e.target.value)}
+                      min="0"
+                      step="0.0001"
+                      placeholder={t('未配置')}
+                      value={fxRate}
+                      disabled={fxLoading || fxSaving}
+                      onChange={(e) => setFxRate(e.target.value)}
                     />
-                    <span className="form-hint">{t(f.hintKey)}</span>
-                  </div>
-                ))}
-                {limitActions('quota')}
-              </div>
-            </div>
-          </div>
-
-          {/* 汇率：A2A v3.5.1 的「计量单位」面板里带计价货币与汇率刷新；
-              AIGX 侧等价物是 USD→CNY 汇率（后端 USD 为基准、写入忽略 USD）。 */}
-          <div className="card" id="settings-sec-fx" style={{ marginTop: 16 }}>
-            <div className="card-header">
-              <h2>{t('汇率与计价')}</h2>
-              <p className="card-subtitle">
-                {t('模型价格以人民币（CNY）为基准；这里配置 1 USD 折算多少 CNY，仅用于 USD 视图的展示换算，不参与计费与结算。')}
-              </p>
-            </div>
-            <div className="card-body">
-              <div className="settings-form">
-                <div className="form-group" style={{ maxWidth: 320 }}>
-                  <label htmlFor="fxCnyRate">{t('人民币汇率（1 USD = ? CNY）')}</label>
-                  <input
-                    id="fxCnyRate"
-                    className="form-input"
-                    type="number"
-                    min="0"
-                    step="0.0001"
-                    placeholder={t('未配置')}
-                    value={fxRate}
-                    disabled={fxLoading || fxSaving}
-                    onChange={(e) => setFxRate(e.target.value)}
-                  />
-                  <span className="form-hint">
-                    {fxSaved
-                      ? fxSaved === '1'
-                        ? t('当前为 1:1：USD 视图数值与 CNY 相同（仅展示换算，不影响计费）。')
-                        : t('当前生效：1 USD ≈ ¥{{rate}}', { rate: fxSaved })
-                      : fxConfigured === false
-                        ? t('尚未配置，输入框展示的是默认兜底 7.3；点击保存后生效。')
-                        : t('尚未配置，已预填默认 7.3；点击保存后生效。')}
-                  </span>
-                </div>
-                {fxError ? (
-                  <div className="form-group">
-                    <span className="form-hint" style={{ color: 'var(--danger-color, #dc2626)' }}>
-                      {fxError}
+                    <span className="form-hint">
+                      {fxSaved
+                        ? fxSaved === '1'
+                          ? t('当前为 1:1：USD 视图数值与 CNY 相同（仅展示换算，不影响计费）。')
+                          : t('当前生效：1 USD ≈ ¥{{rate}}', { rate: fxSaved })
+                        : fxConfigured === false
+                          ? t('尚未配置，输入框展示的是默认兜底 7.3；点击保存后生效。')
+                          : t('尚未配置，已预填默认 7.3；点击保存后生效。')}
                     </span>
                   </div>
-                ) : null}
-                <div className="settings-actions">
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => void handleSaveExchangeRate()}
-                    disabled={fxSaving || fxLoading || !fxDirty}
-                  >
-                    {fxSaving ? t('保存中...') : t('保存更改')}
-                  </button>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ marginLeft: 8 }}
-                    onClick={() => void loadExchangeRate()}
-                    disabled={fxLoading || fxSaving}
-                  >
-                    {t('刷新汇率')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* 邮箱白名单（注册限制：仅允许指定域名后缀的邮箱注册；保存后下一个注册立即生效） */}
-          <div className="card" id="settings-sec-email-wl" style={{ marginTop: 16 }}>
-            <div className="card-header">
-              <h2>{t('邮箱白名单')}</h2>
-              <p className="card-subtitle">{t('settingsEmailWhitelistHint')}</p>
-            </div>
-            <div className="card-body">
-              {emailWlLoading ? (
-                <SkeletonList rows={3} />
-              ) : (
-                <div className="settings-form">
-                  <div className="form-group">
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Switch
-                        checked={emailWlEnabled}
-                        onChange={setEmailWlEnabled}
-                      />
-                      {t('启用邮箱白名单')}
-                    </label>
-                    <span className="form-hint">{t('settingsEmailWhitelistEnableHint')}</span>
-                  </div>
-
-                  <div className="form-group">
-                    <label htmlFor="emailWhitelistDomains">{t('允许的邮箱域名')}</label>
-                    <input
-                      id="emailWhitelistDomains"
-                      className="form-input"
-                      value={emailWlText}
-                      placeholder="qq.com,163.com,gmail.com"
-                      onChange={(e) => setEmailWlText(e.target.value)}
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <span className="form-hint">{t('settingsEmailWhitelistDomainsHint')}</span>
-                  </div>
-
+                  {fxError ? (
+                    <div className="form-group">
+                      <span className="form-hint" style={{ color: 'var(--danger-color, #dc2626)' }}>
+                        {fxError}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="settings-actions">
                     <button
                       className="btn btn-primary"
-                      onClick={handleEmailWhitelistSave}
-                      disabled={emailWlSaving}
+                      onClick={() => void handleSaveExchangeRate()}
+                      disabled={fxSaving || fxLoading || !fxDirty}
                     >
-                      {emailWlSaving ? t('保存中...') : t('保存更改')}
+                      {fxSaving ? t('保存中...') : t('保存更改')}
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ marginLeft: 8 }}
+                      onClick={() => void loadExchangeRate()}
+                      disabled={fxLoading || fxSaving}
+                    >
+                      {t('刷新汇率')}
                     </button>
                   </div>
                 </div>
-              )}
+              </div>
             </div>
-          </div>
 
-          {/* 品牌自定义（面板名称 / Logo / favicon） */}
-          <div id="settings-sec-branding">
-            <BrandingSettingsPanel />
-          </div>
-          <div id="settings-sec-legal">
-            <LegalSettingsPanel />
-          </div>
+            {/* 邮箱白名单（注册限制：仅允许指定域名后缀的邮箱注册；保存后下一个注册立即生效） */}
+          </SettingsDisclosure>
+          <SettingsDisclosure title={t('配置总览')} focusSection={openFor('settings-sec-overview')}>
+            <div id="settings-sec-overview"><SettingsOverview /></div>
+          </SettingsDisclosure>
         </>
       )}
 
@@ -1001,64 +873,6 @@ export default function Settings() {
       )}
 
       {/* 反馈与需求（对照 Agent2API「设置 → 反馈与需求」：issue 表单入口 + 工单通道） */}
-      {activeTab === 'feedback' && (
-        <div className="card" id="settings-sec-feedback">
-          <div className="card-header">
-            <h2>{t('反馈与需求')}</h2>
-            <p className="card-subtitle">
-              {t('问题反馈、功能建议与提供商/模型支持请求都走 GitHub issue，便于跟踪进度。')}
-            </p>
-          </div>
-          <div className="card-body">
-            <div className="settings-actions" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <a
-                className="btn btn-secondary"
-                href={`${REPO_URL}/issues/new?template=bug_report.yml`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t('问题反馈')}
-              </a>
-              <a
-                className="btn btn-secondary"
-                href={`${REPO_URL}/issues/new?template=feature_request.yml`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t('功能建议')}
-              </a>
-              <a
-                className="btn btn-secondary"
-                href={`${REPO_URL}/issues/new?template=provider_request.yml`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t('请求提供商/模型支持')}
-              </a>
-              <a
-                className="btn btn-secondary"
-                href={`${REPO_URL}/issues`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t('查看已有 issue')}
-              </a>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => navigate('/tickets')}
-              >
-                {t('提交工单（站内通道）')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 限流与缓存：已收敛回本页「限流」Tab（v1.0.93 曾迁出为顶级页） */}
-
-      {/* 计费：易支付收敛回本页「易支付」Tab；用户分组 / 按次计费 / 价格同步仍在「套餐与兑换码 ▸ 计费设置」 */}
-
       {activeTab === 'gateway' && (
         <>
           {/* 网关 = 监听/CORS + 网络层 + 请求侧伪装与兼容开关（原 ops 子标签合流） */}
@@ -1068,152 +882,133 @@ export default function Settings() {
           <div id="settings-sec-network" style={{ marginTop: 16 }}>
             <NetworkLayer />
           </div>
-          <div id="settings-sec-sanitize" style={{ marginTop: 16 }}>
-            <SanitizePanel />
-          </div>
-          <div id="settings-sec-clientid" style={{ marginTop: 16 }}>
-            {/* 客户端识别（对照 Agent2API；规则保存后下一个请求生效） */}
-            <ClientIdPanel />
-          </div>
-          <div id="settings-sec-guardrail" style={{ marginTop: 16 }}>
-            {/* 内容护栏（输入/输出黑名单 + 200 假答复门控；保存即热生效） */}
-            <GuardrailPanel />
-          </div>
-          <div id="settings-sec-prompt" style={{ marginTop: 16 }}>
-            <PromptPanel />
-          </div>
-          <div id="settings-sec-prompt-rules" style={{ marginTop: 16 }}>
-            {/* 系统提示词规则引擎（beta.2：按规则匹配决定 system 的处理方式；后端 /api/prompt/rules 未就绪时降级） */}
-            <PromptRulesPanel />
-          </div>
-          <div id="settings-sec-webtools" style={{ marginTop: 16 }}>
-            {/* 网页工具调用模拟（beta.2：为声明支持的网页模型转换工具调用；后端 /api/web-tool-emulation 未就绪时降级） */}
-            <WebToolsPanel />
-          </div>
-          <div id="settings-sec-debug" style={{ marginTop: 16 }}>
-            <DebugTrafficPanel />
-          </div>
-          <div id="settings-sec-clientcompat" style={{ marginTop: 16 }}>
-            <ClientCompatPanel />
-          </div>
-          <div id="settings-sec-queue" style={{ marginTop: 16 }}>
-            <QueuePanel />
-          </div>
-          <div id="settings-sec-imagecompress" style={{ marginTop: 16 }}>
-            {/* 转发前压缩对话内嵌大图（开关 + 长边/质量/阈值；真正的压缩在后端） */}
-            <ImageCompressPanel />
-          </div>
-          <div id="settings-sec-modelmeta" style={{ marginTop: 16 }}>
-            <ModelMetadataPanel />
-          </div>
-
-          <div className="card" id="settings-sec-bodylimit" style={{ marginTop: 16 }}>
-            <div className="card-header">
-              <h2>{t('请求体大小上限')}</h2>
-              <p className="card-subtitle">{t('数据面入站请求的硬上限，超出直接拒绝，防止超大请求打爆内存。')}</p>
-            </div>
-            <div className="card-body">
-              <div className="settings-form">
-                <div className="form-group">
-                  <label htmlFor="settings-body-limit">{t('请求体大小上限 (MB)')}</label>
-                  <input className="form-input" type="number" min="1" id="settings-body-limit" disabled={!limitsReady} placeholder="25" value={limits.max_request_body_mb} onChange={(e) => handleChange('max_request_body_mb', e.target.value)} />
-                  <span className="form-hint">{t('数据面接口单次请求体最大大小（含音频上传），超出返回 413，防止超大请求打爆内存。默认 25MB。')}</span>
+          <SettingsDisclosure title={t('请求与流量')} focusSection={openFor('settings-sec-timeout', 'settings-sec-limit', 'settings-sec-queue', 'settings-sec-bodylimit')}>
+            <div className="card" id="settings-sec-timeout">
+              <div className="card-header">
+                <h2>{t('请求超时')}</h2>
+                <p className="card-subtitle">
+                  {t('数据面转发到上游时的各阶段等待上限。未配置时使用默认值，修改时请输入秒数。')}
+                </p>
+              </div>
+              <div className="card-body">
+                <div className="settings-form">
+                  {TIMEOUT_FIELDS.map((item) => (
+                    <div key={item.field} className="form-group">
+                      <label htmlFor={`timeout-${item.field}`}>{t(item.labelKey)}</label>
+                      <input
+                        id={`timeout-${item.field}`}
+                        className="form-input"
+                        type="number"
+                        disabled={!limitsReady}
+                        min={1}
+                        max={item.max}
+                        placeholder={t('跟随默认')}
+                        value={timeouts[item.field]}
+                        onChange={(e) => {
+                          setTimeoutValues((prev) => ({ ...prev, [item.field]: e.target.value }));
+                          setTimeoutError('');
+                          setTimeoutSuccess(false);
+                        }}
+                      />
+                      <span className="form-hint">{t(item.hintKey)}</span>
+                    </div>
+                  ))}
+                  {timeoutError ? (
+                    <div className="form-group">
+                      <span className="form-hint" style={{ color: 'var(--danger-color, #dc2626)' }}>
+                        <span role="alert">{timeoutError}</span>
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="settings-actions">
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => void saveTimeouts()}
+                      disabled={!limitsReady || timeoutSaving || savingScope !== null || !savedTimeouts || !TIMEOUT_FIELDS.some(({ field }) => timeouts[field].trim() !== savedTimeouts[field].trim())}
+                    >
+                      {timeoutSaving ? t('保存中...') : t('保存更改')}
+                    </button>
+                    {timeoutSuccess && <span className="form-hint" role="status">{t('超时设置已保存')}</span>}
+                  </div>
                 </div>
-                {limitActions('body')}
               </div>
             </div>
-          </div>
+            <div id="settings-sec-limit"><LimitPage /></div>
+            <div id="settings-sec-queue" style={{ marginTop: 16 }}>
+                <QueuePanel />
+              </div>
+            <div className="card" id="settings-sec-bodylimit" style={{ marginTop: 16 }}>
+                <div className="card-header">
+                  <h2>{t('请求体大小上限')}</h2>
+                  <p className="card-subtitle">{t('数据面入站请求的硬上限，超出直接拒绝，防止超大请求打爆内存。')}</p>
+                </div>
+                <div className="card-body">
+                  <div className="settings-form">
+                    <div className="form-group">
+                      <label htmlFor="settings-body-limit">{t('请求体大小上限 (MB)')}</label>
+                      <input className="form-input" type="number" min="1" id="settings-body-limit" disabled={!limitsReady} placeholder="25" value={limits.max_request_body_mb} onChange={(e) => handleChange('max_request_body_mb', e.target.value)} />
+                      <span className="form-hint">{t('数据面接口单次请求体最大大小（含音频上传），超出返回 413，防止超大请求打爆内存。默认 25MB。')}</span>
+                    </div>
+                    {limitActions('body')}
+                  </div>
+                </div>
+              </div>
+          </SettingsDisclosure>
+          <SettingsDisclosure title={t('兼容与调试')} focusSection={openFor(
+            'settings-sec-sanitize', 'settings-sec-clientid', 'settings-sec-debug', 'settings-sec-clientcompat',
+            'settings-sec-imagecompress', 'settings-sec-modelmeta',
+          )}>
+            <div id="settings-sec-sanitize" style={{ marginTop: 16 }}>
+              <SanitizePanel />
+            </div>
+            <div id="settings-sec-clientid" style={{ marginTop: 16 }}>
+              {/* 客户端识别（对照 Agent2API；规则保存后下一个请求生效） */}
+              <ClientIdPanel />
+            </div>
+            <div id="settings-sec-debug" style={{ marginTop: 16 }}>
+              <DebugTrafficPanel />
+            </div>
+            <div id="settings-sec-clientcompat" style={{ marginTop: 16 }}>
+              <ClientCompatPanel />
+            </div>
+            <div id="settings-sec-imagecompress" style={{ marginTop: 16 }}>
+              {/* 转发前压缩对话内嵌大图（开关 + 长边/质量/阈值；真正的压缩在后端） */}
+              <ImageCompressPanel />
+            </div>
+            <div id="settings-sec-modelmeta" style={{ marginTop: 16 }}>
+              <ModelMetadataPanel />
+            </div>
+
+          </SettingsDisclosure>
+          <SettingsDisclosure title={t('内容与工具')} focusSection={openFor(
+            'settings-sec-guardrail', 'settings-sec-prompt', 'settings-sec-prompt-rules', 'settings-sec-webtools', 'settings-sec-regex',
+          )}>
+            <div id="settings-sec-guardrail" style={{ marginTop: 16 }}>
+              {/* 内容护栏（输入/输出黑名单 + 200 假答复门控；保存即热生效） */}
+              <GuardrailPanel />
+            </div>
+            <div id="settings-sec-prompt" style={{ marginTop: 16 }}>
+              <PromptPanel />
+            </div>
+            <div id="settings-sec-prompt-rules" style={{ marginTop: 16 }}>
+              {/* 系统提示词规则引擎（beta.2：按规则匹配决定 system 的处理方式；后端 /api/prompt/rules 未就绪时降级） */}
+              <PromptRulesPanel />
+            </div>
+            <div id="settings-sec-webtools" style={{ marginTop: 16 }}>
+              {/* 网页工具调用模拟（beta.2：为声明支持的网页模型转换工具调用；后端 /api/web-tool-emulation 未就绪时降级） */}
+              <WebToolsPanel />
+            </div>
+            <div id="settings-sec-regex"><RegexPresetPanel /></div>
+          </SettingsDisclosure>
         </>
       )}
 
 
-      {/* 提供商（A2A v3.5.1 settings-providers）：AIGX 的提供商管理是顶级「渠道」页 */}
-      {activeTab === 'providers' && (
-        <div className="card" id="settings-sec-providers">
-          <div className="card-header">
-            <h2>{t('提供商')}</h2>
-            <p className="card-subtitle">{t('提供商渠道、密钥与模型映射在「渠道」页维护。')}</p>
-          </div>
-          <div className="card-body">
-            <div className="settings-actions">
-              <button type="button" className="btn btn-primary" onClick={() => navigate('/channels')}>
-                {t('前往渠道管理')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 超时（A2A v3.5.1 TimeoutPane）：四项字段逐个对齐，取值上限按 AIGX 后端区间 */}
-      {activeTab === 'timeout' && (
-        <div className="card" id="settings-sec-timeout">
-          <div className="card-header">
-            <h2>{t('请求超时')}</h2>
-            <p className="card-subtitle">
-              {t('数据面转发到上游时的各阶段等待上限。未配置时使用默认值，修改时请输入秒数。')}
-            </p>
-          </div>
-          <div className="card-body">
-            <div className="settings-form">
-              {TIMEOUT_FIELDS.map((item) => (
-                <div key={item.field} className="form-group">
-                  <label htmlFor={`timeout-${item.field}`}>{t(item.labelKey)}</label>
-                  <input
-                    id={`timeout-${item.field}`}
-                    className="form-input"
-                    type="number"
-                    disabled={!limitsReady}
-                    min={1}
-                    max={item.max}
-                    placeholder={t('跟随默认')}
-                    value={timeouts[item.field]}
-                    onChange={(e) => {
-                      setTimeoutValues((prev) => ({ ...prev, [item.field]: e.target.value }));
-                      setTimeoutError('');
-                      setTimeoutSuccess(false);
-                    }}
-                  />
-                  <span className="form-hint">{t(item.hintKey)}</span>
-                </div>
-              ))}
-              {timeoutError ? (
-                <div className="form-group">
-                  <span className="form-hint" style={{ color: 'var(--danger-color, #dc2626)' }}>
-                    <span role="alert">{timeoutError}</span>
-                  </span>
-                </div>
-              ) : null}
-              <div className="settings-actions">
-                <button
-                  className="btn btn-primary"
-                  onClick={() => void saveTimeouts()}
-                  disabled={!limitsReady || timeoutSaving || savingScope !== null || !savedTimeouts || !TIMEOUT_FIELDS.some(({ field }) => timeouts[field].trim() !== savedTimeouts[field].trim())}
-                >
-                  {timeoutSaving ? t('保存中...') : t('保存更改')}
-                </button>
-                {timeoutSuccess && <span className="form-hint" role="status">{t('超时设置已保存')}</span>}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* AI 助手 → 助手页自带设置抽屉（v1.0.93 迁出）；聊天 → /chat 页；报表 → 仪表盘 Tab；
           图片兼容（ImageCompatPanel）→ 路由「特殊请求路由 → 图片兼容」 */}
 
-      {/* 网络代理 / 限流 / 易支付：原顶级页收敛回本页，直接挂载对应面板 */}
-      {activeTab === 'proxy-pool' && (
-        <div id="settings-sec-proxy-pool"><ProxyPool /></div>
-      )}
-      {activeTab === 'limit' && (
-        <div id="settings-sec-limit"><LimitPage /></div>
-      )}
       {activeTab === 'epay' && (
         <div id="settings-sec-epay"><Epay /></div>
-      )}
-
-      {activeTab === 'oauth' && (
-        <div id="settings-sec-oauth"><OAuthConfigPanel /></div>
       )}
 
       {activeTab === 'data' && (
@@ -1229,18 +1024,64 @@ export default function Settings() {
         </>
       )}
 
-      {/* 系统信息（对照 Agent2API 设置页「版本信息」：一屏看全 + 一键复制） */}
-      {activeTab === 'system' && (
-        <div id="settings-sec-system"><SystemInfoPanel /></div>
-      )}
-
-      {/* 全局正则预设（纯前端本地存储，作用于聊天消息流） */}
-      {activeTab === 'regex' && (
-        <div id="settings-sec-regex"><RegexPresetPanel /></div>
-      )}
-
-      {activeTab === 'update' && (
-        <div id="settings-sec-update"><UpdatePanel /></div>
+      {activeTab === 'about' && (
+        <>
+          <div id="settings-sec-system"><SystemInfoPanel /></div>
+          <div id="settings-sec-update"><UpdatePanel /></div>
+          <SettingsDisclosure title={t('反馈与需求')} focusSection={openFor('settings-sec-feedback')}>
+            <div className="card" id="settings-sec-feedback">
+              <div className="card-header">
+                <h2>{t('反馈与需求')}</h2>
+                <p className="card-subtitle">
+                  {t('问题反馈、功能建议与提供商/模型支持请求都走 GitHub issue，便于跟踪进度。')}
+                </p>
+              </div>
+              <div className="card-body">
+                <div className="settings-actions" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                  <a
+                    className="btn btn-secondary"
+                    href={`${REPO_URL}/issues/new?template=bug_report.yml`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t('问题反馈')}
+                  </a>
+                  <a
+                    className="btn btn-secondary"
+                    href={`${REPO_URL}/issues/new?template=feature_request.yml`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t('功能建议')}
+                  </a>
+                  <a
+                    className="btn btn-secondary"
+                    href={`${REPO_URL}/issues/new?template=provider_request.yml`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t('请求提供商/模型支持')}
+                  </a>
+                  <a
+                    className="btn btn-secondary"
+                    href={`${REPO_URL}/issues`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t('查看已有 issue')}
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate('/tickets')}
+                  >
+                    {t('提交工单（站内通道）')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </SettingsDisclosure>
+        </>
       )}
 
       {activeTab === 'security' && (
@@ -1249,6 +1090,57 @@ export default function Settings() {
           <div id="settings-sec-security-policy"><SecurityPolicyPanel /></div>
           <div id="settings-sec-security-monitor" style={{ marginTop: 16 }}><Security /></div>
           <div id="settings-sec-ip" style={{ marginTop: 16 }}><IpManagement /></div>
+          <SettingsDisclosure title={t('登录与注册')} focusSection={openFor('settings-sec-email-wl', 'settings-sec-oauth')}>
+            <div className="card" id="settings-sec-email-wl" style={{ marginTop: 16 }}>
+              <div className="card-header">
+                <h2>{t('邮箱白名单')}</h2>
+                <p className="card-subtitle">{t('settingsEmailWhitelistHint')}</p>
+              </div>
+              <div className="card-body">
+                {emailWlLoading ? (
+                  <SkeletonList rows={3} />
+                ) : (
+                  <div className="settings-form">
+                    <div className="form-group">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Switch
+                          checked={emailWlEnabled}
+                          onChange={setEmailWlEnabled}
+                        />
+                        {t('启用邮箱白名单')}
+                      </label>
+                      <span className="form-hint">{t('settingsEmailWhitelistEnableHint')}</span>
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="emailWhitelistDomains">{t('允许的邮箱域名')}</label>
+                      <input
+                        id="emailWhitelistDomains"
+                        className="form-input"
+                        value={emailWlText}
+                        placeholder="qq.com,163.com,gmail.com"
+                        onChange={(e) => setEmailWlText(e.target.value)}
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <span className="form-hint">{t('settingsEmailWhitelistDomainsHint')}</span>
+                    </div>
+
+                    <div className="settings-actions">
+                      <button
+                        className="btn btn-primary"
+                        onClick={handleEmailWhitelistSave}
+                        disabled={emailWlSaving}
+                      >
+                        {emailWlSaving ? t('保存中...') : t('保存更改')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div id="settings-sec-oauth"><OAuthConfigPanel /></div>
+          </SettingsDisclosure>
         </>
       )}
 
