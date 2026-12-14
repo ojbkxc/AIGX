@@ -8241,5 +8241,6 @@
   "命中请求数 ÷ 总请求数；不表示缓存命中的 Token 比例。": "Cache-hit requests divided by total requests; this is not a cached-token ratio.",
   "请求命中率": "Request hit rate",
   "左轴：请求命中率": "Left axis: request hit rate",
-  "右轴：总 Token": "Right axis: total tokens"
+  "右轴：总 Token": "Right axis: total tokens",
+  "消息被站点内容规则拦截，未发给模型，也未扣费。如需再次尝试，请编辑后手动发送。": "The site’s content policy blocked this message. It was not sent to the model and you were not charged. To try again, edit it and send it manually."
 }

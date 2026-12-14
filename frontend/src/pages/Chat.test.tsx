@@ -16,6 +16,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { ContentPolicyBlockedError } from '../api/stream';
 
 /** ChatDebugger 是 63KB 的调试器，本测只关心它是否被挂到「调试视图」里，
  *  故整体替换成一个带标记的占位（顺带避免它自己的 api 调用与懒加载）。 */
@@ -327,6 +328,80 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     expect(apiMock.testChannelChatStream.mock.calls[0][0]).toMatchObject({
       channel_id: '', protocol: 'openai', chat_surface: surface, message: '后续问题',
     });
+  });
+
+  it.each(['web_chat', 'dreamland'] as const)('%s: 输入策略拒绝保留草稿及附件，不写入历史或自动重发', async (surface) => {
+    seedConversation();
+    let reject!: (error: Error) => void;
+    apiMock.testChannelChatStream.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    render(
+      <MemoryRouter>
+        <Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} />
+      </MemoryRouter>,
+    );
+    await screen.findByText('回复A');
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const attachment = Object.assign(new File(['example'], 'review.txt', { type: 'text/plain' }), {
+      text: async () => 'example',
+    });
+    fireEvent.change(textbox, { target: { value: '这一轮未发出的草稿' } });
+    fireEvent.paste(textbox, {
+      clipboardData: { items: [{ kind: 'file', getAsFile: () => attachment }] },
+    });
+    await screen.findByText('review.txt');
+    await waitFor(() => expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce());
+
+    // Exceed the real save debounce while the server has not yet admitted the turn.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 650)); });
+    const persistedRejectedInput = (): boolean => apiMock.replaceChatMessages.mock.calls.some((call) =>
+      /这一轮未发出的草稿|review\.txt/.test(JSON.stringify(call[1])),
+    );
+    expect(persistedRejectedInput()).toBe(false);
+
+    await act(async () => { reject(new ContentPolicyBlockedError()); });
+    expect((await screen.findByRole('alert')).textContent).toContain('未发给模型，也未扣费');
+    expect(textbox.value).toBe('这一轮未发出的草稿');
+    expect(screen.getByText('review.txt')).toBeTruthy();
+    expect(screen.getByText('回复A')).toBeTruthy();
+    expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 650)); });
+    expect(persistedRejectedInput()).toBe(false);
+
+    fireEvent.change(textbox, { target: { value: '明确编辑后另发' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(2));
+    const second = apiMock.testChannelChatStream.mock.calls[1][0];
+    expect(JSON.stringify(second.history)).not.toContain('这一轮未发出的草稿');
+    expect(JSON.stringify(second.history)).not.toContain('review.txt');
+    expect(JSON.stringify(second.message)).toContain('明确编辑后另发');
+  });
+
+  it('重新生成被输入策略拒绝时，不覆盖已经另写的草稿或旧回复', async () => {
+    seedConversation();
+    apiMock.testChannelChatStream.mockRejectedValueOnce(new ContentPolicyBlockedError());
+    render(<Chat />);
+    await screen.findByText('回复A');
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textbox, { target: { value: '另写的草稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await screen.findByRole('alert');
+    expect(textbox.value).toBe('另写的草稿');
+    expect(screen.getByText('回复A')).toBeTruthy();
+    expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce();
+  });
+
+  it('通用 Forbidden 仍是普通发送错误，不宣称内容策略拒绝或未扣费', async () => {
+    seedConversation();
+    apiMock.testChannelChatStream.mockRejectedValueOnce(new Error('Forbidden'));
+    render(<Chat />);
+    await screen.findByText('回复A');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '普通权限失败' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.queryByText(/未发给模型，也未扣费/)).toBeNull();
+    expect(apiMock.testChannelChatStream).toHaveBeenCalledOnce();
   });
 
   it('P1-1 重新生成：请求体 history 不出现连续重复 user，用户气泡不翻倍', async () => {

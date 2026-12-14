@@ -1393,38 +1393,22 @@ pub(crate) fn resolve_bridges_needs(
     result
 }
 
-/// 调试入口的单个候选：渠道 + 调度档位 + 本轮 notice。
+/// 站内聊天候选及只读调度状态。是否可转发由调用方在发起请求前核验。
 #[derive(Debug, Clone)]
 pub(crate) struct ChatTestPick {
     pub channel: crate::channel::Channel,
-    /// 调度档位：0 = 健康，1 = 启用但冷却/断路器/限流中，2 = 渠道已禁用。
-    /// 只影响**顺序**，不影响是否尝试。
+    /// 0 = 健康，1 = 冷却/断路器/限流中，2 = 渠道已禁用。
     pub tier: u8,
-    /// 写进 `AttemptDetail.notice`：解释「为什么它排在这里 / 为什么明知它不健康还试」。
+    /// 候选快照中的不可用原因，用于自动选路的排除日志。
     pub notice: Option<String>,
 }
 
-/// 档位常量（前端/日志按数值读；文案在 notice 里）。
 pub(crate) const CHAT_TEST_TIER_HEALTHY: u8 = 0;
 pub(crate) const CHAT_TEST_TIER_THROTTLED: u8 = 1;
 pub(crate) const CHAT_TEST_TIER_DISABLED: u8 = 2;
 
-/// 选路分类（纯函数）：**全部渠道进候选池**，只把「模型白名单明确不含该模型」的
-/// 剔出去（那一条试了就是必然的 4xx，白白拖慢整条链）。
-///
-/// 这是 AI 运维（人工调试入口）与生产数据面的**根本分歧**，必须写清楚：
-/// - 数据面 `/v1/chat/completions` 要保护生产流量：`disabled` / 冷却 / 断路器打开
-///   的渠道一律不调度。那条口径**一个字都不改**（本函数只被 chat_test 调用）。
-/// - 调试入口是人在点「发送」，要的是「这个模型到底能不能用」：某个渠道 disabled
-///   可能是管理员临时关的，也可能只是凭证过期 —— **试一次就知道**。排除它只会让
-///   用户看到「没有可用渠道」却不知道为什么。
-///
-/// 因此这里不再按 `is_enabled()` 过滤（旧实现过滤了，39 个渠道只剩 4 个进候选，
-/// `glm-4.7-flash` 更是只剩 1 个 —— 用户以为 failover 没生效）。渠道是否健康改由
-/// [`chat_test_candidates`] 打**档位**（健康 → 限流/冷却 → 已禁用），只影响顺序：
-/// 能用的先试、试通即停，全败才会轮到 disabled 那批。
-///
-/// 返回 `(候选, 真正没进候选的渠道+原因)`。
+/// 按模型声明建立候选清单；暂不按运行状态过滤，便于如实记录排除原因。
+/// 本函数不发请求。自动聊天必须另过资格检查，人工指定渠道诊断单独处理。
 #[allow(clippy::type_complexity)] // (候选, 未进候选的渠道+原因)
 pub(crate) fn classify_chat_test_channels(
     all: Vec<crate::channel::Channel>,
@@ -1492,7 +1476,7 @@ pub(crate) fn classify_chat_test_channels(
     (declared, excluded)
 }
 
-/// 调试入口（`/api/channels/chat_test`、Playground、AI 运维）的候选链。
+/// 站内聊天自动选路的候选快照（不是最终可转发清单）。
 ///
 /// 返回 `(候选链, 未进候选的渠道+原因)`。候选链的**第一个元素最可能成功**，
 /// 之后依次降级：健康 → 启用但冷却/断路器/限流 → 已禁用。
@@ -1511,24 +1495,22 @@ pub(crate) fn chat_test_candidates(
         if !ch.is_enabled() {
             (
                 CHAT_TEST_TIER_DISABLED,
-                Some(
-                    "渠道已禁用（管理员已关闭）；调试入口仍按最后手段尝试，不改其状态".to_string(),
-                ),
+                Some("渠道已禁用（管理员已关闭）".to_string()),
             )
         } else if state.channel_store.is_in_cooldown(&ch.id) {
             (
                 CHAT_TEST_TIER_THROTTLED,
-                Some("冷却中（近期失败），仍会尝试".to_string()),
+                Some("冷却中（近期失败）".to_string()),
             )
         } else if state.channel_store.circuit_breaker().get_state(&ch.id) == "open" {
             (
                 CHAT_TEST_TIER_THROTTLED,
-                Some("断路器打开（连续失败），仍会尝试".to_string()),
+                Some("断路器打开（连续失败）".to_string()),
             )
         } else if !state.channel_store.aimd_allows(&ch.id) {
             (
                 CHAT_TEST_TIER_THROTTLED,
-                Some("限速冷却中（自适应降速），仍会尝试".to_string()),
+                Some("限速冷却中（自适应降速）".to_string()),
             )
         } else {
             (CHAT_TEST_TIER_HEALTHY, None)
@@ -1540,8 +1522,7 @@ pub(crate) fn chat_test_candidates(
 /// [`chat_test_candidates`] 的纯排序部分（无状态，便于单测钉住顺序）。
 ///
 /// 排序键：**档位升序 → priority 降序 → 入参顺序**（`sort_by_key` 是稳定排序，
-/// 所以同档同优先级保持渠道表原顺序，不引入随机）。冷却与 disabled 渠道
-/// **不会被丢弃**，只是排到后面 —— 这正是「候选池不该因为不健康而缩到 1 个」的落点。
+/// 所以同档同优先级保持渠道表原顺序，不引入随机）。资格检查仍由调用方执行。
 pub(crate) fn order_chat_test_candidates(
     mut picked: Vec<crate::channel::Channel>,
     tier_of: impl Fn(&crate::channel::Channel) -> (u8, Option<String>),

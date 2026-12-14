@@ -21,7 +21,7 @@ const apiMock = vi.hoisted(() => ({
       throw new Error('endpoint not ready');
     },
   ),
-  createChatSession: vi.fn(async () => ({ data: { id: 'sess' } })),
+  createChatSession: vi.fn(async (): Promise<{ success?: boolean; data: { id: string } }> => ({ data: { id: 'sess' } })),
   replaceChatMessages: vi.fn(async () => ({ data: { count: 0 } })),
 }));
 
@@ -332,6 +332,67 @@ describe('心动梦境 · 角色卡预览', () => {
     await waitFor(() => expect(apiMock.createChatSession).toHaveBeenCalledTimes(1));
     const created = apiMock.createChatSession.mock.calls[0] as unknown as [{ title?: string }];
     expect(created[0]?.title).toBe('温言');
+  });
+});
+
+describe('心动梦境 · 组队建会话保留勾选', () => {
+  const pickName = '选入群聊';
+  function renderGroupSelection() {
+    localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
+      { id: 'group-a', name: '甲' },
+      { id: 'group-b', name: '乙' },
+      { id: 'group-c', name: '丙' },
+    ]));
+    render(<Dreamland />);
+    const [a, b, c] = screen.getAllByRole('button', { name: pickName });
+    fireEvent.click(a);
+    fireEvent.click(b);
+    return { a, b, c, start: screen.getByRole('button', { name: '组队开聊' }) as HTMLButtonElement };
+  }
+
+  it('建会话请求失败或没有会话 ID 时，保留勾选供用户重试', async () => {
+    apiMock.createChatSession.mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ data: { id: '' } })
+      .mockResolvedValueOnce({ success: false, data: { id: 'rejected-id' } });
+    const { a, b, start } = renderGroupSelection();
+    fireEvent.click(start);
+    expect(screen.getByText('已选 2 位角色')).toBeTruthy();
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(start.disabled).toBe(false));
+
+    expect(a.getAttribute('aria-pressed')).toBe('true');
+    expect(b.getAttribute('aria-pressed')).toBe('true');
+    expect(apiMock.createChatSession).toHaveBeenCalledTimes(3);
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+  });
+
+  it('收到新会话 ID 后清空未改动的勾选，即使开场白未成功保存', async () => {
+    apiMock.replaceChatMessages.mockRejectedValueOnce(new Error('greeting unavailable'));
+    const { a, b, start } = renderGroupSelection();
+    fireEvent.click(start);
+    expect(screen.getByText('已选 2 位角色')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('已选 2 位角色')).toBeNull());
+    expect(a.getAttribute('aria-pressed')).toBe('false');
+    expect(b.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('旧请求成功也不会清空请求期间更新的勾选', async () => {
+    let complete!: (result: { data: { id: string } }) => void;
+    apiMock.createChatSession.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    const { a, b, c, start } = renderGroupSelection();
+    fireEvent.click(start);
+    fireEvent.click(a);
+    fireEvent.click(c);
+    complete({ data: { id: 'created-group' } });
+    await waitFor(() => expect(start.disabled).toBe(false));
+
+    expect(a.getAttribute('aria-pressed')).toBe('false');
+    expect(b.getAttribute('aria-pressed')).toBe('true');
+    expect(c.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('已选 2 位角色')).toBeTruthy();
   });
 });
 

@@ -552,10 +552,14 @@ export default function Dreamland(): JSX.Element {
       addToast(t('请至少选择 2 位角色'), 'warning');
       return;
     }
+    const submittedSelection = pickedIds;
     setStartingId('group');
-    setPickedIds([]);
     const title = t('群聊：{{names}}', { names: picked.map((c) => c.name).join('、') });
-    await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
+    const created = await launchChat(picked, composeGroupSystemPrompt(picked), buildGroupGreeting(picked), title);
+    if (created) {
+      // 只清空本次提交的勾选；请求期间重新勾选或取消的结果属于用户的新选择。
+      setPickedIds((current) => (current === submittedSelection ? [] : current));
+    }
   };
 
   /** 建会话 → 写开场白 → 写会话级绑定 → 打开梦境内对话。单角色与群聊共用。 */
@@ -564,20 +568,20 @@ export default function Dreamland(): JSX.Element {
     prompt: string,
     greeting: string,
     title: string,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     let sessionId = '';
     try {
       const created = await api.createChatSession({ title });
-      sessionId = created.data?.id ?? '';
+      sessionId = created.success === false ? '' : (created.data?.id ?? '');
     } catch {
       addToast(t('会话创建失败，请稍后重试'), 'error');
       setStartingId('');
-      return;
+      return false;
     }
     if (!sessionId) {
       addToast(t('会话创建失败，请稍后重试'), 'error');
       setStartingId('');
-      return;
+      return false;
     }
     try {
       await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: greeting }], false);
@@ -593,6 +597,7 @@ export default function Dreamland(): JSX.Element {
     });
     setStartingId('');
     if (galleryMounted.current) navigate(`/dreamland/conversation/${encodeURIComponent(sessionId)}`);
+    return true;
   };
 
   /* ── 导入 / 导出 ── */

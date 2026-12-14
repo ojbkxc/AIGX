@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseSseFrame, readSseResponse, testChannelChatStream } from './index';
 import type { ChatStreamDelta } from '../types';
+import { ContentPolicyBlockedError } from './stream';
 
 const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
 
@@ -337,5 +338,32 @@ describe('testChannelChatStream — 401 会话清理', () => {
     );
     expect(localStorage.getItem('token')).toBeNull();
     expect(localStorage.getItem('username')).toBeNull();
+  });
+});
+
+
+describe('testChannelChatStream — confirmed content policy rejection', () => {
+  const legacyError = 'This message was blocked by the configured input content policy';
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([
+    [403, { error: legacyError }, true],
+    [403, { error: 'Configured policy rejection', code: 'content_policy_blocked' }, true],
+    [403, { error: 'Forbidden' }, false],
+    [403, { error: `Upstream said: ${legacyError}` }, false],
+    [502, { error: legacyError, code: 'content_policy_blocked' }, false],
+  ] as const)('only classifies a confirmed HTTP %i policy reply (%j)', async (status, response, blocked) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(response), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    const onDelta = vi.fn();
+    const request = testChannelChatStream({ message: 'example' }, onDelta);
+    if (blocked) {
+      await expect(request).rejects.toBeInstanceOf(ContentPolicyBlockedError);
+    } else {
+      await expect(request).rejects.not.toBeInstanceOf(ContentPolicyBlockedError);
+    }
+    expect(onDelta).not.toHaveBeenCalled();
   });
 });

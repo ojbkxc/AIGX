@@ -13,7 +13,6 @@ use axum::{
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
 
 use crate::channel::{Channel, ChannelType};
 
@@ -605,6 +604,7 @@ async fn chat_test_failover<A>(
     upstream_of: impl Fn(&Channel, &str) -> String,
     trace: ChatTestTrace,
     provider_of: impl Fn(&str) -> Option<String>,
+    refresh: impl Fn(Channel) -> Result<Channel, &'static str>,
     mut attempt: A,
 ) -> ChatTestFailover
 where
@@ -612,8 +612,20 @@ where
 {
     let mut chain = trace;
     let mut last_error: Option<String> = None;
-    for (idx, (ch, notice)) in candidates.into_iter().enumerate() {
-        let index = (idx + 1) as u32;
+    for (ch, notice) in candidates {
+        let channel_id = ch.id.clone();
+        let ch = match refresh(ch) {
+            Ok(current) => current,
+            Err(reason) => {
+                chain.filtered_channels.push(crate::log::FilteredChannel {
+                    channel_id,
+                    reason: reason.into(),
+                });
+                last_error.get_or_insert_with(|| "No eligible channel is available".into());
+                continue;
+            }
+        };
+        let index = (chain.attempt_details.len() + 1) as u32;
         // 渠道级模型映射：每轮按该轮渠道重算（不跨模型——候选都声明了同一个模型，
         // 只有上游真名可能不同）
         let upstream = upstream_of(&ch, model);
@@ -755,7 +767,11 @@ async fn chat_test_attempt_once(
         with_system_message(&messages, system_prompt.as_deref())
     };
 
-    let api_key = crate::api::openai::first_usable_key(&ch);
+    let Some(api_key) = chat_attempt_key(&ch, !body.channel_id.trim().is_empty()) else {
+        return Err(ChatTestAttemptError::from_transport(
+            "渠道没有可用的凭证".into(),
+        ));
+    };
 
     // 构造上游 URL
     let base = if is_anthropic {
@@ -1232,9 +1248,11 @@ fn blocked_chat_input_log(
     body: &ChannelChatTestRequest,
     latency_ms: u64,
 ) -> crate::log::RequestLog {
+    let log = crate::log::RequestLog::new();
     crate::log::RequestLog {
         user_id: Some(user_id.to_string()),
         key_id: Some("chat_test".to_string()),
+        request_id: Some(log.id.clone()),
         model: requested_model.to_string(),
         origin_model: Some(requested_model.to_string()),
         status_code: StatusCode::FORBIDDEN.as_u16(),
@@ -1247,7 +1265,51 @@ fn blocked_chat_input_log(
             .as_ref()
             .and_then(crate::log::ChatLogSurface::from_client_hint),
         purge_evaluated: Some(false),
-        ..crate::log::RequestLog::new()
+        ..log
+    }
+}
+
+/// Production-style eligibility for automatic website requests. Explicit,
+/// authenticated admin pinning is the only diagnostics exception.
+fn automatic_chat_exclusion(
+    store: &crate::channel::ChannelStore,
+    ch: &Channel,
+    routing_model: &str,
+) -> Option<&'static str> {
+    if !ch.is_enabled() {
+        Some("渠道已禁用")
+    } else if matches!(ch.channel_type, ChannelType::Account | ChannelType::Plugin) {
+        Some("渠道类型已下线")
+    } else if store.is_in_cooldown(&ch.id) {
+        Some("渠道冷却中")
+    } else if store.circuit_breaker().get_state(&ch.id) == "open" {
+        Some("渠道断路器打开")
+    } else if store.circuit_breaker().is_rate_limited(&ch.id) || !store.aimd_allows(&ch.id) {
+        Some("渠道限速中")
+    } else if !routing_model.is_empty()
+        && !ch.models.is_empty()
+        && !ch.auto_pick_supports(routing_model)
+    {
+        Some("渠道不再声明该模型")
+    } else if !routing_model.is_empty()
+        && (store.is_model_isolated(&ch.id, routing_model)
+            || store.is_transient_model_cooling(&ch.id, routing_model))
+    {
+        Some("该渠道的模型不可调度")
+    } else if !ch.api_keys.is_empty() && ch.active_keys().is_empty() {
+        Some("渠道没有可用的凭证")
+    } else {
+        None
+    }
+}
+
+fn chat_attempt_key(ch: &Channel, explicit_admin_channel: bool) -> Option<String> {
+    if explicit_admin_channel {
+        Some(crate::api::openai::first_usable_key(ch))
+    } else if ch.api_keys.is_empty() {
+        Some(ch.decode_api_key())
+    } else {
+        crate::api::openai::resolve::select_data_plane_key(ch)
     }
 }
 
@@ -1306,17 +1368,25 @@ pub async fn handle_channel_chat_test(
             &body,
             request_start.elapsed().as_millis() as u64,
         );
+        let mut request_id = log.request_id.clone();
         if let Err(error) = state.log_store.requests.add(log) {
+            request_id = None;
             tracing::warn!("chat input policy log write failed: {error}");
         }
         // This is a terminal local policy decision before selecting a channel,
         // reserving quota, starting an SSE stream or sending anything to upstream.
-        return error_response(CHAT_INPUT_BLOCKED, StatusCode::FORBIDDEN).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "code": "content_policy_blocked",
+                "error": CHAT_INPUT_BLOCKED,
+                "request_id": request_id,
+            })),
+        )
+            .into_response();
     }
-    let mut notice: Option<String> = None;
-    // 逐渠道 notice（渠道已禁用 / 冷却中 / 断路器打开）：这些要如实写进每轮的
-    // `AttemptDetail.notice`，否则日志里看不出「这条尝试打的是被禁用的渠道」。
-    let mut notices: HashMap<String, String> = HashMap::new();
+    let routing_model = debug_routing_model(&state.model_mapper, &requested_model);
     let (mut candidates, filtered) = if explicit_channel {
         match state.channel_store.get(&body.channel_id) {
             Some(c) if matches!(c.channel_type, ChannelType::Account | ChannelType::Plugin) => {
@@ -1332,42 +1402,32 @@ pub async fn handle_channel_chat_test(
             }
         }
     } else {
-        // 候选链 = 全部渠道（含 disabled）：健康 → 冷却/断路器/限流 → 已禁用。
-        // 调试入口不是生产流量，要的是「这个模型到底能不能用」，所以不继承
-        // 生产选路的健康门槛（disabled 那批只排最后，仍然会试）。
-        // P2：分类键与数据面同口径（全局别名 → 上游真名，F3 链式追到链尾），
-        // 否则「渠道只声明 target」的别名在调试入口永远无候选。
-        let routing_model = debug_routing_model(&state.model_mapper, &requested_model);
-        let (picks, excluded) =
+        // Preserve candidate/model ordering, but never let diagnostic-only
+        // fallback channels receive an automatic website request.
+        let (picks, mut excluded) =
             crate::api::openai::resolve::chat_test_candidates(&state, &routing_model);
-        if picks.len() > 1 {
-            let degraded = picks.iter().filter(|p| p.tier > 0).count();
-            if degraded > 0 {
-                notice = Some(format!(
-                    "候选 {} 个渠道：健康 {} 个，另有 {} 个冷却/断开/已禁用，仍会依次尝试",
-                    picks.len(),
-                    picks.len() - degraded,
-                    degraded
-                ));
-            }
-        }
-        let mut chain: Vec<Channel> = Vec::with_capacity(picks.len());
+        let mut chain = Vec::with_capacity(picks.len());
         for pick in picks {
-            if let Some(n) = pick.notice.clone() {
-                notices.insert(pick.channel.id.clone(), n);
+            if let Some(reason) =
+                automatic_chat_exclusion(&state.channel_store, &pick.channel, &routing_model)
+                    .map(str::to_owned)
+                    .or(pick.notice)
+            {
+                excluded.push(crate::log::FilteredChannel {
+                    channel_id: pick.channel.id,
+                    reason,
+                });
+            } else {
+                chain.push(pick.channel);
             }
-            chain.push(pick.channel);
         }
         (chain, excluded)
     };
 
     if candidates.is_empty() {
         return error_response(
-            &format!(
-                "No channel declares model '{requested_model}' \
-                 (candidate pool covers every channel, disabled included)"
-            ),
-            StatusCode::BAD_REQUEST,
+            &format!("No eligible channel is available for model '{requested_model}'"),
+            StatusCode::SERVICE_UNAVAILABLE,
         )
         .into_response();
     }
@@ -1534,20 +1594,28 @@ pub async fn handle_channel_chat_test(
     // 供应商标识反查（与请求日志 provider 列同一把刀）：先克隆一份给只读闭包，
     // 避免与下面 `move` 进尝试闭包的 `state` 冲突。
     let provider_state = state.clone();
-    let global_notice = notice;
-    let candidates: Vec<(Channel, Option<String>)> = candidates
-        .into_iter()
-        .map(|ch| {
-            let per = notices.remove(&ch.id);
-            (ch, per.or_else(|| global_notice.clone()))
-        })
-        .collect();
+    let candidates = candidates.into_iter().map(|ch| (ch, None)).collect();
+    let routing_model = debug_routing_model(&state.model_mapper, &model);
     let failover = chat_test_failover(
         candidates,
         &model,
         |ch, m| crate::api::openai::resolve_upstream_model(m, Some(ch), &state.model_mapper),
         trace,
         |cid: &str| crate::api::openai::resolve::provider_of_channel_id(&provider_state, cid),
+        |planned| {
+            if explicit_channel {
+                return Ok(planned);
+            }
+            // A previous network attempt may have outlived this candidate's
+            // eligibility. Never dispatch it through the old snapshot.
+            let current = state.channel_store.get(&planned.id).ok_or("渠道已移除")?;
+            if let Some(reason) =
+                automatic_chat_exclusion(&state.channel_store, &current, &routing_model)
+            {
+                return Err(reason);
+            }
+            Ok(current)
+        },
         {
             let state = state.clone();
             let user = user.clone();
@@ -1600,15 +1668,21 @@ pub async fn handle_channel_chat_test(
         return success.response;
     }
 
+    if failover.trace.attempt_details.is_empty() {
+        return error_response(
+            "No eligible channel is available",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .into_response();
+    }
     // 全败：一条请求日志 + 聚合错误（逐渠道原因同时进 attempt_details）。
     let mut error = failover
         .error
         .unwrap_or_else(|| "所有候选渠道均失败".to_string());
     // 「试了几个、跳过几个、各是什么状态」必须说清楚。
     //
-    // 调试入口的候选链只排除「models 白名单明确不含该模型」的渠道，其余（含
-    // disabled、冷却中）都会真的被试一次。用户看到失败时要能回答「还有没有没试的」：
-    // 线上曾经的形态是 39 个渠道只试 1 个却只回一条 502，用户只能猜。
+    // 自动选路可能在候选构造时或下一轮发起前过滤不满足条件的渠道。
+    // 已跳过的渠道单独记入 filtered，不冒充上游调用。
     {
         let tried = failover.trace.attempt_details.len();
         let skipped = failover.trace.filtered_channels.len();
@@ -2609,6 +2683,7 @@ mod tests {
         assert_eq!(log.status_code, 403);
         assert_eq!(log.attempts, 0);
         assert_eq!(log.cost, 0);
+        assert_eq!(log.request_id.as_deref(), Some(log.id.as_str()));
         assert!(log.channel_id.is_none());
         assert_eq!(
             log.chat_surface,
@@ -2845,6 +2920,109 @@ mod tests {
         .expect("测试渠道构造")
     }
 
+    #[test]
+    fn automatic_website_chat_excludes_unavailable_channels_and_credentials() {
+        use crate::channel::circuit_breaker::FailureType;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::channel::ChannelStore::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        ));
+
+        let mut ch = failover_channel("gate-disabled", 0);
+        let model = "deepseek-chat";
+        assert_eq!(automatic_chat_exclusion(&store, &ch, model), None);
+        ch.status = "disabled".into();
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道已禁用")
+        );
+
+        ch = failover_channel("gate-cooldown", 0);
+        store.mark_cooldown(&ch.id, String::new(), 60);
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道冷却中")
+        );
+
+        ch = failover_channel("gate-breaker", 0);
+        store
+            .circuit_breaker()
+            .record_failure(&ch.id, FailureType::AuthFailed);
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道断路器打开")
+        );
+
+        ch = failover_channel("gate-aimd", 0);
+        store.aimd_on_rate_limited(&ch.id, Some(60));
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道限速中")
+        );
+
+        ch = failover_channel("gate-keys", 0);
+        ch.api_keys.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "disabled-key",
+                "secret": "fixture-disabled-key",
+                "status": "disabled",
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道没有可用的凭证")
+        );
+        assert_eq!(chat_attempt_key(&ch, false), None);
+        assert_eq!(
+            chat_attempt_key(&ch, true).as_deref(),
+            Some("fixture-disabled-key")
+        );
+    }
+
+    #[tokio::test]
+    async fn automatic_website_chat_rechecks_eligibility_between_outbound_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::channel::ChannelStore::new(std::sync::Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        ));
+        let mut tried = Vec::new();
+        let failover = chat_test_failover(
+            vec![
+                (failover_channel("initial", 30), None),
+                (failover_channel("goes-cold", 20), None),
+                (failover_channel("ready", 10), None),
+            ],
+            "deepseek-chat",
+            |_ch, model| model.into(),
+            ChatTestTrace::default(),
+            |_| None,
+            |ch| match automatic_chat_exclusion(&store, &ch, "deepseek-chat") {
+                Some(reason) => Err(reason),
+                None => Ok(ch),
+            },
+            |ch, ctx| {
+                tried.push(ch.id.clone());
+                if ch.id == "initial" {
+                    store.mark_cooldown("goes-cold", String::new(), 60);
+                }
+                boxed_attempt(async move {
+                    if ch.id == "initial" {
+                        Err(ChatTestAttemptError::from_http_status(502, "failed".into()))
+                    } else {
+                        Ok(failover_success(&ctx, &ch.id))
+                    }
+                })
+            },
+        )
+        .await;
+        assert_eq!(tried, ["initial", "ready"]);
+        assert_eq!(failover.trace.attempt_details.len(), 2);
+        assert_eq!(failover.trace.attempt_details[1].index, 2);
+        assert_eq!(failover.trace.filtered_channels[0].channel_id, "goes-cold");
+        assert_eq!(failover.trace.selected_channel.as_deref(), Some("ready"));
+    }
+
     /// 造一次「上游已受理」的成功尝试（响应体在单测里无需真发）。
     fn failover_success(ctx: &ChatTestAttemptContext, channel_id: &str) -> ChatTestSuccess {
         ChatTestSuccess {
@@ -2880,6 +3058,7 @@ mod tests {
             },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
+            Ok,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried.push(ch.id.clone());
                 boxed_attempt(async move {
@@ -2935,6 +3114,7 @@ mod tests {
             },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
+            Ok,
             |_ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried += 1;
                 boxed_attempt(async move {
@@ -2968,6 +3148,7 @@ mod tests {
             },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
+            Ok,
             |ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 boxed_attempt(async move {
                     Err(ChatTestAttemptError::from_http_status(
@@ -3016,6 +3197,7 @@ mod tests {
             },
             ChatTestTrace::default(),
             |_id: &str| None::<String>,
+            Ok,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried.push(ch.id.clone());
                 let notice = ctx.notice.clone();

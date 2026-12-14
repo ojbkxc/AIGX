@@ -170,3 +170,27 @@ test('组队按钮未选时半透明、选中清楚，手机保留触控面积',
   await pick.press('Space');
   await expect(pick).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('建群聊失败保留已选角色，原地重试成功', async ({ page }) => {
+  await loginAsAdmin(page);
+  let attempts = 0;
+  await page.route('**/api/chat/sessions', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts += 1;
+    return attempts === 1
+      ? route.fulfill({ status: 503, json: { success: false, error: 'fixture unavailable' } })
+      : route.fallback();
+  });
+  await page.goto('/dreamland');
+  const picks = page.getByRole('button', { name: '选入群聊' });
+  await picks.nth(0).click();
+  await picks.nth(1).click();
+  const start = page.getByRole('button', { name: '组队开聊' });
+  await start.click();
+  await expect(page.getByText('会话创建失败，请稍后重试')).toBeVisible();
+  await expect(page.getByText('已选 2 位角色')).toBeVisible();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page).toHaveURL(/\/dreamland\/conversation\/[^/]+$/);
+  expect(attempts).toBe(2);
+});

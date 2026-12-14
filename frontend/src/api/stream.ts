@@ -148,6 +148,14 @@ export function parseSseFrame(
   return ended;
 }
 
+const INPUT_POLICY_MESSAGE = 'This message was blocked by the configured input content policy';
+export class ContentPolicyBlockedError extends Error {
+  constructor() {
+    super(INPUT_POLICY_MESSAGE);
+    this.name = 'ContentPolicyBlockedError';
+  }
+}
+
 /**
  * 真·流式对话调试：逐块读取 text/event-stream 并增量解析。
  *
@@ -180,9 +188,13 @@ export async function testChannelChatStream(
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => '');
     let msg = text;
+    let blockedInput = false;
     if (text) {
       try {
         const parsed = JSON.parse(text) as Record<string, unknown>;
+        blockedInput = res.status === 403 && Boolean(parsed && (
+          parsed.code === 'content_policy_blocked' || parsed.error === INPUT_POLICY_MESSAGE
+        ));
         // 错误体三种形态：`{error:"…"}` / `{message:"…"}` / `{error:{message}}`。
         // 旧实现只认前两种的字符串分支，对象形态会把整段 JSON 当文案怼给用户。
         const extracted = errorMessage(parsed.error ?? parsed.message);
@@ -191,6 +203,7 @@ export async function testChannelChatStream(
         // 非 JSON 错误体，直接抛原文
       }
     }
+    if (blockedInput) throw new ContentPolicyBlockedError();
     throw new Error(msg || `Request failed with status ${res.status}`);
   }
 

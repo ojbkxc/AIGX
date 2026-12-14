@@ -29,6 +29,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { ContentPolicyBlockedError } from '../api/stream';
 import type { DebugMessage } from '../components/chat/types';
 import {
   AsstSidebar,
@@ -373,6 +374,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const activeRef = useRef('');
   const messagesRef = useRef<DebugMessage[]>([]);
   const loadedRef = useRef(false);
+  // An optimistic turn is not part of saved conversation history before the input policy decision.
+  const pendingAdmissionRef = useRef(false);
+  const [blockedSessionId, setBlockedSessionId] = useState<string | null>(null);
   /** 会话详情读取失败（P0-1）：{ id, message }。非空时 `loadedRef` 保持 false，
    *  debounce / saveActiveNow 全部跳过（**不得**把空消息表写回服务端），
    *  消息列渲染错误态 + 重试。 */
@@ -398,6 +402,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const [hasTriedModels, setHasTriedModels] = useState(false);
   const refreshingModels = useRef(false);
   const [draft, setDraft] = useState('');
+  const composerRevision = useRef(0);
   const [images, setImages] = useState<string[]>([]);
   const [files, setFiles] = useState<AsstTextFile[]>([]);
   const [busy, setBusy] = useState(false);
@@ -560,7 +565,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   const saveActiveNow = useCallback(async (): Promise<void> => {
     const id = activeRef.current;
-    if (!id || !loadedRef.current) return;
+    if (!id || !loadedRef.current || pendingAdmissionRef.current) return;
     try {
       await api.replaceChatMessages(id, messagesRef.current.map(toPersistedMessage));
     } catch {
@@ -805,7 +810,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       return;
     }
     const attachments = extraImages.map((url) => ({ kind: 'image' as const, url }));
-    const priorMessages = base ?? messagesRef.current;
+    const originalMessages = messagesRef.current;
+    const priorMessages = base ?? originalMessages;
+    const submittedRevision = composerRevision.current;
     /** 上游历史：带图/带附件的消息展开成 content blocks，纯文本仍是字符串 */
     const wireHistory: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
       priorMessages
@@ -841,17 +848,26 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       id: makeId(),
       createdAt: Date.now(),
     };
+    pendingAdmissionRef.current = true;
+    setBlockedSessionId(null);
     setMessages((prev) => [
       ...(base ?? prev),
       userMessage,
       { role: 'assistant', content: '…', toolState: 'streaming', model, id: assistantId, createdAt: Date.now() },
     ]);
-    // Regeneration reuses the posted turn, not any text or files drafted since.
-    if (!reusePostedContent) {
-      setDraft('');
-      setEditingIndex(null);
-      resetAttachments();
-    }
+    // Retain the submitted draft until the server has admitted the input. Regeneration
+    // and any newer composer edit are independent and never cleared by this request.
+    let draftHandedOff = false;
+    const completeDraftHandoff = (): void => {
+      if (draftHandedOff) return;
+      draftHandedOff = true;
+      pendingAdmissionRef.current = false;
+      if (!reusePostedContent && activeRef.current === sessionId && composerRevision.current === submittedRevision) {
+        setDraft('');
+        setEditingIndex(null);
+        resetAttachments();
+      }
+    };
     setBusy(true);
     busyRef.current = true;
     setStreamPhase('thinking');
@@ -926,6 +942,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       await streamChat(
         body,
         (delta: { content: string; isEnd?: boolean; kind?: string; toolCall?: ToolCallDelta; usage?: ChatStreamUsage }) => {
+          completeDraftHandoff();
           setLastEventAt(Date.now());
           if (!started) {
             started = true;
@@ -962,6 +979,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         },
         controller.signal,
       );
+      completeDraftHandoff();
       if (!sawError && !controller.signal.aborted) {
         titleTurnRef.current = { sessionId, assistantId };
       }
@@ -991,6 +1009,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         return done;
       });
     } catch (err) {
+      if (err instanceof ContentPolicyBlockedError) {
+        if (activeRef.current === sessionId) {
+          // Revert only this optimistic turn and leave the live composer untouched.
+          if (messagesRef.current[messagesRef.current.length - 1]?.id === assistantId) messagesRef.current = originalMessages;
+          setMessages((prev) => prev[prev.length - 1]?.id === assistantId ? originalMessages : prev);
+          setBlockedSessionId(sessionId);
+        }
+        return;
+      }
+      completeDraftHandoff();
       const aborted = controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
       patchLast((last) => ({
         ...last,
@@ -998,6 +1026,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         toolState: aborted ? 'interrupted' : 'error',
       }));
     } finally {
+      pendingAdmissionRef.current = false;
       controllerRef.current = null;
       setBusy(false);
       busyRef.current = false;
@@ -1334,6 +1363,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // P1-2：进入编辑态**只回填草稿/附件，不截断 messages**。截断推迟到真正重发
     // （sendDraft 按 editingIndex 截），否则「点编辑即清空整轮」且 debounce 会把
     // 空表落库。无取消也不会丢这一轮——原对话一直在屏幕上。
+    composerRevision.current += 1;
     setDraft(target.content);
     setEditingIndex(index);
     // P2-1：把原消息的图片/文本附件一并回填，避免「编辑带图消息 → 图静默丢失」
@@ -1452,6 +1482,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       addToast(skipText(skipped.reason, skipped.name), skipped.reason === 'too-many-images' ? 'warning' : 'error');
     }
     if (!plan.images.length) return;
+    composerRevision.current += 1;
     const accepted = new Set<FileLike>(plan.images);
     const generation = attachGenRef.current;
     pendingImagesRef.current += plan.images.length;
@@ -1490,6 +1521,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       addToast(skipText(skipped.reason, skipped.name), 'error');
     }
     if (!plan.textFiles.length) return;
+    composerRevision.current += 1;
     const accepted = new Set<FileLike>(plan.textFiles);
     const generation = attachGenRef.current;
     pendingFilesRef.current += plan.textFiles.length;
@@ -1571,10 +1603,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const modelIssue = chatModelIssue(modelsLoading && !hasTriedModels, modelsFailed, models.length);
 
   /* ── 输入区回调（memo 依赖）：稳定引用，流式期间不触发 AsstComposer 重渲染 ── */
+  const changeDraft = useCallback((value: string) => {
+    composerRevision.current += 1;
+    setDraft(value);
+  }, []);
   const removeImage = useCallback((index: number) => {
+    composerRevision.current += 1;
     setImages((prev) => prev.filter((_, i) => i !== index));
   }, []);
   const removeFile = useCallback((index: number) => {
+    composerRevision.current += 1;
     setFiles((prev) => prev.filter((_, i) => i !== index));
   }, []);
   const refreshModelsClick = useCallback(() => { void refreshModels(); }, [refreshModels]);
@@ -1596,6 +1634,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     void send(draft, images, files, base);
   }, [send, draft, images, files, editingIndex]);
   const previewSuggestion = useCallback((text: string) => {
+    composerRevision.current += 1;
     setDraft((previous) => insertSuggestion(previous, text));
     composerRef.current?.focus();
   }, []);
@@ -1839,6 +1878,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
             {/* P1-1：编辑态必须有可见标识与取消入口 —— 否则「点编辑后改发新消息」
                 会按旧截断点静默丢弃其后全部回复。 */}
+            {blockedSessionId === activeId && !loadError && (
+              <div className="asst-edit-bar" role="alert">
+                {t('消息被站点内容规则拦截，未发给模型，也未扣费。如需再次尝试，请编辑后手动发送。')}
+              </div>
+            )}
+
             {editingIndex !== null && !loadError && (
               <div className="asst-edit-bar" role="status">
                 <span>{t('正在编辑消息：发送后将替换该消息及其后的全部回复')}</span>
@@ -1846,6 +1891,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                   type="button"
                   className="asst-link-btn"
                   onClick={() => {
+                    composerRevision.current += 1;
                     setEditingIndex(null);
                     setDraft('');
                     resetAttachments();
@@ -1862,7 +1908,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
             <AsstComposer
               draft={draft}
-              onDraftChange={setDraft}
+              onDraftChange={changeDraft}
               textareaRef={composerRef}
               images={images}
               files={files}

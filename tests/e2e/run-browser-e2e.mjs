@@ -369,6 +369,40 @@ try {
   log('PASS — 管理员指定的账号不存在时，Key、日志和导出不会退回全量');
 
 
+  // The shared chat handler must not let a website request use diagnostic
+  // fallback, even with an admin session and a client-supplied debug surface.
+  const diagnosticOnlyModel = 'e2e-disabled-chat-route';
+  const disabledChannel = await api(base, 'POST', '/api/channels', {
+    name: 'disabled-chat-route-fixture',
+    channel_type: 'openai_compatible',
+    base_url: `http://127.0.0.1:${mockInfo.port}/v1`,
+    api_key: 'sk-disabled-chat-route-fixture',
+    status: 'disabled',
+    models: [diagnosticOnlyModel],
+  }, adminToken);
+  const disabledChannelId = disabledChannel.body?.data?.id;
+  if (!disabledChannel.ok || !disabledChannelId) {
+    die(`禁用渠道夹具创建失败: HTTP ${disabledChannel.status}`);
+  }
+  const chatBody = { message: 'Hello', model: diagnosticOnlyModel, stream: false };
+  for (const surface of ['dreamland', 'web_chat', 'chat_debug', undefined]) {
+    const automatic = await api(base, 'POST', '/api/channels/chat_test', {
+      ...chatBody, chat_surface: surface,
+    }, adminToken);
+    if (automatic.status !== 503 || !automatic.text.includes('No eligible channel')) {
+      die(`网站自动选路不应探测禁用渠道 (${surface ?? 'no hint'}): HTTP ${automatic.status}`);
+    }
+  }
+  const pinned = await api(base, 'POST', '/api/channels/chat_test', {
+    ...chatBody, channel_id: disabledChannelId, chat_surface: 'chat_debug',
+  }, adminToken);
+  if (!pinned.ok || !pinned.body?.data?.content) {
+    die(`管理员指定渠道诊断未连通 loopback 模拟上游: HTTP ${pinned.status}`);
+  }
+  const cleanupChannel = await api(base, 'DELETE', `/api/channels/${disabledChannelId}`, undefined, adminToken);
+  if (!cleanupChannel.ok) die(`禁用渠道夹具清理失败: HTTP ${cleanupChannel.status}`);
+  log('PASS — 自动对话不打禁用渠道，管理员指定渠道诊断保持可用');
+
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
     process.execPath,
