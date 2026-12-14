@@ -8,6 +8,7 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable, Pagination } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import WalletCashback from './WalletCashback';
 import {
   applyTableColumns,
   readTableColumns,
@@ -351,7 +352,8 @@ export default function Wallet(): JSX.Element {
 
     // ── 可选请求：失败仅记一次 error Toast，页面其余部分照常 ──
     const optionalFailures = [affR, checkinR, subPlansR, mySubsR].filter((r) => r.status === 'rejected');
-    if (affR.status === 'fulfilled') setAffCode(String(affR.value.data ?? ''));
+    setAffCode(affR.status === 'fulfilled' && affR.value?.success && typeof affR.value.data === 'string'
+      ? affR.value.data.trim() : '');
     if (subPlansR.status === 'fulfilled' && Array.isArray(subPlansR.value.data)) {
       setSubPlans(subPlansR.value.data as unknown as SubPlan[]);
     }
@@ -641,11 +643,11 @@ export default function Wallet(): JSX.Element {
 
   /** 复制邀请链接（注册页读 ?aff= 参数自动填入邀请码）。
    *  FE-27：走 lib/clipboard 的 copyText（含非安全上下文降级）。 */
+  const inviteLink = affCode ? `${window.location.origin}/register?aff=${encodeURIComponent(affCode)}` : '';
   const copyInviteLink = async (): Promise<void> => {
-    const base = window.location.origin + '/register';
-    const link = affCode ? `${base}?aff=${encodeURIComponent(affCode)}` : base;
-    const ok = await copyText(link);
-    addToast(ok ? t('邀请链接已复制') : t('复制失败，请手动复制邀请码'), ok ? 'success' : 'error');
+    if (!inviteLink) return;
+    const ok = await copyText(inviteLink);
+    addToast(ok ? t('邀请链接已复制') : t('复制失败，请手动选中复制'), ok ? 'success' : 'error');
   };
 
   /** 领取邀请奖励：aff_quota 全额划转到可用配额 */
@@ -1059,45 +1061,36 @@ export default function Wallet(): JSX.Element {
         </Card>
       )}
 
-      {/* 邀请返利卡片（对齐 new-api AffiliateRewardsCard） */}
-      <Card title={t('邀请返利')} bodyClassName="">
-        <div className="wallet-invite-rule">{t('邀请返利规则')}</div>
-        <div className="wallet-metrics-row">
+      <Card title={t('邀请计划')}>
+        <p className="wallet-referral-description">{t('分享邀请链接。若平台发放注册奖励，可在这里领取到钱包。')}</p>
+        <dl className="wallet-referral-metrics">
           <div>
-            <div className="wallet-label">{t('我的邀请码')}</div>
-            <div className="wallet-invite-code-row">
-              <code className="key-value wallet-invite-code">{affCode || '—'}</code>
-              <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!affCode}>
-                {t('复制邀请链接')}
-              </Button>
-            </div>
+            <dt>{t('待领取奖励')}</dt>
+            <dd>{typeof me?.aff_quota === 'number' ? fmtQuotaUnit(me.aff_quota) : '—'}</dd>
           </div>
           <div>
-            <div className="wallet-label">{t('已邀请人数')}</div>
-            <div className="wallet-value-18 wallet-mt4">{me?.aff_count ?? 0}</div>
+            <dt>{t('累计注册奖励')}</dt>
+            <dd>{typeof me?.aff_history_quota === 'number' ? fmtQuotaUnit(me.aff_history_quota) : '—'}</dd>
           </div>
           <div>
-            <div className="wallet-label">{t('待领取奖励')}</div>
-            <div className="wallet-value-18 wallet-mt4 wallet-accent">
-              {fmtYuan(yuanOf(me?.aff_quota ?? 0))}
-              <span className="wallet-unit-sub">
-                {fmtQuotaUnit(me?.aff_quota ?? 0)}
-              </span>
-            </div>
+            <dt>{t('已邀请人数')}</dt>
+            <dd>{typeof me?.aff_count === 'number' ? formatNumber(me.aff_count, i18n.language) : '—'}</dd>
           </div>
-          <div>
-            <div className="wallet-label">{t('累计邀请获得')}</div>
-            <div className="wallet-value-18 wallet-mt4">
-              {fmtYuan(yuanOf(me?.aff_history_quota ?? 0))}
-              <span className="wallet-unit-sub">
-                {fmtQuotaUnit(me?.aff_history_quota ?? 0)}
-              </span>
-            </div>
-          </div>
+        </dl>
+        <div className="wallet-referral-link">
+          {inviteLink ? (
+            <code className="key-value wallet-referral-url">{inviteLink}</code>
+          ) : (
+            <p className="wallet-referral-status">{t('邀请链接暂不可用')}</p>
+          )}
+          <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!inviteLink}>
+            {t('复制邀请链接')}
+          </Button>
           <Button size="sm" onClick={() => void claimAff()} disabled={claiming || !me?.aff_quota}>
             {claiming ? t('领取中...') : t('领取奖励')}
           </Button>
         </div>
+        <WalletCashback formatQuota={fmtQuotaUnit} />
       </Card>
 
       <Card title={t('兑换码充值')} bodyClassName="">        <form onSubmit={(e: FormEvent) => {

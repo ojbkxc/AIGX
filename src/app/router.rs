@@ -186,6 +186,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::wallet_ledger::handle_wallet_ledger),
         )
         .route(
+            "/api/user/referral-cashback",
+            get(api::admin::wallet_ledger::handle_referral_cashback),
+        )
+        .route(
             "/api/users/:id/quota-ledger",
             get(api::admin::wallet_ledger::handle_admin_wallet_ledger),
         )

@@ -742,11 +742,14 @@ async fn settle_epay_topup(
     state: &AppState,
     config: &AppConfig,
     trade_no: &str,
-    callback_money: Option<f64>,
+    settlement: &HashMap<String, String>,
 ) -> anyhow::Result<TopUpSettlement> {
     let Some(order) = state.order_store.get(trade_no) else {
         return Ok(TopUpSettlement::NotPending);
     };
+    let callback_money = settlement
+        .get("money")
+        .and_then(|money| money.parse::<f64>().ok());
     let tolerance = (order.money * 0.02).max(0.01);
     if !callback_money.is_some_and(|money| {
         money.is_finite() && order.money.is_finite() && (money - order.money).abs() <= tolerance
@@ -757,15 +760,35 @@ async fn settle_epay_topup(
 
     let price = config.epay.price;
     let quota_per_yuan = config.epay.quota_per_yuan();
-    let settled = super::orders::settle_topup(state, trade_no, move |order| {
-        Ok(if order.quota > 0 {
-            order.quota
-        } else if order.money > 0.0 && price > 0.0 {
-            (order.amount as f64 * quota_per_yuan).round() as i64
-        } else {
-            order.quota
-        })
-    })
+    use crate::payment::cashback::{parse_cny_cents, CashbackBasis};
+    let basis = if settlement.get("pid") == Some(&config.epay.epay_id)
+        && settlement.get("type") == Some(&order.payment_method)
+        && settlement
+            .get("currency")
+            .is_none_or(|currency| currency.eq_ignore_ascii_case("cny"))
+    {
+        settlement
+            .get("money")
+            .and_then(|amount| parse_cny_cents(amount))
+            .map_or(CashbackBasis::Ineligible, CashbackBasis::Epay)
+    } else {
+        CashbackBasis::Ineligible
+    };
+    let settled = super::orders::settle_topup_with_cashback(
+        state,
+        trade_no,
+        None,
+        (basis, quota_per_yuan),
+        move |order| {
+            Ok(if order.quota > 0 {
+                order.quota
+            } else if order.money > 0.0 && price > 0.0 {
+                (order.amount as f64 * quota_per_yuan).round() as i64
+            } else {
+                order.quota
+            })
+        },
+    )
     .await?;
     if let TopUpSettlement::Completed {
         order,
@@ -832,8 +855,7 @@ pub async fn handle_epay_notify(
         return "fail".into_response();
     }
 
-    let callback_money = params.get("money").and_then(|money| money.parse().ok());
-    match settle_epay_topup(&state, &config, &verify.out_trade_no, callback_money).await {
+    match settle_epay_topup(&state, &config, &verify.out_trade_no, &params).await {
         Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => {
             "success".into_response()
         }
@@ -888,19 +910,17 @@ pub async fn handle_epay_return(
     if verify.trade_status != "TRADE_SUCCESS" {
         return Redirect::to(&make_return_path("pending")).into_response();
     }
-    let callback_money = params.get("money").and_then(|money| money.parse().ok());
-    let outcome =
-        match settle_epay_topup(&state, &config, &verify.out_trade_no, callback_money).await {
-            Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => "success",
-            Ok(TopUpSettlement::NotPending | TopUpSettlement::EvidenceConflict) => "fail",
-            Err(error) => {
-                tracing::error!(
-                    "Epay return settlement failed for {}: {error:#}",
-                    verify.out_trade_no
-                );
-                "pending"
-            }
-        };
+    let outcome = match settle_epay_topup(&state, &config, &verify.out_trade_no, &params).await {
+        Ok(TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid) => "success",
+        Ok(TopUpSettlement::NotPending | TopUpSettlement::EvidenceConflict) => "fail",
+        Err(error) => {
+            tracing::error!(
+                "Epay return settlement failed for {}: {error:#}",
+                verify.out_trade_no
+            );
+            "pending"
+        }
+    };
     Redirect::to(&make_return_path(outcome)).into_response()
 }
 
@@ -1537,6 +1557,7 @@ pub async fn handle_stripe_topup(
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        pending_cashback: None,
         remark: None,
     };
     if let Err(e) = state.order_store.insert(&order) {

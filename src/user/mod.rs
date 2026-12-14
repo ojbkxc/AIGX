@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use crate::storage::FileStore;
 
+mod cashback;
 pub mod checkin;
 pub(crate) mod wallet;
 use wallet::{WalletChange, WalletEventKind, WalletJournal};
@@ -107,6 +108,8 @@ pub struct User {
     /// a retry after a crash never needs to guess whether the money was posted.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     topup_receipts: HashMap<String, i64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    cashback_receipts: HashMap<String, crate::payment::cashback::CashbackReceipt>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     quota_adjustments: HashMap<String, QuotaAdjustment>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -236,6 +239,10 @@ impl User {
             .topup_receipts
             .iter()
             .all(|(order, amount)| self.topup_receipts.get(order) == Some(amount))
+            && current
+                .cashback_receipts
+                .iter()
+                .all(|(order, receipt)| self.cashback_receipts.get(order) == Some(receipt))
             && current
                 .quota_adjustments
                 .iter()
@@ -476,6 +483,7 @@ impl UserStore {
             role,
             quota,
             topup_receipts: HashMap::new(),
+            cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),
@@ -531,6 +539,7 @@ impl UserStore {
             role,
             quota,
             topup_receipts: HashMap::new(),
+            cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),
@@ -588,6 +597,7 @@ impl UserStore {
             role: Role::User,
             quota,
             topup_receipts: HashMap::new(),
+            cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
             wallet_journal: WalletJournal::default(),

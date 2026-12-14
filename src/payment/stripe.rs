@@ -354,6 +354,7 @@ mod tests {
             archived_at: None,
             credited_quota: None,
             manual_evidence: None,
+            pending_cashback: None,
             remark: None,
         };
         let fields = serde_json::json!({

@@ -5,8 +5,9 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{ManualTopUpEvidence, TopUpOrder};
+use super::{cashback::CashbackInstruction, ManualTopUpEvidence, TopUpOrder};
 use crate::storage::FileStore;
+use crate::user::UserStore;
 
 pub struct OrderStore {
     store: Arc<FileStore>,
@@ -67,11 +68,22 @@ impl OrderStore {
     /// leaves an unpaid order that can safely retry from the durable receipt.
     /// Hold the order write lock across both operations so notify/return/admin
     /// cannot concurrently settle the same order or send duplicate notices.
+    #[cfg(test)]
     pub(crate) fn settle_topup(
         &self,
         trade_no: &str,
         evidence: Option<ManualTopUpEvidence>,
         credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
+    ) -> Result<TopUpSettlement> {
+        self.settle_topup_with_cashback(trade_no, evidence, credit_once, |_| None)
+    }
+
+    pub(crate) fn settle_topup_with_cashback(
+        &self,
+        trade_no: &str,
+        evidence: Option<ManualTopUpEvidence>,
+        credit_once: impl FnOnce(&TopUpOrder) -> Result<i64>,
+        cashback: impl FnOnce(&TopUpOrder) -> Option<CashbackInstruction>,
     ) -> Result<TopUpSettlement> {
         let mut by_no = self.by_no.write();
         let Some(current) = by_no.get(trade_no) else {
@@ -126,11 +138,58 @@ impl OrderStore {
         paid.status = "paid".into();
         paid.credited_quota = Some(credited_quota);
         paid.paid_time = Some(chrono::Utc::now().timestamp());
+        if credited_quota > 0 {
+            paid.pending_cashback = cashback(order);
+        }
         self.store.put(&format!("order:{trade_no}"), &paid)?;
         *order = paid.clone();
         Ok(TopUpSettlement::Completed {
             order: Box::new(paid),
             credited_quota,
+        })
+    }
+
+    pub(crate) fn try_cashback(&self, trade_no: &str, users: &UserStore) -> Result<bool> {
+        let mut orders = self.by_no.write();
+        let Some(order) = orders
+            .get_mut(trade_no)
+            .filter(|order| order.status == "paid")
+        else {
+            return Ok(false);
+        };
+        let Some(instruction) = order.pending_cashback.clone() else {
+            return Ok(false);
+        };
+        anyhow::ensure!(
+            instruction.inviter_id != order.user_id,
+            "self-referral cashback instruction"
+        );
+        users.credit_cashback_once(trade_no, instruction)?;
+        // Even if clearing the instruction fails after the inviter wallet has
+        // committed, another attempt sees the receipt and will not pay twice.
+        let mut completed = order.clone();
+        completed.pending_cashback = None;
+        self.store.put(&format!("order:{trade_no}"), &completed)?;
+        *order = completed;
+        Ok(true)
+    }
+
+    pub(crate) fn retry_cashback(&self, users: &UserStore) -> u64 {
+        let pending: Vec<_> = self
+            .by_no
+            .read()
+            .values()
+            .filter(|order| order.pending_cashback.is_some() && order.status == "paid")
+            .map(|order| order.trade_no.clone())
+            .collect();
+        pending.iter().fold(0, |completed, trade_no| {
+            match self.try_cashback(trade_no, users) {
+                Ok(done) => completed + u64::from(done),
+                Err(error) => {
+                    tracing::warn!(%error, "Referral cashback is queued for retry");
+                    completed
+                }
+            }
         })
     }
 
@@ -283,6 +342,7 @@ mod tests {
             archived_at: None,
             credited_quota: None,
             manual_evidence: None,
+            pending_cashback: None,
             remark: None,
         }
     }
@@ -301,6 +361,142 @@ mod tests {
         let got = s2.get("t1").expect("persisted order must reload");
         assert_eq!(got.user_id, "u1");
         assert_eq!(got.quota, 100);
+    }
+
+    #[test]
+    fn cashback_survives_secondary_failure_and_restart_without_duplicate_credit() {
+        use crate::user::Role;
+
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let users = UserStore::new(Arc::clone(&db));
+        let inviter = users
+            .create("inviter@test.com", "test-only", Role::User, i64::MAX)
+            .unwrap();
+        let buyer = users
+            .create("buyer@test.com", "test-only", Role::User, 50)
+            .unwrap();
+        let stranger = users
+            .create("stranger@test.com", "test-only", Role::User, 0)
+            .unwrap();
+        users
+            .update(&buyer.id, |account| account.inviter_id = inviter.id.clone())
+            .unwrap();
+
+        let orders = OrderStore::new(Arc::clone(&db));
+        let number = "USR-cashback-replay";
+        orders
+            .insert(&order(number, &buyer.id, "pending", 100))
+            .unwrap();
+        assert!(matches!(
+            orders
+                .settle_topup_with_cashback(
+                    number,
+                    None,
+                    |order| users.credit_topup_once(&order.user_id, number, 100),
+                    |order| users.cashback_instruction(&order.user_id, 100, 200.0),
+                )
+                .unwrap(),
+            TopUpSettlement::Completed {
+                credited_quota: 100,
+                ..
+            }
+        ));
+        // The inviter wallet would overflow; the buyer is still credited and
+        // the paid order retains the instruction while history stays empty.
+        assert!(orders.try_cashback(number, &users).is_err());
+        assert_eq!(users.get_by_id(&buyer.id).unwrap().quota, 150);
+        let history =
+            |users: &UserStore, id| serde_json::to_value(users.cashback_history(id)).unwrap();
+        assert_eq!(history(&users, &inviter.id)["count"], 0);
+        drop(orders);
+        drop(users);
+
+        let users = UserStore::new(Arc::clone(&db));
+        let orders = OrderStore::new(Arc::clone(&db));
+        assert_eq!(orders.get(number).unwrap().status, "paid");
+        users
+            .update(&inviter.id, |account| account.quota = 100)
+            .unwrap();
+        // Simulate a crash after the payout committed but before the outbox clear.
+        let pending = orders.get(number).unwrap().pending_cashback.unwrap();
+        users.credit_cashback_once(number, pending).unwrap();
+        drop(users);
+        drop(orders);
+
+        let orders = OrderStore::new(Arc::clone(&db));
+        let users = UserStore::new(db);
+        assert_eq!(orders.retry_cashback(&users), 1);
+        assert_eq!(orders.retry_cashback(&users), 0);
+        assert_eq!(users.get_by_id(&inviter.id).unwrap().quota, 110);
+        let data = history(&users, &inviter.id);
+        assert_eq!(data["rate_percent"], 5);
+        assert_eq!(data["total_quota"], 10);
+        assert_eq!(data["count"], 1);
+        assert_eq!(data["items"][0]["paid_cents"], 100);
+        assert_eq!(data["items"][0]["cashback_quota"], 10);
+        assert_eq!(data["items"][0]["invitee"], "b***@***");
+        let text = data.to_string();
+        assert!(!text.contains(&buyer.id));
+        assert!(!text.contains(number));
+        assert!(!text.contains(&buyer.email));
+        assert_eq!(history(&users, &buyer.id)["count"], 0);
+        assert_eq!(history(&users, &stranger.id)["count"], 0);
+    }
+
+    #[test]
+    fn pre_feature_paid_orders_and_self_referrals_are_never_paid_out() {
+        use crate::user::Role;
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let users = UserStore::new(Arc::clone(&db));
+        let orders = OrderStore::new(db);
+        let buyer = users
+            .create("buyer@test.com", "test-only", Role::User, 50)
+            .unwrap();
+        users
+            .update(&buyer.id, |account| account.inviter_id = buyer.id.clone())
+            .unwrap();
+        assert!(users.cashback_instruction(&buyer.id, 1000, 200.0).is_none());
+        orders
+            .insert(&order("already-paid", &buyer.id, "paid", 100))
+            .unwrap();
+        assert!(matches!(
+            orders
+                .settle_topup_with_cashback(
+                    "already-paid",
+                    None,
+                    |_| panic!("must not credit buyer again"),
+                    |_| panic!("must not create a new referral obligation"),
+                )
+                .unwrap(),
+            TopUpSettlement::AlreadyPaid
+        ));
+        assert!(!orders.try_cashback("already-paid", &users).unwrap());
+    }
+
+    #[test]
+    fn cashback_basis_excludes_undocumented_manual_and_stripe_orders() {
+        use crate::payment::cashback::CashbackBasis;
+        let mut manual = order("MANUAL-1", "buyer", "pending", 100);
+        manual.payment_method = super::super::MANUAL_TOPUP_METHOD.into();
+        manual.manual_evidence = Some(ManualTopUpEvidence {
+            reference: "internal-order:MANUAL-1".into(),
+            reason: "Administrator confirmed receipt".into(),
+            paid_cents: 100,
+            admin_id: "admin".into(),
+        });
+        assert_eq!(CashbackBasis::DocumentedManual.paid_cents(&manual), None);
+        manual.manual_evidence.as_mut().unwrap().reference = "BANK-reference-1".into();
+        assert_eq!(
+            CashbackBasis::DocumentedManual.paid_cents(&manual),
+            Some(100)
+        );
+        assert_eq!(CashbackBasis::Epay(100).paid_cents(&manual), None);
+        let mut stripe = order("STP-buyer", "buyer", "pending", 100);
+        stripe.payment_method = "stripe".into();
+        assert_eq!(CashbackBasis::Epay(100).paid_cents(&stripe), None);
+        assert_eq!(CashbackBasis::DocumentedManual.paid_cents(&stripe), None);
     }
 
     #[test]

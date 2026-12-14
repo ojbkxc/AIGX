@@ -25,6 +25,7 @@ import type {
   BrandingData,
   BrandingAdminData,
 } from '@/types';
+import type { ReferralCashback } from '@/types/referral-cashback';
 import { API_BASE, buildQuery, request } from '../client';
 
 export interface UserQuotaAdjustment {
@@ -250,6 +251,8 @@ export const endpoints = {
   /** 获取当前用户邀请码（对齐 new-api GET /api/user/aff，data 为码字符串） */
   getAffCode: (): Promise<ApiResponse<string>> =>
     request<ApiResponse<string>>('GET', `${API_BASE}/aff`),
+  referralCashback: (signal?: AbortSignal): Promise<ApiResponse<ReferralCashback>> =>
+    request<ApiResponse<ReferralCashback>>('GET', `${API_BASE}/user/referral-cashback`, null, { signal }),
   /** 邀请奖励划转到可用配额（对齐 new-api POST /api/user/aff_transfer） */
   affTransfer: (): Promise<ApiResponse<{ transferred: number }>> =>
     request<ApiResponse<{ transferred: number }>>('POST', `${API_BASE}/aff_transfer`, {}),

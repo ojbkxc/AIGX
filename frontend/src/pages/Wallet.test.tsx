@@ -23,6 +23,7 @@ const apiMock = vi.hoisted(() => ({
   getEpayInfo: vi.fn(),
   myOrders: vi.fn(),
   getAffCode: vi.fn(),
+  referralCashback: vi.fn(),
   checkinStatus: vi.fn(),
   subscriptionPlans: vi.fn(),
   subscriptionSelf: vi.fn(),
@@ -54,6 +55,7 @@ function primeAllSuccess(): void {
   apiMock.topupAmount.mockImplementation((amount) => ok({ amount, pay_money: amount, quota: amount * 200 }));
   apiMock.walletLedger.mockReturnValue(ok({ entries: [], next_cursor: null, available_quota: "1000", reserved_quota: "0", book_balance_quota: "1000", coverage: "recorded_only", reconciliation: "matched" }));
   apiMock.getAffCode.mockReturnValue(ok('AFF123'));
+  apiMock.referralCashback.mockReturnValue(ok({ rate_percent: 5, total_quota: 0, count: 0, items: [] }));
   apiMock.checkinStatus.mockReturnValue(Promise.resolve({ success: false }));
   apiMock.subscriptionPlans.mockReturnValue(ok([]));
   apiMock.subscriptionSelf.mockReturnValue(ok([]));
@@ -309,5 +311,62 @@ describe('Wallet subscription purchase operation', () => {
     } finally {
       write.mockRestore();
     }
+  });
+});
+
+describe('Wallet referral program and top-up cashback', () => {
+  it('displays the actual invite URL and keeps registration rewards separate from credited cashback', async () => {
+    primeAllSuccess();
+    apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', aff_count: 3, aff_quota: 7, aff_history_quota: 12 }));
+    apiMock.getAffCode.mockReturnValue(ok('AFF+/'));
+    apiMock.referralCashback.mockReturnValue(ok({
+      rate_percent: 5, count: 1, total_quota: 123,
+      items: [{ created_at: 1700000000, invitee: 'u***@e***', paid_cents: 1249, cashback_quota: 123 }],
+    }));
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+
+    expect(await screen.findByText(`${window.location.origin}/register?aff=AFF%2B%2F`)).toBeTruthy();
+    expect(screen.getByText('待领取奖励').nextElementSibling?.textContent).toBe('7 额度');
+    expect(screen.getByText('累计注册奖励').nextElementSibling?.textContent).toBe('12 额度');
+    expect(screen.getByText('已邀请人数').nextElementSibling?.textContent).toBe('3');
+    const program = screen.getByRole('heading', { name: '邀请计划' }).closest('.card');
+    expect(program?.contains(await screen.findByRole('table', { name: '最近返现记录' }))).toBe(true);
+    expect(program?.contains(screen.getByText('待领取奖励'))).toBe(true);
+    expect(screen.getByText('返现比例').nextElementSibling?.textContent).toBe('5%');
+    expect(screen.getByText('累计返现').nextElementSibling?.textContent).toBe('123 额度');
+    expect(screen.getByText('返现次数').nextElementSibling?.textContent).toBe('1');
+    expect(screen.getByRole('cell', { name: 'u***@e***' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '¥12.49' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '123 额度' })).toBeTruthy();
+  });
+
+  it('shows loading and failed fetch as distinct states, never as zero cashback, then retries only cashback', async () => {
+    primeAllSuccess();
+    let reject!: (reason: Error) => void;
+    apiMock.referralCashback.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+
+    expect(await screen.findByText('正在加载返现记录…')).toBeTruthy();
+    expect(screen.queryByText('暂无返现记录')).toBeNull();
+    expect(screen.queryByText('5%')).toBeNull();
+    reject(new Error('offline'));
+    expect(await screen.findByText('返现数据暂时无法加载')).toBeTruthy();
+    expect(screen.queryByText('暂无返现记录')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试返现记录' }));
+    expect(await screen.findByText('暂无返现记录')).toBeTruthy();
+    expect(apiMock.referralCashback).toHaveBeenCalledTimes(2);
+    expect(apiMock.getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot copy an ordinary registration link pretending to be an invite after an API failure', async () => {
+    primeAllSuccess();
+    apiMock.getAffCode.mockResolvedValue({ success: false, data: 'not-a-valid-code' });
+    apiMock.referralCashback.mockResolvedValue({ success: true, data: { rate_percent: 5 } });
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+
+    expect(await screen.findByText('邀请链接暂不可用')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '复制邀请链接' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByText('返现数据暂时无法加载')).toBeTruthy();
+    expect(screen.queryByText('暂无返现记录')).toBeNull();
   });
 });

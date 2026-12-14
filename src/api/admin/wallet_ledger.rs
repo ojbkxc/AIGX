@@ -62,6 +62,25 @@ pub async fn handle_wallet_ledger(
     load_page(&state, user.id, query).await
 }
 
+pub async fn handle_referral_cashback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> LedgerResponse {
+    let user = verify_user(&state, &headers).await?;
+    let users = state.user_store.clone();
+    let data = tokio::task::spawn_blocking(move || users.cashback_history(&user.id))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Cashback history worker failed");
+            error_response(
+                "Failed to read cashback history",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?
+        .ok_or_else(|| error_response("User not found", StatusCode::NOT_FOUND))?;
+    Ok(Json(json!({ "success": true, "data": data })))
+}
+
 pub async fn handle_admin_wallet_ledger(
     State(state): State<AppState>,
     headers: HeaderMap,

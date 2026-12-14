@@ -307,6 +307,7 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ("/api/stripe", "支付回调（同上）"),
         ("/api/topup", "充值下单/跳转页"),
         ("/api/user/wallet/ledger", "仅本人查看财务明细，不提供给代理"),
+        ("/api/user/referral-cashback", "仅本人查看返现明细，不提供给代理"),
         ("/api/users/{id}/quota-ledger", "逐个用户人工对账，不提供批量或代理读取"),
         ("/api/users/{id}/quota-adjustments", "仅人工管理员调整余额，需要证据与幂等编号"),
         ("/api/user/epay", "用户侧支付发起（钱 + 人在环）"),

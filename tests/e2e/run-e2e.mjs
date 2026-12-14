@@ -64,6 +64,18 @@ try {
     check('订单备注与邮箱可查', (await orderDetail.textContent()).includes('zero-catalog@example.test'));
   }
 
+  if (process.env.AIGX_E2E_REFERRAL_CASHBACK === '1') {
+    await page.goto(`${BASE}/wallet`);
+    const referral = page.locator('.card').filter({ has: page.getByRole('heading', { name: '邀请计划', exact: true }) });
+    await referral.getByRole('button', { name: '复制邀请链接', exact: true }).waitFor({ timeout: 10000 });
+    const cashback = referral.getByRole('region', { name: '充值返现', exact: true });
+    await cashback.getByText('5%', { exact: true }).waitFor({ timeout: 10000 });
+    const paidRow = cashback.getByRole('row').filter({ hasText: '¥100.00' });
+    await paidRow.waitFor({ timeout: 10000 });
+    const rowText = await paidRow.innerText();
+    check('钱包展示已实际入账的 5% 推荐返现', rowText.includes('1,000') && !rowText.includes('cashback-invitee@example.test'));
+  }
+
   // 4. 渠道页
   await page.goto(`${BASE}/channels`, { waitUntil: 'networkidle' });
   await page.screenshot({ path: 'tests/e2e/screenshots/03-channels.png' });

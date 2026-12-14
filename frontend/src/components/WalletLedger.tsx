@@ -12,6 +12,7 @@ const KINDS: Record<string, string> = {
   subscription_refund: '订阅扣费退回',
   redemption: '兑换入账',
   referral: '邀请奖励转入',
+  referral_cashback: '充值返现',
   checkin: '签到奖励',
   manual_adjustment: '人工调额',
   other_adjustment: '其他额度变动',

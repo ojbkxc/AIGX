@@ -733,6 +733,30 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 })
             }),
         });
+        {
+            let orders = state.order_store.clone();
+            let users = state.user_store.clone();
+            scheduler.spawn(cron::TaskSpec {
+                name: "referral-cashback-retry",
+                interval: Duration::from_secs(60),
+                first_run_delay: Duration::from_secs(5),
+                run: Box::new(move || {
+                    let orders = orders.clone();
+                    let users = users.clone();
+                    Box::pin(async move {
+                        match tokio::task::spawn_blocking(move || orders.retry_cashback(&users))
+                            .await
+                        {
+                            Ok(completed) => completed,
+                            Err(error) => {
+                                tracing::warn!(%error, "Referral cashback retry worker failed");
+                                0
+                            }
+                        }
+                    })
+                }),
+            });
+        }
         // G2 预留 TTL 解冻：进程崩溃/请求挂死留下的冻结额度定期归还。
         // TTL 30 分钟，远超单请求上限（max_tokens 请求通常在数分钟内完成）。
         {

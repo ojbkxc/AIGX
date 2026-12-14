@@ -228,24 +228,73 @@
   width: 100%;
 }
 
-/* ── 邀请返利 ── */
-.wallet-invite-rule {
-  font-size: 12px;
+/* ── 推荐计划与充值返现 ── */
+.wallet-referral-description,
+.wallet-referral-status {
+  margin: 0;
   color: var(--text-2);
-  margin-bottom: 12px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-.wallet-invite-code-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-top: 4px;
+.wallet-referral-status { padding-block: 12px; }
+
+.wallet-referral-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
 }
 
-.wallet-invite-code {
+.wallet-referral-metrics dt { color: var(--text-2); font-size: 13px; }
+.wallet-referral-metrics dd {
+  margin: 4px 0 0;
   font-size: 16px;
-  letter-spacing: 1px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
+
+.wallet-referral-link,
+.wallet-referral-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wallet-referral-url {
+  flex: 1 1 18rem;
+  min-width: 0;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.wallet-cashback-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet-cashback-table caption {
+  padding: 0 0 8px;
+  text-align: left;
+  font-weight: 500;
+}
+
+.wallet-cashback-table th,
+.wallet-cashback-table td {
+  padding: 8px 6px;
+  border-top: 1px solid var(--border-color);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.wallet-cashback-table th { color: var(--text-2); font-weight: 500; }
+.wallet-cashback-table :is(th, td):first-child { width: 28%; }
+.wallet-cashback-table :is(th, td):nth-child(n+3) { text-align: right; }
 
 /* ── 订单表 ── */
 /* 双类提特异性：与 .as-colset(0,1,0) 平局时靠加载顺序不定，升 (0,2,0) 压过它 */
@@ -284,3 +333,13 @@
 }
 
 #wallet-orders { scroll-margin-top: 72px; }
+
+.wallet-cashback-section {
+  border-top: 1px solid var(--border-color);
+  margin-top: 18px;
+  padding-top: 15px;
+}
+.wallet-cashback-section h3 {
+  margin: 0 0 7px;
+  font-size: 1rem;
+}

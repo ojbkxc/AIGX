@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
+pub(crate) mod cashback;
 pub mod order_store;
 pub mod stripe;
 pub mod subscription_order;
@@ -435,6 +436,8 @@ pub struct TopUpOrder {
     /// Internal note entered when manually creating the order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_cashback: Option<cashback::CashbackInstruction>,
 }
 
 /// Admin-supplied reconciliation evidence, not gateway verification.

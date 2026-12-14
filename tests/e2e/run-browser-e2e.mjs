@@ -609,6 +609,62 @@ try {
       restored.body?.enabled !== savedRouting.body?.enabled) die('恢复上一版本失败，或误改总开关');
   log('PASS — 路由档案拒绝过期写入和恢复，确认后可恢复上一版本');
 
+  // Referral reward uses an isolated account and a synthetic documented CNY receipt.
+  // Registration, sign-in and settlement run through the same application endpoints as users.
+  const cashbackPath = '/api/user/referral-cashback';
+  const publicCashback = await api(base, 'GET', cashbackPath);
+  if (![401, 403].includes(publicCashback.status)) die('未登录不应能读取返现流水');
+  const referralCode = await api(base, 'GET', '/api/aff', undefined, adminToken);
+  if (!referralCode.ok || typeof referralCode.body?.data !== 'string' || !referralCode.body.data) die('邀请码未生成');
+  const inviteeEmail = 'cashback-invitee@example.test';
+  const inviteePassword = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+  const freshCaptcha = async () => solveAltcha((await api(base, 'GET', '/api/auth/captcha')).body);
+  const registeredInvitee = await api(base, 'POST', '/api/auth/register', {
+    email: inviteeEmail, password: inviteePassword, aff_code: referralCode.body.data,
+    captcha: await freshCaptcha(),
+  });
+  const inviteeId = registeredInvitee.body?.data?.id;
+  if (!registeredInvitee.ok || !inviteeId) die('隔离返现用户注册失败');
+  const inviteeLogin = await api(base, 'POST', '/api/auth/login', {
+    email: inviteeEmail, password: inviteePassword, captcha: await freshCaptcha(),
+  });
+  const inviteeToken = inviteeLogin.body?.data?.token ?? inviteeLogin.body?.token;
+  if (!inviteeLogin.ok || !inviteeToken) die('隔离返现用户无法登录');
+  const inviterBefore = await api(base, 'GET', '/api/users/me', undefined, adminToken);
+  const cashbackBefore = await api(base, 'GET', cashbackPath, undefined, adminToken);
+  if (!cashbackBefore.ok || cashbackBefore.body?.data?.rate_percent !== 5 ||
+      cashbackBefore.body?.data?.count !== 0) die('返现开账必须可查询且不得补发历史奖励');
+  const newCashbackOrder = await api(base, 'POST', '/api/orders', {
+    user_id: inviteeId, amount: 100, request_id: crypto.randomUUID(),
+  }, adminToken);
+  const cashbackOrder = newCashbackOrder.body?.data;
+  if (!newCashbackOrder.ok || !cashbackOrder?.trade_no) die('隔离返现充值单创建失败');
+  const settleCashback = `/api/orders/${encodeURIComponent(cashbackOrder.trade_no)}/complete`;
+  const payment = { paid_cents: 10000, reference: 'e2e-cashback-receipt-001' };
+  const cashbackPayments = await Promise.all([
+    api(base, 'POST', settleCashback, payment, adminToken),
+    api(base, 'POST', settleCashback, payment, adminToken),
+  ]);
+  if (!cashbackPayments.every((result) => result.ok && result.body?.data?.status === 'paid')) {
+    die('充值和重试应返回同一笔已支付订单');
+  }
+  let settledCashback;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const result = await api(base, 'GET', cashbackPath, undefined, adminToken);
+    if (result.ok && result.body?.data?.count === 1) { settledCashback = result.body.data; break; }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const inviteeCashback = await api(base, 'GET', cashbackPath, undefined, inviteeToken);
+  const inviterAfter = await api(base, 'GET', '/api/users/me', undefined, adminToken);
+  const credit = settledCashback?.items?.[0];
+  if (settledCashback?.total_quota !== 1000 || credit?.paid_cents !== 10000 || credit?.cashback_quota !== 1000 ||
+      !credit?.invitee || JSON.stringify(settledCashback).includes(inviteeEmail) || JSON.stringify(settledCashback).includes(inviteeId) ||
+      inviterAfter.body?.data?.remaining !== inviterBefore.body?.data?.remaining + 1000 ||
+      !inviteeCashback.ok || inviteeCashback.body?.data?.count !== 0) {
+    die('5% 返现应只入邀请人余额一次、以实际实收计算且隐藏被邀请人明文');
+  }
+  log('PASS — 实付 ¥100 返邀请人 1000 额度，重试不重复、返现历史按当前用户隔离');
+
   // Check-in is enabled only on this disposable CI gateway.
   const checkinConfig = await api(base, 'PUT', '/api/limits', {
     checkin: { enabled: true, min_quota: 100, max_quota: 100 },
@@ -642,6 +698,7 @@ try {
     AIGX_E2E_USER: 'admin',
     AIGX_E2E_PASS: E2E_PASS,
     AIGX_E2E_SAMPLE_ORDER: pending.trade_no,
+    AIGX_E2E_REFERRAL_CASHBACK: "1",
   };
   if (chromePath && fs.existsSync(chromePath)) {
     env.CHROME_PATH = chromePath;

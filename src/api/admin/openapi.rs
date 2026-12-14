@@ -264,6 +264,9 @@ fn paths_users() -> Value {
         "/api/chat/sessions/{id}/fork": {
             "post": op_params("用户", "从指定消息处分叉出新会话（保留前序上下文）", &[path_param("id")])
         },
+        "/api/user/referral-cashback": {
+            "get": op("支付", "查看本人充值返现汇总和最近已到账记录")
+        },
         "/api/user/wallet/ledger": {
             "get": op_params("用户", "仅本人钱包台账（历史未回填；额度数字以精确十进制字符串返回）", &[
                 query_param("limit", "integer", "每页条数（默认 25，上限 100）"),
@@ -2017,6 +2020,7 @@ mod tests {
         add("/api/usage/trend", &["get"]);
         add("/api/user/records", &["get"]);
         add("/api/user/wallet/ledger", &["get"]);
+        add("/api/user/referral-cashback", &["get"]);
         add("/api/users/{id}/quota-ledger", &["get"]);
         add("/api/user/epay/notify", &["get", "post"]);
         add("/api/user/epay/return", &["get", "post"]);

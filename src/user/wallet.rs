@@ -17,6 +17,7 @@ pub(crate) enum WalletEventKind {
     SubscriptionRefund,
     Redemption,
     Referral,
+    ReferralCashback,
     Checkin,
     ManualAdjustment,
     OtherAdjustment,

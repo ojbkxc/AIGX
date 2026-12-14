@@ -129,6 +129,7 @@ pub async fn handle_topup_request(
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        pending_cashback: None,
         remark: None,
     };
 
@@ -373,22 +374,47 @@ pub(super) async fn settle_topup(
     trade_no: &str,
     quota_for: impl FnOnce(&TopUpOrder) -> anyhow::Result<i64> + Send + 'static,
 ) -> anyhow::Result<TopUpSettlement> {
-    settle_topup_with_evidence(state, trade_no, None, quota_for).await
+    settle_topup_with_cashback(
+        state,
+        trade_no,
+        None,
+        (crate::payment::cashback::CashbackBasis::Ineligible, 0.0),
+        quota_for,
+    )
+    .await
 }
 
-async fn settle_topup_with_evidence(
+pub(super) async fn settle_topup_with_cashback(
     state: &AppState,
     trade_no: &str,
     evidence: Option<ManualTopUpEvidence>,
+    cashback: (crate::payment::cashback::CashbackBasis, f64),
     quota_for: impl FnOnce(&TopUpOrder) -> anyhow::Result<i64> + Send + 'static,
 ) -> anyhow::Result<TopUpSettlement> {
     let orders = state.order_store.clone();
     let users = state.user_store.clone();
     let trade_no = trade_no.to_owned();
     tokio::task::spawn_blocking(move || {
-        orders.settle_topup(&trade_no, evidence, |order| {
-            users.credit_topup_once(&order.user_id, &order.trade_no, quota_for(order)?)
-        })
+        let (basis, quota_per_yuan) = cashback;
+        let result = orders.settle_topup_with_cashback(
+            &trade_no,
+            evidence,
+            |order| users.credit_topup_once(&order.user_id, &order.trade_no, quota_for(order)?),
+            |order| {
+                basis.paid_cents(order).and_then(|paid_cents| {
+                    users.cashback_instruction(&order.user_id, paid_cents, quota_per_yuan)
+                })
+            },
+        )?;
+        if matches!(
+            result,
+            TopUpSettlement::Completed { .. } | TopUpSettlement::AlreadyPaid
+        ) {
+            if let Err(error) = orders.try_cashback(&trade_no, &users) {
+                tracing::warn!(%error, "Referral cashback is queued for retry");
+            }
+        }
+        Ok(result)
     })
     .await?
 }
@@ -423,6 +449,7 @@ fn manual_order(body: &CreateManualOrderRequest, epay: &EpayConfig) -> Option<To
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        pending_cashback: None,
         remark: body
             .remark
             .as_deref()
@@ -556,7 +583,7 @@ pub async fn handle_complete_order(
     Path(trade_no): Path<String>,
     Json(body): Json<CompleteOrderRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    verify_admin(&state, &headers).await?;
+    let config = verify_admin(&state, &headers).await?;
     let admin_id = super::common::admin_id_from_session(&state, &headers).await;
     let current = state
         .order_store
@@ -568,7 +595,18 @@ pub async fn handle_complete_order(
             StatusCode::BAD_REQUEST,
         )
     })?;
-    match settle_topup_with_evidence(&state, &trade_no, Some(evidence), |order| Ok(order.quota)).await {
+    match settle_topup_with_cashback(
+        &state,
+        &trade_no,
+        Some(evidence),
+        (
+            crate::payment::cashback::CashbackBasis::DocumentedManual,
+            config.epay.quota_per_yuan(),
+        ),
+        |order| Ok(order.quota),
+    )
+    .await
+    {
         Ok(TopUpSettlement::Completed { order, credited_quota }) => {
             super::common::record_audit(
                 &state,
