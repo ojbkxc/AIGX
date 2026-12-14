@@ -168,8 +168,9 @@ test('从链接直达外观设置时，选中项可见，切换主题后导航�
     localStorage.setItem('theme', 'light');
   });
   await page.goto('/settings?tab=display');
+  const appearance = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Show', exact: true });
   const active = page.locator('.settings-nav-item[aria-current="page"]');
-  await expect(active).toHaveText('Appearance');
+  await expect(appearance).toHaveAttribute('aria-current', 'page');
   await expect(active).toBeInViewport({ ratio: 1 });
   await page.getByRole('radio', { name: /Dark mode/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
