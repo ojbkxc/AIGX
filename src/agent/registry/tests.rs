@@ -522,6 +522,8 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/users/{id}/2fa",
                 // 判据1 不可逆价值变更：verify_user 给调用者本人入账（等于 AI 自我增值通道）
                 "/api/redemptions/redeem",
+                // Only the human-admin UI should manage bulk archival.
+                "/api/redemptions/archive-used",
                 // 判据4 影响域溢出：全库 KV upsert 覆盖，不可逆
                 "/api/backup/import",
                 // 判据4：同上（加密备份整体覆盖）
@@ -548,6 +550,7 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/backup/export-encrypted",
                 "/api/logs/requests/export",
                 "/api/logs/runtime/export",
+                "/api/redemptions/export",
                 "/api/aff",
                 "/api/users/me",
                 "/api/orders/me",

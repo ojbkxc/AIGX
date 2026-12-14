@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -37,6 +37,8 @@ const RED_COL_DEFS: TableColumnDef[] = [
   { key: 'act', label: '操作', width: 100, locked: true },
 ];
 import { asArray, fmtQuota } from '../lib/utils';
+import { downloadText } from '../lib/format';
+import type { RedemptionItem } from '../types';
 
 interface GenForm {
   count: number;
@@ -46,24 +48,17 @@ interface GenForm {
   expires_at_local: string;
 }
 
-interface RedemptionItem {
-  id: string | number;
-  code?: string;
-  name?: string;
-  quota?: number;
-  status?: number;
-  used_by?: string;
-  created_at?: number;
-  expires_at?: number;
-}
-
 export default function Redemptions({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
   useQuotaRate();
+  const queryClient = useQueryClient();
+  const [archived, setArchived] = useState(false);
+  const [exporting, setExporting] = useState(false);
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
+    resetDeps: [archived],
   });
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, RED_COL_DEFS));
   const [colPanelOpen, setColPanelOpen] = useState(false);
@@ -115,9 +110,9 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
 
   // 兑换码列表（useQuery；page/size 进 queryKey，翻页/改档自动重取）
   const listQuery = useQuery({
-    queryKey: ['redemptions', 'list', page, size],
+    queryKey: ['redemptions', 'list', archived, page, size],
     queryFn: async (): Promise<{ items: RedemptionItem[]; total: number }> => {
-      const res = await api.listRedemptions({ page: String(page), size: String(size) });
+      const res = await api.listRedemptions({ page: String(page), size: String(size), archived: String(archived) });
       return {
         items: asArray<RedemptionItem>(res?.data, '兑换码列表'),
         total: res?.total || 0,
@@ -165,6 +160,40 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleArchive = () => {
+    setConfirmState({
+      title: t('归档已使用的兑换码'),
+      message: t('归档会从当前列表隐藏所有已完成核销的兑换码，不影响额度，可在已归档列表中查看和导出。'),
+      confirmText: t('确认归档'),
+      onConfirm: async () => {
+        const result = await api.archiveUsedRedemptions();
+        if (!result.success || !result.data) throw new Error(t('兑换码归档失败，请重试。'));
+        const { archived: count, failed } = result.data;
+        void queryClient.invalidateQueries({ queryKey: ['redemptions', 'list'] });
+        if (failed > 0) {
+          addToast(t('已归档 {{count}} 条，{{failed}} 条未能归档，请重试。', { count, failed }), 'error');
+        } else {
+          addToast(count ? t('已归档 {{count}} 条兑换码', { count }) : t('没有待归档的兑换码'));
+        }
+      },
+    });
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const response = await api.exportRedemptions(archived);
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/csv')) {
+        throw new Error(t('兑换码导出失败，请重试。'));
+      }
+      downloadText(archived ? 'archived-redemptions.csv' : 'redemptions.csv', await response.text());
+    } catch {
+      addToast(t('兑换码导出失败，请重试。'), 'error');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -225,6 +254,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
   };
 
   const statusBadge = (r: RedemptionItem): JSX.Element => {
+    if (r.claim_state === 'pending') return <span className="badge badge-warning">{t('核销处理中')}</span>;
     const expired = r.status === 1
       && !!r.expires_at && r.expires_at > 0
       && r.expires_at < Date.now() / 1000;
@@ -254,9 +284,16 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       {error && <div className="error-message">{error}</div>}
 
       <Card className="" bodyClassName="">
-        <Button onClick={() => (showGen ? setShowGen(false) : openGen())}>
-          {showGen ? t('取消') : t('批量生成兑换码')}
-        </Button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <Button onClick={() => (showGen ? setShowGen(false) : openGen())}>
+            {showGen ? t('取消') : t('批量生成兑换码')}
+          </Button>
+          <Button variant="outline" onClick={handleArchive} disabled={archived}>{t('归档已使用的兑换码')}</Button>
+          <Button variant="outline" onClick={() => void handleExport()} disabled={exporting || loading || !!error}>
+            {exporting ? t('导出中…') : t('导出 CSV')}
+          </Button>
+        </div>
+        <p className="form-hint">{t('CSV 导出当前视图的全部记录，仅包含兑换码尾号，不含可使用的兑换明码。')}</p>
       </Card>
 
       {showGen && (
@@ -298,7 +335,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       )}
 
       <Card
-        title={`${t('兑换码列表')} (${total})`}
+        title={`${archived ? t('已归档兑换码') : t('兑换码列表')} (${total})`}
         actions={
           <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
             <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
@@ -325,10 +362,18 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
           </div>
         }
       >
+        <div role="group" aria-label={t('兑换码视图')} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+          <Button size="sm" variant={archived ? 'outline' : 'primary'} aria-pressed={!archived} onClick={() => setArchived(false)}>
+            {t('当前列表')}
+          </Button>
+          <Button size="sm" variant={archived ? 'primary' : 'outline'} aria-pressed={archived} onClick={() => setArchived(true)}>
+            {t('已归档')}
+          </Button>
+        </div>
         {loading ? (
           <SkeletonTable columns={8} rows={6} />
         ) : items.length === 0 ? (
-          <EmptyState message={t('暂无兑换码')} />
+          <EmptyState message={archived ? t('暂无已归档兑换码') : t('暂无兑换码')} />
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
             <table className="dense-table">
@@ -365,7 +410,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     {visibleKeySet.has('code') && (
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <code className="key-value" style={{ maxWidth: 200 }}>{r.code}</code>
+                        <code className="key-value" style={{ maxWidth: 200 }}>{r.code || (r.code_suffix ? `••••${r.code_suffix}` : '—')}</code>
                         {r.code && (
                           <button className="btn btn-outline btn-sm" onClick={() => copyToClipboard(r.code as string)}>{t('复制')}</button>
                         )}
@@ -382,7 +427,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     <td>{statusBadge(r)}</td>
                     )}
                     {visibleKeySet.has('used_by') && (
-                    <td>{r.used_by || '—'}</td>
+                    <td style={{ overflowWrap: 'anywhere' }}>{r.used_by_email || (r.used_by ? t('邮箱不可用') : '—')}</td>
                     )}
                     {visibleKeySet.has('created') && (
                     <td>{r.created_at ? new Date(r.created_at > 1e12 ? r.created_at : r.created_at * 1000).toLocaleString() : '—'}</td>

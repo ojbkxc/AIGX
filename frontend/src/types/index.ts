@@ -522,12 +522,18 @@ export interface UserSubscriptionItem {
 
 export interface RedemptionItem {
   id: string;
-  code: string;
-  usage_count?: number;
-  status?: string;
-  created_at?: string;
-  expired_at?: string;
-  [key: string]: unknown;
+  code?: string;
+  code_suffix?: string;
+  name?: string;
+  quota?: number;
+  status?: number;
+  used_by?: string | null;
+  used_by_email?: string | null;
+  claim_state?: 'pending' | 'posted';
+  created_at?: number;
+  used_at?: number | null;
+  expires_at?: number;
+  archived_at?: number;
 }
 
 /** 工单消息（is_me 以工单发起人视角标记） */

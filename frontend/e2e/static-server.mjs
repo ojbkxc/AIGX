@@ -1746,6 +1746,20 @@ function handle(req, res, p, bodyText) {
         size: 20,
       });
     }
+    if (p === '/api/logs/requests/export' && req.method === 'GET') {
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const client = (params.get('client') ?? '').trim().toLowerCase();
+      const suffix = (params.get('key_suffix') ?? '').trim().toLowerCase();
+      const rows = REQUEST_LOGS.map((row) => ({
+        ...row, client_name: row.id === 'log-1' ? 'Cursor' : 'Other client',
+      })).filter((row) => row.client_name.toLowerCase().includes(client) &&
+        (!suffix || row.key_id?.toLowerCase().endsWith(suffix)));
+      if (params.get('format') === 'csv') {
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8' });
+        return res.end(`id,client_name\n${rows.map((row) => `${row.id},${row.client_name}`).join('\n')}\n`);
+      }
+      return sendJson(res, rows);
+    }
     if (p === '/api/logs/requests/clear-preview' && req.method === 'GET') {
       return sendJson(res, {
         success: true,

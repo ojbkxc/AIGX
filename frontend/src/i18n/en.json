@@ -8505,5 +8505,20 @@
   "折合约 {{amount}}": "Approx. {{amount}}",
   "调整原因（可选）": "Reason (optional)",
   "调整原因不能超过 1024 字节。": "The reason must be at most 1,024 bytes.",
-  "扣减额度时请填写原因。": "Enter a reason when reducing quota."
+  "扣减额度时请填写原因。": "Enter a reason when reducing quota.",
+  "CSV 导出当前视图的全部记录，仅包含兑换码尾号，不含可使用的兑换明码。": "The CSV includes all rows in this view, with code endings only and no redeemable codes.",
+  "兑换码导出失败，请重试。": "Could not export redemption codes. Try again.",
+  "兑换码归档失败，请重试。": "Could not archive redemption codes. Try again.",
+  "兑换码视图": "Redemption view",
+  "已归档 {{count}} 条，{{failed}} 条未能归档，请重试。": "Archived {{count}}. Could not archive {{failed}}; try again.",
+  "已归档 {{count}} 条兑换码": "Archived {{count}} redemption codes",
+  "已归档兑换码": "Archived redemption codes",
+  "归档会从当前列表隐藏所有已完成核销的兑换码，不影响额度，可在已归档列表中查看和导出。": "Archive hides all redeemed codes from the current list without changing credit. They remain available to view and export under Archived.",
+  "归档已使用的兑换码": "Archive redeemed codes",
+  "当前列表": "Current list",
+  "暂无已归档兑换码": "No archived codes",
+  "核销处理中": "Redemption pending",
+  "没有待归档的兑换码": "No redeemed codes to archive",
+  "确认归档": "Confirm archive",
+  "邮箱不可用": "Email unavailable"
 }

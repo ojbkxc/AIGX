@@ -46,6 +46,9 @@ pub struct Redemption {
     /// 兑换时间
     #[serde(default)]
     pub used_at: Option<i64>,
+    /// Hidden from the default administrative list without removing the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
     /// None denotes a legacy record; never try to re-credit an old used code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim_state: Option<ClaimState>,
@@ -98,6 +101,7 @@ impl Redemption {
             status: STATUS_UNUSED,
             used_by: None,
             used_at: None,
+            archived_at: None,
             claim_state: None,
             created_at: chrono::Utc::now().timestamp(),
             expires_at,
@@ -133,6 +137,7 @@ impl Redemption {
                     "unused"
                 }
             }
+            STATUS_USED if self.claim_state == Some(ClaimState::Pending) => "pending",
             STATUS_USED => "used",
             STATUS_DISABLED => "disabled",
             _ => "unknown",
@@ -239,27 +244,71 @@ impl RedemptionStore {
         Ok(generated)
     }
 
-    /// 列出所有兑换码（按创建时间倒序）
-    pub fn list(&self) -> Vec<Redemption> {
-        let mut all: Vec<Redemption> = self.by_id.read().values().cloned().collect();
-        all.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+    /// Administrative list ordered newest first, with a stable tie breaker.
+    pub fn list(&self, archived: bool) -> Vec<Redemption> {
+        let mut all: Vec<Redemption> = self
+            .by_id
+            .read()
+            .values()
+            .filter(|r| r.archived_at.is_some() == archived)
+            .cloned()
+            .collect();
+        all.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         all
     }
 
-    /// 分页查询
-    pub fn list_paged(&self, page: usize, size: usize) -> (Vec<Redemption>, usize) {
-        let all = self.list();
+    pub fn list_paged(&self, page: usize, size: usize, archived: bool) -> (Vec<Redemption>, usize) {
+        let all = self.list(archived);
         let total = all.len();
-        let page = page.max(1);
         let size = size.max(1);
-        let start_idx = (page - 1) * size;
-        let paged = if start_idx >= total {
-            Vec::new()
-        } else {
-            let end_idx = (start_idx + size).min(total);
-            all[start_idx..end_idx].to_vec()
-        };
-        (paged, total)
+        let start = page.saturating_sub(1).saturating_mul(size);
+        (all.into_iter().skip(start).take(size).collect(), total)
+    }
+
+    /// Archive only completed or already-used legacy claims. Never remove the
+    /// code index, change the redemption status or hide a recoverable claim.
+    pub fn archive_used(&self) -> (usize, usize) {
+        fn eligible(row: &Redemption) -> bool {
+            row.status == STATUS_USED
+                && row.claim_state != Some(ClaimState::Pending)
+                && row.archived_at.is_none()
+        }
+
+        let now = chrono::Utc::now().timestamp();
+        let candidates: Vec<String> = self
+            .by_id
+            .read()
+            .values()
+            .filter(|row| eligible(row))
+            .map(|row| row.id.clone())
+            .collect();
+        let mut archived = 0;
+        let mut failed = 0;
+        for id in candidates {
+            // Give live redemptions a chance to acquire the writer between rows.
+            // Recheck on every write: another archive may have got here first.
+            let mut by_id = self.by_id.write();
+            let Some(row) = by_id.get_mut(&id).filter(|row| eligible(row)) else {
+                continue;
+            };
+            let mut next = row.clone();
+            next.archived_at = Some(now);
+            match self.store.put(&format!("redemption:{}", row.id), &next) {
+                Ok(()) => {
+                    *row = next;
+                    archived += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Could not archive a completed redemption");
+                    failed += 1;
+                }
+            }
+        }
+        (archived, failed)
     }
 
     /// 按 code 查找
@@ -464,11 +513,47 @@ mod tests {
     }
 
     #[test]
+    fn archive_preserves_completed_claims_and_skips_pending() {
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_owned()));
+        let store = RedemptionStore::new(storage.clone());
+        let codes = store.batch_generate(4, 50, "archive fixture", 0).unwrap();
+        let completed = store.claim_for_wallet(&codes[0].code, "owner").unwrap();
+        store.complete_wallet_claim(&completed.id, "owner").unwrap();
+        store
+            .claim_for_wallet(&codes[1].code, "pending-owner")
+            .unwrap();
+        store.redeem(&codes[2].code, "legacy-owner").unwrap();
+
+        assert_eq!(store.archive_used(), (2, 0));
+        assert_eq!(store.archive_used(), (0, 0));
+        assert_eq!(store.list_paged(1, 1, false).1, 2);
+        assert_eq!(store.list_paged(1, 1, true).1, 2);
+        assert!(store.list(false).iter().any(|r| r.id == codes[1].id));
+        assert!(store.list(false).iter().any(|r| r.id == codes[3].id));
+        drop(store);
+
+        let restarted = RedemptionStore::new(storage);
+        restarted.load().unwrap();
+        assert_eq!(restarted.list(true).len(), 2);
+        assert!(restarted.delete(&codes[0].id).is_err());
+        let replay = restarted.claim_for_wallet(&codes[0].code, "owner").unwrap();
+        assert!(RedemptionStore::wallet_claim_posted(&replay));
+        assert_eq!(replay.id, completed.id);
+        assert!(restarted
+            .claim_for_wallet(&codes[0].code, "different")
+            .is_err());
+        assert!(restarted
+            .claim_for_wallet(&codes[2].code, "legacy-owner")
+            .is_err());
+    }
+
+    #[test]
     fn batch_generate_and_list() {
         let s = store();
         let codes = s.batch_generate(5, 100, "test", 0).unwrap();
         assert_eq!(codes.len(), 5);
-        assert_eq!(s.list().len(), 5);
+        assert_eq!(s.list(false).len(), 5);
         // codes 应唯一
         let mut seen = std::collections::HashSet::new();
         for c in &codes {
@@ -514,6 +599,6 @@ mod tests {
         assert!(s.delete(&codes[0].id).is_err());
         // 未使用可以删
         assert!(s.delete(&codes[1].id).is_ok());
-        assert_eq!(s.list().len(), 1);
+        assert_eq!(s.list(false).len(), 1);
     }
 }

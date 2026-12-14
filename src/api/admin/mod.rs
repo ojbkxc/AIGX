@@ -221,7 +221,8 @@ pub use openapi::handle_openapi_v31;
 
 pub use cache::{handle_cache_clear, handle_cache_stats};
 pub use redemptions::{
-    handle_batch_redemptions, handle_delete_redemption, handle_list_redemptions, handle_redeem,
+    handle_archive_used_redemptions, handle_batch_redemptions, handle_delete_redemption,
+    handle_export_redemptions, handle_list_redemptions, handle_redeem,
 };
 
 pub use playground::handle_playground_transcriptions;

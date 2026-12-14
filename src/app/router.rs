@@ -1112,6 +1112,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 兑换码
         .route("/api/redemptions", get(api::admin::handle_list_redemptions))
         .route(
+            "/api/redemptions/export",
+            get(api::admin::handle_export_redemptions),
+        )
+        .route(
+            "/api/redemptions/archive-used",
+            post(api::admin::handle_archive_used_redemptions),
+        )
+        .route(
             "/api/redemptions/batch",
             post(api::admin::handle_batch_redemptions),
         )

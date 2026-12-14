@@ -2370,7 +2370,7 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
 /// - 字段包含逗号、双引号或换行符（`\n`/`\r`）时，用双引号包裹整个字段；
 /// - 字段内的双引号用两个双引号转义（`"` → `""`）；
 /// - 其余字段原样输出。
-fn csv_escape(s: &str) -> String {
+pub(crate) fn csv_escape(s: &str) -> String {
     // Quoting alone does not stop a spreadsheet interpreting text as a formula.
     let safe;
     let s = if s.starts_with(['\t', '\r', '\n'])

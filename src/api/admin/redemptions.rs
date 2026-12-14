@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
 };
 use serde::Deserialize;
@@ -37,6 +37,8 @@ pub struct AuditLogQuery {
     /// `page_size` 别名（前端两种写法都认；`size` 优先）
     #[serde(default)]
     pub page_size: Option<usize>,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// 兑换请求
@@ -75,6 +77,23 @@ pub async fn handle_batch_redemptions(
     }
 }
 
+fn user_email(state: &AppState, row: &crate::redemption::Redemption) -> Option<String> {
+    row.used_by
+        .as_deref()
+        .and_then(|id| state.user_store.get_by_id(id))
+        .map(|user| user.email)
+}
+
+fn code_tail(code: &str) -> String {
+    let mut tail: Vec<char> = code.chars().rev().take(4).collect();
+    // Do not expose a complete historical code even if it is unusually short.
+    if code.chars().count() <= tail.len() {
+        return String::new();
+    }
+    tail.reverse();
+    tail.into_iter().collect()
+}
+
 /// 列出兑换码
 pub async fn handle_list_redemptions(
     State(state): State<AppState>,
@@ -83,7 +102,21 @@ pub async fn handle_list_redemptions(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     let size = q.page_size.unwrap_or(q.size).clamp(1, 500);
-    let (items, total) = state.redemption_store.list_paged(q.page, size);
+    let (rows, total) = state.redemption_store.list_paged(q.page, size, q.archived);
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut item = serde_json::to_value(row).expect("redemption is JSON-serializable");
+            item["used_by_email"] = serde_json::json!(user_email(&state, row));
+            if row.archived_at.is_some() {
+                item.as_object_mut()
+                    .expect("redemption is an object")
+                    .remove("code");
+                item["code_suffix"] = serde_json::json!(code_tail(&row.code));
+            }
+            item
+        })
+        .collect();
     Ok(Json(serde_json::json!({
         "success": true,
         "data": items,
@@ -91,6 +124,100 @@ pub async fn handle_list_redemptions(
         "page": q.page,
         "size": size,
     })))
+}
+
+/// Archive completed codes only. Credential and wallet state are unchanged.
+pub async fn handle_archive_used_redemptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let store = state.redemption_store.clone();
+    let (archived, failed) = tokio::task::spawn_blocking(move || store.archive_used())
+        .await
+        .map_err(|_| {
+            error_response(
+                "Unable to verify archive result",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+    let data = serde_json::json!({ "archived": archived, "failed": failed });
+    if archived > 0 {
+        let admin_id = admin_id_from_session(&state, &headers).await;
+        record_audit(
+            &state,
+            &admin_id,
+            "archive",
+            "redemptions:used",
+            None,
+            Some(data.clone()),
+        );
+    }
+    Ok(Json(serde_json::json!({ "success": true, "data": data })))
+}
+
+fn redemption_csv(
+    rows: &[crate::redemption::Redemption],
+    email: impl Fn(&crate::redemption::Redemption) -> Option<String>,
+) -> String {
+    use crate::log::csv_escape;
+
+    let mut out = String::from("\u{feff}code_suffix,name,quota,status,used_by_email,created_at,used_at,expires_at,archived_at\r\n");
+    let datetime = |seconds: Option<i64>| {
+        seconds
+            .filter(|value| *value > 0)
+            .and_then(|value| chrono::DateTime::from_timestamp(value, 0))
+            .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default()
+    };
+    for row in rows {
+        let cells = [
+            csv_escape(&code_tail(&row.code)),
+            csv_escape(&row.name),
+            row.quota.to_string(),
+            row.status_text().to_owned(),
+            csv_escape(&email(row).unwrap_or_default()),
+            datetime(Some(row.created_at)),
+            datetime(row.used_at),
+            datetime(Some(row.expires_at)),
+            datetime(row.archived_at),
+        ];
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Export the entire selected view, never live redemption credentials or user IDs.
+pub async fn handle_export_redemptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuditLogQuery>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let csv = tokio::task::spawn_blocking(move || {
+        let rows = state.redemption_store.list(q.archived);
+        redemption_csv(&rows, |r| user_email(&state, r))
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Redemption export failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=redemptions.csv",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        csv,
+    )
+        .into_response())
 }
 
 /// 删除兑换码
@@ -176,5 +303,27 @@ pub async fn handle_redeem(
             )
             .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_keeps_vouchers_and_user_ids_out_of_spreadsheets() {
+        let mut row =
+            crate::redemption::Redemption::new("TEST-CREDENTIAL-ABCD", "+label,one", 5, 0);
+        row.used_by = Some("internal-user-id".into());
+        row.used_at = Some(1_700_000_000);
+        let id = row.id.clone();
+        let exported = redemption_csv(&[row], |_| Some("reader@example.test".to_owned()));
+        assert!(exported.contains("ABCD,\"'+label,one\",5,"));
+        assert!(exported.contains("reader@example.test"));
+        assert!(exported.contains("2023-11-14T22:13:20Z"));
+        assert!(!exported.contains("TEST-CREDENTIAL"));
+        assert!(!exported.contains("internal-user-id"));
+        assert!(!exported.contains(&id));
+        assert!(code_tail("tiny").is_empty());
     }
 }

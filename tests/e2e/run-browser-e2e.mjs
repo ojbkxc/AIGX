@@ -488,6 +488,42 @@ try {
   }
   log('PASS — 发起手工订单不入账；实付仅金额即可、金额不符拒绝、重复确认只记一次流水');
 
+  {
+    // Completed-use archive and CSV work against the real disposable server.
+    const owner = await api(base, 'GET', '/api/users/me', undefined, adminToken);
+    const generated = await api(base, 'POST', '/api/redemptions/batch', {
+      count: 2, quota: 11, name: 'archive regression',
+    }, adminToken);
+    const codes = generated.body?.data;
+    if (!owner.ok || !owner.body?.data?.email || !generated.ok || !Array.isArray(codes) || codes.length !== 2) {
+      die('兑换码归档测试准备失败');
+    }
+    const redeem = () => api(base, 'POST', '/api/redemptions/redeem', { code: codes[0].code }, adminToken);
+    const used = await redeem();
+    const result = await api(base, 'POST', '/api/redemptions/archive-used', {}, adminToken);
+    const current = await api(base, 'GET', '/api/redemptions?archived=false', undefined, adminToken);
+    const archived = await api(base, 'GET', '/api/redemptions?archived=true', undefined, adminToken);
+    const archivedRow = archived.body?.data?.find((r) => r.id === codes[0].id);
+    if (!used.ok || used.body?.data?.replayed !== false || !result.ok || result.body?.data?.archived !== 1 ||
+        !current.ok || !current.body?.data?.some((r) => r.id === codes[1].id) ||
+        current.body.data.some((r) => r.id === codes[0].id) ||
+        !archived.ok || archivedRow?.used_by_email !== owner.body.data.email || archivedRow?.code ||
+        archivedRow?.code_suffix !== codes[0].code.slice(-4)) {
+      die('归档应只隐藏已核销记录，保留邮箱和码尾号');
+    }
+    const csv = await api(base, 'GET', '/api/redemptions/export?archived=true', undefined, adminToken);
+    const retry = await redeem();
+    const again = await api(base, 'POST', '/api/redemptions/archive-used', {}, adminToken);
+    const denied = await api(base, 'GET', '/api/redemptions/export?archived=true');
+    if (!csv.ok || !csv.text.includes(owner.body.data.email) || csv.text.includes(codes[0].code) ||
+        csv.text.includes(codes[1].code) || csv.text.includes(archivedRow.used_by) ||
+        !retry.ok || retry.body?.data?.replayed !== true || again.body?.data?.archived !== 0 ||
+        ![401, 403].includes(denied.status)) {
+      die('兑换码导出不能泄露明码、用户 ID 或改变核销重试');
+    }
+    log('PASS — 归档兑换码、按使用者邮箱导出、同用户重试不重复入账');
+  }
+
   const userFilter = encodeURIComponent('missing-account@example.test');
   for (const endpoint of [
     `/api/tokens?all=1&user=${userFilter}`,

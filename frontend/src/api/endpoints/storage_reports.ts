@@ -24,7 +24,7 @@ import type {
   TrendItem,
   DashboardItem,
 } from '@/types';
-import { API_BASE, buildQuery, reportWindowQs, request, ReportWindow } from '../client';
+import { API_BASE, authHeaders, buildQuery, reportWindowQs, request, ReportWindow } from '../client';
 
 /** 注册选项（GET /api/auth/register/options 公共端点返回） */
 export interface RegisterOptions {
@@ -155,6 +155,10 @@ export const endpoints = {
     request<ApiList<PriceEntry>>('GET', `${API_BASE}/prices`),
   listRedemptions: (params: Record<string, string | number> = {}): Promise<ApiList<RedemptionItem>> =>
     request<ApiList<RedemptionItem>>('GET', `${API_BASE}/redemptions?${buildQuery(params)}`),
+  archiveUsedRedemptions: (): Promise<ApiResponse<{ archived: number; failed: number }>> =>
+    request<ApiResponse<{ archived: number; failed: number }>>('POST', `${API_BASE}/redemptions/archive-used`, {}),
+  exportRedemptions: (archived: boolean): Promise<Response> =>
+    fetch(`${API_BASE}/redemptions/export?archived=${archived}`, { headers: authHeaders() }),
   // 套餐管理（按量套餐：模板 CRUD + 按套餐发放 API Key）
   listPlans: (): Promise<ApiList<PlanItem>> =>
     request<ApiList<PlanItem>>('GET', `${API_BASE}/plans`),

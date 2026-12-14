@@ -146,30 +146,43 @@ test('请求日志下载沿用已应用的客户端筛选与 Key 尾号', async 
   await client.fill(' cursor ');
   await queryButton.click();
 
-  const listExport = (request: import('@playwright/test').Request) => {
+  const exportRequest = (format: 'csv' | 'json') => (request: import('@playwright/test').Request) => {
     const url = new URL(request.url());
-    return request.method() === 'GET' && url.pathname === '/api/logs/requests' &&
-      url.searchParams.get('page') === '1' && url.searchParams.get('size') === '100' &&
-      url.searchParams.get('client') === 'cursor';
+    return request.method() === 'GET' && url.pathname === '/api/logs/requests/export' &&
+      url.searchParams.get('format') === format;
   };
-  const [csv] = await Promise.all([
+  const [csv, csvRequest] = await Promise.all([
     page.waitForEvent('download'),
-    page.waitForRequest(listExport),
+    page.waitForRequest(exportRequest('csv')),
     page.getByRole('button', { name: '导出 CSV', exact: true }).click(),
   ]);
   expect(csv.suggestedFilename()).toBe('request_logs.csv');
+  expect(Object.fromEntries(new URL(csvRequest.url()).searchParams)).toEqual({ format: 'csv', client: 'cursor' });
+  expect(await readFile(await csv.path(), 'utf8')).toContain('log-1');
 
   await key.fill(' CHAT ');
+  const filtered = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/logs/requests' &&
+      url.searchParams.get('key_suffix') === 'CHAT' && url.searchParams.get('client') === 'cursor';
+  });
   await queryButton.click();
-  await expect(page.getByText('当前页命中 1 条')).toBeVisible();
+  await filtered;
   await client.fill('unapplied-draft');
+  const listCalls: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/logs/requests') listCalls.push(request.url());
+  });
   const [json, request] = await Promise.all([
     page.waitForEvent('download'),
-    page.waitForRequest(listExport),
+    page.waitForRequest(exportRequest('json')),
     page.getByRole('button', { name: '导出 JSON', exact: true }).click(),
   ]);
-  const params = new URL(request.url()).searchParams;
-  expect(params.has('key')).toBe(false);
+  expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+    format: 'json', client: 'cursor', key_suffix: 'CHAT',
+  });
   const rows = JSON.parse(await readFile(await json.path(), 'utf8'));
   expect(rows.map((row: { id: string }) => row.id)).toEqual(['log-1']);
+  expect(listCalls).toEqual([]);
 });

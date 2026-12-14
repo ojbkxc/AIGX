@@ -698,7 +698,17 @@ fn paths_payment() -> Value {
             "post": op_params("支付", "手动补单（人工确认到账）", &[path_param("id")])
         },
         "/api/redemptions": {
-            "get": op("支付", "列出兑换码")
+            "get": op_params("支付", "列出兑换码（管理员）", &[
+                query_param("archived", "boolean", "查看已归档记录")
+            ])
+        },
+        "/api/redemptions/archive-used": {
+            "post": op("支付", "归档已完成的兑换码（管理员，不删除核销或额度流水）")
+        },
+        "/api/redemptions/export": {
+            "get": op_params("支付", "导出当前或已归档兑换码 CSV（管理员，不含兑换明码）", &[
+                query_param("archived", "boolean", "导出已归档视图")
+            ])
         },
         "/api/redemptions/batch": {
             "post": op_body("支付", "批量生成兑换码", "count: integer, quota: integer")
@@ -1961,6 +1971,8 @@ mod tests {
         add("/api/ratelimit/config", &["get", "put"]);
         add("/api/ratios", &["get", "put"]);
         add("/api/redemptions", &["get"]);
+        add("/api/redemptions/archive-used", &["post"]);
+        add("/api/redemptions/export", &["get"]);
         add("/api/redemptions/batch", &["post"]);
         add("/api/redemptions/redeem", &["post"]);
         add("/api/redemptions/{id}", &["delete"]);
