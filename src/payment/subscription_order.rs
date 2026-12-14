@@ -100,6 +100,7 @@ impl SubscriptionOrderStore {
     }
 
     /// 创建/覆盖一条订阅订单（order_no 由调用方生成）。
+    #[cfg(test)]
     pub fn create(&self, order: SubscriptionOrder) -> Result<SubscriptionOrder> {
         self.store
             .put(&format!("suborder:{}", order.order_no), &order)?;
