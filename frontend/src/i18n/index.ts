@@ -1,129 +1,153 @@
-import i18n, { type InitOptions } from 'i18next';
+import i18n, { type BackendModule, type InitOptions } from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { unpackLanguageResources, type LanguageResources } from './packed';
 
 export type AppLanguage = 'zh' | 'en';
 
-/** 支持的语言清单（侧边栏/设置页切换器用）
- *
- * 业主 2026-11-27 裁定：**只做中文与英文**。ja / ko / pt-BR / zh-Hant 均不提供
- * （不再保留空占位包——选了会静默 fallback 回中文，属「看起来能切但没生效」的缺陷；
- * 也不收未复核的机翻）。zh-Hant.json 保留在仓库备用，但不进切换器。 */
+// zh-Hant.json remains an editable reference, but is not an enabled language.
 export const SUPPORTED_LANGS: Array<{ code: AppLanguage; label: string }> = [
   { code: 'zh', label: '简体中文' },
   { code: 'en', label: 'English' },
 ];
 
-// 语言检测：优先 localStorage 的 'i18n_lang'，其次浏览器 navigator.language，默认 zh
-function detectLanguage(): AppLanguage {
-  const saved = localStorage.getItem('i18n_lang');
-  if (saved && SUPPORTED_LANGS.some((l) => l.code === saved)) {
-    return saved as AppLanguage;
-  }
-  const nav = (navigator.language || '').toLowerCase();
-  if (nav.startsWith('en')) return 'en';
-  // 其余语言（zh-TW/zh-HK/ja/ko/pt-BR 等）业主裁定不提供 → 回落中文
-  return 'zh';
+const STORAGE_KEY = 'i18n_lang';
+const GEO_REQUEST_LIMIT_MS = 1500;
+const bundleImports: Record<AppLanguage, () => Promise<LanguageResources>> = {
+  zh: async () => unpackLanguageResources((await import('virtual:aigx-zh-resources')).default),
+  en: async () => (await import('./en.json')).default,
+};
+const bundles = new Map<AppLanguage, Promise<LanguageResources>>();
+
+function supported(raw: unknown): AppLanguage | undefined {
+  return raw === 'zh' || raw === 'en' ? raw : undefined;
 }
 
-// ── 语言包全部按需加载 ─────────────────────────────
-// 所有语言包（含 zh）都走动态 import，被 Vite 拆成独立 chunk，不进主包。
-// 英文用户首屏只加载 en.json（≈461KB），不再被 zh.json（≈439KB）拖累；
-// 中文用户启动时按需加载 zh，繁体中文同理。
-const loadedLangs = new Set<AppLanguage>();
+function savedLanguage(): AppLanguage | undefined {
+  try {
+    return supported(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return undefined;
+  }
+}
 
-/** 各语言包的动态 import 映射（含 zh，与 en 同款加载模式）。
- * zh-Hant 保留映射供将来启用，但不进 SUPPORTED_LANGS（业主裁定只 zh/en）。 */
-const bundleImports: Record<string, () => Promise<unknown>> = {
-  zh: () => import('./zh.json'),
-  en: () => import('./en.json'),
-  'zh-Hant': () => import('./zh-Hant.json'),
+function browserLanguage(): AppLanguage {
+  return (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
+}
+
+/** Concurrent consumers share the same request. A later explicit retry can
+ * retry a failed chunk rather than reusing a rejected promise. */
+function loadBundle(lang: AppLanguage): Promise<LanguageResources> {
+  const existing = bundles.get(lang);
+  if (existing) return existing;
+  const pending = bundleImports[lang]().catch((error: unknown) => {
+    bundles.delete(lang);
+    throw error;
+  });
+  bundles.set(lang, pending);
+  return pending;
+}
+
+const backend: BackendModule = {
+  type: 'backend',
+  init() {},
+  read(language, _namespace, callback) {
+    const lang = supported(language);
+    if (!lang) { callback(null, {}); return; }
+    void loadBundle(lang).then((bundle) => callback(null, bundle), (error: unknown) => {
+      callback(error instanceof Error ? error : new Error(String(error)), false);
+    });
+  },
 };
 
-/** 按需加载某语言资源包（已加载则直接返回） */
-async function loadBundle(lang: AppLanguage): Promise<void> {
-  if (loadedLangs.has(lang)) return;
-  const loader = bundleImports[lang];
-  if (!loader) return;
-  const mod = await loader();
-  const bundle = ((mod as { default?: Record<string, string> }).default ?? (mod as Record<string, string>));
-  i18n.addResourceBundle(lang, 'translation', bundle, true, true);
-  loadedLangs.add(lang);
+function geoLanguage(): Promise<AppLanguage | undefined> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GEO_REQUEST_LIMIT_MS);
+  return fetch('/api/public/geo-lang', { signal: controller.signal })
+    .then((response) => response.ok ? response.json() : undefined)
+    .then((body) => supported(body?.data?.lang ?? body?.lang))
+    .catch(() => undefined)
+    .finally(() => clearTimeout(timeout));
 }
 
-const initialLang = detectLanguage();
-
 const initOptions: InitOptions = {
-  // 不预置任何语言包：全部由 loadBundle 按需 addResourceBundle。
-  // zh / en 的 key 集合完全一致（脚本 i18n:check 校验），故英文用户缺键时
-  // 直接回落到「key 本身」（本项目的 key 就是中文原文），无需再加载 zh。
-  resources: {},
-  lng: initialLang,
-  fallbackLng: 'zh',
-  // 允许 key 中包含点号、括号等特殊字符，按原样查找
+  // Locales are complete, parity-checked dictionaries. Missing keys already
+  // render as their Chinese source phrase without fetching a second locale.
+  fallbackLng: false,
+  supportedLngs: SUPPORTED_LANGS.map(({ code }) => code),
+  load: 'languageOnly',
   keySeparator: false,
   nsSeparator: false,
-  interpolation: {
-    escapeValue: false, // React 已防 XSS
-  },
+  interpolation: { escapeValue: false },
   returnNull: false,
   returnEmptyString: true,
 };
 
-/**
- * i18n 就绪 Promise：main.tsx 必须 await 后再挂载 React。
- * - 先把初始语言的语言包动态 import 进来再 resolve，避免首帧闪 key/中文；
- * - 中文用户启动即加载 zh，英文用户只加载 en（不预载 zh）。
- */
+let selection = 0;
+
+/** Load first, then switch. A late GeoIP response or earlier click must not
+ * override a later manual choice. Keep the current dictionary on failure. */
+async function applyLanguage(lang: AppLanguage, turn: number, persist: boolean): Promise<void> {
+  if (turn !== selection) return;
+  try {
+    const bundle = await loadBundle(lang);
+    if (turn !== selection) return;
+    if (!i18n.hasResourceBundle(lang, 'translation')) {
+      i18n.addResourceBundle(lang, 'translation', bundle, true, true);
+    }
+    await i18n.changeLanguage(lang);
+    if (turn === selection) document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    if (persist && turn === selection) {
+      try { localStorage.setItem(STORAGE_KEY, lang); } catch { /* usable for this session */ }
+    }
+  } catch {
+    // Do not switch to an unloaded language or persist a failed selection.
+  }
+}
+
 export const i18nReady: Promise<void> = (async () => {
-  await i18n.use(initReactI18next).init(initOptions);
-  // 语言切换时按需补包（用户手动切换 / geo-lang 端点在初始化后改写都会走到这里）
-  i18n.on('languageChanged', (lng: string) => {
-    if (!lng) return;
-    const code = lng.split('-')[0].toLowerCase();
-    const match = SUPPORTED_LANGS.find(
-      (l) => l.code === lng || l.code.toLowerCase().startsWith(code)
-    );
-    if (!match) return;
-    const alreadyLoaded = loadedLangs.has(match.code);
-    void loadBundle(match.code).then(() => {
-      // 资源包是「切语言之后」才补齐的 → 再切一次触发 react-i18next 重渲染。
-      if (!alreadyLoaded) void i18n.changeLanguage(lng);
-    });
+  const saved = savedLanguage();
+  const preferred = saved ?? browserLanguage();
+  const autoTurn = selection;
+  // Start both lookups now. An alternate GeoIP dictionary may win first
+  // paint only if it is already loaded; never wait for a second download
+  // when the preferred dictionary can render the interface.
+  type Candidate = { lang: AppLanguage; bundle: LanguageResources };
+  let readyRecommendation: Candidate | undefined;
+  const recommendation = saved ? undefined : geoLanguage().then(async (lang) => {
+    if (!lang || lang === preferred || autoTurn !== selection) return undefined;
+    try {
+      readyRecommendation = { lang, bundle: await loadBundle(lang) };
+      return readyRecommendation;
+    } catch {
+      return undefined;
+    }
   });
-  await loadBundle(initialLang);
-  await i18n.changeLanguage(initialLang);
+  const first = await loadBundle(preferred).then(
+    (bundle) => ({ candidate: { lang: preferred, bundle }, error: undefined }),
+    (error: unknown) => ({ candidate: undefined, error }),
+  );
+  const picked = readyRecommendation ?? first.candidate ?? await recommendation;
+  if (!picked) throw first.error;
+  const { lang: initial, bundle } = picked;
+  await i18n.use(backend).use(initReactI18next).init({
+    ...initOptions,
+    lng: initial,
+    resources: { [initial]: { translation: bundle } },
+    partialBundledLanguages: true,
+  });
+  document.documentElement.lang = initial === 'zh' ? 'zh-CN' : 'en';
+  void recommendation?.then((candidate) => {
+    if (candidate && candidate.lang !== initial && !savedLanguage()) {
+      void applyLanguage(candidate.lang, autoTurn, false);
+    }
+  });
 })();
 
 export default i18n;
 
-// ── 按 IP 自动选择语言 ──
-// 用户未手动选过语言（localStorage 无记录）时，请求后端 geo-lang 端点：
-// - 中国大陆 IP → zh，其他 IP → en
-// - 端点返回 null（无代理头/IPv6）或请求失败 → 保持 navigator.language 推断结果
-// - 不写 localStorage：只有用户手动切换（setLanguage）才持久化
-if (!localStorage.getItem('i18n_lang')) {
-  fetch('/api/public/geo-lang')
-    .then((res) => (res.ok ? res.json() : null))
-    .then((body) => {
-      const lang = body?.data?.lang ?? body?.lang;
-      if (lang === 'zh' || lang === 'en') {
-        // 切到 en 时 languageChanged 监听会补英文包，无需在此等待
-        void i18n.changeLanguage(lang);
-      }
-    })
-    .catch(() => {
-      /* 网络失败静默回退，保持现有语言 */
-    });
-}
-
-/**
- * 切换界面语言并持久化到 localStorage。
- * 供 Sidebar / 设置页语言切换器调用。
- */
+/** Keep the existing synchronous return contract for callers. */
 export function setLanguage(lang: AppLanguage): AppLanguage {
-  localStorage.setItem('i18n_lang', lang);
-  // 先确保资源包到位再切语言，避免目标语言首帧回退中文
-  void loadBundle(lang).then(() => i18n.changeLanguage(lang));
+  const turn = ++selection;
+  void i18nReady.then(() => applyLanguage(lang, turn, true)).catch(() => undefined);
   return lang;
 }
-

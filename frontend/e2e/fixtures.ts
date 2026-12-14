@@ -38,18 +38,18 @@ export function makeSessions(count: number, messageCount = 2): SeedSession[] {
  */
 export async function loginAsAdmin(
   page: Page,
-  opts: { sessions?: SeedSession[]; mustChangePassword?: boolean } = {},
+  opts: { sessions?: SeedSession[]; mustChangePassword?: boolean; language?: 'zh' | 'en' | null } = {},
 ): Promise<void> {
-  const { sessions, mustChangePassword = false } = opts;
+  const { sessions, mustChangePassword = false, language = 'zh' } = opts;
   await page.addInitScript(
-    ({ sessionsKey, activeKey, sess, mustChange }) => {
+    ({ sessionsKey, activeKey, sess, mustChange, preferredLanguage }) => {
       localStorage.setItem('token', 'e2e-token');
       localStorage.setItem('expires_at', String(Date.now() + 24 * 3600 * 1000));
       localStorage.setItem('email', 'admin@aigx.local');
       localStorage.setItem('username', 'admin');
       localStorage.setItem('role', 'admin');
-      // 固定语言，避免 navigator.language + geo-lang 造成文案抖动
-      localStorage.setItem('i18n_lang', 'zh');
+      // 普通用例固定语言；启动语言回归可选择真实的浏览器/GeoIP 路径。
+      if (preferredLanguage) localStorage.setItem('i18n_lang', preferredLanguage);
       if (mustChange) localStorage.setItem('must_change_password', '1');
       else localStorage.removeItem('must_change_password');
       if (sess && sess.length > 0) {
@@ -62,6 +62,7 @@ export async function loginAsAdmin(
       activeKey: ACTIVE_KEY,
       sess: sessions ?? null,
       mustChange: mustChangePassword,
+      preferredLanguage: language,
     },
   );
 }

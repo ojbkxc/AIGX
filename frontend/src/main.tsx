@@ -60,7 +60,20 @@ async function loadQuotaRate(): Promise<void> {
 async function bootstrap(): Promise<void> {
   void loadQuotaRate();
   // The shell only needs translations; conversions have their own readiness.
-  await Promise.allSettled([i18nReady]);
+  try {
+    await i18nReady;
+  } catch {
+    // Do not mount an untranslated app when the selected resource chunk fails.
+    const status = document.createElement('p');
+    status.setAttribute('role', 'alert');
+    status.textContent = 'Could not load the interface language. / 界面语言加载失败。';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Reload / 重新加载';
+    retry.addEventListener('click', () => window.location.reload());
+    rootElement?.replaceChildren(status, retry);
+    return;
+  }
   ReactDOM.createRoot(rootElement as HTMLElement).render(
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>

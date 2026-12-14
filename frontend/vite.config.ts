@@ -2,6 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { packLanguageResources } from './src/i18n/packed';
 
 // tailwindcss @tailwindcss/vite 插件将在依赖安装后的 Phase 2 启用：
 // import tailwindcss from '@tailwindcss/vite';
@@ -43,8 +44,34 @@ function emitStaticVersion(): import('vite').Plugin {
   };
 }
 
+/** Keep the editable dictionaries intact. The browser gets only one copy of
+ * identical Chinese keys/values, and reconstructs every entry before use. */
+function packChineseResources(): import('vite').Plugin {
+  const moduleId = 'virtual:aigx-zh-resources';
+  const resolvedId = '\0' + moduleId;
+  const dictionary = resolve(__dirname, 'src/i18n/zh.json');
+  return {
+    name: 'pack-aigx-chinese-resources',
+    resolveId(id) {
+      return id === moduleId ? resolvedId : null;
+    },
+    load(id) {
+      if (id !== resolvedId) return null;
+      this.addWatchFile(dictionary);
+      const data = JSON.parse(readFileSync(dictionary, 'utf8'));
+      const packed = JSON.stringify(packLanguageResources(data));
+      return `export default ${packed};`;
+    },
+    handleHotUpdate({ file, server }) {
+      if (file !== dictionary) return;
+      const module = server.moduleGraph.getModuleById(resolvedId);
+      if (module) return [module];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), emitStaticVersion()],
+  plugins: [react(), packChineseResources(), emitStaticVersion()],
   // 把版本号烧进 bundle：`useVersionGuard` 用它和部署产物里的 version.json 比对，
   // 检测「浏览器还跑着旧 JS、后端已升级」。
   define: {
