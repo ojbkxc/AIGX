@@ -147,9 +147,14 @@ try {
   const modelSearchVisible = await page.locator('.models-search input').isVisible().catch(() => false);
   check('模型管理页面渲染', modelHeading > 0 || modelSearchVisible, 'heading=' + modelHeading);
 
-  // 8. 提示词库（Prompts workspace）— SPA 内导航
-  await page.locator('a[href="/prompts"]').first().click();
-  await page.waitForTimeout(1200);
+  // 8. 提示词库已从主菜单移出；全局搜索仍可直达同一管理页。
+  await page.getByRole('button', { name: '搜索页面与配置项', exact: true }).first().click();
+  const promptSearch = page.getByRole('dialog', { name: '全局搜索' });
+  await promptSearch.getByRole('textbox', { name: '全局搜索' }).fill('提示词库');
+  const promptResult = promptSearch.getByRole('button', { name: /^提示词库/ });
+  await promptResult.click();
+  await page.waitForURL(`${BASE}/prompts`);
+  await page.getByRole('heading', { name: /提示词库|Prompts/ }).first().waitFor();
   await page.screenshot({ path: 'tests/e2e/screenshots/10-prompts.png' });
   const promptsHeading = await page.getByRole('heading', { name: /提示词库|Prompts/ }).count();
   const promptsNewBtn = await page.locator('button', { hasText: /新建提示词|New Prompt/ }).first().isVisible().catch(() => false);
