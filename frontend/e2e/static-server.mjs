@@ -1017,6 +1017,7 @@ function handle(req, res, p, bodyText) {
       Object.assign(ME_ADMIN, ME_OAUTH_SEED);
       return sendJson(res, { success: true, data: null });
     }
+    if (p === '/api/public/quota-rate') return sendJson(res, { success: true, data: { quota_per_yuan: 200 } });
     if (p === '/api/models/available') return sendJson(res, { success: true, data: ['glm-4'] });
     if (p === '/api/network/status') return sendJson(res, { success: true, data: { enabled: true } });
     if (p === '/api/dashboard/realtime') return sendJson(res, { success: true, data: { window_secs: 300, total_requests: 0, qps: 0, avg_latency_ms: 0, error_rate: 0, errors: 0 } });
