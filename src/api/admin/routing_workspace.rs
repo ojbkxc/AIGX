@@ -410,14 +410,14 @@ fn queue_scope_model(mapper: &crate::model::ModelMapper, model: &str) -> String 
 }
 
 /// 工作台候选队列：复用 `/api/routing/queue` 的同一判定序列与投影 helper
-/// （`resolve_profile` → `select_for_model_by_strategy` → `plan_route` →
-/// `queue_projection`），保证工作台看到的队首与真实首挑同口径。
+/// （`resolve_profile` → `preview_model_candidates` → `plan_route` →
+/// `queue_projection`），队首仅代表当前配置下的示例顺序。
 fn queue_snapshot(state: &AppState, model: &str) -> Value {
     let policy = state.routing_policy.snapshot();
     let profile = resolve_profile(&policy, model, &state.model_mapper, None);
     // P2：渠道选择键 = 别名解析后的上游真名（display 的 "model" 仍是请求名）。
     let scope_model = queue_scope_model(&state.model_mapper, model);
-    let ordered = state.channel_store.select_for_model_by_strategy(
+    let ordered = state.channel_store.preview_model_candidates(
         &scope_model,
         profile.strategy,
         &state.pricing_store,

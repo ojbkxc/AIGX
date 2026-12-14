@@ -795,3 +795,73 @@
     min-height: 44px;
   }
 }
+
+/* The default is an editor, not a graph. The graph is an opt-in view of the same draft. */
+.rt-shell {
+  gap: clamp(14px, 2.4vw, 30px);
+}
+.rt-shell-rail {
+  background: transparent;
+}
+.rt-workspace-editor {
+  border-color: var(--border-color);
+  background: transparent;
+}
+.rt-workspace-editor-head {
+  gap: 4px 12px;
+}
+.rt-workspace-editor .routing-canvas--simple {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rt-workspace-save {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 10px 0;
+  border-block: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+.rt-rail-advanced > summary {
+  color: var(--text-muted);
+  padding: 8px;
+  font-size: .8125rem;
+  cursor: pointer;
+}
+.rt-mobile-scope {
+  display: none;
+}
+.rt-workspace-forecast,
+.rt-shell-main,
+.rt-shell-main > div {
+  min-width: 0;
+}
+@media (max-width: 900px) {
+  .rt-mobile-scope {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: .8125rem;
+    color: var(--text-muted);
+  }
+}
+
+.rt-config-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.rt-workspace-forecast-column { min-width: 0; }
+.rt-forecast-link {
+  color: var(--primary-color);
+  font-size: .8125rem;
+}
+@media (min-width: 1360px) {
+  .rt-config-overview:has(.routing-canvas--simple) {
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  }
+  .rt-config-overview:has(.routing-canvas--simple) .rt-forecast-link { display: none; }
+}

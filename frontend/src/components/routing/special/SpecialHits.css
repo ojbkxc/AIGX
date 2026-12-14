@@ -46,6 +46,37 @@
   margin-left: auto;
 }
 
+.rt-hits-scope {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.rt-hits-row-link {
+  width: 100%;
+  color: var(--text-main);
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  cursor: pointer;
+}
+
+.rt-hits-row-link:hover {
+  background: color-mix(in srgb, var(--text-main) 5%, transparent);
+}
+
+.rt-hits-row-link:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+.rt-hits-row-action {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .rt-hits-list {
   display: flex;
   flex-direction: column;

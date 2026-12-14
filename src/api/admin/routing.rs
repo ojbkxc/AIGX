@@ -287,11 +287,8 @@ pub async fn handle_routing_defaults(
 }
 /// GET /api/routing/queue?model=xxx — 候选队列预演（对照 Agent2API 路由队列可见化）。
 ///
-/// 只读预演：复用数据面同一套过滤排序（`select_for_model`：启用/冷却/
-/// 断路器/AIMD 过滤 + 策略排序，**不推进 round_robin 游标**），把
-/// 「谁排第一、谁被挡在门外」回显给管理页，保存策略前就能看到效果。
-/// 注意：round_robin 策略下实际首挑由游标决定，预演以静态排序为准；
-/// weighted / ranked 策略下预演与实际首挑一致（页面文案已注明）。
+/// 只读预演：复用正常渠道过滤和档案裁剪，不占半开租约，不推进轮询。
+/// 单模型键、当前配置和代表性顺序均不代表真实请求的下一跳。
 ///
 /// `model` **可省**（对齐 A2A `get_routing_queue`：省略或空 = 「不限模型」的
 /// 全局队列，不收窄到「提供该模型的家」）。A2A 的原话是「面板在没有模型上下文
@@ -316,11 +313,9 @@ pub async fn handle_routing_queue(
         &state.model_mapper,
         None,
     );
-    // 通过筛选的有序候选（与数据面 resolve_bridges 同一口径：按当前路由
-    // 策略过滤排序——预演的队首才有「首挑预测」价值）
-    // P2：选路键与数据面一致——全局别名按上游真名选渠道（回显仍用请求名）。
+    // 在当前模型键上预演，不模拟真实请求的多目标、Key 权限或会话状态。
     let routing_name = state.model_mapper.resolve(scope_name);
-    let ordered = state.channel_store.select_for_model_by_strategy(
+    let ordered = state.channel_store.preview_model_candidates(
         &routing_name,
         profile.strategy,
         &state.pricing_store,
@@ -868,18 +863,11 @@ pub async fn handle_routing_preview(
         &state.model_mapper,
         group_id,
     );
-    let ordered = {
-        // #40 §1 预演同口径：渠道级能力粗筛随账号池下线移除（数据面
-        // resolve_bridges_needs 同样不再消费 needs）—— 不过滤，与数据面一致。
-        state.channel_store.select_for_model_by_strategy_filtered(
-            // P2：与数据面同键——全局别名按上游真名筛渠道（模型档案沿用
-            // origin 的「请求名优先、映射名兜底」双匹配，见 resolve_profile）。
-            &state.model_mapper.resolve(model),
-            profile.strategy,
-            &state.pricing_store,
-            None,
-        )
-    };
+    let ordered = state.channel_store.preview_model_candidates(
+        &state.model_mapper.resolve(model),
+        profile.strategy,
+        &state.pricing_store,
+    );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &ordered);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
     let (ordered_json, blocked_json) = queue_projection(&state, &plan, &breaker_map);

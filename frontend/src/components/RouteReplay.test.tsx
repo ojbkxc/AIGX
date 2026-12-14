@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from 'i18next';
 import type { RouteReplayAttemptItem, RouteReplaySnapshot } from '../types/routing-replay';
@@ -63,6 +63,10 @@ describe('历史请求摘要', () => {
     expect(summary.getByText('第 1 次：通道一 失败（HTTP 429）')).toBeTruthy();
     expect(summary.getByText('最终渠道：通道二')).toBeTruthy();
     expect(summary.getByText('请求结果：成功')).toBeTruthy();
+    const disclosure = screen.getByText('查看已保存的路由明细');
+    expect(disclosure.parentElement?.hasAttribute('open')).toBe(false);
+    fireEvent.click(disclosure);
+    expect(disclosure.parentElement?.hasAttribute('open')).toBe(true);
     expect(screen.getByText(/最后一条已记录尝试耗时 3.0s/)).toBeTruthy();
     expect(screen.queryByText(/总耗时/)).toBeNull();
     expect(apiMock.getRouteReplay).toHaveBeenCalledWith('req-1');
@@ -76,6 +80,7 @@ describe('历史请求摘要', () => {
     expect(summary.getByText('最终渠道：未记录')).toBeTruthy();
     expect(summary.getByText(/部分或全部尝试明细未记录/)).toBeTruthy();
     expect(summary.queryByText(/candidate-only/)).toBeNull();
+    fireEvent.click(screen.getByText('查看已保存的路由明细'));
     expect(screen.getByRole('table', { name: '选路情况' }).textContent).toContain('未记录尝试');
     expect(screen.queryByText('成功')).toBeNull();
   });
@@ -93,5 +98,29 @@ describe('历史请求摘要', () => {
     expect(summary.getByText('请求结果：失败')).toBeTruthy();
     expect(summary.getByText(/部分或全部尝试明细未记录/)).toBeTruthy();
     expect(summary.queryByText(/HTTP/)).toBeNull();
+  });
+
+  it('展开历史细节也不读取现行配置，只有明确点击比较才读取', async () => {
+    apiMock.getRoutingWorkspace.mockResolvedValue({ success: true, data: {} });
+    open({
+      model: 'example',
+      candidate_channels: ['candidate'],
+      filtered_channels: [{ channel_id: 'skipped', reason: 'blocked' }],
+    });
+    const disclosure = await screen.findByText('查看已保存的路由明细');
+    fireEvent.click(disclosure);
+    expect(screen.getByText('已保存 1 个候选 · 1 个已过滤渠道')).toBeTruthy();
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '对比当前配置' }));
+    expect(await screen.findByRole('dialog', { name: '当时配置与当前配置' })).toBeTruthy();
+    expect(apiMock.getRoutingWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('找不到请求时显示历史查询空态，不会用当前配置补全', async () => {
+    apiMock.getRouteReplay.mockRejectedValue(Object.assign(new Error('Log not found'), { status: 404 }));
+    render(<I18nextProvider i18n={testI18n}><RouteReplayView requestId="missing" /></I18nextProvider>);
+    expect(await screen.findByText(/未找到此请求的历史记录/)).toBeTruthy();
+    expect(screen.queryByText('查看已保存的路由明细')).toBeNull();
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
   });
 });

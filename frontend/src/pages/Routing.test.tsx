@@ -10,16 +10,12 @@
  *    新 minutes 重新请求 /routing/flow。
  * 3. 既有能力面（分层档案 / 三态控件）在新 rail 下仍原样可用。
  *
- * 注：预演（preview）工作台自 v1.0.93 起按「严格对齐 A2A」隐藏
- * （Routing.tsx 的 SHOW_ROUTING_ENHANCED=false），不再测试预演交互，
- * 只断言页面不渲染预演入口 —— 防止它悄悄回来。
- *
  * mock 按后端 serde 的真实形状构造（RoutingProfiles 三层、字段全 Option），
  * 页面必须在该形状下不崩 —— 本仓出过
  * 「界面假定的形状与真实投影不匹配」的事故（#31）。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -193,7 +189,7 @@ describe('Routing 页冒烟', () => {
     expect(apiMock.getRouteReplay).not.toHaveBeenCalledWith('newer-request');
   });
 
-  it('模式分段两项 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演不出现', async () => {
+  it('模式分段两项 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演只读', async () => {
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
@@ -258,11 +254,40 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(railButton(container, '全局默认'));
     await waitFor(() => expect(container.textContent).toContain('有未保存的修改'));
 
-    // 预演工作台自 v1.0.93 隐藏：页面不应渲染预演输入/按钮
-    expect(
-      container.querySelector('input[placeholder="模型名（请求名）"]'),
-    ).toBeNull();
-    expect(screen.queryAllByText('预演').length).toBe(0);
+    expect(screen.getByRole('region', { name: '已保存配置的候选预演' })).toBeTruthy();
+    expect(screen.getByText(/不包含草稿、不发送上游请求/)).toBeTruthy();
+    expect(apiMock.getRoutingQueue).not.toHaveBeenCalled();
+    const previewModel = screen.getByRole('textbox', { name: '输入模型名（请求名），如 gpt-4o' });
+    apiMock.getRoutingQueue.mockResolvedValueOnce({ data: { strategy: 'ranked', ordered: [], appliedLayers: ['global'] } });
+    fireEvent.change(previewModel, { target: { value: ' example-model ' } });
+    fireEvent.keyDown(previewModel, { key: 'Enter' });
+    await screen.findByText('没有可用候选');
+    expect(apiMock.getRoutingQueue).toHaveBeenCalledWith('example-model');
+    expect(apiMock.previewRouting).not.toHaveBeenCalled();
+    expect(screen.queryByText('没有可用候选')).toBeTruthy();
+    fireEvent.change(previewModel, { target: { value: 'other-model' } });
+    expect(screen.queryByText('没有可用候选')).toBeNull();
+
+  });
+
+  it('保存中的后续编辑不会被响应覆盖，且只把已提交的快照标为已保存', async () => {
+    let complete!: () => void;
+    apiMock.saveRoutingProfiles.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    const { container } = renderRouting();
+    await screen.findByText('分层档案');
+    fireEvent.click(railButton(container, 'gpt-4o'));
+    const clears = () => within(container.querySelector('.rt-workspace-editor') as HTMLElement).getAllByRole('radio', { name: '清空' });
+    fireEvent.click(clears()[0]);
+    fireEvent.click(screen.getByRole('button', { name: '保存档案' }));
+    await waitFor(() => expect(apiMock.saveRoutingProfiles).toHaveBeenCalledTimes(1));
+    const submitted = apiMock.saveRoutingProfiles.mock.calls[0][0];
+    fireEvent.click(clears()[1]);
+    await act(async () => complete());
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(false);
+    apiMock.saveRoutingProfiles.mockResolvedValueOnce({ data: submitted });
+    fireEvent.click(screen.getByRole('button', { name: '保存档案' }));
+    expect(apiMock.saveRoutingProfiles.mock.calls[1][0]).not.toEqual(submitted);
   });
 
   it('按模型名或路由组 ID 筛选，收起再展开不清空筛选', async () => {
@@ -566,6 +591,9 @@ describe('Routing 页冒烟', () => {
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
+    expect(container.querySelector('.routing-canvas-edges')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
+
     // ① 外壳与画布布局
     const shell = container.querySelector('.routing-config-shell');
     expect(shell).toBeTruthy();
@@ -615,6 +643,7 @@ describe('Routing 页冒烟', () => {
       expect(container.querySelector('[data-route-scope][data-active]')?.getAttribute('data-route-scope')).toBe('m:gpt-4o'),
     );
 
+    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
     const node = container.querySelector<HTMLElement>('[data-route-node="g1"]');
     expect(node).toBeTruthy();
     expect(node?.hasAttribute('data-route-connected')).toBe(true);
@@ -637,6 +666,7 @@ describe('Routing 页冒烟', () => {
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     fireEvent.click(railButton(container, 'gpt-4o'));
+    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
     await waitFor(() =>
       expect(container.querySelector('[data-route-node="g1"]')?.hasAttribute('data-route-running')).toBe(
         true,

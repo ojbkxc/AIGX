@@ -278,6 +278,27 @@
 }
 .rr-summary-result > * { min-width: 0; }
 
+.rr-disclosure {
+  margin-top: 12px;
+  border: 1px solid var(--border-color, var(--border, #e5e5e5));
+  border-radius: var(--r-lg, 10px);
+}
+.rr-disclosure > summary {
+  padding: 10px 14px;
+  color: var(--text-primary, var(--text));
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rr-disclosure > summary:focus-visible {
+  outline: 2px solid var(--primary-color, #6366f1);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+.rr-disclosure-body {
+  padding: 0 14px 14px;
+}
+
 /* 模型改写：客户端模型 → 实际使用 */
 .rr-exec-rewrite-flow {
   display: flex;

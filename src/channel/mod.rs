@@ -1515,6 +1515,17 @@ impl ChannelStore {
     /// **确定性**候选线，因此把「过滤」与「策略排序」拆开，避免顺序语义被
     /// 加权随机的摇序污染。
     fn collect_candidates(&self, model: &str, coarse: Option<ChannelGate<'_>>) -> Vec<Channel> {
+        self.collect_candidates_using(model, coarse, |id| {
+            self.is_dispatch_allowed(id) && self.circuit_breaker.allow_request(id)
+        })
+    }
+
+    fn collect_candidates_using(
+        &self,
+        model: &str,
+        coarse: Option<ChannelGate<'_>>,
+        can_dispatch: impl Fn(&str) -> bool,
+    ) -> Vec<Channel> {
         self.channels
             .read()
             .iter()
@@ -1526,8 +1537,7 @@ impl ChannelStore {
                     // 快照判断 —— 因此这里必须用 `auto_pick_supports`（它内部
                     // 处理了「models 空 → 按 discovered_models 收窄」）。
                     && c.auto_pick_supports(model)
-                    && self.is_dispatch_allowed(&c.id)
-                    && self.circuit_breaker.allow_request(&c.id)
+                    && can_dispatch(&c.id)
                     && self.aimd_allows(&c.id)
                     // P0-2：渠道×模型负缓存（404/模型下架）——只跳过该渠道
                     // 该模型，不碰断路器、不影响该渠道其它模型。
@@ -1601,6 +1611,15 @@ impl ChannelStore {
         coarse: Option<ChannelGate<'_>>,
     ) -> Vec<Arc<Channel>> {
         let ordered = self.select_for_model_order_arc(model, coarse);
+        self.arrange_provider_candidates(model, ordered, true)
+    }
+
+    fn arrange_provider_candidates(
+        &self,
+        model: &str,
+        ordered: Vec<Arc<Channel>>,
+        rotate: bool,
+    ) -> Vec<Arc<Channel>> {
         // 按首次出现切段：有序线上某家第一次出现的位置 = 该家最优优先级，
         // 段序即为「各家最优候选之间」的优先级顺序（与上游 `provider_order` 一致）。
         let mut groups: Vec<(String, Vec<Arc<Channel>>)> = Vec::new();
@@ -1621,7 +1640,11 @@ impl ChannelStore {
             // 家内游标：与 round_robin 共用同一把 per-group 计数器
             // （按 model + 家区分；取模只对**这一家过滤后的成员数**做）。
             let group_id = format!("provider:{model}:{key}");
-            let start = self.balancer.next_index(&group_id, len);
+            let start = if rotate {
+                self.balancer.next_index(&group_id, len)
+            } else {
+                0
+            };
             for offset in 0..len {
                 arranged.push(Arc::clone(&members[(start + offset) % len]));
             }
@@ -2544,6 +2567,15 @@ impl ChannelStore {
         coarse: Option<ChannelGate<'_>>,
     ) -> Vec<Arc<Channel>> {
         let candidates = self.select_for_model_filtered_arc(model, coarse);
+        self.rank_channel_candidates(model, pricing_store, candidates)
+    }
+
+    fn rank_channel_candidates(
+        &self,
+        model: &str,
+        pricing_store: &crate::pricing::PricingStore,
+        candidates: Vec<Arc<Channel>>,
+    ) -> Vec<Arc<Channel>> {
         if candidates.len() <= 1 {
             return candidates;
         }
@@ -3214,6 +3246,58 @@ impl ChannelStore {
             .into_iter()
             .map(|c| (*c).clone())
             .collect()
+    }
+
+    /// Management preview for a single model selection key. Uses the same
+    /// eligibility filters as live routing, without taking probe leases or
+    /// advancing either round-robin cursor. Ties and randomized choices use
+    /// representative static order; this is not a prediction of the next call.
+    pub(crate) fn preview_model_candidates(
+        &self,
+        model: &str,
+        strategy: routing_policy::RouteStrategy,
+        pricing_store: &crate::pricing::PricingStore,
+    ) -> Vec<Arc<Channel>> {
+        use routing_policy::RouteStrategy;
+
+        let mut candidates = self.collect_candidates_using(model, None, |id| {
+            self.can_preview_dispatch(id) && self.circuit_breaker.allows_read_only(id)
+        });
+        candidates.sort_by_key(|ch| std::cmp::Reverse(ch.priority));
+        match strategy {
+            RouteStrategy::Weighted => {
+                // Higher weight is more likely, not a guarantee of first pick.
+                candidates.sort_by_key(|ch| {
+                    (
+                        std::cmp::Reverse(ch.priority),
+                        std::cmp::Reverse(ch.weight.max(1)),
+                    )
+                });
+            }
+            RouteStrategy::RoundRobin => {
+                candidates.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
+            }
+            _ => {}
+        }
+        let ordered = candidates.into_iter().map(Arc::new).collect();
+        match strategy {
+            RouteStrategy::Ranked => self.rank_channel_candidates(model, pricing_store, ordered),
+            RouteStrategy::Provider => self.arrange_provider_candidates(model, ordered, false),
+            _ => ordered,
+        }
+    }
+
+    /// Read availability without taking, refreshing, or clearing a lease.
+    fn can_preview_dispatch(&self, id: &str) -> bool {
+        let Some(expiry) = self.cooldowns.get(id) else {
+            return true;
+        };
+        let now = Instant::now();
+        *expiry <= now
+            && self
+                .half_open_inflight
+                .get(id)
+                .is_none_or(|lease| now.saturating_duration_since(*lease) > HALF_OPEN_TTL)
     }
 
     /// [`Self::select_for_model_by_strategy_filtered`] 的 `Arc` 版本
@@ -4231,6 +4315,83 @@ mod tests {
             s.clear_cooldown("a");
             assert!(!s.is_in_cooldown("a"));
         });
+    }
+
+    #[test]
+    fn routing_preview_never_takes_cooldown_or_breaker_probe_lease() {
+        use routing_policy::RouteStrategy;
+
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let channels = ChannelStore::new(Arc::clone(&storage));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        channels.channels.write().extend([
+            sample("cooldown-probe", 5, vec!["m"]),
+            sample("breaker-probe", 5, vec!["m"]),
+            sample("cooling", 5, vec!["m"]),
+        ]);
+        let now = Instant::now();
+        channels.cooldowns.insert("cooldown-probe".into(), now);
+        channels
+            .cooldowns
+            .insert("cooling".into(), now + Duration::from_secs(60));
+        channels.circuit_breaker().update_params(1, 0, 1);
+        channels
+            .circuit_breaker()
+            .record_failure("breaker-probe", circuit_breaker::FailureType::ServerError);
+        assert_eq!(
+            channels.circuit_breaker().get_state("breaker-probe"),
+            "halfopen"
+        );
+
+        for strategy in [
+            RouteStrategy::Weighted,
+            RouteStrategy::RoundRobin,
+            RouteStrategy::Order,
+            RouteStrategy::Provider,
+            RouteStrategy::Ranked,
+        ] {
+            let preview = channels.preview_model_candidates("m", strategy, &pricing);
+            assert_eq!(preview.len(), 2);
+            assert!(preview.iter().all(|ch| ch.id != "cooling"));
+        }
+        assert!(channels.is_dispatch_allowed("cooldown-probe"));
+        assert!(channels.circuit_breaker().allow_request("breaker-probe"));
+        assert!(channels
+            .preview_model_candidates("m", RouteStrategy::Order, &pricing)
+            .is_empty());
+        assert!(!channels.is_dispatch_allowed("cooldown-probe"));
+        assert!(!channels.circuit_breaker().allow_request("breaker-probe"));
+    }
+
+    #[test]
+    fn routing_preview_does_not_advance_model_or_provider_rotation() {
+        use routing_policy::RouteStrategy;
+
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let channels = ChannelStore::new(Arc::clone(&storage));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        channels
+            .channels
+            .write()
+            .extend([sample("b", 10, vec!["m"]), sample("a", 10, vec!["m"])]);
+
+        for (strategy, first, second) in [
+            (RouteStrategy::RoundRobin, "a", "b"),
+            (RouteStrategy::Provider, "b", "a"),
+        ] {
+            let picked =
+                channels.select_for_model_by_strategy_filtered_arc("m", strategy, &pricing, None);
+            assert_eq!(picked[0].id, first);
+            for _ in 0..3 {
+                let preview = channels.preview_model_candidates("m", strategy, &pricing);
+                assert_eq!(preview[0].id, first, "preview uses static order");
+            }
+            let next =
+                channels.select_for_model_by_strategy_filtered_arc("m", strategy, &pricing, None);
+            assert_eq!(next[0].id, second, "preview must not advance live rotation");
+        }
     }
 
     /// 半开探测：冷却到期后 `is_dispatch_allowed` 仅放行首个试探请求，第二个被拦截。

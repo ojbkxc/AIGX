@@ -7,9 +7,8 @@
  * `visionCompatibility` 就是「这次请求被谁改写过」——与请求回放页读的是同一份数据。
  * 所以这里取一页最近请求、按改写类型筛出这条路由的即可。
  *
- * ── 为什么不点进详情 ──────────────────────────────────────────
- * 浏览记录只留「请求回放」一个入口（右上角「查看全部」切到回放 rail）。配置页里
- * 再做一套点开详情的交互，两处迟早会走偏，而配置页的主角应该是规则。
+ * ── 查看命中 ────────────────────────────────────────────────
+ * 行点击仍打开唯一的「请求回放」，配置页不再另外实现详情。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -41,7 +40,7 @@ export default function SpecialHits({
 }: {
   kind: SpecialHitsKind;
   active: boolean;
-  onOpenReplay(): void;
+  onOpenReplay(requestId?: string): void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [rows, setRows] = useState<RoutingTraceRow[]>([]);
@@ -103,15 +102,17 @@ export default function SpecialHits({
       <header className="rt-hits-head">
         <h3>{t('最近命中')}</h3>
         <span className="rt-hits-count">{t('最近 {{n}} 条', { n: hits.length })}</span>
-        <Button variant="outline" size="sm" className="rt-hits-more" onClick={onOpenReplay}>
-          {t('查看全部')}
+        <Button variant="ghost" size="sm" className="rt-hits-more" onClick={() => onOpenReplay()}>
+          {t('请求回放')}
         </Button>
       </header>
+      <p className="rt-hits-scope">{t('最多扫描最近 {{n}} 条回放', { n: WINDOW })}</p>
       <div className="rt-hits-list">
         {hits.map(({ row, rewrite }, i) => {
           const when = toMillis(row.ts);
-          return (
-            <div className="rt-hits-row" key={`${row.id}-${row.ts ?? i}`}>
+          const rowKey = `${row.id}-${row.ts ?? i}`;
+          const details = (
+            <>
               <span className="rt-hits-flow">
                 <span className="rt-hits-from" title={rewrite.from}>{rewrite.from || '—'}</span>
                 <span className="rt-hits-arrow" aria-hidden="true">→</span>
@@ -124,7 +125,20 @@ export default function SpecialHits({
                 </span>
                 <span className="rt-hits-status">{row.status != null ? row.status : '—'}</span>
               </span>
-            </div>
+            </>
+          );
+          return /^[a-z0-9_-]{1,128}$/i.test(row.id) ? (
+            <button
+              className="rt-hits-row rt-hits-row-link"
+              type="button"
+              key={rowKey}
+              onClick={() => onOpenReplay(row.id)}
+            >
+              {details}
+              <span className="rt-hits-row-action">{t('查看此请求回放')}</span>
+            </button>
+          ) : (
+            <div className="rt-hits-row" key={rowKey}>{details}</div>
           );
         })}
         {!hits.length ? (

@@ -16,10 +16,10 @@
  * 数据缺口由 be-fix #32 补。
  *
  * 数据源：GET /api/routing/replay/{request_id}（be-fix Phase1-B）。
- * 三态降级：端点 404（未就绪）/ 200 无回放字段（旧记录）/ 请求失败。
+ * 三态降级：404（找不到历史记录）/ 200 无回放字段（旧记录）/ 请求失败。
  * 性能约束：挂载即单次拉取、不轮询、无首屏开销（日志详情 Tab 激活才挂载）。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { formatDateTime } from '../lib/format';
@@ -109,8 +109,9 @@ function rewriteBadge(special: SpecialRouteTrace | null | undefined): { label: s
 /** vision 改写的说明行（上游：辅助识图 vs 整次接管；mode 仅 vision 有值） */
 function rewriteDetail(special: SpecialRouteTrace | null | undefined): string | null {
   if (!special || special.kind !== 'vision') return null;
-  const assist = special.mode === 'assist_call' || special.mode === 'assist';
-  return assist ? '辅助识图，读图结果交回原模型继续回答' : '整次请求交给视觉模型';
+  if (special.mode === 'assist_call' || special.mode === 'assist') return '辅助识图，读图结果交回原模型继续回答';
+  if (special.mode === 'switch') return '整次请求交给视觉模型';
+  return null;
 }
 
 /** 逐账号跳过分组（可折叠；形状守卫：groups 缺省/空 = 整节不渲染） */
@@ -290,12 +291,12 @@ export function RouteReplayView({
     );
   }
 
-  // 端点 404：后端快照能力尚未就绪，空态降级不报错
+  // 404：请求 ID 无法在可用历史中定位；无法据此区分不存在或已经过期。
   if (errStatus === 404) {
     return (
       <div>
         <EmptyState
-          message={t('路由回放快照端点尚未就绪（后端建设中）。就绪后这里会显示该请求当时的候选顺序、跳过原因与执行时间线。')}
+          message={t('未找到此请求的历史记录。请核对请求 ID，或返回请求列表重新选择。')}
         />
         {onReset ? (
           <button type="button" className="rr-exec-reset" onClick={onReset} style={{ marginTop: 8 }}>
@@ -325,7 +326,7 @@ export function RouteReplayView({
   )) {
     return (
       <div className="rr-degraded">
-        <p>{t('该请求没有保存选路快照（旧记录或快照未启用），下方为日志基础字段。')}</p>
+        <p>{t('该请求没有保存选路快照，无法回放当时的选路过程。')}</p>
         {onReset ? (
           <button type="button" className="rr-exec-reset" onClick={onReset} style={{ marginTop: 8 }}>
             {t('重新选择请求')}
@@ -444,6 +445,7 @@ export function RouteReplayView({
       <section className="rr-section rr-summary" aria-label={t('历史请求摘要')}>
         <h4>{t('历史请求摘要')}</h4>
         <p className="rr-summary-result">
+          <strong>{t('请求结果：{{result}}', { result: outcomeLabel })}</strong>
           {firstFailure ? (
             <span>
               {t('第 {{n}} 次：{{channel}} 失败', {
@@ -454,7 +456,6 @@ export function RouteReplayView({
             </span>
           ) : null}
           <span>{t('最终渠道：{{channel}}', { channel: carrier })}</span>
-          <strong>{t('请求结果：{{result}}', { result: outcomeLabel })}</strong>
         </p>
         <p className="rr-note">
           {t('只显示当时保存的记录，不按当前配置推断。')}
@@ -462,123 +463,113 @@ export function RouteReplayView({
         </p>
       </section>
 
-      {/* ② 模型改写（A2A routing-exec-rewrite）：客户端模型 → 实际使用；无改写不渲染。
-          类型徽标 = special_route.kind（压缩/标题/图片兼容），回放投影带出后即显示。 */}
-      {snap?.origin_model && snap?.model && snap.origin_model !== snap.model ? (
-        <section className="rr-section rr-exec-rewrite">
-          <header className="rr-exec-rewrite-head" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <b>{t('模型改写')}</b>
-            {(() => {
-              const badge = rewriteBadge(snap.special_route);
-              if (!badge) return null;
-              return (
-                <span className={`rr-badge ${badge.tone === 'brand' ? 'rr-badge-brand' : badge.tone === 'warn' ? 'rr-badge-bad' : 'rr-badge-mute'}`}>
-                  {t(badge.label)}
-                </span>
-              );
-            })()}
-            {(() => {
-              const detail = rewriteDetail(snap.special_route);
-              return detail ? <span className="rr-note" style={{ margin: 0 }}>{t(detail)}</span> : null;
-            })()}
-          </header>
-          <div className="rr-exec-rewrite-flow">
-            <div className="rr-exec-node">
-              <span>{t('客户端模型')}</span>
-              <b>{snap.special_route?.kind === 'vision' && snap.special_route.from ? snap.special_route.from : snap.origin_model}</b>
-            </div>
-            <span className="rr-exec-arrow" aria-hidden="true">→</span>
-            <div className="rr-exec-node is-accent">
-              <span>{t('实际使用')}</span>
-              <b>{snap.special_route?.to || snap.model}</b>
-            </div>
-          </div>
-          {!snap.special_route?.kind ? (
-            <p className="rr-note">
-              {t('改写类型（压缩上下文 / 标题生成 / 图片兼容）由特殊请求路由记录，本页快照未带该字段，故只显示改写前后模型。')}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
-
-      {/* ③ 承载（A2A routing-exec-carrier）：最终承载 + 原因 */}
-      <section className="rr-section rr-exec-carrier" data-failed={carrierReason ? '' : undefined}>
-        <p className="rr-exec-label">{t('最终承载')}</p>
-        <p className="rr-exec-carrier-name">{selected || t('未记录')}</p>
-        {carrierReason ? <p className="rr-exec-carrier-reason">{carrierReason}</p> : null}
-      </section>
-
-      {/* ④ 执行耗时（A2A routing-exec-duration）：总耗时 / 首帧 / 输出 + 逐次 segment 色条。
-          首帧 = RequestLog.first_response_ms、输出 = output_tokens（均已落库，回放投影带出即显示） */}
-      <section className="rr-section">
-        <div className="rr-exec-section-head">
-          <h4>{t('执行耗时')}</h4>
-          <span className="rr-exec-section-note">
-            {[
-              lastAttemptMs != null ? `${t('最后一条已记录尝试耗时')} ${fmtDuration(lastAttemptMs)}` : '',
-              `${t('首帧')} ${fmtDuration(firstFrameMs)}`,
-              `${t('输出')} ${outputTokens != null ? `${outputTokens} tokens` : '—'}`,
-            ].filter(Boolean).join(' · ')}
-          </span>
-        </div>
-        {details.length ? (
-          <ol className="rr-timeline">
-            <li className="rr-step rr-step-entry">
-              <span className="rr-step-mark" aria-hidden="true" />
-              <div className="rr-step-body">
-                <div className="rr-step-head"><b>{t('请求进入')}</b></div>
-                <p>
-                  {snap?.origin_model && snap.model && snap.origin_model !== snap.model
-                    ? t('客户端模型 {{client}} → 实际模型 {{model}}', { client: snap.origin_model, model: snap.model })
-                    : (snap?.model || '—')}
-                </p>
-              </div>
-            </li>
-            {details.map((a, i) => (
-              <AttemptStep key={`${a.index}-${i}`} a={a} t={t} scale={segScale.scale} origin={segScale.origin} />
-            ))}
-          </ol>
-        ) : (
-          <p className="rr-exec-note">{t('没有保存调用明细')}</p>
-        )}
-        {attemptsTruncated > 0 ? (
-          <p className="rr-note">
-            {t('尝试明细超过记录上限，还有 {{n}} 条未记录。', { n: attemptsTruncated })}
-          </p>
-        ) : null}
-      </section>
-
-      {/* ⑤ 选路情况（A2A routing-exec-candidates）：账号 / 本次状态 / 原因 */}
-      <section className="rr-section">
-        <div className="rr-exec-section-head">
-          <h4>{t('选路情况')}</h4>
-          <span className="rr-exec-section-note">
-            {t('已保存 {{n}} 个候选', { n: candidates.length + filtered.length })}
-          </span>
-        </div>
-        {routeRows.length ? (
-          <>
-            <div className="rr-exec-table" role="table" aria-label={t('选路情况')}>
-              <div className="rr-exec-row is-heading" role="row">
-                <span role="columnheader">{t('账号')}</span>
-                <span role="columnheader">{t('本次状态')}</span>
-                <span role="columnheader">{t('原因')}</span>
-              </div>
-              {routeRows.slice(0, ROUTE_ROWS_VISIBLE).map((row) => (
-                <div className="rr-exec-row" role="row" key={row.key}>
-                  <span role="cell" className="rr-mono">{row.name}</span>
-                  <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('已尝试') ? 'ok' : 'mute'}>
-                    {row.state}
-                  </span>
-                  <span role="cell" className="rr-exec-reason">{row.reason || '—'}</span>
+      <details className="rr-disclosure" key={requestId}>
+        <summary>{t('查看已保存的路由明细')}</summary>
+        <div className="rr-disclosure-body">
+          {/* ② 模型改写（A2A routing-exec-rewrite）：客户端模型 → 实际使用；无改写不渲染。
+              类型徽标 = special_route.kind（压缩/标题/图片兼容），回放投影带出后即显示。 */}
+          {snap?.origin_model && snap?.model && snap.origin_model !== snap.model ? (
+            <section className="rr-section rr-exec-rewrite">
+              <header className="rr-exec-rewrite-head" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <b>{t('模型改写')}</b>
+                {(() => {
+                  const badge = rewriteBadge(snap.special_route);
+                  if (!badge) return null;
+                  return (
+                    <span className={`rr-badge ${badge.tone === 'brand' ? 'rr-badge-brand' : badge.tone === 'warn' ? 'rr-badge-bad' : 'rr-badge-mute'}`}>
+                      {t(badge.label)}
+                    </span>
+                  );
+                })()}
+                {(() => {
+                  const detail = rewriteDetail(snap.special_route);
+                  return detail ? <span className="rr-note" style={{ margin: 0 }}>{t(detail)}</span> : null;
+                })()}
+              </header>
+              <div className="rr-exec-rewrite-flow">
+                <div className="rr-exec-node">
+                  <span>{t('客户端模型')}</span>
+                  <b>{snap.special_route?.kind === 'vision' && snap.special_route.from ? snap.special_route.from : snap.origin_model}</b>
                 </div>
-              ))}
+                <span className="rr-exec-arrow" aria-hidden="true">→</span>
+                <div className="rr-exec-node is-accent">
+                  <span>{t('实际使用')}</span>
+                  <b>{snap.special_route?.to || snap.model}</b>
+                </div>
+              </div>
+              {!snap.special_route?.kind ? (
+                <p className="rr-note">
+                  {t('改写类型（压缩上下文 / 标题生成 / 图片兼容）由特殊请求路由记录，本页快照未带该字段，故只显示改写前后模型。')}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
+          {/* ③ 承载（A2A routing-exec-carrier）：最终承载 + 原因 */}
+          <section className="rr-section rr-exec-carrier" data-failed={carrierReason ? '' : undefined}>
+            <p className="rr-exec-label">{t('最终承载')}</p>
+            <p className="rr-exec-carrier-name">{selected || t('未记录')}</p>
+            {carrierReason ? <p className="rr-exec-carrier-reason">{carrierReason}</p> : null}
+          </section>
+
+          {/* ④ 执行耗时（A2A routing-exec-duration）：总耗时 / 首帧 / 输出 + 逐次 segment 色条。
+              首帧 = RequestLog.first_response_ms、输出 = output_tokens（均已落库，回放投影带出即显示） */}
+          <section className="rr-section">
+            <div className="rr-exec-section-head">
+              <h4>{t('执行耗时')}</h4>
+              <span className="rr-exec-section-note">
+                {[
+                  lastAttemptMs != null ? `${t('最后一条已记录尝试耗时')} ${fmtDuration(lastAttemptMs)}` : '',
+                  `${t('首帧')} ${fmtDuration(firstFrameMs)}`,
+                  `${t('输出')} ${outputTokens != null ? `${outputTokens} tokens` : '—'}`,
+                ].filter(Boolean).join(' · ')}
+              </span>
             </div>
-            {routeRows.length > ROUTE_ROWS_VISIBLE ? (
-              <details className="rr-exec-more">
-                <summary>{t('查看其他 {{n}} 个候选', { n: routeRows.length - ROUTE_ROWS_VISIBLE })}</summary>
-                <div className="rr-exec-table" role="table">
-                  {routeRows.slice(ROUTE_ROWS_VISIBLE).map((row) => (
+            {details.length ? (
+              <ol className="rr-timeline">
+                <li className="rr-step rr-step-entry">
+                  <span className="rr-step-mark" aria-hidden="true" />
+                  <div className="rr-step-body">
+                    <div className="rr-step-head"><b>{t('请求进入')}</b></div>
+                    <p>
+                      {snap?.origin_model && snap.model && snap.origin_model !== snap.model
+                        ? t('客户端模型 {{client}} → 实际模型 {{model}}', { client: snap.origin_model, model: snap.model })
+                        : (snap?.model || '—')}
+                    </p>
+                  </div>
+                </li>
+                {details.map((a, i) => (
+                  <AttemptStep key={`${a.index}-${i}`} a={a} t={t} scale={segScale.scale} origin={segScale.origin} />
+                ))}
+              </ol>
+            ) : (
+              <p className="rr-exec-note">{t('没有保存调用明细')}</p>
+            )}
+            {attemptsTruncated > 0 ? (
+              <p className="rr-note">
+                {t('尝试明细超过记录上限，还有 {{n}} 条未记录。', { n: attemptsTruncated })}
+              </p>
+            ) : null}
+          </section>
+
+          {/* ⑤ 选路情况（A2A routing-exec-candidates）：账号 / 本次状态 / 原因 */}
+          <section className="rr-section">
+            <div className="rr-exec-section-head">
+              <h4>{t('选路情况')}</h4>
+              <span className="rr-exec-section-note">
+                {t('已保存 {{n}} 个候选', { n: candidates.length })}
+                {filtered.length ? ` · ${t('{{n}} 个已过滤渠道', { n: filtered.length })}` : null}
+              </span>
+            </div>
+            {routeRows.length ? (
+              <>
+                <div className="rr-exec-table" role="table" aria-label={t('选路情况')}>
+                  <div className="rr-exec-row is-heading" role="row">
+                    <span role="columnheader">{t('账号')}</span>
+                    <span role="columnheader">{t('本次状态')}</span>
+                    <span role="columnheader">{t('原因')}</span>
+                  </div>
+                  {routeRows.slice(0, ROUTE_ROWS_VISIBLE).map((row) => (
                     <div className="rr-exec-row" role="row" key={row.key}>
                       <span role="cell" className="rr-mono">{row.name}</span>
                       <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('已尝试') ? 'ok' : 'mute'}>
@@ -588,83 +579,101 @@ export function RouteReplayView({
                     </div>
                   ))}
                 </div>
-              </details>
+                {routeRows.length > ROUTE_ROWS_VISIBLE ? (
+                  <details className="rr-exec-more">
+                    <summary>{t('查看其他 {{n}} 个候选', { n: routeRows.length - ROUTE_ROWS_VISIBLE })}</summary>
+                    <div className="rr-exec-table" role="table">
+                      {routeRows.slice(ROUTE_ROWS_VISIBLE).map((row) => (
+                        <div className="rr-exec-row" role="row" key={row.key}>
+                          <span role="cell" className="rr-mono">{row.name}</span>
+                          <span role="cell" data-tone={row.state === t('尝试失败') ? 'bad' : row.state === t('已尝试') ? 'ok' : 'mute'}>
+                            {row.state}
+                          </span>
+                          <span role="cell" className="rr-exec-reason">{row.reason || '—'}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
+              </>
+            ) : (
+              <p className="rr-exec-note">{t('没有保存其他候选信息')}</p>
+            )}
+            {(snap?.route_truncated ?? 0) > 0 ? (
+              <p className="rr-note">
+                {t('候选明细超过记录上限，还有 {{n}} 条未记录。', { n: snap?.route_truncated ?? 0 })}
+              </p>
             ) : null}
-          </>
-        ) : (
-          <p className="rr-exec-note">{t('没有保存其他候选信息')}</p>
-        )}
-        {(snap?.route_truncated ?? 0) > 0 ? (
-          <p className="rr-note">
-            {t('候选明细超过记录上限，还有 {{n}} 条未记录。', { n: snap?.route_truncated ?? 0 })}
-          </p>
-        ) : null}
-      </section>
+          </section>
 
-      {/* ⑥ 当时配置（A2A routing-exec-snapshot）：配置范围 / 选路方式 / 会话粘滞 / 上游模型
-          + 「查看配置详情」对比弹窗（当时快照 vs 当前配置，D1）
-          + 成员模型快照展开（上游 SnapshotMembers，D5；members 缺省 = 不渲染） */}
-      <section className="rr-section">
-        <div className="rr-exec-section-head">
-          <h4>{t('当时配置')}</h4>
-          <button
-            type="button"
-            className="rr-exec-reset"
-            style={{ marginLeft: 0, alignSelf: 'auto' }}
-            onClick={() => setCfgDialogOpen(true)}
-          >
-            {t('查看配置详情')}
-          </button>
+          {/* ⑥ 当时配置（A2A routing-exec-snapshot）：配置范围 / 选路方式 / 会话粘滞 / 上游模型
+              + 「查看配置详情」对比弹窗（当时快照 vs 当前配置，D1）
+              + 成员模型快照展开（上游 SnapshotMembers，D5；members 缺省 = 不渲染） */}
+          <section className="rr-section">
+            <div className="rr-exec-section-head">
+              <h4>{t('当时配置')}</h4>
+              <button
+                type="button"
+                className="rr-exec-reset"
+                style={{ marginLeft: 0, alignSelf: 'auto' }}
+                onClick={() => setCfgDialogOpen(true)}
+              >
+                {t('对比当前配置')}
+              </button>
+            </div>
+            <dl className="rr-exec-definitions">
+              <div>
+                <dt>{t('配置范围')}</dt>
+                <dd>{t('未记录')}</dd>
+              </div>
+              <div>
+                <dt>{t('选路方式')}</dt>
+                <dd>{rc?.strategy ? strategyLabel(rc.strategy, t) : t('未记录')}</dd>
+              </div>
+              <div>
+                <dt>{t('会话粘滞')}</dt>
+                <dd>{typeof rc?.sticky_enabled === 'boolean' ? (rc.sticky_enabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
+              </div>
+              <div>
+                <dt>{t('生效优先级')}</dt>
+                <dd>
+                  {rc?.sticky_beats_order === undefined
+                    ? t('未记录')
+                    : rc.sticky_beats_order
+                      ? t('会话粘滞 > 消耗顺序')
+                      : t('消耗顺序 > 会话粘滞')}
+                </dd>
+              </div>
+              <div className="is-wide">
+                <dt>{t('上游模型')}</dt>
+                <dd className="rr-mono">{snap?.model || '—'}</dd>
+              </div>
+            </dl>
+            {rc?.sticky_demoted ? (
+              <p className="rr-note" role="status">
+                {t('会话原绑定账号按「消耗顺序优先」让位。')}
+              </p>
+            ) : null}
+            {(() => {
+              const members = (rc as RouteConfigExt | undefined)?.members;
+              return Array.isArray(members) && members.length ? (
+                <details className="rr-askip-group" style={{ marginTop: 8 }}>
+                  <summary>
+                    <span>{t('成员模型')}</span>
+                    <span className="rr-badge rr-badge-mute">{t('{{n}} 个', { n: members.length })}</span>
+                  </summary>
+                  <SnapshotMembers members={members} />
+                </details>
+              ) : null;
+            })()}
+            {captured != null ? (
+              <p className="rr-note">{t('请求时间 {{time}}', { time: formatDateTime(captured, i18n.language) })}</p>
+            ) : null}
+          </section>
+          {/* AIGX 独有：逐账号跳过明细（A2A 把它并进「选路情况」的原因列） */}
+          <AccountSkipGroups groups={skipsGroups} t={t} />
         </div>
-        <dl className="rr-exec-definitions">
-          <div>
-            <dt>{t('配置范围')}</dt>
-            <dd>{t('未记录')}</dd>
-          </div>
-          <div>
-            <dt>{t('选路方式')}</dt>
-            <dd>{rc?.strategy ? strategyLabel(rc.strategy, t) : t('未记录')}</dd>
-          </div>
-          <div>
-            <dt>{t('会话粘滞')}</dt>
-            <dd>{rc ? (rc.sticky_enabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
-          </div>
-          <div>
-            <dt>{t('生效优先级')}</dt>
-            <dd>
-              {rc?.sticky_beats_order === undefined
-                ? t('未记录')
-                : rc.sticky_beats_order
-                  ? t('会话粘滞 > 消耗顺序')
-                  : t('消耗顺序 > 会话粘滞')}
-            </dd>
-          </div>
-          <div className="is-wide">
-            <dt>{t('上游模型')}</dt>
-            <dd className="rr-mono">{snap?.model || '—'}</dd>
-          </div>
-        </dl>
-        {rc?.sticky_demoted ? (
-          <p className="rr-note" role="status">
-            {t('会话原绑定账号按「消耗顺序优先」让位。')}
-          </p>
-        ) : null}
-        {(() => {
-          const members = (rc as RouteConfigExt | undefined)?.members;
-          return Array.isArray(members) && members.length ? (
-            <details className="rr-askip-group" style={{ marginTop: 8 }}>
-              <summary>
-                <span>{t('成员模型')}</span>
-                <span className="rr-badge rr-badge-mute">{t('{{n}} 个', { n: members.length })}</span>
-              </summary>
-              <SnapshotMembers members={members} />
-            </details>
-          ) : null;
-        })()}
-        {captured != null ? (
-          <p className="rr-note">{t('请求时间 {{time}}', { time: formatDateTime(captured, i18n.language) })}</p>
-        ) : null}
-      </section>
+      </details>
       {cfgDialogOpen ? (
         <RouteReplaySnapshotDialog
           model={snap?.origin_model || snap?.model || ''}
@@ -674,9 +683,6 @@ export function RouteReplayView({
           onClose={() => setCfgDialogOpen(false)}
         />
       ) : null}
-
-      {/* AIGX 独有：逐账号跳过明细（A2A 把它并进「选路情况」的原因列） */}
-      <AccountSkipGroups groups={skipsGroups} t={t} />
     </div>
   );
 }
@@ -684,6 +690,7 @@ export function RouteReplayView({
 /** 路由回放面板：粘贴请求 ID 直查（挂「系统设置 → 运维 → 路由」底部） */
 export default function RouteReplayPanel(): JSX.Element {
   const { t } = useTranslation();
+  const inputId = useId();
   const [input, setInput] = useState('');
   const [activeId, setActiveId] = useState<string | number | null>(null);
 
@@ -702,9 +709,10 @@ export default function RouteReplayPanel(): JSX.Element {
       </div>
       <div className="card-body">
         <div className="form-group">
-          <label>{t('请求 ID')}</label>
+          <label htmlFor={inputId}>{t('请求 ID')}</label>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
+              id={inputId}
               className="form-input"
               placeholder={t('粘贴请求日志里的请求 ID')}
               value={input}

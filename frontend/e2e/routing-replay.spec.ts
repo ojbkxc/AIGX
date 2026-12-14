@@ -134,6 +134,11 @@ test.describe('路由回放', () => {
     await expect(summary).toContainText('最终渠道：渠道二');
     await expect(summary).toContainText('请求结果：成功');
     await expect(summary).toContainText('不按当前配置推断');
+    const disclosure = root.getByText('查看已保存的路由明细', { exact: true });
+    await expect(root.locator('.rr-timeline')).toBeHidden();
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    await expect(root.locator('.rr-exec-section-note', { hasText: '最后一条已记录尝试耗时' })).toBeVisible();
     await expect(root.locator('.rr-exec-section-note', { hasText: '最后一条已记录尝试耗时' })).toContainText('1.0s');
 
     // 模型改写段：origin_model ≠ model 才渲染
@@ -169,7 +174,7 @@ test.describe('路由回放', () => {
 
     // 选路情况表：候选序（逐行 账号/本次状态/原因）+ 被跳过渠道（未参与）
     await expect(root.locator('.rr-exec-section-head h4', { hasText: '选路情况' })).toBeVisible();
-    await expect(root.locator('.rr-exec-section-note', { hasText: '已保存 4 个候选' })).toBeVisible();
+    await expect(root.locator('.rr-exec-section-note', { hasText: '已保存 3 个候选 · 1 个已过滤渠道' })).toBeVisible();
     const routeTable = root.locator('.rr-exec-table').first();
     await expect(routeTable).toBeVisible();
     // 表头行除外：3 个候选 + 1 个被跳过
@@ -234,12 +239,12 @@ test.describe('路由回放', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('回放面板：端点 404 降级（后端未就绪）', async ({ page, pageErrors }) => {
+  test('回放面板：找不到请求时显示历史空态', async ({ page, pageErrors }) => {
     await page.route('**/api/routing/replay/req-404*', (r) =>
       r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'not found' }) }));
     await openReplayPanel(page, 'req-404');
     // 限定在回放面板卡片内断言（RouteSticky 的 EmptyState 兄弟挂载，避免 strict 歧义）
-    await expect(page.locator('.rr-panel .empty-state').first()).toContainText('路由回放快照端点尚未就绪');
+    await expect(page.locator('.rr-panel .empty-state').first()).toContainText('未找到此请求的历史记录');
     // 本用例**故意**让端点返回 404，浏览器必然记录一条
     // `console: Failed to load resource: ... 404`（fixtures.ts:72-74 收 console error）。
     // 「自己制造 404 又要求零报错」是自相矛盾的断言，所以只排除这一条预期内的

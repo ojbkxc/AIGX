@@ -52,14 +52,16 @@ export function RoutingCanvasLayout({
   note,
   children,
   groups,
+  showGraph = true,
 }: {
   note: string;
   children: React.ReactNode;
   groups: React.ReactNode;
+  showGraph?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   return (
-    <div className="routing-canvas">
+    <div className={`routing-canvas${showGraph ? '' : ' routing-canvas--simple'}`}>
       <section className="routing-config-column">
         {children}
         <p className="routing-canvas-note">
@@ -67,8 +69,8 @@ export function RoutingCanvasLayout({
           <span>{note}</span>
         </p>
       </section>
-      {groups}
-      <div className="routing-canvas-legend">
+      {showGraph ? groups : null}
+      {showGraph ? <div className="routing-canvas-legend">
         <span>
           <i />
           {t('连线表示参与本路由')}
@@ -80,7 +82,7 @@ export function RoutingCanvasLayout({
           {t('流动：有请求在途')}
         </span>
         <span>{t('保存后才会影响真实请求')}</span>
-      </div>
+      </div> : null}
     </div>
   );
 }
