@@ -99,6 +99,12 @@ pub(crate) fn bridge_error_retry_after_secs(e: &crate::bridge::BridgeError) -> u
     }
 }
 
+/// The channel attempt count is unchanged; this counts only credential
+/// switches within that attempt, without including any credential identifiers.
+fn same_channel_key_notice(key_attempts: usize) -> Option<String> {
+    (key_attempts > 1).then(|| format!("Same-channel credential switches: {}", key_attempts - 1))
+}
+
 /// 同渠道瞬态过载 503 的有界短重试（审计 P1-2/F2）。
 ///
 /// 返回 `true` = 已等待并应重发**同一候选**；`false` = 不重试（非过载 /
@@ -1009,7 +1015,7 @@ pub(crate) async fn handle_chat_completions(
                             finished_at: Some(chrono::Utc::now().timestamp()),
                             status: Some(200),
                             error: None,
-                            notice: None,
+                            notice: same_channel_key_notice(key_tried.len()),
                         });
                     }
                     // 阶段2：流建立成功——记入健康/亲和（断路器成功、延迟 EMA、
@@ -2284,7 +2290,7 @@ pub(crate) async fn handle_chat_completions(
                             finished_at: Some(chrono::Utc::now().timestamp()),
                             status: Some(200),
                             error: None,
-                            notice: None,
+                            notice: same_channel_key_notice(key_tried.len()),
                         });
                     }
                     response_opt = Some(resp);
@@ -2995,6 +3001,20 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_notice_counts_only_same_channel_key_switches() {
+        assert_eq!(same_channel_key_notice(0), None);
+        assert_eq!(same_channel_key_notice(1), None);
+        assert_eq!(
+            same_channel_key_notice(2).as_deref(),
+            Some("Same-channel credential switches: 1")
+        );
+        assert_eq!(
+            same_channel_key_notice(5).as_deref(),
+            Some("Same-channel credential switches: 4")
+        );
+    }
 
     fn startup_chunk(id: &str, text: Option<&str>) -> crate::bridge::ChatChunk {
         crate::bridge::ChatChunk {
