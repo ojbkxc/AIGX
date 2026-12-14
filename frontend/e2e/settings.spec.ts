@@ -1,4 +1,5 @@
 import { test, expect, loginAsAdmin } from './fixtures';
+import type { Page } from "@playwright/test";
 
 /**
  * 系统设置 —— 分类导航回归（A2A v3.5.1 十二分类对齐 + 顶级页收敛终态）。
@@ -17,6 +18,17 @@ import { test, expect, loginAsAdmin } from './fixtures';
 
 /** 设置左栏分类导航 */
 const nav = (page: import('@playwright/test').Page) => page.locator('.settings-nav');
+
+async function openRoutingErrors(page: Page): Promise<void> {
+  const rail = page.getByRole('navigation', { name: '路由分区' });
+  await expect(rail).toBeVisible();
+  const expand = rail.getByRole('button', { name: '展开路由菜单' });
+  if (await expand.isVisible()) await expand.click();
+  const advanced = rail.locator('details.rt-rail-advanced');
+  await expect(advanced.locator('summary')).toBeVisible();
+  if ((await advanced.getAttribute('open')) === null) await advanced.getByText('高级规则', { exact: true }).click();
+  await advanced.getByRole('button', { name: '错误处理', exact: true }).click();
+}
 
 test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 正则预设 = 17）', () => {
   test.beforeEach(async ({ page }) => {
@@ -62,7 +74,7 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
 
     // 路由页 rail 点「错误处理」→ RoutingErrorsPanel 渲染重试 4 字段 + 超时 5 字段
     await page.goto('/routing');
-    await page.locator('.rt-shell-rail .rt-nav-item', { hasText: '错误处理' }).click();
+    await openRoutingErrors(page);
     const pane = page.locator('.rt-shell-main');
     await expect(pane).toContainText('最大重试次数（供应商切换）');
     await expect(pane).toContainText('同账号重试次数');
@@ -86,7 +98,7 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
     });
 
     await page.goto('/routing');
-    await page.locator('.rt-shell-rail .rt-nav-item', { hasText: '错误处理' }).click();
+    await openRoutingErrors(page);
     const retries = page.getByRole('spinbutton', { name: '最大重试次数（供应商切换）' });
     await expect(retries).toHaveValue('2');
     const save = page.locator('.rt-shell-main').getByRole('button', { name: '保存更改', exact: true });
