@@ -19,6 +19,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -909,6 +910,7 @@ try {
     log('PASS — 安全 FAQ 只发一条固定模板，敏感诉求转人工，人工标记与用户关闭行为正确');
   }
 
+  let renewalFixture;
   // Wallet renewal verification, isolated from actual providers:
   // create a wallet-funded cycle on the disposable gateway. Enabling/disabling
   // must not charge the wallet, and an unauthenticated/foreign caller cannot opt in.
@@ -920,7 +922,7 @@ try {
         (await api(base, 'GET', path)).ok) die('余额续费必须默认关闭，仅本人可读且禁止缓存');
     const makePlan = (extra = {}) => api(base, 'POST', '/api/plans', {
       name: 'E2E 余额续费', plan_type: 'subscription', duration_unit: 'day',
-      duration_value: 1, price: 1, total_amount: 17, allow_balance_pay: true, ...extra,
+      duration_value: 30, price: 29.90, total_amount: 6000, allow_balance_pay: true, ...extra,
     }, adminToken);
     const plan = await makePlan();
     if (!plan.ok || !plan.body?.data?.id) die('无法建立续费测试套餐');
@@ -932,7 +934,7 @@ try {
     const subscriptionId = purchased.body.data.id;
     const current = await api(base, 'GET', path, undefined, inviteeToken);
     const quote = current.body?.quotes?.find((q) => q.subscription_id === subscriptionId);
-    if (!quote || quote.amount_cny !== 1 || quote.amount_quota !== 200 || typeof quote.terms_revision !== 'string') {
+    if (!quote || quote.amount_cny !== 29.90 || quote.amount_quota !== 5980 || typeof quote.terms_revision !== 'string') {
       die('续费必须展示准确实际扣款和版本');
     }
     const balance = async () => (await api(base, 'GET', '/api/users/me', undefined, inviteeToken)).body?.data?.remaining;
@@ -942,8 +944,8 @@ try {
       amount_cny: quote.amount_cny, terms_revision: quote.terms_revision,
     };
     if ((await api(base, 'PUT', path, consent, customerToken)).status !== 404 ||
-        (await api(base, 'PUT', path, { ...consent, amount_quota: 201 }, inviteeToken)).status !== 409 ||
-        !(await makePlan({ id: planId, total_amount: 18 })).ok ||
+        (await api(base, 'PUT', path, { ...consent, amount_quota: 5981 }, inviteeToken)).status !== 409 ||
+        !(await makePlan({ id: planId, description: 'fixture terms changed at the same price' })).ok ||
         (await api(base, 'PUT', path, consent, inviteeToken)).status !== 409) {
       die('续费必须拒绝异主订阅、错误报价，以及同价变更后的旧条款');
     }
@@ -957,6 +959,16 @@ try {
       die('续费须由用户明确开启/关闭，设置期间不得扣余额');
     }
     log('PASS — 余额续费默认关闭，精确报价、归属、同价条款变化与无提前扣款');
+    renewalFixture = {
+      userId: inviteeId, subscriptionId, planId, preRenewBalance: before,
+      debit: quote.amount_quota, grant: 6000, cny: quote.amount_cny,
+      enable: async () => {
+        const response = await api(base, 'PUT', path, consent, inviteeToken);
+        if (!response.ok || response.body?.data?.status !== 'enabled' || before !== await balance()) {
+          throw new Error('could not arm the disposable renewal expiry fixture without charging');
+        }
+      },
+    };
   }
 
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
@@ -994,6 +1006,20 @@ try {
     process.exitCode = r.status || 1;
   } else {
     log('浏览器 E2E 全部通过');
+    await renewalFixture.enable();
+    await verifyWalletRenewalExpiry({
+      workdir, dataDir, base, original: aigx, stop: killTree, fixture: renewalFixture, log,
+      restart: () => {
+        const rebooted = spawn(AIGX_BIN, [], {
+          cwd: REPO,
+          env: { ...aigxEnv, RUST_LOG: 'info,aigx::cron=debug' },
+          stdio: ['ignore', logStream, logStream],
+          detached: process.platform !== 'win32',
+        });
+        children.push(rebooted);
+        return rebooted;
+      },
+    });
   }
 } catch (e) {
   console.error(`[runner] 异常: ${e.stack || e.message}`);
