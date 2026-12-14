@@ -1185,6 +1185,72 @@ async fn chat_test_attempt_once(
     }
 }
 
+const CHAT_INPUT_BLOCKED: &str = "This message was blocked by the configured input content policy";
+
+fn append_policy_text(out: &mut String, content: &Value) {
+    if let Some(text) = content.as_str() {
+        out.push_str(text);
+    } else if let Some(blocks) = content.as_array() {
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    out.push_str(text);
+                }
+            }
+        }
+    }
+}
+
+fn chat_input_blocked(
+    runtime: &crate::guardrail::settings::GuardrailRuntime,
+    body: &ChannelChatTestRequest,
+    explicit_channel: bool,
+) -> bool {
+    // Only an authorized administrator can pin a diagnostic to a channel.
+    // Never use the untrusted page label to opt out of the chat policy.
+    if explicit_channel || !runtime.input_enabled() {
+        return false;
+    }
+    let mut text = String::new();
+    if let Some(prompt) = body.system_prompt.as_deref() {
+        text.push_str(prompt);
+        text.push('\n');
+    }
+    for message in &body.history {
+        if let Some(content) = message.get("content") {
+            append_policy_text(&mut text, content);
+            text.push('\n');
+        }
+    }
+    append_policy_text(&mut text, &body.message);
+    runtime.blocks_input_text(&text)
+}
+
+fn blocked_chat_input_log(
+    user_id: &str,
+    requested_model: &str,
+    body: &ChannelChatTestRequest,
+    latency_ms: u64,
+) -> crate::log::RequestLog {
+    crate::log::RequestLog {
+        user_id: Some(user_id.to_string()),
+        key_id: Some("chat_test".to_string()),
+        model: requested_model.to_string(),
+        origin_model: Some(requested_model.to_string()),
+        status_code: StatusCode::FORBIDDEN.as_u16(),
+        error_msg: Some(CHAT_INPUT_BLOCKED.to_string()),
+        latency_ms,
+        attempts: 0,
+        client_name: crate::api::client_id::SELF_CLIENT.to_string(),
+        chat_surface: body
+            .chat_surface
+            .as_ref()
+            .and_then(crate::log::ChatLogSurface::from_client_hint),
+        purge_evaluated: Some(false),
+        ..crate::log::RequestLog::new()
+    }
+}
+
 /// 渠道对话调试入口（原 admin.rs 逐字搬运 + 候选 failover）。
 pub async fn handle_channel_chat_test(
     State(state): State<AppState>,
@@ -1233,6 +1299,20 @@ pub async fn handle_channel_chat_test(
     // 指定 channel_id = 管理员明确点某个渠道调试：**不 failover**（只打这一个，
     // 否则「调试这个渠道」的语义就没了）。
     let explicit_channel = !body.channel_id.trim().is_empty();
+    if chat_input_blocked(&crate::guardrail::snapshot(), &body, explicit_channel) {
+        let log = blocked_chat_input_log(
+            &user.id,
+            &requested_model,
+            &body,
+            request_start.elapsed().as_millis() as u64,
+        );
+        if let Err(error) = state.log_store.requests.add(log) {
+            tracing::warn!("chat input policy log write failed: {error}");
+        }
+        // This is a terminal local policy decision before selecting a channel,
+        // reserving quota, starting an SSE stream or sending anything to upstream.
+        return error_response(CHAT_INPUT_BLOCKED, StatusCode::FORBIDDEN).into_response();
+    }
     let mut notice: Option<String> = None;
     // 逐渠道 notice（渠道已禁用 / 冷却中 / 断路器打开）：这些要如实写进每轮的
     // `AttemptDetail.notice`，否则日志里看不出「这条尝试打的是被禁用的渠道」。
@@ -2477,6 +2557,63 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_chat_input_policy_checks_text_without_relying_on_the_page_hint() {
+        use crate::guardrail::settings::{GuardrailRuleSpec, GuardrailRuntime, GuardrailSettings};
+        let settings = GuardrailSettings {
+            enabled: true,
+            input_rules: vec![GuardrailRuleSpec::keyword("fixture-marker")],
+            ..Default::default()
+        };
+        let runtime = GuardrailRuntime::compile(settings.clone());
+        let mut body: ChannelChatTestRequest = serde_json::from_value(serde_json::json!({
+            "message": [
+                { "type": "text", "text": "fixture-" },
+                { "type": "image_url", "image_url": { "url": "not-scanned" } },
+                { "type": "text", "text": "marker" }
+            ],
+            "chat_surface": "dreamland"
+        }))
+        .unwrap();
+        assert!(chat_input_blocked(&runtime, &body, false));
+        assert!(!chat_input_blocked(&runtime, &body, true));
+        body.chat_surface = None;
+        assert!(chat_input_blocked(&runtime, &body, false));
+        let disabled = GuardrailRuntime::compile(GuardrailSettings {
+            enabled: false,
+            ..settings
+        });
+        assert!(!chat_input_blocked(&disabled, &body, false));
+
+        body.message = serde_json::json!([
+            { "type": "image_url", "image_url": { "url": "fixture-marker" } }
+        ]);
+        assert!(!chat_input_blocked(&runtime, &body, false));
+        body.history = vec![serde_json::json!({ "role": "assistant", "content": "fixture-marker" })];
+        assert!(chat_input_blocked(&runtime, &body, false));
+        body.history.clear();
+        body.system_prompt = Some("fixture-marker".to_string());
+        assert!(chat_input_blocked(&runtime, &body, false));
+    }
+
+    #[test]
+    fn local_input_refusal_is_logged_without_message_text_or_an_upstream_attempt() {
+        let body: ChannelChatTestRequest = serde_json::from_value(serde_json::json!({
+            "message": "private fixture message",
+            "chat_surface": "dreamland"
+        }))
+        .unwrap();
+        let log = blocked_chat_input_log("viewer", "fixture-model", &body, 2);
+        assert_eq!(log.status_code, 403);
+        assert_eq!(log.attempts, 0);
+        assert_eq!(log.cost, 0);
+        assert!(log.channel_id.is_none());
+        assert_eq!(log.chat_surface, Some(crate::log::ChatLogSurface::Dreamland));
+        assert!(!serde_json::to_string(&log)
+            .unwrap()
+            .contains("private fixture message"));
+    }
 
     /// P0：`with_system_message` —— system_prompt 有值时插到 messages 头，
     /// 且排在 history 之前；None / 空白不注入（不产生空 system 消息）。

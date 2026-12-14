@@ -250,6 +250,16 @@ impl GuardrailRuntime {
         }
     }
 
+    /// Check already-extracted text without rewriting it or entering degrade mode.
+    pub(crate) fn blocks_input_text(&self, text: &str) -> bool {
+        !text.is_empty()
+            && self
+                .input
+                .as_ref()
+                .and_then(|input| input.first_match_text(text))
+                .is_some()
+    }
+
     /// 响应正文命中输出规则时返回规则描述（非流式/流式首个命中点共用）。
     pub fn output_hit(&self, text: &str) -> Option<String> {
         self.output.as_ref()?.first_match_text(text)
