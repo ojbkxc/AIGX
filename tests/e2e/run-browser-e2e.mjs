@@ -742,6 +742,18 @@ try {
   const customerLogin = await login(zeroPassword, 'zero-catalog@example.test');
   const customerToken = customerLogin.body?.data?.token ?? customerLogin.body?.token;
   if (!customerToken) die('签到测试账号无法登录');
+  // The dashboard shortcut must share the exact self-scoped key endpoint.
+  const ownKeyResponse = await fetch(base + '/api/tokens/' + encodeURIComponent(freeCatalogKey.id) + '/key', {
+    headers: { authorization: `Bearer ${customerToken}` },
+  });
+  const ownKeyBody = await ownKeyResponse.json();
+  const otherKeyResponse = await api(base, 'GET', '/api/tokens/' + encodeURIComponent(restricted.id) + '/key', undefined, customerToken);
+  if (!ownKeyResponse.ok || ownKeyResponse.headers.get('cache-control') !== 'no-store' ||
+      ownKeyBody?.data?.id !== freeCatalogKey.id || ownKeyBody.data.plain_key !== freeCatalogKey.key ||
+      otherKeyResponse.status !== 404 || otherKeyResponse.body?.data?.plain_key) {
+    die('只能按需获取本人 Key；明文响应必须禁止缓存');
+  }
+  log('PASS — 本人 Key 按需读取，跨账号拒绝，明文不缓存');
   const checkinPost = () => api(base, 'POST', '/api/checkin', undefined, customerToken);
   const checkinGet = () => api(base, 'GET', '/api/checkin', undefined, customerToken);
   const account = () => api(base, 'GET', '/api/users/me', undefined, customerToken);

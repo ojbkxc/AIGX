@@ -9,7 +9,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::Json,
 };
 use serde::Deserialize;
@@ -345,7 +345,7 @@ pub async fn handle_get_token_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<(HeaderMap, Json<Value>), (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
     let is_admin = user.is_admin();
     let token = state
@@ -362,8 +362,11 @@ pub async fn handle_get_token_key(
         None,
         None,
     );
-    Ok(Json(
-        json!({ "success": true, "data": { "id": token.id, "plain_key": token.key } }),
+    let mut response_headers = HeaderMap::new();
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok((
+        response_headers,
+        Json(json!({ "success": true, "data": { "id": token.id, "plain_key": token.key } })),
     ))
 }
 

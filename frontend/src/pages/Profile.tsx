@@ -8,6 +8,7 @@ import { useToast } from '../components/Toast';
 import { Card, Input } from '../components/ui';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
+import ProfilePlanStatus from '../components/ProfilePlanStatus';
 import AccountCheckinCard from '../components/AccountCheckinCard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import { getString, remove } from '../lib/storage';
@@ -24,6 +25,7 @@ import './Profile.css';
 const { AUTH } = STORAGE_KEYS;
 
 interface Me {
+  id?: string;
   email?: string;
   username?: string;
   role?: string;
@@ -307,9 +309,10 @@ export default function Profile(): JSX.Element {
               <div className="profile-identity-text">
                 <div className="profile-identity-name">
                   <h2>{me.username || me.email || t('账户信息')}</h2>
-                  <span className="profile-badge">{isAdmin ? t('管理员') : t('普通用户')}</span>
+                  {isAdmin && <span className="profile-badge">{t('管理员')}</span>}
                 </div>
                 {me.email && <p>{me.email}</p>}
+                {me.id && <ProfilePlanStatus key={me.id} owner={me.id} />}
                 <span className="profile-caption">{t('注册时间')} · {formatDateTime(me.created_at, i18n.language)}</span>
               </div>
               <form className="profile-name-form" onSubmit={(event) => {

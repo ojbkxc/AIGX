@@ -1,14 +1,11 @@
-// 仪表盘（阶段 4 重构）：每面板独立 TanStack Query 取数 + PanelWrap 外壳，
-// 单面板失败只坏该面板（旧版 allSettled+pick(i) 位置化会让残缺数字无差别
-// 铺满全页）。权限矩阵：管理员 = A2A 全量报表 ∪ AIGX 渠道/租户维（一张不落）；
-// 普通用户 = 个人账单口径（report_scope 收敛），admin 专属端点 enabled=false
-// 根本不发请求。时间档六档含自定义区间（start/end 参数，热力图固定 365 天）。
+// Administrator operations dashboard. Customers get a separate, self-scoped
+// home that does not mount or request any of these operations panels.
 import { useQuotaRate } from '../lib/quotaRate';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
 import { useTranslation } from 'react-i18next';
-import { CalendarDays, FileText, KeyRound, Layers, MessageSquare, Server, Settings2, Ticket, User, Users, Wallet } from 'lucide-react';
+import { CalendarDays, FileText, KeyRound, Layers, Server, Settings2, Ticket, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { isAdmin } from '../lib/utils';
@@ -20,7 +17,7 @@ import { fmtTokens, nameColorMap, toCsv, downloadText } from '../lib/format';
 import PanelWrap from '../components/dashboard/PanelWrap';
 import RangeSwitcher, { initialRange, rangeLabel as rangeLabelOf, windowOf, readCustomRange, type RangeKey } from '../components/dashboard/RangeSwitcher';
 import StatCards from '../components/dashboard/StatCards';
-import QuotaCards from '../components/dashboard/QuotaCards';
+import CustomerDashboard from '../components/dashboard/CustomerDashboard';
 import TopSources from '../components/dashboard/TopSources';
 import TopClients from '../components/dashboard/TopClients';
 import UserRanking from '../components/dashboard/UserRanking';
@@ -32,7 +29,7 @@ import {
 } from '../components/dashboard/TrendPanels';
 import {
   useCacheRates, useCacheSavings, useCacheTrend24h, useChannelHealth as useChannelHealthQ,
-  useDailyTrend, useHeatmap, useLimits, useOverview, usePersonalMe, useRealtime,
+  useDailyTrend, useHeatmap, useLimits, useOverview, useRealtime,
   useReportModels, useTodayTokens, useTokenTrend, useTopClients, useTopSources, useUsageSummary, useUserRanking,
 } from '../hooks/useDashboard';
 import { drillRangeOf } from '../components/report/logs-drilldown';
@@ -50,23 +47,16 @@ function RefreshIcon({ spinning }: { spinning: boolean }): JSX.Element {
 }
 
 export default function Dashboard(): JSX.Element {
+  return isAdmin() ? <AdminDashboard /> : <CustomerDashboard />;
+}
+
+function AdminDashboard(): JSX.Element {
   useQuotaRate();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
-  const admin = isAdmin();
   const queryClient = useQueryClient();
   const fetching = useIsFetching({ queryKey: ['dashboard'] });
-  const scope = admin ? 'all' as const : 'personal' as const;
-
-  // 角色变更清缓存：admin↔user 切换时清除仪表盘缓存，避免数据串号。
-  // scope 已在 queryKey 中隔离（'all' vs 'personal'），此处清理旧 scope 残留。
-  const prevAdmin = useRef(admin);
-  useEffect(() => {
-    if (prevAdmin.current !== admin) {
-      queryClient.removeQueries({ queryKey: ['dashboard'] });
-      prevAdmin.current = admin;
-    }
-  }, [admin, queryClient]);
+  const scope = 'all' as const;
 
   const [range, setRange] = useState<RangeKey>(() => initialRange());
   const [custom, setCustom] = useState(() => readCustomRange());
@@ -106,10 +96,8 @@ export default function Dashboard(): JSX.Element {
     return null;
   }, [win]);
 
-  // 全部 hooks 无条件调用（enabled 控制是否发请求，避免 admin 端点在个人视图 403）。
-  // scope 维度随 admin 角色走：admin='all' / user='personal'，queryKey 自动隔离。
+  // The administrator's report is disabled while editing report settings.
   const report = { scope, enabled: view === 'report' };
-  const adminReport = { scope, enabled: admin && report.enabled };
   const overviewQ = useOverview(win, report);
   // 上期概览（环比 delta 数据源）：窗口紧跟当前段之前，取不到时禁用不发请求
   const prevOverviewQ = useOverview(prevWin ?? win, { enabled: report.enabled && prevWin != null, scope });
@@ -120,20 +108,19 @@ export default function Dashboard(): JSX.Element {
   const ratesQ = useCacheRates(win, report);
   const trend24Q = useCacheTrend24h(report);
   const heatmapQ = useHeatmap({ days: 365 }, report);
-  const sourcesQ = useTopSources(win, adminReport);
+  const sourcesQ = useTopSources(win, report);
   const clientsQ = useTopClients(win, report);
-  const userRankQ = useUserRanking(win, adminReport);
-  const healthQ = useChannelHealthQ(win, adminReport);
-  const realtimeQ = useRealtime(adminReport);
-  const todayQ = useTodayTokens(adminReport);
-  const usageQ = useUsageSummary(adminReport);
-  const limitsQ = useLimits(adminReport);
-  const meQ = usePersonalMe({ enabled: !admin, scope });
+  const userRankQ = useUserRanking(win, report);
+  const healthQ = useChannelHealthQ(win, report);
+  const realtimeQ = useRealtime(report);
+  const todayQ = useTodayTokens(report);
+  const usageQ = useUsageSummary(report);
+  const limitsQ = useLimits(report);
 
   // 同一轮尚未结束时让请求继续，避免慢面板被频繁刷新反复取消。
   const refreshControl = useAutoRefresh('reportAutoRefresh', () =>
     queryClient.refetchQueries({ queryKey: ['dashboard'], type: 'active' }, { cancelRefetch: false }),
-  adminReport.enabled);
+  report.enabled);
 
   const ov = overviewQ.data;
   const savings = savingsQ.data;
@@ -146,7 +133,6 @@ export default function Dashboard(): JSX.Element {
   const ts = todayQ.data;
   const us = usageQ.data;
   const lm = limitsQ.data;
-  const me = meQ.data;
 
   // 趋势面板的逐日行改由 ConsumptionPanel 自己按指标（消费/Token/请求数）派生
   // —— 指标切换要换整列读数，放在页面层会让这页每加一个指标就多一个 memo。
@@ -180,8 +166,8 @@ export default function Dashboard(): JSX.Element {
   );
   const providerTotalTokens = providerRows.reduce((s, r) => s + (r.tokens ?? 0), 0);
 
-  const monthlyUsed = me?.used_quota ?? lm?.monthly_used ?? 0;
-  const monthlyLimit = me && !admin ? me.quota ?? null : lm?.monthly_limit ?? null;
+  const monthlyUsed = lm?.monthly_used ?? 0;
+  const monthlyLimit = lm?.monthly_limit ?? null;
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -202,12 +188,12 @@ export default function Dashboard(): JSX.Element {
   const header = (
     <PageHeader
       title={t('仪表盘')}
-      subtitle={admin ? t('AI 网关使用概览') : t('我的用量概览')}
+      subtitle={t('AI 网关使用概览')}
       actions={(
         <div className="dashboard-toolbar">
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
           {/* 页面自动刷新（beta.7）：报表任务，就地读写 scheduled-tasks */}
-          {admin && <PageAutoRefreshControl {...refreshControl} />}
+          <PageAutoRefreshControl {...refreshControl} />
           <button className="btn btn-outline btn-sm" onClick={exportCsv} disabled={daily.length === 0 || dailyQ.isPlaceholderData || dailyQ.isError} style={{ gap: 6 }}>
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -227,7 +213,7 @@ export default function Dashboard(): JSX.Element {
 
   // 「报表面板 / 报表设置」切换（报表设置迁自「系统设置 → 报表」，仅管理员）。
   // 设置视图暂停报表取数，底部状态栏仍独立更新。
-  const viewTabs = admin ? (
+  const viewTabs = (
     <Tabs<'report' | 'settings'>
       ariaLabel={t('仪表盘分区')}
       items={[
@@ -237,9 +223,9 @@ export default function Dashboard(): JSX.Element {
       active={view}
       onChange={setView}
     />
-  ) : null;
+  );
 
-  if (admin && view === 'settings') {
+  if (view === 'settings') {
     return (
       <div className="dashboard-page">
         <PageHeader
@@ -281,71 +267,25 @@ export default function Dashboard(): JSX.Element {
           rangeLabel={rLabel}
           prev={prevOverviewQ.data ?? null}
           series={reqSeries}
-          personal={!admin}
         />
       )}
     </div>
   );
 
-  // 快捷操作：紧凑工具栏（不占整卡高度），置于 header 之下、实时卡之上；
-  // 管理员与普通用户各一套（规格 §12.1）。
   const quickActions = (
     <section className="dashboard-next" aria-label={t('快捷操作')}>
-      <p>{admin
-        ? t('接入供应商后启用模型；如果请求失败，先看失败日志。')
-        : t('直接打开聊天即可开始；要从其他应用调用，请先看 API 接入文档。')}</p>
+      <p>{t('接入供应商后启用模型；如果请求失败，先看失败日志。')}</p>
       <nav className="quick-toolbar" aria-label={t('快捷操作')}>
-        {admin ? (
-          <>
-            <Link className="quick-primary" to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
-            <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
-            <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
-            <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
-            <Link to="/logs?status=error"><FileText size={14} aria-hidden="true" />{t('查看失败日志')}</Link>
-            <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
-            <Link to="/settings?tab=limit"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
-          </>
-        ) : (
-          <>
-            <Link className="quick-primary" to="/chat"><MessageSquare size={14} aria-hidden="true" />{t('打开聊天')}</Link>
-            <Link to="/keys?tab=docs"><KeyRound size={14} aria-hidden="true" />{t('接入 API')}</Link>
-            <Link to="/logs"><FileText size={14} aria-hidden="true" />{t('用量日志')}</Link>
-            <Link to="/wallet"><Wallet size={14} aria-hidden="true" />{t('钱包充值')}</Link>
-            <Link to="/profile"><User size={14} aria-hidden="true" />{t('个人中心')}</Link>
-          </>
-        )}
+        <Link className="quick-primary" to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
+        <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
+        <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
+        <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
+        <Link to="/logs?status=error"><FileText size={14} aria-hidden="true" />{t('查看失败日志')}</Link>
+        <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
+        <Link to="/settings?tab=limit"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
       </nav>
     </section>
   );
-
-  // 个人视图只展示自己的配额和区间报表。
-  if (!admin) {
-    return (
-      <div className="dashboard-page">
-        {header}
-        {quickActions}
-        <QuotaCards
-          monthlyUsed={monthlyUsed}
-          monthlyLimit={monthlyLimit}
-          lang={lang}
-          loading={meQ.isPending}
-          error={meQ.isError}
-          onRetry={() => void meQ.refetch()}
-        />
-        {statCardsBlock}
-
-        <ConsumptionPanel query={dailyQ} daily={daily} lang={lang} rLabel={rLabel} />
-        <TokenTrendPanel query={tokenTrendQ} lang={lang} rLabel={rLabel} />
-        <ModelPanels query={modelsQ} donutData={donutData} colors={donutColors}
-          totalTokens={modelTotalTokens} lang={lang} rLabel={rLabel} personal />
-        <PanelWrap title={t('Top 客户端（{{range}}）', { range: t(rLabel) })} query={clientsQ} emptyText={t('暂无客户端数据')}>
-          {(data) => <TopClients data={data} lang={lang} drill={drillRange} totalRequests={ov?.total_requests} />}
-        </PanelWrap>
-        <CachePanels ratesQuery={ratesQ} trendQuery={trend24Q} savings={savings} lang={lang} />
-        <HeatmapPanel query={heatmapQ} lang={lang} />
-      </div>
-    );
-  }
 
   // ── 管理员全局视图（顺序见规格 §12.2）──
   return (

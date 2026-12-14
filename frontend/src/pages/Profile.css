@@ -158,3 +158,12 @@
   display: block;
   font-weight: 400;
 }
+
+.profile-plan-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+  margin: 0.3rem 0;
+  font-size: 0.82rem;
+}

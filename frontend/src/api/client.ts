@@ -42,10 +42,10 @@ export async function request<T = unknown>(
   method: string,
   path: string,
   body: unknown = null,
-  opts: { skipAuthRedirect?: boolean; signal?: AbortSignal } = {},
+  opts: { skipAuthRedirect?: boolean; signal?: AbortSignal; cache?: RequestCache } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { ...authHeaders() };
-  const options: RequestInit = { method, headers, signal: opts.signal };
+  const options: RequestInit = { method, headers, signal: opts.signal, cache: opts.cache };
   if (body instanceof FormData) {
     // multipart：不设 Content-Type，交给浏览器自动带 boundary
     options.body = body;

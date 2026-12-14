@@ -1,0 +1,60 @@
+import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
+
+test('customer dashboard shows self-service, fetches the selected Key only on click, and keeps the plaintext out of the page', async ({ page }) => {
+  await loginAsUser(page);
+  const secret = 'sk-synthetic-dashboard-browser-fixture';
+  const requests: string[] = [];
+  const id = 'personal-fixture';
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => { (window as Window & { clipboardFixture?: string }).clipboardFixture = text; } },
+    });
+  });
+  page.on('request', (request) => { requests.push(new URL(request.url()).pathname); });
+  await page.route('**/api/users/me', (route) => route.fulfill({
+    json: { success: true, data: { id, role: 'user', remaining: 5835, quota: 6000, used_quota: 50, aff_code: 'DEMO', aff_count: 2 } },
+  }));
+  await page.route('**/api/dashboard/report/overview?*', (route) => route.fulfill({
+    json: { success: true, data: { total_requests: 13, total_cost: 160, input_tokens: 1000, output_tokens: 420 } },
+  }));
+  await page.route('**/api/user/referral-cashback', (route) => route.fulfill({
+    json: { success: true, data: { rate_percent: 5 } },
+  }));
+  await page.route('**/api/tokens', (route) => route.fulfill({
+    json: { success: true, data: [
+      { id: 'key-a', name: '我的客户端', user_id: id, status: 'active', is_active: true, key: 'sk-a1234...' },
+      { id: 'key-b', name: '我的测试', user_id: id, status: 'active', is_active: true, key: 'sk-b4321...' },
+      { id: 'foreign', name: '不应出现的密钥', user_id: 'other', status: 'active', is_active: true, key: 'sk-x0000...' },
+    ] },
+  }));
+  await page.route('**/api/tokens/key-b/key', (route) => route.fulfill({
+    json: { success: true, data: { id: 'key-b', plain_key: secret } },
+  }));
+  await page.goto('/');
+  const dashboard = page.locator('.customer-home');
+  await expect(dashboard.getByText('5,835')).toBeVisible();
+  await expect(dashboard.getByRole('heading', { name: '我的用量' })).toBeVisible();
+  const invitation = dashboard.getByRole('region', { name: '邀请好友' });
+  await expect(invitation).toContainText('符合条件的充值返现 5%');
+  await expect(invitation.getByLabel('你的邀请链接')).toHaveValue(/\/register\?aff=DEMO$/);
+  expect(requests.filter((path) => /\/api\/aff$|\/key$|channel_health|scheduled-tasks|realtime/.test(path))).toEqual([]);
+  const copy = dashboard.getByRole('button', { name: '复制密钥' });
+  await expect(copy).toBeDisabled();
+  await dashboard.getByLabel('选择要复制的密钥').selectOption('key-b');
+  await expect(dashboard.getByText('不应出现的密钥')).toHaveCount(0);
+  await copy.click();
+  await expect(dashboard.getByText('密钥已复制，请妥善保管。')).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { clipboardFixture?: string }).clipboardFixture)).toBe(secret);
+  expect(requests.filter((path) => path.endsWith('/key'))).toEqual(['/api/tokens/key-b/key']);
+  await expect(page.locator('body')).not.toContainText(secret);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test('administrator keeps the system dashboard and no customer invitation or copying shortcut', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/');
+  await expect(page.locator('.report-overview .stat-card')).toHaveCount(6);
+  await expect(page.locator('.customer-home')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '邀请好友' })).toHaveCount(0);
+});

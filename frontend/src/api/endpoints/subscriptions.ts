@@ -22,8 +22,8 @@ export const endpoints = {
   subscriptionPlans: (): Promise<ApiResponse<PlanItem[]>> =>
     request<ApiResponse<PlanItem[]>>('GET', `${API_BASE}/subscription/plans`),
   /** 当前用户全部订阅（含过期/取消） */
-  subscriptionSelf: (): Promise<ApiResponse<UserSubscriptionItem[]>> =>
-    request<ApiResponse<UserSubscriptionItem[]>>('GET', `${API_BASE}/subscription/self`),
+  subscriptionSelf: (signal?: AbortSignal): Promise<ApiResponse<UserSubscriptionItem[]>> =>
+    request<ApiResponse<UserSubscriptionItem[]>>('GET', `${API_BASE}/subscription/self`, null, { signal }),
   /** 余额购买订阅 */
   subscriptionBalancePay: (plan_id: string, operation_id: string, signal?: AbortSignal): Promise<SubscriptionPurchaseResponse> =>
     request<SubscriptionPurchaseResponse>('POST', `${API_BASE}/subscription/balance/pay`, { plan_id, operation_id }, { signal }),

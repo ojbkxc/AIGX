@@ -6,6 +6,7 @@
 // - 管理员报表刷新由页面任务统一驱动。个人报表保留一分钟刷新，状态栏独立刷新实时指标。
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, type ReportWindow } from '../api';
+import type { User } from '../types';
 
 /** 后端统一 {success,data} 外壳；unwrap 拿 data（缺失回退整包，兼容个别端点裸返回） */
 function unwrap<T>(res: unknown): T | null {
@@ -262,4 +263,7 @@ export const useLimits = (opts: PanelOpts = {}) =>
 
 /** 个人配额（/users/me 全员可用）：used_quota 已用 / quota 总额（null=不限） */
 export const usePersonalMe = (opts: PanelOpts = {}) =>
-  usePanel<{ used_quota?: number; quota?: number | null }>('me', {}, () => api.getMe(), { staleSec: 60, ...opts });
+  usePanel<Pick<User, 'id' | 'used_quota' | 'quota' | 'aff_code' | 'aff_count'>>('me', {}, async () => {
+    const response = await api.getMe();
+    return response?.success ? response : { data: null };
+  }, { staleSec: 60, ...opts });

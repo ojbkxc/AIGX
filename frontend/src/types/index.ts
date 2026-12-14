@@ -402,6 +402,7 @@ export interface TokenUsageSnapshot {
 }
 
 export interface TokenKeyResult {
+  id?: string;
   plain_key?: string;
   key?: string;
 }

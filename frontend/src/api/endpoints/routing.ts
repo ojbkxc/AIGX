@@ -423,7 +423,7 @@ export const endpoints = {
     request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/tokens/${id}`),
   // 按需取回明文密钥：登录用户可随时查看/复制自己的令牌（对齐 new-api）
   getTokenKey: (id: string | number): Promise<ApiResponse<TokenKeyResult>> =>
-    request<ApiResponse<TokenKeyResult>>('GET', `${API_BASE}/tokens/${id}/key`),
+    request<ApiResponse<TokenKeyResult>>('GET', `${API_BASE}/tokens/${encodeURIComponent(String(id))}/key`, null, { cache: 'no-store' }),
   resetTokenUsed: (id: string | number): Promise<ApiResponse<MessageResult>> =>
     request<ApiResponse<MessageResult>>('POST', `${API_BASE}/tokens/${id}/reset_used`),
   // 重置用量限额独立台账（对齐 Agent2API v3.6.1 POST /api/keys/{id}/reset-usage）：

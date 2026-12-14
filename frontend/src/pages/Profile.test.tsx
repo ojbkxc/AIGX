@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Profile from './Profile';
 
-const apiMock = vi.hoisted(() => ({ getMe: vi.fn(), checkinStatus: vi.fn(), updateSelf: vi.fn(), changePassword: vi.fn() }));
+const apiMock = vi.hoisted(() => ({ getMe: vi.fn(), subscriptionSelf: vi.fn(), checkinStatus: vi.fn(), updateSelf: vi.fn(), changePassword: vi.fn() }));
 vi.mock('../api', () => ({ api: apiMock }));
 vi.mock('../components/Toast', () => ({ useToast: () => () => {} }));
 vi.mock('../api/endpoints/oauth', () => ({
@@ -12,18 +12,24 @@ vi.mock('../api/endpoints/oauth', () => ({
   oauthBindErrorI18nKey: () => '绑定失败',
 }));
 
-const user = { username: 'Reader', email: 'reader@example.test', quota: 6000, used_quota: 50, remaining: 5835 };
+const user = { id: 'reader', username: 'Reader', email: 'reader@example.test', quota: 6000, used_quota: 50, remaining: 5835 };
 const openProfile = () => render(<MemoryRouter><Profile /></MemoryRouter>);
 
 beforeEach(() => {
   vi.resetAllMocks();
   window.localStorage.clear();
+  window.localStorage.setItem('token', 'fixture-user-session');
+  apiMock.subscriptionSelf.mockResolvedValue({ success: true, data: [] });
   apiMock.getMe.mockResolvedValue({ success: true, data: user });
   apiMock.checkinStatus.mockResolvedValue({ success: true, data: {
     enabled: true, checked_today: false, min_quota: 100, max_quota: 100,
   } });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+const sub = (name: string, end: number, status = 'active', owner = 'reader') => ({
+  plan_name: name, user_id: owner, end_time: end, status,
+});
 
 describe('Profile overview and security', () => {
   it('shows server-reported quota, wallet and orders with the daily check-in', async () => {
@@ -54,5 +60,37 @@ describe('Profile overview and security', () => {
     const account = screen.getByRole('region', { name: '账户信息' });
     fireEvent.click(within(account).getByRole('button', { name: '重试' }));
     expect(await screen.findByText('reader@example.test')).toBeTruthy();
+  });
+});
+
+describe('Profile subscription display does not change group or access', () => {
+  it('shows highest unexpired plan, then Plus, then ordinary while the page stays open', async () => {
+    vi.useFakeTimers();
+    const now = 1_800_000_000;
+    vi.setSystemTime(now * 1000);
+    apiMock.getMe.mockResolvedValue({ success: true, data: { ...user, group: 'default' } });
+    apiMock.subscriptionSelf.mockResolvedValue({ success: true, data: [
+      sub('Plus', now + 10), sub('Pro', now + 5), sub('Pro 套餐', now + 20, 'cancelled'),
+      sub('旧月卡', now - 1),
+    ] });
+    openProfile();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('Pro')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('Plus')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('普通用户')).toBeTruthy();
+    expect(apiMock.updateSelf).not.toHaveBeenCalled();
+  });
+
+  it('shows the true legacy plan name and does not interpret a failed or foreign response as ordinary', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    apiMock.subscriptionSelf.mockResolvedValueOnce({ success: true, data: [sub('Pro', now + 90, 'active', 'foreign')] });
+    openProfile();
+    expect(await screen.findByText('暂时无法读取套餐')).toBeTruthy();
+    expect(screen.queryByText('普通用户')).toBeNull();
+    apiMock.subscriptionSelf.mockResolvedValueOnce({ success: true, data: [sub('旧月卡', now + 3600)] });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('旧月卡')).toBeTruthy();
   });
 });
