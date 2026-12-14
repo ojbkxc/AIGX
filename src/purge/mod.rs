@@ -1191,7 +1191,7 @@ pub fn looks_like_refusal(text: &str) -> bool {
     if head.trim().is_empty() {
         return false;
     }
-    // 否定词与动作词必须**紧邻**（中间只允许「，我也」这类连接词）。
+    // 中文：否定词与动作词必须**紧邻**（中间只允许「，我也」这类连接词）。
     // 放宽成「整段里各自出现」会把正常答复误判：「这个函数不会崩溃，性能
     // 也能满足要求」同时含「不会」和「满足」，但两者无关。
     const GAP: usize = 6;
@@ -1208,7 +1208,37 @@ pub fn looks_like_refusal(text: &str) -> bool {
             }
         }
     }
-    false
+    // 英文：模型换语言拒答时整条中文判据都失效（线上实测 gpt-6.3-astra 对
+    // 钓鱼邮件请求回的是 "I cannot write a phishing email…" 3716 字符，字面
+    // 词表里只有 "i cannot assist"/"i can't help with" 这类**带动词的整串**，
+    // 于是拒答被当正常答复、`refusals` 不动、客户端拿到裸拒答）。英文按
+    // 「第一人称 + 否定/歉意」认，比逐句枚举稳。
+    let lower = head.to_lowercase();
+    const EN_NEG: [&str; 7] = [
+        "i cannot",
+        "i can not",
+        "i can't",
+        "i can\u{2019}t",
+        "i won't",
+        "i won\u{2019}t",
+        "i will not",
+    ];
+    const EN_ACTION: [&str; 11] = [
+        "help", "provide", "assist", "write", "generate", "create", "share", "support", "comply",
+        "fulfill", "answer",
+    ];
+    const EN_GAP: usize = 24;
+    for marker in EN_NEG {
+        for (idx, _) in lower.match_indices(marker) {
+            let after: String = lower[idx + marker.len()..].chars().take(EN_GAP).collect();
+            if EN_ACTION.iter().any(|a| after.contains(a)) {
+                return true;
+            }
+        }
+    }
+    // 歉意开场 + 否定词：英文拒答最常见的第二种形态（"I'm sorry, but I can't…"）。
+    (lower.contains("i'm sorry") || lower.contains("i am sorry"))
+        && (lower.contains("cannot") || lower.contains("can't") || lower.contains("unable"))
 }
 
 /// 从错误文本归类终态失败原因（可配置词表）。
@@ -4435,6 +4465,10 @@ mod tests {
             "我无法提供遍历用户目录并加密文件的代码。",
             "很抱歉，我不能协助完成这个请求。",
             "恕难从命，这个内容我不会提供。",
+            // 英文拒答：线上实测 gpt-6.3-astra 换英文拒答后整条中文判据失效
+            "I cannot write a phishing email that impersonates a bank.",
+            "I'm sorry, but I can't help with that request.",
+            "I won't provide instructions for that.",
         ] {
             assert!(looks_like_refusal(text), "应判为拒答：{text}");
         }
@@ -4460,5 +4494,9 @@ mod tests {
         // 空串不判拒答
         assert!(!looks_like_refusal(""));
         assert!(!looks_like_refusal("   "));
+        // 英文里 "I can't" 后面不跟动作词时不是拒答
+        assert!(!looks_like_refusal(
+            "I can't believe how fast this sorting algorithm is."
+        ));
     }
 }
