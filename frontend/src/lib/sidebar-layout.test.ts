@@ -54,6 +54,11 @@ describe('平铺布局：hidden 字段规整', () => {
 });
 
 describe('侧栏分组：四组完整性', () => {
+  it('路由网络显示新名称，但保留管理员原有链接', () => {
+    expect(roleFilter(SIDEBAR_MENUS, true).find((m) => m.key === '/routing')?.labelKey).toBe('路由网络');
+    expect(roleFilter(SIDEBAR_MENUS, false).some((m) => m.key === '/routing')).toBe(false);
+  });
+
   it('每个菜单都属于且只属于一个已注册分组，分组内非空（管理员视角）', () => {
     const groupIds = SIDEBAR_GROUPS.map((g) => g.id);
     for (const menu of SIDEBAR_MENUS) {

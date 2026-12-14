@@ -8734,5 +8734,8 @@
   "没有找到这笔订单的入账凭证，不代表未到账。": "No credit receipt was found for this order. This does not prove it was not credited.",
   "无法读取入账凭证。": "Unable to read the wallet credit receipt.",
   "尚未核对": "Not checked yet",
-  "钱包凭证额度": "Credits on wallet receipt"
+  "钱包凭证额度": "Credits on wallet receipt",
+  "路由网络": "Routing & network",
+  "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
 }

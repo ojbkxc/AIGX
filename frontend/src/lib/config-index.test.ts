@@ -58,10 +58,12 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(settingHits.map((e) => e.id)).toContain('epay');
   });
 
-  it('提供商和路由代理直接落到真实面板；用户只能搜到个人中心', () => {
+  it('提供商和网络代理直接落到真实面板；用户只能搜到个人中心', () => {
     expect(matchConfigEntries('提供商', zhT, true).find((e) => e.id === 'providers')?.path).toBe('/channels');
-    for (const alias of ['代理池', '网络代理']) {
-      expect(matchConfigEntries(alias, zhT, true).find((e) => e.id === 'routing-proxy')?.path).toBe('/routing?tab=proxy');
+    for (const alias of ['代理池', '网络代理', '路由代理', 'routing proxies']) {
+      expect(matchConfigEntries(alias, zhT, true).find((e) => e.id === 'routing-proxy')).toMatchObject({
+        label: '网络代理', path: '/routing?tab=proxy',
+      });
       expect(matchConfigEntries(alias, zhT, false)).toEqual([]);
     }
     expect(matchConfigEntries('账户', zhT, false).find((e) => e.id === 'profile')?.path).toBe('/profile');

@@ -39,15 +39,15 @@ test.describe('系统设置 · 常用入口和高级分组', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('配置总览直接打开路由代理，不重复显示搜索框', async ({ page }) => {
+  test('配置总览直接打开网络代理，不重复显示搜索框', async ({ page }) => {
     await page.getByText('配置总览', { exact: true }).click();
     const overview = page.locator('#settings-sec-overview');
     await expect(overview).toBeVisible();
     await expect(overview.getByRole('searchbox')).toHaveCount(0);
     await expect(page.getByRole('searchbox', { name: '搜索设置项' })).toBeVisible();
-    await overview.getByRole('link', { name: /路由代理/ }).click();
+    await overview.getByRole('link', { name: /网络代理/ }).click();
     await expect(page).toHaveURL(/\/routing\?tab=proxy$/);
-    await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '网络代理' })).toBeVisible();
   });
 
   test('超时留在网关高级分组，并兼容旧链接；重试仍在路由错误处理', async ({ page, pageErrors }) => {

@@ -1554,7 +1554,7 @@ export default function Routing(): JSX.Element {
   return (
     <div>
       <header className="rt-workspace-header">
-        <h1>{t('路由')}</h1>
+        <h1>{t('路由网络')}</h1>
         <p>{t('配置请求如何选路，或回放一次请求查看实际结果。')}</p>
       {/* 刷新/重新读取收在下方工具条（与 A2A routing-page-bar 的动作位一致），
           这里不再重复一枚同义按钮 */}
@@ -1621,7 +1621,7 @@ export default function Routing(): JSX.Element {
             className={`rt-mode-btn${mode === 'proxy' ? ' is-on' : ''}`}
             onClick={() => setMode('proxy')}
           >
-            <Globe size={14} aria-hidden="true" /> {t('路由代理')}
+            <Globe size={14} aria-hidden="true" /> {t('网络代理')}
           </button>
         </div>
 

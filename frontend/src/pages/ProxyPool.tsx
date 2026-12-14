@@ -336,7 +336,7 @@ export default function ProxyPool(): JSX.Element {
     <div className="proxy-panel">
       <div className="proxy-titlebar">
         <div className="proxy-title">
-          <h2 className="proxy-title-name">{t('路由代理')}</h2>
+          <h2 className="proxy-title-name">{t('网络代理')}</h2>
           <span className="proxy-panel-desc">
             {t('在这里管理出口代理和检测连接。已有绑定不会因入口移动而改变。')}
           </span>

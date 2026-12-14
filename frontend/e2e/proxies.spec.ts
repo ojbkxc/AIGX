@@ -1,7 +1,7 @@
 import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
- * 路由代理（路由工作台）—— 功能级回归。
+ * 网络代理（路由工作台）—— 功能级回归。
  *
  * 覆盖 ds2api + Agent2API 对齐的代理池管理：
  * - 列表渲染（含禁用条目 + 引用计数）
@@ -11,7 +11,7 @@ import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
  * - 引用编码复制
  */
 
-test.describe('路由代理', () => {
+test.describe('网络代理', () => {
   test.beforeEach(async ({ page }) => {
     // mock server 的代理池是进程内数组：desktop/mobile 串行共用，
     // CRUD 用例的残留会跨 project 污染后续断言（toHaveCount(2) 实得 5）。
@@ -19,7 +19,8 @@ test.describe('路由代理', () => {
     await page.request.post('/api/__e2e/reset-proxy-pool');
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/routing?tab=proxy');
-    await expect(page.getByRole('tab', { name: '路由代理' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { name: '路由网络', level: 1 })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '网络代理' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.proxy-panel-desc')).toBeVisible();
     await expect(page.locator('.proxy-toolbar')).toBeVisible();
   });
@@ -28,13 +29,13 @@ test.describe('路由代理', () => {
     for (const url of ['/proxy-pool', '/settings?tab=proxy-pool']) {
       await page.goto(url);
       await expect(page).toHaveURL(/\/routing\?tab=proxy$/);
-      await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '网络代理' })).toBeVisible();
     }
     await page.getByRole('tab', { name: '路由配置' }).click();
     await expect(page.getByRole('tab', { name: '路由配置' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.proxy-panel')).toHaveCount(0);
     await page.goBack();
-    await expect(page.getByRole('heading', { name: '路由代理' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '网络代理' })).toBeVisible();
   });
 
   test('列表渲染预置两条代理', async ({ page, pageErrors }) => {

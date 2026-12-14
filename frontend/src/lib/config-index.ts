@@ -187,11 +187,11 @@ export const CONFIG_INDEX: ConfigEntry[] = [
   },
   {
     id: 'routing-proxy',
-    label: '路由代理',
-    aliases: ['网络代理', '代理池', 'proxy', 'proxy pool'],
+    label: '网络代理',
+    aliases: ['路由代理', '代理池', 'proxy', 'proxy pool', 'routing proxies'],
     path: '/routing?tab=proxy',
     category: 'gateway',
-    hint: '路由 ▸ 代理',
+    hint: '路由网络 ▸ 网络代理',
     adminOnly: true,
   },
   {

@@ -251,7 +251,8 @@ describe('Routing 页冒烟', () => {
 
   it('代理直达不加载路由档案或回放，键盘可以返回配置', async () => {
     renderRouting('/routing?tab=proxy&from=settings');
-    const proxyTab = screen.getByRole('tab', { name: '路由代理' });
+    expect(screen.getByRole('heading', { level: 1, name: '路由网络' })).toBeTruthy();
+    const proxyTab = screen.getByRole('tab', { name: '网络代理' });
     expect(proxyTab.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { name: '出口代理列表' })).toBeTruthy();
     expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
