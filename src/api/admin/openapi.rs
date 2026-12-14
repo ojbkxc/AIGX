@@ -1531,6 +1531,13 @@ fn paths_branding_image_compat() -> Value {
         "/api/public/branding": {
             "get": op("面板品牌", "公开读取品牌（免鉴权；登录页与页签图标数据源）")
         },
+        "/api/legal-settings": {
+            "get": op("使用条款与隐私政策", "查询管理员草稿和文件展示开关"),
+            "put": op_body("使用条款与隐私政策", "保存可选公开文档配置；正文是纯文本，留空使用内建文档", "{terms_enabled, privacy_enabled, terms_text, privacy_text}")
+        },
+        "/api/public/legal": {
+            "get": op_pub("使用条款与隐私政策", "公开读取展示开关及已启用正文；不返回隐藏的自定义正文")
+        },
         "/api/public/branding/logo": {
             "get": op_pub("面板品牌", "公开读取品牌 Logo（PNG 字节；带 ETag/If-None-Match→304，换图立即生效）")
         },
@@ -1812,6 +1819,8 @@ mod tests {
         add("/api/branding", &["get", "put"]);
         add("/api/public/branding", &["get"]);
         add("/api/public/branding/logo", &["get"]);
+        add("/api/legal-settings", &["get", "put"]);
+        add("/api/public/legal", &["get"]);
         add("/api/image-compat/settings", &["get", "put"]);
         // 视觉兼容规则集（对照 Agent2API /api/vision-compatibility）
         add("/api/vision-compatibility", &["get", "put"]);

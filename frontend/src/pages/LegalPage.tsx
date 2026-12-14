@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { usePublicLegal } from '../hooks/usePublicLegal';
 import './LegalPage.css';
 
 type Kind = 'terms' | 'privacy';
@@ -56,11 +57,19 @@ const statements: Record<'zh' | 'en', Record<Kind, Statement>> = {
 
 export default function LegalPage({ kind }: { kind: Kind }): JSX.Element {
   const { i18n } = useTranslation();
+  const { state: legal, retry } = usePublicLegal();
   const isEnglish = (i18n.resolvedLanguage ?? i18n.language ?? '').startsWith('en');
   const copy = statements[isEnglish ? 'en' : 'zh'][kind];
   const terms = isEnglish ? 'Terms of use' : '使用条款';
   const privacy = isEnglish ? 'Privacy policy' : '隐私政策';
   const title = kind === 'terms' ? terms : privacy;
+  const showTerms = legal.status === 'ready' && legal.data.terms_enabled;
+  const showPrivacy = legal.status === 'ready' && legal.data.privacy_enabled;
+  const enabled = kind === 'terms' ? showTerms : showPrivacy;
+  const custom = legal.status === 'ready' ? legal.data[`${kind}_text`] : '';
+  const availability = isEnglish
+    ? 'This service is not available for use in mainland China.'
+    : '本服务不面向中国大陆地区提供，请勿在中国大陆地区使用。';
 
   useEffect(() => {
     const before = document.title;
@@ -72,20 +81,41 @@ export default function LegalPage({ kind }: { kind: Kind }): JSX.Element {
     <div className="legal-page">
       <header className="legal-page-header">
         <Link className="legal-brand" to="/login">AIGX</Link>
-        <nav aria-label={isEnglish ? 'Legal documents' : '法律文件'}>
-          <Link to="/terms" aria-current={kind === 'terms' ? 'page' : undefined}>{terms}</Link>
-          <Link to="/privacy" aria-current={kind === 'privacy' ? 'page' : undefined}>{privacy}</Link>
-        </nav>
+        {(showTerms || showPrivacy) && (
+          <nav aria-label={isEnglish ? 'Legal documents' : '法律文件'}>
+            {showTerms && <Link to="/terms" aria-current={kind === 'terms' ? 'page' : undefined}>{terms}</Link>}
+            {showPrivacy && <Link to="/privacy" aria-current={kind === 'privacy' ? 'page' : undefined}>{privacy}</Link>}
+          </nav>
+        )}
       </header>
       <main className="legal-page-content" lang={isEnglish ? 'en' : 'zh-CN'} aria-labelledby="legal-title">
         <h1 id="legal-title">{title}</h1>
-        <p className="legal-intro">{copy.intro}</p>
-        {copy.sections.map(([heading, prose]) => (
-          <section key={heading}>
-            <h2>{heading}</h2>
-            <p>{prose}</p>
-          </section>
-        ))}
+        {legal.status === 'loading' && <p role="status">{isEnglish ? 'Loading…' : '加载中…'}</p>}
+        {legal.status === 'error' && (
+          <div className="legal-state">
+            <p role="alert">{isEnglish ? 'Could not load this document.' : '暂时无法加载这份文件。'}</p>
+            <button type="button" className="btn btn-secondary" onClick={retry}>{isEnglish ? 'Retry' : '重试'}</button>
+          </div>
+        )}
+        {legal.status === 'ready' && !enabled && (
+          <p role="status">{isEnglish ? 'This document is not publicly available.' : '这份文件未公开。'}</p>
+        )}
+        {enabled && (
+          <>
+            {kind === 'terms' && <p className="legal-availability">{availability}</p>}
+            {custom.trim() ? <div className="legal-custom">{custom}</div> : (
+              <>
+                <p className="legal-intro">{copy.intro}</p>
+                {copy.sections.map(([heading, prose]) => (
+                  <section key={heading}>
+                    <h2>{heading}</h2>
+                    <p>{prose}</p>
+                  </section>
+                ))}
+              </>
+            )}
+          </>
+        )}
         <footer>
           <Link to="/login">{isEnglish ? 'Back to sign-in' : '返回登录'}</Link>
         </footer>

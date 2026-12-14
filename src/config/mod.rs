@@ -47,7 +47,7 @@ pub use self::security::{
 };
 pub use self::server::{
     default_logo_url, default_panel_name, validate_brand_url, AdminConfig, DatabaseConfig,
-    ServerConfig,
+    LegalSettings, ServerConfig,
 };
 /// 单测断言专用（生产路径已无消费者）：测试构建里保留 `crate::config` 路径，
 /// 非测试构建不导出（避免 unused_imports）。
@@ -84,6 +84,9 @@ pub struct AppConfig {
     pub server: ServerConfig,
     #[serde(default)]
     pub admin: AdminConfig,
+    /// 公共使用条款和隐私政策（仅站点展示内容，不用于地理访问控制）。
+    #[serde(default)]
+    pub legal: LegalSettings,
     #[serde(default)]
     pub usage: UsageConfig,
     /// 易支付配置

@@ -1017,6 +1017,9 @@ function handle(req, res, p, bodyText) {
       Object.assign(ME_ADMIN, ME_OAUTH_SEED);
       return sendJson(res, { success: true, data: null });
     }
+    if (p === '/api/public/legal') return sendJson(res, { success: true, data: {
+      terms_enabled: true, privacy_enabled: true, terms_text: '', privacy_text: '',
+    } });
     if (p === '/api/public/quota-rate') return sendJson(res, { success: true, data: { quota_per_yuan: 200 } });
     if (p === '/api/models/available') return sendJson(res, { success: true, data: ['glm-4'] });
     if (p === '/api/network/status') return sendJson(res, { success: true, data: { enabled: true } });

@@ -251,6 +251,43 @@ try {
   }
   log('管理员改密完成，测试密码就绪');
 
+  // Verify the anonymous document view and admin-only writes on the disposable site.
+  const publicLegalPath = '/api/public/legal';
+  const adminLegalPath = '/api/legal-settings';
+  const savedLegal = await api(base, 'GET', adminLegalPath, undefined, adminToken);
+  const legalDraft = {
+    terms_enabled: true, privacy_enabled: false,
+    terms_text: '测试服务条款\r\n第二行', privacy_text: 'hidden-privacy-fixture',
+  };
+  const illegalWrite = await api(base, 'PUT', adminLegalPath, legalDraft);
+  const anonymousAdminRead = await api(base, 'GET', adminLegalPath);
+  if (!savedLegal.ok || typeof savedLegal.body?.data?.terms_enabled !== 'boolean' ||
+      ![401, 403].includes(illegalWrite.status) || ![401, 403].includes(anonymousAdminRead.status)) {
+    die('公开文档编辑端点缺少管理员权限边界');
+  }
+  const editLegal = await api(base, 'PUT', adminLegalPath, legalDraft, adminToken);
+  const publicLegal = await api(base, 'GET', publicLegalPath);
+  const adminLegal = await api(base, 'GET', adminLegalPath, undefined, adminToken);
+  if (!editLegal.ok || !publicLegal.ok || !adminLegal.ok ||
+      publicLegal.body?.data?.terms_text !== '测试服务条款\n第二行' ||
+      publicLegal.body?.data?.privacy_enabled !== false || publicLegal.body.data.privacy_text !== '' ||
+      publicLegal.text.includes(legalDraft.privacy_text) ||
+      adminLegal.body?.data?.privacy_text !== legalDraft.privacy_text) {
+    die('隐藏文件的自定义正文不得匿名读到，管理员仍须可编辑');
+  }
+  const headersLegal = await fetch(base + publicLegalPath);
+  if (headersLegal.headers.get('cache-control') !== 'no-store') die('公开政策不可缓存过期的展示设置');
+  const rejectedLegal = await api(base, 'PUT', adminLegalPath, {
+    ...legalDraft, terms_enabled: false, terms_text: '文'.repeat(16001),
+  }, adminToken);
+  const unchangedLegal = await api(base, 'GET', publicLegalPath);
+  if (rejectedLegal.status !== 400 || unchangedLegal.body?.data?.terms_enabled !== true) {
+    die('无效文档更新必须整体拒绝，不能误关另一份有效文件');
+  }
+  const restoredLegal = await api(base, 'PUT', adminLegalPath, savedLegal.body.data, adminToken);
+  if (!restoredLegal.ok) die('恢复初始政策展示设置失败');
+  log('PASS — 匿名只读已启用的文档，管理员可改开关和正文，无效更新不写入');
+
   // ── 注册 loopback mock 渠道（run-e2e.mjs：渠道行>0、搜 deepseek、对话收发）──
   const chRes = await api(base, 'POST', '/api/channels', {
     name: 'browser-e2e-mock',

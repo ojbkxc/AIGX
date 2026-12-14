@@ -211,8 +211,8 @@ export default function App(): JSX.Element {
         <Routes>
           <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
           <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
-          <Route path="/terms" element={<LegalPage kind="terms" />} />
-          <Route path="/privacy" element={<LegalPage kind="privacy" />} />
+          <Route path="/terms" element={<LegalPage key="terms" kind="terms" />} />
+          <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />

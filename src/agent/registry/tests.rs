@@ -384,6 +384,14 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "品牌公开只读端点（登录页用）：与运维无关",
         ),
         (
+            "/api/legal-settings",
+            "公开文档的管理员配置与草稿，不作为 AI 工具",
+        ),
+        (
+            "/api/public/legal",
+            "登录和注册页面的公开文档展示配置，不作为 AI 工具",
+        ),
+        (
             "/api/client-id",
             "客户端识别规则 CRUD 与预览：请求分类标签，不改变转发行为，对 AI 无运维价值",
         ),

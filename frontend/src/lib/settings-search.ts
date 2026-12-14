@@ -39,6 +39,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'settings-sec-fx', tab: 'general', titleKey: '汇率与计价' },
   { id: 'settings-sec-email-wl', tab: 'general', titleKey: '邮箱白名单' },
   { id: 'settings-sec-branding', tab: 'general', titleKey: '品牌' },
+  { id: 'settings-sec-legal', tab: 'general', titleKey: '公开条款和隐私政策' },
 
   // 显示
   { id: 'settings-sec-theme', tab: 'display', titleKey: '主题' },

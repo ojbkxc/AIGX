@@ -36,6 +36,7 @@ import PromptPanel from '../components/PromptPanel';
 import PromptRulesPanel from '../components/PromptRulesPanel';
 import WebToolsPanel from '../components/WebToolsPanel';
 import BrandingSettingsPanel from '../components/BrandingSettingsPanel';
+import LegalSettingsPanel from '../components/LegalSettingsPanel';
 import DebugTrafficPanel from '../components/DebugTrafficPanel';
 import ClientCompatPanel from '../components/ClientCompatPanel';
 import QueuePanel from '../components/QueuePanel';
@@ -919,6 +920,9 @@ export default function Settings() {
           {/* 品牌自定义（面板名称 / Logo / favicon） */}
           <div id="settings-sec-branding">
             <BrandingSettingsPanel />
+          </div>
+          <div id="settings-sec-legal">
+            <LegalSettingsPanel />
           </div>
         </>
       )}

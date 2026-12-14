@@ -1,0 +1,48 @@
+.legal-settings-panel,
+.legal-settings-doc {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.legal-settings-panel > p,
+.legal-settings-panel .form-group {
+  margin: 0;
+}
+
+.legal-settings-doc {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.legal-settings-doc textarea {
+  min-height: 7.5rem;
+  resize: vertical;
+}
+
+.legal-settings-row,
+.legal-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+
+.legal-settings-row {
+  justify-content: space-between;
+}
+
+.legal-settings-row h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.legal-settings-meta {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.legal-settings-meta a {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}

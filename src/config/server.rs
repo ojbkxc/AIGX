@@ -91,6 +91,27 @@ impl Default for AdminConfig {
     }
 }
 
+/// Public legal-document display and plain-text overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LegalSettings {
+    pub terms_enabled: bool,
+    pub privacy_enabled: bool,
+    pub terms_text: String,
+    pub privacy_text: String,
+}
+
+impl Default for LegalSettings {
+    fn default() -> Self {
+        Self {
+            terms_enabled: true,
+            privacy_enabled: true,
+            terms_text: String::new(),
+            privacy_text: String::new(),
+        }
+    }
+}
+
 fn default_session_ttl() -> i64 {
     24
 }

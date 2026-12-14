@@ -48,6 +48,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/public/branding/logo",
             get(api::admin::handle_get_public_branding_logo),
         )
+        .route("/api/public/legal", get(api::admin::legal::get_public))
         // 系统信息读数（设置页「系统信息」；版本/环境/开关/计数，?hideUsername=1 脱敏路径）
         .route("/api/system-info", get(api::admin::handle_get_system_info))
         .route(
@@ -572,6 +573,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 设置管理
         .route("/api/settings", get(api::admin::handle_get_settings))
         .route("/api/settings", put(api::admin::handle_update_settings))
+        .route(
+            "/api/legal-settings",
+            get(api::admin::legal::get_admin).put(api::admin::legal::put_admin),
+        )
         // 面板品牌（管理员 GET/PUT；登录页另用公开 GET /api/public/branding）
         .route(
             "/api/branding",

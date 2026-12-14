@@ -75,3 +75,20 @@
   margin-top: 38px;
   padding-top: 18px;
 }
+
+.legal-page-content .legal-availability {
+  color: inherit;
+  border-inline-start: 2px solid var(--border-color);
+  padding-inline-start: 12px;
+  margin: 0 0 20px;
+}
+
+.legal-custom {
+  color: var(--text-2);
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+.legal-state button {
+  margin-top: 12px;
+}

@@ -216,7 +216,8 @@
   font-size: 13px;
 }
 
-.access-footer a {
+.access-footer a,
+.access-footer .access-legal-retry {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -226,7 +227,15 @@
   text-underline-offset: 3px;
 }
 
-.access-footer a:hover {
+.access-footer .access-legal-retry {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.access-footer a:hover,
+.access-footer .access-legal-retry:hover {
   color: var(--access-ink);
 }
 

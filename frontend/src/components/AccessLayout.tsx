@@ -4,6 +4,7 @@ import { Globe2, Monitor, Moon, Sun } from 'lucide-react';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
 import { cycleTheme, useThemeMode } from '../lib/theme';
 import { useBranding } from '../hooks/useBranding';
+import { usePublicLegal } from '../hooks/usePublicLegal';
 import './AccessLayout.css';
 
 interface Props {
@@ -14,6 +15,10 @@ interface Props {
 export default function AccessLayout({ title, children }: Props) {
   const { t, i18n } = useTranslation();
   const { panel_name: name, logo_url: logo } = useBranding();
+  const { state: legal, retry: retryLegal } = usePublicLegal();
+  const showTerms = legal.status === 'ready' && legal.data.terms_enabled;
+  const showPrivacy = legal.status === 'ready' && legal.data.privacy_enabled;
+  const english = (i18n.resolvedLanguage ?? i18n.language ?? '').startsWith('en');
   const mode = useThemeMode();
   const ModeIcon = { light: Sun, dark: Moon, system: Monitor }[mode];
   const next = SUPPORTED_LANGS[(SUPPORTED_LANGS.findIndex(l => l.code === i18n.language) + 1) % SUPPORTED_LANGS.length];
@@ -42,9 +47,14 @@ export default function AccessLayout({ title, children }: Props) {
         {children}
       </section>
       <footer className="access-footer">
-        <a href="/terms" target="_blank" rel="noopener noreferrer">{t('使用条款')}</a>
-        <span aria-hidden="true">·</span>
-        <a href="/privacy" target="_blank" rel="noopener noreferrer">{t('隐私政策')}</a>
+        {showTerms && <a href="/terms" target="_blank" rel="noopener noreferrer">{t('使用条款')}</a>}
+        {showTerms && showPrivacy && <span aria-hidden="true">·</span>}
+        {showPrivacy && <a href="/privacy" target="_blank" rel="noopener noreferrer">{t('隐私政策')}</a>}
+        {legal.status === 'error' && (
+          <button type="button" className="access-legal-retry" onClick={retryLegal}>
+            {english ? 'Retry loading policy links' : '重试加载政策链接'}
+          </button>
+        )}
       </footer>
     </main>
   );
