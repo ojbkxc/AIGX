@@ -188,7 +188,7 @@
 .login-page--minimal .login-card {
   grid-column: 1 / -1;
   align-self: center;
-  width: min(100%, 380px);
+  width: min(100%, 412px);
   margin: clamp(8px, 2vh, 32px) auto;
 }
 
@@ -199,7 +199,7 @@
 
 .login-page--minimal .login-brand h1 {
   margin: 0;
-  font-size: clamp(28px, 5vw, 34px);
+  font-size: clamp(26px, 5vw, 32px);
   font-weight: 650;
   line-height: 1.2;
   color: var(--access-ink);
