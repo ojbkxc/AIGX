@@ -44,6 +44,7 @@ const initial: TicketItem = {
     message('c', '规则答复', false, 'automated_support'),
     message('d', '工具答复', false, 'operator_tool'),
     message('e', '历史答复', false),
+    message('f', '模型答复', false, 'ai_support'),
   ],
 };
 let ticket: TicketItem;
@@ -79,6 +80,7 @@ it('puts owner and support on the right side for the respective viewer, with tru
   expect(row('需要帮助')?.getAttribute('aria-label')).toBe('客户');
   expect(row('人工答复')?.className).toContain('tk-msg-me');
   expect(row('人工答复')?.getAttribute('aria-label')).toBe('人工客服');
+  expect(row('模型答复')?.getAttribute('aria-label')).toBe('AI 运维回复');
   expect(row('规则答复')?.getAttribute('aria-label')).toBe('自动处理 · 规则回复');
   expect(row('工具答复')?.getAttribute('aria-label')).toBe('运维工具回复');
   expect(row('历史答复')?.getAttribute('aria-label')).toBe('客服');
@@ -118,6 +120,7 @@ it('shows owner confirmation only when eligible and closes only on explicit clic
   });
   show();
   await open();
+  expect(screen.getByText('这是 AI 运维的答复。解决了就点「已处理」，否则可以申请人工。')).toBeTruthy();
   const confirmed = screen.getByRole('button', { name: '已处理' });
   expect(mock.close).not.toHaveBeenCalled();
   fireEvent.click(confirmed);

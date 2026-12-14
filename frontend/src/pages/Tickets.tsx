@@ -489,7 +489,9 @@ export default function Tickets(): JSX.Element {
               )}
               {awaitingOwnerConfirm && (
                 <div className="tk-outcome">
-                  <p>{t('这条回复按固定规则生成。问题解决了吗？确认「已处理」后会关闭工单。')}</p>
+                  <p>{detail.message?.some((message) => message.origin === 'ai_support')
+                    ? t('这是 AI 运维的答复。解决了就点「已处理」，否则可以申请人工。')
+                    : t('这条回复按固定规则生成。问题解决了吗？确认「已处理」后会关闭工单。')}</p>
                   <Button type="button" size="sm" variant="outline" onClick={() => void mutateDetail('close')} disabled={disabled}>
                     {t('已处理')}
                   </Button>

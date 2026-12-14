@@ -11,7 +11,12 @@ import http from 'node:http';
 const CONTENT = '你好，我是 AIGX 测试回复。';
 const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 
+let supportCalls = 0;
 const server = http.createServer((req, res) => {
+  if (req.url === '/test/ai-support-count') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ count: supportCalls }));
+  }
   if (!req.url || !req.url.startsWith('/v1/')) {
     res.writeHead(404, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'not found' }));
@@ -21,10 +26,28 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     let model = 'deepseek-chat';
     let stream = false;
+    let content = CONTENT;
     try {
       const j = JSON.parse(body || '{}');
       if (j.model) model = j.model;
       stream = !!j.stream;
+      if (j.messages?.[0]?.content?.startsWith('AIGX_TICKET_GUIDANCE_V1')) {
+        supportCalls++;
+        const input = JSON.parse(j.messages[1].content);
+        if (j.messages.length !== 2 || j.messages[1].role !== 'user' ||
+            Object.keys(input).sort().join(',') !== 'customer_message,subject' ||
+            j.tools?.length || j.tool_choice || stream || j.model !== 'deepseek-chat') {
+          res.writeHead(422, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'invalid support contract' }));
+        }
+        if (input.customer_message.includes('额度页')) {
+          content = JSON.stringify({ articles: ['wallet_location'] });
+        } else if (input.customer_message.includes('桌面客户端')) {
+          content = JSON.stringify({ articles: ['model_setup', 'api_docs'] });
+        } else {
+          content = JSON.stringify({ articles: ['grant_quota'], reply: 'credited' });
+        }
+      }
     } catch {
       // 保持默认
     }
@@ -65,7 +88,7 @@ const server = http.createServer((req, res) => {
           created: 1700000000,
           model,
           choices: [
-            { index: 0, message: { role: 'assistant', content: CONTENT }, finish_reason: 'stop' },
+            { index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' },
           ],
           usage: USAGE,
         }),

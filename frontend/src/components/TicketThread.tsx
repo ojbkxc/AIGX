@@ -16,6 +16,7 @@ export function ticketSpeaker(message: TicketMessageItem, admin: boolean): { own
     case 'customer': return { own: !admin, label: admin ? '客户' : '我' };
     case 'human_support': return { own: admin, label: '人工客服' };
     case 'automated_support': return { own: admin, label: '自动处理 · 规则回复' };
+    case 'ai_support': return { own: admin, label: 'AI 运维回复' };
     case 'operator_tool': return { own: admin, label: '运维工具回复' };
     default: return message.is_me === true
       ? { own: !admin, label: admin ? '客户' : '我' }

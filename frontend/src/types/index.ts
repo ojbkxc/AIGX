@@ -553,7 +553,7 @@ export interface TicketMessageItem {
   message: string;
   created_at: number;
   is_me: boolean;
-  origin?: 'customer' | 'human_support' | 'automated_support' | 'operator_tool';
+  origin?: 'customer' | 'human_support' | 'automated_support' | 'ai_support' | 'operator_tool';
   [key: string]: unknown;
 }
 

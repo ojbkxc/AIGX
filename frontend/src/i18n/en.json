@@ -8737,5 +8737,7 @@
   "钱包凭证额度": "Credits on wallet receipt",
   "路由网络": "Routing & network",
   "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
-  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network.",
+  "AI 运维回复": "AI support reply",
+  "这是 AI 运维的答复。解决了就点「已处理」，否则可以申请人工。": "AI support sent this reply. Select Resolved if it helped, or request a human."
 }

@@ -348,6 +348,38 @@ pub async fn chat_once_as(
     Ok((resp, upstream, cid))
 }
 
+/// Customer support uses only the explicitly configured agent model, with no
+/// tools or cross-model fallback and a short end-to-end budget.
+pub(crate) async fn ticket_guidance(
+    state: &AppState,
+    mut config: AgentConfig,
+    messages: &[ChatMessage],
+    budget: std::time::Duration,
+) -> Option<ChatResponse> {
+    config.transient_retry_rounds = 1;
+    config.reasoning_effort = None;
+    let model = config.model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    tokio::time::timeout(
+        budget,
+        chat_once_model(
+            state,
+            &config,
+            model,
+            messages,
+            &None,
+            "ticket_ai",
+            std::time::Instant::now() + budget,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()
+    .map(|(reply, _, _)| reply)
+}
+
 /// 与 [`chat_once_as`] 相同，但**额外返回「切换前失败的模型及原因」**。
 ///
 /// 为什么需要：跨模型切换成功后用户只看到答复，不知道前面有模型挂了、为什么挂。
@@ -655,7 +687,7 @@ async fn try_candidates(
             model: upstream.clone(),
             messages: messages.to_vec(),
             tools: tools.clone(),
-            max_tokens: None,
+            max_tokens: (key_id == "ticket_ai").then_some(256),
             temperature: None,
             top_p: None,
             stream: false,
@@ -807,7 +839,13 @@ fn record_agent_request_log(
         channel_cost: 0,
         latency_ms,
         status_code,
-        error_msg: error.map(|e| e.chars().take(200).collect()),
+        error_msg: error.map(|e| {
+            if key_id == "ticket_ai" {
+                "ticket model request failed".to_string()
+            } else {
+                e.chars().take(200).collect()
+            }
+        }),
         ip: None,
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),

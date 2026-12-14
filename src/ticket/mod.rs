@@ -3,7 +3,7 @@
 //! 参照 v2board 的工单语义：
 //! - 用户只能看/回复自己的工单，关闭后不可回复。
 //! - 回复顺序约束：连续两条来自同一方会拒绝（等对方回复）。
-//! - `reply_status` 0 = 待客服回复（最后一条来自用户）、1 = 待用户回复（最后一条来自管理员）。
+//! - `reply_status` 0 = 待客服回复（最后一条来自用户，或用户申请了人工），1 = 待用户回复。
 //! - 管理员回复会重新打开已关闭工单（status 归 0）。
 //!
 //! FileStore KV：`ticket:{id}` 存工单及新工单的初始消息；`ticket_msg:{id}` 存旧格式或后续消息。
@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::storage::FileStore;
 
+pub(crate) mod model;
 pub mod triage;
 
 /// 工单状态：0 = 待处理（打开），1 = 已关闭
@@ -69,6 +70,7 @@ pub enum TicketMessageOrigin {
     HumanSupport,
     OperatorTool,
     AutomatedSupport,
+    AiSupport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +131,12 @@ impl TicketStore {
         by_id.clear();
         messages.clear();
         for key in self.store.list("ticket:")? {
-            if let Some(t) = self.store.get::<Ticket>(&key)? {
+            if let Some(mut t) = self.store.get::<Ticket>(&key)? {
+                // Repair the view of older handoffs without scanning or rewriting their
+                // persisted messages. Open tickets with a marker still await an agent.
+                if t.status == STATUS_OPEN && t.human_requested_at.is_some() {
+                    t.reply_status = REPLY_WAIT_ADMIN;
+                }
                 by_id.insert(t.id.clone(), t);
             }
         }
@@ -189,33 +196,52 @@ impl TicketStore {
             created_at: now,
         };
         ticket.initial_messages.push(msg);
-        if let triage::SupportTriage::DraftReady { draft, .. } =
-            triage::classify(&ticket, &ticket.initial_messages)
-        {
-            ticket.initial_messages.push(TicketMessage {
-                id: uuid::Uuid::new_v4().to_string(),
-                ticket_id: ticket.id.clone(),
-                user_id: "system:support".to_owned(),
-                message: draft.to_owned(),
-                origin: Some(TicketMessageOrigin::AutomatedSupport),
-                created_at: now,
-            });
-            ticket.reply_status = REPLY_WAIT_USER;
-            ticket.support_outcome = Some(SupportOutcome::AwaitingUserConfirmation);
-            // Post and outcome share exactly one KV write even in JSON mode.
-            if self.persist_ticket(&ticket).is_ok() {
-                self.insert_created(&ticket);
-                return Ok(ticket);
-            }
-            // Never report a scripted reply on a failed write. If storage is
-            // available again, save only the customer's message for human review.
-            ticket.initial_messages.truncate(1);
-            ticket.reply_status = REPLY_WAIT_ADMIN;
-        }
         ticket.support_outcome = Some(SupportOutcome::HumanRequired);
         self.persist_ticket(&ticket)?;
         self.insert_created(&ticket);
         Ok(ticket)
+    }
+
+    /// A delayed model response may only answer the original, untouched open
+    /// request. Publish the message and status in one KV write.
+    pub(crate) fn publish_ai_reply(&self, id: &str, reply: model::GroundedReply) -> Result<bool> {
+        let mut tickets = self.by_id.write();
+        let Some(current) = tickets.get_mut(id) else {
+            return Ok(false);
+        };
+        if current.status != STATUS_OPEN
+            || current.reply_status != REPLY_WAIT_ADMIN
+            || current.human_requested_at.is_some()
+            || current.support_outcome != Some(SupportOutcome::HumanRequired)
+            || current.initial_messages.len() != 1
+        {
+            return Ok(false);
+        }
+        let mut messages = self.messages.write();
+        let Some(thread) = messages.get_mut(id) else {
+            return Ok(false);
+        };
+        if thread.len() != 1 || thread[0].id != current.initial_messages[0].id {
+            return Ok(false);
+        }
+        let at = chrono::Utc::now().timestamp();
+        let message = TicketMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            ticket_id: id.to_string(),
+            user_id: "system:support".to_string(),
+            message: reply.into_text(),
+            origin: Some(TicketMessageOrigin::AiSupport),
+            created_at: at,
+        };
+        let mut next = current.clone();
+        next.initial_messages.push(message.clone());
+        next.reply_status = REPLY_WAIT_USER;
+        next.support_outcome = Some(SupportOutcome::AwaitingUserConfirmation);
+        next.updated_at = at;
+        self.persist_ticket(&next)?;
+        *current = next;
+        thread.push(message);
+        Ok(true)
     }
 
     fn insert_created(&self, ticket: &Ticket) {
@@ -309,6 +335,7 @@ impl TicketStore {
         let now = chrono::Utc::now().timestamp();
         let mut next = ticket.clone();
         next.human_requested_at = Some(now);
+        next.reply_status = REPLY_WAIT_ADMIN;
         next.support_outcome = Some(SupportOutcome::HumanRequired);
         next.updated_at = now;
         self.persist_ticket(&next)
@@ -456,6 +483,10 @@ impl TicketStore {
         if operator_tool && stored.human_requested_at.is_some() {
             anyhow::bail!("已请求人工客服，请直接在工单详情关闭");
         }
+        if operator_tool && stored.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation)
+        {
+            anyhow::bail!("AI 已回复，等待用户确认是否解决");
+        }
         let mut ticket = stored.clone();
         ticket.status = STATUS_CLOSED;
         ticket.updated_at = chrono::Utc::now().timestamp();
@@ -499,9 +530,18 @@ mod tests {
     }
 
     #[test]
-    fn new_exact_faq_posts_one_fixed_reply_and_waits_for_the_owner() {
+    fn only_model_guidance_posts_one_reply_and_waits_for_the_owner() {
         let s = store();
-        let ticket = s.create("owner", "使用咨询", 0, "钱包在哪里？").unwrap();
+        let initial = s.create("owner", "使用咨询", 0, "钱包在哪里？").unwrap();
+        assert_eq!(initial.support_outcome, Some(SupportOutcome::HumanRequired));
+        assert_eq!(s.messages(&initial.id).len(), 1);
+        assert!(s
+            .publish_ai_reply(&initial.id, model::GroundedReply::test_wallet())
+            .unwrap());
+        assert!(!s
+            .publish_ai_reply(&initial.id, model::GroundedReply::test_wallet())
+            .unwrap());
+        let ticket = s.get(&initial.id).unwrap();
         assert_eq!(ticket.status, STATUS_OPEN);
         assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
         assert_eq!(
@@ -512,18 +552,16 @@ mod tests {
         let messages = s.messages(&ticket.id);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].origin, Some(TicketMessageOrigin::Customer));
-        assert_eq!(
-            messages[1].origin,
-            Some(TicketMessageOrigin::AutomatedSupport)
-        );
+        assert_eq!(messages[1].origin, Some(TicketMessageOrigin::AiSupport));
         assert_eq!(
             messages[1].message,
-            "登录后在菜单中打开「钱包」，即可查看余额及相关记录。"
+            "登录后在菜单中打开「钱包」，即可查看余额和记录。"
         );
         let summary = s.triage_summary();
         assert_eq!(summary.total, 1);
         assert_eq!(summary.awaiting_user_confirmation, 1);
         assert_eq!(summary.needs_human, 0);
+        assert!(s.close_by_operator_tool(&ticket.id).is_err());
         let follow_up = s.reply(&ticket.id, "owner", "还没解决").unwrap();
         assert_eq!(
             follow_up.support_outcome,
@@ -556,11 +594,22 @@ mod tests {
     fn human_handoff_is_owner_only_idempotent_and_not_satisfied_by_tools() {
         let s = store();
         let ticket = s.create("owner", "API 文档", 1, "API 文档在哪里").unwrap();
+        assert!(s
+            .publish_ai_reply(&ticket.id, model::GroundedReply::test_wallet())
+            .unwrap());
         assert!(matches!(
             s.request_human(&ticket.id, "other"),
             Err(RequestHumanError::NotFound)
         ));
+        assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
         let timestamp = s.request_human(&ticket.id, "owner").unwrap();
+        let saved: Ticket = s
+            .store
+            .get(&format!("ticket:{}", ticket.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.reply_status, REPLY_WAIT_ADMIN);
+        assert_eq!(saved.human_requested_at, Some(timestamp));
         assert_eq!(s.request_human(&ticket.id, "owner").unwrap(), timestamp);
         s.load().unwrap();
         assert_eq!(
@@ -579,6 +628,7 @@ mod tests {
         );
         let after = s.reply_by_admin(&ticket.id, "admin", "human note").unwrap();
         assert_eq!(after.human_requested_at, None);
+        assert_eq!(after.reply_status, REPLY_WAIT_USER);
         assert_eq!(
             s.messages(&ticket.id).last().unwrap().origin,
             Some(TicketMessageOrigin::HumanSupport)
@@ -594,6 +644,47 @@ mod tests {
             s.request_human(&ticket.id, "owner"),
             Err(RequestHumanError::NotOpen)
         ));
+    }
+
+    #[test]
+    fn legacy_handoff_already_requested_loads_as_waiting_for_staff() {
+        let s = store();
+        let fresh = s.create("owner", "API 文档", 0, "API 文档在哪里").unwrap();
+        assert!(s
+            .publish_ai_reply(&fresh.id, model::GroundedReply::test_wallet())
+            .unwrap());
+        let mut ticket = s.get(&fresh.id).unwrap();
+        ticket.human_requested_at = Some(ticket.created_at);
+        ticket.support_outcome = Some(SupportOutcome::HumanRequired);
+        assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
+        s.persist_ticket(&ticket).unwrap();
+        s.load().unwrap();
+        let loaded = s.get(&ticket.id).unwrap();
+        assert_eq!(loaded.human_requested_at, ticket.human_requested_at);
+        assert_eq!(loaded.reply_status, REPLY_WAIT_ADMIN);
+        assert_eq!(s.triage_summary().human_requested, 1);
+        assert_eq!(s.messages(&ticket.id).len(), 2);
+    }
+
+    #[test]
+    fn late_model_reply_cannot_override_handoff_closure_or_staff() {
+        let s = store();
+        let new_ticket = || s.create("owner", "使用咨询", 0, "如何设置？").unwrap().id;
+        let handoff = new_ticket();
+        s.request_human(&handoff, "owner").unwrap();
+        let closed = new_ticket();
+        s.close(&closed).unwrap();
+        let staffed = new_ticket();
+        s.reply_by_admin(&staffed, "admin", "已人工回复").unwrap();
+        for id in [handoff, closed, staffed] {
+            assert!(!s
+                .publish_ai_reply(&id, model::GroundedReply::test_wallet())
+                .unwrap());
+            assert!(s
+                .messages(&id)
+                .iter()
+                .all(|m| m.origin != Some(TicketMessageOrigin::AiSupport)));
+        }
     }
 
     #[test]

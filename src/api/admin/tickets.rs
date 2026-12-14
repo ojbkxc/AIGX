@@ -147,8 +147,22 @@ pub async fn handle_user_save_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
+    // Save before inference. A missing model, timeout, invalid answer, or
+    // concurrent handoff never loses the ticket or sends a stock reply.
+    if let Some(reply) =
+        crate::ticket::model::try_reply(&state, &ticket.subject, body.message.trim()).await
+    {
+        if state
+            .ticket_store
+            .publish_ai_reply(&ticket.id, reply)
+            .is_err()
+        {
+            tracing::warn!("ticket model reply was not persisted");
+        }
+    }
+    let current = state.ticket_store.get(&ticket.id).unwrap_or(ticket);
     Ok(Json(
-        json!({ "success": true, "data": ticket_json(&ticket) }),
+        json!({ "success": true, "data": ticket_json(&current) }),
     ))
 }
 
@@ -305,19 +319,18 @@ pub async fn handle_admin_list_tickets(
             .get(&q.id)
             .ok_or_else(|| error_response("工单不存在", StatusCode::NOT_FOUND))?;
         let thread = state.ticket_store.messages(&ticket.id);
-        let support_triage =
-            if ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation) {
-                triage::classify(&ticket, &thread)
-            } else {
-                triage::SupportTriage::HumanRequired {
-                    reason: triage::human_reason(&ticket, &thread),
-                }
-            };
+        let support_triage = (ticket.support_outcome == Some(SupportOutcome::HumanRequired)
+            || ticket.human_requested_at.is_some())
+        .then(|| triage::SupportTriage::HumanRequired {
+            reason: triage::human_reason(&ticket, &thread),
+        });
         let messages: Vec<Value> = thread.iter().map(|m| message_json(&ticket, m)).collect();
         let mut data = ticket_json(&ticket);
         if let Some(obj) = data.as_object_mut() {
             obj.insert("message".into(), Value::Array(messages));
-            obj.insert("support_triage".into(), json!(support_triage));
+            if let Some(support_triage) = support_triage {
+                obj.insert("support_triage".into(), json!(support_triage));
+            }
         }
         return Ok(Json(json!({ "success": true, "data": data })));
     }
