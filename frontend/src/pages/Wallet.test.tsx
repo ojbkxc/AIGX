@@ -89,6 +89,20 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('Wallet progressive read', () => {
+  it('shows actual monthly check-in totals without publishing configured reward ranges', async () => {
+    primeAllSuccess();
+    apiMock.checkinStatus.mockReturnValue(ok({
+      enabled: true, checked_today: false, min_quota: 85, max_quota: 125, count: 2, month_total: 217,
+    }));
+    render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    await screen.findByRole('button', { name: '立即签到' });
+    expect(screen.queryByText('奖励区间')).toBeNull();
+    expect(screen.queryByText(/85.*125/)).toBeNull();
+    expect(screen.getByText('217 额度')).toBeTruthy();
+    expect(apiMock.doCheckin).not.toHaveBeenCalled();
+  });
+
+
   it('shows owned available balance and a verified top-up quote while every optional section is pending', async () => {
     primeAllSuccess();
     apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', remaining: 380 }));

@@ -25,10 +25,17 @@ test('wallet renewal explicitly agrees to a server quote, can be turned off, and
     }
     return route.fulfill({ json: { success: true, data: data(), quotes: [quote] } });
   });
-  await page.goto('/wallet');
+  await page.goto('/wallet?tab=subscriptions');
   const card = page.getByRole('region', { name: '自动续费' });
-  await expect(card.getByRole('link', { name: '去充值' })).toHaveAttribute('href', '#wallet-topup');
+  const topUp = card.getByRole('link', { name: '去充值' });
+  await expect(topUp).toHaveAttribute('href', '/wallet?tab=topup');
+  await topUp.click();
+  await expect(page).toHaveURL(/wallet\?tab=topup$/);
   await expect(page.locator('#wallet-topup')).toBeVisible();
+  await expect(card).toBeHidden();
+  expect(mutations).toEqual([]);
+  await page.goBack();
+  await expect(card).toBeVisible();
   await card.getByRole('button', { name: '开启自动续费' }).click();
   await expect(card.getByText(/每期扣 5,980 钱包额度/)).toBeVisible();
   expect(mutations).toEqual([]);

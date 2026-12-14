@@ -57,12 +57,6 @@
     display: none;
   }
 
-  body:has(:is(
-    textarea:not([readonly]),
-    input:not([readonly]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="file"]):not([type="color"]),
-    [contenteditable="true"],
-    [contenteditable="plaintext-only"]
-  ):focus) .mobile-primary-nav ~ .main-content {
-    --mobile-primary-inset: 0px;
-  }
+  /* Keep the composer inset stable through blur so tapping Send or a
+     suggestion does not move the target before the click is dispatched. */
 }

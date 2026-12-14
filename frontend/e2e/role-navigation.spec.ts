@@ -78,7 +78,7 @@ test('customers get five mobile shortcuts and the composer stays above the bar',
   const input = page.getByRole('textbox', { name: '聊天输入框' });
   await input.focus();
   await expect(nav).toBeHidden();
-  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '0px');
+  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '55px');
   await input.blur();
   await expect(nav).toBeVisible();
 

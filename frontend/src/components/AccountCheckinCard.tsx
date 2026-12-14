@@ -4,7 +4,7 @@ import { api } from '../api';
 import { formatNumber } from '../lib/format';
 import { Button, Card } from './ui';
 
-type Status = { checked: boolean; min: number; max: number; required?: number };
+type Status = { checked: boolean; required?: number };
 type ClaimError = true | { completed: number; required: number };
 type View = Status | 'loading' | 'disabled' | 'error';
 
@@ -32,17 +32,13 @@ export default function AccountCheckinCard({ focus, onClaim }: {
         setView('disabled');
         return;
       }
-      const min = data?.min_quota;
-      const max = data?.max_quota;
-      if (data?.enabled !== true || typeof data.checked_today !== 'boolean'
-        || typeof min !== 'number' || typeof max !== 'number'
-        || !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min <= 0 || max < min) {
+      if (data?.enabled !== true || typeof data.checked_today !== 'boolean') {
         setView('error');
         return;
       }
       const required = data.required_calls;
       setView({
-        checked: data.checked_today, min, max,
+        checked: data.checked_today,
         required: typeof required === 'number' && Number.isSafeInteger(required) && required > 0 ? required : undefined,
       });
     } catch {
@@ -105,9 +101,6 @@ export default function AccountCheckinCard({ focus, onClaim }: {
         )}
         {typeof view === 'object' && (
           <>
-            <p>{view.min === view.max
-              ? t('每天签到可领取 {{quota}} 额度。', { quota: number(view.min) })
-              : t('每日签到奖励 {{min}} 至 {{max}} 额度。', { min: number(view.min), max: number(view.max) })}</p>
             {view.required !== undefined && !view.checked && (
               <p>{t('当天成功调用满 {{required}} 次后，可手动签到。', { required: number(view.required) })}</p>
             )}

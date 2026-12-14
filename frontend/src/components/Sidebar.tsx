@@ -112,11 +112,9 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     void cycleTheme();
   };
 
-  const toggleLanguage = (): void => {
-    const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-    const next = SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].code;
-    setLanguage(next);
-  };
+  const currentLanguage = SUPPORTED_LANGS.find(
+    ({ code }) => code === (i18n.resolvedLanguage ?? i18n.language),
+  ) ?? SUPPORTED_LANGS[0];
 
   const email = localStorage.getItem('email') || 'Admin';
   const username = localStorage.getItem('username') || '';
@@ -276,14 +274,16 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
               <span>{t('切换主题')}</span>
               <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
             </button>
-            <button type="button" onClick={() => { setUserMenuOpen(false); toggleLanguage(); }}>
-              <Languages size={13} />
-              <span>{t('切换语言')}</span>
-              <span className="sidebar-user-menu-hint">{(() => {
-                const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-                return SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].label;
-              })()}</span>
-            </button>
+            <label className="sidebar-user-language">
+              <Languages size={13} aria-hidden="true" />
+              <span>{t('语言')}</span>
+              <select aria-label={t('切换语言')} value={currentLanguage.code} onChange={(event) => {
+                const lang = SUPPORTED_LANGS.find(({ code }) => code === event.currentTarget.value);
+                if (lang && lang.code !== currentLanguage.code) setLanguage(lang.code);
+              }}>
+                {SUPPORTED_LANGS.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
+              </select>
+            </label>
             <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); setLogoutConfirmOpen(true); }}>
               <LogOut size={13} />
               <span>{t('退出登录')}</span>

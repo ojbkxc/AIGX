@@ -25,6 +25,7 @@ it('claims only from an explicit click and disables a repeat after credit', asyn
 
   const button = await screen.findByRole('button', { name: '立即签到' });
   expect(mocks.doCheckin).not.toHaveBeenCalled();
+  expect(screen.queryByText('每天签到可领取 100 额度。')).toBeNull();
   fireEvent.click(button);
   fireEvent.click(button);
   expect((await screen.findByRole<HTMLButtonElement>('button', { name: '今日已签' })).disabled).toBe(true);
@@ -63,7 +64,7 @@ it('keeps check-in manual and shows the missing call count on a denied click', a
   render(<AccountCheckinCard focus={false} onClaim={refreshAccount} />);
   const button = await screen.findByRole<HTMLButtonElement>('button', { name: '立即签到' });
   expect(screen.getByText('当天成功调用满 3 次后，可手动签到。')).toBeTruthy();
-  expect(screen.getByText('每日签到奖励 85 至 125 额度。')).toBeTruthy();
+  expect(screen.queryByText(/85|125/)).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.click(button);
   expect((await screen.findByRole('alert')).textContent).toBe('今日已成功调用 2 次，还差 1 次即可签到。');
@@ -73,4 +74,14 @@ it('keeps check-in manual and shows the missing call count on a denied click', a
   expect(await screen.findByText('已领取 117 额度。')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(refreshAccount).toHaveBeenCalledTimes(1);
+});
+
+it('can display and claim when the public response does not include configured reward limits', async () => {
+  mocks.checkinStatus.mockResolvedValue({ success: true, data: { enabled: true, checked_today: false } });
+  mocks.doCheckin.mockResolvedValue({ success: true, data: { quota_awarded: 117 } });
+  render(<AccountCheckinCard focus={false} onClaim={vi.fn()} />);
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: '立即签到' });
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  expect(await screen.findByText('已领取 117 额度。')).toBeTruthy();
 });

@@ -66,8 +66,6 @@ interface WalletUser {
 
 interface CheckinState {
   enabled?: boolean;
-  min_quota?: number;
-  max_quota?: number;
   checked_today?: boolean;
   month_total?: number;
   count?: number;
@@ -977,14 +975,6 @@ export default function Wallet(): JSX.Element {
               <div className="wallet-label">{t('今日状态')}</div>
               <div className="wallet-value-15 wallet-mt4">
                 {checkin.checked_today ? t('已签到') : t('未签到')}
-              </div>
-            </div>
-            <div>
-              <div className="wallet-label">{t('奖励区间')}</div>
-              <div className="wallet-value-15 wallet-mt4">
-                {checkin.min_quota === checkin.max_quota
-                  ? fmtQuotaBoth(checkin.min_quota ?? 0)
-                  : `${fmtQuotaBoth(checkin.min_quota ?? 0)} ~ ${fmtQuotaBoth(checkin.max_quota ?? 0)}`}
               </div>
             </div>
             <div>
