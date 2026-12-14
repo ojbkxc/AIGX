@@ -1636,7 +1636,7 @@ export function KeysPanel({
                       onChange={(list) => setForm({ ...form, allowed_providers: list })}
                       options={providerOptions}
                       placeholder={t('留空 = 不限制')}
-                      emptyHint={t('暂无可用提供商（先添加渠道或账号）')}
+                      emptyHint={t(isAdmin() ? '暂无可用提供商（先添加渠道）' : '当前无可选提供商，可留空使用此账号允许的提供商。')}
                     />
                   </div>
                   {/* 模型白名单：候选来自网关可用模型（与聊天/运维页同源），
@@ -1655,12 +1655,10 @@ export function KeysPanel({
                         setForm({ ...form, allowed_models: list.join(', ') })
                       }
                       options={formModelOptions}
-                      placeholder={
-                        editing
-                          ? t('留空表示不修改')
-                          : 'glm-5.2, deepseek-v3, kimi-k2.6'
-                      }
-                      emptyHint={t('暂无可用模型（先在模型管理里启用）')}
+                      placeholder={t('留空 = 不限制')}
+                      emptyHint={t(isAdmin()
+                        ? '暂无可用模型（先在模型管理里启用）'
+                        : '当前账号暂无可选模型。模型权限以账号和密钥限制为准。')}
                     />
                   </div>
                   <Input
@@ -1688,7 +1686,7 @@ export function KeysPanel({
                   </div>
                   <Input
                     label={`${t('IP 限制')} ${t('(逗号分隔，留空则不限制)')}`}
-                    placeholder={editing ? t('留空表示不修改') : t('keysPlaceholderIpLimit')}
+                    placeholder={t('keysPlaceholderIpLimit')}
                     value={form.ip_limit}
                     onChange={(e) => setForm({ ...form, ip_limit: e.target.value })}
                   />
@@ -1765,7 +1763,7 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
       <details className="kqa-curl" open={Boolean(model) || undefined}>
         <summary>{t('发送第一条真实消息')}</summary>
         <p>{t('先用模型列表确认此密钥允许的模型，再用该模型发送消息。仅获取模型列表不算验证。')}</p>
-        <p>{t('在本地终端设置 AIGX_API_KEY，不要把密钥粘贴到聊天或截图。')}</p>
+        <p>{t('示例使用 Bash、Zsh 或 Git Bash。请在本地设置 AIGX_API_KEY，不要把密钥粘贴到聊天或截图。')}</p>
         {!model && <p>{t('先把 YOUR_MODEL_ID 替换为模型列表中的 ID。')}</p>}
         <div className="kqa-curl-body">
           <pre>{reply}</pre>

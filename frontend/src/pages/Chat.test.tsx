@@ -36,6 +36,7 @@ vi.mock('../components/Toast', () => ({
 
 const apiMock = vi.hoisted(() => ({
   listModels: vi.fn(),
+  listModelMeta: vi.fn(),
   listChatSessions: vi.fn(),
   getChatSession: vi.fn(),
   createChatSession: vi.fn(),
@@ -57,6 +58,7 @@ import Chat from './Chat';
 
 beforeEach(() => {
   localStorage.clear();
+  apiMock.listModelMeta.mockResolvedValue({ data: {} });
   apiMock.listModels.mockResolvedValue({ data: [{ id: 'gpt-4o-mini' }, { id: 'claude-3-5-sonnet' }] });
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
@@ -139,9 +141,9 @@ describe('/chat 对话形态', () => {
     // 右栏空态（A2A 的 asst-empty 文案）
     expect(await screen.findByText('开始一个新对话')).toBeTruthy();
 
-    // 顶栏：标题兜底「新对话」+ 调试入口 + 设置入口
+    // 非管理账号有对话设置，但没有运维调试入口。
     expect(screen.getByRole('button', { name: '助手设置' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '调试' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '调试' })).toBeNull();
   });
 
   it('会话列表非空时左栏逐项显示标题与时间', async () => {
@@ -186,7 +188,8 @@ describe('/chat 对话形态', () => {
     expect(screen.getByRole('button', { name: /思考/ })).toBeTruthy();
   });
 
-  it('顶栏「调试」切到调试视图，再返回对话（AIGX 独有入口）', async () => {
+  it('管理员顶栏「调试」切到调试视图，再返回对话', async () => {
+    localStorage.setItem('role', 'admin');
     render(<Chat />);
     await screen.findByText('开始一个新对话');
 
@@ -200,7 +203,8 @@ describe('/chat 对话形态', () => {
     expect(await screen.findByText('开始一个新对话')).toBeTruthy();
   });
 
-  it('设置抽屉落在右侧且含「AIGX 独有项」一节', async () => {
+  it('管理员设置仍可读取运维工具并打开调试', async () => {
+    localStorage.setItem('role', 'admin');
     render(<Chat />);
     await screen.findByText('开始一个新对话');
 
@@ -214,6 +218,23 @@ describe('/chat 对话形态', () => {
     // AIGX 独有项（A2A 没有，必须保留入口）
     expect(screen.getByText('AIGX 独有项')).toBeTruthy();
     expect(screen.getByText(/打开调试视图（SSE 报文/)).toBeTruthy();
+    await waitFor(() => expect(apiMock.getAgentConfig).toHaveBeenCalled());
+    expect(apiMock.listModelMeta).toHaveBeenCalled();
+  });
+
+  it.each(['chat', 'dreamland'])('普通用户的 %s 设置不读取或显示运维配置', async (surface) => {
+    localStorage.setItem('role', 'user');
+    render(<MemoryRouter><Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '助手设置' }));
+    const drawer = await screen.findByRole('dialog', { name: '助手设置' });
+    expect(within(drawer).getByText('会话标题设置')).toBeTruthy();
+    expect(within(drawer).getByText('系统提示词')).toBeTruthy();
+    expect(within(drawer).queryByText('权限模式')).toBeNull();
+    expect(within(drawer).queryByText('工具', { exact: true })).toBeNull();
+    expect(within(drawer).queryByText('后端聊天设置')).toBeNull();
+    expect(screen.queryByRole('button', { name: '调试' })).toBeNull();
+    expect(apiMock.listModelMeta).not.toHaveBeenCalled();
+    expect(apiMock.getAgentConfig).not.toHaveBeenCalled();
   });
 
   it('群聊/梦境会话：顶栏下显示绑定角色名册（群聊接线 2b）', async () => {    localStorage.setItem('aigx_playground_active', 'sess-1');
@@ -719,12 +740,13 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     apiMock.listChatSessions.mockResolvedValue({
       data: [{ id: 'sess-1', title: '重要对话', model: 'gpt-4o-mini', updated_at: 1 }],
     });
-    apiMock.getChatSession.mockRejectedValue(new Error('HTTP 500'));
+    apiMock.getChatSession.mockRejectedValue(new Error('Internal marker: backend DSN'));
 
     render(<Chat />);
 
     // 错误态 + 重试入口可见（不是静默空对话）
     expect(await screen.findByText('会话读取失败，历史未加载')).toBeTruthy();
+    expect(screen.queryByText(/Internal marker: backend DSN/)).toBeNull();
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
 
     // 等超过 debounce 窗口：持久化路径必须完全静默——

@@ -25,5 +25,5 @@ export function walletSectionHref(section: WalletSection, search = ''): string {
 export function walletOverflowPolicy(allowed: unknown): string {
   if (allowed === true) return '本套餐允许在配额不足时使用钱包额度，实际扣费仍取决于账户与订阅规则。';
   if (allowed === false) return '本套餐不允许用钱包额度补足套餐用量。';
-  return '未取得本套餐的钱包兜底设置，请先向管理员确认。';
+  return '未能确认套餐用完后是否会扣钱包，请先联系客服。';
 }

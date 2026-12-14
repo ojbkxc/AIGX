@@ -25,7 +25,6 @@ import {
   ChatBoltIcon,
   ChatCheckIcon,
   ChatShieldIcon,
-  ChatSlidersIcon,
 } from '../../pages/chat-icons';
 import type { AssistantConfig } from '../../pages/chat-state';
 import { DEFAULT_SYSTEM_PROMPT, REASONING_LEVELS } from '../../pages/chat-state';
@@ -48,7 +47,7 @@ export interface AsstSettingsDrawerProps {
   /** 管理员才显示「聊天设置」分节（后端管理接口） */
   admin: boolean;
   /** 打开调试视图（AIGX 独有入口的另一处） */
-  onOpenDebugger: () => void;
+  onOpenDebugger?: () => void;
   /** 标题总结配置（A2A 无：AIGX 的前端实现需要模型/提示词两个旋钮） */
   titleModel: string;
   titlePrompt: string;
@@ -122,7 +121,7 @@ export default function AsstSettingsDrawer({
   /* 工具清单：AIGX 的真实工具定义在 /agent/config（Agent 页在用）。
    * 取不到就如实说明「数据源缺失」，不伪造一份看起来可用的清单。 */
   useEffect(() => {
-    if (!open || tools !== null) return;
+    if (!admin || !open || tools !== null) return;
     let mounted = true;
     void api.getAgentConfig()
       .then((res) => {
@@ -131,13 +130,13 @@ export default function AsstSettingsDrawer({
         setTools(list.map((tool) => ({ name: tool.name, label: tool.label, risk: tool.risk })));
         setToolsNote(list.length ? '' : t('后端没有返回工具清单'));
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!mounted) return;
         setTools([]);
-        setToolsNote(err instanceof Error ? err.message : String(err));
+        setToolsNote(t('读取工具清单失败'));
       });
     return () => { mounted = false; };
-  }, [open, tools, t]);
+  }, [admin, open, tools, t]);
 
   const setMode = useCallback((mode: 'confirm' | 'full') => {
     onSave({ ...config, mode });
@@ -203,17 +202,14 @@ export default function AsstSettingsDrawer({
         </div>
 
         <div className="asst-drawer-body">
-          <div className="asst-moved">
-            <ChatSlidersIcon size={13} />
-            {t('原先在「设置 → 聊天」的配置都搬到这里了')}
-          </div>
-
           {/* ① 默认行为 */}
           <Section title={t('默认行为')} sub={t('新建对话时使用')}>
             <div className="asst-field">
               <label>{t('网关选路')}</label>
               <div className="asst-field-static">
-                {t('由 AIGX 网关按渠道优先级自动选路（无需 API Key）；渠道锁定是「AI 运维 Agent」页的配置，不作用于本页对话。')}
+                {admin
+                  ? t('由 AIGX 网关按渠道优先级自动选路（无需 API Key）；渠道锁定是「AI 运维 Agent」页的配置，不作用于本页对话。')
+                  : t('由网关自动连接模型，无需填写 API Key。')}
               </div>
             </div>
 
@@ -222,7 +218,7 @@ export default function AsstSettingsDrawer({
               <ModelPicker value={config.model ?? ''} onChange={(name) => onSave({ ...config, model: name })} />
               {modelsLoading && <div className="asst-hint">{t('正在读取可用模型…')}</div>}
               {!modelsLoading && models.length === 0 && (
-                <div className="asst-hint bad">{t('没有可用的模型：请先在「模型管理」里启用渠道')}</div>
+                <div className="asst-hint bad">{admin ? t('没有可用的模型：请先在「模型管理」里启用渠道') : t('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')}</div>
               )}
             </div>
 
@@ -253,7 +249,7 @@ export default function AsstSettingsDrawer({
               </div>
             </div>
 
-            <div className="asst-field col">
+            {admin && <div className="asst-field col">
               <label>{t('权限模式')}</label>
               <div className="asst-mode-cards">
                 {(['confirm', 'full'] as const).map((value) => (
@@ -275,7 +271,7 @@ export default function AsstSettingsDrawer({
               <div className="asst-hint">
                 {t('对话链路暂无工具执行通道；工具的真实执行与审批卡在「AI 运维 Agent」页，这里是同一份清单的只读勾选。')}
               </div>
-            </div>
+            </div>}
           </Section>
 
           {/* ② 系统提示词 */}
@@ -313,7 +309,7 @@ export default function AsstSettingsDrawer({
           </Section>
 
           {/* ③ 工具 */}
-          <Section
+          {admin && <Section
             title={t('工具')}
             sub={t('勾选即注入（执行在调试视图）')}
             extra={<span className="asst-badge">{tools === null ? '—' : `${tools.length}`}</span>}
@@ -344,16 +340,16 @@ export default function AsstSettingsDrawer({
                 ))}
               </div>
             )}
-          </Section>
+          </Section>}
 
           {/* ④ AIGX 独有项（A2A 没有这三块） */}
-          <Section title={t('AIGX 独有项')} sub={t('A2A 没有的能力，都保留在这里')}>
-            <div className="asst-field">
+          <Section title={admin ? t('AIGX 独有项') : t('会话标题设置')} sub={admin ? t('A2A 没有的能力，都保留在这里') : undefined}>
+            {admin && onOpenDebugger && <div className="asst-field">
               <label>{t('调试视图')}</label>
               <button type="button" className="asst-link-btn" onClick={onOpenDebugger}>
                 {t('打开调试视图（SSE 报文 / tool_calls / 协议与参数）')}
               </button>
-            </div>
+            </div>}
 
             <div className="asst-field">
               <label>{t('标题模型（留空 = 网关默认首选）')}</label>
@@ -407,7 +403,7 @@ export default function AsstSettingsDrawer({
             </div>
             <div className="asst-dialog-body">
               <p className="asst-hint">
-                {t('这段文本作为 system 消息排在对话最前面。工具定义由网关自动附加，不用写在这里。')}
+                {admin ? t('这段文本作为 system 消息排在对话最前面。工具定义由网关自动附加，不用写在这里。') : t('这段说明会放在对话开头，用来指导模型如何回复。')}
               </p>
               <textarea
                 className="form-input"

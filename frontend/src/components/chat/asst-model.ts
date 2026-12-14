@@ -149,6 +149,7 @@ export function modelSupportsImages(model: {
   if (typeof flag === 'boolean') return flag;
   const kinds = Array.isArray(model?.capabilities) ? model?.capabilities : undefined;
   if (!kinds) return undefined;
-  if (kinds.includes('vision') || kinds.includes('image')) return true;
+  // AIGX labels image generation separately from image input.
+  if (kinds.includes('vision')) return true;
   return undefined;
 }

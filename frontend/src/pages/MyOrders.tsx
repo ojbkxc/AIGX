@@ -20,6 +20,7 @@ import { api } from '../api';
 import { asArray, isAdmin } from '../lib/utils';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import { tablePageSizeKey } from '../lib/storage-keys';
+import { formatCurrency, formatNumber } from '../lib/format';
 import { supportOrderNumber } from '../lib/order-support';
 import './Orders.css';
 
@@ -55,38 +56,32 @@ const PAY_METHOD_LABEL: Record<string, string> = {
   alipay: '支付宝',
 };
 
-/** 状态徽标（未知状态原样展示，不臆造文案）。 */
+/** 状态徽标（未知状态不透出内部状态码）。 */
 function StatusBadge({ status }: { status?: string }): JSX.Element {
   const { t } = useTranslation();
-  const meta = status ? STATUS_META[status] : undefined;
-  if (!meta) return <span className="badge badge-neutral">{status || '—'}</span>;
+  const meta = status && Object.prototype.hasOwnProperty.call(STATUS_META, status) ? STATUS_META[status] : undefined;
+  if (!meta) return <span className="badge badge-neutral">{status ? t('状态未知') : '—'}</span>;
   return <span className={meta.cls}>{t(meta.label)}</span>;
 }
 
 /** ¥ 金额（两位小数 + 千分位）。 */
-function fmtMoney(n?: number | null): string {
+function fmtMoney(n?: number | null, locale?: string): string {
   const v = Number(n);
   if (n == null || !Number.isFinite(v)) return '—';
-  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatCurrency(v, locale, 'CNY');
 }
 
 /** 额度数（整数 + 千分位）。 */
-function fmtQuota(n?: number | null): string {
+function fmtQuota(n?: number | null, locale?: string): string {
   const v = Number(n);
   if (n == null || !Number.isFinite(v)) return '—';
-  return Math.round(v).toLocaleString('zh-CN');
+  return formatNumber(Math.round(v), locale);
 }
 
 /** unix 秒 → 本地时间；空值显示 —。 */
 function fmtTime(ts?: number | null, locale?: string): string {
   if (!ts) return '—';
   return new Date(ts * 1000).toLocaleString(locale || undefined, { hour12: false });
-}
-
-/** 支付方式展示文案（未知值原样展示）。 */
-function payMethodLabel(method?: string): string {
-  if (!method) return '—';
-  return PAY_METHOD_LABEL[method] ?? method;
 }
 
 /* ────────────────────────── 当前套餐概览 ────────────────────────── */
@@ -244,8 +239,8 @@ function MyTopUpPanel(): JSX.Element {
                         {o.trade_no || '—'}
                       </button>
                     </td>
-                    <td className="ta-right">{fmtMoney(o.amount)}</td>
-                    <td className="ta-right">{fmtMoney(o.money)}</td>
+                    <td className="ta-right">{fmtMoney(o.amount, i18n.language)}</td>
+                    <td className="ta-right">{fmtMoney(o.money, i18n.language)}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
@@ -290,13 +285,13 @@ function MyTopUpPanel(): JSX.Element {
             <dt>{t('订单号')}</dt>
             <dd className="ord-mono">{detail.trade_no || '—'}</dd>
             <dt>{t('面值')}</dt>
-            <dd>{fmtMoney(detail.amount)}</dd>
+            <dd>{fmtMoney(detail.amount, i18n.language)}</dd>
             <dt>{t('实付')}</dt>
-            <dd>{fmtMoney(detail.money)}</dd>
+            <dd>{fmtMoney(detail.money, i18n.language)}</dd>
             <dt>{t('到账额度')}</dt>
-            <dd>{fmtQuota(detail.quota)}</dd>
+            <dd>{fmtQuota(detail.quota, i18n.language)}</dd>
             <dt>{t('支付方式')}</dt>
-            <dd>{payMethodLabel(detail.payment_method)}</dd>
+            <dd>{detail.payment_method ? t(Object.prototype.hasOwnProperty.call(PAY_METHOD_LABEL, detail.payment_method) ? PAY_METHOD_LABEL[detail.payment_method] : '支付方式未知') : '—'}</dd>
             <dt>{t('状态')}</dt>
             <dd>
               <StatusBadge status={detail.status} />
@@ -388,7 +383,7 @@ function MySubscriptionPanel(): JSX.Element {
                       </button>
                     </td>
                     <td>{o.period || '—'}</td>
-                    <td className="ta-right">{fmtMoney(o.amount)}</td>
+                    <td className="ta-right">{fmtMoney(o.amount, i18n.language)}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                     </td>
@@ -433,13 +428,13 @@ function MySubscriptionPanel(): JSX.Element {
             <dt>{t('订单号')}</dt>
             <dd className="ord-mono">{detail.order_no || '—'}</dd>
             <dt>{t('订单类型')}</dt>
-            <dd>{t(ORDER_TYPE_LABEL[detail.order_type] ?? detail.order_type ?? '—')}</dd>
+            <dd>{detail.order_type ? t(Object.prototype.hasOwnProperty.call(ORDER_TYPE_LABEL, detail.order_type) ? ORDER_TYPE_LABEL[detail.order_type] : '订单类型未知') : '—'}</dd>
             <dt>{t('订阅计划')}</dt>
             <dd>{detail.plan_name || '—'}</dd>
             <dt>{t('周期')}</dt>
             <dd>{detail.period || '—'}</dd>
             <dt>{t('订单金额')}</dt>
-            <dd>{fmtMoney(detail.amount)}</dd>
+            <dd>{fmtMoney(detail.amount, i18n.language)}</dd>
             <dt>{t('订单状态')}</dt>
             <dd>
               <StatusBadge status={detail.status} />
@@ -469,7 +464,7 @@ export default function MyOrders(): JSX.Element {
     <div>
       <PageHeader
         title={t('我的订单')}
-        subtitle={t('查看我的充值订单与订阅订单记录，点击订单号查看完整字段。')}
+        subtitle={t('查看充值与订阅订单。选择一笔订单可查看金额、状态和时间。')}
         actions={<Link className="btn btn-outline" to="/tickets">{t('我的工单')}</Link>}
       />
 

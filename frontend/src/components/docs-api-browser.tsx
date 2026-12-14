@@ -162,7 +162,9 @@ export default function DocsApiBrowser({ origin }: DocsApiBrowserProps = {}): JS
       summary: '当前网关的客户端地址与全部接口路径，逐条可复制。',
       group: 'start',
       groupTitle: '接入指南',
-      extraText: DOCS_ENDPOINTS.map((ep) => `${ep.method} ${ep.path} ${ep.name} ${ep.note} ${ep.group} ${ep.auth}`).join('\n'),
+      extraText: DOCS_ENDPOINTS.map((ep) => [
+        ep.method, ep.path, ep.name, ep.note, ep.group, ep.auth, t(ep.name), t(ep.note),
+      ].join(' ')).join('\n'),
     };
     const groupTitle = new Map(DOCS_GROUPS.map((group) => [group.id, group.title]));
     const body: BrowserEntry[] = chapters.map((chapter) => ({
@@ -175,7 +177,7 @@ export default function DocsApiBrowser({ origin }: DocsApiBrowserProps = {}): JS
       chapter,
     }));
     return [addresses, ...body];
-  }, [chapters]);
+  }, [chapters, t]);
 
   const [selected, setSelected] = useState<string>(ADDRESSES_ID);
   const [query, setQuery] = useState('');
@@ -196,15 +198,13 @@ export default function DocsApiBrowser({ origin }: DocsApiBrowserProps = {}): JS
   const matches = useCallback(
     (entry: BrowserEntry): boolean => {
       if (terms.length === 0) return true;
-      if (entry.chapter) {
-        if (docsChapterMatches(entry.chapter, query)) return true;
-        // 正文章也要能被「接口路径」之类命中，附加判据不额外扩大口径
-        return false;
-      }
-      const haystack = [entry.title, entry.summary, entry.extraText ?? ''].join('\n').toLowerCase();
+      if (entry.chapter) return docsChapterMatches(entry.chapter, query, (text) => t(text));
+      const haystack = [
+        entry.title, entry.summary, t(entry.title), t(entry.summary), entry.extraText ?? '',
+      ].join('\n').toLowerCase();
       return terms.every((term) => haystack.includes(term));
     },
-    [query, terms],
+    [query, t, terms],
   );
 
   const visibleEntries = useMemo(() => entries.filter((entry) => matches(entry)), [entries, matches]);
@@ -222,8 +222,11 @@ export default function DocsApiBrowser({ origin }: DocsApiBrowserProps = {}): JS
   const previous = index > 0 ? entries[index - 1] : undefined;
   const next = index >= 0 && index < entries.length - 1 ? entries[index + 1] : undefined;
 
-  // 切章后回到顶部并把焦点交给标题（键盘用户不迷路）
+  const previousChapterId = useRef(active.id);
   useEffect(() => {
+    // A lazy tab mount should not steal focus from the tab strip.
+    if (previousChapterId.current === active.id) return;
+    previousChapterId.current = active.id;
     if (articleRef.current) articleRef.current.scrollTop = 0;
     headingRef.current?.focus({ preventScroll: true });
   }, [active.id]);

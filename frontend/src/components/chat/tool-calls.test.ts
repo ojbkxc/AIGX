@@ -102,6 +102,8 @@ describe('tool-calls — 长文本与用量', () => {
   it('总 token 缺 total 时由 prompt + completion 合成', () => {
     expect(usageTotal({ prompt_tokens: 3, completion_tokens: 4 })).toBe(7);
     expect(usageTotal({ total_tokens: 9, prompt_tokens: 1 })).toBe(9);
+    expect(usageTotal({ prompt_tokens: 7 })).toBeUndefined();
+    expect(usageTotal({ completion_tokens: 4 })).toBeUndefined();
     expect(usageTotal({})).toBeUndefined();
     expect(usageTotal(undefined)).toBeUndefined();
   });

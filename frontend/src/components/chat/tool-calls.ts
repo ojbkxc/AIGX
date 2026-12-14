@@ -212,12 +212,12 @@ export function previewText(text: string, limit = RESULT_PREVIEW_CHARS): Preview
   return { shown: raw.slice(0, size), truncated: true, hidden: raw.length - size };
 }
 
-/** 用量总 token（缺 total 时用 prompt + completion 合成） */
+/** 用量总 token（缺 total 时仅在输入、输出均已报告时相加） */
 export function usageTotal(usage?: ChatStreamUsage): number | undefined {
   if (!usage) return undefined;
   if (typeof usage.total_tokens === 'number') return usage.total_tokens;
-  if (typeof usage.prompt_tokens === 'number' || typeof usage.completion_tokens === 'number') {
-    return (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0);
+  if (typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number') {
+    return usage.prompt_tokens + usage.completion_tokens;
   }
   return undefined;
 }

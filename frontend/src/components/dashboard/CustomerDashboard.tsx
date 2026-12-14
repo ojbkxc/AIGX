@@ -157,7 +157,7 @@ export default function CustomerDashboard(): JSX.Element {
         </section>
         <section className="customer-home-card" aria-labelledby="customer-connect-heading">
           <h2 id="customer-connect-heading">{t('接入 API')}</h2>
-          <p>{t('复制自己的密钥，并按接入文档配置客户端。')}</p>
+          <p>{t('下面是 OpenAI 兼容客户端的地址。Anthropic SDK / Claude Code 的地址请看接入文档。')}</p>
           <div className="customer-api-address">
             <code>{baseUrl}</code>
             <Button type="button" size="sm" variant="outline" onClick={() => void copyBase()}>{t('复制 API 地址')}</Button>

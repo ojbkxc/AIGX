@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, type ChangeEvent, type FormEvent } from 'r
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AccessLayout from '../components/AccessLayout';
+import { accountErrorKey } from '../lib/accountErrors';
 import { ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { api, type RegisterOptions } from '../api';
 import { useAltcha } from '../hooks/useAltcha';
@@ -219,10 +220,10 @@ export default function Register() {
         // 注册成功后自动跳转登录页
         navigate('/login', { state: { registered: true, email: finalEmail } });
       } else {
-        setError(res.error || t('注册失败'));
+        setError(t(accountErrorKey(res.error, '注册失败')));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('注册失败'));
+      setError(t(accountErrorKey(err, '注册失败')));
     } finally {
       setLoading(false);
       // 服务端校验题用后即焚：每次提交后都重新领题

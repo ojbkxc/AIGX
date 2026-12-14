@@ -198,8 +198,7 @@ export default function Wallet(): JSX.Element {
   const [epay, setEpay] = useState<EpayConfig | null>(null);
   const [orders, setOrders] = useState<WalletOrder[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  // 支付信息是否「加载失败」（区别于「请求成功但未启用」）——失败不能误报「未配置易支付」
+  // 支付信息加载失败与服务暂未启用必须分开显示。
   const [epayFailed, setEpayFailed] = useState(false);
   const [accountFailed, setAccountFailed] = useState(false);
   // 订单是否加载失败：失败时显示错误态，不与「暂无订单」空态同时出现
@@ -372,7 +371,6 @@ export default function Wallet(): JSX.Element {
     const isCurrent = () => loadSeqRef.current === seq && getToken() === token;
     setLoading(true);
     setPaymentCheck((previous) => previous === 'checking' ? 'idle' : previous);
-    setError('');
     setQuoteRevision((version) => version + 1);
     setInviteLoading(true);
     setAffCode('');
@@ -434,11 +432,6 @@ export default function Wallet(): JSX.Element {
     setMe(user as WalletUser | null);
     setEpay(config);
     if (paymentReadable) setQuotaPerYuan(config?.price);
-    if (!user || !paymentReadable) {
-      const cause = account.status === 'rejected' ? account.reason
-        : payment.status === 'rejected' ? payment.reason : null;
-      setError((cause instanceof Error && cause.message) || tRef.current('加载失败，请稍后重试'));
-    }
     setLoading(false);
   }, [addToast, loadOrders]);
 
@@ -482,7 +475,6 @@ export default function Wallet(): JSX.Element {
       if (balance) {
         setMe(balance as WalletUser);
         setAccountFailed(false);
-        if (!epayFailed) setError('');
       }
       if (orderSeq === orderSeqRef.current) {
         setOrdersLoading(false);
@@ -532,7 +524,6 @@ export default function Wallet(): JSX.Element {
     if (!currentQuote || topupAmount === null || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setError('');
     setTopupError('');
     try {
       const res = await api.topup(topupAmount, method, {
@@ -546,7 +537,7 @@ export default function Wallet(): JSX.Element {
       }
       const url: string | undefined = data.url;
       if (!url) {
-        setTopupError(t('支付网关未返回跳转地址，请检查易支付配置'));
+        setTopupError(t('暂时无法打开支付页面。请先核对订单；如已付款，请勿重复支付。'));
         setSubmitting(false);
         return;
       }
@@ -568,7 +559,7 @@ export default function Wallet(): JSX.Element {
         setQuoteRevision((revision) => revision + 1);
         setTopupError(t('充值试算已变化，请确认新的实付与到账额度。'));
       } else {
-        setTopupError(err instanceof Error ? err.message : String(err));
+        setTopupError(t('暂时无法打开支付页面。请先核对订单；如已付款，请勿重复支付。'));
       }
     } finally {
       submittingRef.current = false;
@@ -764,7 +755,11 @@ export default function Wallet(): JSX.Element {
     setClaiming(true);
     try {
       const res = await api.affTransfer();
-      const transferred = Number((res?.data as { transferred?: number } | null)?.transferred ?? 0);
+      const transferred = (res?.data as { transferred?: unknown } | null)?.transferred;
+      if (res?.success !== true || typeof transferred !== 'number' || !Number.isSafeInteger(transferred) || transferred < 0) {
+        addToast(t('暂时无法确认是否领取成功，请刷新后核对余额和奖励记录。'), 'error');
+        return;
+      }
       if (transferred > 0) {
         addToast(`${t('已领取')} ${fmtQuotaBoth(transferred)}`);
       } else {
@@ -772,32 +767,44 @@ export default function Wallet(): JSX.Element {
       }
       const meRes = await api.getMe();
       if (meRes) setMe(meRes.data as WalletUser | null);
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } catch {
+      addToast(t('暂时无法确认是否领取成功，请刷新后核对余额和奖励记录。'), 'error');
     } finally {
       setClaiming(false);
     }
   };
 
   // 兑换码兑换（放在 loading 早退之前，保证 hooks 与事件处理函数定义顺序稳定）
-  const handleRedeem = async () => {    if (!redeemCode.trim()) {
+  const handleRedeem = async () => {
+    if (!redeemCode.trim()) {
       setRedeemError(t('请输入兑换码'));
       return;
     }
     setRedeeming(true);
-    setError('');
     setRedeemError('');
     try {
       const res = await api.redeem(redeemCode.trim());
-      const data = res?.data ?? {};
-      const msg = (data as { message?: string }).message || (data as { msg?: string }).msg || t('兑换成功');
-      addToast(String(msg));
+      const data = res?.data as { quota?: unknown; replayed?: unknown } | undefined;
+      if (res?.success !== true) {
+        setRedeemError(t('暂时无法确认兑换结果。请先核对余额，再用同一账号核对原兑换码。'));
+        return;
+      }
+      if (data?.replayed === true) {
+        addToast(t('此兑换码已兑换，请查看余额和额度流水。'));
+      } else if (typeof data?.quota === 'number' && Number.isSafeInteger(data.quota) && data.quota > 0) {
+        addToast(t('兑换成功，已到账 {{amount}}。', { amount: fmtQuotaUnit(data.quota) }));
+      } else {
+        addToast(t('兑换成功'));
+      }
       setRedeemCode('');
       // 刷新账户信息
       const meRes = await api.getMe();
       if (meRes) setMe(meRes.data as WalletUser | null);
     } catch (err) {
-      setRedeemError(err instanceof Error ? err.message : String(err));
+      const invalid = err && typeof err === 'object' && 'status' in err && err.status === 400;
+      setRedeemError(t(invalid
+        ? '兑换码不可用，请核对后再试。'
+        : '暂时无法确认兑换结果。请先核对余额，再用同一账号核对原兑换码。'));
     } finally {
       setRedeeming(false);
     }
@@ -859,7 +866,7 @@ export default function Wallet(): JSX.Element {
       monthly: t('每月重置'),
       custom: t('周期重置'),
     };
-    return map[period || 'never'] || period || '';
+    return period && Object.prototype.hasOwnProperty.call(map, period) ? map[period] : t('重置规则未明确');
   };
 
   const subStatusBadge = (s: MySubscription): { cls: string; text: string } => {
@@ -894,7 +901,6 @@ export default function Wallet(): JSX.Element {
       />
 
       {workspaceNav}
-      {error && <div className="error-message">{error}</div>}
 
       {paymentReturn && (
         <div className="wallet-payment-return">
@@ -1162,7 +1168,7 @@ export default function Wallet(): JSX.Element {
       {!criticalFailed && (!epay || epay.enabled === false ? (
         <Card>
           <EmptyState
-            message={t('管理员尚未配置易支付，暂无法充值。请联系管理员在「易支付」页面完成配置。')}
+            message={t('暂未开通在线充值。你仍可使用兑换码，或联系客服。')}
             icon={<CreditCard size={32} strokeWidth={1.6} aria-hidden="true" />}
           />
         </Card>
@@ -1188,7 +1194,7 @@ export default function Wallet(): JSX.Element {
               })}
             </div>
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); void handleTopup(); }} className="wallet-topup-form">
-              {topupError && <div className="error-message">{topupError}</div>}
+              {topupError && <div className="error-message" role="alert">{topupError}</div>}
               <Input
                 label={t('充值金额（元）')}
                 type="number"
@@ -1265,13 +1271,13 @@ export default function Wallet(): JSX.Element {
             onConfirm: () => handleRedeem(),
           });
         }} className="wallet-form-stack">
-          {redeemError && <div className="error-message">{redeemError}</div>}
+          {redeemError && <div className="error-message" role="alert">{redeemError}</div>}
           <Input
             label={t('兑换码')}
             value={redeemCode}
             onChange={(e) => setRedeemCode(e.target.value)}
-            placeholder={t('输入兑换码直接充值配额')}
-            hint={t('输入管理员发放的兑换码，即可将对应额度充入账户。')}
+            placeholder={t('输入兑换码')}
+            hint={t('兑换成功后，额度将计入你的钱包。')}
             className="wallet-redeem-input"
           />
           <Button type="submit" disabled={redeeming}>

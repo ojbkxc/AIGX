@@ -2,12 +2,12 @@
  * Wallet 主路径失败态回归（审计 C 组 P1）。
  *
  * 缺陷形态：旧 `load()` 对 7 个请求全部 `.catch(()=>null)`，网络/后端故障被静默
- * 吞成 null，页面误报「管理员尚未配置易支付」，用户无从判断真因。
+ * 吞成 null，页面误报「暂未开通在线充值」，用户无从判断真因。
  *
  * 本测试钉住三件事（正控 + 反控）：
  *   ① 关键请求（getMe / getEpayInfo）rejected → 错误态 + 重试按钮，
- *      **绝不**显示「未配置易支付」；
- *   ② 关键请求成功但 epay=null → 才显示「未配置易支付」（正控，证明不是一刀切报错）；
+ *      **绝不**显示「暂未开通在线充值」；
+ *   ② 关键请求成功但 epay=null → 才显示「暂未开通在线充值」（正控，证明不是一刀切报错）；
  *   ③ 订单请求失败 → 订单卡错误态，不与「暂无订单」空态同现。
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -142,7 +142,7 @@ describe('Wallet progressive read', () => {
 });
 
 describe('Wallet 失败态（C 组 P1）', () => {
-  it('getMe 失败 → 错误态 + 重试，且不误报「未配置易支付」（反控）', async () => {
+  it('getMe 失败 → 错误态 + 重试，且不误报「暂未开通在线充值」（反控）', async () => {
     primeAllSuccess();
     apiMock.getMe.mockReturnValue(Promise.reject(new Error('网络连接失败')));
     render(<MemoryRouter><Wallet /></MemoryRouter>);
@@ -151,25 +151,26 @@ describe('Wallet 失败态（C 组 P1）', () => {
     // 用 waitFor 等最终错误态，而不是抓到中间态就断言。
     await waitFor(() => expect(screen.getByText(/钱包数据加载失败/)).toBeTruthy());
     expect(screen.getByText('重试')).toBeTruthy();
-    // 关键：不能把失败误报成「未配置易支付」
-    expect(screen.queryByText(/管理员尚未配置易支付/)).toBeNull();
+    expect(screen.queryByText('网络连接失败')).toBeNull();
+    // 关键：不能把失败误报成「暂未开通在线充值」
+    expect(screen.queryByText(/暂未开通在线充值/)).toBeNull();
   });
 
-  it('getEpayInfo 失败 → 错误态，且不显示「未配置易支付」', async () => {
+  it('getEpayInfo 失败 → 错误态，且不显示「暂未开通在线充值」', async () => {
     primeAllSuccess();
     apiMock.getEpayInfo.mockReturnValue(Promise.reject(new Error('500')));
     render(<MemoryRouter><Wallet /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText(/钱包数据加载失败/)).toBeTruthy());
-    expect(screen.queryByText(/管理员尚未配置易支付/)).toBeNull();
+    expect(screen.queryByText(/暂未开通在线充值/)).toBeNull();
   });
 
-  it('关键请求成功但 epay=null → 才显示「未配置易支付」（正控）', async () => {
+  it('关键请求成功但 epay=null → 才显示「暂未开通在线充值」（正控）', async () => {
     primeAllSuccess();
     apiMock.getEpayInfo.mockReturnValue(ok(null));
     render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
 
-    await waitFor(() => expect(screen.getByText(/管理员尚未配置易支付/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/暂未开通在线充值/)).toBeTruthy());
     // 正常未启用场景不应出现重试错误态
     expect(screen.queryByText(/钱包数据加载失败/)).toBeNull();
   });
@@ -300,7 +301,7 @@ it('不用旧报价提交小数金额；支付未配置时仍可查个人额度'
   apiMock.getEpayInfo.mockReturnValue(ok(null));
   render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
   await screen.findByText('380 额度');
-  expect(screen.getByText(/管理员尚未配置易支付/)).toBeTruthy();
+  expect(screen.getByText(/暂未开通在线充值/)).toBeTruthy();
 });
 
 describe('Wallet subscription purchase operation', () => {
@@ -582,7 +583,7 @@ describe('Wallet workspace navigation and plan terms', () => {
   it.each([
     [true, '本套餐允许在配额不足时使用钱包额度，实际扣费仍取决于账户与订阅规则。'],
     [false, '本套餐不允许用钱包额度补足套餐用量。'],
-    [undefined, '未取得本套餐的钱包兜底设置，请先向管理员确认。'],
+    [undefined, '未能确认套餐用完后是否会扣钱包，请先联系客服。'],
   ])('shows the declared wallet fallback on the plan and repeats it before consent (%s)', async (overflow, notice) => {
     primeAllSuccess();
     apiMock.subscriptionPlans.mockReturnValue(ok([
@@ -597,4 +598,39 @@ describe('Wallet workspace navigation and plan terms', () => {
     expect(dialog.textContent).toContain(notice);
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
+});
+
+it('uses a customer-facing payment error without surfacing gateway details or retrying', async () => {
+  primeAllSuccess();
+  apiMock.topup.mockRejectedValueOnce(new Error('internal_epay_transport_failure'));
+  render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
+  await screen.findByText('2,000 额度');
+  fireEvent.click(screen.getByRole('button', { name: '前往支付' }));
+  expect(await screen.findByText(/暂时无法打开支付页面/)).toBeTruthy();
+  expect(screen.queryByText(/internal_epay_transport_failure/)).toBeNull();
+  expect(apiMock.topup).toHaveBeenCalledTimes(1);
+});
+
+it('does not portray an uncertain referral transfer as no reward', async () => {
+  primeAllSuccess();
+  apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', remaining: 1000, aff_quota: 45 }));
+  apiMock.affTransfer.mockResolvedValueOnce({ success: false });
+  render(<MemoryRouter initialEntries={['/wallet?tab=referrals']}><Wallet /></MemoryRouter>);
+  const claim = await screen.findByRole('button', { name: '领取奖励' });
+  fireEvent.click(claim);
+  await waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.stringContaining('暂时无法确认是否领取成功'), 'error'));
+  expect(toastAdd).not.toHaveBeenCalledWith('暂无可领取的邀请奖励');
+});
+
+it('shows the actual credited quota for a verified voucher redemption', async () => {
+  primeAllSuccess();
+  apiMock.redeem.mockReturnValueOnce(ok({ quota: 345, replayed: false }));
+  render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
+  const code = await screen.findByLabelText('兑换码');
+  fireEvent.change(code, { target: { value: 'fixture-voucher' } });
+  fireEvent.click(screen.getByRole('button', { name: '立即兑换' }));
+  const dialog = await screen.findByRole('dialog', { name: '确认兑换' });
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认兑换' }));
+  await waitFor(() => expect(toastAdd).toHaveBeenCalledWith('兑换成功，已到账 345 额度。'));
+  expect(apiMock.redeem).toHaveBeenCalledOnce();
 });

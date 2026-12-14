@@ -1207,10 +1207,14 @@ export AIGX_KEY="sk-xxx"`,
 }
 
 /** 章节搜索匹配：空格分词后要求全部命中（标题 / 摘要 / 路径 / 正文 / 字段 / 示例） */
-export function docsChapterMatches(chapter: DocsChapter, query: string): boolean {
+export function docsChapterMatches(
+  chapter: DocsChapter,
+  query: string,
+  translate?: (text: string) => string,
+): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return true;
-  const haystack = [
+  const strings = [
     chapter.title,
     chapter.summary,
     chapter.path ?? '',
@@ -1218,9 +1222,12 @@ export function docsChapterMatches(chapter: DocsChapter, query: string): boolean
     chapter.warning ?? '',
     ...(chapter.points ?? []),
     ...(chapter.fields ?? []).flatMap((field) => [field.name, field.type, field.description]),
-    ...(chapter.examples ?? []).flatMap((example) => [example.label, example.code]),
-  ]
-    .join('\n')
-    .toLowerCase();
+    ...(chapter.examples ?? []).map((example) => example.label),
+  ];
+  const haystack = [
+    ...strings,
+    ...(translate ? strings.filter(Boolean).map(translate) : []),
+    ...(chapter.examples ?? []).map((example) => example.code),
+  ].join('\n').toLowerCase();
   return terms.every((term) => haystack.includes(term));
 }

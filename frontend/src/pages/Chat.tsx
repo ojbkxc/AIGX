@@ -242,7 +242,6 @@ type SessionDetail = {
   msgs: DebugMessage[];
   model: string;
   title: string;
-  error: string;
   cast: ActiveCast;
 };
 
@@ -284,10 +283,9 @@ async function fetchSessionDetail(id: string, dreamlandRoute = false): Promise<S
       cast: { sessionId: id, required: dreamlandRoute || serverIds.length > 0 || Boolean(local), binding, cards },
       model: session?.model ?? '',
       title: session?.title ?? '',
-      error: '',
     };
-  } catch (err) {
-    return { ok: false, msgs: [], model: '', title: '', error: err instanceof Error ? err.message : String(err), cast: empty };
+  } catch {
+    return { ok: false, msgs: [], model: '', title: '', cast: empty };
   }
 }
 
@@ -422,10 +420,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     retained: boolean;
   } | null>(null);
   const [blockedSessionId, setBlockedSessionId] = useState<string | null>(null);
-  /** 会话详情读取失败（P0-1）：{ id, message }。非空时 `loadedRef` 保持 false，
+  /** 会话详情读取失败（P0-1）：{ id }。非空时 `loadedRef` 保持 false，
    *  debounce / saveActiveNow 全部跳过（**不得**把空消息表写回服务端），
    *  消息列渲染错误态 + 重试。 */
-  const [loadError, setLoadError] = useState<{ id: string; message: string } | null>(null);
+  const [loadError, setLoadError] = useState<{ id: string } | null>(null);
   /** 打开会话的请求代次（P2-25）：慢网络下连续切换会话，只认最后一次的响应。 */
   const openSeqRef = useRef(0);
   const creatingSessionRef = useRef(false);
@@ -571,12 +569,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /**
    * 逐模型声明的思考档位（可选数据源）。
    *
-   * `/api/models/meta` 是**管理员**接口，普通用户 403、旧后端也可能没有 ——
+   * `/api/models/meta` 是**管理员**接口，不对普通用户发起请求，旧后端也可能没有 ——
    * 因此：方法缺失（测试替身/老前端）直接跳过、请求失败静默降级，都不影响
    * 模型清单本身。拿不到就退回「本地四档」，`resolveEffortOptions` 会如实标
    * `source: 'fallback'`。
    */
   useEffect(() => {
+    if (!admin) { setDeclaredLevels({}); return; }
     const read = (api as { listModelMeta?: () => Promise<{ data?: Record<string, { reasoning_levels?: unknown }> }> }).listModelMeta;
     if (typeof read !== 'function') return;
     let cancelled = false;
@@ -595,7 +594,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       })
       .catch(() => { /* 403 / 老后端：没有声明就用兜底四档 */ });
     return () => { cancelled = true; };
-  }, []);
+  }, [admin]);
 
   /* ── 滚动跟随 ──
    * 贴底/取消跟随由 `use-scroll-follow` 的 ResizeObserver + scroll 监听负责
@@ -704,7 +703,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         // saveActiveNow 均跳过），消息列显示错误态 + 重试；绝不 set 空表落库。
         messagesRef.current = [];
         setMessages([]);
-        setLoadError({ id: active, message: detail.error });
+        setLoadError({ id: active });
         loadedRef.current = false;
         setLoading(false);
         return;
@@ -794,8 +793,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       const raw = res?.data?.content ?? (res?.stream ?? []).map((c) => c.content ?? '').join('');
       // 解析失败不猜：card=null 时预览层展示原始输出，让人工判断
       setReversePreview({ card: parseReverseEngineeredCard(raw ?? ''), raw: raw ?? '' });
-    } catch (err) {
-      addToast(`${t('反推失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } catch {
+      addToast(t('反推失败'), 'error');
     } finally {
       setReverseBusy(false);
     }
@@ -1190,7 +1189,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       if (detail.model) persistConfig({ ...configRef.current, model: detail.model, titleModel: configRef.current.titleModel });
     } else {
       // P0-1：读取失败 → 该会话不可持久化（loadedRef=false），显示错误态 + 重试
-      setLoadError({ id, message: detail.error });
+      setLoadError({ id });
       loadedRef.current = false;
     }
     try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
@@ -1206,7 +1205,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     if (seq !== openSeqRef.current) return;
     setLoading(false);
     if (!detail.ok) {
-      setLoadError({ id, message: detail.error });
+      setLoadError({ id });
       return;
     }
     setLoadError(null);
@@ -1292,7 +1291,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         // 否则本地已删、服务端仍在，刷新后「删掉的会话又回来了」。
         const status = (err as { status?: number }).status;
         if (status !== 404) {
-          addToast(`${t('删除失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+          addToast(t('删除失败'), 'error');
           return;
         }
       }
@@ -1379,8 +1378,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       persistSessions(sessionsRef.current.map((item) => (
         item.id === id ? { ...item, title, title_source: 'user' } : item
       )));
-    } catch (err) {
-      addToast(`${t('重命名失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } catch {
+      addToast(t('重命名失败'), 'error');
     }
   }, [addToast, persistSessions, t]);
 
@@ -1407,8 +1406,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       addToast(dropped > 0
         ? t('已分叉为新会话：复制 {{copied}} 条，超界截断 {{dropped}} 条', { copied, dropped })
         : t('已分叉为新会话：复制 {{copied}} 条', { copied }));
-    } catch (err) {
-      addToast(`${t('分叉失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } catch {
+      addToast(t('分叉失败'), 'error');
     }
   }, [addToast, guardBusy, persistSessions, t]);
 
@@ -1525,8 +1524,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       addToast(dropped > 0
         ? t('已分叉为新会话：复制 {{copied}} 条，超界截断 {{dropped}} 条', { copied, dropped })
         : t('已分叉为新会话：复制 {{copied}} 条', { copied }));
-    } catch (err) {
-      addToast(`${t('分叉失败')}：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } catch {
+      addToast(t('分叉失败'), 'error');
     }
   }, [addToast, dreamlandSessionId, guardBusy, openDreamlandSession, persistSessions, saveActiveNow, t]);
 
@@ -1574,8 +1573,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
           if (!url) return;
           setImages((prev) => (prev.length >= MAX_IMAGES ? prev : [...prev, url]));
         })
-        .catch((error: unknown) => {
-          addToast(`${t('读取图片失败')}：${error instanceof Error ? error.message : String(error)}`, 'error');
+        .catch(() => {
+          addToast(t('读取图片失败'), 'error');
         })
         .finally(() => {
           pendingImagesRef.current = Math.max(0, pendingImagesRef.current - 1);
@@ -1621,8 +1620,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
           }
           setFiles((prev) => (prev.length >= MAX_TEXT_FILES ? prev : [...prev, outcome.file]));
         })
-        .catch((error: unknown) => {
-          addToast(`${t('读取文件失败')}：${error instanceof Error ? error.message : String(error)}`, 'error');
+        .catch(() => {
+          addToast(t('读取文件失败'), 'error');
         })
         .finally(() => {
           pendingFilesRef.current = Math.max(0, pendingFilesRef.current - 1);
@@ -1856,13 +1855,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             </a>
           )}
           onSettings={() => setSettingsOpen(true)}
-          onDebugger={() => setDebugOpen((open) => !open)}
-          debuggerActive={debugOpen}
+          onDebugger={admin ? () => setDebugOpen((open) => !open) : undefined}
+          debuggerActive={admin && debugOpen}
           onExport={exportMarkdown}
           onReverseCard={reverseBusy ? undefined : reverseEngineerCard}
         />
 
-        {debugOpen ? (
+        {admin && debugOpen ? (
           <div className="asst-debug">
             <div className="asst-debug-note">
               {t('调试视图：SSE 报文、tool_calls、协议与参数都在这里；消息不会写回当前会话。')}
@@ -1913,7 +1912,6 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                     <p className="asst-load-error-desc">
                       {t('为避免覆盖服务端记录，本次不会自动保存。请检查网络后重试。')}
                     </p>
-                    {loadError.message && <p className="asst-load-error-msg">{loadError.message}</p>}
                     <Button onClick={() => void retryLoadSession()}>{t('重试')}</Button>
                   </div>
                 ) : messages.length === 0 ? (
@@ -2067,7 +2065,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         onRefreshModels={() => void refreshModels()}
         onSave={(next) => persistConfig(next, t('已保存'))}
         admin={admin}
-        onOpenDebugger={() => { setSettingsOpen(false); setDebugOpen(true); }}
+        onOpenDebugger={admin ? () => { setSettingsOpen(false); setDebugOpen(true); } : undefined}
         titleModel={config.titleModel ?? ''}
         titlePrompt={config.titlePrompt ?? ''}
         onSaveTitleCfg={(next) => {

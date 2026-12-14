@@ -8,6 +8,7 @@ import { Badge, Button, Card, EmptyState, Loading } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { isAdmin } from '../lib/utils';
 import { formatNumber } from '../lib/format';
+import { adminApiMessage, adminHttpStatus } from '../lib/admin-api-message';
 import type {
   DiagnosticsBreaker,
   DiagnosticsChannelProbes,
@@ -32,7 +33,8 @@ const PROBE_RESULT_TONE: Record<string, 'success' | 'info' | 'danger'> = {
 function probeResultLabel(t: (s: string) => string, result: string): string {
   if (result === 'alive') return t('存活');
   if (result === 'timeout') return t('超时');
-  return t('不可达');
+  if (result === 'dead') return t('不可达');
+  return t('未确认');
 }
 
 /** 熔断器状态 → 中文标签 */
@@ -40,7 +42,7 @@ function breakerStateLabel(t: (s: string) => string, state: string): string {
   if (state === 'closed') return t('闭合');
   if (state === 'open') return t('熔断');
   if (state === 'halfopen') return t('半开');
-  return state;
+  return t('未确认');
 }
 
 /** uptime 秒 → 人类可读 */
@@ -80,10 +82,18 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
     queryKey: ['diagnostics', 'summary'],
     queryFn: async () => {
       const res = await api.getDiagnosticsSummary();
-      if (!res?.success || !res?.data) {
+      const detail = res?.data;
+      if (!res?.success || !detail?.channels || !detail.today_usage ||
+          !Array.isArray(detail.errors_24h?.top) || !detail.runtime ||
+          ![
+            detail.channels.total, detail.channels.enabled, detail.channels.circuit_open,
+            detail.channels.circuit_halfopen, detail.channels.cooldown, detail.today_usage.requests,
+            detail.today_usage.input_tokens, detail.today_usage.output_tokens,
+            detail.today_usage.success_rate, detail.errors_24h.total_failures,
+          ].every((value) => Number.isFinite(value) && value >= 0)) {
         throw new Error(res?.error?.message || '');
       }
-      return res.data;
+      return detail;
     },
     enabled: admin,
   });
@@ -111,23 +121,31 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
 
   const [probes, setProbes] = useState<DiagnosticsChannelProbes | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState('');
 
   const summaryError = summaryQuery.isError
-    ? summaryQuery.error?.message || t('体检摘要加载失败')
+    ? adminApiMessage(summaryQuery.error, t('体检摘要加载失败'), t)
     : '';
 
   const runProbes = async () => {
     setProbing(true);
+    setProbeError('');
     try {
       const res = await api.getDiagnosticsChannels();
-      if (res?.success && res?.data) {
-        setProbes(res.data);
-        addToast(`${t('测活完成')}：${res.data.alive}/${res.data.probed} ${t('存活')}`);
-      } else {
-        addToast(res?.error?.message || t('测活失败'), 'error');
+      const data = res?.data;
+      if (!res?.success || !data || !Array.isArray(data.channels) ||
+          data.channels.length !== data.probed || !Number.isInteger(data.alive) ||
+          data.alive < 0 || data.alive > data.probed || !Number.isFinite(data.deadline_secs) ||
+          data.deadline_secs <= 0) {
+        setProbeError(adminApiMessage(res?.error?.message, t('测活失败'), t));
+        return;
       }
+      setProbes(data);
+      addToast(`${t('测活完成')}：${data.alive}/${data.probed} ${t('存活')}`);
     } catch (err) {
-      addToast(err instanceof Error ? err.message : t('测活失败'), 'error');
+      setProbeError(adminHttpStatus(err) === 504
+        ? t('本次测活超时，未收到完整结果。')
+        : adminApiMessage(err, t('测活失败'), t));
     } finally {
       setProbing(false);
     }
@@ -268,7 +286,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                         <Badge tone="danger">{e.status_code}</Badge>
                       </td>
                       <td className="dx-num">{e.count}</td>
-                      <td className="dx-message">{e.error_msg || '—'}</td>
+                      <td className="dx-message">{adminApiMessage(e.error_msg, '—', t)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -294,8 +312,13 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
             <p className="dx-note">
               {t('探测已启用渠道，不更改任何状态。')}
             </p>
+            {probeError && (
+              <p role="alert">
+                {probeError}{probes && <> {t('下方保留上次测活结果。')}</>}
+              </p>
+            )}
             {!probes ? (
-              <EmptyState icon="🩺" message={t('点击开始测活查看各供应商存活状态')} />
+              !probeError && <EmptyState icon="🩺" message={t('点击开始测活查看各供应商存活状态')} />
             ) : (
               <>
                 <div className="dx-probe-summary">
@@ -329,7 +352,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                             </Badge>
                           </td>
                           <td className="dx-num">{p.latency_ms}ms</td>
-                          <td className="dx-message">{p.message || '—'}</td>
+                          <td className="dx-message">{adminApiMessage(p.message, '—', t)}</td>
                         </tr>
                       ))}
                     </tbody>

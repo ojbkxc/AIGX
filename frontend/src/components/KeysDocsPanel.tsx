@@ -9,9 +9,8 @@
  *    的通配回退同一条路径，展示口径一致。
  * 2. 对话协议三种：OpenAI Chat Completions / OpenAI Responses /
  *    Anthropic Messages——每种的端点路径与鉴权头（后端三个数据面端点均在）。
- * 3. 模型列表：/api/models/available（登录态可用、与 /v1/models 同口径）。
- *    管理员看全量聚合；普通用户看到的也是全量（该端点未按 key 白名单过滤），
- *    但**自己 Key 的模型白名单**以密钥列表里的为准——这里在模型清单旁提示。
+ * 3. 模型列表：/api/models/available 是登录账号的目录；/v1/models 还会
+ *    校验具体密钥并收窄目录。列表不是请求成功的保证。
  *
  * 角色分层结论（07 E.2）：上游无角色概念（单管理员桌面），AIGX 有角色分离，
  * 不能照抄单视图。本 Tab 对所有登录用户可见（Keys 走 ProtectedLayout）；
@@ -140,8 +139,22 @@ export default function KeysDocsPanel(): JSX.Element {
 
   return (
     <div className="keys-docs">
-      {/* Base URL */}
-      <Card title={t('Base URL（网关地址）')}>
+      {/* SDK base paths differ; copying the root for an OpenAI client is misleading. */}
+      <Card title={t('客户端 Base URL')}>
+        <p className="docs-note">{t('OpenAI 兼容客户端（Chat Completions / Responses）')}</p>
+        <div className="docs-endpoint-line">
+          <code className="docs-code">{baseUrl ? baseUrl + '/v1' : '—'}</code>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => baseUrl && copyText(baseUrl + '/v1')}
+            disabled={!baseUrl}
+            aria-label={t('复制 OpenAI 地址')}
+          >
+            <Copy size={13} aria-hidden="true" /> {t('复制')}
+          </Button>
+        </div>
+        <p className="docs-note">{t('Anthropic SDK / Claude Code（不带 /v1）')}</p>
         <div className="docs-endpoint-line">
           <code className="docs-code">{baseUrl || '—'}</code>
           <Button
@@ -149,16 +162,11 @@ export default function KeysDocsPanel(): JSX.Element {
             size="sm"
             onClick={() => baseUrl && copyText(baseUrl)}
             disabled={!baseUrl}
+            aria-label={t('复制 Anthropic 地址')}
           >
-            <Copy size={13} /> {t('复制')}
+            <Copy size={13} aria-hidden="true" /> {t('复制')}
           </Button>
         </div>
-        <p className="docs-note">{t('填进客户端的「API 地址 / Base URL」栏')}</p>
-        {!admin && (
-          <p className="docs-note">
-            {t('普通用户视角：地址即当前站点。监听地址等网关参数由管理员在「系统设置 → 网关」维护。')}
-          </p>
-        )}
       </Card>
 
       {/* 对话协议 */}
@@ -188,8 +196,8 @@ export default function KeysDocsPanel(): JSX.Element {
       </Card>
 
       <Card title={t('测试第一条 API 请求')}>
-        <p className="docs-note">{t('在你的客户端填入本页网关地址、自己的 API 密钥，以及允许调用的模型，发送一条短消息。收到回复后回仪表盘检查测试结果。')}</p>
-        <p className="docs-note">{t('此操作会产生一次正常的模型调用；接入文档不会读取或复制密钥。')}</p>
+        <p className="docs-note">{t('在客户端填入对应协议的地址、自己的 API 密钥和模型 ID，发送一条短消息。模型列表可用于选模型，但收到回复才算完成第一次调用。')}</p>
+        <p className="docs-note">{t('发送消息是一次正常的模型调用，可能产生费用；接入文档本身不会读取或复制密钥。')}{' '}<Link to="/logs">{t('查看用量日志')}</Link></p>
       </Card>
 
       {/* 模型列表 */}
@@ -208,10 +216,10 @@ export default function KeysDocsPanel(): JSX.Element {
         }
       >
         <p className="docs-note">
-          {t('模型来自全部启用供应商的聚合（与 /v1/models 同口径）；客户端自动拉取可用模型，配 Key 之前就能拉')}
+          {t('这是当前账号的模型目录。客户端调用 GET /v1/models 时，需要带上要使用的 API 密钥。')}
         </p>
         <p className="docs-note">
-          {t('若你的密钥配置了「模型白名单」，实际可调用的模型以密钥列表里该白名单为准。')}
+          {t('使用具体密钥时，目录可能因模型限制和额度而变少；能查询模型列表不代表请求一定成功。')}
         </p>
         <p className="docs-note"><Link to="/pricing">{t('模型价格')}</Link></p>
         {loadingModels ? (
@@ -222,7 +230,9 @@ export default function KeysDocsPanel(): JSX.Element {
             action={<Button size="sm" onClick={() => void loadModels()}>{t('重试')}</Button>}
           />
         ) : models.length === 0 ? (
-          <EmptyState message={t('暂无可用模型。请先在供应商或账号池里配置上游')} />
+          <EmptyState message={t(admin
+            ? '暂无可用模型。请检查渠道是否启用以及模型是否定价。'
+            : '当前账号暂无可用模型。请联系管理员确认模型权限。')} />
         ) : (
           <>
             <div className="docs-model-count">{t('共 {{n}} 个模型', { n: models.length })}</div>
@@ -263,7 +273,7 @@ export default function KeysDocsPanel(): JSX.Element {
         <code className="docs-code">{'Authorization: Bearer <key>'}</code>
         {t(' 或 ')}
         <code className="docs-code">{'x-api-key: <key>'}</code>
-        {t('。数据面一律需要 Key：缺 Key 或 Key 无效都会返回 401（错误码 auth_error），没有「未配置 Key 时放行」的例外。')}
+        {t('。请使用自己的有效 API 密钥；登录网页不等同于客户端鉴权。')}
       </p>
     </div>
   );

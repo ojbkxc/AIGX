@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AccessLayout from '../components/AccessLayout';
+import { accountErrorKey, signInErrorKey } from '../lib/accountErrors';
 import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../api';
 import { setString, remove } from '../lib/storage';
@@ -17,31 +18,6 @@ import type { OauthAvailabilityMap } from '../types/oauth';
 import './Login.css';
 
 const { AUTH } = STORAGE_KEYS;
-
-/**
- * 把登录接口的错误统一成用户能读懂的中文。
- *
- * 后端不同失败形态给出的消息不一致（401 可能带 "账号或密码错误"，
- * 也可能是拦截器抛的 "Unauthorized"、网络层的 "网络连接失败"、
- * 限流的 429 等），直接透传会让用户看到英文或技术术语。
- */
-function friendlyLoginError(err: unknown, t: (k: string) => string): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  const status = (err as { status?: number } | null)?.status;
-  if (status === 401 || raw === 'Unauthorized' || /invalid credentials/i.test(raw)) {
-    return t('账号或密码错误，请检查后重试');
-  }
-  if (status === 403) {
-    return t('该账号已被禁用或没有登录权限');
-  }
-  if (status === 429 || /频繁|too many/i.test(raw)) {
-    return t('尝试过于频繁，请稍后再试');
-  }
-  if (/网络连接失败|Failed to fetch|NetworkError/i.test(raw)) {
-    return t('网络连接失败，请检查网络后重试');
-  }
-  return raw || t('登录失败，请稍后重试');
-}
 
 export default function Login(): JSX.Element {
   const { t } = useTranslation();
@@ -78,8 +54,7 @@ export default function Login(): JSX.Element {
   const [totpPending, setTotpPending] = useState<string | null>(null); // tmp_token
   const [totpCode, setTotpCode] = useState('');
 
-  // 第三方登录可用性：null = 未知（加载中/接口失败）→ 按回退策略全部显示；
-  // Show only providers whose public capability is confirmed by the server.
+  // 仅显示已经由公共能力端点确认启用的第三方登录。
   const [oauthAvailability, setOauthAvailability] = useState<OauthAvailabilityMap | null>(null);
 
   // 机器人校验（ALTCHA）：提交时带上答案，失败后必须重新领题（服务端用后即焚）
@@ -124,7 +99,7 @@ export default function Login(): JSX.Element {
         });
       }, 1000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('验证码发送失败'));
+      setError(t(accountErrorKey(err, '验证码发送失败')));
     } finally {
       setCodeSending(false);
     }
@@ -149,8 +124,7 @@ export default function Login(): JSX.Element {
     setString(AUTH.USERNAME, data.username || '');
     setString(AUTH.ROLE, data.role || 'user');
     setString(AUTH.EXPIRES_AT, String(expiresMs));
-    // 首次启动的内置管理员用公开弱口令（123456）初始化：强制去改密页，
-    // 不阻断登录（否则拿不到初始密码就无法进入）。
+    // 初始管理员登录后转到个人中心，按服务端标记完成改密。
     if (data.must_change_password) {
       setString(AUTH.MUST_CHANGE_PASSWORD, '1');
       navigate('/profile?force_password=1');
@@ -177,7 +151,7 @@ export default function Login(): JSX.Element {
         setError(t('登录失败：响应格式错误'));
       }
     } catch (err) {
-      setError(friendlyLoginError(err, t));
+      setError(t(signInErrorKey(err, 'totp')));
     } finally {
       setLoading(false);
     }
@@ -204,7 +178,7 @@ export default function Login(): JSX.Element {
         setError(t('登录失败：响应格式错误'));
       }
     } catch (err) {
-      setError(friendlyLoginError(err, t));
+      setError(t(signInErrorKey(err, 'code')));
     } finally {
       setLoading(false);
       // 服务端校验题用后即焚：每次提交后都重新领题，否则下一次必报「已过期」
@@ -239,14 +213,14 @@ export default function Login(): JSX.Element {
         // 邮件已发出：进入第 2 步，输入邮件中的 token 设置新密码
         setForgotStep('token');
       } else if (data.token) {
-        // 未配置邮件：直接进入第 2 步，自动填入返回的 token
+        // 兼容旧服务端返回的凭据；现版本不会通过此响应发放重置链接。
         setResetToken(data.token);
         setForgotStep('token');
       } else {
         setForgotStep('token');
       }
     } catch (err) {
-      setForgotError(err instanceof Error ? err.message : t('发送重置链接失败'));
+      setForgotError(t(accountErrorKey(err, '发送重置链接失败')));
     } finally {
       setForgotLoading(false);
     }
@@ -276,7 +250,7 @@ export default function Login(): JSX.Element {
       setEmail(forgotEmail || email);
       setPassword('');
     } catch (err) {
-      setForgotError(err instanceof Error ? err.message : t('重置失败'));
+      setForgotError(t(accountErrorKey(err, '重置失败')));
     } finally {
       setForgotLoading(false);
     }
@@ -338,7 +312,7 @@ export default function Login(): JSX.Element {
           setError(t('第三方登录失败，请重试'));
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('第三方登录失败，请重试'));
+        setError(t(accountErrorKey(err, '第三方登录失败，请重试')));
       } finally {
         setLoading(false);
       }
@@ -380,7 +354,7 @@ export default function Login(): JSX.Element {
         setError(t('登录失败：响应格式错误'));
       }
     } catch (err) {
-      setError(friendlyLoginError(err, t));
+      setError(t(signInErrorKey(err, 'password')));
     } finally {
       setLoading(false);
       // 服务端校验题用后即焚：每次提交后都重新领题，否则下一次必报「已过期」
@@ -650,9 +624,9 @@ export default function Login(): JSX.Element {
           {forgotStep === 'email' ? (
             <>
               <p className="login-modal-hint">
-                {t('输入注册邮箱。已配置邮件服务时会发送重置邮件；未配置邮件服务时，界面会进入下一步并给出重置凭据。')}
+                {t('输入注册邮箱以请求重置链接。若无法收到邮件，请联系站点支持。')}
               </p>
-              {forgotError && <div className="error-message">{forgotError}</div>}
+              {forgotError && <div className="error-message" role="alert">{forgotError}</div>}
               <form onSubmit={handleForgotSubmit}>
                 <div className="form-group">
                   <label htmlFor="forgot-email">{t('邮箱')}</label>
@@ -679,10 +653,10 @@ export default function Login(): JSX.Element {
           ) : (
             <>
               <p className="login-modal-hint">
-                {t('输入邮件中的重置 Token 并设置新密码（1 小时内有效）。')}
+                {t('如果收到重置邮件，请打开其中的链接，或在下方输入重置码。没收到邮件？请检查垃圾邮件或联系站点支持。')}
               </p>
 
-              {forgotError && <div className="error-message">{forgotError}</div>}
+              {forgotError && <div className="error-message" role="alert">{forgotError}</div>}
               <form onSubmit={handleResetSubmit}>
                 <div className="form-group">
                   <label htmlFor="reset-token">{t('重置 Token')}</label>

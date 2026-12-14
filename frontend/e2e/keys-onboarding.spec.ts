@@ -73,6 +73,7 @@ test('keys defers reference and pricing assets until their tabs, retaining old l
   await expect(reference).toBeFocused();
   await expect(reference).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tabpanel', { name: 'API 参考' }).getByRole('heading', { name: '接口地址' })).toBeVisible();
+  await expect(reference).toBeFocused();
   expect(hasModule('docs-api-browser')).toBe(true);
   expect(hasModule('ModelPricePage')).toBe(false);
 

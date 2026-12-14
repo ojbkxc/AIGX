@@ -102,3 +102,20 @@ describe('我的订单：工单入口', () => {
     expect(await screen.findByText(`/tickets · ${number}`)).toBeTruthy();
   });
 });
+
+it('keeps amounts and the order number without leaking unknown backend status or payment codes', async () => {
+  localStorage.setItem('role', 'user');
+  apiMock.myOrders.mockReturnValue(ok([{
+    trade_no: 'FIXTURE-ORDER', status: 'internal_order_pending_callback', payment_method: 'provider_mode_internal',
+    amount: 20, money: 17.49, quota: 3498,
+  }]));
+  renderAt('/my-orders');
+  fireEvent.click(await screen.findByRole('button', { name: 'FIXTURE-ORDER' }));
+  const modal = await screen.findByRole('dialog', { name: '充值订单详情' });
+  expect(within(modal).getByText('¥17.49')).toBeTruthy();
+  expect(within(modal).getByText('3,498')).toBeTruthy();
+  expect(within(modal).getByText('状态未知')).toBeTruthy();
+  expect(within(modal).getByText('支付方式未知')).toBeTruthy();
+  expect(screen.queryByText('internal_order_pending_callback')).toBeNull();
+  expect(screen.queryByText('provider_mode_internal')).toBeNull();
+});

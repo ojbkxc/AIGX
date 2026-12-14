@@ -1,3 +1,4 @@
+import { accountErrorKey } from '../lib/accountErrors';
 import QuotaAmount from '../components/QuotaAmount';
 import { useCallback, useState, useEffect } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
@@ -170,7 +171,7 @@ export default function Profile(): JSX.Element {
       setTotpEnabled(Boolean(data?.totp_enabled));
     } catch (err) {
       setMe(null);
-      setLoadError(err instanceof Error ? err.message : t('无法加载账户信息'));
+      setLoadError(t(accountErrorKey(err, '无法加载账户信息')));
     } finally {
       setLoading(false);
     }
@@ -222,7 +223,7 @@ export default function Profile(): JSX.Element {
         remove(AUTH.MUST_CHANGE_PASSWORD);
       }
     } catch (err) {
-      setPwError(err instanceof Error ? err.message : String(err));
+      setPwError(t(accountErrorKey(err, '修改密码失败，请重试')));
     } finally {
       setPwSaving(false);
     }
@@ -379,7 +380,7 @@ export default function Profile(): JSX.Element {
             <input id="profile-confirm-password" className="form-input" type="password" value={confirmPw}
               onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" />
           </div>
-          {pwError && <div className="error-message">{pwError}</div>}
+          {pwError && <div className="error-message" role="alert">{pwError}</div>}
           <div className="settings-actions">
             <button type="submit" className="btn btn-primary" disabled={pwSaving}>
               {pwSaving ? t('修改中...') : t('修改密码')}

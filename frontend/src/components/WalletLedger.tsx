@@ -59,7 +59,7 @@ export default function WalletLedger({ userId, preview = false }: { userId?: str
         </Button>
       ) : undefined}
     >
-      <p className="form-hint">{t('仅显示开始记录后的额度变动；历史缺口不会补算。')}</p>
+      <p className="form-hint">{userId ? t('仅显示开始记录后的额度变动；历史缺口不会补算。') : t('只显示已记录的额度变动，较早的记录可能不在这里。')}</p>
       {!current ? <p role="status">{t('读取中…')}</p> : null}
       {current?.failed ? <p role="alert">{t('额度流水暂不可用。')}{' '}
         <Button size="sm" variant="outline" onClick={() => setRetry(n => n + 1)}>{t('重试')}</Button>
@@ -71,10 +71,10 @@ export default function WalletLedger({ userId, preview = false }: { userId?: str
               book: qty(page.book_balance_quota), held: qty(page.reserved_quota), available: qty(page.available_quota),
             })}
           </p>
-          {page.reconciliation !== 'matched' ? <p role="status">{t(page.reconciliation === 'gap'
-            ? '当前记录与账面额度有缺口，请勿按此表认定已对账。'
-            : '暂不能验证当前记录与账面额度是否一致。')}</p> : null}
-          {page.truncated ? <p className="form-hint">{t('存储只保留最近的额度流水。')}</p> : null}
+          {page.reconciliation !== 'matched' ? <p role="status">{page.reconciliation === 'gap'
+            ? (userId ? t('当前记录与账面额度有缺口，请勿按此表认定已对账。') : t('部分额度变动可能未显示，流水可能与余额不一致。'))
+            : t('暂不能验证当前记录与账面额度是否一致。')}</p> : null}
+          {page.truncated ? <p className="form-hint">{userId ? t('存储只保留最近的额度流水。') : t('这里只显示近期额度流水。')}</p> : null}
           {page.entries.length === 0 ? <p>{t('暂无已记录的额度变动')}</p> : (
             <div className="table-scroll" style={{ overflowX: 'auto' }}>
               <table className="table">

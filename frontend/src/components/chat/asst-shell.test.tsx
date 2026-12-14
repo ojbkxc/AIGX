@@ -6,13 +6,15 @@
  * 2. 搜索框按标题子串过滤，命中项保留、未命中项消失；
  * 3. 搜索无命中时出现「没有匹配的对话」空态。
  */
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AsstSidebar, type AsstSessionItem } from './AsstShell';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+
+afterEach(cleanup);
 
 function baseProps(sessions: AsstSessionItem[], patch: Record<string, unknown> = {}) {
   return {

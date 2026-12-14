@@ -79,6 +79,7 @@ describe('asst-model — 模型列表降级', () => {
     expect(modelSupportsImages({ capability_flags: { supportsImages: false } })).toBe(false);
     expect(modelSupportsImages({ capability_flags: { supportsImages: null }, capabilities: ['vision'] })).toBe(true);
     expect(modelSupportsImages({ capabilities: ['text'] })).toBeUndefined();
+    expect(modelSupportsImages({ capabilities: ['image'] })).toBeUndefined();
     expect(modelSupportsImages(null)).toBeUndefined();
   });
 });

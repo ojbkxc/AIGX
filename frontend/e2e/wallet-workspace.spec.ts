@@ -19,7 +19,8 @@ test('管理员从个人中心打开个人钱包，能区分账面、预留以�
   await expect(page.getByRole('link', { name: '查看平台订单管理' })).toHaveAttribute('href', '/orders-admin');
   await expect(page.getByText('order-fixture')).toBeVisible();
   await expect(page.getByText(/账面额度 10,600.*在途预留 100.*可用额度 10,500/)).toBeVisible();
-  await expect(page.getByText(/请勿按此表认定已对账/)).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '部分额度变动可能未显示，流水可能与余额不一致。' })).toBeVisible();
+  await expect(page.getByText(/请勿按此表认定已对账/)).toHaveCount(0);
 });
 
 test('非管理员的页面不会请求其他用户的额度流水', async ({ page }) => {

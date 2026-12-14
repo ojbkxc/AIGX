@@ -388,16 +388,16 @@ export default function Agent(): JSX.Element {
       return t('上游服务暂时不可用，已自动重试多轮仍未恢复。请稍等片刻后再试，或更换其他模型。');
     }
     if (s.includes('no available channel') || s.includes('no bridge available')) {
-      return t('该模型当前没有可用供应商或账号（可能均被禁用或正在冷却中）。请稍后重试，或在「供应商」检查该模型的供应商/账号状态，或更换其他模型。');
+      return t('该模型当前没有可用渠道。请在「供应渠道」和「模型管理」核对启用、冷却与映射状态，或更换模型。');
     }
     if (s.includes('all accounts failed')) {
-      return t('该模型的可用账号均不可用（账号可能都在冷却中或需要重新登录）。请稍后重试，或到账号管理检查账号状态，或更换其他模型。');
+      return t('该模型的上游候选均未成功。请在「供应渠道」核对健康状态和凭证，或更换模型。');
     }
     if (s.includes('transport error') || s.includes('error sending request')) {
       return t('上游供应商网络不可达（可能正在维护或存在网络异常）。请稍后重试，或更换其他模型。');
     }
     if (s.includes('authentication error') || s.includes('auth failed') || s.includes(' 401')) {
-      return t('上游供应商鉴权失败（供应商密钥可能已失效）。请联系管理员检查该供应商的密钥配置。');
+      return t('上游供应商鉴权失败。请在「供应渠道」核对凭证是否有效。');
     }
     if (s.includes('rate limited') || s.includes(' 429')) {
       return t('上游供应商限流，请稍后重试。');

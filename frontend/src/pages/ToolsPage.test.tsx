@@ -51,6 +51,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('网关主机安装按需读取', () => {
+  it('shows a genuine 404 with a retry but does not infer 404 from a catalog error message', async () => {
+    list.mockRejectedValueOnce(Object.assign(new Error('missing endpoint'), { status: 404 }));
+    list.mockRejectedValueOnce(Object.assign(new Error('Subcomponent 404 in listed tool'), { status: 502 }));
+    render(<ToolsPage />);
+    expect(await screen.findByText('MCP & Skills 后端尚未就绪')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Subcomponent 404 in listed tool');
+    expect(screen.queryByText('MCP & Skills 后端尚未就绪')).toBeNull();
+    expect(screen.queryByText('没有匹配的工具服务')).toBeNull();
+  });
+
+  it('treats a malformed successful response as a read error, not an empty catalog', async () => {
+    list.mockResolvedValueOnce({ success: true, data: { wrong_shape: [] } });
+    render(<ToolsPage />);
+    expect((await screen.findByRole('alert')).textContent).toContain('无法读取工具服务列表。');
+    expect(screen.queryByText('没有匹配的工具服务')).toBeNull();
+  });
+
   it('loads the catalog only, then probes exactly the chosen service and protocol', async () => {
     render(<ToolsPage />);
     const webRow = await row('网络搜索');

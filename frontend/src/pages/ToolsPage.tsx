@@ -19,6 +19,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, EmptyState, Switch, Tabs, Tooltip } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import { adminApiMessage, adminHttpStatus } from '../lib/admin-api-message';
 import ToolDetail from '../components/tools/ToolDetail';
 import ToolInstallDialog from '../components/tools/ToolInstallDialog';
 import {
@@ -93,7 +94,11 @@ export default function ToolsPage(): JSX.Element {
       const res = await api.listToolServices();
       if (epoch !== catalogEpoch.current) return;
       // API 是固定对外的接口，不作为 MCP & Skills 页的协议条目展示
-      const rows = (toolPayload<ToolServiceItem[]>(res) ?? []).filter((row) => row.protocol !== 'api');
+      const payload = toolPayload<ToolServiceItem[]>(res);
+      if (!Array.isArray(payload) || (res && typeof res === 'object' && 'success' in res && res.success === false)) {
+        throw new Error();
+      }
+      const rows = payload.filter((row) => row.protocol !== 'api');
       setServices(rows);
       // 详情服务若已消失（后端下线），退回列表
       setDetailKey((current) => (current && rows.some((row) => row.key === current) ? current : null));
@@ -101,16 +106,15 @@ export default function ToolsPage(): JSX.Element {
       setError('');
     } catch (err) {
       if (epoch !== catalogEpoch.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      const is404 = /404|not found/i.test(msg);
+      const is404 = adminHttpStatus(err) === 404;
       setNotReady(is404);
-      setError(is404 ? '' : msg);
+      setError(is404 ? '' : adminApiMessage(err, t('无法读取工具服务列表。'), t));
       setServices([]);
       setDetailKey(null);
     } finally {
       if (epoch === catalogEpoch.current) setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -129,7 +133,7 @@ export default function ToolsPage(): JSX.Element {
       addToast(t('服务状态已更新'));
       await load();
     } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
+      addToast(adminApiMessage(err, t('服务状态更新失败。'), t), 'error');
       await load();
     } finally {
       setToggling(null);
@@ -170,9 +174,9 @@ export default function ToolsPage(): JSX.Element {
           icon="🧰"
           message={t('MCP & Skills 后端尚未就绪')}
           action={
-            <p className="tp-empty-hint">
-              {t('请稍后刷新。')}
-            </p>
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              {t('重试')}
+            </Button>
           }
         />
       ) : (
@@ -200,14 +204,14 @@ export default function ToolsPage(): JSX.Element {
               />
             </FilterDisclosure>
 
-            {error && <div className="error-message">{error}</div>}
+            {error && <div className="error-message" role="alert">{error}</div>}
 
             {loading && services.length === 0 ? (
               <div className="tp-loading">
                 <Loader2 size={14} className="tp-spin" />
                 {t('正在加载 MCP & Skills…')}
               </div>
-            ) : visible.length === 0 ? (
+            ) : error ? null : visible.length === 0 ? (
               <EmptyState icon="🧰" message={t('没有匹配的工具服务')} />
             ) : (
               <div className="table-wrapper">

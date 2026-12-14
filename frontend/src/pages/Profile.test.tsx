@@ -54,9 +54,10 @@ describe('Profile overview and security', () => {
   });
 
   it('does not invent a zero balance or offer TOTP setup while account data is unknown', async () => {
-    apiMock.getMe.mockRejectedValueOnce(new Error('Account query failed'));
+    apiMock.getMe.mockRejectedValueOnce(Object.assign(new Error('Account query failed: internal database details'), { status: 503 }));
     openProfile();
-    expect(await screen.findByText('Account query failed')).toBeTruthy();
+    expect(await screen.findByText('无法加载账户信息')).toBeTruthy();
+    expect(screen.queryByText(/internal database/)).toBeNull();
     expect(screen.queryByRole('button', { name: '开始设置' })).toBeNull();
     const account = screen.getByRole('region', { name: '账户信息' });
     fireEvent.click(within(account).getByRole('button', { name: '重试' }));

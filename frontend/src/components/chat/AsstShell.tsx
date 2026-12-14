@@ -286,7 +286,7 @@ export interface AsstTopbarProps {
   extraAction?: ReactNode;
   onSettings: () => void;
   /** AIGX 独有：打开 ChatDebugger 调试视图 */
-  onDebugger: () => void;
+  onDebugger?: () => void;
   debuggerActive: boolean;
   /** 导出会话为 Markdown（可选；批 4 新增，不传不渲染按钮） */
   onExport?: () => void;
@@ -368,7 +368,7 @@ export function AsstTopbar({
       <div ref={actions} className={`asst-top-actions${moreOpen ? ' open' : ''}`}>
         {extraAction}
         {/* AIGX 独有：调试视图入口（SSE 报文 / tool_calls 调试面） */}
-        <button
+        {onDebugger && <button
           type="button"
           className={`asst-top-btn${debuggerActive ? ' on' : ''}`}
           title={t('调试视图（SSE 报文 / tool_calls）')}
@@ -376,7 +376,7 @@ export function AsstTopbar({
           onClick={() => { onDebugger(); closeMore(); }}
         >
           {t('调试')}
-        </button>
+        </button>}
         {/* 批 4：导出会话 Markdown（可选入口，调用方不传不渲染） */}
         {onExport ? (
           <button type="button" className="asst-top-btn" title={t('导出会话为 Markdown')} onClick={() => { onExport(); closeMore(); }}>

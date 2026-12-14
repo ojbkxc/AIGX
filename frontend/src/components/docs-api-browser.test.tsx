@@ -131,6 +131,19 @@ describe('DocsApiBrowser 交互', () => {
     expect(document.querySelectorAll('.docs-api-nav-item').length).toBe(docsApiChapters('').length + 1);
   });
 
+  it('searches English headings as displayed, including mixed literal API terms', async () => {
+    await i18n.changeLanguage('en');
+    render(<DocsApiBrowser origin="https://gw.example.test" />);
+    const input = document.querySelector('.docs-api-search input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'onboarding authentication x-api-key' } });
+    const match = Array.from(document.querySelectorAll('.docs-api-nav-item')).find(
+      (item) => item.textContent === 'Onboarding and authentication',
+    );
+    expect(match).toBeTruthy();
+    fireEvent.click(match!);
+    expect(screen.getByRole('heading', { name: 'Onboarding and authentication' })).toBeTruthy();
+  });
+
   it('搜索无命中时给空态与清除按钮', () => {
     render(<DocsApiBrowser origin="http://gw.local:9527" />);
     const input = document.querySelector('.docs-api-search input') as HTMLInputElement;
