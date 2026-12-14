@@ -169,8 +169,8 @@ export const endpoints = {
   topup: (amount: number, payment_method: string, expected_quote?: { pay_money_cents: number; quota: number }): Promise<ApiResponse<OrderItem>> =>
     request<ApiResponse<OrderItem>>('POST', `${API_BASE}/topup`, { amount, payment_method, expected_quote }),
   /** 管理端手动补单（对齐 new-api AdminCompleteTopUp）：pending → paid 并入账 */
-  completeOrder: (tradeNo: string, evidence: { reference: string; reason: string; paid_cents: number }): Promise<ApiResponse<OrderItem>> =>
-    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}/complete`, evidence),
+  completeOrder: (tradeNo: string, evidence: { reference?: string; reason?: string; paid_cents: number }): Promise<ApiResponse<OrderItem> & { already_paid?: boolean }> =>
+    request<ApiResponse<OrderItem> & { already_paid?: boolean }>('POST', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}/complete`, evidence),
   /** 充值试算（对齐 new-api RequestAmount）：amount → pay_money/quota */
   topupAmount: (amount: number): Promise<ApiResponse<{ amount: number; pay_money: number; quota: number }>> =>
     request<ApiResponse<{ amount: number; pay_money: number; quota: number }>>('POST', `${API_BASE}/topup/amount`, { amount }),

@@ -401,6 +401,8 @@ impl EpayClient {
     }
 }
 
+pub(crate) const MANUAL_TOPUP_METHOD: &str = "manual";
+
 /// 充值订单
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopUpOrder {

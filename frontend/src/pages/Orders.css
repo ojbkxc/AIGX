@@ -205,3 +205,45 @@
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+
+.ord-dialog-form {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ord-dialog-actions,
+.ord-dialog-selected {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ord-dialog-selected {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.ord-dialog-users {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 196px;
+  overflow: auto;
+}
+
+.ord-dialog-users button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ord-dialog-evidence summary { cursor: pointer; }
+.ord-dialog-evidence > .ord-dialog-form { margin-top: 8px; }

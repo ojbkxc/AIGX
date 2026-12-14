@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Users as UsersIcon } from 'lucide-react';
+import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Plus, Users as UsersIcon } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -82,7 +82,7 @@ const USER_COL_DEFS: TableColumnDef[] = [
   { key: 'remain', label: '剩余配额', align: 'right', width: 110 },
   { key: 'status', label: '状态', align: 'center', width: 80 },
   { key: 'created', label: '创建时间', width: 160 },
-  { key: 'act', label: '操作', width: 120, locked: true },
+  { key: 'act', label: '操作', width: 180, locked: true },
 ];
 
 export default function Users(): JSX.Element {
@@ -110,6 +110,7 @@ export default function Users(): JSX.Element {
   const [editing, setEditing] = useState<UserItem | null>(null);
   const [form, setForm] = useState<UserFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [adjustmentMode, setAdjustmentMode] = useState<'add' | 'adjust'>('adjust');
   const [adjusting, setAdjusting] = useState<AdjustmentUser | null>(null);
   // Keep exact requests in memory while this page is open, including after closing a dialog.
   const pendingAdjustments = useRef(new Map<string, PendingAdjustment>());
@@ -439,8 +440,13 @@ export default function Users(): JSX.Element {
 
   const serverRemaining = (u: UserItem): string =>
     typeof u.remaining === 'number' && Number.isSafeInteger(u.remaining) ? fmtQuota(u.remaining) : '—';
-  const openAdjustment = (u: UserItem): void => {
+  const canAdjustQuota = (u: UserItem): boolean =>
+    pendingAdjustments.current.has(String(u.id)) ||
+    (Number.isSafeInteger(u.quota) && Number.isSafeInteger(u.remaining));
+
+  const openAdjustment = (u: UserItem, mode: 'add' | 'adjust' = 'adjust'): void => {
     const pending = pendingAdjustments.current.get(String(u.id));
+    setAdjustmentMode(pending ? 'adjust' : mode);
     if (pending) {
       setAdjusting(pending.user);
     } else if (typeof u.quota === 'number' && Number.isSafeInteger(u.quota)
@@ -618,6 +624,17 @@ export default function Users(): JSX.Element {
                       <div className="us-actions">
                         <button
                           type="button"
+                          className="us-icon-btn us-quota-add"
+                          title={pendingAdjustments.current.has(String(u.id)) ? t('继续未确认的额度调整') : t('加额度')}
+                          disabled={!canAdjustQuota(u)}
+                          onClick={() => openAdjustment(u, 'add')}
+                        >
+                          {pendingAdjustments.current.has(String(u.id)) ? (
+                            <>{t('重试调整')}</>
+                          ) : <><Plus size={14} aria-hidden="true" />{t('加额度')}</>}
+                        </button>
+                        <button
+                          type="button"
                           className="us-icon-btn"
                           title={t('编辑')}
                           onClick={() => openEdit(u)}
@@ -668,8 +685,7 @@ export default function Users(): JSX.Element {
             <button
               type="button"
               onClick={() => { setRowMenuId(null); openAdjustment(u); }}
-              disabled={!pendingAdjustments.current.has(String(u.id))
-                && !(Number.isSafeInteger(u.quota) && Number.isSafeInteger(u.remaining))}
+              disabled={!canAdjustQuota(u)}
             >
               <Scale size={14} />
               {pendingAdjustments.current.has(String(u.id)) ? t('继续未确认的额度调整') : t('调整用户额度')}
@@ -703,6 +719,7 @@ export default function Users(): JSX.Element {
         <QuotaAdjustmentDialog
           key={String(adjusting.id)}
           user={adjusting}
+          mode={adjustmentMode}
           initialPending={pendingAdjustments.current.get(String(adjusting.id))}
           onPending={(next) => {
             if (next) pendingAdjustments.current.set(String(adjusting.id), next);

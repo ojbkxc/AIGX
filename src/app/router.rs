@@ -411,7 +411,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             put(api::admin::handle_update_epay_config),
         )
         // 订单管理
-        .route("/api/orders", get(api::admin::handle_list_orders))
+        .route(
+            "/api/orders",
+            get(api::admin::handle_list_orders).post(api::admin::handle_create_manual_order),
+        )
         .route("/api/orders/me", get(api::admin::handle_my_orders))
         .route("/api/topup", post(api::admin::handle_topup_request))
         .route("/api/orders/:id", delete(api::admin::handle_delete_order))

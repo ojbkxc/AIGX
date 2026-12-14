@@ -19,6 +19,14 @@
   transition: color 0.15s ease, background 0.15s ease;
 }
 
+.us-quota-add {
+  width: auto;
+  padding-inline: 6px;
+  gap: 3px;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
 .us-icon-btn:hover:not(:disabled) {
   color: var(--text-main);
   background: var(--hover-bg, rgba(0, 0, 0, 0.06));

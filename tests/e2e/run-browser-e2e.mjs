@@ -378,6 +378,56 @@ try {
   }
   log('PASS — 资料编辑拒绝写额度，调额重试仅入账一次且查得到流水');
 
+  // Manual orders in this disposable gateway: the first action only creates
+  // a pending order. Only a confirmed exact amount may credit the wallet.
+  const manualInput = { user_id: zeroOwner, amount: 7, request_id: crypto.randomUUID() };
+  const deniedOrder = await api(base, 'POST', '/api/orders', manualInput);
+  if (![401, 403].includes(deniedOrder.status)) die(`未登录不可建单: HTTP ${deniedOrder.status}`);
+  const missingOrderAmount = await api(base, 'POST', '/api/orders', {
+    user_id: zeroOwner, request_id: crypto.randomUUID(),
+  }, adminToken);
+  if (![400, 422].includes(missingOrderAmount.status)) die('手工建单必须填金额');
+  const createdOrder = await api(base, 'POST', '/api/orders', manualInput, adminToken);
+  const pending = createdOrder.body?.data;
+  if (!createdOrder.ok || pending?.payment_method !== 'manual' || pending?.status !== 'pending' ||
+      pending?.user_id !== zeroOwner || pending?.money !== 7 ||
+      !pending?.trade_no || !Number.isSafeInteger(pending?.quota) || pending.quota <= 0) {
+    die(`手工建单未创建指定用户的待支付订单: HTTP ${createdOrder.status}`);
+  }
+  const replayOrder = await api(base, 'POST', '/api/orders', manualInput, adminToken);
+  const conflictOrder = await api(base, 'POST', '/api/orders', { ...manualInput, amount: 8 }, adminToken);
+  if (!replayOrder.ok || replayOrder.body?.data?.trade_no !== pending.trade_no || conflictOrder.status !== 409) {
+    die('手工建单重复提交必须返回同一单，且拒绝改变原金额');
+  }
+
+  const confirmPath = `/api/orders/${encodeURIComponent(pending.trade_no)}/complete`;
+  const missingActual = await api(base, 'POST', confirmPath, {}, adminToken);
+  const wrongActual = await api(base, 'POST', confirmPath, { paid_cents: 699 }, adminToken);
+  const pendingLedger = await api(base, 'GET', `${walletUser}/quota-ledger?limit=25`, undefined, adminToken);
+  if (![400, 422].includes(missingActual.status) || wrongActual.status !== 409 ||
+      !pendingLedger.ok || pendingLedger.body?.data?.available_quota !== '13') {
+    die('未确认实付或金额不符时，手工单不能入账');
+  }
+
+  const manualPayments = await Promise.all([
+    api(base, 'POST', confirmPath, { paid_cents: 700 }, adminToken),
+    api(base, 'POST', confirmPath, { paid_cents: 700 }, adminToken),
+  ]);
+  if (!manualPayments.every((r) => r.ok && r.body?.data?.trade_no === pending.trade_no &&
+      r.body?.data?.status === 'paid')) {
+    die('仅填正确实收金额应能补单；并发确认应返回同一张已入账订单');
+  }
+  const wrongAfterPaid = await api(base, 'POST', confirmPath, { paid_cents: 701 }, adminToken);
+  if (wrongAfterPaid.status !== 409) die('已支付订单仍须拒绝不一致的实收金额');
+  const paidLedger = await api(base, 'GET', `${walletUser}/quota-ledger?limit=25`, undefined, adminToken);
+  const actualLedger = paidLedger.body?.data;
+  if (!paidLedger.ok || actualLedger?.available_quota !== String(13 + pending.quota) ||
+      actualLedger?.entries?.filter((e) => e.kind === 'topup' && e.reference === pending.trade_no &&
+        e.delta_quota === String(pending.quota)).length !== 1) {
+    die('手工订单补单必须只给指定用户记一次充值流水');
+  }
+  log('PASS — 发起手工订单不入账；实付仅金额即可、金额不符拒绝、重复确认只记一次流水');
+
   const userFilter = encodeURIComponent('missing-account@example.test');
   for (const endpoint of [
     `/api/tokens?all=1&user=${userFilter}`,

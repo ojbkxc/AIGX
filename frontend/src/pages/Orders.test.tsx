@@ -20,6 +20,8 @@ import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../
 const apiMock = vi.hoisted(() => ({
   listOrders: vi.fn(),
   getOrderDetail: vi.fn(),
+  createManualOrder: vi.fn(),
+  listUsers: vi.fn(),
   completeOrder: vi.fn(),
   archiveOrder: vi.fn(),
   adminListSubscriptionOrders: vi.fn(),
@@ -109,7 +111,11 @@ beforeEach(async () => {
   apiMock.adminListSubscriptionOrders.mockImplementation(() => okList([paidSubOrder]));
   apiMock.getOrderDetail.mockImplementation(() => ok(pendingOrder));
   apiMock.adminGetSubscriptionOrder.mockImplementation(() => ok(paidSubOrder));
-  apiMock.completeOrder.mockImplementation(() => ok(pendingOrder));
+  apiMock.completeOrder.mockImplementation(() => ok({ ...pendingOrder, status: 'paid' }));
+  apiMock.listUsers.mockImplementation(() => okList([{ id: 'u-1', username: 'tester', email: 'test@example.test' }]));
+  apiMock.createManualOrder.mockImplementation(() => ok({
+    ...pendingOrder, trade_no: 'MANUAL-1', payment_method: 'manual',
+  }));
   apiMock.archiveOrder.mockImplementation(() => ok(null));
   apiMock.adminListUserSubscriptions.mockImplementation(() => ok([activeSub]));
   apiMock.adminCancelSubscription.mockImplementation(() => ok(activeSub));
@@ -142,6 +148,107 @@ describe('订单管理：充值单操作', () => {
     }));
     await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
     expect(toastAdd).toHaveBeenCalledWith('补单成功', 'success');
+  });
+
+  it('补单只需要金额，处理中不重复发送', async () => {
+    let resolve: (value: { success: boolean; data: OrderItem }) => void = () => undefined;
+    apiMock.completeOrder.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    renderOrders();
+    fireEvent.click(await screen.findByRole('button', { name: '补单' }));
+    const dialog = await findConfirmDialog();
+    fireEvent.change(within(dialog).getByLabelText('已核对实付金额（元）'), { target: { value: '10' } });
+    const form = within(dialog).getByRole('button', { name: '确认补单并入账' }).closest('form');
+    if (!form) throw new Error('Settlement form missing');
+    act(() => { fireEvent.submit(form); fireEvent.submit(form); });
+    expect(apiMock.completeOrder).toHaveBeenCalledTimes(1);
+    expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1', { paid_cents: 1000 });
+    await act(async () => resolve({ success: true, data: { ...pendingOrder, status: 'paid' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('同笔订单已入账回执不会显示新入账', async () => {
+    apiMock.completeOrder.mockResolvedValue({ success: true, already_paid: true, data: { ...pendingOrder, status: 'paid' } });
+    renderOrders();
+    fireEvent.click(await screen.findByRole('button', { name: '补单' }));
+    const dialog = await findConfirmDialog();
+    fireEvent.change(within(dialog).getByLabelText('已核对实付金额（元）'), { target: { value: '10' } });
+    fireEvent.change(within(dialog).getByLabelText('人工核对原因'), { target: { value: '已' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认补单并入账' }));
+    await waitFor(() => expect(toastAdd).toHaveBeenCalledWith('订单已入账，未重复入账', 'success'));
+    expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1', { paid_cents: 1000, reason: '已' });
+  });
+
+  it('重试已保存的人工确认时不回传内部参考号或默认备注', async () => {
+    apiMock.listOrders.mockImplementation(() => okList([{
+      ...pendingOrder,
+      manual_evidence: {
+        reference: 'internal-order:TOPUP-PENDING-1',
+        reason: 'Administrator confirmed receipt',
+        paid_cents: 1000,
+        admin_id: 'fixture-admin',
+      },
+    }]));
+    renderOrders();
+    fireEvent.click(await screen.findByRole('button', { name: '补单' }));
+    const dialog = await findConfirmDialog();
+    expect(within(dialog).getByLabelText<HTMLInputElement>('支付交易参考号').value).toBe('');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('已核对实付金额（元）').value).toBe('10.00');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认补单并入账' }));
+    await waitFor(() => expect(apiMock.completeOrder).toHaveBeenCalledWith('TOPUP-PENDING-1', { paid_cents: 1000 }));
+  });
+
+  async function fillManualOrder(): Promise<HTMLElement> {
+    renderOrders();
+    fireEvent.click(await screen.findByRole('button', { name: '创建订单' }));
+    const dialog = await findConfirmDialog();
+    const submit = within(dialog).getByRole<HTMLButtonElement>('button', { name: '创建待支付订单' });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText('搜索用户'), { target: { value: 'u-1' } });
+    fireEvent.click(await within(dialog).findByRole('button', { name: /tester.*u-1/ }));
+    expect(apiMock.listUsers).toHaveBeenCalledWith({ page: 1, size: 1, user_id: 'u-1' });
+    const amount = within(dialog).getByLabelText('订单金额（人民币元）');
+    fireEvent.change(amount, { target: { value: '1.25' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(amount, { target: { value: '10' } });
+    return dialog;
+  }
+
+  it('手工建单明确选用户和整数金额，不调用补单入账', async () => {
+    const dialog = await fillManualOrder();
+    apiMock.getOrderDetail.mockImplementation(() => ok({ ...pendingOrder, trade_no: 'MANUAL-1', payment_method: 'manual' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建待支付订单' }));
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenCalledTimes(2));
+    expect(apiMock.createManualOrder).toHaveBeenCalledWith({
+      user_id: 'u-1', amount: 10, request_id: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    }, expect.any(AbortSignal));
+    expect(apiMock.completeOrder).not.toHaveBeenCalled();
+    expect(toastAdd).toHaveBeenCalledWith('待支付订单已创建', 'success');
+    expect(await screen.findByRole('dialog', { name: '充值订单详情' })).toBeTruthy();
+  });
+
+  it('手工建单响应中断时保留输入并用相同请求编号重试', async () => {
+    apiMock.createManualOrder.mockRejectedValueOnce(new Error('网络连接失败'));
+    const dialog = await fillManualOrder();
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建待支付订单' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('网络连接失败');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('订单金额（人民币元）').value).toBe('10');
+    expect(toastAdd).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试建单' }));
+    await waitFor(() => expect(apiMock.createManualOrder).toHaveBeenCalledTimes(2));
+    expect(apiMock.createManualOrder.mock.calls[0][0]).toEqual(apiMock.createManualOrder.mock.calls[1][0]);
+  });
+
+  it('明确的建单冲突解除表单锁定并允许新编号重试', async () => {
+    apiMock.createManualOrder.mockRejectedValueOnce(Object.assign(new Error('请求编号冲突'), { status: 409 }));
+    const dialog = await fillManualOrder();
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建待支付订单' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('请求编号冲突');
+    const amount = within(dialog).getByLabelText<HTMLInputElement>('订单金额（人民币元）');
+    expect(amount.disabled).toBe(false);
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建待支付订单' }));
+    await waitFor(() => expect(apiMock.createManualOrder).toHaveBeenCalledTimes(2));
+    expect(apiMock.createManualOrder.mock.calls[0][0].request_id)
+      .not.toBe(apiMock.createManualOrder.mock.calls[1][0].request_id);
   });
 
   it('归档：二次确认后归档并刷新列表', async () => {

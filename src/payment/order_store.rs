@@ -77,10 +77,10 @@ impl OrderStore {
         let Some(current) = by_no.get(trade_no) else {
             return Ok(TopUpSettlement::NotPending);
         };
-        match current.status.as_str() {
-            "paid" => return Ok(TopUpSettlement::AlreadyPaid),
-            "pending" => {}
-            _ => return Ok(TopUpSettlement::NotPending),
+        if !matches!(current.status.as_str(), "pending" | "paid")
+            || (current.payment_method == super::MANUAL_TOPUP_METHOD && evidence.is_none())
+        {
+            return Ok(TopUpSettlement::NotPending);
         }
         if let Some(proposed) = &evidence {
             let expected_cents = (current.money * 100.0).round();
@@ -104,6 +104,9 @@ impl OrderStore {
             {
                 return Ok(TopUpSettlement::EvidenceConflict);
             }
+        }
+        if current.status == "paid" {
+            return Ok(TopUpSettlement::AlreadyPaid);
         }
         let order = by_no
             .get_mut(trade_no)
@@ -399,6 +402,53 @@ mod tests {
         assert_eq!(paid.status, "paid");
         assert_eq!(paid.credited_quota, Some(100));
         assert!(paid.archived_at.is_some());
+    }
+
+    #[test]
+    fn manual_order_can_only_settle_with_exact_admin_confirmation_once() {
+        let dir = TempDir::new().unwrap();
+        let orders = store(&dir);
+        let mut pending = order("MANUAL-fixture", "u1", "pending", 100);
+        pending.payment_method = super::super::MANUAL_TOPUP_METHOD.into();
+        orders.insert(&pending).unwrap();
+        assert!(orders.insert(&pending).is_err());
+        assert!(matches!(
+            orders
+                .settle_topup(&pending.trade_no, None, |_| panic!(
+                    "provider cannot credit a manual order"
+                ))
+                .unwrap(),
+            TopUpSettlement::NotPending
+        ));
+        let mut evidence = ManualTopUpEvidence {
+            reference: "internal-order:MANUAL-fixture".into(),
+            reason: "Administrator confirmed receipt".into(),
+            paid_cents: 100,
+            admin_id: "fixture-admin".into(),
+        };
+        assert!(matches!(
+            orders
+                .settle_topup(&pending.trade_no, Some(evidence.clone()), |_| Ok(100))
+                .unwrap(),
+            TopUpSettlement::Completed { .. }
+        ));
+        assert!(matches!(
+            orders
+                .settle_topup(&pending.trade_no, Some(evidence.clone()), |_| panic!(
+                    "cannot credit twice"
+                ))
+                .unwrap(),
+            TopUpSettlement::AlreadyPaid
+        ));
+        evidence.paid_cents = 101;
+        assert!(matches!(
+            orders
+                .settle_topup(&pending.trade_no, Some(evidence), |_| panic!(
+                    "wrong amount"
+                ))
+                .unwrap(),
+            TopUpSettlement::EvidenceConflict
+        ));
     }
 
     #[test]

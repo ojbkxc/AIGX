@@ -678,7 +678,8 @@ fn paths_payment() -> Value {
             "post": op_body("支付", "充值试算（金额→配额）", "amount: number")
         },
         "/api/orders": {
-            "get": op("支付", "列出订单（管理员）")
+            "get": op("支付", "列出订单（管理员）"),
+            "post": op_body("支付", "创建待确认的人工充值订单（不入账）", "user_id: string, amount: integer, request_id: UUID")
         },
         "/api/orders/me": {
             "get": op("支付", "列出本人订单")
@@ -1919,7 +1920,7 @@ mod tests {
         add("/api/notify/test-bark", &["post"]);
         add("/api/oauth/config", &["get", "put"]);
         add("/api/openapi.json", &["get"]);
-        add("/api/orders", &["get"]);
+        add("/api/orders", &["get", "post"]);
         add("/api/orders/me", &["get"]);
         add("/api/orders/{id}", &["delete", "get"]);
         add("/api/orders/{id}/complete", &["post"]);

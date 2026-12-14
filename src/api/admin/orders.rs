@@ -327,29 +327,135 @@ async fn settle_topup_with_evidence(
 }
 
 #[derive(Deserialize)]
+pub struct CreateManualOrderRequest {
+    user_id: String,
+    amount: i64,
+    request_id: String,
+}
+
+fn manual_order(body: &CreateManualOrderRequest, epay: &EpayConfig) -> Option<TopUpOrder> {
+    let request_id = uuid::Uuid::parse_str(&body.request_id).ok()?;
+    if !(1..=1_000_000).contains(&body.amount) || request_id.is_nil() {
+        return None;
+    }
+    let quota = topup_quota(epay, body.amount);
+    if quota <= 0 || quota > 9_007_199_254_740_991 {
+        return None;
+    }
+    Some(TopUpOrder {
+        trade_no: format!("MANUAL-{}", request_id.simple()),
+        user_id: body.user_id.trim().into(),
+        amount: body.amount,
+        money: body.amount as f64,
+        quota,
+        payment_method: crate::payment::MANUAL_TOPUP_METHOD.into(),
+        status: "pending".into(),
+        create_time: chrono::Utc::now().timestamp(),
+        paid_time: None,
+        archived_at: None,
+        credited_quota: None,
+        manual_evidence: None,
+    })
+}
+
+/// POST /api/orders - record a pending manual top-up. No wallet credit here.
+pub async fn handle_create_manual_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateManualOrderRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let config = verify_admin(&state, &headers).await?;
+    let order = manual_order(&body, &config.epay).ok_or_else(|| {
+        error_response(
+            "Amount must be 1–1000000 whole yuan and produce a valid quota",
+            StatusCode::BAD_REQUEST,
+        )
+    })?;
+    if order.user_id.is_empty() || state.user_store.get_by_id(&order.user_id).is_none() {
+        return Err(error_response("User not found", StatusCode::NOT_FOUND));
+    }
+    let store = state.order_store.clone();
+    let (order, created) = tokio::task::spawn_blocking(move || match store.insert(&order) {
+        Ok(()) => Ok((order, true)),
+        Err(error) => match store.get(&order.trade_no) {
+            Some(existing)
+                if existing.user_id == order.user_id
+                    && existing.amount == order.amount
+                    && existing.payment_method == crate::payment::MANUAL_TOPUP_METHOD =>
+            {
+                Ok((existing, false))
+            }
+            Some(_) => Err(error_response(
+                "Request ID already belongs to another order",
+                StatusCode::CONFLICT,
+            )),
+            None => {
+                tracing::error!("Failed to create a manual top-up: {error:#}");
+                Err(error_response(
+                    "Failed to create order",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ))
+            }
+        },
+    })
+    .await
+    .map_err(|_| error_response("Failed to create order", StatusCode::INTERNAL_SERVER_ERROR))??;
+    if created {
+        let admin_id = super::common::admin_id_from_session(&state, &headers).await;
+        super::common::record_audit(
+            &state,
+            &admin_id,
+            "order.create_manual",
+            &format!("order:{}", order.trade_no),
+            None,
+            Some(json!({ "user_id": order.user_id, "amount": order.amount,
+                "ip": super::common::extract_client_ip(&headers) })),
+        );
+    }
+    Ok(Json(json!({ "success": true, "data": order_json(&order) })))
+}
+
+#[derive(Deserialize)]
 pub struct CompleteOrderRequest {
-    reference: String,
-    reason: String,
+    reference: Option<String>,
+    reason: Option<String>,
     paid_cents: i64,
 }
 
 impl CompleteOrderRequest {
-    fn evidence(self, admin_id: String) -> Option<ManualTopUpEvidence> {
-        let reference = self.reference.trim();
-        let reason = self.reason.trim();
-        if !(3..=128).contains(&reference.len())
-            || !reference
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte))
-            || !(4..=300).contains(&reason.chars().count())
-            || reason.chars().any(char::is_control)
-            || self.paid_cents <= 0
+    fn evidence(self, admin_id: String, order: &TopUpOrder) -> Option<ManualTopUpEvidence> {
+        let reference = self
+            .reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let reason = self
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if reference.is_some_and(|value| {
+            !(3..=128).contains(&value.len())
+                || value.to_ascii_lowercase().starts_with("internal-order:")
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte))
+        }) || reason
+            .is_some_and(|value| value.chars().count() > 300 || value.chars().any(char::is_control))
+            || !(1..=9_007_199_254_740_991).contains(&self.paid_cents)
         {
             return None;
         }
+        let previous = order.manual_evidence.as_ref();
         Some(ManualTopUpEvidence {
-            reference: reference.into(),
-            reason: reason.into(),
+            reference: reference
+                .map(str::to_owned)
+                .or_else(|| previous.map(|evidence| evidence.reference.clone()))
+                .unwrap_or_else(|| format!("internal-order:{}", order.trade_no)),
+            reason: reason
+                .map(str::to_owned)
+                .or_else(|| previous.map(|evidence| evidence.reason.clone()))
+                .unwrap_or_else(|| "Administrator confirmed receipt".into()),
             paid_cents: self.paid_cents,
             admin_id,
         })
@@ -365,9 +471,13 @@ pub async fn handle_complete_order(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let admin_id = super::common::admin_id_from_session(&state, &headers).await;
-    let evidence = body.evidence(admin_id.clone()).ok_or_else(|| {
+    let current = state
+        .order_store
+        .get(&trade_no)
+        .ok_or_else(|| error_response("Order not found", StatusCode::NOT_FOUND))?;
+    let evidence = body.evidence(admin_id.clone(), &current).ok_or_else(|| {
         error_response(
-            "Payment reference, verified amount and reconciliation reason are required",
+            "A positive amount in cents is required; optional evidence must be valid",
             StatusCode::BAD_REQUEST,
         )
     })?;
@@ -379,13 +489,20 @@ pub async fn handle_complete_order(
                 "order.complete",
                 &format!("order:{trade_no}"),
                 None,
-                Some(json!({ "user_id": order.user_id, "quota": credited_quota })),
+                Some(json!({ "user_id": order.user_id, "quota": credited_quota,
+                    "ip": super::common::extract_client_ip(&headers) })),
             );
             Ok(Json(json!({ "success": true, "data": order_json(&order) })))
         }
-        Ok(TopUpSettlement::AlreadyPaid | TopUpSettlement::NotPending) => Err(error_response(
-            "Order not found or not pending",
-            StatusCode::BAD_REQUEST,
+        Ok(TopUpSettlement::AlreadyPaid) => {
+            let order = state.order_store.get(&trade_no).ok_or_else(|| {
+                error_response("Order not found", StatusCode::NOT_FOUND)
+            })?;
+            Ok(Json(json!({ "success": true, "data": order_json(&order), "already_paid": true })))
+        }
+        Ok(TopUpSettlement::NotPending) => Err(error_response(
+            "Order is not pending",
+            StatusCode::CONFLICT,
         )),
         Ok(TopUpSettlement::EvidenceConflict) => Err(error_response(
             "Payment details do not match the order, conflict with reserved evidence, or the reference is already in use",
@@ -559,5 +676,38 @@ mod tests {
         cfg.amount_discount.insert("20".into(), -0.5);
         assert_eq!(pay_money(&cfg, 10), 10.0);
         assert_eq!(pay_money(&cfg, 20), 20.0);
+    }
+}
+
+#[cfg(test)]
+mod manual_order_tests {
+    use super::*;
+
+    #[test]
+    fn manual_order_is_pending_and_requires_positive_whole_yuan() {
+        let payload = |amount| {
+            json!({
+                "user_id": "fixture-user",
+                "request_id": "88675315-238d-4406-85d6-b96ce4f6e901",
+                "amount": amount,
+            })
+        };
+        assert!(serde_json::from_value::<CreateManualOrderRequest>(payload(json!(10.01))).is_err());
+        let invalid = serde_json::from_value(payload(json!(0))).unwrap();
+        assert!(manual_order(&invalid, &EpayConfig::default()).is_none());
+        let body = serde_json::from_value(payload(json!(10))).unwrap();
+        let order = manual_order(&body, &EpayConfig::default()).unwrap();
+        assert_eq!(order.status, "pending");
+        assert_eq!(order.money, 10.0);
+        assert_eq!(order.user_id, "fixture-user");
+        assert_eq!(order.payment_method, "manual");
+        assert!(order.credited_quota.is_none());
+        let evidence = serde_json::from_value::<CompleteOrderRequest>(json!({"paid_cents": 1000}))
+            .unwrap()
+            .evidence("fixture-admin".into(), &order)
+            .unwrap();
+        assert_eq!(evidence.paid_cents, 1000);
+        assert!(evidence.reference.starts_with("internal-order:"));
+        assert!(serde_json::from_value::<CompleteOrderRequest>(json!({})).is_err());
     }
 }

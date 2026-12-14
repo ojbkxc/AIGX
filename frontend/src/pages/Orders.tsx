@@ -15,7 +15,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Search } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
@@ -26,6 +26,7 @@ import { api } from '../api';
 import { asArray } from '../lib/utils';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
+import ManualOrderDialog from './ManualOrderDialog';
 import './Orders.css';
 
 type OrderTab = 'topup' | 'subscription';
@@ -49,7 +50,11 @@ const ORDER_TYPE_LABEL: Record<string, string> = {
 const PAY_METHOD_LABEL: Record<string, string> = {
   wxpay: '微信支付',
   alipay: '支付宝',
+  manual: '手工',
 };
+
+const isInternalOrderReference = (reference?: string): boolean => /^internal-order:/i.test(reference ?? '');
+const DEFAULT_RECONCILIATION_REASON = 'Administrator confirmed receipt';
 
 /** 状态徽标（未知状态原样展示，不臆造文案）。 */
 function StatusBadge({ status }: { status?: string }): JSX.Element {
@@ -106,12 +111,15 @@ function TopUpOrdersPanel(): JSX.Element {
   const [reason, setReason] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
   const [settling, setSettling] = useState(false);
+  const settlingRef = useRef(false);
+  const [manualOrderOpen, setManualOrderOpen] = useState(false);
   const [settlementError, setSettlementError] = useState('');
   const expectedAmount = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(paidAmount.trim());
   const paidCents = expectedAmount ? Math.round(Number(paidAmount) * 100) : 0;
-  const canSettle = /^[a-z0-9_./:-]{3,128}$/i.test(reference.trim())
-    && [...reason.trim()].length >= 4 && Number.isSafeInteger(paidCents) && paidCents > 0
+  const referenceValid = !reference.trim() || /^[a-z0-9_./:-]{3,128}$/i.test(reference.trim());
+  const amountMatches = Number.isSafeInteger(paidCents) && paidCents > 0
     && paidCents === Math.round((settlement?.money ?? 0) * 100);
+  const canSettle = referenceValid && amountMatches;
   const detailSeqRef = useRef(0);
 
   // 服务端分页：keyword / 状态变化自动回第 1 页（后端按过滤后集合计算 total）
@@ -174,25 +182,37 @@ function TopUpOrdersPanel(): JSX.Element {
   }, []);
 
   const startSettlement = (row: OrderItem): void => {
-    setReference(row.manual_evidence?.reference ?? '');
-    setReason(row.manual_evidence?.reason ?? '');
+    const evidence = row.manual_evidence;
+    // The server already owns synthetic references; clients must not resend one.
+    setReference(isInternalOrderReference(evidence?.reference) ? '' : evidence?.reference ?? '');
+    setReason(evidence?.reason === DEFAULT_RECONCILIATION_REASON ? '' : evidence?.reason ?? '');
     setPaidAmount(row.manual_evidence ? (row.manual_evidence.paid_cents / 100).toFixed(2) : '');
     setSettlementError('');
     setSettlement(row);
   };
 
   const completeRow = async (): Promise<void> => {
-    if (!settlement?.trade_no || !canSettle || settling) return;
+    if (!settlement?.trade_no || !canSettle || settlingRef.current) return;
+    settlingRef.current = true;
     setSettling(true);
     setSettlementError('');
     try {
-      await api.completeOrder(settlement.trade_no, { reference: reference.trim(), reason: reason.trim(), paid_cents: paidCents });
+      const response = await api.completeOrder(settlement.trade_no, {
+        paid_cents: paidCents,
+        ...(reference.trim() ? { reference: reference.trim() } : {}),
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
+      });
+      if (response?.success !== true || response.data?.trade_no !== settlement.trade_no || response.data.status !== 'paid') {
+        throw new Error(t('未能确认入账结果，请重试同一笔订单。'));
+      }
       setSettlement(null);
-      addToast(t('补单成功'), 'success');
+      addToast(response.already_paid
+        ? t('订单已入账，未重复入账') : t('补单成功'), 'success');
       await load();
     } catch (err) {
       setSettlementError(err instanceof Error ? err.message : String(err));
     } finally {
+      settlingRef.current = false;
       setSettling(false);
     }
   };
@@ -212,6 +232,11 @@ function TopUpOrdersPanel(): JSX.Element {
             {t('充值订单')}
             <span className="ord-count">({total})</span>
           </>
+        }
+        actions={
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setManualOrderOpen(true)}>
+            <Plus size={15} aria-hidden="true" /> {t('创建订单')}
+          </button>
         }
         bodyClassName="ord-body"
       >
@@ -288,7 +313,7 @@ function TopUpOrdersPanel(): JSX.Element {
                     <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
                     <td className="ta-right">{fmtMoney(o.money, lang)}</td>
                     <td className="ta-right">{fmtQuota(o.quota, lang)}</td>
-                    <td>{payMethodLabel(o.payment_method)}</td>
+                    <td>{t(payMethodLabel(o.payment_method))}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
                       {o.archived_at != null ? <span className="badge badge-neutral">{t('已归档')}</span> : null}
@@ -297,7 +322,7 @@ function TopUpOrdersPanel(): JSX.Element {
                     <td className="ta-center">
                       <div className="ord-actions">
                         {/* 手动补单：仅 pending 单可补（后端同样以 pending 为前置，非 pending 报错） */}
-                        {o.status === 'pending' && o.trade_no && (
+                        {o.status === 'pending' && o.archived_at == null && o.trade_no && (
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
@@ -367,11 +392,17 @@ function TopUpOrdersPanel(): JSX.Element {
             <dt>{t('实际入账额度')}</dt>
             <dd>{detail.credited_quota == null ? t('未记录') : fmtQuota(detail.credited_quota, lang)}</dd>
             {detail.manual_evidence ? <>
-              <dt>{t('支付交易参考号')}</dt><dd>{detail.manual_evidence.reference}</dd>
-              <dt>{t('人工核对原因')}</dt><dd>{detail.manual_evidence.reason}</dd>
+              {isInternalOrderReference(detail.manual_evidence.reference) ? (
+                <><dt>{t('收款确认方式')}</dt><dd>{t('管理员人工确认')}</dd></>
+              ) : (
+                <><dt>{t('支付交易参考号')}</dt><dd>{detail.manual_evidence.reference}</dd></>
+              )}
+              {detail.manual_evidence.reason !== DEFAULT_RECONCILIATION_REASON && <>
+                <dt>{t('人工核对原因')}</dt><dd>{detail.manual_evidence.reason}</dd>
+              </>}
             </> : null}
             <dt>{t('支付方式')}</dt>
-            <dd>{payMethodLabel(detail.payment_method)}</dd>
+            <dd>{t(payMethodLabel(detail.payment_method))}</dd>
             <dt>{t('状态')}</dt>
             <dd>
               <StatusBadge status={detail.status} />
@@ -385,16 +416,46 @@ function TopUpOrdersPanel(): JSX.Element {
         )}
       </Modal>
 
-      <Modal open={!!settlement} title={t('手动补单')} onClose={() => { if (!settling) setSettlement(null); }} size="md">
-        <p>{t('先在支付平台核对订单 {{no}} 的实付；补单将给用户入账，不会发起扣款。', { no: settlement?.trade_no })}</p>
-        <p>{t('订单应付')}：{fmtMoney(settlement?.money, lang)} · {t('预计入账额度')}：{fmtQuota(settlement?.quota, lang)}</p>
-        <div className="form-group">
-          <label>{t('支付交易参考号')}<input className="form-input" value={reference} maxLength={128} disabled={settling} onChange={(event) => setReference(event.target.value)} /></label>
-          <label>{t('已核对实付金额（元）')}<input className="form-input" inputMode="decimal" value={paidAmount} maxLength={18} disabled={settling} onChange={(event) => setPaidAmount(event.target.value)} /></label>
-          <label>{t('人工核对原因')}<input className="form-input" value={reason} maxLength={300} disabled={settling} onChange={(event) => setReason(event.target.value)} /></label>
-          {settlementError ? <p role="alert">{settlementError}</p> : null}
-        </div>
-        <button type="button" className="btn btn-primary" disabled={!canSettle || settling} onClick={() => void completeRow()}>{t('确认补单并入账')}</button>
+      <ManualOrderDialog open={manualOrderOpen} onClose={() => setManualOrderOpen(false)} onCreated={(order) => {
+        setManualOrderOpen(false);
+        addToast(order.status === 'pending' ? t('待支付订单已创建') : t('已找到该订单'), 'success');
+        void load();
+        void openDetail(order);
+      }} />
+
+      <Modal open={!!settlement} title={t('手动补单')} onClose={() => setSettlement(null)} disabledClose={settling} size="md">
+        <form className="ord-dialog-form" onSubmit={(event) => { event.preventDefault(); void completeRow(); }}>
+          <p>{t('确认即表示你已核实收到这笔款项。补单会给用户入账，不会发起扣款。')}</p>
+          <dl className="ord-detail-grid">
+            <dt>{t('订单号')}</dt><dd className="ord-mono">{settlement?.trade_no}</dd>
+            <dt>{t('用户 ID')}</dt><dd className="ord-mono">{settlement?.user_id || '—'}</dd>
+            <dt>{t('订单应付')}</dt><dd>{fmtMoney(settlement?.money, lang)}</dd>
+            <dt>{t('预计入账额度')}</dt><dd>{fmtQuota(settlement?.quota, lang)}</dd>
+          </dl>
+          <label htmlFor="manual-settle-amount">{t('已核对实付金额（元）')}</label>
+          <input id="manual-settle-amount" className="form-input" required inputMode="decimal" value={paidAmount}
+            maxLength={18} disabled={settling} aria-describedby="manual-settle-amount-hint" onChange={(event) => setPaidAmount(event.target.value)} />
+          <span className="form-hint" id="manual-settle-amount-hint">
+            {paidAmount.trim() && !amountMatches ? t('实付金额必须与订单应付完全一致。') : t('请输入实际到账人民币金额。')}
+          </span>
+          <details className="ord-dialog-evidence" open={reference || reason ? true : undefined}>
+            <summary>{t('添加凭证或备注（可选）')}</summary>
+            <div className="ord-dialog-form">
+              <label htmlFor="manual-settle-reference">{t('支付交易参考号')}</label>
+              <input id="manual-settle-reference" className="form-input" value={reference} maxLength={128}
+                disabled={settling} aria-invalid={!referenceValid} onChange={(event) => setReference(event.target.value)} />
+              {!referenceValid && <span className="form-hint">{t('参考号需为 3–128 个字母、数字或 _ . / : - 字符。')}</span>}
+              <label htmlFor="manual-settle-reason">{t('人工核对原因')}</label>
+              <input id="manual-settle-reason" className="form-input" value={reason} maxLength={300}
+                disabled={settling} onChange={(event) => setReason(event.target.value)} />
+            </div>
+          </details>
+          {settlementError && <p role="alert" className="error-message">{settlementError}</p>}
+          <div className="ord-dialog-actions">
+            <button type="button" className="btn btn-outline" disabled={settling} onClick={() => setSettlement(null)}>{t('取消')}</button>
+            <button type="submit" className="btn btn-primary" disabled={!canSettle || settling}>{settling ? t('处理中…') : t('确认补单并入账')}</button>
+          </div>
+        </form>
       </Modal>
       {/* 归档二次确认：失败时 ConfirmDialog 保持打开并显示后端错误文本 */}
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />

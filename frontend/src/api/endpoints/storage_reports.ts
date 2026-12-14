@@ -141,6 +141,8 @@ export const endpoints = {
     request<ApiResponse<SettingsItem>>('PUT', `${API_BASE}/settings`, { mappings: {}, replace_all: false }),
   listOrders: (params: Record<string, string | number> = {}): Promise<ApiList<OrderItem>> =>
     request<ApiList<OrderItem>>('GET', `${API_BASE}/orders${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`),
+  createManualOrder: (data: { user_id: string; amount: number; request_id: string }, signal?: AbortSignal): Promise<ApiResponse<OrderItem>> =>
+    request<ApiResponse<OrderItem>>('POST', `${API_BASE}/orders`, data, { signal }),
   /** 管理端充值订单详情（GET /api/orders/:trade_no，verify_admin） */
   getOrderDetail: (tradeNo: string): Promise<ApiResponse<OrderItem>> =>
     request<ApiResponse<OrderItem>>('GET', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}`),

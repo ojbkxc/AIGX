@@ -28,8 +28,9 @@ function operationId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export default function QuotaAdjustmentDialog({ user, initialPending, onPending, onClose, onSaved }: {
+export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPending, onPending, onClose, onSaved }: {
   user: AdjustmentUser;
+  mode?: 'add' | 'adjust';
   initialPending?: PendingAdjustment;
   onPending: (next: PendingAdjustment | undefined) => void;
   onClose: () => void;
@@ -52,7 +53,12 @@ export default function QuotaAdjustmentDialog({ user, initialPending, onPending,
     ? current.remaining + review.payload.delta : null;
 
   function preview(): void {
-    const delta = quotaDelta(amount);
+    const entered = amount.trim();
+    const delta = mode === 'add' && /^[0-9]+$/.test(entered) ? quotaDelta(`+${entered}`) : quotaDelta(entered);
+    if (mode === 'add' && (delta === null || delta <= 0)) {
+      setError(t('请输入要增加的正整数额度。'));
+      return;
+    }
     if (delta === null || !Number.isSafeInteger(current.quota + delta)
         || !Number.isSafeInteger(current.remaining + delta)) {
       setError(t('请输入带正负号的非零整数调整量，例如 +100 或 -100。'));
@@ -111,7 +117,7 @@ export default function QuotaAdjustmentDialog({ user, initialPending, onPending,
   return (
     <FormDialog
       open
-      title={t('调整用户额度')}
+      title={mode === 'add' ? t('加额度') : t('调整用户额度')}
       onClose={onClose}
       onSubmit={receipt ? onClose : review ? submit : preview}
       saving={sending}
@@ -154,8 +160,9 @@ export default function QuotaAdjustmentDialog({ user, initialPending, onPending,
           <dl className="us-quota-preview">
             <dt>{t('当前可用（额度）')}</dt><dd>{number(user.remaining)}</dd>
           </dl>
-          <Input label={t('调整量（额度）')} value={amount} onChange={(event) => setAmount(event.target.value)}
-            placeholder="+100 / -100" autoFocus />
+          <Input label={mode === 'add' ? t('增加量（额度）') : t('调整量（额度）')} value={amount} onChange={(event) => setAmount(event.target.value)}
+            inputMode={mode === 'add' ? 'numeric' : undefined}
+            placeholder={mode === 'add' ? '100' : '+100 / -100'} autoFocus />
           <Input label={t('调整原因')} value={reason} onChange={(event) => setReason(event.target.value)} />
         </>
       )}

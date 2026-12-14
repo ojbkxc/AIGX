@@ -66,6 +66,38 @@ describe('Users quota adjustment', () => {
     expect(api.adjustUserQuota).not.toHaveBeenCalled();
   });
 
+  it('adds only a positive delta from the exact row, awaits confirmation, and refreshes once saved', async () => {
+    api.listUsers.mockResolvedValueOnce({ success: true, data: [
+      { ...ACCOUNT, id: 'other', email: 'other@example.com' }, ACCOUNT,
+    ], total: 2 });
+    api.adjustUserQuota.mockImplementation(async (id, body) => ({
+      success: true, data: { ...body, user_id: id, quota: 1075, remaining: 475 },
+    }));
+    page();
+    fireEvent.click((await accountRow()).getByRole('button', { name: '加额度' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '加额度' }));
+    const amount = dialog.getByLabelText('增加量（额度）');
+    fireEvent.change(dialog.getByLabelText('调整原因'), { target: { value: 'approved credit' } });
+    for (const invalid of ['-75', '0', '7.5']) {
+      fireEvent.change(amount, { target: { value: invalid } });
+      fireEvent.click(dialog.getByRole('button', { name: '预览额度调整' }));
+      expect(dialog.getByText('请输入要增加的正整数额度。')).toBeTruthy();
+    }
+    fireEvent.change(amount, { target: { value: '75' } });
+    fireEvent.click(dialog.getByRole('button', { name: '预览额度调整' }));
+    expect(dialog.getByText('1,000 → 1,075')).toBeTruthy();
+    expect(api.adjustUserQuota).not.toHaveBeenCalled();
+    const confirm = dialog.getByRole('button', { name: '确认额度调整' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await dialog.findByText('475');
+    expect(api.adjustUserQuota.mock.calls).toEqual([['u-1', {
+      delta: 75, reason: 'approved credit', operation_id: expect.stringMatching(/^[a-f0-9]{32}$/),
+    }]]);
+    expect(api.updateUser).not.toHaveBeenCalled();
+    expect(api.listUsers.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('links to the ledger for the selected account only', async () => {
     page();
     const row = await accountRow();
@@ -130,7 +162,8 @@ describe('Users quota adjustment', () => {
     fireEvent.click(dialog.getByRole('button', { name: '确认额度调整' }));
     await dialog.findByText(/暂时无法确认结果/);
     fireEvent.click(dialog.getAllByRole('button', { name: '关闭' })[1]);
-    const resumed = await adjustment('继续未确认的额度调整');
+    fireEvent.click((await accountRow()).getByRole('button', { name: '重试调整' }));
+    const resumed = within(await screen.findByRole('dialog'));
     expect(resumed.queryByRole('textbox')).toBeNull();
     fireEvent.click(resumed.getByRole('button', { name: '重试同一调整' }));
     await resumed.findByText(/已找回原调整结果/);

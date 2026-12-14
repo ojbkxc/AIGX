@@ -1,5 +1,6 @@
 import type { SubscriptionPurchaseResponse } from '../api/endpoints/subscriptions';
 import { subscriptionOperationKey } from './storage-keys';
+import { createRequestUuid } from './request-uuid';
 
 export interface PendingSubscriptionPurchase {
   plan_id: string;
@@ -10,14 +11,6 @@ export class SubscriptionPurchaseConflict extends Error {}
 
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function newOperationId(): string {
-  // getRandomValues also works on HTTP deployments without randomUUID.
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-}
 
 export function readPendingSubscription(
   accountId: string,
@@ -55,7 +48,7 @@ export function savePendingSubscription(
     // as consent to create a new purchase.
     throw new SubscriptionPurchaseConflict();
   }
-  const operation = { plan_id: planId, operation_id: newOperationId() };
+  const operation = { plan_id: planId, operation_id: createRequestUuid() };
   storage.setItem(subscriptionOperationKey(accountId), JSON.stringify(operation));
   if (readPendingSubscription(accountId, storage)?.operation_id !== operation.operation_id) {
     throw new SubscriptionPurchaseConflict();
