@@ -591,29 +591,67 @@
   top: 24px;
   left: 24px;
   z-index: 1;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   width: 36px;
   height: 36px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
-  border: 1px solid var(--border-color);
-  background: var(--card-bg);
-  color: var(--text-muted);
+  background: transparent;
+  color: #fff;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.dreamland-pick:hover {
-  color: var(--accent-color);
-  border-color: var(--accent-color);
+.dreamland-pick::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: inherit;
+  background: rgb(17 24 39 / 58%);
+  backdrop-filter: blur(6px);
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.dreamland-pick > svg {
+  grid-area: 1 / 1;
+  position: relative;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .dreamland-pick:hover::before {
+    background: rgb(17 24 39 / 78%);
+    border-color: rgb(255 255 255 / 55%);
+  }
+}
+
+.dreamland-pick:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px rgb(17 24 39 / 85%);
 }
 
 .dreamland-pick.is-on {
-  color: var(--accent-color);
-  border-color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  color: #111827;
+}
+
+.dreamland-pick.is-on::before {
+  background: #fff;
+  border-color: #fff;
+}
+
+@media (forced-colors: active) {
+  .dreamland-pick::before {
+    border-color: ButtonText;
+  }
+
+  .dreamland-pick:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 .dreamland-pickbar {
@@ -988,10 +1026,10 @@
   }
 
   .dreamland-pick {
-    top: 19px;
-    left: 19px;
-    width: 40px;
-    height: 40px;
+    top: 17px;
+    left: 17px;
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -1015,6 +1053,7 @@
 
   .dreamland-artwork img,
   .dreamland-card,
+  .dreamland-pick::before,
   .dreamland-star,
   .dreamland-icon-btn {
     transition: none;

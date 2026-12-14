@@ -148,3 +148,25 @@ test('梦境主操作始终可见，低频操作可收起且支持键盘', async
   await expect(persona).toBeHidden();
   await expect(more).toBeFocused();
 });
+
+test('组队按钮未选时半透明、选中清楚，手机保留触控面积', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loginAsAdmin(page);
+  await page.goto('/dreamland');
+  const pick = page.getByRole('button', { name: '选入群聊' }).first();
+  await expect(pick).toBeVisible();
+  const surface = () => pick.evaluate((button) => getComputedStyle(button, '::before').backgroundColor);
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(surface).toBe('rgba(17, 24, 39, 0.58)');
+  const box = await pick.boundingBox();
+  expect(box?.width).toBe((page.viewportSize()?.width ?? 0) <= 640 ? 44 : 36);
+
+  await pick.press('Space');
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(surface).toBe('rgb(255, 255, 255)');
+  await expect(pick).toBeFocused();
+  await expect(pick).toHaveCSS('outline-width', '2px');
+  await expect(page.getByRole('button', { name: '组队开聊' })).toBeDisabled();
+  await pick.press('Space');
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+});
