@@ -922,8 +922,12 @@ try {
         (await api(base, 'GET', path)).ok) die('余额续费必须默认关闭，仅本人可读且禁止缓存');
     const makePlan = (extra = {}) => api(base, 'POST', '/api/plans', {
       name: 'E2E 余额续费', plan_type: 'subscription', duration_unit: 'day',
-      duration_value: 30, price: 29.90, total_amount: 6000, allow_balance_pay: true, ...extra,
+      duration_value: 30, price: 29.90, total_amount: 6000, allow_balance_pay: true,
+      ...extra,
     }, adminToken);
+    if ((await makePlan({ membership_tier: 'plus', upgrade_group: 'vip' })).status !== 400) {
+      die('会员档位不得同时写入旧的计费分组');
+    }
     const plan = await makePlan();
     if (!plan.ok || !plan.body?.data?.id) die('无法建立续费测试套餐');
     const planId = plan.body.data.id;
@@ -932,6 +936,12 @@ try {
     }, inviteeToken);
     if (!purchased.ok || !purchased.body?.data?.id) die('无法建立已支付的续费测试周期');
     const subscriptionId = purchased.body.data.id;
+    const membership = await api(base, 'GET', '/api/subscription/self', undefined, inviteeToken);
+    if (purchased.body.data.membership_tier != null ||
+        membership.body?.membership_tier !== 'default' ||
+        !Array.isArray(membership.body?.data)) {
+      die('旧套餐购买后必须保持未标记权益，且本人订阅维持数组结构');
+    }
     const current = await api(base, 'GET', path, undefined, inviteeToken);
     const quote = current.body?.quotes?.find((q) => q.subscription_id === subscriptionId);
     if (!quote || quote.amount_cny !== 29.90 || quote.amount_quota !== 5980 || typeof quote.terms_revision !== 'string') {
@@ -943,9 +953,10 @@ try {
       enabled: true, subscription_id: subscriptionId, amount_quota: quote.amount_quota,
       amount_cny: quote.amount_cny, terms_revision: quote.terms_revision,
     };
+    const changedDescription = 'fixture terms changed at the same price';
     if ((await api(base, 'PUT', path, consent, customerToken)).status !== 404 ||
         (await api(base, 'PUT', path, { ...consent, amount_quota: 5981 }, inviteeToken)).status !== 409 ||
-        !(await makePlan({ id: planId, description: 'fixture terms changed at the same price' })).ok ||
+        !(await makePlan({ id: planId, description: changedDescription })).ok ||
         (await api(base, 'PUT', path, consent, inviteeToken)).status !== 409) {
       die('续费必须拒绝异主订阅、错误报价，以及同价变更后的旧条款');
     }
@@ -961,11 +972,43 @@ try {
     log('PASS — 余额续费默认关闭，精确报价、归属、同价条款变化与无提前扣款');
     renewalFixture = {
       userId: inviteeId, subscriptionId, planId, preRenewBalance: before,
-      debit: quote.amount_quota, grant: 6000, cny: quote.amount_cny,
+      debit: quote.amount_quota, grant: 6000, cny: quote.amount_cny, tier: null,
       enable: async () => {
         const response = await api(base, 'PUT', path, consent, inviteeToken);
         if (!response.ok || response.body?.data?.status !== 'enabled' || before !== await balance()) {
           throw new Error('could not arm the disposable renewal expiry fixture without charging');
+        }
+        // Add a label to the original catalog plan AFTER opt-in, then let the
+        // scheduler act on that exact already-stored agreement (no re-consent).
+        const relabeled = await makePlan({
+          id: planId, description: changedDescription, membership_tier: 'plus',
+        });
+        const retained = await api(base, 'GET', path, undefined, inviteeToken);
+        const retainedQuote = retained.body?.quotes?.find((q) => q.subscription_id === subscriptionId);
+        if (!relabeled.ok || relabeled.body?.data?.membership_tier !== 'plus' ||
+            retained.body?.data?.status !== 'enabled' ||
+            retainedQuote?.terms_revision !== consent.terms_revision || before !== await balance()) {
+          throw new Error('presentation-only membership relabel must not invalidate opted-in renewal');
+        }
+
+        // An unrelated disposable user buying manually now receives the new
+        // catalog tier, unlike the original user's pending automatic renewal.
+        const buyerEmail = 'membership-new-cycle@example.test';
+        const buyerPassword = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+        const buyerCreated = await api(base, 'POST', '/api/users', {
+          email: buyerEmail, password: buyerPassword, quota: 12000, role: 'user',
+        }, adminToken);
+        if (!buyerCreated.ok) die('无法创建会员测试账户');
+        const buyerSession = await login(buyerPassword, buyerEmail);
+        const buyerToken = buyerSession.body?.data?.token ?? buyerSession.body?.token;
+        if (!buyerSession.ok || !buyerToken) die('无法登录会员测试账户');
+        const buyerPurchase = await api(base, 'POST', '/api/subscription/balance/pay', {
+          plan_id: planId, operation_id: 'wallet-membership-new-cycle',
+        }, buyerToken);
+        const buyerMembership = await api(base, 'GET', '/api/subscription/self', undefined, buyerToken);
+        if (!buyerPurchase.ok || buyerPurchase.body?.data?.membership_tier !== 'plus' ||
+            buyerMembership.body?.membership_tier !== 'plus') {
+          die('重新手动购买应得到新档位，而非沿用旧自动续订周期的档位');
         }
       },
     };

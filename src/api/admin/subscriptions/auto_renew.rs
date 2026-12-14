@@ -246,7 +246,11 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
                     return Ok(Decision::Suspend(RenewalStatus::SubscriptionChanged));
                 }
                 // Start at the current time, never at the missed period's expiry.
-                let pending = build_wallet_purchase(plan.clone(), &owned_id, now, "renew")?;
+                // New manual purchases use today's label; this agreement keeps
+                // the immutable label on the purchased subscription cycle.
+                let mut purchase_plan = plan.clone();
+                purchase_plan.membership_tier = sub.membership_tier;
+                let pending = build_wallet_purchase(purchase_plan, &owned_id, now, "renew")?;
                 match owned_state.user_store.begin_durable_renewal(
                     &owned_id,
                     &owned_consent,

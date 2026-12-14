@@ -26,7 +26,7 @@ use super::common::{
 use crate::payment::subscription_order::{period_from_duration, SubscriptionOrder};
 use crate::plan::auto_renew::{wallet_charge, OP_PREFIX};
 use crate::plan::subscription::{
-    calc_next_reset, calc_plan_end, downgrade_user_group, UserSubscription,
+    calc_next_reset, calc_plan_end, downgrade_user_group, effective_membership, UserSubscription,
 };
 use crate::plan::Plan;
 mod auto_renew;
@@ -69,6 +69,7 @@ fn plan_json(p: &Plan) -> Value {
         "duration_value": p.duration_value,
         "custom_seconds": p.custom_seconds,
         "total_amount": p.total_amount,
+        "membership_tier": p.membership_tier,
         "quota_reset_period": p.quota_reset_period,
         "allow_balance_pay": p.allow_balance_pay,
         "allow_wallet_overflow": p.allow_wallet_overflow,
@@ -112,7 +113,10 @@ pub async fn handle_subscription_self(
         .iter()
         .map(|s| sub_json(s, state.plan_store.get(&s.plan_id).as_ref()))
         .collect();
-    Ok(Json(json!({ "success": true, "data": items })))
+    let membership = effective_membership(&subs, chrono::Utc::now().timestamp());
+    Ok(Json(
+        json!({ "success": true, "data": items, "membership_tier": membership }),
+    ))
 }
 
 /// POST /api/subscription/balance/pay — 余额购买订阅。
@@ -232,6 +236,7 @@ fn build_wallet_purchase(
         user_id: user_id.to_owned(),
         plan_id: plan.id.clone(),
         amount_total: plan.total_amount,
+        membership_tier: plan.membership_tier,
         amount_used: 0,
         start_time: now,
         end_time,
@@ -362,6 +367,7 @@ pub async fn handle_subscription_admin_bind(
         user_id: user.id.clone(),
         plan_id: plan.id.clone(),
         amount_total: plan.total_amount,
+        membership_tier: plan.membership_tier,
         amount_used: 0,
         start_time: now,
         end_time,

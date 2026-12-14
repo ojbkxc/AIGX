@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::super::openai::AppState;
 use super::common::{admin_id_from_session, error_response, record_audit, verify_admin};
 
-use crate::plan::Plan;
+use crate::plan::{MembershipTier, Plan};
 
 /// 套餐创建/更新请求（id 留空 = 创建）
 #[derive(Debug, Deserialize)]
@@ -50,6 +50,8 @@ pub struct PlanRequest {
     /// 订阅总配额（0 = 不限）
     #[serde(default)]
     pub total_amount: i64,
+    #[serde(default, deserialize_with = "membership_setting")]
+    pub membership_tier: Option<Option<MembershipTier>>,
     #[serde(default = "default_reset_period")]
     pub quota_reset_period: String,
     #[serde(default)]
@@ -69,6 +71,12 @@ pub struct PlanRequest {
     /// 订阅计费模式："" / "token"（按 token 量，默认）/ "count"（按次固定扣额度）
     #[serde(default)]
     pub billing_mode: String,
+}
+
+fn membership_setting<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<MembershipTier>>, D::Error> {
+    Option::<MembershipTier>::deserialize(deserializer).map(Some)
 }
 
 fn default_duration_days() -> i64 {
@@ -100,7 +108,7 @@ fn default_allow_wallet_overflow() -> bool {
 }
 
 impl PlanRequest {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, membership_tier: Option<MembershipTier>) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("plan name is required".to_string());
         }
@@ -111,6 +119,16 @@ impl PlanRequest {
             return Err("duration_days must be >= 0".to_string());
         }
         let is_sub = self.plan_type == "subscription";
+        if membership_tier.is_some()
+            && (!is_sub
+                || self.total_amount <= 0
+                || !self.allow_wallet_overflow
+                || !self.upgrade_group.trim().is_empty()
+                || !self.downgrade_group.trim().is_empty()
+                || !matches!(self.billing_mode.as_str(), "" | "token"))
+        {
+            return Err("Membership requires a limited token subscription with wallet fallback and no user-group changes".into());
+        }
         if is_sub {
             if !matches!(self.billing_mode.as_str(), "" | "token" | "count") {
                 return Err(format!("invalid billing_mode: {}", self.billing_mode));
@@ -173,7 +191,14 @@ pub async fn handle_upsert_plan(
     Json(body): Json<PlanRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    if let Err(msg) = body.validate() {
+    // Omitted preserves legacy clients; explicit null removes the tier for future purchases.
+    let membership_tier = body.membership_tier.unwrap_or_else(|| {
+        state
+            .plan_store
+            .get(&body.id)
+            .and_then(|plan| plan.membership_tier)
+    });
+    if let Err(msg) = body.validate(membership_tier) {
         return Err(error_response(&msg, StatusCode::BAD_REQUEST));
     }
     let plan = Plan {
@@ -196,6 +221,7 @@ pub async fn handle_upsert_plan(
         duration_value: body.duration_value,
         custom_seconds: body.custom_seconds,
         total_amount: body.total_amount,
+        membership_tier,
         quota_reset_period: body.quota_reset_period.clone(),
         quota_reset_custom_seconds: body.quota_reset_custom_seconds,
         allow_balance_pay: body.allow_balance_pay,

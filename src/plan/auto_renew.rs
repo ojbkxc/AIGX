@@ -68,7 +68,15 @@ pub(crate) fn terms(plan: &Plan, rate: f64, now: i64) -> Option<(i64, String)> {
     }
     let mut terms = serde_json::to_value(plan).ok()?;
     let terms = terms.as_object_mut()?;
-    for key in ["issued_count", "created_at", "updated_at", "sort_order"] {
+    // Membership is a presentation-only label. Renewals preserve the purchased
+    // label snapshot, so a catalog relabel does not rewrite financial consent.
+    for key in [
+        "issued_count",
+        "created_at",
+        "updated_at",
+        "sort_order",
+        "membership_tier",
+    ] {
         terms.remove(key);
     }
     terms.insert("wallet_rate".into(), serde_json::json!(rate));

@@ -116,6 +116,8 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
   assert.equal(order.amount, cny);
   assert.equal(ledger.delta_quota, String(-debit));
   assert.equal(newSub.amount_total, grant);
+  assert.equal(newSub.membership_tier ?? null, fixture.tier, 'renewal preserves the originally purchased tier');
+  assert.equal(after.user.group, old.user.group, 'membership must not alter stored billing group');
   assert.equal(newSub.amount_used, 0);
   assert.equal(newSub.end_time - newSub.start_time, 30 * 86400);
   assert.equal(after.user.auto_renew.subscription_id, newSub.id);

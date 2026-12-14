@@ -737,7 +737,7 @@ fn paths_payment() -> Value {
             "get": op("订阅", "列出可购时长订阅套餐")
         },
         "/api/subscription/self": {
-            "get": op("订阅", "本人订阅状态")
+            "get": op("订阅", "本人订阅状态和当前可用会员档位")
         },
         "/api/subscription/auto-renew": {
             "get": op("订阅", "查看本人余额续费状态和准确报价"),

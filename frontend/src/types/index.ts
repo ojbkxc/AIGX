@@ -447,7 +447,10 @@ export interface OrderItem {
   [key: string]: unknown;
 }
 
+export type MembershipTier = 'default' | 'plus' | 'pro';
+
 export interface PlanItem {
+  membership_tier?: MembershipTier | null;
   id: string;
   name: string;
   price?: number;
@@ -494,6 +497,7 @@ export interface PlanItem {
 
 /** 用户订阅实例（#85，对齐 new-api UserSubscription） */
 export interface UserSubscriptionItem {
+  membership_tier?: MembershipTier | null;
   id: string;
   user_id: string;
   plan_id: string;

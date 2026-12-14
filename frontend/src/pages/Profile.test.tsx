@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const sub = (name: string, end: number, status = 'active', owner = 'reader', total = 6000, used = 0) => ({
-  plan_name: name, user_id: owner, end_time: end, status, amount_total: total, amount_used: used,
+  plan_name: name, user_id: owner, start_time: end - 30 * 86400, end_time: end, status, amount_total: total, amount_used: used,
 });
 
 describe('Profile overview and security', () => {

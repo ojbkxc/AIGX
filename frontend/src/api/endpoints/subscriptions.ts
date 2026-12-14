@@ -8,11 +8,14 @@
 import type {
   ApiResponse,
   PagedList,
+  MembershipTier,
   PlanItem,
   SubscriptionOrderItem,
   UserSubscriptionItem,
 } from '@/types';
 import { API_BASE, buildQuery, request } from '../client';
+
+export type SubscriptionSelfResponse = ApiResponse<UserSubscriptionItem[]> & { membership_tier?: MembershipTier };
 
 export type SubscriptionPurchaseResponse = ApiResponse<UserSubscriptionItem> & { operation_id?: string };
 
@@ -40,8 +43,8 @@ export const endpoints = {
   subscriptionPlans: (): Promise<ApiResponse<PlanItem[]>> =>
     request<ApiResponse<PlanItem[]>>('GET', `${API_BASE}/subscription/plans`),
   /** 当前用户全部订阅（含过期/取消） */
-  subscriptionSelf: (signal?: AbortSignal): Promise<ApiResponse<UserSubscriptionItem[]>> =>
-    request<ApiResponse<UserSubscriptionItem[]>>('GET', `${API_BASE}/subscription/self`, null, { signal }),
+  subscriptionSelf: (signal?: AbortSignal): Promise<SubscriptionSelfResponse> =>
+    request<SubscriptionSelfResponse>('GET', `${API_BASE}/subscription/self`, null, { signal }),
   subscriptionAutoRenew: (signal?: AbortSignal): Promise<AutoRenewResponse> =>
     request<AutoRenewResponse>('GET', `${API_BASE}/subscription/auto-renew`, null, { signal, cache: 'no-store' }),
   setSubscriptionAutoRenew: (choice: AutoRenewChoice, signal?: AbortSignal): Promise<AutoRenewResponse> =>

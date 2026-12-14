@@ -9,6 +9,8 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, FormDialog, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { fmtQuota } from '../lib/utils';
+import { isMembershipTier } from '../lib/membership-tier';
+import type { MembershipTier } from '../types';
 import './Plans.css';
 
 interface PlanItem {
@@ -25,6 +27,7 @@ interface PlanItem {
   created_at?: number;
   // ── 订阅化扩展（#85）────────────────────────────────────────
   plan_type?: string;
+  membership_tier?: MembershipTier | null;
   duration_unit?: string;
   duration_value?: number;
   custom_seconds?: number;
@@ -52,6 +55,7 @@ interface PlanFormState {
   enabled: boolean;
   // ── 订阅化字段（#85）────────────────────────────────────────
   plan_type: 'once' | 'subscription';
+  membership_tier: MembershipTier | '';
   duration_unit: string;
   duration_value: string;
   custom_seconds: string;
@@ -77,6 +81,7 @@ const EMPTY_FORM: PlanFormState = {
   description: '',
   enabled: true,
   plan_type: 'once',
+  membership_tier: '',
   duration_unit: 'month',
   duration_value: '1',
   custom_seconds: '',
@@ -162,6 +167,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       description: p.description || '',
       enabled: p.enabled !== false,
       plan_type: p.plan_type === 'subscription' ? 'subscription' : 'once',
+      membership_tier: isMembershipTier(p.membership_tier) ? p.membership_tier : '',
       duration_unit: p.duration_unit || 'month',
       duration_value: p.duration_value != null ? String(p.duration_value) : '1',
       custom_seconds: p.custom_seconds ? String(p.custom_seconds) : '',
@@ -224,6 +230,11 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         payload.upgrade_group = form.upgrade_group.trim();
         payload.downgrade_group = form.downgrade_group.trim();
         payload.billing_mode = form.billing_mode;
+      }
+      const previousTier = editing?.membership_tier;
+      const currentTier = isSub && form.membership_tier ? form.membership_tier : null;
+      if (currentTier !== (isMembershipTier(previousTier) ? previousTier : null)) {
+        payload.membership_tier = currentTier;
       }
       if (editing) payload.id = editing.id;
       await api.upsertPlan(payload);
@@ -397,6 +408,8 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                   <div className="plan-card-title">
                     <span className="plan-name">{p.name}</span>
                     {p.plan_type === 'subscription' && <span className="badge badge-info">{t('订阅')}</span>}
+                    {p.plan_type === 'subscription' && isMembershipTier(p.membership_tier) &&
+                      <span className="badge">{p.membership_tier === 'default' ? t('普通用户') : p.membership_tier === 'plus' ? 'Plus' : 'Pro'}</span>}
                     {p.enabled === false && <span className="badge badge-neutral">{t('已停售')}</span>}
                   </div>
                   <div className="plan-price">
@@ -496,6 +509,19 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                 <option value="once">{t('按量套餐（发 API 密钥）')}</option>
                 <option value="subscription">{t('时长订阅（余额购买）')}</option>
               </Select>
+              {form.plan_type === 'subscription' && (
+                <Select
+                  label={t('会员档位')}
+                  hint={t('仅用于个人中心，不改变计费倍率或模型权限。新购和新绑定生效，既有订阅及自动续费不变。')}
+                  value={form.membership_tier}
+                  onChange={(e) => setForm({ ...form, membership_tier: isMembershipTier(e.target.value) ? e.target.value : '' })}
+                >
+                  <option value="">{t('不设会员档位')}</option>
+                  <option value="default">{t('普通用户')}</option>
+                  <option value="plus">Plus</option>
+                  <option value="pro">Pro</option>
+                </Select>
+              )}
               <Input
                 label={`${t('名称')} *`}
                 placeholder={t('例如：入门包 100K tokens')}

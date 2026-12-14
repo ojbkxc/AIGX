@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::storage::FileStore;
 use crate::user::UserStore;
 
-use super::Plan;
+use super::{MembershipTier, Plan};
 
 fn default_status() -> String {
     "active".into()
@@ -44,6 +44,9 @@ pub struct UserSubscription {
     /// 已消耗配额
     #[serde(default)]
     pub amount_used: i64,
+    /// Immutable enrollment snapshot, supplied by the purchased or bound plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_tier: Option<MembershipTier>,
     pub start_time: i64,
     /// 到期时间（unix 秒）；status=active 且 end_time <= now 视为已过期
     pub end_time: i64,
@@ -97,6 +100,17 @@ impl UserSubscription {
     pub fn has_available_pool(&self) -> bool {
         self.amount_total == 0 || self.amount_used < self.amount_total
     }
+}
+
+/// Effective membership follows usable subscription quota, not a mutable
+/// account group or product name. Pending holds already reduce availability.
+pub(crate) fn effective_membership(subscriptions: &[UserSubscription], now: i64) -> MembershipTier {
+    subscriptions
+        .iter()
+        .filter(|sub| sub.start_time <= now && sub.is_active_at(now) && sub.has_available_pool())
+        .filter_map(|sub| sub.membership_tier)
+        .max()
+        .unwrap_or_default()
 }
 
 /// 计算订阅到期时间（对齐 new-api calcPlanEndTime）。
@@ -690,6 +704,7 @@ mod tests {
             plan_id: "p1".into(),
             amount_total: 0,
             amount_used: 0,
+            membership_tier: None,
             start_time: 0,
             end_time: 0,
             status: "active".into(),
@@ -722,6 +737,43 @@ mod tests {
         )))
     }
 
+    #[test]
+    fn membership_prefers_usable_tier_and_falls_back_on_depletion_and_expiry() {
+        let store = sub_store();
+        let mut plus = active_sub(&store, 20, 100);
+        let now = plus.start_time;
+        assert_eq!(
+            effective_membership(&store.list_by_user(&plus.user_id), now),
+            MembershipTier::Default
+        );
+        let legacy = serde_json::to_value(&plus).unwrap();
+        assert!(legacy.get("membership_tier").is_none());
+        let decoded: UserSubscription = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.membership_tier, None);
+        plus.membership_tier = Some(MembershipTier::Plus);
+        store.create(plus.clone()).unwrap();
+        let mut pro = plus.clone();
+        pro.id = "member-pro".into();
+        pro.end_time = now + 50;
+        pro.membership_tier = Some(MembershipTier::Pro);
+        store.create(pro.clone()).unwrap();
+
+        let tier = |t| effective_membership(&store.list_by_user(&plus.user_id), t);
+        assert_eq!(tier(now), MembershipTier::Pro);
+        assert_eq!(
+            effective_membership(&store.list_by_user("unrelated"), now),
+            MembershipTier::Default
+        );
+        assert_eq!(tier(pro.end_time), MembershipTier::Plus);
+        let hold = store.try_reserve(&pro.id, 20).unwrap().unwrap();
+        assert_eq!(tier(now), MembershipTier::Plus);
+        store.release(&pro.id, &hold);
+        assert_eq!(tier(now), MembershipTier::Pro);
+        assert!(store.try_charge(&pro.id, 20));
+        assert_eq!(tier(now), MembershipTier::Plus);
+        assert_eq!(tier(plus.end_time), MembershipTier::Default);
+    }
+
     fn plan(unit: &str, value: i64, custom: i64) -> Plan {
         Plan {
             id: "p1".into(),
@@ -741,6 +793,7 @@ mod tests {
             duration_value: value,
             custom_seconds: custom,
             total_amount: 1000,
+            membership_tier: None,
             quota_reset_period: "never".into(),
             quota_reset_custom_seconds: 0,
             allow_balance_pay: true,
@@ -762,6 +815,7 @@ mod tests {
                 plan_id: "p1".into(),
                 amount_total: total,
                 amount_used: 0,
+                membership_tier: None,
                 start_time: now,
                 end_time: now + end_offset,
                 status: "active".into(),

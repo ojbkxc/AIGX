@@ -24,6 +24,16 @@ use std::sync::Arc;
 
 use crate::storage::FileStore;
 
+/// Customer membership, not a billing multiplier, model group or routing selector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MembershipTier {
+    #[default]
+    Default,
+    Plus,
+    Pro,
+}
+
 /// 套餐模板。
 ///
 /// - `quota`：额度上限（配额单位，写入 key 的 quota_limit；0=不限）
@@ -75,6 +85,9 @@ pub struct Plan {
     /// 订阅总配额（0 = 不限）
     #[serde(default)]
     pub total_amount: i64,
+    /// Explicitly managed membership; legacy plans have no tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_tier: Option<MembershipTier>,
     /// 订阅配额周期重置：never / daily / weekly / monthly / custom
     #[serde(default = "default_reset_period")]
     pub quota_reset_period: String,
@@ -336,6 +349,7 @@ mod tests {
             duration_value: 0,
             custom_seconds: 0,
             total_amount: 0,
+            membership_tier: None,
             quota_reset_period: String::new(),
             quota_reset_custom_seconds: 0,
             allow_balance_pay: true,
@@ -348,6 +362,42 @@ mod tests {
             updated_at: 0,
             billing_mode: String::new(),
         }
+    }
+
+    #[test]
+    fn unclassified_plan_preserves_legacy_serialization() {
+        let plan = sample_plan("Legacy plan", 100, 30);
+        let raw = serde_json::to_value(plan).unwrap();
+        assert!(raw.get("membership_tier").is_none());
+        let loaded: Plan = serde_json::from_value(raw).unwrap();
+        assert_eq!(loaded.membership_tier, None);
+    }
+
+    #[test]
+    fn renewal_revision_ignores_only_membership_label_not_financial_terms() {
+        let mut plan = sample_plan("Legacy wallet plan", 0, 0);
+        plan.plan_type = "subscription".into();
+        plan.duration_unit = "day".into();
+        plan.duration_value = 30;
+        plan.total_amount = 6000;
+        let now = 1_700_000_000;
+        let base = auto_renew::terms(&plan, 200.0, now).unwrap();
+
+        plan.membership_tier = Some(MembershipTier::Plus);
+        assert_eq!(auto_renew::terms(&plan, 200.0, now), Some(base.clone()));
+        assert_ne!(auto_renew::terms(&plan, 201.0, now), Some(base.clone()));
+
+        let mut changed = plan.clone();
+        changed.price += 1.0;
+        assert_ne!(auto_renew::terms(&changed, 200.0, now), Some(base.clone()));
+        let mut changed = plan.clone();
+        changed.duration_value += 1;
+        assert_ne!(auto_renew::terms(&changed, 200.0, now), Some(base.clone()));
+        let mut changed = plan.clone();
+        changed.total_amount += 1;
+        assert_ne!(auto_renew::terms(&changed, 200.0, now), Some(base.clone()));
+        plan.allow_wallet_overflow = false;
+        assert_ne!(auto_renew::terms(&plan, 200.0, now), Some(base));
     }
 
     #[test]
