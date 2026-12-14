@@ -20,6 +20,8 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Input, Textarea, Badge, EmptyState, Modal, Skeleton } from '../components/ui';
+import PersonalPromptPicker from '../components/chat/PersonalPromptPicker';
+import { insertSuggestion } from '../lib/chat-first-run';
 import PageHeader from '../components/PageHeader';
 import { newId } from '../lib/ids';
 import {
@@ -1241,6 +1243,7 @@ export default function Dreamland(): JSX.Element {
                 placeholder={t('说话方式、习惯动作、底线')}
               />
             </label>
+            <div className="dreamland-field">
             <label className="dreamland-field">
               <span>{t('场景')}</span>
               <Textarea
@@ -1250,6 +1253,13 @@ export default function Dreamland(): JSX.Element {
                 placeholder={t('你们在哪里、正在发生什么')}
               />
             </label>
+              <details className="dreamland-scenario-prompts">
+                <summary>{t('从提示词库选场景模板')}</summary>
+                <PersonalPromptPicker scenario onInsert={text => setForm(current => ({
+                  ...current, scenario: insertSuggestion(current.scenario, text),
+                }))} />
+              </details>
+            </div>
           </div>
           <label className="dreamland-field">
             <span>{t('开场白')}</span>

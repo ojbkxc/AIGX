@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { clearSession } from '../api/auth-session';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGS, setLanguage } from '../i18n';
 import { cycleTheme, useThemeMode } from '../lib/theme';
@@ -130,31 +130,33 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
   // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空分隔）。
   const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
   const { primary, more } = isDrawer
-    ? mobileMenuOrder(visible, adminUser, location.pathname)
+    ? mobileMenuOrder(visible, adminUser, location.pathname === '/tools' ? '/agent' : location.pathname)
     : { primary: [], more: visible };
   const groups = SIDEBAR_GROUPS
     .map((g) => ({ ...g, items: more.filter((m) => m.group === g.id) }))
     .filter((g) => g.items.length > 0);
 
-  const renderLink = (item: SidebarMenu) => (
-    <NavLink
-      key={item.key}
-      to={item.key}
-      end={item.end}
-      className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-      aria-label={t(item.labelKey)}
-      title={t(item.labelKey)}
-      onClick={(event) => {
-        if (!event.defaultPrevented && event.button === 0
-          && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-          onNavigate?.();
-        }
-      }}
-    >
-      <item.icon size={17} strokeWidth={1.8} />
-      <span>{t(item.labelKey)}</span>
-    </NavLink>
-  );
+  const renderLink = (item: SidebarMenu) => {
+    const label = t(item.labelKey);
+    const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!event.defaultPrevented && event.button === 0
+        && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        onNavigate?.();
+      }
+    };
+    const contents = <><item.icon size={17} strokeWidth={1.8} /><span>{label}</span></>;
+    if (item.key === '/agent' && location.pathname === '/tools') {
+      return (
+        <Link key={item.key} to={item.key} className="nav-item active" aria-current="page"
+          aria-label={label} title={label} onClick={onClick}>{contents}</Link>
+      );
+    }
+    return (
+      <NavLink key={item.key} to={item.key} end={item.end}
+        className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+        aria-label={label} title={label} onClick={onClick}>{contents}</NavLink>
+    );
+  };
 
   return (
     <aside

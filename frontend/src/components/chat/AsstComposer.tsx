@@ -22,6 +22,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import EffortPicker, { type Effort } from './EffortPicker';
 import AsstPopover from './AsstPopover';
+import { Modal } from '../ui';
+import PersonalPromptPicker from './PersonalPromptPicker';
 import {
   ChatBoltIcon,
   ChatCheckIcon,
@@ -65,6 +67,7 @@ export interface AsstTextFile {
 export interface AsstComposerProps {
   draft: string;
   onDraftChange: (value: string) => void;
+  onInsertPrompt?: (value: string) => void;
   images: string[];
   files: AsstTextFile[];
   onAddImages: (files: FileList | File[]) => void;
@@ -124,7 +127,7 @@ function levelLabel(level: string | null, follow: string): string {
 function AsstComposer(props: AsstComposerProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    draft, onDraftChange, images, files, onAddImages, onAddFiles, onRemoveImage, onRemoveFile,
+    draft, onDraftChange, onInsertPrompt, images, files, onAddImages, onAddFiles, onRemoveImage, onRemoveFile,
     models, model, modelsLoading, onRefreshModels, onPickModel,
     reasoning, onPickReasoning, mode, modeDisabled, onModeChange,
     effort, onPickEffort, busy, awaiting, canSend, onSend, onStop,
@@ -143,6 +146,14 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
   const [dragging, setDragging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [promptsOpen, setPromptsOpen] = useState(false);
+  const insertTrigger = useRef<HTMLButtonElement | null>(null);
+  const firstInsertAction = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (insertOpen) firstInsertAction.current?.focus();
+  }, [insertOpen]);
   const [pane, setPane] = useState<'root' | 'model' | 'reason'>('root');
   const [keyword, setKeyword] = useState('');
 
@@ -357,6 +368,41 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
               event.currentTarget.value = '';
             }}
           />
+          {onInsertPrompt ? (
+            <div className="asst-pill-wrap">
+              <button type="button" className="asst-round" ref={insertTrigger}
+                aria-label={t('添加图片或文件')} aria-expanded={insertOpen} aria-haspopup="dialog"
+                data-asst-trigger="insert" onClick={() => setInsertOpen(open => !open)}>
+                <ChatPlusIcon size={17} />
+              </button>
+              <AsstPopover open={insertOpen} onClose={() => {
+                setInsertOpen(false);
+                if (firstInsertAction.current?.parentElement?.contains(document.activeElement)) insertTrigger.current?.focus();
+              }} className="asst-pop-lg">
+                <button type="button" className="asst-pick-row" ref={firstInsertAction}
+                  onClick={() => { setInsertOpen(false); imgRef.current?.click(); }}>
+                  <ChatImageIcon size={14} /> {t('添加图片')}
+                </button>
+                <button type="button" className="asst-pick-row"
+                  onClick={() => { setInsertOpen(false); fileRef.current?.click(); }}>
+                  <ChatFileIcon size={14} /> {t('添加文本文件')}
+                </button>
+                <button type="button" className="asst-pick-row" disabled={disabled}
+                  onClick={() => { insertTrigger.current?.focus(); setInsertOpen(false); setPromptsOpen(true); }}>
+                  <ChatLayersIcon size={14} /> {t('提示词')}
+                </button>
+              </AsstPopover>
+              <Modal open={promptsOpen} onClose={() => setPromptsOpen(false)} title={t('提示词')}>
+                {promptsOpen && <PersonalPromptPicker onInsert={text => {
+                  if (disabled) return;
+                  setPromptsOpen(false);
+                  onInsertPrompt(text);
+                  window.requestAnimationFrame(() => taRef.current?.focus());
+                }} />}
+              </Modal>
+            </div>
+          ) : (
+            <>
           <button
             type="button"
             className="asst-round"
@@ -375,6 +421,9 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
           >
             <ChatFileIcon size={15} />
           </button>
+
+            </>
+          )}
 
           {/* 权限模式胶囊（A2A 的第二个胶囊）。AIGX 的对话链路没有工具执行通道，
               这里落形态并标注 disabled 理由，不伪装成可用。 */}

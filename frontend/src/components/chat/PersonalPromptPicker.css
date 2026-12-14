@@ -1,0 +1,21 @@
+.personal-prompt-picker { display: grid; gap: 10px; min-width: 0; }
+.personal-prompt-note { margin: 0; color: var(--text-muted); font-size: 13px; }
+.personal-prompt-list { margin: 0; padding: 0; list-style: none; max-height: min(28vh, 15rem); overflow: auto; }
+.personal-prompt-list li button {
+  width: 100%; display: flex; justify-content: space-between; gap: 8px;
+  min-height: 40px; text-align: start; white-space: normal; overflow-wrap: anywhere;
+}
+.personal-prompt-list li button[aria-pressed="true"] { background: var(--hover-bg); }
+.personal-prompt-list small { color: var(--text-muted); }
+.personal-prompt-preview {
+  display: grid; gap: 8px; min-width: 0; border: 1px solid var(--border-color);
+  border-radius: 12px; padding: 12px;
+}
+.personal-prompt-preview pre {
+  margin: 0; max-height: min(32vh, 14rem); overflow: auto;
+  font: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.personal-prompt-preview button { justify-self: start; }
+
+.personal-prompt-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.personal-prompt-heading a { font-size: 13px; }

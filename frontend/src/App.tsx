@@ -8,6 +8,7 @@ import VersionGuardBanner from './components/VersionGuardBanner';
 import ErrorBoundary from './components/ErrorBoundary';
 import RouteErrorPage from './components/RouteErrorPage';
 import PermissionDenied from './components/PermissionDenied';
+import OpsWorkspace from './components/OpsWorkspace';
 import { ToastProvider } from './components/Toast';
 import { isAdmin } from './lib/utils';
 import { getString } from './lib/storage';
@@ -272,7 +273,10 @@ export default function App(): JSX.Element {
           {/* 破甲控制台：请求治理总控（只对管理员开放） */}
           <Route path="/purge" element={<AdminRoute><PurgeConsole /></AdminRoute>} />
           <Route path="/settings" element={<SettingsRoute />} />
-          <Route path="/agent" element={<AdminRoute><Agent /></AdminRoute>} />
+          <Route element={<AdminRoute><OpsWorkspace /></AdminRoute>}>
+            <Route path="/agent" element={<Agent />} />
+            <Route path="/tools" element={<ToolsPage />} />
+          </Route>
           {/* 旧自动维护入口：目标仍通过系统设置的管理员守卫。 */}
           <Route path="/maintenance" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
@@ -288,8 +292,6 @@ export default function App(): JSX.Element {
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
           {/* 插件管理已下线（插件宿主删除） */}
-          {/* 工具服务（MCP & Skills / 搜索提供商 / 视觉分析绑定） */}
-          <Route path="/tools" element={<AdminRoute><ToolsPage /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
           <Route path="/profile" element={<ProtectedLayout><Profile /></ProtectedLayout>} />
           <Route path="*" element={<RouteErrorPage status={404} />} />

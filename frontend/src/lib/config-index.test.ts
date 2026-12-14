@@ -73,6 +73,16 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(matchConfigEntries('定时任务', zhT, false)).toEqual([]);
   });
 
+  it('运维和工具接入仍可分别搜索，且只有管理员看见', () => {
+    expect(matchConfigEntries('排障助手', zhT, true)[0]?.path).toBe('/agent');
+    expect(matchConfigEntries('工具接入', zhT, true)[0]?.path).toBe('/tools');
+    expect(matchConfigEntries('工具接入', zhT, false)).toEqual([]);
+  });
+
+  it('普通用户仍可从全局搜索直达提示词库', () => {
+    expect(matchConfigEntries('提示词库', zhT, false).find((entry) => entry.id === 'personal-prompts')?.path).toBe('/prompts');
+  });
+
   it('空查询返回全部（总览要一屏列全），且不含重复 id', () => {
     const all = matchConfigEntries('', zhT, true);
     expect(all.length).toBe(CONFIG_INDEX.length);

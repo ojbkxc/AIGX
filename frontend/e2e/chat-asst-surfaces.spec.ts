@@ -135,6 +135,30 @@ function toolFrame(calls: unknown[]): string {
   return `data: ${JSON.stringify({ tool_calls: calls })}\n\n`;
 }
 
+test('从聊天加号查找和预览提示词，不发送也不覆盖原草稿', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('aigx_prompts', JSON.stringify([
+      { name: '步骤模板', tags: ['演示'], content: '分步骤说明。', enabled: true },
+    ]));
+  });
+  await gotoChat(page);
+  await freshSession(page);
+  const draft = page.getByRole('textbox', { name: '聊天输入框' });
+  await draft.fill('原来的问题');
+  await page.getByRole('button', { name: '添加图片或文件' }).click();
+  await page.getByRole('button', { name: '提示词', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: '提示词' });
+  await expect(picker.getByRole('link', { name: '管理提示词' })).toHaveAttribute('target', '_blank');
+  await picker.getByRole('searchbox').fill('演示');
+  await picker.getByRole('button', { name: /步骤模板/ }).click();
+  await expect(picker.getByRole('region', { name: '提示词预览' })).toContainText('分步骤说明。');
+  await expect(draft).toHaveValue('原来的问题');
+  await picker.getByRole('button', { name: '追加到草稿' }).click();
+  await expect(draft).toHaveValue('原来的问题\n\n分步骤说明。');
+  await expect(draft).toBeFocused();
+});
+
 test('混合粘贴保留文字与文件，手机发送按钮有足够触控面积', async ({ page }) => {
   await loginAsAdmin(page);
   await gotoChat(page);

@@ -8614,5 +8614,15 @@
   "查看路由配置": "View routing settings",
   "请在请求日志查看错误详情": "Open the request logs for error details",
   "数据读取时间": "Data last fetched",
-  "未能确认审批结果，请核对运维记录。": "Approval result could not be confirmed. Check the operations log."
+  "未能确认审批结果，请核对运维记录。": "Approval result could not be confirmed. Check the operations log.",
+  "运维工作区": "Operations workspace",
+  "模板只追加到场景草稿；检查正文后再保存角色。": "The template is only added to the scene draft. Review it before saving the character.",
+  "预览后追加到聊天草稿，仍由你手动发送。": "Preview and append it to your draft. Send it yourself when ready.",
+  "本设备没有已启用的提示词。": "There are no enabled prompts on this device.",
+  "提示词预览": "Prompt preview",
+  "追加到场景": "Append to scene",
+  "追加到草稿": "Append to draft",
+  "添加图片": "Add image",
+  "从提示词库选场景模板": "Choose a scene template from prompts",
+  "管理提示词": "Manage prompts"
 }

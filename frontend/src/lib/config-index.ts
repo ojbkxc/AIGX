@@ -54,6 +54,14 @@ export interface ConfigEntry {
  */
 export const CONFIG_INDEX: ConfigEntry[] = [
   {
+    id: 'personal-prompts',
+    label: '提示词库',
+    aliases: ['提示词', '聊天模板', '场景模板', 'prompts'],
+    path: '/prompts',
+    category: 'ops',
+    hint: '聊天与心动梦境 ▸ 提示词 ▸ 管理提示词',
+  },
+  {
     id: 'epay',
     label: '易支付配置',
     aliases: [
@@ -201,6 +209,24 @@ export const CONFIG_INDEX: ConfigEntry[] = [
     path: '/settings?tab=data&section=settings-sec-data-mgmt',
     category: 'ops',
     hint: '系统设置 ▸ 数据',
+    adminOnly: true,
+  },
+  {
+    id: 'ai-operations',
+    label: 'AI 运维',
+    aliases: ['运维工作区', '运行信息', '排障助手', 'agent', 'ai operations'],
+    path: '/agent',
+    category: 'ops',
+    hint: '运维 ▸ AI 运维',
+    adminOnly: true,
+  },
+  {
+    id: 'mcp-skills',
+    label: 'MCP & Skills',
+    aliases: ['MCP', 'Skills', '工具接入', '接入工具'],
+    path: '/tools',
+    category: 'ops',
+    hint: '运维 ▸ MCP & Skills',
     adminOnly: true,
   },
   {

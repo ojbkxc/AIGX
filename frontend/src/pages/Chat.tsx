@@ -64,6 +64,7 @@ import {
 } from '../components/chat/asst-attach';
 import { modelAvailability, modelSupportsImages, resolveEffortOptions } from '../components/chat/asst-model';
 import { chatModelIssue, insertSuggestion } from '../lib/chat-first-run';
+import { loadPersonalPrompts } from '../lib/personal-prompts';
 import { deleteMentionsTools } from '../components/chat/asst-message-ops';
 import { streamChat, type AssistantConfig } from './chat-state';
 import { useScrollFollow } from '../components/chat/use-scroll-follow';
@@ -119,37 +120,15 @@ const ChatDebugger = lazy(() => import('../components/ChatDebugger'));
 
 /** 空态建议卡片：优先用「提示词管理」里启用的条目（A2A 没有这条链路） */
 function loadSuggestionPrompts(): Array<{ title: string; sub: string; content: string }> {
-  try {
-    const raw = localStorage.getItem('aigx_prompts');
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const valid = parsed.filter((p): p is {
-      id: string; name: string; content: string; tags?: string[]; enabled?: boolean; updated_at?: number;
-    } => Boolean(p && typeof p === 'object'
-      && (p as { enabled?: boolean }).enabled !== false
-      && typeof (p as { content?: unknown }).content === 'string'
-      && (p as { content: string }).content.trim() !== ''));
-    // 先按更新时间倒序，再按 name 去重（保留最新者），最后裁剪 6 条。
-    // name 去重：导入 JSON 按 id 合并、手动新建都可能产生同名条目。
-    const seen = new Set<string>();
-    return valid
-      .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
-      .filter((p) => {
-        const key = (p.name || '').trim().toLowerCase();
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 6)
-      .map((p) => ({
-        title: p.name || 'Prompt',
-        sub: (p.tags ?? []).slice(0, 3).join(' · '),
-        content: p.content,
-      }));
-  } catch {
-    return [];
-  }
+  const seen = new Set<string>();
+  return loadPersonalPrompts().filter(({ name }) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 6).map(({ name, tags, content }) => ({
+    title: name, sub: tags.slice(0, 3).join(' · '), content,
+  }));
 }
 
 /** 没有自定义提示词时的四项默认建议（new-api 同款语义） */
@@ -2024,6 +2003,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             <AsstComposer
               draft={draft}
               onDraftChange={changeDraft}
+              onInsertPrompt={previewSuggestion}
               textareaRef={composerRef}
               images={images}
               files={files}

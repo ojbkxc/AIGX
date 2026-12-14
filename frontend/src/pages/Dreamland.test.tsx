@@ -413,6 +413,22 @@ describe('心动梦境 · 组队建会话保留勾选', () => {
   });
 });
 
+it('从提示词库仅追加到场景草稿，未点保存不会写角色或系统提示', async () => {
+  seedOneCard();
+  localStorage.setItem('aigx_prompts', JSON.stringify([{ name: '森林模板', content: '你们来到森林。', enabled: true }]));
+  render(<Dreamland />);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+  const scene = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '场景' });
+  fireEvent.change(scene, { target: { value: '之前在山上。' } });
+  fireEvent.click(screen.getByText('从提示词库选场景模板'));
+  fireEvent.click(screen.getByRole('button', { name: '森林模板' }));
+  expect(scene.value).toBe('之前在山上。');
+  fireEvent.click(screen.getByRole('button', { name: '追加到场景' }));
+  expect(scene.value).toBe('之前在山上。\n\n你们来到森林。');
+  expect(apiMock.upsertDreamlandCharacter).not.toHaveBeenCalled();
+  expect(localStorage.getItem(DREAMLAND_KEY)).not.toContain('你们来到森林。');
+});
+
 describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
   it('图标行 7 个 ghost 按钮全带 aria-label，删除挂 is-danger，主按钮唯一实心', async () => {
     seedOneCard();

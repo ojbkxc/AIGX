@@ -25,8 +25,8 @@
 
 import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
-  Settings, MessageSquare, Boxes, BookOpen, Bot, Headphones, UserRound,
-  Route as RouteIcon, Flame, Wrench, Sparkles,
+  Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
+  Route as RouteIcon, Flame, Sparkles,
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
@@ -106,9 +106,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
   { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },
   // 交互、调试与系统
-  { key: '/prompts', labelKey: '提示词库', icon: BookOpen, group: 'system' },
-  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true, group: 'system' },
-  { key: '/agent', labelKey: 'AI 运维', icon: Bot, adminOnly: true, group: 'system' },
+  { key: '/agent', labelKey: '运维', icon: Bot, adminOnly: true, group: 'system' },
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true, group: 'system' },
   { key: '/tickets', labelKey: '工单', icon: Headphones, group: 'system' },
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）

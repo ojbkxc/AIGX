@@ -13,7 +13,7 @@
  * 所以下面每一条断言都能区分改造前后 —— 全绿不代表改造前也绿。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { ChatRequestError, ContentPolicyBlockedError } from '../api/stream';
@@ -73,6 +73,25 @@ afterEach(() => {
 });
 
 describe('/chat 对话形态', () => {
+  it.each(['chat', 'dreamland'])('提示词从加号进入，经预览后才追加，既不发送也不覆盖原稿 (%s)', async (surface) => {
+    localStorage.setItem('aigx_prompts', JSON.stringify([
+      { name: '写下步骤', content: '请按步骤说明。', enabled: true },
+      { name: '不用的模板', content: '不可选', enabled: false },
+    ]));
+    render(<MemoryRouter><Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} /></MemoryRouter>);
+    const draft = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
+    fireEvent.change(draft, { target: { value: '原来的问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加图片或文件' }));
+    fireEvent.click(screen.getByRole('button', { name: '提示词' }));
+    const picker = await screen.findByRole('dialog', { name: '提示词' });
+    fireEvent.click(within(picker).getByRole('button', { name: '写下步骤' }));
+    expect(draft.value).toBe('原来的问题');
+    expect(within(picker).queryByRole('button', { name: '不用的模板' })).toBeNull();
+    fireEvent.click(within(picker).getByRole('button', { name: '追加到草稿' }));
+    expect(draft.value).toBe('原来的问题\n\n请按步骤说明。');
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+  });
+
   it.each(['chat', 'dreamland'])('粘贴混合文字和文件不丢文本，通过选区替换且不会自动发送 (%s)', async (surface) => {
     render(<MemoryRouter><Chat dreamlandSessionId={surface === 'dreamland' ? 'sess-1' : undefined} /></MemoryRouter>);
     const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
