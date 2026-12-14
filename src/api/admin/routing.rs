@@ -353,7 +353,7 @@ pub async fn handle_routing_queue(
 /// 差异记入交付清单）。新增字段只增不改：既有 `id/name/provider/state` 语义不变。
 pub(crate) fn queue_projection(
     state: &AppState,
-    plan: &crate::channel::routing_policy::RoutePlan<'_>,
+    plan: &crate::channel::routing_policy::RoutePlan<'_, std::sync::Arc<Channel>>,
     breaker_map: &std::collections::HashMap<String, String>,
 ) -> (Vec<Value>, Vec<Value>) {
     let ordered_json: Vec<Value> = plan
