@@ -85,7 +85,7 @@ test.describe('API 密钥 · 提供商白名单', () => {
     const models = multiSelectByLabel(page, /模型白名单/);
 
     // 未勾提供商：模型候选是网关全量（桩 /api/models/available 给 glm-4）
-    await expect(models.locator('.ms-input')).toHaveAttribute('placeholder', /glm-5\.2/);
+    await expect(models.locator('.ms-input')).toHaveAttribute('placeholder', '留空 = 不限制');
     await models.locator('.ms-box').click();
     await expect(models.locator('.ms-item')).toHaveText(['glm-4']);
 
