@@ -68,3 +68,19 @@ NO_PROXY="localhost,127.0.0.1,::1,<mock地址>" no_proxy="<同左>" ./aigx.exe .
 - 31 渠道（选路规模探针）：非流式 853 RPS / P50 7.7ms（≈0.19ms/渠道）
 - DB 尺寸对吞吐零敏感（48MB 上与 6MB 无差异）；RSS 全场景 44~52MB
 - 回归判据与快照 A/B 特判见 15-audit.md A.3
+
+## 离线管理面读路径回归（不需要网关或凭证）
+
+`admin_read_bench.py` 只用 Python 3.10+ 标准库，在内存 SQLite 生成固定种子的合成日志和渠道行。不开服务、不发请求，不读取 AIGX 数据目录、密钥、配置或线上数据。
+
+```bash
+python3 tools/bench/admin_read_bench.py --logs 12000 --channels 4000 --page-size 30 --rounds 3
+# 对最新候选运行：从另一个工作树源码提取现行 SQL，不复制一份会漂移的查询。
+python3 tools/bench/admin_read_bench.py --log-sql-source /path/to/worktree/src/storage/sqlite.rs --require-candidate
+# 限时验收
+python3 tools/bench/admin_read_bench.py --logs 1000 --channels 1000 --page-size 20 --rounds 1
+```
+
+- **日志硬门槛**：优化前后逐条比较当前页 ID（含顺序）和准确总数；覆盖用户范围、模型别名、状态、时间边界、旧/导入键、相同时戳和越界页。查询实现不在当前源码时，默认显示 `absent: baseline only`；验收候选分支时加 `--require-candidate`，防止把基线误当对照。
+- **渠道硬门槛**：合成列表的有界页必须和全量结果的对应片段一致，页码越界不多返回数据；记录全量与单页 JSON 字节数。这是按「过滤后切页，只序列化该页」模拟，不会声称现网接口强制页长上限、验证 UI 调用，也不代表 HTTP、锁争用或网络收益。
+- **如何读数据**：`*_candidates` 是 Python 解码前读取的候选数，不等于精确总数或 SQLite 真正扫描的记录数；查询仍可能扫描前缀并解析候选 JSON。计时含内存 SQLite 与 Python 逻辑，忽略首次预热，后续取中位值；只在同机器、同 Python/SQLite 版本、同 fixture 比较，无固定耗时门槛。它不覆盖 PostgreSQL/JSON 文件后端、真实磁盘、生产并发或完整 Rust 服务。

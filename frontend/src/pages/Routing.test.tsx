@@ -658,6 +658,76 @@ describe('Routing 页冒烟', () => {
     expect(apiMock.getRouteReplay).not.toHaveBeenCalled();
   });
 
+  it('已筛选的回放只按条件查询和手动刷新，不反复扫描归档', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      apiMock.listRequestLogs.mockResolvedValue({ success: true, total: 37, data: [] });
+      renderRouting('/routing?routingReplay=choose');
+      await act(async () => {});
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
+      fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), { target: { value: 'abc' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
+      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith(
+        { page: 1, size: 30, keyword: 'abc' }, expect.any(AbortSignal),
+      );
+      expect(screen.getByText('已筛选或翻页的结果不会自动刷新。')).toBeTruthy();
+      expect(screen.getByText('37')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      hidden.mockReturnValue(true);
+      fireEvent(document, new Event('visibilitychange'));
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event('visibilitychange'));
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
+      await act(async () => {});
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('未筛选首页只在可见时轮询，慢响应不重叠且离开后不更新', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      let resolveRequest: ((data: unknown) => void) | undefined;
+      apiMock.listRequestLogs.mockImplementationOnce(() => new Promise((done) => { resolveRequest = done; }));
+      renderRouting('/routing?routingReplay=choose');
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(apiMock.listRequestLogs).not.toHaveBeenCalled();
+
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event('visibilitychange'));
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
+
+      hidden.mockReturnValue(true);
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {
+        resolveRequest?.({ success: true, total: 999, data: [{ id: 'hidden-result' }] });
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('999')).toBeNull();
+
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {});
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('回放刷新只刷新列表与所选请求，不重读配置覆盖草稿', async () => {
     apiMock.listRequestLogs.mockResolvedValue({ data: [{ id: 'req-20', status_code: 200 }] });
     apiMock.getRouteReplay.mockResolvedValue({ data: null });

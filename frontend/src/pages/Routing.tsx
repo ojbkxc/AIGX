@@ -297,6 +297,11 @@ export default function Routing(): JSX.Element {
   const [replayMatched, setReplayMatched] = useState(0);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayRefresh, setReplayRefresh] = useState(0);
+  // Only the small in-flight table and the unfiltered newest page are live.
+  // Historical filters may scan every retained row, so refresh them on demand.
+  const replayAutoRefresh = replayRunningOnly || (
+    replayPage === 0 && !replaySearch && !replayModel && !replayStatus && !replayMinutes
+  );
   const [searchDraft, setSearchDraft] = useState('');
   useEffect(() => {
     if (searchDraft.trim() === replaySearch) return;
@@ -435,8 +440,9 @@ export default function Routing(): JSX.Element {
     const controller = new AbortController();
     let timer: number | undefined;
     let pending = false;
+    let needsVisibleRead = true;
     const read = async (silent: boolean): Promise<void> => {
-      if (pending || !alive) return;
+      if (pending || !alive || document.hidden) return;
       pending = true;
       if (!silent) {
         setReplayLoading(true);
@@ -447,7 +453,11 @@ export default function Routing(): JSX.Element {
         // 在途表后端只提供全量列表，筛选在前端做（条数天然很少：进程内正在跑的）。
         if (replayRunningOnly) {
           const res = await api.listInflightRequests(controller.signal);
-          if (!alive) return;
+          if (!alive || document.hidden) {
+            needsVisibleRead = true;
+            return;
+          }
+          needsVisibleRead = false;
           const inflight = (res?.data ?? []) as unknown as Array<Record<string, unknown>>;
           const all: ReplayLogRow[] = inflight
             .map((row) => ({
@@ -482,7 +492,11 @@ export default function Routing(): JSX.Element {
           params.start = Math.floor((Date.now() - replayMinutes * 60_000) / 1000);
         }
         const res = await api.listRequestLogs(params, controller.signal);
-        if (!alive) return;
+        if (!alive || document.hidden) {
+          needsVisibleRead = true;
+          return;
+        }
+        needsVisibleRead = false;
         const rows: ReplayLogRow[] = (res?.data ?? [])
           .map((raw) => {
             const row = raw as Record<string, unknown>;
@@ -502,18 +516,25 @@ export default function Routing(): JSX.Element {
         setReplayRows(rows);
         setReplayMatched(typeof res?.total === 'number' ? res.total : rows.length);
       } catch (err) {
-        if (alive) setReplayError(err instanceof Error ? err.message : String(err));
+        if (alive && !document.hidden) {
+          needsVisibleRead = false;
+          setReplayError(err instanceof Error ? err.message : String(err));
+        } else {
+          needsVisibleRead = true;
+        }
       } finally {
         pending = false;
-        if (alive) {
+        if (alive && !document.hidden) {
           setReplayLoading(false);
-          if (!document.hidden) timer = window.setTimeout(() => void read(true), 3000);
+          if (replayAutoRefresh) timer = window.setTimeout(() => void read(true), 3000);
         }
       }
     };
     const onVisibility = (): void => {
       window.clearTimeout(timer);
-      if (!document.hidden) void read(true);
+      if (!document.hidden && (replayAutoRefresh || needsVisibleRead)) {
+        void read(!needsVisibleRead);
+      }
     };
     void read(false);
     document.addEventListener('visibilitychange', onVisibility);
@@ -523,7 +544,7 @@ export default function Routing(): JSX.Element {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayRefresh]);
+  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayRefresh, replayAutoRefresh]);
 
   /**
    * 进入回放模式后自动选中最新一条（对齐 A2A `routing-request-list.tsx`：
@@ -1469,6 +1490,9 @@ export default function Routing(): JSX.Element {
             <span>{t('仅在途')}</span>
           </label>
         </FilterDisclosure>
+        {!replayAutoRefresh && (
+          <p className="rt-replay-refresh-note">{t('已筛选或翻页的结果不会自动刷新。')}</p>
+        )}
         {replayError ? (
           <div className="rt-replay-empty" role="alert">{t('列表读取失败：{{msg}}', { msg: replayError })}</div>
         ) : replayRows.length === 0 ? (

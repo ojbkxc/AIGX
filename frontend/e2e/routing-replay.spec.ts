@@ -335,3 +335,23 @@ test.describe('路由回放', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
+
+test('admin log details open the exact first-party replay', async ({ page }) => {
+  await loginAsAdmin(page);
+  const rows = [{ id: 240, request_id: 'req-77', model: 'replay-fixture-model', status_code: 200,
+    created_at: 1762000000, latency_ms: 1000, input_tokens: 25, output_tokens: 50, cost: 42 }];
+  await page.route('**/api/logs/requests?*', (route) =>
+    route.fulfill({ json: { success: true, total: 1, data: rows } }));
+  await page.route('**/api/routing/replay/req-77*', (route) => route.fulfill({ json: FLAT_SNAP }));
+  await page.goto('/logs');
+  await expect(page.getByRole('row').filter({ hasText: 'replay-fixture-model' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  const detail = page.locator('.ui-drawer-panel');
+  const replay = detail.getByRole('link', { name: '查看完整路由回放' });
+  await expect(replay).toHaveAttribute('href', '/routing?request=req-77');
+  const requested = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/routing/replay/req-77');
+  await replay.click();
+  await requested;
+  await expect(page).toHaveURL(/\/routing\?request=req-77(?:&|$)/);
+});

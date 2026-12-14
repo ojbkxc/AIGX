@@ -239,6 +239,41 @@ impl SqliteStore {
         Ok(keys)
     }
 
+    /// Narrow request-log candidate keys using their stored JSON fields, not
+    /// the timestamp text in the key or a possibly stale secondary index.
+    /// Null/unrecognized projections are deliberately left to the Rust filter.
+    pub(crate) fn request_log_candidates(
+        &self,
+        user_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+    ) -> anyhow::Result<Vec<String>> {
+        const PREFIX: &str = "reqlog:";
+        let upper = Self::prefix_upper(PREFIX);
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached(
+                "SELECT key FROM (
+                    SELECT key,
+                           CASE WHEN ?3 IS NOT NULL AND json_valid(value)
+                                THEN json_extract(value, '$.user_id') END AS log_user,
+                           CASE WHEN (?4 IS NOT NULL OR ?5 IS NOT NULL) AND json_valid(value)
+                                THEN json_extract(value, '$.created_at') END AS log_ts
+                      FROM kv WHERE key >= ?1 AND key < ?2
+                 )
+                 WHERE (?3 IS NULL OR typeof(log_user) <> 'text' OR log_user = ?3 COLLATE BINARY)
+                   AND (?4 IS NULL OR typeof(log_ts) <> 'integer' OR log_ts >= ?4)
+                   AND (?5 IS NULL OR typeof(log_ts) <> 'integer' OR log_ts <= ?5)
+                 ORDER BY key",
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![PREFIX, upper, user_id, start, end],
+                |row| row.get(0),
+            )?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
     /// P0 性能：按 key 字典序倒序取前 `limit` 个键（前缀过滤）。
     ///
     /// `reqlog:{ts}:{id}` 的 ts 是固宽时间戳字符串（10 位 unix 秒），
@@ -620,6 +655,34 @@ mod tests {
         let (_dir, store) = new_test_store();
         let val: Option<String> = store.get("nonexistent").unwrap();
         assert_eq!(val, None);
+    }
+
+    #[test]
+    fn request_log_candidate_keys_narrow_only_proven_nonmatches() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = SqliteStore::open(tmp.path().join("log-candidates.db")).unwrap();
+        for (key, raw) in [
+            ("reqlog:999:legacy", r#"{"created_at":7,"user_id":"owner"}"#),
+            ("reqlog:8:owner", r#"{"created_at":8,"user_id":"owner"}"#),
+            ("reqlog:20:out-of-range", r#"{"created_at":20,"user_id":"owner"}"#),
+            ("reqlog:8:wrong-user", r#"{"created_at":8,"user_id":"OWNER"}"#),
+            ("reqlog:8:unknown", r#"{"created_at":"8","user_id":3}"#),
+            ("reqlog:empty", "invalid json"),
+            ("other:8", r#"{"created_at":8,"user_id":"owner"}"#),
+        ] {
+            store.put_raw(key, raw).unwrap();
+        }
+        assert_eq!(
+            store
+                .request_log_candidates(Some("owner"), Some(7), Some(8))
+                .unwrap(),
+            vec![
+                "reqlog:8:owner",
+                "reqlog:8:unknown",
+                "reqlog:999:legacy",
+                "reqlog:empty"
+            ]
+        );
     }
 
     #[test]

@@ -1936,22 +1936,55 @@ impl RequestLogStore {
             return (paged, total);
         }
 
-        // 带筛选：退回全量扫描（筛选条件在值内，无索引可用），但只在
-        // 时间窗内扫描（有 start/end 时先按键范围裁剪键集）。
-        let all = self.list_all();
-        let filtered: Vec<RequestLog> = all
-            .into_iter()
-            .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
-            .collect();
-        let total = filtered.len();
-        let start_idx = (page - 1) * size;
-        let paged = if start_idx >= total {
-            Vec::new()
-        } else {
-            let end_idx = (start_idx + size).min(total);
-            filtered[start_idx..end_idx].to_vec()
+        self.filtered_page(user_id, start, end, page, size, |log| {
+            Self::matches(log, user_id, model, channel_id, start, end, admin)
+        })
+    }
+
+    /// Apply the exact Rust predicates to all candidates and count every match.
+    /// Retention is bounded to the page prefix; enumeration rank retains the
+    /// original stable-sort tie order even for imported or legacy storage keys.
+    fn filtered_page(
+        &self,
+        user_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+        page: usize,
+        size: usize,
+        mut matches: impl FnMut(&RequestLog) -> bool,
+    ) -> (Vec<RequestLog>, usize) {
+        use std::{cmp::Reverse, collections::BTreeMap};
+
+        let Ok(keys) = self.store.request_log_candidates(user_id, start, end) else {
+            return (Vec::new(), 0);
         };
-        (paged, total)
+        let limit = page * size;
+        let mut total = 0;
+        let mut page_prefix = BTreeMap::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            let Ok(Some(log)) = self.store.get::<RequestLog>(&key) else {
+                continue;
+            };
+            if !matches(&log) {
+                continue;
+            }
+            total += 1;
+            let rank = (Reverse(log.created_at), index);
+            if page_prefix.len() == limit {
+                if page_prefix
+                    .last_key_value()
+                    .is_some_and(|(worst, _)| rank >= *worst)
+                {
+                    continue;
+                }
+                let _ = page_prefix.pop_last();
+            }
+            page_prefix.insert(rank, log);
+        }
+        (
+            page_prefix.into_values().skip((page - 1) * size).collect(),
+            total,
+        )
     }
 
     /// 带状态/关键词的扩展筛选（在基础筛选之上再收窄）。
@@ -1983,21 +2016,10 @@ impl RequestLogStore {
         }
         let page = page.clamp(1, 10_000);
         let size = size.clamp(1, Self::PAGE_SIZE_MAX);
-        let filtered: Vec<RequestLog> = self
-            .list_all()
-            .into_iter()
-            .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
-            .filter(|l| extra.matches(l, admin))
-            .collect();
-        let total = filtered.len();
-        let start_idx = (page - 1) * size;
-        let paged = if start_idx >= total {
-            Vec::new()
-        } else {
-            let end_idx = (start_idx + size).min(total);
-            filtered[start_idx..end_idx].to_vec()
-        };
-        (paged, total)
+        self.filtered_page(user_id, start, end, page, size, |log| {
+            Self::matches(log, user_id, model, channel_id, start, end, admin)
+                && extra.matches(log, admin)
+        })
     }
 
     /// 导出全部（或按过滤条件）为 JSON 字符串（管理员视角，含全部字段）
@@ -3138,6 +3160,73 @@ mod tests {
         LogStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn filtered_logs_use_record_values_even_when_keys_or_secondary_index_are_stale() {
+        let tmp = TempDir::new().unwrap();
+        let s = LogStore::new(Arc::new(FileStore::new(tmp.path().to_path_buf())));
+        s.requests
+            .store
+            .put(RequestLogStore::USER_INDEX_MARKER, &true)
+            .unwrap();
+        for (key, id, ts, user, status) in [
+            ("reqlog:999:imported", "restored", 7, "owner", 200),
+            ("reqlog:11:foreign", "foreign", 11, "other", 200),
+            ("reqlog:13:newer", "newer", 13, "owner", 200),
+            ("reqlog:13:tie", "tie", 13, "owner", 200),
+            ("reqlog:14:failed", "failed", 14, "owner", 500),
+            ("reqlog:15:later", "later", 15, "owner", 200),
+        ] {
+            let mut log = RequestLog::new();
+            log.id = id.to_owned();
+            log.created_at = ts;
+            log.user_id = Some(user.to_owned());
+            log.status_code = status;
+            log.origin_model = Some("visible".to_owned());
+            log.model = "upstream".to_owned();
+            s.requests.store.put(key, &log).unwrap();
+        }
+        let extra = RequestLogExtraFilters::new(Some("ok"), None, None, None);
+        for (page, expected) in [
+            (1, Some("newer")),
+            (2, Some("tie")),
+            (3, Some("restored")),
+            (4, None),
+        ] {
+            let (rows, total) = s.requests.list_with_filter_ext(
+                Some("owner"),
+                Some("visible"),
+                None,
+                Some(7),
+                Some(14),
+                &extra,
+                page,
+                1,
+                false,
+            );
+            assert_eq!(total, 3);
+            assert_eq!(rows.first().map(|row| row.id.as_str()), expected);
+            assert_eq!(rows.len(), expected.is_some() as usize);
+        }
+        let (rows, total) = s.requests.list_with_filter(
+            Some("owner"),
+            Some("upstream"),
+            None,
+            Some(7),
+            Some(14),
+            1,
+            10,
+            false,
+        );
+        assert!(rows.is_empty());
+        assert_eq!(total, 0);
+
+        let (rows, total) = s
+            .requests
+            .list_with_filter(None, None, None, Some(7), Some(7), 1, 10, true);
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].id, "restored");
     }
 
     /// `purge_applied`：new() 默认 false；序列化含该字段、反序列化保留；

@@ -15,12 +15,15 @@
  * 语言：测试环境初始语言取自 navigator（jsdom 是 en-US），故标签一律按
  * 「取到的那一行」断言，不依赖「供应商」这个中文标签的翻译结果。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { setQuotaPerYuan } from '../lib/quotaRate';
 import { RequestLogDetail } from './LogDetailDialogs';
 import type { RequestLogItem } from '../pages/Logs';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
+beforeAll(() => i18nReady);
 afterEach(cleanup);
 
 function baseLog(over: Partial<RequestLogItem>): RequestLogItem {
@@ -108,5 +111,48 @@ describe('RequestLogDetail 请求观测', () => {
     })} onClose={vi.fn()} />);
     expect(screen.queryByText(/心动梦境（客户端标注）|Dreamland \(client-reported\)/)).toBeNull();
     expect(screen.queryByText(/已标记应用|Application recorded/)).toBeNull();
+  });
+});
+
+describe('RequestLogDetail exact trace and usage', () => {
+  it('uses the actual AIGX request ID for replay instead of guessing from the row ID', () => {
+    render(<MemoryRouter><RequestLogDetail log={baseLog({
+      id: 'log-row-9', request_id: 'req-actual:5', created_at: 1_700_000_000,
+    })} admin onClose={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: /查看完整路由回放|Open full route replay/ }).getAttribute('href'))
+      .toBe('/routing?request=req-actual%3A5');
+    expect(screen.getByText('req-actual:5')).toBeTruthy();
+    expect(screen.queryByText('log-row-9')).toBeNull();
+  });
+
+  it('omits the replay action for absent or unsafe IDs and for ordinary users', () => {
+    for (const request_id of [undefined, 'bad request?x=1']) {
+      renderDetail(baseLog({ request_id }));
+      expect(screen.queryByRole('link', { name: /查看完整路由回放|Open full route replay/ })).toBeNull();
+      expect(screen.getByText('req-1')).toBeTruthy();
+      cleanup();
+    }
+    render(<RequestLogDetail log={baseLog({
+      request_id: 'req-real', model: 'private-model', origin_model: 'public-model',
+      provider: 'private-provider', selected_channel: 'private-route', channel_cost: 19,
+    })} admin={false} onClose={vi.fn()} />);
+    expect(screen.queryByRole('link', { name: /查看完整路由回放|Open full route replay/ })).toBeNull();
+    expect(screen.getByText('public-model')).toBeTruthy();
+    expect(screen.queryByText('private-model')).toBeNull();
+    expect(screen.queryByText('private-provider')).toBeNull();
+    expect(screen.queryByText(/供应商成本|Provider cost/)).toBeNull();
+  });
+
+  it('shows exact recorded quota and first byte without inventing a currency amount or cache tokens', () => {
+    setQuotaPerYuan(null);
+    renderDetail(baseLog({
+      cost: 123, first_response_ms: 74, latency_ms: 1_074, cache_hit: true, error_msg: 'cache_hit',
+    }));
+    expect(screen.getByText(/123 (额度|quota units)/)).toBeTruthy();
+    expect(screen.queryByText(/¥/)).toBeNull();
+    expect(screen.getByText('74 ms')).toBeTruthy();
+    expect(screen.getByText('1074 ms')).toBeTruthy();
+    expect(screen.getByText(/已命中|^Hit$/)).toBeTruthy();
+    expect(screen.queryByText('cache_hit')).toBeNull();
   });
 });

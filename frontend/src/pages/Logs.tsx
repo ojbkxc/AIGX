@@ -42,6 +42,9 @@ type LogView = 'table' | 'timeline';
 
 export interface RequestLogItem {
   id: string | number;
+  /** AIGX correlation ID, distinct from the internal row ID. */
+  request_id?: string;
+  cache_hit?: boolean;
   created_at?: number;
   user_id?: string;
   /** 后端解析的邮箱展示（user_id → email，解析失败缺省回退 user_id） */
@@ -834,11 +837,8 @@ export default function Logs(): JSX.Element {
   };
 
   const fmtTime = (ts: number | undefined): string => formatDateTime(ts, i18n.language);
-  /**
-   * 空态文案（对齐 Agent2API requests-page 的 emptyText 三分）：加载中 / 一条都没有 /
-   * 筛掉了。前两档靠「有没有生效的筛选」区分 —— 只看 `total === 0` 会把「筛完没结果」
-   * 说成「网关没转发过请求」，那是两句意思完全相反的话。
-   */
+  // Empty results describe only the visible scope and retention window.
+  // They do not prove that the gateway has never forwarded a request.
   const hasActiveFilter = Object.keys(appliedFilters).some((key) =>
     appliedFilters[key as keyof Filters] !== DEFAULT_LOGS_FILTERS[key as keyof Filters]);
   const hasDraftFilter = Object.keys(DEFAULT_LOGS_FILTERS).some((key) =>
@@ -856,8 +856,8 @@ export default function Logs(): JSX.Element {
     appliedFilters.key && '命中 Key 尾号',
     appliedFilters.keyword && '关键词',
   ].filter((value): value is string => Boolean(value));
-  const emptyText = tab === 'requests'
-    ? (hasActiveFilter ? t('没有符合筛选条件的请求') : t('暂无请求日志，网关还没有转发过请求'))
+  const emptyText = tab === 'requests' && hasActiveFilter
+    ? t('没有符合筛选条件的请求')
     : t('暂无日志');
   // 分页组件在 totalPages<=1 时不渲染；这里仍至少为 1，避免「0 页」出现
   const totalPages = Math.max(1, Math.ceil(total / size));
@@ -988,8 +988,8 @@ export default function Logs(): JSX.Element {
   return (
     <div>
       <PageHeader
-        title={t('日志与审计')}
-        subtitle={t('请求日志检索与管理员操作审计')}
+        title={t(admin ? '日志与审计' : '请求日志')}
+        subtitle={t(admin ? '请求日志检索与管理员操作审计' : '查看你的请求、用量和费用。')}
       />
 
       {(error || loadError) && <div className="error-message">{error || loadError}</div>}

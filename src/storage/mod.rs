@@ -304,6 +304,15 @@ impl JsonFileStore {
         Ok(keys)
     }
 
+    pub(crate) fn request_log_candidates(
+        &self,
+        _user_id: Option<&str>,
+        _start: Option<i64>,
+        _end: Option<i64>,
+    ) -> anyhow::Result<Vec<String>> {
+        self.list("reqlog:")
+    }
+
     /// 倒序取前 `limit` 个键（与 SqliteStore::list_latest_keys 同语义降级实现）
     pub fn list_latest_keys(&self, prefix: &str, limit: usize) -> anyhow::Result<Vec<String>> {
         let mut keys = self.list(prefix)?;
@@ -574,6 +583,34 @@ impl FileStore {
             FileStoreInner::Sqlite(s) => s.list(prefix),
             #[cfg(feature = "postgres")]
             FileStoreInner::Postgres(p) => p.list(prefix),
+        }
+    }
+
+    /// Read the authoritative log records on the default SQLite backend.
+    /// Other stores and any failed SQLite projection retain the full-key scan.
+    pub(crate) fn request_log_candidates(
+        &self,
+        user_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+    ) -> anyhow::Result<Vec<String>> {
+        // Arbitrary imported IDs are supported by Rust even when SQLite
+        // cannot safely use its text projection.
+        let user_id = user_id.filter(|uid| {
+            !uid.is_empty()
+                && uid.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.' | b'%')
+                })
+        });
+        if user_id.is_none() && start.is_none() && end.is_none() {
+            return self.list("reqlog:");
+        }
+        match &self.inner {
+            FileStoreInner::Sqlite(sqlite) => sqlite
+                .request_log_candidates(user_id, start, end)
+                .or_else(|_| self.list("reqlog:")),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => self.list("reqlog:"),
         }
     }
 

@@ -130,7 +130,7 @@ test('管理员共享链接只包含已应用的安全筛选，清除筛选不�
 test('普通用户打开分享链接仍只看到请求记录和安全重置', async ({ page }) => {
   await loginAsUser(page);
   await page.goto('/logs?tab=audits&status=error&range=7');
-  await expect(page.getByRole('heading', { name: /请求日志/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '请求日志', level: 1, exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '清除筛选', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: '清空全部', exact: true })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '用户', exact: true })).toHaveCount(0);

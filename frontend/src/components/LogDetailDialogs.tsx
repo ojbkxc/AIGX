@@ -1,8 +1,10 @@
 import { REQUEST_FLAG_NOTE, purgeObservationLabel } from '../lib/request-log-status';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
-import { requestSourceLabel } from '../pages/Logs';
+import { fmtSpeed, genSpeed, requestSourceLabel } from '../pages/Logs';
+import { parseRequestId } from '../lib/request-id';
 import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
@@ -22,14 +24,22 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const [tab, setTab] = useState<DetailTab>('overview');
 
   const src = requestSourceLabel(log, admin, t);
+  const requestId = parseRequestId(log.request_id);
+  const replayPath = admin && requestId
+    ? '/routing?' + new URLSearchParams({ request: requestId }).toString()
+    : null;
+  const speed = fmtSpeed(genSpeed(log.latency_ms, log.first_response_ms, log.output_tokens));
+  const recordedCost = Number.isFinite(log.cost) ? log.cost : undefined;
+  const quotaCost = recordedCost === undefined ? '—' : t('{{n}} 额度', { n: recordedCost.toLocaleString(lang) });
+  const yuanCost = fmtCost(recordedCost, lang);
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
-    { label: t('请求 ID'), value: String(log.id), mono: true },
+    { label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true },
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
     ...(admin ? [{ label: t('用户'), value: log.user_email || log.user_id || '—' }] : []),
     ...(admin && src ? [{ label: t('来源'), value: src }] : []),
     // 非 admin 下 `log.model` 已是后端重写后的「请求侧模型名」（上游实际模型
     // 已剥离），故标签用「模型」而不再写「模型（映射后）」，避免误导。
-    { label: admin ? t('模型（映射后）') : t('模型'), value: log.model || '—', mono: true },
+    { label: admin ? t('模型（映射后）') : t('模型'), value: (admin ? log.model : log.origin_model || log.model) || '—', mono: true },
     ...(admin ? [{ label: t('原始模型名'), value: log.origin_model || '—', mono: true }] : []),
     { label: t('客户端'), value: log.client_name ? `${log.client_name}${log.client_version ? ` ${log.client_version}` : ''}` : '—' },
     // 「供应商」= 后端 `provider`（渠道型=上游协议族 / 账号池型=账号的家）。
@@ -47,12 +57,15 @@ export function RequestLogDetail({ log, admin, onClose }: {
     }] : []),
     { label: t('输入 Tokens'), value: String(log.input_tokens ?? 0) },
     { label: t('输出 Tokens'), value: String(log.output_tokens ?? 0) },
-    { label: t('费用'), value: fmtCost(log.cost ?? 0, lang) },
+    ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
+    { label: t('费用（日志记录）'), value: yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
     ...(admin ? [
-      { label: t('供应商成本'), value: fmtCost(log.channel_cost ?? log.cost ?? 0, lang) },
-      { label: t('利润'), value: log.channel_cost != null ? fmtCost((log.cost ?? 0) - log.channel_cost, lang) : '—' },
+      { label: t('供应商成本'), value: fmtCost(log.channel_cost, lang) },
+      { label: t('利润'), value: log.channel_cost != null && recordedCost != null ? fmtCost(recordedCost - log.channel_cost, lang) : '—' },
     ] : []),
-    { label: t('延迟'), value: `${log.latency_ms ?? 0}ms` },
+    { label: t('总耗时'), value: log.latency_ms != null ? `${log.latency_ms} ms` : '—' },
+    { label: t('首字节延迟'), value: log.first_response_ms != null ? `${log.first_response_ms} ms` : '—' },
+    ...(speed ? [{ label: t('估算生成速度'), value: `${speed} tok/s` }] : []),
     // 尝试次数（后端 RequestLog.attempts，缺省 1）：与列表的「重试」列同源。
     // 逐次明细（attempt_details）含上游渠道名与真实模型名，对普通用户未脱敏，
     // 这里只给计数，明细留在管理员的「路由回放」Tab 里看。
@@ -104,7 +117,8 @@ export function RequestLogDetail({ log, admin, onClose }: {
               </div>
             ))}
           </div>
-          {log.error_msg && (
+          {replayPath && <Link className="btn btn-outline log-detail-replay-link" to={replayPath}>{t('查看完整路由回放')}</Link>}
+          {log.error_msg && !(log.cache_hit === true && log.error_msg === 'cache_hit') && (
             <div className="log-detail-error">
               <div className="log-detail-label">{t('错误信息')}</div>
               <pre className="log-detail-pre">{log.error_msg}</pre>
@@ -210,7 +224,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
               （GET /api/routing/replay/{request_id}，be-fix #12-B）。挂载在 Tab
               激活分支内 = 打开详情不拉数据，切到本 Tab 才单次拉取（无轮询）；
               端点 404 / 无快照时组件内部空态降级，上方基础字段始终可见。 */}
-          <RouteReplayView requestId={log.id} />
+          <RouteReplayView requestId={requestId ?? log.id} />
         </div>
       )}
 
