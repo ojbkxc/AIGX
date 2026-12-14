@@ -560,7 +560,7 @@
   .mpg-view-toggle { margin-inline-start: 0; }
   .mpg-filters { margin-inline: 0; padding-inline: 10px; }
   .mpg-filters .mpg-mini-select, .mpg-seg-btn { min-height: 44px; }
-  .mpg-reset { min-height: 36px; }
+  .mpg-reset, .mpg-comparison .btn { min-height: 44px; }
 
   .mpg-table {
     table-layout: auto;

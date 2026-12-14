@@ -1703,8 +1703,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </span>
           <span className="mpg-billing-text">
             {billingMode === 'count'
-              ? t('你当前按【按次】计费：每次调用按该模型的「按次价」扣费；未配置按次价的模型按固定额度回退。')
-              : t('你当前按【按量】计费：按量模型按输入/输出 Token 用量扣费；按次模型的每次调用按「每次价」扣费。')}
+              ? t('按每次价扣费。未定每次价时，按固定额度扣费。')
+              : t('按量模型按 Token 扣费，按次模型按每次价扣费。')}
           </span>
         </div>
       )}
@@ -1714,15 +1714,15 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         <div className="mpg-hints mpg-hints-warn" role="status">
           <p className="mpg-hint">
             {cnyConfigured === false
-              ? t('汇率尚未配置（USD 与 CNY 为 1:1），USD 视图数值与 CNY 相同；请管理员在「设置 → 汇率与计价」配置汇率。')
-              : t('当前汇率为 1:1（1 USD = 1 CNY），USD 视图数值与 CNY 相同；如需真实美元报价，请在「设置 → 汇率与计价」调整。')}
+              ? t('汇率尚未配置（USD 与 CNY 为 1:1）。美元数值仅作参考。')
+              : t('当前汇率为 1:1（1 USD = 1 CNY）。')}
           </p>
         </div>
       )}
       {currency === 'USD' && !fxIsOne && cnyConfigured === false && (
         <div className="mpg-hints">
           <p className="mpg-hint">
-            {t('汇率尚未配置，USD 视图按默认汇率 ¥{{rate}} / $ 换算；如需精确报价请管理员配置汇率。', {
+            {t('美元按默认汇率 ¥{{rate}} / $ 换算，仅作参考。', {
               rate: formatPriceNumber(fx),
             })}
           </p>
@@ -1733,11 +1733,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         <div className="mpg-hints">
           <p className="mpg-hint">
             {groupName
-              ? t('表价为基准价；你所在用户组「{{group}}」倍率 ×{{ratio}}，实付价 = 基准价 × 模型倍率 × 本组倍率（下表已换算）', {
+              ? t('下表已显示实付价。用户组「{{group}}」倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
                   group: groupName,
                   ratio: formatPriceNumber(groupRatio),
                 })
-              : t('表价为基准价；你所在用户组倍率 ×{{ratio}}，实付价 = 基准价 × 模型倍率 × 本组倍率（下表已换算）', {
+              : t('下表已显示实付价。用户组倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
                   ratio: formatPriceNumber(groupRatio),
                 })}
           </p>
@@ -1746,7 +1746,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       {groupRatio === 1 && hasModelRatio && (
         <div className="mpg-hints">
           <p className="mpg-hint">
-            {t('部分模型设有模型倍率：实付价 = 基准价 × 模型倍率 × 本组倍率，下表已按实付价显示。')}
+            {t('部分模型设有模型倍率。下表已显示实付价：基准价 × 模型倍率 × 本组倍率。')}
           </p>
         </div>
       )}

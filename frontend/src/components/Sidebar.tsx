@@ -15,7 +15,7 @@ import {
   RotateCcw, Search, UserRound, MoreHorizontal,
 } from 'lucide-react';
 import MobileDrawer from './ui/MobileDrawer';
-import GlobalSearch from './GlobalSearch';
+import GlobalSearchEntry from './GlobalSearchEntry';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import {
@@ -29,6 +29,10 @@ import {
 } from '../lib/sidebar-layout';
 import { mobileMenuOrder } from '../lib/mobile-menu';
 import './Sidebar.css';
+
+const SEARCH_ITEMS = SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({
+  path: key, labelKey, adminOnly, hideForAdmin,
+}));
 
 /** 恢复所有隐藏：清空逐项隐藏列表。 */
 function restoreHidden(layout: SidebarLayout): SidebarLayout {
@@ -394,11 +398,7 @@ export default function Sidebar(): JSX.Element {
         <SidebarContent brand={brand} collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
           layout={layout} onApply={apply} onNavigate={closeMobile} onOpenSearch={() => { closeMobile(); setSearchOpen(true); }} />
       </MobileDrawer>
-      <GlobalSearch
-        open={searchOpen}
-        onClose={closeSearch}
-        navItems={SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({ path: key, labelKey, adminOnly, hideForAdmin }))}
-      />
+      {searchOpen && <GlobalSearchEntry onClose={closeSearch} navItems={SEARCH_ITEMS} />}
     </>
   );
 }

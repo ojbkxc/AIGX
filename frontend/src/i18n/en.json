@@ -4797,6 +4797,11 @@
   "熔断供应商": "Open Breakers",
   "熔断保护": "Circuit breaker",
   "熔断后冷却多少秒再放试探请求（10-600）": "How long after a trip before probe requests are allowed (10-600)",
+  "查看渠道健康、用量与熔断。": "View channel health, usage, and circuit breakers.",
+  "探测已启用渠道，不更改任何状态。": "Probe enabled channels without changing their state.",
+  "可在渠道列表重置熔断。": "Reset breakers from the channel list.",
+  "熔断状态暂不可用。": "Circuit-breaker status is unavailable.",
+  "暂无熔断记录。": "No circuit-breaker records.",
   "熔断器快照": "Circuit Breaker Snapshot",
   "熔断次数": "Circuit breaks",
   "熔断阈值（次）": "Circuit-breaker threshold (failures)",
@@ -8737,5 +8742,15 @@
   "钱包凭证额度": "Credits on wallet receipt",
   "路由网络": "Routing & network",
   "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
-  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network.",
+  "搜索暂不可用": "Search unavailable",
+  "搜索菜单、设置或数据…": "Search menus, settings or records…",
+  "按每次价扣费。未定每次价时，按固定额度扣费。": "Billed at the per-call price, or a fixed quota if none is set.",
+  "按量模型按 Token 扣费，按次模型按每次价扣费。": "Usage-based models bill by token. Per-call models bill at the per-call price.",
+  "汇率尚未配置（USD 与 CNY 为 1:1）。美元数值仅作参考。": "No exchange rate is configured (USD and CNY are shown 1:1). USD amounts are estimates.",
+  "当前汇率为 1:1（1 USD = 1 CNY）。": "The current exchange rate is 1:1 (1 USD = 1 CNY).",
+  "美元按默认汇率 ¥{{rate}} / $ 换算，仅作参考。": "USD estimates use the default rate of ¥{{rate}} per dollar.",
+  "下表已显示实付价。用户组「{{group}}」倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。": "The table shows effective prices. Group “{{group}}”: ×{{ratio}}. Effective price = base price × model multiplier × group multiplier.",
+  "下表已显示实付价。用户组倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。": "The table shows effective prices. Group multiplier: ×{{ratio}}. Effective price = base price × model multiplier × group multiplier.",
+  "部分模型设有模型倍率。下表已显示实付价：基准价 × 模型倍率 × 本组倍率。": "Some models have a multiplier. The table shows effective prices: base price × model multiplier × group multiplier."
 }

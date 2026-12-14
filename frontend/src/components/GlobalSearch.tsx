@@ -228,7 +228,7 @@ export default function GlobalSearch({ open, onClose, navItems }: GlobalSearchPr
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder={t('搜索页面、配置项、供应商、模型、用户、令牌…')}
+            placeholder={t('搜索菜单、设置或数据…')}
             aria-label={t('全局搜索')}
           />
           <button type="button" className="global-search-close" onClick={onClose} aria-label={t('关闭')}>

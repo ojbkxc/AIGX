@@ -90,6 +90,7 @@ export default function Users(): JSX.Element {
   const [users, setUsers] = useState<UserItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [me, setMe] = useState<UserItem | null>(null);
+  const [contextVersion, setContextVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   /** P2-22：列表请求代次 —— 慢网络下快速翻页/筛选时丢弃过期响应 */
   const loadSeqRef = useRef(0);
@@ -199,6 +200,22 @@ export default function Users(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, size, keyword, targetUserId]);
 
+  // Table filters should only fetch table data. Account identity and group
+  // choices are page context; slow context must not hold up the table.
+  const readContext = useCallback(() => {
+    setContextVersion((version) => version + 1);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    void api.getMe().then((res) => {
+      if (active && res?.success === true && res.data?.id != null) setMe(res.data as UserItem);
+    }).catch(() => { /* identity-dependent actions stay unavailable until verified */ });
+    void api.listGroups().then((res) => {
+      if (active && res?.success === true) setGroups(asArray<GroupItem>(res.data, '用户分组'));
+    }).catch(() => { /* keep the last known groups or the default group */ });
+    return () => { active = false; };
+  }, [contextVersion]);
+
   // 搜索输入防抖：本地 query 立即响应，停顿 300ms 后触发后端 keyword 查询
   // （回第 1 页由 useServerPaging 的 resetDeps:[keyword] 统一处理，无需手动 reset）
   useEffect(() => {
@@ -258,17 +275,13 @@ export default function Users(): JSX.Element {
     setLoading(true);
     setError('');
     try {
-      const [listRes, meRes, groupRes] = await Promise.all([
-        api.listUsers({ page, size, keyword: targetUserId ? '' : keyword, ...(targetUserId ? { user_id: targetUserId } : {}) }),
-        api.getMe().catch(() => null),
-        api.listGroups().catch(() => null),
-      ]);
+      const listRes = await api.listUsers({
+        page, size, keyword: targetUserId ? '' : keyword, ...(targetUserId ? { user_id: targetUserId } : {}),
+      });
       // P2-22：过期响应直接丢弃（否则分页器显示第 3 页、内容是第 2 页）
       if (seq !== loadSeqRef.current) return;
       setUsers(asArray<UserItem>(listRes?.data, '用户列表'));
       setTotal(typeof listRes?.total === 'number' ? (listRes.total as number) : 0);
-      if (meRes) setMe(meRes.data as UserItem | null);
-      if (groupRes) setGroups(asArray<GroupItem>(groupRes?.data, '用户分组'));
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -356,6 +369,7 @@ export default function Users(): JSX.Element {
         addToast(t('用户已创建'));
       }
       closeModal();
+      if (me && editing?.id === me.id) readContext();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -366,7 +380,8 @@ export default function Users(): JSX.Element {
 
   /** 启用/禁用用户（对齐 new-api ManageUser：禁用即时踢下线） */
   const handleToggleStatus = async (u: UserItem) => {
-    if (me && u.id === me.id) {
+    if (!me) return;
+    if (u.id === me.id) {
       addToast(t('不能禁用当前登录的账号'), 'error');
       return;
     }
@@ -414,8 +429,9 @@ export default function Users(): JSX.Element {
   };
 
   const handleDelete = (u: UserItem) => {
-    // 自我保护：不能删除当前登录账号自己
-    if (me && u.id === me.id) {
+    // 自我保护：未核实当前账号前不能删除，且不能删除自己。
+    if (!me) return;
+    if (u.id === me.id) {
       addToast(t('不能删除当前登录的账号'), 'error');
       return;
     }
@@ -474,7 +490,7 @@ export default function Users(): JSX.Element {
         subtitle={t('管理系统用户、角色与配额')}
         loading={loading}
         error={error}
-        onRetry={() => void load()}
+        onRetry={() => { readContext(); void load(); }}
         extra={me && (
         <Card bodyClassName="">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -655,7 +671,7 @@ export default function Users(): JSX.Element {
                           className={`us-icon-btn ${u.status !== 'disabled' ? 'us-danger-hover' : ''}`}
                           title={u.status === 'disabled' ? t('启用') : t('禁用')}
                           onClick={() => void handleToggleStatus(u)}
-                          disabled={me != null && u.id === me.id}
+                          disabled={!me || u.id === me.id}
                         >
                           {u.status === 'disabled' ? <PowerOff size={15} /> : <Power size={15} />}
                         </button>
@@ -683,7 +699,7 @@ export default function Users(): JSX.Element {
       {rowMenuId !== null && (() => {
         const u = visibleUsers.find((row) => row.id === rowMenuId);
         if (!u) return null;
-        const selfProtect = me != null && u.id === me.id;
+        const isSelf = me != null && u.id === me.id;
         return (
           <div
             className="us-row-menu-panel us-row-menu-fixed"
@@ -712,8 +728,8 @@ export default function Users(): JSX.Element {
               type="button"
               className="us-row-menu-danger"
               onClick={() => { setRowMenuId(null); handleDelete(u); }}
-              disabled={selfProtect}
-              title={selfProtect ? t('不能删除当前登录的账号') : undefined}
+              disabled={!me || isSelf}
+              title={isSelf ? t('不能删除当前登录的账号') : undefined}
             >
               <Trash2 size={14} />
               {t('删除')}
