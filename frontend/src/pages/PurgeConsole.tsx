@@ -2434,14 +2434,22 @@ export default function PurgeConsole(): JSX.Element {
           const res = await api.resetPurgeStats();
           if (!res.success) throw new Error('reset failed');
           addToast(t('统计已清零，之后的数据从零开始累计'), 'success');
-          // 重新拉一次整页快照：stats / stats_1h / stats_24h 都要跟着变
-          await load();
+          // Refresh metrics only; a stats reset must not reload the editor or clear its draft.
+          try {
+            const fresh = await api.getPurge();
+            if (!fresh.success || !fresh.data) throw new Error('stats refresh failed');
+            const { stats, stats_1h, stats_24h, stats_since, stats_last_run } = fresh.data;
+            setData((current) => current ? { ...current, stats, stats_1h, stats_24h, stats_since, stats_last_run } : current);
+          } catch {
+            // The reset succeeded. Do not report it as a failed mutation if refresh fails.
+            addToast(t('刷新失败'), 'warning');
+          }
         } catch {
           addToast(t('统计清零失败'), 'error');
         }
       },
     });
-  }, [addToast, load, t]);
+  }, [addToast, t]);
 
   const exportStatsCsv = useCallback(async (): Promise<void> => {
     try {

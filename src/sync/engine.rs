@@ -190,7 +190,19 @@ pub async fn upload(state: &AppState, manual: bool, force: bool) -> Result<Value
     let transport = Transport::from_config(&config).map_err(SyncError::config)?;
 
     // 3) 远端已是这份内容（例如刚拉取完）：只更新状态，不重传
-    if let Ok(Some((_, remote_manifest))) = transport.get_manifest().await {
+    if let Some((_, remote_manifest)) = transport.get_manifest().await? {
+        if !remote_manifest.excludes_financial_state {
+            let existing = transport.get_snapshot(&remote_manifest).await?;
+            if existing
+                .entries
+                .keys()
+                .any(|key| snapshot::requires_offline_restore(key))
+            {
+                return Err(SyncError::remote(
+                    "旧远端快照包含用户或账本，已保留原文件。请使用新的同步目录，或先离线归档旧快照。",
+                ));
+            }
+        }
         if remote_manifest.content_hash == local_hash {
             let mut status = status.clone();
             status.last_attempt_at = now;
@@ -364,7 +376,25 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
         })?;
         written += 1;
     }
-    written += snapshot::apply(store(state), &other_writes)?;
+    match snapshot::apply(store(state), &other_writes) {
+        Ok(applied) => written += applied,
+        Err((applied, error)) => {
+            written += applied;
+            if written > 0 {
+                reload_cached_stores(state).await;
+            }
+            let msg = format!("同步未完成：已写入 {written} 项，后续项目未应用。恢复前备份：{safety}。请检查状态，不要盲目重试。");
+            let mut status = previous_status;
+            status.last_attempt_at = now_ms();
+            status.last_action = "pull_partial".to_owned();
+            status.last_error.clone_from(&msg);
+            if let Err(status_error) = config::save_status(store(state), &status) {
+                tracing::error!(%status_error, "Unable to persist partial CloudSync state");
+            }
+            tracing::error!(%error, written, "CloudSync pull incomplete");
+            return Err(SyncError::remote(msg));
+        }
+    }
     reload_cached_stores(state).await;
 
     // 版本表：合并视图即恢复后本机应有内容；新写入的条目沿用远端 updated_at
@@ -406,6 +436,10 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
 
     Ok(json!({
         "status": "pulled",
+        "protected_remote_keys": outcome.stats.protected_remote_keys,
+        "notice": (outcome.stats.protected_remote_keys > 0).then_some(
+            "远端用户、订单和账本等数据未同步；在线拉取只导入允许的配置。"
+        ),
         "mode": mode.as_str(),
         "remote_path": transport.display_path(),
         "device": manifest.device,

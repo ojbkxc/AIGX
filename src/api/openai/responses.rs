@@ -5,7 +5,10 @@ use axum::{
     Json,
 };
 
-use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
+use super::resolve::{
+    attempt_provider, call_with_precommit_key_recovery, is_key_auth_failure,
+    provider_of_channel_id, resolve_log_provider,
+};
 use super::responses_convert;
 use super::*;
 use crate::api::common::extract_client_ip;
@@ -186,8 +189,7 @@ async fn responses_attempt_with_bridge(
                     let chat_req = Arc::new(chat_req);
                     if is_stream {
                         let s = bridge.chat_stream(&chat_req, ctx).await?;
-                        let s = crate::bridge::first_event_or_timeout_with(s, first_event_window)
-                            .await?;
+                        let s = super::chat::guard_chat_prelude(s).await?;
                         Ok((
                             ResponsesAttempt::ConvertedStream(s),
                             Some((bridge, chat_req)),
@@ -420,6 +422,46 @@ pub(crate) async fn handle_responses(
     }
     let purge_log_applied = purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit);
 
+    // Freeze sale pricing at the requested alias before attempting an upstream.
+    let input_for_estimate = responses_input_text(&body);
+    let estimator_model = model.clone();
+    let estimated_prompt = match tokio::task::spawn_blocking(move || {
+        crate::token_estimate::count_text(&estimator_model, &input_for_estimate) as u64
+    })
+    .await
+    {
+        Ok(tokens) => tokens,
+        Err(_) => {
+            return openai_error_response(
+                "token_estimation_failed",
+                "Unable to estimate request usage",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .into_response()
+        }
+    };
+    let estimated_output = body
+        .get("max_output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(256)
+        .clamp(256, 4096);
+    let quota = match reserve_usage(
+        &state,
+        &api_key,
+        &model,
+        &model,
+        &billing_group,
+        estimated_prompt,
+        estimated_output,
+    ) {
+        Ok(reservation) => ResponsesReservation {
+            state: state.clone(),
+            api_key: api_key.clone(),
+            reservation,
+        },
+        Err(error) => return error.into_response(),
+    };
+
     let ctx = BridgeContext::new(request_id.clone(), model.clone()).with_client_headers(
         headers
             .iter()
@@ -449,8 +491,7 @@ pub(crate) async fn handle_responses(
     // 响应前断线的日志兜底（499，AIGX 统一口径；与 AttemptStartGuard 同码同文案）。
     // 原生 Responses 透传端点此前既无 AttemptStartGuard 也无日志兜底 —— handler
     // 在写出任何终态日志前被取消（客户端断连）时，这条请求在统计里彻底消失。
-    // 本端点没有两段式预留（无 Reservation），故不构造 AttemptStartGuard，
-    // 改用只落日志的 DisconnectLogGuard；两者不在同一条请求上并存。
+    // 日志兜底独立于额度所有权：ResponsesReservation 在取消时释放预留。
     // 正常结束的每个出口都必须 disarm（幂等，绝不重复写）。
     let mut disconnect_log = {
         let mut log = crate::log::RequestLog::new();
@@ -525,15 +566,20 @@ pub(crate) async fn handle_responses(
         let budget_result = failover_budget
             .run_candidate(
                 Some(provider_window),
-                call_with_backup_entries(&state, ch_ref.as_ref(), Arc::clone(&bridge), |b| {
-                    let attempt_body = &attempt_body;
-                    let upstream = upstream.as_str();
-                    let ctx = &ctx;
-                    async move {
-                        responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx)
-                            .await
-                    }
-                }),
+                call_with_precommit_key_recovery(
+                    &state,
+                    ch_ref.as_ref(),
+                    Arc::clone(&bridge),
+                    |b| {
+                        let attempt_body = &attempt_body;
+                        let upstream = upstream.as_str();
+                        let ctx = &ctx;
+                        async move {
+                            responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx)
+                                .await
+                        }
+                    },
+                ),
             )
             .await;
         let (attempt_result, used_bridge, request_budget_exhausted) = match budget_result {
@@ -592,7 +638,12 @@ pub(crate) async fn handle_responses(
                     break;
                 }
                 // 阶段2：失败分类记入断路器/健康追踪/亲和清除
-                if let Some(c) = &cid {
+                let key_failure_only = ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
+                    && is_key_auth_failure(&e);
+                if let Some(c) = cid
+                    .as_ref()
+                    .filter(|_| !key_failure_only && !e.is_applicability_error())
+                {
                     let failure_type = ChannelStore::classify_bridge_error(&e);
                     state.channel_store.record_channel_failure(
                         c,
@@ -616,7 +667,7 @@ pub(crate) async fn handle_responses(
                         super::resolve::notify_isolation_event(&state, c, &event);
                     }
                 }
-                if !is_retryable_bridge_error(&e) {
+                if !key_failure_only && !is_retryable_bridge_error(&e) {
                     // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                     // E4：Hub 兜底的次生错误不覆盖真实渠道错误
                     prefer_non_hub_error(&mut last_error, cid.is_none(), e);
@@ -628,7 +679,8 @@ pub(crate) async fn handle_responses(
                 // note_deterministic_isolation 设置。
                 let cooldown_type = ChannelStore::classify_bridge_error(&e);
                 if let Some(cid) = cid.as_deref().filter(|_| {
-                    !e.is_applicability_error()
+                    !key_failure_only
+                        && !e.is_applicability_error()
                         && !matches!(
                             cooldown_type,
                             crate::channel::circuit_breaker::FailureType::ModelNotFound
@@ -756,15 +808,17 @@ pub(crate) async fn handle_responses(
                         .and_then(|v| v.as_u64())
                 })
                 .unwrap_or(0);
-            let cost = charge_usage(
+            let cost = settle_usage(
                 &state,
                 &api_key,
                 &model,
                 billing_model,
                 &billing_group,
+                &quota.reservation,
                 prompt_tokens,
                 completion_tokens,
                 cached_tokens,
+                None,
             );
 
             // 事后限流记账（TPM）
@@ -861,6 +915,8 @@ pub(crate) async fn handle_responses(
                     Some(model.clone())
                 },
                 group: billing_group.clone(),
+                quota,
+                billable_output: AtomicBool::new(false),
                 input_text: responses_input_text(&body),
                 usage: Arc::new(parking_lot::Mutex::new(None)),
                 acc: Arc::new(parking_lot::Mutex::new(String::new())),
@@ -966,15 +1022,17 @@ pub(crate) async fn handle_responses(
 
             let billing_model = used_upstream.as_deref().unwrap_or(&model);
             let (billing_prompt, billing_cached) = response.usage.billing_tokens();
-            let cost = charge_usage(
+            let cost = settle_usage(
                 &state,
                 &api_key,
                 &model,
                 billing_model,
                 &billing_group,
+                &quota.reservation,
                 billing_prompt,
                 response.usage.completion_tokens,
                 billing_cached,
+                None,
             );
 
             // 事后限流记账（TPM）
@@ -1100,6 +1158,8 @@ pub(crate) async fn handle_responses(
                     Some(model.clone())
                 },
                 group: billing_group.clone(),
+                quota,
+                billable_output: AtomicBool::new(false),
                 input_text: responses_input_text(&body),
                 usage: Arc::new(parking_lot::Mutex::new(None)),
                 acc: Arc::new(parking_lot::Mutex::new(String::new())),
@@ -1146,6 +1206,9 @@ pub(crate) async fn handle_responses(
                         // 零信号守卫：与 chat 共用同一判据。
                         if super::chat_chunk_has_output(&chunk) {
                             stream_output_seen_for_map.store(true, Ordering::SeqCst);
+                            billing_for_map
+                                .billable_output
+                                .store(true, Ordering::Release);
                         }
                         // 累积输出文本（content + reasoning + 工具名/参数）用于
                         // 上游未上报 usage 时的 completion token 估算
@@ -1402,7 +1465,41 @@ pub(crate) fn responses_output_text(resp: &Value) -> String {
 ///   parse_responses_terminal_usage，三者在 `max_output_tokens` 截断
 ///   / 失败场景下同样携带完整 usage）
 /// - `response.output_text.delta`：累积输出文本增量（估算兜底用）
+fn responses_event_is_billable(json: &Value) -> bool {
+    match json.get("type").and_then(Value::as_str) {
+        Some("response.completed" | "response.incomplete") => true,
+        Some(
+            "response.output_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.refusal.delta"
+            | "response.function_call_arguments.delta",
+        ) => json
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.is_empty()),
+        Some("response.output_item.added" | "response.output_item.done") => json
+            .pointer("/item/type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| {
+                matches!(
+                    kind,
+                    "function_call"
+                        | "custom_tool_call"
+                        | "web_search_call"
+                        | "file_search_call"
+                        | "image_generation_call"
+                        | "code_interpreter_call"
+                )
+            }),
+        _ => false,
+    }
+}
+
 pub(crate) fn observe_responses_sse_event(json: &Value, billing: &ResponsesBillingState) {
+    if responses_event_is_billable(json) {
+        billing.billable_output.store(true, Ordering::Release);
+    }
     match json.get("type").and_then(|t| t.as_str()) {
         Some("response.completed" | "response.incomplete" | "response.failed") => {
             if let Some(usage) = json.get("response").and_then(|r| r.get("usage")) {
@@ -1425,7 +1522,13 @@ pub(crate) fn observe_responses_sse_event(json: &Value, billing: &ResponsesBilli
                 *billing.usage.lock() = Some((input_tokens, output_tokens, cached_tokens));
             }
         }
-        Some("response.output_text.delta") => {
+        Some(
+            "response.output_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.refusal.delta"
+            | "response.function_call_arguments.delta",
+        ) => {
             if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
                 let mut buf = billing.acc.lock();
                 crate::token_estimate::push_capped(&mut buf, delta);
@@ -1443,6 +1546,29 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn responses_metadata_is_not_a_billable_stream_signal() {
+        for kind in [
+            "response.created",
+            "response.in_progress",
+            "response.failed",
+            "error",
+        ] {
+            assert!(!responses_event_is_billable(&json!({"type": kind})));
+        }
+        assert!(!responses_event_is_billable(&json!({
+            "type": "response.output_text.delta", "delta": ""
+        })));
+        for event in [
+            json!({"type": "response.output_text.delta", "delta": "text"}),
+            json!({"type": "response.reasoning_summary_text.delta", "delta": "reason"}),
+            json!({"type": "response.output_item.added", "item": {"type": "function_call"}}),
+            json!({"type": "response.completed"}),
+        ] {
+            assert!(responses_event_is_billable(&event));
+        }
+    }
+
+    #[test]
     fn responses_http_ok_only_retries_known_failure_envelopes() {
         let failure = json!({"status":"failed","error":{"code":"server_error"}});
         assert!(matches!(
@@ -1456,6 +1582,38 @@ mod tests {
         ] {
             assert!(retryable_responses_body(&body).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn responses_credential_error_can_only_reach_recovery_before_output() {
+        let retryable = || BridgeError::upstream_status(401, "expired fixture credential");
+        let metadata = Bytes::from_static(b"data: {\"type\":\"response.created\"}\n\n");
+        let output = Bytes::from_static(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+        );
+        let prior: ResponsesByteStream = Box::pin(futures::stream::iter(vec![
+            Ok(metadata.clone()),
+            Err(retryable()),
+        ]));
+        assert!(guard_responses_prelude(prior, Duration::from_secs(1))
+            .await
+            .err()
+            .is_some_and(|error| is_key_auth_failure(&error)));
+        let committed: ResponsesByteStream = Box::pin(futures::stream::iter(vec![
+            Ok(metadata.clone()),
+            Ok(output.clone()),
+            Err(retryable()),
+        ]));
+        let mut stream = guard_responses_prelude(committed, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), metadata);
+        assert_eq!(stream.next().await.unwrap().unwrap(), output);
+        assert!(matches!(stream.next().await, Some(Err(_))));
+        assert!(!is_key_auth_failure(&BridgeError::upstream_status(
+            429,
+            "quota exceeded"
+        )));
     }
 
     fn mock_sse(chunks: Vec<&'static [u8]>) -> ResponsesByteStream {

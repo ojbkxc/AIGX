@@ -8,7 +8,8 @@
  * 表格结构与关键列（模型 / 映射 / 操作）必须仍在。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import ModelManage from './ModelManage';
@@ -82,6 +83,19 @@ describe('ModelManage — 长模型名布局', () => {
     expect(heads.join('|')).toContain('上游模型');
     expect(heads.join('|')).toContain('模型映射');
     expect(heads.join('|')).toContain('操作');
+  });
+
+  it('较晚完成的旧目录响应不会覆盖当前目录', async () => {
+    let finishOld!: (value: Awaited<ReturnType<typeof api.listManageModels>>) => void;
+    vi.mocked(api.listManageModels).mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    const { container } = render(<StrictMode><MemoryRouter><ToastProvider><ModelManage /></ToastProvider></MemoryRouter></StrictMode>);
+    const catalogId = () => container.querySelector('.mm-table .mm-c-model .mm-mid')?.textContent;
+    await waitFor(() => expect(catalogId()).toBe(LONG_ID));
+    await act(async () => finishOld({
+      success: true, data: { ...VIEW, models: [{ ...MODEL, id: 'older-snapshot' }] } as ManageView,
+    }));
+    expect(catalogId()).toBe(LONG_ID);
+    expect(screen.queryByText('older-snapshot')).toBeNull();
   });
 
   it('覆盖管理弹窗：长模型键同样带全名 title', async () => {

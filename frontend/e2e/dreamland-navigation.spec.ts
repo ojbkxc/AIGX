@@ -194,3 +194,38 @@ test('建群聊失败保留已选角色，原地重试成功', async ({ page }) 
   await expect(page).toHaveURL(/\/dreamland\/conversation\/[^/]+$/);
   expect(attempts).toBe(2);
 });
+
+test('换设备缺少角色时保留草稿，只有用户同意才不带角色发送', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('aigx_chat_assistant_cfg', JSON.stringify({
+      model: 'mock-model', systemPromptEnabled: true, systemPrompt: '不应发送的全局测试角色',
+    }));
+    localStorage.removeItem('aigx_dreamland_session:cast-fixture');
+  });
+  await page.route('**/api/chat/sessions/cast-fixture', (route) => route.fulfill({ json: {
+    success: true, data: { session: {
+      id: 'cast-fixture', title: '跨设备梦境回归', model: 'mock-model',
+      user_id: 'owner-fixture', dreamland_character_ids: ['unavailable-character'],
+    }, messages: [] },
+  } }));
+  await page.route('**/api/dreamland/characters', (route) => route.fulfill({ json: { success: true, data: [] } }));
+  let sent: Record<string, unknown> | undefined;
+  await page.route('**/api/channels/chat_test', (route) => {
+    if (!route.request().postDataJSON().stream) return route.fulfill({ json: { success: true, data: {} } });
+    sent = route.request().postDataJSON();
+    return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' });
+  });
+  await page.goto('/dreamland/conversation/cast-fixture');
+  await expect(page.getByText(/无法确认这个会话的原角色/)).toBeVisible();
+  const draft = page.locator('.asst-composer textarea');
+  await draft.fill('待发送测试草稿');
+  const send = page.getByRole('button', { name: '发送', exact: true });
+  await expect(send).toBeDisabled();
+  await expect(draft).toHaveValue('待发送测试草稿');
+  expect(sent).toBeUndefined();
+  await page.getByRole('button', { name: '不带角色继续聊天' }).click();
+  await send.click();
+  await expect.poll(() => sent?.message).toBe('待发送测试草稿');
+  expect(sent?.system_prompt).toBeUndefined();
+});

@@ -94,6 +94,7 @@ import {
   clearSessionBinding,
   injectDepthPrompts,
   loadCharacters,
+  loadCharactersFromServer,
   loadSessionBinding,
   matchSpeakingCharacter,
   parseReverseEngineeredCard,
@@ -102,6 +103,7 @@ import {
   saveCharacters,
   saveSessionBinding,
   type DreamCharacter,
+  type SessionCharacterBinding,
 } from '../lib/dreamland';
 import { getActivePersona } from '../lib/personas';
 import { downloadMarkdown, sessionToMarkdown } from './chat-export';
@@ -247,27 +249,65 @@ function isTransient(text: string | undefined): boolean {
  * `PUT {"messages":[]}` 写回服务端，一次瞬时 5xx 就永久清空该会话历史
  * （见 docs/ui/UI-AUDIT-2.md P0-1 的运行时实证）。
  */
-async function fetchSessionDetail(id: string): Promise<{
+type ActiveCast = {
+  sessionId: string;
+  required: boolean;
+  binding: SessionCharacterBinding | null;
+  /** Account-scoped server cards stay in memory; never copied to a global cache here. */
+  cards: DreamCharacter[];
+};
+
+type SessionDetail = {
   ok: boolean;
   msgs: DebugMessage[];
   model: string;
   title: string;
   error: string;
-}> {
+  cast: ActiveCast;
+};
+
+async function fetchSessionDetail(id: string, dreamlandRoute = false): Promise<SessionDetail> {
+  const empty: ActiveCast = { sessionId: id, required: dreamlandRoute, binding: null, cards: [] };
   try {
     const detail = await api.getChatSession(id);
+    const session = detail.data?.session;
+    if (detail.success === false || (session?.id && session.id !== id)) throw new Error('Session not available');
+    const serverIds = session?.dreamland_character_ids ?? [];
+    const local = loadSessionBinding(id);
+    const sameOwner = local && (!local.ownerId || local.ownerId === session?.user_id);
+    const sameCast = !serverIds.length || (local?.characterIds.length === serverIds.length &&
+      serverIds.every((characterId, i) => local.characterIds[i] === characterId));
+    let binding = sameOwner && sameCast && local?.systemPrompt.trim() ? local : null;
+    let cards: DreamCharacter[] = [];
+    if (serverIds.length) {
+      const server = await loadCharactersFromServer(api, { cache: false });
+      const matched = serverIds.map((characterId) => server.items.find((item) => item.id === characterId))
+        .filter((item): item is DreamCharacter => Boolean(item));
+      // A successful authoritative read with a missing role invalidates even a
+      // previously saved snapshot. An unavailable read may use only this account's snapshot.
+      if (server.available && matched.length === serverIds.length) cards = matched;
+      else if (server.available || !binding?.ownerId) binding = null;
+      if (cards.length) {
+        binding = {
+          sessionId: id, ownerId: session?.user_id, characterIds: serverIds,
+          characters: cards.map(({ id: characterId, name, avatar }) => ({ id: characterId, name, avatar })),
+          systemPrompt: binding?.systemPrompt ?? '', updatedAt: binding?.updatedAt ?? 0,
+        };
+      }
+    }
     return {
       ok: true,
       msgs: tagCharacterOnLoad(
         (detail.data?.messages ?? []).filter(isDebugMessage).map(fromPersistedMessage),
-        id,
+        binding?.characters ?? [],
       ),
-      model: detail.data?.session.model ?? '',
-      title: detail.data?.session.title ?? '',
+      cast: { sessionId: id, required: dreamlandRoute || serverIds.length > 0 || Boolean(local), binding, cards },
+      model: session?.model ?? '',
+      title: session?.title ?? '',
       error: '',
     };
   } catch (err) {
-    return { ok: false, msgs: [], model: '', title: '', error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, msgs: [], model: '', title: '', error: err instanceof Error ? err.message : String(err), cast: empty };
   }
 }
 
@@ -311,8 +351,7 @@ function consumeDreamlandHandoff(active: string): void {
 
 /** 会话消息载入后的归属补标（批 4）：群聊开场白等以【角色名】开头的消息
  *  在落库时还没打 character，读回时按 roster 补上；未命中不动，不猜测。 */
-function tagCharacterOnLoad(msgs: DebugMessage[], sessionId: string): DebugMessage[] {
-  const roster = loadSessionBinding(sessionId)?.characters ?? [];
+function tagCharacterOnLoad(msgs: DebugMessage[], roster: SessionCharacterBinding['characters']): DebugMessage[] {
   if (!roster.length) return msgs;
   let changed = false;
   const next = msgs.map((m) => {
@@ -376,6 +415,18 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const loadedRef = useRef(false);
   // An optimistic turn is not part of saved conversation history before the input policy decision.
   const pendingAdmissionRef = useRef(false);
+  const [sessionCast, setSessionCast] = useState<ActiveCast | null>(null);
+  const castRef = useRef<ActiveCast | null>(null);
+  const acceptCast = useCallback((cast: ActiveCast): void => {
+    castRef.current = cast;
+    setSessionCast(cast);
+  }, []);
+  const [ordinarySessionId, setOrdinarySessionId] = useState('');
+  const ordinarySessionRef = useRef('');
+  const dreamlandCastMissing = Boolean(
+    activeId && sessionCast?.sessionId === activeId && sessionCast.required &&
+    !sessionCast.binding && !sessionCast.cards.length && ordinarySessionId !== activeId,
+  );
   const [blockedSessionId, setBlockedSessionId] = useState<string | null>(null);
   /** 会话详情读取失败（P0-1）：{ id, message }。非空时 `loadedRef` 保持 false，
    *  debounce / saveActiveNow 全部跳过（**不得**把空消息表写回服务端），
@@ -635,7 +686,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         setLoading(false);
         return;
       }
-      const detail = await fetchSessionDetail(active);
+      const detail = await fetchSessionDetail(active, Boolean(dreamlandSessionId));
       if (cancelled) return;
       activeRef.current = active;
       if (dreamlandSessionId && detail.ok) {
@@ -668,12 +719,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       // R1：角色提示写**会话级 binding**，绝不再污染全局 AssistantConfig.systemPrompt。
       if (!dreamlandSessionId) consumeDreamlandHandoff(active);
       // 顶栏名册：会话绑定的角色（梦境单角色/群聊）
-      setRoster(loadSessionBinding(active)?.characters ?? []);
+      const cast = !detail.cast.required && !dreamlandSessionId
+        ? { ...detail.cast, binding: loadSessionBinding(active) }
+        : detail.cast;
+      setRoster(cast.binding?.characters ?? []);
+      acceptCast(cast);
       loadedRef.current = true;
       setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [dreamlandSessionId, persistConfig, persistSessions]);
+  }, [acceptCast, dreamlandSessionId, persistConfig, persistSessions]);
 
   /* ── 标题总结（AIGX 独有：A2A 由后端 title 字段负责）── */
   const summarizeTitle = useCallback(async (id: string): Promise<void> => {
@@ -801,6 +856,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       addToast(t('会话尚未加载完成，请稍后重试'), 'error');
       return;
     }
+    const ownedCast = castRef.current?.sessionId === activeRef.current ? castRef.current : null;
+    const isCastConversation = ownedCast?.required || Boolean(dreamlandSessionId);
+    const continueOrdinary = ordinarySessionRef.current === activeRef.current;
+    if (isCastConversation && !ownedCast?.binding && !ownedCast?.cards.length && !continueOrdinary) {
+      addToast(t('角色资料未加载，未发送消息。'), 'error');
+      return;
+    }
     // 正则预设·send：发送前改写用户输入（真正发出去/落库的内容）。
     const content = reusePostedContent ? text : applyRegexPresets(text.trim(), 'send');
     if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
@@ -885,12 +947,14 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       stream: true,
     };
     const cfg = configRef.current;
-    // A2：有会话绑定的角色 id → 反查原始卡，动态装配 system prompt + 世界书 + depth_prompt；
-    // 否则回退会话级 systemPrompt（老 binding / 非梦境会话，行为与改造前一致）。
-    const binding = loadSessionBinding(activeRef.current);
-    const cards = binding?.characterIds?.length
-      ? loadCharacters().filter((c) => binding.characterIds.includes(c.id))
+    const binding = continueOrdinary ? null : ownedCast?.binding;
+    const storedCast = binding?.characterIds.length && !binding.ownerId ? loadCharacters() : [];
+    const localCards = storedCast.length && binding
+      ? binding.characterIds.map((id) => storedCast.find((card) => card.id === id))
+        .filter((card): card is DreamCharacter => Boolean(card))
       : [];
+    const cards = continueOrdinary ? [] : ownedCast?.cards.length ? ownedCast.cards
+      : binding && localCards.length === binding.characterIds.length ? localCards : [];
     const recent = wireHistory
       .slice(-8)
       .map((m) => (typeof m.content === 'string' ? m.content : ''));
@@ -914,6 +978,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         : buildRuntimeSystemPrompt(cards[0], recent, { macros, persona });
       // depth_prompt IN_CHAT 注入：无 depth_prompt 时原样返回（history 逐字节不变）
       history = injectDepthPrompts(history, cards, { macros });
+    } else if (isCastConversation || continueOrdinary) {
+      systemPrompt = continueOrdinary ? '' : binding?.systemPrompt.trim() ?? '';
     } else {
       systemPrompt = resolveSessionSystemPrompt(activeRef.current, {
         enabled: cfg.systemPromptEnabled,
@@ -1002,7 +1068,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         }
         // 群聊自动归属（批 4）：正文以「角色名：」/【角色名】开头才打标，未命中留空不猜
         if (!done.character) {
-          const roster = loadSessionBinding(activeRef.current)?.characters ?? [];
+          const roster = continueOrdinary ? [] : ownedCast?.binding?.characters ?? [];
           const hit = matchSpeakingCharacter(done.content, roster);
           if (hit) done = { ...done, character: hit };
         }
@@ -1106,7 +1172,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     reasoningMsRef.current.clear();
     resetAttachments();
     // 名册随会话切换（binding 是会话级）
-    setRoster(loadSessionBinding(id)?.characters ?? []);
+    setRoster(detail.cast.binding?.characters ?? []);
+    acceptCast(detail.cast);
     if (detail.ok) {
       setLoadError(null);
       loadedRef.current = true;
@@ -1117,7 +1184,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       loadedRef.current = false;
     }
     try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
-  }, [guardBusy, persistConfig, resetAttachments, saveActiveNow]);
+  }, [acceptCast, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
 
   /** 会话读取失败后的「重试」：重新拉取当前活动会话详情（P0-1 错误态入口）。 */
   const retryLoadSession = useCallback(async (): Promise<void> => {
@@ -1125,7 +1192,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     if (!id) return;
     setLoading(true);
     const seq = ++openSeqRef.current;
-    const detail = await fetchSessionDetail(id);
+    const detail = await fetchSessionDetail(id, Boolean(dreamlandSessionId));
     if (seq !== openSeqRef.current) return;
     setLoading(false);
     if (!detail.ok) {
@@ -1141,9 +1208,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     } else {
       consumeDreamlandHandoff(id);
     }
-    setRoster(loadSessionBinding(id)?.characters ?? []);
+    const cast = !detail.cast.required && !dreamlandSessionId
+      ? { ...detail.cast, binding: loadSessionBinding(id) }
+      : detail.cast;
+    setRoster(cast.binding?.characters ?? []);
+    acceptCast(cast);
     if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
-  }, [dreamlandSessionId, persistConfig, persistSessions]);
+  }, [acceptCast, dreamlandSessionId, persistConfig, persistSessions]);
 
   const newChat = useCallback(async (): Promise<void> => {
     setSidebarOpen(false);
@@ -1437,7 +1508,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       const copied = res.data?.copied ?? 0;
       const dropped = res.data?.dropped ?? 0;
       if (dreamlandSessionId) {
-        const binding = loadSessionBinding(source);
+        const binding = castRef.current?.sessionId === source ? castRef.current.binding : null;
         if (binding) saveSessionBinding({ ...binding, sessionId: session.id, updatedAt: Date.now() });
         if (conversationMounted.current) openDreamlandSession?.(session.id);
       } else {
@@ -1906,6 +1977,17 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               <div className="asst-empty-warn asst-history-recovery">{modelRecovery}</div>
             )}
 
+            {dreamlandCastMissing && !loading && !loadError ? (
+              <div className="asst-empty-warn asst-history-recovery" role="alert">
+                <p>{t('无法确认这个会话的原角色。草稿已保留，不会套用其他角色。')}</p>
+                <Button variant="outline" size="sm" onClick={() => void retryLoadSession()}>{t('重新读取角色')}</Button>
+                <Button variant="ghost" size="sm" onClick={() => {
+                  ordinarySessionRef.current = activeId;
+                  setOrdinarySessionId(activeId);
+                }}>{t('不带角色继续聊天')}</Button>
+              </div>
+            ) : null}
+
             <AsstComposer
               draft={draft}
               onDraftChange={changeDraft}
@@ -1930,7 +2012,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               onPickEffort={pickEffort}
               busy={busy}
               awaiting={false}
-              canSend={!busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
+              canSend={!dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
               onSend={sendDraft}
               onStop={stop}
               modelAvailable={availability.available}

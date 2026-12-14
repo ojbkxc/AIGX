@@ -151,7 +151,7 @@ async fn retry_transient_overload_in_place(
 }
 
 /// Do not expose empty startup frames before a result that commits the stream.
-async fn guard_chat_prelude(
+pub(super) async fn guard_chat_prelude(
     mut stream: crate::bridge::ChatChunkStream,
 ) -> Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError> {
     use crate::bridge::BridgeError;

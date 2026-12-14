@@ -876,15 +876,19 @@ export default function Logs(): JSX.Element {
     : t('暂无日志');
   // 分页组件在 totalPages<=1 时不渲染；这里仍至少为 1，避免「0 页」出现
   const totalPages = Math.max(1, Math.ceil(total / size));
+  const inflightRead = useRef(0);
   const loadInflight = async (): Promise<void> => {
+    const request = ++inflightRead.current;
     setInflightLoading(true);
     try {
       const res = await api.listInflightRequests();
+      if (request !== inflightRead.current) return;
       setInflight((res?.data ?? []) as import('../types').InflightRequestItem[]);
     } catch (err) {
+      if (request !== inflightRead.current) return;
       addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      setInflightLoading(false);
+      if (request === inflightRead.current) setInflightLoading(false);
     }
   };
 

@@ -480,7 +480,13 @@ pub async fn handle_backup_import_encrypted(
     // 逐键写回（合并 upsert；键长守卫与明文导入同口径）
     let mut written = 0usize;
     let mut skipped = 0usize;
+    let mut protected = 0usize;
     for (key, value) in &records {
+        if crate::sync::snapshot::requires_offline_restore(key) {
+            protected += 1;
+            skipped += 1;
+            continue;
+        }
         if key.is_empty() || key.len() > 512 {
             skipped += 1;
             continue;
@@ -506,10 +512,13 @@ pub async fn handle_backup_import_encrypted(
     );
     tracing::info!("加密备份导入完成: 写入 {written} / 跳过 {skipped}");
     Ok(Json(json!({
-        "success": true,
+        "success": skipped == 0,
+        "message": (skipped > 0).then(|| format!("备份导入未全部完成：已写入 {written} 项，跳过 {skipped} 项（其中 {protected} 项是线上禁止恢复的账务相关数据）。")),
         "data": {
             "written": written,
             "skipped": skipped,
+            "protected": protected,
+            "status": if skipped == 0 { "complete" } else if written > 0 { "partial" } else { "not_applied" },
             "pre_import_backup": pre_path.display().to_string(),
         }
     })))

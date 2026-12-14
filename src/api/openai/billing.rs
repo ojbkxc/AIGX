@@ -1345,6 +1345,19 @@ pub(crate) struct GuardedStream<S, G> {
     /// 形同虚设。只用于 Drop 副作用，故以下划线开头（无读引用）。
     pub(crate) _usage_lease: Option<crate::key_usage::KeyUsageLease>,
 }
+/// Owns the monetary reservation across handler cancellation and SSE handoff.
+pub(crate) struct ResponsesReservation {
+    pub(crate) reservation: Reservation,
+    pub(crate) state: AppState,
+    pub(crate) api_key: Arc<crate::api::auth::ApiKey>,
+}
+
+impl Drop for ResponsesReservation {
+    fn drop(&mut self) {
+        release_reservation(&self.state, &self.api_key, &self.reservation);
+    }
+}
+
 /// Responses 流式计费共享状态（透传方案中 StreamBillingState 的对应物）。
 ///
 /// 与 chat 的差异：透传流不能往客户端 SSE 里塞自定义后缀事件，计费
@@ -1360,6 +1373,8 @@ pub(crate) struct ResponsesBillingState {
     /// 用户原始请求模型名（admin 排查用，无映射时 None）
     pub(crate) origin_model: Option<String>,
     pub(crate) group: String,
+    pub(crate) quota: ResponsesReservation,
+    pub(crate) billable_output: std::sync::atomic::AtomicBool,
     /// 请求侧 input 文本快照（上游未上报 usage 时估算 prompt tokens 用）
     pub(crate) input_text: String,
     /// 上游 usage（input_tokens, output_tokens, **cached**）——旁路解析
@@ -1402,7 +1417,16 @@ impl ResponsesBillingState {
     /// 拆成独立方法，让 [`ResponsesStreamGuard`] 的 Drop 先把估算丢到阻塞
     /// 线程池执行（BPE 每 64KB 切片一次正则编码，大 prompt / 长输出在 tokio
     /// worker 上同步跑会堵住数毫秒到数十毫秒），再回运行时做计费/日志。
+    fn has_billable_usage(&self) -> bool {
+        self.billable_output
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self.usage.lock().is_some()
+    }
+
     fn compute_tokens(&self) -> (u64, u64, u64) {
+        if !self.has_billable_usage() {
+            return (0, 0, 0);
+        }
         let (mut prompt_tokens, mut completion_tokens, cached_tokens) =
             self.usage.lock().unwrap_or((0, 0, 0));
         // 上游未上报 usage 的侧逐项估算
@@ -1444,16 +1468,23 @@ impl ResponsesBillingState {
             .accumulate(prompt_tokens, completion_tokens, 0, 0, 0, 0.0);
 
         // 扣费（try_charge + QuotaLow 通知 + key 扣减）
-        let cost = charge_usage(
-            &self.state,
-            &self.api_key,
-            self.origin_model.as_deref().unwrap_or(&self.model),
-            &self.model,
-            &self.group,
-            prompt_tokens,
-            completion_tokens,
-            cached_tokens,
-        );
+        let cost = if self.has_billable_usage() {
+            settle_usage(
+                &self.state,
+                &self.api_key,
+                self.origin_model.as_deref().unwrap_or(&self.model),
+                &self.model,
+                &self.group,
+                &self.quota.reservation,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
+                None,
+            )
+        } else {
+            release_reservation(&self.state, &self.api_key, &self.quota.reservation);
+            0
+        };
 
         // 记录请求日志（真实耗时）
         let mut log = crate::log::RequestLog::new();
@@ -2098,6 +2129,38 @@ mod price_snapshot_tests {
             compute_cost_from_snapshot_pure(&priced.price_snapshot, 1000, 500, 0),
             12
         );
+    }
+
+    #[test]
+    fn simultaneous_wallet_holds_allow_only_one_request_at_low_balance() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let users = crate::user::UserStore::new(store);
+        let user = users
+            .create(
+                "responses-hold@example.test",
+                "test",
+                crate::user::Role::User,
+                30,
+            )
+            .unwrap();
+        let start = std::sync::Barrier::new(2);
+        let hold = std::thread::scope(|scope| {
+            let claim = || {
+                start.wait();
+                users.reserve_quota(&user.id, 30)
+            };
+            let first = scope.spawn(claim);
+            let second = claim();
+            match (first.join().unwrap(), second) {
+                (Some(hold), None) | (None, Some(hold)) => hold,
+                result => panic!("only one caller can reserve: {result:?}"),
+            }
+        });
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 0);
+        users.release_quota(&user.id, hold);
+        users.release_quota(&user.id, hold);
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 30);
     }
 
     #[test]

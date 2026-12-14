@@ -6,7 +6,7 @@ const model = { id: 'example' };
 const key = { id: 'key', name: 'Test key', status: 'active' };
 const request = {
   id: 'log-1', key_id: 'key', channel_id: 'channel', model: 'example',
-  request_id: 'request-1', status_code: 200, latency_ms: 25,
+  request_id: 'request-1', status_code: 200, latency_ms: 25, output_tokens: 12,
 };
 const ready = { channels: [channel], models: [model], tokens: [key], logs: [] };
 
@@ -32,7 +32,7 @@ describe('gateway setup evidence', () => {
   it('does not mistake admin chat, another key or an errored stream for verified traffic', () => {
     expect(deriveGatewaySetup({ ...ready, logs: [
       { ...request, key_id: null }, { ...request, key_id: 'other' },
-      { ...request, error_msg: 'Stream error' }, { ...request, status_code: 429 },
+      { ...request, output_tokens: 0 }, { ...request, error_msg: 'Stream error' }, { ...request, status_code: 429 },
     ] })).toEqual({ step: 3 });
   });
 

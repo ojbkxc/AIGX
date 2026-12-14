@@ -60,7 +60,7 @@ beforeEach(() => {
   apiMock.listModels.mockResolvedValue({ data: [{ id: 'gpt-4o-mini' }, { id: 'claude-3-5-sonnet' }] });
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
-  apiMock.getChatSession.mockResolvedValue({ data: { session: { id: 'sess-1', title: '', model: '' }, messages: [] } });
+  apiMock.getChatSession.mockImplementation(async (id: string) => ({ data: { session: { id, title: '', model: '' }, messages: [] } }));
   apiMock.replaceChatMessages.mockResolvedValue({ data: { count: 0 } });
   apiMock.getAgentConfig.mockResolvedValue({ data: { tools: [] } });
   apiMock.getChatSettings.mockResolvedValue({ data: {} });
@@ -315,6 +315,9 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
   }
 
   it.each(['web_chat', 'dreamland'] as const)('请求记录携带 %s 客户端页面标注', async (surface) => {
+    if (surface === 'dreamland') localStorage.setItem('aigx_dreamland_session:sess-1', JSON.stringify({
+      sessionId: 'sess-1', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
+    }));
     seedConversation();
     render(
       <MemoryRouter>
@@ -331,6 +334,9 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
   });
 
   it.each(['web_chat', 'dreamland'] as const)('%s: 输入策略拒绝保留草稿及附件，不写入历史或自动重发', async (surface) => {
+    if (surface === 'dreamland') localStorage.setItem('aigx_dreamland_session:sess-1', JSON.stringify({
+      sessionId: 'sess-1', characters: [], systemPrompt: '以角色身份友好回答。', updatedAt: 1,
+    }));
     seedConversation();
     let reject!: (error: Error) => void;
     apiMock.testChannelChatStream.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));

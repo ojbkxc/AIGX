@@ -80,6 +80,9 @@ pub struct ChatSession {
     /// 标题来源三态，语义见模块头（None = 旧数据，按标题内容保守判定）。
     #[serde(default)]
     pub title_source: Option<String>,
+    /// Only role identifiers; prompts and credentials are not stored here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dreamland_character_ids: Vec<String>,
 }
 
 /// fork 结果：新会话 + 有界复制的统计（`dropped` 如实标注，不静默丢）。
@@ -134,6 +137,7 @@ impl ChatSessionStore {
         title: &str,
         model: &str,
         updated_at: Option<i64>,
+        dreamland_character_ids: Vec<String>,
     ) -> anyhow::Result<ChatSession> {
         let now = now_ts();
         let ts = updated_at.filter(|t| *t > 0).unwrap_or(now);
@@ -147,6 +151,7 @@ impl ChatSessionStore {
             parent_session_id: None,
             forked_from_seq: None,
             title_source: None,
+            dreamland_character_ids,
         };
         self.store.put(&Self::session_key(user_id, id), &s)?;
         Ok(s)
@@ -391,6 +396,7 @@ impl ChatSessionStore {
             parent_session_id: Some(parent_id.to_string()),
             forked_from_seq: Some(upto_seq),
             title_source: parent.title_source.clone(),
+            dreamland_character_ids: parent.dreamland_character_ids.clone(),
         };
         self.store
             .put(&Self::session_key(user_id, &child_id), &session)?;
@@ -450,6 +456,8 @@ pub struct CreateChatSessionBody {
     /// 迁移旧会话时保留原时间（unix 秒；缺省用当前时间）。
     #[serde(default)]
     pub updated_at: Option<i64>,
+    #[serde(default)]
+    pub dreamland_character_ids: Vec<String>,
 }
 
 pub async fn handle_create_chat_session(
@@ -462,6 +470,18 @@ pub async fn handle_create_chat_session(
         .title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "新会话".to_string());
+    let cast = body.dreamland_character_ids;
+    if cast.len() > 32
+        || cast
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 192 || id.chars().any(char::is_control))
+        || cast.iter().collect::<std::collections::HashSet<_>>().len() != cast.len()
+    {
+        return Err(error_response(
+            "Invalid Dreamland cast",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
     let session = state
         .chat_sessions
         .create(
@@ -470,6 +490,7 @@ pub async fn handle_create_chat_session(
             &title,
             body.model.as_deref().unwrap_or(""),
             body.updated_at,
+            cast,
         )
         .map_err(|e| error_response(&e.to_string(), StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(Json(json!({ "success": true, "data": session })))
@@ -731,9 +752,25 @@ mod tests {
     }
 
     #[test]
+    fn dreamland_cast_is_owned_and_survives_fork() {
+        let st = store();
+        let cast = vec!["first".to_string(), "second".to_string()];
+        let parent = st
+            .create("u1", "dream", "梦境", "", None, cast.clone())
+            .unwrap();
+        assert_eq!(parent.dreamland_character_ids, cast);
+        st.replace_messages("u1", "dream", &[msg("assistant", "hello")], false)
+            .unwrap();
+        let child = st.fork("u1", "dream", 0).unwrap().unwrap().session;
+        assert_eq!(child.dreamland_character_ids, cast);
+        assert!(st.get("u2", &child.id).unwrap().is_none());
+    }
+
+    #[test]
     fn fork_copies_prefix_and_links_parent() {
         let st = store();
-        st.create("u1", "p", "父会话", "gpt-x", None).unwrap();
+        st.create("u1", "p", "父会话", "gpt-x", None, Vec::new())
+            .unwrap();
         let msgs: Vec<ChatMessage> = (0..4).map(|i| msg("user", &format!("m{i}"))).collect();
         st.replace_messages("u1", "p", &msgs, true).unwrap();
         let out = st.fork("u1", "p", 1).unwrap().unwrap();
@@ -755,7 +792,7 @@ mod tests {
     #[test]
     fn fork_out_of_range_rejects() {
         let st = store();
-        st.create("u1", "p", "t", "", None).unwrap();
+        st.create("u1", "p", "t", "", None, Vec::new()).unwrap();
         st.replace_messages("u1", "p", &[msg("user", "only")], true)
             .unwrap();
         assert!(st.fork("u1", "p", 1).is_err());
@@ -765,7 +802,7 @@ mod tests {
     #[test]
     fn fork_over_message_limit_keeps_tail_and_counts_dropped() {
         let st = store();
-        st.create("u1", "p", "t", "", None).unwrap();
+        st.create("u1", "p", "t", "", None, Vec::new()).unwrap();
         let total = CHAT_FORK_MAX_MESSAGES + 50;
         let msgs: Vec<ChatMessage> = (0..total).map(|i| msg("user", &format!("m{i}"))).collect();
         st.replace_messages("u1", "p", &msgs, true).unwrap();
@@ -784,7 +821,7 @@ mod tests {
     #[test]
     fn fork_over_byte_limit_drops_head_keeps_fork_point() {
         let st = store();
-        st.create("u1", "p", "t", "", None).unwrap();
+        st.create("u1", "p", "t", "", None, Vec::new()).unwrap();
         let big = "x".repeat(8 * 1024);
         let msgs: Vec<ChatMessage> = (0..250).map(|_| msg("user", &big)).collect();
         st.replace_messages("u1", "p", &msgs, true).unwrap();
@@ -804,7 +841,8 @@ mod tests {
     fn llm_title_never_overrides_user_rename() {
         let st = store();
         // 用户手工改名 → title_source=user，LLM 拒绝覆盖
-        st.create("u1", "s", DEFAULT_TITLE, "", None).unwrap();
+        st.create("u1", "s", DEFAULT_TITLE, "", None, Vec::new())
+            .unwrap();
         st.rename_with_source("u1", "s", "我的对话", TITLE_SOURCE_USER)
             .unwrap();
         assert!(!st.try_set_llm_title("u1", "s", "LLM 标题").unwrap());
@@ -813,7 +851,8 @@ mod tests {
         assert_eq!(s.title_source.as_deref(), Some(TITLE_SOURCE_USER));
 
         // auto 标题（截断命名）可被 LLM 接手，写回后置 llm 不再重复覆盖
-        st.create("u1", "s2", DEFAULT_TITLE, "", None).unwrap();
+        st.create("u1", "s2", DEFAULT_TITLE, "", None, Vec::new())
+            .unwrap();
         st.rename_if_default("u1", "s2", "第一条消息").unwrap();
         let s2 = st.get("u1", "s2").unwrap().unwrap();
         assert_eq!(s2.title, "第一条消息");
@@ -829,11 +868,12 @@ mod tests {
     fn legacy_session_without_source_is_conservative() {
         let st = store();
         // 旧数据（title_source=None）+ 非缺省标题：按用户命名处理，不覆盖
-        st.create("u1", "s", "旧标题可能是用户改的", "", None)
+        st.create("u1", "s", "旧标题可能是用户改的", "", None, Vec::new())
             .unwrap();
         assert!(!st.try_set_llm_title("u1", "s", "LLM").unwrap());
         // 旧数据 + 缺省标题：视同 auto，可接手
-        st.create("u1", "s3", DEFAULT_TITLE, "", None).unwrap();
+        st.create("u1", "s3", DEFAULT_TITLE, "", None, Vec::new())
+            .unwrap();
         assert!(st.try_set_llm_title("u1", "s3", "LLM").unwrap());
     }
 
@@ -851,7 +891,8 @@ mod tests {
     #[test]
     fn rename_with_source_keeps_auto_and_falls_back_to_user() {
         let st = store();
-        st.create("u1", "s", DEFAULT_TITLE, "", None).unwrap();
+        st.create("u1", "s", DEFAULT_TITLE, "", None, Vec::new())
+            .unwrap();
         st.rename_with_source("u1", "s", "自动生成的标题", TITLE_SOURCE_AUTO)
             .unwrap();
         let s = st.get("u1", "s").unwrap().unwrap();
@@ -860,7 +901,8 @@ mod tests {
         assert!(st.try_set_llm_title("u1", "s", "LLM 标题").unwrap());
 
         // 未知来源 → user（不被自动覆盖）
-        st.create("u1", "s2", DEFAULT_TITLE, "", None).unwrap();
+        st.create("u1", "s2", DEFAULT_TITLE, "", None, Vec::new())
+            .unwrap();
         st.rename_with_source("u1", "s2", "手工标题", "bogus")
             .unwrap();
         let s2 = st.get("u1", "s2").unwrap().unwrap();
@@ -872,7 +914,7 @@ mod tests {
     #[test]
     fn next_seq_uses_max_not_len_when_keys_have_gaps() {
         let st = store();
-        st.create("u1", "s", "t", "", None).unwrap();
+        st.create("u1", "s", "t", "", None, Vec::new()).unwrap();
         // 直接写 seq=0 与 seq=5（中间空洞 1..=4）
         st.store
             .put(&ChatSessionStore::msg_key("u1", "s", 0), &msg("user", "a"))

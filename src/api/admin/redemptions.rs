@@ -130,41 +130,51 @@ pub async fn handle_redeem(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    match state.redemption_store.redeem(&body.code, &user.id) {
-        Ok(quota) => {
-            if let Err(e) = state.user_store.add_quota_with_kind(
-                &user.id,
-                quota,
-                crate::user::wallet::WalletEventKind::Redemption,
-            ) {
-                tracing::error!("Failed to add quota after redemption: {e}");
-                // B03 修复：入账失败时回滚兑换码为 unused，允许用户重试，
-                // 避免配额永久丢失后反复报 already used。
-                if let Err(re) = state.redemption_store.rollback_redeem(&body.code, &user.id) {
-                    tracing::error!(
-                        "CRITICAL: failed to rollback redemption {}: {re} (quota={} user={}), manual compensation required",
-                        body.code, quota, user.id
-                    );
-                }
-                return error_response("Failed to add quota", StatusCode::INTERNAL_SERVER_ERROR)
-                    .into_response();
+    let redemption = state.redemption_store.clone();
+    let users = state.user_store.clone();
+    let user_id = user.id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let claim = redemption.claim_for_wallet(&body.code, &user_id)?;
+        let already_posted = crate::redemption::RedemptionStore::wallet_claim_posted(&claim);
+        let replayed = if !already_posted {
+            let credited = users.credit_redemption_once(&user_id, &claim.id, claim.quota)?;
+            anyhow::ensure!(credited == claim.quota, "redemption receipt amount changed");
+            !redemption.complete_wallet_claim(&claim.id, &user_id)?
+        } else {
+            true
+        };
+        Ok::<_, anyhow::Error>((claim, replayed))
+    })
+    .await;
+    match result {
+        Ok(Ok((claim, replayed))) => {
+            if !replayed {
+                record_audit(
+                    &state,
+                    &user.id,
+                    "redeem",
+                    &format!("redemption:{}", claim.id),
+                    None,
+                    Some(serde_json::json!({ "user_id": user.id, "quota": claim.quota })),
+                );
             }
-            let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(
-                &state,
-                &admin_id,
-                "redeem",
-                &format!("redemption:{}", body.code),
-                None,
-                Some(serde_json::json!({ "user_id": user.id, "quota": quota })),
-            );
             Json(serde_json::json!({
                 "success": true,
-                "data": { "quota": quota },
-                "message": format!("兑换成功，获得 {} 配额", quota),
+                "data": { "quota": claim.quota, "replayed": replayed },
+                "message": format!("兑换成功，获得 {} 配额", claim.quota),
             }))
             .into_response()
         }
-        Err(e) => error_response(&e.to_string(), StatusCode::BAD_REQUEST).into_response(),
+        Ok(Err(error)) if error.is::<crate::redemption::InvalidRedemption>() => {
+            error_response(&error.to_string(), StatusCode::BAD_REQUEST).into_response()
+        }
+        _ => {
+            tracing::warn!(user_id = %user.id, "Redemption unavailable; claim may still be recoverable");
+            error_response(
+                "暂时无法确认兑换，请稍后用同一账号重试原兑换码",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .into_response()
+        }
     }
 }

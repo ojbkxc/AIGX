@@ -454,6 +454,10 @@ export const endpoints = {
   // 日志与审计
   listRequestLogs: (params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<ApiList<Record<string, unknown>>> =>
     request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/requests?${buildQuery(params)}`, null, { signal }),
+  getGatewayVerification: (params: { key_id: string; model: string; request_id?: string }, signal?: AbortSignal) =>
+    request<ApiResponse<{ id: string; request_id?: string | null; status_code: number; latency_ms: number; verified: boolean } | null>>(
+      'GET', `${API_BASE}/logs/gateway-verification?${buildQuery(params)}`, null, { signal },
+    ),
   /** 在途请求（管理员）：正在跑、尚未落日志的请求 */
   listInflightRequests: (signal?: AbortSignal): Promise<ApiList<InflightRequestItem>> =>
     request<ApiList<InflightRequestItem>>('GET', `${API_BASE}/logs/inflight`, null, { signal }),

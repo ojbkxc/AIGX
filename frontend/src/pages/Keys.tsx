@@ -1711,11 +1711,11 @@ export function KeysPanel({
  * 网关 Base URL 一键复制 + 折叠的 curl 示例 + 文档/价格入口。
  * 文档与完整文档仍是本页 Tab（?tab=docs / ?tab=api），模型价格在 /pricing。
  */
-function KeysQuickAccess(): JSX.Element {
+function KeysQuickAccess({ model }: { model: string }): JSX.Element {
   const { t } = useTranslation();
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const base = `${origin}/v1`;
-  const [copyStatus, setCopyStatus] = useState<{ kind: 'base' | 'curl'; ok: boolean } | null>(null);
+  const [copyStatus, setCopyStatus] = useState<{ kind: 'base' | 'curl' | 'reply'; ok: boolean } | null>(null);
   const copyRequest = useRef(0);
   const clearCopyStatus = useRef<number | undefined>(undefined);
   useEffect(() => () => {
@@ -1725,7 +1725,11 @@ function KeysQuickAccess(): JSX.Element {
   // Model discovery makes the first request independent of this gateway's
   // model inventory. Secrets are supplied locally through an environment variable.
   const curl = `curl "${base}/models" -H "Authorization: Bearer $AIGX_API_KEY"`;
-  const doCopy = async (kind: 'base' | 'curl', text: string): Promise<void> => {
+  // Quote the JSON for POSIX shells without allowing a model identifier to become shell syntax.
+  const payload = JSON.stringify({ model: model || 'YOUR_MODEL_ID', messages: [{ role: 'user', content: 'Reply with OK.' }], stream: false });
+  const shellPayload = "'" + payload.replace(/'/g, "'\\''") + "'";
+  const reply = `curl -i "${base}/chat/completions" -H "Authorization: Bearer $AIGX_API_KEY" -H "Content-Type: application/json" --data ${shellPayload}`;
+  const doCopy = async (kind: 'base' | 'curl' | 'reply', text: string): Promise<void> => {
     const request = ++copyRequest.current;
     window.clearTimeout(clearCopyStatus.current);
     setCopyStatus(null);
@@ -1754,6 +1758,18 @@ function KeysQuickAccess(): JSX.Element {
           <pre>{curl}</pre>
           <Button variant="outline" size="xs" onClick={() => { void doCopy('curl', curl); }}>
             {copyStatus?.ok && copyStatus.kind === 'curl' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制示例')}</>}
+          </Button>
+        </div>
+      </details>
+      <details className="kqa-curl" open={Boolean(model) || undefined}>
+        <summary>{t('发送第一条真实消息')}</summary>
+        <p>{t('先用模型列表确认此密钥允许的模型，再用该模型发送消息。仅获取模型列表不算验证。')}</p>
+        <p>{t('在本地终端设置 AIGX_API_KEY，不要把密钥粘贴到聊天或截图。')}</p>
+        {!model && <p>{t('先把 YOUR_MODEL_ID 替换为模型列表中的 ID。')}</p>}
+        <div className="kqa-curl-body">
+          <pre>{reply}</pre>
+          <Button variant="outline" size="xs" onClick={() => { void doCopy('reply', reply); }}>
+            {copyStatus?.ok && copyStatus.kind === 'reply' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制消息示例')}</>}
           </Button>
         </div>
       </details>
@@ -1808,7 +1824,7 @@ export default function Keys(): JSX.Element {
         panels={{
           keys: (
             <>
-              <KeysQuickAccess />
+              <KeysQuickAccess model={(params.get('model') ?? '').slice(0, 256)} />
               <KeysPanel focusedKeyId={focusedKeyId} onClearKeyFocus={clearKeyFocus} />
             </>
           ),

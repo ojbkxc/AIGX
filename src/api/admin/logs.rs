@@ -197,6 +197,80 @@ pub async fn handle_list_request_logs(
     })))
 }
 
+#[derive(Deserialize)]
+pub struct GatewayVerificationQuery {
+    key_id: String,
+    model: String,
+    request_id: Option<String>,
+}
+
+/// Admin-only read: no key secret, content, upstream response, or charging operation.
+pub async fn handle_gateway_verification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<GatewayVerificationQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let valid =
+        |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
+    if !valid(&query.key_id)
+        || !valid(&query.model)
+        || query.request_id.as_deref().is_some_and(|id| !valid(id))
+    {
+        return Err(error_response(
+            "Invalid gateway verification target",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let key = state
+        .api_key_store
+        .list()
+        .into_iter()
+        .find(|key| key.id == query.key_id)
+        .ok_or_else(|| error_response("Gateway key not found", StatusCode::NOT_FOUND))?;
+    let store = state.log_store.clone();
+    let row = tokio::task::spawn_blocking(move || {
+        if let Some(request_id) = query.request_id {
+            return Ok(store
+                .requests
+                .get_by_request_id(&request_id)
+                .filter(|row| row.gateway_verification_target(&query.key_id, &query.model)));
+        }
+        let rows = store.requests.gateway_verification_candidates(
+            key.user_id.as_deref(),
+            &query.key_id,
+            &query.model,
+            chrono::Utc::now().timestamp(),
+        )?;
+        Ok::<_, anyhow::Error>(rows.into_iter().last())
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Verification lookup failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?
+    .map_err(|_| {
+        error_response(
+            "Verification lookup failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?;
+    Ok(Json(
+        serde_json::json!({ "success": true, "data": row.map(|row| {
+        let verified = row.gateway_verification_has_reply();
+        serde_json::json!({
+            "id": row.id,
+            "request_id": row.request_id,
+            "status_code": row.status_code,
+            "latency_ms": row.latency_ms,
+            "verified": verified,
+        })
+    }) }),
+    ))
+}
+
 /// 列出审计日志（仅管理员，审计日志保持 admin only）
 pub async fn handle_list_audit_logs(
     State(state): State<AppState>,

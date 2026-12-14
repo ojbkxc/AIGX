@@ -759,6 +759,13 @@ fn paths_logs() -> Value {
                 query_param("end", "integer", "截止 unix 时间戳")
             ])
         },
+        "/api/logs/gateway-verification": {
+            "get": op_params("日志", "管理员核对指定 Key 和模型的已留存真实请求，非实时测试", &[
+                query_param("key_id", "string", "指定网关 Key 的 ID，不是明文 Key"),
+                query_param("model", "string", "指定模型名"),
+                query_param("request_id", "string", "可选的精确请求编号")
+            ])
+        },
         "/api/logs/requests/export": {
             "get": op_params("日志", "导出请求日志", &[
                 query_param("format", "string", "导出格式"),
@@ -1854,6 +1861,7 @@ mod tests {
         add("/api/logs/audits/clear", &["delete"]);
         add("/api/logs/cleanup", &["post"]);
         add("/api/logs/requests", &["delete", "get"]);
+        add("/api/logs/gateway-verification", &["get"]);
         add("/api/logs/requests/clear", &["delete"]);
         add("/api/logs/requests/export", &["get"]);
         add("/api/logs/retention", &["get", "put"]);

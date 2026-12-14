@@ -10,13 +10,15 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use futures::{Stream, StreamExt};
+use futures::{stream::BoxStream, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::api::failover::FailoverBudget;
 use crate::channel::{Channel, ChannelType};
 
 use super::super::common::{error_response, verify_user};
+use super::chat_quota::{ChatQuota, ChatQuotaError, CHAT_TEST_QUOTA_PER_REQUEST};
 use crate::api::openai::AppState;
 
 /// 调试入口的选路键：与数据面同口径走**链式**全局映射（A→B→C 追到链尾）。
@@ -152,14 +154,9 @@ fn group_model_gate(
     Ok(())
 }
 
-/// B-04：流式守卫的终态裁决（纯函数，供单测钉住「停止/断流是否扣费」）。
-///
-/// - 出错帧（`errored`）：502，不扣（上游已失败，没有可计费的完整产出）。
-/// - 正常走完（`completed`）：200，扣。
-/// - 客户端在流结束前中止（未 completed 且未 errored）：有产出则按「已消费
-///   部分」扣、200（避免白嫖）；无任何产出（首帧前中止）则不扣、记 499。
-///
-/// 返回 `(status_code, charge, error_msg)`。
+/// A completed stream without meaningful output is not billable. An upstream
+/// error remains non-billable; disconnect after meaningful output retains the
+/// existing charge policy for an already delivered portion.
 fn stream_guard_outcome(
     completed: bool,
     errored: bool,
@@ -167,12 +164,37 @@ fn stream_guard_outcome(
 ) -> (u16, bool, Option<&'static str>) {
     if errored {
         (502, false, Some("upstream stream error"))
-    } else if completed || produced {
-        // 正常走完，或客户端中止前已有产出（已消费部分不白嫖）→ 200 扣费
+    } else if produced {
         (200, true, None)
+    } else if completed {
+        (200, false, None)
     } else {
         (499, false, Some("client closed before first event"))
     }
+}
+
+fn nonempty_output(text: Option<&str>) -> bool {
+    text.is_some_and(|text| !text.trim().is_empty())
+}
+
+fn has_tool_output(calls: Option<&Value>) -> bool {
+    calls.and_then(Value::as_array).is_some_and(|calls| {
+        calls.iter().any(|call| {
+            nonempty_output(call.pointer("/function/name").and_then(Value::as_str))
+                || nonempty_output(call.pointer("/function/arguments").and_then(Value::as_str))
+                // Explicit Anthropic non-stream normalizes tool_use to name/input.
+                || nonempty_output(call.get("name").and_then(Value::as_str))
+        })
+    })
+}
+
+fn passthrough_output(frame: &Value) -> bool {
+    let delta = frame.pointer("/choices/0/delta").unwrap_or(&Value::Null);
+    ["content", "reasoning_content", "reasoning"]
+        .into_iter()
+        .any(|key| nonempty_output(delta.get(key).and_then(Value::as_str)))
+        || nonempty_output(frame.pointer("/delta/text").and_then(Value::as_str))
+        || has_tool_output(delta.get("tool_calls"))
 }
 
 ///
@@ -269,62 +291,6 @@ fn reasoning_effort_level(raw: &Option<String>) -> Option<&'static str> {
         Some("high") => Some("high"),
         _ => None,
     }
-}
-
-/// 聊天页按次计费：每次请求扣固定额度（用户要求 1 次请求 = 2 额度）。
-///
-/// 与 playground 计费同序：订阅池优先 + 钱包兜底；管理员豁免
-/// （调试渠道是管理职责）。仅在收到上游成功响应后调用。
-const CHAT_TEST_QUOTA_PER_REQUEST: i64 = 2;
-
-fn charge_chat_test_request(state: &AppState, user_id: &str) {
-    if state.user_store.get_by_id(user_id).is_none() {
-        return;
-    }
-    let mut remaining = CHAT_TEST_QUOTA_PER_REQUEST;
-    let now = chrono::Utc::now().timestamp();
-    for sub in state.subscription_store.find_active(user_id, now) {
-        if remaining <= 0 {
-            break;
-        }
-        let pool = if sub.amount_total > 0 {
-            sub.amount_total - sub.amount_used
-        } else {
-            remaining
-        };
-        let take = pool.min(remaining);
-        if take > 0 && state.subscription_store.try_charge(&sub.id, take) {
-            remaining -= take;
-        }
-    }
-    if remaining > 0 && !state.user_store.try_charge(user_id, remaining) {
-        tracing::warn!("chat_test charge failed for user {user_id} (insufficient quota)");
-    }
-}
-
-/// B-02：发起上游前的配额预检（纯函数，供单测钉住口径）。
-///
-/// 与 [`charge_chat_test_request`] 的扣费口径**同源**：订阅池先承接，余量
-/// 走钱包。`sub_pools` 为每个活跃订阅的 `(amount_total, amount_used)`；
-/// `amount_total == 0` 视为不限量池（与扣费函数一致，直接放行）。
-///
-/// 注意：这是「预检」不是「预留」——预检与真正扣费之间仍有并发窗口，
-/// 但它挡住了「余额为 0 仍可无限对话」的欠费漏洞（原实现只在成功后才
-/// 尝试扣费，失败仅 warn，请求照样成功）。
-fn chat_test_quota_sufficient(
-    wallet_remaining: i64,
-    sub_pools: impl IntoIterator<Item = (i64, i64)>,
-) -> bool {
-    let mut avail = 0i64;
-    for (total, used) in sub_pools {
-        if total > 0 {
-            avail = avail.saturating_add((total - used).max(0));
-        } else {
-            // 0 额度上限 = 不限量池（与扣费函数同口径）
-            return true;
-        }
-    }
-    avail.saturating_add(wallet_remaining) >= CHAT_TEST_QUOTA_PER_REQUEST
 }
 
 /// OpenAI 协议 chat_test 出站请求体（抽纯函数供单测钉住注入行为）。
@@ -465,8 +431,9 @@ impl ChatTestAttemptError {
 }
 
 /// chat_test 的调度留痕（与数据面 `RequestLog` 同字段，AI 运维调试面据此看链路）。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct ChatTestTrace {
+    quota: Option<std::sync::Arc<ChatQuota>>,
     chat_surface: Option<crate::log::ChatLogSurface>,
     /// 候选渠道 id（按尝试顺序）
     candidate_channels: Vec<String>,
@@ -479,6 +446,12 @@ struct ChatTestTrace {
 }
 
 impl ChatTestTrace {
+    fn finish_quota(&self, billable: bool) {
+        if let Some(quota) = &self.quota {
+            quota.finish(billable);
+        }
+    }
+
     /// 真实上游调用次数（含重试；为空时按 1 计——与改造前的固定值同口径）。
     fn attempts(&self) -> u32 {
         std::cmp::max(1, self.attempt_details.len() as u32)
@@ -545,6 +518,7 @@ struct ChatTestSuccessLog {
     channel_name: String,
     model: String,
     usage_json: Value,
+    billable: bool,
     accumulated_text: Option<String>,
     request_body: Value,
     upstream_url: String,
@@ -593,9 +567,8 @@ where
 /// 每个渠道**最多打一次**；某轮失败且 `retryable` 才切下一个，不可重试立即收手
 /// （换一家大概率同样失败）。
 ///
-/// 不额外套时间预算：等待上限由「候选数 × 单次 120s 超时」天然界定。数据面的
-/// 90s 总预算在调试入口会把「第一个慢渠道超时」直接判成终态、根本走不到切换，
-/// 与「直到能成功」冲突。
+/// 自动请求使用共享预算；显式固定渠道诊断保留原有行为。
+#[allow(clippy::too_many_arguments)]
 async fn chat_test_failover<A>(
     candidates: Vec<(Channel, Option<String>)>,
     model: &str,
@@ -603,6 +576,7 @@ async fn chat_test_failover<A>(
     // > 全局映射 > 原名）；由调用方注入以便单测不依赖全局 ModelMapper。
     upstream_of: impl Fn(&Channel, &str) -> String,
     trace: ChatTestTrace,
+    mut budget: Option<(FailoverBudget, std::time::Duration)>,
     provider_of: impl Fn(&str) -> Option<String>,
     refresh: impl Fn(Channel) -> Result<Channel, &'static str>,
     mut attempt: A,
@@ -612,7 +586,14 @@ where
 {
     let mut chain = trace;
     let mut last_error: Option<String> = None;
+    let mut exhausted_reason = None;
     for (ch, notice) in candidates {
+        if let Some((budget, _)) = &budget {
+            if !budget.can_attempt() {
+                exhausted_reason = Some(budget.exhausted_reason());
+                break;
+            }
+        }
         let channel_id = ch.id.clone();
         let ch = match refresh(ch) {
             Ok(current) => current,
@@ -640,7 +621,29 @@ where
         };
         // 失败轮明细复用同一上下文（尝试内部只负责状态位）
         let detail_ctx = ctx.clone();
-        match attempt(ch.clone(), ctx).await {
+        let result = if let Some((budget, window)) = &mut budget {
+            if !budget.can_attempt() {
+                exhausted_reason = Some(budget.exhausted_reason());
+                break;
+            }
+            budget.record_attempt();
+            match budget
+                .run_candidate(Some(*window), attempt(ch.clone(), ctx))
+                .await
+            {
+                Ok(result) => result,
+                Err(deadline) => {
+                    if deadline.request_budget_exhausted {
+                        exhausted_reason = Some(budget.exhausted_reason());
+                    }
+                    let error = deadline.into_bridge_error();
+                    Err(ChatTestAttemptError::from_bridge(&error, error.to_string()))
+                }
+            }
+        } else {
+            attempt(ch.clone(), ctx).await
+        };
+        match result {
             Ok(success) => {
                 chain.selected_channel = Some(ch.id.clone());
                 chain.attempt_details.push(success.detail.clone());
@@ -667,14 +670,14 @@ where
             }
         }
     }
-    let error = Some(chat_test_aggregate_error(
-        &chain.attempt_details,
-        last_error,
-    ));
+    let mut error = chat_test_aggregate_error(&chain.attempt_details, last_error);
+    if let Some(reason) = exhausted_reason {
+        error = format!("网站聊天尝试预算耗尽：{error}（{reason}）");
+    }
     ChatTestFailover {
         success: None,
         trace: chain,
-        error,
+        error: Some(error),
     }
 }
 
@@ -714,6 +717,106 @@ fn chat_test_aggregate_error(
     out
 }
 
+/// Buffer framing metadata only while selection is in progress; replay it
+/// unchanged on success. No response or billable guard exists to drop on a
+/// timeout here, so the next candidate cannot duplicate visible output.
+async fn preflight_chat_stream<T, E>(
+    mut stream: BoxStream<'static, Result<T, E>>,
+    mut usable: impl FnMut(&T) -> Result<bool, ChatTestAttemptError>,
+) -> Result<BoxStream<'static, Result<T, E>>, ChatTestAttemptError>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    const MAX_PREFIX_CHUNKS: usize = 128;
+    let mut prefix = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk =
+            item.map_err(|error| ChatTestAttemptError::from_transport(error.to_string()))?;
+        let ready = usable(&chunk)?;
+        prefix.push(Ok(chunk));
+        if ready {
+            return Ok(futures::stream::iter(prefix).chain(stream).boxed());
+        }
+        if prefix.len() >= MAX_PREFIX_CHUNKS {
+            return Err(ChatTestAttemptError::from_decode(
+                "等待首个有效 SSE 事件时帧数超限".into(),
+            ));
+        }
+    }
+    Err(ChatTestAttemptError::from_decode(
+        "上游 SSE 在首个有效事件前结束".into(),
+    ))
+}
+
+fn chat_sse_has_output(frame: &Value) -> bool {
+    let choices = frame.get("choices").and_then(Value::as_array);
+    frame.get("usage").is_some_and(Value::is_object)
+        || choices.is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let terminal = choice.get("finish_reason").is_some_and(|r| !r.is_null());
+                terminal
+                    || choice.get("delta").is_some_and(|delta| {
+                        let text = ["content", "reasoning_content", "reasoning", "refusal"];
+                        text.into_iter().any(|key| {
+                            delta
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.is_empty())
+                        }) || delta
+                            .get("tool_calls")
+                            .and_then(Value::as_array)
+                            .is_some_and(|calls| !calls.is_empty())
+                            || delta.get("function_call").is_some_and(Value::is_object)
+                    })
+            })
+        })
+}
+
+async fn preflight_chat_sse<E>(
+    stream: BoxStream<'static, Result<bytes::Bytes, E>>,
+) -> Result<BoxStream<'static, Result<bytes::Bytes, E>>, ChatTestAttemptError>
+where
+    E: std::fmt::Display + Send + 'static,
+{
+    let mut decoder = crate::sse::SseDecoder::new();
+    let mut prefix_bytes = 0usize;
+    preflight_chat_stream(stream, |bytes| {
+        prefix_bytes = prefix_bytes.saturating_add(bytes.len());
+        if prefix_bytes > crate::sse::MAX_EVENT_BYTES {
+            return Err(ChatTestAttemptError::from_decode(
+                "等待首个有效 SSE 事件时字节数超限".into(),
+            ));
+        }
+        for event in decoder.feed(bytes.as_ref()) {
+            match event {
+                crate::sse::SseEvent::Data(data) => {
+                    if let Ok(frame) = serde_json::from_str::<Value>(&data) {
+                        if frame.get("error").is_some_and(|error| !error.is_null()) {
+                            return Err(ChatTestAttemptError::from_decode(
+                                "上游 SSE 在有效输出前返回错误".into(),
+                            ));
+                        }
+                        if chat_sse_has_output(&frame) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                crate::sse::SseEvent::Done => {
+                    return Err(ChatTestAttemptError::from_decode(
+                        "上游 SSE 在首个有效事件前结束".into(),
+                    ));
+                }
+                crate::sse::SseEvent::Error(error) => {
+                    return Err(ChatTestAttemptError::from_decode(error));
+                }
+            }
+        }
+        Ok(false)
+    })
+    .await
+}
+
 /// 单渠道尝试（原 handler 的协议分支逐字搬入，失败改成返回 `Err`）。
 ///
 /// 三种链路各自把失败映射成 [`ChatTestAttemptError`]：
@@ -737,6 +840,7 @@ async fn chat_test_attempt_once(
 ) -> Result<ChatTestSuccess, ChatTestAttemptError> {
     let model = ctx.model.clone();
     let stream = body.stream;
+    let automatic = body.channel_id.trim().is_empty();
     let protocol = body.protocol.to_lowercase();
     let is_anthropic = protocol == "anthropic";
 
@@ -842,6 +946,14 @@ async fn chat_test_attempt_once(
                 }
             };
             let detail = ctx.detail(&ch, Some(200), None, Some(chrono::Utc::now().timestamp()));
+            let s = if automatic {
+                preflight_chat_stream(s, |chunk| {
+                    Ok(crate::api::openai::chat_chunk_has_output(chunk))
+                })
+                .await?
+            } else {
+                s
+            };
             let body_stream = bridge_chat_test_stream(
                 s,
                 state.clone(),
@@ -904,6 +1016,7 @@ async fn chat_test_attempt_once(
                         channel_name: ch.name.clone(),
                         model: model.clone(),
                         usage_json,
+                        billable: nonempty_output(Some(&content)),
                         accumulated_text: Some(content),
                         request_body: payload_for_log,
                         upstream_url: bridge_url,
@@ -988,19 +1101,25 @@ async fn chat_test_attempt_once(
             // 流式：上游 SSE 字节流原样透传。
             // 不能再包一层 Sse::Event —— 那会产出 data: data: {...}
             // 嵌套帧，前端按 OpenAI SSE 解析时全部丢弃，表现为无回复。
+            let upstream_headers = [
+                ("Content-Type", "text/event-stream; charset=utf-8"),
+                ("Cache-Control", "no-cache"),
+            ];
+            // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
+            let upstream_stream = resp.bytes_stream().boxed();
+            let upstream_stream = if automatic {
+                preflight_chat_sse(upstream_stream).await?
+            } else {
+                upstream_stream
+            };
             let detail = ctx.detail(
                 &ch,
                 Some(status.as_u16()),
                 None,
                 Some(chrono::Utc::now().timestamp()),
             );
-            let upstream_headers = [
-                ("Content-Type", "text/event-stream; charset=utf-8"),
-                ("Cache-Control", "no-cache"),
-            ];
-            // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
             let logged = chat_test_logged_stream(
-                resp.bytes_stream(),
+                upstream_stream,
                 state.clone(),
                 user.clone(),
                 ch.id.clone(),
@@ -1054,6 +1173,7 @@ async fn chat_test_attempt_once(
                         channel_name: ch.name.clone(),
                         model: model.clone(),
                         usage_json: json,
+                        billable: nonempty_output(Some(&content)),
                         accumulated_text: None,
                         request_body: payload,
                         upstream_url: url,
@@ -1121,12 +1241,6 @@ async fn chat_test_attempt_once(
         ));
     }
     if stream {
-        let detail = ctx.detail(
-            &ch,
-            Some(status.as_u16()),
-            None,
-            Some(chrono::Utc::now().timestamp()),
-        );
         let upstream_headers = [
             ("Content-Type", "text/event-stream; charset=utf-8"),
             ("Cache-Control", "no-cache"),
@@ -1140,6 +1254,18 @@ async fn chat_test_attempt_once(
             model.clone(),
         );
         // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
+        let normalized = normalized.boxed();
+        let normalized = if automatic {
+            preflight_chat_sse(normalized).await?
+        } else {
+            normalized
+        };
+        let detail = ctx.detail(
+            &ch,
+            Some(status.as_u16()),
+            None,
+            Some(chrono::Utc::now().timestamp()),
+        );
         let logged = chat_test_logged_stream(
             normalized,
             state.clone(),
@@ -1170,6 +1296,9 @@ async fn chat_test_attempt_once(
         Ok(json) => {
             // B-06（非流式）：usage/thinking/tool_use 归一化（见函数注释）。
             let data = normalize_anthropic_response(&json);
+            let billable = nonempty_output(data.get("content").and_then(Value::as_str))
+                || nonempty_output(data.get("reasoning").and_then(Value::as_str))
+                || has_tool_output(data.get("tool_calls"));
             let detail = ctx.detail(
                 &ch,
                 Some(status.as_u16()),
@@ -1189,6 +1318,7 @@ async fn chat_test_attempt_once(
                     channel_name: ch.name.clone(),
                     model: model.clone(),
                     usage_json: json,
+                    billable,
                     accumulated_text: None,
                     request_body: payload,
                     upstream_url: url,
@@ -1512,35 +1642,52 @@ pub async fn handle_channel_chat_test(
         }
     }
 
-    // B-02：配额预检。原实现只在**上游成功之后**尝试扣费，且扣费失败仅 warn，
-    // 余额为 0 的用户可以无限免费对话（上游 token 真实消耗）。这里在发起上游
-    // 前先按与扣费同口径的「订阅池 + 钱包」估算可用额度，不足 2 直接 402。
-    if !user.is_admin() {
-        let fresh = state
-            .user_store
-            .get_by_id(&user.id)
-            .unwrap_or_else(|| user.clone());
-        let now = chrono::Utc::now().timestamp();
-        let pools: Vec<(i64, i64)> = state
-            .subscription_store
-            .find_active(&user.id, now)
-            .into_iter()
-            .map(|s| (s.amount_total, s.amount_used))
-            .collect();
-        if !chat_test_quota_sufficient(fresh.remaining(), pools) {
-            return error_response(
-                &format!(
-                    "配额不足：本次对话需要 {CHAT_TEST_QUOTA_PER_REQUEST} 额度，请充值或开通订阅"
-                ),
-                StatusCode::PAYMENT_REQUIRED,
-            )
-            .into_response();
+    // Reserve before creating an upstream request, after all local policy and
+    // permission decisions. This one allocation is shared by every retry.
+    let quota = if user.is_admin() {
+        None
+    } else {
+        let users = state.user_store.clone();
+        let subscriptions = state.subscription_store.clone();
+        let user_id = user.id.clone();
+        match tokio::task::spawn_blocking(move || {
+            ChatQuota::reserve(users, subscriptions, &user_id, false)
+        })
+        .await
+        {
+            Ok(Ok(quota)) => quota,
+            Ok(Err(ChatQuotaError::Insufficient)) => {
+                return error_response(
+                    &format!(
+                        "配额不足：本次对话需要 {CHAT_TEST_QUOTA_PER_REQUEST} 额度，请充值或开通订阅"
+                    ),
+                    StatusCode::PAYMENT_REQUIRED,
+                )
+                .into_response();
+            }
+            Ok(Err(ChatQuotaError::Storage(error))) => {
+                tracing::error!(%error, "Could not reserve website chat quota");
+                return error_response(
+                    "无法预留本次对话额度，请稍后重试",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .into_response();
+            }
+            Err(error) => {
+                tracing::error!(%error, "Website chat quota reservation worker failed");
+                return error_response(
+                    "无法预留本次对话额度，请稍后重试",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .into_response();
+            }
         }
-    }
+    };
 
     // 调度留痕在候选定型（含上面的模型收窄）后再建，`candidate_channels` 才是
     // 真正会按顺序尝试的那份名单。
     let trace = ChatTestTrace {
+        quota,
         chat_surface: body
             .chat_surface
             .as_ref()
@@ -1575,20 +1722,32 @@ pub async fn handle_channel_chat_test(
     let mut messages: Vec<Value> = body.history.clone();
     messages.push(serde_json::json!({ "role": "user", "content": body.message.clone() }));
 
-    let client = match reqwest::Client::builder()
-        // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
-        .http1_only()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return error_response(
-                &format!("HTTP client error: {e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
+    let (client, budget) = if explicit_channel {
+        let client = match reqwest::Client::builder()
+            .http1_only()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => {
+                return error_response(
+                    &format!("HTTP client error: {error}"),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+                .into_response()
+            }
+        };
+        (client, None)
+    } else {
+        let budget = if body.stream {
+            (
+                FailoverBudget::new(),
+                crate::bridge::max_first_event_deadline(),
             )
-            .into_response()
-        }
+        } else {
+            FailoverBudget::for_nonstream()
+        };
+        (state.http_client.as_ref().clone(), Some(budget))
     };
 
     // 供应商标识反查（与请求日志 provider 列同一把刀）：先克隆一份给只读闭包，
@@ -1601,6 +1760,7 @@ pub async fn handle_channel_chat_test(
         &model,
         |ch, m| crate::api::openai::resolve_upstream_model(m, Some(ch), &state.model_mapper),
         trace,
+        budget,
         |cid: &str| crate::api::openai::resolve::provider_of_channel_id(&provider_state, cid),
         |planned| {
             if explicit_channel {
@@ -1661,7 +1821,7 @@ pub async fn handle_channel_chat_test(
                 latency_ms,
                 &failover.trace,
                 200,
-                true,
+                log.billable,
                 None,
             );
         }
@@ -1924,6 +2084,8 @@ fn bridge_chat_test_stream(
     // 输出文本累积（估算 completion tokens；含 reasoning）
     let acc = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
     let acc_for_map = acc.clone();
+    let produced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let produced_for_map = produced.clone();
     // #21/B：bridge 归一化块的 usage 字段（OpenAI include_usage 终帧 /
     // Anthropic message_delta 已在 bridge 内解析成 UsageStats）。有真值时
     // 流尾直接用真值（estimated=false），没有才自报估算。
@@ -1947,6 +2109,17 @@ fn bridge_chat_test_stream(
         move |chunk_result| -> Result<bytes::Bytes, std::convert::Infallible> {
             match chunk_result {
                 Ok(chunk) => {
+                    if nonempty_output(chunk.delta.content.as_deref())
+                        || nonempty_output(chunk.delta.reasoning.as_deref())
+                        || chunk.delta.tool_calls.as_ref().is_some_and(|calls| {
+                            calls.iter().any(|call| {
+                                nonempty_output(call.function_name.as_deref())
+                                    || nonempty_output(call.arguments.as_deref())
+                            })
+                        })
+                    {
+                        produced_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     // #21/B：上游真 usage 优先留存（bridge 已归一化为 UsageStats）
                     if let Some(stats) = &chunk.usage {
                         *usage_for_map.lock() = Some(serde_json::json!({
@@ -2032,6 +2205,7 @@ fn bridge_chat_test_stream(
         // B-04：正常走完 / 出错 / 客户端中途断开 的判据。
         completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
         errored: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        produced: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
     impl std::ops::Drop for BridgeStreamGuard {
         fn drop(&mut self) {
@@ -2048,11 +2222,11 @@ fn bridge_chat_test_stream(
                 &self.model,
                 &output,
             );
-            // B-04：无产出且未正常结束 = 客户端在首帧前中止 → 不扣费、记 499；
-            // 有产出（含推理）或正常走完 → 扣费。出错帧 → 502。
+            // Without output (including normal empty EOF) release. A client
+            // disconnect only bills output already seen; upstream errors do not bill.
             let completed = self.completed.load(std::sync::atomic::Ordering::SeqCst);
             let errored = self.errored.load(std::sync::atomic::Ordering::SeqCst);
-            let produced = !output.trim().is_empty();
+            let produced = self.produced.load(std::sync::atomic::Ordering::SeqCst);
             let (status_code, charge, error_msg) =
                 stream_guard_outcome(completed, errored, produced);
             record_chat_test_usage(
@@ -2089,6 +2263,7 @@ fn bridge_chat_test_stream(
         fired: std::sync::atomic::AtomicBool::new(false),
         completed: completed_for_guard,
         errored: errored_for_guard,
+        produced,
     };
 
     let done = futures::stream::once(async move {
@@ -2128,7 +2303,7 @@ fn bridge_chat_test_stream(
 /// chat_test 记账：落请求日志 + usage 统计 + Prometheus 指标。
 ///
 /// 管理员测试自己的渠道是管理职责（不扣费），普通用户聊天按次扣费
-/// （见 charge_chat_test_request）。token 优先取上游 usage 块；
+/// （结算请求开始前的预留）。token 优先取上游 usage 块；
 /// 缺失时按累积文本估算。两侧都落 RequestLog——`log_body` 开启时
 /// 快照含请求正文与响应正文，日志详情可回放整次对话。
 #[allow(clippy::too_many_arguments)]
@@ -2144,8 +2319,8 @@ fn record_chat_test_usage(
     upstream_url: &str,
     latency_ms: u64,
     trace: &ChatTestTrace,
-    // B-04：流式守卫按「是否正常完成 / 是否有产出」决定终态码与是否扣费；
-    // 非流式成功固定 (200, true, None)。
+    // Bill only output that reached the response surface; no output releases
+    // the allocation even when HTTP completed normally.
     status_code: u16,
     charge: bool,
     error_msg: Option<&str>,
@@ -2159,11 +2334,7 @@ fn record_chat_test_usage(
         c
     };
 
-    // 普通用户按次计费（1 次 = 2 额度，订阅池优先 + 钱包兜底）；管理员豁免。
-    // B-04：客户端在首帧前中止 / 无任何产出时不扣费（`charge=false`）。
-    if charge && !user.is_admin() {
-        charge_chat_test_request(state, &user.id);
-    }
+    trace.finish_quota(charge);
     // 两侧都落日志（可追溯）；log_body 开启时挂正文快照（流式 = 累积文本）
     let debug = crate::log::LogDebugSnapshot::new(
         Some(request_body.to_string()),
@@ -2442,6 +2613,8 @@ where
     // 输出文本累积（估算 completion tokens 用）
     let acc = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
     let acc_for_map = acc.clone();
+    let produced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let produced_for_map = produced.clone();
     // #21/A★：嗅探透传流的 OpenAI usage 终帧（注入 stream_options 后上游
     // 才会发）。记账此前恒传 Null 只能文本估算；嗅到真值后喂计费，数字
     // 同时变准。仅收 prompt_tokens/completion_tokens 形状——Anthropic
@@ -2475,6 +2648,13 @@ where
                             continue;
                         }
                         if let Ok(v) = serde_json::from_str::<Value>(data) {
+                            if v.get("error").is_some_and(|error| !error.is_null())
+                                || v.get("type").and_then(Value::as_str) == Some("error")
+                            {
+                                errored_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
+                            } else if passthrough_output(&v) {
+                                produced_for_map.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
                             // OpenAI 增量：choices[0].delta.content
                             if let Some(t) = v
                                 .pointer("/choices/0/delta/content")
@@ -2544,6 +2724,7 @@ where
         fired: std::sync::atomic::AtomicBool,
         completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
         errored: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        produced: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
     impl std::ops::Drop for ChatTestLogGuard {
         fn drop(&mut self) {
@@ -2576,10 +2757,10 @@ where
                 }),
                 None => Value::Null,
             };
-            // B-04：无产出且未正常结束 = 首帧前中止 → 不扣费、记 499；出错 → 502。
+            // Same terminal billing policy as the native bridge, including normal empty EOF.
             let completed = self.completed.load(std::sync::atomic::Ordering::SeqCst);
             let errored = self.errored.load(std::sync::atomic::Ordering::SeqCst);
-            let produced = !output.trim().is_empty();
+            let produced = self.produced.load(std::sync::atomic::Ordering::SeqCst);
             let (status_code, charge, error_msg) =
                 stream_guard_outcome(completed, errored, produced);
             record_chat_test_usage(
@@ -2615,6 +2796,7 @@ where
         fired: std::sync::atomic::AtomicBool::new(false),
         completed: completed_for_guard,
         errored: errored_for_guard,
+        produced,
     };
 
     crate::api::openai::GuardedStream {
@@ -2814,6 +2996,28 @@ mod tests {
 
     /// B-04：流式守卫终态裁决 —— 首帧前中止不扣费 + 499；有产出扣费；出错 502。
     #[test]
+    fn passthrough_usage_role_and_finish_metadata_do_not_trigger_charging() {
+        assert!(!passthrough_output(
+            &serde_json::json!({"usage":{"completion_tokens":1}})
+        ));
+        assert!(!passthrough_output(&serde_json::json!({
+            "choices":[{"delta":{"role":"assistant","content":" "},"finish_reason":"stop"}]
+        })));
+        assert!(!passthrough_output(&serde_json::json!({
+            "choices":[{"delta":{"tool_calls":[{"id":"metadata-only"}]}}]
+        })));
+        assert!(passthrough_output(&serde_json::json!({
+            "choices":[{"delta":{"content":"delivered text"}}]
+        })));
+        assert!(passthrough_output(&serde_json::json!({
+            "choices":[{"delta":{"reasoning_content":"delivered reasoning"}}]
+        })));
+        assert!(passthrough_output(&serde_json::json!({
+            "choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{}"}}]}}]
+        })));
+    }
+
+    #[test]
     fn stream_guard_outcome_decides_charge_and_status() {
         // 首帧前中止（未完成、未出错、无产出）→ 499，不扣
         assert_eq!(
@@ -2823,7 +3027,7 @@ mod tests {
         // 有产出但未正常收尾（客户端中途 abort）→ 已消费，扣费 200
         assert_eq!(stream_guard_outcome(false, false, true), (200, true, None));
         // 正常走完 → 200 扣费
-        assert_eq!(stream_guard_outcome(true, false, false), (200, true, None));
+        assert_eq!(stream_guard_outcome(true, false, false), (200, false, None));
         assert_eq!(stream_guard_outcome(true, false, true), (200, true, None));
         // 出错 → 502 不扣
         assert_eq!(
@@ -2888,23 +3092,6 @@ mod tests {
 
     /// B-02：配额预检口径与扣费一致 —— 订阅池先承接、余量走钱包；
     /// total==0 视为不限量池。
-    #[test]
-    fn chat_test_quota_sufficient_matches_charge_semantics() {
-        // 钱包够 2
-        assert!(chat_test_quota_sufficient(2, std::iter::empty()));
-        assert!(chat_test_quota_sufficient(5, vec![]));
-        // 钱包不足、订阅池够
-        assert!(chat_test_quota_sufficient(0, vec![(10, 8)])); // 余 2
-        assert!(chat_test_quota_sufficient(0, vec![(10, 9), (5, 0)])); // 1 + 5
-                                                                       // 都不足
-        assert!(!chat_test_quota_sufficient(1, vec![(10, 10)])); // 1 + 0
-        assert!(!chat_test_quota_sufficient(0, vec![]));
-        // total==0 = 不限量池（与 charge 一致）
-        assert!(chat_test_quota_sufficient(0, vec![(0, 0)]));
-        // 已用超总额不得算负
-        assert!(!chat_test_quota_sufficient(1, vec![(5, 99)]));
-    }
-
     /// 造一个最小 `Channel`（failover 单测用；id/优先级可按需区分）。
     fn failover_channel(id: &str, priority: i64) -> Channel {
         serde_json::from_value(serde_json::json!({
@@ -2980,6 +3167,124 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn automatic_chat_deadline_drops_slow_attempts_and_truncates_chain() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::Duration;
+
+        struct AttemptDrop(Arc<AtomicUsize>);
+        impl Drop for AttemptDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut started = Vec::new();
+        let before = tokio::time::Instant::now();
+        let result = chat_test_failover(
+            vec![
+                (failover_channel("slow-1", 3), None),
+                (failover_channel("slow-2", 2), None),
+                (failover_channel("never", 1), None),
+            ],
+            "deepseek-chat",
+            |_, model| model.into(),
+            ChatTestTrace::default(),
+            Some((
+                FailoverBudget::with_limits(3, Duration::from_secs(3)),
+                Duration::from_secs(2),
+            )),
+            |_| None,
+            Ok,
+            |channel, _| {
+                started.push(channel.id);
+                let guard = AttemptDrop(Arc::clone(&drops));
+                boxed_attempt(async move {
+                    let _guard = guard;
+                    std::future::pending().await
+                })
+            },
+        )
+        .await;
+
+        assert!(result.success.is_none());
+        assert_eq!(started, ["slow-1", "slow-2"]);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert_eq!(before.elapsed(), Duration::from_secs(3));
+        assert_eq!(result.trace.attempt_details.len(), 2);
+        assert!(result.error.unwrap().contains("failover budget exhausted"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn automatic_chat_attempt_cap_counts_dispatches_not_filtered_channels() {
+        use std::time::Duration;
+        let mut tried = Vec::new();
+        let result = chat_test_failover(
+            vec![
+                (failover_channel("filtered", 3), None),
+                (failover_channel("tries", 2), None),
+                (failover_channel("not-called", 1), None),
+            ],
+            "deepseek-chat",
+            |_, model| model.into(),
+            ChatTestTrace::default(),
+            Some((
+                FailoverBudget::with_limits(1, Duration::from_secs(40)),
+                Duration::from_secs(10),
+            )),
+            |_| None,
+            |channel| {
+                if channel.id == "filtered" {
+                    Err("渠道冷却中")
+                } else {
+                    Ok(channel)
+                }
+            },
+            |channel, _| {
+                tried.push(channel.id);
+                boxed_attempt(async {
+                    Err(ChatTestAttemptError::from_http_status(502, "failed".into()))
+                })
+            },
+        )
+        .await;
+        assert_eq!(tried, ["tries"]);
+        assert_eq!(result.trace.filtered_channels.len(), 1);
+        assert_eq!(result.trace.attempt_details.len(), 1);
+        assert!(result.error.unwrap().contains("failover budget exhausted"));
+    }
+
+    #[tokio::test]
+    async fn automatic_chat_preflight_keeps_raw_chunks_and_rejects_empty_sse() {
+        let raw = [
+            bytes::Bytes::from_static(b": ping\n\n"),
+            bytes::Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            ),
+            bytes::Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":"),
+            bytes::Bytes::from_static(b"\"hello\"}}]}\n\n"),
+            bytes::Bytes::from_static(b"data: [DONE]\n\n"),
+        ];
+        let input =
+            futures::stream::iter(raw.clone().into_iter().map(Ok::<_, std::io::Error>)).boxed();
+        let stream = preflight_chat_sse(input).await.unwrap_or_else(|_| {
+            panic!("valid content following role-only frames must pass preflight")
+        });
+        let actual = stream.map(Result::unwrap).collect::<Vec<_>>().await;
+        assert_eq!(actual, raw);
+
+        let empty = futures::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+            b": ping\n\ndata: [DONE]\n\n",
+        ))])
+        .boxed();
+        let error = preflight_chat_sse(empty).await.err().unwrap();
+        assert!(error.retryable);
+    }
+
     #[tokio::test]
     async fn automatic_website_chat_rechecks_eligibility_between_outbound_attempts() {
         let dir = tempfile::tempdir().unwrap();
@@ -2996,6 +3301,7 @@ mod tests {
             "deepseek-chat",
             |_ch, model| model.into(),
             ChatTestTrace::default(),
+            None,
             |_| None,
             |ch| match automatic_chat_exclusion(&store, &ch, "deepseek-chat") {
                 Some(reason) => Err(reason),
@@ -3057,6 +3363,7 @@ mod tests {
                     .unwrap_or_else(|| m.to_string())
             },
             ChatTestTrace::default(),
+            None,
             |_id: &str| None::<String>,
             Ok,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -3113,6 +3420,7 @@ mod tests {
                     .unwrap_or_else(|| m.to_string())
             },
             ChatTestTrace::default(),
+            None,
             |_id: &str| None::<String>,
             Ok,
             |_ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -3147,6 +3455,7 @@ mod tests {
                     .unwrap_or_else(|| m.to_string())
             },
             ChatTestTrace::default(),
+            None,
             |_id: &str| None::<String>,
             Ok,
             |ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
@@ -3196,6 +3505,7 @@ mod tests {
                     .unwrap_or_else(|| m.to_string())
             },
             ChatTestTrace::default(),
+            None,
             |_id: &str| None::<String>,
             Ok,
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {

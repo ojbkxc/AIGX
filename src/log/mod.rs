@@ -797,6 +797,18 @@ impl Default for RequestLog {
 }
 
 impl RequestLog {
+    pub(crate) fn gateway_verification_target(&self, key_id: &str, model: &str) -> bool {
+        self.key_id.as_deref() == Some(key_id) && self.visible_model() == model
+    }
+
+    pub(crate) fn gateway_verification_has_reply(&self) -> bool {
+        self.phase.is_empty()
+            && (200..300).contains(&self.status_code)
+            && (self.error_msg.is_none()
+                || (self.cache_hit && self.error_msg.as_deref() == Some("cache_hit")))
+            && self.output_tokens > 0
+    }
+
     /// 这条日志在**普通用户视角**下的模型名（唯一判据）。
     ///
     /// `model` 存的是映射后的上游真名，`origin_model` 才是用户请求的名字
@@ -1248,6 +1260,51 @@ impl RequestLogStore {
             .collect();
         logs.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         logs
+    }
+
+    /// Bounded recent candidates for an exact gateway key/model. Older evidence
+    /// can be checked by request ID, independent of the recent scan window.
+    pub(crate) fn gateway_verification_candidates(
+        &self,
+        user_id: Option<&str>,
+        key_id: &str,
+        model: &str,
+        now: i64,
+    ) -> anyhow::Result<Vec<RequestLog>> {
+        const SCAN_LIMIT: usize = 5_000;
+        let prefix = match user_id {
+            Some(uid) if self.user_index_ready() => {
+                format!("reqlogu:{}:", Self::escape_index_component(uid))
+            }
+            _ => "reqlog:".to_owned(),
+        };
+        let from = format!("{prefix}{:010}", now.saturating_sub(7 * 86_400));
+        let to = format!("{prefix}{:010}", now.saturating_add(1));
+        let keys = self.store.list_range_desc(&from, &to, SCAN_LIMIT)?;
+        let mut matched = Vec::new();
+        for key in keys {
+            let key = if prefix == "reqlog:" {
+                key
+            } else if let Some(rest) = key.strip_prefix(&prefix) {
+                format!("reqlog:{rest}")
+            } else {
+                continue;
+            };
+            if let Some(row) = self.store.get::<RequestLog>(&key)? {
+                if row.gateway_verification_target(key_id, model) {
+                    let verified = row.gateway_verification_has_reply();
+                    matched.push(row);
+                    if verified {
+                        break;
+                    }
+                    // Retain only the latest match and, if available, a positive receipt.
+                    if matched.len() > 1 {
+                        matched.pop();
+                    }
+                }
+            }
+        }
+        Ok(matched)
     }
 
     /// 某用户的全部请求日志（按时间倒序），可限定时间窗。
@@ -3130,6 +3187,48 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].model, "gpt-4");
         assert_eq!(all[0].input_tokens, 100);
+    }
+
+    #[test]
+    fn gateway_reply_receipt_survives_other_key_traffic_and_requires_output() {
+        let s = store();
+        let now = chrono::Utc::now().timestamp();
+        let mut reply = RequestLog::new();
+        reply.created_at = now - 100;
+        reply.key_id = Some("selected".into());
+        reply.model = "upstream".into();
+        reply.origin_model = Some("visible".into());
+        reply.status_code = 200;
+        reply.output_tokens = 2;
+        let receipt = reply.id.clone();
+        s.requests.add(reply).unwrap();
+        for i in 1..25 {
+            let mut unrelated = RequestLog::new();
+            unrelated.created_at = now - i;
+            unrelated.key_id = Some("different".into());
+            unrelated.model = "visible".into();
+            unrelated.status_code = 200;
+            unrelated.output_tokens = 20;
+            s.requests.add(unrelated).unwrap();
+        }
+        let mut discovery = RequestLog::new();
+        discovery.created_at = now;
+        discovery.key_id = Some("selected".into());
+        discovery.model = "visible".into();
+        discovery.status_code = 200;
+        assert!(!discovery.gateway_verification_has_reply());
+        s.requests.add(discovery).unwrap();
+        let found = s
+            .requests
+            .gateway_verification_candidates(None, "selected", "visible", now)
+            .unwrap();
+        assert_eq!(found.last().unwrap().id, receipt);
+        assert!(found.last().unwrap().gateway_verification_has_reply());
+        assert!(s
+            .requests
+            .gateway_verification_candidates(None, "selected", "upstream", now)
+            .unwrap()
+            .is_empty());
     }
 
     /// R2：`get_by_request_id` 走二级索引（写入时建的 `reqlog_id:{id}={主键}`）。

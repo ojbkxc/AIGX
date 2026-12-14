@@ -159,9 +159,26 @@ pub fn hash_entries(entries: &BTreeMap<String, SyncEntry>) -> String {
     }
 }
 
+/// A balance and its related records must not be restored as independent keys
+/// while the server is accepting writes. Keep this list shared with backups.
+pub(crate) fn requires_offline_restore(key: &str) -> bool {
+    [
+        "user:",
+        "order:",
+        "suborder:",
+        "usersub:",
+        "wallet_event:",
+        "redemption:",
+        "redemption_code:",
+        "checkin:",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+}
+
 /// 这个 KV 键要不要进云同步。**唯一判定入口**。
 pub fn is_synced_key(key: &str) -> bool {
-    if key.is_empty() || key.len() > 512 {
+    if key.is_empty() || key.len() > 512 || requires_offline_restore(key) {
         return false;
     }
     if crate::api::admin::backup::LOG_PREFIXES
@@ -287,6 +304,7 @@ pub struct MergeStats {
     pub kept_local: usize,
     /// 远端快照里混入的「本机专属键」条数（已忽略）。
     pub ignored_remote_keys: usize,
+    pub protected_remote_keys: usize,
 }
 
 impl MergeStats {
@@ -299,6 +317,7 @@ impl MergeStats {
             "updated": self.updated,
             "kept_local": self.kept_local,
             "ignored_remote_keys": self.ignored_remote_keys,
+            "protected_remote_keys": self.protected_remote_keys,
         })
     }
 }
@@ -327,6 +346,7 @@ pub fn merge(local: &SyncSnapshot, remote: &SyncSnapshot, mode: MergeMode) -> Me
         // 远端快照可能被手改 / 来自更宽松的实现：本机专属键一律忽略
         if !is_synced_key(key) {
             stats.ignored_remote_keys += 1;
+            stats.protected_remote_keys += usize::from(requires_offline_restore(key));
             continue;
         }
         match local.entries.get(key) {
@@ -355,7 +375,7 @@ pub fn merge(local: &SyncSnapshot, remote: &SyncSnapshot, mode: MergeMode) -> Me
     }
 
     for (key, local_entry) in &local.entries {
-        if merged.contains_key(key) {
+        if !is_synced_key(key) || merged.contains_key(key) {
             continue;
         }
         // 本机独有键：保留（同步恢复不删除本机数据）
@@ -370,16 +390,22 @@ pub fn merge(local: &SyncSnapshot, remote: &SyncSnapshot, mode: MergeMode) -> Me
     }
 }
 
-/// 把合并结果写回 KV，返回实际写入条数。
-pub fn apply(store: &FileStore, writes: &[(String, SyncEntry)]) -> Result<usize, String> {
-    let mut written = 0usize;
+/// Apply only eligible writes. A failed write is not reported as an all-or-nothing
+/// transaction; callers get the number durably applied before the failure.
+pub fn apply(store: &FileStore, writes: &[(String, SyncEntry)]) -> Result<usize, (usize, String)> {
+    apply_with(writes, |key, value| store.put(key, value))
+}
+
+fn apply_with(
+    writes: &[(String, SyncEntry)],
+    mut write: impl FnMut(&str, &Value) -> anyhow::Result<()>,
+) -> Result<usize, (usize, String)> {
+    let mut written = 0;
     for (key, entry) in writes {
         if !is_synced_key(key) {
             continue;
         }
-        store
-            .put(key, &entry.value)
-            .map_err(|error| format!("写入键 {key} 失败: {error}"))?;
+        write(key, &entry.value).map_err(|error| (written, error.to_string()))?;
         written += 1;
     }
     Ok(written)
@@ -420,6 +446,9 @@ pub struct SyncManifest {
     /// 生成该快照的程序版本（展示 / 排障）。
     #[serde(default)]
     pub app_version: String,
+    /// Older manifests did not declare the online-restore boundary.
+    #[serde(default)]
+    pub excludes_financial_state: bool,
     /// 生成设备。
     #[serde(default)]
     pub device: String,
@@ -442,6 +471,10 @@ impl SyncManifest {
             format: SNAPSHOT_FORMAT.to_string(),
             version: SNAPSHOT_VERSION,
             app_version: crate::update::CURRENT_VERSION.to_string(),
+            excludes_financial_state: !snapshot
+                .entries
+                .keys()
+                .any(|key| requires_offline_restore(key)),
             device: snapshot.device.clone(),
             created_at: snapshot.exported_at,
             entry_count: snapshot.entries.len(),
@@ -627,6 +660,66 @@ mod tests {
         assert!(snapshot.validate().is_err());
     }
 
+    #[test]
+    fn force_remote_and_apply_cannot_touch_financial_state() {
+        let keys = [
+            "user:1",
+            "order:1",
+            "suborder:1",
+            "usersub:1",
+            "wallet_event:v1:1",
+            "redemption:1",
+            "redemption_code:1",
+            "checkin:1",
+        ];
+        let old: Vec<_> = keys
+            .into_iter()
+            .map(|key| (key, entry(1, json!(1))))
+            .collect();
+        let mut new: Vec<_> = keys
+            .into_iter()
+            .map(|key| (key, entry(2, json!(2))))
+            .collect();
+        new.push(("plan:config", entry(2, json!(3))));
+        let result = merge(&snapshot(&old), &snapshot(&new), MergeMode::Remote);
+        assert_eq!(result.stats.protected_remote_keys, keys.len());
+        assert_eq!(result.merged.len(), 1);
+        let offered: Vec<_> = new
+            .into_iter()
+            .map(|(key, item)| (key.to_owned(), item))
+            .collect();
+        let written = apply_with(&offered, |key, _| {
+            assert_eq!(key, "plan:config");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(written, 1);
+    }
+
+    #[test]
+    fn failed_nth_write_reports_only_persisted_prefix_after_reopen() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = FileStore::new(dir.path().to_owned());
+        let writes = ["channel:one", "channel:two", "channel:three"]
+            .into_iter()
+            .map(|key| (key.to_owned(), entry(2, json!(2))))
+            .collect::<Vec<_>>();
+        let (written, _) = apply_with(&writes, |key, value| {
+            anyhow::ensure!(key != "channel:two", "simulated disk failure");
+            store.put(key, value)
+        })
+        .unwrap_err();
+        assert_eq!(written, 1);
+        drop(store);
+        let reopened = FileStore::new(dir.path().to_owned());
+        assert_eq!(
+            reopened.get::<Value>("channel:one").unwrap(),
+            Some(json!(2))
+        );
+        assert_eq!(reopened.get::<Value>("channel:two").unwrap(), None);
+        assert_eq!(reopened.get::<Value>("channel:three").unwrap(), None);
+    }
+
     /// manifest 校验：字节数 / sha256 不符即拒绝。
     #[test]
     fn manifest_verifies_bytes() {
@@ -654,7 +747,7 @@ mod tests {
     fn synced_key_filter() {
         assert!(is_synced_key("channel:abc"));
         assert!(is_synced_key("apikey_x"));
-        assert!(is_synced_key("user:someone"));
+        assert!(!is_synced_key("user:someone"));
         assert!(!is_synced_key("reqlog:1"));
         assert!(!is_synced_key("auditlog:1"));
         assert!(!is_synced_key("sync:config"));

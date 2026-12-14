@@ -46,6 +46,9 @@ pub struct Redemption {
     /// 兑换时间
     #[serde(default)]
     pub used_at: Option<i64>,
+    /// None denotes a legacy record; never try to re-credit an old used code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim_state: Option<ClaimState>,
     /// 创建时间
     #[serde(default)]
     pub created_at: i64,
@@ -53,6 +56,24 @@ pub struct Redemption {
     #[serde(default)]
     pub expires_at: i64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClaimState {
+    Pending,
+    Posted,
+}
+
+#[derive(Debug)]
+pub(crate) struct InvalidRedemption(&'static str);
+
+impl std::fmt::Display for InvalidRedemption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InvalidRedemption {}
 
 fn default_quota() -> i64 {
     100
@@ -77,6 +98,7 @@ impl Redemption {
             status: STATUS_UNUSED,
             used_by: None,
             used_at: None,
+            claim_state: None,
             created_at: chrono::Utc::now().timestamp(),
             expires_at,
         }
@@ -247,16 +269,12 @@ impl RedemptionStore {
         self.by_id.read().get(&id).cloned()
     }
 
-    /// 按 id 查找
-    pub fn get(&self, id: &str) -> Option<Redemption> {
-        self.by_id.read().get(id).cloned()
-    }
-
     /// 删除未使用的兑换码。
     ///
     /// 已使用的兑换码不允许删除（保留审计轨迹）。
     pub fn delete(&self, id: &str) -> anyhow::Result<()> {
-        let r = self
+        let mut by_id = self.by_id.write();
+        let r = by_id
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("redemption not found"))?;
         if r.status == STATUS_USED {
@@ -264,16 +282,89 @@ impl RedemptionStore {
         }
         self.store.delete(&format!("redemption:{}", r.id))?;
         self.store.delete(&format!("redemption_code:{}", r.code))?;
-        self.by_id.write().remove(id);
         self.by_code.write().remove(&r.code);
+        by_id.remove(id);
         Ok(())
     }
 
-    /// 兑换码兑换。
-    ///
-    /// 校验有效性（未使用/未过期），标记已使用，返回面额（quota）。
-    /// 调用方负责将 quota 加到用户余额（user_store.add_quota）；
-    /// 若入账失败，应调用 [`Self::rollback_redeem`] 回滚状态以便用户重试。
+    /// Reserve the immutable code ID for this user before touching the wallet.
+    /// Stored Pending claims remain recoverable across restart and expiration.
+    pub(crate) fn claim_for_wallet(&self, code: &str, user_id: &str) -> anyhow::Result<Redemption> {
+        let mut by_id = self.by_id.write();
+        let id = self
+            .by_code
+            .read()
+            .get(code)
+            .cloned()
+            .ok_or(InvalidRedemption("invalid redemption code"))?;
+        let key = format!("redemption:{id}");
+        let owner = user_id.to_owned();
+        let code = code.to_owned();
+        let saved = self.store.mutate::<Redemption, _>(&key, move |current| {
+            let mut claim = current.ok_or(InvalidRedemption("invalid redemption code"))?;
+            anyhow::ensure!(
+                claim.code == code,
+                InvalidRedemption("invalid redemption code")
+            );
+            if claim.status == STATUS_USED
+                && claim.claim_state.is_some()
+                && claim.used_by.as_deref() == Some(owner.as_str())
+            {
+                return Ok(claim);
+            }
+            anyhow::ensure!(
+                claim.status == STATUS_UNUSED,
+                InvalidRedemption("redemption code already used or disabled")
+            );
+            let now = chrono::Utc::now().timestamp();
+            anyhow::ensure!(
+                claim.expires_at <= 0 || now < claim.expires_at,
+                InvalidRedemption("redemption code expired")
+            );
+            anyhow::ensure!(
+                claim.quota > 0,
+                InvalidRedemption("invalid redemption amount")
+            );
+            claim.status = STATUS_USED;
+            claim.used_by = Some(owner);
+            claim.claim_state = Some(ClaimState::Pending);
+            Ok(claim)
+        })?;
+        by_id.insert(id, saved.clone());
+        Ok(saved)
+    }
+
+    pub(crate) fn complete_wallet_claim(&self, id: &str, owner: &str) -> anyhow::Result<bool> {
+        let mut by_id = self.by_id.write();
+        let owner = owner.to_owned();
+        let key = format!("redemption:{id}");
+        let finalized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let did_finalize = finalized.clone();
+        let saved = self.store.mutate::<Redemption, _>(&key, move |current| {
+            let mut claim = current.ok_or_else(|| anyhow::anyhow!("claim not found"))?;
+            anyhow::ensure!(
+                claim.status == STATUS_USED
+                    && claim.claim_state.is_some()
+                    && claim.used_by.as_deref() == Some(owner.as_str()),
+                "redemption claim changed"
+            );
+            if claim.claim_state == Some(ClaimState::Pending) {
+                did_finalize.store(true, std::sync::atomic::Ordering::Relaxed);
+                claim.claim_state = Some(ClaimState::Posted);
+                claim.used_at = Some(chrono::Utc::now().timestamp());
+            }
+            Ok(claim)
+        })?;
+        by_id.insert(id.to_owned(), saved);
+        Ok(finalized.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub(crate) fn wallet_claim_posted(claim: &Redemption) -> bool {
+        claim.claim_state == Some(ClaimState::Posted)
+    }
+
+    /// Legacy writer retained only for pre-migration fixtures.
+    #[cfg(test)]
     pub fn redeem(&self, code: &str, user_id: &str) -> anyhow::Result<i64> {
         let mut by_id = self.by_id.write();
         let r = by_id
@@ -304,39 +395,6 @@ impl RedemptionStore {
         }
         Ok(quota)
     }
-
-    /// 回滚兑换（B03 修复）：兑换码已标记 USED 但配额入账失败时，
-    /// 将兑换码恢复为 unused 状态（清除使用人与使用时间），允许用户重试，
-    /// 避免配额永久丢失后用户反复收到 already used 错误。
-    ///
-    /// 仅当兑换码当前确为 USED 且使用人匹配时才回滚，防止误回滚他人记录。
-    pub fn rollback_redeem(&self, code: &str, user_id: &str) -> anyhow::Result<()> {
-        let mut by_id = self.by_id.write();
-        let id = self
-            .by_code
-            .read()
-            .get(code)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("invalid redemption code"))?;
-        let r = by_id
-            .get_mut(&id)
-            .ok_or_else(|| anyhow::anyhow!("redemption not found"))?;
-        if r.status != STATUS_USED {
-            // 状态已不是 USED（如被管理员处理），无需回滚
-            return Ok(());
-        }
-        if r.used_by.as_deref() != Some(user_id) {
-            anyhow::bail!("redemption was used by another user, cannot rollback");
-        }
-        r.status = STATUS_UNUSED;
-        r.used_by = None;
-        r.used_at = None;
-        let snapshot = r.clone();
-        drop(by_id);
-        self.store
-            .put(&format!("redemption:{}", snapshot.id), &snapshot)?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -348,6 +406,61 @@ mod tests {
         RedemptionStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn claim_recovers_after_restarts_before_and_after_wallet_credit() {
+        use crate::user::{Role, UserStore};
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_owned()));
+        let codes = RedemptionStore::new(storage.clone());
+        let user_store = UserStore::new(storage.clone());
+        let user = user_store
+            .create("redeem@test.com", "test", Role::User, 10)
+            .unwrap();
+        let code = codes.batch_generate(1, 50, "test", 0).unwrap().remove(0);
+        let pinned = codes.claim_for_wallet(&code.code, &user.id).unwrap();
+        assert_eq!(pinned.id, code.id);
+        assert!(codes.claim_for_wallet(&code.code, "other-user").is_err());
+        assert!(codes.delete(&code.id).is_err());
+        drop(codes);
+        let codes = RedemptionStore::new(storage.clone());
+        codes.load().unwrap();
+        assert_eq!(
+            codes.claim_for_wallet(&code.code, &user.id).unwrap().id,
+            pinned.id
+        );
+        assert_eq!(
+            user_store
+                .credit_redemption_once(&user.id, &pinned.id, 50)
+                .unwrap(),
+            50
+        );
+        drop(user_store);
+        drop(codes);
+        let codes = RedemptionStore::new(storage.clone());
+        codes.load().unwrap();
+        let user_store = UserStore::new(storage);
+        user_store.load().unwrap();
+        let pending = codes.claim_for_wallet(&code.code, &user.id).unwrap();
+        assert!(!RedemptionStore::wallet_claim_posted(&pending));
+        assert_eq!(
+            user_store
+                .credit_redemption_once(&user.id, &pinned.id, 50)
+                .unwrap(),
+            50
+        );
+        assert!(codes.complete_wallet_claim(&pinned.id, &user.id).unwrap());
+        assert!(!codes.complete_wallet_claim(&pinned.id, &user.id).unwrap());
+        assert_eq!(user_store.get_by_id(&user.id).unwrap().quota, 60);
+    }
+
+    #[test]
+    fn legacy_used_code_is_not_a_recoverable_claim() {
+        let s = store();
+        let code = s.batch_generate(1, 50, "legacy", 0).unwrap().remove(0);
+        s.redeem(&code.code, "user").unwrap();
+        assert!(s.claim_for_wallet(&code.code, "user").is_err());
     }
 
     #[test]

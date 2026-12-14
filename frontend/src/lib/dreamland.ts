@@ -555,6 +555,7 @@ export interface DreamlandApiLike {
  */
 export async function loadCharactersFromServer(
   apiLike: DreamlandApiLike,
+  options: { cache?: boolean } = {},
 ): Promise<{ available: boolean; items: DreamCharacter[]; defaultId: string }> {
   const fn = apiLike.listDreamlandCharacters;
   if (typeof fn !== 'function') return { available: false, items: [], defaultId: '' };
@@ -562,7 +563,7 @@ export async function loadCharactersFromServer(
     const res = await fn();
     const raw = Array.isArray(res?.data) ? res.data : [];
     const items = raw.filter(isCharacter).map((c) => normalizeCharacter(c as DreamCharacter));
-    saveCharacters(items);
+    if (options.cache !== false) saveCharacters(items);
     const defaultId = typeof res?.default_id === 'string' ? res.default_id : '';
     return { available: true, items, defaultId };
   } catch {
@@ -616,6 +617,8 @@ export const SESSION_BINDING_PREFIX = 'aigx_dreamland_session:';
 /** 一个会话绑定的角色（会话级，随 sessionId 走）。 */
 export interface SessionCharacterBinding {
   sessionId: string;
+  /** Identifier supplied by the authenticated session endpoint, never a token. */
+  ownerId?: string;
   /** 绑定角色名册（群聊=多个；单角色=1 个）。用于 UI 展示与重开 */
   characters: Array<{ id: string; name: string; avatar: string }>;
   /**
@@ -641,6 +644,7 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return null;
     const obj = parsed as Record<string, unknown>;
+    if (typeof obj.sessionId === 'string' && obj.sessionId !== sessionId) return null;
     const chars = Array.isArray(obj.characters)
       ? obj.characters
           .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
@@ -654,7 +658,8 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
           })
       : [];
     return {
-      sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : sessionId,
+      sessionId,
+      ...(typeof obj.ownerId === 'string' ? { ownerId: obj.ownerId } : {}),
       characters: chars,
       characterIds: Array.isArray(obj.characterIds)
         ? obj.characterIds.filter((x): x is string => typeof x === 'string')
@@ -667,12 +672,13 @@ export function loadSessionBinding(sessionId: string): SessionCharacterBinding |
   }
 }
 
-/** 写会话绑定（隐私模式写不进 localStorage 时静默）。 */
-export function saveSessionBinding(binding: SessionCharacterBinding): void {
+/** Returns false if this browser could not keep the local copy. */
+export function saveSessionBinding(binding: SessionCharacterBinding): boolean {
   try {
     localStorage.setItem(bindingKey(binding.sessionId), JSON.stringify(binding));
+    return true;
   } catch {
-    /* 配额满/隐私模式：静默，发送时回退全局配置 */
+    return false;
   }
 }
 

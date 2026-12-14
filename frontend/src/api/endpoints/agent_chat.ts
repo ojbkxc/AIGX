@@ -71,10 +71,10 @@ export const endpoints = {
   // ==================== 聊天会话（按用户隔离的对话记录） ====================
   listChatSessions: (): Promise<ApiResponse<Array<ChatSessionSummary>>> =>
     request<ApiResponse<Array<ChatSessionSummary>>>('GET', `${API_BASE}/chat/sessions`),
-  createChatSession: (data: { title?: string; model?: string; updated_at?: number } = {}): Promise<ApiResponse<{ id: string; title: string; model: string }>> =>
-    request<ApiResponse<{ id: string; title: string; model: string }>>('POST', `${API_BASE}/chat/sessions`, data),
-  getChatSession: (id: string): Promise<ApiResponse<{ session: { id: string; title: string; model: string }; messages: Array<{ role: string; content: string; extra?: unknown }> }>> =>
-    request<ApiResponse<{ session: { id: string; title: string; model: string }; messages: Array<{ role: string; content: string; extra?: unknown }> }>>('GET', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
+  createChatSession: (data: { title?: string; model?: string; updated_at?: number; dreamland_character_ids?: string[] } = {}): Promise<ApiResponse<ChatSessionSummary>> =>
+    request<ApiResponse<ChatSessionSummary>>('POST', `${API_BASE}/chat/sessions`, data),
+  getChatSession: (id: string): Promise<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>> =>
+    request<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>>('GET', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
   deleteChatSession: (id: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
   /** 改标题。`source`（S-03）：客户端自动标题传 'auto'，避免后端错标成「手工 user」；

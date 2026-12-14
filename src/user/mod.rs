@@ -837,13 +837,38 @@ impl UserStore {
     /// to memory only after persistence succeeds. Payment handlers run the full
     /// settlement off the async executor.
     pub(crate) fn credit_topup_once(&self, id: &str, trade_no: &str, quota: i64) -> Result<i64> {
+        self.credit_receipt_once(id, trade_no, quota, WalletEventKind::Topup)
+    }
+
+    pub(crate) fn credit_redemption_once(
+        &self,
+        id: &str,
+        redemption_id: &str,
+        quota: i64,
+    ) -> Result<i64> {
+        anyhow::ensure!(quota > 0, "invalid redemption amount");
+        self.credit_receipt_once(
+            id,
+            &format!("redemption:{redemption_id}"),
+            quota,
+            WalletEventKind::Redemption,
+        )
+    }
+
+    fn credit_receipt_once(
+        &self,
+        id: &str,
+        trade_no: &str,
+        quota: i64,
+        kind: WalletEventKind,
+    ) -> Result<i64> {
         let mut by_id = self.by_id.write();
         let user = by_id
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
         let trade_no = trade_no.to_owned();
         let receipt_key = trade_no.clone();
-        let change = WalletChange::new(user, WalletEventKind::Topup, Some(trade_no.clone()));
+        let change = WalletChange::new(user, kind, Some(trade_no.clone()));
         let mut desired = user.clone();
         let saved = wallet::mutate(&self.store, id, move |current| {
             if current.topup_receipts.contains_key(&trade_no) {

@@ -670,16 +670,19 @@ export default function ModelManage(): JSX.Element {
   // Esc 关闭 7 个弹窗（键盘可达性）。提交中与遮罩点击口径一致，不响应 Esc。
   // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
 
+  const viewRead = useRef(0);
   const load = useCallback(async () => {
+    const request = ++viewRead.current;
     setLoading(true);
     setError('');
     try {
       const res = await api.listManageModels();
-      setView(res?.data ?? null);
+      if (request === viewRead.current) setView(res?.data ?? null);
     } catch (err) {
+      if (request !== viewRead.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (request === viewRead.current) setLoading(false);
     }
   }, []);
 
@@ -687,10 +690,12 @@ export default function ModelManage(): JSX.Element {
     void load();
   }, [load]);
 
+  const overridesRead = useRef(0);
   const loadOverrides = useCallback(async () => {
+    const request = ++overridesRead.current;
     try {
       const res = await api.listModelMeta();
-      setOverrides(res?.data ?? {});
+      if (request === overridesRead.current) setOverrides(res?.data ?? {});
     } catch {
       // 覆盖列表加载失败不阻塞模型目录
     }
@@ -702,7 +707,12 @@ export default function ModelManage(): JSX.Element {
 
   /** 写接口都回读完整视图，就地替换即可 */
   const acceptView = useCallback((next: ManageView | undefined) => {
-    if (next) setView(next);
+    if (next) {
+      viewRead.current += 1;
+      setView(next);
+      setError('');
+      setLoading(false);
+    }
   }, []);
 
   // 抽屉里写入后视图会刷新：把抽屉显示的这一行同步到最新视图（provider+id 定位），

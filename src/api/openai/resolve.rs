@@ -2250,6 +2250,57 @@ where
     call_with_backup_entries_using_key(state, ch, bridge, None, call).await
 }
 
+/// Runs a protocol attempt that returns a stream only after its prelude
+/// commits. Never observes or replays a stream after a successful attempt.
+pub(crate) async fn call_with_precommit_key_recovery<T, F, Fut>(
+    state: &AppState,
+    ch: Option<&crate::channel::Channel>,
+    mut bridge: Arc<dyn Bridge>,
+    mut call: F,
+) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
+where
+    F: FnMut(Arc<dyn Bridge>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
+{
+    let Some(ch) = ch.filter(|ch| !ch.api_keys.is_empty()) else {
+        return call_with_backup_entries(state, ch, bridge, call).await;
+    };
+    let Some((mut key, initial)) = select_chat_key_bridge(state, ch) else {
+        return (
+            Err(crate::bridge::BridgeError::Unsupported(
+                "No eligible channel credential".into(),
+            )),
+            bridge,
+        );
+    };
+    bridge = initial;
+    let mut tried = vec![key.id.clone()];
+    loop {
+        let (result, used_bridge) =
+            call_with_backup_entries_using_key(state, Some(ch), bridge, Some(&key), &mut call)
+                .await;
+        let Err(error) = &result else {
+            return (result, used_bridge);
+        };
+        if !is_key_auth_failure(error) {
+            return (result, used_bridge);
+        }
+        persist_key_failure(state, &ch.id, &key, error);
+        let Some((next_key, next_bridge)) = next_key_bridge(state, ch, &tried) else {
+            return (result, used_bridge);
+        };
+        tracing::warn!(
+            channel_id = %ch.id,
+            failed_key_id = %key.id,
+            next_key_id = %next_key.id,
+            "precommit channel credential rejected; switching key"
+        );
+        tried.push(next_key.id.clone());
+        key = next_key;
+        bridge = next_bridge;
+    }
+}
+
 async fn call_with_backup_entries_using_key<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,

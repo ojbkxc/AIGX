@@ -14,7 +14,7 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import { KeysPanel } from './Keys';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 const TOKENS = [
   {
@@ -79,6 +79,7 @@ function renderPanel(): ReturnType<typeof render> {
 }
 
 beforeEach(async () => {
+  await i18nReady;
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   localStorage.setItem('role', 'admin');

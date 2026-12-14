@@ -570,8 +570,10 @@ export default function Dreamland(): JSX.Element {
     title: string,
   ): Promise<boolean> => {
     let sessionId = '';
+    let ownerId: string | undefined;
     try {
-      const created = await api.createChatSession({ title });
+      const created = await api.createChatSession({ title, dreamland_character_ids: cast.map((c) => c.id) });
+      ownerId = created.data?.user_id;
       sessionId = created.success === false ? '' : (created.data?.id ?? '');
     } catch {
       addToast(t('会话创建失败，请稍后重试'), 'error');
@@ -584,17 +586,20 @@ export default function Dreamland(): JSX.Element {
       return false;
     }
     try {
-      await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: greeting }], false);
+      const saved = await api.replaceChatMessages(sessionId, [{ role: 'assistant', content: greeting }], false);
+      if (saved.success === false) throw new Error('Dreamland greeting not saved');
     } catch {
-      /* 开场白写失败不拦路：进对话后用户开口一样能开始 */
+      addToast(t('开场白未保存。角色已选定，你仍可开始聊天。'), 'error');
     }
-    saveSessionBinding({
+    const persisted = saveSessionBinding({
       sessionId,
+      ownerId,
       characters: cast.map((c) => ({ id: c.id, name: c.name, avatar: c.avatar })),
       characterIds: cast.map((c) => c.id),
       systemPrompt: prompt,
       updatedAt: Date.now(),
     });
+    if (!persisted) addToast(t('此设备无法保存角色缓存，将直接读取会话角色。'));
     setStartingId('');
     if (galleryMounted.current) navigate(`/dreamland/conversation/${encodeURIComponent(sessionId)}`);
     return true;

@@ -24,6 +24,7 @@ use crate::channel::{Channel, ChannelType};
 
 // ── 渠道域子模块（自 legacy.rs move-only 迁入）────────────────────────
 // handler 按域分文件；对外仍以 `api::admin::handle_xxx` 暴露（见 admin/mod.rs 的 re-export）。
+mod chat_quota;
 pub(crate) mod chat_test;
 pub(crate) mod handlers;
 

@@ -1805,6 +1805,8 @@ export interface ChatSessionSummary {
   parent_session_id?: string | null;
   forked_from_seq?: number | null;
   title_source?: string | null;
+  user_id?: string;
+  dreamland_character_ids?: string[];
 }
 
 /** 破甲控制台 · 单条改写规则（GET/PUT /api/purge） */
