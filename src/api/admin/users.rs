@@ -133,6 +133,8 @@ pub struct ListUsersQuery {
     pub keyword: String,
     /// Exact target from admin global search; never a credential or an email.
     pub user_id: Option<String>,
+    #[serde(default)]
+    pub identity_only: bool,
 }
 
 pub async fn handle_list_users(
@@ -143,23 +145,35 @@ pub async fn handle_list_users(
     let _config = verify_admin(&state, &headers).await?;
     let keyword = q.keyword.trim().to_lowercase();
     let user_id = q.user_id.as_deref().filter(|id| !id.is_empty());
-    let all: Vec<Value> = state
+    let mut all: Vec<User> = state
         .user_store
         .list()
-        .iter()
+        .into_iter()
         .filter(|u| {
             user_id.map_or_else(
                 || {
                     keyword.is_empty()
                         || u.email.to_lowercase().contains(&keyword)
                         || u.username.to_lowercase().contains(&keyword)
-                        || u.remark.to_lowercase().contains(&keyword)
+                        || (!q.identity_only && u.remark.to_lowercase().contains(&keyword))
                 },
                 |id| u.id.as_str() == id,
             )
         })
-        .map(mask_user)
         .collect();
+    if q.identity_only && !keyword.is_empty() {
+        all.sort_by_key(|user| {
+            let email = user.email.to_lowercase();
+            let username = user.username.to_lowercase();
+            if email == keyword {
+                0
+            } else if username == keyword {
+                1
+            } else {
+                2
+            }
+        });
+    }
     let total = all.len();
     let page = q.page.max(1);
     let size = q.page_size.unwrap_or(q.size).clamp(1, 500);
@@ -169,7 +183,7 @@ pub async fn handle_list_users(
         Vec::new()
     } else {
         let end_idx = (start_idx + size).min(total);
-        all[start_idx..end_idx].to_vec()
+        all[start_idx..end_idx].iter().map(mask_user).collect()
     };
     Ok(Json(serde_json::json!({
         "success": true,

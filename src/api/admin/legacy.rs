@@ -1537,6 +1537,7 @@ pub async fn handle_stripe_topup(
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        remark: None,
     };
     if let Err(e) = state.order_store.insert(&order) {
         tracing::error!("Failed to create stripe order: {e}");

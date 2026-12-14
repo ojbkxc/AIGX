@@ -432,6 +432,9 @@ pub struct TopUpOrder {
     pub credited_quota: Option<i64>,
     #[serde(default)]
     pub manual_evidence: Option<ManualTopUpEvidence>,
+    /// Internal note entered when manually creating the order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark: Option<String>,
 }
 
 /// Admin-supplied reconciliation evidence, not gateway verification.

@@ -8495,5 +8495,11 @@
   "添加凭证或备注（可选）": "Add evidence or a note (optional)",
   "参考号需为 3–128 个字母、数字或 _ . / : - 字符。": "Use 3–128 letters, digits, or these characters: _ . / : -",
   "收款确认方式": "Payment confirmation method",
-  "管理员人工确认": "Confirmed manually by an administrator"
+  "管理员人工确认": "Confirmed manually by an administrator",
+  "按邮箱或用户名筛选": "Filter by email or username",
+  "搜索订单号、备注或支付方式…": "Search order number, note or payment method…",
+  "订单备注": "Order note",
+  "订单备注（可选）": "Order note (optional)",
+  "账户资料不可用": "Account details unavailable",
+  "输入用户名或邮箱": "Enter username or email"
 }

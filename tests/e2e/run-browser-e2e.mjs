@@ -407,7 +407,9 @@ try {
 
   // Manual orders in this disposable gateway: the first action only creates
   // a pending order. Only a confirmed exact amount may credit the wallet.
-  const manualInput = { user_id: zeroOwner, amount: 7, request_id: crypto.randomUUID() };
+  const manualInput = {
+    user_id: zeroOwner, amount: 7, request_id: crypto.randomUUID(), remark: '  Business note 2026  ',
+  };
   const deniedOrder = await api(base, 'POST', '/api/orders', manualInput);
   if (![401, 403].includes(deniedOrder.status)) die(`未登录不可建单: HTTP ${deniedOrder.status}`);
   const missingOrderAmount = await api(base, 'POST', '/api/orders', {
@@ -418,6 +420,7 @@ try {
   const pending = createdOrder.body?.data;
   if (!createdOrder.ok || pending?.payment_method !== 'manual' || pending?.status !== 'pending' ||
       pending?.user_id !== zeroOwner || pending?.money !== 7 ||
+      pending?.user_email !== 'zero-catalog@example.test' || pending?.remark !== 'Business note 2026' ||
       !pending?.trade_no || !Number.isSafeInteger(pending?.quota) || pending.quota <= 0) {
     die(`手工建单未创建指定用户的待支付订单: HTTP ${createdOrder.status}`);
   }
@@ -426,6 +429,24 @@ try {
   if (!replayOrder.ok || replayOrder.body?.data?.trade_no !== pending.trade_no || conflictOrder.status !== 409) {
     die('手工建单重复提交必须返回同一单，且拒绝改变原金额');
   }
+
+  const noteConflict = await api(base, 'POST', '/api/orders', { ...manualInput, remark: 'Another note' }, adminToken);
+  if (noteConflict.status !== 409) die('同一请求编号不得悄悄修改订单备注');
+  const ordersFor = (params) => api(base, 'GET', `/api/orders?${new URLSearchParams(params)}`, undefined, adminToken);
+  const byNote = await ordersFor({ keyword: 'business NOTE', account: 'ZERO-CATALOG@', status: 'pending', page_size: '1' });
+  const byEmail = await ordersFor({ keyword: 'ZERO-CATALOG@EXAMPLE.TEST' });
+  const wrongAccount = await ordersFor({ keyword: 'business note', account: 'missing@example.test' });
+  if (!byNote.ok || byNote.body?.total !== 1 || byNote.body?.items[0]?.trade_no !== pending.trade_no ||
+      !byEmail.ok || !byEmail.body?.items.some((o) => o.trade_no === pending.trade_no) ||
+      !wrongAccount.ok || wrongAccount.body?.total !== 0) {
+    die('订单备注、账号筛选与分页组合不一致');
+  }
+  const accountChoices = await api(base, 'GET',
+    '/api/users?identity_only=true&keyword=ZERO-CATALOG%40EXAMPLE.TEST&size=1', undefined, adminToken);
+  if (!accountChoices.ok || accountChoices.body?.data?.[0]?.id !== zeroOwner) {
+    die('手工建单必须能按准确邮箱查到用户');
+  }
+  log('PASS — 手工订单备注和邮箱可搜索、账号筛选不会回退到全量');
 
   const confirmPath = `/api/orders/${encodeURIComponent(pending.trade_no)}/complete`;
   const missingActual = await api(base, 'POST', confirmPath, {}, adminToken);
@@ -552,6 +573,7 @@ try {
     AIGX_E2E_BASE: base,
     AIGX_E2E_USER: 'admin',
     AIGX_E2E_PASS: E2E_PASS,
+    AIGX_E2E_SAMPLE_ORDER: pending.trade_no,
   };
   if (chromePath && fs.existsSync(chromePath)) {
     env.CHROME_PATH = chromePath;

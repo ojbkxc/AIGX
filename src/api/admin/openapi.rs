@@ -678,8 +678,14 @@ fn paths_payment() -> Value {
             "post": op_body("支付", "充值试算（金额→配额）", "amount: number")
         },
         "/api/orders": {
-            "get": op("支付", "列出订单（管理员）"),
-            "post": op_body("支付", "创建待确认的人工充值订单（不入账）", "user_id: string, amount: integer, request_id: UUID")
+            "get": op_params("支付", "列出订单（管理员）", &[
+                query_param("keyword", "string", "订单号、备注、支付方式、邮箱或用户名"),
+                query_param("account", "string", "单独按邮箱或用户名筛选"),
+                query_param("status", "string", "订单状态"),
+                query_param("page", "integer", "页码"),
+                query_param("page_size", "integer", "每页条数")
+            ]),
+            "post": op_body("支付", "创建待确认的人工充值订单（不入账）", "user_id: string, amount: integer, request_id: UUID, remark?: string")
         },
         "/api/orders/me": {
             "get": op("支付", "列出本人订单")
@@ -732,7 +738,12 @@ fn paths_payment() -> Value {
             "post": op_params("订阅", "管理端取消订阅（写操作）", &[path_param("id")])
         },
         "/api/admin/subscription-orders": {
-            "get": op("支付", "列出订阅订单（管理员，分页+筛选）")
+            "get": op_params("支付", "列出订阅订单（管理员，分页+筛选）", &[
+                query_param("keyword", "string", "订单号、计划、邮箱或用户名"),
+                query_param("account", "string", "单独按邮箱或用户名筛选"),
+                query_param("order_type", "string", "订单类型"),
+                query_param("status", "string", "订单状态")
+            ])
         },
         "/api/admin/subscription-orders/{order_no}": {
             "get": op_params("支付", "订阅订单详情", &[path_param("order_no")])

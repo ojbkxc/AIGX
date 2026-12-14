@@ -3,9 +3,9 @@
  *
  * 数据口径：
  * - 充值订单 `GET /api/orders?page&page_size&keyword`（verify_admin）→
- *   `{ data, items, total, page, page_size }`；keyword 匹配订单号 / 用户 ID / 支付方式。
+ *   `{ data, items, total, page, page_size }`；keyword 匹配订单号 / 账号 / 备注 / 支付方式。
  * - 订阅订单 `GET /api/admin/subscription-orders?page&page_size&keyword&order_type&status`
- *   → 同形；keyword 匹配 order_no / user_id / plan_id / plan_name，create_time 倒序。
+ *   → 同形；keyword 匹配 订单号 / 账号 / 计划，create_time 倒序。
  * - 详情：`GET /api/orders/:trade_no` / `GET /api/admin/subscription-orders/:order_no`；
  *   打开弹窗先展示列表行数据，详情接口返回后原地替换（接口失败保留行数据兜底）。
  *
@@ -89,6 +89,42 @@ function payMethodLabel(method?: string): string {
   return PAY_METHOD_LABEL[method] ?? method;
 }
 
+type AccountDisplay = { user_email?: string | null; user_username?: string | null };
+
+function displayOrderAccount(order: AccountDisplay | undefined | null): string {
+  const name = order?.user_username;
+  const email = order?.user_email;
+  return [name, email && email !== name ? email : null].filter(Boolean).join(' · ');
+}
+
+function OrderAccount({ order }: { order: AccountDisplay | null }): JSX.Element {
+  const { t } = useTranslation();
+  const account = displayOrderAccount(order);
+  return <span className="ord-account" title={account || undefined}>{account || t('账户资料不可用')}</span>;
+}
+
+function useOrderSearch() {
+  const [query, setQuery] = useState('');
+  const [account, setAccount] = useState('');
+  const [applied, setApplied] = useState({ keyword: '', accountFilter: '' });
+  useEffect(() => {
+    const timer = window.setTimeout(() => setApplied({ keyword: query.trim(), accountFilter: account.trim() }), 300);
+    return () => window.clearTimeout(timer);
+  }, [query, account]);
+  return { query, setQuery, account, setAccount, ...applied };
+}
+
+function OrderAccountFilter({ value, onChange }: { value: string; onChange: (value: string) => void }): JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <div className="ord-search">
+      <Search size={13} className="ord-search-icon" aria-hidden="true" />
+      <input type="search" className="form-input" value={value} onChange={(e) => onChange(e.target.value)}
+        aria-label={t('按邮箱或用户名筛选')} placeholder={t('按邮箱或用户名筛选')} />
+    </div>
+  );
+}
+
 /* ────────────────────────── 充值订单 Tab ────────────────────────── */
 
 function TopUpOrdersPanel(): JSX.Element {
@@ -98,8 +134,7 @@ function TopUpOrdersPanel(): JSX.Element {
   const [rows, setRows] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [keyword, setKeyword] = useState('');
+  const { query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
   // 充值单状态筛选（后端 GET /api/orders 可选 status：pending|paid|expired，缺省全部）
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<OrderItem | null>(null);
@@ -127,7 +162,7 @@ function TopUpOrdersPanel(): JSX.Element {
     key: tablePageSizeKey('orders-admin-topup'),
     sizes: ORDER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [keyword, statusFilter],
+    resetDeps: [keyword, accountFilter, statusFilter],
   });
 
   // FE-11：加载代次 —— 快速翻页/切筛选时旧响应晚到不覆盖新数据
@@ -141,6 +176,7 @@ function TopUpOrdersPanel(): JSX.Element {
         page,
         page_size: size,
         keyword,
+        ...(accountFilter ? { account: accountFilter } : {}),
         status: statusFilter,
       });
       if (seq !== loadSeqRef.current) return;
@@ -154,17 +190,11 @@ function TopUpOrdersPanel(): JSX.Element {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [page, size, keyword, statusFilter, setTotal]);
+  }, [page, size, keyword, accountFilter, statusFilter, setTotal]);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  // 搜索防抖：本地输入立即响应，停顿 300ms 后触发后端 keyword 查询
-  useEffect(() => {
-    const timer = window.setTimeout(() => setKeyword(query.trim()), 300);
-    return () => window.clearTimeout(timer);
-  }, [query]);
 
   const openDetail = useCallback(async (row: OrderItem) => {
     const no = row.trade_no ?? '';
@@ -246,12 +276,13 @@ function TopUpOrdersPanel(): JSX.Element {
                 <Search size={13} className="ord-search-icon" />
                 <input
                   className="form-input"
-                  placeholder={t('搜索订单号 / 用户 ID / 支付方式…')}
+                  placeholder={t('搜索订单号、备注或支付方式…')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   aria-label={t('搜索充值订单')}
                 />
               </div>
+              <OrderAccountFilter value={account} onChange={setAccount} />
           </>}
         >
           <select
@@ -270,7 +301,7 @@ function TopUpOrdersPanel(): JSX.Element {
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
-            <SkeletonTable columns={8} rows={6} />
+            <SkeletonTable columns={9} rows={6} />
           </div>
         ) : error && rows.length === 0 ? (
           /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
@@ -280,7 +311,7 @@ function TopUpOrdersPanel(): JSX.Element {
           </div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">
-            <EmptyState message={query || statusFilter ? t('没有匹配的充值订单') : t('暂无充值订单')} />
+            <EmptyState message={query || account || statusFilter ? t('没有匹配的充值订单') : t('暂无充值订单')} />
           </div>
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
@@ -288,6 +319,7 @@ function TopUpOrdersPanel(): JSX.Element {
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
+                  <th>{t('用户')}</th>
                   <th className="ta-right">{t('面值')}</th>
                   <th className="ta-right">{t('订单应付')}</th>
                   <th className="ta-right">{t('预计入账额度')}</th>
@@ -310,6 +342,7 @@ function TopUpOrdersPanel(): JSX.Element {
                         {o.trade_no || '—'}
                       </button>
                     </td>
+                    <td><OrderAccount order={o} /></td>
                     <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
                     <td className="ta-right">{fmtMoney(o.money, lang)}</td>
                     <td className="ta-right">{fmtQuota(o.quota, lang)}</td>
@@ -379,8 +412,8 @@ function TopUpOrdersPanel(): JSX.Element {
           <dl className="ord-detail-grid">
             <dt>{t('订单号')}</dt>
             <dd className="ord-mono">{detail.trade_no || '—'}</dd>
-            <dt>{t('用户 ID')}</dt>
-            <dd className="ord-mono">{detail.user_id || '—'}</dd>
+            <dt>{t('用户')}</dt>
+            <dd><OrderAccount order={detail} /></dd>
             <dt>{t('面值')}</dt>
             <dd>{fmtMoney(detail.amount, lang)}</dd>
             <dt>{t('订单应付')}</dt>
@@ -391,6 +424,7 @@ function TopUpOrdersPanel(): JSX.Element {
             <dd>{detail.recorded_paid_amount != null ? fmtMoney(detail.recorded_paid_amount, lang) : detail.status === 'paid' ? t('未记录') : t('未确认')}</dd>
             <dt>{t('实际入账额度')}</dt>
             <dd>{detail.credited_quota == null ? t('未记录') : fmtQuota(detail.credited_quota, lang)}</dd>
+            {detail.remark && <><dt>{t('订单备注')}</dt><dd className="ord-remark">{detail.remark}</dd></>}
             {detail.manual_evidence ? <>
               {isInternalOrderReference(detail.manual_evidence.reference) ? (
                 <><dt>{t('收款确认方式')}</dt><dd>{t('管理员人工确认')}</dd></>
@@ -428,7 +462,7 @@ function TopUpOrdersPanel(): JSX.Element {
           <p>{t('确认即表示你已核实收到这笔款项。补单会给用户入账，不会发起扣款。')}</p>
           <dl className="ord-detail-grid">
             <dt>{t('订单号')}</dt><dd className="ord-mono">{settlement?.trade_no}</dd>
-            <dt>{t('用户 ID')}</dt><dd className="ord-mono">{settlement?.user_id || '—'}</dd>
+            <dt>{t('用户')}</dt><dd><OrderAccount order={settlement} /></dd>
             <dt>{t('订单应付')}</dt><dd>{fmtMoney(settlement?.money, lang)}</dd>
             <dt>{t('预计入账额度')}</dt><dd>{fmtQuota(settlement?.quota, lang)}</dd>
           </dl>
@@ -487,8 +521,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
   const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [keyword, setKeyword] = useState('');
+  const { query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
@@ -503,7 +536,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
     key: tablePageSizeKey('orders-admin-subscription'),
     sizes: ORDER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [keyword, typeFilter, statusFilter],
+    resetDeps: [keyword, accountFilter, typeFilter, statusFilter],
   });
 
   const load = useCallback(async () => {
@@ -515,6 +548,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
         page,
         page_size: size,
         keyword,
+        ...(accountFilter ? { account: accountFilter } : {}),
         order_type: typeFilter,
         status: statusFilter,
       });
@@ -528,16 +562,11 @@ function SubscriptionOrdersPanel(): JSX.Element {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [page, size, keyword, typeFilter, statusFilter, setTotal]);
+  }, [page, size, keyword, accountFilter, typeFilter, statusFilter, setTotal]);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setKeyword(query.trim()), 300);
-    return () => window.clearTimeout(timer);
-  }, [query]);
 
   const openDetail = useCallback(async (row: SubscriptionOrderItem) => {
     const no = row.order_no ?? '';
@@ -600,6 +629,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
                   aria-label={t('搜索订阅订单')}
                 />
               </div>
+              <OrderAccountFilter value={account} onChange={setAccount} />
           </>}
         >
           <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
@@ -630,7 +660,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
           <div className="ord-skel">
-            <SkeletonTable columns={8} rows={6} />
+            <SkeletonTable columns={9} rows={6} />
           </div>
         ) : error && rows.length === 0 ? (
           /* FE-16：加载失败不与「暂无订单」同屏，给显式重试 */
@@ -640,7 +670,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
           </div>
         ) : rows.length === 0 ? (
           <div className="ord-empty">
-            <EmptyState message={query ? t('没有匹配的订阅订单') : t('暂无订阅订单')} />
+            <EmptyState message={query || account || statusFilter || typeFilter ? t('没有匹配的订阅订单') : t('暂无订阅订单')} />
           </div>
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
@@ -648,6 +678,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
+                  <th>{t('用户')}</th>
                   <th>{t('类型')}</th>
                   <th>{t('订阅计划')}</th>
                   <th>{t('周期')}</th>
@@ -670,6 +701,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
                         {o.order_no || '—'}
                       </button>
                     </td>
+                    <td><OrderAccount order={o} /></td>
                     <td>{t(ORDER_TYPE_LABEL[o.order_type] ?? o.order_type ?? '—')}</td>
                     <td title={o.plan_id}>
                       {o.plan_name || <span className="ord-mono ord-muted">{o.plan_id || '—'}</span>}
@@ -690,7 +722,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
                             setConfirm({
                               title: t('取消订阅'),
                               message: t('确认取消用户 {{user}} 的「{{plan}}」订阅吗？取消后立即失效并回退用户分组。', {
-                                user: o.user_id,
+                                user: displayOrderAccount(o) || t('账户资料不可用'),
                                 plan: o.plan_name || o.plan_id,
                               }),
                               confirmText: t('取消订阅'),
@@ -734,8 +766,8 @@ function SubscriptionOrdersPanel(): JSX.Element {
           <dl className="ord-detail-grid">
             <dt>{t('订单号')}</dt>
             <dd className="ord-mono">{detail.order_no || '—'}</dd>
-            <dt>{t('用户 ID')}</dt>
-            <dd className="ord-mono">{detail.user_id || '—'}</dd>
+            <dt>{t('用户')}</dt>
+            <dd><OrderAccount order={detail} /></dd>
             <dt>{t('订单类型')}</dt>
             <dd>{t(ORDER_TYPE_LABEL[detail.order_type] ?? detail.order_type ?? '—')}</dd>
             <dt>{t('订阅计划')}</dt>

@@ -18,6 +18,7 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
   const [search, setSearch] = useState<SearchState | null>(null);
   const [selected, setSelected] = useState<User | null>(null);
   const [amount, setAmount] = useState('');
+  const [remark, setRemark] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [searchAttempt, setSearchAttempt] = useState(0);
@@ -34,14 +35,10 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
     let current = true;
     const timer = window.setTimeout(async () => {
       try {
-        const results = await Promise.all([
-          api.listUsers({ page: 1, size: 10, keyword }),
-          api.listUsers({ page: 1, size: 1, user_id: keyword }),
-        ]);
+        const result = await api.listUsers({ page: 1, size: 10, keyword, identity_only: 'true' });
         if (!current) return;
-        if (results.some((result) => result?.success !== true)) throw new Error('User search failed');
-        const users = [...(results[1].data ?? []), ...(results[0].data ?? [])];
-        setSearch({ query: keyword, users: [...new Map(users.map((user) => [String(user.id), user])).values()], error: false });
+        if (result?.success !== true) throw new Error('User search failed');
+        setSearch({ query: keyword, users: result.data ?? [], error: false });
       } catch {
         if (current) setSearch({ query: keyword, users: [], error: true });
       }
@@ -56,7 +53,10 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
     let request = pending.current;
     if (!request) {
       try {
-        request = { user_id, amount: Number(amount), request_id: createRequestUuid() };
+        request = {
+          user_id, amount: Number(amount), request_id: createRequestUuid(),
+          ...(remark.trim() ? { remark: remark.trim() } : {}),
+        };
       } catch {
         setError(t('无法安全生成订单请求，请刷新后重试。'));
         return;
@@ -77,6 +77,7 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
       }
       pending.current = null;
       setAmount('');
+      setRemark('');
       setQuery('');
       setSearch(null);
       setSelected(null);
@@ -100,7 +101,7 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
         <p className="form-hint">{t('只生成待支付订单，不扣款，也不会增加用户余额。')}</p>
         {selected ? (
           <div className="ord-dialog-selected">
-            <span>{selected.username} · {t('用户 ID')}：{selected.id}</span>
+            <span className="ord-account">{selected.username} · {selected.email}</span>
             <button type="button" className="btn btn-outline btn-sm" disabled={locked} onClick={() => {
               setSelected(null); setSearch(null);
             }}>{t('更换用户')}</button>
@@ -110,7 +111,7 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
             <label htmlFor="manual-order-user-search">{t('搜索用户')}</label>
             <input id="manual-order-user-search" className="form-input" type="search" value={query} onChange={(event) => {
               setQuery(event.target.value); setSearch(null);
-            }} placeholder={t('输入用户名、邮箱或用户 ID')} />
+            }} placeholder={t('输入用户名或邮箱')} />
             {keyword && (!matches ? <span role="status" className="form-hint">{t('搜索中…')}</span> : matches.error ? (
               <div role="alert">
                 {t('无法搜索用户')}
@@ -122,7 +123,7 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
               <ul className="ord-dialog-users" aria-label={t('匹配的用户')}>
                 {matches.users.map((user) => <li key={user.id}>
                   <button type="button" className="btn btn-outline" onClick={() => setSelected(user)}>
-                    {user.username} · {user.email} · {t('用户 ID')}：{user.id}
+                    {user.username} · {user.email}
                   </button>
                 </li>)}
               </ul>
@@ -133,6 +134,9 @@ export default function ManualOrderDialog({ open, onClose, onCreated }: {
         <input id="manual-order-amount" className="form-input" inputMode="numeric" required value={amount}
           disabled={locked} maxLength={7} aria-describedby="manual-order-amount-hint" onChange={(event) => setAmount(event.target.value)} />
         <span className="form-hint" id="manual-order-amount-hint">{t('请输入 1 至 1,000,000 之间的整数。')}</span>
+        <label htmlFor="manual-order-remark">{t('订单备注（可选）')}</label>
+        <textarea id="manual-order-remark" className="form-input" rows={2} maxLength={500} value={remark}
+          disabled={locked} onChange={(event) => setRemark(event.target.value)} />
         {error && <p role="alert" className="error-message">{error}</p>}
         {pending.current && !busy && <p className="form-hint">{t('重试会使用同一订单请求，不会重复建单。')}</p>}
         <div className="ord-dialog-actions">

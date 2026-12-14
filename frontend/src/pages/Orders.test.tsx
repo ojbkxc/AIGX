@@ -47,6 +47,8 @@ const okList = <T,>(items: T[]): Promise<{ success: boolean; data: T[]; items: T
 const pendingOrder: OrderItem = {
   trade_no: 'TOPUP-PENDING-1',
   user_id: 'u-1',
+  user_username: 'tester',
+  user_email: 'test@example.test',
   amount: 10,
   money: 10,
   quota: 2000,
@@ -58,6 +60,8 @@ const pendingOrder: OrderItem = {
 const paidSubOrder: SubscriptionOrderItem = {
   order_no: 'SUB-1',
   user_id: 'u-2',
+  user_username: 'subscriber',
+  user_email: 'sub@example.test',
   order_type: 'new',
   plan_id: 'plan-1',
   plan_name: '专业版',
@@ -203,9 +207,9 @@ describe('订单管理：充值单操作', () => {
     const dialog = await findConfirmDialog();
     const submit = within(dialog).getByRole<HTMLButtonElement>('button', { name: '创建待支付订单' });
     expect(submit.disabled).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText('搜索用户'), { target: { value: 'u-1' } });
-    fireEvent.click(await within(dialog).findByRole('button', { name: /tester.*u-1/ }));
-    expect(apiMock.listUsers).toHaveBeenCalledWith({ page: 1, size: 1, user_id: 'u-1' });
+    fireEvent.change(within(dialog).getByLabelText('搜索用户'), { target: { value: 'test@example.test' } });
+    fireEvent.click(await within(dialog).findByRole('button', { name: /tester.*test@example.test/ }));
+    expect(apiMock.listUsers).toHaveBeenCalledWith({ page: 1, size: 10, keyword: 'test@example.test', identity_only: 'true' });
     const amount = within(dialog).getByLabelText('订单金额（人民币元）');
     fireEvent.change(amount, { target: { value: '1.25' } });
     expect(submit.disabled).toBe(true);
@@ -224,6 +228,36 @@ describe('订单管理：充值单操作', () => {
     expect(apiMock.completeOrder).not.toHaveBeenCalled();
     expect(toastAdd).toHaveBeenCalledWith('待支付订单已创建', 'success');
     expect(await screen.findByRole('dialog', { name: '充值订单详情' })).toBeTruthy();
+  });
+
+  it('业务员用邮箱筛订单、用备注搜订单，列表和详情不显示内部 ID', async () => {
+    const row = { ...pendingOrder, remark: '线下续费' };
+    apiMock.listOrders.mockImplementation(() => okList([row]));
+    apiMock.getOrderDetail.mockImplementation(() => ok(row));
+    renderOrders();
+    await screen.findByRole('button', { name: 'TOPUP-PENDING-1' });
+    fireEvent.change(screen.getByLabelText('按邮箱或用户名筛选'), { target: { value: ' example.test ' } });
+    fireEvent.change(screen.getByLabelText('搜索充值订单'), { target: { value: ' 线下续费 ' } });
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, account: 'example.test', keyword: '线下续费',
+    })));
+    expect(screen.queryByText('u-1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'TOPUP-PENDING-1' }));
+    const dialog = await screen.findByRole('dialog', { name: '充值订单详情' });
+    expect(within(dialog).getByText('tester · test@example.test')).toBeTruthy();
+    expect(within(dialog).getByText('线下续费')).toBeTruthy();
+    expect(within(dialog).queryByText('u-1')).toBeNull();
+  });
+
+  it('订单备注可记录，手工建单界面不显示内部 ID', async () => {
+    const dialog = await fillManualOrder();
+    expect(within(dialog).getByText('tester · test@example.test')).toBeTruthy();
+    expect(within(dialog).queryByText(/u-1/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText('订单备注（可选）'), { target: { value: ' 续费说明 ' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建待支付订单' }));
+    await waitFor(() => expect(apiMock.createManualOrder).toHaveBeenCalledWith(expect.objectContaining({
+      user_id: 'u-1', remark: '续费说明',
+    }), expect.any(AbortSignal)));
   });
 
   it('手工建单响应中断时保留输入并用相同请求编号重试', async () => {
@@ -289,7 +323,7 @@ describe('订单管理：订阅单操作', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '取消订阅' }));
     const dialog = await findConfirmDialog();
-    expect(within(dialog).getByText(/确认取消用户 u-2 的「专业版」订阅/)).toBeTruthy();
+    expect(within(dialog).getByText(/确认取消用户 subscriber · sub@example.test 的「专业版」订阅/)).toBeTruthy();
     expect(apiMock.adminListUserSubscriptions).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '取消订阅' }));

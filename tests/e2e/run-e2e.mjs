@@ -51,6 +51,19 @@ try {
   await page.screenshot({ path: 'tests/e2e/screenshots/02-dashboard.png', fullPage: false });
   check('仪表盘渲染', await page.locator('aside, nav, .sidebar-desktop').first().isVisible());
 
+  // The isolated runner creates a sample order before opening the browser.
+  if (process.env.AIGX_E2E_SAMPLE_ORDER) {
+    await page.goto(`${BASE}/orders-admin`);
+    await page.getByLabel('按邮箱或用户名筛选').fill('zero-catalog@example.test');
+    await page.getByLabel('搜索充值订单').fill('business note');
+    const order = page.getByRole('button', { name: process.env.AIGX_E2E_SAMPLE_ORDER, exact: true });
+    await order.waitFor({ timeout: 10000 });
+    await order.click();
+    const orderDetail = page.getByRole('dialog', { name: '充值订单详情' });
+    await orderDetail.getByText('Business note 2026', { exact: true }).waitFor();
+    check('订单备注与邮箱可查', (await orderDetail.textContent()).includes('zero-catalog@example.test'));
+  }
+
   // 4. 渠道页
   await page.goto(`${BASE}/channels`, { waitUntil: 'networkidle' });
   await page.screenshot({ path: 'tests/e2e/screenshots/03-channels.png' });

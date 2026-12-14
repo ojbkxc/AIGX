@@ -427,6 +427,9 @@ export interface OrderItem {
   id?: string;
   trade_no?: string;
   user_id?: string;
+  user_email?: string | null;
+  user_username?: string | null;
+  remark?: string | null;
   amount?: number;
   money?: number;
   quota?: number | null;
@@ -2258,6 +2261,8 @@ export type {
  */
 export interface SubscriptionOrderItem {
   /** 订单号（SUB<user_id>NO<rand><ts>） */
+  user_email?: string | null;
+  user_username?: string | null;
   order_no: string;
   user_id: string;
   /** new 新购 / renew 续订 / change 变更（枚举保留，暂不自动产生 change） */

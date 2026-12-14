@@ -137,6 +137,7 @@ impl SubscriptionOrderStore {
 
     /// 管理端分页 + 筛选（keyword 匹配 order_no/user_id/plan_id/plan_name；
     /// order_type/status 为空串或 None 表示不过滤）。
+    #[cfg(test)]
     pub fn list_paged(
         &self,
         keyword: Option<&str>,
@@ -145,6 +146,25 @@ impl SubscriptionOrderStore {
         page: usize,
         page_size: usize,
     ) -> (Vec<SubscriptionOrder>, usize) {
+        self.list_paged_matching(
+            keyword,
+            order_type,
+            status,
+            page,
+            page_size,
+            |_, matches| matches,
+        )
+    }
+
+    pub fn list_paged_matching(
+        &self,
+        keyword: Option<&str>,
+        order_type: Option<&str>,
+        status: Option<&str>,
+        page: usize,
+        page_size: usize,
+        include: impl Fn(&str, bool) -> bool,
+    ) -> (Vec<SubscriptionOrder>, usize) {
         let all = self.list_all();
         let kw = keyword.unwrap_or("").trim().to_lowercase();
         let ot = order_type.unwrap_or("").trim().to_lowercase();
@@ -152,12 +172,12 @@ impl SubscriptionOrderStore {
         let filtered: Vec<SubscriptionOrder> = all
             .into_iter()
             .filter(|o| {
-                if !kw.is_empty()
-                    && !(o.order_no.to_lowercase().contains(&kw)
-                        || o.user_id.to_lowercase().contains(&kw)
-                        || o.plan_id.to_lowercase().contains(&kw)
-                        || o.plan_name.to_lowercase().contains(&kw))
-                {
+                let keyword_matches = kw.is_empty()
+                    || o.order_no.to_lowercase().contains(&kw)
+                    || o.user_id.to_lowercase().contains(&kw)
+                    || o.plan_id.to_lowercase().contains(&kw)
+                    || o.plan_name.to_lowercase().contains(&kw);
+                if !include(&o.user_id, keyword_matches) {
                     return false;
                 }
                 if !ot.is_empty() && o.order_type.to_lowercase() != ot {
@@ -172,7 +192,7 @@ impl SubscriptionOrderStore {
         let total = filtered.len();
         let page = page.max(1);
         let page_size = page_size.max(1);
-        let start = (page - 1) * page_size;
+        let start = page.saturating_sub(1).saturating_mul(page_size);
         let items = if start >= total {
             Vec::new()
         } else {

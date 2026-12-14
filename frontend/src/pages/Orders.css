@@ -247,3 +247,10 @@
 
 .ord-dialog-evidence summary { cursor: pointer; }
 .ord-dialog-evidence > .ord-dialog-form { margin-top: 8px; }
+
+.ord-account {
+  overflow-wrap: anywhere;
+}
+.ord-remark {
+  white-space: pre-wrap;
+}

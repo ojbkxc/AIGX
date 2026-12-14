@@ -171,6 +171,7 @@ impl OrderStore {
     ///
     /// 对齐 new-api PageInfo：返回 (items, total)；keyword 匹配 trade_no/user_id/支付方式，
     /// status 精确匹配（pending/paid/expired，空/None = 不过滤）。total 为过滤后总数。
+    #[cfg(test)]
     pub fn list_paged(
         &self,
         keyword: Option<&str>,
@@ -178,17 +179,35 @@ impl OrderStore {
         page: usize,
         page_size: usize,
     ) -> (Vec<TopUpOrder>, usize) {
+        self.list_paged_matching(keyword, status, page, page_size, |_, matches| matches)
+    }
+
+    pub fn list_paged_matching(
+        &self,
+        keyword: Option<&str>,
+        status: Option<&str>,
+        page: usize,
+        page_size: usize,
+        include: impl Fn(&str, bool) -> bool,
+    ) -> (Vec<TopUpOrder>, usize) {
         let all = self.list_all();
         let kw = keyword.unwrap_or("").trim().to_lowercase();
         let st = status.unwrap_or("").trim().to_lowercase();
         let filtered: Vec<TopUpOrder> = all
             .into_iter()
             .filter(|o| {
-                if !kw.is_empty()
-                    && !(o.trade_no.to_lowercase().contains(&kw)
-                        || o.user_id.to_lowercase().contains(&kw)
-                        || o.payment_method.to_lowercase().contains(&kw))
-                {
+                let keyword_matches = kw.is_empty()
+                    || o.trade_no.to_lowercase().contains(&kw)
+                    || o.user_id.to_lowercase().contains(&kw)
+                    || o.payment_method.to_lowercase().contains(&kw)
+                    || o.remark
+                        .as_deref()
+                        .is_some_and(|note| note.to_lowercase().contains(&kw))
+                    || o.manual_evidence.as_ref().is_some_and(|e| {
+                        e.reason != "Administrator confirmed receipt"
+                            && e.reason.to_lowercase().contains(&kw)
+                    });
+                if !include(&o.user_id, keyword_matches) {
                     return false;
                 }
                 if st == "archived" {
@@ -200,7 +219,7 @@ impl OrderStore {
         let total = filtered.len();
         let page = page.max(1);
         let page_size = page_size.max(1);
-        let start = (page - 1) * page_size;
+        let start = page.saturating_sub(1).saturating_mul(page_size);
         let items = if start >= total {
             Vec::new()
         } else {
@@ -264,6 +283,7 @@ mod tests {
             archived_at: None,
             credited_quota: None,
             manual_evidence: None,
+            remark: None,
         }
     }
 
@@ -536,6 +556,28 @@ mod tests {
     }
 
     /// 状态筛选：只返回匹配 status 的订单，且 total 按过滤后计算（不是当前页）。
+    #[test]
+    fn admin_order_search_combines_notes_and_owner_before_pagination() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let mut with_note = order("manual-one", "u1", "pending", 100);
+        with_note.remark = Some("  Renewal note  ".into());
+        store.insert(&with_note).unwrap();
+        let mut other_owner = order("manual-two", "u2", "pending", 101);
+        other_owner.remark = Some("Renewal note".into());
+        store.insert(&other_owner).unwrap();
+        let (page, total) = store.list_paged_matching(
+            Some("  NOTE "),
+            Some("pending"),
+            1,
+            1,
+            |user, keyword_matches| user == "u1" && keyword_matches,
+        );
+        assert_eq!(total, 1);
+        assert_eq!(page[0].trade_no, "manual-one");
+        assert_eq!(store.list_paged(Some("RENEWAL NOTE"), None, 1, 10).1, 2);
+    }
+
     #[test]
     fn list_paged_filters_by_status_with_correct_total() {
         let dir = TempDir::new().unwrap();

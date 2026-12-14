@@ -9,6 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin, verify_user};
@@ -128,6 +129,7 @@ pub async fn handle_topup_request(
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        remark: None,
     };
 
     // Persist the pending order before the provider can accept a checkout.
@@ -207,6 +209,63 @@ pub(super) fn order_json(o: &TopUpOrder) -> Value {
     })
 }
 
+/// Match current account identities without adding them to customer-facing payloads.
+fn order_account(value: &mut Value, state: &AppState, user_id: &str) {
+    if let Some(user) = state.user_store.get_by_id(user_id) {
+        value["user_email"] = Value::String(user.email);
+        value["user_username"] = Value::String(user.username);
+    }
+}
+
+fn admin_order_json(state: &AppState, order: &TopUpOrder) -> Value {
+    let mut value = order_json(order);
+    order_account(&mut value, state, &order.user_id);
+    if let Some(note) = &order.remark {
+        value["remark"] = Value::String(note.clone());
+    }
+    value
+}
+
+#[derive(Default)]
+struct OrderAccountSearch {
+    account: Option<HashSet<String>>,
+    keyword: HashSet<String>,
+}
+
+impl OrderAccountSearch {
+    fn new(state: &AppState, account: Option<&str>, keyword: Option<&str>) -> Self {
+        let account = account.unwrap_or("").trim().to_lowercase();
+        let keyword = keyword.unwrap_or("").trim().to_lowercase();
+        if account.is_empty() && keyword.is_empty() {
+            return Self::default();
+        }
+        let mut result = Self {
+            account: (!account.is_empty()).then(HashSet::new),
+            keyword: HashSet::new(),
+        };
+        for user in state.user_store.list() {
+            let email = user.email.to_lowercase();
+            let name = user.username.to_lowercase();
+            if let Some(matched) = &mut result.account {
+                if email.contains(&account) || name.contains(&account) {
+                    matched.insert(user.id.clone());
+                }
+            }
+            if !keyword.is_empty() && (email.contains(&keyword) || name.contains(&keyword)) {
+                result.keyword.insert(user.id);
+            }
+        }
+        result
+    }
+
+    fn matches(&self, user_id: &str, order_matches_keyword: bool) -> bool {
+        self.account
+            .as_ref()
+            .is_none_or(|ids| ids.contains(user_id))
+            && (order_matches_keyword || self.keyword.contains(user_id))
+    }
+}
+
 /// 解析 new-api 风格分页参数（p/page/page_size/ps/size 全兼容）
 fn page_params(params: &std::collections::HashMap<String, String>) -> (usize, usize) {
     let page = ["p", "page"]
@@ -225,7 +284,7 @@ fn page_params(params: &std::collections::HashMap<String, String>) -> (usize, us
 
 /// GET /api/orders - 管理端订单列表（分页 + 关键字搜索 + 状态筛选）。
 ///
-/// 对齐 new-api GetAllTopUps：`?p=&page_size=&keyword=&status=`，返回
+/// 对齐 new-api GetAllTopUps 分页，另支持 `account` 按邮箱或用户名筛选，返回
 /// `{ items, total, page, page_size }`（PageInfo 契约），同时保留
 /// `data` 同值兼容旧前端。status 精确匹配 pending/paid/expired，空/缺省=全部；
 /// total 为过滤后总数（前端分页不失真）。
@@ -238,10 +297,18 @@ pub async fn handle_list_orders(
     let (page, page_size) = page_params(&params);
     let keyword = params.get("keyword").map(|s| s.as_str());
     let status = params.get("status").map(|s| s.as_str());
-    let (orders, total) = state
-        .order_store
-        .list_paged(keyword, status, page, page_size);
-    let items: Vec<Value> = orders.iter().map(order_json).collect();
+    let accounts =
+        OrderAccountSearch::new(&state, params.get("account").map(String::as_str), keyword);
+    let (orders, total) =
+        state
+            .order_store
+            .list_paged_matching(keyword, status, page, page_size, |id, matched| {
+                accounts.matches(id, matched)
+            });
+    let items: Vec<Value> = orders
+        .iter()
+        .map(|order| admin_order_json(&state, order))
+        .collect();
     Ok(Json(json!({
         "success": true,
         "data": items,
@@ -262,7 +329,7 @@ pub async fn handle_get_order(
     if let Some(order) = state.order_store.get(&trade_no) {
         Ok(Json(json!({
             "success": true,
-            "data": order_json(&order),
+            "data": admin_order_json(&state, &order),
         })))
     } else {
         Err(error_response("Order not found", StatusCode::NOT_FOUND))
@@ -331,6 +398,7 @@ pub struct CreateManualOrderRequest {
     user_id: String,
     amount: i64,
     request_id: String,
+    remark: Option<String>,
 }
 
 fn manual_order(body: &CreateManualOrderRequest, epay: &EpayConfig) -> Option<TopUpOrder> {
@@ -355,6 +423,12 @@ fn manual_order(body: &CreateManualOrderRequest, epay: &EpayConfig) -> Option<To
         archived_at: None,
         credited_quota: None,
         manual_evidence: None,
+        remark: body
+            .remark
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -365,6 +439,16 @@ pub async fn handle_create_manual_order(
     Json(body): Json<CreateManualOrderRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
+    if body
+        .remark
+        .as_deref()
+        .is_some_and(|note| note.trim().chars().count() > 500)
+    {
+        return Err(error_response(
+            "Order note must be 500 characters or fewer",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
     let order = manual_order(&body, &config.epay).ok_or_else(|| {
         error_response(
             "Amount must be 1–1000000 whole yuan and produce a valid quota",
@@ -381,6 +465,7 @@ pub async fn handle_create_manual_order(
             Some(existing)
                 if existing.user_id == order.user_id
                     && existing.amount == order.amount
+                    && existing.remark == order.remark
                     && existing.payment_method == crate::payment::MANUAL_TOPUP_METHOD =>
             {
                 Ok((existing, false))
@@ -412,7 +497,9 @@ pub async fn handle_create_manual_order(
                 "ip": super::common::extract_client_ip(&headers) })),
         );
     }
-    Ok(Json(json!({ "success": true, "data": order_json(&order) })))
+    Ok(Json(
+        json!({ "success": true, "data": admin_order_json(&state, &order) }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -492,13 +579,13 @@ pub async fn handle_complete_order(
                 Some(json!({ "user_id": order.user_id, "quota": credited_quota,
                     "ip": super::common::extract_client_ip(&headers) })),
             );
-            Ok(Json(json!({ "success": true, "data": order_json(&order) })))
+            Ok(Json(json!({ "success": true, "data": admin_order_json(&state, &order) })))
         }
         Ok(TopUpSettlement::AlreadyPaid) => {
             let order = state.order_store.get(&trade_no).ok_or_else(|| {
                 error_response("Order not found", StatusCode::NOT_FOUND)
             })?;
-            Ok(Json(json!({ "success": true, "data": order_json(&order), "already_paid": true })))
+            Ok(Json(json!({ "success": true, "data": admin_order_json(&state, &order), "already_paid": true })))
         }
         Ok(TopUpSettlement::NotPending) => Err(error_response(
             "Order is not pending",
@@ -580,7 +667,7 @@ fn subscription_order_json(o: &SubscriptionOrder) -> Value {
 
 /// GET /api/admin/subscription-orders - 管理端订阅订单列表（分页 + 筛选）。
 ///
-/// 查询参数：`page`/`page_size`/`keyword`/`order_type`/`status`。
+/// 查询参数：`page`/`page_size`/`account`/`keyword`/`order_type`/`status`。
 /// 返回与 `/api/orders` 同形：`{ success, data, items, total, page, page_size }`。
 pub async fn handle_list_subscription_orders(
     State(state): State<AppState>,
@@ -592,10 +679,24 @@ pub async fn handle_list_subscription_orders(
     let keyword = params.get("keyword").map(|s| s.as_str());
     let order_type = params.get("order_type").map(|s| s.as_str());
     let status = params.get("status").map(|s| s.as_str());
-    let (orders, total) = state
-        .subscription_order_store
-        .list_paged(keyword, order_type, status, page, page_size);
-    let items: Vec<Value> = orders.iter().map(subscription_order_json).collect();
+    let accounts =
+        OrderAccountSearch::new(&state, params.get("account").map(String::as_str), keyword);
+    let (orders, total) = state.subscription_order_store.list_paged_matching(
+        keyword,
+        order_type,
+        status,
+        page,
+        page_size,
+        |id, matched| accounts.matches(id, matched),
+    );
+    let items: Vec<Value> = orders
+        .iter()
+        .map(|order| {
+            let mut value = subscription_order_json(order);
+            order_account(&mut value, &state, &order.user_id);
+            value
+        })
+        .collect();
     Ok(Json(json!({
         "success": true,
         "data": items,
@@ -614,9 +715,11 @@ pub async fn handle_get_subscription_order(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     if let Some(order) = state.subscription_order_store.get(&order_no) {
+        let mut value = subscription_order_json(&order);
+        order_account(&mut value, &state, &order.user_id);
         Ok(Json(json!({
             "success": true,
-            "data": subscription_order_json(&order),
+            "data": value,
         })))
     } else {
         Err(error_response(
