@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::plan::auto_renew::{
+    operation_id as renewal_operation_id, RenewalConsent, RenewalStatus, OP_PREFIX,
+};
 use crate::storage::FileStore;
 
 mod cashback;
@@ -114,6 +117,8 @@ pub struct User {
     quota_adjustments: HashMap<String, QuotaAdjustment>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     balance_purchases: HashMap<String, BalancePurchase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_renew: Option<RenewalConsent>,
     #[serde(default, skip_serializing_if = "WalletJournal::is_empty")]
     wallet_journal: WalletJournal,
     /// 已用配额
@@ -235,7 +240,11 @@ pub(crate) enum QuotaAdjustmentError {
 
 impl User {
     fn follows_topup_receipts_of(&self, current: &Self) -> bool {
-        current
+        current.auto_renew.as_ref().is_none_or(|previous| {
+            self.auto_renew
+                .as_ref()
+                .is_some_and(|next| next.revision > previous.revision || next == previous)
+        }) && current
             .topup_receipts
             .iter()
             .all(|(order, amount)| self.topup_receipts.get(order) == Some(amount))
@@ -486,6 +495,7 @@ impl UserStore {
             cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
+            auto_renew: None,
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -542,6 +552,7 @@ impl UserStore {
             cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
+            auto_renew: None,
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -600,6 +611,7 @@ impl UserStore {
             cashback_receipts: HashMap::new(),
             quota_adjustments: HashMap::new(),
             balance_purchases: HashMap::new(),
+            auto_renew: None,
             wallet_journal: WalletJournal::default(),
             used_quota: 0,
             reservations: Vec::new(),
@@ -990,12 +1002,116 @@ impl UserStore {
         )
     }
 
+    pub(crate) fn is_active_user(&self, id: &str) -> bool {
+        self.by_id
+            .read()
+            .get(id)
+            .is_some_and(|user| user.status == "active")
+    }
+
+    pub(crate) fn renewal_consent(&self, id: &str) -> Option<RenewalConsent> {
+        self.by_id.read().get(id)?.auto_renew.clone()
+    }
+
+    pub(crate) fn has_paid_subscription(&self, id: &str, subscription_id: &str) -> bool {
+        self.by_id.read().get(id).is_some_and(|user| {
+            user.balance_purchases.values().any(|entry| {
+                entry.completed
+                    && entry.order.status == "paid"
+                    && entry.plan.price > 0.0
+                    && entry.subscription.id == subscription_id
+            })
+        })
+    }
+
+    pub(crate) fn due_renewal_users(&self, now: i64) -> Vec<String> {
+        self.by_id
+            .read()
+            .values()
+            .filter(|user| {
+                user.auto_renew.as_ref().is_some_and(|consent| {
+                    consent.next_due_at <= now
+                        && (consent.status == RenewalStatus::Enabled
+                            || user
+                                .balance_purchases
+                                .get(&renewal_operation_id(&consent.subscription_id))
+                                .is_some_and(|receipt| !receipt.completed))
+                })
+            })
+            .map(|user| user.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn edit_renewal(
+        &self,
+        id: &str,
+        expected: Option<&RenewalConsent>,
+        mut next: RenewalConsent,
+    ) -> Result<RenewalConsent> {
+        let mut users = self.by_id.write();
+        let user = users
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+        anyhow::ensure!(
+            user.auto_renew.as_ref() == expected,
+            "renewal consent changed"
+        );
+        if next.status == RenewalStatus::Enabled {
+            anyhow::ensure!(user.status == "active", "user inactive");
+            anyhow::ensure!(
+                !user
+                    .balance_purchases
+                    .values()
+                    .any(|entry| !entry.completed),
+                "purchase needs recovery before changing consent"
+            );
+        }
+        next.revision = expected
+            .map_or(0, |existing| existing.revision)
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("consent version overflow"))?;
+        let mut snapshot = user.clone();
+        snapshot.auto_renew = Some(next.clone());
+        snapshot.version = snapshot
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        *user = self.commit_user_edit(user, snapshot)?;
+        Ok(next)
+    }
+
     pub(crate) fn begin_durable_balance_purchase(
         &self,
         id: &str,
         operation_id: &str,
         amount: i64,
+        purchase: BalancePurchase,
+    ) -> Result<Option<BalancePurchase>> {
+        self.begin_durable_purchase(id, operation_id, amount, purchase, None)
+    }
+
+    pub(crate) fn begin_durable_renewal(
+        &self,
+        id: &str,
+        consent: &RenewalConsent,
+        purchase: BalancePurchase,
+    ) -> Result<Option<BalancePurchase>> {
+        self.begin_durable_purchase(
+            id,
+            &renewal_operation_id(&consent.subscription_id),
+            consent.amount_quota,
+            purchase,
+            Some(consent),
+        )
+    }
+
+    fn begin_durable_purchase(
+        &self,
+        id: &str,
+        operation_id: &str,
+        amount: i64,
         mut purchase: BalancePurchase,
+        renewal: Option<&RenewalConsent>,
     ) -> Result<Option<BalancePurchase>> {
         anyhow::ensure!(
             amount >= 0
@@ -1022,6 +1138,20 @@ impl UserStore {
                 .any(|entry| !entry.completed),
             "another purchase needs recovery"
         );
+        if let Some(consent) = renewal {
+            anyhow::ensure!(
+                user.status == "active"
+                    && user.auto_renew.as_ref() == Some(consent)
+                    && consent.status == RenewalStatus::Enabled
+                    && consent.next_due_at <= purchase.subscription.start_time
+                    && consent.plan_id == purchase.plan.id
+                    && consent.amount_cny == purchase.order.amount
+                    && amount > 0
+                    && purchase.subscription.upgrade_group.is_empty()
+                    && purchase.subscription.downgrade_group.is_empty(),
+                "wallet renewal is not authorized"
+            );
+        }
         if user.remaining() < amount {
             return Ok(None);
         }
@@ -1044,12 +1174,32 @@ impl UserStore {
             .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
         next.balance_purchases
             .insert(operation_id.to_owned(), purchase.clone());
-        *user = self.commit_wallet_change(
-            user,
-            next,
-            WalletEventKind::SubscriptionPurchase,
-            Some(purchase.order.order_no.clone()),
-        )?;
+        *user = if let Some(consent) = renewal {
+            let consent = consent.clone();
+            let change = WalletChange::new(
+                user,
+                WalletEventKind::SubscriptionPurchase,
+                Some(purchase.order.order_no.clone()),
+            );
+            wallet::mutate(&self.store, id, move |current| {
+                anyhow::ensure!(
+                    current.status == "active"
+                        && current.auto_renew.as_ref() == Some(&consent)
+                        && current.version < next.version
+                        && next.follows_topup_receipts_of(current)
+                        && current.remaining() >= amount,
+                    "stored renewal consent or wallet snapshot changed"
+                );
+                Ok((next, Some(change)))
+            })?
+        } else {
+            self.commit_wallet_change(
+                user,
+                next,
+                WalletEventKind::SubscriptionPurchase,
+                Some(purchase.order.order_no.clone()),
+            )?
+        };
         Ok(Some(purchase))
     }
 
@@ -1070,6 +1220,20 @@ impl UserStore {
             .ok_or_else(|| anyhow::anyhow!("pending purchase not found"))?;
         if !entry.completed {
             entry.completed = true;
+            if operation_id.starts_with(OP_PREFIX) {
+                if let Some(consent) = next.auto_renew.as_mut().filter(|consent| {
+                    renewal_operation_id(&consent.subscription_id) == operation_id
+                }) {
+                    // Provision an already debited cycle even after disable, but
+                    // never re-enable it or debit for a missed historical cycle.
+                    consent.subscription_id.clone_from(&entry.subscription.id);
+                    consent.next_due_at = entry.subscription.end_time;
+                    consent.revision = consent
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("consent version overflow"))?;
+                }
+            }
             next.version = next
                 .version
                 .checked_add(1)
@@ -1717,6 +1881,112 @@ mod tests {
                 .completed
         );
         assert_eq!(users.get_by_id(&user.id).unwrap().quota, 60);
+    }
+
+    #[test]
+    fn wallet_renewal_honors_spendable_balance_and_disable_across_restart() {
+        let dir = TempDir::new().unwrap();
+        let files = Arc::new(FileStore::new(dir.path().to_owned()));
+        let users = UserStore::new(files.clone());
+        let user = users
+            .create("renewal@test.com", "pw", Role::User, 100)
+            .unwrap();
+        let id = &user.id;
+        let purchase: BalancePurchase = serde_json::from_value(serde_json::json!({
+            "plan": {"id": "plan", "name": "Plan", "price": 1.0, "created_at": 1, "updated_at": 1},
+            "subscription": {"id": "new-sub", "user_id": id, "plan_id": "plan",
+                "start_time": 50, "end_time": 150, "created_at": 50},
+            "order": {"order_no": "renewal-order", "user_id": id, "plan_id": "plan",
+                "plan_name": "Plan", "order_type": "renew", "period": "month", "create_time": 50,
+                "status": "paid", "amount": 1.0},
+            "completed": false
+        }))
+        .unwrap();
+        assert!(users.renewal_consent(id).is_none());
+        let initial = RenewalConsent {
+            plan_id: "plan".into(),
+            plan_name: "Plan".into(),
+            subscription_id: "old-sub".into(),
+            status: RenewalStatus::Enabled,
+            next_due_at: 50,
+            amount_quota: 40,
+            amount_cny: 1.0,
+            terms_revision: "v1".into(),
+            revision: 0,
+        };
+        assert!(users
+            .begin_durable_renewal(id, &initial, purchase.clone())
+            .is_err());
+        let enabled = users.edit_renewal(id, None, initial).unwrap();
+        assert!(users.due_renewal_users(49).is_empty());
+        let mut early = purchase.clone();
+        early.subscription.start_time = 49;
+        assert!(users.begin_durable_renewal(id, &enabled, early).is_err());
+        let reserved = users.reserve_quota(id, 61).unwrap();
+        assert!(users
+            .begin_durable_renewal(id, &enabled, purchase.clone())
+            .unwrap()
+            .is_none());
+        assert_eq!(users.get_by_id(id).unwrap().quota, 100);
+        users.release_quota(id, reserved);
+        let second = UserStore::new(files.clone());
+        second.load().unwrap();
+        let mut disabled = enabled.clone();
+        disabled.status = RenewalStatus::Disabled;
+        let disabled = second.edit_renewal(id, Some(&enabled), disabled).unwrap();
+        // This store has a stale enabled snapshot. The persisted debit guard
+        // must reject it even when its in-memory check would have permitted it.
+        assert!(users
+            .begin_durable_renewal(id, &enabled, purchase.clone())
+            .is_err());
+        drop(users);
+        let users = UserStore::new(files.clone());
+        assert!(users.due_renewal_users(50).is_empty());
+        let mut enable_again = disabled.clone();
+        enable_again.status = RenewalStatus::Enabled;
+        let enabled = users
+            .edit_renewal(id, Some(&disabled), enable_again)
+            .unwrap();
+        let receipt = users
+            .begin_durable_renewal(id, &enabled, purchase.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(users.get_by_id(id).unwrap().quota, 60);
+        assert_eq!(users.get_by_id(id).unwrap().group, "default");
+        let mut disabled = enabled.clone();
+        disabled.status = RenewalStatus::Disabled;
+        users.edit_renewal(id, Some(&enabled), disabled).unwrap();
+        drop(users);
+        // Simulate restarting with a committed wallet debit but no entitlement.
+        let users = UserStore::new(files.clone());
+        assert_eq!(users.due_renewal_users(100), vec![id.clone()]);
+        let op = renewal_operation_id(&enabled.subscription_id);
+        assert!(!users.balance_purchase(id, &op).0.unwrap().completed);
+        assert_eq!(
+            users
+                .begin_durable_renewal(id, &enabled, purchase)
+                .unwrap()
+                .unwrap()
+                .order
+                .order_no,
+            receipt.order.order_no
+        );
+        let orders = crate::payment::subscription_order::SubscriptionOrderStore::new(files.clone());
+        let subs = crate::plan::subscription::SubscriptionStore::new(files.clone());
+        orders.get_or_create_purchase(receipt.order).unwrap();
+        subs.get_or_create_purchase(receipt.subscription).unwrap();
+        users.complete_durable_balance_purchase(id, &op).unwrap();
+        users.complete_durable_balance_purchase(id, &op).unwrap();
+        drop(users);
+        let users = UserStore::new(files);
+        assert_eq!(users.get_by_id(id).unwrap().quota, 60);
+        let renewed = users.renewal_consent(id).unwrap();
+        assert_eq!(
+            (renewed.subscription_id.as_str(), renewed.next_due_at),
+            ("new-sub", 150)
+        );
+        assert_eq!(renewed.status, RenewalStatus::Disabled);
+        assert!(users.due_renewal_users(200).is_empty());
     }
 
     #[test]

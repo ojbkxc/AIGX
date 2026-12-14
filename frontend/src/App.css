@@ -1612,7 +1612,7 @@ code {
   border-top: 1px solid var(--border-color);
 }
 
-.sidebar-aside-drawer .nav-item { min-height: 44px; font-size: 15px; }
+.sidebar-aside-drawer .nav-item { min-height: 44px; font-size: 14px; }
 
 /* 菜单项（展开/收缩共用一套，收缩态只藏文字） */
 .nav-item {
@@ -1621,10 +1621,12 @@ code {
   flex: none;
   gap: 11px;
   width: 100%;
+  min-height: 38px;
   padding: 8px 12px;
   border-radius: 12px;
   color: var(--text-main);
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.45;
   font-weight: 400;
   text-decoration: none;
   white-space: nowrap;
@@ -1660,6 +1662,7 @@ code {
 
 .sidebar-aside-collapsed .nav-item {
   justify-content: center;
+  min-height: 30px;
   padding: 6px 0;
 }
 

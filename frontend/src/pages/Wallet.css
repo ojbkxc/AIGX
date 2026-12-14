@@ -343,3 +343,14 @@
   margin: 0 0 7px;
   font-size: 1rem;
 }
+
+.wallet-auto-renew { display: grid; gap: 0.7rem; }
+.wallet-auto-renew p, .wallet-auto-renew h3 { margin: 0; }
+.wallet-auto-renew p { color: var(--text-2); }
+.wallet-auto-renew-header,
+.wallet-auto-renew-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem 0.85rem; }
+.wallet-auto-renew-confirm {
+  display: grid; gap: 0.65rem; border: 1px solid var(--border-color);
+  border-radius: 12px; padding: 0.85rem;
+}
+#wallet-topup { scroll-margin-top: 4rem; }

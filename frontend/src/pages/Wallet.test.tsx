@@ -44,6 +44,8 @@ vi.mock('../components/Toast', () => ({
   ToastProvider: ({ children }: { children: ReactElement }) => children,
 }));
 
+vi.mock('../components/WalletAutoRenew', () => ({ default: () => null }));
+
 import Wallet from './Wallet';
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
@@ -209,6 +211,7 @@ describe('Wallet subscription purchase operation', () => {
     const [buy] = await screen.findAllByRole('button', { name: '余额购买' });
     await waitFor(() => expect((buy as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(buy);
+    expect(await screen.findByText(/预计扣除钱包额度：/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }));
   }
 

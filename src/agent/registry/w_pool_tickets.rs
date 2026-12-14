@@ -13,12 +13,10 @@
 //! 即 AI 可直接对外（真实用户）发话，与 G6 通知族被移出 AI 面同族。见下表调用链取证。
 //!
 //! `aigx_ticket_ops` 触达用户的取证（调用链逐跳，非仅函数体 grep）：
-//! - `admin::handle_admin_reply_ticket`（`api/admin/tickets.rs:271`）→ `:288`
-//!   `state.ticket_store.reply_by_admin` → `ticket/mod.rs:204` → `append_message`
-//!   （`ticket/mod.rs:212-246`）→ `persist_message`（`ticket/mod.rs:106-108`）写
-//!   `ticket_msg:*`，并把 `reply_status` 置 `REPLY_WAIT_USER`（`:228-232`）。
-//! - `admin::handle_admin_close_ticket`（`tickets.rs:294`）→ `:301` `ticket_store.close`
-//!   → `ticket/mod.rs:249-258` 写 `ticket:*`（`status=1`）。
+//! - `admin::tickets::handle_operator_tool_reply_ticket` → `reply_by_operator_tool`
+//!   → `append_message`，写入 `ticket_msg:*`，并把状态置为等待用户回复。
+//! - `admin::tickets::handle_operator_tool_close_ticket` → `close_by_operator_tool`。
+//!   工单已请求人工时，两条工具路径均拒绝执行。
 //! - 用户侧可见出口（**因果证据**）：`handle_user_list_tickets`（`tickets.rs:55-88`）
 //!   在 `q.id` 非空时鉴权后取 `ticket_store.messages(&ticket.id)`，把 `message_json`
 //!   数组塞进 `data["message"]` 回给调用者（`tickets.rs:69-79`）⇒ 管理员（= AI 经审批后）
@@ -318,8 +316,8 @@ mod tests {
             ["admin::proxy_pool_api::handle_pool_", "enable("].concat(),
             ["admin::proxy_pool_api::handle_pool_", "remove("].concat(),
             ["admin::proxy_pool_api::handle_pool_", "sync_clash("].concat(),
-            ["admin::handle_admin_", "reply_ticket("].concat(),
-            ["admin::handle_admin_", "close_ticket("].concat(),
+            ["admin::tickets::handle_operator_tool_", "reply_ticket("].concat(),
+            ["admin::tickets::handle_operator_tool_", "close_ticket("].concat(),
         ] {
             assert!(src.contains(&needle), "执行体缺路由: {needle}");
         }

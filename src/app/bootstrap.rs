@@ -1088,8 +1088,20 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 }),
             });
         }
+        {
+            let state = state.clone();
+            scheduler.spawn(cron::TaskSpec {
+                name: "subscription-wallet-renewal",
+                interval: Duration::from_secs(60),
+                first_run_delay: Duration::from_secs(30),
+                run: Box::new(move || {
+                    let state = state.clone();
+                    Box::pin(async move { crate::api::admin::run_wallet_renewals(&state).await })
+                }),
+            });
+        }
         tracing::info!(
-            "cron scheduler started: {} task(s) (session-registry-sweep, reservation-sweep, health-archive-flush, channel-balance-refresh, log-retention-sweep, daily-agg-backfill, reqlog-user-index-backfill, subscription-expire-reset)",
+            "cron scheduler started: {} task(s) (session-registry-sweep, reservation-sweep, health-archive-flush, channel-balance-refresh, log-retention-sweep, daily-agg-backfill, reqlog-user-index-backfill, subscription-expire-reset, subscription-wallet-renewal)",
             scheduler.task_count()
         );
     }

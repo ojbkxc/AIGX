@@ -128,9 +128,10 @@ pub use plans::{handle_delete_plan, handle_issue_plan_key, handle_list_plans, ha
 
 // 订阅（#85 套餐订阅化：时长订阅 + 余额购买 + 独立配额池）
 pub use subscriptions::{
-    handle_subscription_admin_bind, handle_subscription_admin_cancel,
-    handle_subscription_admin_list, handle_subscription_balance_pay, handle_subscription_plans,
-    handle_subscription_self,
+    handle_auto_renew_get, handle_auto_renew_put, handle_subscription_admin_bind,
+    handle_subscription_admin_cancel, handle_subscription_admin_list,
+    handle_subscription_balance_pay, handle_subscription_plans, handle_subscription_self,
+    run_wallet_renewals,
 };
 
 pub use dashboard::{

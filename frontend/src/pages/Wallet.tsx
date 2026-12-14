@@ -38,6 +38,7 @@ import {
   type PendingSubscriptionPurchase,
 } from '../lib/subscription-purchase';
 import WalletLedger from '../components/WalletLedger';
+import WalletAutoRenew from '../components/WalletAutoRenew';
 import './Wallet.css';
 
 interface WalletQuote {
@@ -580,6 +581,12 @@ export default function Wallet(): JSX.Element {
 
   const handleBuySubscription = (p: SubPlan) => {
     if (!accountId || !currentSubscriptionStorage || currentSubscriptionStorage.unavailable || pendingSubscription) return;
+    const rate = epay?.price;
+    const raw = typeof rate === 'number' && rate > 0 && typeof p.price === 'number' && p.price >= 0
+      ? rate * p.price : NaN;
+    // Same rounding as the current wallet endpoint, but the administrator can
+    // change the conversion rate; the server still authorizes the purchase.
+    const estimatedDebit = Math.trunc(raw > 0 ? raw + 0.999999 : raw);
     setConfirmState({
       title: t('确认购买订阅'),
       message: (
@@ -587,6 +594,11 @@ export default function Wallet(): JSX.Element {
           {t('即将以余额购买订阅「{{name}}」，将从余额扣费，订阅期间消耗优先走订阅配额池。', { name: p.name })}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
           <br />{t('售价')}：{fmtYuan(Number(p.price || 0))}
+          {Number.isSafeInteger(estimatedDebit) && <>
+            <br />{t('预计扣除钱包额度：{{amount}}（以提交时为准）', {
+              amount: formatNumber(estimatedDebit, i18n.language),
+            })}
+          </>}
         </>
       ),
       confirmText: t('确认购买'),
@@ -836,7 +848,7 @@ export default function Wallet(): JSX.Element {
         </Card>
       ) : (
         <>
-          <Card title={t('充值')} bodyClassName="wallet-topup">
+          <Card title={<span id="wallet-topup">{t('充值')}</span>} bodyClassName="wallet-topup">
             {/* 预设档位（new-api 式）：快捷选择 + 实时换算 */}
             <div className="wallet-amount-grid">
               {amountPresets.map((v) => {
@@ -954,6 +966,8 @@ export default function Wallet(): JSX.Element {
           </div>
         </Card>
       )}
+
+      {accountId && <Card><WalletAutoRenew key={accountId} canTopUp={!criticalFailed && Boolean(epay && epay.enabled !== false)} /></Card>}
 
       {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
       {(subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (

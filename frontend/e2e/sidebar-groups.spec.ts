@@ -237,3 +237,27 @@ test('an unreadable layout retains the local view and never writes back on focus
   expect((await layoutStored(page))?.hidden).toEqual(['/chat']);
   expect(puts).toBe(0);
 });
+
+test('menu labels stay compact without shrinking click targets', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  await page.goto('/');
+  await openSidebar(page);
+  const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
+  const dashboard = side.getByRole('link', { name: '仪表盘', exact: true });
+  await expect(dashboard).toHaveCSS('font-size', isMobile ? '14px' : '13px');
+  await expect(dashboard.locator('span')).toHaveCSS('white-space', 'nowrap');
+  expect((await dashboard.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
+  await dashboard.click({ trial: true });
+  if (isMobile) {
+    const more = side.getByRole('button', { name: '更多', exact: true });
+    await expect(more).toBeVisible();
+    expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
+
+  await page.goto('/settings');
+  const about = page.getByRole('navigation', { name: '设置分区' }).getByRole('button', { name: '关于与更新' });
+  await expect(about).toHaveCSS('font-size', '13px');
+  expect((await about.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
+  // The narrow settings strip may scroll horizontally; the page must not.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+});

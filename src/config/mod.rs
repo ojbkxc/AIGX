@@ -539,6 +539,11 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// Hold the published wallet conversion settings fixed through a renewal debit.
+    pub(crate) async fn renewal_read(&self) -> tokio::sync::RwLockReadGuard<'_, AppConfig> {
+        self.config.read().await
+    }
+
     /// 获取当前配置的只读副本
     pub async fn get(&self) -> AppConfig {
         self.config.read().await.clone()

@@ -27,8 +27,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-const sub = (name: string, end: number, status = 'active', owner = 'reader') => ({
-  plan_name: name, user_id: owner, end_time: end, status,
+const sub = (name: string, end: number, status = 'active', owner = 'reader', total = 6000, used = 0) => ({
+  plan_name: name, user_id: owner, end_time: end, status, amount_total: total, amount_used: used,
 });
 
 describe('Profile overview and security', () => {
@@ -81,6 +81,27 @@ describe('Profile subscription display does not change group or access', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(screen.getByText('普通用户')).toBeTruthy();
     expect(apiMock.updateSelf).not.toHaveBeenCalled();
+  });
+
+  it('falls back from depleted Pro to Plus, then ordinary; unlimited is not depleted', async () => {
+    const end = Math.floor(Date.now() / 1000) + 3600;
+    const usedPro = sub('Pro', end, 'active', 'reader', 100, 100);
+    mockSchedule([usedPro, sub('Plus', end)]);
+    openProfile();
+    expect(await screen.findByText('Plus')).toBeTruthy();
+    expect(screen.queryByText('Pro')).toBeNull();
+
+    mockSchedule([usedPro, sub('Plus', end, 'active', 'reader', 100, 101)]);
+    fireEvent(window, new Event('focus'));
+    expect(await screen.findByText('普通用户')).toBeTruthy();
+
+    mockSchedule([usedPro, sub('Plus', end, 'active', 'reader', 0, 500)]);
+    fireEvent(window, new Event('focus'));
+    expect(await screen.findByText('Plus')).toBeTruthy();
+
+    function mockSchedule(data: ReturnType<typeof sub>[]) {
+      apiMock.subscriptionSelf.mockResolvedValueOnce({ success: true, data });
+    }
   });
 
   it('shows the true legacy plan name and does not interpret a failed or foreign response as ordinary', async () => {

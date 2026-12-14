@@ -1172,6 +1172,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::handle_subscription_self),
         )
         .route(
+            "/api/subscription/auto-renew",
+            get(api::admin::handle_auto_renew_get).put(api::admin::handle_auto_renew_put),
+        )
+        .route(
             "/api/subscription/balance/pay",
             post(api::admin::handle_subscription_balance_pay),
         )

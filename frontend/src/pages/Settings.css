@@ -41,12 +41,14 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-height: 38px;
   padding: 9px 10px;
   border: none;
   border-radius: var(--r-md);
   background: transparent;
   color: var(--text-muted);
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.45;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
@@ -96,7 +98,7 @@
     display: none;
   }
 
-  .settings-nav-item {
+  .settings-nav .settings-nav-item {
     width: auto;
     min-height: 44px;
     white-space: nowrap;

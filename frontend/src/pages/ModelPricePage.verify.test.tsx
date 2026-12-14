@@ -135,6 +135,8 @@ beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
+  // These fixtures check exact CNY arithmetic; the initial USD display has its own test.
+  localStorage.setItem('mpg:display', JSON.stringify({ currency: 'CNY', unit: '1m' }));
   await i18n.changeLanguage('zh');
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);

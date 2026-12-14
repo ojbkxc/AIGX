@@ -24,10 +24,13 @@ use super::common::{
 };
 
 use crate::payment::subscription_order::{period_from_duration, SubscriptionOrder};
+use crate::plan::auto_renew::{wallet_charge, OP_PREFIX};
 use crate::plan::subscription::{
     calc_next_reset, calc_plan_end, downgrade_user_group, UserSubscription,
 };
 use crate::plan::Plan;
+mod auto_renew;
+pub use auto_renew::{handle_auto_renew_get, handle_auto_renew_put, run_wallet_renewals};
 
 // Bounded process-local stripes: a single account cannot race its own
 // purchase count and create. Different accounts normally proceed independently.
@@ -125,6 +128,7 @@ pub async fn handle_subscription_balance_pay(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
     if body.operation_id.is_empty()
+        || body.operation_id.starts_with(OP_PREFIX)
         || body.operation_id.len() > 128
         || !body
             .operation_id
@@ -182,21 +186,10 @@ pub async fn handle_subscription_balance_pay(
         }
     }
 
-    let price = plan.price * config.epay.quota_per_yuan();
-    if !price.is_finite() || !(0.0..i64::MAX as f64).contains(&price) {
-        return Err(error_response("套餐金额配置无效", StatusCode::BAD_REQUEST));
-    }
-    let required_quota = if price > 0.0 {
-        (price + 0.999999) as i64
-    } else {
-        0
-    };
+    let required_quota = wallet_charge(plan.price, config.epay.quota_per_yuan())
+        .ok_or_else(|| error_response("套餐金额配置无效", StatusCode::BAD_REQUEST))?;
 
     let now = chrono::Utc::now().timestamp();
-    let end_time = calc_plan_end(now, &plan)
-        .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;
-    let next_reset = calc_next_reset(now, &plan, end_time);
-
     // 订单类型：该用户此前无该套餐的活跃订阅 → new，否则 renew。
     // （在创建新订阅之前判定，避免把刚建的这条算进去。）
     let had_active_same_plan = state
@@ -206,11 +199,37 @@ pub async fn handle_subscription_balance_pay(
         .any(|s| s.plan_id == plan.id);
     let order_type = if had_active_same_plan { "renew" } else { "new" };
 
+    let pending = build_wallet_purchase(plan, &user.id, now, order_type)
+        .map_err(|_| error_response("套餐时长配置无效", StatusCode::BAD_REQUEST))?;
+    let users = state.user_store.clone();
+    let user_id = user.id.clone();
+    let operation_id = body.operation_id.clone();
+    let committed = tokio::task::spawn_blocking(move || {
+        users.begin_durable_balance_purchase(&user_id, &operation_id, required_quota, pending)
+    })
+    .await;
+    match committed {
+        Ok(Ok(Some(purchase))) => {
+            fulfill_balance_purchase(&state, &body.operation_id, purchase).await
+        }
+        Ok(Ok(None)) => Err(error_response("余额不足", StatusCode::BAD_REQUEST)),
+        _ => Err(balance_purchase_retry()),
+    }
+}
+
+fn build_wallet_purchase(
+    plan: Plan,
+    user_id: &str,
+    now: i64,
+    order_type: &str,
+) -> anyhow::Result<crate::user::BalancePurchase> {
+    let end_time = calc_plan_end(now, &plan)?;
+    let next_reset = calc_next_reset(now, &plan, end_time);
     let upgrade_group = plan.upgrade_group.trim().to_string();
-    let order_no = crate::user::new_trade_no("SUB", &user.id);
+    let order_no = crate::user::new_trade_no("SUB", user_id);
     let sub = UserSubscription {
         id: uuid::Uuid::new_v4().to_string(),
-        user_id: user.id.clone(),
+        user_id: user_id.to_owned(),
         plan_id: plan.id.clone(),
         amount_total: plan.total_amount,
         amount_used: 0,
@@ -231,7 +250,7 @@ pub async fn handle_subscription_balance_pay(
 
     let order = SubscriptionOrder {
         order_no,
-        user_id: user.id.clone(),
+        user_id: user_id.to_owned(),
         order_type: order_type.to_string(),
         plan_id: plan.id.clone(),
         plan_name: plan.name.clone(),
@@ -241,26 +260,12 @@ pub async fn handle_subscription_balance_pay(
         create_time: now,
         paid_time: Some(now),
     };
-    let users = state.user_store.clone();
-    let user_id = user.id.clone();
-    let operation_id = body.operation_id.clone();
-    let pending = crate::user::BalancePurchase {
+    Ok(crate::user::BalancePurchase {
         plan,
         subscription: sub,
         order,
         completed: false,
-    };
-    let committed = tokio::task::spawn_blocking(move || {
-        users.begin_durable_balance_purchase(&user_id, &operation_id, required_quota, pending)
     })
-    .await;
-    match committed {
-        Ok(Ok(Some(purchase))) => {
-            fulfill_balance_purchase(&state, &body.operation_id, purchase).await
-        }
-        Ok(Ok(None)) => Err(error_response("余额不足", StatusCode::BAD_REQUEST)),
-        _ => Err(balance_purchase_retry()),
-    }
 }
 
 fn balance_purchase_retry() -> (StatusCode, Json<Value>) {
@@ -331,6 +336,7 @@ pub async fn handle_subscription_admin_bind(
         .get_by_id(&body.user_id)
         .ok_or_else(|| error_response("用户不存在", StatusCode::NOT_FOUND))?;
 
+    let _purchase = purchase_lock(&user.id).lock().await;
     let now = chrono::Utc::now().timestamp();
     let end_time = calc_plan_end(now, &plan)
         .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;
@@ -427,6 +433,7 @@ pub async fn handle_subscription_admin_cancel(
         .get(&id)
         .ok_or_else(|| error_response("订阅不存在", StatusCode::NOT_FOUND))?;
 
+    let _purchase = purchase_lock(&sub.user_id).lock().await;
     let cancelled = state.subscription_store.cancel(&id, now).map_err(|e| {
         error_response(&format!("取消失败: {e}"), StatusCode::INTERNAL_SERVER_ERROR)
     })?;

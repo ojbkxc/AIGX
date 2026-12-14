@@ -909,6 +909,56 @@ try {
     log('PASS — 安全 FAQ 只发一条固定模板，敏感诉求转人工，人工标记与用户关闭行为正确');
   }
 
+  // Wallet renewal verification, isolated from actual providers:
+  // create a wallet-funded cycle on the disposable gateway. Enabling/disabling
+  // must not charge the wallet, and an unauthenticated/foreign caller cannot opt in.
+  {
+    const path = '/api/subscription/auto-renew';
+    const ping = await fetch(base + path, { headers: { authorization: `Bearer ${inviteeToken}` } });
+    const defaultState = await ping.json();
+    if (!ping.ok || ping.headers.get('cache-control') !== 'no-store' || defaultState.data !== null ||
+        (await api(base, 'GET', path)).ok) die('余额续费必须默认关闭，仅本人可读且禁止缓存');
+    const makePlan = (extra = {}) => api(base, 'POST', '/api/plans', {
+      name: 'E2E 余额续费', plan_type: 'subscription', duration_unit: 'day',
+      duration_value: 1, price: 1, total_amount: 17, allow_balance_pay: true, ...extra,
+    }, adminToken);
+    const plan = await makePlan();
+    if (!plan.ok || !plan.body?.data?.id) die('无法建立续费测试套餐');
+    const planId = plan.body.data.id;
+    const purchased = await api(base, 'POST', '/api/subscription/balance/pay', {
+      plan_id: planId, operation_id: 'wallet-renewal-integration',
+    }, inviteeToken);
+    if (!purchased.ok || !purchased.body?.data?.id) die('无法建立已支付的续费测试周期');
+    const subscriptionId = purchased.body.data.id;
+    const current = await api(base, 'GET', path, undefined, inviteeToken);
+    const quote = current.body?.quotes?.find((q) => q.subscription_id === subscriptionId);
+    if (!quote || quote.amount_cny !== 1 || quote.amount_quota !== 200 || typeof quote.terms_revision !== 'string') {
+      die('续费必须展示准确实际扣款和版本');
+    }
+    const balance = async () => (await api(base, 'GET', '/api/users/me', undefined, inviteeToken)).body?.data?.remaining;
+    const before = await balance();
+    const consent = {
+      enabled: true, subscription_id: subscriptionId, amount_quota: quote.amount_quota,
+      amount_cny: quote.amount_cny, terms_revision: quote.terms_revision,
+    };
+    if ((await api(base, 'PUT', path, consent, customerToken)).status !== 404 ||
+        (await api(base, 'PUT', path, { ...consent, amount_quota: 201 }, inviteeToken)).status !== 409 ||
+        !(await makePlan({ id: planId, total_amount: 18 })).ok ||
+        (await api(base, 'PUT', path, consent, inviteeToken)).status !== 409) {
+      die('续费必须拒绝异主订阅、错误报价，以及同价变更后的旧条款');
+    }
+    const refreshed = await api(base, 'GET', path, undefined, inviteeToken);
+    consent.terms_revision = refreshed.body?.quotes?.find((q) => q.subscription_id === subscriptionId)?.terms_revision;
+    const enabled = await api(base, 'PUT', path, consent, inviteeToken);
+    const disabled = await api(base, 'PUT', path, { enabled: false }, inviteeToken);
+    const after = await api(base, 'GET', path, undefined, inviteeToken);
+    if (!enabled.ok || enabled.body?.data?.status !== 'enabled' ||
+        !disabled.ok || after.body?.data?.status !== 'disabled' || before !== await balance()) {
+      die('续费须由用户明确开启/关闭，设置期间不得扣余额');
+    }
+    log('PASS — 余额续费默认关闭，精确报价、归属、同价条款变化与无提前扣款');
+  }
+
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
     process.execPath,

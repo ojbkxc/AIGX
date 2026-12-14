@@ -14,6 +14,7 @@
 //! Token（ApiKey）已有 quota_limit/used_quota/expires_at 字段完整覆盖
 //! cf-ai-gw 的 maxCalls/usedCalls/expiresAt 模型，无需 schema 变更。
 
+pub(crate) mod auto_renew;
 pub mod subscription;
 
 use parking_lot::RwLock;
@@ -203,28 +204,34 @@ impl PlanStore {
     /// 创建或更新套餐（按 id upsert）。
     pub fn upsert(&self, mut p: Plan) -> anyhow::Result<Plan> {
         let now = chrono::Utc::now().timestamp();
+        let mut by_id = self.by_id.write();
         if p.id.is_empty() {
             p.id = uuid::Uuid::new_v4().to_string();
             p.created_at = now;
-        } else if let Some(old) = self.by_id.read().get(&p.id) {
+        } else if let Some(old) = by_id.get(&p.id) {
             // 保留服务端维护字段：发放计数不可被表单覆盖
             p.issued_count = old.issued_count;
             p.created_at = old.created_at;
         }
         p.updated_at = now;
         self.persist(&p)?;
-        self.by_id.write().insert(p.id.clone(), p.clone());
+        by_id.insert(p.id.clone(), p.clone());
         Ok(p)
     }
 
     /// 删除套餐（模板删除不影响已发放的 key）
     pub fn delete(&self, id: &str) -> anyhow::Result<()> {
-        if !self.by_id.read().contains_key(id) {
+        let mut by_id = self.by_id.write();
+        if !by_id.contains_key(id) {
             anyhow::bail!("plan not found");
         }
         self.store.delete(&format!("plan:{id}"))?;
-        self.by_id.write().remove(id);
+        by_id.remove(id);
         Ok(())
+    }
+
+    pub(crate) fn with_current<R>(&self, id: &str, f: impl FnOnce(Option<&Plan>) -> R) -> R {
+        f(self.by_id.read().get(id))
     }
 
     pub fn get(&self, id: &str) -> Option<Plan> {

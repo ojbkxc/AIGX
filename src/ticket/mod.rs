@@ -606,7 +606,7 @@ mod tests {
         // 用户连续两条应被拒
         assert!(s.reply(&t.id, "u1", "再补充").is_err());
         // 管理员回复成功
-        let t2 = s.reply(&t.id, "admin", "已处理").unwrap();
+        let t2 = s.reply_by_admin(&t.id, "admin", "已处理").unwrap();
         assert_eq!(t2.reply_status, REPLY_WAIT_USER);
         // 用户再回复成功
         let t3 = s.reply(&t.id, "u1", "谢谢").unwrap();

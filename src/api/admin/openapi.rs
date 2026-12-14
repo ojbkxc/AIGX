@@ -739,6 +739,10 @@ fn paths_payment() -> Value {
         "/api/subscription/self": {
             "get": op("订阅", "本人订阅状态")
         },
+        "/api/subscription/auto-renew": {
+            "get": op("订阅", "查看本人余额续费状态和准确报价"),
+            "put": op_body("订阅", "开启或关闭本人余额续费（默认关闭）", "enabled / subscription_id / amount_quota / amount_cny / terms_revision")
+        },
         "/api/subscription/balance/pay": {
             "post": op_body("订阅", "余额购买订阅（使用相同操作编号恢复）", "plan_id / operation_id")
         },
@@ -2015,6 +2019,7 @@ mod tests {
             &["post"],
         );
         add("/api/subscription/admin/users/{id}/subscriptions", &["get"]);
+        add("/api/subscription/auto-renew", &["get", "put"]);
         add("/api/subscription/balance/pay", &["post"]);
         add("/api/subscription/plans", &["get"]);
         add("/api/subscription/self", &["get"]);

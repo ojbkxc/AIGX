@@ -16,6 +16,24 @@ import { API_BASE, buildQuery, request } from '../client';
 
 export type SubscriptionPurchaseResponse = ApiResponse<UserSubscriptionItem> & { operation_id?: string };
 
+export interface AutoRenewQuote {
+  plan_id: string;
+  plan_name: string;
+  subscription_id: string;
+  next_due_at: number;
+  amount_quota: number;
+  amount_cny: number;
+  terms_revision: string;
+}
+export type AutoRenewConsent = Omit<AutoRenewQuote, 'terms_revision'> & {
+  enabled: boolean;
+  status: string;
+};
+export type AutoRenewResponse = ApiResponse<AutoRenewConsent | null> & { quotes: AutoRenewQuote[] };
+export type AutoRenewChoice = { enabled: false } | (
+  { enabled: true } & Pick<AutoRenewQuote, 'subscription_id' | 'amount_quota' | 'amount_cny' | 'terms_revision'>
+);
+
 export const endpoints = {
   // ==================== 订阅（#85 套餐订阅化，对齐 new-api subscription） ====================
   /** 上架订阅套餐列表（用户侧购买页） */
@@ -24,6 +42,10 @@ export const endpoints = {
   /** 当前用户全部订阅（含过期/取消） */
   subscriptionSelf: (signal?: AbortSignal): Promise<ApiResponse<UserSubscriptionItem[]>> =>
     request<ApiResponse<UserSubscriptionItem[]>>('GET', `${API_BASE}/subscription/self`, null, { signal }),
+  subscriptionAutoRenew: (signal?: AbortSignal): Promise<AutoRenewResponse> =>
+    request<AutoRenewResponse>('GET', `${API_BASE}/subscription/auto-renew`, null, { signal, cache: 'no-store' }),
+  setSubscriptionAutoRenew: (choice: AutoRenewChoice, signal?: AbortSignal): Promise<AutoRenewResponse> =>
+    request<AutoRenewResponse>('PUT', `${API_BASE}/subscription/auto-renew`, choice, { signal, cache: 'no-store' }),
   /** 余额购买订阅 */
   subscriptionBalancePay: (plan_id: string, operation_id: string, signal?: AbortSignal): Promise<SubscriptionPurchaseResponse> =>
     request<SubscriptionPurchaseResponse>('POST', `${API_BASE}/subscription/balance/pay`, { plan_id, operation_id }, { signal }),

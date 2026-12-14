@@ -163,7 +163,7 @@ pub fn hash_entries(entries: &BTreeMap<String, SyncEntry>) -> String {
 /// while the server is accepting writes. Keep this list shared with backups.
 pub(crate) fn requires_offline_restore(key: &str) -> bool {
     [
-        "user:",
+        "user:", // Includes durable wallet renewal consent and charge receipts.
         "order:",
         "suborder:",
         "usersub:",

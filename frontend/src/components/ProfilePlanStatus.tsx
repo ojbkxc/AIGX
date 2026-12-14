@@ -27,9 +27,12 @@ function displayPlans(rows: UserSubscriptionItem[], owner: string): DisplayPlan[
     if (!sub || sub.user_id !== owner || typeof sub.status !== 'string' || !Number.isSafeInteger(sub.end_time) || Math.abs(sub.end_time) > 8_640_000_000_000) {
       throw new Error();
     }
-    return sub.status === 'active'
-      ? [{ name: typeof sub.plan_name === 'string' ? sub.plan_name.trim() : '', expiry: sub.end_time }]
-      : [];
+    if (sub.status !== 'active') return [];
+    if (!Number.isSafeInteger(sub.amount_total) || sub.amount_total < 0
+      || !Number.isSafeInteger(sub.amount_used) || sub.amount_used < 0) throw new Error();
+    // Zero total is the server's unlimited-pool sentinel, not zero credits.
+    if (sub.amount_total > 0 && sub.amount_used >= sub.amount_total) return [];
+    return [{ name: typeof sub.plan_name === 'string' ? sub.plan_name.trim() : '', expiry: sub.end_time }];
   });
 }
 
@@ -61,14 +64,20 @@ export default function ProfilePlanStatus({ owner }: { owner: string }): JSX.Ele
         setState({ kind: 'ready', plans });
       } catch {
         if (alive && !request.signal.aborted && session === getToken()) setState({ kind: 'error' });
+      } finally {
+        if (pending === request) pending = undefined;
       }
     };
     const onFocus = () => { updateClock(); void read(); };
     void read();
     window.addEventListener('focus', onFocus);
+    // Requests made from another tab/device can exhaust a pool, and a pool
+    // reset can restore it. Only refresh while this page is visible.
+    const refresh = window.setInterval(() => { if (!document.hidden && !pending) void read(); }, 30_000);
     return () => {
       alive = false;
       pending?.abort();
+      window.clearInterval(refresh);
       window.removeEventListener('focus', onFocus);
     };
   }, [owner, retry]);

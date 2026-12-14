@@ -525,6 +525,8 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/aff_transfer",
                 // 判据1：try_decrease_quota 全仓唯一调用点，扣款无原路退回机制
                 "/api/subscription/balance/pay",
+                // Recurring spending consent can only be set by the account owner.
+                "/api/subscription/auto-renew",
                 // 判据3 错发无对价：admin 白绑 + 分组升级，已消耗不可追回
                 "/api/subscription/admin/bind",
                 // 判据2 权益剥夺：立即取消订阅，期间消耗不可追回（分组回退 best-effort）

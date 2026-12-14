@@ -102,6 +102,10 @@
   gap: 2px;
 }
 
+.sidebar-aside-drawer .sidebar-more-btn {
+  min-height: 44px;
+}
+
 .sidebar-more-btn[aria-expanded="true"] > svg:last-child {
   transform: rotate(180deg);
 }
