@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useCallback, useState, useEffect } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +11,7 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import ProfilePlanStatus from '../components/ProfilePlanStatus';
 import AccountCheckinCard from '../components/AccountCheckinCard';
-import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
+import { formatCurrency, formatDateTime } from '../lib/format';
 import { getString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
 import QRCode from 'react-qr-code';
@@ -285,10 +286,7 @@ export default function Profile(): JSX.Element {
   };
 
   const firstLogin = Boolean(getString(AUTH.MUST_CHANGE_PASSWORD));
-  const number = (value: number | null | undefined): string =>
-    typeof value === 'number' && Number.isSafeInteger(value) ? formatNumber(value, i18n.language) : '—';
-  const remaining = number(me?.remaining);
-  const approx = me && remaining !== '—' && rate
+  const approx = me && Number.isSafeInteger(me.remaining) && rate
     ? formatCurrency(Number(me.remaining) / rate, i18n.language, 'CNY') : '';
   const isAdmin = me?.role === 'admin';
 
@@ -342,10 +340,10 @@ export default function Profile(): JSX.Element {
           <dl className="profile-wallet-metrics">
             <div className="profile-wallet-primary">
               <dt>{t('剩余配额')}</dt>
-              <dd>{remaining}{approx && <span className="profile-caption">{t('折合约 {{amount}}', { amount: approx })}</span>}</dd>
+              <dd><QuotaAmount value={me?.remaining} showExact />{approx && <span className="profile-caption">{t('折合约 {{amount}}', { amount: approx })}</span>}</dd>
             </div>
-            <div><dt>{t('已用')}</dt><dd>{number(me?.used_quota)}</dd></div>
-            <div><dt>{t('总配额')}</dt><dd>{me && me.quota === null ? '∞' : number(me?.quota)}</dd></div>
+            <div><dt>{t('已用')}</dt><dd><QuotaAmount value={me?.used_quota} /></dd></div>
+            <div><dt>{t('总配额')}</dt><dd>{me && me.quota === null ? '∞' : <QuotaAmount value={me?.quota} />}</dd></div>
           </dl>
           <nav className="profile-shortcuts" aria-label={t('个人钱包')}>
             <Link className="btn btn-outline btn-sm" to="/wallet">

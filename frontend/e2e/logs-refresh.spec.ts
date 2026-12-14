@@ -57,3 +57,37 @@ test('后台查询恢复成功后，清除先前的查询错误', async ({ page 
   await expect(page.getByText('gateway-update', { exact: true })).toBeVisible();
   await expect(page.locator('.error-message')).toHaveCount(0);
 });
+
+test('换筛选时取消旧的读取并只显示新结果', async ({ page }) => {
+  await loginAsAdmin(page);
+  let release = (): void => {};
+  let oldPending = false;
+  const previous = new Promise<void>((resolve) => { release = resolve; });
+  const canceled = page.waitForEvent('requestfailed', {
+    predicate: (request) => request.url().includes('/api/logs/requests?')
+      && !new URL(request.url()).searchParams.has('key_suffix')
+      && (request.failure()?.errorText ?? '').includes('ABORTED'),
+  });
+  await page.route(logsUrl, async (route) => {
+    if (new URL(route.request().url()).searchParams.get('key_suffix') === '2222') {
+      await route.fulfill({ json: rows });
+      return;
+    }
+    oldPending = true;
+    await previous;
+    await route.fulfill({ json: { success: true, data: [], total: 0 } }).catch(() => {});
+  });
+  try {
+    await page.goto('/logs');
+    await expect.poll(() => oldPending).toBe(true);
+    const disclosure = page.getByRole('button', { name: '筛选', exact: true });
+    if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
+    await page.getByRole('textbox', { name: '命中 Key 尾号' }).fill('2222');
+    await page.getByRole('button', { name: '查询', exact: true }).click();
+    await canceled;
+    await expect(page.getByText('gateway-update', { exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.getByText('gateway-update', { exact: true })).toBeVisible();
+});

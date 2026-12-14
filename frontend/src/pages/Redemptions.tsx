@@ -1,5 +1,5 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
@@ -36,7 +36,7 @@ const RED_COL_DEFS: TableColumnDef[] = [
   { key: 'expires', label: '过期时间', width: 160 },
   { key: 'act', label: '操作', width: 100, locked: true },
 ];
-import { asArray, fmtQuota } from '../lib/utils';
+import { asArray } from '../lib/utils';
 import { downloadText } from '../lib/format';
 import type { RedemptionItem } from '../types';
 
@@ -49,7 +49,6 @@ interface GenForm {
 }
 
 export default function Redemptions({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
-  useQuotaRate();
   const queryClient = useQueryClient();
   const [archived, setArchived] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -421,7 +420,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     <td>{r.name || '—'}</td>
                     )}
                     {visibleKeySet.has('quota') && (
-                    <td>{fmtQuota(r.quota)}</td>
+                    <td><QuotaAmount value={r.quota} /></td>
                     )}
                     {visibleKeySet.has('status') && (
                     <td>{statusBadge(r)}</td>

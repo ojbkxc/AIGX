@@ -178,11 +178,11 @@ export const CONFIG_INDEX: ConfigEntry[] = [
   },
   {
     id: 'providers',
-    label: '提供商',
-    aliases: ['提供商', 'provider', '渠道', '上游', '密钥'],
+    label: '供应渠道',
+    aliases: ['供应商渠道', '提供商', 'provider', '渠道', '上游', '密钥'],
     path: '/channels',
     category: 'gateway',
-    hint: '供应商渠道',
+    hint: '上游渠道',
     adminOnly: true,
   },
   {

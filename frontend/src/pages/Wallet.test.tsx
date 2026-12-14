@@ -78,6 +78,51 @@ beforeEach(async () => {
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+describe('Wallet progressive read', () => {
+  it('shows owned available balance and a verified top-up quote while every optional section is pending', async () => {
+    primeAllSuccess();
+    apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', remaining: 380 }));
+    for (const method of [apiMock.myOrders, apiMock.getAffCode, apiMock.checkinStatus,
+      apiMock.subscriptionPlans, apiMock.subscriptionSelf]) {
+      method.mockReturnValue(new Promise(() => {}));
+    }
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await screen.findByText('380 额度');
+    await screen.findByText('2,000 额度');
+    expect((screen.getByRole('button', { name: '前往支付' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getAllByText('加载中…').length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText('我的订单 (0)')).toBeNull();
+    expect(screen.queryByText('暂无订单')).toBeNull();
+    expect(screen.queryByText('邀请链接暂不可用')).toBeNull();
+    expect(apiMock.topup).not.toHaveBeenCalled();
+  });
+
+  it('does not let a late initial order response overwrite a newer payment-return refresh', async () => {
+    primeAllSuccess();
+    let finishInitial: (value: unknown) => void = () => { throw new Error('order request did not start'); };
+    apiMock.myOrders.mockReturnValueOnce(new Promise((resolve) => { finishInitial = resolve; }));
+    apiMock.myOrders.mockResolvedValueOnce({ success: true, data: [
+      { id: 'fresh', trade_no: 'ORDER-after-refresh', amount: 10, money: 10, quota: 2000, status: 'paid' },
+    ] });
+    const previousUrl = window.location.href;
+    const previousState = window.history.state;
+    window.history.replaceState(previousState, '', '/wallet?pay=success#wallet-orders');
+    try {
+      render(<MemoryRouter><Wallet /></MemoryRouter>);
+      await screen.findByText('已返回钱包。请先核对订单状态，不要重复支付。');
+      expect(screen.queryByText('我的订单 (0)')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '刷新余额和订单' }));
+      await screen.findByText('ORDER-after-refresh');
+      await act(async () => finishInitial({ success: true, data: [] }));
+      expect(screen.getByText('ORDER-after-refresh')).toBeTruthy();
+      expect(screen.queryByText('暂无订单')).toBeNull();
+      expect(apiMock.topup).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(previousState, '', previousUrl);
+    }
+  });
+});
+
 describe('Wallet 失败态（C 组 P1）', () => {
   it('getMe 失败 → 错误态 + 重试，且不误报「未配置易支付」（反控）', async () => {
     primeAllSuccess();
@@ -383,6 +428,8 @@ describe('Wallet referral program and top-up cashback', () => {
     expect(screen.getByText('已邀请人数').nextElementSibling?.textContent).toBe('3');
     const program = screen.getByRole('heading', { name: '邀请计划' }).closest('.card');
     expect(program?.contains(await screen.findByRole('table', { name: '最近返现记录' }))).toBe(true);
+    expect(program?.textContent).toContain('符合条件的充值');
+    expect(program?.textContent).not.toContain('人民币');
     expect(program?.contains(screen.getByText('待领取奖励'))).toBe(true);
     expect(screen.getByText('返现比例').nextElementSibling?.textContent).toBe('5%');
     expect(screen.getByText('累计返现').nextElementSibling?.textContent).toBe('123 额度');

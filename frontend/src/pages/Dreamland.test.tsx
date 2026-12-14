@@ -9,6 +9,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 
 const apiMock = vi.hoisted(() => ({
   // 仅提供 upsert：listDreamlandCharacters 缺省 → loadCharactersFromServer 走 available:false，保留本地缓存
@@ -21,6 +22,7 @@ const apiMock = vi.hoisted(() => ({
       throw new Error('endpoint not ready');
     },
   ),
+  listChatSessions: vi.fn(async (): Promise<{ success: boolean; data: unknown[] }> => ({ success: true, data: [] })),
   createChatSession: vi.fn(async (): Promise<{ success?: boolean; data: { id: string } }> => ({ data: { id: 'sess' } })),
   replaceChatMessages: vi.fn(async () => ({ data: { count: 0 } })),
 }));
@@ -31,7 +33,10 @@ vi.mock('../components/Toast', () => ({
   useToast: () => toastAdd,
   ToastProvider: ({ children }: { children: ReactElement }) => children,
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => () => undefined }));
+vi.mock('react-router-dom', async (original) => ({
+  ...await original<typeof import('react-router-dom')>(),
+  useNavigate: () => () => undefined,
+}));
 
 // Keep interpolated accessible names realistic without involving locale I/O.
 vi.mock('react-i18next', () => {
@@ -43,7 +48,7 @@ vi.mock('react-i18next', () => {
 });
 
 import Dreamland, { dreamlandAvatarHue } from './Dreamland';
-import { DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender } from '../lib/dreamland';
+import { DREAMLAND_KEY, SAMPLE_CHARACTERS, getSampleCharacterGender, markSamplesSeeded } from '../lib/dreamland';
 
 function seedOneCard(overrides: Record<string, unknown> = {}): void {
   localStorage.setItem(
@@ -88,6 +93,85 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe('心动梦境 · 大厅入口', () => {
+  it('opens management explicitly and keeps the character CTA primary', async () => {
+    seedOneCard();
+    const { container } = render(<Dreamland />);
+    await screen.findByRole('button', { name: '开始对话' });
+    const manage = container.querySelector<HTMLElement>('summary')!;
+    expect(manage.textContent?.trim()).toBe('角色管理');
+    const disclosure = manage.closest('details')!;
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(manage);
+    expect(disclosure.open).toBe(true);
+    expect(within(disclosure).getByRole('button', { name: '新建角色' })).toBeTruthy();
+    expect(within(disclosure).getByRole('button', { name: '导入角色卡' })).toBeTruthy();
+    fireEvent.keyDown(manage, { key: 'Escape' });
+    expect(manage.parentElement?.hasAttribute('open')).toBe(false);
+    expect(document.activeElement).toBe(manage);
+    expect(apiMock.listChatSessions).not.toHaveBeenCalled();
+  });
+
+  it('requests only conversation summaries on demand and links only Dreamland sessions', async () => {
+    seedOneCard();
+    apiMock.listChatSessions.mockResolvedValueOnce({
+      success: true,
+      data: [
+        { id: 'ordinary', title: '普通对话' },
+        { id: 'dream / one', title: '熟悉的故事', dreamland_character_ids: ['c1'] },
+      ],
+    });
+    render(<MemoryRouter><Dreamland /></MemoryRouter>);
+    expect(apiMock.listChatSessions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '最近对话' }));
+    const dialog = await screen.findByRole('dialog', { name: '最近对话' });
+    const conversation = await within(dialog).findByRole('link', { name: '熟悉的故事' });
+    expect(conversation.getAttribute('href')).toBe('/dreamland/conversation/dream%20%2F%20one');
+    expect(within(dialog).queryByText('普通对话')).toBeNull();
+    expect(apiMock.listChatSessions).toHaveBeenCalledOnce();
+    expect(apiMock.createChatSession).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a history load failure from an empty list and retries explicitly', async () => {
+    seedOneCard();
+    apiMock.listChatSessions.mockRejectedValueOnce(new Error('unavailable'));
+    render(<MemoryRouter><Dreamland /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '最近对话' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('暂时无法读取梦境对话。');
+    expect(screen.queryByText('还没有梦境对话。选一位角色开始。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('还没有梦境对话。选一位角色开始。')).toBeTruthy();
+    expect(apiMock.listChatSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('adds examples from the actual empty library without deleting anything', async () => {
+    markSamplesSeeded();
+    apiMock.listDreamlandCharacters.mockResolvedValueOnce({ success: true, data: [] });
+    render(<Dreamland />);
+    expect(await screen.findByText('还没有角色')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '添加示例角色' }));
+    expect(await screen.findByRole('button', { name: '预览角色：温言' })).toBeTruthy();
+    expect(apiMock.deleteDreamlandCharacter).not.toHaveBeenCalled();
+    expect(apiMock.upsertDreamlandCharacter).toHaveBeenCalledTimes(SAMPLE_CHARACTERS.length);
+  });
+
+  it('clears all filters and restores search focus instead of offering creation on no matches', async () => {
+    seedOneCard();
+    render(<Dreamland />);
+    await screen.findByRole('button', { name: '开始对话' });
+    const search = screen.getByRole<HTMLInputElement>('textbox', { name: '搜索角色' });
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(screen.getByRole('button', { name: '男角色' }));
+    fireEvent.change(search, { target: { value: '不匹配' } });
+    expect(screen.getByText('没有匹配的角色')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '添加示例角色' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe('');
+    expect(screen.getByRole('button', { name: '开始对话' })).toBeTruthy();
+  });
 });
 
 describe('心动梦境 · 可收起的筛选', () => {
@@ -336,7 +420,7 @@ describe('心动梦境 · 角色卡预览', () => {
 });
 
 describe('心动梦境 · 组队建会话保留勾选', () => {
-  const pickName = '选入群聊';
+  const pickName = /^群聊角色：/;
   function renderGroupSelection() {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
       { id: 'group-a', name: '甲' },
@@ -454,7 +538,7 @@ describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
       '复制角色',
       '设为默认角色',
       '删除',
-      '选入群聊',
+      '群聊角色：温言',
     ]) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }

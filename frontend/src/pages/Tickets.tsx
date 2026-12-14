@@ -542,7 +542,7 @@ export default function Tickets(): JSX.Element {
     <div>
       <PageHeader
         title={admin ? t('全部工单') : t('我的工单')}
-        subtitle={t('提交工单，联系客服解决问题')}
+        subtitle={t(admin ? '查看并处理用户反馈。' : '需要帮助？提交工单或查看回复。')}
       />
 
       {error && <div className="error-message">{error}</div>}

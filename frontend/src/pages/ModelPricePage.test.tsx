@@ -10,7 +10,7 @@
  *    未配置显示「—」并带 hover 提示「未配置缓存价」；free 绝不显示 0。
  * 3. **双计价**：按量价（输入/输出/缓存）+ 按次价（count_price，旧 count 型
  *    回退 input_price，未配置「—」+ hover）；顶部横幅按 user_billing_mode
- *    显示「你当前按【按量/按次】计费」（缺省按量）。
+ *    区分账户按量和按次（缺省按量）。
  * 4. **筛选栏**：搜索 / 计价类型分段 / 有缓存价分段 / 货币 / 单位 / 排序；
  *    混合计价视图下价格排序禁用并退化为模型名升序。
  * 5. **管理端行内改价**：保存 CNY 原值直传（含 count_price，空 = null）；
@@ -649,7 +649,7 @@ describe('ModelPricePage — 缓存价与 price_type 三态', () => {
 });
 
 describe('ModelPricePage — 计费方式横幅（user_billing_mode）', () => {
-  it('token（缺省）：提示「你当前按【按量】计费」', async () => {
+  it('token（缺省）：解释按 Token 或每次价扣费', async () => {
     setAdmin();
     stubPricingApi({ ...PRICING_DATA, user_billing_mode: undefined });
     renderPage();
@@ -657,10 +657,10 @@ describe('ModelPricePage — 计费方式横幅（user_billing_mode）', () => {
 
     const banner = screen.getByRole('status');
     expect(within(banner).getByText('按量计费')).toBeTruthy();
-    expect(within(banner).getByText(/你当前按【按量】计费/)).toBeTruthy();
+    expect(within(banner).getByText('按量模型按 Token 扣费，按次模型按每次价扣费。')).toBeTruthy();
   });
 
-  it('count：提示「你当前按【按次】计费」', async () => {
+  it('count：解释按每次价或固定额度扣费', async () => {
     setAdmin();
     stubPricingApi({ ...PRICING_DATA, user_billing_mode: 'count' });
     renderPage();
@@ -668,7 +668,7 @@ describe('ModelPricePage — 计费方式横幅（user_billing_mode）', () => {
 
     const banner = screen.getByRole('status');
     expect(within(banner).getByText('按次计费')).toBeTruthy();
-    expect(within(banner).getByText(/你当前按【按次】计费/)).toBeTruthy();
+    expect(within(banner).getByText('按每次价扣费。未定每次价时，按固定额度扣费。')).toBeTruthy();
   });
 });
 
@@ -1257,7 +1257,8 @@ describe('ModelPricePage — 模型倍率（PP-01）', () => {
     expect(
       within(row).getByTitle('基准价 ¥2 × 模型倍率 2 × 本组倍率 1.5 = 实付 ¥6'),
     ).toBeTruthy();
-    expect(screen.getByText(/实付价 = 基准价 × 模型倍率 × 本组倍率/)).toBeTruthy();
+    expect(screen.getByText(/下表已显示实付价。.*实付价 = 基准价 × 模型倍率 × 本组倍率/)).toBeTruthy();
+    expect(screen.queryByText(/表价为基准价/)).toBeNull();
   });
 
   it('模型倍率 ≠1 且组倍率 =1：只标模型倍率说明', async () => {
@@ -1278,7 +1279,7 @@ describe('ModelPricePage — 模型倍率（PP-01）', () => {
     expect(within(row).getByText('¥2')).toBeTruthy();
     expect(within(row).getByText('实付价 · 模型倍率 ×2')).toBeTruthy();
     expect(
-      screen.getByText(/部分模型设有模型倍率：实付价 = 基准价 × 模型倍率 × 本组倍率/),
+      screen.getByText(/部分模型设有模型倍率。下表已显示实付价：基准价 × 模型倍率 × 本组倍率/),
     ).toBeTruthy();
   });
 
@@ -1715,7 +1716,7 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    expect(screen.getByText(/你所在用户组「vip」倍率 ×2/)).toBeTruthy();
+    expect(screen.getByText(/下表已显示实付价。用户组「vip」倍率 ×2/)).toBeTruthy();
     const row = rowOf('gpt-4o-mini');
     // 输入 2.5×2=5；输出 10×2=20；缓存 1.25×2=2.5；按次价 0.4×2=0.8
     expect(within(row).getByText('¥5')).toBeTruthy();

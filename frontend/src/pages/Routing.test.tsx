@@ -200,6 +200,73 @@ describe('Routing 页冒烟', () => {
     expect(apiMock.getRouteReplay).not.toHaveBeenCalledWith('newer-request');
   });
 
+  it('回放深链只读历史；主动对比才读取对应模型的当前配置', async () => {
+    apiMock.getRouteReplay.mockResolvedValue({
+      success: true,
+      data: {
+        request_id: 'isolated-replay',
+        model: 'actual-upstream',
+        origin_model: 'user-alias',
+        selected_channel: 'stored-channel',
+      },
+    });
+    const { container } = renderRouting('/routing?request=isolated-replay');
+    await screen.findByRole('heading', { name: 'user-alias' });
+    expect(apiMock.getRouteReplay.mock.calls).toEqual([['isolated-replay']]);
+    expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
+    expect(apiMock.getRoutingProfilesHistory).not.toHaveBeenCalled();
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('查看已保存的路由明细'));
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '对比当前配置' }));
+    await screen.findByRole('dialog', { name: '当时配置与当前配置' });
+    expect(apiMock.getRoutingWorkspace.mock.calls).toEqual([['user-alias']]);
+    expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
+    expect(apiMock.getRoutingProfilesHistory).not.toHaveBeenCalled();
+    expect(apiMock.getRouteReplay).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(modeButton(container, '路由配置'));
+    await screen.findByText('分层档案');
+    await waitFor(() => expect(apiMock.getRoutingProfilesHistory).toHaveBeenCalledTimes(1));
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it('配置读取在切到回放后才完成，不提前读取档案记录，回来不重复读取', async () => {
+    let finishPolicy!: (value: typeof POLICY) => void;
+    let finishHistory!: (value: { success: boolean; data: { revision: string; previous: null } }) => void;
+    apiMock.getRoutingPolicy.mockImplementationOnce(() => new Promise((resolve) => { finishPolicy = resolve; }));
+    apiMock.getRoutingProfilesHistory.mockImplementationOnce(() => new Promise((resolve) => { finishHistory = resolve; }));
+    const { container } = renderRouting();
+
+    fireEvent.click(modeButton(container, '请求回放'));
+    await screen.findByText('暂无可回放的请求');
+    await act(async () => finishPolicy(POLICY));
+    expect(apiMock.getRoutingProfilesHistory).not.toHaveBeenCalled();
+
+    fireEvent.click(modeButton(container, '路由配置'));
+    await waitFor(() => expect(apiMock.getRoutingProfilesHistory).toHaveBeenCalledTimes(1));
+    fireEvent.click(modeButton(container, '请求回放'));
+    await act(async () => finishHistory({ success: true, data: { revision: 'r1', previous: null } }));
+    fireEvent.click(modeButton(container, '路由配置'));
+    await screen.findByText('分层档案');
+
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
+    expect(apiMock.getRoutingProfilesHistory).toHaveBeenCalledTimes(1);
+    expect(apiMock.saveRoutingProfiles).not.toHaveBeenCalled();
+  });
+
+  it('回放不显示之前配置读取的错误，切回配置仍可看到错误', async () => {
+    let failPolicy!: (reason: Error) => void;
+    apiMock.getRoutingPolicy.mockImplementationOnce(() => new Promise((_, reject) => { failPolicy = reject; }));
+    const { container } = renderRouting();
+    fireEvent.click(modeButton(container, '请求回放'));
+    await act(async () => failPolicy(new Error('读取路由配置失败：测试')));
+    expect(screen.queryByText('读取路由配置失败：测试')).toBeNull();
+    fireEvent.click(modeButton(container, '路由配置'));
+    expect((await screen.findByRole('alert')).textContent).toContain('读取路由配置失败：测试');
+  });
+
   it('按 URL 回放、复制链接、历史前后退和手动查询都使用同一条请求', async () => {
     function HistoryControls() {
       const location = useLocation();

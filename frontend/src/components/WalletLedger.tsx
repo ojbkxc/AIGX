@@ -1,3 +1,4 @@
+import QuotaAmount from './QuotaAmount';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
@@ -72,8 +73,8 @@ export default function WalletLedger({ userId }: { userId?: string }) {
                     <tr key={entry.id}>
                       <td>{formatDateTime(entry.created_at, i18n.language)}</td>
                       <td>{t(KINDS[entry.kind] ?? '额度变动')}</td>
-                      <td>{qty(entry.delta_quota, true)}</td>
-                      <td>{qty(entry.balance_after_quota)}</td>
+                      <td>{userId ? qty(entry.delta_quota, true) : <QuotaAmount value={entry.delta_quota} signed />}</td>
+                      <td>{userId ? qty(entry.balance_after_quota) : <QuotaAmount value={entry.balance_after_quota} />}</td>
                       <td style={{ overflowWrap: 'anywhere' }}>{entry.reference || '—'}</td>
                     </tr>
                   ))}

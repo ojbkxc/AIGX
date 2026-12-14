@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 /**
  * 订单管理（管理员）：充值订单 + 订阅订单 双 Tab。
  *
@@ -31,6 +32,11 @@ import ManualOrderDialog from './ManualOrderDialog';
 import './Orders.css';
 
 type OrderTab = 'topup' | 'subscription';
+
+function compactOrderNumber(number?: string): string {
+  if (!number) return '—';
+  return number.length > 10 ? `${number.slice(0, 10)}…` : number;
+}
 
 /** 后端 page_size 上限 100：档位表不提供 >100（避免「选了 200 实际只回 100」的错位）。 */
 const ORDER_PAGE_SIZES = [10, 20, 50, 100] as const;
@@ -359,15 +365,16 @@ function TopUpOrdersPanel(): JSX.Element {
                         type="button"
                         className="ord-no"
                         title={o.trade_no}
+                        aria-label={o.trade_no || undefined}
                         onClick={() => void openDetail(o)}
                       >
-                        {o.trade_no || '—'}
+                        {compactOrderNumber(o.trade_no)}
                       </button>
                     </td>
                     <td><OrderAccount order={o} /></td>
                     <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
                     <td className="ta-right">{fmtMoney(o.money, lang)}</td>
-                    <td className="ta-right">{fmtQuota(o.quota, lang)}</td>
+                    <td className="ta-right"><QuotaAmount value={o.quota} /></td>
                     <td>{t(payMethodLabel(o.payment_method))}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />
@@ -725,9 +732,10 @@ function SubscriptionOrdersPanel(): JSX.Element {
                         type="button"
                         className="ord-no"
                         title={o.order_no}
+                        aria-label={o.order_no || undefined}
                         onClick={() => void openDetail(o)}
                       >
-                        {o.order_no || '—'}
+                        {compactOrderNumber(o.order_no)}
                       </button>
                     </td>
                     <td><OrderAccount order={o} /></td>

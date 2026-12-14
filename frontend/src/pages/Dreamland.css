@@ -410,21 +410,30 @@
   background: var(--danger-soft);
 }
 
-.dreamland-empty-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* A plain list makes returning to a conversation as direct as opening a card. */
+.dreamland-history-list {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
 }
 
-.dreamland-link {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--accent-color);
-  font-size: 12px;
-  cursor: pointer;
-  text-decoration: underline;
+.dreamland-history-list a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  color: var(--text-main);
+  text-decoration: none;
 }
+
+.dreamland-history-list a:hover { background: var(--hover-bg); }
+.dreamland-history-list svg { flex: none; color: var(--text-muted); }
+.dreamland-history-list span { overflow-wrap: anywhere; }
+.dreamland-history-empty p { margin-block-start: 0; }
 
 /* ── 表单 ── */
 
@@ -923,7 +932,7 @@
 
 }
 
-/* The primary action stays visible, while occasional actions share one disclosure. */
+/* Keep navigation visible; creation and maintenance share one disclosure. */
 .dreamland-header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -976,7 +985,10 @@
     flex: 1;
   }
 
-  .dreamland-extra-actions > summary {
+  .dreamland-header-actions > .btn,
+  .dreamland-extra-actions > summary,
+  .dreamland-page .guide-empty-action .btn,
+  .dreamland-pickbar-actions .btn {
     min-height: 44px;
   }
 }
@@ -995,7 +1007,7 @@
 
   .dreamland-card-actions > button:first-child {
     flex: 1 1 100%;
-    min-height: 40px; /* 触控友好 */
+    min-height: 44px;
   }
 
   .dreamland-card-actions-more {
@@ -1003,13 +1015,13 @@
   }
 
   .dreamland-icon-btn {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
   }
 
   .dreamland-star {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     top: 19px;
     right: 19px;
   }

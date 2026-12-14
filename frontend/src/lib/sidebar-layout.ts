@@ -90,7 +90,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'overview' },
   { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
   // 网关与路由
-  { key: '/channels', labelKey: '供应商渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
+  { key: '/channels', labelKey: '供应渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
   { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
   // 分发与商业化

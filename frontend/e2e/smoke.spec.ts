@@ -175,7 +175,7 @@ test.describe('全站冒烟', () => {
     const sidebar = isMobile
       ? page.locator('.mobile-drawer .sidebar-aside')
       : page.locator('.sidebar-aside').filter({ visible: true }).first();
-    await sidebar.getByText('供应商', { exact: false }).click();
+    await sidebar.getByRole('link', { name: '供应渠道', exact: true }).click();
     await expect(page).toHaveURL(/\/channels$/);
     await expectRendered(page);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);

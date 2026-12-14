@@ -1,6 +1,6 @@
+import QuotaAmount from '../components/QuotaAmount';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useQuotaRate } from '../lib/quotaRate';
-import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import { fmtQuota, isAdmin } from '../lib/utils';
+import { isAdmin } from '../lib/utils';
 import { formatDateTime, formatNumber } from '../lib/format';
 import {
   applyTableColumns,
@@ -36,15 +36,16 @@ import UsageLimitEditor, {
 } from '../components/UsageLimitEditor';
 import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
-import DocsApiBrowser from '../components/docs-api-browser';
-// 价格 tab 复用 /pricing 的同一实现（embedded 隐藏其 PageHeader）：
-// 旧 ModelPricingPage（/api/user/models 404 回落 + localStorage 官方价）已删除，
-// 全站只保留一套客户价格规则，避免两个入口展示口径分叉。
-import ModelPricePage from './ModelPricePage';
-import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal } from '../components/ui';
+import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal, Loading } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { copyText } from '../lib/clipboard';
 import './Keys.css';
+
+// TabPageShell mounts each panel on first visit. Keep the reference and prices
+// outside the initial key-management bundle, without changing their tab state.
+const DocsApiBrowser = lazy(() => import('../components/docs-api-browser'));
+const ModelPricePage = lazy(() => import('./ModelPricePage'));
+const KEYS_TAB_ALIASES = { price: 'pricing' } as const;
 
 const LS_PSZ = tablePageSizeKey('keys');
 const LS_TCOLS = tableColcfgKey('keys');
@@ -74,10 +75,6 @@ const KEYS_COL_DEFS: TableColumnDef[] = [
   { key: 'actions', label: '操作', width: 130, locked: true },
 ];
 
-/** 页面 Tab：密钥管理 / 接入文档（文档 2026-11-07 自独立页并入，07 E.3）
- *  / 完整接入文档（2026-11-27 自 A2A `docs-page` 移植：7 章正文 + 接口地址表 +
- *  搜索/分页/一键复制。前两个 Tab 的内容与语义不变，第三个只是新增入口，
- *  避免把「4 张快速参考卡」替换掉——快速参考与完整正文是两种阅读场景）。 */
 type KeysTab = 'keys' | 'docs' | 'api' | 'pricing';
 
 interface TokenItem {
@@ -306,7 +303,6 @@ export function KeysPanel({
   focusedKeyId = '',
   onClearKeyFocus,
 }: { focusedKeyId?: string; onClearKeyFocus?: () => void } = {}): JSX.Element {
-  useQuotaRate();
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -1291,10 +1287,10 @@ export function KeysPanel({
 {visibleKeySet.has('quota') && (
                         <td className="col-quota">
                           {limit ? (
-                            <div className="tk-quota" title={`${t('已用')} ${fmtQuota(used)} / ${t('上限')} ${fmtQuota(limit)}`}>
+                            <div className="tk-quota">
                               <div className="tk-quota-nums">
-                                <span>{fmtQuota(used)}</span>
-                                <span className="tk-quota-total">/ {fmtQuota(limit)}</span>
+                                <QuotaAmount value={used} />
+                                <span className="tk-quota-total">/ <QuotaAmount value={limit} /></span>
                               </div>
                               <div className="tk-quota-bar">
                                 <div
@@ -1304,8 +1300,8 @@ export function KeysPanel({
                               </div>
                             </div>
                           ) : (
-                            <span className="tk-quota-free" title={`${t('已用')} ${fmtQuota(used)}`}>
-                              {fmtQuota(used)} / ∞
+                            <span className="tk-quota-free">
+                              <QuotaAmount value={used} /> / ∞
                             </span>
                           )}
                         </td>
@@ -1749,9 +1745,9 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
           {copyStatus?.ok && copyStatus.kind === 'base' ? <><Check size={12} /> {t('已复制')}</> : <><Copy size={12} /> {t('复制地址')}</>}
         </Button>
         <span className="kqa-spacer" />
-        <Link className="kqa-link" to="/keys?tab=docs">{t('接入文档')}</Link>
-        <Link className="kqa-link" to="/keys?tab=api">{t('完整接入文档')}</Link>
-        <Link className="kqa-link" to="/keys?tab=pricing">{t('模型价格')}</Link>
+        <Link className="kqa-link" to="/keys?tab=docs">{t('快速上手')}</Link>
+        <Link className="kqa-link" to="/keys?tab=api">{t('API 参考')}</Link>
+        <Link className="kqa-link" to="/pricing">{t('模型价格')}</Link>
       </div>
       <details className="kqa-curl">
         <summary>{t('查看 curl 示例')}</summary>
@@ -1784,17 +1780,7 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
   );
 }
 
-/**
- * API 密钥 —— 单页四 Tab（密钥管理 / 接入文档 / 完整接入文档 / 模型价格）。
- *
- * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
- * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
- * 切回不重新拉数据、不丢筛选状态）。密钥管理面板（含列表、弹窗、
- * 行菜单）整体抽为自带 hook 的 `KeysPanel`，保证懒加载与状态保留语义。
- *
- * 2026-12 UI 升维：密钥管理 Tab 顶部加轻量「快速接入」卡片（Base URL 复制 +
- * curl 示例 + 文档/价格入口），页面重心仍是密钥管理本身。
- */
+/** Key management with stable deep links and panels kept alive after first visit. */
 export default function Keys(): JSX.Element {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
@@ -1810,17 +1796,18 @@ export default function Keys(): JSX.Element {
     <div>
       <PageHeader
         title={t('API 密钥')}
-        subtitle={t('创建与管理 API 密钥，以及接入文档（网关地址、协议端点与可用模型）')}
+        subtitle={t('管理密钥，查看 API 接入方式。')}
       />
 
       <TabPageShell<KeysTab>
         ariaLabel={t('API 密钥')}
         tabsClassName="keys-tabs"
         defaultKey="keys"
+        aliases={KEYS_TAB_ALIASES}
         items={[
           { key: 'keys', label: t('密钥管理') },
-          { key: 'docs', label: t('接入文档') },
-          { key: 'api', label: t('完整接入文档') },
+          { key: 'docs', label: t('快速上手') },
+          { key: 'api', label: t('API 参考') },
           { key: 'pricing', label: t('模型价格') },
         ]}
         panels={{
@@ -1831,8 +1818,16 @@ export default function Keys(): JSX.Element {
             </>
           ),
           docs: <KeysDocsPanel />,
-          api: <DocsApiBrowser />,
-          pricing: <ModelPricePage embedded />,
+          api: (
+            <Suspense fallback={<div role="status"><Loading text={t('加载中…')} /></div>}>
+              <DocsApiBrowser />
+            </Suspense>
+          ),
+          pricing: (
+            <Suspense fallback={<div role="status"><Loading text={t('加载中…')} /></div>}>
+              <ModelPricePage embedded modelPreset={params.get('model') ?? ''} />
+            </Suspense>
+          ),
         }}
       />
     </div>

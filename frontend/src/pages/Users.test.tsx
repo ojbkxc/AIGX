@@ -51,6 +51,23 @@ describe('Users quota adjustment', () => {
   });
   afterEach(cleanup);
 
+  it('renders and searches users without waiting for or refetching page context', async () => {
+    api.getMe.mockReturnValue(new Promise(() => {}));
+    api.listGroups.mockReturnValue(new Promise(() => {}));
+    page();
+
+    const row = await accountRow();
+    expect((row.getByTitle('禁用') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(row.getByTitle('更多操作'));
+    expect((screen.getByRole('button', { name: '删除' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const search = screen.getByPlaceholderText('搜索邮箱 / 昵称 / 备注…');
+    fireEvent.change(search, { target: { value: 'reader' } });
+    await waitFor(() => expect(api.listUsers).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: 'reader' })));
+    expect(api.getMe).toHaveBeenCalledOnce();
+    expect(api.listGroups).toHaveBeenCalledOnce();
+  });
+
   it('shows server available rather than subtracting spend locally, and profile edit omits quota', async () => {
     api.updateUser.mockResolvedValue({ success: true });
     page();

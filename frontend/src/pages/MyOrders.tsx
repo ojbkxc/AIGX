@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 /**
  * 我的订单（登录用户）：充值订单 + 订阅订单 双 Tab。
  *
@@ -119,8 +120,8 @@ function SubscriptionOverview(): JSX.Element | null {
         <div key={s.id} className="ord-overview-chip">
           <span className="ord-overview-name">{s.plan_name || s.plan_id}</span>
           <span className="ord-overview-meta">
-            {t('额度')} {fmtQuota(s.amount_used)} /{' '}
-            {Number(s.amount_total) > 0 ? fmtQuota(s.amount_total) : t('不限')}
+            {t('额度')} <QuotaAmount value={s.amount_used} /> /{' '}
+            {Number(s.amount_total) > 0 ? <QuotaAmount value={s.amount_total} /> : t('不限')}
             {' · '}
             {t('到期')} {fmtTime(s.end_time)}
           </span>

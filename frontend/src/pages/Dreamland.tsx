@@ -14,8 +14,8 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, MoreHorizontal } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, MoreHorizontal, History } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -24,6 +24,7 @@ import PersonalPromptPicker from '../components/chat/PersonalPromptPicker';
 import { insertSuggestion } from '../lib/chat-first-run';
 import PageHeader from '../components/PageHeader';
 import { newId } from '../lib/ids';
+import type { ChatSessionSummary } from '../types';
 import {
   DREAMLAND_KEY,
   DREAMLAND_PROMPT_KEY,
@@ -211,11 +212,42 @@ export default function Dreamland(): JSX.Element {
   /** 服务端对齐是否已结束：未结束且本地无缓存时显示 Skeleton，避免「空态」闪一下再跳出角色。 */
   const [serverChecked, setServerChecked] = useState(false);
   const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   const [activeTag, setActiveTag] = useState('');
   const [roleGender, setRoleGender] = useState<RoleGenderFilter>('all');
   /** 只看收藏（A6）。 */
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const activeFilters = Number(Boolean(activeTag)) + Number(onlyFavorites) + Number(roleGender !== 'all');
+  const clearFilters = () => {
+    setQuery('');
+    setActiveTag('');
+    setRoleGender('all');
+    setOnlyFavorites(false);
+    searchRef.current?.focus();
+  };
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRetry, setHistoryRetry] = useState(0);
+  const [history, setHistory] = useState<ChatSessionSummary[] | 'error' | null>(null);
+  useEffect(() => {
+    if (!historyOpen) return;
+    let cancelled = false;
+    void api.listChatSessions().then((response) => {
+      if (cancelled) return;
+      if (response.success !== true || !Array.isArray(response.data)) {
+        setHistory('error');
+        return;
+      }
+      // The signed-in endpoint sorts newest first. Do not infer a Dreamland
+      // session from a title or read messages before the user chooses a row.
+      setHistory(response.data.filter((session) =>
+        typeof session?.id === 'string' && session.id.trim() !== '' &&
+        Array.isArray(session.dreamland_character_ids) &&
+        session.dreamland_character_ids.some((id) => typeof id === 'string' && id.trim() !== ''),
+      ).slice(0, 12));
+    }).catch(() => { if (!cancelled) setHistory('error'); });
+    return () => { cancelled = true; };
+  }, [historyOpen, historyRetry]);
+
   /** 服务端默认角色 id（A6 消费 default_id）：置顶 + 默认徽标 + 设为默认。 */
   const [defaultId, setDefaultId] = useState('');
   const [editing, setEditing] = useState<DreamCharacter | null>(null);
@@ -795,29 +827,6 @@ export default function Dreamland(): JSX.Element {
     addToast(t('已补齐内置角色'));
   };
 
-  const resetAll = (): void => {
-    setConfirmState({
-      title: t('恢复示例角色'),
-      message: t('会用内置示例角色替换当前全部角色，本机已创建的角色会被清掉。'),
-      confirmText: t('恢复'),
-      danger: true,
-      onConfirm: () => {
-        const now = Date.now();
-        const seeded = SAMPLE_CHARACTERS.map((c) => ({ ...c, createdAt: now, updatedAt: now }));
-        // 服务端是权威：恢复也必须落服务端，否则下次挂载又被打回原样（半死形态）。
-        // 旧卡不在示例集内的从服务端删掉，示例全部 upsert。
-        for (const old of characters) {
-          if (!seeded.some((s) => s.id === old.id)) void deleteCharacterOnServer(api, old.id);
-        }
-        for (const c of seeded) void pushCharacterToServer(api, c);
-        persist(seeded);
-        markSamplesSeeded();
-        setConfirmState(null);
-        addToast(t('已恢复示例角色'));
-      },
-    });
-  };
-
   return (
     <div
       className={`dreamland-page${dragging ? ' is-dragging' : ''}`}
@@ -830,8 +839,8 @@ export default function Dreamland(): JSX.Element {
         subtitle={t('挑一个角色，开始一段对话')}
         actions={
           <div className="dreamland-header-actions">
-            <Button onClick={openCreate}>
-              <Plus size={16} aria-hidden="true" /> {t('新建角色')}
+            <Button variant="outline" onClick={() => { setHistory(null); setHistoryOpen(true); }}>
+              <History size={16} aria-hidden="true" /> {t('最近对话')}
             </Button>
             <details
               className="dreamland-extra-actions"
@@ -849,9 +858,12 @@ export default function Dreamland(): JSX.Element {
               }}
             >
               <summary className="btn btn-outline">
-                <MoreHorizontal size={16} aria-hidden="true" /> {t('更多操作')}
+                <MoreHorizontal size={16} aria-hidden="true" /> {t('角色管理')}
               </summary>
               <div className="dreamland-extra-actions-panel">
+                <Button variant="ghost" onClick={() => runSecondaryAction(openCreate)}>
+                  <Plus size={16} aria-hidden="true" /> {t('新建角色')}
+                </Button>
                 <Button variant="ghost" onClick={() => runSecondaryAction(() => setPersonaPanelOpen(true))}>
                   <UserRound size={16} aria-hidden="true" /> {t('我的人设')}
                 </Button>
@@ -889,12 +901,16 @@ export default function Dreamland(): JSX.Element {
         primary={
           <div className="dreamland-search">
             <Search size={16} className="dreamland-search-icon" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('搜索角色、人设或标签')}
-              aria-label={t('搜索角色')}
-            />
+            <div className="form-group">
+              <input
+                className="form-input"
+                ref={searchRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('搜索角色、人设或标签')}
+                aria-label={t('搜索角色')}
+              />
+            </div>
           </div>
         }
       >
@@ -979,28 +995,12 @@ export default function Dreamland(): JSX.Element {
           variant="guide"
           icon={<Sparkles size={40} strokeWidth={1.6} aria-hidden="true" />}
           title={characters.length ? t('没有匹配的角色') : t('还没有角色')}
-          hint={
-            characters.length
-              ? t('换个关键词，或者点「全部」看看所有角色。')
-              : t('新建一个角色，或导入 SillyTavern 的角色卡，就能开始对话。')
-          }
-          action={
-            <div className="dreamland-empty-actions">
-              <Button onClick={openCreate}>
-                <Plus size={16} /> {t('新建角色')}
-              </Button>
-              <Button variant="outline" onClick={() => fileRef.current?.click()}>
-                <Upload size={16} /> {t('导入角色卡')}
-              </Button>
-            </div>
-          }
-          footer={
-            characters.length === 0 ? (
-              <button type="button" className="dreamland-link" onClick={resetAll}>
-                {t('恢复示例角色')}
-              </button>
-            ) : undefined
-          }
+          hint={characters.length ? t('换个关键词，或清除筛选。') : t('添加示例，或在角色管理中创建和导入。')}
+          action={characters.length ? (
+            <Button onClick={clearFilters}>{t('清除筛选')}</Button>
+          ) : (
+            <Button onClick={addMissingSamples}>{t('添加示例角色')}</Button>
+          )}
         />
       ) : (
         <div className="dreamland-grid" style={gridStyle}>
@@ -1016,8 +1016,8 @@ export default function Dreamland(): JSX.Element {
                   type="button"
                   className={`dreamland-pick${picked ? ' is-on' : ''}`}
                   onClick={(e) => { e.stopPropagation(); togglePick(c.id); }}
-                  title={t('选入群聊')}
-                  aria-label={t('选入群聊')}
+                  title={picked ? t('移出群聊') : t('选入群聊')}
+                  aria-label={t('群聊角色：{{name}}', { name: c.name })}
                   aria-pressed={picked}
                 >
                   {picked ? <Check size={13} /> : <Users size={13} />}
@@ -1523,6 +1523,26 @@ export default function Dreamland(): JSX.Element {
             </div>
           </details>
         </div>
+      </Modal>
+
+      <Modal open={historyOpen} onClose={() => setHistoryOpen(false)} title={t('最近对话')} size="md">
+        {history === null ? <p role="status">{t('加载中…')}</p> : history === 'error' ? (
+          <div className="dreamland-history-empty">
+            <p role="alert">{t('暂时无法读取梦境对话。')}</p>
+            <Button variant="outline" onClick={() => { setHistory(null); setHistoryRetry((n) => n + 1); }}>{t('重试')}</Button>
+          </div>
+        ) : history.length ? (
+          <ul className="dreamland-history-list">
+            {history.map((session) => (
+              <li key={session.id}>
+                <Link to={`/dreamland/conversation/${encodeURIComponent(session.id)}`}>
+                  <MessageCircle size={16} aria-hidden="true" />
+                  <span>{typeof session.title === 'string' && session.title.trim() ? session.title.trim() : t('未命名对话')}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p>{t('还没有梦境对话。选一位角色开始。')}</p>}
       </Modal>
 
       {/* 多开场白选择：选一条再进对话 */}

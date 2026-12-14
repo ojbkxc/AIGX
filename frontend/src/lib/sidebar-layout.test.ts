@@ -75,9 +75,9 @@ describe('侧栏分组：四组完整性', () => {
     expect(SIDEBAR_GROUPS.map((g) => g.labelKey)).toEqual(['概览', '网关与路由', '分发与商业化', '交互、调试与系统']);
   });
 
-  it('「供应商渠道」落在网关与路由组；密钥/日志落在分发与商业化组', () => {
+  it('「供应渠道」落在网关与路由组；密钥/日志落在分发与商业化组', () => {
     const byKey = new Map(SIDEBAR_MENUS.map((m) => [m.key, m]));
-    expect(byKey.get('/channels')?.labelKey).toBe('供应商渠道');
+    expect(byKey.get('/channels')?.labelKey).toBe('供应渠道');
     expect(byKey.get('/channels')?.group).toBe('gateway');
     expect(byKey.get('/model-manage')?.group).toBe('gateway');
     expect(byKey.get('/routing')?.group).toBe('gateway');

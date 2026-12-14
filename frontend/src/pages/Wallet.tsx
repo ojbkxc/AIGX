@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, type FormEvent, useRef, useCallback, useMemo} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -40,6 +41,8 @@ import {
 import WalletLedger from '../components/WalletLedger';
 import WalletAutoRenew from '../components/WalletAutoRenew';
 import './Wallet.css';
+
+type SectionRead = 'loading' | 'ready' | 'error';
 
 interface WalletQuote {
   amount: number;
@@ -187,8 +190,11 @@ export default function Wallet(): JSX.Element {
   const [error, setError] = useState('');
   // 支付信息是否「加载失败」（区别于「请求成功但未启用」）——失败不能误报「未配置易支付」
   const [epayFailed, setEpayFailed] = useState(false);
+  const [accountFailed, setAccountFailed] = useState(false);
   // 订单是否加载失败：失败时显示错误态，不与「暂无订单」空态同时出现
   const [ordersFailed, setOrdersFailed] = useState(false);
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const orderSeqRef = useRef(0);
   const [paymentReturn, setPaymentReturn] = useState(() => readPaymentReturn(window.location.search));
   const [paymentCheck, setPaymentCheck] = useState<'idle' | 'checking' | 'updated' | 'unavailable'>('idle');
   const paymentRefreshInFlight = useRef(false);
@@ -205,9 +211,11 @@ export default function Wallet(): JSX.Element {
 
   // 邀请返利
   const [affCode, setAffCode] = useState('');
+  const [inviteLoading, setInviteLoading] = useState(true);
   const [claiming, setClaiming] = useState(false);
   // 每日签到
   const [checkin, setCheckin] = useState<CheckinState | null>(null);
+  const [checkinRead, setCheckinRead] = useState<SectionRead>('loading');
   const [checkingIn, setCheckingIn] = useState(false);
 
   const [amount, setAmount] = useState('10');
@@ -251,6 +259,7 @@ export default function Wallet(): JSX.Element {
   // 订阅（#85 套餐订阅化）
   const [subPlans, setSubPlans] = useState<SubPlan[]>([]);
   const [mySubs, setMySubs] = useState<MySubscription[]>([]);
+  const [subscriptionRead, setSubscriptionRead] = useState<SectionRead>('loading');
   const [subscriptionClock, setSubscriptionClock] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -321,79 +330,106 @@ export default function Wallet(): JSX.Element {
     if (list[0] && !list.includes(method)) setMethod(list[0]);
   }, [epay, method]);
 
-  // 七路请求全部并发，但**区分「请求失败」与「未启用」**（审计 C 组）：
-  //   - 关键请求（getMe / getEpayInfo）rejected → 整页错误态（横幅 + 重试），
-  //     **绝不**把失败误报成「管理员尚未配置易支付」；
-  //   - 订单失败 → 订单卡错误态（不与「暂无订单」空态同现）；
-  //   - 可选请求（签到 / 邀请 / 订阅）失败 → 单卡降级 + error Toast，不拖垮整页。
-  // 旧实现全 `.catch(()=>null)`，把网络/后端故障静默吞成 null，用户只看到
-  // 「未配置支付」，无从判断真因。
+  const loadOrders = useCallback(async () => {
+    const loadSeq = loadSeqRef.current;
+    const orderSeq = ++orderSeqRef.current;
+    const token = getToken();
+    const isCurrent = () => loadSeqRef.current === loadSeq
+      && orderSeqRef.current === orderSeq && getToken() === token;
+    setOrdersLoading(true);
+    try {
+      const response = await api.myOrders();
+      if (!isCurrent()) return;
+      const data = response?.success === true ? response.data : null;
+      setOrdersFailed(!Array.isArray(data));
+      if (Array.isArray(data)) {
+        setOrders(data as unknown as WalletOrder[]);
+        setOrderPage(1);
+      }
+    } catch {
+      if (isCurrent()) setOrdersFailed(true);
+    } finally {
+      if (isCurrent()) setOrdersLoading(false);
+    }
+  }, []);
+
+  // Only balance and payment configuration determine whether checkout is ready.
+  // Extra sections start alongside them, but never hold the whole wallet skeleton.
   const load = useCallback(async () => {
-    // FE-12：加载代次 —— 支付回跳的 3s 后静默刷新若先于首屏慢响应返回，
-    // 旧快照不得覆盖新快照（余额停在支付前）。
     const seq = ++loadSeqRef.current;
+    const token = getToken();
+    const isCurrent = () => loadSeqRef.current === seq && getToken() === token;
     setLoading(true);
     setPaymentCheck((previous) => previous === 'checking' ? 'idle' : previous);
     setError('');
-    const results = await Promise.allSettled([
-      api.getMe(),
-      api.getEpayInfo(),
-      api.myOrders(),
-      api.getAffCode(),
-      api.checkinStatus(),
-      api.subscriptionPlans(),
-      api.subscriptionSelf(),
-    ]);
-    if (seq !== loadSeqRef.current) return;
-    const [meR, epayR, orderR, affR, checkinR, subPlansR, mySubsR] = results;
+    setQuoteRevision((version) => version + 1);
+    setInviteLoading(true);
+    setAffCode('');
+    setCheckinRead('loading');
+    setCheckin(null);
+    setSubscriptionRead('loading');
+    setSubPlans([]);
+    setMySubs([]);
 
-    // ── 关键请求：任一失败 → 整页错误态 ──
-    const criticalErrors: string[] = [];
-    if (meR.status === 'rejected') criticalErrors.push(meR.reason instanceof Error ? meR.reason.message : String(meR.reason));
-    if (epayR.status === 'rejected') criticalErrors.push(epayR.reason instanceof Error ? epayR.reason.message : String(epayR.reason));
-    const criticalFailed = criticalErrors.length > 0;
-    setEpayFailed(epayR.status === 'rejected');
-    if (criticalFailed) {
-      setError(criticalErrors[0] || tRef.current('加载失败，请稍后重试'));
-    }
+    const critical = Promise.allSettled([api.getMe(), api.getEpayInfo()]);
+    void loadOrders();
 
-    if (meR.status === 'fulfilled') setMe(meR.value.data as WalletUser | null);
-    if (epayR.status === 'fulfilled') {
-      setEpay(epayR.value.data as EpayConfig | null);
-      // 与后端同口径：拿到有效倍率就同步全局展示倍率
-      setQuotaPerYuan((epayR.value.data as EpayConfig | null)?.price);
-    }
-
-    // ── 订单：失败 → 订单卡错误态 ──
-    const orderData = orderR.status === 'fulfilled' && orderR.value?.success === true
-      ? orderR.value.data : null;
-    setOrdersFailed(!Array.isArray(orderData));
-    if (Array.isArray(orderData)) {
-      setOrders(orderData as unknown as WalletOrder[]);
-      setOrderPage(1);
-    }
-
-    // ── 可选请求：失败仅记一次 error Toast，页面其余部分照常 ──
-    const optionalFailures = [affR, checkinR, subPlansR, mySubsR].filter((r) => r.status === 'rejected');
-    setAffCode(affR.status === 'fulfilled' && affR.value?.success && typeof affR.value.data === 'string'
-      ? affR.value.data.trim() : '');
-    if (subPlansR.status === 'fulfilled' && Array.isArray(subPlansR.value.data)) {
-      setSubPlans(subPlansR.value.data as unknown as SubPlan[]);
-    }
-    if (mySubsR.status === 'fulfilled' && Array.isArray(mySubsR.value.data)) {
-      setMySubs(mySubsR.value.data as unknown as MySubscription[]);
-    }
-    // 签到未启用时后端返回 success=false，data 为空 → 不渲染签到卡片
-    if (checkinR.status === 'fulfilled') {
-      const cr = checkinR.value as { success?: boolean; data?: unknown };
-      setCheckin(cr.success ? ((cr.data ?? null) as CheckinState | null) : null);
-    }
-    if (optionalFailures.length > 0) {
+    let reportedOptionalFailure = false;
+    const reportOptionalFailure = (): void => {
+      if (!isCurrent() || reportedOptionalFailure) return;
+      reportedOptionalFailure = true;
       addToast(tRef.current('部分数据加载失败，请刷新重试'), 'error');
-    }
+    };
 
+    void api.getAffCode().then((result) => {
+      if (!isCurrent()) return;
+      setAffCode(result?.success && typeof result.data === 'string' ? result.data.trim() : '');
+    }).catch(reportOptionalFailure).finally(() => {
+      if (isCurrent()) setInviteLoading(false);
+    });
+
+    void api.checkinStatus().then((result) => {
+      if (!isCurrent()) return;
+      // Unconfigured check-in is explicitly a successful read of a disabled feature.
+      setCheckin(result?.success ? (result.data ?? null) as CheckinState | null : null);
+      setCheckinRead('ready');
+    }).catch(() => {
+      if (!isCurrent()) return;
+      setCheckinRead('error');
+      reportOptionalFailure();
+    });
+
+    // Complete both parts of the subscription workspace together, preventing an
+    // initial stale entitlement read from racing an enabled purchase button.
+    void Promise.allSettled([api.subscriptionPlans(), api.subscriptionSelf()]).then(([plans, subscriptions]) => {
+      if (!isCurrent()) return;
+      const planData = plans.status === 'fulfilled' && plans.value?.success === true ? plans.value.data : null;
+      const subscriptionData = subscriptions.status === 'fulfilled' && subscriptions.value?.success === true
+        ? subscriptions.value.data : null;
+      if (Array.isArray(planData)) setSubPlans(planData as unknown as SubPlan[]);
+      if (Array.isArray(subscriptionData)) setMySubs(subscriptionData as unknown as MySubscription[]);
+      const failed = !Array.isArray(planData) || !Array.isArray(subscriptionData);
+      setSubscriptionRead(failed ? 'error' : 'ready');
+      if (failed) reportOptionalFailure();
+    });
+
+    const [account, payment] = await critical;
+    if (!isCurrent()) return;
+    const user = account.status === 'fulfilled' && account.value?.success === true ? account.value.data : null;
+    const paymentReadable = payment.status === 'fulfilled' && payment.value?.success === true;
+    const config = paymentReadable ? (payment.value.data as EpayConfig | null) : null;
+    setAccountFailed(!user);
+    setEpayFailed(!paymentReadable);
+    setMe(user as WalletUser | null);
+    setEpay(config);
+    if (paymentReadable) setQuotaPerYuan(config?.price);
+    if (!user || !paymentReadable) {
+      const cause = account.status === 'rejected' ? account.reason
+        : payment.status === 'rejected' ? payment.reason : null;
+      setError((cause instanceof Error && cause.message) || tRef.current('加载失败，请稍后重试'));
+    }
     setLoading(false);
-  }, [addToast]);
+  }, [addToast, loadOrders]);
 
   useEffect(() => {
     void load();
@@ -413,25 +449,41 @@ export default function Wallet(): JSX.Element {
     if (paymentRefreshInFlight.current || loading) return;
     paymentRefreshInFlight.current = true;
     const seq = loadSeqRef.current;
+    const orderSeq = ++orderSeqRef.current;
+    const token = getToken();
+    const isCurrent = () => seq === loadSeqRef.current && getToken() === token;
     setPaymentCheck('checking');
     try {
       const [account, list] = await Promise.allSettled([api.getMe(), api.myOrders()]);
-      if (seq !== loadSeqRef.current) return;
+      if (!isCurrent()) return;
       const balance = account.status === 'fulfilled' && account.value?.success !== false
         ? account.value?.data : null;
       const refreshed = list.status === 'fulfilled' && list.value?.success === true
         ? list.value?.data : null;
       if (balance) {
         setMe(balance as WalletUser);
+        setAccountFailed(false);
         if (!epayFailed) setError('');
       }
-      if (Array.isArray(refreshed)) {
-        setOrders(refreshed as unknown as WalletOrder[]);
-        setOrdersFailed(false);
+      if (orderSeq === orderSeqRef.current) {
+        setOrdersLoading(false);
+        if (Array.isArray(refreshed)) {
+          setOrders(refreshed as unknown as WalletOrder[]);
+          setOrdersFailed(false);
+        } else if (ordersLoading) {
+          // A superseded initial read can no longer verify this list.
+          setOrdersFailed(true);
+        }
       }
       setPaymentCheck(balance && Array.isArray(refreshed) ? 'updated' : 'unavailable');
     } catch {
-      if (seq === loadSeqRef.current) setPaymentCheck('unavailable');
+      if (isCurrent()) {
+        if (orderSeq === orderSeqRef.current && ordersLoading) {
+          setOrdersLoading(false);
+          setOrdersFailed(true);
+        }
+        setPaymentCheck('unavailable');
+      }
     } finally {
       paymentRefreshInFlight.current = false;
     }
@@ -804,7 +856,7 @@ export default function Wallet(): JSX.Element {
 
   // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
   // 不能落到下方「未配置易支付」分支把故障误报成未启用。
-  const criticalFailed = epayFailed || (Boolean(error) && !me);
+  const criticalFailed = epayFailed || accountFailed;
 
   return (
     <div>
@@ -846,14 +898,14 @@ export default function Wallet(): JSX.Element {
             </div>
             <div>
               <div className="wallet-label">{t('可用额度')}</div>
-              <div className="wallet-value-22 wallet-accent">{typeof remaining === 'number' ? fmtQuotaUnit(remaining) : '—'}</div>
+              <div className="wallet-value-22 wallet-accent"><QuotaAmount value={remaining} unit showExact /></div>
               {typeof remaining === 'number' && epay && typeof epay.price === 'number' && epay.price > 0 ? (
                 <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remaining)) })}</div>
               ) : null}
             </div>
             <div>
               <div className="wallet-label">{t('已用额度')}</div>
-              <div className="wallet-value-16">{typeof me.used_quota === 'number' ? fmtQuotaUnit(me.used_quota) : '—'}</div>
+              <div className="wallet-value-16"><QuotaAmount value={me.used_quota} unit /></div>
             </div>
           </div>
         </Card>
@@ -962,6 +1014,11 @@ export default function Wallet(): JSX.Element {
       )}
 
       {/* 每日签到卡片（对齐 new-api CheckinCard；未启用时不渲染） */}
+      {checkinRead !== 'ready' && <Card title={t('每日签到')}>
+        <p role={checkinRead === 'loading' ? 'status' : 'alert'}>
+          {t(checkinRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
+        </p>
+      </Card>}
       {checkin?.enabled && (
         <Card title={t('每日签到')} bodyClassName="">
           <div className="wallet-metrics-row">
@@ -988,7 +1045,7 @@ export default function Wallet(): JSX.Element {
               <div className="wallet-value-15 wallet-mt4 wallet-accent">
                 {fmtYuan(yuanOf(checkin.month_total ?? 0))}
                 <span className="wallet-unit-sub">
-                  {fmtQuotaUnit(checkin.month_total ?? 0)}
+                  <QuotaAmount value={checkin.month_total ?? 0} unit />
                 </span>
               </div>
             </div>
@@ -1002,8 +1059,11 @@ export default function Wallet(): JSX.Element {
       {accountId && <Card><WalletAutoRenew key={accountId} canTopUp={!criticalFailed && Boolean(epay && epay.enabled !== false)} /></Card>}
 
       {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
-      {(subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (
+      {(subscriptionRead !== 'ready' || subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (
         <Card title={t('订阅套餐')} bodyClassName="">
+          {subscriptionRead !== 'ready' && <p role={subscriptionRead === 'loading' ? 'status' : 'alert'}>
+            {t(subscriptionRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
+          </p>}
           {currentSubscriptionStorage?.unavailable && !subscriptionPurchaseError && (
             <p className="error-message" role="alert">{t('无法保存订阅购买记录，未提交购买。请先恢复浏览器存储或联系管理员。')}</p>
           )}
@@ -1016,7 +1076,7 @@ export default function Wallet(): JSX.Element {
                 })}
               </p>
               <div className="wallet-payment-return-actions">
-                <Button variant="outline" size="sm" disabled={buyingSubId !== null} onClick={() => handleRetrySubscription(pendingSubscription)}>
+                <Button variant="outline" size="sm" disabled={subscriptionRead === 'loading' || buyingSubId !== null} onClick={() => handleRetrySubscription(pendingSubscription)}>
                   {buyingSubId !== null ? t('购买中...') : t('继续核对原订阅购买')}
                 </Button>
                 <span>{t('购买操作编号')}：<code className="key-value">{pendingSubscription.operation_id}</code></span>
@@ -1037,7 +1097,7 @@ export default function Wallet(): JSX.Element {
                   </div>
                   <div className="wallet-plan-meta">
                     <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
-                    <span>{p.total_amount ? fmtQuotaBoth(p.total_amount) : t('不限')}</span>
+                    <span>{p.total_amount ? <><QuotaAmount value={p.total_amount} unit />（≈{fmtYuan(yuanOf(p.total_amount))}）</> : t('不限')}</span>
                   </div>
                   <div className="wallet-plan-meta">
                     <span className="wallet-plan-meta-label">{t('周期重置')}</span>
@@ -1091,8 +1151,8 @@ export default function Wallet(): JSX.Element {
                         <td><span className={badge.cls}>{badge.text}</span></td>
                         <td>
                           {s.amount_total > 0
-                            ? `${fmtQuotaUnit(s.amount_used)} / ${fmtQuotaUnit(s.amount_total)}（≈${fmtYuan(yuanOf(s.amount_used))} / ${fmtYuan(yuanOf(s.amount_total))}）`
-                            : `${fmtQuotaUnit(s.amount_used)} / ${t('不限')}`}
+                            ? <><QuotaAmount value={s.amount_used} /> / <QuotaAmount value={s.amount_total} unit />（≈{fmtYuan(yuanOf(s.amount_used))} / {fmtYuan(yuanOf(s.amount_total))}）</>
+                            : <><QuotaAmount value={s.amount_used} unit /> / {t('不限')}</>}
                         </td>
                         <td>{s.end_time > 0 ? formatDateTime(s.end_time, i18n.language) : '—'}</td>
                         <td>{active && s.next_reset_time > 0 ? formatDateTime(s.next_reset_time, i18n.language) : '—'}</td>
@@ -1111,11 +1171,11 @@ export default function Wallet(): JSX.Element {
         <dl className="wallet-referral-metrics">
           <div>
             <dt>{t('待领取奖励')}</dt>
-            <dd>{typeof me?.aff_quota === 'number' ? fmtQuotaUnit(me.aff_quota) : '—'}</dd>
+            <dd><QuotaAmount value={me?.aff_quota} unit /></dd>
           </div>
           <div>
             <dt>{t('累计注册奖励')}</dt>
-            <dd>{typeof me?.aff_history_quota === 'number' ? fmtQuotaUnit(me.aff_history_quota) : '—'}</dd>
+            <dd><QuotaAmount value={me?.aff_history_quota} unit /></dd>
           </div>
           <div>
             <dt>{t('已邀请人数')}</dt>
@@ -1126,7 +1186,9 @@ export default function Wallet(): JSX.Element {
           {inviteLink ? (
             <code className="key-value wallet-referral-url">{inviteLink}</code>
           ) : (
-            <p className="wallet-referral-status">{t('邀请链接暂不可用')}</p>
+            <p className="wallet-referral-status" role={inviteLoading ? 'status' : undefined}>
+              {t(inviteLoading ? '加载中…' : '邀请链接暂不可用')}
+            </p>
           )}
           <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!inviteLink}>
             {t('复制邀请链接')}
@@ -1135,7 +1197,7 @@ export default function Wallet(): JSX.Element {
             {claiming ? t('领取中...') : t('领取奖励')}
           </Button>
         </div>
-        <WalletCashback formatQuota={fmtQuotaUnit} />
+        <WalletCashback />
       </Card>
 
       <Card title={t('兑换码充值')} bodyClassName="">        <form onSubmit={(e: FormEvent) => {
@@ -1173,7 +1235,7 @@ export default function Wallet(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       <Card
-        title={<span id="wallet-orders" tabIndex={-1}>{ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
+        title={<span id="wallet-orders" tabIndex={-1}>{ordersLoading || ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
         actions={
           <div className="as-colset wallet-colset" ref={colPanelRef}>
             <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
@@ -1200,12 +1262,12 @@ export default function Wallet(): JSX.Element {
           </div>
         }
       >
-        {ordersFailed ? (
+        {ordersLoading ? <p role="status">{t('加载中…')}</p> : ordersFailed ? (
           <EmptyState
             message={t('订单加载失败，请刷新重试。')}
             icon={<AlertTriangle size={32} strokeWidth={1.6} aria-hidden="true" />}
             action={
-              <Button variant="outline" size="sm" onClick={() => void load()}>
+              <Button variant="outline" size="sm" onClick={() => void loadOrders()}>
                 {t('重试')}
               </Button>
             }
@@ -1254,7 +1316,7 @@ export default function Wallet(): JSX.Element {
                     {orderKeySet.has('quota') && (
                     <td>
                       {o.quota != null && o.quota > 0
-                        ? `${fmtQuotaUnit(o.quota)}（≈${fmtYuan(yuanOf(o.quota))}）`
+                        ? <><QuotaAmount value={o.quota} unit />（≈{fmtYuan(yuanOf(o.quota))}）</>
                         : '—'}
                     </td>
                     )}

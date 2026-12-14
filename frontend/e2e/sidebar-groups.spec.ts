@@ -243,8 +243,17 @@ test('menu labels stay compact without shrinking click targets', async ({ page, 
   await page.goto('/');
   await openSidebar(page);
   const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
+  const viewportWidth = page.viewportSize()?.width ?? 1440;
+  const expectedRailWidth = isMobile
+    ? Math.min(viewportWidth * 0.76, 264)
+    : Math.min(228, Math.max(196, viewportWidth * 0.15));
+  const rail = isMobile ? page.locator('.mobile-drawer') : side;
+  expect(Math.abs(((await rail.boundingBox())?.width ?? 0) - expectedRailWidth)).toBeLessThan(1);
   const dashboard = side.getByRole('link', { name: '仪表盘', exact: true });
-  await expect(dashboard).toHaveCSS('font-size', isMobile ? '14px' : '13px');
+  await expect(dashboard).toHaveCSS('font-size', isMobile ? '13px' : '12px');
+  const search = side.getByRole('button', { name: '搜索页面与配置项', exact: true });
+  await expect(search).toHaveCSS('font-size', isMobile ? '13px' : '12px');
+  if (isMobile) expect((await search.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await expect(dashboard.locator('span')).toHaveCSS('white-space', 'nowrap');
   expect((await dashboard.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
   await dashboard.click({ trial: true });
@@ -256,7 +265,7 @@ test('menu labels stay compact without shrinking click targets', async ({ page, 
 
   await page.goto('/settings');
   const about = page.getByRole('navigation', { name: '设置分区' }).getByRole('button', { name: '关于与更新' });
-  await expect(about).toHaveCSS('font-size', '13px');
+  await expect(about).toHaveCSS('font-size', '12px');
   expect((await about.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
   // The narrow settings strip may scroll horizontally; the page must not.
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);

@@ -223,8 +223,11 @@ test.describe('API 密钥 · 轮换与重置已用', () => {
     await gotoKeys(page);
 
     const target = row(page, 'CrewAI 生产');
-    // 12000 额度 ÷ 200 = 60.00（fmtQuota 的「额度→元」口径）
-    await expect(target.locator('.col-quota')).toContainText('60.00');
+    // The summary displays actual quota, not a currency converted at the rate.
+    const quota = target.locator('.col-quota');
+    await expect(quota.getByText('1.2万', { exact: true })).toBeVisible();
+    await expect(quota.getByTitle('12,000 额度', { exact: true })).toBeVisible();
+    await expect(quota.getByTitle('500,000 额度', { exact: true })).toBeVisible();
 
     await openRowMenu(page, 'CrewAI 生产');
     await page.locator('.tk-row-menu-panel').getByRole('button', { name: '重置已用' }).click();
@@ -236,8 +239,9 @@ test.describe('API 密钥 · 轮换与重置已用', () => {
     await expect(resets, '重置请求没发出去').toHaveLength(1);
     expect(resets[0].url()).toContain('/api/tokens/tk-seed-1/reset_used');
     // 列表已重载：用量归零
-    await expect(row(page, 'CrewAI 生产').locator('.col-quota')).toContainText('0.00');
-    await expect(row(page, 'CrewAI 生产').locator('.col-quota')).not.toContainText('60.00');
+    await expect(quota.getByText('0', { exact: true })).toBeVisible();
+    await expect(quota.getByTitle('12,000 额度', { exact: true })).toHaveCount(0);
+    await expect(quota.getByTitle('500,000 额度', { exact: true })).toBeVisible();
 
     // 反例（判据的另一半）：没有 quota_limit 的行**不该**有「重置已用」——
     // 没有上限就没有「已用」，给它这个按钮只是让用户误点

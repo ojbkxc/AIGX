@@ -272,9 +272,7 @@ export default function Products(): JSX.Element {
     <div>
       <PageHeader
         title={t('套餐与兑换码')}
-        subtitle={t(
-          '管理套餐和一次性兑换码。核销兑换码后，额度直接进入用户钱包。'
-        )}
+        subtitle={t('管理套餐、兑换码和计费规则。')}
       />
 
       <TabPageShell<ProductTab>

@@ -580,6 +580,11 @@ export default function Logs(): JSX.Element {
   // 请求序号：快速翻页/切筛选时旧响应晚到不覆盖新数据
   const loadSeq = useRef(0);
   const activeForegroundLoad = useRef<number | null>(null);
+  const activeRead = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    activeRead.current?.abort();
+    activeRead.current = null;
+  }, []);
 
   // 键盘快捷键与表格行使用同一份列表；时间线没有可打开的表格行。
   const keyboardLogs = tab === 'requests' && view === 'timeline' ? [] : logs;
@@ -609,9 +614,12 @@ export default function Logs(): JSX.Element {
   // 发请求（setFilters 的 state 更新是异步的，闭包里的 filters 还是旧值）。
   const load = async (silent = false, override?: Filters) => {
     // 自动轮询不能取代正在加载的手动查询、筛选或翻页。
-    if (silent && activeForegroundLoad.current !== null) return;
+    if (silent && activeRead.current !== null) return;
     const f = override ?? appliedFilters;
     const seq = ++loadSeq.current;
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
     if (!silent) {
       activeForegroundLoad.current = seq;
       setLoading(true);
@@ -622,14 +630,14 @@ export default function Logs(): JSX.Element {
       let resTotal = 0;
       if (tab === 'requests') {
         const params = { ...requestLogFiltersQuery(f, admin), page, size };
-        const res = await api.listRequestLogs(params);
-        if (seq !== loadSeq.current) return; // 已被更新的请求取代
+        const res = await api.listRequestLogs(params, controller.signal);
+        if (controller.signal.aborted || seq !== loadSeq.current) return; // 已被更新的请求取代
         setLogs(asArray<LogItem>(res?.data, '请求日志'));
         resTotal = res?.total || 0;
         setTotal(resTotal);
       } else {
-        const res = await api.listAuditLogs({ page, size });
-        if (seq !== loadSeq.current) return;
+        const res = await api.listAuditLogs({ page, size }, controller.signal);
+        if (controller.signal.aborted || seq !== loadSeq.current) return;
         setLogs(asArray<LogItem>(res?.data, '审计日志'));
         resTotal = res?.total || 0;
         setTotal(resTotal);
@@ -643,11 +651,12 @@ export default function Logs(): JSX.Element {
         return; // setPage 会触发 useEffect 重新 load
       }
     } catch (err) {
-      if (seq !== loadSeq.current) return;
+      if (controller.signal.aborted || seq !== loadSeq.current) return;
       if (silent) return; // 轮询失败不覆盖页面错误状态，等下一次或手动刷新
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (activeForegroundLoad.current === seq) {
+      if (activeRead.current === controller) activeRead.current = null;
+      if (!controller.signal.aborted && activeForegroundLoad.current === seq) {
         activeForegroundLoad.current = null;
         setLoading(false);
       }

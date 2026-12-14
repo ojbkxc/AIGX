@@ -136,7 +136,7 @@ describe('订单管理：充值单操作', () => {
 
   it('补单：凭证和金额匹配后才允许确认，刷新列表并提示成功', async () => {
     renderOrders();
-    await screen.findByText('TOPUP-PENDING-1');
+    await screen.findByRole('button', { name: pendingOrder.trade_no });
     fireEvent.click(screen.getByRole('button', { name: '补单' }));
     const dialog = await findConfirmDialog();
     const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: '确认补单并入账' });
@@ -304,7 +304,7 @@ describe('订单管理：充值单操作', () => {
 
   it('归档：二次确认后归档并刷新列表', async () => {
     renderOrders();
-    await screen.findByText('TOPUP-PENDING-1');
+    await screen.findByRole('button', { name: pendingOrder.trade_no });
     fireEvent.click(screen.getByRole('button', { name: '归档' }));
     const dialog = await findConfirmDialog();
     expect(within(dialog).getByText(/归档订单 TOPUP-PENDING-1/)).toBeTruthy();
@@ -318,7 +318,7 @@ describe('订单管理：充值单操作', () => {
   it('补单失败保留凭证与错误，不提示成功或刷新', async () => {
     apiMock.completeOrder.mockRejectedValue(new Error('Order not found or not pending'));
     renderOrders();
-    await screen.findByText('TOPUP-PENDING-1');
+    await screen.findByRole('button', { name: pendingOrder.trade_no });
     fireEvent.click(screen.getByRole('button', { name: '补单' }));
     const dialog = await findConfirmDialog();
     enterEvidence(dialog);
@@ -333,7 +333,7 @@ describe('订单管理：充值单操作', () => {
 describe('订单管理：订阅单操作', () => {
   it('取消订阅：按用户查订阅 → 调 cancel → 刷新并提示', async () => {
     renderOrders();
-    await screen.findByText('TOPUP-PENDING-1'); // 充值 Tab 先就绪（正控：页面已挂载）
+    await screen.findByRole('button', { name: pendingOrder.trade_no }); // 充值 Tab 先就绪（正控：页面已挂载）
 
     fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
     await screen.findByText('SUB-1');
@@ -353,7 +353,7 @@ describe('订单管理：订阅单操作', () => {
   it('没有生效订阅：弹窗内报错，不调 cancel（反控）', async () => {
     apiMock.adminListUserSubscriptions.mockImplementation(() => ok([]));
     renderOrders();
-    await screen.findByText('TOPUP-PENDING-1');
+    await screen.findByRole('button', { name: pendingOrder.trade_no });
 
     fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
     await screen.findByText('SUB-1');
@@ -399,5 +399,33 @@ describe('订单管理：重新打开同一笔订单', () => {
     const currentDialog = await screen.findByRole('dialog');
     expect(within(currentDialog).getByText('已支付')).toBeTruthy();
     expect(within(currentDialog).queryByText('已过期')).toBeNull();
+  });
+});
+
+
+describe('订单管理：订单号在列表简写，操作保留完整编号', () => {
+  it.each([
+    { tab: '充值订单', orderNo: 'USR123456789NOxyz', visible: 'USR1234567…', topup: true },
+    { tab: '订阅订单', orderNo: 'SUB765432198NOabc', visible: 'SUB7654321…', topup: false },
+  ])('$tab 显示简写但以完整编号打开详情', async ({ tab, orderNo, visible, topup }) => {
+    const detailApi = topup ? apiMock.getOrderDetail : apiMock.adminGetSubscriptionOrder;
+    if (topup) {
+      const row = { ...pendingOrder, trade_no: orderNo };
+      apiMock.listOrders.mockImplementation(() => okList([row]));
+      detailApi.mockImplementation(() => ok(row));
+    } else {
+      const row = { ...paidSubOrder, order_no: orderNo };
+      apiMock.adminListSubscriptionOrders.mockImplementation(() => okList([row, paidSubOrder]));
+      detailApi.mockImplementation(() => ok(row));
+    }
+    renderOrders();
+    fireEvent.click(screen.getByRole('tab', { name: tab }));
+    const button = await screen.findByRole('button', { name: orderNo });
+    expect(button.textContent).toBe(visible);
+    expect(button.getAttribute('title')).toBe(orderNo);
+    if (!topup) expect(screen.getByRole('button', { name: 'SUB-1' }).textContent).toBe('SUB-1');
+    fireEvent.click(button);
+    expect(detailApi).toHaveBeenCalledWith(orderNo);
+    expect(within(await screen.findByRole('dialog')).getByText(orderNo)).toBeTruthy();
   });
 });

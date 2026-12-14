@@ -157,7 +157,7 @@ test.describe('系统设置 · 常用入口和高级分组', () => {
     await search.fill('ZCode');
     await expect(page.getByText('无匹配设置项')).toBeVisible();
     await search.fill('提供商');
-    await page.getByRole('button', { name: /提供商.*网关/ }).click();
+    await page.getByRole('button', { name: /^供应渠道/ }).click();
     await expect(page).toHaveURL(/\/channels$/);
 
     await page.goto('/settings');

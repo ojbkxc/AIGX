@@ -483,8 +483,8 @@ export const endpoints = {
     newest?: number | null;
   }>> =>
     request('GET', `${API_BASE}/logs/requests/clear-preview?days=${days}`),
-  listAuditLogs: (params: Record<string, string | number> = {}): Promise<ApiList<Record<string, unknown>>> =>
-    request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/audits?${buildQuery(params)}`),
+  listAuditLogs: (params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<ApiList<Record<string, unknown>>> =>
+    request<ApiList<Record<string, unknown>>>('GET', `${API_BASE}/logs/audits?${buildQuery(params)}`, null, { signal }),
   deleteRequestLogs: (ids: (string | number)[]): Promise<ApiResponse<{ removed?: number }>> =>
     request<ApiResponse<{ removed?: number }>>('DELETE', `${API_BASE}/logs/requests`, { ids }),
   clearRequestLogs: (): Promise<ApiResponse<{ removed?: number }>> =>

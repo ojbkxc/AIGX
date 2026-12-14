@@ -136,12 +136,14 @@ test('梦境主操作始终可见，低频操作可收起且支持键盘', async
   const actions = page.locator('.dreamland-header-actions');
   const more = actions.locator('summary');
   const persona = actions.getByText('我的人设', { exact: true });
-  await expect(actions.getByRole('button', { name: '新建角色' })).toBeVisible();
-  await expect(more).toHaveText('更多操作');
+  await expect(actions.getByRole('button', { name: '最近对话' })).toBeVisible();
+  await expect(actions.getByRole('button', { name: '新建角色' })).toBeHidden();
+  await expect(more).toHaveText('角色管理');
   await expect(persona).toBeHidden();
   await more.focus();
   await more.press('Enter');
   await expect(persona).toBeVisible();
+  await expect(actions.getByRole('button', { name: '新建角色' })).toBeVisible();
   await expect(actions.getByRole('button', { name: '导入角色卡' })).toBeVisible();
   await persona.focus();
   await persona.press('Escape');
@@ -149,20 +151,53 @@ test('梦境主操作始终可见，低频操作可收起且支持键盘', async
   await expect(more).toBeFocused();
 });
 
+test('最近对话只在点击后加载，可直接返回已有梦境会话', async ({ page }) => {
+  await loginAsAdmin(page);
+  let reads = 0;
+  await page.route('**/api/chat/sessions', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    reads += 1;
+    return route.fulfill({ json: { success: true, data: [
+      { id: 'normal', title: '普通对话' },
+      { id: 'dream-history', title: '未完的故事', dreamland_character_ids: ['sample-tutor'] },
+    ] } });
+  });
+  await page.goto('/dreamland');
+  const history = page.getByRole('button', { name: '最近对话' });
+  await expect(history).toBeVisible();
+  expect(reads).toBe(0);
+  await history.click();
+  const dialog = page.getByRole('dialog', { name: '最近对话' });
+  const session = dialog.getByRole('link', { name: '未完的故事' });
+  await expect(session).toHaveAttribute('href', '/dreamland/conversation/dream-history');
+  await expect(dialog.getByText('普通对话')).toHaveCount(0);
+  expect(reads).toBe(1);
+  await session.click();
+  await expect(page).toHaveURL(/\/dreamland\/conversation\/dream-history$/);
+});
+
 test('组队按钮未选时半透明、选中清楚，手机保留触控面积', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await loginAsAdmin(page);
   await page.goto('/dreamland');
-  const pick = page.getByRole('button', { name: '选入群聊' }).first();
+  const pick = page.getByRole('button', { name: /^群聊角色：/ }).first();
   await expect(pick).toBeVisible();
   const surface = () => pick.evaluate((button) => getComputedStyle(button, '::before').backgroundColor);
   await expect(pick).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(surface).toBe('rgba(17, 24, 39, 0.58)');
+  const mobile = (page.viewportSize()?.width ?? 0) <= 640;
   const box = await pick.boundingBox();
-  expect(box?.width).toBe((page.viewportSize()?.width ?? 0) <= 640 ? 44 : 36);
+  expect(box?.width).toBe(mobile ? 44 : 36);
+  if (mobile) {
+    for (const name of ['最近对话', '开始对话', '收藏']) {
+      const button = page.getByRole('button', { name, exact: true }).first();
+      expect((await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+  }
 
   await pick.press('Space');
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await expect(pick).toHaveAttribute('title', '移出群聊');
   await expect.poll(surface).toBe('rgb(255, 255, 255)');
   await expect(pick).toBeFocused();
   await expect(pick).toHaveCSS('outline-width', '2px');
@@ -182,7 +217,7 @@ test('建群聊失败保留已选角色，原地重试成功', async ({ page }) 
       : route.fallback();
   });
   await page.goto('/dreamland');
-  const picks = page.getByRole('button', { name: '选入群聊' });
+  const picks = page.getByRole('button', { name: /^群聊角色：/ });
   await picks.nth(0).click();
   await picks.nth(1).click();
   const start = page.getByRole('button', { name: '组队开聊' });

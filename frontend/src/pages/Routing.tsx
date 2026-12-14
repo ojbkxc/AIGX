@@ -399,22 +399,32 @@ export default function Routing(): JSX.Element {
 
   const policyLoadStarted = useRef(false);
   useEffect(() => {
-    if (mode === 'proxy' || policyLoadStarted.current) return;
+    // Replay gets its labels from the captured request, not the live editor.
+    // Comparing with the current model is a separate, explicit read.
+    if (mode !== 'config' || policyLoadStarted.current) return;
     policyLoadStarted.current = true;
     void load();
   }, [load, mode]);
 
   const policyRevision = policy?.revision;
+  const historyProbe = useRef<{ revision: string } | null>(null);
   useEffect(() => {
-    if (!policyRevision || profileConflict) return;
-    let current = true;
+    if (mode !== 'config' || !policyRevision || profileConflict
+      || profileHistory?.revision === policyRevision
+      || historyProbe.current?.revision === policyRevision) return;
+    const probe = { revision: policyRevision };
+    historyProbe.current = probe;
+    // A read explicitly started in config can finish offscreen. Reuse it on
+    // return; never let an old revision update the current rollback control.
     void api.getRoutingProfilesHistory().then((res) => {
-      if (current && res.success && res.data?.revision === policyRevision) {
+      if (mounted.current && historyProbe.current === probe && loadedRevision.current === policyRevision
+        && res.success && res.data?.revision === policyRevision) {
         setProfileHistory({ revision: policyRevision, available: Boolean(res.data.previous) });
       }
-    }).catch(() => { /* Ordinary saves do not depend on history. */ });
-    return () => { current = false; };
-  }, [policyRevision, profileConflict]);
+    }).catch(() => { /* Ordinary saves do not depend on history. */ }).finally(() => {
+      if (historyProbe.current === probe) historyProbe.current = null;
+    });
+  }, [mode, policyRevision, profileConflict, profileHistory?.revision]);
 
   // 进入回放模式（或改筛选）时拉「最近请求」：列结构对齐 A2A routing-request-list，
   // 过滤交给服务端（keyword / model / status / start / size），不前端假装筛选。
@@ -1653,7 +1663,7 @@ export default function Routing(): JSX.Element {
 
       </header>
 
-      {mode !== 'proxy' && error ? <div className="error-message" role="alert">{error}</div> : null}
+      {mode === 'config' && error ? <div className="error-message" role="alert">{error}</div> : null}
       <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
         {mode === 'proxy' ? <ProxyPool /> : null}
       </div>

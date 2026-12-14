@@ -88,15 +88,26 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
     enabled: admin,
   });
 
-  // 熔断器快照（失败静默：不影响体检摘要，查询自身不抛错，仅网络错误才进 isError）
+  // 熔断器与体检独立；读取失败不等于没有熔断。
   const breakersQuery = useQuery({
     queryKey: ['diagnostics', 'breakers'],
     queryFn: async () => {
       const res = await api.getDiagnosticsBreakers();
-      return res?.success && res?.data ? res.data : null;
+      const snapshot = res?.data;
+      if (!res?.success || !snapshot || !Array.isArray(snapshot.breakers)
+        || !Number.isInteger(snapshot.tracked) || snapshot.tracked < 0) {
+        throw new Error('breaker snapshot unavailable');
+      }
+      return snapshot;
     },
     enabled: admin,
   });
+
+  const refresh = (): void => {
+    void summaryQuery.refetch();
+    void breakersQuery.refetch();
+  };
+  const refreshing = summaryQuery.isFetching || breakersQuery.isFetching;
 
   const [probes, setProbes] = useState<DiagnosticsChannelProbes | null>(null);
   const [probing, setProbing] = useState(false);
@@ -135,12 +146,12 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
       <PageHeader
         hidden={embedded}
         title={t('系统诊断')}
-        subtitle={t('供应商健康、用量概况与熔断器状态的一站式体检（与 Agent 运维共用同一套探测口径）')}
+        subtitle={t('查看渠道健康、用量与熔断。')}
         actions={(
           <button
             className="btn btn-outline btn-sm"
-            onClick={() => { void summaryQuery.refetch(); }}
-            disabled={summaryQuery.isFetching}
+            onClick={refresh}
+            disabled={refreshing}
             style={{ gap: 6 }}
           >
             <RefreshCw size={13} /> {t('刷新')}
@@ -151,8 +162,8 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
         <div className="dx-embedded-actions">
           <button
             className="btn btn-outline btn-sm"
-            onClick={() => { void summaryQuery.refetch(); }}
-            disabled={summaryQuery.isFetching}
+            onClick={refresh}
+            disabled={refreshing}
             style={{ gap: 6 }}
           >
             <RefreshCw size={13} /> {t('刷新')}
@@ -281,7 +292,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
             }
           >
             <p className="dx-note">
-              {t('对全部启用供应商并发执行轻量探测。只探测不修改：不写断路器、不改动供应商状态、不落库。')}
+              {t('探测已启用渠道，不更改任何状态。')}
             </p>
             {!probes ? (
               <EmptyState icon="🩺" message={t('点击开始测活查看各供应商存活状态')} />
@@ -327,64 +338,72 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
               </>
             )}
           </Card>
-
-          {/* 熔断器快照 */}
-          <Card title={t('熔断器快照')}>
-            <p className="dx-note">
-              {t('逐供应商断路器状态。从未失败的供应商没有条目（= 隐含闭合）。reset 请用供应商页的重置熔断按钮。')}
-            </p>
-            {breakersQuery.data && breakersQuery.data.tracked === 0 ? (
-              <EmptyState icon="✅" message={t('全部供应商断路器均为闭合状态')} />
-            ) : (
-              breakersQuery.data && (
-                <>
-                  <div className="dx-probe-summary">
-                    <span>
-                      {t('跟踪 {{n}} 个供应商：熔断 {{o}} · 半开 {{h}}', {
-                        n: breakersQuery.data.tracked,
-                        o: breakersQuery.data.open,
-                        h: breakersQuery.data.halfopen,
-                      })}
-                    </span>
-                  </div>
-                  <div className="table-wrapper"><table className="dx-table">
-                    <thead>
-                      <tr>
-                        <th>{t('供应商')}</th>
-                        <th style={{ width: 80 }}>{t('状态')}</th>
-                        <th style={{ width: 90 }}>{t('失败次数')}</th>
-                        <th>{t('失败类型')}</th>
-                        <th style={{ width: 110 }}>{t('冷却剩余')}</th>
-                        <th style={{ width: 110 }}>{t('限流剩余')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {breakersQuery.data.breakers.map((b: DiagnosticsBreaker) => (
-                        <tr key={b.channel_id}>
-                          <td>{b.channel_id}</td>
-                          <td>
-                            <Badge tone={BREAKER_STATE_TONE[b.state] ?? 'neutral'}>
-                              {breakerStateLabel(t, b.state)}
-                            </Badge>
-                          </td>
-                          <td className="dx-num">{b.failure_count}</td>
-                          <td className="dx-message">{b.failure_type || '—'}</td>
-                          <td className="dx-num">
-                            {b.cooldown_remaining_secs > 0 ? `${b.cooldown_remaining_secs}s` : '—'}
-                          </td>
-                          <td className="dx-num">
-                            {b.rate_limit_remaining_secs > 0 ? `${b.rate_limit_remaining_secs}s` : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table></div>
-                </>
-              )
-            )}
-          </Card>
         </>
       )}
+
+      <Card title={t('熔断器快照')}>
+        <p className="dx-note">
+          {t('可在渠道列表重置熔断。')}
+        </p>
+        {breakersQuery.isPending ? (
+          <p role="status">{t('读取中…')}</p>
+        ) : breakersQuery.isError ? (
+          <div role="alert">
+            <EmptyState
+              message={t('熔断状态暂不可用。')}
+              action={<Button size="sm" disabled={breakersQuery.isFetching} onClick={() => void breakersQuery.refetch()}>{t('重试')}</Button>}
+            />
+          </div>
+        ) : breakersQuery.data?.tracked === 0 ? (
+          <EmptyState message={t('暂无熔断记录。')} />
+        ) : (
+          breakersQuery.data && (
+            <>
+              <div className="dx-probe-summary">
+                <span>
+                  {t('跟踪 {{n}} 个供应商：熔断 {{o}} · 半开 {{h}}', {
+                    n: breakersQuery.data.tracked,
+                    o: breakersQuery.data.open,
+                    h: breakersQuery.data.halfopen,
+                  })}
+                </span>
+              </div>
+              <div className="table-wrapper"><table className="dx-table">
+                <thead>
+                  <tr>
+                    <th>{t('供应商')}</th>
+                    <th style={{ width: 80 }}>{t('状态')}</th>
+                    <th style={{ width: 90 }}>{t('失败次数')}</th>
+                    <th>{t('失败类型')}</th>
+                    <th style={{ width: 110 }}>{t('冷却剩余')}</th>
+                    <th style={{ width: 110 }}>{t('限流剩余')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {breakersQuery.data.breakers.map((b: DiagnosticsBreaker) => (
+                    <tr key={b.channel_id}>
+                      <td>{b.channel_id}</td>
+                      <td>
+                        <Badge tone={BREAKER_STATE_TONE[b.state] ?? 'neutral'}>
+                          {breakerStateLabel(t, b.state)}
+                        </Badge>
+                      </td>
+                      <td className="dx-num">{b.failure_count}</td>
+                      <td className="dx-message">{b.failure_type || '—'}</td>
+                      <td className="dx-num">
+                        {b.cooldown_remaining_secs > 0 ? `${b.cooldown_remaining_secs}s` : '—'}
+                      </td>
+                      <td className="dx-num">
+                        {b.rate_limit_remaining_secs > 0 ? `${b.rate_limit_remaining_secs}s` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </>
+          )
+        )}
+      </Card>
     </div>
   );
 }
