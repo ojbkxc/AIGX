@@ -1487,13 +1487,16 @@ fn paths_docs() -> Value {
 fn paths_diagnostics() -> Value {
     json!({
         "/api/diagnostics/summary": {
-            "get": op("诊断", "系统体检摘要（渠道统计/今日用量/24h 错误 top/运行信息）")
+            "get": op("诊断", "系统体检摘要（渠道统计/今日用量/24h 错误 top/运行信息/待核对订阅预留）")
         },
         "/api/diagnostics/channels": {
             "get": op("诊断", "启用渠道批量测活（并发探测，只探测不落状态）")
         },
         "/api/diagnostics/breakers": {
             "get": op("诊断", "熔断器状态快照（三态/失败计数/冷却剩余/租约）")
+        },
+        "/api/diagnostics/subscription-hold-evidence/{request_id}": {
+            "get": op_params("诊断", "按网关请求 ID 只读查询订阅预留证据（待核对/有已提交分配凭据/未知）", &[path_param("request_id")])
         },
         "/api/openapi.json": {
             "get": op("文档", "本文档：管理面 API 自描述（OpenAPI 3.1）")
@@ -1844,6 +1847,7 @@ mod tests {
         add("/api/diagnostics/breakers", &["get"]);
         add("/api/diagnostics/channels", &["get"]);
         add("/api/diagnostics/summary", &["get"]);
+        add("/api/diagnostics/subscription-hold-evidence/{request_id}", &["get"]);
         add("/api/epay/config", &["get", "put"]);
         add("/api/epay/info", &["get"]);
         add("/api/groups", &["get", "post"]);

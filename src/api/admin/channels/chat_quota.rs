@@ -78,6 +78,7 @@ impl ChatQuota {
         subscriptions: Arc<SubscriptionStore>,
         user_id: &str,
         exempt: bool,
+        request_id: Option<&str>,
     ) -> Result<Option<Arc<Self>>, ChatQuotaError> {
         if exempt {
             return Ok(None);
@@ -115,7 +116,7 @@ impl ChatQuota {
             }
             let mut id = holds
                 .subscriptions
-                .try_reserve(&sub.id, quota)
+                .try_reserve_traced(&sub.id, quota, request_id)
                 .map_err(ChatQuotaError::Storage)?;
             if id.is_none() {
                 // A concurrent API-key request may have taken some, but not all,
@@ -127,7 +128,7 @@ impl ChatQuota {
                         quota = partial;
                         id = holds
                             .subscriptions
-                            .try_reserve(&sub.id, quota)
+                            .try_reserve_traced(&sub.id, quota, request_id)
                             .map_err(ChatQuotaError::Storage)?;
                     }
                 }
@@ -223,7 +224,7 @@ mod tests {
                 let user_id = user.id.clone();
                 std::thread::spawn(move || {
                     begin.wait();
-                    let result = ChatQuota::reserve(users, subscriptions, &user_id, false);
+                    let result = ChatQuota::reserve(users, subscriptions, &user_id, false, None);
                     if matches!(&result, Ok(Some(_))) {
                         upstream_calls.fetch_add(1, Ordering::SeqCst);
                     }
@@ -275,7 +276,13 @@ mod tests {
             .unwrap();
         subscription(&subscriptions, &no_wallet.id, 1);
         assert!(matches!(
-            ChatQuota::reserve(users.clone(), subscriptions.clone(), &no_wallet.id, false),
+            ChatQuota::reserve(
+                users.clone(),
+                subscriptions.clone(),
+                &no_wallet.id,
+                false,
+                None
+            ),
             Err(ChatQuotaError::Insufficient)
         ));
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
@@ -284,14 +291,29 @@ mod tests {
         users
             .credit_topup_once(&no_wallet.id, "test-topup", 1)
             .unwrap();
-        let hold = ChatQuota::reserve(users.clone(), subscriptions.clone(), &no_wallet.id, false)
-            .unwrap()
-            .unwrap();
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let hold = ChatQuota::reserve(
+            users.clone(),
+            subscriptions.clone(),
+            &no_wallet.id,
+            false,
+            Some(&request_id),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            subscriptions.subscription_hold_evidence(&request_id),
+            crate::plan::subscription::SubscriptionHoldEvidence::RecordedPending
+        );
         let response = hold.clone();
         drop(hold);
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 1);
         assert_eq!(users.get_by_id(&no_wallet.id).unwrap().remaining(), 0);
         drop(response);
+        assert_eq!(
+            subscriptions.subscription_hold_evidence(&request_id),
+            crate::plan::subscription::SubscriptionHoldEvidence::Unknown
+        );
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
         let user = users.get_by_id(&no_wallet.id).unwrap();
         assert_eq!(user.used_quota, 0);
@@ -306,7 +328,7 @@ mod tests {
             .create("unlimited-chat@example.com", "password", Role::User, 2)
             .unwrap();
         subscription(&subscriptions, &user.id, 0);
-        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false)
+        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false, None)
             .unwrap()
             .unwrap();
         assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 2);
@@ -316,7 +338,7 @@ mod tests {
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
         assert_eq!(users.get_by_id(&user.id).unwrap().used_quota, 0);
 
-        assert!(ChatQuota::reserve(users, subscriptions, &user.id, true)
+        assert!(ChatQuota::reserve(users, subscriptions, &user.id, true, None)
             .unwrap()
             .is_none());
     }

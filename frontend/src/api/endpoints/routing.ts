@@ -18,6 +18,7 @@ import type {
   AlertEvent,
   NotifyConfigItem,
   DiagnosticsSummary,
+  SubscriptionHoldEvidence,
   DiagnosticsChannelProbes,
   DiagnosticsBreakers,
   RateLimitConfigItem,
@@ -546,6 +547,10 @@ export const endpoints = {
   // 诊断（管理员）：系统体检摘要 / 渠道批量测活 / 熔断器快照
   getDiagnosticsSummary: (): Promise<ApiResponse<DiagnosticsSummary>> =>
     request<ApiResponse<DiagnosticsSummary>>('GET', `${API_BASE}/diagnostics/summary`),
+  getSubscriptionHoldEvidence: (id: string, signal?: AbortSignal): Promise<ApiResponse<{ evidence: SubscriptionHoldEvidence }>> =>
+    request<ApiResponse<{ evidence: SubscriptionHoldEvidence }>>(
+      'GET', `${API_BASE}/diagnostics/subscription-hold-evidence/${encodeURIComponent(id)}`, null, { signal, cache: 'no-store' },
+    ),
   getDiagnosticsChannels: (): Promise<ApiResponse<DiagnosticsChannelProbes>> =>
     request<ApiResponse<DiagnosticsChannelProbes>>('GET', `${API_BASE}/diagnostics/channels`),
   getDiagnosticsBreakers: (): Promise<ApiResponse<DiagnosticsBreakers>> =>

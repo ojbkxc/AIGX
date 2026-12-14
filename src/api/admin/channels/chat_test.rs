@@ -472,6 +472,7 @@ impl ChatTestAttemptError {
 /// chat_test 的调度留痕（与数据面 `RequestLog` 同字段，AI 运维调试面据此看链路）。
 #[derive(Clone, Default)]
 struct ChatTestTrace {
+    request_id: Option<String>,
     quota: Option<std::sync::Arc<ChatQuota>>,
     chat_surface: Option<crate::log::ChatLogSurface>,
     /// 候选渠道 id（按尝试顺序）
@@ -1729,6 +1730,8 @@ pub async fn handle_channel_chat_test(
         }
     }
 
+    // This gateway-owned ID is shared by the hold and the request log.
+    let request_id = format!("req-{}", uuid::Uuid::new_v4());
     // Reserve before creating an upstream request, after all local policy and
     // permission decisions. This one allocation is shared by every retry.
     let quota = if user.is_admin() {
@@ -1737,8 +1740,9 @@ pub async fn handle_channel_chat_test(
         let users = state.user_store.clone();
         let subscriptions = state.subscription_store.clone();
         let user_id = user.id.clone();
+        let request_id = request_id.clone();
         match tokio::task::spawn_blocking(move || {
-            ChatQuota::reserve(users, subscriptions, &user_id, false)
+            ChatQuota::reserve(users, subscriptions, &user_id, false, Some(&request_id))
         })
         .await
         {
@@ -1775,6 +1779,7 @@ pub async fn handle_channel_chat_test(
     // 真正会按顺序尝试的那份名单。
     let trace = ChatTestTrace {
         quota,
+        request_id: Some(request_id),
         chat_surface: body
             .chat_surface
             .as_ref()
@@ -2469,7 +2474,7 @@ fn record_chat_test_usage(
         ip: None,
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
-        request_id: None,
+        request_id: trace.request_id.clone(),
         created_at: chrono::Utc::now().timestamp(),
         candidate_channels: trace.candidate_channels.clone(),
         cache_hit: false,
@@ -2536,7 +2541,7 @@ fn record_chat_test_failure(
         ip: None,
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
-        request_id: None,
+        request_id: trace.request_id.clone(),
         created_at: chrono::Utc::now().timestamp(),
         candidate_channels: trace.candidate_channels.clone(),
         cache_hit: false,

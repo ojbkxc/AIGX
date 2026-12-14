@@ -754,9 +754,11 @@ fn reserve_key_or_rollback(
 ///
 /// 在请求发起前调用，估算 token 并预留相应配额。返回预留记录供后续结算使用。
 /// 若预留失败（余额不足），返回错误。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reserve_usage(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
+    request_id: &str,
     requested_model: &str,
     model: &str,
     group: &str,
@@ -808,7 +810,10 @@ pub(crate) fn reserve_usage(
                 continue;
             }
             let take = pool.min(remaining_cost);
-            match state.subscription_store.try_reserve(&sub.id, take) {
+            match state
+                .subscription_store
+                .try_reserve_traced(&sub.id, take, Some(request_id))
+            {
                 Ok(Some(hold_id)) => {
                     reserved_sub += take;
                     remaining_cost -= take;

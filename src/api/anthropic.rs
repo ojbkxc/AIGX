@@ -910,6 +910,7 @@ pub async fn handle_messages(
     let reservation = match super::openai::reserve_usage(
         &state,
         &api_key,
+        &request_id,
         &model,
         &model,
         &billing_group,

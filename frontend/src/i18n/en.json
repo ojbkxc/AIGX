@@ -8982,5 +8982,18 @@
   "收藏模型": "Favorites",
   "最近使用的模型": "Recently used models",
   "其他可用模型": "Other available models",
-  "收藏模型 {{model}}": "Favorite {{model}}"
+  "收藏模型 {{model}}": "Favorite {{model}}",
+  "订阅待核对预留": "Pending subscription holds",
+  "待核对笔数": "Pending holds",
+  "已记录待核对额度": "Recorded pending quota",
+  "最久等待时间（已知）": "Oldest known age",
+  "订阅索引加载不完整，仅展示已读取的记录。": "The subscription index is incomplete. Only records already read are shown.",
+  "等待时间未知：{{count}} 笔": "Age unknown: {{count}} holds",
+  "仅统计已记录且未结束的预留，可能包含进行中的请求；不代表已扣费或可退款。": "Recorded open holds only, potentially including requests in progress. This does not confirm a charge or refund eligibility.",
+  "按网关请求 ID 核对": "Check by gateway request ID",
+  "请填写完整的网关请求 ID。": "Enter the full gateway request ID.",
+  "找到已记录的待核对预留，不代表已扣费。": "A recorded pending hold was found. This does not confirm a charge.",
+  "至少一笔订阅额度扣减已记录。这不代表整笔请求或钱包已结算。": "A debit was recorded for at least one subscription allocation. This does not confirm settlement of the whole request or wallet.",
+  "没有足够证据，无法判断是否已结算。": "There is not enough evidence to determine whether settlement occurred.",
+  "暂时无法查询订阅预留，请重试。": "The subscription hold lookup is unavailable. Try again."
 }

@@ -448,6 +448,7 @@ pub(crate) async fn handle_responses(
     let quota = match reserve_usage(
         &state,
         &api_key,
+        &request_id,
         &model,
         &model,
         &billing_group,

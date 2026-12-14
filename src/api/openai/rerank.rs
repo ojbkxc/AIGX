@@ -184,6 +184,7 @@ pub(crate) async fn handle_rerank(
     let reservation = match reserve_usage(
         &state,
         &api_key,
+        &request_id,
         &model_owned,
         &model_owned,
         &billing_group,

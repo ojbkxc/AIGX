@@ -375,6 +375,22 @@ pub async fn handle_get_token_key(
     ))
 }
 
+/// Explicit group assignment is administrative, just as on token updates.
+/// Older member UIs always sent the default; that value is not an assignment.
+fn resolve_token_create_group(
+    is_admin: bool,
+    requested: Option<String>,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let group = requested.unwrap_or_else(|| "default".to_string());
+    if !is_admin && group != "default" {
+        return Err(error_response(
+            "普通用户不能修改分组",
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    Ok(group)
+}
+
 /// 创建新 API Key
 ///
 /// 请求体用动态 `Value`：除 `KeyRequest` 的既有字段外，还需按三态读取
@@ -397,12 +413,13 @@ pub async fn handle_add_token(
     } else {
         Some(user.id.clone())
     };
+    let group = resolve_token_create_group(user.is_admin(), req.group)?;
     // 最大并发（创建时可选）：非法值（超上限）直接 400，不落库。
     let max_concurrent = validate_max_concurrent(req.max_concurrent)?;
     let opts = CreateApiKeyOptions {
         name: req.name,
         user_id,
-        group: req.group.unwrap_or_else(|| "default".to_string()),
+        group,
         allowed_models: req.allowed_models,
         allowed_providers: req.allowed_providers,
         expires_at: req.expires_at,
@@ -806,5 +823,24 @@ mod tests {
         let err = validate_max_concurrent(Some(crate::key_usage::MAX_KEY_CONCURRENT + 1))
             .expect_err("超上限应 400");
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn token_creation_reserves_non_default_group_assignment_for_admins() {
+        use super::resolve_token_create_group;
+
+        for supplied_default in [None, Some("default".into())] {
+            assert_eq!(
+                resolve_token_create_group(false, supplied_default).unwrap(),
+                "default"
+            );
+        }
+        let denied = resolve_token_create_group(false, Some("fixture-group".into())).unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            resolve_token_create_group(true, Some("fixture-group".into())).unwrap(),
+            "fixture-group"
+        );
+        assert_eq!(resolve_token_create_group(true, None).unwrap(), "default");
     }
 }

@@ -22,9 +22,9 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::Json,
+    extract::{Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Json, Response},
 };
 use futures::future::join_all;
 use serde_json::{json, Value};
@@ -47,13 +47,35 @@ const TOP_ERRORS_LIMIT: usize = 5;
 /// 单条错误消息截断长度（防上游返回超长错误体撑爆响应）。
 const ERROR_MSG_MAX_LEN: usize = 200;
 
+/// Admin-only exact lookup. Never infer a terminal outcome from missing data.
+pub async fn handle_subscription_hold_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    if !crate::plan::subscription::valid_hold_request_id(&request_id) {
+        return Err(error_response(
+            "Invalid gateway request ID",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let evidence = state.subscription_store.subscription_hold_evidence(&request_id);
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "success": true, "data": { "evidence": evidence } })),
+    )
+        .into_response())
+}
+
 /// GET /api/diagnostics/summary — 系统体检摘要。
 ///
-/// 一次调用聚合四类信息，供值守 AI 快速判断系统是否正常：
+/// 一次调用聚合五类信息，供值守 AI 快速判断系统是否正常：
 /// 1. 渠道统计（总数/启用/熔断中/半开/冷却中）
 /// 2. 今日用量摘要（请求数/请求数/tokens/成功率，UTC 当天）
 /// 3. 错误概况（近 24h 按 HTTP 状态码分组的失败 top）
 /// 4. 运行信息（版本 + 进程运行时长）
+/// 5. 已记录的订阅预留汇总（只读，不判断请求是否完成或已扣费）
 pub async fn handle_diagnostics_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -153,6 +175,7 @@ pub async fn handle_diagnostics_summary(
                 "top": top_errors,
             },
             "runtime": runtime,
+            "subscription_pending_holds": state.subscription_store.pending_hold_summary(now_ts),
         }
     })))
 }

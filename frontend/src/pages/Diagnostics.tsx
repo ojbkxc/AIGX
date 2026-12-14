@@ -6,6 +6,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, EmptyState, Loading } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import SubscriptionHoldLookup from '../components/SubscriptionHoldLookup';
 import { isAdmin } from '../lib/utils';
 import { formatNumber } from '../lib/format';
 import { adminApiMessage, adminHttpStatus } from '../lib/admin-api-message';
@@ -157,6 +158,17 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
   const usage = summaryQuery.data?.today_usage;
   const errors = summaryQuery.data?.errors_24h;
   const runtime = summaryQuery.data?.runtime;
+  const recordedHolds = summaryQuery.data?.subscription_pending_holds;
+  // The aggregate is additive. Invalid/old snapshots must not masquerade as zero.
+  const nonnegativeInteger = (value: number): boolean => Number.isInteger(value) && value >= 0;
+  const pending = recordedHolds
+    && typeof recordedHolds.index_complete === 'boolean'
+    && nonnegativeInteger(recordedHolds.pending_count)
+    && nonnegativeInteger(recordedHolds.pending_quota)
+    && nonnegativeInteger(recordedHolds.unknown_age_count)
+    && recordedHolds.unknown_age_count <= recordedHolds.pending_count
+    && (recordedHolds.oldest_age_seconds === null || nonnegativeInteger(recordedHolds.oldest_age_seconds))
+    ? recordedHolds : null;
 
   return (
     <div>
@@ -243,6 +255,31 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                 </div>
               </div>
             </Card>
+
+            {pending && (
+              <Card title={t('订阅待核对预留')}>
+                <div className="dx-stat-grid">
+                  <div className="dx-stat">
+                    <div className="dx-stat-value">{pending.index_complete || pending.pending_count > 0
+                      ? formatNumber(pending.pending_count, i18n.language) : '—'}</div>
+                    <div className="dx-stat-label">{t('待核对笔数')}</div>
+                  </div>
+                  <div className="dx-stat">
+                    <div className="dx-stat-value">{pending.index_complete || pending.pending_count > 0
+                      ? formatNumber(pending.pending_quota, i18n.language) : '—'}</div>
+                    <div className="dx-stat-label">{t('已记录待核对额度')}</div>
+                  </div>
+                  <div className="dx-stat">
+                    <div className="dx-stat-value">{pending.oldest_age_seconds == null ? '—' : fmtUptime(pending.oldest_age_seconds)}</div>
+                    <div className="dx-stat-label">{t('最久等待时间（已知）')}</div>
+                  </div>
+                </div>
+                {!pending.index_complete && <p role="status">{t('订阅索引加载不完整，仅展示已读取的记录。')}</p>}
+                {pending.unknown_age_count > 0 && <p>{t('等待时间未知：{{count}} 笔', { count: pending.unknown_age_count })}</p>}
+                <p>{t('仅统计已记录且未结束的预留，可能包含进行中的请求；不代表已扣费或可退款。')}</p>
+                <SubscriptionHoldLookup />
+              </Card>
+            )}
 
             <Card title={t('运行信息')}>
               <div className="dx-stat-grid">

@@ -212,6 +212,7 @@ pub use monitor::{handle_health, handle_healthz, handle_monitor_system};
 // 只读诊断端点套件（AI 可运维第①步：summary/channels/breakers 三件套）
 pub use diagnostics::{
     handle_diagnostics_breakers, handle_diagnostics_channels, handle_diagnostics_summary,
+    handle_subscription_hold_evidence,
 };
 
 // 内嵌 MCP server（AI 可运维第②步：Streamable HTTP JSON-RPC 端点 + 非高危工具白名单，

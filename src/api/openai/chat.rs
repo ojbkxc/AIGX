@@ -595,6 +595,7 @@ pub(crate) async fn handle_chat_completions(
     let reservation = match reserve_usage(
         &state,
         &api_key,
+        &request_id,
         &model,
         &model,
         &billing_group,

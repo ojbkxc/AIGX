@@ -104,3 +104,7 @@
     max-width: 180px;
   }
 }
+
+.dx-hold-lookup { display: grid; gap: 8px; margin-top: 12px; }
+.dx-hold-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.dx-hold-search input { min-width: 0; }

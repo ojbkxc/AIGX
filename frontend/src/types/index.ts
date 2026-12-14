@@ -1740,6 +1740,9 @@ export interface ScheduledTaskRunResult {
 // ── 诊断（GET /api/diagnostics/* 三件套） ──
 
 /** 系统体检摘要（GET /api/diagnostics/summary 响应 data） */
+/** Exact admin lookup: a committed allocation is not a request-wide outcome. */
+export type SubscriptionHoldEvidence = 'recorded_pending' | 'recorded_committed_allocation' | 'unknown';
+
 export interface DiagnosticsSummary {
   /** 聚合时刻（unix 秒） */
   generated_at: number;
@@ -1760,6 +1763,14 @@ export interface DiagnosticsSummary {
   errors_24h: {
     total_failures: number;
     top: Array<{ status_code: number; count: number; error_msg?: string }>;
+  };
+  /** Recorded holds only; older backends do not include this aggregate. */
+  subscription_pending_holds?: {
+    index_complete: boolean;
+    pending_count: number;
+    pending_quota: number;
+    oldest_age_seconds: number | null;
+    unknown_age_count: number;
   };
   runtime: {
     version: string;

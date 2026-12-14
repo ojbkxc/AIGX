@@ -221,6 +221,40 @@ struct SubscriptionHold {
     /// A reservation may finish after the next quota cycle has started.
     cycle: i64,
     created_at: i64,
+    /// Server-generated gateway request ID only; legacy holds have no link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+/// Bound evidence retention and per-record write growth. It is not a ledger.
+const MAX_COMMITTED_SUBSCRIPTION_DEBITS: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CommittedSubscriptionDebit {
+    request_id: String,
+    applied_quota: i64,
+}
+
+/// A missing hold is not evidence of settlement, release, or delivery.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SubscriptionHoldEvidence {
+    RecordedPending,
+    /// At least one allocation committed, not a request-wide verdict.
+    RecordedCommittedAllocation,
+    Unknown,
+}
+
+/// Matches only our first-party request IDs, not client or upstream IDs.
+pub(crate) fn valid_hold_request_id(request_id: &str) -> bool {
+    let Some(suffix) = request_id.strip_prefix("req-") else {
+        return false;
+    };
+    if suffix.len() != 36 {
+        return false;
+    }
+    uuid::Uuid::parse_str(suffix)
+        .is_ok_and(|id| id.get_version_num() == 4 && id.hyphenated().to_string() == suffix)
 }
 
 /// Billing-only metadata lives in the same stored record, not in the public subscription DTO.
@@ -230,13 +264,28 @@ struct StoredSubscription {
     subscription: UserSubscription,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_holds: Vec<SubscriptionHold>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent_committed_debits: Vec<CommittedSubscriptionDebit>,
+}
+
+/// A snapshot of recorded pending holds only. It does not establish which
+/// requests ran or were charged, and is not an instruction to reconcile them.
+#[derive(Default, Serialize)]
+pub(crate) struct PendingSubscriptionHoldSummary {
+    index_complete: bool,
+    pending_count: usize,
+    pending_quota: u64,
+    oldest_age_seconds: Option<i64>,
+    unknown_age_count: usize,
 }
 
 #[derive(Default)]
 struct SubscriptionIndex {
+    load_complete: bool,
     by_id: HashMap<String, UserSubscription>,
     by_user: HashMap<String, HashSet<String>>,
     holds: HashMap<String, Vec<SubscriptionHold>>,
+    committed_debits: HashMap<String, Vec<CommittedSubscriptionDebit>>,
 }
 
 impl SubscriptionIndex {
@@ -255,6 +304,22 @@ impl SubscriptionIndex {
             }
         }
         self.by_user.entry(user).or_default().insert(id);
+    }
+
+    fn publish_snapshot(&mut self, sub: UserSubscription, holds: Vec<SubscriptionHold>) {
+        if holds.is_empty() {
+            self.holds.remove(&sub.id);
+        } else {
+            self.holds.insert(sub.id.clone(), holds);
+        }
+        self.insert(sub);
+    }
+
+    fn committed_debits(&self, id: &str) -> &[CommittedSubscriptionDebit] {
+        self.committed_debits
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     fn for_user(&self, user_id: &str) -> impl Iterator<Item = &UserSubscription> + '_ {
@@ -293,11 +358,23 @@ impl SubscriptionStore {
 
     fn load_index(&self, cold_start: bool) -> Result<()> {
         let mut index = self.index.write();
+        index.load_complete = false;
         let keys = self.store.list("usersub:")?;
         let mut loaded = SubscriptionIndex::default();
         for key in &keys {
             match self.store.get::<StoredSubscription>(key) {
-                Ok(Some(record)) => {
+                Ok(Some(mut record)) => {
+                    let excess = record
+                        .recent_committed_debits
+                        .len()
+                        .saturating_sub(MAX_COMMITTED_SUBSCRIPTION_DEBITS);
+                    drop(record.recent_committed_debits.drain(..excess));
+                    if !record.recent_committed_debits.is_empty() {
+                        loaded.committed_debits.insert(
+                            record.subscription.id.clone(),
+                            record.recent_committed_debits,
+                        );
+                    }
                     if !record.pending_holds.is_empty() {
                         loaded
                             .holds
@@ -323,16 +400,44 @@ impl SubscriptionStore {
                 "Recovered subscription holds from storage; retained pending usage reconciliation"
             );
         }
+        loaded.load_complete = true;
         *index = loaded;
         Ok(())
     }
 
-    fn persist(&self, sub: &UserSubscription, holds: &[SubscriptionHold]) -> Result<()> {
+    /// Aggregate only the stored hold index, without reading usage logs or
+    /// changing quota. A cold-start partial read must not look like zero holds.
+    pub(crate) fn pending_hold_summary(&self, now: i64) -> PendingSubscriptionHoldSummary {
+        let index = self.index.read();
+        let mut result = PendingSubscriptionHoldSummary {
+            index_complete: index.load_complete,
+            ..Default::default()
+        };
+        for hold in index.holds.values().flatten() {
+            result.pending_count = result.pending_count.saturating_add(1);
+            result.pending_quota = result.pending_quota.saturating_add(hold.amount.max(0) as u64);
+            if hold.created_at > 0 && hold.created_at <= now {
+                let age = now.saturating_sub(hold.created_at);
+                result.oldest_age_seconds = Some(result.oldest_age_seconds.unwrap_or(0).max(age));
+            } else {
+                result.unknown_age_count = result.unknown_age_count.saturating_add(1);
+            }
+        }
+        result
+    }
+
+    fn persist(
+        &self,
+        sub: &UserSubscription,
+        holds: &[SubscriptionHold],
+        committed_debits: &[CommittedSubscriptionDebit],
+    ) -> Result<()> {
         self.store.put(
             &format!("usersub:{}", sub.id),
             &StoredSubscription {
                 subscription: sub.clone(),
                 pending_holds: holds.to_vec(),
+                recent_committed_debits: committed_debits.to_vec(),
             },
         )
     }
@@ -343,13 +448,8 @@ impl SubscriptionStore {
         sub: UserSubscription,
         holds: Vec<SubscriptionHold>,
     ) -> Result<()> {
-        self.persist(&sub, &holds)?;
-        if holds.is_empty() {
-            index.holds.remove(&sub.id);
-        } else {
-            index.holds.insert(sub.id.clone(), holds);
-        }
-        index.insert(sub);
+        self.persist(&sub, &holds, index.committed_debits(&sub.id))?;
+        index.publish_snapshot(sub, holds);
         Ok(())
     }
 
@@ -435,17 +535,61 @@ impl SubscriptionStore {
     }
 
     /// The returned ID identifies this request's hold, not another equal-sized hold.
+    #[cfg(test)]
     pub fn try_reserve(&self, id: &str, amount: i64) -> Result<Option<String>> {
+        self.try_reserve_traced(id, amount, None)
+    }
+
+    /// Persist the optional trace in the same write as the hold and debit.
+    pub(crate) fn try_reserve_traced(
+        &self,
+        id: &str,
+        amount: i64,
+        request_id: Option<&str>,
+    ) -> Result<Option<String>> {
         if amount <= 0 {
             return Ok(None);
         }
         let hold_id = uuid::Uuid::new_v4().to_string();
+        let trace = request_id.filter(|trace| valid_hold_request_id(trace));
         Ok(self
-            .charge_or_hold(id, amount, Some(hold_id.clone()))?
+            .charge_or_hold(id, amount, Some((hold_id.clone(), trace)))?
             .then_some(hold_id))
     }
 
-    fn charge_or_hold(&self, id: &str, amount: i64, hold_id: Option<String>) -> Result<bool> {
+    pub(crate) fn subscription_hold_evidence(&self, request_id: &str) -> SubscriptionHoldEvidence {
+        if !valid_hold_request_id(request_id) {
+            return SubscriptionHoldEvidence::Unknown;
+        }
+        // A single lock makes pending precedence and terminal evidence an
+        // observation of the same snapshot. Never read request success logs.
+        let index = self.index.read();
+        if index
+            .holds
+            .values()
+            .flatten()
+            .any(|hold| hold.request_id.as_deref() == Some(request_id))
+        {
+            SubscriptionHoldEvidence::RecordedPending
+        } else if index.load_complete
+            && index
+                .committed_debits
+                .values()
+                .flatten()
+                .any(|receipt| receipt.applied_quota > 0 && receipt.request_id == request_id)
+        {
+            SubscriptionHoldEvidence::RecordedCommittedAllocation
+        } else {
+            SubscriptionHoldEvidence::Unknown
+        }
+    }
+
+    fn charge_or_hold(
+        &self,
+        id: &str,
+        amount: i64,
+        hold_id: Option<(String, Option<&str>)>,
+    ) -> Result<bool> {
         let now = chrono::Utc::now().timestamp();
         let mut index = self.index.write();
         let Some(mut sub) = index.by_id.get(id).cloned() else {
@@ -462,12 +606,13 @@ impl SubscriptionStore {
         }
         let mut holds = index.holds.get(id).cloned().unwrap_or_default();
         let is_hold = hold_id.is_some();
-        if let Some(hold_id) = hold_id {
+        if let Some((hold_id, request_id)) = hold_id {
             holds.push(SubscriptionHold {
                 id: hold_id,
                 amount,
                 cycle: sub.last_reset_time,
                 created_at: now,
+                request_id: request_id.map(str::to_owned),
             });
         }
         sub.amount_used = used;
@@ -479,7 +624,7 @@ impl SubscriptionStore {
         } else {
             // Preserve the legacy direct-charge outcome; this older path has
             // already served the request and cannot signal an admission error.
-            if let Err(error) = self.persist(&sub, &holds) {
+            if let Err(error) = self.persist(&sub, &holds, index.committed_debits(id)) {
                 tracing::error!(subscription_id = id, %error, "Subscription direct debit was not persisted");
             }
             index.insert(sub);
@@ -498,13 +643,39 @@ impl SubscriptionStore {
     }
 
     fn finish_hold(&self, id: &str, hold_id: &str, actual: i64) {
+        let result = self.finish_hold_with(id, hold_id, actual, |sub, holds, receipts| {
+            self.persist(sub, holds, receipts)
+        });
+        if let Err(error) = result {
+            // The operation remains visibly pending in this process. Do not
+            // silently make it disappear or invent a refund.
+            tracing::error!(
+                subscription_id = id,
+                reservation_id = hold_id,
+                %error,
+                "Subscription hold remains pending after terminal write failed"
+            );
+        }
+    }
+
+    fn finish_hold_with(
+        &self,
+        id: &str,
+        hold_id: &str,
+        actual: i64,
+        save: impl FnOnce(
+            &UserSubscription,
+            &[SubscriptionHold],
+            &[CommittedSubscriptionDebit],
+        ) -> Result<()>,
+    ) -> Result<()> {
         let mut index = self.index.write();
         let Some(mut sub) = index.by_id.get(id).cloned() else {
-            return;
+            return Ok(());
         };
         let mut holds = index.holds.get(id).cloned().unwrap_or_default();
         let Some(position) = holds.iter().position(|hold| hold.id == hold_id) else {
-            return;
+            return Ok(());
         };
         let hold = holds.remove(position);
         let release = if hold.cycle == sub.last_reset_time {
@@ -514,25 +685,37 @@ impl SubscriptionStore {
             // new cycle's usage; keep the existing actual-charge timing.
             0
         };
-        sub.amount_used = sub
-            .amount_used
-            .max(0)
-            .saturating_sub(release)
-            .saturating_add(actual);
+        let used_without_hold = sub.amount_used.max(0).saturating_sub(release);
+        sub.amount_used = used_without_hold.saturating_add(actual);
         if sub.amount_total > 0 {
             sub.amount_used = sub.amount_used.min(sub.amount_total);
         }
         sub.updated_at = chrono::Utc::now().timestamp();
-        if let Err(error) = self.commit_snapshot(&mut index, sub, holds) {
-            // The persisted hold remains identifiable after a restart. Do not
-            // silently make it disappear or invent a refund.
-            tracing::error!(
-                subscription_id = id,
-                reservation_id = hold_id,
-                %error,
-                "Subscription hold remains pending after terminal write failed"
-            );
+
+        // The persisted positive increment, not the usage estimate or requested
+        // actual, is evidence. The difference can be zero after cap/reset.
+        let applied_quota = sub.amount_used.saturating_sub(used_without_hold);
+        let request_id = hold
+            .request_id
+            .filter(|trace| applied_quota > 0 && valid_hold_request_id(trace));
+
+        // Single usersub KV write: either publish the post-settlement amount,
+        // hold removal and receipt together, or leave the live state unchanged.
+        if let Some(request_id) = request_id {
+            let mut recent = index.committed_debits(id).to_vec();
+            recent.push(CommittedSubscriptionDebit {
+                request_id,
+                applied_quota,
+            });
+            let excess = recent.len().saturating_sub(MAX_COMMITTED_SUBSCRIPTION_DEBITS);
+            drop(recent.drain(..excess));
+            save(&sub, &holds, &recent)?;
+            index.committed_debits.insert(id.to_owned(), recent);
+        } else {
+            save(&sub, &holds, index.committed_debits(id))?;
         }
+        index.publish_snapshot(sub, holds);
+        Ok(())
     }
 
     /// Persist expiry before publishing it; an old expiry snapshot must not overwrite a debit.
@@ -584,7 +767,11 @@ impl SubscriptionStore {
         &self,
         id: &str,
         change: impl FnOnce(&mut UserSubscription),
-        save: impl FnOnce(&UserSubscription, &[SubscriptionHold]) -> Result<()>,
+        save: impl FnOnce(
+            &UserSubscription,
+            &[SubscriptionHold],
+            &[CommittedSubscriptionDebit],
+        ) -> Result<()>,
     ) -> Result<UserSubscription> {
         let mut index = self.index.write();
         let current = index
@@ -596,7 +783,7 @@ impl SubscriptionStore {
         debug_assert_eq!(next.id, current.id);
         debug_assert_eq!(next.user_id, current.user_id);
         let holds = index.holds.get(id).map(Vec::as_slice).unwrap_or_default();
-        save(&next, holds)?;
+        save(&next, holds, index.committed_debits(id))?;
         index.insert(next.clone());
         Ok(next)
     }
@@ -615,7 +802,7 @@ impl SubscriptionStore {
                 sub.next_reset_time = next_reset;
                 sub.updated_at = now;
             },
-            |sub, holds| self.persist(sub, holds),
+            |sub, holds, receipts| self.persist(sub, holds, receipts),
         )?;
         Ok(())
     }
@@ -629,7 +816,7 @@ impl SubscriptionStore {
                 sub.end_time = now;
                 sub.updated_at = now;
             },
-            |sub, holds| self.persist(sub, holds),
+            |sub, holds, receipts| self.persist(sub, holds, receipts),
         )
     }
 }
@@ -920,6 +1107,218 @@ mod tests {
     }
 
     #[test]
+    fn traced_pending_and_positive_evidence_survive_restart_without_guessing_release() {
+        use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending, Unknown};
+
+        let dir = TempDir::new().unwrap();
+        let store = SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let sub = active_sub(&store, 100, 3600);
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let other_id = format!("req-{}", uuid::Uuid::new_v4());
+        let first = store
+            .try_reserve_traced(&sub.id, 20, Some(&request_id))
+            .unwrap()
+            .unwrap();
+        let other = store
+            .try_reserve_traced(&sub.id, 20, Some(&other_id))
+            .unwrap()
+            .unwrap();
+        let legacy = store.try_reserve(&sub.id, 10).unwrap().unwrap();
+
+        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        assert_eq!(
+            reopened.subscription_hold_evidence(&request_id),
+            RecordedPending
+        );
+        assert_eq!(
+            reopened.subscription_hold_evidence(&other_id),
+            RecordedPending
+        );
+        assert_eq!(reopened.subscription_hold_evidence(&legacy), Unknown);
+        assert_eq!(
+            reopened.subscription_hold_evidence(&format!("{request_id}x")),
+            Unknown
+        );
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 50);
+
+        reopened.settle(&sub.id, &first, 7);
+        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        assert_eq!(
+            reopened.subscription_hold_evidence(&request_id),
+            RecordedCommittedAllocation
+        );
+        assert_eq!(
+            reopened.subscription_hold_evidence(&other_id),
+            RecordedPending
+        );
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 37);
+
+        reopened.release(&sub.id, &other);
+        assert_eq!(reopened.subscription_hold_evidence(&other_id), Unknown);
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
+    }
+
+    #[test]
+    fn terminal_write_failure_does_not_publish_debit_receipt_or_remove_pending_hold() {
+        use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending};
+
+        let dir = TempDir::new().unwrap();
+        let open = || SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let store = open();
+        let sub = active_sub(&store, 100, 3600);
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let hold = store
+            .try_reserve_traced(&sub.id, 20, Some(&request_id))
+            .unwrap()
+            .unwrap();
+        let result = store.finish_hold_with(&sub.id, &hold, 7, |next, holds, receipts| {
+            assert_eq!(next.amount_used, 7);
+            assert!(holds.is_empty());
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0].request_id, request_id);
+            assert_eq!(receipts[0].applied_quota, 7);
+            anyhow::bail!("injected failure before writing candidate");
+        });
+        assert!(result.is_err());
+        assert!(store.index.read().committed_debits(&sub.id).is_empty());
+        assert_eq!(store.get(&sub.id).unwrap().amount_used, 20);
+        assert_eq!(
+            store.subscription_hold_evidence(&request_id),
+            RecordedPending
+        );
+
+        drop(store);
+        let reopened = open();
+        assert_eq!(
+            reopened.subscription_hold_evidence(&request_id),
+            RecordedPending
+        );
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 20);
+        reopened.settle(&sub.id, &hold, 7);
+        reopened.settle(&sub.id, &hold, 7);
+        drop(reopened);
+        let reopened = open();
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 7);
+        assert_eq!(reopened.index.read().committed_debits(&sub.id).len(), 1);
+        assert_eq!(
+            reopened.subscription_hold_evidence(&request_id),
+            RecordedCommittedAllocation
+        );
+    }
+
+    #[test]
+    fn receipt_records_only_positive_applied_quota_and_pending_has_priority_across_pools() {
+        use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending, Unknown};
+
+        let dir = TempDir::new().unwrap();
+        let store = SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let first = active_sub(&store, 100, 3600);
+        let second = active_sub(&store, 100, 3600);
+        let trace = format!("req-{}", uuid::Uuid::new_v4());
+        assert!(store.try_charge(&first.id, 95));
+        let a = store
+            .try_reserve_traced(&first.id, 5, Some(&trace))
+            .unwrap()
+            .unwrap();
+        let b = store
+            .try_reserve_traced(&second.id, 5, Some(&trace))
+            .unwrap()
+            .unwrap();
+        store.settle(&first.id, &a, 20);
+        assert_eq!(store.get(&first.id).unwrap().amount_used, 100);
+        assert_eq!(
+            store.index.read().committed_debits(&first.id)[0].applied_quota,
+            5
+        );
+        assert_eq!(store.subscription_hold_evidence(&trace), RecordedPending);
+        store.release(&second.id, &b);
+        assert_eq!(
+            store.subscription_hold_evidence(&trace),
+            RecordedCommittedAllocation
+        );
+
+        // An older cycle's hold may encounter a full new cycle. A nonzero
+        // requested actual that adds no quota produces no positive receipt.
+        let zero = format!("req-{}", uuid::Uuid::new_v4());
+        let old = store
+            .try_reserve_traced(&second.id, 5, Some(&zero))
+            .unwrap()
+            .unwrap();
+        let now = chrono::Utc::now().timestamp() + 1;
+        store.apply_reset(&second.id, now, now + 3600).unwrap();
+        assert!(store.try_charge(&second.id, 100));
+        store.settle(&second.id, &old, 20);
+        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        assert_eq!(reopened.get(&second.id).unwrap().amount_used, 100);
+        assert_eq!(reopened.subscription_hold_evidence(&zero), Unknown);
+    }
+
+    #[test]
+    fn evidence_retention_is_bounded_and_other_writers_keep_recent_receipts() {
+        use SubscriptionHoldEvidence::{RecordedCommittedAllocation, Unknown};
+
+        let dir = TempDir::new().unwrap();
+        let store = SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let sub = active_sub(&store, 1000, 3600);
+        let mut traces = Vec::new();
+        for _ in 0..=MAX_COMMITTED_SUBSCRIPTION_DEBITS {
+            let trace = format!("req-{}", uuid::Uuid::new_v4());
+            let hold = store
+                .try_reserve_traced(&sub.id, 1, Some(&trace))
+                .unwrap()
+                .unwrap();
+            store.settle(&sub.id, &hold, 1);
+            traces.push(trace);
+        }
+        let now = chrono::Utc::now().timestamp() + 1;
+        store.apply_reset(&sub.id, now, now + 600).unwrap();
+        assert!(store.try_charge(&sub.id, 9));
+        store.cancel(&sub.id, now).unwrap();
+        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 9);
+        assert_eq!(
+            reopened.index.read().committed_debits(&sub.id).len(),
+            MAX_COMMITTED_SUBSCRIPTION_DEBITS
+        );
+        assert_eq!(
+            reopened.subscription_hold_evidence(&traces[0]),
+            Unknown
+        );
+        let latest = traces.last().unwrap();
+        assert_eq!(
+            reopened.subscription_hold_evidence(latest),
+            RecordedCommittedAllocation
+        );
+
+        reopened
+            .store
+            .put("usersub:invalid", &"not a subscription")
+            .unwrap();
+        assert!(reopened.load().is_err());
+        assert_eq!(
+            reopened.subscription_hold_evidence(latest),
+            Unknown
+        );
+    }
+
+    #[test]
+    fn legacy_pending_hold_without_trace_deserializes() {
+        let legacy: SubscriptionHold = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "amount": 3, "cycle": 0, "created_at": 1
+        }))
+        .unwrap();
+        assert!(legacy.request_id.is_none());
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("request_id")
+            .is_none());
+        assert!(!valid_hold_request_id("request-controlled-by-client"));
+        assert!(!valid_hold_request_id(
+            "req-00000000-0000-0000-0000-000000000000"
+        ));
+    }
+
+    #[test]
     fn subscription_holds_survive_reload_and_finish_only_their_own_reservation() {
         let s = sub_store();
         let sub = active_sub(&s, 100, 3600);
@@ -942,6 +1341,35 @@ mod tests {
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
         reopened.load().unwrap();
         assert!(!reopened.index.read().holds.contains_key(&sub.id));
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
+    }
+
+    #[test]
+    fn pending_hold_summary_after_restart_is_read_only_and_aggregate() {
+        let store = sub_store();
+        let sub = active_sub(&store, 100, 3600);
+        assert!(store.try_charge(&sub.id, 10));
+        let released = store.try_reserve(&sub.id, 15).unwrap().unwrap();
+        let pending = store.try_reserve(&sub.id, 25).unwrap().unwrap();
+        store.release(&sub.id, &released);
+        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+
+        let future = chrono::Utc::now().timestamp() + 60;
+        let summary = reopened.pending_hold_summary(future);
+        assert!(summary.index_complete);
+        assert_eq!(summary.pending_count, 1);
+        assert_eq!(summary.pending_quota, 25);
+        assert!(summary.oldest_age_seconds.is_some_and(|age| age >= 60));
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 5);
+        assert!(!json.to_string().contains(pending.as_str()));
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 35);
+        assert_eq!(reopened.pending_hold_summary(0).unknown_age_count, 1);
+
+        reopened.settle(&sub.id, &pending, 7);
+        let settled = reopened.pending_hold_summary(future);
+        assert_eq!((settled.pending_count, settled.pending_quota), (0, 0));
+        assert_eq!(settled.oldest_age_seconds, None);
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
     }
 
@@ -1079,7 +1507,7 @@ mod tests {
                 candidate.status = "cancelled".into();
                 candidate.end_time = now;
             },
-            |candidate, _| {
+            |candidate, _, _| {
                 assert_eq!(candidate.amount_used, 0);
                 assert_eq!(candidate.status, "cancelled");
                 assert!(

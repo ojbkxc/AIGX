@@ -1030,6 +1030,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/diagnostics/breakers",
             get(api::admin::handle_diagnostics_breakers),
         )
+        .route(
+            "/api/diagnostics/subscription-hold-evidence/:request_id",
+            get(api::admin::handle_subscription_hold_evidence),
+        )
         // 内嵌 MCP server（AI 可运维第②步：Streamable HTTP，JSON-RPC 2.0 单响应；
         // initialize/tools/list/tools/call 三方法 + 非高危工具白名单（名单与
         // registry::mcp_tools 同源，条数随注册表变化），管理面鉴权）
