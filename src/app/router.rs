@@ -1125,11 +1125,8 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         // 用户分组
         .route("/api/groups", get(api::admin::handle_list_groups))
-        .route("/api/groups", post(api::admin::handle_upsert_group))
-        .route(
-            "/api/groups/:name",
-            put(api::admin::handle_upsert_group_by_name),
-        )
+        .route("/api/groups", post(api::admin::handle_create_group))
+        .route("/api/groups/:name", put(api::admin::handle_update_group))
         .route("/api/groups/:name", delete(api::admin::handle_delete_group))
         // 倍率配置
         .route("/api/ratios", get(api::admin::handle_get_ratios))

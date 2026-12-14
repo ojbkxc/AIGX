@@ -241,16 +241,16 @@ pub mod legacy;
 pub use legacy::{
     handle_add_ip_blacklist, handle_add_ip_whitelist, handle_alert_resolve,
     handle_alert_rules_list, handle_alert_rules_update, handle_alert_test, handle_alerts_active,
-    handle_alerts_history, handle_delete_group, handle_delete_price, handle_epay_notify,
-    handle_epay_return, handle_get_exchange_rates, handle_get_ip_filter,
+    handle_alerts_history, handle_create_group, handle_delete_group, handle_delete_price,
+    handle_epay_notify, handle_epay_return, handle_get_exchange_rates, handle_get_ip_filter,
     handle_get_price_sync_config, handle_get_ratelimit_config, handle_list_groups,
     handle_list_prices, handle_openapi_json, handle_realtime, handle_refresh_usage,
     handle_remove_ip_blacklist, handle_remove_ip_whitelist, handle_rotate_token,
     handle_stripe_topup, handle_stripe_webhook, handle_swagger_ui, handle_test_bark,
     handle_test_email, handle_test_slack, handle_test_telegram, handle_test_webhook,
     handle_tokens_today, handle_update_ip_filter, handle_update_price_sync_config,
-    handle_update_ratelimit_config, handle_upsert_group, handle_upsert_price_by_model,
-    handle_usage_models, handle_usage_summary, handle_usage_trend, handle_user_ranking,
+    handle_update_ratelimit_config, handle_upsert_price_by_model, handle_usage_models,
+    handle_usage_summary, handle_usage_trend, handle_user_ranking,
 };
 
 // 用户侧端点与未迁移端点（main.rs 恢复路由时需要）
@@ -258,8 +258,8 @@ pub use legacy::{
     handle_aff_transfer, handle_check_username, handle_do_checkin, handle_get_aff_code,
     handle_get_epay_config, handle_get_epay_info, handle_get_ratios, handle_me, handle_my_orders,
     handle_patch_ratios, handle_public_quota_rate, handle_trigger_price_sync,
-    handle_update_epay_config, handle_update_exchange_rates, handle_update_ratios,
-    handle_upsert_group_by_name, handle_user_records,
+    handle_update_epay_config, handle_update_exchange_rates, handle_update_group,
+    handle_update_ratios, handle_user_records,
 };
 
 // 签到（对齐 new-api GET/POST /api/user/checkin）

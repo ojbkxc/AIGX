@@ -318,6 +318,30 @@ try {
       cleared.body?.data?.group_ratio?.[ratioGroup] !== undefined) die('移除倍率应恢复默认值而不是设置为零');
   log('PASS — 倍率按项写入、冲突时整批拒绝、清理和管理员权限验证');
 
+  // Explicit edit vs create contracts, against the disposable real backend.
+  const billingGroup = 'E2E-Billing-Hotfix';
+  const groupPath = `/api/groups/${encodeURIComponent(billingGroup)}`;
+  const groupBody = { name: billingGroup, ratio: 1, description: 'before edit' };
+  const newBillingGroup = await api(base, 'POST', '/api/groups', groupBody, adminToken);
+  const duplicateBillingGroup = await api(base, 'POST', '/api/groups',
+    { ...groupBody, name: billingGroup.toLowerCase() }, adminToken);
+  const accidentalRename = await api(base, 'PUT', groupPath,
+    { ...groupBody, name: 'E2E-Billing-New' }, adminToken);
+  const missingGroupEdit = await api(base, 'PUT', '/api/groups/E2E-Billing-Missing',
+    { ...groupBody, name: 'E2E-Billing-Missing' }, adminToken);
+  const forbiddenGroupEdit = await api(base, 'PUT', groupPath, groupBody);
+  const groupEdit = await api(base, 'PUT', groupPath, { ...groupBody, description: 'after edit' }, adminToken);
+  const billingGroups = await api(base, 'GET', '/api/groups', undefined, adminToken);
+  const rowsAfterEdit = billingGroups.body?.data?.filter((group) => group.name.toLowerCase().startsWith('e2e-billing-'));
+  if (!newBillingGroup.ok || duplicateBillingGroup.status !== 409 || accidentalRename.status !== 400 ||
+      missingGroupEdit.status !== 404 || ![401, 403].includes(forbiddenGroupEdit.status) ||
+      !groupEdit.ok || groupEdit.body?.data?.name !== billingGroup || !billingGroups.ok ||
+      rowsAfterEdit?.length !== 1 || rowsAfterEdit[0].description !== 'after edit' ||
+      rowsAfterEdit[0].created_at !== newBillingGroup.body?.data?.created_at) {
+    die('分组编辑必须只修改存在的原始 ID，不得误建或复制分组');
+  }
+  log('PASS — 计费分组编辑命中原分组，冲突或不存在不会变成新建');
+
   // ── 注册 loopback mock 渠道（run-e2e.mjs：渠道行>0、搜 deepseek、对话收发）──
   const chRes = await api(base, 'POST', '/api/channels', {
     name: 'browser-e2e-mock',

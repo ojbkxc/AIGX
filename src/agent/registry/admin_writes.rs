@@ -367,10 +367,10 @@ pub(super) fn tools() -> Vec<ToolDef> {
         td(
             "aigx_group_upsert",
             "新增/更新分组",
-            "高危写：新增/更新用户分组倍率（需审批）",
+            "高危写：按原分组 ID 新增/更新用户分组倍率（需审批）",
             HighRisk,
             "name",
-            &["/api/groups"],
+            &["/api/groups", "/api/groups/{name}"],
             || {
                 json!({
                     "type": "object",
@@ -384,7 +384,19 @@ pub(super) fn tools() -> Vec<ToolDef> {
             |s, h, a| {
                 Box::pin(async move {
                     let body: admin::legacy::GroupRequest = parse_tool_args("aigx_group_upsert", a)?;
-                    out(admin::handle_upsert_group(State(s.clone()), h.clone(), Json(body)).await)
+                    let name = body.name.clone();
+                    let update = admin::handle_update_group(
+                        State(s.clone()),
+                        h.clone(),
+                        axum::extract::Path(name),
+                        Json(body.clone()),
+                    )
+                    .await;
+                    if matches!(&update, Err((axum::http::StatusCode::NOT_FOUND, _))) {
+                        out(admin::handle_create_group(State(s.clone()), h.clone(), Json(body)).await)
+                    } else {
+                        out(update)
+                    }
                 })
             },
         ),
