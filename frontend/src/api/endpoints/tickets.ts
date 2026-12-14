@@ -33,6 +33,8 @@ import type {
   RoutingPreviewItem,
   RoutingPreviewRequest,
   RoutingProfiles,
+  RoutingProfilesHistory,
+  RoutingProfilesSnapshot,
   RoutingPolicyWithProfiles,
   RoutingQueueWithLayers,
 } from '@/types/routing-profile';
@@ -93,6 +95,7 @@ function flattenPreview(raw: unknown): RoutingPreviewItem {
     appliedLayers: (resolved.appliedLayers as RoutingPreviewItem['appliedLayers']) ?? [],
     provenance: (resolved.provenance as RoutingPreviewItem['provenance']) ?? undefined,
     profile,
+    previewState: body.previewState as RoutingPreviewItem['previewState'],
     pickedId: (body.pickedId as string | null | undefined) ?? null,
     ordered: (body.ordered as RoutingPreviewItem['ordered']) ?? [],
     blocked: (body.blocked as RoutingPreviewItem['blocked']) ?? [],
@@ -273,21 +276,16 @@ export const endpoints = {
   // 这些端点后端返回**裸 JSON** —— 经 asEnvelope 归一成 {success,data}。
   getRoutingPolicy: async (): Promise<ApiResponse<RoutingPolicyWithProfiles>> =>
     asEnvelope<RoutingPolicyWithProfiles>(await request('GET', `${API_BASE}/routing`)),
-  saveRoutingPolicy: async (data: Record<string, unknown>): Promise<ApiResponse<RoutingPolicyItem>> =>
-    asEnvelope<RoutingPolicyItem>(await request('PUT', `${API_BASE}/routing`, data)),
-  // #40 多规则总开关：PUT /api/routing 是读-改-写，只传 enabled 不会碰其他字段
-  saveRoutingEnabled: async (enabled: boolean): Promise<ApiResponse<RoutingPolicyItem>> =>
-    asEnvelope<RoutingPolicyItem>(await request('PUT', `${API_BASE}/routing`, { enabled })),
-  // #40 整份档案读写（契约 §5）。**请求体是 `{ profiles }`**（后端
-  // `RoutingProfilesUpdate { profiles: Option<_> }`）—— 发裸档案对象会被
-  // serde 读成 profiles=None，从而变成「200 成功但什么都没改」的静默
-  // no-op。响应是 `{ enabled, profiles }`，这里取出 profiles 回填。
-  saveRoutingProfiles: async (profiles: RoutingProfiles): Promise<ApiResponse<RoutingProfiles>> => {
-    const raw = await request<unknown>('PUT', `${API_BASE}/routing/profiles`, { profiles });
-    const body = bodyOf(raw);
-    const saved = (body?.profiles as RoutingProfiles | undefined) ?? profiles;
-    return { success: true, data: saved };
-  },
+  saveRoutingPolicy: async (data: Record<string, unknown>): Promise<ApiResponse<RoutingPolicyWithProfiles>> =>
+    asEnvelope<RoutingPolicyWithProfiles>(await request('PUT', `${API_BASE}/routing`, data)),
+  saveRoutingEnabled: async (enabled: boolean, expected_revision: string): Promise<ApiResponse<RoutingPolicyWithProfiles>> =>
+    asEnvelope<RoutingPolicyWithProfiles>(await request('PUT', `${API_BASE}/routing`, { enabled, expected_revision })),
+  saveRoutingProfiles: async (profiles: RoutingProfiles, expected_revision: string): Promise<ApiResponse<RoutingProfilesSnapshot>> =>
+    asEnvelope<RoutingProfilesSnapshot>(await request('PUT', `${API_BASE}/routing/profiles`, { profiles, expected_revision })),
+  getRoutingProfilesHistory: async (): Promise<ApiResponse<RoutingProfilesHistory>> =>
+    asEnvelope<RoutingProfilesHistory>(await request('GET', `${API_BASE}/routing/profiles/history`)),
+  restoreRoutingProfiles: async (expected_revision: string, target_revision: string): Promise<ApiResponse<RoutingProfilesSnapshot>> =>
+    asEnvelope<RoutingProfilesSnapshot>(await request('POST', `${API_BASE}/routing/profiles/restore`, { expected_revision, target_revision })),
   getRoutingDefaults: async (): Promise<ApiResponse<RoutingPolicyItem>> =>
     asEnvelope<RoutingPolicyItem>(await request('GET', `${API_BASE}/routing/defaults`)),
   // 路由候选队列预演（对照 Agent2API「设置 → 路由 → 队列」：只读，不推进轮询游标）

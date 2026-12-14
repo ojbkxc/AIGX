@@ -27,7 +27,8 @@
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { copyText } from '../lib/clipboard';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
@@ -47,12 +48,14 @@ import {
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button, Card, EmptyState, Loading, Switch } from '../components/ui';
+import { Badge, Button, Card, Loading, Switch } from '../components/ui';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
 import RouteSticky from '../components/RouteSticky';
 import RoutingPanel from '../components/RoutingPanel';
 import RoutingErrorsPanel from '../components/RoutingErrorsPanel';
 import ProfileForm from '../components/routing/ProfileForm';
+import RoutingChanges from '../components/routing/RoutingChanges';
+import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
 import GroupEditor from '../components/routing/GroupEditor';
 import {
   RoutingCanvasGroups,
@@ -77,6 +80,7 @@ import SpecialHits from '../components/routing/special/SpecialHits';
 // v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
 import ImageCompatPanel from '../components/ImageCompatPanel';
 import RoutingWorkspace from '../components/routing/RoutingWorkspace';
+import { PreviewEmpty, PreviewExclusions } from '../components/routing/PreviewEvidence';
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -94,7 +98,7 @@ import {
   type RoutingProfiles,
   type RoutingQueueWithLayers,
 } from '../types/routing-profile';
-import type { RoutingPolicyItem, RoutingQueueEntryItem, RoutingQueueItem } from '../types';
+import type { RoutingQueueEntryItem, RoutingQueueItem } from '../types';
 import './Routing.css';
 import './RoutingShell.css';
 // 对齐 A2A 新增的页头工具条 / 左栏头零件（本页骨架以外的增量样式，
@@ -103,6 +107,15 @@ import '../components/routing/RoutingShell.css';
 
 /** 顶部模式分段（对齐 Agent2API：路由配置 / 请求回放） */
 type RoutingMode = 'config' | 'replay';
+
+// request identifies the exact retained entry; this marker is only for the
+// two no-selection views and never belongs in a copied request link.
+const REPLAY_VIEW_PARAM = 'routingReplay';
+function validReplayId(value: string | null): value is string {
+  if (!value || value.length > 256 || value === '.' || value === '..') return false;
+  return [...value].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127);
+}
+
 /** 配置视图左栏可切换的面板 */
 type ConfigPanel = 'global' | 'errors' | 'compact' | 'vision' | 'title' | 'group';
 /** 特殊请求路由三项（照 Agent2API SPECIAL_RAIL 的文案与顺序） */
@@ -192,10 +205,39 @@ export default function Routing(): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
-  const [params] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
   const requestedReplay = params.get('request');
-  const initialReplay = requestedReplay && /^[a-z0-9_-]{1,128}$/i.test(requestedReplay) ? requestedReplay : null;
-  const [mode, setMode] = useState<RoutingMode>(initialReplay ? 'replay' : 'config');
+  const replayId = validReplayId(requestedReplay) ? requestedReplay : null;
+  const replayViewParam = params.get(REPLAY_VIEW_PARAM);
+  const mode: RoutingMode = replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
+  const [replayDraft, setReplayDraft] = useState('');
+
+  const writeReplayLocation = useCallback((next: 'config' | 'latest' | 'choose' | 'request', id?: string, replace = false): void => {
+    if (next === 'request' && !validReplayId(id ?? null)) return;
+    const query = new URLSearchParams(location.search);
+    query.delete('request');
+    query.delete(REPLAY_VIEW_PARAM);
+    if (next === 'request' && id) query.set('request', id);
+    if (next === 'latest' || next === 'choose') query.set(REPLAY_VIEW_PARAM, next);
+    const search = query.size ? `?${query.toString()}` : '';
+    if (search !== location.search) navigate({ pathname: location.pathname, search, hash: location.hash }, { replace });
+  }, [location.pathname, location.search, location.hash, navigate]);
+
+  const setMode = (next: RoutingMode): void => {
+    if (next !== mode) writeReplayLocation(next === 'config' ? 'config' : 'latest');
+  };
+  const selectReplay = (id: string): void => {
+    if (id !== replayId) writeReplayLocation('request', id);
+  };
+  const copyReplayLink = async (id: string): Promise<void> => {
+    const link = new URL(location.pathname, window.location.origin);
+    link.searchParams.set('request', id);
+    const copied = await copyText(link.href);
+    if (copied) addToast(t('回放链接已复制'));
+    else addToast(t('复制失败，请从地址栏复制回放链接。'), 'error');
+  };
   const [panel, setPanel] = useState<ConfigPanel>('global');
   const [visitedPanels, setVisitedPanels] = useState<ReadonlySet<ConfigPanel>>(() => new Set());
   const [railOpen, setRailOpen] = useState(() => !window.matchMedia?.('(max-width: 900px)').matches);
@@ -223,16 +265,9 @@ export default function Routing(): JSX.Element {
    * 字段（账号名、在途标记）先留空/占位，缺口记在交付清单里。
    */
   const [replayRows, setReplayRows] = useState<ReplayLogRow[]>([]);
-  const [replayId, setReplayId] = useState<string | null>(initialReplay);
-  /** 进入回放模式后是否已自动选过首条。清空后置回 false 会再次自动选中，
-     *  用户就永远回不到「粘贴请求 ID」的面板，所以清空时要置 true。 */
-  const [replayAutoSelectDone, setReplayAutoSelectDone] = useState(initialReplay !== null);
   const openSpecialReplay = (requestId?: string): void => {
-    if (requestId) {
-      setReplayId(requestId);
-      setReplayAutoSelectDone(true);
-    }
-    setMode('replay');
+    if (requestId) selectReplay(requestId);
+    else setMode('replay');
   };
   /** 回放左栏筛选（对齐 A2A RoutingRequestList：搜索 + 请求模型 + 时间范围 + 仅失败 + 翻页） */
   const [replaySearch, setReplaySearch] = useState('');
@@ -283,6 +318,10 @@ export default function Routing(): JSX.Element {
   };
   const [savedProfiles, setSavedProfiles] = useState<RoutingProfiles | null>(null);
   const [savingProfiles, setSavingProfiles] = useState(false);
+  const [profileConflict, setProfileConflict] = useState(false);
+  const [profileHistory, setProfileHistory] = useState<{ revision: string; available: boolean } | null>(null);
+  const loadedRevision = useRef<string | undefined>(undefined);
+  const mutation = useRef(false);
   /** 档案保存端点是否就绪（首次 404/405 后置 false，避免反复试错） */
   const [profilesEndpointReady, setProfilesEndpointReady] = useState(true);
   const [showJson, setShowJson] = useState(false);
@@ -330,10 +369,17 @@ export default function Routing(): JSX.Element {
       if (!mounted.current || !res?.data) return;
       const p = res.data;
       const saved = p.profiles ?? emptyProfiles();
+      // Edits made during a refresh still belong to the previous baseline.
+      if (draftRevision.current !== revision && loadedRevision.current !== p.revision) {
+        setProfileConflict(true);
+        return;
+      }
+      loadedRevision.current = p.revision;
       setPolicy(p);
       setSavedProfiles(saved);
       setNoProfiles(!p.profiles);
-      // A deliberate reload can discard the draft present at click time, not later edits.
+      setProfileConflict(false);
+      setProfilesEndpointReady(true);
       if (draftRevision.current === revision) setProfileDraft(saved);
       setQueue(null);
       setPv(null);
@@ -348,6 +394,18 @@ export default function Routing(): JSX.Element {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const policyRevision = policy?.revision;
+  useEffect(() => {
+    if (!policyRevision || profileConflict) return;
+    let current = true;
+    void api.getRoutingProfilesHistory().then((res) => {
+      if (current && res.success && res.data?.revision === policyRevision) {
+        setProfileHistory({ revision: policyRevision, available: Boolean(res.data.previous) });
+      }
+    }).catch(() => { /* Ordinary saves do not depend on history. */ });
+    return () => { current = false; };
+  }, [policyRevision, profileConflict]);
 
   // 进入回放模式（或改筛选）时拉「最近请求」：列结构对齐 A2A routing-request-list，
   // 过滤交给服务端（keyword / model / status / start / size），不前端假装筛选。
@@ -457,43 +515,45 @@ export default function Routing(): JSX.Element {
    * 一步（A2A 已经把它省掉）。
    */
   useEffect(() => {
-    // 「重新选择请求」清空选中后，不再自动选回首条——否则用户永远回不到
-    // 「粘贴请求 ID」的面板，自定义 ID 的输入框不可达。
-    if (mode !== 'replay' || replayId || replayLoading) return;
-    if (replayAutoSelectDone) return;
-    if (!replayRows.length) return;
-    setReplayId(replayRows[0].id);
-    setReplayAutoSelectDone(true);
-  }, [mode, replayId, replayLoading, replayRows, replayAutoSelectDone]);
+    // Auto-selection replaces the placeholder entry; Back then returns to
+    // the previous actual destination rather than immediately re-opening it.
+    if (mode !== 'replay' || replayViewParam !== 'latest' || replayId || replayLoading) return;
+    const first = replayRows.find((row) => validReplayId(row.id));
+    if (first) writeReplayLocation('request', first.id, true);
+  }, [mode, replayId, replayViewParam, replayLoading, replayRows, writeReplayLocation]);
 
   /** 总开关：PUT /api/routing 是读-改-写，只传 enabled 不碰其他字段 */
   const toggleEnabled = async (next: boolean): Promise<void> => {
+    const expected = loadedRevision.current;
+    if (!expected || profileConflict || mutation.current || loading) return;
+    mutation.current = true;
     setEnabledBusy(true);
     try {
-      const res = await api.saveRoutingEnabled(next);
-      // P1-9：有未保存的档案草稿时，响应里的 profiles 是服务端快照，不得覆盖本地
-      if (res?.data) {
-        const saved = res.data as RoutingPolicyWithProfiles;
-        setPolicy((current) => current ? { ...current, enabled: saved.enabled ?? next } : current);
-      }
+      const res = await api.saveRoutingEnabled(next, expected);
+      if (!mounted.current || !res.success || !res.data) return;
+      const saved = res.data;
+      const sameBaseline = Boolean(saved.revision) && sameRoutingProfiles(savedProfiles, saved.profiles);
+      if (sameBaseline) loadedRevision.current = saved.revision;
+      else setProfileConflict(true);
+      setPolicy((current) => current ? {
+        ...current, enabled: saved.enabled ?? next,
+        revision: sameBaseline ? saved.revision : current.revision,
+      } : current);
       setQueue(null);
       setPv(null);
-      addToast(
-        next
-          ? t('多规则已启用：下一请求即按档案选路')
-          : t('多规则已关闭：档案全部短路，行为与旧版一致'),
-      );
+      addToast(next ? t('多规则已启用：下一请求即按档案选路') : t('多规则已关闭：档案全部短路，行为与旧版一致'));
     } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
+      if (!mounted.current) return;
+      if (statusOf(err) === 409) setProfileConflict(true);
+      else addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
+      mutation.current = false;
       if (mounted.current) setEnabledBusy(false);
     }
   };
 
-  const dirty = useMemo(
-    () => JSON.stringify(profiles) !== JSON.stringify(savedProfiles),
-    [profiles, savedProfiles],
-  );
+  const changes = useMemo(() => profiles && savedProfiles ? profileChanges(savedProfiles, profiles) : null, [profiles, savedProfiles]);
+  const dirty = Boolean(changes && (changes.rows.length || changes.groupOrder));
 
   const groupIds = useMemo(() => (profiles?.groups ?? []).map((g) => g.id), [profiles]);
 
@@ -618,11 +678,15 @@ export default function Routing(): JSX.Element {
     });
   };
 
-  const onBaseStrategySaved = (saved: RoutingPolicyItem): void => {
-    // Base settings have an independent save. Never adopt profiles or enabled
-    // from that response over a newer local change.
+  const onBaseStrategySaved = (saved: RoutingPolicyWithProfiles): void => {
+    const sameBaseline = Boolean(saved.revision) && !mutation.current && !loading
+      && sameRoutingProfiles(savedProfiles, saved.profiles);
+    // A base save must not certify profile drafts from a different snapshot.
+    if (sameBaseline) loadedRevision.current = saved.revision;
+    else setProfileConflict(true);
     setPolicy((current) => current ? {
       ...current,
+      revision: sameBaseline ? saved.revision : current.revision,
       strategy: saved.strategy,
       sticky: saved.sticky,
       priority: saved.priority,
@@ -764,31 +828,112 @@ export default function Routing(): JSX.Element {
     setLayerSel('global');
   };
 
-  const saveProfiles = async (): Promise<void> => {
-    if (!profiles || savingProfiles || loading || enabledBusy) return;
-    const submitted = profiles;
-    const revision = draftRevision.current;
+  const applyProfileWrite = async (
+    expected: string,
+    draftVersion: number,
+    write: () => ReturnType<typeof api.saveRoutingProfiles>,
+    done: string,
+    isRestore = false,
+  ): Promise<void> => {
+    if (mutation.current || loadedRevision.current !== expected || draftRevision.current !== draftVersion) {
+      addToast(t('档案或草稿已有变化，请重新检查后再试。'), 'error');
+      return;
+    }
+    mutation.current = true;
     setSavingProfiles(true);
     try {
-      const response = await api.saveRoutingProfiles(submitted);
+      const response = await write();
       if (!mounted.current) return;
-      const saved = response?.data ?? submitted;
-      setSavedProfiles(saved);
-      setPolicy((current) => current ? { ...current, profiles: saved } : current);
-      if (draftRevision.current === revision) setProfileDraft(saved);
+      const saved = response.data;
+      if (!response.success || !saved?.revision || !saved.profiles) {
+        setProfileConflict(true);
+        return;
+      }
+      if (isRestore && draftRevision.current !== draftVersion) {
+        // A draft edited while the restore was in flight still describes the old version.
+        setProfileConflict(true);
+        addToast(done);
+        return;
+      }
+      loadedRevision.current = saved.revision;
+      setSavedProfiles(saved.profiles);
+      setPolicy((current) => current ? { ...current, enabled: saved.enabled, profiles: saved.profiles, revision: saved.revision } : current);
+      if (draftRevision.current === draftVersion) setProfileDraft(saved.profiles);
       setQueue(null);
       setPv(null);
-      setProfilesEndpointReady(true);
-      addToast(t('路由档案已保存（下一请求即生效）'));
+      addToast(done);
     } catch (err) {
+      if (!mounted.current) return;
       const st = statusOf(err);
-      if (st === 404 || st === 405) {
+      if (st === 409) {
+        setProfileConflict(true);
+      } else if (!isRestore && (st === 404 || st === 405)) {
         setProfilesEndpointReady(false);
         addToast(t('档案保存端点尚未就绪（404/405）：本次修改只在本页，未写入服务端'), 'error');
       } else {
         addToast(err instanceof Error ? err.message : String(err), 'error');
       }
     } finally {
+      mutation.current = false;
+      if (mounted.current) setSavingProfiles(false);
+    }
+  };
+
+  const saveProfiles = (): void => {
+    const expected = loadedRevision.current;
+    const submitted = profiles;
+    if (!expected || !submitted || !savedProfiles || !changes || !dirty || profileConflict || loading || mutation.current) return;
+    const draftVersion = draftRevision.current;
+    const commit = () => applyProfileWrite(expected, draftVersion, () => api.saveRoutingProfiles(submitted, expected), t('路由档案已保存（下一请求即生效）'));
+    if (!changes.needsConfirm) {
+      void commit();
+      return;
+    }
+    setConfirmState({
+      title: t('确认保存有影响的路由变更'),
+      message: <RoutingChanges before={savedProfiles} after={submitted} />,
+      confirmText: t('确认保存档案'),
+      onConfirm: commit,
+    });
+  };
+
+  const reviewRollback = async (): Promise<void> => {
+    const expected = loadedRevision.current;
+    if (!expected || !savedProfiles || dirty || profileConflict || loading || mutation.current) return;
+    const draftVersion = draftRevision.current;
+    mutation.current = true;
+    setSavingProfiles(true);
+    try {
+      const res = await api.getRoutingProfilesHistory();
+      if (!mounted.current) return;
+      if (!res.success || !res.data) {
+        addToast(t('无法读取上一版路由档案。'), 'error');
+        return;
+      }
+      if (res.data.revision !== expected) {
+        setProfileConflict(true);
+        return;
+      }
+      const previous = res.data.previous;
+      if (!previous) {
+        setProfileHistory({ revision: expected, available: false });
+        return;
+      }
+      if (loadedRevision.current !== expected || draftRevision.current !== draftVersion) {
+        addToast(t('档案或草稿已有变化，请重新检查后再试。'), 'error');
+        return;
+      }
+      setConfirmState({
+        title: t('回滚到上一版档案？'),
+        message: <><p>{t('只还原路由档案，不改变总开关或基础策略。')}</p><RoutingChanges before={savedProfiles} after={previous.profiles} /></>,
+        confirmText: t('确认回滚档案'),
+        danger: true,
+        onConfirm: () => applyProfileWrite(expected, draftVersion, () => api.restoreRoutingProfiles(expected, previous.revision), t('已回滚到上一版路由档案。'), true),
+      });
+    } catch (err) {
+      if (mounted.current) addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      mutation.current = false;
       if (mounted.current) setSavingProfiles(false);
     }
   };
@@ -885,6 +1030,17 @@ export default function Routing(): JSX.Element {
         ) : !enabled ? (
           <div className="rt-workspace-note" role="status">{t('多规则未启用。可以编辑，启用后新请求才会使用档案。')}</div>
         ) : null}
+        {profileConflict ? (
+          <div className="rt-notice rt-notice-warn" role="status">
+            <p>{t('服务器上的路由版本已变化，或无法验证保存结果。没有继续写入，本页草稿仍保留。')}</p>
+            <div className="rt-workspace-save-actions">
+              {dirty ? <Button variant="outline" size="sm" onClick={() => void copyJson()}>{t('复制档案草稿')}</Button> : null}
+              <Button variant="outline" size="sm" onClick={reloadWithConfirm} disabled={loading || savingProfiles || enabledBusy}>{t('重新读取')}</Button>
+            </div>
+          </div>
+        ) : !noProfiles && !policyRevision && !loading ? (
+          <div className="rt-notice rt-notice-warn" role="status">{t('当前服务未提供版本校验。为避免覆盖他人的修改，不能保存。')}</div>
+        ) : null}
         <div className="rt-workspace-save">
           <span role="status">{savingProfiles ? t('正在保存档案…') : noProfiles || !profiles ? t('当前没有可保存的档案') : dirty
             ? t('有未保存的修改') : t('档案已同步')}</span>
@@ -901,16 +1057,27 @@ export default function Routing(): JSX.Element {
             </Button>
             <Button
               variant="primary"
-              onClick={() => void saveProfiles()}
-              disabled={!dirty || savingProfiles || loading || enabledBusy || queueLoading || pvLoading || !profiles || noProfiles || !profilesEndpointReady}
+              onClick={saveProfiles}
+              disabled={!dirty || savingProfiles || loading || enabledBusy || queueLoading || pvLoading || !profiles || noProfiles || !profilesEndpointReady || !policyRevision || profileConflict}
             >
               {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
-              {t('保存档案')}
+              {changes?.needsConfirm ? t('检查后保存') : t('保存档案')}
             </Button>
           </div>
         </div>
+        {dirty && savedProfiles && profiles ? (
+          <details className="rt-workspace-note">
+            <summary>{t('查看本次变更（{{n}} 处）', { n: (changes?.rows.length ?? 0) + Number(Boolean(changes?.groupOrder)) })}</summary>
+            <RoutingChanges before={savedProfiles} after={profiles} />
+          </details>
+        ) : null}
         <div className="rt-workspace-note">{t('保存会提交所有档案草稿，不限于当前范围。')}</div>
         <div className="rt-workspace-more-actions">
+          {policyRevision && profileHistory?.revision === policyRevision && profileHistory.available ? (
+            <Button variant="outline" size="sm" onClick={() => void reviewRollback()} disabled={dirty || loading || savingProfiles || enabledBusy || profileConflict}>
+              {t('查看上一版档案')}
+            </Button>
+          ) : null}
           <a className="rt-forecast-link" href={`#${forecastId}`}>{t('已保存配置的候选预演')}</a>
           <Button variant="outline" size="sm" aria-expanded={showGraph} onClick={() => setShowGraph((open) => !open)}>
             {t('路由关系图')}
@@ -1076,19 +1243,10 @@ export default function Routing(): JSX.Element {
                   {queue.ordered.map(renderCandidate)}
                 </ul>
               ) : (
-                <EmptyState message={t('没有可用候选')} />
+                <PreviewEmpty state={queue.previewState} />
               )}
 
-              {queue.blocked && queue.blocked.length > 0 ? (
-                <>
-                  <div className="form-hint">{t('被挡在门外：')}</div>
-                  <ul className="rt-list rt-list--tight">
-                    {queue.blocked.map((c) => (
-                      <li key={c.id}>{`${c.name} — ${c.reason ?? ''}`}</li>
-                    ))}
-                  </ul>
-                </>
-              ) : null}
+              <PreviewExclusions channels={queue.blocked} />
 
               {queue.strategy === 'round_robin' ? (
                 <div className="form-hint">
@@ -1189,7 +1347,8 @@ export default function Routing(): JSX.Element {
                 <ul className="rt-list rt-list--spaced">
                   {pv.ordered.map(renderCandidate)}
                 </ul>
-              ) : null}
+              ) : <PreviewEmpty state={pv.previewState} />}
+              <PreviewExclusions channels={pv.blocked} />
             </div>
           ) : null}
         </Card>
@@ -1312,7 +1471,7 @@ export default function Routing(): JSX.Element {
                 key={r.id}
                 type="button"
                 className={`rt-replay-item${replayId === r.id ? ' is-on' : ''}`}
-                onClick={() => setReplayId(r.id)}
+                onClick={() => selectReplay(r.id)}
                 aria-pressed={replayId === r.id}
                 title={[
                   r.model,
@@ -1367,9 +1526,19 @@ export default function Routing(): JSX.Element {
       </aside>
       <section className="rt-replay-main">
         {replayId ? (
-          <RouteReplayView key={replayRefresh} requestId={replayId} onReset={() => { setReplayId(null); setReplayAutoSelectDone(true); }} />
+          <RouteReplayView
+            key={`${replayId}:${replayRefresh}`}
+            requestId={replayId}
+            onReset={() => writeReplayLocation('choose')}
+            onCopyLink={() => void copyReplayLink(replayId)}
+          />
         ) : (
-          <RouteReplayPanel />
+          <RouteReplayPanel
+            input={replayDraft}
+            onInput={setReplayDraft}
+            canSubmit={validReplayId(replayDraft.trim())}
+            onSubmit={() => selectReplay(replayDraft.trim())}
+          />
         )}
       </section>
     </div>
@@ -1645,7 +1814,7 @@ export default function Routing(): JSX.Element {
               <span>{enabled ? t('多规则已启用') : t('多规则未启用')}</span>
               <Switch
                 checked={enabled}
-                disabled={enabledBusy || loading || savingProfiles || queueLoading || pvLoading || !policy}
+                disabled={enabledBusy || loading || savingProfiles || queueLoading || pvLoading || !policyRevision || profileConflict}
                 ariaLabel={t('多规则路由总开关')}
                 onChange={(value) => void toggleEnabled(value)}
               />

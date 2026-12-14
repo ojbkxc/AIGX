@@ -417,20 +417,22 @@ fn queue_snapshot(state: &AppState, model: &str) -> Value {
     let profile = resolve_profile(&policy, model, &state.model_mapper, None);
     // P2：渠道选择键 = 别名解析后的上游真名（display 的 "model" 仍是请求名）。
     let scope_model = queue_scope_model(&state.model_mapper, model);
-    let ordered = state.channel_store.preview_model_candidates(
+    let selection = state.channel_store.preview_model_candidates(
         &scope_model,
         profile.strategy,
         &state.pricing_store,
     );
-    let plan = plan_route(&policy, &profile, &ordered);
+    let plan = plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
-    let (ordered_json, blocked_json) = super::routing::queue_projection(state, &plan, &breaker_map);
+    let (ordered_json, blocked_json) =
+        super::routing::queue_projection(&policy, &profile, &selection, &plan, &breaker_map);
     json!({
         "strategy": profile.strategy,
         "sticky": profile.sticky,
         "model": model,
         // 实际选路键（观测用；与 /api/routing/queue 的判定同口径）
         "scopeModel": scope_model,
+        "previewState": (!model.trim().is_empty()).then(|| super::routing::preview_state(&selection, &plan)),
         "pickedId": plan.first().map(|channel| channel.id.clone()),
         "ordered": ordered_json,
         "blocked": blocked_json,

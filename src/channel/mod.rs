@@ -1016,6 +1016,12 @@ pub struct ChannelStore {
 /// 进程内快照 + 掩码比较）。
 pub type ChannelGate<'a> = &'a dyn Fn(&Channel) -> bool;
 
+pub(crate) struct PreviewChannelSelection {
+    pub candidates: Vec<Arc<Channel>>,
+    pub excluded: Vec<(Channel, &'static str)>,
+    pub has_model_match: bool,
+}
+
 /// 渠道的「家」键（`RouteStrategy::Provider` 分组用）。
 ///
 /// 与 `plan_route` 的 provider 口径同源：存量插件渠道取 `plugin_provider`、
@@ -1515,37 +1521,57 @@ impl ChannelStore {
     /// **确定性**候选线，因此把「过滤」与「策略排序」拆开，避免顺序语义被
     /// 加权随机的摇序污染。
     fn collect_candidates(&self, model: &str, coarse: Option<ChannelGate<'_>>) -> Vec<Channel> {
-        self.collect_candidates_using(model, coarse, |id| {
-            self.is_dispatch_allowed(id) && self.circuit_breaker.allow_request(id)
-        })
+        self.collect_candidates_using(
+            model,
+            coarse,
+            |id| {
+                if !self.is_dispatch_allowed(id) {
+                    Some("channel_cooldown")
+                } else if !self.circuit_breaker.allow_request(id) {
+                    Some("circuit_unavailable")
+                } else {
+                    None
+                }
+            },
+            |_, _| {},
+        )
     }
 
     fn collect_candidates_using(
         &self,
         model: &str,
         coarse: Option<ChannelGate<'_>>,
-        can_dispatch: impl Fn(&str) -> bool,
+        dispatch_exclusion: impl Fn(&str) -> Option<&'static str>,
+        mut record_exclusion: impl FnMut(&Channel, &'static str),
     ) -> Vec<Channel> {
         self.channels
             .read()
             .iter()
             .filter(|c| {
-                c.is_enabled()
-                    // models 非空 = 白名单（supports_model）；空 = 全部，
-                    // 但若已有发现快照则以快照为准（有效范围收窄）。
-                    // 注意：`supports_model` 在 models 为空时恒 true，会短路掉
-                    // 快照判断 —— 因此这里必须用 `auto_pick_supports`（它内部
-                    // 处理了「models 空 → 按 discovered_models 收窄」）。
-                    && c.auto_pick_supports(model)
-                    && can_dispatch(&c.id)
-                    && self.aimd_allows(&c.id)
-                    // P0-2：渠道×模型负缓存（404/模型下架）——只跳过该渠道
-                    // 该模型，不碰断路器、不影响该渠道其它模型。
-                    && !self.is_model_isolated(&c.id, model)
-                    // P0-1：瞬态过载的模型级短冷却（503 high demand）——同
-                    // 上，只跳该模型；渠道保持健康、其它模型照常可选。
-                    && !self.is_transient_model_cooling(&c.id, model)
-                    && coarse.is_none_or(|gate| gate(c))
+                // Keep predicates in live routing's original short-circuit order.
+                let reason = if !c.is_enabled() {
+                    Some("channel_disabled")
+                } else if !c.auto_pick_supports(model) {
+                    Some("model_not_declared")
+                } else if let Some(reason) = dispatch_exclusion(&c.id) {
+                    Some(reason)
+                } else if !self.aimd_allows(&c.id) {
+                    Some("aimd_limited")
+                } else if self.is_model_isolated(&c.id, model) {
+                    Some("model_isolated")
+                } else if self.is_transient_model_cooling(&c.id, model) {
+                    Some("model_cooldown")
+                } else if coarse.is_some_and(|gate| !gate(c)) {
+                    Some("capability_unavailable")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    record_exclusion(c, reason);
+                    false
+                } else {
+                    true
+                }
             })
             .cloned()
             .collect()
@@ -3257,12 +3283,24 @@ impl ChannelStore {
         model: &str,
         strategy: routing_policy::RouteStrategy,
         pricing_store: &crate::pricing::PricingStore,
-    ) -> Vec<Arc<Channel>> {
+    ) -> PreviewChannelSelection {
         use routing_policy::RouteStrategy;
 
-        let mut candidates = self.collect_candidates_using(model, None, |id| {
-            self.can_preview_dispatch(id) && self.circuit_breaker.allows_read_only(id)
-        });
+        let mut excluded = Vec::new();
+        let mut has_model_match = false;
+        let mut candidates = self.collect_candidates_using(
+            model,
+            None,
+            |id| {
+                self.preview_dispatch_exclusion(id)
+                    .or_else(|| self.circuit_breaker.read_only_exclusion(id))
+            },
+            |ch, reason| {
+                has_model_match |= ch.auto_pick_supports(model);
+                excluded.push((ch.clone(), reason));
+            },
+        );
+        has_model_match |= !candidates.is_empty();
         candidates.sort_by_key(|ch| std::cmp::Reverse(ch.priority));
         match strategy {
             RouteStrategy::Weighted => {
@@ -3280,24 +3318,33 @@ impl ChannelStore {
             _ => {}
         }
         let ordered = candidates.into_iter().map(Arc::new).collect();
-        match strategy {
+        let candidates = match strategy {
             RouteStrategy::Ranked => self.rank_channel_candidates(model, pricing_store, ordered),
             RouteStrategy::Provider => self.arrange_provider_candidates(model, ordered, false),
             _ => ordered,
+        };
+        PreviewChannelSelection {
+            candidates,
+            excluded,
+            has_model_match,
         }
     }
 
     /// Read availability without taking, refreshing, or clearing a lease.
-    fn can_preview_dispatch(&self, id: &str) -> bool {
-        let Some(expiry) = self.cooldowns.get(id) else {
-            return true;
-        };
+    fn preview_dispatch_exclusion(&self, id: &str) -> Option<&'static str> {
+        let expiry = self.cooldowns.get(id)?;
         let now = Instant::now();
-        *expiry <= now
-            && self
-                .half_open_inflight
-                .get(id)
-                .is_none_or(|lease| now.saturating_duration_since(*lease) > HALF_OPEN_TTL)
+        if *expiry > now {
+            Some("channel_cooldown")
+        } else if self
+            .half_open_inflight
+            .get(id)
+            .is_some_and(|lease| now.saturating_duration_since(*lease) <= HALF_OPEN_TTL)
+        {
+            Some("cooldown_probe_in_flight")
+        } else {
+            None
+        }
     }
 
     /// [`Self::select_for_model_by_strategy_filtered`] 的 `Arc` 版本
@@ -4351,7 +4398,9 @@ mod tests {
             RouteStrategy::Provider,
             RouteStrategy::Ranked,
         ] {
-            let preview = channels.preview_model_candidates("m", strategy, &pricing);
+            let preview = channels
+                .preview_model_candidates("m", strategy, &pricing)
+                .candidates;
             assert_eq!(preview.len(), 2);
             assert!(preview.iter().all(|ch| ch.id != "cooling"));
         }
@@ -4359,9 +4408,53 @@ mod tests {
         assert!(channels.circuit_breaker().allow_request("breaker-probe"));
         assert!(channels
             .preview_model_candidates("m", RouteStrategy::Order, &pricing)
+            .candidates
             .is_empty());
         assert!(!channels.is_dispatch_allowed("cooldown-probe"));
         assert!(!channels.circuit_breaker().allow_request("breaker-probe"));
+    }
+
+    #[test]
+    fn routing_preview_keeps_distinct_eligibility_evidence() {
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let channels = ChannelStore::new(Arc::clone(&storage));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        let mut disabled = sample("disabled", 1, vec!["m"]);
+        disabled.status = "disabled".into();
+        channels.channels.write().extend([
+            disabled,
+            sample("other-model", 1, vec!["other"]),
+            sample("cooling", 1, vec!["m"]),
+            sample("limited", 1, vec!["m"]),
+            sample("model-cooling", 1, vec!["m"]),
+        ]);
+        channels.mark_cooldown("cooling", String::new(), 60);
+        channels.aimd_on_rate_limited("limited", Some(60));
+        channels.note_transient_model_failure("model-cooling", "m");
+        let preview =
+            channels.preview_model_candidates("m", routing_policy::RouteStrategy::Order, &pricing);
+        assert!(preview.has_model_match);
+        assert!(preview.candidates.is_empty());
+        assert_eq!(
+            preview
+                .excluded
+                .iter()
+                .map(|(ch, code)| (ch.id.as_str(), *code))
+                .collect::<Vec<_>>(),
+            vec![
+                ("disabled", "channel_disabled"),
+                ("other-model", "model_not_declared"),
+                ("cooling", "channel_cooldown"),
+                ("limited", "aimd_limited"),
+                ("model-cooling", "model_cooldown"),
+            ],
+        );
+        assert!(
+            !channels
+                .preview_model_candidates("missing", routing_policy::RouteStrategy::Order, &pricing)
+                .has_model_match
+        );
     }
 
     #[test]
@@ -4385,7 +4478,9 @@ mod tests {
                 channels.select_for_model_by_strategy_filtered_arc("m", strategy, &pricing, None);
             assert_eq!(picked[0].id, first);
             for _ in 0..3 {
-                let preview = channels.preview_model_candidates("m", strategy, &pricing);
+                let preview = channels
+                    .preview_model_candidates("m", strategy, &pricing)
+                    .candidates;
                 assert_eq!(preview[0].id, first, "preview uses static order");
             }
             let next =

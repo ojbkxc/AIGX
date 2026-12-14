@@ -17,12 +17,17 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+
+const copyText = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock('../lib/clipboard', () => ({ copyText }));
 
 const apiMock = vi.hoisted(() => ({
   getRoutingPolicy: vi.fn(),
   saveRoutingEnabled: vi.fn(),
   saveRoutingProfiles: vi.fn(),
+  getRoutingProfilesHistory: vi.fn(),
+  restoreRoutingProfiles: vi.fn(),
   saveRoutingPolicy: vi.fn(),
   getRoutingDefaults: vi.fn(),
   getRoutingQueue: vi.fn(),
@@ -69,6 +74,7 @@ const POLICY = {
     breaker: { enabled: false, threshold: 5, cooldown_secs: 30, success_threshold: 2 },
     scheduler_weights: { health_weight: 0.4, cost_weight: 0.4, rpm_weight: 0.2 },
     enabled: true,
+    revision: 'r1',
     profiles: {
       global: {
         scope: {
@@ -127,6 +133,7 @@ describe('Routing 页冒烟', () => {
     localStorage.clear();
     Object.values(apiMock).forEach((f) => f.mockReset());
     apiMock.getRoutingPolicy.mockResolvedValue(POLICY);
+    apiMock.getRoutingProfilesHistory.mockResolvedValue({ success: true, data: { revision: 'r1', previous: null } });
     apiMock.getRoutingDefaults.mockResolvedValue(POLICY);
     apiMock.getRouteSticky.mockResolvedValue({
       success: true,
@@ -187,6 +194,55 @@ describe('Routing 页冒烟', () => {
     expect(modeButton(container, '请求回放').getAttribute('aria-selected')).toBe('true');
     await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('dashboard-log'));
     expect(apiMock.getRouteReplay).not.toHaveBeenCalledWith('newer-request');
+  });
+
+  it('按 URL 回放、复制链接、历史前后退和手动查询都使用同一条请求', async () => {
+    function HistoryControls() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return (
+        <>
+          <output aria-label="Current URL">{location.search}{location.hash}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+          <button onClick={() => navigate(1)}>Forward</button>
+        </>
+      );
+    }
+    apiMock.listRequestLogs.mockResolvedValue({
+      success: true,
+      data: [{ id: 'row/log', model: 'Recent model', status_code: 200 }],
+    });
+    apiMock.getRouteReplay.mockImplementation((id: string) =>
+      Promise.resolve({ success: true, data: { request_id: id, model: id, selected_channel: 'provider' } }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/routing?from=dashboard&request=linked#section']}>
+        <Routing /><HistoryControls />
+      </MemoryRouter>,
+    );
+    const current = () => screen.getByLabelText('Current URL').textContent;
+    expect(await screen.findByRole('heading', { name: 'linked' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /Recent model/ }));
+    expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
+    expect(current()).toBe('?from=dashboard&request=row%2Flog#section');
+    fireEvent.click(screen.getByRole('button', { name: '复制回放链接' }));
+    await waitFor(() => expect(copyText).toHaveBeenCalledWith(`${window.location.origin}/routing?request=row%2Flog`));
+
+    fireEvent.click(screen.getByRole('button', { name: '重新选择请求' }));
+    const input = await screen.findByLabelText('请求 ID');
+    expect(current()).toBe('?from=dashboard&routingReplay=choose#section');
+    fireEvent.change(input, { target: { value: 'paste?id=A B' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(await screen.findByRole('heading', { name: 'paste?id=A B' })).toBeTruthy();
+    expect(current()).toBe('?from=dashboard&request=paste%3Fid%3DA+B#section');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect((await screen.findByLabelText<HTMLInputElement>('请求 ID')).value).toBe('paste?id=A B');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('heading', { name: 'linked' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
+    expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
   });
 
   it('模式分段两项 + 配置 rail 五区 + 切 rail 不丢未保存草稿 + 预演只读', async () => {
@@ -254,6 +310,11 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(railButton(container, '全局默认'));
     await waitFor(() => expect(container.textContent).toContain('有未保存的修改'));
 
+    fireEvent.click(modeButton(container, '请求回放'));
+    await screen.findByLabelText('请求 ID');
+    fireEvent.click(modeButton(container, '路由配置'));
+    expect(container.textContent).toContain('有未保存的修改');
+
     expect(screen.getByRole('region', { name: '已保存配置的候选预演' })).toBeTruthy();
     expect(screen.getByText(/不包含草稿、不发送上游请求/)).toBeTruthy();
     expect(apiMock.getRoutingQueue).not.toHaveBeenCalled();
@@ -270,9 +331,31 @@ describe('Routing 页冒烟', () => {
 
   });
 
+  it.each([
+    ['not_declared', '没有渠道匹配该模型', 'model_not_declared', '渠道未声明该模型'],
+    ['unavailable', '有匹配渠道，但目前均不可用', 'channel_cooldown', '渠道冷却中'],
+    ['filtered_by_profile', '当前路由规则排除了所有可用渠道', 'provider_disabled', '提供商被当前规则排除'],
+  ])('renders preview evidence reported by the server: %s', async (previewState, label, reasonCode, reason) => {
+    renderRouting();
+    await screen.findByText('分层档案');
+    apiMock.getRoutingQueue.mockResolvedValueOnce({
+      data: {
+        strategy: 'weighted',
+        previewState,
+        ordered: [],
+        blocked: [{ id: 'fixture', name: 'Test channel', provider: 'openai', state: 'closed', reasonCode }],
+      },
+    });
+    const model = screen.getByRole('textbox', { name: '输入模型名（请求名），如 gpt-4o' });
+    fireEvent.change(model, { target: { value: 'mock-model' } });
+    fireEvent.keyDown(model, { key: 'Enter' });
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText(`Test channel — ${reason}`)).toBeTruthy();
+  });
+
   it('保存中的后续编辑不会被响应覆盖，且只把已提交的快照标为已保存', async () => {
-    let complete!: () => void;
-    apiMock.saveRoutingProfiles.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    let complete!: (value: unknown) => void;
+    apiMock.saveRoutingProfiles.mockImplementationOnce(() => new Promise<unknown>((resolve) => { complete = resolve; }));
     const { container } = renderRouting();
     await screen.findByText('分层档案');
     fireEvent.click(railButton(container, 'gpt-4o'));
@@ -282,12 +365,91 @@ describe('Routing 页冒烟', () => {
     await waitFor(() => expect(apiMock.saveRoutingProfiles).toHaveBeenCalledTimes(1));
     const submitted = apiMock.saveRoutingProfiles.mock.calls[0][0];
     fireEvent.click(clears()[1]);
-    await act(async () => complete());
+    expect(apiMock.saveRoutingProfiles.mock.calls[0][1]).toBe('r1');
+    await act(async () => complete({ success: true, data: { profiles: submitted, revision: 'r2', enabled: true } }));
     expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(false);
-    apiMock.saveRoutingProfiles.mockResolvedValueOnce({ data: submitted });
-    fireEvent.click(screen.getByRole('button', { name: '保存档案' }));
+    apiMock.saveRoutingProfiles.mockImplementationOnce(async (profiles: unknown) => ({
+      success: true, data: { profiles, revision: 'r3', enabled: true },
+    }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '保存档案' })));
     expect(apiMock.saveRoutingProfiles.mock.calls[1][0]).not.toEqual(submitted);
+    expect(apiMock.saveRoutingProfiles.mock.calls[1][1]).toBe('r2');
+  });
+
+  it('旧服务没有版本信息时不能尝试保存', async () => {
+    apiMock.getRoutingPolicy.mockResolvedValueOnce({ success: true, data: { ...POLICY.data, revision: undefined } });
+    const { container } = renderRouting();
+    await screen.findByText(/当前服务未提供版本校验/);
+    fireEvent.click(railButton(container, 'gpt-4o'));
+    const editor = within(container.querySelector('.rt-workspace-editor') as HTMLElement);
+    fireEvent.click(editor.getAllByRole('radio', { name: '清空' })[0]);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(true);
+    expect(apiMock.saveRoutingProfiles).not.toHaveBeenCalled();
+  });
+
+  it('409 保留草稿，并阻止后续盲写；重读必须由用户确认', async () => {
+    apiMock.saveRoutingProfiles.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    const { container } = renderRouting();
+    await screen.findByText('分层档案');
+    fireEvent.click(railButton(container, 'gpt-4o'));
+    const editor = within(container.querySelector('.rt-workspace-editor') as HTMLElement);
+    const clear = editor.getAllByRole('radio', { name: '清空' })[0];
+    fireEvent.click(clear);
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' });
+    fireEvent.click(save);
+    await screen.findByText(/本页草稿仍保留/);
+    expect(clear.getAttribute('aria-checked')).toBe('true');
+    expect(save.disabled).toBe(true);
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
+    fireEvent.click(editor.getByRole('button', { name: '重新读取' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
+    expect(clear.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('全局变更先列出影响，确认前不写入', async () => {
+    const { container } = renderRouting();
+    await screen.findByText('分层档案');
+    const editor = within(container.querySelector('.rt-workspace-editor') as HTMLElement);
+    fireEvent.click(editor.getAllByRole('radio', { name: '清空' })[1]);
+    const review = editor.getByRole('button', { name: '检查后保存' });
+    fireEvent.click(review);
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/影响继承这些字段的模型/)).toBeTruthy();
+    expect(apiMock.saveRoutingProfiles).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(apiMock.saveRoutingProfiles).not.toHaveBeenCalled();
+    fireEvent.click(review);
+    apiMock.saveRoutingProfiles.mockImplementationOnce(async (profiles: unknown) => ({
+      success: true, data: { profiles, revision: 'r2', enabled: true },
+    }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认保存档案' }));
+    await waitFor(() => expect(apiMock.saveRoutingProfiles).toHaveBeenCalledOnce());
+    expect(apiMock.saveRoutingProfiles.mock.calls[0][1]).toBe('r1');
+  });
+
+  it('恢复只提交展示过的上一版和当前版本；取消不写入', async () => {
+    const previous = { ...POLICY.data.profiles, groups: [] };
+    apiMock.getRoutingProfilesHistory.mockResolvedValue({
+      success: true, data: { revision: 'r1', previous: { revision: 'r0', profiles: previous } },
+    });
+    apiMock.restoreRoutingProfiles.mockResolvedValue({
+      success: true, data: { enabled: true, revision: 'r2', profiles: previous },
+    });
+    renderRouting();
+    const review = await screen.findByRole('button', { name: '查看上一版档案' });
+    fireEvent.click(review);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/依赖这些组的请求可能改变选路/)).toBeTruthy();
+    expect(within(dialog).getByText(/只还原路由档案/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(apiMock.restoreRoutingProfiles).not.toHaveBeenCalled();
+    fireEvent.click(review);
+    const opened = await screen.findByRole('dialog');
+    fireEvent.click(within(opened).getByRole('button', { name: '确认回滚档案' }));
+    await waitFor(() => expect(apiMock.restoreRoutingProfiles).toHaveBeenCalledWith('r1', 'r0'));
   });
 
   it('按模型名或路由组 ID 筛选，收起再展开不清空筛选', async () => {
@@ -383,11 +545,12 @@ describe('Routing 页冒烟', () => {
 
     // 拨总开关：响应里的 profiles 是服务端快照，不得覆盖本地草稿
     fireEvent.click(screen.getByRole('switch', { name: '多规则路由总开关' }));
-    await waitFor(() => expect(apiMock.saveRoutingEnabled).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(apiMock.saveRoutingEnabled).toHaveBeenCalledWith(false, 'r1'));
     // 标量已同步（徽标走「未启用」分支）
     await waitFor(() => expect(container.textContent).toContain('未启用'));
     // 关键断言：本地草稿仍在（dirty 未消失）
     expect(container.textContent).toContain('有未保存的修改');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(true);
   });
 
   it('回放模式：进入拉最近请求列表；空态提示 + 选中请求后不回退空态', async () => {

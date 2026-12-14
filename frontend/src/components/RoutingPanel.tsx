@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
+import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
+import type { RoutingPolicyWithProfiles } from '../types/routing-profile';
 import type { RouteStrategy, RoutingPolicyItem, RoutingPriority, StickyMode } from '../types';
 
 /**
@@ -77,56 +79,86 @@ interface FormState {
   rpmWeight: string;
 }
 
-export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPolicyItem) => void } = {}): JSX.Element {
+const BASIC_FIELDS: Array<[keyof FormState, string]> = [
+  ['strategy', '路由策略'], ['sticky', '会话粘性'], ['priority', '生效优先级'],
+  ['breakerEnabled', '断路器'], ['breakerThreshold', '熔断阈值（次）'],
+  ['breakerCooldown', '冷却秒数'], ['breakerSuccessThreshold', '半开成功阈值'],
+  ['healthWeight', '健康'], ['costWeight', '成本'], ['rpmWeight', 'RPM'],
+];
+
+const formFor = (d?: RoutingPolicyItem): FormState => ({
+  strategy: d?.strategy ?? 'weighted',
+  sticky: d?.sticky ?? 'auto',
+  priority: d?.priority ?? 'sticky',
+  breakerEnabled: Boolean(d?.breaker?.enabled),
+  breakerThreshold: String(d?.breaker?.threshold ?? 5),
+  breakerCooldown: String(d?.breaker?.cooldown_secs ?? 30),
+  breakerSuccessThreshold: String(d?.breaker?.success_threshold ?? 2),
+  healthWeight: String(d?.scheduler_weights?.health_weight ?? 0.4),
+  costWeight: String(d?.scheduler_weights?.cost_weight ?? 0.4),
+  rpmWeight: String(d?.scheduler_weights?.rpm_weight ?? 0.2),
+});
+
+export default function RoutingPanel({ onSaved }: {
+  onSaved?: (policy: RoutingPolicyWithProfiles) => void;
+} = {}): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [runtime, setRuntime] = useState<RoutingPolicyItem['runtime']>();
-  const [form, setForm] = useState<FormState>({
-    strategy: 'weighted',
-    sticky: 'auto',
-    priority: 'sticky',
-    breakerEnabled: false,
-    breakerThreshold: '5',
-    breakerCooldown: '30',
-    breakerSuccessThreshold: '2',
-    healthWeight: '0.4',
-    costWeight: '0.4',
-    rpmWeight: '0.2',
-  });
+  const [revision, setRevision] = useState('');
+  const [baseline, setBaseline] = useState<FormState>(formFor);
+  const [form, setForm] = useState<FormState>(formFor);
+  const changed = BASIC_FIELDS.filter(([key]) => form[key] !== baseline[key]);
 
-  const applyItem = (d: RoutingPolicyItem): void => {
-    setForm({
-      strategy: d.strategy ?? 'weighted',
-      sticky: d.sticky ?? 'auto',
-      priority: d.priority ?? 'sticky',
-      breakerEnabled: Boolean(d.breaker?.enabled),
-      breakerThreshold: String(d.breaker?.threshold ?? 5),
-      breakerCooldown: String(d.breaker?.cooldown_secs ?? 30),
-      breakerSuccessThreshold: String(d.breaker?.success_threshold ?? 2),
-      healthWeight: String(d.scheduler_weights?.health_weight ?? 0.4),
-      costWeight: String(d.scheduler_weights?.cost_weight ?? 0.4),
-      rpmWeight: String(d.scheduler_weights?.rpm_weight ?? 0.2),
-    });
+  const applySaved = (d: RoutingPolicyWithProfiles): void => {
+    const next = formFor(d);
+    setForm(next);
+    setBaseline(next);
+    setRevision(d.revision ?? '');
     setRuntime(d.runtime);
+    setConflict(false);
   };
 
   useEffect(() => {
+    let active = true;
     void (async () => {
       try {
         const res = await api.getRoutingPolicy();
-        if (res?.data) applyItem(res.data as RoutingPolicyItem);
+        if (active && res?.data) applySaved(res.data);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (active) setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     })();
+    return () => { active = false; };
   }, []);
 
+  const reload = async (): Promise<void> => {
+    setLoading(true);
+    try {
+      const res = await api.getRoutingPolicy();
+      if (res?.data?.revision) {
+        applySaved(res.data);
+        setError('');
+      } else {
+        setError(t('服务端未返回配置版本，不能安全保存。'));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const save = async (): Promise<void> => {
+    if (saving || resetting || !revision || conflict || !changed.length) return;
     setSaving(true);
     setError('');
     try {
@@ -157,6 +189,7 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
         return;
       }
       const res = await api.saveRoutingPolicy({
+        expected_revision: revision,
         strategy: form.strategy,
         sticky: form.sticky,
         priority: form.priority,
@@ -172,26 +205,38 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
           rpm_weight: rw,
         },
       });
-      if (res?.data) {
-        const saved = res.data as RoutingPolicyItem;
-        applyItem(saved);
-        onSaved?.(saved);
+      if (!res?.data?.revision) {
+        setRevision('');
+        setError(t('服务端未返回配置版本，不能安全保存。'));
+        return;
       }
+      applySaved(res.data);
+      onSaved?.(res.data);
       addToast(t('路由策略已保存（下一请求即生效，无需重启）'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (typeof err === 'object' && err && 'status' in err && err.status === 409) {
+        setConflict(true);
+        setError(t('基础策略或路由档案已在别处更新。本页草稿保留，未写入。'));
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSaving(false);
     }
   };
 
   const resetDefaults = async (): Promise<void> => {
+    if (saving || resetting) return;
+    setResetting(true);
     try {
       const res = await api.getRoutingDefaults();
-      if (res?.data) applyItem(res.data as RoutingPolicyItem);
+      if (!res?.data) return;
+      setForm(formFor(res.data));
       addToast(t('已回填默认值（尚未保存）'));
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -220,8 +265,10 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
         )}
       </div>
       <div className="card-body">
-        {error && <div className="error-message">{error}</div>}
-        <div className="settings-form">
+        {error && <div className="error-message" role="alert">{error}</div>}
+        {!revision && !error ? <p role="status">{t('服务端未返回配置版本，不能安全保存。')}</p> : null}
+        <fieldset className="settings-form" disabled={saving || resetting} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+          <legend className="sr-only">{t('基础策略')}</legend>
           <div className="form-group">
             <label>{t('路由策略')}</label>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -230,6 +277,7 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
                   key={s.value}
                   type="button"
                   className={`btn ${form.strategy === s.value ? 'btn-primary' : 'btn-secondary'}`}
+                  aria-pressed={form.strategy === s.value}
                   onClick={() => setForm({ ...form, strategy: s.value })}
                 >
                   {t(s.label)}
@@ -247,6 +295,7 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
                   key={s.value}
                   type="button"
                   className={`btn ${form.sticky === s.value ? 'btn-primary' : 'btn-secondary'}`}
+                  aria-pressed={form.sticky === s.value}
                   onClick={() => setForm({ ...form, sticky: s.value })}
                 >
                   {t(s.label)}
@@ -269,6 +318,7 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
                   key={value}
                   type="button"
                   className={`btn ${form.priority === value ? 'btn-primary' : 'btn-secondary'}`}
+                  aria-pressed={form.priority === value}
                   onClick={() => setForm({ ...form, priority: value })}
                 >
                   {t(label)}
@@ -383,15 +433,29 @@ export default function RoutingPanel({ onSaved }: { onSaved?: (policy: RoutingPo
           </div>
 
           <div className="settings-actions" style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn-primary" onClick={() => void save()} disabled={saving}>
+            <button className="btn btn-primary" disabled={saving || resetting || !revision || conflict || !changed.length} onClick={() => setConfirm({
+              title: t('确认修改基础策略'),
+              message: t('影响尚未覆盖这些设置的路由。改动：{{fields}}。', { fields: changed.map(([, label]) => t(label)).join(' / ') }),
+              confirmText: t('保存更改'),
+              onConfirm: save,
+            })}>
               {saving ? t('保存中...') : t('保存更改')}
             </button>
             <button className="btn btn-secondary" onClick={() => void resetDefaults()}>
               {t('恢复默认')}
             </button>
+            {conflict || !revision ? (
+              <button className="btn btn-secondary" onClick={() => setConfirm({
+                title: t('重新读取基础策略'),
+                message: t('重新读取会丢弃本面板的未保存修改。'),
+                confirmText: t('重新读取'),
+                onConfirm: reload,
+              })}>{t('重新读取基础策略')}</button>
+            ) : null}
           </div>
-        </div>
+        </fieldset>
       </div>
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }

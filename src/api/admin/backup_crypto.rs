@@ -474,6 +474,7 @@ pub async fn handle_backup_import_encrypted(
     }
 
     // 恢复前自动备份当前全量（与明文导入同一安全顺序）
+    let (_, routing_revision) = state.routing_policy.versioned_snapshot();
     let pre_path = super::backup::snapshot_current(&state).await?;
 
     // 逐键写回（合并 upsert；键长守卫与明文导入同口径）
@@ -484,7 +485,7 @@ pub async fn handle_backup_import_encrypted(
             skipped += 1;
             continue;
         }
-        match state.alert_store.put(key, value) {
+        match super::backup::import_backup_entry(&state, key, value, &routing_revision) {
             Ok(()) => written += 1,
             Err(e) => {
                 skipped += 1;

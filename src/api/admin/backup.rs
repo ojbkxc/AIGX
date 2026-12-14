@@ -154,6 +154,7 @@ pub async fn handle_backup_import(
     }
 
     // 1. 恢复前自动备份当前全量（含日志，防丢）——与加密导入共用同一辅助
+    let (_, routing_revision) = state.routing_policy.versioned_snapshot();
     let pre_path = snapshot_current(&state).await?;
 
     // 2. 逐键写回（合并 upsert）
@@ -164,7 +165,7 @@ pub async fn handle_backup_import(
             skipped += 1;
             continue;
         }
-        match state.alert_store.put(key, value) {
+        match import_backup_entry(&state, key, value, &routing_revision) {
             Ok(()) => written += 1,
             Err(e) => {
                 skipped += 1;
@@ -198,6 +199,25 @@ pub async fn handle_backup_import(
             "pre_import_backup": pre_path.display().to_string(),
         }
     })))
+}
+
+pub(crate) fn import_backup_entry(
+    state: &AppState,
+    key: &str,
+    value: &Value,
+    routing_revision: &str,
+) -> anyhow::Result<()> {
+    if key == crate::channel::routing_policy::ROUTING_POLICY_KEY {
+        return super::routing::replace_imported_routing_policy(
+            state,
+            routing_revision,
+            value.clone(),
+        )
+        .map_err(|(_, body)| {
+            anyhow::anyhow!("{}", body.0["error"].as_str().unwrap_or("写入路由配置失败"))
+        });
+    }
+    state.alert_store.put(key, value)
 }
 
 /// 恢复前自动备份当前全量 KV（含日志）到 `{data_dir}/backups/pre-import-<ts>.json`。

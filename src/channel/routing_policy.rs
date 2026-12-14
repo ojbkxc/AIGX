@@ -705,60 +705,183 @@ pub struct RoutingPolicy {
     pub profiles: RoutingProfiles,
 }
 
-/// 路由策略运行时持有者：进程级快照，保存即生效。
-///
-/// 数据面每请求 `snapshot()`（Arc clone），读写均无锁竞争。
-///
-/// **「档案是否启用」只读 `policy.enabled`（快照字段）**，不另设进程级
-/// 静态镜像：`RoutingPolicy.enabled` 运行期可热更（[`Self::update`]），
-/// 静态镜像一旦与快照脱节就是两份真相（`config::assistant_tools_enabled`
-/// 那种模式只适用于「启动时定格、不变」的配置）。
+/// A single, local undo slot contains profiles only (no credentials or base settings).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PreviousRoutingProfiles {
+    pub revision: String,
+    pub profiles: RoutingProfiles,
+}
+
+fn new_revision() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+struct VersionedRoutingPolicy {
+    policy: Arc<RoutingPolicy>,
+    routing_revision: String,
+    previous_routing_profiles: Option<PreviousRoutingProfiles>,
+}
+
+/// Flat schema: existing readers and persisted files remain compatible.
+#[derive(Deserialize)]
+struct PersistedRoutingPolicy {
+    #[serde(flatten)]
+    policy: RoutingPolicy,
+    #[serde(default = "new_revision")]
+    routing_revision: String,
+    #[serde(default)]
+    previous_routing_profiles: Option<PreviousRoutingProfiles>,
+}
+
+#[derive(Serialize)]
+struct PersistedRoutingPolicyRef<'a> {
+    #[serde(flatten)]
+    policy: &'a RoutingPolicy,
+    routing_revision: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_routing_profiles: &'a Option<PreviousRoutingProfiles>,
+}
+
+pub(crate) const LOCAL_ROUTING_METADATA_FIELDS: &[&str] =
+    &["routing_revision", "previous_routing_profiles"];
+
+#[derive(Debug)]
+pub enum RoutingWriteError<E> {
+    Conflict,
+    InvalidProfiles(String),
+    Rejected(E),
+    Storage(anyhow::Error),
+}
+
+/// Reads clone the published Arc. The independent writer mutex serializes each
+/// check, transform, durable write, hot-apply, and publication as one operation.
 pub struct RoutingPolicyStore {
-    current: parking_lot::RwLock<Arc<RoutingPolicy>>,
+    current: parking_lot::RwLock<Arc<VersionedRoutingPolicy>>,
+    writers: parking_lot::Mutex<()>,
     store: Option<Arc<FileStore>>,
 }
 
 impl RoutingPolicyStore {
-    /// 无持久化构建（测试用；配置不落盘）。
     pub fn in_memory(policy: RoutingPolicy) -> Self {
-        Self {
-            current: parking_lot::RwLock::new(Arc::new(policy)),
-            store: None,
+        Self::from_record(None, Self::initial_record(policy))
+    }
+
+    fn initial_record(policy: RoutingPolicy) -> VersionedRoutingPolicy {
+        VersionedRoutingPolicy {
+            policy: Arc::new(policy),
+            routing_revision: new_revision(),
+            previous_routing_profiles: None,
         }
     }
 
-    /// 带持久化构建（启动时调用，自动加载已存配置）。
+    fn from_record(store: Option<Arc<FileStore>>, record: VersionedRoutingPolicy) -> Self {
+        Self {
+            current: parking_lot::RwLock::new(Arc::new(record)),
+            writers: parking_lot::Mutex::new(()),
+            store,
+        }
+    }
+
     pub fn with_store(store: Arc<FileStore>) -> Self {
-        let policy = store
-            .get::<RoutingPolicy>(ROUTING_POLICY_KEY)
+        let record = store
+            .get::<PersistedRoutingPolicy>(ROUTING_POLICY_KEY)
             .ok()
             .flatten()
-            .unwrap_or_default();
-        Self {
-            current: parking_lot::RwLock::new(Arc::new(policy)),
-            store: Some(store),
-        }
+            .map(|saved| VersionedRoutingPolicy {
+                policy: Arc::new(saved.policy),
+                routing_revision: saved.routing_revision,
+                previous_routing_profiles: saved.previous_routing_profiles,
+            })
+            .unwrap_or_else(|| Self::initial_record(RoutingPolicy::default()));
+        Self::from_record(Some(store), record)
     }
 
-    /// 当前生效配置快照（每请求调用，Arc clone 廉价）。
+    /// Keep the data-plane read to a cheap Arc clone with no filesystem access.
     pub fn snapshot(&self) -> Arc<RoutingPolicy> {
-        self.current.read().clone()
+        self.current.read().policy.clone()
     }
 
-    /// 更新并持久化（返回生效值）。
-    ///
-    /// 写入前做档案上限校验（契约 §1/§3）：**超限拒绝写入**（返回 Err），
-    /// 不静默截断 —— 静默截断会让界面显示的配置与实际生效的不一致。
-    pub fn update(&self, policy: RoutingPolicy) -> anyhow::Result<RoutingPolicy> {
+    pub fn versioned_snapshot(&self) -> (Arc<RoutingPolicy>, String) {
+        let current = self.current.read();
+        (current.policy.clone(), current.routing_revision.clone())
+    }
+
+    pub fn history(&self) -> (String, Option<PreviousRoutingProfiles>) {
+        let current = self.current.read();
+        (
+            current.routing_revision.clone(),
+            current.previous_routing_profiles.clone(),
+        )
+    }
+
+    pub fn edit<T, E>(
+        &self,
+        expected: Option<&str>,
+        change: impl FnOnce(&mut RoutingPolicy, Option<&PreviousRoutingProfiles>) -> Result<T, E>,
+        hot_apply: impl FnOnce(&RoutingPolicy),
+    ) -> Result<(Arc<RoutingPolicy>, String, T), RoutingWriteError<E>> {
+        let _guard = self.writers.lock();
+        let before = self.current.read().clone();
+        if expected.is_some_and(|revision| revision != before.routing_revision) {
+            return Err(RoutingWriteError::Conflict);
+        }
+        let mut policy = before.policy.as_ref().clone();
+        let ret = change(&mut policy, before.previous_routing_profiles.as_ref())
+            .map_err(RoutingWriteError::Rejected)?;
         policy
             .profiles
             .validate()
-            .map_err(|e| anyhow::anyhow!("路由档案超限：{e}"))?;
-        if let Some(store) = &self.store {
-            store.put(ROUTING_POLICY_KEY, &policy)?;
+            .map_err(|e| RoutingWriteError::InvalidProfiles(e.to_string()))?;
+        if &policy == before.policy.as_ref() {
+            return Ok((before.policy.clone(), before.routing_revision.clone(), ret));
         }
-        *self.current.write() = Arc::new(policy.clone());
-        Ok(policy)
+        let previous = if policy.profiles != before.policy.profiles {
+            Some(PreviousRoutingProfiles {
+                revision: before.routing_revision.clone(),
+                profiles: before.policy.profiles.clone(),
+            })
+        } else {
+            before.previous_routing_profiles.clone()
+        };
+        let record = Arc::new(VersionedRoutingPolicy {
+            policy: Arc::new(policy),
+            routing_revision: new_revision(),
+            previous_routing_profiles: previous,
+        });
+        if let Some(store) = &self.store {
+            store
+                .put(
+                    ROUTING_POLICY_KEY,
+                    &PersistedRoutingPolicyRef {
+                        policy: &record.policy,
+                        routing_revision: &record.routing_revision,
+                        previous_routing_profiles: &record.previous_routing_profiles,
+                    },
+                )
+                .map_err(RoutingWriteError::Storage)?;
+        }
+        hot_apply(&record.policy);
+        *self.current.write() = record.clone();
+        Ok((record.policy.clone(), record.routing_revision.clone(), ret))
+    }
+
+    /// Compatibility entry for callers replacing the entire policy deliberately.
+    pub fn update(&self, policy: RoutingPolicy) -> anyhow::Result<RoutingPolicy> {
+        self.edit(
+            None,
+            |next, _| {
+                *next = policy;
+                Ok::<(), std::convert::Infallible>(())
+            },
+            |_| {},
+        )
+        .map(|(policy, _, ())| policy.as_ref().clone())
+        .map_err(|e| match e {
+            RoutingWriteError::Storage(error) => error,
+            RoutingWriteError::InvalidProfiles(error) => anyhow::anyhow!("路由档案超限：{error}"),
+            RoutingWriteError::Rejected(never) => match never {},
+            RoutingWriteError::Conflict => unreachable!("an unconditional edit cannot conflict"),
+        })
     }
 }
 
@@ -1083,36 +1206,52 @@ where
     let mut skipped = SkipSummary::default();
     for (index, candidate) in candidates.iter().enumerate() {
         let ch: &'a crate::channel::Channel = std::borrow::Borrow::borrow(candidate);
-        // provider 口径按渠道形态取（与 `api/openai/resolve.rs::channel_matches_
-        // allowed_providers` 同一命名空间，P0 修复）：
-        // - **存量插件渠道**的真实 provider 是 `plugin_provider`，`channel_type`
-        //   只是字面量 `"plugin"`（已不产生候选，保留匹配形状）；
-        // - **存量账号型渠道**没有单一 provider，渠道级一律放行（不再产生候选）；
-        // - 其余渠道：provider = `channel_type.as_str()`。
-        let provider: Option<&str> = match ch.channel_type {
-            crate::channel::ChannelType::Account => None,
-            crate::channel::ChannelType::Plugin => Some(ch.plugin_provider.as_str()),
-            other => Some(other.as_str()),
-        };
-        if let Some(provider) = provider {
-            if scope
-                .disabled_providers
-                .iter()
-                .any(|p| p.as_str() == provider)
-            {
+        match route_profile_exclusion(policy, profile, ch) {
+            Some("provider_disabled") => {
                 skipped.provider_disabled += 1;
                 continue;
             }
-            if listed && !scope.providers.iter().any(|p| p.as_str() == provider) {
+            Some("provider_not_allowed") => {
                 skipped.provider_not_allowed += 1;
                 continue;
             }
+            _ => {}
         }
         kept.push(CandidateRef { channel: ch, index });
     }
     RoutePlan {
         candidates: PlanCandidates::Kept(kept),
         skipped,
+    }
+}
+
+/// Same provider predicate used by route planning and administrative evidence.
+pub(crate) fn route_profile_exclusion(
+    policy: &RoutingPolicy,
+    profile: &ResolvedProfile,
+    channel: &crate::channel::Channel,
+) -> Option<&'static str> {
+    if !policy.enabled {
+        return None;
+    }
+    let provider = match channel.channel_type {
+        crate::channel::ChannelType::Account => return None,
+        crate::channel::ChannelType::Plugin => channel.plugin_provider.as_str(),
+        other => other.as_str(),
+    };
+    let scope = &profile.scope;
+    if scope
+        .disabled_providers
+        .iter()
+        .any(|p| p.as_str() == provider)
+    {
+        Some("provider_disabled")
+    } else if matches!(scope.provider_scope, ProviderScope::Listed)
+        && !scope.providers.iter().any(|p| p.as_str() == provider)
+    {
+        Some("provider_not_allowed")
+    } else {
+        None
     }
 }
 

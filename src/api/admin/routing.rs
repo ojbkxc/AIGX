@@ -12,7 +12,7 @@
 //! - 调度权重：`ChannelStore::set_scheduler_config`（原闲置接线，接上）
 
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,11 +22,40 @@ use super::super::openai::AppState;
 use super::common::verify_admin;
 use super::routing_workspace::provider_label;
 use crate::channel::routing_policy::{
-    caps, BreakerPolicy, RequestNeeds, RouteStrategy, RoutingGroup, RoutingPolicy, RoutingProfiles,
-    StickyMode,
+    caps, BreakerPolicy, RequestNeeds, RouteStrategy, RoutingGroup, RoutingPolicy,
+    RoutingPolicyStore, RoutingProfiles, RoutingWriteError, StickyMode,
 };
 use crate::channel::Channel;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+type RoutingApiError = (StatusCode, Json<Value>);
+
+fn routing_write_error(error: RoutingWriteError<RoutingApiError>) -> RoutingApiError {
+    match error {
+        RoutingWriteError::Conflict => super::common::error_response(
+            "路由已被其他操作修改，请重新读取后再试",
+            StatusCode::CONFLICT,
+        ),
+        RoutingWriteError::InvalidProfiles(error) => super::common::error_response(
+            &format!("路由档案超限：{error}"),
+            StatusCode::BAD_REQUEST,
+        ),
+        RoutingWriteError::Rejected(error) => error,
+        RoutingWriteError::Storage(error) => super::common::error_response(
+            &format!("路由策略持久化失败: {error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+fn profiles_response(policy: &RoutingPolicy, revision: String) -> Json<Value> {
+    Json(json!({
+        "enabled": policy.enabled,
+        "profiles": policy.profiles,
+        "revision": revision,
+    }))
+}
 
 /// GET /api/routing — 当前路由策略 + 运行时状态。
 pub async fn handle_get_routing(
@@ -34,7 +63,7 @@ pub async fn handle_get_routing(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let policy = state.routing_policy.snapshot();
+    let (policy, revision) = state.routing_policy.versioned_snapshot();
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
     let breaker_open = breaker_map.values().filter(|s| *s == "open").count();
     let breaker_halfopen = breaker_map.values().filter(|s| *s == "halfopen").count();
@@ -48,6 +77,7 @@ pub async fn handle_get_routing(
         // #40：只**新增**字段（既有字段语义不变，旧前端不受影响）
         "enabled": policy.enabled,
         "profiles": policy.profiles,
+        "revision": revision,
         "runtime": {
             "affinity_entries": state.channel_store.affinity_cache().len(),
             "breaker_open": breaker_open,
@@ -77,6 +107,8 @@ pub struct RoutingUpdateRequest {
     /// #40 多规则档案总开关（缺省 = 保持现值）
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,8 +136,32 @@ pub async fn handle_update_routing(
     Json(req): Json<RoutingUpdateRequest>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let mut policy = state.routing_policy.snapshot().as_ref().clone();
+    let expected = req.expected_revision.clone();
+    let (policy, revision, ()) = state
+        .routing_policy
+        .edit(
+            expected.as_deref(),
+            |policy, _| apply_base_routing_request(policy, req),
+            |policy| apply_routing_runtime(&state, policy),
+        )
+        .map_err(routing_write_error)?;
 
+    Ok(Json(json!({
+        "strategy": policy.strategy,
+        "sticky": policy.sticky,
+        "priority": policy.priority,
+        "breaker": policy.breaker,
+        "scheduler_weights": policy.scheduler_weights,
+        "enabled": policy.enabled,
+        "profiles": policy.profiles,
+        "revision": revision,
+    })))
+}
+
+fn apply_base_routing_request(
+    policy: &mut RoutingPolicy,
+    req: RoutingUpdateRequest,
+) -> Result<(), RoutingApiError> {
     if let Some(s) = req.strategy.as_deref() {
         match RouteStrategy::from_str_opt(s) {
             Some(v) => policy.strategy = v,
@@ -196,23 +252,37 @@ pub async fn handle_update_routing(
         policy.enabled = v;
     }
 
-    // 持久化 + 快照热更（策略/粘性下一请求生效）
-    //
-    // 档案上限校验（#40 契约 §1/§3）：超限**拒绝写入**（400，客户端问题），
-    // 不静默截断；`store.update` 内还有同一道校验兜底（防别的写入路径绕过）。
-    if let Err(e) = policy.profiles.validate() {
-        return Err(super::common::error_response(
-            &format!("路由档案超限：{e}"),
-            axum::http::StatusCode::BAD_REQUEST,
-        ));
-    }
-    state.routing_policy.update(policy.clone()).map_err(|e| {
+    Ok(())
+}
+
+/// Administrative whole-policy import (CloudSync or backup restore) participates
+/// in the same writer lock. Remote/local backup metadata cannot import a token.
+pub(crate) fn replace_imported_routing_policy(
+    state: &AppState,
+    expected_revision: &str,
+    value: Value,
+) -> Result<(), RoutingApiError> {
+    let incoming = serde_json::from_value::<RoutingPolicy>(value).map_err(|error| {
         super::common::error_response(
-            &format!("路由策略持久化失败: {e}"),
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("导入路由配置无法读取: {error}"),
+            StatusCode::BAD_REQUEST,
         )
     })?;
+    state
+        .routing_policy
+        .edit(
+            Some(expected_revision),
+            |policy, _| {
+                *policy = incoming;
+                Ok(())
+            },
+            |policy| apply_routing_runtime(state, policy),
+        )
+        .map(|_| ())
+        .map_err(routing_write_error)
+}
 
+pub(crate) fn apply_routing_runtime(state: &AppState, policy: &RoutingPolicy) {
     // 断路器热更（下一请求生效）：开关 + 三参一起下发。
     // enabled=false 时 set_enabled(false) 让 allow_request 恒放行
     // （记账保留），此前"关闭仍按默认 5/30s 熔断"是假开关。
@@ -251,17 +321,6 @@ pub async fn handle_update_routing(
         policy.scheduler_weights.rpm_weight,
         policy.scheduler_weights.latency_weight,
     );
-
-    Ok(Json(json!({
-        "strategy": policy.strategy,
-        "sticky": policy.sticky,
-        "priority": policy.priority,
-        "breaker": policy.breaker,
-        "scheduler_weights": policy.scheduler_weights,
-        // #40 新增字段（既有字段不变）
-        "enabled": policy.enabled,
-        "profiles": policy.profiles,
-    })))
 }
 
 /// 默认值（前端「恢复默认」按钮用；不落盘，仅回显）。
@@ -315,23 +374,24 @@ pub async fn handle_routing_queue(
     );
     // 在当前模型键上预演，不模拟真实请求的多目标、Key 权限或会话状态。
     let routing_name = state.model_mapper.resolve(scope_name);
-    let ordered = state.channel_store.preview_model_candidates(
+    let selection = state.channel_store.preview_model_candidates(
         &routing_name,
         profile.strategy,
         &state.pricing_store,
     );
-    let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &ordered);
+    let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
-    let (ordered_json, blocked_json) = queue_projection(&state, &plan, &breaker_map);
+    let (ordered_json, blocked_json) =
+        queue_projection(&policy, &profile, &selection, &plan, &breaker_map);
 
     Ok(Json(json!({
         "strategy": profile.strategy,
         "sticky": profile.sticky,
         "priority": profile.priority,
         "model": model,
-        // A2A 同名字段：点名了模型但没有任何渠道声明它 → false（界面据此提示
-        // 「这个模型还没有可用来源」，而不是展示一张空队列）
-        "modelKnown": model.map(|_| !ordered.is_empty()),
+        // 旧客户端兼容字段：它表示档案裁剪前存在可用渠道，并不等价于模型声明。
+        "modelKnown": model.map(|_| !selection.candidates.is_empty()),
+        "previewState": model.map(|_| preview_state(&selection, &plan)),
         "pickedId": plan.first().map(|c| c.id.clone()),
         "ordered": ordered_json,
         "blocked": blocked_json,
@@ -352,7 +412,9 @@ pub async fn handle_routing_queue(
 /// 账号级候选，AIGX 的候选是**渠道级**（账号身份在选号时才确定），故不编造，
 /// 差异记入交付清单）。新增字段只增不改：既有 `id/name/provider/state` 语义不变。
 pub(crate) fn queue_projection(
-    state: &AppState,
+    policy: &RoutingPolicy,
+    profile: &crate::channel::routing_policy::ResolvedProfile,
+    selection: &crate::channel::PreviewChannelSelection,
     plan: &crate::channel::routing_policy::RoutePlan<'_, std::sync::Arc<Channel>>,
     breaker_map: &std::collections::HashMap<String, String>,
 ) -> (Vec<Value>, Vec<Value>) {
@@ -380,37 +442,62 @@ pub(crate) fn queue_projection(
         })
         .collect();
 
-    // 被挡在门外的启用渠道：进不了 ordered 的都算（冷却/熔断/流控/未声明该模型）
-    let ordered_ids: Vec<&str> = plan.iter().map(|c| c.id.as_str()).collect();
-    let blocked_json: Vec<Value> = state
-        .channel_store
-        .list()
+    let blocked_json = selection
+        .excluded
         .iter()
-        .filter(|c| c.is_enabled() && !ordered_ids.contains(&c.id.as_str()))
-        .map(|c| {
-            let breaker_status = breaker_map
-                .get(&c.id)
-                .cloned()
-                .unwrap_or_else(|| "closed".to_string());
-            let reason = if breaker_status == "open" {
-                "断路器打开"
-            } else if breaker_status == "halfopen" {
-                "断路器半开（试探中）"
-            } else {
-                "冷却中 / 流控受限 / 未声明该模型"
-            };
+        .map(|(ch, reason)| (ch, *reason))
+        .chain(selection.candidates.iter().filter_map(|ch| {
+            crate::channel::routing_policy::route_profile_exclusion(policy, profile, ch)
+                .map(|reason| (ch.as_ref(), reason))
+        }))
+        .map(|(c, reason)| {
+            let breaker_status = breaker_map.get(&c.id).map_or("closed", String::as_str);
             json!({
                 "id": c.id,
                 "name": c.name,
                 "provider": c.channel_type.as_str(),
                 "providerLabel": provider_label(c.channel_type.as_str()),
                 "state": breaker_status,
-                "reason": reason,
+                "reasonCode": reason,
+                "reason": preview_reason_label(reason),
                 "priority": c.priority,
             })
         })
         .collect();
     (ordered_json, blocked_json)
+}
+
+pub(crate) fn preview_state(
+    selection: &crate::channel::PreviewChannelSelection,
+    plan: &crate::channel::routing_policy::RoutePlan<'_, std::sync::Arc<Channel>>,
+) -> &'static str {
+    if !plan.is_empty() {
+        "available"
+    } else if !selection.has_model_match {
+        "not_declared"
+    } else if selection.candidates.is_empty() {
+        "unavailable"
+    } else {
+        "filtered_by_profile"
+    }
+}
+
+fn preview_reason_label(code: &str) -> &str {
+    match code {
+        "channel_disabled" => "渠道已停用",
+        "model_not_declared" => "渠道未声明该模型",
+        "channel_cooldown" => "渠道冷却中",
+        "cooldown_probe_in_flight" => "渠道恢复探测已在进行",
+        "circuit_unavailable" => "渠道被断路器拦截",
+        "breaker_probe_in_flight" => "断路器恢复探测已在进行",
+        "aimd_limited" => "渠道受自适应限流",
+        "model_isolated" => "该渠道的模型已隔离",
+        "model_cooldown" => "该渠道的模型暂时冷却",
+        "capability_unavailable" => "渠道不满足能力要求",
+        "provider_disabled" => "提供商被当前规则排除",
+        "provider_not_allowed" => "提供商不在当前规则名单",
+        _ => code,
+    }
 }
 
 // ── 粘滞会话管理面（#38；对照 Agent2API routing_workspace 的 get_sticky/clear_sticky）──
@@ -564,73 +651,101 @@ pub async fn handle_get_routing_profiles(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let policy = state.routing_policy.snapshot();
-    Ok(Json(json!({
-        "enabled": policy.enabled,
-        "profiles": policy.profiles,
-    })))
+    let (policy, revision) = state.routing_policy.versioned_snapshot();
+    Ok(profiles_response(&policy, revision))
 }
 
-/// PUT /api/routing/profiles 请求体：**只承载 profiles 本体**（整份替换 ——
-/// 模型级档案/组的增量编辑走单组端点或先 GET 改完再 PUT）。
-///
-/// **没有 `enabled` 字段（有意为之）**：总开关的唯一写入口是
-/// `PUT /api/routing`（[`handle_update_routing`]，前端 fe-routing 已联调）。
-/// 同一字段留两个写入口就是两份真相 —— `enabled` 在本请求体里根本不存在，
-/// 读-改-写路径天然保留其原值，不会被整份替换冲成默认。
+/// Whole-profile replacement; missing expected_revision is accepted for legacy clients.
 #[derive(Debug, Deserialize)]
 pub struct RoutingProfilesUpdate {
     #[serde(default)]
     pub profiles: Option<RoutingProfiles>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
-/// PUT /api/routing/profiles — 保存 profiles 本体（上限校验，超限 400 拒绝写入）。
-///
-/// 写路径：读当前快照 → 只替换 `profiles` 字段 → `validate()` → `update()`；
-/// `enabled` 等其余字段保持原值。总开关走 `PUT /api/routing`。
 pub async fn handle_put_routing_profiles(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<RoutingProfilesUpdate>,
-) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, RoutingApiError> {
     verify_admin(&state, &headers).await?;
-    let saved = replace_routing_profiles(&state.routing_policy, req.profiles)
-        .map_err(|(code, msg)| super::common::error_response(&msg, code))?;
-    Ok(Json(json!({
-        "enabled": saved.enabled,
-        "profiles": saved.profiles,
-    })))
+    let (saved, revision) = replace_routing_profiles(
+        &state.routing_policy,
+        req.profiles,
+        req.expected_revision.as_deref(),
+    )?;
+    Ok(profiles_response(&saved, revision))
 }
 
-/// [`handle_put_routing_profiles`] 的写入逻辑（纯函数，handler 与端点级单测
-/// 共用同一份判定）：读当前快照 → 只替换 `profiles` 字段（`None` = 不动，
-/// 端点契约「提供哪份改哪份」）→ `validate()` 超限拒绝 → `update()` 落盘热更。
-///
-/// `enabled` 等其余字段**原样保留**（update 是整份替换的 copy-on-write，
-/// 读-改-写保证它们不被冲掉）——这是「enabled 唯一写入口是 `PUT /api/routing`」
-/// 的实现侧闸门，单测 `replace_routing_profiles_swaps_body_and_keeps_enabled`
-/// 钉住。
 fn replace_routing_profiles(
-    store: &crate::channel::routing_policy::RoutingPolicyStore,
+    store: &RoutingPolicyStore,
     profiles: Option<RoutingProfiles>,
-) -> Result<RoutingPolicy, (axum::http::StatusCode, String)> {
-    let mut policy = store.snapshot().as_ref().clone();
-    if let Some(p) = profiles {
-        policy.profiles = p;
-    }
-    if let Err(e) = policy.profiles.validate() {
-        return Err((
-            axum::http::StatusCode::BAD_REQUEST,
-            format!("路由档案超限：{e}"),
-        ));
-    }
-    // store.update 内再跑一次 validate（防其他写入路径绕过的兜底）
-    store.update(policy).map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("路由策略持久化失败: {e}"),
+    expected_revision: Option<&str>,
+) -> Result<(Arc<RoutingPolicy>, String), RoutingApiError> {
+    store
+        .edit(
+            expected_revision,
+            |policy, _| {
+                if let Some(profiles) = profiles {
+                    policy.profiles = profiles;
+                }
+                Ok(())
+            },
+            |_| {},
         )
-    })
+        .map(|(policy, revision, ())| (policy, revision))
+        .map_err(routing_write_error)
+}
+
+pub async fn handle_get_routing_profiles_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, RoutingApiError> {
+    verify_admin(&state, &headers).await?;
+    let (revision, previous) = state.routing_policy.history();
+    Ok(Json(json!({ "revision": revision, "previous": previous })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RoutingProfilesRestore {
+    expected_revision: String,
+    target_revision: String,
+}
+
+pub async fn handle_restore_routing_profiles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RoutingProfilesRestore>,
+) -> Result<Json<Value>, RoutingApiError> {
+    verify_admin(&state, &headers).await?;
+    let (saved, revision) = restore_routing_profiles(&state.routing_policy, req)?;
+    Ok(profiles_response(&saved, revision))
+}
+
+fn restore_routing_profiles(
+    store: &RoutingPolicyStore,
+    req: RoutingProfilesRestore,
+) -> Result<(Arc<RoutingPolicy>, String), RoutingApiError> {
+    store
+        .edit(
+            Some(&req.expected_revision),
+            |policy, previous| {
+                let previous = previous
+                    .filter(|entry| entry.revision == req.target_revision)
+                    .ok_or_else(|| {
+                        super::common::error_response(
+                            "该路由档案版本已不可恢复，请重新读取",
+                            StatusCode::CONFLICT,
+                        )
+                    })?;
+                policy.profiles = previous.profiles.clone();
+                Ok(())
+            },
+            |_| {},
+        )
+        .map(|(policy, revision, ())| (policy, revision))
+        .map_err(routing_write_error)
 }
 
 /// GET /api/routing/groups — 路由组全量列表（对照 Agent2API 3.6.1
@@ -764,28 +879,27 @@ pub async fn handle_put_routing_group(
             axum::http::StatusCode::BAD_REQUEST,
         ));
     }
-    let mut policy = state.routing_policy.snapshot().as_ref().clone();
-    if policy.profiles.group(&id).is_none() && policy.profiles.groups.len() >= caps::MAX_GROUPS {
-        return Err(super::common::error_response(
-            &format!("路由组数已达上限 {}", caps::MAX_GROUPS),
-            axum::http::StatusCode::BAD_REQUEST,
-        ));
-    }
-    policy.profiles.upsert_group(group);
-    if let Err(e) = policy.profiles.validate() {
-        return Err(super::common::error_response(
-            &format!("路由档案超限：{e}"),
-            axum::http::StatusCode::BAD_REQUEST,
-        ));
-    }
-    let saved = state.routing_policy.update(policy).map_err(|e| {
-        super::common::error_response(
-            &format!("路由策略持久化失败: {e}"),
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+    let (saved, revision, ()) = state
+        .routing_policy
+        .edit(
+            None,
+            |policy, _| {
+                if policy.profiles.group(&id).is_none()
+                    && policy.profiles.groups.len() >= caps::MAX_GROUPS
+                {
+                    return Err(super::common::error_response(
+                        &format!("路由组数已达上限 {}", caps::MAX_GROUPS),
+                        StatusCode::BAD_REQUEST,
+                    ));
+                }
+                policy.profiles.upsert_group(group);
+                Ok(())
+            },
+            |_| {},
         )
-    })?;
+        .map_err(routing_write_error)?;
     let group = saved.profiles.group(&id).cloned();
-    Ok(Json(json!({ "group": group })))
+    Ok(Json(json!({ "group": group, "revision": revision })))
 }
 
 /// DELETE /api/routing/profiles/group/:id — 删除组并连带清各档案层
@@ -796,23 +910,27 @@ pub async fn handle_delete_routing_group(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let mut policy = state.routing_policy.snapshot().as_ref().clone();
-    let refs_before = policy.profiles.default_group_refs(&id);
-    if !policy.profiles.remove_group(&id) {
-        return Err(super::common::error_response(
-            &format!("路由组 `{id}` 不存在"),
-            axum::http::StatusCode::NOT_FOUND,
-        ));
-    }
-    state.routing_policy.update(policy).map_err(|e| {
-        super::common::error_response(
-            &format!("路由策略持久化失败: {e}"),
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+    let (_, revision, refs_before) = state
+        .routing_policy
+        .edit(
+            None,
+            |policy, _| {
+                let refs_before = policy.profiles.default_group_refs(&id);
+                if !policy.profiles.remove_group(&id) {
+                    return Err(super::common::error_response(
+                        &format!("路由组 `{id}` 不存在"),
+                        StatusCode::NOT_FOUND,
+                    ));
+                }
+                Ok(refs_before)
+            },
+            |_| {},
         )
-    })?;
+        .map_err(routing_write_error)?;
     Ok(Json(json!({
         "removed": id,
         "clearedDefaultGroupRefs": refs_before,
+        "revision": revision,
     })))
 }
 
@@ -863,14 +981,15 @@ pub async fn handle_routing_preview(
         &state.model_mapper,
         group_id,
     );
-    let ordered = state.channel_store.preview_model_candidates(
+    let selection = state.channel_store.preview_model_candidates(
         &state.model_mapper.resolve(model),
         profile.strategy,
         &state.pricing_store,
     );
-    let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &ordered);
+    let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
-    let (ordered_json, blocked_json) = queue_projection(&state, &plan, &breaker_map);
+    let (ordered_json, blocked_json) =
+        queue_projection(&policy, &profile, &selection, &plan, &breaker_map);
 
     Ok(Json(json!({
         "model": model,
@@ -887,6 +1006,7 @@ pub async fn handle_routing_preview(
             "provenance": profile.provenance,
             "appliedLayers": profile.provenance.applied_layers(),
         },
+        "previewState": preview_state(&selection, &plan),
         "pickedId": plan.first().map(|c| c.id.clone()),
         "ordered": ordered_json,
         "blocked": blocked_json,
@@ -903,6 +1023,51 @@ mod tests {
 
     fn store() -> crate::channel::routing_policy::RoutingPolicyStore {
         crate::channel::routing_policy::RoutingPolicyStore::in_memory(RoutingPolicy::default())
+    }
+
+    #[test]
+    fn preview_projection_distinguishes_missing_unavailable_and_profile_exclusions() {
+        use crate::channel::routing_policy::{plan_route, ResolvedProfile};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let model_mapper = crate::model::ModelMapper::new(Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        ));
+        let mut policy = RoutingPolicy::default();
+        policy.enabled = true;
+        let mut profile: ResolvedProfile =
+            crate::channel::routing_policy::resolve_profile(&policy, "m", &model_mapper, None);
+        let mut selection = crate::channel::PreviewChannelSelection {
+            candidates: Vec::new(),
+            excluded: Vec::new(),
+            has_model_match: false,
+        };
+        let plan = plan_route(&policy, &profile, &selection.candidates);
+        assert_eq!(preview_state(&selection, &plan), "not_declared");
+        selection.has_model_match = true;
+        let plan = plan_route(&policy, &profile, &selection.candidates);
+        assert_eq!(preview_state(&selection, &plan), "unavailable");
+
+        let ch: Channel = serde_json::from_value(json!({
+            "id": "fixture",
+            "name": "Fixture",
+            "channel_type": "openai_compatible",
+        }))
+        .unwrap();
+        selection.candidates.push(Arc::new(ch));
+        let plan = plan_route(&policy, &profile, &selection.candidates);
+        assert_eq!(preview_state(&selection, &plan), "available");
+        profile
+            .scope
+            .disabled_providers
+            .push("openai_compatible".into());
+        let plan = plan_route(&policy, &profile, &selection.candidates);
+        assert_eq!(preview_state(&selection, &plan), "filtered_by_profile");
+        let (ordered, blocked) =
+            queue_projection(&policy, &profile, &selection, &plan, &Default::default());
+        assert!(ordered.is_empty());
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0]["reasonCode"], "provider_disabled");
     }
 
     /// 造一个路由组（strategy/sticky 缺省 = 继承上层，三态语义）。
@@ -991,7 +1156,7 @@ mod tests {
             .unwrap();
 
         for kind in ["models", "groups", "providers", "accounts", "sort_rules"] {
-            let err = replace_routing_profiles(&store, Some(over_limit(kind)))
+            let err = replace_routing_profiles(&store, Some(over_limit(kind)), None)
                 .expect_err("超限必须拒绝写入");
             assert_eq!(
                 err.0,
@@ -999,9 +1164,12 @@ mod tests {
                 "{kind} 映射 400"
             );
             assert!(
-                err.1.contains("超限"),
+                err.1 .0["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("超限"),
                 "{kind} 的报错应含「超限」：{}",
-                err.1
+                err.1 .0
             );
             // 现值原样：enabled / strategy 保留、档案数不变
             let snap = store.snapshot();
@@ -1036,7 +1204,7 @@ mod tests {
                 ..RoutingProfile::default()
             },
         );
-        let out = replace_routing_profiles(&store, Some(next)).unwrap();
+        let (out, _) = replace_routing_profiles(&store, Some(next), None).unwrap();
         assert!(out.enabled, "enabled 不是本端点的写入口，必须保留现值");
         assert!(out.profiles.groups.is_empty(), "整份替换：旧组不残留");
         assert_eq!(
@@ -1062,9 +1230,116 @@ mod tests {
                 ..RoutingPolicy::default()
             })
             .unwrap();
-        let out = replace_routing_profiles(&store, None).unwrap();
+        let (out, _) = replace_routing_profiles(&store, None, None).unwrap();
         assert!(out.enabled);
         assert_eq!(out.profiles.groups.len(), 1);
         assert_eq!(out.profiles.groups[0].id, "old");
+    }
+    #[test]
+    fn versioned_profile_save_conflicts_with_a_sibling_edit() {
+        let store = store();
+        let (_, old_rev) = store.versioned_snapshot();
+        store
+            .edit(
+                None,
+                |policy, _| {
+                    policy.enabled = true;
+                    Ok::<(), std::convert::Infallible>(())
+                },
+                |_| {},
+            )
+            .unwrap();
+        let err =
+            replace_routing_profiles(&store, Some(RoutingProfiles::default()), Some(&old_rev))
+                .expect_err("stale save");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(store.snapshot().enabled);
+        assert!(store.history().1.is_none());
+    }
+
+    #[test]
+    fn profile_restore_is_bounded_version_checked_and_durable() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let files = Arc::new(crate::storage::FileStore::new(temp.path().to_owned()));
+        let original = RoutingPolicy {
+            enabled: true,
+            strategy: RouteStrategy::Ranked,
+            ..Default::default()
+        };
+        // Legacy on-disk shape has no revision metadata.
+        files
+            .put(
+                crate::channel::routing_policy::ROUTING_POLICY_KEY,
+                &original,
+            )
+            .unwrap();
+        let store = RoutingPolicyStore::with_store(files.clone());
+        let (_, first_rev) = store.versioned_snapshot();
+        let mut profiles = RoutingProfiles::default();
+        profiles.global.strategy = Some(RouteStrategy::RoundRobin);
+        let (_, second_rev) =
+            replace_routing_profiles(&store, Some(profiles.clone()), Some(&first_rev)).unwrap();
+        let store = RoutingPolicyStore::with_store(files);
+        assert_eq!(store.versioned_snapshot().1, second_rev);
+        assert_eq!(store.history().1.unwrap().revision, first_rev);
+        // Both mismatch forms must leave the current snapshot and undo slot intact.
+        for (expected_revision, target_revision) in [
+            (first_rev.clone(), first_rev.clone()),
+            (second_rev.clone(), second_rev.clone()),
+        ] {
+            let err = restore_routing_profiles(
+                &store,
+                RoutingProfilesRestore {
+                    expected_revision,
+                    target_revision,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.0, StatusCode::CONFLICT);
+        }
+        let (restored, new_rev) = restore_routing_profiles(
+            &store,
+            RoutingProfilesRestore {
+                expected_revision: second_rev.clone(),
+                target_revision: first_rev.clone(),
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            new_rev, first_rev,
+            "restoring content must not restore its old token"
+        );
+        assert_eq!(*restored, original, "restore must not change base settings");
+        let (_, previous) = store.history();
+        let previous = previous.unwrap();
+        assert_eq!(previous.revision, second_rev);
+        assert_eq!(
+            previous.profiles, profiles,
+            "restoring preserves an undo of the restore"
+        );
+    }
+
+    #[test]
+    fn only_one_writer_can_commit_the_same_base_revision() {
+        let store = store();
+        let (_, revision) = store.versioned_snapshot();
+        let write = |strategy| {
+            let mut profiles = RoutingProfiles::default();
+            profiles.global.strategy = Some(strategy);
+            replace_routing_profiles(&store, Some(profiles), Some(&revision)).map_err(|err| err.0)
+        };
+        let results = std::thread::scope(|scope| {
+            let one = scope.spawn(|| write(RouteStrategy::RoundRobin));
+            let two = scope.spawn(|| write(RouteStrategy::Ranked));
+            [one.join().unwrap(), two.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(StatusCode::CONFLICT)))
+                .count(),
+            1
+        );
     }
 }

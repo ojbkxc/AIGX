@@ -197,7 +197,7 @@ pub fn build(
         if !is_synced_key(&key) {
             continue;
         }
-        let value: Value = match store.get(&key) {
+        let mut value: Value = match store.get(&key) {
             Ok(Some(value)) => value,
             // 竞态下键被删：跳过
             Ok(None) => continue,
@@ -207,6 +207,15 @@ pub fn build(
                 continue;
             }
         };
+        // Revision and undo history are local to a particular running server.
+        // Synchronizing them causes revision ping-pong and remote undo imports.
+        if key == crate::channel::routing_policy::ROUTING_POLICY_KEY {
+            if let Some(value) = value.as_object_mut() {
+                for field in crate::channel::routing_policy::LOCAL_ROUTING_METADATA_FIELDS {
+                    value.remove(*field);
+                }
+            }
+        }
         let hash = hash_value(&value);
         let updated_at = versions
             .get(&key)

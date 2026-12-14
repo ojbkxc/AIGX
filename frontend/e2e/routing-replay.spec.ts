@@ -94,7 +94,7 @@ const FLAT_SNAP = {
 async function openReplayPanel(page: import('@playwright/test').Page, requestId: string): Promise<void> {
   await loginAsAdmin(page);
   // 路由域已从「系统设置 → 路由」独立成页（#40）：/routing 单页多模式
-  await page.goto('/routing');
+  await page.goto('/routing?from=replay-test');
   // v1.0.65 起路由页 rail 用 button.rt-nav-item（不再是 role=tab）
   // v1.0.66 起「请求回放」提到顶部模式分段（.rt-mode-btn），不再是 rail 项
   await page.locator('.rt-mode-btn', { hasText: '请求回放' }).click();
@@ -106,13 +106,20 @@ async function openReplayPanel(page: import('@playwright/test').Page, requestId:
   await expect(page.locator('.rr-panel h2', { hasText: '路由回放' })).toBeVisible();
   await page.getByPlaceholder('粘贴请求日志里的请求 ID').fill(requestId);
   // rail 也有一个「回放」按钮，限定到回放面板内避免 strict mode 歧义
-  await page.locator('.rr-panel').getByRole('button', { name: '回放', exact: true }).click();
+  await page.getByLabel('请求 ID', { exact: true }).press('Enter');
+  await expect(page).toHaveURL((url) => url.searchParams.get('request') === requestId && url.searchParams.get('from') === 'replay-test');
 }
 
 test.describe('路由回放', () => {
   test('回放面板：扁平快照渲染（候选序/被跳过/逐账号分组/策略卡）', async ({ page, pageErrors }) => {
     await page.route('**/api/routing/replay/req-77*', (r) =>
       r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FLAT_SNAP) }));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value: string) => { sessionStorage.setItem('copied-replay-url', value); } },
+      });
+    });
     await openReplayPanel(page, 'req-77');
 
     // v3.5.1 回放面板按 A2A routing-exec-* 重排（左右栏收起成单列段落），
@@ -127,6 +134,18 @@ test.describe('路由回放', () => {
     await expect(root.locator('.rr-exec-title')).toHaveText('gpt-4o-raw');
     await expect(root.locator('.rr-exec-state')).toHaveText('成功');
     await expect(root.locator('.rr-exec-meta')).toContainText('HTTP 200');
+    await expect(root.locator('.rr-exec-reqid')).toHaveText('req-77');
+
+    await root.getByRole('button', { name: '复制回放链接' }).click();
+    expect(await page.evaluate(() => sessionStorage.getItem('copied-replay-url')))
+      .toBe(new URL('/routing?request=req-77', page.url()).href);
+
+    // 清空有自己的历史条目；退回、刷新都能定位到同一条请求。
+    await page.goBack();
+    await expect(page.getByLabel('请求 ID', { exact: true })).toHaveValue('req-77');
+    await page.goForward();
+    await expect(root.locator('.rr-exec-reqid')).toHaveText('req-77');
+    await page.reload();
     await expect(root.locator('.rr-exec-reqid')).toHaveText('req-77');
 
     const summary = root.getByRole('region', { name: '历史请求摘要' });
@@ -235,7 +254,7 @@ test.describe('路由回放', () => {
       }));
     await openReplayPanel(page, 'req-empty');
     // rr-panel 域内断言：RouteSticky 的空态同时挂载在相邻卡片，不能裸查 .rr-degraded 全局唯一性以外的语义——这里直接限定面板域
-    await expect(page.locator('.rr-panel .rr-degraded')).toContainText('该请求没有保存选路快照');
+    await expect(page.locator('.rt-replay-main .rr-degraded')).toContainText('该请求没有保存选路快照');
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
@@ -244,7 +263,7 @@ test.describe('路由回放', () => {
       r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'not found' }) }));
     await openReplayPanel(page, 'req-404');
     // 限定在回放面板卡片内断言（RouteSticky 的 EmptyState 兄弟挂载，避免 strict 歧义）
-    await expect(page.locator('.rr-panel .empty-state').first()).toContainText('未找到此请求的历史记录');
+    await expect(page.locator('.rt-replay-main .empty-state').first()).toContainText('未找到此请求的历史记录');
     // 本用例**故意**让端点返回 404，浏览器必然记录一条
     // `console: Failed to load resource: ... 404`（fixtures.ts:72-74 收 console error）。
     // 「自己制造 404 又要求零报错」是自相矛盾的断言，所以只排除这一条预期内的

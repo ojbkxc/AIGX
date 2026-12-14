@@ -1,0 +1,26 @@
+.rt-profile-changes {
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.rt-profile-changes p {
+  margin: 0.35rem 0;
+}
+
+.rt-profile-changes-list {
+  list-style: none;
+  margin: 0.45rem 0;
+  padding: 0 0.5rem;
+  max-height: min(34vh, 20rem);
+  overflow-y: auto;
+}
+
+.rt-profile-changes-list > li + li {
+  margin-top: 0.45rem;
+}
+
+.rt-profile-changes-list ul {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+  color: var(--text-muted);
+}

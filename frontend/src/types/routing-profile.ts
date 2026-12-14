@@ -18,7 +18,7 @@
  *
  * ⚠ `strategy` / `sticky` 是枚举，**没有「空」语义**，只有继承 / 覆盖两态。
  */
-import type { RouteStrategy, StickyMode, RoutingPriority, RoutingPolicyItem, RoutingQueueEntryItem } from './index';
+import type { RouteStrategy, StickyMode, RoutingPriority, RoutingPolicyItem, RoutingQueueEntryItem, RoutingPreviewState } from './index';
 
 /** 提供商作用域：all = 自动并入新出现的提供商；listed = 只用 providers 列出的 */
 export type ProviderScope = 'all' | 'listed';
@@ -118,12 +118,24 @@ export const ROUTING_CAPS = {
 // ── #40 新增的 wire 字段（不写进 types/index.ts：那个文件被 #13 并行编辑，
 //    契约 §5 明说旧字段语义不变、只新增，故在独立文件里扩展）────────────
 
-/** `GET /api/routing` 的 #40 形态：旧字段 + `enabled` / `profiles` */
+/** Full policy response; old servers may omit revision and cannot make safe writes. */
 export type RoutingPolicyWithProfiles = RoutingPolicyItem & {
   /** 多规则总开关（默认 false = 档案全部短路，行为与旧版逐字节一致） */
   enabled?: boolean;
   profiles?: RoutingProfiles;
+  revision?: string;
 };
+
+export interface RoutingProfilesSnapshot {
+  revision: string;
+  enabled: boolean;
+  profiles: RoutingProfiles;
+}
+
+export interface RoutingProfilesHistory {
+  revision: string;
+  previous: { revision: string; profiles: RoutingProfiles } | null;
+}
 
 /** `GET /api/routing/queue` 的 #40 形态：新增命中层 / 裁剪计数 */
 export type RoutingQueueWithLayers = {
@@ -159,6 +171,7 @@ export interface RoutingPreviewItem {
   provenance?: ProfileProvenance;
   /** 合并后的生效档案 */
   profile?: RoutingProfile;
+  previewState?: RoutingPreviewState;
   pickedId?: string | null;
   ordered?: RoutingQueueEntryItem[];
   blocked?: RoutingQueueEntryItem[];

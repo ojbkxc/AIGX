@@ -220,10 +220,12 @@ function AttemptStep({ a, t, scale, origin }: {
 export function RouteReplayView({
   requestId,
   onReset,
+  onCopyLink,
 }: {
   requestId: string | number;
   /** 清空当前选中，回到「粘贴请求 ID」的回放面板（默认无入口，由页面传入）。 */
   onReset?: () => void;
+  onCopyLink?: () => void;
 }): JSX.Element {
   const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(true);
@@ -435,10 +437,19 @@ export function RouteReplayView({
             ) : null}
           </div>
         </div>
-        {onReset ? (
-          <button type="button" className="rr-exec-reset" onClick={onReset}>
-            {t('重新选择请求')}
-          </button>
+        {onReset || onCopyLink ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {onCopyLink ? (
+              <button type="button" className="btn btn-outline btn-sm" onClick={onCopyLink}>
+                {t('复制回放链接')}
+              </button>
+            ) : null}
+            {onReset ? (
+              <button type="button" className="rr-exec-reset" onClick={onReset}>
+                {t('重新选择请求')}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </header>
 
@@ -688,16 +699,14 @@ export function RouteReplayView({
 }
 
 /** 路由回放面板：粘贴请求 ID 直查（挂「系统设置 → 运维 → 路由」底部） */
-export default function RouteReplayPanel(): JSX.Element {
+export default function RouteReplayPanel({ input, onInput, canSubmit, onSubmit }: {
+  input: string;
+  onInput: (value: string) => void;
+  canSubmit: boolean;
+  onSubmit: () => void;
+}): JSX.Element {
   const { t } = useTranslation();
   const inputId = useId();
-  const [input, setInput] = useState('');
-  const [activeId, setActiveId] = useState<string | number | null>(null);
-
-  const submit = (): void => {
-    const v = input.trim();
-    if (v) setActiveId(v);
-  };
 
   return (
     <div className="card rr-panel">
@@ -708,7 +717,10 @@ export default function RouteReplayPanel(): JSX.Element {
         </p>
       </div>
       <div className="card-body">
-        <div className="form-group">
+        <form className="form-group" onSubmit={(event) => {
+          event.preventDefault();
+          if (canSubmit) onSubmit();
+        }}>
           <label htmlFor={inputId}>{t('请求 ID')}</label>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -716,15 +728,13 @@ export default function RouteReplayPanel(): JSX.Element {
               className="form-input"
               placeholder={t('粘贴请求日志里的请求 ID')}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+              onChange={(e) => onInput(e.target.value)}
             />
-            <button className="btn btn-secondary" onClick={submit} disabled={!input.trim()}>
+            <button className="btn btn-secondary" type="submit" disabled={!canSubmit}>
               {t('回放')}
             </button>
           </div>
-        </div>
-        {activeId != null && <RouteReplayView requestId={activeId} />}
+        </form>
       </div>
     </div>
   );

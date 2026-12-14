@@ -1477,11 +1477,14 @@ export interface RoutingQueueEntryItem {
   providerLabel?: string;
   /** 断路器状态：closed / open / halfopen */
   state: string;
-  /** 被挡原因（断路器打开 / 半开试探 / 冷却中或未声明该模型）；参与候选为「参与候选」 */
+  /** 被挡原因；旧服务器只提供可读文案。 */
   reason?: string;
+  reasonCode?: string;
   /** 渠道优先级（排序的第一顺位依据，A2A 同名） */
   priority?: number;
 }
+
+export type RoutingPreviewState = 'available' | 'not_declared' | 'unavailable' | 'filtered_by_profile';
 
 /** 路由队列预演结果（GET /api/routing/queue?model=xxx；只读预演，不推进轮询游标） */
 export interface RoutingQueueItem {
@@ -1491,8 +1494,9 @@ export interface RoutingQueueItem {
   priority?: RoutingPriority;
   /** 点名的模型；`null` = 不限模型的全局队列（A2A 同语义：省略 model 时展开全部） */
   model: string | null;
-  /** 点名了模型但没有任何渠道声明它（A2A 同名；界面据此提示而不是展示空队列） */
+  /** 旧兼容字段：档案裁剪前存在可用渠道。 */
   modelKnown?: boolean;
+  previewState?: RoutingPreviewState;
   /** 静态排序后的首选渠道 id（round_robin 下实际首挑由游标决定，见界面提示） */
   pickedId: string | null;
   ordered: RoutingQueueEntryItem[];

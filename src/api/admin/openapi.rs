@@ -924,7 +924,13 @@ fn paths_settings_ops() -> Value {
         // 是去重后的 Map 所以恒绿；重复定义已删除。
         "/api/routing/profiles": {
             "get": op("路由", "读取多规则档案全量（组列表 + 规则）"),
-            "put": op_body("路由", "整份写入多规则档案（写操作）", "profiles/version 等档案字段")
+            "put": op_body("路由", "整份写入多规则档案（写操作）", "profiles / expected_revision（过期返回 409）")
+        },
+        "/api/routing/profiles/history": {
+            "get": op("路由", "读取当前版本与上一份可恢复的路由档案")
+        },
+        "/api/routing/profiles/restore": {
+            "post": op_body("路由", "恢复上一份路由档案，不改基础策略（过期返回 409）", "expected_revision / target_revision")
         },
         "/api/routing/profiles/group/{id}": {
             "get": op_params("路由", "读取单个规则组", &[path_param("id")]),
@@ -1772,6 +1778,8 @@ mod tests {
         // 路由组全量列表（对照 A2A 3.6.1 GET /api/routing/groups）
         add("/api/routing/groups", &["get"]);
         add("/api/routing/profiles", &["get", "put"]);
+        add("/api/routing/profiles/history", &["get"]);
+        add("/api/routing/profiles/restore", &["post"]);
         add(
             "/api/routing/profiles/group/{id}",
             &["delete", "get", "put"],

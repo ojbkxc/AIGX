@@ -335,6 +335,7 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
     let now = now_ms();
     let previous_status = config::load_status(store(state));
     let versions = config::load_versions(store(state));
+    let (_, routing_revision) = state.routing_policy.versioned_snapshot();
     let (local_snapshot, _) = snapshot::build(store(state), &versions, now)?;
     let outcome = snapshot::merge(&local_snapshot, &remote_snapshot, mode);
 
@@ -343,7 +344,27 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
     let safety = snapshot::safety_backup(&local_snapshot, &data_dir)
         .map_err(|error| format!("生成安全备份失败（未应用远端数据）: {error}"))?;
 
-    let written = snapshot::apply(store(state), &outcome.writes)?;
+    use crate::channel::routing_policy::ROUTING_POLICY_KEY;
+    let (routing_writes, other_writes): (Vec<_>, Vec<_>) = outcome
+        .writes
+        .into_iter()
+        .partition(|(key, _)| key == ROUTING_POLICY_KEY);
+    let mut written = 0;
+    for (_, entry) in routing_writes {
+        crate::api::admin::routing::replace_imported_routing_policy(
+            state,
+            &routing_revision,
+            entry.value,
+        )
+        .map_err(|(_, body)| {
+            body.0["error"]
+                .as_str()
+                .unwrap_or("写入路由配置失败")
+                .to_owned()
+        })?;
+        written += 1;
+    }
+    written += snapshot::apply(store(state), &other_writes)?;
     reload_cached_stores(state).await;
 
     // 版本表：合并视图即恢复后本机应有内容；新写入的条目沿用远端 updated_at
@@ -439,11 +460,6 @@ async fn reload_cached_stores(state: &AppState) {
     }
     if let Ok(Some(cfg)) = kv.get::<crate::purge::PurgeSettings>(crate::purge::PURGE_SETTINGS_KEY) {
         reload!("破甲设置", state.purge.update(cfg));
-    }
-    if let Ok(Some(cfg)) = kv.get::<crate::channel::routing_policy::RoutingPolicy>(
-        crate::channel::routing_policy::ROUTING_POLICY_KEY,
-    ) {
-        reload!("路由策略", state.routing_policy.update(cfg));
     }
 
     // 同步自己的配置 / 状态 / 版本表不在快照里（is_synced_key 排除），

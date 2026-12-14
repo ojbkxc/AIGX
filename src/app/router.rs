@@ -708,6 +708,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .put(api::admin::handle_put_routing_profiles),
         )
         .route(
+            "/api/routing/profiles/history",
+            get(api::admin::handle_get_routing_profiles_history),
+        )
+        .route(
+            "/api/routing/profiles/restore",
+            post(api::admin::handle_restore_routing_profiles),
+        )
+        .route(
             "/api/routing/profiles/group/:id",
             get(api::admin::handle_get_routing_group)
                 .put(api::admin::handle_put_routing_group)

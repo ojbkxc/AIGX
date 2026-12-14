@@ -271,8 +271,9 @@ pub use network::{health_check, restart_network, update_network_config};
 pub use routing::{
     handle_clear_route_sticky, handle_delete_routing_group, handle_get_route_sticky,
     handle_get_routing, handle_get_routing_group, handle_get_routing_groups,
-    handle_get_routing_profiles, handle_put_routing_group, handle_put_routing_profiles,
-    handle_routing_defaults, handle_routing_preview, handle_routing_queue, handle_update_routing,
+    handle_get_routing_profiles, handle_get_routing_profiles_history, handle_put_routing_group,
+    handle_put_routing_profiles, handle_restore_routing_profiles, handle_routing_defaults,
+    handle_routing_preview, handle_routing_queue, handle_update_routing,
 };
 
 // 路由工作台（对照 Agent2API v3.5.0-beta.1 workspace/flow/trace/replays）

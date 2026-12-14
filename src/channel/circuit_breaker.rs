@@ -343,21 +343,21 @@ impl CircuitBreaker {
     /// 判据：HalfOpen 期间，只要没有在飞试探就允许读（读请求不占租约）；
     /// 已有在飞试探时按常规拒绝（避免探活风暴同时打上游）。
     pub fn allows_read_only(&self, channel_id: &str) -> bool {
+        self.read_only_exclusion(channel_id).is_none()
+    }
+
+    /// Exact exclusion from the same read as the non-consuming availability check.
+    pub(crate) fn read_only_exclusion(&self, channel_id: &str) -> Option<&'static str> {
         if !self.is_enabled() {
-            return true;
+            return None;
         }
-        let entry = match self.states.get(channel_id) {
-            Some(e) => e,
-            None => return true,
-        };
+        let entry = self.states.get(channel_id)?;
         let (threshold, cooldown) = (self.threshold(), self.cooldown());
         if Self::is_half_open(&entry, threshold, cooldown) {
-            // HalfOpen：在飞租约存在 → 拒绝读（上游正在被试探）；否则放行
-            let now = Instant::now();
-            !matches!(entry.probe_lease_until, Some(t) if t > now)
-        } else {
-            Self::state_allows(&entry, threshold, cooldown)
+            return matches!(entry.probe_lease_until, Some(t) if t > Instant::now())
+                .then_some("breaker_probe_in_flight");
         }
+        (!Self::state_allows(&entry, threshold, cooldown)).then_some("circuit_unavailable")
     }
 
     /// 判断渠道是否处于 HalfOpen（失败计数达阈值且冷却已过，待试探）。

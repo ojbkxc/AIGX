@@ -399,9 +399,48 @@ try {
   if (!pinned.ok || !pinned.body?.data?.content) {
     die(`管理员指定渠道诊断未连通 loopback 模拟上游: HTTP ${pinned.status}`);
   }
-  const cleanupChannel = await api(base, 'DELETE', `/api/channels/${disabledChannelId}`, undefined, adminToken);
+  const cleanupChannel = await api(base, 'DELETE', `/api/channels/${disabledChannelId}`, { password: E2E_PASS }, adminToken);
   if (!cleanupChannel.ok) die(`禁用渠道夹具清理失败: HTTP ${cleanupChannel.status}`);
   log('PASS — 自动对话不打禁用渠道，管理员指定渠道诊断保持可用');
+
+  // Two administrators read the same revision. A stale save or restore must
+  // be rejected by the real server, and the previous profile must be recoverable.
+  const profilePath = '/api/routing/profiles';
+  const savedRouting = await api(base, 'GET', profilePath, undefined, adminToken);
+  const savedRevision = savedRouting.body?.revision;
+  const savedProfiles = savedRouting.body?.profiles;
+  if (!savedRouting.ok || typeof savedRevision !== 'string' || !savedRevision || !savedProfiles) {
+    die('路由档案缺少版本或档案');
+  }
+  const regressionModel = 'e2e-routing-revision-fixture';
+  const routingEdit = await api(base, 'PUT', profilePath, {
+    profiles: { ...savedProfiles, models: { ...savedProfiles.models, [regressionModel]: { sticky: 'off' } } },
+    expected_revision: savedRevision,
+  }, adminToken);
+  const newRevision = routingEdit.body?.revision;
+  if (!routingEdit.ok || !newRevision || newRevision === savedRevision) die('路由档案写入未产生新版本');
+  const staleEdit = await api(base, 'PUT', profilePath, {
+    profiles: savedProfiles, expected_revision: savedRevision,
+  }, adminToken);
+  if (staleEdit.status !== 409) die(`路由档案未拒绝过期保存: HTTP ${staleEdit.status}`);
+  const current = await api(base, 'GET', profilePath, undefined, adminToken);
+  if (current.body?.profiles?.models?.[regressionModel]?.sticky !== 'off') die('过期写入覆盖了已保存的档案');
+  const history = await api(base, 'GET', `${profilePath}/history`, undefined, adminToken);
+  const targetRevision = history.body?.previous?.revision;
+  if (!history.ok || history.body?.revision !== newRevision || targetRevision !== savedRevision) {
+    die('路由历史未返回前一个档案版本');
+  }
+  const staleRestore = await api(base, 'POST', `${profilePath}/restore`, {
+    expected_revision: savedRevision, target_revision: targetRevision,
+  }, adminToken);
+  if (staleRestore.status !== 409) die(`过期的路由恢复未被拒绝: HTTP ${staleRestore.status}`);
+  const restored = await api(base, 'POST', `${profilePath}/restore`, {
+    expected_revision: newRevision, target_revision: targetRevision,
+  }, adminToken);
+  if (!restored.ok || !restored.body?.revision || restored.body.revision === savedRevision ||
+      restored.body.revision === newRevision || restored.body?.profiles?.models?.[regressionModel] ||
+      restored.body?.enabled !== savedRouting.body?.enabled) die('恢复上一版本失败，或误改总开关');
+  log('PASS — 路由档案拒绝过期写入和恢复，确认后可恢复上一版本');
 
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
