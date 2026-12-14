@@ -21,7 +21,10 @@ export default function AccessLayout({ title, children }: Props) {
   const english = (i18n.resolvedLanguage ?? i18n.language ?? '').startsWith('en');
   const mode = useThemeMode();
   const ModeIcon = { light: Sun, dark: Moon, system: Monitor }[mode];
-  const next = SUPPORTED_LANGS[(SUPPORTED_LANGS.findIndex(l => l.code === i18n.language) + 1) % SUPPORTED_LANGS.length];
+  const currentIndex = Math.max(0, SUPPORTED_LANGS.findIndex(({ code }) => code === (i18n.resolvedLanguage ?? i18n.language)));
+  const current = SUPPORTED_LANGS[currentIndex];
+  const next = SUPPORTED_LANGS[(currentIndex + 1) % SUPPORTED_LANGS.length];
+  const switchLanguageLabel = `${t('切换语言')}: ${next.label}`;
   const wordmark = (
     <div className="access-wordmark">
       <img src={logo} alt="" width="36" height="36" />
@@ -32,8 +35,9 @@ export default function AccessLayout({ title, children }: Props) {
     <main className="login-page login-page--minimal">
       <header className="access-identity">{wordmark}</header>
       <div className="login-tools">
-        <button type="button" className="login-tool-btn" onClick={() => void setLanguage(next.code)} title={t('切换语言')}>
-          <Globe2 size={16} />{next.label}
+        <button type="button" className="login-tool-btn" onClick={() => void setLanguage(next.code)}
+          title={switchLanguageLabel} aria-label={`${current.label}. ${switchLanguageLabel}`}>
+          <Globe2 size={16} aria-hidden="true" /><span lang={current.code === 'zh' ? 'zh-CN' : 'en'}>{current.label}</span>
         </button>
         <button type="button" className="login-tool-btn" onClick={cycleTheme}
           title={t('切换主题')} aria-label={t('切换主题')}>

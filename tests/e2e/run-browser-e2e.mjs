@@ -775,6 +775,7 @@ try {
   log('PASS — 本人 Key 按需读取，跨账号拒绝，明文不缓存');
   const checkinPost = () => api(base, 'POST', '/api/checkin', undefined, customerToken);
   const checkinGet = () => api(base, 'GET', '/api/checkin', undefined, customerToken);
+  const shortcutStatus = () => api(base, 'GET', '/api/checkin?eligibility=1', undefined, customerToken);
   const account = () => api(base, 'GET', '/api/users/me', undefined, customerToken);
   const beforeCheckin = await account();
   const failedCall = await api(base, 'POST', '/v1/chat/completions', {
@@ -801,7 +802,22 @@ try {
   await waitForProgress(1);
   await callForCheckin(2);
   await waitForProgress(2);
+  const notReady = await shortcutStatus();
+  if (!notReady.ok || notReady.body?.data?.checked_today !== false ||
+      notReady.body?.data?.completed_calls !== 2 || notReady.body?.data?.eligible !== false) {
+    die('头像签到只有达到本人成功调用门槛才能启用');
+  }
   await callForCheckin(3);
+  let shortcutReady;
+  for (let i = 0; i < 30; i++) {
+    shortcutReady = await shortcutStatus();
+    if (shortcutReady.body?.data?.eligible === true) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!shortcutReady?.ok || shortcutReady.body?.data?.completed_calls !== 3 ||
+      shortcutReady.body?.data?.checked_today !== false || shortcutReady.body?.data?.eligible !== true) {
+    die('头像签到应在第三次成功调用后显示可签到');
+  }
   const checkinStatus = await checkinGet();
   const preClaimAccount = await account();
   if (checkinStatus.body?.data?.required_calls !== 3 ||
@@ -820,6 +836,10 @@ try {
   const duplicateCheckin = await checkinPost();
   const afterCheckin = await account();
   const checked = await checkinGet();
+  const checkedShortcut = await shortcutStatus();
+  if (!checkedShortcut.ok || checkedShortcut.body?.data?.eligible !== false ||
+      checkedShortcut.body?.data?.checked_today !== true) die('已签到的头像按钮必须停止可用');
+  log('PASS — 头像签到资格与人工领取共用规则，已签到后不可再点');
   const checkinLedger = await api(base, 'GET', '/api/user/wallet/ledger?limit=25', undefined, customerToken);
   const rewards = checkinLedger.body?.data?.entries?.filter((row) => row.kind === 'checkin');
   if (!firstCheckin?.ok || !Number.isInteger(amount) || amount < 85 || amount > 125 ||

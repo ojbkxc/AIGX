@@ -2236,7 +2236,7 @@ code {
 
 .ui-tab {
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: var(--nav-label-size);
   font-weight: 500;
   color: var(--text-muted);
   background: transparent;
@@ -2244,6 +2244,13 @@ code {
   border-radius: var(--r-md);
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+@media (max-width: 768px) {
+  .ui-tab {
+    min-height: 44px;
+    font-size: var(--nav-touch-label-size);
+  }
 }
 
 .ui-tab:hover:not(:disabled) {
@@ -3184,9 +3191,8 @@ td.align-right, th.align-right { text-align: right; }
     gap: 8px;
   }
 
-  /* 触控目标放大（开关除外：它有自己的 44×24 胶囊尺寸，被 min-height:36
-     撑成椭圆是 A-19） */
-  .btn, button:not(.glass-switch) {
+  /* 普通按钮的触控目标；开关保留自身 44×24，高度 44px 的标签页也不被覆盖。 */
+  .btn, button:not(.glass-switch, .ui-tab) {
     min-height: 36px;
   }
 

@@ -54,6 +54,7 @@ const Logs = lazyPage(() => import('./pages/Logs'));
 const Products = lazyPage(() => import('./pages/Products'));
 const Gateways = lazyPage(() => import('./pages/Gateways'));
 const Chat = lazyPage(() => import('./pages/Chat'));
+const ImageStudio = lazyPage(() => import('./pages/ImageStudio'));
 // 心动梦境：角色卡馆（挑角色 → 建会话 → 进聊天）
 const Dreamland = lazyPage(() => import('./pages/Dreamland'));
 
@@ -259,6 +260,7 @@ export default function App(): JSX.Element {
           <Route path="/plans" element={<Navigate to="/products" replace />} />
           <Route path="/playground" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<ProtectedLayout><Chat /></ProtectedLayout>} />
+          <Route path="/chat/images" element={<ProtectedLayout><ImageStudio /></ProtectedLayout>} />
           <Route path="/dreamland" element={<ProtectedLayout><Dreamland /></ProtectedLayout>} />
           <Route path="/dreamland/conversation/:dreamlandSessionId" element={<ProtectedLayout><DreamlandConversation /></ProtectedLayout>} />
           {/* 网络层管理已并入系统设置运维 tab，旧路由重定向防书签失效 */}

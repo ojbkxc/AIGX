@@ -55,3 +55,27 @@ test('manual language choice wins when an earlier GeoIP response arrives late', 
   await expect(panel.getByRole('combobox')).toHaveValue('en');
   expect(await page.evaluate(() => localStorage.getItem('i18n_lang'))).toBe('en');
 });
+
+test('login language button shows the current language and switches both ways', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('i18n_lang')) localStorage.setItem('i18n_lang', 'zh');
+  });
+  await page.goto('/login');
+  await expect(page.getByRole('heading', { name: '欢迎回来', exact: true })).toBeVisible();
+  const chinese = page.getByRole('button', { name: /^简体中文.*English$/ });
+  await expect(chinese).toHaveText('简体中文');
+  await chinese.click();
+  await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+  const english = page.getByRole('button', { name: /^English.*简体中文$/ });
+  await expect(english).toHaveText('English');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+  await page.goto('/register');
+  await expect(page.getByRole('heading', { name: 'Create Account', exact: true })).toBeVisible();
+  await expect(english).toHaveText('English');
+  await english.click();
+  await expect(page.getByRole('heading', { name: '创建账号', exact: true })).toBeVisible();
+  await expect(chinese).toHaveText('简体中文');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('i18n_lang'))).toBe('zh');
+});

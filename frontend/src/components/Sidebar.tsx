@@ -10,11 +10,12 @@ import type { BrandingData } from '../types';
 import { api } from '../api';
 import { isAdmin } from '../lib/utils';
 import {
-  CalendarCheck, ChevronDown, Menu,
+  ChevronDown, Menu,
   PanelLeftClose, PanelLeftOpen, Sun, Moon, Monitor, Languages, LogOut,
   RotateCcw, Search, UserRound, MoreHorizontal,
 } from 'lucide-react';
 import MobileDrawer from './ui/MobileDrawer';
+import SidebarCheckin from './SidebarCheckin';
 import GlobalSearchEntry from './GlobalSearchEntry';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
@@ -259,43 +260,34 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
               </>
             )}
           </button>
-          {userMenuOpen && (
-            <div className="sidebar-user-menu" onClick={(e) => e.stopPropagation()}>
-              <button type="button" onClick={() => {
-                setUserMenuOpen(false);
-                onNavigate?.();
-                navigate('/profile');
-              }}>
-                <UserRound size={15} aria-hidden="true" />
-                <span>{t('个人中心')}</span>
-              </button>
-              <button type="button" onClick={() => {
-                setUserMenuOpen(false);
-                onNavigate?.();
-                navigate('/profile?section=checkin');
-              }}>
-                <CalendarCheck size={15} aria-hidden="true" />
-                <span>{t('每日签到')}</span>
-              </button>
-              <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
-                <ThemeIcon size={15} />
-                <span>{t('切换主题')}</span>
-                <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
-              </button>
-              <button type="button" onClick={() => { setUserMenuOpen(false); toggleLanguage(); }}>
-                <Languages size={13} />
-                <span>{t('切换语言')}</span>
-                <span className="sidebar-user-menu-hint">{(() => {
-                  const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
-                  return SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].label;
-                })()}</span>
-              </button>
-              <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); setLogoutConfirmOpen(true); }}>
-                <LogOut size={13} />
-                <span>{t('退出登录')}</span>
-              </button>
-            </div>
-          )}
+          <div className="sidebar-user-menu" hidden={!userMenuOpen} onClick={(e) => e.stopPropagation()}>
+            <SidebarCheckin open={userMenuOpen} onNavigate={() => { setUserMenuOpen(false); onNavigate?.(); }} />
+            <button type="button" onClick={() => {
+              setUserMenuOpen(false);
+              onNavigate?.();
+              navigate('/profile');
+            }}>
+              <UserRound size={15} aria-hidden="true" />
+              <span>{t('个人中心')}</span>
+            </button>
+            <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
+              <ThemeIcon size={15} />
+              <span>{t('切换主题')}</span>
+              <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
+            </button>
+            <button type="button" onClick={() => { setUserMenuOpen(false); toggleLanguage(); }}>
+              <Languages size={13} />
+              <span>{t('切换语言')}</span>
+              <span className="sidebar-user-menu-hint">{(() => {
+                const idx = SUPPORTED_LANGS.findIndex((l) => l.code === (i18n.language || 'zh'));
+                return SUPPORTED_LANGS[(idx + 1) % SUPPORTED_LANGS.length].label;
+              })()}</span>
+            </button>
+            <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); setLogoutConfirmOpen(true); }}>
+              <LogOut size={13} />
+              <span>{t('退出登录')}</span>
+            </button>
+          </div>
         </div>
       </div>
 

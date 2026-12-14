@@ -47,11 +47,9 @@
   flex-shrink: 0;
 }
 
-.login-password-label {
+.login-password-recovery {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-end;
 }
 
 .login-forgot-btn {
@@ -82,24 +80,15 @@
   display: grid;
 }
 
-/* 未配置的第三方登录：按钮禁用 + 这条说明（tooltip 在触屏上不出现，故给可见文案） */
-.login-oauth-unavailable {
-  margin: 6px 0 0;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-2);
-  text-align: center;
-}
-
 .login-oauth-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
 }
 
 .login-oauth-icon-sm {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
 }
 
@@ -210,7 +199,7 @@
 }
 
 .login-page--minimal .login-divider {
-  margin: 8px 0 12px;
+  margin: 19px 0 16px;
 }
 
 .login-page--minimal .login-divider-text {
@@ -219,15 +208,18 @@
 
 .login-page--minimal .login-providers {
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  gap: 10px;
 }
 
 .login-page--minimal .btn.login-oauth-btn {
-  min-height: 48px;
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 10px 17px;
+  min-height: 52px;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 14px;
   font-weight: 550;
+  line-height: 1.35;
+  white-space: normal;
   border: 1px solid var(--access-stroke);
   border-radius: 999px;
   color: var(--access-ink);

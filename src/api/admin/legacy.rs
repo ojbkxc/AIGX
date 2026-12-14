@@ -415,6 +415,39 @@ pub async fn handle_aff_transfer(
     })))
 }
 
+/// Both the read-only shortcut and the actual claim use the same server-local
+/// date, owner, and successful terminal request predicate. Cap progress at the
+/// threshold, since this is qualification, not an analytics counter.
+fn completed_checkin_calls(
+    state: &AppState,
+    user_id: &str,
+    now: &chrono::DateTime<chrono::Local>,
+) -> usize {
+    let day = now.date_naive();
+    let start = day
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
+        .map_or_else(
+            || now.timestamp() - 2 * 86400,
+            |midnight| midnight.timestamp(),
+        );
+    state
+        .log_store
+        .requests
+        .list_by_user(user_id, Some(start), Some(now.timestamp()))
+        .iter()
+        .filter(|log| {
+            log.user_id.as_deref() == Some(user_id)
+                && log.phase.is_empty()
+                && (200..300).contains(&log.status_code)
+                && log.error_msg.is_none()
+                && chrono::DateTime::from_timestamp(log.created_at, 0)
+                    .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == day)
+        })
+        .take(REQUIRED_CALLS)
+        .count()
+}
+
 /// GET /api/checkin - 签到状态与当月记录（对齐 new-api GetCheckinStatus）。
 ///
 /// 未启用时返回 success=false（new-api 同语义）；month 参数可查历史月份。
@@ -432,29 +465,45 @@ pub async fn handle_checkin_status(
             "message": "签到功能未启用",
         })));
     }
-    let checked_today = state
-        .checkin_store
-        .has_checked_today(&u.id)
-        .unwrap_or(false);
+    let checked = state.checkin_store.has_checked_today(&u.id);
+    let checked_today = checked.as_ref().copied().unwrap_or(false);
     let stats = state
         .checkin_store
         .list_month(&u.id, params.get("month").map(|s| s.as_str()))
         .unwrap_or_default();
     let month_total: i64 = stats.iter().map(|c| c.quota_awarded).sum();
     let (min_quota, max_quota) = setting.reward_range();
-    Ok(Json(serde_json::json!({
-        "success": true,
-        "data": {
-            "enabled": setting.enabled,
-            "min_quota": min_quota,
-            "max_quota": max_quota,
-            "required_calls": REQUIRED_CALLS,
-            "checked_today": checked_today,
-            "month_total": month_total,
-            "count": stats.len(),
-            "stats": stats,
+    let mut data = serde_json::json!({
+        "enabled": setting.enabled,
+        "min_quota": min_quota,
+        "max_quota": max_quota,
+        "required_calls": REQUIRED_CALLS,
+        "checked_today": checked_today,
+        "month_total": month_total,
+        "count": stats.len(),
+        "stats": stats,
+    });
+    // Only an explicit shortcut read scans the user's bounded local-day logs.
+    // A failed storage read is unknown, never positive eligibility.
+    if params.get("eligibility").is_some_and(|flag| flag == "1") {
+        match checked {
+            Ok(true) => data["eligible"] = Value::Bool(false),
+            Ok(false) => {
+                let state = state.clone();
+                let user_id = u.id;
+                if let Ok(completed) = tokio::task::spawn_blocking(move || {
+                    completed_checkin_calls(&state, &user_id, &chrono::Local::now())
+                })
+                .await
+                {
+                    data["completed_calls"] = serde_json::json!(completed);
+                    data["eligible"] = Value::Bool(completed >= REQUIRED_CALLS);
+                }
+            }
+            Err(_) => {}
         }
-    })))
+    }
+    Ok(Json(serde_json::json!({ "success": true, "data": data })))
 }
 
 /// POST /api/checkin - 执行签到（对齐 new-api DoCheckin）。
@@ -480,30 +529,7 @@ pub async fn handle_do_checkin(
         })));
     }
     let qualify = |now: &chrono::DateTime<chrono::Local>| {
-        let day = now.date_naive();
-        // Same server-local day as the check-in key. The fallback covers time
-        // zones where a DST transition skips midnight.
-        let start = day
-            .and_hms_opt(0, 0, 0)
-            .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
-            .map_or_else(
-                || now.timestamp() - 2 * 86400,
-                |midnight| midnight.timestamp(),
-            );
-        let completed = state
-            .log_store
-            .requests
-            .list_by_user(&u.id, Some(start), Some(now.timestamp()))
-            .iter()
-            .filter(|log| {
-                log.phase.is_empty()
-                    && (200..300).contains(&log.status_code)
-                    && log.error_msg.is_none()
-                    && chrono::DateTime::from_timestamp(log.created_at, 0)
-                        .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == day)
-            })
-            .take(REQUIRED_CALLS)
-            .count();
+        let completed = completed_checkin_calls(&state, &u.id, now);
         if completed < REQUIRED_CALLS {
             return Err(CheckinError::InsufficientCalls(completed));
         }

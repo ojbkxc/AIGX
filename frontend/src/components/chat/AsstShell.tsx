@@ -283,6 +283,7 @@ export interface AsstTopbarProps {
   modelLabel: string;
   onHistory?: () => void;
   leading?: ReactNode;
+  extraAction?: ReactNode;
   onSettings: () => void;
   /** AIGX 独有：打开 ChatDebugger 调试视图 */
   onDebugger: () => void;
@@ -298,6 +299,7 @@ export function AsstTopbar({
   modelLabel,
   onHistory,
   leading,
+  extraAction,
   onSettings,
   onDebugger,
   debuggerActive,
@@ -364,6 +366,7 @@ export function AsstTopbar({
         <MoreHorizontal size={20} />
       </button>
       <div ref={actions} className={`asst-top-actions${moreOpen ? ' open' : ''}`}>
+        {extraAction}
         {/* AIGX 独有：调试视图入口（SSE 报文 / tool_calls 调试面） */}
         <button
           type="button"

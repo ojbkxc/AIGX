@@ -1350,7 +1350,7 @@
     width: 100%;
     justify-content: flex-start;
     height: 44px;
-    font-size: 14px;
+    font-size: var(--nav-touch-label-size);
     text-align: left;
     border: 0;
     border-radius: var(--r-md);

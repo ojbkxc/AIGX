@@ -20,8 +20,15 @@
   border-radius: 7px;
   color: var(--text-muted);
   text-decoration: none;
-  font-size: 13px;
+  font-size: var(--nav-label-size);
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+  .ops-workspace-tabs a {
+    min-height: 44px;
+    font-size: var(--nav-touch-label-size);
+  }
 }
 
 .ops-workspace-tabs a[aria-current="page"] {

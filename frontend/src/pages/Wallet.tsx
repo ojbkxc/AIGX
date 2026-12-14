@@ -7,7 +7,7 @@ import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable, Pagination } from '../components/ui';
+import { Button, Card, Input, EmptyState, SkeletonCards, SkeletonTable } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import WalletCashback from './WalletCashback';
 import {
@@ -136,8 +136,8 @@ function walletAccountId(user: Pick<WalletUser, 'id'> | null | undefined): strin
 }
 
 const LS_TCOLS = tableColcfgKey('wallet-orders');
-/** 订单表每页条数（前端分页：后端一次性下发全部订单） */
-const WALLET_ORDER_PAGE_SIZE = 20;
+/** 钱包只预览最近订单，历史在独立的我的订单页 */
+const WALLET_ORDER_PREVIEW_LIMIT = 5;
 /** 订单表列声明（订单号/操作语义锁定——订单无操作列，单号即主键） */
 const WALLET_ORDER_COL_DEFS: TableColumnDef[] = [
   { key: 'trade_no', label: '订单号', width: 240, locked: true },
@@ -198,8 +198,6 @@ export default function Wallet(): JSX.Element {
   const [paymentReturn, setPaymentReturn] = useState(() => readPaymentReturn(window.location.search));
   const [paymentCheck, setPaymentCheck] = useState<'idle' | 'checking' | 'updated' | 'unavailable'>('idle');
   const paymentRefreshInFlight = useRef(false);
-  // 订单表分页（后端一次性返回全部；长列表前端分页）
-  const [orderPage, setOrderPage] = useState(1);
   const addToast = useToast();
   const { t, i18n } = useTranslation();
   // 翻译函数引用在语言切换/资源异步就绪时会变；load 若直接依赖 t，会因 t 变化
@@ -344,7 +342,6 @@ export default function Wallet(): JSX.Element {
       setOrdersFailed(!Array.isArray(data));
       if (Array.isArray(data)) {
         setOrders(data as unknown as WalletOrder[]);
-        setOrderPage(1);
       }
     } catch {
       if (isCurrent()) setOrdersFailed(true);
@@ -845,14 +842,8 @@ export default function Wallet(): JSX.Element {
     return { cls: 'badge badge-success', text: t('生效中') };
   };
 
-  // 订单前端分页：后端一次性下发全部，长列表分页避免整页超长（审计维度 5）
-  const orderTotalPages = Math.max(1, Math.ceil(orders.length / WALLET_ORDER_PAGE_SIZE));
-  // 订单数变化导致当前页越界时收敛（如删单后停留末页）
-  const safeOrderPage = Math.min(orderPage, orderTotalPages);
-  const pagedOrders = orders.slice(
-    (safeOrderPage - 1) * WALLET_ORDER_PAGE_SIZE,
-    safeOrderPage * WALLET_ORDER_PAGE_SIZE,
-  );
+  // /api/orders/me already returns orders newest-first by create_time.
+  const recentOrders = orders.slice(0, WALLET_ORDER_PREVIEW_LIMIT);
 
   // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
   // 不能落到下方「未配置易支付」分支把故障误报成未启用。
@@ -1230,35 +1221,38 @@ export default function Wallet(): JSX.Element {
         </form>
       </Card>
 
-      <WalletLedger key={`${me?.quota}:${me?.used_quota}:${me?.remaining}`} />
+      <WalletLedger key={`${me?.quota}:${me?.used_quota}:${me?.remaining}`} preview />
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       <Card
         title={<span id="wallet-orders" tabIndex={-1}>{ordersLoading || ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
         actions={
-          <div className="as-colset wallet-colset" ref={colPanelRef}>
-            <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
-              <button
-                type="button"
-                className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
-                onClick={() => setColPanelOpen((v) => !v)}
-                aria-label={t('列设置')}
-              >
-                <Columns3 size={14} />
-              </button>
-            </Tooltip>
-            {colPanelOpen && (
-              <TableColumnSettings
-                open
-                onClose={() => setColPanelOpen(false)}
-                defs={WALLET_ORDER_COL_DEFS}
-                items={colState.items}
-                onChange={commitOrderCols}
-                onReset={resetOrderCols}
-                anchorRef={colPanelRef}
-              />
-            )}
+          <div className="wallet-payment-return-actions">
+            <Link className="btn btn-outline btn-sm" to="/my-orders">{t('查看全部订单')}</Link>
+            <div className="as-colset wallet-colset" ref={colPanelRef}>
+              <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
+                <button
+                  type="button"
+                  className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
+                  onClick={() => setColPanelOpen((v) => !v)}
+                  aria-label={t('列设置')}
+                >
+                  <Columns3 size={14} />
+                </button>
+              </Tooltip>
+              {colPanelOpen && (
+                <TableColumnSettings
+                  open
+                  onClose={() => setColPanelOpen(false)}
+                  defs={WALLET_ORDER_COL_DEFS}
+                  items={colState.items}
+                  onChange={commitOrderCols}
+                  onReset={resetOrderCols}
+                  anchorRef={colPanelRef}
+                />
+              )}
+            </div>
           </div>
         }
       >
@@ -1302,7 +1296,7 @@ export default function Wallet(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {pagedOrders.map((o) => (
+                {recentOrders.map((o) => (
                   <tr key={o.trade_no}>
                     {orderKeySet.has('trade_no') && (
                     <td><code className="key-value wallet-order-code">{o.trade_no}</code></td>
@@ -1341,15 +1335,6 @@ export default function Wallet(): JSX.Element {
                 ))}
               </tbody>
             </table>
-            {orders.length > WALLET_ORDER_PAGE_SIZE && (
-              <div className="wallet-order-pagination">
-                <Pagination
-                  page={safeOrderPage}
-                  totalPages={orderTotalPages}
-                  onChange={setOrderPage}
-                />
-              </div>
-            )}
           </div>
         )}
       </Card>

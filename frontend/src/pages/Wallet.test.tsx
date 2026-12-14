@@ -469,3 +469,51 @@ describe('Wallet referral program and top-up cashback', () => {
     expect(screen.queryByText('暂无返现记录')).toBeNull();
   });
 });
+
+describe('Wallet compact transaction histories', () => {
+  it('shows the newest five recharge orders, preserves the total, and links to the full page', async () => {
+    primeAllSuccess();
+    apiMock.myOrders.mockReturnValue(ok(Array.from({ length: 7 }, (_, i) => ({
+      trade_no: `TOPUP-RECENT-${i + 1}`, create_time: 1780000000 - i,
+    }))));
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+
+    expect(await screen.findByText('我的订单 (7)')).toBeTruthy();
+    for (let i = 1; i <= 5; i += 1) {
+      expect(screen.getByText(`TOPUP-RECENT-${i}`)).toBeTruthy();
+    }
+    expect(screen.queryByText('TOPUP-RECENT-6')).toBeNull();
+    expect(screen.queryByText('TOPUP-RECENT-7')).toBeNull();
+    expect(screen.getByRole('link', { name: '查看全部订单' }).getAttribute('href')).toBe('/my-orders');
+  });
+
+  it('keeps the ledger preview at five and uses existing cursors only after viewing all', async () => {
+    primeAllSuccess();
+    const entries = Array.from({ length: 28 }, (_, i) => ({
+      id: String(i + 1), kind: 'topup', created_at: 1780000000 - i,
+      delta_quota: '1', balance_after_quota: String(1000 - i), reference: `LEDGER-${i + 1}`,
+    }));
+    const wallet = { available_quota: '1000', reserved_quota: '0', book_balance_quota: '1000', reconciliation: 'matched' };
+    apiMock.walletLedger.mockImplementation(({ limit, cursor }: { limit?: number; cursor?: string }) => {
+      const start = cursor ? 25 : 0;
+      const end = start + (limit ?? 25);
+      return ok({ ...wallet, entries: entries.slice(start, end), next_cursor: end < entries.length ? 'older' : null });
+    });
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+
+    expect(await screen.findByText('LEDGER-5')).toBeTruthy();
+    expect(screen.queryByText('LEDGER-6')).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看更早记录' })).toBeNull();
+    expect(apiMock.walletLedger).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 5, cursor: undefined }));
+    fireEvent.click(screen.getByRole('button', { name: '查看全部流水' }));
+    expect(await screen.findByText('LEDGER-25')).toBeTruthy();
+    expect(apiMock.walletLedger).toHaveBeenLastCalledWith(expect.objectContaining({ limit: undefined, cursor: undefined }));
+    fireEvent.click(screen.getByRole('button', { name: '查看更早记录' }));
+    expect(await screen.findByText('LEDGER-28')).toBeTruthy();
+    expect(apiMock.walletLedger).toHaveBeenLastCalledWith(expect.objectContaining({ limit: undefined, cursor: 'older' }));
+    fireEvent.click(screen.getByRole('button', { name: '收起流水' }));
+    expect(await screen.findByText('LEDGER-5')).toBeTruthy();
+    expect(screen.queryByText('LEDGER-6')).toBeNull();
+    expect(apiMock.walletLedger).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 5, cursor: undefined }));
+  });
+});
