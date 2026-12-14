@@ -139,7 +139,7 @@ function DreamlandArtworkMedia({ sources, placeholder, hue, eager }: {
   );
 }
 
-// This is a hand-curated order for these ten cards, not a rule based on a role's gender.
+// Prefer the existing featured cards only when filling the first row.
 const GALLERY_PAIRS = [
   ['sample-warm-night', 'sample-tutor'],
   ['sample-rival', 'sample-elf-archivist'],
@@ -147,6 +147,47 @@ const GALLERY_PAIRS = [
   ['sample-architect', 'sample-tea-house'],
   ['sample-restorer', 'sample-swordswoman'],
 ] as const;
+
+function useGalleryColumns(): 1 | 2 | 4 {
+  const getColumns = (): 1 | 2 | 4 => {
+    if (!window.matchMedia || window.matchMedia('(min-width: 1280px)').matches) return 4;
+    return window.matchMedia('(min-width: 641px)').matches ? 2 : 1;
+  };
+  const [columns, setColumns] = useState(getColumns);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const queries = ['(min-width: 1280px)', '(min-width: 641px)'].map((query) => window.matchMedia(query));
+    const update = (): void => setColumns(getColumns());
+    queries.forEach((query) => query.addEventListener('change', update));
+    update();
+    return () => queries.forEach((query) => query.removeEventListener('change', update));
+  }, []);
+  return columns;
+}
+
+function orderFirstGalleryRow(
+  characters: DreamCharacter[],
+  columns: 1 | 2 | 4,
+  priority = characters,
+): DreamCharacter[] {
+  if (columns === 1) return characters;
+  const gender = (character: DreamCharacter) => getSampleCharacterGender(character.id);
+  const left = priority.filter((character) => gender(character) === 'male').slice(0, columns / 2);
+  const right = priority.filter((character) => gender(character) === 'female').slice(0, columns / 2);
+  const selected = new Set([...left, ...right].map((character) => character.id));
+  const fill = characters
+    .filter((character) => !selected.has(character.id))
+    .slice(0, columns - selected.size);
+  for (const character of fill) selected.add(character.id);
+  return [
+    ...left,
+    ...fill.filter((character) => gender(character) === 'male'),
+    ...fill.filter((character) => gender(character) === null),
+    ...fill.filter((character) => gender(character) === 'female'),
+    ...right,
+    ...characters.filter((character) => !selected.has(character.id)),
+  ];
+}
 
 type FormState = Omit<DreamCharacter, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -337,25 +378,21 @@ export default function Dreamland(): JSX.Element {
     return list;
   }, [characters, query, activeTag, roleGender, onlyFavorites, defaultId]);
 
-  const gallerySections = useMemo(() => {
-    const regular = { curated: false, entries: visible.map((character) => ({ character, side: '' })) };
-    if (query.trim() || activeTag || onlyFavorites || roleGender !== 'all') return [regular];
+  const columns = useGalleryColumns();
+  const gridStyle = { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` };
+  const gallery = useMemo(() => {
+    if (query.trim() || activeTag || onlyFavorites || roleGender !== 'all') {
+      return orderFirstGalleryRow(visible, columns);
+    }
     const byId = new Map(visible.map((character) => [character.id, character]));
-    const entries = GALLERY_PAIRS.flatMap(([left, right]) => {
-      const row: Array<{ character: DreamCharacter; side: string }> = [];
-      const leftCharacter = byId.get(left);
-      const rightCharacter = byId.get(right);
-      if (leftCharacter) row.push({ character: leftCharacter, side: 'left' });
-      if (rightCharacter) row.push({ character: rightCharacter, side: 'right' });
-      return row;
+    const featured = GALLERY_PAIRS.flat().flatMap((id) => {
+      const character = byId.get(id);
+      if (!character) return [];
+      byId.delete(id);
+      return [character];
     });
-    if (!entries.length) return [regular];
-    const curated = new Set(entries.map(({ character }) => character.id));
-    return [
-      { curated: true, entries },
-      { ...regular, entries: regular.entries.filter(({ character }) => !curated.has(character.id)) },
-    ].filter((section) => section.entries.length > 0);
-  }, [visible, query, activeTag, onlyFavorites, roleGender]);
+    return orderFirstGalleryRow(visible, columns, [...featured, ...byId.values()]);
+  }, [visible, columns, query, activeTag, onlyFavorites, roleGender]);
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
@@ -903,7 +940,7 @@ export default function Dreamland(): JSX.Element {
       )}
 
       {!serverChecked && characters.length === 0 ? (
-        <div className="dreamland-grid" role="status" aria-busy="true" aria-label={t('加载角色中…')}>
+        <div className="dreamland-grid" style={gridStyle} role="status" aria-busy="true" aria-label={t('加载角色中…')}>
           {Array.from({ length: 6 }, (_, i) => (
             <div className="dreamland-card" key={i} aria-hidden="true">
               <Skeleton height={140} radius="12px" />
@@ -942,14 +979,13 @@ export default function Dreamland(): JSX.Element {
           }
         />
       ) : (
-        gallerySections.map(({ curated, entries }, sectionIndex) => (
-        <div className={`dreamland-grid${curated ? ' dreamland-grid-curated' : ''}`} key={curated ? 'featured' : 'regular'}>
-          {entries.map(({ character: c, side }, index) => {
+        <div className="dreamland-grid" style={gridStyle}>
+          {gallery.map((c, index) => {
             const picked = pickedIds.includes(c.id);
             return (
               <article
                 key={c.id}
-                className={`dreamland-card${side ? ` is-gallery-${side}` : ''}${picked ? ' is-picked' : ''}${c.favorite ? ' is-fav' : ''}`}
+                className={`dreamland-card${picked ? ' is-picked' : ''}${c.favorite ? ' is-fav' : ''}`}
               >
                 {/* 组队多选：左上角浮动（不与头像抢布局位） */}
                 <button
@@ -971,7 +1007,7 @@ export default function Dreamland(): JSX.Element {
                     aria-haspopup="dialog"
                     aria-label={t('预览角色：{{name}}', { name: c.name })}
                   >
-                    <DreamlandArtwork character={c} eager={sectionIndex === 0 && index === 0} />
+                    <DreamlandArtwork character={c} eager={index === 0} />
                     <span className="dreamland-preview-badge" aria-hidden="true">
                       <Expand size={14} /> {t('角色预览')}
                     </span>
@@ -1086,7 +1122,6 @@ export default function Dreamland(): JSX.Element {
             );
           })}
         </div>
-        ))
       )}
 
       <Modal

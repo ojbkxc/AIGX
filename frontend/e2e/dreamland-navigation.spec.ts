@@ -34,8 +34,8 @@ test('角色对话留在梦境，不修改普通聊天的活动会话', async ({
   const right = await portrait.boundingBox();
   expect(left && right).toBeTruthy();
   if ((page.viewportSize()?.width ?? 0) > 640) expect(left!.x).toBeLessThan(right!.x);
-  else expect(left!.y).toBeLessThan(right!.y);
-  await expect(page.locator('.dreamland-grid:not(.dreamland-grid-curated)')).toContainText('新增角色');
+  else expect(left!.x).toBe(right!.x);
+  await expect(page.locator('.dreamland-grid')).toContainText('新增角色');
   expect(fullPortraits).toEqual([]);
   await portrait.click();
   const preview = page.getByRole('dialog', { name: '梦境导航角色' });
@@ -62,6 +62,49 @@ test('角色对话留在梦境，不修改普通聊天的活动会话', async ({
   const returnedCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '梦境导航角色' }) });
   await expect(returnedCard.getByRole('button', { name: '开始对话', exact: true })).toBeVisible();
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+});
+
+test('角色卡仅首排男左女右，后续按原序填满', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAsAdmin(page);
+  const ids = [
+    'sample-swordswoman', 'sample-restorer', 'sample-tea-house', 'sample-architect',
+    'sample-android', 'sample-detective', 'sample-elf-archivist', 'sample-rival',
+    'sample-tutor', 'sample-warm-night', 'custom-a', 'custom-b',
+  ];
+  await page.route('**/api/dreamland/characters', (route) => route.fulfill({
+    json: { success: true, data: ids.map((id) => ({ id, name: id })) },
+  }));
+  await page.goto('/dreamland');
+  const cards = page.locator('.dreamland-grid article');
+  await expect(cards).toHaveCount(ids.length);
+
+  const readRows = () => cards.evaluateAll((nodes) => {
+    const rows = new Map<number, string[]>();
+    for (const node of nodes) {
+      const top = Math.round(node.getBoundingClientRect().top);
+      const names = rows.get(top) ?? [];
+      names.push(node.querySelector('h3')?.textContent ?? '');
+      rows.set(top, names);
+    }
+    return Array.from(rows.values());
+  });
+  await expect.poll(readRows).toEqual([
+    ['sample-warm-night', 'sample-rival', 'sample-tutor', 'sample-elf-archivist'],
+    ['sample-swordswoman', 'sample-restorer', 'sample-tea-house', 'sample-architect'],
+    ['sample-android', 'sample-detective', 'custom-a', 'custom-b'],
+  ]);
+  await page.setViewportSize({ width: 850, height: 900 });
+  await expect.poll(readRows).toEqual([
+    ['sample-warm-night', 'sample-tutor'],
+    ['sample-swordswoman', 'sample-restorer'],
+    ['sample-tea-house', 'sample-architect'],
+    ['sample-android', 'sample-detective'],
+    ['sample-elf-archivist', 'sample-rival'],
+    ['custom-a', 'custom-b'],
+  ]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(readRows).toEqual(ids.map((id) => [id]));
 });
 
 test('手机角色预览保留自定义图与减少动效设置', async ({ page }) => {

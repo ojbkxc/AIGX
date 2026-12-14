@@ -282,7 +282,7 @@ describe('心动梦境 · 角色卡预览', () => {
     }
   });
 
-  it('默认画廊只给这批现有角色指定左右位置，新增角色保留原序', () => {
+  it('桌面仅首排男左女右，其余卡片保留原序', () => {
     localStorage.setItem(DREAMLAND_KEY, JSON.stringify([
       { id: 'custom-first', name: '自定义甲' },
       ...[...SAMPLE_CHARACTERS].reverse(),
@@ -290,17 +290,17 @@ describe('心动梦境 · 角色卡预览', () => {
     ]));
     const { container } = render(<Dreamland />);
 
-    const readNames = (selector: string) =>
-      Array.from(container.querySelectorAll(selector)).map((node) => node.querySelector('h3')?.textContent);
-    expect(readNames('.dreamland-grid-curated .is-gallery-left')).toEqual(
-      ['温言', '沈砚', '陆见川', '程屿', '周叙白'],
-    );
-    expect(readNames('.dreamland-grid-curated .is-gallery-right')).toHaveLength(5);
-    expect(readNames('.dreamland-grid:not(.dreamland-grid-curated) article')).toEqual(['自定义甲', '自定义乙']);
+    const readNames = () =>
+      Array.from(container.querySelectorAll('.dreamland-grid article h3')).map((node) => node.textContent);
+    expect(container.querySelectorAll('.dreamland-grid')).toHaveLength(1);
+    expect(readNames()).toEqual([
+      '温言', '沈砚', '林知夏', '艾莉丝',
+      '自定义甲', '周叙白', '程屿', '江雪',
+      '阿棠', 'NOVA-7', '陆见川', '自定义乙',
+    ]);
 
     fireEvent.change(screen.getByRole('textbox', { name: '搜索角色' }), { target: { value: '沈砚' } });
-    expect(container.querySelector('.dreamland-grid-curated')).toBeNull();
-    expect(readNames('.dreamland-grid article')).toEqual(['沈砚']);
+    expect(readNames()).toEqual(['沈砚']);
   });
 
   it('列表小图失败改用头像；只在打开预览后请求高清图', async () => {
