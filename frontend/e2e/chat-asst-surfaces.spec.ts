@@ -8,7 +8,7 @@ import type { Page, Request } from '@playwright/test';
  * 正文与工具分片，两条都不碰下面这些判据层：
  *
  *   1. 附件：粘贴图片 / 拖入文本文件 → 附件行出现 → 上限（图 6 / 文本 3）→ 移除；
- *   2. 思考等级胶囊：候选**来自后端声明**（`/api/models/meta` 的 reasoning_levels），
+ *   2. 思考等级胶囊：候选**来自后端声明**（`/api/models/available` 的 reasoning_levels），
  *      不是硬编码四档；选中后请求体带对；
  *   3. 消息操作：忙碌时编辑/删除/分叉/重生成整颗不渲染；空消息不给复制；
  *   4. 工具卡：一成一败不同色；非法 JSON 有标签；凭证被遮蔽。
@@ -273,8 +273,8 @@ test.describe('聊天 · 附件（粘贴 / 拖入 / 上限 / 移除）', () => {
 
 test.describe('聊天 · 思考等级胶囊', () => {
   /**
-   * 把当前模型设成 `/api/models/meta` 里**声明过** reasoning_levels 的那个
-   * （glm-4.7-flash: low/medium/high）。候选若来自兜底四档，会出现 `off`；
+   * 把当前模型设成 `/api/models/available` 里**声明过** reasoning_levels 的那个
+   * （glm-4.7-flash: low/medium/high）。不得退回会出现 `off` 的旧通用档表；
    * 来自模型声明则不会 —— 这就是「候选来自后端」的可验证含义。
    */
   async function seedDeclaredModel(page: Page): Promise<void> {

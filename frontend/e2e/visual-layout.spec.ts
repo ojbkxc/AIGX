@@ -237,7 +237,8 @@ test('320px 英文聊天工具栏为输入和发送保留空间', async ({ page 
   await page.addInitScript(() => localStorage.setItem('i18n_lang', 'en'));
   await page.goto('/chat');
   const composer = page.locator('.asst-composer');
-  await expect(composer.locator('.effort-pill')).toHaveText('Thinking');
+  await expect(composer.locator('.asst-model-pill')).toBeVisible();
+  await expect(composer.locator('.effort-pill')).toHaveCount(0);
   await composer.locator('textarea').fill('Draft');
   const send = composer.locator('.asst-send');
   await send.click({ trial: true });

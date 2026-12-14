@@ -1403,6 +1403,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/v1/images/generations",
             post(api::openai::handle_images_generations),
         )
+        .route("/v1/images/quote", post(api::openai::handle_image_quote))
         .route("/v1/images/edits", post(api::openai::handle_images_edits))
         .route(
             "/v1/images/assets/:name",

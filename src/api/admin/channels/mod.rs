@@ -780,13 +780,16 @@ pub async fn handle_available_models(
     let data: Vec<Value> = models
         .into_iter()
         .map(|(m, owned_by)| {
-            let meta = state.model_metadata.get(&m, owned_by);
+            let (meta, sources) = state.model_metadata.resolve_with_sources(&m, owned_by);
+            let reasoning_levels =
+                chat_test::declared_chat_reasoning_levels(&m, &meta.reasoning_levels, &sources);
             let price = state.pricing_store.get_price(&m);
             json!({
                 "id": m,
                 "owned_by": meta.owned_by,
                 "context_length": meta.context_length,
                 "capabilities": meta.capabilities,
+                "reasoning_levels": reasoning_levels,
                 "price_input": price.as_ref().map(|p| p.input_price).unwrap_or(0.0),
                 "price_output": price.as_ref().map(|p| p.output_price).unwrap_or(0.0),
                 // `Option<f64>` 直接进 json!：未配置缓存价时序列化为 null，

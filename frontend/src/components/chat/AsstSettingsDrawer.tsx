@@ -27,7 +27,7 @@ import {
   ChatShieldIcon,
 } from '../../pages/chat-icons';
 import type { AssistantConfig } from '../../pages/chat-state';
-import { DEFAULT_SYSTEM_PROMPT, REASONING_LEVELS } from '../../pages/chat-state';
+import { DEFAULT_SYSTEM_PROMPT } from '../../pages/chat-state';
 import ConfirmDialog from '../ConfirmDialog';
 
 export interface AsstAgentTool {
@@ -40,6 +40,7 @@ export interface AsstSettingsDrawerProps {
   open: boolean;
   onClose: () => void;
   config: AssistantConfig;
+  effortLevels: readonly string[];
   models: string[];
   modelsLoading: boolean;
   onRefreshModels: () => void;
@@ -83,6 +84,7 @@ export default function AsstSettingsDrawer({
   open,
   onClose,
   config,
+  effortLevels,
   models,
   modelsLoading,
   onRefreshModels,
@@ -224,6 +226,7 @@ export default function AsstSettingsDrawer({
 
             <div className="asst-field col">
               <label>{t('思考等级')}</label>
+              {effortLevels.length === 0 && <div className="asst-hint">{t('当前模型未声明可切换档位')}</div>}
               <div className="asst-level-list">
                 <button
                   type="button"
@@ -234,7 +237,7 @@ export default function AsstSettingsDrawer({
                   <span className="asst-level-hint">{t('不指定，交给上游默认')}</span>
                   {!config.reasoning && <ChatCheckIcon size={12} />}
                 </button>
-                {REASONING_LEVELS.map((level) => (
+                {effortLevels.map((level) => (
                   <button
                     type="button"
                     key={level}

@@ -6,22 +6,18 @@
  *     .asst-composer
  *       附件行（图片缩略图 + 文本附件条）
  *       自适应高度文本域（Enter 发送 / Shift+Enter 换行 / 粘贴图片）
- *       底部工具条：+ 附件 · 权限胶囊 …… 思考强度 · 模型·等级胶囊 · 发送
+ *       底部工具条：+ 附件 · 权限胶囊 …… 模型·等级胶囊 · 发送
  *
  * ── 为什么模型与等级合成一个胶囊 ─────────────────────────────
  * 与 A2A 同一理由：它们是**同一次请求的两个参数**，各占一个下拉时用户既看不出
  * 是一组，也看不出当前组合。点开先看到两行菜单（模型 / 推理等级），点哪行走进
  * 对应子列表 —— A2A 用 Base UI 的 Popover 三屏，这里用 AsstPopover 复刻同样三屏。
  *
- * ── AIGX 独有：思考强度快捷 pill ────────────────────────────
- * `EffortPicker`（4 档：关/低/中/高）是 AIGX 既有的循环 pill，与胶囊里的
- * 8 档 REASONING_LEVELS 是**同一份状态**的两种粒度：快捷 pill 只在 4 档间循环，
- * 选中高粒度档位（xhigh/max）时显示为「思考 高」而不会改写配置。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import EffortPicker, { type Effort } from './EffortPicker';
 import AsstPopover from './AsstPopover';
+import ChatModelChoices from './ChatModelChoices';
 import { Modal } from '../ui';
 import PersonalPromptPicker from './PersonalPromptPicker';
 import {
@@ -33,14 +29,12 @@ import {
   ChatLayersIcon,
   ChatMiniChevronIcon,
   ChatPlusIcon,
-  ChatSearchIcon,
   ChatSendIcon,
   ChatShieldIcon,
   ChatSlidersIcon,
   ChatStopIcon,
 } from '../../pages/chat-icons';
 import { AsstFileChips } from './AsstMessages';
-import { REASONING_LEVELS } from '../../pages/chat-state';
 import { MAX_IMAGE_BYTES, MAX_IMAGES } from './asst-attach';
 
 /** 附件上限从 `asst-attach` 再导出：判据只有一份（那边同时有文本附件上限）。
@@ -74,6 +68,8 @@ export interface AsstComposerProps {
   onAddFiles: (files: FileList | File[]) => void;
   onRemoveImage: (index: number) => void;
   onRemoveFile: (index: number) => void;
+  modelMemoryOwner?: string;
+  canRememberModels?: () => boolean;
   models: string[];
   model: string | null;
   modelsLoading: boolean;
@@ -85,8 +81,6 @@ export interface AsstComposerProps {
   /** 权限模式在 AIGX 对话链路上暂不生效（见交付清单），这里只落形态 */
   modeDisabled?: boolean;
   onModeChange: (mode: PermissionMode) => void;
-  effort: Effort;
-  onPickEffort: (effort: Effort) => void;
   busy: boolean;
   awaiting: boolean;
   canSend: boolean;
@@ -105,10 +99,8 @@ export interface AsstComposerProps {
    * `false` 才提示；`undefined`（未声明）= 不提示。
    */
   modelSupportsImages?: boolean;
-  /** 推理等级候选（`resolveEffortOptions().options`；缺省用 A2A 八档表） */
-  effortLevels?: string[];
-  /** 模型声明了、但本网关不认的档位（`resolveEffortOptions().dropped`） */
-  effortDropped?: string[];
+  /** 登录用户可见目录中的推理等级；缺省为空，不推断支持。 */
+  effortLevels?: readonly string[];
   /** 附件/文件正在读取（读取期间禁用发送，避免半份附件被发出去） */
   reading?: boolean;
   /**
@@ -130,8 +122,8 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
     draft, onDraftChange, onInsertPrompt, images, files, onAddImages, onAddFiles, onRemoveImage, onRemoveFile,
     models, model, modelsLoading, onRefreshModels, onPickModel,
     reasoning, onPickReasoning, mode, modeDisabled, onModeChange,
-    effort, onPickEffort, busy, awaiting, canSend, onSend, onStop,
-    modelAvailable, modelSupportsImages, effortLevels, effortDropped, reading, textareaRef,
+    busy, awaiting, canSend, onSend, onStop,
+    modelAvailable, modelSupportsImages, effortLevels, reading, textareaRef,
   } = props;
 
   const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -155,7 +147,8 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
     if (insertOpen) firstInsertAction.current?.focus();
   }, [insertOpen]);
   const [pane, setPane] = useState<'root' | 'model' | 'reason'>('root');
-  const [keyword, setKeyword] = useState('');
+  const modelTrigger = useRef<HTMLButtonElement | null>(null);
+  const modelSectionTrigger = useRef<HTMLButtonElement | null>(null);
 
   const disabled = busy || awaiting;
   const displayModel = model || t('选择模型…');
@@ -176,8 +169,7 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
    * 不同的事，前者该提示「选择一个模型」，后者才该说「不在可用列表里」。
    */
   const modelWarning = modelAvailable === false && Boolean(model) && !modelsLoading;
-  /** 候选档位：缺省用 A2A 八档表（调用方传了就用调用方的，超范围档已剔除） */
-  const levelOptions = effortLevels && effortLevels.length ? effortLevels : REASONING_LEVELS;
+  const levelOptions = effortLevels ?? [];
 
   /* 自增高（上限 168px ≈ 8 行）。+2px 是亚像素差的余量：scrollHeight 取整后
      常比实际内容矮半像素，不留余量浏览器会误判「还差一行」而挂上滚动条。 */
@@ -193,14 +185,17 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
   useEffect(() => {
     if (!modelOpen) {
       setPane('root');
-      setKeyword('');
     }
   }, [modelOpen]);
 
-  const filtered = useMemo(() => {
-    const key = keyword.trim().toLowerCase();
-    return key ? models.filter((name) => name.toLowerCase().includes(key)) : models;
-  }, [models, keyword]);
+  useEffect(() => {
+    if (modelOpen && pane === 'root') modelSectionTrigger.current?.focus();
+  }, [modelOpen, pane]);
+
+  const closeModelPicker = (): void => {
+    setModelOpen(false);
+    modelTrigger.current?.focus();
+  };
 
   /**
    * 一批文件按类型分流（A2A 只有一个 `onAddFiles` 入口、由 hook 内部分拣；
@@ -468,13 +463,11 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
 
           <span className="asst-bar-spacer" />
 
-          {/* AIGX 独有：思考强度快捷 pill（4 档循环，与胶囊的 8 档同一份状态） */}
-          <EffortPicker storageKey="aigx_chat_effort" value={effort} onChange={onPickEffort} disabled={disabled} />
-
           {/* 右：模型 · 等级 + 发送 */}
           <div className="asst-pill-wrap">
             <button
               type="button"
+              ref={modelTrigger}
               data-asst-trigger="model"
               className="asst-pill asst-model-pill"
               aria-expanded={modelOpen}
@@ -488,12 +481,13 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
               <span className="asst-pill-level">{levelLabel(reasoning, t('跟随模型'))}</span>
               <ChatChevronIcon size={11} className="asst-pill-chev" />
             </button>
-            <AsstPopover open={modelOpen} onClose={() => setModelOpen(false)} side="top" align="end" className="asst-pop-lg">
+            <AsstPopover open={modelOpen} onClose={(reason) => { if (reason === 'escape') closeModelPicker(); else setModelOpen(false); }} side="top" align="end" className="asst-pop-lg asst-model-pop">
               {pane === 'root' && (
                 <>
                   <button
                     type="button"
                     className="asst-pick-row"
+                    ref={modelSectionTrigger}
                     onClick={() => { setPane('model'); onRefreshModels(); }}
                   >
                     <span className="asst-pr-ico"><ChatLayersIcon size={14} /></span>
@@ -526,36 +520,15 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
                       ↻
                     </button>
                   </div>
-                  <label className="asst-search">
-                    <input
-                      autoFocus
-                      value={keyword}
-                      placeholder={t('搜索模型…')}
-                      onChange={(event) => setKeyword(event.currentTarget.value)}
-                    />
-                    <ChatSearchIcon size={13} />
-                  </label>
-                  <div className="asst-sub-list">
-                    {filtered.length === 0 && (
-                      <div className="asst-sub-empty">
-                        {modelsLoading
-                          ? t('正在读取可用模型…')
-                          : keyword.trim() ? t('没有匹配的模型') : t('没有可用的模型')}
-                      </div>
-                    )}
-                    {filtered.map((name) => (
-                      <button
-                        type="button"
-                        key={name}
-                        aria-pressed={name === model}
-                        className={`asst-sub-item${name === model ? ' selected' : ''}`}
-                        onClick={() => { onPickModel(name); setModelOpen(false); }}
-                      >
-                        <span className="mono">{name}</span>
-                        <span className="asst-sub-tail">{name === model && <ChatCheckIcon size={12} />}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <ChatModelChoices
+                    key={props.modelMemoryOwner ?? ''}
+                    owner={props.modelMemoryOwner}
+                    canRemember={props.canRememberModels}
+                    models={models}
+                    model={model}
+                    loading={modelsLoading}
+                    onPick={(name) => { onPickModel(name); closeModelPicker(); }}
+                  />
                 </>
               )}
 
@@ -566,14 +539,14 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
                       <ChatChevronIcon size={11} className="flip" />
                     </button>
                     <span>{t('推理等级')}</span>
-                    <small>{t('模型不支持时会自动忽略')}</small>
+                    <small>{levelOptions.length ? t('当前模型已声明的档位') : t('当前模型未声明可切换档位')}</small>
                   </div>
                   <div className="asst-sub-list">
                     <button
                       type="button"
                       aria-pressed={!reasoning}
                       className={`asst-sub-item${!reasoning ? ' selected' : ''}`}
-                      onClick={() => { onPickReasoning(null); setModelOpen(false); }}
+                      onClick={() => { onPickReasoning(null); closeModelPicker(); }}
                     >
                       <span>{t('跟随模型')}</span>
                       <span className="asst-sub-tail">{!reasoning && <ChatCheckIcon size={12} />}</span>
@@ -584,20 +557,13 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
                         key={level}
                         aria-pressed={reasoning === level}
                         className={`asst-sub-item${reasoning === level ? ' selected' : ''}`}
-                        onClick={() => { onPickReasoning(level); setModelOpen(false); }}
+                        onClick={() => { onPickReasoning(level); closeModelPicker(); }}
                       >
                         <span className="mono">{level}</span>
                         <span className="asst-sub-tail">{reasoning === level && <ChatCheckIcon size={12} />}</span>
                       </button>
                     ))}
                   </div>
-                  {/* 模型声明了、但本网关不认的档位：如实报出来，不静默丢弃
-                      （选了也只会被后端忽略，用户会以为「我设了 max 怎么没变」） */}
-                  {effortDropped && effortDropped.length > 0 && (
-                    <p className="asst-pop-note" data-testid="asst-effort-dropped">
-                      {t('该模型声明了本网关不支持的推理档位：{{levels}}', { levels: effortDropped.join(' / ') })}
-                    </p>
-                  )}
                 </>
               )}
             </AsstPopover>

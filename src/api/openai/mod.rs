@@ -15,6 +15,7 @@ mod billing;
 mod chat;
 mod completions;
 mod embeddings;
+mod image_quote;
 mod images;
 mod messages;
 mod models;
@@ -48,6 +49,7 @@ pub use chat::*;
 pub use completions::*;
 #[allow(unused_imports)]
 pub use embeddings::*;
+pub(crate) use image_quote::handle_image_quote;
 #[allow(unused_imports)]
 pub use images::*;
 #[allow(unused_imports)]

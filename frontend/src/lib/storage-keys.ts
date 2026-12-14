@@ -164,7 +164,12 @@ export type FixedStorageKey =
   | (typeof SESSION)[keyof typeof SESSION];
 
 /** 存储键全集：固定键 + 两个通配族 */
-export type StorageKey = FixedStorageKey | ColcfgKey | PageSizeKey | SubscriptionOperationKey;
+export type ChatModelMemoryKey = `aigx.chat.model-memory.v1.${string}`;
+export type StorageKey = FixedStorageKey | ColcfgKey | PageSizeKey | SubscriptionOperationKey | ChatModelMemoryKey;
+
+export function chatModelMemoryKey(owner: string): ChatModelMemoryKey {
+  return `aigx.chat.model-memory.v1.${encodeURIComponent(owner)}`;
+}
 
 /** 产出列配置键（通配族，页面域来自 COLCFG_DOMAINS 或新页面） */
 export function tableColcfgKey(domain: string): ColcfgKey {

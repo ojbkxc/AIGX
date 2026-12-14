@@ -42,7 +42,6 @@ import {
 import AsstMessages from '../components/chat/AsstMessages';
 import { applyRegexPresets, REGEX_PRESETS_CHANGED_EVENT, getRegexPresets } from '../lib/regex-presets';
 import AsstComposer, { type AsstTextFile } from '../components/chat/AsstComposer';
-import type { Effort } from '../components/chat/EffortPicker';
 import AsstSettingsDrawer from '../components/chat/AsstSettingsDrawer';
 import StreamPhaseIndicator from '../components/chat/StreamPhase';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -50,6 +49,7 @@ import { Button, MobileDrawer, SkeletonList } from '../components/ui';
 import { useToast } from '../components/Toast';
 import ChatSettingsPanel from '../components/ChatSettingsPanel';
 import { isAdmin } from '../lib/utils';
+import { changeChatModels } from '../components/chat/chat-model-memory';
 import { mergeToolCallDelta } from '../lib/toolCallAdapter';
 import type { ChatStreamUsage, ToolCallDelta } from '../types';
 import {
@@ -63,7 +63,8 @@ import {
   type AttachmentSkipReason,
   type FileLike,
 } from '../components/chat/asst-attach';
-import { modelAvailability, modelSupportsImages, resolveEffortOptions } from '../components/chat/asst-model';
+import { modelAvailability, modelSupportsImages } from '../components/chat/asst-model';
+import { chatReasoningLevels, chatReasoningValue } from '../lib/chat-reasoning';
 import { chatModelIssue, insertSuggestion } from '../lib/chat-first-run';
 import { loadPersonalPrompts } from '../lib/personal-prompts';
 import { deleteMentionsTools } from '../components/chat/asst-message-ops';
@@ -175,21 +176,6 @@ function readConfig(): AssistantConfig {
   } catch {
     return defaultConfig();
   }
-}
-
-/** 4 档快捷 pill ↔ 8 档推理等级：同一份状态，两种粒度 */
-function effortOf(level: string | null): Effort {
-  if (level === 'low' || level === 'minimal') return 'low';
-  if (level === 'medium' || level === 'none') return 'medium';
-  if (level === 'high' || level === 'xhigh' || level === 'max') return 'high';
-  return 'off';
-}
-
-function levelOfEffort(effort: Effort): string | null {
-  if (effort === 'off') return null;
-  if (effort === 'low') return 'low';
-  if (effort === 'medium') return 'medium';
-  return 'high';
 }
 
 /** 附件展开成 OpenAI 的 content blocks（与 ChatDebugger 同一形状）。
@@ -346,6 +332,19 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const toastRef = useRef(addToast);
   toastRef.current = addToast;
   const admin = isAdmin();
+  const accountToken = getToken();
+  const [modelAccount, setModelAccount] = useState<{ token: string; id: string }>();
+  useEffect(() => {
+    if (!accountToken || dreamlandSessionId) return;
+    let active = true;
+    void Promise.resolve().then(() => api.getMe()).then(({ data, success }) => {
+      if (active && getToken() === accountToken && success === true && data?.id != null && String(data.id).trim()) {
+        setModelAccount({ token: accountToken, id: String(data.id) });
+      }
+    }).catch(() => { /* Account-local conveniences must not block the picker. */ });
+    return () => { active = false; };
+  }, [accountToken, dreamlandSessionId]);
+
 
   /* ── 会话 ── */
   const [sessions, setSessions] = useState<PlaygroundSession[]>([]);
@@ -368,6 +367,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   // An optimistic turn is not part of saved conversation history before the input policy decision.
   const pendingAdmissionRef = useRef(false);
   const [sessionCast, setSessionCast] = useState<ActiveCast | null>(null);
+  const modelMemoryOwner = !dreamlandSessionId && !(sessionCast?.sessionId === activeId && sessionCast.required)
+    && modelAccount?.token === accountToken ? modelAccount?.id : undefined;
+  const canRememberModels = useCallback(() => accountToken !== null && getToken() === accountToken, [accountToken]);
   const castRef = useRef<ActiveCast | null>(null);
   const acceptCast = useCallback((cast: ActiveCast): void => {
     castRef.current = cast;
@@ -499,8 +501,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /* ── 模型清单（A2A 走 /api/assistant/models；AIGX 走网关模型列表）── */
   /** 逐模型能力位（`/api/models/available` 的 `capabilities`）：判断读图支持用 */
   const [modelCaps, setModelCaps] = useState<Record<string, string[]>>({});
-  /** 逐模型声明的思考档位（`/api/models/meta` 的 `reasoning_levels`；管理员才有） */
-  const [declaredLevels, setDeclaredLevels] = useState<Record<string, string[]>>({});
+  /** 逐模型声明：只读取当前账户可见的模型列表，不请求管理员元信息。 */
+  const [declaredLevels, setDeclaredLevels] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   const refreshModels = useCallback(async () => {
     if (refreshingModels.current) return;
     refreshingModels.current = true;
@@ -508,24 +510,30 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     try {
       const res = await api.listModels();
       const raw = Array.isArray(res) ? res : res?.data;
-      const rows = Array.isArray(raw) ? (raw as Array<string | { id?: string; capabilities?: unknown }>) : [];
+      const rows = Array.isArray(raw) ? (raw as Array<string | { id?: string; capabilities?: unknown; reasoning_levels?: unknown }>) : [];
       const list = rows
         .map((item) => (typeof item === 'string' ? item : item?.id))
         .filter((name): name is string => Boolean(name));
-      const caps: Record<string, string[]> = {};
+      const caps: Record<string, string[]> = Object.create(null);
+      const levelsByModel = new Map<string, string[]>();
       for (const item of rows) {
         if (!item || typeof item === 'string') continue;
         const kinds = Array.isArray(item.capabilities) ? item.capabilities.filter((k): k is string => typeof k === 'string') : [];
-        if (item.id && kinds.length) caps[item.id] = kinds;
+        if (item.id) {
+          if (kinds.length) caps[item.id] = kinds;
+          levelsByModel.set(item.id, chatReasoningLevels(item.id, item.reasoning_levels));
+        }
       }
       setModels(list);
       setModelCaps(caps);
+      setDeclaredLevels(levelsByModel);
       setModelsFailed(false);
       if (list.length && !configRef.current.model) {
         persistConfig({ ...configRef.current, model: list[0] });
       }
     } catch {
-      // Keep the last successful list: a refresh failure does not make a selected model disappear.
+      // Keep the selected model, but do not keep advertising stale effort capabilities.
+      setDeclaredLevels(new Map());
       setModelsFailed(true);
     } finally {
       refreshingModels.current = false;
@@ -535,36 +543,6 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   }, [persistConfig]);
 
   useEffect(() => { void refreshModels(); }, [refreshModels]);
-
-  /**
-   * 逐模型声明的思考档位（可选数据源）。
-   *
-   * `/api/models/meta` 是**管理员**接口，不对普通用户发起请求，旧后端也可能没有 ——
-   * 因此：方法缺失（测试替身/老前端）直接跳过、请求失败静默降级，都不影响
-   * 模型清单本身。拿不到就退回「本地四档」，`resolveEffortOptions` 会如实标
-   * `source: 'fallback'`。
-   */
-  useEffect(() => {
-    if (!admin) { setDeclaredLevels({}); return; }
-    const read = (api as { listModelMeta?: () => Promise<{ data?: Record<string, { reasoning_levels?: unknown }> }> }).listModelMeta;
-    if (typeof read !== 'function') return;
-    let cancelled = false;
-    void read()
-      .then((res) => {
-        if (cancelled) return;
-        const table = res?.data && typeof res.data === 'object' ? res.data : {};
-        const next: Record<string, string[]> = {};
-        for (const [name, meta] of Object.entries(table)) {
-          const levels = meta?.reasoning_levels;
-          if (Array.isArray(levels) && levels.length) {
-            next[name] = levels.filter((level): level is string => typeof level === 'string');
-          }
-        }
-        setDeclaredLevels(next);
-      })
-      .catch(() => { /* 403 / 老后端：没有声明就用兜底四档 */ });
-    return () => { cancelled = true; };
-  }, [admin]);
 
   /* ── 滚动跟随 ──
    * 贴底/取消跟随由 `use-scroll-follow` 的 ResizeObserver + scroll 监听负责
@@ -961,9 +939,11 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }
     body.history = history;
     if (systemPrompt) body.system_prompt = systemPrompt;
-    if (cfg.reasoning) body.reasoning_effort = cfg.reasoning;
+    const reasoning = chatReasoningValue(declaredLevels.get(model), cfg.reasoning);
+    if (reasoning) body.reasoning_effort = reasoning;
 
     let started = false;
+    let hasModelOutput = false;
     /** P2-26：本轮是否收到过错误帧。收尾时若为 true，保持 toolState='error'，
      *  不能被「无条件 done」改成完成（否则失败轮次显示绿色完成、重试入口消失）。 */
     let sawError = false;
@@ -994,6 +974,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             return;
           }
           if (sawError) return;
+          if (delta.kind === 'tool_call' ? Boolean(delta.toolCall) : delta.kind !== 'usage' && Boolean(delta.content?.trim())) {
+            hasModelOutput = true;
+          }
           patchLast((last) => {
             const next: DebugMessage = { ...last };
             if (delta.kind === 'reasoning') {
@@ -1019,6 +1002,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         controller.signal,
       );
       completeDraftHandoff();
+      if (!isCastConversation && hasModelOutput && !sawError && !controller.signal.aborted && modelMemoryOwner && canRememberModels()) {
+        changeChatModels(modelMemoryOwner, 'recent', model);
+      }
       if (!sawError && !controller.signal.aborted) {
         titleTurnRef.current = { sessionId, assistantId };
       }
@@ -1084,7 +1070,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         reasoningStartRef.current.delete(assistantId);
       }
     }
-  }, [addToast, dreamlandSessionId, t, resetAttachments]);
+  }, [addToast, canRememberModels, declaredLevels, dreamlandSessionId, modelMemoryOwner, resetAttachments, t]);
 
   const stop = useCallback(() => {
     controllerRef.current?.abort();
@@ -1665,16 +1651,15 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   }, []);
   const refreshModelsClick = useCallback(() => { void refreshModels(); }, [refreshModels]);
   const pickModel = useCallback((name: string) => {
-    persistConfig({ ...configRef.current, model: name });
+    const current = configRef.current;
+    persistConfig({ ...current, model: name, reasoning: name === current.model ? current.reasoning : null });
   }, [persistConfig]);
   const pickReasoning = useCallback((level: string | null) => {
-    persistConfig({ ...configRef.current, reasoning: level });
-  }, [persistConfig]);
+    const current = configRef.current;
+    persistConfig({ ...current, reasoning: chatReasoningValue(declaredLevels.get(current.model ?? ''), level) });
+  }, [declaredLevels, persistConfig]);
   const changeMode = useCallback((mode: 'confirm' | 'full') => {
     persistConfig({ ...configRef.current, mode });
-  }, [persistConfig]);
-  const pickEffort = useCallback((value: Effort) => {
-    persistConfig({ ...configRef.current, reasoning: levelOfEffort(value) });
   }, [persistConfig]);
   // P1-2：编辑态下按 editingIndex 截断后再发（真正的截断点），非编辑态走普通发送。
   const sendDraft = useCallback(() => {
@@ -1761,24 +1746,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     () => (config.model ? modelSupportsImages({ capabilities: modelCaps[config.model] }) : undefined),
     [config.model, modelCaps],
   );
-  const effortResolution = useMemo(
-    () => resolveEffortOptions({ declared: config.model ? declaredLevels[config.model] : undefined }),
-    [config.model, declaredLevels],
-  );
-  /**
-   * 候选里补上「当前值」。
-   *
-   * 老配置可能存着 `xhigh`/`max`（A2A 八档时代写进去的）。候选按本网关值域
-   * 收窄后它不在列表里，若直接渲染，胶囊显示 `Max` 而下拉里一个都没选中 ——
-   * 看起来像界面坏了。补进候选让它**可见可改**，`effortDropped` 那行同时说明
-   * 这些档位本网关不认。不静默把用户的选择改成 `off`。
-   */
-  const effortLevels = useMemo(() => {
-    const base = effortResolution.options as string[];
-    const current = config.reasoning;
-    if (current && !base.includes(current)) return [...base, current];
-    return base;
-  }, [effortResolution.options, config.reasoning]);
+  const effortLevels = config.model ? declaredLevels.get(config.model) ?? [] : [];
+  const currentReasoning = chatReasoningValue(effortLevels, config.reasoning);
 
   return (
     <div className="asst-layout" data-history-collapsed={historyCollapsed}>
@@ -2000,17 +1969,17 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               onRemoveImage={removeImage}
               onRemoveFile={removeFile}
               models={models}
+              modelMemoryOwner={modelMemoryOwner}
+              canRememberModels={canRememberModels}
               model={config.model}
               modelsLoading={modelsLoading}
               onRefreshModels={refreshModelsClick}
               onPickModel={pickModel}
-              reasoning={config.reasoning}
+              reasoning={currentReasoning}
               onPickReasoning={pickReasoning}
               mode={config.mode}
               modeDisabled
               onModeChange={changeMode}
-              effort={effortOf(config.reasoning)}
-              onPickEffort={pickEffort}
               busy={busy}
               awaiting={false}
               canSend={!dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
@@ -2019,7 +1988,6 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               modelAvailable={availability.available}
               modelSupportsImages={supportsImages}
               effortLevels={effortLevels}
-              effortDropped={effortResolution.dropped}
               reading={attachmentsReading}
             />
           </>
@@ -2029,11 +1997,15 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       <AsstSettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        config={config}
+        config={{ ...config, reasoning: currentReasoning }}
+        effortLevels={effortLevels}
         models={models}
         modelsLoading={modelsLoading}
         onRefreshModels={() => void refreshModels()}
-        onSave={(next) => persistConfig(next, t('已保存'))}
+        onSave={(next) => persistConfig({
+          ...next,
+          reasoning: next.model === config.model ? chatReasoningValue(effortLevels, next.reasoning) : null,
+        }, t('已保存'))}
         admin={admin}
         onOpenDebugger={admin ? () => { setSettingsOpen(false); setDebugOpen(true); } : undefined}
         titleModel={config.titleModel ?? ''}

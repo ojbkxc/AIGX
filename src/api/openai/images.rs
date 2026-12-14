@@ -12,30 +12,77 @@ use crate::bridge::{BridgeContext, ImageEditFormPart};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
 
-/// images 生成型请求的换渠道重发安全判定（重复计费防线）。
-///
-/// 生成型 POST 上游计费发生在「出图成功」时；超时/传输中断/流式中断/
-/// 响应解码失败意味着在途响应丢失——上游**可能已出图已计费**，此时换
-/// 渠道重发会造成重复出图、重复计费。这类错误不重发：原样返回给客户端，
-/// 由客户端决定是否重试（客户端重试是生成型请求唯一安全的重试路径）。
-///
-/// 仅对上游**明确未完成生成**的错误换渠道（上游回了错误响应 / 限流 /
-/// 鉴权拒绝——请求必然未计费）：`is_retryable_bridge_error` 的其余集合。
-/// `AllAccountsFailed` 是 CF 兜底聚合错误（历史多账号形态，明细已丢）：保守同归
-/// 不重发——聚合里只要有一路是在途丢失，重发即有重复计费风险。
-fn images_failover_safe(e: &crate::bridge::BridgeError) -> bool {
+/// Image POSTs are billable side effects. Only failures that reject the
+/// request before generation may be sent to a different channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImageFailureDisposition {
+    TryNext,
+    Rejected,
+    Uncertain,
+}
+
+pub(crate) fn image_failure_disposition(
+    error: &crate::bridge::BridgeError,
+) -> ImageFailureDisposition {
     use crate::bridge::BridgeError;
-    if matches!(
-        e,
+    use ImageFailureDisposition::{Rejected, TryNext, Uncertain};
+
+    match error {
+        BridgeError::AccountBusy(_)
+        | BridgeError::AuthError(_)
+        | BridgeError::InvalidUpstreamCredentials(_)
+        | BridgeError::ModelNotFound(_)
+        | BridgeError::RateLimited
+        | BridgeError::Unsupported(_) => TryNext,
+        BridgeError::UpstreamStatus {
+            status: 401 | 402 | 404 | 429,
+            ..
+        } => TryNext,
+        BridgeError::UpstreamStatus {
+            status: 400,
+            message,
+            parsed,
+            ..
+        } if crate::channel::text_has_balance_evidence(message, parsed.as_deref()) => TryNext,
+        // A provider or intermediary can return an error after generation.
+        // Do not inherit chat retries, including operator-configured statuses.
+        BridgeError::UpstreamStatus { status, .. }
+            if *status == 408 || !(400..500).contains(status) =>
+        {
+            Uncertain
+        }
         BridgeError::Timeout { .. }
-            | BridgeError::Transport(_)
-            | BridgeError::StreamAborted
-            | BridgeError::UpstreamDecode(_)
-            | BridgeError::AllAccountsFailed(_)
-    ) {
-        return false;
+        | BridgeError::Transport(_)
+        | BridgeError::StreamAborted
+        | BridgeError::UpstreamDecode(_)
+        | BridgeError::AllAccountsFailed(_) => Uncertain,
+        // In particular, a generic 403 can be a content or entitlement denial.
+        BridgeError::UpstreamStatus { .. }
+        | BridgeError::Config(_)
+        | BridgeError::InvalidUpstreamConfig(_) => Rejected,
     }
-    is_retryable_bridge_error(e)
+}
+
+fn image_error_response(
+    error: crate::bridge::BridgeError,
+    request_id: &str,
+) -> (StatusCode, Json<Value>) {
+    if image_failure_disposition(&error) != ImageFailureDisposition::Uncertain {
+        return bridge_error_response(error);
+    }
+    let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::BAD_GATEWAY);
+    (
+        status,
+        Json(serde_json::json!({
+            "error": {
+                "type": "upstream_error",
+                "code": "image_result_uncertain",
+                "message": "Image generation may have completed upstream. Check usage before submitting again.",
+                "param": null
+            },
+            "request_id": request_id
+        })),
+    )
 }
 
 /// A 2xx status alone does not prove that an image was delivered. Check the
@@ -172,9 +219,7 @@ pub(crate) async fn handle_images_generations(
             .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str(), v))),
     );
 
-    // B06：failover 循环——依次尝试候选渠道。换渠道仅限「上游明确未
-    // 完成生成」的错误（见 `images_failover_safe`：在途丢失类错误
-    // 可能已计费，不重发，原样返回客户端防重复计费）
+    // For billable image POSTs, fail over only on a definite rejection.
     let mut result_opt = None;
     let mut used_channel_id: Option<String> = None;
     let mut used_upstream: Option<String> = None;
@@ -259,18 +304,20 @@ pub(crate) async fn handle_images_generations(
                         super::resolve::notify_isolation_event(&state, c, &event);
                     }
                 }
-                if !images_failover_safe(&e) {
-                    // 客户端错误（与请求本身相关，换渠道大概率同样失败）
-                    // 或在途丢失类错误（上游可能已出图已计费）：不换渠道
-                    // 重发，原样返回给客户端（重试与否由客户端决定）。
-                    // E4：Hub 兜底的次生错误不覆盖真实渠道错误
-                    if matches!(&e, crate::bridge::BridgeError::UpstreamDecode(_)) {
+                match image_failure_disposition(&e) {
+                    ImageFailureDisposition::Uncertain => {
+                        // Keep the actual ambiguous attempt, not an older rejection.
+                        used_channel_id = cid;
+                        used_upstream = Some(upstream);
                         last_error = Some(e);
-                    } else {
-                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                        break;
                     }
-                    used_channel_id = cid;
-                    break;
+                    ImageFailureDisposition::Rejected => {
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                        used_channel_id = cid;
+                        break;
+                    }
+                    ImageFailureDisposition::TryNext => {}
                 }
                 // P2-10/P0-2/P0-1：候选不适用（桥不支持该端点）不冷却；
                 // 404 只记负缓存不冷却渠道；余额类长隔离已由
@@ -327,7 +374,7 @@ pub(crate) async fn handle_images_generations(
                 provider_filter.as_deref(),
             );
             log.ip = client_ip.clone();
-            log.request_id = Some(request_id);
+            log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
             crate::api::client_id::attach(&mut log, &client);
             // log_body：失败路径快照——上游原始错误信息进 response_body
@@ -355,7 +402,7 @@ pub(crate) async fn handle_images_generations(
                         error: e.to_string(),
                     });
             }
-            return Err(bridge_error_response(e));
+            return Err(image_error_response(e, &request_id));
         }
     };
     // #36：b64_json 资产落盘（开关默认关，关闭时 no-op、响应不变）
@@ -745,17 +792,20 @@ pub(crate) async fn handle_images_edits(
                         super::resolve::notify_isolation_event(&state, c, &event);
                     }
                 }
-                if !images_failover_safe(&e) {
-                    // 客户端错误或在途丢失类错误：不换渠道重发（同
-                    // generations——防上游已出图已计费的重复计费）
-                    // E4：Hub 兜底的次生错误不覆盖真实渠道错误
-                    if matches!(&e, crate::bridge::BridgeError::UpstreamDecode(_)) {
+                match image_failure_disposition(&e) {
+                    ImageFailureDisposition::Uncertain => {
+                        // Keep the actual ambiguous attempt, not an older rejection.
+                        used_channel_id = cid;
+                        used_upstream = Some(upstream);
                         last_error = Some(e);
-                    } else {
-                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                        break;
                     }
-                    used_channel_id = cid;
-                    break;
+                    ImageFailureDisposition::Rejected => {
+                        prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                        used_channel_id = cid;
+                        break;
+                    }
+                    ImageFailureDisposition::TryNext => {}
                 }
                 // P2-10/P0-2/P0-1：候选不适用（桥不支持该端点）不冷却；
                 // 404 只记负缓存不冷却渠道；余额类长隔离已由
@@ -814,7 +864,7 @@ pub(crate) async fn handle_images_edits(
                 provider_filter.as_deref(),
             );
             log.ip = client_ip.clone();
-            log.request_id = Some(request_id);
+            log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
             crate::api::client_id::attach(&mut log, &client);
             if debug_request_body.is_some() {
@@ -840,7 +890,7 @@ pub(crate) async fn handle_images_edits(
                         error: e.to_string(),
                     });
             }
-            return Err(bridge_error_response(e));
+            return Err(image_error_response(e, &request_id));
         }
     };
     // #36：b64_json 资产落盘（开关默认关，关闭时 no-op、响应不变）
@@ -1424,8 +1474,67 @@ mod tests {
             let error = require_image_result(invalid).unwrap_err();
             assert!(matches!(&error, BridgeError::UpstreamDecode(_)));
             assert_eq!(error.http_status(), 502);
-            assert!(!images_failover_safe(&error));
+            assert_eq!(
+                image_failure_disposition(&error),
+                ImageFailureDisposition::Uncertain
+            );
             assert!(!error.to_string().contains("provider internal response"));
+        }
+    }
+
+    #[test]
+    fn http_errors_with_ambiguous_outcome_never_try_a_second_image_channel() {
+        for status in [408, 500, 502, 503, 504, 599] {
+            let upstream = BridgeError::upstream_status(status, "internal provider response");
+            assert_eq!(
+                image_failure_disposition(&upstream),
+                ImageFailureDisposition::Uncertain,
+                "raw upstream status {status}"
+            );
+            let expected_status = upstream.http_status();
+            let (response_status, Json(body)) = image_error_response(upstream, "req-fixture");
+            assert_eq!(response_status.as_u16(), expected_status);
+            assert_eq!(body["error"]["code"], "image_result_uncertain");
+            assert_eq!(body["request_id"], "req-fixture");
+            assert!(!body.to_string().contains("internal provider response"));
+        }
+    }
+
+    #[test]
+    fn only_definite_upstream_rejections_can_try_another_channel() {
+        for status in [401, 402, 404, 429] {
+            assert_eq!(
+                image_failure_disposition(&BridgeError::upstream_status(status, "rejected")),
+                ImageFailureDisposition::TryNext
+            );
+        }
+        for status in [400, 403, 409, 422] {
+            assert_eq!(
+                image_failure_disposition(&BridgeError::upstream_status(status, "invalid input")),
+                ImageFailureDisposition::Rejected
+            );
+        }
+        assert_eq!(
+            image_failure_disposition(&BridgeError::AccountBusy("busy".into())),
+            ImageFailureDisposition::TryNext
+        );
+    }
+
+    #[test]
+    fn transport_and_aggregate_errors_are_not_replayed() {
+        for error in [
+            BridgeError::Transport("connection closed".into()),
+            BridgeError::StreamAborted,
+            BridgeError::Timeout {
+                elapsed_ms: 100,
+                cause: "upstream deadline".into(),
+            },
+            BridgeError::AllAccountsFailed("aggregate".into()),
+        ] {
+            assert_eq!(
+                image_failure_disposition(&error),
+                ImageFailureDisposition::Uncertain
+            );
         }
     }
 }

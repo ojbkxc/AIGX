@@ -1021,7 +1021,7 @@ function handle(req, res, p, bodyText, url) {
       terms_enabled: true, privacy_enabled: true, terms_text: '', privacy_text: '',
     } });
     if (p === '/api/public/quota-rate') return sendJson(res, { success: true, data: { quota_per_yuan: 200 } });
-    if (p === '/api/models/available') return sendJson(res, { success: true, data: ['glm-4'] });
+    if (p === '/api/models/available') return sendJson(res, { success: true, data: ['glm-4', { id: 'glm-4.7-flash', reasoning_levels: ['low', 'medium', 'high'] }] });
     if (p === '/api/network/status') return sendJson(res, { success: true, data: { enabled: true } });
     if (p === '/api/dashboard/realtime') return sendJson(res, { success: true, data: { window_secs: 300, total_requests: 0, qps: 0, avg_latency_ms: 0, error_rate: 0, errors: 0 } });
 
@@ -1358,7 +1358,7 @@ function handle(req, res, p, bodyText, url) {
 
     // 统一模型管理
     if (p === '/api/models/manage') return sendJson(res, { success: true, data: MANAGE_VIEW });
-    // 元信息覆盖表（含 reasoning_levels 声明，供思考等级下拉候选回退）
+    // 管理端元信息覆盖表（Chat 不使用）
     if (p === '/api/models/meta') return sendJson(res, { success: true, data: MODEL_META });
     if (p === '/api/models/state') {
       // 启停后回读视图：不真的改状态，只验证请求能打通并返回同形数据

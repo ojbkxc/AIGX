@@ -5,11 +5,11 @@
  * 1. 有图但模型**明确**不支持读图 → 提示出现，但发送键**仍可用**（只提示不拦）；
  * 2. 模型未声明能力（`undefined`）→ 不提示（「不知道」≠「不支持」）；
  * 3. 当前模型不在可用列表 → 提示出现，胶囊**仍显示已选模型**（不清空）；
- * 4. 推理档位候选按传入的收窄表渲染，超范围档位如实列出而不是静默消失；
+ * 4. 推理档位只显示模型声明；没有声明时不会用通用表猜测；
  * 5. 粘贴按类型分流：`.json` 走文本附件、`png` 走图片（旧实现一律当图片）。
  */
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import AsstComposer, { type AsstComposerProps } from './AsstComposer';
 
 vi.mock('react-i18next', () => ({
@@ -17,6 +17,8 @@ vi.mock('react-i18next', () => ({
     options ? `${key}|${Object.entries(options).map(([k, v]) => `${k}=${String(v)}`).join(',')}` : key
   ) }),
 }));
+
+afterEach(cleanup);
 
 function baseProps(patch: Partial<AsstComposerProps> = {}): AsstComposerProps {
   return {
@@ -37,8 +39,6 @@ function baseProps(patch: Partial<AsstComposerProps> = {}): AsstComposerProps {
     onPickReasoning: () => undefined,
     mode: 'confirm',
     onModeChange: () => undefined,
-    effort: 'off',
-    onPickEffort: () => undefined,
     busy: false,
     awaiting: false,
     canSend: true,
@@ -104,20 +104,13 @@ describe('AsstComposer — 推理档位候选', () => {
     expect(screen.queryByText('xhigh')).toBeNull();
   });
 
-  it('被剔除的档位如实报出来，不静默丢弃', () => {
-    render(<AsstComposer {...baseProps({ effortLevels: ['off', 'high'], effortDropped: ['minimal', 'max'] })} />);
-    fireEvent.click(screen.getByTitle('gpt-4o-mini'));
-    fireEvent.click(screen.getByText('推理等级'));
-    const note = screen.getByTestId('asst-effort-dropped');
-    expect(note.textContent).toContain('minimal / max');
-  });
-
-  it('未传候选时退回 A2A 八档表（与接线前一致）', () => {
+  it('未声明时只有跟随模型，不把 off 或 max 当通用支持', () => {
     render(<AsstComposer {...baseProps()} />);
     fireEvent.click(screen.getByTitle('gpt-4o-mini'));
     fireEvent.click(screen.getByText('推理等级'));
-    expect(screen.getByText('minimal')).toBeTruthy();
-    expect(screen.getByText('xhigh')).toBeTruthy();
+    expect(screen.getByText('当前模型未声明可切换档位')).toBeTruthy();
+    expect(screen.queryByText('off')).toBeNull();
+    expect(screen.queryByText('max')).toBeNull();
   });
 });
 
@@ -151,4 +144,37 @@ describe('AsstComposer — 可访问名（R-04）', () => {
     render(<AsstComposer {...baseProps()} />);
     expect(screen.getByRole('textbox').getAttribute('aria-label')).toBe('聊天输入框');
   });
+});
+
+describe('AsstComposer — 仅从有权使用的模型收藏和搜索', () => {
+  it('收藏不会切换，键盘可以浏览搜索结果并明确选中', () => {
+    localStorage.clear();
+    const onPickModel = vi.fn();
+    render(<AsstComposer {...baseProps({ modelMemoryOwner: 'owner-a', onPickModel })} />);
+    const trigger = screen.getByTitle('gpt-4o-mini');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('模型'));
+    const search = screen.getByRole('textbox', { name: '搜索模型…' });
+    expect(document.activeElement).toBe(search);
+    fireEvent.click(screen.getByRole('button', { name: '收藏模型 {{model}}|model=claude-3-5-sonnet' }));
+    expect(onPickModel).not.toHaveBeenCalled();
+    expect(screen.getByRole('group', { name: '收藏模型' }).textContent).toContain('claude-3-5-sonnet');
+    fireEvent.change(search, { target: { value: 'GPT' } });
+    expect(screen.queryByRole('group', { name: '收藏模型' })).toBeNull();
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    const result = screen.getByRole('button', { name: 'gpt-4o-mini' });
+    expect(document.activeElement).toBe(result);
+    fireEvent.keyDown(result, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(onPickModel).not.toHaveBeenCalled();
+  });
+  it('切换账号后到达的收藏点击不写原账号记录', () => {
+    localStorage.clear();
+    render(<AsstComposer {...baseProps({ modelMemoryOwner: 'owner-a', canRememberModels: () => false })} />);
+    fireEvent.click(screen.getByTitle('gpt-4o-mini'));
+    fireEvent.click(screen.getByText('模型'));
+    fireEvent.click(screen.getByRole('button', { name: '收藏模型 {{model}}|model=claude-3-5-sonnet' }));
+    expect(localStorage.getItem('aigx.chat.model-memory.v1.owner-a')).toBeNull();
+  });
+
 });

@@ -190,8 +190,8 @@ describe('/chat 对话形态', () => {
     await waitFor(() => expect(screen.getAllByText('gpt-4o-mini').length).toBeGreaterThan(0));
     // 权限胶囊（A2A 的第二个胶囊；AIGX 侧标注为「暂无执行通道」）
     expect(screen.getByRole('button', { name: /变更前确认|完全访问/ })).toBeTruthy();
-    // AIGX 独有：思考强度快捷 pill
-    expect(screen.getByRole('button', { name: /思考/ })).toBeTruthy();
+    // 没有模型声明不显示另一个混用通用档位的快捷开关。
+    expect(document.querySelector('.effort-pill')).toBeNull();
   });
 
   it('管理员顶栏「调试」切到调试视图，再返回对话', async () => {
@@ -225,7 +225,61 @@ describe('/chat 对话形态', () => {
     expect(screen.getByText('AIGX 独有项')).toBeTruthy();
     expect(screen.getByText(/打开调试视图（SSE 报文/)).toBeTruthy();
     await waitFor(() => expect(apiMock.getAgentConfig).toHaveBeenCalled());
-    expect(apiMock.listModelMeta).toHaveBeenCalled();
+    expect(apiMock.listModelMeta).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, null],
+    [['low', 'high', 'xhigh', 'max', 'off'], 'max'],
+  ] as const)('普通聊天从用户可见模型读取思考档位：%j', async (declaration, expected) => {
+    localStorage.setItem('role', 'user');
+    localStorage.setItem('aigx_chat_assistant_cfg', JSON.stringify({ model: 'gpt-6.3-astra', reasoning: 'max' }));
+    apiMock.listModels.mockResolvedValue({ data: [{
+      id: 'gpt-6.3-astra', reasoning_levels: declaration,
+    }] });
+    render(<MemoryRouter><Chat /></MemoryRouter>);
+    const draft = await screen.findByRole('textbox', { name: '聊天输入框' });
+    const menu = document.querySelector<HTMLButtonElement>('[data-asst-trigger="model"]')!;
+    await waitFor(() => expect(menu.textContent).toContain(expected ? 'Max' : '跟随模型'));
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole('button', { name: /推理等级/ }));
+    expect(Boolean(screen.queryByRole('button', { name: 'max' }))).toBe(Boolean(expected));
+    expect(screen.queryByRole('button', { name: 'off' })).toBeNull();
+    if (expected) fireEvent.click(screen.getByRole('button', { name: 'max' }));
+    else fireEvent.click(menu);
+    fireEvent.change(draft, { target: { value: 'fixture only' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalled());
+    const wire = apiMock.testChannelChatStream.mock.calls[0]?.[0];
+    if (expected) expect(wire.reasoning_effort).toBe(expected);
+    else expect(wire).not.toHaveProperty('reasoning_effort');
+    expect(apiMock.listModelMeta).not.toHaveBeenCalled();
+  });
+
+  it('切换到没有思考声明的模型后不继承上一个模型的 max', async () => {
+    localStorage.setItem('role', 'user');
+    localStorage.setItem('aigx_chat_assistant_cfg', JSON.stringify({ model: 'gpt-6.3-astra', reasoning: 'max' }));
+    apiMock.listModels.mockResolvedValue({ data: [
+      { id: 'gpt-6.3-astra', reasoning_levels: ['max'] }, { id: 'other-model' },
+    ] });
+    render(<MemoryRouter><Chat /></MemoryRouter>);
+    const draft = await screen.findByRole('textbox', { name: '聊天输入框' });
+    const modelTrigger = document.querySelector<HTMLButtonElement>('[data-asst-trigger="model"]')!;
+    await waitFor(() => expect(modelTrigger.textContent).toContain('Max'));
+    fireEvent.click(modelTrigger);
+    fireEvent.click(screen.getByText('模型', { selector: '.asst-pr-k' }));
+    const search = screen.getByRole('textbox', { name: '搜索模型…' });
+    fireEvent.change(search, { target: { value: 'other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'other-model' }));
+    expect(modelTrigger.textContent).toContain('跟随模型');
+    expect(document.activeElement).toBe(modelTrigger);
+    fireEvent.change(draft, { target: { value: 'fixture only' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalled());
+    const request = apiMock.testChannelChatStream.mock.calls[0]?.[0];
+    expect(request.model).toBe('other-model');
+    expect(request).not.toHaveProperty('reasoning_effort');
+    expect(apiMock.listModelMeta).not.toHaveBeenCalled();
   });
 
   it.each(['chat', 'dreamland'])('普通用户的 %s 设置不读取或显示运维配置', async (surface) => {

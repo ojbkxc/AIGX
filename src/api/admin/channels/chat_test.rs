@@ -294,6 +294,44 @@ fn reasoning_effort_level(raw: &Option<String>) -> Option<&'static str> {
     }
 }
 
+const ASTRA_ID: &str = "gpt-6.3-astra";
+const CHAT_REASONING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Only publish the site's explicit declaration; catalog inference is not proof
+/// that this gateway route supports the option.
+pub(super) fn declared_chat_reasoning_levels(
+    model: &str,
+    levels: &[String],
+    sources: &Value,
+) -> Vec<&'static str> {
+    if sources["reasoning_levels"].as_str() != Some("user") {
+        return Vec::new();
+    }
+    CHAT_REASONING_LEVELS
+        .into_iter()
+        .filter(|level| {
+            (model == ASTRA_ID || !matches!(*level, "xhigh" | "max"))
+                && levels.iter().any(|value| value.as_str() == *level)
+        })
+        .collect()
+}
+
+fn openai_chat_reasoning_effort(
+    raw: &Option<String>,
+    requested_model: &str,
+    upstream_model: &str,
+    declared: &[&str],
+) -> Option<&'static str> {
+    if requested_model == ASTRA_ID && upstream_model == ASTRA_ID {
+        match raw.as_deref() {
+            Some("xhigh") if declared.contains(&"xhigh") => return Some("xhigh"),
+            Some("max") if declared.contains(&"max") => return Some("max"),
+            _ => {}
+        }
+    }
+    reasoning_effort_level(raw)
+}
+
 /// OpenAI 协议 chat_test 出站请求体（抽纯函数供单测钉住注入行为）。
 ///
 /// #21/F1：流式必须带 `stream_options.include_usage=true`——OpenAI 兼容
@@ -1063,6 +1101,17 @@ async fn chat_test_attempt_once(
     // ── OpenAI 协议 ──
     if !is_anthropic {
         let url = ch.quirks.append_suffix(&format!("{base}/chat/completions"));
+        // Extended Astra levels are opt-in on the exact requested and
+        // mapped model. Do not copy them to aliases or native bridges.
+        let declared = if model == ASTRA_ID
+            && ctx.upstream == ASTRA_ID
+            && matches!(body.reasoning_effort.as_deref(), Some("xhigh" | "max"))
+        {
+            let (meta, sources) = state.model_metadata.resolve_with_sources(&model, None);
+            declared_chat_reasoning_levels(&model, &meta.reasoning_levels, &sources)
+        } else {
+            Vec::new()
+        };
         let mut payload = build_openai_chat_test_payload(
             &ctx.upstream,
             messages_with_system.clone(),
@@ -1072,7 +1121,7 @@ async fn chat_test_attempt_once(
             body.max_tokens,
             body.frequency_penalty,
             body.presence_penalty,
-            reasoning_effort_level(&body.reasoning_effort),
+            openai_chat_reasoning_effort(&body.reasoning_effort, &model, &ctx.upstream, &declared),
         );
         let build_req = |p: &Value| {
             let mut r = client.post(&url).json(p);
@@ -2852,6 +2901,64 @@ where
         _inflight: Some(inflight_guard),
         // 管理面渠道测试/Playground 不占用网关 Key 用量额度
         _usage_lease: None,
+    }
+}
+
+#[cfg(test)]
+mod declared_reasoning_tests {
+    use super::*;
+
+    #[test]
+    fn publishes_only_explicit_protocol_levels() {
+        let levels = vec!["off".into(), "high".into(), "max".into(), "max".into()];
+        let user = serde_json::json!({"reasoning_levels": "user"});
+        let catalog = serde_json::json!({"reasoning_levels": "modelsdev"});
+        assert_eq!(
+            declared_chat_reasoning_levels(ASTRA_ID, &levels, &user),
+            ["high", "max"]
+        );
+        assert_eq!(
+            declared_chat_reasoning_levels("custom-alias", &levels, &user),
+            ["high"]
+        );
+        assert!(declared_chat_reasoning_levels(ASTRA_ID, &levels, &catalog).is_empty());
+    }
+
+    #[test]
+    fn direct_astra_requires_an_exact_target_and_declared_extended_level() {
+        let raw = Some("max".into());
+        let effort = openai_chat_reasoning_effort(&raw, ASTRA_ID, ASTRA_ID, &["max"]);
+        assert_eq!(effort, Some("max"));
+        let wire = build_openai_chat_test_payload(
+            ASTRA_ID,
+            vec![],
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            effort,
+        );
+        assert_eq!(wire["reasoning_effort"], serde_json::json!("max"));
+        for (requested, upstream, declared) in [
+            (ASTRA_ID, ASTRA_ID, &["low"][..]),
+            (ASTRA_ID, "another", &["max"][..]),
+            ("alias", ASTRA_ID, &["max"][..]),
+        ] {
+            assert_eq!(
+                openai_chat_reasoning_effort(&raw, requested, upstream, declared),
+                None
+            );
+        }
+        assert_eq!(
+            openai_chat_reasoning_effort(&Some("off".into()), ASTRA_ID, ASTRA_ID, &[]),
+            None
+        );
+        assert_eq!(
+            openai_chat_reasoning_effort(&Some("high".into()), "other", "other", &[]),
+            Some("high")
+        );
     }
 }
 

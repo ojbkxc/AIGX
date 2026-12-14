@@ -704,6 +704,16 @@ impl ModelMetadataRegistry {
         Ok(())
     }
 
+    /// Only exact operator-declared output metadata qualifies for a
+    /// conservative image quote; inferred or inherited aliases do not.
+    pub(crate) fn declared_image_output(&self, model: &str) -> bool {
+        self.overrides.read().get(model).is_some_and(|meta| {
+            meta.capabilities
+                .iter()
+                .any(|capability| capability == "image")
+        })
+    }
+
     /// 当前全部覆盖项。
     pub fn all_overrides(&self) -> HashMap<String, ModelMetadata> {
         self.overrides.read().clone()

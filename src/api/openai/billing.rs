@@ -443,6 +443,81 @@ fn capture_price_snapshot(
     }
 }
 
+/// Nominal one-image charge at the current configuration, not a reservation
+/// or a promise that the request can route or that it will be billed to wallet.
+pub(crate) fn quote_default_image_quota(
+    state: &AppState,
+    api_key: &crate::api::auth::ApiKey,
+    exact_model: &str,
+    group: &str,
+) -> Option<i64> {
+    let row = state.pricing_store.get_price(exact_model)?;
+    // Exact public-name price wins over any upstream alias. Case-folded rows
+    // cannot prove that no upstream exact row would take precedence.
+    if !row.listed || row.model_name != exact_model {
+        return None;
+    }
+    let snapshot = capture_price_snapshot(state, api_key, exact_model, exact_model, group);
+    let confirmed = state.pricing_store.get_price(exact_model)?;
+    if !confirmed.listed
+        || confirmed.model_name != exact_model
+        || confirmed.price_type != row.price_type
+        || confirmed.input_price.to_bits() != row.input_price.to_bits()
+        || confirmed.count_price.map(f64::to_bits) != row.count_price.map(f64::to_bits)
+        || resolve_billing_group(state, api_key) != group
+    {
+        return None;
+    }
+    if !row.is_free() {
+        let ratios = state.pricing_store.get_ratios();
+        if snapshot.count_price.is_some() != is_count_billing(state, api_key)
+            || snapshot.model_ratio.to_bits() != ratios.model_ratio(exact_model).to_bits()
+            || snapshot.group_ratio.to_bits() != ratios.group_ratio(group).to_bits()
+            || snapshot.quota_rate.to_bits() != crate::pricing::quota_per_yuan().to_bits()
+        {
+            return None;
+        }
+    }
+    quote_fixed_image_terms(&row, &snapshot)
+}
+
+fn quote_fixed_image_terms(
+    row: &crate::pricing::ModelPrice,
+    snapshot: &PriceSnapshot,
+) -> Option<i64> {
+    if row.is_free() {
+        let snapshot_is_free = snapshot.count_price.is_none()
+            && (snapshot.count_flat == Some(0)
+                || snapshot.price.as_ref().is_some_and(|price| price.is_free()));
+        return snapshot_is_free.then_some(0);
+    }
+    // A positive explicit fixed tariff only. Do not present a zero produced
+    // by missing price terms, legacy flat defaults, overflow, or token pricing.
+    let amount = if let Some(count) = snapshot.count_price {
+        (Some(count) == row.count_price).then_some(count)?
+    } else {
+        let price = snapshot.price.as_ref()?;
+        (price.price_type == "count"
+            && row.price_type == "count"
+            && price.model_name == row.model_name
+            && price.input_price.to_bits() == row.input_price.to_bits())
+        .then_some(price.input_price)?
+    };
+    if [
+        amount,
+        snapshot.model_ratio,
+        snapshot.group_ratio,
+        snapshot.quota_rate,
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite() || value <= 0.0)
+    {
+        return None;
+    }
+    let quota = compute_cost_from_snapshot_pure(snapshot, 0, 0, 0);
+    (quota > 0 && quota < i64::MAX).then_some(quota)
+}
+
 /// 纯计算部分（无 AppState 依赖）：从价格快照重算实扣额，不含工具附加费。拆分以便单测覆盖冻结结算等价性、改价不变、count 冻结、空快照回退。
 fn compute_cost_from_snapshot_pure(
     snapshot: &PriceSnapshot,
@@ -2028,6 +2103,40 @@ mod price_snapshot_tests {
         let (held, overflow) = plan_sub_settlement([30, 70], 20);
         assert_eq!(held, vec![20, 0]);
         assert_eq!(apply_wallet_policy(20, overflow, false), (0, 20));
+    }
+
+    #[test]
+    fn image_quotes_only_use_explicit_fixed_terms() {
+        let mut row = crate::pricing::ModelPrice::new("image-fixture", 0.5, 0.0);
+        let mut snapshot = PriceSnapshot {
+            count_flat: None,
+            count_price: None,
+            price: Some(row.clone()),
+            model_ratio: 2.0,
+            group_ratio: 0.5,
+            quota_rate: 200.0,
+            tool_prices: None,
+        };
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), None);
+        row.price_type = "count".into();
+        snapshot.price = Some(row.clone());
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), Some(100));
+        row.count_price = Some(0.7);
+        snapshot.count_price = row.count_price;
+        snapshot.price = None;
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), Some(140));
+        snapshot.count_price = None;
+        snapshot.count_flat = Some(25);
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), None);
+        snapshot.count_flat = Some(0);
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), None);
+        row.price_type = "free".into();
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), Some(0));
+        row.price_type = "count".into();
+        snapshot.count_flat = None;
+        snapshot.count_price = row.count_price;
+        snapshot.model_ratio = f64::INFINITY;
+        assert_eq!(quote_fixed_image_terms(&row, &snapshot), None);
     }
 
     // 1. count billing 冻结固定扣额：不随 token/工具变化

@@ -15,7 +15,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 
 export interface AsstPopoverProps {
   open: boolean;
-  onClose: () => void;
+  onClose: (reason: 'outside' | 'escape') => void;
   /** 浮层相对触发器的展开方向：输入区在页面底部，统一向上翻 */
   side?: 'top' | 'bottom';
   /** 水平对齐：左侧胶囊左对齐，右侧胶囊右对齐（避免溢出视口右缘） */
@@ -47,10 +47,10 @@ export default function AsstPopover({
       // 触发器自己负责 toggle：命中触发器时不自作主张关闭，否则「点一下开、
       // 再点一下又立刻被这里关掉」，表现为开关失效。
       if (target && (target as HTMLElement).closest?.('[data-asst-trigger]')) return;
-      closeRef.current();
+      closeRef.current('outside');
     };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') closeRef.current();
+      if (event.key === 'Escape' && !event.isComposing) closeRef.current('escape');
     };
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);

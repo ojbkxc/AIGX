@@ -7,10 +7,8 @@
 //! 交织在一起，本模块不调用 HTTP handler，而是复用同一条**内部生成管线**：
 //! `api::openai::resolve_bridges_needs`（渠道候选 + 能力过滤）→
 //! `resolve_upstream_model`（渠道级模型映射）→ `Bridge::generate_image` /
-//! `Bridge::edit_image`。failover 的安全判定与 `images.rs` 一致：
-//! 在途丢失类错误（超时/传输中断/解码失败/渠道聚合失败）**不换渠道重发**
-//! （上游可能已出图已计费）。`images_failover_safe` 是 `images.rs` 里的私有
-//! 函数，这里按同语义复制（未改热路径文件，见报告「偏离」）。
+//! `Bridge::edit_image`。failover 与网关共用生图失败判定：
+//! 上游可能已出图已计费时，不自动换渠道重发。
 //!
 //! ── 与上游的差异 ────────────────────────────────────────────
 //! · 无 `RequestTelemetry` / `KeyScope`：owner 用网关 Key id（上游用 Key 哈希），
@@ -617,23 +615,6 @@ struct ExecutionFailure {
     message: String,
 }
 
-/// 生成型请求的换渠道安全判定（与 `images.rs::images_failover_safe` 同语义）：
-/// 在途丢失类错误意味着上游可能已出图已计费，不换渠道重发。
-fn images_failover_safe(error: &crate::bridge::BridgeError) -> bool {
-    use crate::bridge::BridgeError;
-    if matches!(
-        error,
-        BridgeError::Timeout { .. }
-            | BridgeError::Transport(_)
-            | BridgeError::StreamAborted
-            | BridgeError::UpstreamDecode(_)
-            | BridgeError::AllAccountsFailed(_)
-    ) {
-        return false;
-    }
-    crate::api::openai::is_retryable_bridge_error(error)
-}
-
 async fn execute(
     state: &AppState,
     operation: ImageOperation,
@@ -665,9 +646,8 @@ async fn execute(
         target.model.clone(),
     );
     ctx.deadline = Some(Duration::from_secs(timeout.max(1)));
-    let mut attempts: u32 = 0;
+    use crate::api::openai::{image_failure_disposition, ImageFailureDisposition};
     let mut last_error: Option<crate::bridge::BridgeError> = None;
-    let mut last_uncertain = false;
     for (bridge, channel_id, channel, hit_target) in candidates {
         if let Some(id) = &channel_id {
             state.channel_store.mark_used(id);
@@ -678,7 +658,6 @@ async fn execute(
             &state.model_mapper,
             hit_target.as_deref(),
         );
-        attempts += 1;
         let outcome = match input {
             PreparedInput::Generate(payload) => {
                 let mut body = payload.clone();
@@ -718,15 +697,17 @@ async fn execute(
         match outcome {
             Ok(response) => return Ok(response),
             Err(error) => {
-                let status = error.http_status();
-                last_uncertain = !matches!(status, 400 | 401 | 403 | 404 | 422 | 429);
-                if !images_failover_safe(&error) {
+                let disposition = image_failure_disposition(&error);
+                if disposition != ImageFailureDisposition::TryNext {
                     return Err(ExecutionFailure {
-                        uncertain: attempts > 0 && last_uncertain,
+                        uncertain: disposition == ImageFailureDisposition::Uncertain,
                         message: error.to_string(),
                     });
                 }
-                if let Some(id) = &channel_id {
+                if let Some(id) = channel_id
+                    .as_deref()
+                    .filter(|_| !error.is_applicability_error())
+                {
                     state.channel_store.mark_cooldown(id, error.to_string(), 60);
                 }
                 last_error = Some(error);
@@ -734,7 +715,7 @@ async fn execute(
         }
     }
     Err(ExecutionFailure {
-        uncertain: attempts > 0 && last_uncertain,
+        uncertain: false,
         message: last_error
             .map(|error| error.to_string())
             .unwrap_or_else(|| "全部生图渠道均不可用".into()),

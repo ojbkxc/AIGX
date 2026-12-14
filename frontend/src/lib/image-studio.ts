@@ -1,3 +1,6 @@
+import { parseRequestId } from './request-id';
+
+const MAX_IMAGE_ERROR = 8 * 1024;
 const MAX_IMAGE_BASE64 = 24 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE = MAX_IMAGE_BASE64 + 128 * 1024;
 
@@ -5,7 +8,7 @@ type Asset = { kind: 'raster'; blob: Blob; extension: string } | { kind: 'extern
 type Failure = 'key' | 'models' | 'rejected' | 'uncertain' | 'noImage';
 
 export class ImageStudioError extends Error {
-  constructor(readonly kind: Failure) {
+  constructor(readonly kind: Failure, readonly requestId: string | null = null) {
     super(kind);
   }
 }
@@ -19,9 +22,13 @@ export function imageModelIds(payload: unknown): string[] {
   const ids = new Set<string>();
   for (const entry of list) {
     const { id, capabilities, output_modalities: output } = object(entry);
-    if (typeof id === 'string' && id.trim() === id && id.length > 0 && id.length <= 255 &&
-        ((Array.isArray(capabilities) && capabilities.includes('image')) ||
-         (Array.isArray(output) && output.includes('image')))) ids.add(id);
+    // When present, the output declaration wins, including an explicit
+    // empty list. An invalid declaration is unknown, not a promotion from
+    // the legacy tag. Older gateways omit this field and retain tag support.
+    const imageOutput = output === undefined
+      ? Array.isArray(capabilities) && capabilities.includes('image')
+      : Array.isArray(output) && output.every((value) => typeof value === 'string') && output.includes('image');
+    if (typeof id === 'string' && id.trim() === id && id.length > 0 && id.length <= 255 && imageOutput) ids.add(id);
   }
   return [...ids].sort((a, b) => a.localeCompare(b));
 }
@@ -72,6 +79,24 @@ export async function loadImageModels(key: string, signal: AbortSignal): Promise
   return imageModelIds(await res.json());
 }
 
+/** Read-only, explicitly requested estimate for one image with default settings. */
+export async function loadDefaultImageQuote(key: string, model: string, signal: AbortSignal): Promise<string | null> {
+  const response = await fetch('/v1/images/quote', {
+    method: 'POST',
+    headers: { ...gatewayHeaders(key), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+    signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
+  });
+  if (!response.ok) return null;
+  const payload = object(await readBoundedJson(response, MAX_IMAGE_ERROR));
+  const amount = object(payload.estimate);
+  const quota = amount.amount_quota;
+  if (payload.model !== model || payload.image_count !== 1 || amount.state !== 'known'
+    || typeof quota !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(quota)
+    || BigInt(quota) >= 9223372036854775807n) return null;
+  return quota;
+}
+
 export async function generateOneImage(key: string, model: string, prompt: string, signal: AbortSignal): Promise<Asset> {
   const response = await fetch('/v1/images/generations', {
     method: 'POST',
@@ -79,10 +104,31 @@ export async function generateOneImage(key: string, model: string, prompt: strin
     body: JSON.stringify({ model, prompt, n: 1 }),
     signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
   });
+  const headerId = parseRequestId(response.headers.get('X-AIGX-Request-ID'));
   if (!response.ok) {
-    throw new ImageStudioError(response.status === 401 || response.status === 403 ? 'key'
-      : response.status >= 500 || response.status === 408 ? 'uncertain' : 'rejected');
+    if (response.status === 401 || response.status === 403) throw new ImageStudioError('key');
+    if (response.status >= 500 || response.status === 408) {
+      let requestId = headerId;
+      if (!requestId) {
+        try {
+          const payload = object(await readBoundedJson(response, MAX_IMAGE_ERROR));
+          if (object(payload.error).code === 'image_result_uncertain') {
+            requestId = parseRequestId(payload.request_id);
+          }
+        } catch { /* no usable first-party reference; check the full usage log */ }
+      }
+      throw new ImageStudioError('uncertain', requestId);
+    }
+    throw new ImageStudioError('rejected');
   }
+  try {
+    return readImageResult(await readBoundedJson(response, MAX_IMAGE_RESPONSE));
+  } catch (error) {
+    throw new ImageStudioError(error instanceof ImageStudioError ? error.kind : 'uncertain', headerId);
+  }
+}
+
+async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new ImageStudioError('noImage');
   const decoder = new TextDecoder();
@@ -93,14 +139,14 @@ export async function generateOneImage(key: string, model: string, prompt: strin
       const chunk = await reader.read();
       if (chunk.done) break;
       length += chunk.value.byteLength;
-      if (length > MAX_IMAGE_RESPONSE) {
+      if (length > maxBytes) {
         void reader.cancel().catch(() => undefined);
         throw new ImageStudioError('noImage');
       }
       content += decoder.decode(chunk.value, { stream: true });
     }
     content += decoder.decode();
-    return readImageResult(JSON.parse(content));
+    return JSON.parse(content);
   } finally {
     reader.releaseLock();
   }

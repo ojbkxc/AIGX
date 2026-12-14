@@ -11,6 +11,10 @@ it('lists output generation only, not models that merely accept images', () => {
     { id: 'model-b', output_modalities: ['image'] },
     { id: 'model-a', capabilities: ['image'] },
     { id: 'model-a', capabilities: ['image'] },
+    { id: 'explicit-text', capabilities: ['image'], output_modalities: ['text'] },
+    { id: 'explicit-empty', capabilities: ['image'], output_modalities: [] },
+    { id: 'explicit-null', capabilities: ['image'], output_modalities: null },
+    { id: 'malformed-output', capabilities: ['image'], output_modalities: ['image', 42] },
     { id: 'untyped' },
   ] })).toEqual(['model-a', 'model-b']);
   expect(() => imageModelIds({})).toThrow('models');
@@ -51,4 +55,19 @@ it('turns a successful one-image response into a downloadable blob', async () =>
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: [{ b64_json: png }] })));
   const result = await generateOneImage('fixture-key', 'image-model', 'prompt', new AbortController().signal);
   expect(result).toMatchObject({ kind: 'raster', extension: 'png' });
+});
+
+it.each([
+  [Response.json({ error: { code: 'image_result_uncertain' }, request_id: 'req-fixture' }, { status: 504 }), 'req-fixture'],
+  [Response.json({ error: { code: 'upstream_error' }, request_id: 'req-upstream' }, { status: 502 }), null],
+  [Response.json({ error: { code: 'image_result_uncertain' }, request_id: 'https://example.invalid/private' }, { status: 502 }), null],
+  [Response.json({ blob: 'x'.repeat(9000) }, { status: 502 }), null],
+  [Response.json({ data: [], request_id: 'req-upstream' }, { headers: { 'X-AIGX-Request-ID': 'req-header' } }), 'req-header'],
+  [Response.json({ data: [], request_id: 'req-upstream' }), null],
+])('uses only a bounded first-party error reference or the dedicated header', async (response, requestId) => {
+  const fetcher = vi.fn().mockResolvedValue(response);
+  vi.stubGlobal('fetch', fetcher);
+  await expect(generateOneImage('fixture-key', 'image-model', 'prompt', new AbortController().signal))
+    .rejects.toMatchObject({ requestId });
+  expect(fetcher).toHaveBeenCalledOnce();
 });
