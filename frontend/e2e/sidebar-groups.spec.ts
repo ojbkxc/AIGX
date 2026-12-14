@@ -251,7 +251,7 @@ test('menu labels stay compact without shrinking click targets', async ({ page, 
   expect(Math.abs(((await rail.boundingBox())?.width ?? 0) - expectedRailWidth)).toBeLessThan(1);
   const dashboard = side.getByRole('link', { name: '仪表盘', exact: true });
   await expect(dashboard).toHaveCSS('font-size', isMobile ? '13px' : '12px');
-  const search = side.locator('.sidebar-search-btn');
+  const search = side.getByRole('button', { name: '搜索页面与配置项', exact: true });
   await expect(search).toHaveCSS('font-size', isMobile ? '13px' : '12px');
   if (isMobile) expect((await search.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await expect(dashboard.locator('span')).toHaveCSS('white-space', 'nowrap');

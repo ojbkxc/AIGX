@@ -22,6 +22,8 @@ export interface SettingsSection {
   titleKey: string;
   /** 可选补充描述 / 关键词（用于提高命中率） */
   descKey?: string;
+  /** Previous labels remain searchable without appearing as current UI labels. */
+  aliases?: readonly string[];
   /** Direct destinations are outside Settings; internal entries use the anchor above. */
   path?: string;
 }
@@ -35,7 +37,7 @@ export interface SettingsSection {
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   // 账户 / 通知
   { id: 'settings-sec-account', tab: 'general', titleKey: '个人中心', descKey: '账户资料、密码与登录态在「个人中心」管理。', path: '/profile' },
-  { id: 'settings-sec-providers', tab: 'gateway', titleKey: '供应渠道', descKey: '渠道、密钥和模型映射都在「供应渠道」管理。', path: '/channels' },
+  { id: 'settings-sec-providers', tab: 'gateway', titleKey: '供应渠道', descKey: '渠道、密钥和模型映射都在「供应渠道」管理。', aliases: ['供应商', '提供商', '供应商渠道', 'Provider', 'Upstream'], path: '/channels' },
   { id: 'settings-sec-proxy-pool', tab: 'gateway', titleKey: '网络代理', descKey: '在「路由网络」管理网络代理与代理池。', path: '/routing?tab=proxy' },
 
   // 通用
@@ -128,7 +130,7 @@ export function searchSettings(
     const title = t(sec.titleKey);
     const description = sec.descKey ? t(sec.descKey) : '';
     const category = categoryLabel(sec.tab);
-    const hay = `${title} ${sec.titleKey} ${description} ${sec.descKey ?? ''} ${category}`.toLowerCase();
+    const hay = `${title} ${sec.titleKey} ${description} ${sec.descKey ?? ''} ${category} ${sec.aliases?.join(' ') ?? ''}`.toLowerCase();
     if (tokens.every((tok) => hay.includes(tok))) {
       results.push({ id: sec.id, tab: sec.tab, title, description, category, ...(sec.path && { path: sec.path }) });
     }
