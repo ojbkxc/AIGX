@@ -45,8 +45,44 @@ test('ordinary users can copy the gateway endpoint and a credential-free model-l
   expect(keyReads).toEqual([]);
 
   await quickStart.getByRole('link', { name: '模型价格' }).click();
-  await expect(page).toHaveURL(/\/keys\?tab=pricing$/);
-  await expect(page.getByRole('tab', { name: '模型价格' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page).toHaveURL(/\/pricing$/);
+  await expect(page.getByRole('heading', { name: '模型价格' })).toBeVisible();
+});
+
+test('keys defers reference and pricing assets until their tabs, retaining old links', async ({ page }) => {
+  await loginAsUser(page);
+  const queued: string[] = [];
+  page.on('request', (request) => queued.push(new URL(request.url()).pathname));
+  const hasModule = (name: string) => queued.some((path) =>
+    path.startsWith(`/assets/${name}-`) && path.endsWith('.js'));
+  await page.goto('/keys');
+  await expect(page.getByRole('region', { name: '快速接入' })).toBeVisible();
+  expect(hasModule('docs-api-browser')).toBe(false);
+  expect(hasModule('ModelPricePage')).toBe(false);
+  expect(queued).not.toContain('/api/pricing/public');
+
+  const keys = page.getByRole('tab', { name: '密钥管理' });
+  await keys.focus();
+  await keys.press('ArrowRight');
+  const docs = page.getByRole('tab', { name: '快速上手' });
+  await expect(docs).toBeFocused();
+  await expect(docs).toHaveAttribute('aria-selected', 'true');
+  expect(hasModule('docs-api-browser')).toBe(false);
+  await docs.press('ArrowRight');
+  const reference = page.getByRole('tab', { name: 'API 参考' });
+  await expect(reference).toBeFocused();
+  await expect(reference).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tabpanel', { name: 'API 参考' }).getByRole('heading', { name: '接口地址' })).toBeVisible();
+  expect(hasModule('docs-api-browser')).toBe(true);
+  expect(hasModule('ModelPricePage')).toBe(false);
+
+  await reference.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: '模型价格' })).toBeFocused();
+  await expect(page.getByRole('tabpanel', { name: '模型价格' }).getByRole('textbox', { name: '搜索模型' })).toBeVisible();
+  expect(hasModule('ModelPricePage')).toBe(true);
+  await page.goto('/keys?tab=price&model=deepseek-chat');
+  await expect(page).toHaveURL(/\/keys\?(?=.*tab=pricing)(?=.*model=deepseek-chat)/);
+  await expect(page.getByRole('tabpanel', { name: '模型价格' }).getByRole('textbox', { name: '搜索模型' })).toHaveValue('deepseek-chat');
 });
 
 test('key deep links filter already-authorized metadata by exact opaque ID without revealing it', async ({ page }) => {

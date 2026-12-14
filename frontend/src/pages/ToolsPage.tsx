@@ -12,7 +12,7 @@
 // AIGX 后端由 T7 灌满，未就绪 404 → 降级。
 
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../api';
@@ -23,6 +23,8 @@ import ToolDetail from '../components/tools/ToolDetail';
 import ToolInstallDialog from '../components/tools/ToolInstallDialog';
 import {
   PROTOCOL_LABEL,
+  canSelectToolTarget,
+  parseToolInstallTargets,
   protocolDesc,
   protocolTone,
   serviceDesc,
@@ -33,6 +35,7 @@ import type { ToolInstallTarget, ToolServiceItem } from '../types';
 import './ToolsPage.css';
 
 type ToolTab = 'all' | 'skill' | 'mcp';
+type HostProbe = { state: 'loading' | 'unavailable' } | { state: 'ready'; targets: ToolInstallTarget[] };
 
 /**
  * ToolsPage — MCP & Skills 列表。
@@ -50,45 +53,45 @@ export default function ToolsPage(): JSX.Element {
   const [notReady, setNotReady] = useState(false);
   const [error, setError] = useState('');
   const [toggling, setToggling] = useState<string | null>(null);
-  /** 每服务一份安装目标；**null = 探测失败**（与「空数组 = 未安装」必须可区分）。
-   *  P2-14：此前失败一律落空数组 → 已安装服务显示「安装」、卸载永久禁用且无说明。 */
-  const [targets, setTargets] = useState<Record<string, ToolInstallTarget[] | null>>({});
+  const [hostProbes, setHostProbes] = useState<Record<string, HostProbe>>({});
+  const catalogEpoch = useRef(0);
+  const hostProbesInFlight = useRef(new Map<string, symbol>());
   /** 详情态：存 service.key，列表 reload 后从新对象派生，避免快照陈旧 */
   const [detailKey, setDetailKey] = useState<string | null>(null);
   /** 安装/卸载弹窗：{service, mode} */
   const [installTarget, setInstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
 
-  const loadTargetEntries = useCallback(async (
-    rows: ToolServiceItem[],
-  ): Promise<Array<readonly [string, ToolInstallTarget[] | null]>> => (
-    Promise.all(
-      rows.map(async (row) => {
-        try {
-          const res = await api.getToolInstallTargets(row.id, row.protocol === 'skill' ? 'skill' : 'mcp');
-          return [row.key, toolPayload<{ targets: ToolInstallTarget[] }>(res)?.targets ?? []] as const;
-        } catch {
-          // P2-14：探测失败用 null 标记，调用方据此显示「重试」而不是「安装」
-          return [row.key, null] as const;
-        }
-      }),
-    )
-  ), []);
-
-  const loadTargets = useCallback(async (rows: ToolServiceItem[]): Promise<void> => {
-    setTargets(Object.fromEntries(await loadTargetEntries(rows)));
-  }, [loadTargetEntries]);
-
-  /** 单行重试：只替换该服务那份，不重扫其它行 */
-  const retryTargets = useCallback(async (row: ToolServiceItem): Promise<void> => {
-    const entries = await loadTargetEntries([row]);
-    setTargets((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
-  }, [loadTargetEntries]);
+  const inspectHost = async (service: ToolServiceItem): Promise<void> => {
+    if (loading || toggling === service.key || hostProbesInFlight.current.has(service.key)) return;
+    const attempt = Symbol();
+    const epoch = catalogEpoch.current;
+    const mode = service.protocol === 'skill' ? 'skill' : 'mcp';
+    hostProbesInFlight.current.set(service.key, attempt);
+    setHostProbes((prev) => ({ ...prev, [service.key]: { state: 'loading' } }));
+    let next: HostProbe = { state: 'unavailable' };
+    try {
+      const res = await api.getToolInstallTargets(service.id, mode);
+      const targets = parseToolInstallTargets(res);
+      if (targets !== null && (!targets.length || !targets.every((target) => target.probe_failed))) {
+        next = { state: 'ready', targets };
+      }
+    } catch {
+      // Keep failures distinct from a successful check with no installed targets.
+    }
+    if (epoch !== catalogEpoch.current || hostProbesInFlight.current.get(service.key) !== attempt) return;
+    hostProbesInFlight.current.delete(service.key);
+    setHostProbes((prev) => ({ ...prev, [service.key]: next }));
+  };
 
   const load = useCallback(async (): Promise<void> => {
+    const epoch = ++catalogEpoch.current;
+    hostProbesInFlight.current.clear();
+    setHostProbes({});
     setLoading(true);
     try {
       const res = await api.listToolServices();
+      if (epoch !== catalogEpoch.current) return;
       // API 是固定对外的接口，不作为 MCP & Skills 页的协议条目展示
       const rows = (toolPayload<ToolServiceItem[]>(res) ?? []).filter((row) => row.protocol !== 'api');
       setServices(rows);
@@ -96,9 +99,8 @@ export default function ToolsPage(): JSX.Element {
       setDetailKey((current) => (current && rows.some((row) => row.key === current) ? current : null));
       setNotReady(false);
       setError('');
-      // 安装目标探测（失败不影响主列表）
-      void loadTargets(rows);
     } catch (err) {
+      if (epoch !== catalogEpoch.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       const is404 = /404|not found/i.test(msg);
       setNotReady(is404);
@@ -106,12 +108,17 @@ export default function ToolsPage(): JSX.Element {
       setServices([]);
       setDetailKey(null);
     } finally {
-      setLoading(false);
+      if (epoch === catalogEpoch.current) setLoading(false);
     }
-  }, [loadTargets]);
+  }, []);
 
   useEffect(() => {
     void load();
+    const inFlight = hostProbesInFlight.current;
+    return () => {
+      catalogEpoch.current += 1;
+      inFlight.clear();
+    };
   }, [load]);
 
   const toggleService = async (service: ToolServiceItem, enabled: boolean): Promise<void> => {
@@ -164,13 +171,13 @@ export default function ToolsPage(): JSX.Element {
           message={t('MCP & Skills 后端尚未就绪')}
           action={
             <p className="tp-empty-hint">
-              {t('MCP & Skills 管理面（/api/tools/*）由后端 tools 模块提供，接口上线后本页自动可用。')}
+              {t('请稍后刷新。')}
             </p>
           }
         />
       ) : (
         <>
-          <Card title={t('MCP & Skills')}>
+          <Card title={t('工具服务')}>
             <FilterDisclosure
               panelClassName="tp-toolbar"
               activeCount={Number(tab !== 'all')}
@@ -219,11 +226,11 @@ export default function ToolsPage(): JSX.Element {
                   </thead>
                   <tbody>
                     {visible.map((service) => {
-                      const serviceTargets = targets[service.key];
-                      const probeFailed = serviceTargets === null;
-                      const targetFailed = serviceTargets?.some((target) => target.probe_failed);
-                      const installed = (serviceTargets ?? []).filter((tgt) => tgt.installed).length;
-                      const busy = toggling === service.key;
+                      const probe = hostProbes[service.key];
+                      const available = probe?.state === 'ready' ? probe.targets.filter(canSelectToolTarget) : [];
+                      const partial = probe?.state === 'ready' && probe.targets.some((target) => target.probe_failed);
+                      const installed = available.filter((target) => target.installed).length;
+                      const busy = loading || toggling === service.key;
                       return (
                         <tr key={service.key}>
                           <td data-col={t('服务名称')}>
@@ -269,56 +276,46 @@ export default function ToolsPage(): JSX.Element {
                           </td>
                           <td data-col={t('网关主机安装')}>
                             <div className="tp-install-actions">
-                              {probeFailed ? (
+                              {probe?.state !== 'ready' ? (
                                 <>
-                                  <span className="form-hint">{t('探测失败')}</span>
+                                  {probe?.state === 'unavailable' && <span className="form-hint" role="status">{t('探测失败')}</span>}
                                   <Button
                                     variant="outline"
                                     size="sm"
-                                    disabled={busy}
-                                    onClick={() => void retryTargets(service)}
+                                    loading={probe?.state === 'loading'}
+                                    disabled={busy || probe?.state === 'loading'}
+                                    onClick={() => void inspectHost(service)}
                                   >
-                                    {t('重试')}
+                                    {probe?.state === 'loading' ? t('正在加载安装目标…')
+                                      : probe?.state === 'unavailable' ? t('重试') : t('查看安装状态')}
                                   </Button>
                                 </>
                               ) : (
                                 <>
-                              <Tooltip label={t('写入网关主机上的客户端配置，不会写入当前设备')}>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  disabled={!service.enabled || busy}
-                                  onClick={() =>
-                                    setInstallTarget({
-                                      service,
-                                      mode: service.protocol === 'mcp' ? 'mcp' : 'skill',
-                                    })
-                                  }
-                                >
-                                  {installed > 0 ? t('更新') : t('安装')}
-                                </Button>
-                              </Tooltip>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={(installed === 0 && !targetFailed) || busy}
-                                onClick={() =>
-                                  setUninstallTarget({
-                                    service,
-                                    mode: service.protocol === 'mcp' ? 'mcp' : 'skill',
-                                  })
-                                }
-                              >
-                                {t('卸载')}
-                              </Button>
-                              {installed > 0 ? (
-                                <span
-                                  className="tp-installed-count"
-                                  title={t('已接入 {{count}} 个目标', { count: installed })}
-                                >
-                                  {installed}
-                                </span>
-                              ) : null}
+                                  <span className="tp-installed-count" role="status">
+                                    {partial ? t('部分目标无法读取') : installed > 0
+                                      ? t('已接入 {{count}} 个目标', { count: installed }) : available.length
+                                        ? t('未安装') : t('当前没有可用的安装目标')}
+                                  </span>
+                                  {service.enabled && available.length > 0 && (
+                                    <Tooltip label={t('写入网关主机上的客户端配置，不会写入当前设备')}>
+                                      <Button variant="outline" size="sm" disabled={busy}
+                                        onClick={() => setInstallTarget({ service, mode: service.protocol === 'skill' ? 'skill' : 'mcp' })}
+                                      >
+                                        {installed > 0 ? t('更新') : t('安装')}
+                                      </Button>
+                                    </Tooltip>
+                                  )}
+                                  {installed > 0 && (
+                                    <Button variant="outline" size="sm" disabled={busy}
+                                      onClick={() => setUninstallTarget({ service, mode: service.protocol === 'skill' ? 'skill' : 'mcp' })}
+                                    >
+                                      {t('卸载')}
+                                    </Button>
+                                  )}
+                                  <Button variant="outline" size="sm" disabled={busy} onClick={() => void inspectHost(service)}>
+                                    {t('查看安装状态')}
+                                  </Button>
                                 </>
                               )}
                             </div>

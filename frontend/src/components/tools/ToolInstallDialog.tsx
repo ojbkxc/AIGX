@@ -13,7 +13,7 @@ import { Loader2 } from 'lucide-react';
 import { api } from '../../api';
 import { useToast } from '../Toast';
 import { Badge, Button, Input, Select, Textarea } from '../ui';
-import { serviceName, toolPayload } from './tools-meta';
+import { canSelectToolTarget, parseToolInstallTargets, serviceName, toolPayload } from './tools-meta';
 import type {
   ToolApiKeyOption,
   ToolInstallOutcome,
@@ -74,6 +74,9 @@ export default function ToolInstallDialog({
   useEffect(() => {
     let alive = true;
     setKeysFailed(false);
+    setLoading(true);
+    setTargets([]);
+    setSelected(new Set());
     (async () => {
       try {
         const [targetRes, keyRes] = await Promise.all([
@@ -81,7 +84,11 @@ export default function ToolInstallDialog({
           uninstall ? Promise.resolve(null) : api.listToolApiKeys().catch(() => { if (alive) setKeysFailed(true); return null; }),
         ]);
         if (!alive) return;
-        const list = toolPayload<{ targets: ToolInstallTarget[] }>(targetRes)?.targets ?? [];
+        const list = parseToolInstallTargets(targetRes);
+        if (list === null) {
+          setError(t('探测失败'));
+          return;
+        }
         // 卸载只列已安装的目标；安装展示全部（unsupported 置灰）
         const shown = uninstall ? list.filter((item) => item.installed || item.probe_failed) : list;
         setTargets(shown);
@@ -103,22 +110,22 @@ export default function ToolInstallDialog({
     return () => {
       alive = false;
     };
-  }, [service, mode, uninstall, supportsBridge]);
+  }, [service, mode, uninstall, supportsBridge, t]);
 
   const selectableTargets = useMemo(
-    () => targets.filter((target) => target.supported !== false),
+    () => targets.filter(canSelectToolTarget),
     [targets],
   );
   const allSelected = selectableTargets.length > 0 && selectableTargets.every((target) => selected.has(target.key));
 
   const canSubmit = useMemo(() => {
-    if (selected.size === 0) return false;
+    if (loading || selected.size === 0 || [...selected].some((key) => !selectableTargets.some((target) => target.key === key))) return false;
     if (uninstall) return true;
     if (!apiKeyId) return false;
     if (mode === 'skill' && !variant) return false;
     if (imageBridge && !outputDirectory.trim()) return false;
     return true;
-  }, [selected, uninstall, apiKeyId, mode, variant, imageBridge, outputDirectory]);
+  }, [loading, selected, selectableTargets, uninstall, apiKeyId, mode, variant, imageBridge, outputDirectory]);
 
   const toggle = (key: string): void => {
     setSelected((prev) => {
@@ -143,6 +150,7 @@ export default function ToolInstallDialog({
   };
 
   const submit = async (): Promise<void> => {
+    if (loading || [...selected].some((key) => !selectableTargets.some((target) => target.key === key))) return;
     if (selected.size === 0) {
       setError(t('请至少选择一个目标'));
       return;
@@ -288,7 +296,7 @@ export default function ToolInstallDialog({
                 ) : (
                   <div className="tid-targets">
                     {targets.map((target) => {
-                      const disabled = target.supported === false;
+                      const disabled = !canSelectToolTarget(target);
                       return (
                         <label key={target.key} className={`tid-target${selected.has(target.key) ? ' is-on' : ''}${disabled ? ' is-disabled' : ''}`}>
                           <input

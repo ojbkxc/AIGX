@@ -13,7 +13,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import i18n from 'i18next';
 import { RotatedKeyDialog } from './Keys';
-import '../i18n';
+import { i18nReady } from '../i18n';
 
 const copyTextMock = vi.fn();
 vi.mock('../lib/clipboard', () => ({
@@ -34,6 +34,7 @@ function renderDialog(onClose = vi.fn(), addToast = vi.fn()): {
 }
 
 beforeEach(async () => {
+  await i18nReady;
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
   copyTextMock.mockReset();

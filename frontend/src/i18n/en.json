@@ -4086,6 +4086,9 @@
   "未改动（口径已一致，幂等短路）": "Unchanged (offsets already match, idempotent short-circuit)",
   "未查询": "Unqueried",
   "未校验签名": "Signature unverified",
+  "请稍后刷新。": "Refresh in a moment.",
+  "查看安装状态": "Check installation",
+  "部分目标无法读取": "Some targets are unreadable",
   "未检查": "Not checked",
   "未检测": "Not detected",
   "未检测到": "Not detected",
@@ -8737,5 +8740,11 @@
   "钱包凭证额度": "Credits on wallet receipt",
   "路由网络": "Routing & network",
   "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
-  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network.",
+  "查看并处理用户反馈。": "Review and respond to customer requests.",
+  "需要帮助？提交工单或查看回复。": "Need help? Open a ticket or check replies.",
+  "管理套餐、兑换码和计费规则。": "Manage plans, redemption codes and billing rules.",
+  "快速上手": "Quickstart",
+  "API 参考": "API reference",
+  "管理密钥，查看 API 接入方式。": "Manage keys and find API connection instructions."
 }

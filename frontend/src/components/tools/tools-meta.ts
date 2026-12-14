@@ -8,7 +8,7 @@
 // 改成「中文表 + t(变量)」会让语言包永远缺这几条（与 ToolsPage 旧注释同一约束）。
 // 注意：本文件是 .ts，扫描器只扫 .tsx —— 新增 key 必须手工补进 zh/en。
 
-import type { ToolProtocol } from '../../types';
+import type { ToolInstallTarget, ToolProtocol } from '../../types';
 
 /** 翻译函数（允许插值参数，便于模块级 helper 复用） */
 type TFn = (key: string, values?: Record<string, string | number>) => string;
@@ -193,4 +193,27 @@ export function toolPayload<T>(res: unknown): T | null {
     return (res as { data: T }).data;
   }
   return res as T;
+}
+
+
+/** An empty target list is valid; an unreadable, malformed, or denied reply is not. */
+export function parseToolInstallTargets(response: unknown): ToolInstallTarget[] | null {
+  if (response && typeof response === 'object' && 'success' in response && response.success !== true) return null;
+  const payload = toolPayload<{ targets?: unknown }>(response);
+  if (!Array.isArray(payload?.targets)) return null;
+  const keys = new Set<string>();
+  for (const target of payload.targets) {
+    if (!target || typeof target !== 'object' || typeof target.key !== 'string' || !target.key
+      || keys.has(target.key) || typeof target.label !== 'string' || typeof target.path !== 'string'
+      || typeof target.installed !== 'boolean' || typeof target.detected !== 'boolean'
+      || (target.supported !== undefined && typeof target.supported !== 'boolean')
+      || (target.probe_failed !== undefined && typeof target.probe_failed !== 'boolean')) return null;
+    keys.add(target.key);
+  }
+  return payload.targets;
+}
+
+/** Read-only snapshots cannot make unavailable or unreadable targets selectable. */
+export function canSelectToolTarget(target: ToolInstallTarget): boolean {
+  return target.supported !== false && target.probe_failed !== true;
 }
