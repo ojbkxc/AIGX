@@ -32,7 +32,7 @@ test('ordinary users can copy the gateway endpoint and a credential-free model-l
   await expect.poll(() => page.evaluate(() => (window as ProbeWindow).__onboardingClipboard?.values)).toEqual([base]);
 
   await quickStart.getByText('查看 curl 示例').click();
-  const example = quickStart.locator('pre');
+  const example = quickStart.locator('pre').filter({ hasText: `curl "${base}/models"` });
   await expect(example).toHaveText(`curl "${base}/models" -H "Authorization: Bearer $AIGX_API_KEY"`);
   await quickStart.getByRole('button', { name: '复制示例' }).click();
   await expect.poll(() => page.evaluate(() => (window as ProbeWindow).__onboardingClipboard?.values)).toEqual([
