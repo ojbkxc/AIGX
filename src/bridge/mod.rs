@@ -1290,6 +1290,7 @@ where
 }
 
 /// 等待首个上游事件（显式 provider 窗口），并给后续流加空闲超时。
+#[cfg(test)]
 pub async fn first_event_or_timeout_with<T>(
     stream: BoxStream<'static, Result<T, BridgeError>>,
     deadline: Duration,
