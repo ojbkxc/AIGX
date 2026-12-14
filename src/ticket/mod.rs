@@ -601,7 +601,7 @@ mod tests {
             s.request_human(&ticket.id, "other"),
             Err(RequestHumanError::NotFound)
         ));
-        assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
+        assert_eq!(s.get(&ticket.id).unwrap().reply_status, REPLY_WAIT_USER);
         let timestamp = s.request_human(&ticket.id, "owner").unwrap();
         let saved: Ticket = s
             .store
