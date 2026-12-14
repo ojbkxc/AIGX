@@ -389,12 +389,16 @@ try {
   const walletUser = `/api/users/${encodeURIComponent(zeroOwner)}`;
   const quotaViaProfile = await api(base, 'PUT', walletUser, { remark: 'unchanged balance', quota: 100 }, adminToken);
   if (quotaViaProfile.status !== 400) die(`资料更新没有拒绝直接写额度: HTTP ${quotaViaProfile.status}`);
-  const adjustment = { delta: 13, reason: 'CI wallet journal consistency fixture', operation_id: crypto.randomUUID() };
+  const adjustment = { delta: 13, operation_id: crypto.randomUUID() };
   const adjustmentPath = `${walletUser}/quota-adjustments`;
   const firstAdjustment = await api(base, 'POST', adjustmentPath, adjustment, adminToken);
   const retriedAdjustment = await api(base, 'POST', adjustmentPath, adjustment, adminToken);
   if (!firstAdjustment.ok || !retriedAdjustment.ok || firstAdjustment.body?.data?.quota !== 13 ||
       retriedAdjustment.body?.data?.quota !== 13) die('调额未正确入账，或重试发生了重复入账');
+  const missingDebitReason = await api(base, 'POST', adjustmentPath, {
+    delta: -1, operation_id: crypto.randomUUID(),
+  }, adminToken);
+  if (missingDebitReason.status !== 400) die('扣减仍须明确填写调整原因');
   const adjustmentConflict = await api(base, 'POST', adjustmentPath, { ...adjustment, delta: 14 }, adminToken);
   if (adjustmentConflict.status !== 409) die(`重复操作编号没有验证原始请求: HTTP ${adjustmentConflict.status}`);
   const recordedWallet = await api(base, 'GET', `${walletUser}/quota-ledger?limit=25`, undefined, adminToken);
@@ -407,6 +411,10 @@ try {
 
   // Manual orders in this disposable gateway: the first action only creates
   // a pending order. Only a confirmed exact amount may credit the wallet.
+  const adjustedUser = await api(base, 'GET', `/api/users?user_id=${encodeURIComponent(zeroOwner)}`, undefined, adminToken);
+  if (!adjustedUser.ok || adjustedUser.body?.data?.[0]?.remaining !== 13 || firstAdjustment.body?.data?.reason !== '') {
+    die('无原因加额度后，用户列表余额应与调整回执一致');
+  }
   const manualInput = {
     user_id: zeroOwner, amount: 7, request_id: crypto.randomUUID(), remark: '  Business note 2026  ',
   };
@@ -473,6 +481,10 @@ try {
       actualLedger?.entries?.filter((e) => e.kind === 'topup' && e.reference === pending.trade_no &&
         e.delta_quota === String(pending.quota)).length !== 1) {
     die('手工订单补单必须只给指定用户记一次充值流水');
+  }
+  const creditedUser = await api(base, 'GET', `/api/users?user_id=${encodeURIComponent(zeroOwner)}`, undefined, adminToken);
+  if (!creditedUser.ok || creditedUser.body?.data?.[0]?.remaining !== 13 + pending.quota) {
+    die('补单后用户管理可用额度应与额度流水一致');
   }
   log('PASS — 发起手工订单不入账；实付仅金额即可、金额不符拒绝、重复确认只记一次流水');
 

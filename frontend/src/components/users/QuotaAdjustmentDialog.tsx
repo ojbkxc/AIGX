@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import type { UserQuotaAdjustment, UserQuotaAdjustmentReceipt } from '../../api/endpoints/users_models';
 import { Button, FormDialog, Input } from '../ui';
@@ -34,7 +35,7 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
   initialPending?: PendingAdjustment;
   onPending: (next: PendingAdjustment | undefined) => void;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (receipt: UserQuotaAdjustmentReceipt) => void;
 }) {
   const { t, i18n } = useTranslation();
   const number = (n: number) => n.toLocaleString(i18n.language);
@@ -69,12 +70,19 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
       return;
     }
     const explanation = reason.trim();
-    if (!explanation || new TextEncoder().encode(explanation).length > 1024) {
-      setError(t('请输入调整原因，最长 1024 字节。'));
+    if (delta < 0 && !explanation) {
+      setError(t('扣减额度时请填写原因。'));
+      return;
+    }
+    if (new TextEncoder().encode(explanation).length > 1024) {
+      setError(t('调整原因不能超过 1024 字节。'));
       return;
     }
     setError('');
-    setReview({ user, payload: { delta, reason: explanation, operation_id: operationId() } });
+    setReview({
+      user,
+      payload: { delta, ...(explanation ? { reason: explanation } : {}), operation_id: operationId() },
+    });
   }
 
   const submit = async (): Promise<void> => {
@@ -95,7 +103,7 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
       onPending(undefined);
       setUnknown(false);
       setReceipt(data);
-      onSaved();
+      onSaved(data);
     } catch (err) {
       const status = (err as { status?: number } | null)?.status;
       // After an ambiguous request, even a subsequent definite rejection cannot prove the
@@ -140,6 +148,7 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
             <dt>{t('调整后总额（额度）')}</dt><dd>{number(receipt.quota)}</dd>
             <dt>{t('调整时可用（额度）')}</dt><dd>{number(receipt.remaining)}</dd>
           </dl>
+          <Link to={`/wallet-ledger/${encodeURIComponent(String(user.id))}`}>{t('查看额度流水')}</Link>
           {receipt.replayed ? <p className="form-hint">{t('已找回原调整结果，当前可用额度请以列表为准。')}</p> : null}
         </div>
       ) : review ? (
@@ -149,7 +158,7 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
             <dt>{t('总额：原值 → 预计值')}</dt><dd>{number(current.quota)} → {number(current.quota + review.payload.delta)}</dd>
             <dt>{t('可用：原值 → 预计值')}</dt><dd>{number(current.remaining)} → {afterRemaining === null
               ? t('以服务端结算为准') : number(afterRemaining)}</dd>
-            <dt>{t('调整原因')}</dt><dd>{review.payload.reason}</dd>
+            {review.payload.reason && <><dt>{t('调整原因')}</dt><dd>{review.payload.reason}</dd></>}
           </dl>
           <p className="form-hint">{unknown
             ? t('如需稍后重试，请保留此页面，避免重新发起同一笔调整。')
@@ -163,7 +172,7 @@ export default function QuotaAdjustmentDialog({ user, mode = 'adjust', initialPe
           <Input label={mode === 'add' ? t('增加量（额度）') : t('调整量（额度）')} value={amount} onChange={(event) => setAmount(event.target.value)}
             inputMode={mode === 'add' ? 'numeric' : undefined}
             placeholder={mode === 'add' ? '100' : '+100 / -100'} autoFocus />
-          <Input label={t('调整原因')} value={reason} onChange={(event) => setReason(event.target.value)} />
+          <Input label={t(amount.trimStart().startsWith('-') ? '调整原因' : '调整原因（可选）')} value={reason} onChange={(event) => setReason(event.target.value)} />
         </>
       )}
     </FormDialog>

@@ -21,8 +21,8 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import { Tooltip } from '../components/ui';
 import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
-import { asArray, fmtQuota } from '../lib/utils';
-import { formatDateTime } from '../lib/format';
+import { asArray } from '../lib/utils';
+import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import QuotaAdjustmentDialog, { type AdjustmentUser, type PendingAdjustment } from '../components/users/QuotaAdjustmentDialog';
 import './Users.css';
 
@@ -86,7 +86,7 @@ const USER_COL_DEFS: TableColumnDef[] = [
 ];
 
 export default function Users(): JSX.Element {
-  useQuotaRate();
+  const quotaRate = useQuotaRate();
   const [users, setUsers] = useState<UserItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [me, setMe] = useState<UserItem | null>(null);
@@ -438,8 +438,17 @@ export default function Users(): JSX.Element {
     });
   };
 
-  const serverRemaining = (u: UserItem): string =>
-    typeof u.remaining === 'number' && Number.isSafeInteger(u.remaining) ? fmtQuota(u.remaining) : '—';
+  const quotaCell = (value: number | null | undefined): JSX.Element | string => {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) return '—';
+    return (
+      <span className="us-quota-cell">
+        <span>{formatNumber(value, i18n.language)}</span>
+        {quotaRate.rate != null && <small>{t('折合约 {{amount}}', {
+          amount: formatCurrency(value / quotaRate.rate, i18n.language, 'CNY'),
+        })}</small>}
+      </span>
+    );
+  };
   const canAdjustQuota = (u: UserItem): boolean =>
     pendingAdjustments.current.has(String(u.id)) ||
     (Number.isSafeInteger(u.quota) && Number.isSafeInteger(u.remaining));
@@ -481,7 +490,7 @@ export default function Users(): JSX.Element {
               </div>
               <div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('剩余配额')}</div>
-                <div style={{ fontWeight: 600 }}>{serverRemaining(me)}</div>
+                <div style={{ fontWeight: 600 }}>{quotaCell(me.remaining)}</div>
               </div>
             </div>
           </div>
@@ -597,13 +606,13 @@ export default function Users(): JSX.Element {
                     <td>{u.group || 'default'}</td>
                     )}
                     {visibleKeySet.has('quota') && (
-                    <td>{u.quota == null ? '∞' : fmtQuota(u.quota)}</td>
+                    <td>{u.quota == null ? '∞' : quotaCell(u.quota)}</td>
                     )}
                     {visibleKeySet.has('used') && (
-                    <td>{fmtQuota(u.used_quota)}</td>
+                    <td>{quotaCell(u.used_quota)}</td>
                     )}
                     {visibleKeySet.has('remain') && (
-                    <td>{serverRemaining(u)}</td>
+                    <td>{quotaCell(u.remaining)}</td>
                     )}
                     {visibleKeySet.has('status') && (
                     <td>
@@ -726,7 +735,14 @@ export default function Users(): JSX.Element {
             else pendingAdjustments.current.delete(String(adjusting.id));
           }}
           onClose={() => setAdjusting(null)}
-          onSaved={() => { void load(); }}
+          onSaved={(receipt) => {
+            // The server receipt is durable; do not briefly show the pre-adjustment amount.
+            if (!receipt.replayed) {
+              setUsers((current) => current.map((row) => String(row.id) === String(receipt.user_id)
+                ? { ...row, quota: receipt.quota, remaining: receipt.remaining } : row));
+            }
+            void load();
+          }}
         />
       )}
 

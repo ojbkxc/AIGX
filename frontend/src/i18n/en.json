@@ -8501,5 +8501,9 @@
   "订单备注": "Order note",
   "订单备注（可选）": "Order note (optional)",
   "账户资料不可用": "Account details unavailable",
-  "输入用户名或邮箱": "Enter username or email"
+  "输入用户名或邮箱": "Enter username or email",
+  "折合约 {{amount}}": "Approx. {{amount}}",
+  "调整原因（可选）": "Reason (optional)",
+  "调整原因不能超过 1024 字节。": "The reason must be at most 1,024 bytes.",
+  "扣减额度时请填写原因。": "Enter a reason when reducing quota."
 }

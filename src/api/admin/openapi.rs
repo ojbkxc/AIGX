@@ -237,7 +237,7 @@ fn paths_users() -> Value {
             "delete": op_params("用户", "删除指定用户", &[path_param("id")])
         },
         "/api/users/{id}/quota-adjustments": {
-            "post": op_body("用户", "独立调整用户可用额度（管理员；同操作编号幂等）", "delta / reason / operation_id")
+            "post": op_body("用户", "独立调整用户可用额度（管理员；同操作编号幂等）", "delta: integer, operation_id: string, reason: string (扣减时必填)")
         },
         "/api/users/{id}/2fa": {
             "delete": op_params("用户", "管理员强制禁用用户 2FA", &[path_param("id")])

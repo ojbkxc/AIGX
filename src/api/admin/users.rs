@@ -369,7 +369,7 @@ pub async fn handle_update_user(
 #[derive(Debug, Deserialize)]
 pub struct QuotaAdjustmentRequest {
     delta: i64,
-    reason: String,
+    reason: Option<String>,
     operation_id: String,
 }
 
@@ -383,9 +383,9 @@ pub async fn handle_adjust_user_quota(
     use crate::user::QuotaAdjustmentError;
     verify_admin(&state, &headers).await?;
     let actor = super::common::verify_user(&state, &headers).await?.id;
-    let reason = body.reason.trim();
-    if reason.is_empty()
-        || reason.len() > 1024
+    let reason = body.reason.as_deref().unwrap_or_default().trim();
+    if reason.len() > 1024
+        || (body.delta < 0 && reason.is_empty())
         || body.operation_id.is_empty()
         || body.operation_id.len() > 128
         || !body

@@ -29,11 +29,12 @@ import { API_BASE, buildQuery, request } from '../client';
 
 export interface UserQuotaAdjustment {
   delta: number;
-  reason: string;
+  reason?: string;
   operation_id: string;
 }
 
 export interface UserQuotaAdjustmentReceipt extends UserQuotaAdjustment {
+  reason: string;
   user_id: string;
   quota: number;
   remaining: number;

@@ -36,7 +36,7 @@ async function adjustment(name = '调整用户额度') {
 
 function preview(dialog: ReturnType<typeof within>, delta: string, reason: string) {
   fireEvent.change(dialog.getByLabelText('调整量（额度）'), { target: { value: delta } });
-  fireEvent.change(dialog.getByLabelText('调整原因'), { target: { value: reason } });
+  fireEvent.change(dialog.getByLabelText(/^调整原因/), { target: { value: reason } });
   fireEvent.click(dialog.getByRole('button', { name: '预览额度调整' }));
 }
 
@@ -55,7 +55,8 @@ describe('Users quota adjustment', () => {
     api.updateUser.mockResolvedValue({ success: true });
     page();
     const row = await accountRow();
-    expect(row.getByText('2.00')).toBeTruthy();
+    expect(row.getByText('400')).toBeTruthy();
+    expect(within(row.getByText('400').parentElement!).getByText(/折合约/)).toBeTruthy();
     fireEvent.click(row.getByTitle('编辑'));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.queryByLabelText(/配额|额度/)).toBeNull();
@@ -77,7 +78,7 @@ describe('Users quota adjustment', () => {
     fireEvent.click((await accountRow()).getByRole('button', { name: '加额度' }));
     const dialog = within(await screen.findByRole('dialog', { name: '加额度' }));
     const amount = dialog.getByLabelText('增加量（额度）');
-    fireEvent.change(dialog.getByLabelText('调整原因'), { target: { value: 'approved credit' } });
+    fireEvent.change(dialog.getByLabelText(/^调整原因/), { target: { value: 'approved credit' } });
     for (const invalid of ['-75', '0', '7.5']) {
       fireEvent.change(amount, { target: { value: invalid } });
       fireEvent.click(dialog.getByRole('button', { name: '预览额度调整' }));
@@ -119,16 +120,37 @@ describe('Users quota adjustment', () => {
     expect(api.createUser.mock.calls[0][0]).not.toHaveProperty('quota');
   });
 
-  it('validates signed nonzero integers, reason, and current available before review', async () => {
+  it('validates signed nonzero integers, length of optional reason, and available quota', async () => {
     page();
     const dialog = await adjustment();
     preview(dialog, '100', 'correction');
     expect(dialog.getByText(/请输入带正负号/)).toBeTruthy();
     preview(dialog, '-401', 'correction');
     expect(dialog.getByText(/扣减超过当前/)).toBeTruthy();
-    preview(dialog, '+10', ' ');
-    expect(dialog.getByText(/请输入调整原因/)).toBeTruthy();
+    preview(dialog, '-10', ' ');
+    expect(dialog.getByText(/扣减额度时请填写原因/)).toBeTruthy();
+    preview(dialog, '+10', '字'.repeat(342));
+    expect(dialog.getByText(/调整原因不能超过/)).toBeTruthy();
     expect(api.adjustUserQuota).not.toHaveBeenCalled();
+  });
+
+  it('adds a single quota unit with no reason, makes it visible, and links to its ledger', async () => {
+    api.adjustUserQuota.mockImplementation(async (id, payload) => ({
+      success: true, data: { ...payload, reason: '', user_id: id, quota: 1001, remaining: 401 },
+    }));
+    page();
+    const row = await accountRow();
+    api.listUsers.mockResolvedValue({ success: true, data: [{ ...ACCOUNT, quota: 1001, remaining: 401 }], total: 1 });
+    fireEvent.click(row.getByRole('button', { name: '加额度' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '加额度' }));
+    fireEvent.change(dialog.getByLabelText('增加量（额度）'), { target: { value: '1' } });
+    fireEvent.click(dialog.getByRole('button', { name: '预览额度调整' }));
+    fireEvent.click(dialog.getByRole('button', { name: '确认额度调整' }));
+    const ledger = await dialog.findByRole('link', { name: '查看额度流水' });
+    expect(ledger.getAttribute('href')).toBe('/wallet-ledger/u-1');
+    expect(api.adjustUserQuota.mock.calls[0][1]).not.toHaveProperty('reason');
+    fireEvent.click(dialog.getAllByRole('button', { name: '关闭' })[1]);
+    await waitFor(async () => expect((await accountRow()).getByText('401')).toBeTruthy());
   });
 
   it('requires confirmation after showing the signed change and before/after snapshot', async () => {

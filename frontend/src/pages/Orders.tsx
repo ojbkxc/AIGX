@@ -15,6 +15,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { Plus, Search } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -423,7 +424,12 @@ function TopUpOrdersPanel(): JSX.Element {
             <dt>{t('记录实付')}</dt>
             <dd>{detail.recorded_paid_amount != null ? fmtMoney(detail.recorded_paid_amount, lang) : detail.status === 'paid' ? t('未记录') : t('未确认')}</dd>
             <dt>{t('实际入账额度')}</dt>
-            <dd>{detail.credited_quota == null ? t('未记录') : fmtQuota(detail.credited_quota, lang)}</dd>
+            <dd>
+              {detail.credited_quota == null ? t('未记录') : fmtQuota(detail.credited_quota, lang)}
+              {detail.credited_quota != null && detail.user_id && (
+                <>{' · '}<Link to={`/wallet-ledger/${encodeURIComponent(detail.user_id)}`}>{t('查看额度流水')}</Link></>
+              )}
+            </dd>
             {detail.remark && <><dt>{t('订单备注')}</dt><dd className="ord-remark">{detail.remark}</dd></>}
             {detail.manual_evidence ? <>
               {isInternalOrderReference(detail.manual_evidence.reference) ? (
