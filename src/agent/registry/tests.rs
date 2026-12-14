@@ -395,6 +395,14 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ),
         // ── 2026-11-19 beta.2 配置面新增（均为「界面配置」类 + revision CAS）──
         (
+            "/api/routing/profiles/history",
+            "待人工核对的路由历史快照，只用于管理员回滚预览，不向运维 Agent 暴露",
+        ),
+        (
+            "/api/routing/profiles/restore",
+            "回滚会替换全量路由档案，必须由管理员查看差异并确认，不开放给运维 Agent",
+        ),
+        (
             "/api/routing/errors",
             "统一错误处理策略（重试/换号/冷却动作）：直接改变数据面失败处理行为，须人工在环（与 /api/settings 同性质）",
         ),

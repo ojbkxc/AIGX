@@ -1033,8 +1033,10 @@ mod tests {
         let model_mapper = crate::model::ModelMapper::new(Arc::new(
             crate::storage::FileStore::new(dir.path().to_path_buf()),
         ));
-        let mut policy = RoutingPolicy::default();
-        policy.enabled = true;
+        let policy = RoutingPolicy {
+            enabled: true,
+            ..RoutingPolicy::default()
+        };
         let mut profile: ResolvedProfile =
             crate::channel::routing_policy::resolve_profile(&policy, "m", &model_mapper, None);
         let mut selection = crate::channel::PreviewChannelSelection {
