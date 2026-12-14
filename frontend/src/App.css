@@ -2236,7 +2236,7 @@ code {
 
 .ui-tab {
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: var(--nav-label-size);
   font-weight: 500;
   color: var(--text-muted);
   background: transparent;
@@ -2244,6 +2244,13 @@ code {
   border-radius: var(--r-md);
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+@media (max-width: 768px) {
+  .ui-tab {
+    min-height: 44px;
+    font-size: var(--nav-touch-label-size);
+  }
 }
 
 .ui-tab:hover:not(:disabled) {

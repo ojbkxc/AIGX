@@ -454,8 +454,10 @@ export const endpoints = {
   }>>('PATCH', `${API_BASE}/ratios`, data),
 
   // 用户分组管理
-  upsertGroup: (data: Record<string, unknown>): Promise<ApiResponse<GroupItem>> =>
+  createGroup: (data: Record<string, unknown>): Promise<ApiResponse<GroupItem>> =>
     request<ApiResponse<GroupItem>>('POST', `${API_BASE}/groups`, data),
+  updateGroup: (name: string, data: Record<string, unknown>): Promise<ApiResponse<GroupItem>> =>
+    request<ApiResponse<GroupItem>>('PUT', `${API_BASE}/groups/${encodeURIComponent(name)}`, data),
   deleteGroup: (name: string): Promise<ApiResponse<MessageResult>> =>
     request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/groups/${encodeURIComponent(name)}`),
 
