@@ -1,7 +1,8 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import ChannelSetupGuide from '../components/channels/ChannelSetupGuide';
 import {
   AudioLines,
   Boxes,
@@ -540,6 +541,7 @@ export default function ModelManage(): JSX.Element {
 
   // 获取模型弹窗
   const [fetchModal, setFetchModal] = useState(false);
+  const [fetchScoped, setFetchScoped] = useState(false);
   const [fetchChannels, setFetchChannels] = useState<ChannelItem[]>([]);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
   const [fetchDone, setFetchDone] = useState<Record<string, boolean>>({});
@@ -561,6 +563,9 @@ export default function ModelManage(): JSX.Element {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedModelId = searchParams.get('model') || '';
+  const setupSeedId = searchParams.get('setup') === '1' ? searchParams.get('channel_id') : null;
+  const setupChannelId = !linkedModelId && setupSeedId !== null && channelFilter === setupSeedId && navKey === `ch:${setupSeedId}`
+    ? setupSeedId : null;
   const leaveLinkedModel = (keepSearch = false): void => {
     if (!linkedModelId) return;
     if (keepSearch) setQuery(linkedModelId);
@@ -1054,8 +1059,9 @@ export default function ModelManage(): JSX.Element {
   };
 
   // ── 获取模型（逐渠道拉取上游模型清单）──
-  const openFetchModal = async () => {
+  const openFetchModal = async (onlyChannelId?: string) => {
     setFetchModal(true);
+    setFetchScoped(onlyChannelId !== undefined);
     setFetchDone({});
     setFetchFailed({});
     setFetchChannels([]);
@@ -1064,12 +1070,13 @@ export default function ModelManage(): JSX.Element {
     setDiscoveredSelection('');
     // Use the current view, not the URL seed: the administrator may have
     // selected another provider after following the link from Channels.
-    const targetId = !linkedModelId && channelFilter !== 'all' ? channelFilter : '';
+    const targetId = onlyChannelId ?? (!linkedModelId && channelFilter !== 'all' ? channelFilter : '');
     setInspectedChannel(targetId);
     try {
-      const res = await api.listChannels();
+      const res = await (onlyChannelId ? api.listChannels({ exact_id: onlyChannelId }) : api.listChannels());
       const list = (res?.data ?? []) as ChannelItem[];
-      const eligible = list.filter((c) => c.status === 'enabled' && c.channel_type !== 'account' && c.channel_type !== 'plugin');
+      const eligible = list.filter((c) => (!onlyChannelId || String(c.id) === onlyChannelId) &&
+        c.status === 'enabled' && c.channel_type !== 'account' && c.channel_type !== 'plugin');
       setFetchChannels([
         ...eligible.filter((c) => String(c.id) === targetId),
         ...eligible.filter((c) => String(c.id) !== targetId),
@@ -2208,8 +2215,30 @@ export default function ModelManage(): JSX.Element {
 
           {/* 右侧面板 */}
           <div className="mm-panel">
+            {setupChannelId && (
+              <ChannelSetupGuide
+                key={setupChannelId}
+                initiallyOpen
+                channelName={channelOptions.find(([id]) => id === setupChannelId)?.[1]}
+                actions={{
+                  channel: (
+                    <Link className="btn btn-outline btn-sm" to={`/channels?channel_id=${encodeURIComponent(setupChannelId)}`}>
+                      {t('返回该渠道')}
+                    </Link>
+                  ),
+                  models: (
+                    <Button variant="outline" size="sm" onClick={() => void openFetchModal(setupChannelId)}>
+                      {t('查看该渠道的拉取选项')}
+                    </Button>
+                  ),
+                  price: <a className="btn btn-outline btn-sm" href="#channel-setup-models">{t('查看定价所在的模型表')}</a>,
+                  routing: <Link className="btn btn-outline btn-sm" to="/routing">{t('打开路由管理')}</Link>,
+                  test: <a className="btn btn-outline btn-sm" href="#channel-setup-models">{t('查看测试所在的模型表')}</a>,
+                }}
+              />
+            )}
             {/* 第一行：标题 + 统计 + 动作 */}
-            <div className="mm-titlebar">
+            <div className="mm-titlebar" id="channel-setup-models" tabIndex={-1}>
               <div className="mm-title">
                 <span className="mm-title-name">{viewTitle}</span>
                 <span className="mm-meta">
@@ -3057,7 +3086,9 @@ export default function ModelManage(): JSX.Element {
               {fetchLoading ? <Loading /> : fetchListError ? (
                 <p role="alert">{fetchListError}</p>
               ) : fetchChannels.length === 0 ? (
-                <EmptyState icon="📡" message={t('暂无启用的可拉取供应商')} />
+                <EmptyState icon="📡" message={fetchScoped
+                  ? t('该渠道当前不可拉取，请核对渠道类型和启用状态。')
+                  : t('暂无启用的可拉取供应商')} />
               ) : (
                 <>
                   <div className="mm-fetch-toolbar">
@@ -3068,7 +3099,7 @@ export default function ModelManage(): JSX.Element {
                       {Object.keys(fetchFailed).length > 0 &&
                         ` · ${t('失败')} ${Object.keys(fetchFailed).length}`}
                     </span>
-                    <Button
+                    {!fetchScoped && <Button
                       variant="outline"
                       size="sm"
                       disabled={fetchingId !== null || fetchAllRunning || addingDiscovered}
@@ -3081,7 +3112,7 @@ export default function ModelManage(): JSX.Element {
                       ) : (
                         Object.values(fetchDone).filter(Boolean).length > 0 ? t('重新获取全部') : t('全部拉取')
                       )}
-                    </Button>
+                    </Button>}
                   </div>
                   <div className="mm-fetch-list">
                     {fetchChannels.map((ch) => {
@@ -3325,7 +3356,14 @@ export default function ModelManage(): JSX.Element {
       {/* ── 模型测试弹窗 ── */}
       {testTarget && (
         <ModelTestDialog
-          target={{ provider: testTarget.provider, providerLabel: testTarget.provider_label, model: testTarget }}
+          target={{
+            provider: testTarget.provider,
+            providerLabel: testTarget.provider_label,
+            model: setupChannelId ? {
+              ...testTarget,
+              sources: testTarget.sources.filter((source) => source.channel_id === setupChannelId),
+            } : testTarget,
+          }}
           onClose={() => setTestTarget(null)}
         />
       )}

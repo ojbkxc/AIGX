@@ -296,7 +296,22 @@ fn paths_users() -> Value {
 fn paths_channels() -> Value {
     json!({
         "/api/channels": {
-            "get": op("渠道", "列出全部渠道（含脱敏密钥）"),
+            "get": op_params(
+                "渠道",
+                "列出渠道（含脱敏密钥）",
+                &[
+                    query_param("exact_id", "string", "完整渠道 ID：单行快照，不应用筛选及分页"),
+                    query_param("view", "string", "page：查询有限分页；selection：查询精确目标 ID，缺省保持旧版"),
+                    query_param("scope", "string", "view=selection：filtered/testable"),
+                    query_param("page", "integer", "页码，从 1 开始"),
+                    query_param("page_size", "integer", "view=page 时每页 1 到 100 条，缺省 20"),
+                    query_param("search", "string", "名称、类型、地址或模型名"),
+                    query_param("state", "string", "view=page 状态筛选：all/on/off"),
+                    query_param("kind", "string", "view=page 形态筛选：all/key/account"),
+                    query_param("channel_type", "string", "渠道的规范类型名"),
+                    query_param("sort", "string", "view=page 排序：default/priority/response/balance/name"),
+                ],
+            ),
             "post": op_body("渠道", "新增渠道", "name/channel_type/base_url/api_key/models 等渠道字段")
         },
         "/api/channels/{id}": {

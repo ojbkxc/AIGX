@@ -27,6 +27,7 @@ use crate::channel::{Channel, ChannelType};
 mod chat_quota;
 pub(crate) mod chat_test;
 pub(crate) mod handlers;
+mod list_page;
 
 pub use chat_test::handle_channel_chat_test;
 pub use handlers::{
@@ -576,12 +577,32 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
     })
 }
 
+fn exact_channel_snapshot(channel: Option<&Channel>) -> Value {
+    let data: Vec<_> = channel
+        .into_iter()
+        .map(|channel| {
+            let mut row = mask_channel(channel, None);
+            row["hidden"] = json!(false);
+            row
+        })
+        .collect();
+    json!({
+        "success": true,
+        "total": data.len(),
+        "data": data,
+        "page": 1,
+        "page_size": 1
+    })
+}
+
 /// 列出所有渠道（支持分页）。
 ///
 /// 查询参数（均可选，向后兼容）：
 /// - `page`：从 1 开始，缺省 1
 /// - `page_size`：缺省 0 = 不分页，返回全量（旧前端/脚本兼容）
-/// - `search`：按名称/类型/base_url 模糊过滤
+/// - `search`：按名称/类型/base_url/模型名模糊过滤
+/// - `view=page`：有限分页及组合筛选；不会改变旧客户端的全量操作。
+/// - `exact_id`：按完整 ID 读取至多一行，不应用常规筛选和分页，不重算展示序号。
 ///
 /// 分页时返回 `{ data, page, page_size, total }`；不分页时 data 保持原数组形状。
 pub async fn handle_list_channels(
@@ -590,6 +611,24 @@ pub async fn handle_list_channels(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
+    if let Some(id) = params.get("exact_id") {
+        return Ok(Json(exact_channel_snapshot(
+            state.channel_store.get(id).as_ref(),
+        )));
+    }
+    if matches!(params.get("view").map(String::as_str), Some("page" | "selection")) {
+        let query = list_page::ChannelPageQuery::parse(&params)
+            .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
+        let snapshot = state.channel_store.snapshot();
+        if params.get("view").is_some_and(|value| value == "selection") {
+            let scope = params.get("scope").map(String::as_str).unwrap_or("filtered");
+            return query
+                .selection(snapshot.as_slice(), scope)
+                .map(Json)
+                .ok_or_else(|| error_response("Invalid channel selection scope", StatusCode::BAD_REQUEST));
+        }
+        return Ok(Json(query.render(snapshot.as_slice())));
+    }
     // 渠道类型过滤。from_str_lossy 对未知值兜底 Cloudflare，因此只认
     // 能精确命中的串（含 cloudflare 本身），乱传的值静默不过滤。
     let type_filter = params
@@ -1054,6 +1093,21 @@ mod tests {
         let req: ChannelRequest =
             serde_json::from_value(json!({ "name": "mask-test" })).expect("最小请求体可反序列化");
         req.to_channel("ch-mask".to_string())
+    }
+
+    #[test]
+    fn exact_snapshot_is_masked_and_never_returns_more_than_one_row() {
+        let mut channel = channel_for_mask();
+        channel.api_key = "exact-lookup-fixture-secret".into();
+        let response = exact_channel_snapshot(Some(&channel));
+        assert_eq!(response["total"], 1);
+        assert_eq!(response["data"][0]["id"], "ch-mask");
+        assert_eq!(response["data"][0]["seq"], 0);
+        assert_eq!(response["data"][0]["hidden"], false);
+        assert!(!response.to_string().contains(channel.api_key.as_str()));
+        let missing = exact_channel_snapshot(None);
+        assert_eq!(missing["total"], 0);
+        assert_eq!(missing["data"], json!([]));
     }
 
     /// PR2 要求①：两个含上游文案的键**都**过同一道脱敏——凭证形态必须消失。

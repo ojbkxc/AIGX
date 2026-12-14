@@ -422,7 +422,8 @@
   transform: translateX(-100%);
 }
 
-.ch-row-menu-panel button {
+.ch-row-menu-panel button,
+.ch-row-menu-panel .ch-setup-menu-link {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -437,11 +438,13 @@
   cursor: pointer;
 }
 
-.ch-row-menu-panel button:hover {
+.ch-row-menu-panel button:hover,
+.ch-row-menu-panel .ch-setup-menu-link:hover {
   background: var(--hover-bg);
 }
 
-.ch-row-menu-panel button svg {
+.ch-row-menu-panel button svg,
+.ch-row-menu-panel .ch-setup-menu-link svg {
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -652,7 +655,8 @@
   padding: 4px;
 }
 
-.channels-more-menu button {
+.channels-more-menu button,
+.channels-more-menu .ch-setup-menu-link {
   display: block;
   width: 100%;
   padding: 6px 10px;
@@ -665,7 +669,8 @@
   cursor: pointer;
 }
 
-.channels-more-menu button:hover {
+.channels-more-menu button:hover,
+.channels-more-menu .ch-setup-menu-link:hover {
   background: var(--bg-color);
 }
 
@@ -2131,4 +2136,27 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
 .kd-batch-hint {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.ch-batch-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+}
+
+/* Card layout hides the table header; keep its current-page selection available. */
+.ch-page-select-mobile { display: none; }
+
+@media (max-width: 767px) {
+  .ch-page-select-mobile {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0 12px;
+    cursor: pointer;
+  }
 }

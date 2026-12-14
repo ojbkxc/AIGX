@@ -966,10 +966,10 @@ const server = http.createServer((req, res) => {
   // E2E 的请求体都很小，一次性缓冲即可。
   let bodyText = '';
   req.on('data', (c) => { bodyText += c; });
-  req.on('end', () => { handle(req, res, p, bodyText); });
+  req.on('end', () => { handle(req, res, p, bodyText, url); });
 });
 
-function handle(req, res, p, bodyText) {
+function handle(req, res, p, bodyText, url) {
 
   // #22：上游双——后端双的出站目标，故意不放在 /api 下（前端永不调用它）
   if (p === '/mock-upstream/chat/completions' && req.method === 'POST') {
@@ -1221,6 +1221,42 @@ function handle(req, res, p, bodyText) {
 
     // 渠道列表（渠道管理页）：返回三条样本，覆盖启用/禁用、有/无密钥、有/无余额、有/无模型映射
     if (p === '/api/channels' && req.method === 'GET') {
+      const args = url.searchParams;
+      if (args.has('exact_id')) {
+        const data = CHANNELS.filter((row) => row.id === args.get('exact_id'));
+        return sendJson(res, { success: true, data, total: data.length, page: 1, page_size: 1 });
+      }
+      const view = args.get('view');
+      if (view === 'page' || view === 'selection') {
+        const search = (args.get('search') ?? '').trim().toLowerCase();
+        const state = args.get('state') ?? 'all';
+        const type = args.get('channel_type') ?? 'all';
+        const kind = args.get('kind') ?? 'all';
+        const matches = CHANNELS.filter((row) =>
+          (state === 'all' || (state === 'on') === (row.status === 'enabled')) &&
+          (type === 'all' || type === row.channel_type) &&
+          (kind === 'all' || (kind === 'account') === (row.channel_type === 'account')) &&
+          [row.name, row.channel_type, row.base_url, ...(row.models ?? [])]
+            .some((field) => (field ?? '').toLowerCase().includes(search)),
+        );
+        if (view === 'selection') {
+          const scope = args.get('scope') ?? 'filtered';
+          const rows = scope === 'testable' ? CHANNELS.filter((row) => row.channel_type !== 'account')
+            : scope === 'disabled' ? CHANNELS.filter((row) => row.status !== 'enabled') : matches;
+          return sendJson(res, { success: true, view, scope, complete: true, total: rows.length, ids: rows.map((row) => row.id) });
+        }
+        const page = Number(args.get('page') ?? 1);
+        const size = Number(args.get('page_size') ?? 20);
+        const sort = args.get('sort');
+        if (sort === 'priority') matches.sort((a, b) => b.priority - a.priority);
+        if (sort === 'response') matches.sort((a, b) => (a.response_time ?? Infinity) - (b.response_time ?? Infinity));
+        if (sort === 'balance') matches.sort((a, b) => (b.balance ?? -Infinity) - (a.balance ?? -Infinity));
+        if (sort === 'name') matches.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+        return sendJson(res, {
+          success: true, view, page, page_size: size, total: matches.length, all_total: CHANNELS.length,
+          data: matches.slice((page - 1) * size, page * size),
+        });
+      }
       return sendJson(res, { success: true, data: CHANNELS, total: CHANNELS.length, page: 1, size: CHANNELS.length });
     }
 

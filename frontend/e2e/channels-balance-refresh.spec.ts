@@ -240,7 +240,7 @@ async function saveModal(page: Page) {
 test.describe('渠道周期余额巡检（#32 PR3）', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page);
-    await page.goto('/channels');
+    await page.goto('/channels?workspace=legacy');
     await expect(rowOf(page, SEQ.on)).toBeVisible();
   });
 

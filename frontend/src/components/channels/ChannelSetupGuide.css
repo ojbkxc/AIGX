@@ -1,0 +1,24 @@
+.ch-setup-guide {
+  margin: 8px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+.ch-setup-guide summary { cursor: pointer; font-weight: 600; }
+.ch-setup-guide p { margin: 8px 0; color: var(--text-secondary); }
+.ch-setup-guide ol {
+  margin: 0;
+  padding-inline-start: 1.5rem;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 20px;
+}
+.ch-setup-guide li { padding: 6px 0; }
+.ch-setup-guide li span { display: block; color: var(--text-secondary); margin: 4px 0; }
+.ch-setup-guide li .btn { margin-top: 4px; }
+@media (max-width: 840px) {
+  .ch-setup-guide ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .ch-setup-guide ol { grid-template-columns: 1fr; }
+}

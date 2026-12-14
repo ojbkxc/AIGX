@@ -40,8 +40,12 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
 import { Button, Input, ListPage, Select, SkeletonTable, Modal, Drawer, Badge } from '../components/ui';
 import { formatDateTime } from '../lib/format';
+import ChannelPageBrowse from '../components/channels/ChannelPageBrowse';
+import ChannelSetupGuide, { channelSetupModelsLink } from '../components/channels/ChannelSetupGuide';
 import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
 import { buildApiKeysPayload, channelKeyRows, emptyKeyRow, LEGACY_KEY_ID, type ChannelKeyForm, type ChannelKeySnapshot } from '../lib/channelKeys';
+import { parseChannelPage, parseChannelSelection, type ChannelSelectionScope } from '../lib/channel-page-result';
+import { runChannelBatch, type ChannelBatchProgress } from '../lib/channel-batch-test';
 import './Channels.css';
 
 export { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
@@ -563,6 +567,7 @@ interface ChannelRowProps {
   editValue: string;
   balanceUpdating: boolean;
   testing: boolean;
+  testDisabled?: boolean;
   /** 熔断器快照（未跟踪 = 隐含闭合；null/undefined 不画徽章避免噪音） */
   breaker?: BreakerInfo | null;
   callbacks: React.MutableRefObject<ChannelRowCallbacks>;
@@ -589,6 +594,7 @@ export const ChannelRow = memo(function ChannelRow({
   editValue,
   balanceUpdating,
   testing,
+  testDisabled,
   breaker,
   callbacks,
   registerRow,
@@ -924,7 +930,7 @@ export const ChannelRow = memo(function ChannelRow({
                 className="ch-icon-btn"
                 title={t('测试连通性')}
                 onClick={() => void callbacks.current.handleTest(ch.id)}
-                disabled={testing}
+                disabled={testing || testDisabled}
               >
                 {testing
                   ? <Loader2 size={15} className="animate-spin" />
@@ -961,9 +967,16 @@ interface ChannelsProps {
   embedded?: boolean;
 }
 
-export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.Element {
+export default function Channels(props: ChannelsProps = {}): JSX.Element {
+  const [params] = useSearchParams();
+  if (params.get('browse') === 'page' && !params.get('channel_id')) return <ChannelPageBrowse />;
+  return <ChannelManagement {...props} />;
+}
+
+function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedChannelId = searchParams.get('channel_id') || '';
+  const serverPaging = searchParams.get('workspace') !== 'legacy';
   const leaveLinkedChannel = (): void => {
     if (!linkedChannelId) return;
     const next = new URLSearchParams(searchParams);
@@ -971,6 +984,15 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setSearchParams(next, { replace: true });
   };
   const [channels, setChannels] = useState<ChannelItem[]>([]);
+  const [pageFacts, setPageFacts] = useState({ key: '', total: 0, allTotal: 0 });
+  const [legacyRequired, setLegacyRequired] = useState(false);
+  const [selectionPending, setSelectionPending] = useState(false);
+  const [scopeActionPending, setScopeActionPending] = useState(false);
+  const selectionVersion = useRef(0);
+  const selectionInFlight = useRef(false);
+  const scopeActionInFlight = useRef(false);
+  const selectionRead = useRef<AbortController | null>(null);
+  const scopeRead = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   /** 弹窗内表单/校验错误（FE-06）：与列表级 error 分开维护 ——
@@ -986,8 +1008,16 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   /** 模型映射存在重复源/空目标（P2-18）：保存禁用，避免后者覆盖前者 */
   const [mappingInvalid, setMappingInvalid] = useState(false);
   const [testingId, setTestingId] = useState<string | number | null>(null);
-  // 全部测试进行中标记（批量测试期间禁用菜单入口，结束后单条汇总提示）
-  const [testingAll, setTestingAll] = useState(false);
+  const [batchTestProgress, setBatchTestProgress] = useState<ChannelBatchProgress | null>(null);
+  const [batchTestStopping, setBatchTestStopping] = useState(false);
+  const batchTestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    const current = batchTestRef.current;
+    batchTestRef.current = null;
+    current?.abort();
+    selectionRead.current?.abort();
+    scopeRead.current?.abort();
+  }, []);
   // API Key 输入明文切换（防输错无法核对）
   const [showApiKey, setShowApiKey] = useState(false);
   /**
@@ -1030,20 +1060,25 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   // ── Key 池管理 Drawer（点行内「API Key ×N」徽章打开）──
   const [keyDrawerChannel, setKeyDrawerChannel] = useState<ChannelItem | null>(null);
-  /** Drawer 内写操作后的精确刷新：只换该渠道快照 + 主列表对应行，不整页 loading */
-  const refreshKeyDrawer = useCallback(async (id: string | number): Promise<void> => {
+  /** 单行刷新，不重置筛选、页码或跨页选中集合。 */
+  const refreshChannelRow = useCallback(async (id: string | number): Promise<void> => {
     const request = ++channelsRead.current;
     try {
-      const res = await api.listChannels({ page_size: 0 });
-      const fresh = (res?.data ?? []).map(mapChannelItem).find((c) => c.id === id);
-      if (fresh && request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
+      // 旧服务端可能忽略 exact_id 并返回全量；仍须匹配完整 ID。
+      const res = await api.listChannels({ exact_id: id });
+      const row = res?.data?.find((channel) => channel.id === id);
+      if (row && request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
+        const fresh = mapChannelItem(row);
+        const merge = (previous: ChannelItem): ChannelItem => ({
+          ...fresh, seq: fresh.seq || previous.seq,
+        });
         drawerApplied.current.set(id, request);
-        setKeyDrawerChannel((prev) => (prev && prev.id === id ? fresh : prev));
-        setChannels((prev) => prev.map((c) => (c.id === id ? fresh : c)));
+        setKeyDrawerChannel((prev) => (prev && prev.id === id ? merge(prev) : prev));
+        setChannels((prev) => prev.map((c) => (c.id === id ? merge(c) : c)));
       }
       void loadBreakers();
     } catch {
-      /* 静默：下一次操作或列表刷新会重试 */
+      /* 静默：下一次操作或手动列表刷新会重试。 */
     }
   }, [loadBreakers]);
 
@@ -1377,20 +1412,41 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     setActivePreset(preset.key);
   }
 
-  // 全量拉取（page_size=0）：过滤/排序/分页全在前端，交互对齐模型管理页。
-  // 搜索/筛选不再触发请求；写操作后的 loadChannels() 刷新照常。
-  useEffect(() => {
-    void loadChannels().catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : String(err));
-    });
-    // 仅首挂载拉取；loadChannels 是每次渲染重建的闭包，进 deps 会无限循环刷新
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const serverPageSize = pageSize === 'all' ? 20 : pageSize;
+  const listQuery = useMemo(() => ({
+    search: search.trim(), state: stateFilter, kind: kindFilter, channel_type: typeFilter, sort: sortMode,
+  }), [search, stateFilter, kindFilter, typeFilter, sortMode]);
+  const filterSignature = JSON.stringify([
+    listQuery.search, listQuery.state, listQuery.kind, listQuery.channel_type, linkedChannelId,
+  ]);
+  const activeFilter = useRef(filterSignature);
+  activeFilter.current = filterSignature;
+  const requestKey = serverPaging
+    ? JSON.stringify([listQuery, linkedChannelId, page, serverPageSize]) : 'legacy';
+  const activeRequest = useRef(requestKey);
+  activeRequest.current = requestKey;
 
-  // 筛选条件变化时把页码重置到 1（避免「第 3 页 + 新筛选」导致空页）
   useEffect(() => {
-    setPage((prev) => (prev === 1 ? prev : 1));
-  }, [search, stateFilter, kindFilter, typeFilter, sortMode, pageSize, linkedChannelId]);
+    if (serverPaging) {
+      // Only a deliberate change to membership criteria resets selection.
+      selectionVersion.current++;
+      setSelected(new Set());
+    }
+  }, [filterSignature, serverPaging]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Debounce typed search and allow a membership/sort change to reset page
+    // before issuing the new request. Both the key and abort guard late results.
+    const timer = window.setTimeout(() => void loadChannels(controller.signal), serverPaging ? 160 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestKey, serverPaging]);
+
+  useEffect(() => {
+    setPage(1);
+    setRowMenuId(null);
+  }, [filterSignature, sortMode, pageSize]);
 
   // 点击外部关闭"更多"菜单
   useEffect(() => {
@@ -1406,6 +1462,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   // 过滤（搜索 + 状态 + 形态 + 类型）+ 排序 —— 与模型管理页同管线，纯前端
   const filtered = useMemo(() => {
+    if (serverPaging) return channels;
     const q = search.trim().toLowerCase();
     const out = channels.filter((ch) => {
       // Opaque IDs must never behave like partial name/URL searches.
@@ -1436,10 +1493,11 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       });
     }
     return out;
-  }, [channels, search, stateFilter, kindFilter, typeFilter, sortMode, linkedChannelId]);
+  }, [channels, search, stateFilter, kindFilter, typeFilter, sortMode, linkedChannelId, serverPaging]);
 
   // FE-05：筛选/搜索变化后把选择收敛到仍可见的集合（跨页保留，隐藏行不参与批量操作）
   useEffect(() => {
+    if (serverPaging) return;
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       const visible = new Set(filtered.map((ch) => ch.id));
@@ -1451,14 +1509,18 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       }
       return changed ? next : prev;
     });
-  }, [filtered]);
+  }, [filtered, serverPaging]);
 
-  // 客户端分页（PAGE_SIZES 无 'all' 档，窄化为数值口径）
-  const pageSizeNum = pageSize === 'all' ? filtered.length || 1 : pageSize;
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSizeNum));
+  const pageSizeNum = serverPaging ? serverPageSize : pageSize === 'all' ? filtered.length || 1 : pageSize;
+  const serverPageCurrent = pageFacts.key === requestKey;
+  const filteredTotal = serverPaging ? (serverPageCurrent ? pageFacts.total : 0) : filtered.length;
+  const allTotal = serverPaging ? (serverPageCurrent ? pageFacts.allTotal : 0) : channels.length;
+  const tableLoading = loading || (serverPaging && !serverPageCurrent && !error);
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSizeNum));
   const pageRows = useMemo(
-    () => filtered.slice((page - 1) * pageSizeNum, (page - 1) * pageSizeNum + pageSizeNum),
-    [filtered, page, pageSizeNum],
+    () => serverPaging ? (serverPageCurrent ? channels : [])
+      : filtered.slice((page - 1) * pageSizeNum, (page - 1) * pageSizeNum + pageSizeNum),
+    [filtered, channels, serverPaging, serverPageCurrent, page, pageSizeNum],
   );
 
   // 渲染窗口截断：单页行数超过 MAX_RENDER_ROWS 只渲染前 N 行（表格容器已有界滚动 + sticky 表头）
@@ -1468,8 +1530,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
 
   // 档位变化时收敛页码（删渠道后当前页可能越界）
   useEffect(() => {
-    setPage((prev) => Math.min(prev, totalPages));
-  }, [totalPages]);
+    if (!serverPaging || serverPageCurrent) setPage((prev) => Math.min(prev, totalPages));
+  }, [totalPages, serverPaging, serverPageCurrent]);
 
   // 筛选/排序/搜索落盘（对齐 ModelManage 的 localStorage 记忆）
   useEffect(() => {
@@ -1582,13 +1644,14 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   const { searchRef, rowRefs, activeIndex, setActiveIndex } = useListKeyboard(
     pageRows.length,
     (i) => { if (pageRows[i]) openEdit(pageRows[i]); },
-    !loading && !showModal && !confirmState && !showChat && !moreOpen && rowMenuId === null,
+    !tableLoading && !showModal && !confirmState && !showChat && !moreOpen && rowMenuId === null,
   );
 
   // 全选/反选（仅当前页行，跨页选择保留：FE-05 —— 原实现整体替换，
   // 第 1 页勾选后翻到第 2 页点全选，第 1 页的选择被静默丢弃）
   const allSelected = pageRows.length > 0 && pageRows.every((ch) => selected.has(ch.id));
   const toggleAll = (): void => {
+    selectionVersion.current++;
     setSelected((prev) => {
       const next = new Set(prev);
       if (allSelected) {
@@ -1600,6 +1663,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     });
   };
   const toggleOne = (id: string | number): void => {
+    selectionVersion.current++;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
@@ -1610,10 +1674,48 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   // 批量操作（对齐 ModelManage 批量弹窗）：动作单选 + 选中清单 + 失败保留现场。
   // 逐条执行并统计失败数：单条失败（权限/密码/网络）不能静默吞掉，
   // 否则用户看到「已删除 N 个」而实际一个都没删。失败时弹窗保留并显示汇总。
-  const selectedRows = useMemo(
-    () => channels.filter((ch) => selected.has(ch.id)),
-    [channels, selected],
-  );
+  const clearSelected = (): void => {
+    selectionVersion.current++;
+    setSelected(new Set());
+  };
+
+  const fetchSelection = async (scope: ChannelSelectionScope, signal?: AbortSignal): Promise<string[]> => {
+    const result = await api.listChannels({
+      ...(scope === 'filtered' ? listQuery : {}),
+      view: 'selection', scope,
+    }, signal);
+    const ids = parseChannelSelection(result, scope);
+    if (ids === null) throw new Error(t('未取得完整目标列表。请缩小筛选范围，或使用兼容管理列表。'));
+    return ids;
+  };
+
+  const selectAllMatching = async (): Promise<void> => {
+    if (!serverPaging || linkedChannelId || tableLoading || selectionInFlight.current) return;
+    const version = selectionVersion.current;
+    const signature = filterSignature;
+    const controller = new AbortController();
+    selectionRead.current = controller;
+    selectionInFlight.current = true;
+    setSelectionPending(true);
+    try {
+      const ids = await fetchSelection('filtered', controller.signal);
+      if (!controller.signal.aborted && version === selectionVersion.current && signature === activeFilter.current) {
+        setSelected(new Set(ids));
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      selectionRead.current = null;
+      selectionInFlight.current = false;
+      if (!controller.signal.aborted) setSelectionPending(false);
+    }
+  };
+
+  const selectedRows = useMemo(() => {
+    if (!serverPaging) return channels.filter((ch) => selected.has(ch.id));
+    const lookup = new Map(channels.map((ch) => [ch.id, ch]));
+    return [...selected].map((id) => lookup.get(id) ?? { id, name: String(id), base_url: '' });
+  }, [channels, selected, serverPaging]);
 
   const runBatch = async (): Promise<void> => {
     if (selectedRows.length === 0 || batchRunning) return;
@@ -1623,7 +1725,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
     }
     setBatchRunning(true);
     setBatchReport('');
-    let fail = 0;
+    const failedIds = new Set<string | number>();
     let firstError = '';
     for (const ch of selectedRows) {
       try {
@@ -1633,13 +1735,13 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
           await api.patchChannel(ch.id, { status: batchAction === 'enable' ? 'enabled' : 'disabled' });
         }
       } catch (err) {
-        fail += 1;
+        failedIds.add(ch.id);
         if (!firstError) firstError = err instanceof Error ? err.message : String(err);
       }
     }
     await loadChannels();
     setBatchRunning(false);
-    if (fail === 0) {
+    if (failedIds.size === 0) {
       const n = selectedRows.length;
       addToast(
         batchAction === 'enable'
@@ -1650,90 +1752,163 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         'success',
       );
       setBatchOpen(false);
-      setSelected(new Set());
+      clearSelected();
       setBatchPassword('');
     } else {
+      selectionVersion.current++;
+      setSelected(failedIds);
       setBatchReport(
-        `${t('操作失败')} ${fail}/${selectedRows.length} ${t('个供应商')}${firstError ? `：${firstError}` : ''}`,
+        `${t('操作失败')} ${failedIds.size}/${selectedRows.length} ${t('个供应商')}${firstError ? `：${firstError}` : ''}`,
       );
     }
   };
 
   // "更多"菜单项
-  // 全部测试：并发跑完再单条汇总（避免 N 条 Toast 刷屏，cc-haha PromptInputQueuedCommands 聚合模式）
   const handleTestAll = async (): Promise<void> => {
+    if (scopeActionInFlight.current || batchTestRef.current || testingId !== null) return;
     setMoreOpen(false);
-    // 账号池型没有可测的直连 Key（凭证在账号池页逐个测），只测 API Key 型
-    const testable = channels.filter((ch) => ch.channel_type !== 'account');
-    if (!testable.length) return;
-    setTestingAll(true);
-    const results = await Promise.all(testable.map((ch) =>
-      api.testChannel(ch.id)
-        .then((res) => ({ ok: !!(res as { data?: { success?: boolean } }).data?.success, name: ch.name }))
-        .catch(() => ({ ok: false, name: ch.name })),
-    ));
-    const okCount = results.filter((r) => r.ok).length;
-    addToast(t('测试完成：{{ok}}/{{total}} 个供应商连通', { ok: okCount, total: results.length }), okCount === results.length ? 'success' : 'warning');
-    setTestingAll(false);
-    loadChannels();
+    scopeActionInFlight.current = true;
+    setScopeActionPending(true);
+    const preparing = new AbortController();
+    scopeRead.current = preparing;
+    let targets: Array<string | number>;
+    try {
+      targets = serverPaging
+        ? await fetchSelection('testable', preparing.signal)
+        : channels.filter((ch) => ch.channel_type !== 'account').map((ch) => ch.id);
+    } catch (err) {
+      if (!preparing.signal.aborted) addToast(err instanceof Error ? err.message : String(err), 'error');
+      return;
+    } finally {
+      scopeRead.current = null;
+      scopeActionInFlight.current = false;
+      if (!preparing.signal.aborted) setScopeActionPending(false);
+    }
+    if (preparing.signal.aborted || !targets.length) return;
+    const controller = new AbortController();
+    batchTestRef.current = controller;
+    setBatchTestStopping(false);
+    const result = await runChannelBatch(
+      targets,
+      async (id) => {
+        const res = await api.testChannel(id);
+        return res.data?.success === true;
+      },
+      controller.signal,
+      (progress) => {
+        if (batchTestRef.current === controller) setBatchTestProgress(progress);
+      },
+    );
+    if (batchTestRef.current !== controller) return;
+    batchTestRef.current = null;
+    setBatchTestProgress(null);
+    setBatchTestStopping(false);
+    const skipped = result.total - result.started;
+    if (skipped > 0) {
+      addToast(t('已停止派发：{{ok}}/{{completed}} 个已测供应商连通，{{skipped}} 个未开始', {
+        ok: result.passed, completed: result.completed, skipped,
+      }), 'warning');
+    } else {
+      addToast(t('测试完成：{{ok}}/{{total}} 个供应商连通', {
+        ok: result.passed, total: result.total,
+      }), result.passed === result.total ? 'success' : 'warning');
+    }
+    void loadChannels();
+  };
+  const stopBatchTest = (): void => {
+    batchTestRef.current?.abort();
+    setBatchTestStopping(true);
   };
   const handleDeleteAllDisabled = (): void => {
+    // Keep this destructive global operation in the explicit full-list mode.
+    // The paginated screen must never substitute its current page.
+    if (serverPaging) return;
     setMoreOpen(false);
-    const disabled = channels.filter((ch) => ch.status !== 'enabled');
-    if (!disabled.length) {
+    const targets = channels.filter((ch) => ch.status !== 'enabled').map((ch) => ch.id);
+    if (!targets.length) {
       addToast(t('没有已禁用的供应商'));
       return;
     }
     setConfirmState({
       title: t('删除所有已禁用供应商'),
-      message: t('确定删除全部 {{count}} 个已禁用供应商？', { count: disabled.length }),
+      message: t('确定删除全部 {{count}} 个已禁用供应商？', { count: targets.length }),
       confirmText: t('删除'),
       danger: true,
       requirePassword: true,
       onConfirm: async (password) => {
-        const results = await Promise.all(
-          disabled.map((ch) => api.deleteChannel(ch.id, password).then(() => true).catch(() => false)),
-        );
-        const ok = results.filter(Boolean).length;
+        let ok = 0;
+        for (const id of targets) {
+          try {
+            await api.deleteChannel(id, password);
+            ok++;
+          } catch { /* Each attempt is counted in the summary. */ }
+        }
         addToast(
-          ok === disabled.length
+          ok === targets.length
             ? `${t('已删除')} ${ok} ${t('个供应商')}`
-            : `${t('已删除')} ${ok}/${disabled.length} ${t('个供应商（其余失败：密码错误或权限不足）')}`,
-          ok === disabled.length ? 'success' : 'error',
+            : `${t('已删除')} ${ok}/${targets.length} ${t('个供应商（其余失败：密码错误或权限不足）')}`,
+          ok === targets.length ? 'success' : 'error',
         );
-        loadChannels();
+        void loadChannels();
       },
     });
   };
 
-  const loadChannels = async (): Promise<void> => {
+  const loadChannels = async (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted || requestKey !== activeRequest.current) return;
     const request = ++channelsRead.current;
     fullChannelsRead.current = request;
     setLoading(true);
     setError('');
+    setLegacyRequired(false);
+    const stillRelevant = () => !signal?.aborted &&
+      request === fullChannelsRead.current && requestKey === activeRequest.current;
     try {
-      const res = await api.listChannels({ page_size: 0 });
-      const items: ChannelItem[] = (res?.data ?? []).map(mapChannelItem);
-      // 统一供应商列表：账号池型不再隐藏（channel_type='account' 是账号池容器，
-      // 但它本身也是一条「供应商」，形态列 + 账号数列足以说明差异）。
-      if (request !== fullChannelsRead.current || request <= channelsApplied.current) return;
-      // A later drawer refresh may already have updated specific rows.
+      const res = await api.listChannels(serverPaging
+        ? linkedChannelId
+          ? { exact_id: linkedChannelId }
+          : { ...listQuery, view: 'page', page, page_size: serverPageSize }
+        : { page_size: 0 }, signal);
+      if (!stillRelevant() || request <= channelsApplied.current) return;
+      let items: ChannelItem[];
+      if (serverPaging && !linkedChannelId) {
+        const result = parseChannelPage(res, page, serverPageSize);
+        if (!result) {
+          setLegacyRequired(true);
+          setError(t('服务器未返回有效分页数据，请使用兼容管理列表。'));
+          return;
+        }
+        items = result.rows.map(mapChannelItem);
+        setPageFacts({ key: requestKey, total: result.total, allTotal: result.allTotal });
+      } else {
+        const rows = (res?.data ?? []).map(mapChannelItem);
+        if (serverPaging && (rows.length > 1 || rows.some((row) => String(row.id) !== linkedChannelId))) {
+          setLegacyRequired(true);
+          setError(t('服务器未返回有效分页数据，请使用兼容管理列表。'));
+          return;
+        }
+        items = rows;
+        if (serverPaging) setPageFacts({ key: requestKey, total: items.length, allTotal: items.length });
+      }
       channelsApplied.current = request;
       const fresherIds = new Set([...drawerApplied.current].filter(([, seq]) => seq > request).map(([id]) => id));
       for (const [id, seq] of drawerApplied.current) if (seq <= request) drawerApplied.current.delete(id);
       setChannels((previous) => {
         const fresher = new Map(previous.filter((row) => fresherIds.has(row.id)).map((row) => [row.id, row]));
-        return items.map((row) => fresher.get(row.id) ?? row);
+        return items.map((row) => {
+          const latest = fresher.get(row.id);
+          return latest ? { ...latest, seq: row.seq || latest.seq } : row;
+        });
       });
+      // Keep an off-page drawer snapshot. It is independently refreshed after writes.
       setKeyDrawerChannel((current) => current && !fresherIds.has(current.id)
         ? items.find((row) => row.id === current.id) ?? current : current);
-      // 熔断器快照与列表并行刷新（行内三态徽章的数据源；失败静默不阻塞列表）
       void loadBreakers();
     } catch (err) {
-      if (request !== fullChannelsRead.current) return;
+      if (!stillRelevant()) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (request === fullChannelsRead.current) setLoading(false);
+      if (stillRelevant()) setLoading(false);
     }
   };
 
@@ -1918,7 +2093,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         }
       }
       closeModal();
-      loadChannels();
+      if (editChannel && !serverPaging) void refreshChannelRow(editChannel.id);
+      else void loadChannels();
     } catch (err) {
       // PUT 已成功而 PATCH 失败也会走到这里：文案点明是间隔没写进去，
       // 别让人以为整个渠道都没保存（下面的 loadChannels 会把真实状态刷回来）。
@@ -1928,7 +2104,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       // （弹窗不关、无提示，实测 POST 400 时页面一片安静）。所以先 `await`
       // 刷新（它会清错），再设真实原因。
       const message = err instanceof Error ? err.message : String(err);
-      await loadChannels();
+      if (editChannel) await refreshChannelRow(editChannel.id);
+      else await loadChannels();
       setFormError(message);
     } finally {
       setSaving(false);
@@ -1936,6 +2113,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
   };
 
   const handleTest = async (id: string | number): Promise<void> => {
+    if (scopeActionInFlight.current || batchTestRef.current || testingId !== null) return;
     setTestingId(id);
     setError('');
     try {
@@ -1944,7 +2122,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       addToast(data.success
         ? `${t('连通')}: ${data.message || ''} (${data.latency_ms || 0}ms)`
         : `${t('失败')}: ${data.message || ''}`, data.success ? 'success' : 'error');
-      loadChannels();
+      if (serverPaging && (stateFilter !== 'all' || sortMode === 'response')) void loadChannels();
+      else void refreshChannelRow(id);
     } catch (err) {
       addToast(`${t('测试失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
@@ -1963,15 +2142,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         // FE-31：失败直接向上抛 —— ConfirmDialog 保留弹窗并把错误显示在框内
         await api.resetChannelCircuit(id);
         addToast(t('断路器已重置'));
-        loadChannels();
-        // Drawer 里的 Key 池同步刷新（reset 会清渠道冷却，Key 级冷却另行展示）
-        if (keyDrawerChannel?.id === id) {
-          try {
-            const res = await api.listChannels({ page_size: 0 });
-            const fresh = (res?.data ?? []).map(mapChannelItem).find((c) => c.id === id);
-            if (fresh) setKeyDrawerChannel(fresh);
-          } catch { /* 静默 */ }
-        }
+        void refreshChannelRow(id);
       },
     });
   };
@@ -2002,7 +2173,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         const newStatus = disabling ? 'disabled' : 'enabled';
         await api.patchChannel(ch.id, { status: newStatus });
         addToast(disabling ? t('供应商已停用') : t('供应商已启用'));
-        loadChannels();
+        if (serverPaging && stateFilter !== 'all') void loadChannels();
+        else void refreshChannelRow(ch.id);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -2052,7 +2224,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
       await api.patchChannel(id, { [field]: value } as Record<string, unknown>);
       addToast(t('更新成功'));
       setEditingField(null);
-      void loadChannels();
+      if (serverPaging && sortMode === 'priority') void loadChannels();
+      else void refreshChannelRow(id);
     } catch (err) {
       addToast(`${t('更新失败')}: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
@@ -2074,7 +2247,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
             ? `${t('余额已更新')} — ${detail}`
             : t('余额已更新'),
         );
-        void loadChannels();
+        if (serverPaging && sortMode === 'balance') void loadChannels();
+        else void refreshChannelRow(id);
       } else {
         addToast(`${t('获取余额失败')}: ${res.error?.message || ''}`, 'error');
       }
@@ -2165,13 +2339,18 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         hidden={embedded}
         title={t('供应商列表')}
         subtitle={t('管理上游 AI 供应商（API Key 型 + 账号池型；支持混用 Cloudflare + 第三方 OpenAI 兼容上游）')}
-        loading={loading}
+        loading={tableLoading}
         error={error}
         onRetry={() => void loadChannels()}
-        listTitle={`${t('所有供应商')} (${channels.length})`}
+        listTitle={`${t('所有供应商')} (${allTotal})`}
         toolbar={
           <div className="channels-toolbar">
-            {/* 搜索框（本地即时过滤，无需回车） */}
+            {legacyRequired && (
+              <Link className="btn btn-outline btn-sm" to="/channels?workspace=legacy">
+                {t('使用兼容管理列表')}
+              </Link>
+            )}
+            {/* 搜索框：服务端模式会合并连续输入 */}
             <div className="channels-search">
               <Search size={14} />
               <input
@@ -2223,6 +2402,21 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               )}
             </div>
 
+            {selected.size || batchRunning || scopeActionPending || batchTestProgress || testingId !== null ? (
+              <Button variant="outline" size="sm" disabled title={t('取消勾选并等待当前操作结束后可切换浏览模式')}>
+                {t('分页浏览渠道')}
+              </Button>
+            ) : (
+              <Link className="btn btn-outline btn-sm" to={
+                '/channels?' + new URLSearchParams({
+                  browse: 'page', search, state: stateFilter, kind: kindFilter, channel_type: typeFilter, sort: sortMode,
+                  page_size: String(pageSize === 'all' ? 20 : pageSize),
+                }).toString()
+              }>{t('分页浏览渠道')}</Link>
+            )}
+            {!serverPaging && (
+              <Link className="btn btn-outline btn-sm" to="/channels">{t('返回分页管理列表')}</Link>
+            )}
             {/* "更多"下拉 */}
             <div className="channels-more" ref={moreRef}>
               <Button variant="outline" size="sm" onClick={() => setMoreOpen((v) => !v)} aria-label={t('更多操作')} title={t('更多操作')}>
@@ -2230,8 +2424,20 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               </Button>
               {moreOpen && (
                 <div className="channels-more-menu">
-                  <button type="button" onClick={handleTestAll} disabled={testingAll}>{testingAll ? t('测试中…') : t('测试所有供应商')}</button>
-                  <button type="button" onClick={handleDeleteAllDisabled}>{t('删除所有已禁用供应商')}</button>
+                  <button type="button" onClick={() => void handleTestAll()} disabled={scopeActionPending || batchTestProgress !== null || testingId !== null}>{batchTestProgress ? t('测试中…') : t('测试所有供应商')}</button>
+                  {serverPaging ? (
+                    selected.size || batchRunning || scopeActionPending || batchTestProgress || testingId !== null ? (
+                      <button type="button" disabled>{t('在兼容列表处理全量删除')}</button>
+                    ) : (
+                      <Link className="ch-setup-menu-link" to="/channels?workspace=legacy">
+                        {t('在兼容列表处理全量删除')}
+                      </Link>
+                    )
+                  ) : (
+                    <button type="button" onClick={handleDeleteAllDisabled} disabled={batchTestProgress !== null}>
+                      {t('删除所有已禁用供应商')}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -2242,9 +2448,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
             </Button>
           </div>
         }
-        isEmpty={channels.length === 0}
+        isEmpty={allTotal === 0}
         empty={{
-          message: t('暂无供应商'),
+          message: allTotal > 0 ? t('没有匹配的供应商') : t('暂无供应商'),
           icon: <Server size={32} strokeWidth={1.6} aria-hidden="true" />,
           action: <Button onClick={openAdd}>{t('添加第一个供应商')}</Button>,
         }}
@@ -2252,7 +2458,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         footerInCard
         footer={
           <TablePaginationFooter
-            total={filtered.length}
+            total={filteredTotal}
             page={page}
             totalPages={totalPages}
             size={pageSize}
@@ -2263,6 +2469,33 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
         }
       >
         <>
+          {batchTestProgress && (
+            <div className="ch-batch-progress">
+              <span role="status">
+                {t('供应商测试：{{completed}}/{{total}} 完成，{{active}} 个进行中', {
+                  completed: batchTestProgress.completed,
+                  total: batchTestProgress.total,
+                  active: batchTestProgress.started - batchTestProgress.completed,
+                })}
+                {batchTestStopping && <> · {t('已停止派发，等待已发出的测试结束')}</>}
+              </span>
+              {!batchTestStopping && batchTestProgress.started < batchTestProgress.total && (
+                <Button size="sm" variant="outline" onClick={stopBatchTest}>{t('停止未开始的测试')}</Button>
+              )}
+            </div>
+          )}
+          <ChannelSetupGuide
+            key={linkedChannelId}
+            channelName={channels.find((ch) => String(ch.id) === linkedChannelId)?.name}
+            actions={{
+              channel: <Button size="sm" variant="outline" onClick={openAdd}>{t('添加供应商')}</Button>,
+              models: channels.some((ch) => String(ch.id) === linkedChannelId) ? (
+                <Link className="btn btn-outline btn-sm" to={channelSetupModelsLink(linkedChannelId)}>
+                  {t('打开该渠道的模型管理')}
+                </Link>
+              ) : undefined,
+            }}
+          />
           {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
           <FilterDisclosure panelClassName="ch-filters" activeCount={linkedChannelId ? 0 : [stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
             <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
@@ -2315,9 +2548,9 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               ))}
             </div>
             <span className="ch-filters-count">
-              {filtered.length === channels.length
-                ? `${filtered.length} ${t('个供应商')}`
-                : `${filtered.length} / ${channels.length} ${t('个供应商')}`}
+              {filteredTotal === allTotal
+                ? `${filteredTotal} ${t('个供应商')}`
+                : `${filteredTotal} / ${allTotal} ${t('个供应商')}`}
             </span>
           </FilterDisclosure>
 
@@ -2330,7 +2563,8 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                onClick={() => { setBatchReport(''); setBatchOpen(true); }}
+                disabled={selectionPending}
+                onClick={() => { selectionVersion.current++; setBatchReport(''); setBatchOpen(true); }}
               >
                 {t('批量操作')}
               </button>
@@ -2338,13 +2572,32 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                 type="button"
                 className="ch-batch-clear"
                 title={t('清除选择')}
-                onClick={() => setSelected(new Set())}
+                onClick={clearSelected}
               >
                 ×
               </button>
             </div>
           )}
 
+          {serverPaging && !linkedChannelId && filteredTotal > 0 && (
+            <div className="ch-batch-progress">
+              <Button variant="outline" size="sm" disabled={selectionPending || tableLoading || batchRunning}
+                onClick={() => void selectAllMatching()}>
+                {t('选中全部 {{count}} 个筛选结果', { count: filteredTotal })}
+              </Button>
+              <small>{t('选择跨页保留；更改筛选会清空选择。')}</small>
+            </div>
+          )}
+          {allTotal > 0 && !tableLoading && filteredTotal === 0 && (
+            <p className="ch-batch-progress" role="status">{t('没有匹配的供应商')}</p>
+          )}
+          {pageRows.length > 0 && (
+            <label className="ch-page-select-mobile">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll}
+                disabled={tableLoading || selectionPending || batchRunning} />
+              {t('全选当前页')}
+            </label>
+          )}
           <div className="table-wrapper channels-table-wrap">
             <table className="channels-table">
               <colgroup>
@@ -2363,7 +2616,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                       type="checkbox"
                       checked={allSelected}
                       onChange={toggleAll}
-                      aria-label={t('全选')}
+                      aria-label={t('全选当前页')}
                     />
                   </th>
                   {visibleDataCols.map((c, idx) => {
@@ -2408,6 +2661,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                     editValue={editingField?.id === ch.id ? editValue : EMPTY_EDIT_VALUE}
                     balanceUpdating={updatingBalance.has(ch.id)}
                     testing={testingId === ch.id}
+                    testDisabled={scopeActionPending || batchTestProgress !== null || testingId !== null}
                     breaker={breakerMap[String(ch.id)] ?? null}
                     callbacks={rowCallbacks}
                     registerRow={registerRow}
@@ -2440,7 +2694,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
-            <button type="button" onClick={() => { setRowMenuId(null); void handleTest(ch.id); }}>
+            <button type="button" disabled={scopeActionPending || batchTestProgress !== null || testingId !== null} onClick={() => { setRowMenuId(null); void handleTest(ch.id); }}>
               <Gauge size={14} />
               {t('测试连通性')}
             </button>
@@ -2457,6 +2711,10 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
               <Pencil size={14} />
               {t('编辑供应商')}
             </button>
+            <Link className="ch-setup-menu-link" to={channelSetupModelsLink(ch.id)} onClick={() => setRowMenuId(null)}>
+              <Server size={14} />
+              {t('打开该渠道的模型管理')}
+            </Link>
             <div className="ch-row-menu-sep" />
             <button
               type="button"
@@ -2868,7 +3126,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
                         )}
                       </div>
                     )}
-                    <Link className="btn btn-outline btn-sm" to={`/model-manage?channel_id=${encodeURIComponent(String(editChannel.id))}`}>
+                    <Link className="btn btn-outline btn-sm" to={channelSetupModelsLink(editChannel.id)}>
                       {t('在模型管理中维护')} →
                     </Link>
                   </div>
@@ -3058,6 +3316,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
           </>
         )}
       >
+              {serverPaging && <p className="ch-dialog-note">{t('跨页选中的记录未加载时按渠道 ID 显示。')}</p>}
               <div className="ch-batch-models">
                 {selectedRows.map((ch) => (
                   <code key={ch.id} title={ch.base_url || ''}>{ch.name}</code>
@@ -3110,7 +3369,7 @@ export default function Channels({ embedded = false }: ChannelsProps = {}): JSX.
             t={t}
             addToast={addToast}
             confirm={setConfirmState}
-            refresh={refreshKeyDrawer}
+            refresh={refreshChannelRow}
           />
         )}
       </Drawer>
