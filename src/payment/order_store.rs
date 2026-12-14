@@ -26,6 +26,24 @@ pub(crate) enum TopUpSettlement {
     EvidenceConflict,
 }
 
+/// Reconcile only the internal order and its durable wallet receipt, not the gateway.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", content = "receipt_quota", rename_all = "snake_case")]
+pub(crate) enum TopUpBookCheck {
+    Matched(#[serde(serialize_with = "serialize_book_quota")] i64),
+    CreditedPending(#[serde(serialize_with = "serialize_book_quota")] i64),
+    Mismatch(#[serde(serialize_with = "serialize_book_quota")] i64),
+    NotRecorded,
+    Unavailable,
+}
+
+fn serialize_book_quota<S>(quota: &i64, serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&quota.to_string())
+}
+
 impl OrderStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
@@ -59,6 +77,42 @@ impl OrderStore {
 
     pub fn get(&self, trade_no: &str) -> Option<TopUpOrder> {
         self.by_no.read().get(trade_no).cloned()
+    }
+
+    /// Read the receipt without holding the global order lock across storage I/O.
+    /// Re-read the order afterward: get() waits for a local settlement in flight,
+    /// and we discard mismatched snapshots instead of reporting a transient gap.
+    pub(crate) fn inspect_topup(
+        &self,
+        trade_no: &str,
+        users: &UserStore,
+    ) -> Option<(TopUpOrder, TopUpBookCheck)> {
+        let mut order = self.get(trade_no)?;
+        for _ in 0..2 {
+            let receipt = users.persisted_topup_receipt(&order.user_id, trade_no);
+            let after = self.get(trade_no)?;
+            if after.status != order.status
+                || after.user_id != order.user_id
+                || after.credited_quota != order.credited_quota
+            {
+                order = after;
+                continue;
+            }
+            let check = match receipt {
+                Ok(Some(quota)) if quota > 0 => match after.status.as_str() {
+                    "paid" if after.credited_quota == Some(quota) => TopUpBookCheck::Matched(quota),
+                    "pending" if after.credited_quota.is_none() => {
+                        TopUpBookCheck::CreditedPending(quota)
+                    }
+                    _ => TopUpBookCheck::Mismatch(quota),
+                },
+                Ok(Some(quota)) => TopUpBookCheck::Mismatch(quota),
+                Ok(None) => TopUpBookCheck::NotRecorded,
+                Err(_) => TopUpBookCheck::Unavailable,
+            };
+            return Some((after, check));
+        }
+        Some((order, TopUpBookCheck::Unavailable))
     }
 
     /// Credit (idempotently) first, then persist and publish the paid state.
@@ -549,6 +603,10 @@ mod tests {
         let users = UserStore::new(Arc::clone(&db));
         let orders = OrderStore::new(Arc::clone(&db));
         assert_eq!(orders.get("t1").unwrap().status, "pending");
+        assert_eq!(
+            orders.inspect_topup("t1", &users).unwrap().1,
+            TopUpBookCheck::CreditedPending(100)
+        );
         assert_eq!(users.get_by_id(&user_id).unwrap().quota, 150);
         let settlement = orders
             .settle_topup("t1", None, |o| {
@@ -565,7 +623,49 @@ mod tests {
             }
         ));
         assert_eq!(users.get_by_id(&user_id).unwrap().quota, 150);
-        assert_eq!(OrderStore::new(db).get("t1").unwrap().status, "paid");
+        let reloaded = OrderStore::new(db);
+        assert_eq!(reloaded.get("t1").unwrap().status, "paid");
+        assert_eq!(
+            reloaded.inspect_topup("t1", &users).unwrap().1,
+            TopUpBookCheck::Matched(100)
+        );
+    }
+
+    #[test]
+    fn topup_check_distinguishes_old_orders_wrong_amount_and_missing_owner() {
+        use crate::user::Role;
+
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let users = UserStore::new(Arc::clone(&db));
+        let orders = OrderStore::new(db);
+        let owner = users
+            .create("owner-check@test.com", "test-only", Role::User, 50)
+            .unwrap();
+        let other = users
+            .create("other-check@test.com", "test-only", Role::User, 75)
+            .unwrap();
+        let mut old = order("old", &owner.id, "paid", 100);
+        old.credited_quota = Some(100);
+        orders.insert(&old).unwrap();
+        users.credit_topup_once(&other.id, "old", 100).unwrap();
+        assert_eq!(
+            orders.inspect_topup("old", &users).unwrap().1,
+            TopUpBookCheck::NotRecorded
+        );
+        users.credit_topup_once(&owner.id, "old", 99).unwrap();
+        assert_eq!(
+            orders.inspect_topup("old", &users).unwrap().1,
+            TopUpBookCheck::Mismatch(99)
+        );
+        orders
+            .insert(&order("missing-owner", "deleted", "paid", 101))
+            .unwrap();
+        assert_eq!(
+            orders.inspect_topup("missing-owner", &users).unwrap().1,
+            TopUpBookCheck::Unavailable
+        );
+        assert!(orders.inspect_topup("missing-order", &users).is_none());
     }
 
     #[test]

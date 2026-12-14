@@ -874,6 +874,17 @@ impl UserStore {
         Ok(())
     }
 
+    /// Read only the persisted receipt for the requested user's exact top-up.
+    /// The in-memory quota and potentially truncated journal are not proof.
+    pub(crate) fn persisted_topup_receipt(&self, id: &str, trade_no: &str) -> Result<Option<i64>> {
+        let user: User = self
+            .store
+            .get(&format!("user:{id}"))?
+            .ok_or_else(|| anyhow::anyhow!("order owner record missing"))?;
+        anyhow::ensure!(user.id == id, "order owner record mismatch");
+        Ok(user.topup_receipts.get(trade_no).copied())
+    }
+
     /// Durably credit one order, returning the amount actually recorded for it.
     ///
     /// Order settlement takes the order lock before this user lock; neither the

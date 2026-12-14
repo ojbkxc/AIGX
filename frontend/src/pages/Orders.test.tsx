@@ -249,6 +249,23 @@ describe('订单管理：充值单操作', () => {
     expect(within(dialog).queryByText('u-1')).toBeNull();
   });
 
+  it('详情用持久入账凭证提示已到账待更新，不会以订单应付冒充实付', async () => {
+    apiMock.getOrderDetail.mockResolvedValue({
+      success: true,
+      data: {
+        ...pendingOrder, credited_quota: null, recorded_paid_amount: null,
+        wallet_check: { status: 'credited_pending', receipt_quota: '9007199254740993' },
+      },
+    });
+    renderOrders();
+    fireEvent.click(await screen.findByRole('button', { name: 'TOPUP-PENDING-1' }));
+    const dialog = await screen.findByRole('dialog', { name: '充值订单详情' });
+    expect(await within(dialog).findByText('额度已入账，订单尚未更新。请勿再次收款。')).toBeTruthy();
+    expect(within(dialog).getByText(/9,007,199,254,740,993/)).toBeTruthy();
+    expect(within(dialog).getByText('未确认')).toBeTruthy();
+    expect(apiMock.completeOrder).not.toHaveBeenCalled();
+  });
+
   it('订单备注可记录，手工建单界面不显示内部 ID', async () => {
     const dialog = await fillManualOrder();
     expect(within(dialog).getByText('tester · test@example.test')).toBeTruthy();

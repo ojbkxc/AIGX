@@ -79,6 +79,27 @@ function fmtQuota(n?: number | null, lang?: string): string {
   return formatNumber(Math.round(v), lang);
 }
 
+const WALLET_CHECK_LABELS: Record<NonNullable<OrderItem['wallet_check']>['status'], string> = {
+  matched: '订单与钱包入账一致',
+  credited_pending: '额度已入账，订单尚未更新。请勿再次收款。',
+  mismatch: '订单与钱包记录不一致，请核查。',
+  not_recorded: '没有找到这笔订单的入账凭证，不代表未到账。',
+  unavailable: '无法读取入账凭证。',
+};
+
+function OrderWalletCheck({ check }: { check: OrderItem['wallet_check'] }): JSX.Element {
+  const { t, i18n } = useTranslation();
+  const label = check && Object.prototype.hasOwnProperty.call(WALLET_CHECK_LABELS, check.status)
+    ? WALLET_CHECK_LABELS[check.status] : '尚未核对';
+  const value = check?.receipt_quota;
+  return <>
+    <span>{t(label)}</span>
+    {typeof value === 'string' && /^-?\d+$/.test(value) && value.length <= 20 && (
+      <span className="form-hint">{' · '}{t('钱包凭证额度')}：{new Intl.NumberFormat(i18n.language).format(BigInt(value))}</span>
+    )}
+  </>;
+}
+
 /** unix 秒 → 本地时间；空值显示 —。 */
 function fmtTime(ts?: number | null, lang?: string): string {
   return formatDateTime(ts, lang, { hour12: false });
@@ -206,7 +227,7 @@ function TopUpOrdersPanel(): JSX.Element {
     try {
       const res = await api.getOrderDetail(no);
       // 每次打开生成新序号，连点或重新打开同一订单都只认最后一次。
-      if (detailSeqRef.current === seq && res?.data) setDetail(res.data);
+      if (detailSeqRef.current === seq && res?.success === true && res.data) setDetail(res.data);
     } catch {
       // 详情接口失败：保留列表行数据兜底（列表已含完整字段）
     }
@@ -430,6 +451,8 @@ function TopUpOrdersPanel(): JSX.Element {
                 <>{' · '}<Link to={`/wallet-ledger/${encodeURIComponent(detail.user_id)}`}>{t('查看额度流水')}</Link></>
               )}
             </dd>
+            <dt>{t('钱包入账核对')}</dt>
+            <dd><OrderWalletCheck check={detail.wallet_check} /></dd>
             {detail.remark && <><dt>{t('订单备注')}</dt><dd className="ord-remark">{detail.remark}</dd></>}
             {detail.manual_evidence ? <>
               {isInternalOrderReference(detail.manual_evidence.reference) ? (

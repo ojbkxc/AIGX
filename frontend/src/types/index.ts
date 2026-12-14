@@ -441,6 +441,10 @@ export interface OrderItem {
   create_time?: number;
   paid_time?: number | null;
   recorded_paid_amount?: number | null;
+  wallet_check?: {
+    status: 'matched' | 'credited_pending' | 'mismatch' | 'not_recorded' | 'unavailable';
+    receipt_quota?: string;
+  };
   archived_at?: number | null;
   credited_quota?: number | null;
   manual_evidence?: { reference: string; reason: string; paid_cents: number; admin_id: string } | null;

@@ -524,7 +524,15 @@ try {
   }
   log('PASS — 手工订单备注和邮箱可搜索、账号筛选不会回退到全量');
 
-  const confirmPath = `/api/orders/${encodeURIComponent(pending.trade_no)}/complete`;
+  const detailPath = `/api/orders/${encodeURIComponent(pending.trade_no)}`;
+  const pendingDetail = await api(base, 'GET', detailPath, undefined, adminToken);
+  if (!pendingDetail.ok || pendingDetail.body?.data?.wallet_check?.status !== 'not_recorded' ||
+      pendingDetail.body.data.recorded_paid_amount !== null ||
+      (await api(base, 'GET', detailPath)).ok ||
+      'wallet_check' in byNote.body.items[0]) {
+    die('未入账时订单详情不能推断已入账，核对仅允许管理员在详情读取');
+  }
+  const confirmPath = `${detailPath}/complete`;
   const missingActual = await api(base, 'POST', confirmPath, {}, adminToken);
   const wrongActual = await api(base, 'POST', confirmPath, { paid_cents: 699 }, adminToken);
   const pendingLedger = await api(base, 'GET', `${walletUser}/quota-ledger?limit=25`, undefined, adminToken);
@@ -554,6 +562,13 @@ try {
   if (!creditedUser.ok || creditedUser.body?.data?.[0]?.remaining !== 13 + pending.quota) {
     die('补单后用户管理可用额度应与额度流水一致');
   }
+  const paidDetail = await api(base, 'GET', detailPath, undefined, adminToken);
+  if (!paidDetail.ok || paidDetail.body?.data?.wallet_check?.status !== 'matched' ||
+      paidDetail.body.data.wallet_check.receipt_quota !== String(pending.quota) ||
+      paidDetail.body.data.recorded_paid_amount !== 7) {
+    die('已入账订单需按持久钱包凭证核对，手工实付应来自人工核对的金额');
+  }
+  log('PASS — 充值订单详情与持久钱包凭证对账，且不误报实付');
   log('PASS — 发起手工订单不入账；实付仅金额即可、金额不符拒绝、重复确认只记一次流水');
 
   {

@@ -205,7 +205,10 @@ pub(super) fn order_json(o: &TopUpOrder) -> Value {
         "paid_time": o.paid_time,
         "archived_at": o.archived_at,
         "credited_quota": o.credited_quota,
-        "recorded_paid_amount": o.credited_quota.filter(|_| o.status == "paid").map(|_| o.money),
+        // Expected order money is not evidence of the amount actually received.
+        "recorded_paid_amount": o.manual_evidence.as_ref()
+            .filter(|evidence| o.status == "paid" && evidence.paid_cents > 0)
+            .map(|evidence| evidence.paid_cents as f64 / 100.0),
         "manual_evidence": o.manual_evidence,
     })
 }
@@ -327,14 +330,19 @@ pub async fn handle_get_order(
     Path(trade_no): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    if let Some(order) = state.order_store.get(&trade_no) {
-        Ok(Json(json!({
-            "success": true,
-            "data": admin_order_json(&state, &order),
-        })))
-    } else {
-        Err(error_response("Order not found", StatusCode::NOT_FOUND))
-    }
+    let orders = state.order_store.clone();
+    let users = state.user_store.clone();
+    let inspection = tokio::task::spawn_blocking(move || orders.inspect_topup(&trade_no, &users))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Order inspection worker failed");
+            error_response("Failed to inspect order", StatusCode::INTERNAL_SERVER_ERROR)
+        })?;
+    let (order, check) =
+        inspection.ok_or_else(|| error_response("Order not found", StatusCode::NOT_FOUND))?;
+    let mut data = admin_order_json(&state, &order);
+    data["wallet_check"] = json!(check);
+    Ok(Json(json!({ "success": true, "data": data })))
 }
 
 /// Legacy DELETE route now archives without deleting the order or payment identity.
@@ -790,6 +798,33 @@ mod tests {
             min_topup: 1,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn recorded_amount_does_not_fall_back_to_the_order_price() {
+        let mut order = manual_order(
+            &CreateManualOrderRequest {
+                user_id: "owner".into(),
+                amount: 7,
+                request_id: "54da210a-e75b-46c1-bc45-c50a9d5b7ad9".into(),
+                remark: None,
+            },
+            &epay(),
+        )
+        .unwrap();
+        order.status = "paid".into();
+        order.credited_quota = Some(1_400);
+        assert_eq!(order_json(&order)["money"], json!(7.0));
+        assert!(order_json(&order)["recorded_paid_amount"].is_null());
+        order.manual_evidence = Some(ManualTopUpEvidence {
+            reference: "receipt-for-test".into(),
+            reason: "test recorded amount only".into(),
+            paid_cents: 698,
+            admin_id: "admin".into(),
+        });
+        assert_eq!(order_json(&order)["recorded_paid_amount"], json!(6.98));
+        order.status = "pending".into();
+        assert!(order_json(&order)["recorded_paid_amount"].is_null());
     }
 
     #[test]
