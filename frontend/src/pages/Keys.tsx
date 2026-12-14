@@ -672,11 +672,14 @@ export function KeysPanel({
     setSaving(true);
     setFormError('');
     try {
-      const payload: Record<string, unknown> = {
-        name: form.name.trim(),
-        group: form.group || 'default',
-        status: form.status,
-      };
+      const payload: Record<string, unknown> = { name: form.name.trim() };
+      const group = form.group || 'default';
+      // Keep group authority on the server: a regular user never sends the field.
+      if (isAdmin() && (!editing || group !== (editing.group || 'default'))) {
+        payload.group = group;
+      }
+      const originalStatus = editing?.status || (editing?.is_active === false ? 'disabled' : 'active');
+      if (!editing || form.status !== originalStatus) payload.status = form.status;
       // 模型白名单/IP 白名单：创建必发；编辑仅在用户改动时发——
       // 后端契约 Some 即覆盖，恒发空数组会把已有白名单清掉。
       const allowedModels = form.allowed_models
@@ -693,7 +696,6 @@ export function KeysPanel({
       const origProviders = stringListOf(editing?.allowed_providers);
       if (
         !editing
-        || allowedProviders.length > 0
         || JSON.stringify(origProviders.slice().sort()) !== JSON.stringify(allowedProviders.slice().sort())
       ) {
         payload.allowed_providers = allowedProviders;
@@ -701,19 +703,16 @@ export function KeysPanel({
       // 可清除字段按「与原值比较」决定是否提交：原来用「非空才发」，
       // 用户把白名单/额度/过期时间清空后保存，后端因字段缺省视为「不修改」，
       // 限制依然生效且界面无任何提示。
-      const origModels = Array.isArray(editing?.allowed_models)
-        ? editing!.allowed_models
-        : [];
+      const origModels = stringListOf(editing?.allowed_models);
       if (
         !editing
-        || allowedModels.length > 0
         || JSON.stringify(origModels.slice().sort()) !== JSON.stringify(allowedModels.slice().sort())
       ) {
         payload.allowed_models = allowedModels;
       }
-      const origIps = Array.isArray(editing?.ip_limit) ? editing!.ip_limit : [];      if (
+      const origIps = stringListOf(editing?.ip_limit);
+      if (
         !editing
-        || ipLimit.length > 0
         || JSON.stringify(origIps.slice().sort()) !== JSON.stringify(ipLimit.slice().sort())
       ) {
         // 留空=显式清除；后端 update/generate 均把 [] 归一化为 None（不限）。
@@ -721,11 +720,12 @@ export function KeysPanel({
         payload.ip_limit = ipLimit;
       }
       const expiresTs = localInputToTs(form.expires_at);
-      if (expiresTs != null) {
+      if (editing && form.expires_at !== tsToLocalInput(editing.expires_at)) {
+        // Compare the rendered input, not the rounded minute to raw seconds.
+        // An unrelated name edit must not shorten the key's exact expiry.
+        if (expiresTs != null || !form.expires_at.trim()) payload.expires_at = expiresTs;
+      } else if (!editing && expiresTs != null) {
         payload.expires_at = expiresTs;
-      } else if (editing && editing.expires_at != null && !form.expires_at.trim()) {
-        // 显式清空过期时间：后端 null = 永不过期
-        payload.expires_at = null;
       }
       // 自定义密钥值（仅创建）：非空才发，留空后端随机生成（cf-ai-gw 语义）
       if (!editing && form.custom_key.trim()) {
@@ -738,10 +738,12 @@ export function KeysPanel({
           addToast(t('额度上限必须为数字'), 'error');
           return;
         }
-        payload.quota_limit = quotaNum;
+        if (!editing || quotaNum !== editing.quota_limit) {
+          payload.quota_limit = quotaNum === 0 ? null : quotaNum;
+        }
       } else if (editing && editing.quota_limit != null) {
-        // 清空额度上限 = 改为不限（后端 0 表示不限）
-        payload.quota_limit = 0;
+        // Explicit null clears; omission leaves the previous cap intact.
+        payload.quota_limit = null;
       }
 
       // 用量限额（v3.6.1）：创建时恒发（空 = null 不限制）；编辑时仅在用户改动
@@ -1609,16 +1611,18 @@ export function KeysPanel({
                       onChange={(e) => setForm({ ...form, custom_key: e.target.value })}
                     />
                   )}
-                  <Select
-                    label={t('分组')}
-                    value={form.group}
-                    onChange={(e) => setForm({ ...form, group: e.target.value })}
-                  >
-                    <option value="default">default</option>
-                    {groups.filter((g) => g.name && g.name !== 'default').map((g) => (
-                      <option key={g.name} value={g.name}>{g.name}</option>
-                    ))}
-                  </Select>
+                  {isAdmin() && (
+                    <Select
+                      label={t('分组')}
+                      value={form.group}
+                      onChange={(e) => setForm({ ...form, group: e.target.value })}
+                    >
+                      <option value="default">default</option>
+                      {groups.filter((g) => g.name && g.name !== 'default').map((g) => (
+                        <option key={g.name} value={g.name}>{g.name}</option>
+                      ))}
+                    </Select>
+                  )}
                   {/* 提供商白名单：候选来自令牌列表响应附带的 providers 候选表
                       （后端 provider_candidates，与数据面 channel_matches_allowed_providers
                       同口径）。空 = 不限制。它比模型白名单更粗一层：模型名跨家重名时，
@@ -1662,7 +1666,6 @@ export function KeysPanel({
                   <Input
                     label={`${t('过期时间')} ${t('(留空则永不过期)')}`}
                     type="datetime-local"
-                    placeholder={editing ? t('留空表示不修改') : ''}
                     value={form.expires_at}
                     onChange={(e) => setForm({ ...form, expires_at: e.target.value })}
                   />
@@ -1670,7 +1673,7 @@ export function KeysPanel({
                     label={`${t('额度上限')} ${t('(留空则无上限)')}`}
                     hint={t('单位：额度')}
                     type="number"
-                    placeholder={editing ? t('留空表示不修改') : t('keysPlaceholderQuotaLimit')}
+                    placeholder={t('keysPlaceholderQuotaLimit')}
                     value={form.quota_limit}
                     onChange={(e) => setForm({ ...form, quota_limit: e.target.value })}
                   />
