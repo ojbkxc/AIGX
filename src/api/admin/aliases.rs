@@ -950,6 +950,7 @@ pub async fn stats_requests(
         status,
         keyword: text_of(&params, "keyword"),
         client: text_of(&params, "client"),
+        key_suffix: None,
         start,
         end,
         page: page.page(),
