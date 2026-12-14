@@ -605,3 +605,11 @@
   .customer-home-actions .btn,
   .customer-home-actions a:not(.btn) { min-height: 42px; }
 }
+
+.customer-api-address { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.customer-api-address code { overflow-wrap: anywhere; user-select: all; }
+.customer-mini-list { padding: 0; margin: 0; list-style: none; }
+.customer-mini-list li { display: grid; gap: 4px; padding-block: 8px; overflow-wrap: anywhere; }
+.customer-mini-list li + li { border-top: 1px solid var(--border-color); }
+.customer-mini-list li span { color: var(--text-muted); font-size: 13px; }
+.customer-today-badge { margin-inline-start: 8px; font-size: 12px; font-weight: 500; color: var(--text-muted); }

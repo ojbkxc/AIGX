@@ -14,6 +14,43 @@
  * 保证即使同会话已加载 Plans.css，也维持原内联外观（padding 14 等）。
  */
 
+/* Navigation is link-based so tabs can be bookmarked, opened in a new tab,
+   and reached with browser Back. Compact screens wrap rather than overflow. */
+.wallet-workspace-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.wallet-workspace-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--text-2);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+
+.wallet-workspace-nav a:hover,
+.wallet-workspace-nav a[aria-current="page"] {
+  color: var(--text-main);
+  border-bottom-color: var(--accent-color);
+}
+
+.wallet-workspace-nav a:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+.wallet-plan-policy {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 /* ── 账户概览 / 指标行 ── */
 .wallet-account {
   background: linear-gradient(108deg, var(--card-bg) 30%, var(--accent-soft));

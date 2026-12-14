@@ -4,16 +4,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import CustomerDashboard from './CustomerDashboard';
 
-const mocks = vi.hoisted(() => ({ getMe: vi.fn(), overview: vi.fn(), trend: vi.fn(), keyList: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getMe: vi.fn(), overview: vi.fn(), trend: vi.fn(), keyList: vi.fn(),
+  subscriptions: vi.fn(), getModels: vi.fn() }));
 vi.mock('../../api', () => ({ api: {
   getMe: mocks.getMe, getReportOverview: mocks.overview, getReportDailyTrend: mocks.trend, listTokens: mocks.keyList,
+  subscriptionSelf: mocks.subscriptions, getReportModels: mocks.getModels,
 } }));
 vi.mock('../../api/auth-session', () => ({ getToken: () => 'fixture-user-token' }));
 vi.mock('../../lib/quotaRate', () => ({ useQuotaRate: () => ({ rate: null }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }) }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
-function mount() {
+function mount(setup?: () => void) {
+  mocks.subscriptions.mockResolvedValue({ success: true, data: [] });
+  setup?.();
   const client = new QueryClient();
   return render(<QueryClientProvider client={client}><MemoryRouter><CustomerDashboard /></MemoryRouter></QueryClientProvider>);
 }
@@ -26,10 +30,11 @@ it('uses verified available balance instead of deriving wallet balance from coun
   const wallet = screen.getByRole('region', { name: '可用额度' });
   expect(await within(wallet).findByText('42')).toBeTruthy();
   expect(within(wallet).queryByText('300')).toBeNull();
-  expect(within(wallet).getByRole('link', { name: '钱包充值' }).getAttribute('href')).toBe('/wallet');
+  expect(within(wallet).getByRole('link', { name: '钱包充值' }).getAttribute('href')).toBe('/wallet?tab=topup');
   const usage = screen.getByRole('region', { name: '我的用量' });
   for (const value of ['9', '12', '200']) expect(await within(usage).findByText(value)).toBeTruthy();
-  expect(mocks.overview).toHaveBeenCalledWith({ days: 7 });
+  expect(mocks.overview).toHaveBeenCalledWith({ days: 1 });
+  expect(mocks.getModels).not.toHaveBeenCalled();
   expect(mocks.trend).not.toHaveBeenCalled();
   expect(screen.queryByText('供应商健康状态')).toBeNull();
   expect(screen.queryByText('报表设置')).toBeNull();
@@ -58,4 +63,38 @@ it('shows an exact wallet balance beside large units without abbreviating tokens
   expect(within(wallet).getByText('(234,567,890 额度)')).toBeTruthy();
   const usage = screen.getByRole('region', { name: '我的用量' });
   for (const value of ['1,000', '1.2百万', '1,000,004']) expect(await within(usage).findByText(value)).toBeTruthy();
+});
+
+it('shows owned active subscription separately from the wallet, and omits expired and foreign plans', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const active = { id: 'p1', user_id: 'u1', plan_name: '月度套餐', status: 'active',
+    amount_total: 1000, amount_used: 250, start_time: now - 60, end_time: now + 3600, next_reset_time: 0 };
+  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', remaining: 42 } });
+  mocks.overview.mockResolvedValue({ success: true, data: { total_requests: 0 } });
+  mocks.keyList.mockResolvedValue({ success: true, data: [] });
+  mount(() => mocks.subscriptions.mockResolvedValue({ success: true, data: [
+    active,
+    { ...active, id: 'p2', plan_name: '过期套餐', end_time: now },
+    { ...active, id: 'p3', plan_name: '其他账号套餐', user_id: 'another' },
+    { ...active, id: 'p4', plan_name: '刚到重置时间的套餐', next_reset_time: now - 1 },
+  ] }));
+  const plans = screen.getByRole('region', { name: '我的订阅' });
+  expect(await within(plans).findByText('月度套餐')).toBeTruthy();
+  expect(within(plans).getByText('750 额度')).toBeTruthy();
+  expect(within(plans).getByText(/待确认/)).toBeTruthy();
+  expect(within(plans).queryByText('42')).toBeNull();
+  expect(within(plans).queryByText('其他账号套餐')).toBeNull();
+  expect(within(plans).queryByText('过期套餐')).toBeNull();
+  expect(within(plans).getByRole('link', { name: '查看全部订阅' }).getAttribute('href')).toBe('/wallet?tab=subscriptions');
+  expect(screen.getByText(/\/v1$/)).toBeTruthy();
+});
+
+it('does not represent a failed subscription read as an empty list', async () => {
+  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1' } });
+  mocks.overview.mockResolvedValue({ success: true, data: { total_requests: 0 } });
+  mocks.keyList.mockResolvedValue({ success: true, data: [] });
+  mount(() => mocks.subscriptions.mockResolvedValue({ success: false }));
+  const plans = screen.getByRole('region', { name: '我的订阅' });
+  expect((await within(plans).findByRole('alert')).textContent).toContain('订阅信息暂不可用');
+  expect(within(plans).queryByText('暂无生效套餐')).toBeNull();
 });

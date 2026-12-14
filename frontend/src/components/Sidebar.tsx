@@ -15,6 +15,7 @@ import {
   RotateCcw, Search, UserRound, MoreHorizontal,
 } from 'lucide-react';
 import MobileDrawer from './ui/MobileDrawer';
+import MobilePrimaryNav from './MobilePrimaryNav';
 import SidebarCheckin from './SidebarCheckin';
 import GlobalSearchEntry from './GlobalSearchEntry';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
@@ -310,7 +311,8 @@ export default function Sidebar(): JSX.Element {
   const location = useLocation();
   const { t } = useTranslation();
   const brand = useBranding();
-  const activeItem = roleFilter(SIDEBAR_MENUS, isAdmin()).find(({ key, end }) =>
+  const admin = isAdmin();
+  const activeItem = roleFilter(SIDEBAR_MENUS, admin).find(({ key, end }) =>
     location.pathname === key || (!end && location.pathname.startsWith(`${key}/`)),
   );
   // 移动端抽屉开关：仅 ≤767px 由汉堡按钮触发
@@ -390,6 +392,7 @@ export default function Sidebar(): JSX.Element {
         <SidebarContent brand={brand} collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
           layout={layout} onApply={apply} onNavigate={closeMobile} onOpenSearch={() => { closeMobile(); setSearchOpen(true); }} />
       </MobileDrawer>
+      <MobilePrimaryNav admin={admin} />
       {searchOpen && <GlobalSearchEntry onClose={closeSearch} navItems={SEARCH_ITEMS} />}
     </>
   );

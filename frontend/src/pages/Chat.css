@@ -654,7 +654,7 @@
    不让文字硬切在输入框上缘。 */
 .asst-composer-wrap {
   position: sticky;
-  bottom: 0;
+  bottom: var(--mobile-primary-inset, 0px);
   z-index: 4;
   flex: none;
   width: 100%;

@@ -13,7 +13,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, cleanup, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
 import { subscriptionOperationKey } from '../lib/storage-keys';
@@ -47,6 +47,16 @@ vi.mock('../components/Toast', () => ({
 vi.mock('../components/WalletAutoRenew', () => ({ default: () => null }));
 
 import Wallet from './Wallet';
+
+function LocationProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return <>
+    <output aria-label="当前地址">{location.pathname + location.search + location.hash}</output>
+    <output aria-label="导航状态">{JSON.stringify(location.state)}</output>
+    <button type="button" onClick={() => void navigate(-1)}>浏览器后退</button>
+  </>;
+}
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
 
@@ -86,11 +96,12 @@ describe('Wallet progressive read', () => {
       apiMock.subscriptionPlans, apiMock.subscriptionSelf]) {
       method.mockReturnValue(new Promise(() => {}));
     }
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
     await screen.findByText('380 额度');
     await screen.findByText('2,000 额度');
     expect((screen.getByRole('button', { name: '前往支付' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getAllByText('加载中…').length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText('每日签到')).toBeNull();
+    expect(screen.queryByText('订阅套餐')).toBeNull();
     expect(screen.queryByText('我的订单 (0)')).toBeNull();
     expect(screen.queryByText('暂无订单')).toBeNull();
     expect(screen.queryByText('邀请链接暂不可用')).toBeNull();
@@ -104,11 +115,7 @@ describe('Wallet progressive read', () => {
     apiMock.myOrders.mockResolvedValueOnce({ success: true, data: [
       { id: 'fresh', trade_no: 'ORDER-after-refresh', amount: 10, money: 10, quota: 2000, status: 'paid' },
     ] });
-    const previousUrl = window.location.href;
-    const previousState = window.history.state;
-    window.history.replaceState(previousState, '', '/wallet?pay=success#wallet-orders');
-    try {
-      render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?pay=success#wallet-orders']}><Wallet /></MemoryRouter>);
       await screen.findByText('已返回钱包。请先核对订单状态，不要重复支付。');
       expect(screen.queryByText('我的订单 (0)')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: '刷新余额和订单' }));
@@ -117,9 +124,6 @@ describe('Wallet progressive read', () => {
       expect(screen.getByText('ORDER-after-refresh')).toBeTruthy();
       expect(screen.queryByText('暂无订单')).toBeNull();
       expect(apiMock.topup).not.toHaveBeenCalled();
-    } finally {
-      window.history.replaceState(previousState, '', previousUrl);
-    }
   });
 });
 
@@ -149,7 +153,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
   it('关键请求成功但 epay=null → 才显示「未配置易支付」（正控）', async () => {
     primeAllSuccess();
     apiMock.getEpayInfo.mockReturnValue(ok(null));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText(/管理员尚未配置易支付/)).toBeTruthy());
     // 正常未启用场景不应出现重试错误态
@@ -159,7 +163,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
   it('订单失败 → 订单卡错误态，不与「暂无订单」同现', async () => {
     primeAllSuccess();
     apiMock.myOrders.mockReturnValue(Promise.reject(new Error('orders down')));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=bills']}><Wallet /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText(/订单加载失败/)).toBeTruthy());
     expect(screen.queryByText('暂无订单')).toBeNull();
@@ -171,7 +175,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
   ])('接口未提供可用订单时不显示为零笔：%j', async (response) => {
     primeAllSuccess();
     apiMock.myOrders.mockResolvedValue(response);
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=bills']}><Wallet /></MemoryRouter>);
     await screen.findByText(/订单加载失败/);
     expect(screen.queryByText('暂无订单')).toBeNull();
     expect(screen.queryByText('我的订单 (0)')).toBeNull();
@@ -195,7 +199,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
       row('Plus 待生效', 0, 10, { start_time: now + 5 }),
       row('异常订阅', 0, 10, { status: 'other' }),
     ]));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const status = (name: string, text: string) => {
       const tr = screen.getByText(name).closest('tr');
@@ -217,7 +221,7 @@ describe('Wallet 失败态（C 组 P1）', () => {
   it('可选请求失败 → 单卡降级 + error Toast，不整页失败', async () => {
     primeAllSuccess();
     apiMock.checkinStatus.mockReturnValue(Promise.reject(new Error('checkin down')));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
 
     // 支付卡照常渲染（未落入错误态）
     await waitFor(() => expect(screen.getByText('充值')).toBeTruthy());
@@ -232,14 +236,12 @@ describe('Wallet 失败态（C 组 P1）', () => {
 describe('Wallet payment return', () => {
   it('treats the return as a hint and refreshes owned balance/orders without starting another payment', async () => {
     primeAllSuccess();
-    const previousUrl = window.location.href;
-    const previousState = window.history.state;
-    window.history.replaceState({ walletTest: true }, '', '/wallet?pay=success&source=test#wallet-orders');
-    try {
-      render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/wallet', search: '?pay=success&source=test', hash: '#wallet-orders', state: { walletTest: true },
+    }]}><Wallet /><LocationProbe /></MemoryRouter>);
       await screen.findByText('已返回钱包。请先核对订单状态，不要重复支付。');
-      expect(window.location.href).toContain('/wallet?source=test#wallet-orders');
-      expect(window.history.state).toEqual({ walletTest: true });
+      expect(screen.getByLabelText('当前地址').textContent).toBe('/wallet?source=test#wallet-orders');
+      expect(screen.getByLabelText('导航状态').textContent).toBe(JSON.stringify({ walletTest: true }));
       expect(toastAdd).not.toHaveBeenCalledWith('充值成功，额度已到账');
 
       apiMock.myOrders.mockRejectedValueOnce(new Error('test order read error'));
@@ -251,9 +253,6 @@ describe('Wallet payment return', () => {
       expect(apiMock.myOrders).toHaveBeenCalledTimes(3);
       expect(apiMock.getEpayInfo).toHaveBeenCalledTimes(1);
       expect(apiMock.topup).not.toHaveBeenCalled();
-    } finally {
-      window.history.replaceState(previousState, '', previousUrl);
-    }
   });
 });
 
@@ -263,7 +262,7 @@ it('显示服务端精确试算，报价失效后不继续支付', async () => {
   apiMock.topupAmount.mockResolvedValueOnce({ success: true, data: { amount: 10, pay_money: 7.51, quota: 2199 } });
   apiMock.topupAmount.mockResolvedValueOnce({ success: true, data: { amount: 10, pay_money: 8, quota: 2222 } });
   apiMock.topup.mockRejectedValueOnce(Object.assign(new Error('quote changed'), { status: 409 }));
-  render(<MemoryRouter><Wallet /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
   await screen.findByText('2,199 额度');
   fireEvent.click(screen.getByRole('button', { name: '前往支付' }));
   await waitFor(() => expect(apiMock.topup).toHaveBeenCalledWith(10, 'wxpay', {
@@ -277,7 +276,7 @@ it('显示服务端精确试算，报价失效后不继续支付', async () => {
 it('不用旧报价提交小数金额；支付未配置时仍可查个人额度', async () => {
   primeAllSuccess();
   apiMock.getMe.mockReturnValue(ok({ email: 'u@example.com', quota: 1000, used_quota: 500, remaining: 380 }));
-  const { unmount } = render(<MemoryRouter><Wallet /></MemoryRouter>);
+  const { unmount } = render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
   await screen.findByText('380 额度');
   const amountInput = screen.getByRole('spinbutton', { name: '充值金额（元）' });
   fireEvent.change(amountInput, { target: { value: '10.5' } });
@@ -285,7 +284,7 @@ it('不用旧报价提交小数金额；支付未配置时仍可查个人额度'
   expect(apiMock.topup).not.toHaveBeenCalled();
   unmount();
   apiMock.getEpayInfo.mockReturnValue(ok(null));
-  render(<MemoryRouter><Wallet /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
   await screen.findByText('380 额度');
   expect(screen.getByText(/管理员尚未配置易支付/)).toBeTruthy();
 });
@@ -324,7 +323,7 @@ describe('Wallet subscription purchase operation', () => {
       expect(JSON.parse(localStorage.getItem(operationKey) ?? '')).toEqual({ plan_id: plan, operation_id: op });
       return Promise.reject(Object.assign(new Error('ambiguous server failure'), { status: 503 }));
     });
-    const first = render(<MemoryRouter><Wallet /></MemoryRouter>);
+    const first = render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await startFirstPlan();
     await screen.findByText(unresolved);
     expect(originalId).toMatch(/^[0-9a-f-]{36}$/);
@@ -337,7 +336,7 @@ describe('Wallet subscription purchase operation', () => {
       .mockResolvedValueOnce({
         success: true, operation_id: originalId, data: { id: 'subscription-1', plan_id: 'monthly', user_id: 'wallet-user' },
       });
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     expect((await screen.findByRole('button', { name: '余额购买' }) as HTMLButtonElement).disabled).toBe(true);
     await retryOriginal();
     await screen.findByText(unresolved);
@@ -361,7 +360,7 @@ describe('Wallet subscription purchase operation', () => {
         success: true, operation_id: 'different-operation', data: { id: 'another-sub', plan_id: 'monthly' },
       })
       .mockRejectedValueOnce(Object.assign(new Error('already pending'), { status: 409 }));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await startFirstPlan();
     await screen.findByText(unresolved);
     const original = localStorage.getItem(operationKey);
@@ -377,7 +376,7 @@ describe('Wallet subscription purchase operation', () => {
     apiMock.subscriptionBalancePay.mockRejectedValueOnce(
       Object.assign(new Error('余额不足'), { status: 400 }),
     );
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await startFirstPlan();
     await screen.findByText('余额不足');
     expect(localStorage.getItem(operationKey)).toBeNull();
@@ -387,7 +386,7 @@ describe('Wallet subscription purchase operation', () => {
 
   it('does not submit under a different verified account or without durable browser storage', async () => {
     primePurchase();
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await screen.findByText('月度方案');
     apiMock.getMe.mockReturnValueOnce(ok({ id: 'other-wallet-user' }));
     await startFirstPlan();
@@ -420,7 +419,7 @@ describe('Wallet referral program and top-up cashback', () => {
       rate_percent: 5, count: 1, total_quota: 123,
       items: [{ created_at: 1700000000, invitee: 'u***@e***', paid_cents: 1249, cashback_quota: 123 }],
     }));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=referrals']}><Wallet /></MemoryRouter>);
 
     expect(await screen.findByText(`${window.location.origin}/register?aff=AFF%2B%2F`)).toBeTruthy();
     expect(screen.getByText('待领取奖励').nextElementSibling?.textContent).toBe('7 额度');
@@ -443,7 +442,7 @@ describe('Wallet referral program and top-up cashback', () => {
     primeAllSuccess();
     let reject!: (reason: Error) => void;
     apiMock.referralCashback.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=referrals']}><Wallet /></MemoryRouter>);
 
     expect(await screen.findByText('正在加载返现记录…')).toBeTruthy();
     expect(screen.queryByText('暂无返现记录')).toBeNull();
@@ -461,7 +460,7 @@ describe('Wallet referral program and top-up cashback', () => {
     primeAllSuccess();
     apiMock.getAffCode.mockResolvedValue({ success: false, data: 'not-a-valid-code' });
     apiMock.referralCashback.mockResolvedValue({ success: true, data: { rate_percent: 5 } });
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=referrals']}><Wallet /></MemoryRouter>);
 
     expect(await screen.findByText('邀请链接暂不可用')).toBeTruthy();
     expect((screen.getByRole('button', { name: '复制邀请链接' }) as HTMLButtonElement).disabled).toBe(true);
@@ -476,7 +475,7 @@ describe('Wallet compact transaction histories', () => {
     apiMock.myOrders.mockReturnValue(ok(Array.from({ length: 7 }, (_, i) => ({
       trade_no: `TOPUP-RECENT-${i + 1}`, create_time: 1780000000 - i,
     }))));
-    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/wallet?tab=bills']}><Wallet /></MemoryRouter>);
 
     expect(await screen.findByText('我的订单 (7)')).toBeTruthy();
     for (let i = 1; i <= 5; i += 1) {
@@ -515,5 +514,73 @@ describe('Wallet compact transaction histories', () => {
     expect(await screen.findByText('LEDGER-5')).toBeTruthy();
     expect(screen.queryByText('LEDGER-6')).toBeNull();
     expect(apiMock.walletLedger).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 5, cursor: undefined }));
+  });
+});
+
+describe('Wallet workspace navigation and plan terms', () => {
+  it('opens one section at a time, preserves unrelated parameters and retains the top-up draft after Back', async () => {
+    primeAllSuccess();
+    render(<MemoryRouter initialEntries={['/wallet?source=dashboard']}>
+      <Wallet /><LocationProbe />
+    </MemoryRouter>);
+
+    const nav = within(screen.getByRole('navigation', { name: '个人钱包' }));
+    expect(nav.getByRole('link', { name: '钱包概览' }).getAttribute('aria-current')).toBe('page');
+    await screen.findByText('暂无已记录的额度变动');
+    expect(screen.queryByLabelText('充值金额（元）')).toBeNull();
+    expect(screen.queryByText('邀请计划')).toBeNull();
+    expect(apiMock.topupAmount).not.toHaveBeenCalled();
+
+    fireEvent.click(nav.getByRole('link', { name: '充值中心' }));
+    const amount = await screen.findByRole<HTMLInputElement>('spinbutton', { name: '充值金额（元）' });
+    fireEvent.change(amount, { target: { value: '27' } });
+    expect(screen.getByLabelText('当前地址').textContent).toBe('/wallet?source=dashboard&tab=topup');
+    expect(nav.getByRole('link', { name: '充值中心' }).getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(nav.getByRole('link', { name: '邀请奖励' }));
+    await screen.findByText('邀请计划');
+    expect(screen.queryByLabelText('充值金额（元）')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '浏览器后退' }));
+    expect((await screen.findByRole<HTMLInputElement>('spinbutton', { name: '充值金额（元）' })).value).toBe('27');
+    expect(apiMock.getMe).toHaveBeenCalledTimes(1);
+    expect(apiMock.topup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/wallet#wallet-topup', '充值中心'],
+    ['/wallet#wallet-orders', '账单中心'],
+    ['/wallet?pay=pending&from=checkout', '账单中心'],
+    ['/wallet?tab=unknown', '钱包概览'],
+  ])('honors supported legacy anchors and payment deep links: %s', async (url, label) => {
+    primeAllSuccess();
+    render(<MemoryRouter initialEntries={[url]}><Wallet /><LocationProbe /></MemoryRouter>);
+    const nav = within(screen.getByRole('navigation', { name: '个人钱包' }));
+    expect(nav.getByRole('link', { name: label }).getAttribute('aria-current')).toBe('page');
+    if (url.includes('pay=')) {
+      await screen.findByText('已返回钱包。请先核对订单状态，不要重复支付。');
+      expect(screen.getByLabelText('当前地址').textContent).toBe('/wallet?from=checkout&tab=bills');
+      expect(apiMock.topup).not.toHaveBeenCalled();
+    } else {
+      await screen.findByText('当前账户');
+    }
+  });
+
+  it.each([
+    [true, '本套餐允许在配额不足时使用钱包额度，实际扣费仍取决于账户与订阅规则。'],
+    [false, '本套餐不允许用钱包额度补足套餐用量。'],
+    [undefined, '未取得本套餐的钱包兜底设置，请先向管理员确认。'],
+  ])('shows the declared wallet fallback on the plan and repeats it before consent (%s)', async (overflow, notice) => {
+    primeAllSuccess();
+    apiMock.subscriptionPlans.mockReturnValue(ok([
+      { id: 'policy-plan', name: '政策测试套餐', price: 10, allow_wallet_overflow: overflow },
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
+    expect(await screen.findByText(notice)).toBeTruthy();
+    const buy = screen.getByRole<HTMLButtonElement>('button', { name: '余额购买' });
+    await waitFor(() => expect(buy.disabled).toBe(false));
+    fireEvent.click(buy);
+    const dialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
+    expect(dialog.textContent).toContain(notice);
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 });

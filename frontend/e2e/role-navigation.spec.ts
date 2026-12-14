@@ -64,3 +64,41 @@ test('mobile drawer closes even when selecting the already open dashboard', asyn
   await drawer.getByRole('link', { name: '仪表盘' }).click();
   await expect(drawer).toHaveCount(0);
 });
+
+test('customers get five mobile shortcuts and the composer stays above the bar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAsUser(page);
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '移动端常用导航' });
+  await expect(nav.getByRole('link')).toHaveText(['首页', '聊天', '密钥', '钱包', '我的']);
+  await expect(nav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+  await nav.getByRole('link', { name: '聊天' }).click();
+  await expect(nav.getByRole('link', { name: '聊天' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '55px');
+  const input = page.getByRole('textbox', { name: '聊天输入框' });
+  await input.focus();
+  await expect(nav).toBeHidden();
+  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '0px');
+  await input.blur();
+  await expect(nav).toBeVisible();
+
+  await page.goto('/chat/images');
+  await expect(nav.getByRole('link', { name: '聊天' })).toHaveAttribute('aria-current', 'page');
+  await expect(nav.getByRole('link', { name: '首页' })).not.toHaveAttribute('aria-current', 'page');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(nav).toBeHidden();
+  await expect(page.locator('.sidebar-desktop')).toHaveCSS('display', 'contents');
+});
+
+test('administrators keep their separate mobile drawer without customer shortcuts', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAsAdmin(page);
+  await page.goto('/');
+  await expect(page.locator('.mobile-primary-nav')).toHaveCount(0);
+  await page.getByRole('button', { name: '打开菜单' }).click();
+  const drawer = page.getByRole('dialog', { name: '导航菜单' });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole('link', { name: '供应渠道' })).toBeVisible();
+  await drawer.getByRole('button', { name: '更多', exact: true }).click();
+  await expect(drawer.getByRole('link', { name: '用户管理' })).toBeVisible();
+});

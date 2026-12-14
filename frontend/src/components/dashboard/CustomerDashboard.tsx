@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, MessageSquare } from 'lucide-react';
 import { api } from '../../api';
 import { getToken } from '../../api/auth-session';
-import { fmtInt, formatCurrency } from '../../lib/format';
+import { fmtInt, formatCurrency, formatDateTime } from '../../lib/format';
 import { useQuotaRate } from '../../lib/quotaRate';
 import type { DailyTrendRow, OverviewData } from '../../hooks/useDashboard';
 import PageHeader from '../PageHeader';
@@ -15,6 +15,7 @@ import RangeSwitcher, { rangeLabel, readCustomRange, windowOf, type RangeKey } f
 import { ConsumptionPanel } from './TrendPanels';
 import CustomerKeyCopy from './CustomerKeyCopy';
 import DashboardInvitationCard from './DashboardInvitationCard';
+import { currentCustomerPlans } from './customer-plan-summary';
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -27,7 +28,10 @@ export default function CustomerDashboard(): JSX.Element {
   const lang = i18n.language;
   const rate = useQuotaRate().rate;
   const instance = useId();
-  const [range, setRange] = useState<RangeKey>('7');
+  const [range, setRange] = useState<RangeKey>('1');
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'unavailable'>();
+  const baseUrl = typeof window === 'undefined' ? '' : `${window.location.origin}/v1`;
   const [custom, setCustom] = useState(readCustomRange);
   const [chartOpen, setChartOpen] = useState(false);
   const win = useMemo(() => windowOf(range, custom), [range, custom]);
@@ -75,6 +79,46 @@ export default function CustomerDashboard(): JSX.Element {
     retry: false,
   });
 
+  const owner = account.isSuccess ? account.data.owner : '';
+  const subscriptions = useQuery({
+    queryKey: [...dataSource, 'subscriptions', owner],
+    enabled: Boolean(owner),
+    queryFn: async ({ signal }) => {
+      const session = getToken();
+      const res = await api.subscriptionSelf(signal);
+      if (!session || session !== getToken() || res.success !== true || !Array.isArray(res.data)) throw new Error();
+      return currentCustomerPlans(res.data, owner, Math.floor(Date.now() / 1000));
+    },
+    gcTime: 0,
+    retry: false,
+  });
+  const models = useQuery({
+    queryKey: [...dataSource, 'recent-models', owner],
+    enabled: Boolean(owner) && modelsOpen,
+    queryFn: async () => {
+      const session = getToken();
+      const res = await api.getReportModels({ days: 7 });
+      if (!session || session !== getToken() || res.success !== true || !Array.isArray(res.data)) throw new Error();
+      return res.data
+        .flatMap((row) => typeof row?.model === 'string' && row.model.trim() && finite(row.count) && row.count > 0
+          ? [{ name: row.model, count: row.count }] : [])
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+        .slice(0, 5);
+    },
+    gcTime: 0,
+    retry: false,
+  });
+
+  async function copyBase() {
+    if (!baseUrl || !navigator.clipboard?.writeText) return setCopyStatus('unavailable');
+    try {
+      await navigator.clipboard.writeText(baseUrl);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('unavailable');
+    }
+  }
+
   const balance = account.isSuccess ? account.data.balance : undefined;
   const actual = usage.isSuccess ? usage.data : undefined;
   const tokenCount = finite(actual?.input_tokens) && finite(actual?.output_tokens)
@@ -107,13 +151,20 @@ export default function CustomerDashboard(): JSX.Element {
             <p>{t('累计已用')} <QuotaAmount value={account.data.used} unit /></p>
           )}
           <div className="customer-home-actions">
-            <Link className="btn btn-primary btn-sm" to="/wallet">{t('钱包充值')}</Link>
+            <Link className="btn btn-primary btn-sm" to="/wallet?tab=topup">{t('钱包充值')}</Link>
             <Link to="/my-orders">{t('我的订单')}</Link>
           </div>
         </section>
         <section className="customer-home-card" aria-labelledby="customer-connect-heading">
           <h2 id="customer-connect-heading">{t('接入 API')}</h2>
           <p>{t('复制自己的密钥，并按接入文档配置客户端。')}</p>
+          <div className="customer-api-address">
+            <code>{baseUrl}</code>
+            <Button type="button" size="sm" variant="outline" onClick={() => void copyBase()}>{t('复制 API 地址')}</Button>
+          </div>
+          {copyStatus === 'copied' && <p role="status">{t('API 地址已复制')}</p>}
+          {copyStatus === 'unavailable' && <p role="alert">{t('无法自动复制，请手动复制上方地址。')}</p>}
+
           {account.isSuccess ? <CustomerKeyCopy key={account.data.owner} owner={account.data.owner} /> : (
             <div className="customer-home-actions"><Link to="/keys">{t('管理 API 密钥')}</Link></div>
           )}
@@ -124,11 +175,9 @@ export default function CustomerDashboard(): JSX.Element {
         </section>
       </div>
 
-      <DashboardInvitationCard />
-
       <section className="customer-home-card" aria-labelledby="customer-usage-heading">
         <div className="customer-usage-header">
-          <h2 id="customer-usage-heading">{t('我的用量')}</h2>
+          <h2 id="customer-usage-heading">{t('我的用量')}{range === '1' ? <span className="customer-today-badge" aria-hidden="true">{t('今日')}</span> : null}</h2>
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
         </div>
         {usage.isPending && <p role="status">{t('正在读取用量…')}</p>}
@@ -147,6 +196,45 @@ export default function CustomerDashboard(): JSX.Element {
           {chartOpen && <ConsumptionPanel query={trend} daily={trend.data ?? []} lang={lang} rLabel={label} />}
         </details>
       </section>
+
+      <div className="customer-home-start">
+        <section className="customer-home-card" aria-labelledby="customer-plan-heading">
+          <h2 id="customer-plan-heading">{t('我的订阅')}</h2>
+          {owner && subscriptions.isPending && <p role="status">{t('正在读取订阅…')}</p>}
+          {(account.isError || subscriptions.isError) && <p role="alert">{t('订阅信息暂不可用')}{' '}
+            <Button size="sm" variant="outline" onClick={() => void (account.isError ? account.refetch() : subscriptions.refetch())}>{t('重试')}</Button>
+          </p>}
+          {owner && subscriptions.isSuccess && subscriptions.data.length === 0 && <p>{t('暂无生效套餐')}</p>}
+          {owner && subscriptions.isSuccess && subscriptions.data.length > 0 && (
+            <ul className="customer-mini-list">
+              {subscriptions.data.slice(0, 3).map((plan) => <li key={plan.id}>
+                <b>{plan.name || t('订阅套餐')}</b>
+                <span>{t('剩余额度')}:{' '}
+                  {plan.quota.kind === 'quota' ? <QuotaAmount value={plan.quota.remaining} unit />
+                    : t(plan.quota.kind === 'unlimited' ? '未设限额' : '待确认')}</span>
+                <span>{t('到期时间')}: {formatDateTime(plan.expires, lang)}</span>
+              </li>)}
+            </ul>
+          )}
+          <div className="customer-home-actions"><Link to="/wallet?tab=subscriptions">{t('查看全部订阅')}</Link></div>
+        </section>
+        <section className="customer-home-card" aria-labelledby="customer-models-heading">
+          <h2 id="customer-models-heading">{t('近 7 日常用模型')}</h2>
+          <details className="customer-trend" onToggle={(event) => setModelsOpen(event.currentTarget.open)}>
+            <summary>{t('查看常用模型')}</summary>
+            {modelsOpen && owner && models.isPending && <p role="status">{t('正在读取用量…')}</p>}
+            {modelsOpen && (account.isError || models.isError) && <p role="alert">{t('概览加载失败')}{' '}
+              <Button size="sm" variant="outline" onClick={() => void (account.isError ? account.refetch() : models.refetch())}>{t('重试')}</Button>
+            </p>}
+            {modelsOpen && owner && models.isSuccess && (models.data.length === 0
+              ? <p>{t('近 7 日无模型使用记录')}</p>
+              : <ul className="customer-mini-list">
+                {models.data.map((model) => <li key={model.name}><b>{model.name}</b><span>{t('总请求数')}: {fmtInt(model.count, lang)}</span></li>)}
+              </ul>)}
+          </details>
+        </section>
+      </div>
+      <DashboardInvitationCard />
     </div>
   );
 }

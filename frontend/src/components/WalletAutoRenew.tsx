@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
@@ -21,7 +22,9 @@ function checked(result: AutoRenewResponse): AutoRenewResponse {
   return result;
 }
 
-export default function WalletAutoRenew({ canTopUp }: { canTopUp: boolean }): JSX.Element {
+export default function WalletAutoRenew(
+  { canTopUp, topUpHref }: { canTopUp: boolean; topUpHref?: string },
+): JSX.Element {
   const { t, i18n } = useTranslation();
   const heading = useId();
   const [selection, select] = useState('');
@@ -131,7 +134,9 @@ export default function WalletAutoRenew({ canTopUp }: { canTopUp: boolean }): JS
           })}>{t('确认开启')}</Button>
         </div>
       </div>}
-      {canTopUp && <a href="#wallet-topup">{t('去充值')}</a>}
+      {canTopUp && (topUpHref
+        ? <Link to={topUpHref}>{t('去充值')}</Link>
+        : <a href="#wallet-topup">{t('去充值')}</a>)}
     </>}
   </section>;
 }

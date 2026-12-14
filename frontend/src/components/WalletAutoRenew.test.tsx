@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import { i18nReady } from '../i18n';
 import WalletAutoRenew from './WalletAutoRenew';
@@ -27,6 +28,17 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); localStorage.clear(); });
 
 describe('wallet-funded renewal consent', () => {
+  it('links to the wallet top-up workspace when provided by its parent', async () => {
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}>
+      <QueryClientProvider client={new QueryClient()}>
+        <WalletAutoRenew canTopUp topUpHref="/wallet?tab=topup&source=renewal" />
+      </QueryClientProvider>
+    </MemoryRouter>);
+    const link = await screen.findByRole('link', { name: '去充值' });
+    expect(link.getAttribute('href')).toBe('/wallet?tab=topup&source=renewal');
+    expect(mock.setSubscriptionAutoRenew).not.toHaveBeenCalled();
+  });
+
   it('asks for explicit consent to the server quote and does not alter a payment account', async () => {
     mock.subscriptionAutoRenew.mockResolvedValueOnce(quoteResult).mockResolvedValue(enabled);
     mock.setSubscriptionAutoRenew.mockResolvedValue(enabled);

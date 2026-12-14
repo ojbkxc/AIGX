@@ -18,6 +18,18 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   await page.route('**/api/dashboard/report/overview?*', (route) => route.fulfill({
     json: { success: true, data: { total_requests: 13, total_cost: 160, input_tokens: 1000, output_tokens: 420 } },
   }));
+  const now = Math.floor(Date.now() / 1000);
+  await page.route('**/api/subscription/self', (route) => route.fulfill({
+    json: { success: true, data: [
+      { id: 'subscription', user_id: id, plan_name: '我的月度套餐', status: 'active',
+        amount_total: 2600, amount_used: 234, start_time: now - 600, end_time: now + 3600, next_reset_time: 0 },
+      { id: 'foreign-subscription', user_id: 'other', plan_name: '不应出现的订阅', status: 'active',
+        amount_total: 9000, amount_used: 0, start_time: now - 600, end_time: now + 3600, next_reset_time: 0 },
+    ] },
+  }));
+  await page.route('**/api/dashboard/report/models?*', (route) => route.fulfill({
+    json: { success: true, data: [{ model: 'fixture-model', count: 11 }] },
+  }));
   await page.route('**/api/user/referral-cashback', (route) => route.fulfill({
     json: { success: true, data: { rate_percent: 5 } },
   }));
@@ -35,6 +47,17 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   const dashboard = page.locator('.customer-home');
   await expect(dashboard.getByText('5,835')).toBeVisible();
   await expect(dashboard.getByRole('heading', { name: '我的用量' })).toBeVisible();
+  await expect(dashboard.getByRole('tab', { name: '今日' })).toHaveAttribute('aria-selected', 'true');
+  const plans = dashboard.getByRole('region', { name: '我的订阅' });
+  await expect(plans).toContainText('我的月度套餐');
+  await expect(plans).toContainText('2,366 额度');
+  await expect(plans).not.toContainText('不应出现的订阅');
+  expect(requests).not.toContain('/api/dashboard/report/models');
+  await dashboard.getByText('查看常用模型', { exact: true }).click();
+  await expect(dashboard.getByText('fixture-model', { exact: true })).toBeVisible();
+  await dashboard.getByRole('button', { name: '复制 API 地址' }).click();
+  const copiedBase = await page.evaluate(() => (window as Window & { clipboardFixture?: string }).clipboardFixture);
+  expect(copiedBase).toBe(new URL('/v1', page.url()).href);
   const invitation = dashboard.getByRole('region', { name: '邀请好友' });
   await expect(invitation).toContainText('符合条件的充值返现 5%');
   await expect(invitation.getByLabel('你的邀请链接')).toHaveValue(/\/register\?aff=DEMO$/);

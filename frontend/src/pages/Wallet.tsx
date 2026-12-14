@@ -1,7 +1,7 @@
 import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, type FormEvent, useRef, useCallback, useMemo} from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { isAdmin } from '../lib/utils';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
@@ -28,6 +28,7 @@ import { setQuotaPerYuan } from '../lib/quotaRate';
 import { copyText } from '../lib/clipboard';
 import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
 import { readPaymentReturn, walletPathWithoutReturn, walletOrderStatus } from '../lib/wallet-return';
+import { WALLET_SECTIONS, walletOverflowPolicy, walletSectionAt, walletSectionHref, type WalletSection } from '../lib/wallet-workspace';
 import {
   clearPendingSubscription,
   confirmsSubscription,
@@ -98,6 +99,7 @@ interface SubPlan {
   total_amount?: number;
   quota_reset_period?: string;
   allow_balance_pay?: boolean;
+  allow_wallet_overflow?: boolean;
   upgrade_group?: string;
   sort_order?: number;
   [key: string]: unknown;
@@ -135,6 +137,13 @@ function walletAccountId(user: Pick<WalletUser, 'id'> | null | undefined): strin
     : typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : null;
 }
 
+const WALLET_SECTION_LABELS: Record<WalletSection, string> = {
+  overview: '钱包概览',
+  topup: '充值中心',
+  subscriptions: '我的订阅',
+  bills: '账单中心',
+  referrals: '邀请奖励',
+};
 const LS_TCOLS = tableColcfgKey('wallet-orders');
 /** 钱包只预览最近订单，历史在独立的我的订单页 */
 const WALLET_ORDER_PREVIEW_LIMIT = 5;
@@ -149,6 +158,10 @@ const WALLET_ORDER_COL_DEFS: TableColumnDef[] = [
   { key: 'created', label: '创建时间', width: 160 },
 ];
 export default function Wallet(): JSX.Element {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const section = walletSectionAt(location.search, location.hash);
+  const sectionLink = (next: WalletSection) => walletSectionHref(next, location.search);
   // 订单表列设置（公共层；订阅小表 5 列固定不接）
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, WALLET_ORDER_COL_DEFS));
   const [colPanelOpen, setColPanelOpen] = useState(false);
@@ -195,7 +208,7 @@ export default function Wallet(): JSX.Element {
   const [ordersFailed, setOrdersFailed] = useState(false);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const orderSeqRef = useRef(0);
-  const [paymentReturn, setPaymentReturn] = useState(() => readPaymentReturn(window.location.search));
+  const [paymentReturn, setPaymentReturn] = useState(() => readPaymentReturn(location.search));
   const [paymentCheck, setPaymentCheck] = useState<'idle' | 'checking' | 'updated' | 'unavailable'>('idle');
   const paymentRefreshInFlight = useRef(false);
   const addToast = useToast();
@@ -226,13 +239,16 @@ export default function Wallet(): JSX.Element {
     ? Number(amount) : null;
   const minTopup = epay?.min_topup || 1;
   const methods = epay?.pay_methods ?? [];
-  const canQuote = Boolean(epay?.enabled && topupAmount !== null && topupAmount >= minTopup && methods.includes(method));
+  const canQuote = Boolean(section === 'topup' && epay?.enabled && topupAmount !== null && topupAmount >= minTopup && methods.includes(method));
   const quoteKey = `${topupAmount}:${method}:${quoteRevision}`;
   const currentQuote = canQuote && quoteState?.key === quoteKey ? quoteState.value : undefined;
   const quoteFailed = quoteState?.key === quoteKey && quoteState?.failed;
 
   useEffect(() => {
-    if (!canQuote || topupAmount === null) return undefined;
+    if (!canQuote || topupAmount === null) {
+      setQuoteState(null);
+      return undefined;
+    }
     let active = true;
     const timer = window.setTimeout(() => {
       void api.topupAmount(topupAmount).then((result) => {
@@ -434,11 +450,19 @@ export default function Wallet(): JSX.Element {
   }, [load]);
 
   useEffect(() => {
-    const { pathname, search, hash } = window.location;
-    if (new URLSearchParams(search).has('pay')) {
-      window.history.replaceState(window.history.state, '', walletPathWithoutReturn(pathname, search, hash));
-    }
-  }, []);
+    const { pathname, search, hash, state } = location;
+    if (!new URLSearchParams(search).has('pay')) return;
+    const hint = readPaymentReturn(search);
+    if (hint) setPaymentReturn(hint);
+    const cleaned = walletPathWithoutReturn(pathname, search, hash);
+    // A bare return opens the bills workspace; known legacy anchors and explicit
+    // tabs still determine the destination and unrelated parameters survive.
+    const next = hint && walletSectionAt(search, hash) === 'bills'
+      && hash !== '#wallet-orders' && !new URLSearchParams(search).has('tab')
+      ? walletSectionHref('bills', search) + hash
+      : cleaned;
+    void navigate(next, { replace: true, state });
+  }, [location, navigate]);
 
   // Only re-read authenticated balance and orders. Never retry the payment or
   // infer which order belongs to this return from an unrelated paid order.
@@ -664,6 +688,7 @@ export default function Wallet(): JSX.Element {
         <>
           {t('即将以余额购买订阅「{{name}}」，将从余额扣费，订阅期间消耗优先走订阅配额池。', { name: p.name })}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
+          <br />{t(walletOverflowPolicy(p.allow_wallet_overflow))}
           <br />{t('售价')}：{fmtYuan(Number(p.price || 0))}
           {Number.isSafeInteger(estimatedDebit) && <>
             <br />{t('预计扣除钱包额度：{{amount}}（以提交时为准）', {
@@ -687,7 +712,10 @@ export default function Wallet(): JSX.Element {
           {t('继续使用原操作编号核对「{{name}}」。如原请求未执行，此次可能完成原购买。', {
             name: plan?.name ?? operation.plan_id,
           })}
-          {plan ? <><br />{t('当前售价')}：{fmtYuan(Number(plan.price || 0))}</> : null}
+          {plan ? <>
+            <br />{t('当前售价')}：{fmtYuan(Number(plan.price || 0))}
+            <br />{t(walletOverflowPolicy(plan.allow_wallet_overflow))}
+          </> : null}
         </>
       ),
       confirmText: t('确认继续'),
@@ -777,6 +805,16 @@ export default function Wallet(): JSX.Element {
     }
   };
 
+  const workspaceNav = (
+    <nav className="wallet-workspace-nav" aria-label={t('个人钱包')}>
+      {WALLET_SECTIONS.map((id) => (
+        <Link key={id} to={sectionLink(id)} aria-current={section === id ? 'page' : undefined}>
+          {t(WALLET_SECTION_LABELS[id])}
+        </Link>
+      ))}
+    </nav>
+  );
+
   if (loading) {
     return (
       <div>
@@ -784,6 +822,7 @@ export default function Wallet(): JSX.Element {
           title={t('个人钱包')}
           subtitle={t('查看当前账户额度、订单和订阅')}
         />
+        {workspaceNav}
         <SkeletonCards count={3} />
         <SkeletonTable columns={6} rows={6} />
       </div>
@@ -856,6 +895,7 @@ export default function Wallet(): JSX.Element {
         subtitle={t('查看当前账户额度、订单和订阅')}
       />
 
+      {workspaceNav}
       {error && <div className="error-message">{error}</div>}
 
       {paymentReturn && (
@@ -873,7 +913,7 @@ export default function Wallet(): JSX.Element {
             <Button variant="outline" size="sm" disabled={paymentCheck === 'checking'} onClick={() => void refreshPayment()}>
               {t(paymentCheck === 'checking' ? '加载中…' : '刷新余额和订单')}
             </Button>
-            <a href="#wallet-orders">{t('查看我的订单')}</a>
+            <Link to={sectionLink('bills')}>{t('查看我的订单')}</Link>
             <Button variant="ghost" size="sm" disabled={paymentCheck === 'checking'} onClick={() => setPaymentReturn(null)}>{t('关闭')}</Button>
           </div>
         </div>
@@ -914,7 +954,222 @@ export default function Wallet(): JSX.Element {
             }
           />
         </Card>
-      ) : !epay || epay.enabled === false ? (
+      ) : null}
+
+      {section !== 'subscriptions' && pendingSubscription && (
+        <p role="status">
+          {t('有一笔订阅购买待核对，请勿重复购买。')}{' '}
+          <Link to={sectionLink('subscriptions')}>{t('我的订阅')}</Link>
+        </p>
+      )}
+
+      {section === 'overview' && <>
+      {/* 每日签到卡片（对齐 new-api CheckinCard；未启用时不渲染） */}
+      {checkinRead !== 'ready' && <Card title={t('每日签到')}>
+        <p role={checkinRead === 'loading' ? 'status' : 'alert'}>
+          {t(checkinRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
+        </p>
+      </Card>}
+      {checkin?.enabled && (
+        <Card title={t('每日签到')} bodyClassName="">
+          <div className="wallet-metrics-row">
+            <div>
+              <div className="wallet-label">{t('今日状态')}</div>
+              <div className="wallet-value-15 wallet-mt4">
+                {checkin.checked_today ? t('已签到') : t('未签到')}
+              </div>
+            </div>
+            <div>
+              <div className="wallet-label">{t('奖励区间')}</div>
+              <div className="wallet-value-15 wallet-mt4">
+                {checkin.min_quota === checkin.max_quota
+                  ? fmtQuotaBoth(checkin.min_quota ?? 0)
+                  : `${fmtQuotaBoth(checkin.min_quota ?? 0)} ~ ${fmtQuotaBoth(checkin.max_quota ?? 0)}`}
+              </div>
+            </div>
+            <div>
+              <div className="wallet-label">{t('本月签到')}</div>
+              <div className="wallet-value-15 wallet-mt4">{checkin.count ?? 0} {t('天')}</div>
+            </div>
+            <div>
+              <div className="wallet-label">{t('本月累计奖励')}</div>
+              <div className="wallet-value-15 wallet-mt4 wallet-accent">
+                {fmtYuan(yuanOf(checkin.month_total ?? 0))}
+                <span className="wallet-unit-sub">
+                  <QuotaAmount value={checkin.month_total ?? 0} unit />
+                </span>
+              </div>
+            </div>
+            <Button size="sm" onClick={() => void handleCheckin()} disabled={checkingIn || checkin.checked_today}>
+              {checkin.checked_today ? t('今日已签') : checkingIn ? t('签到中...') : t('立即签到')}
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      </>}
+
+      {/* Keep the renewal control mounted across workspace navigations so an
+          in-flight change is not aborted merely by inspecting another panel. */}
+      {accountId && <div hidden={section !== 'subscriptions'}>
+        <Card><WalletAutoRenew key={accountId} canTopUp={!criticalFailed && Boolean(epay && epay.enabled !== false)} topUpHref={sectionLink('topup')} /></Card>
+      </div>}
+
+      {section === 'subscriptions' && <>
+      {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
+      {(subscriptionRead !== 'ready' || subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (
+        <Card title={t('订阅套餐')} bodyClassName="">
+          {subscriptionRead !== 'ready' && <p role={subscriptionRead === 'loading' ? 'status' : 'alert'}>
+            {t(subscriptionRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
+          </p>}
+          {currentSubscriptionStorage?.unavailable && !subscriptionPurchaseError && (
+            <p className="error-message" role="alert">{t('无法保存订阅购买记录，未提交购买。请先恢复浏览器存储或联系管理员。')}</p>
+          )}
+          {subscriptionPurchaseError && <p className="error-message" role="alert">{subscriptionPurchaseError}</p>}
+          {pendingSubscription && (
+            <div className="wallet-payment-return">
+              <p role="status">
+                {t('订阅「{{name}}」的上一次购买尚待核对，请勿重复购买。', {
+                  name: subPlans.find((p) => p.id === pendingSubscription.plan_id)?.name ?? pendingSubscription.plan_id,
+                })}
+              </p>
+              <div className="wallet-payment-return-actions">
+                <Button variant="outline" size="sm" disabled={subscriptionRead === 'loading' || buyingSubId !== null} onClick={() => handleRetrySubscription(pendingSubscription)}>
+                  {buyingSubId !== null ? t('购买中...') : t('继续核对原订阅购买')}
+                </Button>
+                <span>{t('购买操作编号')}：<code className="key-value">{pendingSubscription.operation_id}</code></span>
+              </div>
+            </div>
+          )}
+          <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
+            {subPlans.map((p) => (
+              <div key={p.id} className="plan-card wallet-plan-card">
+                <div className="plan-card-head wallet-plan-card-head">
+                  <strong className="wallet-plan-name">{p.name}</strong>
+                  <span className="wallet-plan-price">{fmtYuan(Number(p.price || 0))}</span>
+                </div>
+                <div className="wallet-plan-body">
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('时长')}</span>
+                    <span>{fmtSubDuration(p)}</span>
+                  </div>
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
+                    <span>{p.total_amount ? <><QuotaAmount value={p.total_amount} unit />（≈{fmtYuan(yuanOf(p.total_amount))}）</> : t('不限')}</span>
+                  </div>
+                  <div className="wallet-plan-meta">
+                    <span className="wallet-plan-meta-label">{t('周期重置')}</span>
+                    <span>{fmtResetPeriod(p.quota_reset_period)}</span>
+                  </div>
+                  {p.upgrade_group && (
+                    <div className="wallet-plan-meta">
+                      <span className="wallet-plan-meta-label">{t('专属分组')}</span>
+                      <span>{p.upgrade_group}</span>
+                    </div>
+                  )}
+                </div>
+                <p className="wallet-plan-policy">{t(walletOverflowPolicy(p.allow_wallet_overflow))}</p>
+                {p.description && (
+                  <p className="wallet-plan-desc">{p.description}</p>
+                )}
+                <Button
+                  size="sm"
+                  className="wallet-plan-buy"
+                  disabled={buyingSubId !== null || p.allow_balance_pay === false || !currentSubscriptionStorage
+                    || currentSubscriptionStorage.unavailable || Boolean(pendingSubscription)}
+                  onClick={() => handleBuySubscription(p)}
+                >
+                  {p.allow_balance_pay === false
+                    ? t('不支持余额购买')
+                    : buyingSubId === p.id ? t('购买中...') : t('余额购买')}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          {/* 我的订阅列表 */}
+          {mySubs.length > 0 && (
+            <div className="table-wrapper table-wrapper-scroll">
+              <table className="dense-table">
+                <thead>
+                  <tr>
+                    <th>{t('套餐')}</th>
+                    <th>{t('状态')}</th>
+                    <th>{t('已用/总配额')}</th>
+                    <th>{t('到期时间')}</th>
+                    <th>{t('下次重置')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mySubs.map((s) => {
+                    const badge = subStatusBadge(s);
+                    const active = s.status === 'active' && s.start_time <= subscriptionClock && s.end_time > subscriptionClock;
+                    return (
+                      <tr key={s.id}>
+                        <td>{s.plan_name || s.plan_id}</td>
+                        <td><span className={badge.cls}>{badge.text}</span></td>
+                        <td>
+                          {s.amount_total > 0
+                            ? <><QuotaAmount value={s.amount_used} /> / <QuotaAmount value={s.amount_total} unit />（≈{fmtYuan(yuanOf(s.amount_used))} / {fmtYuan(yuanOf(s.amount_total))}）</>
+                            : <><QuotaAmount value={s.amount_used} unit /> / {t('不限')}</>}
+                        </td>
+                        <td>{s.end_time > 0 ? formatDateTime(s.end_time, i18n.language) : '—'}</td>
+                        <td>{active && s.next_reset_time > 0 ? formatDateTime(s.next_reset_time, i18n.language) : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {subscriptionRead === 'ready' && subPlans.length === 0 && mySubs.length === 0 &&
+        !pendingSubscription && !subscriptionPurchaseError && !currentSubscriptionStorage?.unavailable && (
+          <Card title={t('我的订阅')}><EmptyState message={t('暂无订阅套餐')} /></Card>
+      )}
+      </>}
+
+      {section === 'referrals' && (
+      <Card title={t('邀请计划')}>
+        <p className="wallet-referral-description">{t('分享邀请链接。若平台发放注册奖励，可在这里领取到钱包。')}</p>
+        <dl className="wallet-referral-metrics">
+          <div>
+            <dt>{t('待领取奖励')}</dt>
+            <dd><QuotaAmount value={me?.aff_quota} unit /></dd>
+          </div>
+          <div>
+            <dt>{t('累计注册奖励')}</dt>
+            <dd><QuotaAmount value={me?.aff_history_quota} unit /></dd>
+          </div>
+          <div>
+            <dt>{t('已邀请人数')}</dt>
+            <dd>{typeof me?.aff_count === 'number' ? formatNumber(me.aff_count, i18n.language) : '—'}</dd>
+          </div>
+        </dl>
+        <div className="wallet-referral-link">
+          {inviteLink ? (
+            <code className="key-value wallet-referral-url">{inviteLink}</code>
+          ) : (
+            <p className="wallet-referral-status" role={inviteLoading ? 'status' : undefined}>
+              {t(inviteLoading ? '加载中…' : '邀请链接暂不可用')}
+            </p>
+          )}
+          <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!inviteLink}>
+            {t('复制邀请链接')}
+          </Button>
+          <Button size="sm" onClick={() => void claimAff()} disabled={claiming || !me?.aff_quota}>
+            {claiming ? t('领取中...') : t('领取奖励')}
+          </Button>
+        </div>
+        <WalletCashback />
+      </Card>
+
+      )}
+
+      {section === 'topup' && <>
+      {!criticalFailed && (!epay || epay.enabled === false ? (
         <Card>
           <EmptyState
             message={t('管理员尚未配置易支付，暂无法充值。请联系管理员在「易支付」页面完成配置。')}
@@ -1002,196 +1257,10 @@ export default function Wallet(): JSX.Element {
             </form>
           </Card>
         </>
-      )}
+      ))}
 
-      {/* 每日签到卡片（对齐 new-api CheckinCard；未启用时不渲染） */}
-      {checkinRead !== 'ready' && <Card title={t('每日签到')}>
-        <p role={checkinRead === 'loading' ? 'status' : 'alert'}>
-          {t(checkinRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
-        </p>
-      </Card>}
-      {checkin?.enabled && (
-        <Card title={t('每日签到')} bodyClassName="">
-          <div className="wallet-metrics-row">
-            <div>
-              <div className="wallet-label">{t('今日状态')}</div>
-              <div className="wallet-value-15 wallet-mt4">
-                {checkin.checked_today ? t('已签到') : t('未签到')}
-              </div>
-            </div>
-            <div>
-              <div className="wallet-label">{t('奖励区间')}</div>
-              <div className="wallet-value-15 wallet-mt4">
-                {checkin.min_quota === checkin.max_quota
-                  ? fmtQuotaBoth(checkin.min_quota ?? 0)
-                  : `${fmtQuotaBoth(checkin.min_quota ?? 0)} ~ ${fmtQuotaBoth(checkin.max_quota ?? 0)}`}
-              </div>
-            </div>
-            <div>
-              <div className="wallet-label">{t('本月签到')}</div>
-              <div className="wallet-value-15 wallet-mt4">{checkin.count ?? 0} {t('天')}</div>
-            </div>
-            <div>
-              <div className="wallet-label">{t('本月累计奖励')}</div>
-              <div className="wallet-value-15 wallet-mt4 wallet-accent">
-                {fmtYuan(yuanOf(checkin.month_total ?? 0))}
-                <span className="wallet-unit-sub">
-                  <QuotaAmount value={checkin.month_total ?? 0} unit />
-                </span>
-              </div>
-            </div>
-            <Button size="sm" onClick={() => void handleCheckin()} disabled={checkingIn || checkin.checked_today}>
-              {checkin.checked_today ? t('今日已签') : checkingIn ? t('签到中...') : t('立即签到')}
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {accountId && <Card><WalletAutoRenew key={accountId} canTopUp={!criticalFailed && Boolean(epay && epay.enabled !== false)} /></Card>}
-
-      {/* 订阅套餐购买（#85 套餐订阅化，对齐 new-api SubscriptionCard） */}
-      {(subscriptionRead !== 'ready' || subPlans.length > 0 || mySubs.length > 0 || pendingSubscription || subscriptionPurchaseError || currentSubscriptionStorage?.unavailable) && (
-        <Card title={t('订阅套餐')} bodyClassName="">
-          {subscriptionRead !== 'ready' && <p role={subscriptionRead === 'loading' ? 'status' : 'alert'}>
-            {t(subscriptionRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
-          </p>}
-          {currentSubscriptionStorage?.unavailable && !subscriptionPurchaseError && (
-            <p className="error-message" role="alert">{t('无法保存订阅购买记录，未提交购买。请先恢复浏览器存储或联系管理员。')}</p>
-          )}
-          {subscriptionPurchaseError && <p className="error-message" role="alert">{subscriptionPurchaseError}</p>}
-          {pendingSubscription && (
-            <div className="wallet-payment-return">
-              <p role="status">
-                {t('订阅「{{name}}」的上一次购买尚待核对，请勿重复购买。', {
-                  name: subPlans.find((p) => p.id === pendingSubscription.plan_id)?.name ?? pendingSubscription.plan_id,
-                })}
-              </p>
-              <div className="wallet-payment-return-actions">
-                <Button variant="outline" size="sm" disabled={subscriptionRead === 'loading' || buyingSubId !== null} onClick={() => handleRetrySubscription(pendingSubscription)}>
-                  {buyingSubId !== null ? t('购买中...') : t('继续核对原订阅购买')}
-                </Button>
-                <span>{t('购买操作编号')}：<code className="key-value">{pendingSubscription.operation_id}</code></span>
-              </div>
-            </div>
-          )}
-          <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
-            {subPlans.map((p) => (
-              <div key={p.id} className="plan-card wallet-plan-card">
-                <div className="plan-card-head wallet-plan-card-head">
-                  <strong className="wallet-plan-name">{p.name}</strong>
-                  <span className="wallet-plan-price">{fmtYuan(Number(p.price || 0))}</span>
-                </div>
-                <div className="wallet-plan-body">
-                  <div className="wallet-plan-meta">
-                    <span className="wallet-plan-meta-label">{t('时长')}</span>
-                    <span>{fmtSubDuration(p)}</span>
-                  </div>
-                  <div className="wallet-plan-meta">
-                    <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
-                    <span>{p.total_amount ? <><QuotaAmount value={p.total_amount} unit />（≈{fmtYuan(yuanOf(p.total_amount))}）</> : t('不限')}</span>
-                  </div>
-                  <div className="wallet-plan-meta">
-                    <span className="wallet-plan-meta-label">{t('周期重置')}</span>
-                    <span>{fmtResetPeriod(p.quota_reset_period)}</span>
-                  </div>
-                  {p.upgrade_group && (
-                    <div className="wallet-plan-meta">
-                      <span className="wallet-plan-meta-label">{t('专属分组')}</span>
-                      <span>{p.upgrade_group}</span>
-                    </div>
-                  )}
-                </div>
-                {p.description && (
-                  <p className="wallet-plan-desc">{p.description}</p>
-                )}
-                <Button
-                  size="sm"
-                  className="wallet-plan-buy"
-                  disabled={buyingSubId !== null || p.allow_balance_pay === false || !currentSubscriptionStorage
-                    || currentSubscriptionStorage.unavailable || Boolean(pendingSubscription)}
-                  onClick={() => handleBuySubscription(p)}
-                >
-                  {p.allow_balance_pay === false
-                    ? t('不支持余额购买')
-                    : buyingSubId === p.id ? t('购买中...') : t('余额购买')}
-                </Button>
-              </div>
-            ))}
-          </div>
-
-          {/* 我的订阅列表 */}
-          {mySubs.length > 0 && (
-            <div className="table-wrapper table-wrapper-scroll">
-              <table className="dense-table">
-                <thead>
-                  <tr>
-                    <th>{t('套餐')}</th>
-                    <th>{t('状态')}</th>
-                    <th>{t('已用/总配额')}</th>
-                    <th>{t('到期时间')}</th>
-                    <th>{t('下次重置')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mySubs.map((s) => {
-                    const badge = subStatusBadge(s);
-                    const active = s.status === 'active' && s.start_time <= subscriptionClock && s.end_time > subscriptionClock;
-                    return (
-                      <tr key={s.id}>
-                        <td>{s.plan_name || s.plan_id}</td>
-                        <td><span className={badge.cls}>{badge.text}</span></td>
-                        <td>
-                          {s.amount_total > 0
-                            ? <><QuotaAmount value={s.amount_used} /> / <QuotaAmount value={s.amount_total} unit />（≈{fmtYuan(yuanOf(s.amount_used))} / {fmtYuan(yuanOf(s.amount_total))}）</>
-                            : <><QuotaAmount value={s.amount_used} unit /> / {t('不限')}</>}
-                        </td>
-                        <td>{s.end_time > 0 ? formatDateTime(s.end_time, i18n.language) : '—'}</td>
-                        <td>{active && s.next_reset_time > 0 ? formatDateTime(s.next_reset_time, i18n.language) : '—'}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      )}
-
-      <Card title={t('邀请计划')}>
-        <p className="wallet-referral-description">{t('分享邀请链接。若平台发放注册奖励，可在这里领取到钱包。')}</p>
-        <dl className="wallet-referral-metrics">
-          <div>
-            <dt>{t('待领取奖励')}</dt>
-            <dd><QuotaAmount value={me?.aff_quota} unit /></dd>
-          </div>
-          <div>
-            <dt>{t('累计注册奖励')}</dt>
-            <dd><QuotaAmount value={me?.aff_history_quota} unit /></dd>
-          </div>
-          <div>
-            <dt>{t('已邀请人数')}</dt>
-            <dd>{typeof me?.aff_count === 'number' ? formatNumber(me.aff_count, i18n.language) : '—'}</dd>
-          </div>
-        </dl>
-        <div className="wallet-referral-link">
-          {inviteLink ? (
-            <code className="key-value wallet-referral-url">{inviteLink}</code>
-          ) : (
-            <p className="wallet-referral-status" role={inviteLoading ? 'status' : undefined}>
-              {t(inviteLoading ? '加载中…' : '邀请链接暂不可用')}
-            </p>
-          )}
-          <Button variant="outline" size="sm" onClick={() => { void copyInviteLink(); }} disabled={!inviteLink}>
-            {t('复制邀请链接')}
-          </Button>
-          <Button size="sm" onClick={() => void claimAff()} disabled={claiming || !me?.aff_quota}>
-            {claiming ? t('领取中...') : t('领取奖励')}
-          </Button>
-        </div>
-        <WalletCashback />
-      </Card>
-
-      <Card title={t('兑换码充值')} bodyClassName="">        <form onSubmit={(e: FormEvent) => {
+      <Card title={t('兑换码充值')}>
+        <form onSubmit={(e: FormEvent) => {
           e.preventDefault();
           const code = redeemCode.trim();
           if (!code) {
@@ -1221,11 +1290,15 @@ export default function Wallet(): JSX.Element {
         </form>
       </Card>
 
-      <WalletLedger key={`${me?.quota}:${me?.used_quota}:${me?.remaining}`} preview />
+      </>}
+
+      {(section === 'overview' || section === 'bills') && (
+        <WalletLedger key={`${me?.quota}:${me?.used_quota}:${me?.remaining}`} preview />
+      )}
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
-      <Card
+      {section === 'bills' && <Card
         title={<span id="wallet-orders" tabIndex={-1}>{ordersLoading || ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
         actions={
           <div className="wallet-payment-return-actions">
@@ -1337,7 +1410,7 @@ export default function Wallet(): JSX.Element {
             </table>
           </div>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }
