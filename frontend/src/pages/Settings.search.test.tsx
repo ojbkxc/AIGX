@@ -111,7 +111,7 @@ describe('Settings 页内搜索', () => {
 
   it('does not focus an anchor belonging to another tab', async () => {
     renderSettings('/settings?tab=general&section=settings-sec-cloudsync');
-    await waitFor(() => expect(document.getElementById('settings-sec-fx')).not.toBeNull());
+    await waitFor(() => expect(document.getElementById('settings-sec-legal')).not.toBeNull());
     expect(document.activeElement?.id).not.toBe('settings-sec-cloudsync');
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
