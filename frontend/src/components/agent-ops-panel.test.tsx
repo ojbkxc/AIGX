@@ -21,6 +21,12 @@ const getPurge = vi.fn();
 const listChannels = vi.fn();
 const listRequestLogs = vi.fn();
 const getRealtime = vi.fn();
+const request = vi.fn();
+
+vi.mock('../api/client', () => ({
+  API_BASE: '/api',
+  request: (...a: unknown[]) => request(...a),
+}));
 
 vi.mock('../api', () => ({
   api: {
@@ -55,6 +61,7 @@ function logRow(patch: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  request.mockResolvedValue({ success: true, data: { total: 0, needs_human: 0, human_requested: 0, awaiting_user_confirmation: 0 } });
   getRealtime.mockResolvedValue({ success: true, data: { window_secs: 300, total_requests: 0, errors: 0 } });
 });
 
@@ -64,6 +71,7 @@ afterEach(() => {
   listChannels.mockReset();
   listRequestLogs.mockReset();
   getRealtime.mockReset();
+  request.mockReset();
 });
 
 describe('运行信息侧栏 — 各来源独立', () => {
@@ -191,7 +199,7 @@ describe('运行信息侧栏 — 刷新降级', () => {
 
     await screen.findByText('最近错误状态未能更新');
     expect(screen.getAllByText('刷新失败，显示上次数据')).toHaveLength(2);
-    expect(screen.getAllByText(/数据读取时间/)).toHaveLength(2);
+    expect(screen.getAllByText(/数据读取时间/).filter((stamp) => stamp.closest('.agent-ops-source-status'))).toHaveLength(2);
     expect(screen.getByText('gpt-4o')).toBeTruthy();
     expect(screen.getByText('本地上游')).toBeTruthy();
     expect(screen.queryByText('这批最近请求未发现错误')).toBeNull();
@@ -284,5 +292,56 @@ describe('运行信息侧栏 — 纯函数取值表', () => {
       `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,
     );
     expect(fmtStamp(Number.NaN)).toBe('—');
+  });
+});
+
+describe('运行信息侧栏 — 客服分流', () => {
+  beforeEach(() => {
+    getPurge.mockReturnValue(ok(purgeData()));
+    listChannels.mockReturnValue(ok([]));
+    listRequestLogs.mockReturnValue(ok([]));
+  });
+
+  const summary = { total: 12, needs_human: 9, human_requested: 2, awaiting_user_confirmation: 3 };
+
+  it('按实际两类结果展示，人工请求是子集，读取与工单跳转不触发写入', async () => {
+    request.mockReturnValue(ok({ ...summary, draft_ready: 99, email: 'not-shown@example.test' }));
+    render(<AgentOpsPanel />);
+    const panel = within(screen.getByRole('region', { name: '客服分流' }));
+    const count = (label: string) => panel.getByText(label).parentElement?.querySelector('dd')?.textContent;
+    expect(panel.getByText('正在读取客服分流…')).toBeTruthy();
+    await panel.findByText('等待用户确认');
+    expect(count('未关闭工单总数')).toBe('12');
+    expect(count('需人工处理')).toBe('9');
+    expect(count('其中：用户要求人工')).toBe('2');
+    expect(count('等待用户确认')).toBe('3');
+    expect(panel.queryByText('not-shown@example.test')).toBeNull();
+    expect(panel.getByRole('link', { name: '前往工单处理' }).getAttribute('href')).toBe('/tickets');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith('GET', '/api/admin/tickets/triage-summary', null, { signal: expect.any(AbortSignal) });
+  });
+
+  it('总数包含旧记录时说明范围，不将旧记录计入等待确认', async () => {
+    request.mockReturnValue(ok({ ...summary, total: 13, draft_ready: 1 }));
+    render(<AgentOpsPanel />);
+    const panel = within(screen.getByRole('region', { name: '客服分流' }));
+    await panel.findByText('总数包含尚未形成分流结果的工单。');
+    expect(panel.getByText('等待用户确认').parentElement?.querySelector('dd')?.textContent).toBe('3');
+  });
+
+  it('缺少准确的确认计数不把旧草稿数当确认数；错误状态可重试', async () => {
+    request.mockReturnValueOnce(ok({ total: 12, needs_human: 9, human_requested: 2, draft_ready: 3 }))
+      .mockReturnValueOnce(ok(summary)).mockRejectedValue(new Error('do not display raw error'));
+    render(<AgentOpsPanel />);
+    const panel = within(screen.getByRole('region', { name: '客服分流' }));
+    await panel.findByText('未能读取分流数据');
+    expect(panel.queryByText('等待用户确认')).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: '重试分流概览' }));
+    await panel.findByText('等待用户确认');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await panel.findByText('分流刷新失败，显示上次数据');
+    expect(panel.getByText(/数据读取时间/)).toBeTruthy();
+    expect(panel.getByText('3')).toBeTruthy();
+    expect(panel.queryByText('do not display raw error')).toBeNull();
   });
 });

@@ -844,6 +844,59 @@ try {
     log('PASS — 工单删除只隐藏已关闭记录，权限、重复操作、历史保留和重开恢复可见均通过');
   }
 
+  // Local support templates are sent at creation only for exact safe FAQs.
+  // Real customer and admin authorization still go through the disposable gateway.
+  {
+    const tickets = '/api/tickets';
+    const adminTickets = '/api/admin/tickets';
+    const summaryPath = adminTickets + '/triage-summary';
+    const handoffPath = tickets + '/request-human';
+    const ownerDetail = (id) => api(base, 'GET', tickets + '?id=' + encodeURIComponent(id), undefined, customerToken);
+    const adminDetail = (id) => api(base, 'GET', adminTickets + '?id=' + encodeURIComponent(id), undefined, adminToken);
+    const summaryBefore = (await api(base, 'GET', summaryPath, undefined, adminToken)).body?.data;
+    const denied = await api(base, 'GET', summaryPath, undefined, customerToken);
+    const faq = await api(base, 'POST', tickets, {
+      subject: '使用咨询', level: 0, message: '钱包在哪里？',
+    }, customerToken);
+    const finance = await api(base, 'POST', tickets, {
+      subject: '退款', level: 0, message: '钱包在哪里？ e2e-private-order-note',
+    }, customerToken);
+    const f = faq.body?.data?.id;
+    const m = finance.body?.data?.id;
+    if (!summaryBefore || ![401, 403].includes(denied.status) || !f || !m ||
+        faq.body.data.status !== 0 || faq.body.data.support_outcome !== 'awaiting_user_confirmation' ||
+        finance.body.data.support_outcome !== 'human_required') die('工单分流没有严格区分固定模板与人工处理');
+    const faqDetail = (await ownerDetail(f)).body?.data;
+    const financeDetail = (await adminDetail(m)).body?.data;
+    const summaryInitial = await api(base, 'GET', summaryPath, undefined, adminToken);
+    const counted = summaryInitial.body?.data;
+    if (faqDetail?.message?.length !== 2 || faqDetail.message[1]?.origin !== 'automated_support' ||
+        faqDetail.message[1]?.message !== '登录后在菜单中打开「钱包」，即可查看余额及相关记录。' ||
+        financeDetail?.message?.length !== 1 || financeDetail?.support_triage?.state !== 'human_required' ||
+        financeDetail.support_triage.reason !== 'billing_review' ||
+        counted?.total !== summaryBefore.total + 2 || counted.needs_human !== summaryBefore.needs_human + 1 ||
+        counted.awaiting_user_confirmation !== summaryBefore.awaiting_user_confirmation + 1 ||
+        summaryInitial.text.includes('e2e-private-order-note')) die('FAQ 必须只发一条固定回复，计数不泄露正文');
+    const foreign = await api(base, 'POST', handoffPath, { id: f }, adminToken);
+    const requestHuman = () => api(base, 'POST', handoffPath, { id: f }, customerToken);
+    const first = await requestHuman();
+    const again = await requestHuman();
+    if (foreign.status !== 404 || !first.ok || first.body?.data?.id !== f ||
+        !Number.isInteger(first.body.data.human_requested_at) ||
+        first.body.data.human_requested_at !== again.body?.data?.human_requested_at ||
+        (await ownerDetail(f)).body?.data?.support_outcome !== 'human_required') {
+      die('人工请求须仅限本人、保留首次时间、切换到人工流程');
+    }
+    const human = await api(base, 'POST', adminTickets + '/reply', { id: f, message: 'e2e manual reply' }, adminToken);
+    const manualDetail = (await ownerDetail(f)).body?.data;
+    if (!human.ok || manualDetail?.human_requested_at !== null || manualDetail?.message?.length !== 3 ||
+        manualDetail.message[2]?.origin !== 'human_support') die('人工回复必须准确标注且落盘后清除待人工请求');
+    const close = await api(base, 'POST', tickets + '/close', { id: f }, customerToken);
+    await api(base, 'POST', tickets + '/close', { id: m }, customerToken);
+    if (!close.ok || (await ownerDetail(f)).body?.data?.status !== 1 || (await requestHuman()).status !== 409) die('工单应只有用户手动确认才关闭，关闭后不同意人工请求');
+    log('PASS — 安全 FAQ 只发一条固定模板，敏感诉求转人工，人工标记与用户关闭行为正确');
+  }
+
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
     process.execPath,

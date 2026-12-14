@@ -544,6 +544,7 @@ export interface TicketMessageItem {
   message: string;
   created_at: number;
   is_me: boolean;
+  origin?: 'customer' | 'human_support' | 'automated_support' | 'operator_tool';
   [key: string]: unknown;
 }
 
@@ -559,6 +560,10 @@ export interface TicketItem {
   updated_at: number;
   /** 详情接口附带的消息列表 */
   message?: TicketMessageItem[];
+  human_requested_at?: number | null;
+  support_outcome?: 'awaiting_user_confirmation' | 'human_required';
+  /** 管理员详情才会带规则建议；此字段不属于对话。 */
+  support_triage?: { state: 'draft_ready' | 'human_required'; reason: string; draft?: string };
   /** 管理端列表附带（邮箱由后端补时可选） */
   email?: string;
   [key: string]: unknown;

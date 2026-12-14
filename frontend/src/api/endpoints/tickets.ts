@@ -112,6 +112,8 @@ export const endpoints = {
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/tickets`, data),
   replyTicket: (id: string, message: string): Promise<ApiResponse<TicketItem>> =>
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/tickets/reply`, { id, message }),
+  requestTicketHuman: (id: string): Promise<ApiResponse<{ id: string; human_requested_at: number }>> =>
+    request('POST', `${API_BASE}/tickets/request-human`, { id }),
   closeTicket: (id: string): Promise<ApiResponse<TicketItem>> =>
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/tickets/close`, { id }),
   /** 管理员工单列表/详情 */

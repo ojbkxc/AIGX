@@ -209,6 +209,7 @@ function cacheGroup(): HTMLElement {
 beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
+  localStorage.setItem('mpg:display', JSON.stringify({ currency: 'CNY', unit: '1m' }));
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
   fetchMock = vi.fn();
@@ -421,7 +422,7 @@ describe('pricingUnits — 展示格式', () => {
 });
 
 describe('ModelPricePage — 价格换算与展示', () => {
-  it('默认 CNY / 1M：按量价三行（输入/输出/缓存）+ 表头单位', async () => {
+  it('保存的 CNY / 1M：按量价三行（输入/输出/缓存）+ 表头单位', async () => {
     setAdmin();
     stubPricingApi();
     renderPage();
@@ -523,7 +524,7 @@ describe('ModelPricePage — 价格换算与展示', () => {
     const opts = Array.from(
       (screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).options,
     ).map((o) => o.value);
-    expect(opts).toEqual(['CNY', 'USD']);
+    expect(opts).toEqual(['USD', 'CNY']);
   });
 });
 
@@ -1657,38 +1658,28 @@ describe('ModelPricePage — 展示偏好持久化', () => {
     expect((screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).value).toBe('USD');
   });
 
-  it('非法持久化值收敛：currency 不在可选清单 → CNY；unit 非法 → 默认 1M', async () => {
+  it('非法持久化值回落 USD / 每百万 Token', async () => {
     setAdmin();
     localStorage.setItem('mpg:display', JSON.stringify({ currency: 'XXX', unit: 'bad' }));
     stubPricingApi();
     renderPage();
-    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
-
-    await waitFor(() =>
-      expect((screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).value).toBe('CNY'),
-    );
-    const row = rowOf('gpt-4o-mini');
-    await waitFor(() => expect(within(row).getByText('¥2.5')).toBeTruthy());
-    await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({
-        currency: 'CNY',
-        unit: '1m',
-      });
-    });
+    await screen.findByText('gpt-4o-mini');
+    expect((screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).value).toBe('USD');
+    expect(within(rowOf('gpt-4o-mini')).getByText('$1')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({ currency: 'USD', unit: '1m' });
   });
 
-  it('写回 localStorage 恒为 unit:1m；缺省币种为 CNY', async () => {
+  it('新访客默认看到 USD，沿用同一汇率、每百万 Token 和按次单位', async () => {
     setAdmin();
+    localStorage.removeItem('mpg:display');
     stubPricingApi();
     renderPage();
-    await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
-
-    await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({
-        currency: 'CNY',
-        unit: '1m',
-      });
-    });
+    await screen.findByText('gpt-4o-mini');
+    expect((screen.getByRole('combobox', { name: '货币' }) as HTMLSelectElement).value).toBe('USD');
+    expect(screen.getByRole('columnheader', { name: '按量价（$/百万 Token）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '按次价（$/次）' })).toBeTruthy();
+    expect(within(rowOf('gpt-4o-mini')).getByText('$0.16')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({ currency: 'USD', unit: '1m' });
   });
 
   it('货币切换也写回 localStorage', async () => {

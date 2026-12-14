@@ -627,6 +627,10 @@ test.describe('模型管理', () => {
     // 模型管理倍率面板不应出现（那是 /model-manage 的内容）
     await expect(page.locator('.ratio-panel')).toHaveCount(0);
 
+    const displayCurrency = page.getByRole('combobox', { name: '货币' });
+    await expect(displayCurrency).toHaveValue('USD');
+    await displayCurrency.selectOption('CNY');
+
     // 顶部计费方式提示条（来自 user_billing_mode，桩为 token）
     const billing = page.locator('.mpg-billing');
     await expect(billing).toBeVisible();
@@ -691,7 +695,7 @@ test.describe('模型管理', () => {
     // 计数：可见 4（有价且上架）/ 共 6（全集，含未定价与已下架）
     await expect(page.locator('.mpg-count')).toContainText('可见 4 / 共 6 个模型');
 
-    // 按量价单元格：输入/输出/缓存三行小布局（CNY/百万；默认币种 CNY、单位 1M）
+    // 按量价单元格：输入/输出/缓存三行小布局（CNY/百万；已切换 CNY、单位 1M）
     const glmRow = table.locator('tbody tr').filter({ hasText: 'glm-4.7-flash' });
     const glmVolume = glmRow.locator('td').nth(2);
     await expect(glmVolume).toContainText('输入');
@@ -801,6 +805,10 @@ test.describe('模型管理', () => {
     await loginAsUser(page);
     await page.goto('/pricing');
     await expect(page).toHaveURL(/\/pricing$/);
+
+    const displayCurrency = page.getByRole('combobox', { name: '货币' });
+    await expect(displayCurrency).toHaveValue('USD');
+    await displayCurrency.selectOption('CNY');
 
     // 顶部计费方式提示条对普通用户同样可见（知道自己是哪种扣费）
     await expect(page.locator('.mpg-billing')).toContainText('按量计费');

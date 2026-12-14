@@ -153,7 +153,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         "reply" => {
                             let body: admin::tickets::ReplyTicketRequest =
                                 parse_tool_args("aigx_ticket_ops", a)?;
-                            out(admin::handle_admin_reply_ticket(
+                            out(admin::tickets::handle_operator_tool_reply_ticket(
                                 State(s.clone()),
                                 h.clone(),
                                 Json(body),
@@ -163,7 +163,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         "close" => {
                             let body: admin::tickets::CloseTicketRequest =
                                 parse_tool_args("aigx_ticket_ops", a)?;
-                            out(admin::handle_admin_close_ticket(
+                            out(admin::tickets::handle_operator_tool_close_ticket(
                                 State(s.clone()),
                                 h.clone(),
                                 Json(body),

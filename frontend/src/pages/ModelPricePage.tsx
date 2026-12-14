@@ -92,7 +92,7 @@
  * `embedded` 为 true 时隐藏自身 PageHeader（宿主页已有标题），其余行为不变 ——
  * 全站只保留这一套客户价格实现，规则/展示不再分叉。
  *
- * 货币/单位选择持久化在 localStorage `mpg:display`（缺省 CNY / 1M）。
+ * 货币/单位选择持久化在 localStorage `mpg:display`（缺省 USD / 1M）。
  * 排序：默认按输入价升序；混合计价类型视图下价格排序禁用（量纲不可比），
  * 排序控件退化为模型名升序。移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
@@ -627,20 +627,27 @@ const PRICE_TYPE_OPTIONS: Array<['all' | PriceType, string]> = [
   ['free', '免费'],
 ];
 
+const DISPLAY_CURRENCIES = ['USD', 'CNY'] as const;
+type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
+
+function isDisplayCurrency(value: unknown): value is DisplayCurrency {
+  return value === 'USD' || value === 'CNY';
+}
+
 /**
- * 读持久化的展示偏好：JSON 解析失败 / 形状不对 / 非法值一律回落缺省（CNY）。
+ * 读持久化的展示偏好：只保留支持的币种；缺省以 USD 展示。
  *
  * **单位恒为 1M（每百万 Token）**：按量价口径统一为「元 / 百万 Token」，
  * 不再提供 1K 视图（旧版本存过 `unit:"1k"` 也一律忽略，避免用户看到 ÷1000 的价）。
  */
-function readPersistedDisplay(): { currency: string; unit: TokenUnit } {
-  const fallback = { currency: 'CNY', unit: '1m' as TokenUnit };
+function readPersistedDisplay(): { currency: DisplayCurrency; unit: TokenUnit } {
+  const fallback = { currency: 'USD', unit: '1m' } as const;
   try {
     const raw = localStorage.getItem(DISPLAY_STORE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as { currency?: unknown };
     return {
-      currency: typeof parsed.currency === 'string' && parsed.currency !== '' ? parsed.currency : 'CNY',
+      currency: isDisplayCurrency(parsed.currency) ? parsed.currency : fallback.currency,
       unit: '1m',
     };
   } catch {
@@ -1236,9 +1243,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     [data],
   );
 
-  /** 币种选项：只展示 CNY 与 USD（后端可能下发更多币种，本页不展示；见需求）。 */
-  const currencyCodes = useMemo<string[]>(() => ['CNY', 'USD'], []);
-
   // 汇率（1 USD = ? CNY）：与显示币种无关，恒取 CNY 汇率；后端未配置（0/缺失）兜底 7.3。
   // USD 视图按 cny ÷ fx 换算（见 toDisplayPrice），CNY 视图不参与该汇率计算。
   const cnyRate = currencies.CNY;
@@ -1251,12 +1255,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 仅按数值启发式提示（不阻塞展示）。
   const fxIsOne = Math.abs(fx - 1) < 0.01;
   const cnyConfigured = currenciesConfigured?.CNY;
-
-  // P2-2 兜底：持久化的币种不在可选清单（脏值 / 旧版本存了 JPY 等）时收敛回 CNY。
-  // render 期派生状态收敛（同 ListPage everLoaded 的钳位模式）：data 到位后收敛一次即停。
-  if (data && !currencyCodes.includes(currency)) {
-    setCurrency('CNY');
-  }
 
   // P2-2 写回：币种变化即持久化（单位恒 1m）；写入失败（隐私模式等）静默降级为不持久化。
   useEffect(() => {
@@ -1656,10 +1654,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     <select
       className="form-input mpg-mini-select mpg-currency"
       value={currency}
-      onChange={(e) => setCurrency(e.target.value)}
+      onChange={(e) => { if (isDisplayCurrency(e.target.value)) setCurrency(e.target.value); }}
       aria-label={t('货币')}
     >
-      {currencyCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+      {DISPLAY_CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
     </select>
   );
   const refreshButton = (

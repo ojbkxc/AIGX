@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus, ChevronLeft, Send, X, Columns3 } from 'lucide-react';
 import { api } from '../api';
@@ -24,6 +24,7 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import PageHeader from '../components/PageHeader';
+import TicketThread, { needsHuman, ticketDate } from '../components/TicketThread';
 
 const LS_PSZ = tablePageSizeKey('tickets');
 const LS_TCOLS = tableColcfgKey('tickets');
@@ -40,7 +41,7 @@ function ticketsColDefs(admin: boolean): TableColumnDef[] {
     { key: 'act', label: '操作', width: 100, locked: true },
   ];
 }
-import type { TicketItem, TicketMessageItem } from '../types';
+import type { TicketItem } from '../types';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import './Tickets.css';
 
@@ -71,8 +72,24 @@ function replyBadge(t: (k: string) => string, replyStatus: number): JSX.Element 
 }
 
 function fmtTime(ts: number | undefined): string {
-  if (!ts) return '—';
-  return new Date(ts > 1e12 ? ts : ts * 1000).toLocaleString();
+  return ticketDate(ts)?.toLocaleString() ?? '—';
+}
+
+type DetailAction = 'reply' | 'close' | 'human' | 'archive';
+const DETAIL_POLL_MS = 15_000;
+const triageReasonLabels: Record<string, string> = {
+  human_requested: '用户已申请人工客服。',
+  api_docs: '匹配到 API 接入指南。',
+  model_setup: '匹配到模型选择与配置说明。',
+  wallet_location: '匹配到钱包和用量入口说明。',
+  payment_review: '涉及支付，核对后决定是否补加平台额度。',
+  billing_review: '涉及支付，核对后决定是否补加平台额度。',
+};
+
+function triageReason(reason: string): string {
+  return Object.prototype.hasOwnProperty.call(triageReasonLabels, reason)
+    ? triageReasonLabels[reason]
+    : '需要查看工单上下文并人工核实。';
 }
 
 export default function Tickets(): JSX.Element {
@@ -87,12 +104,16 @@ export default function Tickets(): JSX.Element {
   // 列表态 / 详情态
   const [archiveConfirm, setArchiveConfirm] = useState<ConfirmState | null>(null);
   const [detail, setDetail] = useState<TicketItem | null>(null);
-  const [messages, setMessages] = useState<TicketMessageItem[]>([]);
-  const [replyText, setReplyText] = useState('');
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, { text: string }>>(new Map());
+  const replyText = detail ? drafts.get(detail.id)?.text ?? '' : '';
+  const [refreshingDetail, setRefreshingDetail] = useState(false);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const [detailError, setDetailError] = useState('');
   const detailGeneration = useRef(0);
+  const detailReadSequence = useRef(0);
+  const activeRead = useRef<number | null>(null);
   const mutationPending = useRef(false);
-  const [pendingAction, setPendingAction] = useState<{ id: string; kind: 'reply' | 'close' } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ id: string; kind: DetailAction } | null>(null);
 
   // 新建工单表单
   const orderNo = admin ? null : supportOrderNumber((location.state as { orderSupport?: unknown } | null)?.orderSupport);
@@ -200,38 +221,66 @@ export default function Tickets(): JSX.Element {
     }
   }, [listQuery.isError, listQuery.isSuccess, listQuery.error]);
 
-  const loadDetail = async (id: string, generation: number) => {
+  const loadDetail = useCallback(async (id: string, generation: number, silent = false) => {
+    if (silent && (activeRead.current !== null || mutationPending.current)) return;
+    const sequence = ++detailReadSequence.current;
+    activeRead.current = sequence;
+    if (!silent) setRefreshingDetail(true);
+    const current = () => detailGeneration.current === generation && detailReadSequence.current === sequence;
     try {
       const res = admin ? await api.adminListTickets({ id }) : await api.listTickets(id);
-      if (detailGeneration.current !== generation) return;
-      const data = res?.data;
-      const ticket = (Array.isArray(data) ? (data as unknown as TicketItem[])[0] : data) as TicketItem | undefined;
-      if (!ticket) {
-        addToast(t('工单不存在'), 'error');
-        return;
-      }
+      if (!current()) return;
+      const ticket = Array.isArray(res?.data) ? res.data[0] : res?.data;
+      if (res?.success !== true || !ticket || ticket.id !== id) throw new Error(t('工单不存在'));
       setDetail(ticket);
-      setMessages(Array.isArray(ticket.message) ? (ticket.message as TicketMessageItem[]) : []);
+      if (!silent) setDetailError('');
     } catch (err) {
-      if (detailGeneration.current === generation) {
-        setDetailError(err instanceof Error ? err.message : String(err));
-      }
+      if (current() && !silent) setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (activeRead.current === sequence) activeRead.current = null;
+      if (current() && !silent) setRefreshingDetail(false);
     }
-  };
+  }, [admin, t]);
+
+  const detailId = detail?.id;
+  const detailStatus = detail?.status;
+  useEffect(() => {
+    if (!detailId || detailStatus !== 0) return;
+    const generation = detailGeneration.current;
+    const poll = () => {
+      if (document.visibilityState === 'visible') void loadDetail(detailId, generation, true);
+    };
+    const timer = window.setInterval(poll, DETAIL_POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [detailId, detailStatus, loadDetail]);
 
   const openDetail = (id: string) => {
     setDetailError('');
-    setReplyText('');
     return loadDetail(id, ++detailGeneration.current);
   };
 
   const closeDetail = () => {
     ++detailGeneration.current;
+    ++detailReadSequence.current;
+    activeRead.current = null;
+    setRefreshingDetail(false);
     setArchiveConfirm(null);
     setDetail(null);
-    setMessages([]);
-    setReplyText('');
     setDetailError('');
+  };
+
+  const setReplyText = (text: string) => {
+    if (!detailId) return;
+    setDrafts((old) => {
+      const next = new Map(old);
+      if (text) next.set(detailId, { text });
+      else next.delete(detailId);
+      return next;
+    });
   };
 
   const handleCreate = async (e: FormEvent) => {
@@ -263,33 +312,57 @@ export default function Tickets(): JSX.Element {
     }
   };
 
-  const mutateDetail = async (kind: 'reply' | 'close') => {
-    if (!detail || mutationPending.current) return;
-    const message = replyText.trim();
+  const mutateDetail = async (kind: Exclude<DetailAction, 'archive'>) => {
+    if (!detail || detail.status !== 0 || mutationPending.current) return;
+    if (kind === 'human' && (admin || ticketDate(detail.human_requested_at))) return;
+    const id = detail.id;
+    const sentDraft = drafts.get(id);
+    const message = sentDraft?.text.trim();
     if (kind === 'reply' && !message) {
       addToast(t('回复内容不能为空'), 'error');
       return;
     }
-    const id = detail.id;
     const generation = detailGeneration.current;
+    ++detailReadSequence.current; // read started before a write must not overwrite the confirmed state
+    activeRead.current = null;
+    setRefreshingDetail(false);
     mutationPending.current = true;
     setPendingAction({ id, kind });
     setDetailError('');
     try {
-      const res = kind === 'reply'
-        ? await (admin ? api.adminReplyTicket(id, message) : api.replyTicket(id, message))
-        : await (admin ? api.adminCloseTicket(id) : api.closeTicket(id));
-      addToast(t(kind === 'reply' ? '回复成功' : '工单已关闭'));
+      if (kind === 'human') {
+        const res = await api.requestTicketHuman(id);
+        const at = res?.data?.human_requested_at;
+        if (res?.success !== true || res.data?.id !== id || !ticketDate(at)) {
+          throw new Error(t('未能确认人工申请，请刷新后重试。'));
+        }
+        if (detailGeneration.current === generation) {
+          setDetail((current) => current?.id === id ? { ...current, human_requested_at: at, support_outcome: 'human_required' } : current);
+        }
+      } else {
+        const res = kind === 'reply' && message
+          ? await (admin ? api.adminReplyTicket(id, message) : api.replyTicket(id, message))
+          : await (admin ? api.adminCloseTicket(id) : api.closeTicket(id));
+        if (res?.success !== true || res.data?.id !== id) throw new Error(t('未能确认操作结果，请刷新工单。'));
+        const saved = res.data;
+        if (detailGeneration.current === generation) {
+          setDetail((current) => current?.id === id ? { ...current, ...saved } : current);
+        }
+        if (kind === 'reply') {
+          setDrafts((old) => {
+            if (old.get(id) !== sentDraft) return old;
+            const next = new Map(old);
+            next.delete(id);
+            return next;
+          });
+        }
+        addToast(t(kind === 'reply' ? '回复成功' : '工单已关闭'));
+      }
       void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
-      if (detailGeneration.current !== generation) return;
-      if (res?.data) setDetail(res.data);
-      if (kind === 'reply') setReplyText('');
-      await loadDetail(id, generation);
+      if (detailGeneration.current === generation) await loadDetail(id, generation);
     } catch (err) {
       if (detailGeneration.current === generation) {
         setDetailError(err instanceof Error ? err.message : String(err));
-      } else {
-        addToast(err instanceof Error ? err.message : String(err), 'error');
       }
     } finally {
       mutationPending.current = false;
@@ -307,12 +380,25 @@ export default function Tickets(): JSX.Element {
       danger: true,
       message: t('仅从当前列表移除，工单和对话记录仍会保留。'),
       onConfirm: async () => {
-        if (detailGeneration.current !== generation) return;
-        const response = await (admin ? api.adminArchiveTicket(id) : api.archiveTicket(id));
-        if (!response?.success) throw new Error(t('未能确认删除工单'));
-        await queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
-        if (detailGeneration.current === generation) closeDetail();
-        addToast(t('工单已从列表移除'));
+        if (detailGeneration.current !== generation || mutationPending.current) return;
+        mutationPending.current = true;
+        setPendingAction({ id, kind: 'archive' });
+        try {
+          const response = await (admin ? api.adminArchiveTicket(id) : api.archiveTicket(id));
+          if (!response?.success) throw new Error(t('未能确认删除工单'));
+          await queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+          setDrafts((old) => {
+            if (!old.has(id)) return old;
+            const next = new Map(old);
+            next.delete(id);
+            return next;
+          });
+          if (detailGeneration.current === generation) closeDetail();
+          addToast(t('工单已从列表移除'));
+        } finally {
+          mutationPending.current = false;
+          setPendingAction(null);
+        }
       },
     });
   };
@@ -320,11 +406,21 @@ export default function Tickets(): JSX.Element {
   // ── 详情视图 ──────────────────────────────────────────
   if (detail) {
     const closed = detail.status === 1;
+    const waitingForHuman = ticketDate(detail.human_requested_at) !== null;
+    const requiresHuman = needsHuman(detail);
+    const awaitingOwnerConfirm = !admin && !waitingForHuman && detail.support_outcome === 'awaiting_user_confirmation';
+    const triage = admin && !closed ? detail.support_triage : undefined;
+    // Only use the authenticated detail's owner ID. Never derive a user or
+    // an amount from the conversation, a suggestion, or the URL.
+    const quotaUserId = admin && !closed && typeof detail.user_id === 'string' &&
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(detail.user_id) ? detail.user_id : null;
+    const activeAction = pendingAction?.id === detail.id ? pendingAction.kind : null;
+    const disabled = pendingAction !== null;
     return (
-      <div>
+      <div className="tk-detail">
         <div className="page-header">
           <button className="tk-back" type="button" onClick={closeDetail}>
-            <ChevronLeft size={16} />
+            <ChevronLeft size={16} aria-hidden="true" />
             {t('返回')}
           </button>
           <h1>{detail.subject}</h1>
@@ -334,58 +430,104 @@ export default function Tickets(): JSX.Element {
         {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
         <Card
-          title={
-            <div className="tk-meta">
+          className="tk-conversation"
+          bodyClassName="tk-conversation-body"
+          title={(
+            <span className="tk-meta">
               {statusBadge(t, detail.status)}
               {replyBadge(t, detail.reply_status)}
               <Badge tone={levelTone(detail.level)}>{levelText(t, detail.level)}</Badge>
-            </div>
-          }
-          actions={<span className="tk-time">{t('最后更新')}: {fmtTime(detail.updated_at)}</span>}
+              {admin && !closed && requiresHuman && <Badge tone="warning">{t('需人工')}</Badge>}
+            </span>
+          )}
+          actions={(
+            <Button variant="outline" size="sm" disabled={disabled || refreshingDetail}
+              onClick={() => void loadDetail(detail.id, detailGeneration.current)}>
+              {refreshingDetail ? t('刷新中…') : t('刷新对话')}
+            </Button>
+          )}
         >
-          <div className="tk-thread">
-            {messages.length === 0 ? (
-              <EmptyState message={t('暂无工单')} />
-            ) : (
-              messages.map((m) => (
-                <div key={m.id} className={`tk-msg ${m.is_me ? 'tk-msg-me' : 'tk-msg-other'}`}>
-                  <div className="tk-msg-head">
-                    <span>{m.is_me ? t('我') : t('客服')}</span>
-                    <span className="tk-msg-time">{fmtTime(m.created_at)}</span>
-                  </div>
-                  <div className="tk-msg-body">{m.message}</div>
-                </div>
-              ))
-            )}
-          </div>
+          <TicketThread key={detail.id} messages={Array.isArray(detail.message) ? detail.message : []} admin={admin} />
 
-          {closed && (
+          {closed ? (
             <div className="tk-reply-actions">
-              <Button variant="outline" onClick={confirmArchive} disabled={pendingAction !== null}>
+              <Button variant="outline" onClick={confirmArchive} disabled={disabled}>
                 {t('删除工单')}
               </Button>
             </div>
-          )}
-          {!closed && (
-            <div className="tk-reply-box">
-              <Textarea
-                placeholder={t('输入回复内容…')}
-                value={replyText}
-                disabled={pendingAction?.id === detail.id}
-                onChange={(e) => setReplyText(e.target.value)}
-                rows={3}
-              />
-              <div className="tk-reply-actions">
-                <Button variant="outline" onClick={() => void mutateDetail('close')} disabled={pendingAction !== null}>
-                  <X size={15} />
-                  {t('关闭工单')}
-                </Button>
-                <Button onClick={() => void mutateDetail('reply')} disabled={pendingAction !== null}>
-                  <Send size={15} />
-                  {pendingAction?.id === detail.id && pendingAction.kind === 'reply' ? t('发送中...') : t('发送回复')}
-                </Button>
-              </div>
-            </div>
+          ) : (
+            <>
+              {triage && (
+                <details className="tk-triage">
+                  <summary>{triage.state === 'human_required' ? t('需人工核实') : t('查看规则建议')}</summary>
+                  <p>{t(triageReason(triage.reason))}</p>
+                  {triage.state === 'draft_ready' && triage.draft?.trim() && (
+                    <>
+                      <p className="tk-suggested-draft">{triage.draft}</p>
+                      <Button size="sm" variant="outline" disabled={disabled || Boolean(replyText.trim())} onClick={() => {
+                        if (!triage.draft || replyText.trim()) return;
+                        setReplyText(triage.draft);
+                        composer.current?.focus();
+                      }}>{t('填入回复框')}</Button>
+                    </>
+                  )}
+                  <p className="form-hint">{t('规则建议仅管理员可见，核对后手动发送。')}</p>
+                </details>
+              )}
+              {quotaUserId && (
+                <div className="tk-quota-review">
+                  <Link className="btn btn-outline btn-sm"
+                    to={`/users?${new URLSearchParams({ user_id: quotaUserId })}`}
+                    target="_blank" rel="noopener noreferrer">
+                    {t('核对并补加额度')}
+                  </Link>
+                  <p className="form-hint">{t('工单留言不能作为加额授权。请核对订单或到账记录，再在用户管理中确认。')}</p>
+                </div>
+              )}
+              {!admin && !waitingForHuman && detail.support_outcome === 'human_required' && (
+                <p className="tk-outcome" role="status">{t('需人工客服核实，工单仍开放。')}</p>
+              )}
+              {awaitingOwnerConfirm && (
+                <div className="tk-outcome">
+                  <p>{t('这条回复按固定规则生成。问题解决了吗？确认「已处理」后会关闭工单。')}</p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void mutateDetail('close')} disabled={disabled}>
+                    {t('已处理')}
+                  </Button>
+                </div>
+              )}
+              <form className="tk-reply-box" aria-label={t('撰写回复')} onSubmit={(event) => {
+                event.preventDefault();
+                void mutateDetail('reply');
+              }}>
+                <label htmlFor="ticket-reply-message" className="sr-only">{t('回复内容')}</label>
+                <textarea
+                  id="ticket-reply-message"
+                  ref={composer}
+                  className="form-input"
+                  placeholder={t('输入回复内容…')}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  rows={2}
+                />
+                <div className="tk-reply-actions">
+                  {!admin && (
+                    waitingForHuman ? <span role="status" className="tk-handoff-state">{t('已申请人工，等待客服回复')}</span> : (
+                      <Button type="button" variant="outline" onClick={() => void mutateDetail('human')} disabled={disabled}>
+                        {activeAction === 'human' ? t('正在申请…') : t('申请人工')}
+                      </Button>
+                    )
+                  )}
+                  <Button type="button" variant="outline" onClick={() => void mutateDetail('close')} disabled={disabled}>
+                    <X size={15} aria-hidden="true" />
+                    {t('关闭工单')}
+                  </Button>
+                  <Button type="submit" disabled={disabled || !replyText.trim()}>
+                    <Send size={15} aria-hidden="true" />
+                    {activeAction === 'reply' ? t('发送中...') : t('发送回复')}
+                  </Button>
+                </div>
+              </form>
+            </>
           )}
         </Card>
         <ConfirmDialog state={archiveConfirm} onClose={() => setArchiveConfirm(null)} />
@@ -561,7 +703,7 @@ export default function Tickets(): JSX.Element {
                     {admin && visibleKeySet.has('submitter') && (
                     <td>{tk.email || tk.user_id}</td>
                     )}
-                    {visibleKeySet.has('subject') && (<td><strong>{tk.subject}</strong></td>)}
+                    {visibleKeySet.has('subject') && (<td><strong>{tk.subject}</strong>{admin && tk.status === 0 && needsHuman(tk) && <span className="tk-row-human"><Badge tone="warning">{t('需人工')}</Badge></span>}</td>)}
                     {visibleKeySet.has('priority') && (
                     <td><Badge tone={levelTone(tk.level)}>{levelText(t, tk.level)}</Badge></td>
                     )}

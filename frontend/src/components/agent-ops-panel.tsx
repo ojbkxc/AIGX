@@ -12,13 +12,15 @@
  *   · `GET /api/channels`                 → 渠道清单，数 `status === 'enabled'` 得活跃数
  *   · `GET /api/logs/requests?size=N`     → 最近请求（含 `status_code`/`latency_ms`/`error_msg`）
  *   · `GET /api/dashboard/realtime`    → 已有时间窗内请求量、HTTP 错误数及平均时延。
- * 四个请求各自 `allSettled`：失败的来源保留上次数据并显式标注，**不牵连**整栏
+ *   · `GET /api/admin/tickets/triage-summary` → 当前客服工单分流计数（不读取内容）。
+ * 五个请求各自 `allSettled`：失败的来源保留上次数据并显式标注，**不牵连**整栏
  * 与页面（运维面板取不到数不该让对话主流程看起来坏了）。
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, AlertTriangle, ChevronRight, RefreshCw } from 'lucide-react';
 import { api } from '../api';
+import { API_BASE, request } from '../api/client';
 
 /** 最近请求一行（只取本栏展示需要的字段，其余不猜） */
 interface RecentRow {
@@ -46,12 +48,33 @@ interface RuntimeTraffic {
   avgMs: number | null;
 }
 
+const TRIAGE_FIELDS = ['total', 'needs_human', 'human_requested', 'awaiting_user_confirmation'] as const;
+type TriageSummary = Record<(typeof TRIAGE_FIELDS)[number], number>;
+
+function readTriage(result: PromiseSettledResult<unknown>): TriageSummary | null {
+  if (result.status !== 'fulfilled' || !result.value || typeof result.value !== 'object') return null;
+  const envelope = result.value as { success?: unknown; data?: unknown };
+  if (envelope.success !== true || !envelope.data || typeof envelope.data !== 'object') return null;
+  const data = envelope.data as Record<string, unknown>;
+  const total = data.total;
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return null;
+  const summary: TriageSummary = { total, needs_human: 0, human_requested: 0, awaiting_user_confirmation: 0 };
+  for (const key of TRIAGE_FIELDS) {
+    const count = data[key];
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > total) return null;
+    summary[key] = count;
+  }
+  if (summary.human_requested > summary.needs_human || summary.awaiting_user_confirmation > total - summary.needs_human) return null;
+  return summary;
+}
+
 type Source<T> = { data: T | null; failed: boolean; readAt: number | null };
 interface OpsSnapshot {
   summary: Source<GateSummary>;
   channels: Source<{ enabled: number; total: number }>;
   logs: Source<RecentRow[]>;
   traffic: Source<RuntimeTraffic>;
+  triage: Source<TriageSummary>;
   checkedAt: number | null;
 }
 
@@ -60,6 +83,7 @@ const EMPTY_SNAPSHOT: OpsSnapshot = {
   channels: { data: null, failed: false, readAt: null },
   logs: { data: null, failed: false, readAt: null },
   traffic: { data: null, failed: false, readAt: null },
+  triage: { data: null, failed: false, readAt: null },
   checkedAt: null,
 };
 
@@ -161,11 +185,12 @@ export default function AgentOpsPanel({
     activeLoad.current = controller;
     setBusy(true);
     const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    const [runtimeResult, channelsResult, logsResult, trafficResult] = await Promise.allSettled([
+    const [runtimeResult, channelsResult, logsResult, trafficResult, triageResult] = await Promise.allSettled([
       Promise.resolve().then(() => api.getPurge(undefined, controller.signal)),
       Promise.resolve().then(() => api.listChannels({}, controller.signal)),
       Promise.resolve().then(() => api.listRequestLogs({ size: RECENT_LIMIT }, controller.signal)),
       Promise.resolve().then(() => api.getRealtime(controller.signal)),
+      Promise.resolve().then(() => request('GET', `${API_BASE}/admin/tickets/triage-summary`, null, { signal: controller.signal })),
     ]);
     window.clearTimeout(timeout);
     if (activeLoad.current !== controller) return;
@@ -196,6 +221,7 @@ export default function AgentOpsPanel({
       channels: updateSource(prev.channels, nextChannels, checkedAt),
       logs: updateSource(prev.logs, nextLogs, checkedAt),
       traffic: updateSource(prev.traffic, nextTraffic, checkedAt),
+      triage: updateSource(prev.triage, readTriage(triageResult), checkedAt),
       checkedAt,
     }));
     setBusy(false);
@@ -214,7 +240,7 @@ export default function AgentOpsPanel({
     };
   }, [load]);
 
-  const { summary, channels, logs, traffic, checkedAt } = snapshot;
+  const { summary, channels, logs, traffic, triage, checkedAt } = snapshot;
   const allFailed = summary.failed && channels.failed && logs.failed && traffic.failed;
   const sampledTraffic = traffic.data;
   const recent = logs.data;
@@ -284,6 +310,36 @@ export default function AgentOpsPanel({
             <a href="/channels?tab=health" target="_blank" rel="noopener noreferrer">{t('查看渠道健康')}</a>
             <a href="/routing" target="_blank" rel="noopener noreferrer">{t('查看路由配置')}</a>
             <a href="/tools" target="_blank" rel="noopener noreferrer">{t('MCP & Skills')}</a>
+          </div>
+        </section>
+
+        <section className="agent-ops-sec" aria-label={t('客服分流')}>
+          {head(t('客服分流'))}
+          <p className="agent-ops-window">{t('仅按规则分流，不调用 AI。模板答复后等待用户确认；高风险、无法判断或要求人工的工单由人工处理。')}</p>
+          {triage.failed ? (
+            <div className="agent-ops-source-status" role="status">
+              {triage.data === null ? t('未能读取分流数据') : t('分流刷新失败，显示上次数据')}
+              {triage.readAt !== null && <small>{t('数据读取时间')} · {fmtStamp(triage.readAt / 1000)}</small>}
+              <button type="button" className="agent-ops-link" disabled={busy} onClick={() => { void load(); }}>
+                {t('重试分流概览')}
+              </button>
+            </div>
+          ) : triage.readAt !== null ? (
+            <p className="agent-ops-window">{t('数据读取时间')} · {fmtStamp(triage.readAt / 1000)}</p>
+          ) : <p className="agent-ops-window">{t('正在读取客服分流…')}</p>}
+          {triage.data && (
+            <dl className="agent-ops-kv">
+              <div><dt>{t('未关闭工单总数')}</dt><dd>{triage.data.total}</dd></div>
+              <div><dt>{t('需人工处理')}</dt><dd>{triage.data.needs_human}</dd></div>
+              <div><dt>{t('其中：用户要求人工')}</dt><dd>{triage.data.human_requested}</dd></div>
+              <div><dt>{t('等待用户确认')}</dt><dd>{triage.data.awaiting_user_confirmation}</dd></div>
+            </dl>
+          )}
+          {triage.data && triage.data.needs_human + triage.data.awaiting_user_confirmation < triage.data.total && (
+            <p className="agent-ops-window">{t('总数包含尚未形成分流结果的工单。')}</p>
+          )}
+          <div className="agent-ops-action-links">
+            <a href="/tickets" target="_blank" rel="noopener noreferrer">{t('前往工单处理')}</a>
           </div>
         </section>
 

@@ -6,7 +6,7 @@
 //! - `reply_status` 0 = 待客服回复（最后一条来自用户）、1 = 待用户回复（最后一条来自管理员）。
 //! - 管理员回复会重新打开已关闭工单（status 归 0）。
 //!
-//! 持久化使用 FileStore KV：`ticket:{id}` 存工单、`ticket_msg:{id}` 存消息。
+//! FileStore KV：`ticket:{id}` 存工单及新工单的初始消息；`ticket_msg:{id}` 存旧格式或后续消息。
 
 use anyhow::Result;
 use parking_lot::RwLock;
@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::storage::FileStore;
+
+pub mod triage;
 
 /// 工单状态：0 = 待处理（打开），1 = 已关闭
 pub const STATUS_OPEN: i32 = 0;
@@ -47,10 +49,33 @@ pub struct Ticket {
     pub hidden_by_owner: bool,
     #[serde(default)]
     pub hidden_by_admin: bool,
+    #[serde(default)]
+    pub human_requested_at: Option<i64>,
+    #[serde(default)]
+    pub support_outcome: Option<SupportOutcome>,
+    /// Initial messages are committed with new tickets as a single KV record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) initial_messages: Vec<TicketMessage>,
 }
 
 fn default_status() -> i32 {
     STATUS_OPEN
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketMessageOrigin {
+    Customer,
+    HumanSupport,
+    OperatorTool,
+    AutomatedSupport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportOutcome {
+    HumanRequired,
+    AwaitingUserConfirmation,
 }
 
 /// 工单消息
@@ -61,6 +86,8 @@ pub struct TicketMessage {
     pub user_id: String,
     pub message: String,
     #[serde(default)]
+    pub origin: Option<TicketMessageOrigin>,
+    #[serde(default)]
     pub created_at: i64,
 }
 
@@ -68,6 +95,13 @@ pub struct TicketMessage {
 pub enum HideTicketError {
     NotFound,
     NotClosed,
+    Storage(anyhow::Error),
+}
+
+#[derive(Debug)]
+pub enum RequestHumanError {
+    NotFound,
+    NotOpen,
     Storage(anyhow::Error),
 }
 
@@ -107,6 +141,10 @@ impl TicketStore {
         for list in messages.values_mut() {
             list.sort_by_key(|m| (m.created_at, m.id.clone()));
         }
+        for ticket in by_id.values().filter(|t| !t.initial_messages.is_empty()) {
+            let thread = messages.entry(ticket.id.clone()).or_default();
+            drop(thread.splice(..0, ticket.initial_messages.iter().cloned()));
+        }
         Ok(())
     }
 
@@ -118,7 +156,7 @@ impl TicketStore {
         self.store.put(&format!("ticket_msg:{}", m.id), m)
     }
 
-    /// 创建工单并写入首条消息。返回工单。
+    /// Atomically create a ticket and its initial message(s). No background sends.
     pub fn create(
         &self,
         user_id: &str,
@@ -127,7 +165,7 @@ impl TicketStore {
         message: &str,
     ) -> Result<Ticket> {
         let now = chrono::Utc::now().timestamp();
-        let ticket = Ticket {
+        let mut ticket = Ticket {
             id: uuid::Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
             subject: subject.to_string(),
@@ -138,23 +176,53 @@ impl TicketStore {
             updated_at: now,
             hidden_by_owner: false,
             hidden_by_admin: false,
+            human_requested_at: None,
+            support_outcome: None,
+            initial_messages: Vec::new(),
         };
         let msg = TicketMessage {
             id: uuid::Uuid::new_v4().to_string(),
             ticket_id: ticket.id.clone(),
             user_id: user_id.to_string(),
             message: message.to_string(),
+            origin: Some(TicketMessageOrigin::Customer),
             created_at: now,
         };
+        ticket.initial_messages.push(msg);
+        if let triage::SupportTriage::DraftReady { draft, .. } =
+            triage::classify(&ticket, &ticket.initial_messages)
+        {
+            ticket.initial_messages.push(TicketMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                ticket_id: ticket.id.clone(),
+                user_id: "system:support".to_owned(),
+                message: draft.to_owned(),
+                origin: Some(TicketMessageOrigin::AutomatedSupport),
+                created_at: now,
+            });
+            ticket.reply_status = REPLY_WAIT_USER;
+            ticket.support_outcome = Some(SupportOutcome::AwaitingUserConfirmation);
+            // Post and outcome share exactly one KV write even in JSON mode.
+            if self.persist_ticket(&ticket).is_ok() {
+                self.insert_created(&ticket);
+                return Ok(ticket);
+            }
+            // Never report a scripted reply on a failed write. If storage is
+            // available again, save only the customer's message for human review.
+            ticket.initial_messages.truncate(1);
+            ticket.reply_status = REPLY_WAIT_ADMIN;
+        }
+        ticket.support_outcome = Some(SupportOutcome::HumanRequired);
         self.persist_ticket(&ticket)?;
-        self.persist_message(&msg)?;
-        self.by_id.write().insert(ticket.id.clone(), ticket.clone());
-        self.messages
-            .write()
-            .entry(ticket.id.clone())
-            .or_default()
-            .push(msg);
+        self.insert_created(&ticket);
         Ok(ticket)
+    }
+
+    fn insert_created(&self, ticket: &Ticket) {
+        let mut tickets = self.by_id.write();
+        let mut messages = self.messages.write();
+        messages.insert(ticket.id.clone(), ticket.initial_messages.clone());
+        tickets.insert(ticket.id.clone(), ticket.clone());
     }
 
     pub fn get(&self, id: &str) -> Option<Ticket> {
@@ -220,6 +288,50 @@ impl TicketStore {
         Ok(true)
     }
 
+    pub fn request_human(
+        &self,
+        ticket_id: &str,
+        owner_id: &str,
+    ) -> std::result::Result<i64, RequestHumanError> {
+        let mut tickets = self.by_id.write();
+        let ticket = tickets
+            .get_mut(ticket_id)
+            .ok_or(RequestHumanError::NotFound)?;
+        if ticket.user_id != owner_id {
+            return Err(RequestHumanError::NotFound);
+        }
+        if ticket.status != STATUS_OPEN {
+            return Err(RequestHumanError::NotOpen);
+        }
+        if let Some(timestamp) = ticket.human_requested_at {
+            return Ok(timestamp);
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut next = ticket.clone();
+        next.human_requested_at = Some(now);
+        next.support_outcome = Some(SupportOutcome::HumanRequired);
+        next.updated_at = now;
+        self.persist_ticket(&next)
+            .map_err(RequestHumanError::Storage)?;
+        *ticket = next;
+        Ok(now)
+    }
+
+    pub fn triage_summary(&self) -> triage::TriageSummary {
+        let tickets = self.by_id.read();
+        let mut summary = triage::TriageSummary::default();
+        for ticket in tickets.values().filter(|t| t.status == STATUS_OPEN) {
+            summary.total += 1;
+            summary.human_requested += usize::from(ticket.human_requested_at.is_some());
+            if ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation) {
+                summary.awaiting_user_confirmation += 1;
+                continue;
+            }
+            summary.needs_human += 1;
+        }
+        summary
+    }
+
     pub fn messages(&self, ticket_id: &str) -> Vec<TicketMessage> {
         self.messages
             .read()
@@ -250,7 +362,7 @@ impl TicketStore {
                 anyhow::bail!("please wait for the other party to reply");
             }
         }
-        self.append_message(ticket, user_id, message, false)
+        self.append_message(ticket, user_id, message, TicketMessageOrigin::Customer)
     }
 
     /// 管理员回复：可重新打开已关闭工单，无「等待对方」限制。
@@ -259,7 +371,23 @@ impl TicketStore {
         let ticket = tickets
             .get_mut(ticket_id)
             .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
-        self.append_message(ticket, admin_id, message, true)
+        self.append_message(ticket, admin_id, message, TicketMessageOrigin::HumanSupport)
+    }
+
+    pub fn reply_by_operator_tool(
+        &self,
+        ticket_id: &str,
+        admin_id: &str,
+        message: &str,
+    ) -> Result<Ticket> {
+        let mut tickets = self.by_id.write();
+        let ticket = tickets
+            .get_mut(ticket_id)
+            .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
+        if ticket.human_requested_at.is_some() {
+            anyhow::bail!("已请求人工客服，请直接在工单详情回复");
+        }
+        self.append_message(ticket, admin_id, message, TicketMessageOrigin::OperatorTool)
     }
 
     /// 追加消息并更新工单的 reply_status / status / updated_at。
@@ -268,7 +396,7 @@ impl TicketStore {
         stored: &mut Ticket,
         user_id: &str,
         message: &str,
-        is_admin: bool,
+        origin: TicketMessageOrigin,
     ) -> Result<Ticket> {
         let mut ticket = stored.clone();
         let now = chrono::Utc::now().timestamp();
@@ -277,10 +405,11 @@ impl TicketStore {
             ticket_id: ticket.id.clone(),
             user_id: user_id.to_string(),
             message: message.to_string(),
+            origin: Some(origin),
             created_at: now,
         };
-        // is_admin 回复 = 回复方不是工单发起人 → 待用户回复；否则待客服回复
-        ticket.reply_status = if user_id != ticket.user_id {
+        let is_admin = origin != TicketMessageOrigin::Customer;
+        ticket.reply_status = if is_admin {
             REPLY_WAIT_USER
         } else {
             REPLY_WAIT_ADMIN
@@ -289,6 +418,14 @@ impl TicketStore {
             ticket.status = STATUS_OPEN;
             ticket.hidden_by_owner = false;
             ticket.hidden_by_admin = false;
+        }
+        if origin == TicketMessageOrigin::HumanSupport {
+            ticket.human_requested_at = None;
+            ticket.support_outcome = None;
+        } else if origin == TicketMessageOrigin::Customer
+            && ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation)
+        {
+            ticket.support_outcome = Some(SupportOutcome::HumanRequired);
         }
         ticket.updated_at = now;
         self.persist_message(&msg)?;
@@ -304,10 +441,21 @@ impl TicketStore {
 
     /// 关闭工单
     pub fn close(&self, ticket_id: &str) -> Result<Ticket> {
+        self.close_with_source(ticket_id, false)
+    }
+
+    pub fn close_by_operator_tool(&self, ticket_id: &str) -> Result<Ticket> {
+        self.close_with_source(ticket_id, true)
+    }
+
+    fn close_with_source(&self, ticket_id: &str, operator_tool: bool) -> Result<Ticket> {
         let mut tickets = self.by_id.write();
         let stored = tickets
             .get_mut(ticket_id)
             .ok_or_else(|| anyhow::anyhow!("ticket not found"))?;
+        if operator_tool && stored.human_requested_at.is_some() {
+            anyhow::bail!("已请求人工客服，请直接在工单详情关闭");
+        }
         let mut ticket = stored.clone();
         ticket.status = STATUS_CLOSED;
         ticket.updated_at = chrono::Utc::now().timestamp();
@@ -348,6 +496,104 @@ mod tests {
         TicketStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn new_exact_faq_posts_one_fixed_reply_and_waits_for_the_owner() {
+        let s = store();
+        let ticket = s.create("owner", "使用咨询", 0, "钱包在哪里？").unwrap();
+        assert_eq!(ticket.status, STATUS_OPEN);
+        assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
+        assert_eq!(
+            ticket.support_outcome,
+            Some(SupportOutcome::AwaitingUserConfirmation)
+        );
+        s.load().unwrap();
+        let messages = s.messages(&ticket.id);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].origin, Some(TicketMessageOrigin::Customer));
+        assert_eq!(
+            messages[1].origin,
+            Some(TicketMessageOrigin::AutomatedSupport)
+        );
+        assert_eq!(
+            messages[1].message,
+            "登录后在菜单中打开「钱包」，即可查看余额及相关记录。"
+        );
+        let summary = s.triage_summary();
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.awaiting_user_confirmation, 1);
+        assert_eq!(summary.needs_human, 0);
+        let follow_up = s.reply(&ticket.id, "owner", "还没解决").unwrap();
+        assert_eq!(
+            follow_up.support_outcome,
+            Some(SupportOutcome::HumanRequired)
+        );
+        assert_eq!(s.messages(&ticket.id).len(), 3);
+        s.close(&ticket.id).unwrap();
+        assert_eq!(s.triage_summary().total, 0);
+    }
+
+    #[test]
+    fn mixed_sensitive_accounts_and_unknown_questions_never_post_a_template() {
+        let s = store();
+        for (subject, message) in [
+            ("退款", "钱包在哪里"),
+            ("使用帮助", "钱包在哪里？我的充值扣错了"),
+            ("API 文档", "API 文档在哪里？联系人 a@example.test"),
+            ("使用咨询", "替我调整余额"),
+            ("问题", "请查看失败的路由"),
+        ] {
+            let ticket = s.create("owner", subject, 0, message).unwrap();
+            assert_eq!(ticket.support_outcome, Some(SupportOutcome::HumanRequired));
+            assert_eq!(ticket.status, STATUS_OPEN);
+            assert_eq!(s.messages(&ticket.id).len(), 1);
+        }
+        assert_eq!(s.triage_summary().needs_human, 5);
+    }
+
+    #[test]
+    fn human_handoff_is_owner_only_idempotent_and_not_satisfied_by_tools() {
+        let s = store();
+        let ticket = s.create("owner", "API 文档", 1, "API 文档在哪里").unwrap();
+        assert!(matches!(
+            s.request_human(&ticket.id, "other"),
+            Err(RequestHumanError::NotFound)
+        ));
+        let timestamp = s.request_human(&ticket.id, "owner").unwrap();
+        assert_eq!(s.request_human(&ticket.id, "owner").unwrap(), timestamp);
+        s.load().unwrap();
+        assert_eq!(
+            s.get(&ticket.id).unwrap().human_requested_at,
+            Some(timestamp)
+        );
+        assert!(s
+            .reply_by_operator_tool(&ticket.id, "admin", "tool note")
+            .is_err());
+        assert!(s.close_by_operator_tool(&ticket.id).is_err());
+        assert_eq!(s.messages(&ticket.id).len(), 2);
+        let pending = s.triage_summary();
+        assert_eq!(
+            (pending.total, pending.needs_human, pending.human_requested),
+            (1, 1, 1)
+        );
+        let after = s.reply_by_admin(&ticket.id, "admin", "human note").unwrap();
+        assert_eq!(after.human_requested_at, None);
+        assert_eq!(
+            s.messages(&ticket.id).last().unwrap().origin,
+            Some(TicketMessageOrigin::HumanSupport)
+        );
+        s.reply_by_operator_tool(&ticket.id, "admin", "confirmed operator tool note")
+            .unwrap();
+        assert_eq!(
+            s.messages(&ticket.id).last().unwrap().origin,
+            Some(TicketMessageOrigin::OperatorTool)
+        );
+        s.close(&ticket.id).unwrap();
+        assert!(matches!(
+            s.request_human(&ticket.id, "owner"),
+            Err(RequestHumanError::NotOpen)
+        ));
     }
 
     #[test]

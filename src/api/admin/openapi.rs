@@ -1361,6 +1361,9 @@ fn paths_accounts_network() -> Value {
         "/api/admin/tickets": {
             "get": op("工单", "管理面工单列表")
         },
+        "/api/admin/tickets/triage-summary": {
+            "get": op("工单", "管理员查看开放工单处理数量，不返回工单内容或用户信息")
+        },
         "/api/admin/tickets/archive": {
             "post": op_body("工单", "从当前角色列表移除已关闭工单，保留消息与记录", "{id}")
         },
@@ -1407,6 +1410,9 @@ fn paths_accounts_network() -> Value {
         "/api/tickets": {
             "get": op("工单", "工单列表"),
             "post": op_body("工单", "提交工单", "")
+        },
+        "/api/tickets/request-human": {
+            "post": op_body("工单", "为本人未关闭工单请求人工客服，重复请求保留原时间", "{id}")
         },
         "/api/tickets/archive": {
             "post": op_body("工单", "从当前角色列表移除已关闭工单，保留消息与记录", "{id}")
@@ -1703,6 +1709,8 @@ mod tests {
         add("/api/maintenance/run/{task}", &["post"]);
         add("/api/maintenance/records/{id}/retry", &["post"]);
         add("/api/admin/tickets", &["get"]);
+        add("/api/admin/tickets/triage-summary", &["get"]);
+        add("/api/tickets/request-human", &["post"]);
         add("/api/admin/tickets/archive", &["post"]);
         add("/api/admin/tickets/close", &["post"]);
         add("/api/admin/tickets/reply", &["post"]);

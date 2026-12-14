@@ -18,7 +18,9 @@ use super::common::{
     admin_id_from_session, error_response, record_audit, verify_admin, verify_user,
 };
 
-use crate::ticket::{HideTicketError, Ticket};
+use crate::ticket::{
+    triage, HideTicketError, RequestHumanError, SupportOutcome, Ticket, TicketMessageOrigin,
+};
 
 /// 消息 JSON 形状（is_me 对齐 v2board：发起人视角标记）
 fn message_json(ticket: &Ticket, msg: &crate::ticket::TicketMessage) -> Value {
@@ -28,7 +30,12 @@ fn message_json(ticket: &Ticket, msg: &crate::ticket::TicketMessage) -> Value {
         "user_id": msg.user_id,
         "message": msg.message,
         "created_at": msg.created_at,
-        "is_me": msg.user_id == ticket.user_id,
+        "is_me": msg.user_id == ticket.user_id
+            && matches!(msg.origin, None | Some(TicketMessageOrigin::Customer)),
+        "origin": msg.origin.map_or_else(
+            || json!(if msg.user_id == ticket.user_id { "customer" } else { "unknown" }),
+            |origin| json!(origin),
+        ),
     })
 }
 
@@ -43,6 +50,8 @@ fn ticket_json(t: &Ticket) -> Value {
         "reply_status": t.reply_status,
         "created_at": t.created_at,
         "updated_at": t.updated_at,
+        "human_requested_at": t.human_requested_at,
+        "support_outcome": t.support_outcome,
     })
 }
 
@@ -199,6 +208,35 @@ pub async fn handle_user_close_ticket(
         .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
 }
 
+pub async fn handle_request_human(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CloseTicketRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let me = verify_user(&state, &headers).await?;
+    let timestamp =
+        state
+            .ticket_store
+            .request_human(&body.id, &me.id)
+            .map_err(|err| match err {
+                RequestHumanError::NotFound => error_response("工单不存在", StatusCode::NOT_FOUND),
+                RequestHumanError::NotOpen => {
+                    error_response("只有处理中工单可请求人工客服", StatusCode::CONFLICT)
+                }
+                RequestHumanError::Storage(err) => {
+                    tracing::warn!(%err, "Failed to persist support handoff");
+                    error_response(
+                        "暂时无法请求人工客服，请重试",
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                    )
+                }
+            })?;
+    Ok(Json(json!({
+        "success": true,
+        "data": { "id": body.id, "human_requested_at": timestamp },
+    })))
+}
+
 // ── 管理员侧 ────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
@@ -266,15 +304,20 @@ pub async fn handle_admin_list_tickets(
             .ticket_store
             .get(&q.id)
             .ok_or_else(|| error_response("工单不存在", StatusCode::NOT_FOUND))?;
-        let messages: Vec<Value> = state
-            .ticket_store
-            .messages(&ticket.id)
-            .iter()
-            .map(|m| message_json(&ticket, m))
-            .collect();
+        let thread = state.ticket_store.messages(&ticket.id);
+        let support_triage =
+            if ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation) {
+                triage::classify(&ticket, &thread)
+            } else {
+                triage::SupportTriage::HumanRequired {
+                    reason: triage::human_reason(&ticket, &thread),
+                }
+            };
+        let messages: Vec<Value> = thread.iter().map(|m| message_json(&ticket, m)).collect();
         let mut data = ticket_json(&ticket);
         if let Some(obj) = data.as_object_mut() {
             obj.insert("message".into(), Value::Array(messages));
+            obj.insert("support_triage".into(), json!(support_triage));
         }
         return Ok(Json(json!({ "success": true, "data": data })));
     }
@@ -312,6 +355,17 @@ pub async fn handle_admin_list_tickets(
     })))
 }
 
+/// GET /api/admin/tickets/triage-summary — open queue counters only.
+pub async fn handle_ticket_triage_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    Ok(Json(
+        json!({ "success": true, "data": state.ticket_store.triage_summary() }),
+    ))
+}
+
 /// POST /api/admin/tickets/reply - 管理员回复（可重开已关闭工单）
 ///
 /// 权限走 `verify_admin`（不是 `verify_user` + `is_admin()`）：后者虽然也挡住
@@ -338,6 +392,42 @@ pub async fn handle_admin_reply_ticket(
     state
         .ticket_store
         .reply_by_admin(&body.id, &admin_id, body.message.trim())
+        .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
+        .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
+}
+
+/// Existing approval-gated operator-tool path; it is not a human reply.
+pub(crate) async fn handle_operator_tool_reply_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ReplyTicketRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let email = admin_id_from_session(&state, &headers).await;
+    let admin_id = state
+        .user_store
+        .get_by_email(&email)
+        .map(|u| u.id)
+        .ok_or_else(|| error_response("Admin not found", StatusCode::UNAUTHORIZED))?;
+    if body.message.trim().is_empty() {
+        return Err(error_response("回复内容不能为空", StatusCode::BAD_REQUEST));
+    }
+    state
+        .ticket_store
+        .reply_by_operator_tool(&body.id, &admin_id, body.message.trim())
+        .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
+        .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
+}
+
+pub(crate) async fn handle_operator_tool_close_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CloseTicketRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    state
+        .ticket_store
+        .close_by_operator_tool(&body.id)
         .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
         .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
 }
@@ -428,6 +518,9 @@ mod tests {
             updated_at: 1,
             hidden_by_owner: false,
             hidden_by_admin: false,
+            human_requested_at: None,
+            support_outcome: None,
+            initial_messages: Vec::new(),
         }
     }
 

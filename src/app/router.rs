@@ -251,6 +251,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::handle_user_reply_ticket),
         )
         .route(
+            "/api/tickets/request-human",
+            post(api::admin::tickets::handle_request_human),
+        )
+        .route(
+            "/api/admin/tickets/triage-summary",
+            get(api::admin::tickets::handle_ticket_triage_summary),
+        )
+        .route(
             "/api/tickets/archive",
             post(api::admin::handle_user_archive_ticket),
         )
