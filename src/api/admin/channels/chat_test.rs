@@ -2590,7 +2590,8 @@ mod tests {
             { "type": "image_url", "image_url": { "url": "fixture-marker" } }
         ]);
         assert!(!chat_input_blocked(&runtime, &body, false));
-        body.history = vec![serde_json::json!({ "role": "assistant", "content": "fixture-marker" })];
+        body.history =
+            vec![serde_json::json!({ "role": "assistant", "content": "fixture-marker" })];
         assert!(chat_input_blocked(&runtime, &body, false));
         body.history.clear();
         body.system_prompt = Some("fixture-marker".to_string());
@@ -2609,7 +2610,10 @@ mod tests {
         assert_eq!(log.attempts, 0);
         assert_eq!(log.cost, 0);
         assert!(log.channel_id.is_none());
-        assert_eq!(log.chat_surface, Some(crate::log::ChatLogSurface::Dreamland));
+        assert_eq!(
+            log.chat_surface,
+            Some(crate::log::ChatLogSurface::Dreamland)
+        );
         assert!(!serde_json::to_string(&log)
             .unwrap()
             .contains("private fixture message"));
