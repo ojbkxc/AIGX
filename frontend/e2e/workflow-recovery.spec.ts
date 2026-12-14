@@ -58,10 +58,12 @@ test('customer navigation does not request admin schedules and keeps API help av
     if (req.url().includes('/api/scheduled-tasks')) adminRequests.push(req.url());
   });
   await page.goto('/');
-  const shortcuts = page.getByRole('navigation', { name: '快捷操作' });
-  await expect(shortcuts.getByRole('link', { name: '打开聊天' })).toBeVisible();
-  await expect(shortcuts.getByRole('link', { name: '接入 API' })).toHaveAttribute('href', '/keys?tab=docs');
-  await shortcuts.getByRole('link', { name: '用量日志' }).click();
+  const apiAccess = page.getByRole('region', { name: '接入 API' });
+  const chat = apiAccess.getByRole('link', { name: '打开聊天' });
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveAttribute('href', '/chat');
+  await expect(apiAccess.getByRole('link', { name: 'API 接入文档' })).toHaveAttribute('href', '/keys?tab=docs');
+  await page.getByRole('region', { name: '我的用量' }).getByRole('link', { name: '用量日志' }).click();
   await expect(page.getByRole('heading', { name: /请求日志/ })).toBeVisible();
   expect(adminRequests).toEqual([]);
 });
