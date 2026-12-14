@@ -4,6 +4,7 @@
 //! 天然保证「同用户同日只签一次」）。settings 控制开关与奖励区间。
 
 use anyhow::Result;
+use chrono::{DateTime, Local};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -24,12 +25,24 @@ pub struct CheckinSetting {
     pub max_quota: i64,
 }
 
+pub const REQUIRED_CALLS: usize = 3;
+
 fn default_min_quota() -> i64 {
-    100
+    85
 }
 
 fn default_max_quota() -> i64 {
-    default_min_quota()
+    125
+}
+
+impl CheckinSetting {
+    /// Upgrade the former fixed default without changing an explicitly custom range.
+    pub fn reward_range(&self) -> (i64, i64) {
+        match (self.min_quota, self.max_quota) {
+            (100, 100) => (default_min_quota(), default_max_quota()),
+            range => range,
+        }
+    }
 }
 
 impl Default for CheckinSetting {
@@ -57,6 +70,7 @@ pub struct Checkin {
 pub enum CheckinError {
     /// 今日已签到（含并发双击败者——入账已冲回，重试无意义）
     AlreadyChecked,
+    InsufficientCalls(usize),
     /// 入账失败：未落签到键，调用方可安全重试
     AwardFailed(String),
     /// KV 落键失败：入账已冲回，调用方可安全重试
@@ -67,6 +81,9 @@ impl std::fmt::Display for CheckinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CheckinError::AlreadyChecked => write!(f, "今日已签到"),
+            CheckinError::InsufficientCalls(completed) => {
+                write!(f, "今日成功调用 {completed}/{REQUIRED_CALLS} 次")
+            }
             CheckinError::AwardFailed(m) => write!(f, "签到入账失败: {m}"),
             CheckinError::StoreFailed(m) => write!(f, "签到落库失败: {m}"),
         }
@@ -127,28 +144,33 @@ impl CheckinStore {
         &self,
         user_id: &str,
         setting: &CheckinSetting,
+        qualify: impl FnOnce(&DateTime<Local>) -> Result<(), CheckinError>,
         mut award: impl FnMut(i64) -> Result<()>,
     ) -> Result<Checkin, CheckinError> {
-        let date = today();
+        let now = Local::now();
+        let date = now.date_naive().to_string();
         let key = Self::key(user_id, &date);
         // 快速路径：已签到直接拒绝，不再入账（避免无谓的冲回往返）
         if self
-            .has_checked_today(user_id)
+            .store
+            .get::<Checkin>(&key)
             .map_err(|e| CheckinError::StoreFailed(e.to_string()))?
+            .is_some()
         {
             return Err(CheckinError::AlreadyChecked);
         }
-        // 随机奖励 [min, max]
-        let awarded = if setting.max_quota > setting.min_quota {
-            rand::thread_rng().gen_range(setting.min_quota..=setting.max_quota)
+        qualify(&now)?;
+        let (min, max) = setting.reward_range();
+        let awarded = if max > min {
+            rand::thread_rng().gen_range(min..=max)
         } else {
-            setting.min_quota
+            min
         };
         let rec = Checkin {
             user_id: user_id.to_string(),
             checkin_date: date,
             quota_awarded: awarded,
-            created_at: chrono::Utc::now().timestamp(),
+            created_at: now.timestamp(),
         };
         // 1) 先入账：失败则不落签到键，调用方可安全重试
         if let Err(e) = award(rec.quota_awarded) {
@@ -214,6 +236,17 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[test]
+    fn legacy_default_now_uses_random_range() {
+        let mut setting = CheckinSetting::default();
+        assert_eq!(setting.reward_range(), (85, 125));
+        setting.min_quota = 100;
+        setting.max_quota = 100;
+        assert_eq!(setting.reward_range(), (85, 125));
+        setting.min_quota = 10;
+        assert_eq!(setting.reward_range(), (10, 100));
+    }
+
     fn setup() -> (CheckinStore, CheckinSetting) {
         let store = CheckinStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
@@ -227,10 +260,10 @@ mod tests {
     }
 
     #[test]
-    fn checkin_reward_defaults_to_fixed_hundred_without_overwriting_saved_settings() {
+    fn checkin_reward_defaults_to_range_without_overwriting_saved_settings() {
         let defaults = CheckinSetting::default();
         assert!(!defaults.enabled);
-        assert_eq!((defaults.min_quota, defaults.max_quota), (100, 100));
+        assert_eq!((defaults.min_quota, defaults.max_quota), (85, 125));
 
         let existing: CheckinSetting =
             serde_json::from_str(r#"{"enabled":true,"min_quota":20,"max_quota":30}"#).unwrap();
@@ -241,18 +274,18 @@ mod tests {
     #[test]
     fn checkin_once_per_day() {
         let (s, setting) = setup();
-        let rec = s.checkin("u1", &setting, |_| Ok(())).unwrap();
+        let rec = s.checkin("u1", &setting, |_| Ok(()), |_| Ok(())).unwrap();
         assert!(rec.quota_awarded >= 100 && rec.quota_awarded <= 200);
         // 同日重复签到被拒
-        assert!(s.checkin("u1", &setting, |_| Ok(())).is_err());
+        assert!(s.checkin("u1", &setting, |_| Ok(()), |_| Ok(())).is_err());
         assert!(s.has_checked_today("u1").unwrap());
     }
 
     #[test]
     fn month_list_only_self() {
         let (s, setting) = setup();
-        s.checkin("u1", &setting, |_| Ok(())).unwrap();
-        s.checkin("u2", &setting, |_| Ok(())).unwrap();
+        s.checkin("u1", &setting, |_| Ok(()), |_| Ok(())).unwrap();
+        s.checkin("u2", &setting, |_| Ok(()), |_| Ok(())).unwrap();
         let list = s.list_month("u1", None).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].user_id, "u1");
@@ -264,12 +297,12 @@ mod tests {
     fn award_failure_leaves_key_absent_for_retry() {
         let (s, setting) = setup();
         let err = s
-            .checkin("u1", &setting, |_| anyhow::bail!("db down"))
+            .checkin("u1", &setting, |_| Ok(()), |_| anyhow::bail!("db down"))
             .unwrap_err();
         assert!(matches!(err, CheckinError::AwardFailed(_)));
         assert!(!s.has_checked_today("u1").unwrap(), "入账失败不得落签到键");
         // 当日重试成功
-        let rec = s.checkin("u1", &setting, |_| Ok(())).unwrap();
+        let rec = s.checkin("u1", &setting, |_| Ok(()), |_| Ok(())).unwrap();
         assert!(s.has_checked_today("u1").unwrap());
         assert_eq!(rec.user_id, "u1");
     }
@@ -293,10 +326,15 @@ mod tests {
             let awards = awards.clone();
             let setting = setting.clone();
             handles.push(std::thread::spawn(move || {
-                s.checkin("u1", &setting, |amt| {
-                    awards.lock().unwrap().push(amt);
-                    Ok(())
-                })
+                s.checkin(
+                    "u1",
+                    &setting,
+                    |_| Ok(()),
+                    |amt| {
+                        awards.lock().unwrap().push(amt);
+                        Ok(())
+                    },
+                )
             }));
         }
         let results: Vec<Result<Checkin, CheckinError>> =

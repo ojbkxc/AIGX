@@ -8551,5 +8551,8 @@
   "受邀用户": "Invitee",
   "实际支付金额": "Amount paid",
   "返现额度": "Wallet credit",
-  "邀请计划": "Referral program"
+  "邀请计划": "Referral program",
+  "当天成功调用满 {{required}} 次后，可手动签到。": "Complete {{required}} successful calls today to check in manually.",
+  "今日已成功调用 {{completed}} 次，还差 {{remaining}} 次即可签到。": "Successful calls today: {{completed}}. Calls still needed to check in: {{remaining}}.",
+  "启用每日签到（随机 85–125 额度）": "Enable daily check-in (random reward: 85–125 credits)"
 }

@@ -4,7 +4,8 @@ import { api } from '../api';
 import { formatNumber } from '../lib/format';
 import { Button, Card } from './ui';
 
-type Status = { checked: boolean; min: number; max: number };
+type Status = { checked: boolean; min: number; max: number; required?: number };
+type ClaimError = true | { completed: number; required: number };
 type View = Status | 'loading' | 'disabled' | 'error';
 
 /** A single explicit claim against the existing account wallet endpoint. */
@@ -16,7 +17,7 @@ export default function AccountCheckinCard({ focus, onClaim }: {
   const [view, setView] = useState<View>('loading');
   const [awarded, setAwarded] = useState<number>();
   const [busy, setBusy] = useState(false);
-  const [claimError, setClaimError] = useState(false);
+  const [claimError, setClaimError] = useState<ClaimError | false>(false);
   const block = useRef<HTMLElement>(null);
   const active = useRef(0);
   const inFlight = useRef(false);
@@ -39,7 +40,11 @@ export default function AccountCheckinCard({ focus, onClaim }: {
         setView('error');
         return;
       }
-      setView({ checked: data.checked_today, min, max });
+      const required = data.required_calls;
+      setView({
+        checked: data.checked_today, min, max,
+        required: typeof required === 'number' && Number.isSafeInteger(required) && required > 0 ? required : undefined,
+      });
     } catch {
       if (request === active.current) setView('error');
     }
@@ -71,7 +76,14 @@ export default function AccountCheckinCard({ focus, onClaim }: {
         setView({ ...view, checked: true });
         onClaim();
       } else {
-        setClaimError(true);
+        const { code, completed_calls: completed, required_calls: required } = result.data ?? {};
+        if (code === 'insufficient_daily_calls'
+          && typeof completed === 'number' && Number.isSafeInteger(completed) && completed >= 0
+          && typeof required === 'number' && Number.isSafeInteger(required) && required > completed) {
+          setClaimError({ completed, required });
+        } else {
+          setClaimError(true);
+        }
       }
     } catch {
       setClaimError(true);
@@ -96,8 +108,18 @@ export default function AccountCheckinCard({ focus, onClaim }: {
             <p>{view.min === view.max
               ? t('每天签到可领取 {{quota}} 额度。', { quota: number(view.min) })
               : t('每日签到奖励 {{min}} 至 {{max}} 额度。', { min: number(view.min), max: number(view.max) })}</p>
+            {view.required !== undefined && !view.checked && (
+              <p>{t('当天成功调用满 {{required}} 次后，可手动签到。', { required: number(view.required) })}</p>
+            )}
             {awarded !== undefined && <p role="status">{t('已领取 {{quota}} 额度。', { quota: number(awarded) })}</p>}
-            {claimError && !view.checked && <p role="alert">{t('未能确认签到结果，请稍后重试。')}</p>}
+            {claimError && !view.checked && (
+              <p role="alert">{claimError === true
+                ? t('未能确认签到结果，请稍后重试。')
+                : t('今日已成功调用 {{completed}} 次，还差 {{remaining}} 次即可签到。', {
+                  completed: number(claimError.completed),
+                  remaining: number(claimError.required - claimError.completed),
+                })}</p>
+            )}
             <Button size="sm" disabled={busy || view.checked} onClick={() => void claim()}>
               {view.checked ? t('今日已签') : busy ? t('签到中...') : t('立即签到')}
             </Button>

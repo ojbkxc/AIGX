@@ -1,6 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AccountCheckinCard from './AccountCheckinCard';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, values: Record<string, string> = {}) => key.replace(/{{(\w+)}}/g, (_, name: string) => values[name] ?? ''),
+    i18n: { language: 'zh' },
+  }),
+}));
 
 const mocks = vi.hoisted(() => ({ checkinStatus: vi.fn(), doCheckin: vi.fn() }));
 vi.mock('../api', () => ({ api: mocks }));
@@ -41,4 +48,29 @@ it('does not announce a credit on a rejected or duplicate claim', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '立即签到' }));
   await screen.findByRole('button', { name: '今日已签' });
   expect(refreshAccount).not.toHaveBeenCalled();
+});
+
+it('keeps check-in manual and shows the missing call count on a denied click', async () => {
+  mocks.checkinStatus.mockResolvedValue({
+    success: true,
+    data: { enabled: true, min_quota: 85, max_quota: 125, checked_today: false, required_calls: 3 },
+  });
+  mocks.doCheckin.mockResolvedValueOnce({
+    success: false,
+    data: { code: 'insufficient_daily_calls', completed_calls: 2, required_calls: 3 },
+  }).mockResolvedValueOnce({ success: true, data: { quota_awarded: 117 } });
+  const refreshAccount = vi.fn();
+  render(<AccountCheckinCard focus={false} onClaim={refreshAccount} />);
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: '立即签到' });
+  expect(screen.getByText('当天成功调用满 3 次后，可手动签到。')).toBeTruthy();
+  expect(screen.getByText('每日签到奖励 85 至 125 额度。')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(button);
+  expect((await screen.findByRole('alert')).textContent).toBe('今日已成功调用 2 次，还差 1 次即可签到。');
+  expect(refreshAccount).not.toHaveBeenCalled();
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  expect(await screen.findByText('已领取 117 额度。')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(refreshAccount).toHaveBeenCalledTimes(1);
 });

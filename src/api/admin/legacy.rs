@@ -19,7 +19,7 @@ use crate::config::AppConfig;
 use crate::payment::order_store::TopUpSettlement;
 use crate::pricing::RatioConfig;
 use crate::user;
-use crate::user::checkin::CheckinError;
+use crate::user::checkin::{CheckinError, REQUIRED_CALLS};
 use crate::user_group::UserGroup;
 
 use super::super::openai::AppState;
@@ -441,12 +441,14 @@ pub async fn handle_checkin_status(
         .list_month(&u.id, params.get("month").map(|s| s.as_str()))
         .unwrap_or_default();
     let month_total: i64 = stats.iter().map(|c| c.quota_awarded).sum();
+    let (min_quota, max_quota) = setting.reward_range();
     Ok(Json(serde_json::json!({
         "success": true,
         "data": {
             "enabled": setting.enabled,
-            "min_quota": setting.min_quota,
-            "max_quota": setting.max_quota,
+            "min_quota": min_quota,
+            "max_quota": max_quota,
+            "required_calls": REQUIRED_CALLS,
             "checked_today": checked_today,
             "month_total": month_total,
             "count": stats.len(),
@@ -477,12 +479,44 @@ pub async fn handle_do_checkin(
             "message": "签到功能未启用",
         })));
     }
-    match state.checkin_store.checkin(&u.id, &setting, |amount| {
-        state
-            .user_store
-            .add_quota_with_kind(&u.id, amount, crate::user::wallet::WalletEventKind::Checkin)
-            .map(|_| ())
-    }) {
+    let qualify = |now: &chrono::DateTime<chrono::Local>| {
+        let day = now.date_naive();
+        // Same server-local day as the check-in key. The fallback covers time
+        // zones where a DST transition skips midnight.
+        let start = day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
+            .map_or_else(
+                || now.timestamp() - 2 * 86400,
+                |midnight| midnight.timestamp(),
+            );
+        let completed = state
+            .log_store
+            .requests
+            .list_by_user(&u.id, Some(start), Some(now.timestamp()))
+            .iter()
+            .filter(|log| {
+                log.phase.is_empty()
+                    && (200..300).contains(&log.status_code)
+                    && log.error_msg.is_none()
+                    && chrono::DateTime::from_timestamp(log.created_at, 0)
+                        .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == day)
+            })
+            .take(REQUIRED_CALLS)
+            .count();
+        if completed < REQUIRED_CALLS {
+            return Err(CheckinError::InsufficientCalls(completed));
+        }
+        Ok(())
+    };
+    match state
+        .checkin_store
+        .checkin(&u.id, &setting, qualify, |amount| {
+            state
+                .user_store
+                .add_quota_with_kind(&u.id, amount, crate::user::wallet::WalletEventKind::Checkin)
+                .map(|_| ())
+        }) {
         Ok(rec) => {
             tracing::info!("Checkin: user {} awarded {} quota", u.id, rec.quota_awarded);
             Ok(Json(serde_json::json!({
@@ -497,6 +531,15 @@ pub async fn handle_do_checkin(
         Err(CheckinError::AlreadyChecked) => Ok(Json(serde_json::json!({
             "success": false,
             "message": "今日已签到",
+        }))),
+        Err(CheckinError::InsufficientCalls(completed)) => Ok(Json(serde_json::json!({
+            "success": false,
+            "message": format!("今日已成功调用 {completed} 次，还差 {} 次即可签到。", REQUIRED_CALLS - completed),
+            "data": {
+                "code": "insufficient_daily_calls",
+                "completed_calls": completed,
+                "required_calls": REQUIRED_CALLS,
+            }
         }))),
         Err(CheckinError::AwardFailed(m)) => Err(error_response(
             &format!("签到入账失败，请稍后重试: {m}"),

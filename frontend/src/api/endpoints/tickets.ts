@@ -124,9 +124,14 @@ export const endpoints = {
   /** 签到状态与当月记录（对齐 new-api GET /api/user/checkin） */
   checkinStatus: (): Promise<ApiResponse<Record<string, unknown>>> =>
     request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/checkin`),
-  /** 执行签到（对齐 new-api POST /api/user/checkin） */
-  doCheckin: (): Promise<ApiResponse<{ quota_awarded: number; checkin_date: string }>> =>
-    request<ApiResponse<{ quota_awarded: number; checkin_date: string }>>('POST', `${API_BASE}/checkin`),
+  /** 执行签到；未达门槛时后端返回进度，不修改钱包。 */
+  doCheckin: () => request<ApiResponse<{
+    quota_awarded?: number;
+    checkin_date?: string;
+    code?: 'insufficient_daily_calls';
+    completed_calls?: number;
+    required_calls?: number;
+  }>>('POST', `${API_BASE}/checkin`),
   /** 用户侧积分流水（签到获得 + API 消耗合并时间线） */
   userRecords: (params: {
     days?: number;

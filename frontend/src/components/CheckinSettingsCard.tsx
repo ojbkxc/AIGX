@@ -10,7 +10,9 @@ function settings(value: unknown): Settings | null {
   if (!value || typeof value !== 'object') return null;
   const { enabled, min_quota, max_quota } = value as Partial<Settings>;
   if (typeof enabled !== 'boolean' || typeof min_quota !== 'number' || typeof max_quota !== 'number') return null;
-  return { enabled, min_quota, max_quota };
+  return enabled && min_quota === 100 && max_quota === 100
+    ? { enabled, min_quota: 85, max_quota: 125 }
+    : { enabled, min_quota, max_quota };
 }
 
 export default function CheckinSettingsCard(): JSX.Element {
@@ -41,11 +43,11 @@ export default function CheckinSettingsCard(): JSX.Element {
     setFailed(false);
     try {
       const res = await api.updateLimits({
-        checkin: enabled ? { enabled: true, min_quota: 100, max_quota: 100 } : { enabled: false },
+        checkin: enabled ? { enabled: true, min_quota: 85, max_quota: 125 } : { enabled: false },
       });
       const readBack = settings(res.data?.checkin);
       if (!res.success || !readBack || readBack.enabled !== enabled
-        || (enabled && (readBack.min_quota !== 100 || readBack.max_quota !== 100))) {
+        || (enabled && (readBack.min_quota !== 85 || readBack.max_quota !== 125))) {
         setFailed(true);
       }
       if (readBack) setCurrent(readBack);
@@ -57,7 +59,7 @@ export default function CheckinSettingsCard(): JSX.Element {
     }
   };
 
-  const fixed = current?.min_quota === 100 && current?.max_quota === 100;
+  const standard = current?.min_quota === 85 && current?.max_quota === 125;
   return (
     <Card title={t('每日签到')}>
       {loading && <p role="status">{t('加载中…')}</p>}
@@ -72,8 +74,8 @@ export default function CheckinSettingsCard(): JSX.Element {
               max: formatNumber(current.max_quota, i18n.language),
             })
             : t('签到功能未启用')}</p>
-          <Button size="sm" disabled={saving || (current.enabled && fixed)} onClick={() => void save(true)}>
-            {t('启用每日签到（100 额度）')}
+          <Button size="sm" disabled={saving || (current.enabled && standard)} onClick={() => void save(true)}>
+            {t('启用每日签到（随机 85–125 额度）')}
           </Button>{' '}
           {current.enabled && <Button size="sm" variant="outline" disabled={saving} onClick={() => void save(false)}>
             {t('停用签到')}

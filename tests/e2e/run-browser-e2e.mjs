@@ -228,9 +228,9 @@ try {
   log(`提取到首启初始密码: ${initial.slice(0, 5)}...（已脱敏）`);
   // ALTCHA challenge 一次性消费（tools/bench/bootstrap.mjs 同口径注释）：
   // 每次登录都要重新 GET /api/auth/captcha + 现解 PoW，不能跨登录复用。
-  const login = async (password) => {
+  const login = async (password, email = 'admin@gmail.com') => {
     const captcha = solveAltcha((await api(base, 'GET', '/api/auth/captcha')).body);
-    return api(base, 'POST', '/api/auth/login', { email: 'admin@gmail.com', password, captcha });
+    return api(base, 'POST', '/api/auth/login', { email, password, captcha });
   };
   let loginRes = await login(initial);
   if (!loginRes.body?.data?.token && !loginRes.body?.token) {
@@ -359,9 +359,10 @@ try {
     model_name: freeName, input_price: 0, output_price: 0, price_type: 'free',
   }, adminToken);
   if (!freePrice.ok) die(`免费目录定价失败: HTTP ${freePrice.status}`);
+  const zeroPassword = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
   const zeroBalance = await api(base, 'POST', '/api/users', {
     email: 'zero-catalog@example.test',
-    password: `E2e-${crypto.randomBytes(12).toString('base64url')}`,
+    password: zeroPassword,
     quota: 0, role: 'user',
   }, adminToken);
   const zeroOwner = zeroBalance.body?.data?.id;
@@ -665,25 +666,72 @@ try {
   }
   log('PASS — 实付 ¥100 返邀请人 1000 额度，重试不重复、返现历史按当前用户隔离');
 
-  // Check-in is enabled only on this disposable CI gateway.
+  // Check-in is enabled only on this disposable CI gateway. Reuse the
+  // zero-balance customer: one free call is already recorded for this user.
   const checkinConfig = await api(base, 'PUT', '/api/limits', {
-    checkin: { enabled: true, min_quota: 100, max_quota: 100 },
+    checkin: { enabled: true, min_quota: 85, max_quota: 125 },
   }, adminToken);
-  if (!checkinConfig.ok || checkinConfig.body?.data?.checkin?.min_quota !== 100 ||
-      checkinConfig.body.data.checkin.max_quota !== 100) die('无法配置固定 100 额度签到');
-  const beforeCheckin = await api(base, 'GET', '/api/users/me', undefined, adminToken);
-  const firstCheckin = await api(base, 'POST', '/api/checkin', undefined, adminToken);
-  const duplicateCheckin = await api(base, 'POST', '/api/checkin', undefined, adminToken);
-  const checkinStatus = await api(base, 'GET', '/api/checkin', undefined, adminToken);
-  const afterCheckin = await api(base, 'GET', '/api/users/me', undefined, adminToken);
-  const checkinLedger = await api(base, 'GET', '/api/user/wallet/ledger?limit=25', undefined, adminToken);
-  if (!firstCheckin.ok || firstCheckin.body?.data?.quota_awarded !== 100 ||
-      duplicateCheckin.body?.success !== false || checkinStatus.body?.data?.checked_today !== true ||
-      afterCheckin.body?.data?.remaining !== beforeCheckin.body?.data?.remaining + 100 ||
-      checkinLedger.body?.data?.entries?.filter((row) => row.kind === 'checkin' && row.delta_quota === '100').length !== 1) {
-    die('签到必须当天已签、到账恰好 100 额度且只留一笔奖励流水');
+  if (!checkinConfig.ok || checkinConfig.body?.data?.checkin?.min_quota !== 85 ||
+      checkinConfig.body.data.checkin.max_quota !== 125) die('无法配置随机签到奖励');
+  const customerLogin = await login(zeroPassword, 'zero-catalog@example.test');
+  const customerToken = customerLogin.body?.data?.token ?? customerLogin.body?.token;
+  if (!customerToken) die('签到测试账号无法登录');
+  const checkinPost = () => api(base, 'POST', '/api/checkin', undefined, customerToken);
+  const checkinGet = () => api(base, 'GET', '/api/checkin', undefined, customerToken);
+  const account = () => api(base, 'GET', '/api/users/me', undefined, customerToken);
+  const beforeCheckin = await account();
+  const failedCall = await api(base, 'POST', '/v1/chat/completions', {
+    model: 'unlisted-checkin-model', messages: [{ role: 'user', content: 'Should not be counted.' }],
+  }, freeCatalogKey.key);
+  if (failedCall.ok) die('签到失败调用夹具未被拒绝');
+  const waitForProgress = async (expected) => {
+    for (let i = 0; i < 30; i++) {
+      const response = await checkinPost();
+      if (!response.ok || response.body?.success !== false ||
+          response.body?.data?.code !== 'insufficient_daily_calls' ||
+          response.body?.data?.required_calls !== 3) die('未达门槛不得签到');
+      if (response.body.data.completed_calls === expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    die(`签到调用进度未更新为 ${expected}/3`);
+  };
+  const callForCheckin = async (number) => {
+    const response = await api(base, 'POST', '/v1/chat/completions', {
+      model: freeName, messages: [{ role: 'user', content: `Check-in call ${number}` }],
+    }, freeCatalogKey.key);
+    if (!response.ok || !response.body?.choices?.[0]?.message?.content) die('签到测试调用失败');
+  };
+  await waitForProgress(1);
+  await callForCheckin(2);
+  await waitForProgress(2);
+  await callForCheckin(3);
+  const checkinStatus = await checkinGet();
+  const preClaimAccount = await account();
+  if (checkinStatus.body?.data?.required_calls !== 3 ||
+      checkinStatus.body?.data?.checked_today !== false ||
+      preClaimAccount.body?.data?.remaining !== beforeCheckin.body?.data?.remaining) {
+    die('达到三次调用前后均不得自动入账');
   }
-  log('PASS — 固定 100 额度每日签到一次，账户余额与流水可核对');
+  let firstCheckin;
+  for (let i = 0; i < 30; i++) {
+    firstCheckin = await checkinPost();
+    if (firstCheckin.body?.success === true) break;
+    if (firstCheckin.body?.data?.code !== 'insufficient_daily_calls') break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const amount = firstCheckin?.body?.data?.quota_awarded;
+  const duplicateCheckin = await checkinPost();
+  const afterCheckin = await account();
+  const checked = await checkinGet();
+  const checkinLedger = await api(base, 'GET', '/api/user/wallet/ledger?limit=25', undefined, customerToken);
+  const rewards = checkinLedger.body?.data?.entries?.filter((row) => row.kind === 'checkin');
+  if (!firstCheckin?.ok || !Number.isInteger(amount) || amount < 85 || amount > 125 ||
+      duplicateCheckin.body?.success !== false || checked.body?.data?.checked_today !== true ||
+      afterCheckin.body?.data?.remaining !== beforeCheckin.body?.data?.remaining + amount ||
+      rewards?.length !== 1 || rewards[0].delta_quota !== String(amount)) {
+    die('签到须到账恰好一笔 85–125 随机额度，且账户余额与流水相符');
+  }
+  log('PASS — 签到只计算本人的成功调用，第三次后可手动领取一次随机额度');
 
   // ── 解析 playwright chromium 路径（存在才设 CHROME_PATH；本地无缓存则走系统 Chrome）──
   const chromeRes = spawnSync(
