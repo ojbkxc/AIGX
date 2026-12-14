@@ -1064,8 +1064,8 @@ impl UserStore {
                 .version
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
-            self.commit_user_edit(&next)?;
-            *user = next;
+            let saved = self.commit_user_edit(user, next)?;
+            *user = saved;
         }
         Ok(())
     }
