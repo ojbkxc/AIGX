@@ -64,13 +64,17 @@ pub struct UpdateTokenRequest {
     pub group: Option<String>,
     pub allowed_models: Option<Vec<String>>,
     pub allowed_providers: Option<Vec<String>>,
-    pub expires_at: Option<i64>,
-    pub quota_limit: Option<i64>,
+    /// Omitted leaves expiry unchanged; null removes it.
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    pub expires_at: Option<Option<i64>>,
+    /// Omitted leaves the cap unchanged; null (or legacy 0) removes it.
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    pub quota_limit: Option<Option<i64>>,
     pub ip_limit: Option<Vec<String>>,
     pub status: Option<String>,
     /// 最大并发（三态）：键缺失 = 不动；`null` 或 0 = 清除；正整数 = 设置。
     /// `Option<Option<u32>>` 表达「不改 / 清空 / 设置」。
-    #[serde(default, deserialize_with = "deserialize_max_concurrent")]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub max_concurrent: Option<Option<u32>>,
     /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
     /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
@@ -80,11 +84,12 @@ pub struct UpdateTokenRequest {
 
 /// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
 /// 数字 → `Some(Some(n))`（设置）。
-fn deserialize_max_concurrent<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+fn deserialize_nullable_patch<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    let value = Option::<u32>::deserialize(deserializer)?;
+    let value = Option::<T>::deserialize(deserializer)?;
     Ok(Some(value))
 }
 
@@ -401,7 +406,7 @@ pub async fn handle_add_token(
         allowed_models: req.allowed_models,
         allowed_providers: req.allowed_providers,
         expires_at: req.expires_at,
-        quota_limit: req.quota_limit,
+        quota_limit: req.quota_limit.filter(|&quota| quota != 0),
         ip_limit: req.ip_limit,
         max_concurrent,
         custom_key: req.custom_key,
@@ -526,12 +531,7 @@ pub async fn handle_update_token(
         if let Some(p) = &body.allowed_providers {
             k.allowed_providers = if p.is_empty() { None } else { Some(p.clone()) };
         }
-        if let Some(e) = body.expires_at {
-            k.expires_at = Some(e);
-        }
-        if let Some(q) = body.quota_limit {
-            k.quota_limit = Some(q);
-        }
+        apply_token_limits(&body, k);
         if let Some(ip) = &body.ip_limit {
             k.ip_limit = Some(ip.clone());
         }
@@ -574,6 +574,17 @@ pub async fn handle_update_token(
             &format!("Failed to update token: {e}"),
             StatusCode::BAD_REQUEST,
         )),
+    }
+}
+
+/// An explicit clear affects only the cap/deadline, not lifetime usage, existing
+/// reservations, or the key status. Older clients used zero for clearing quota.
+fn apply_token_limits(body: &UpdateTokenRequest, key: &mut ApiKey) {
+    if let Some(expiry) = body.expires_at {
+        key.expires_at = expiry;
+    }
+    if let Some(limit) = body.quota_limit {
+        key.quota_limit = limit.filter(|&quota| quota != 0);
     }
 }
 
@@ -691,6 +702,57 @@ mod tests {
 
     fn channel(value: serde_json::Value) -> Channel {
         serde_json::from_value(value).expect("Channel 反序列化")
+    }
+
+    #[test]
+    fn token_update_distinguishes_omitted_limits_from_explicit_clear() {
+        use super::{apply_token_limits, ApiKey, UpdateTokenRequest};
+        use serde_json::json;
+
+        let mut key: ApiKey = serde_json::from_value(json!({
+            "id": "fixture", "key": "sk-fixture", "name": "test",
+            "created_at": 0, "last_used_at": null,
+            "expires_at": 1, "quota_limit": 100, "used_quota": 100,
+            "overdraft_quota": 7,
+            "reservations": [{ "token": 1, "amount": 2, "at": 1 }]
+        }))
+        .unwrap();
+        assert!(key.is_expired());
+        assert!(key.is_quota_exhausted());
+
+        let rename: UpdateTokenRequest =
+            serde_json::from_value(json!({ "name": "changed" })).unwrap();
+        assert!(rename.group.is_none());
+        assert!(rename.expires_at.is_none());
+        assert!(rename.quota_limit.is_none());
+        apply_token_limits(&rename, &mut key);
+        assert_eq!(key.expires_at, Some(1));
+        assert_eq!(key.quota_limit, Some(100));
+
+        let clear: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expires_at": null, "quota_limit": null })).unwrap();
+        assert_eq!(clear.expires_at, Some(None));
+        assert_eq!(clear.quota_limit, Some(None));
+        apply_token_limits(&clear, &mut key);
+        assert!(!key.is_expired());
+        assert!(!key.is_quota_exhausted());
+        assert_eq!(key.used_quota, 100);
+        assert_eq!(key.overdraft_quota, 7);
+        assert_eq!(key.reserved_total(), 2);
+
+        let set: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expires_at": 42, "quota_limit": 30 })).unwrap();
+        apply_token_limits(&set, &mut key);
+        assert_eq!(key.expires_at, Some(42));
+        assert_eq!(key.quota_limit, Some(30));
+        assert!(key.is_quota_exhausted());
+
+        let legacy_clear: UpdateTokenRequest =
+            serde_json::from_value(json!({ "quota_limit": 0 })).unwrap();
+        apply_token_limits(&legacy_clear, &mut key);
+        assert_eq!(key.quota_limit, None);
+        assert_eq!(key.expires_at, Some(42));
+        assert_eq!(key.used_quota, 100);
     }
 
     /// 候选表的 provider 键必须与数据面 Key 白名单同口径：

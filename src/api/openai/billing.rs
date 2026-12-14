@@ -629,6 +629,7 @@ pub(crate) struct Reservation {
     pub reserved_sub: i64,
     /// Each allocation owns a distinct subscription hold.
     sub_allocs: Vec<SubscriptionAllocation>,
+    wallet_overflow_allowed: bool,
     /// 价格快照（P1-8：结算用预留时冻结的单价/倍率，防改价漂移）
     pub price_snapshot: PriceSnapshot,
 }
@@ -640,13 +641,14 @@ impl Reservation {
             .swap(true, std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn without_precharge(price_snapshot: PriceSnapshot) -> Self {
+    fn without_precharge(price_snapshot: PriceSnapshot, wallet_overflow_allowed: bool) -> Self {
         Self {
             finalized: Arc::new(AtomicBool::new(false)),
             user_token: 0,
             key_token: 0,
             reserved_sub: 0,
             sub_allocs: Vec::new(),
+            wallet_overflow_allowed,
             price_snapshot,
         }
     }
@@ -699,10 +701,19 @@ pub(crate) fn reserve_usage(
         None,
     );
 
+    let now = chrono::Utc::now().timestamp();
+    let wallet_overflow_allowed = api_key
+        .user_id
+        .as_deref()
+        .is_none_or(|uid| state.subscription_store.wallet_overflow_allowed(uid, now));
+
     if estimated_cost <= 0 {
         // Zero estimated cost is not a missing price: a free or zero-rate
         // request must not start using newly configured prices at settlement.
-        return Ok(Reservation::without_precharge(price_snapshot));
+        return Ok(Reservation::without_precharge(
+            price_snapshot,
+            wallet_overflow_allowed,
+        ));
     }
 
     // P2 订阅化：优先尝试用活跃订阅池承接（最早到期的先用）。
@@ -711,7 +722,6 @@ pub(crate) fn reserve_usage(
     let mut reserved_sub: i64 = 0;
     let mut sub_allocs: Vec<SubscriptionAllocation> = Vec::new();
     if let Some(uid) = &api_key.user_id {
-        let now = chrono::Utc::now().timestamp();
         let subs = state.subscription_store.find_active(uid, now);
         for sub in &subs {
             let pool = if sub.amount_total > 0 {
@@ -753,7 +763,7 @@ pub(crate) fn reserve_usage(
             }
         }
         // 池不够且订阅禁止钱包兜底 → 回滚已预留部分并拒绝
-        if remaining_cost > 0 && !state.subscription_store.wallet_overflow_allowed(uid, now) {
+        if remaining_cost > 0 && !wallet_overflow_allowed {
             for allocation in &sub_allocs {
                 state
                     .subscription_store
@@ -825,6 +835,7 @@ pub(crate) fn reserve_usage(
         key_token,
         reserved_sub,
         sub_allocs,
+        wallet_overflow_allowed,
         price_snapshot,
     })
 }
@@ -845,23 +856,42 @@ fn plan_sub_settlement(
     (takes, remaining)
 }
 
+fn apply_wallet_policy(actual_cost: i64, overflow: i64, allowed: bool) -> (i64, i64) {
+    if allowed {
+        (overflow, actual_cost.max(0))
+    } else {
+        (0, actual_cost.max(0).saturating_sub(overflow))
+    }
+}
+
 /// 把一笔实际消费按「订阅池 → 用户钱包 → API key」分配结算，并摘除预留。
 ///
 /// `settle_usage` 与 `settle_cache_hit` 共用此分配逻辑，保证两条路径对
 /// 预留的结算口径完全一致（P0-1：缓存命中此前只做 release，没有走这套
 /// 分配，导致预留虽归零但记账与正常路径不一致）。
-/// 返回实际入账总额（== `actual_cost`，超额部分由 settle_quota 记 overdraft）。
+/// 禁止钱包兜底时返回订阅预留实际承接的额度。
 fn distribute_settlement(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
     reservation: &Reservation,
     actual_cost: i64,
-) {
+) -> i64 {
     // P2 订阅化：结算订阅池预留（多订阅逐个结算，含「承接额为 0 = 全额归还」
     // 的那几笔——不能因为剩余实际消费已经归零就 break，理由见
     // [`plan_sub_settlement`]）。
-    let (sub_takes, wallet_cost) =
+    let (sub_takes, overflow) =
         plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost);
+    // Both the admitted and current policy must allow wallet charging: an
+    // in-flight expiry/replacement must not turn a subscription-only request
+    // into a wallet debit, nor override a newly active prohibition.
+    let wallet_allowed = reservation.wallet_overflow_allowed
+        && (overflow == 0
+            || api_key.user_id.as_deref().is_none_or(|uid| {
+                state
+                    .subscription_store
+                    .wallet_overflow_allowed(uid, chrono::Utc::now().timestamp())
+            }));
+    let (wallet_cost, billed_cost) = apply_wallet_policy(actual_cost, overflow, wallet_allowed);
     for (allocation, take) in reservation.sub_allocs.iter().zip(sub_takes) {
         state
             .subscription_store
@@ -912,7 +942,8 @@ fn distribute_settlement(
     // only known after generation. The key ledger handles an empty hold.
     state
         .api_key_store
-        .settle_quota(&api_key.id, reservation.key_token, actual_cost);
+        .settle_quota(&api_key.id, reservation.key_token, billed_cost);
+    billed_cost
 }
 
 /// 结算预留配额（P1：两段式计费第二步）。
@@ -966,16 +997,14 @@ pub(crate) fn settle_usage(
         crate::metrics::global().record_cost("usd", quota_to_micro_usd(actual_cost));
     }
 
-    distribute_settlement(state, api_key, reservation, actual_cost);
-
-    actual_cost
+    distribute_settlement(state, api_key, reservation, actual_cost)
 }
 /// 结算**网关响应缓存命中**的预留（P0-1）。
 ///
 /// 命中请求不消耗上游资源，费用 = 调用方算好的 `cache_cost`（按缓存读价，
 /// 未配 cache_price 时为 0）。本函数按与正常路径**完全一致**的口径结算：
 /// 订阅池承接 → 用户钱包 → key 侧，逐笔摘除预留。返回实际入账额
-/// （首次完成时为 `cache_cost`，已处理的预留返回 0），调用方据此写
+/// （禁止钱包兜底时不超过订阅承接额，已处理的预留返回 0），调用方据此写
 /// `log.cost`，保证「预留归零、实扣 == 记录值」。`cache_cost == 0` 时
 /// 等价于全额退还预留（无消费）。
 pub(crate) fn settle_cache_hit(
@@ -991,8 +1020,7 @@ pub(crate) fn settle_cache_hit(
     if cache_cost > 0 {
         crate::metrics::global().record_cost("usd", quota_to_micro_usd(cache_cost));
     }
-    distribute_settlement(state, api_key, reservation, cache_cost);
-    cache_cost
+    distribute_settlement(state, api_key, reservation, cache_cost)
 }
 /// 释放预留（P1：两段式计费的取消路径）。
 ///
@@ -1986,6 +2014,22 @@ mod price_snapshot_tests {
         }
     }
 
+    #[test]
+    fn no_wallet_fallback_caps_usage_to_reserved_subscription() {
+        let (held, overflow) = plan_sub_settlement([30, 70], 150);
+        assert_eq!(held, vec![30, 70]);
+        assert_eq!(apply_wallet_policy(150, overflow, false), (0, 100));
+        assert_eq!(apply_wallet_policy(150, overflow, true), (50, 150));
+
+        let (_, overflow) = plan_sub_settlement([], 150);
+        assert_eq!(apply_wallet_policy(150, overflow, false), (0, 0));
+        assert_eq!(apply_wallet_policy(150, overflow, true), (150, 150));
+
+        let (held, overflow) = plan_sub_settlement([30, 70], 20);
+        assert_eq!(held, vec![20, 0]);
+        assert_eq!(apply_wallet_policy(20, overflow, false), (0, 20));
+    }
+
     // 1. count billing 冻结固定扣额：不随 token/工具变化
     #[test]
     fn count_flat_freezes_flat_quota() {
@@ -2037,7 +2081,7 @@ mod price_snapshot_tests {
             .unwrap();
         let mut admitted = token_snapshot(1.0, 1.0, None, 1.0, 2.0);
         admitted.tool_prices = Some(pricing.tool_price_snapshot());
-        let reservation = Reservation::without_precharge(admitted);
+        let reservation = Reservation::without_precharge(admitted, true);
 
         // Simulate a second node writing the catalog, followed by the
         // same persisted reload that the state-sync engine uses.
@@ -2068,7 +2112,8 @@ mod price_snapshot_tests {
 
     #[test]
     fn reservation_clones_allow_only_one_terminal_path() {
-        let reservation = Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0));
+        let reservation =
+            Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0), true);
         let mutually_exclusive = std::thread::scope(|scope| {
             let contenders: Vec<_> = (0..8)
                 .map(|_| {
@@ -2084,7 +2129,7 @@ mod price_snapshot_tests {
         assert_eq!(mutually_exclusive, 1);
         assert!(!reservation.try_finalize());
 
-        let next = Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0));
+        let next = Reservation::without_precharge(token_snapshot(1.0, 1.0, None, 1.0, 1.0), true);
         assert!(
             next.try_finalize(),
             "a different request keeps its own gate"
@@ -2095,7 +2140,7 @@ mod price_snapshot_tests {
     fn zero_estimate_retains_explicit_free_or_priced_terms() {
         let mut free = token_snapshot(300.0, 900.0, None, 2.0, 3.0);
         free.price.as_mut().unwrap().price_type = "free".into();
-        let free = Reservation::without_precharge(free);
+        let free = Reservation::without_precharge(free, true);
         assert!(free.price_snapshot.has_price_terms());
         assert_eq!(
             compute_cost_from_snapshot_pure(&free.price_snapshot, 1000, 1000, 0),
@@ -2111,7 +2156,7 @@ mod price_snapshot_tests {
             quota_rate: 200.0,
             tool_prices: None,
         };
-        let fixed_free = Reservation::without_precharge(fixed_free);
+        let fixed_free = Reservation::without_precharge(fixed_free, true);
         assert!(fixed_free.price_snapshot.has_price_terms());
         assert!(snapshot_is_count_mode(&fixed_free.price_snapshot));
         assert_eq!(
@@ -2119,7 +2164,8 @@ mod price_snapshot_tests {
             0
         );
 
-        let priced = Reservation::without_precharge(token_snapshot(30.0, 60.0, None, 1.0, 1.0));
+        let priced =
+            Reservation::without_precharge(token_snapshot(30.0, 60.0, None, 1.0, 1.0), true);
         assert!(priced.price_snapshot.has_price_terms());
         assert_eq!(
             compute_cost_from_snapshot_pure(&priced.price_snapshot, 0, 0, 0),
