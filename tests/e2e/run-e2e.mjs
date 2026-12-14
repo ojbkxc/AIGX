@@ -41,6 +41,9 @@ try {
   // 2. 填表单 + username 登录
   await userInput.fill(USER);
   await page.locator('input#password').fill(PASS);
+  // The real ALTCHA widget solves asynchronously in the browser. Clicking
+  // submit before its verified state asks the user to wait and does not log in.
+  await page.getByText('验证成功', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
   await page.screenshot({ path: 'tests/e2e/screenshots/01-login-filled.png' });
   await page.locator('button[type="submit"]').click();
   await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 });
