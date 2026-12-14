@@ -625,6 +625,12 @@ const WRITE_SIDE_PENDING: &[(&str, &[&str])] = &[
             ],
         ),
         (
+            "不给 AI 面·手工充值建单（GET 只读，POST 由管理员操作）",
+            &[
+                "/api/orders",
+            ],
+        ),
+        (
             "不给 AI 面·Agent 自身边界（lead 裁定①：只读给 aigx_agent_self_status，PUT /api/agent/settings 永不让 AI 改自己）",
             &[
                 "/api/agent/settings",
