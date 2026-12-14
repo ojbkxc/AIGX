@@ -251,6 +251,27 @@ export default function Wallet(): JSX.Element {
   // 订阅（#85 套餐订阅化）
   const [subPlans, setSubPlans] = useState<SubPlan[]>([]);
   const [mySubs, setMySubs] = useState<MySubscription[]>([]);
+  const [subscriptionClock, setSubscriptionClock] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    const active = mySubs.filter((sub) => sub.status === 'active');
+    if (!active.length) return;
+    const update = () => setSubscriptionClock(Math.floor(Date.now() / 1000));
+    const nextBoundary = active.flatMap((sub) => [sub.start_time, sub.end_time])
+      .filter((boundary) => Number.isSafeInteger(boundary) && boundary > subscriptionClock)
+      .reduce((next, boundary) => Math.min(next, boundary), Infinity);
+    const timer = Number.isFinite(nextBoundary)
+      ? window.setTimeout(update, Math.min(2_147_483_647, Math.max(0, nextBoundary * 1000 - Date.now())))
+      : undefined;
+    const onVisible = () => { if (!document.hidden) update(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', update);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', update);
+    };
+  }, [mySubs, subscriptionClock]);
   const [buyingSubId, setBuyingSubId] = useState<string | null>(null);
   const [subscriptionPurchaseError, setSubscriptionPurchaseError] = useState('');
   const [subscriptionStorage, setSubscriptionStorage] = useState<{
@@ -344,10 +365,11 @@ export default function Wallet(): JSX.Element {
     }
 
     // ── 订单：失败 → 订单卡错误态 ──
-    const orderFailed = orderR.status === 'rejected';
-    setOrdersFailed(orderFailed);
-    if (orderR.status === 'fulfilled') {
-      setOrders(Array.isArray(orderR.value.data) ? (orderR.value.data as unknown as WalletOrder[]) : []);
+    const orderData = orderR.status === 'fulfilled' && orderR.value?.success === true
+      ? orderR.value.data : null;
+    setOrdersFailed(!Array.isArray(orderData));
+    if (Array.isArray(orderData)) {
+      setOrders(orderData as unknown as WalletOrder[]);
       setOrderPage(1);
     }
 
@@ -397,7 +419,7 @@ export default function Wallet(): JSX.Element {
       if (seq !== loadSeqRef.current) return;
       const balance = account.status === 'fulfilled' && account.value?.success !== false
         ? account.value?.data : null;
-      const refreshed = list.status === 'fulfilled' && list.value?.success !== false
+      const refreshed = list.status === 'fulfilled' && list.value?.success === true
         ? list.value?.data : null;
       if (balance) {
         setMe(balance as WalletUser);
@@ -755,9 +777,19 @@ export default function Wallet(): JSX.Element {
   };
 
   const subStatusBadge = (s: MySubscription): { cls: string; text: string } => {
-    const now = Math.floor(Date.now() / 1000);
-    if (s.status === 'cancelled') return { cls: 'badge badge-neutral', text: t('已取消') };
-    if (s.status === 'expired' || s.end_time <= now) return { cls: 'badge badge-neutral', text: t('已到期') };
+    const neutral = 'badge badge-neutral';
+    if (s.status === 'cancelled') return { cls: neutral, text: t('已取消') };
+    if (s.status === 'expired') return { cls: neutral, text: t('已到期') };
+    if (s.status !== 'active' || !Number.isSafeInteger(s.start_time) || !Number.isSafeInteger(s.end_time)) {
+      return { cls: neutral, text: t('状态未知') };
+    }
+    if (s.end_time <= subscriptionClock) return { cls: neutral, text: t('已到期') };
+    if (s.start_time > subscriptionClock) return { cls: neutral, text: t('未开始') };
+    if (!Number.isSafeInteger(s.amount_total) || s.amount_total < 0 ||
+        !Number.isSafeInteger(s.amount_used) || s.amount_used < 0) {
+      return { cls: neutral, text: t('状态未知') };
+    }
+    if (s.amount_total > 0 && s.amount_used >= s.amount_total) return { cls: neutral, text: t('额度已用完') };
     return { cls: 'badge badge-success', text: t('生效中') };
   };
 
@@ -1052,8 +1084,7 @@ export default function Wallet(): JSX.Element {
                 <tbody>
                   {mySubs.map((s) => {
                     const badge = subStatusBadge(s);
-                    const now = Math.floor(Date.now() / 1000);
-                    const active = s.status === 'active' && s.end_time > now;
+                    const active = s.status === 'active' && s.start_time <= subscriptionClock && s.end_time > subscriptionClock;
                     return (
                       <tr key={s.id}>
                         <td>{s.plan_name || s.plan_id}</td>
@@ -1142,7 +1173,7 @@ export default function Wallet(): JSX.Element {
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
 
       <Card
-        title={<span id="wallet-orders" tabIndex={-1}>{`${t('我的订单')} (${orders.length})`}</span>}
+        title={<span id="wallet-orders" tabIndex={-1}>{ordersFailed ? t('我的订单') : `${t('我的订单')} (${orders.length})`}</span>}
         actions={
           <div className="as-colset wallet-colset" ref={colPanelRef}>
             <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>

@@ -11,7 +11,7 @@
  *   ③ 订单请求失败 → 订单卡错误态，不与「暂无订单」空态同现。
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, cleanup, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, cleanup, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
@@ -76,7 +76,7 @@ beforeEach(async () => {
   Object.values(apiMock).forEach((fn) => fn.mockReset());
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('Wallet 失败态（C 组 P1）', () => {
   it('getMe 失败 → 错误态 + 重试，且不误报「未配置易支付」（反控）', async () => {
@@ -118,6 +118,55 @@ describe('Wallet 失败态（C 组 P1）', () => {
 
     await waitFor(() => expect(screen.getByText(/订单加载失败/)).toBeTruthy());
     expect(screen.queryByText('暂无订单')).toBeNull();
+  });
+
+  it.each([
+    { success: false, data: [] },
+    { success: true, data: null },
+  ])('接口未提供可用订单时不显示为零笔：%j', async (response) => {
+    primeAllSuccess();
+    apiMock.myOrders.mockResolvedValue(response);
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await screen.findByText(/订单加载失败/);
+    expect(screen.queryByText('暂无订单')).toBeNull();
+    expect(screen.queryByText('我的订单 (0)')).toBeNull();
+    apiMock.myOrders.mockReturnValue(ok([]));
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('暂无订单')).toBeTruthy();
+  });
+
+  it('区分额度用完、未开始、不限余额与未知状态，并在页面停留时更新到期', async () => {
+    const now = 1_800_000_000;
+    primeAllSuccess();
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    const row = (name: string, used: number, total: number, extra = {}) => ({
+      id: name, plan_id: name, plan_name: name, status: 'active', start_time: now - 60,
+      end_time: now + 10, amount_total: total, amount_used: used, next_reset_time: 0, ...extra,
+    });
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      row('Pro 额度耗尽', 10, 10),
+      row('不限用量', 999, 0),
+      row('Plus 待生效', 0, 10, { start_time: now + 5 }),
+      row('异常订阅', 0, 10, { status: 'other' }),
+    ]));
+    render(<MemoryRouter><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const status = (name: string, text: string) => {
+      const tr = screen.getByText(name).closest('tr');
+      if (!tr) throw new Error('missing subscription row');
+      expect(within(tr).getByText(text)).toBeTruthy();
+    };
+    status('Pro 额度耗尽', '额度已用完');
+    status('不限用量', '生效中');
+    status('Plus 待生效', '未开始');
+    status('异常订阅', '状态未知');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    status('Plus 待生效', '生效中');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    status('不限用量', '已到期');
+    status('Pro 额度耗尽', '已到期');
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 
   it('可选请求失败 → 单卡降级 + error Toast，不整页失败', async () => {
