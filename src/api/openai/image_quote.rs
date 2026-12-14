@@ -82,7 +82,13 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<ImageQuoteRequest>(payload).is_err());
         }
-        assert_eq!(estimate(Some(0)), json!({"state":"known","amount_quota":"0"}));
-        assert_eq!(estimate(None), json!({"state":"unavailable","amount_quota":null}));
+        assert_eq!(
+            estimate(Some(0)),
+            json!({"state":"known","amount_quota":"0"})
+        );
+        assert_eq!(
+            estimate(None),
+            json!({"state":"unavailable","amount_quota":null})
+        );
     }
 }

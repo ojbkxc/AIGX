@@ -11,8 +11,8 @@ import type { Page, Request } from '@playwright/test';
  * `[]` / 短密钥被拦」五条判据在 CI 里一条都没有。这一笔把桩补上，并按下述
  * **能区分新旧**的方式断言：
  *
- *  · 候选联动：勾 anthropic 后模型候选只能是 `claude-sonnet-4`（全量候选里有
- *    `gpt-4o`；不联动的实现会把它一起列出来 → 红）；
+ *  · 候选联动：未勾选时兼容字符串和对象两种模型记录，勾 anthropic 后只显示
+ *    `claude-sonnet-4`（不联动的实现会保留全量候选 → 红）；
  *  · 提交体：创建时 `allowed_providers` 必须在 POST body 里（不是只在界面上选中）；
  *  · 清空：编辑时删光标签 → PUT 里必须出现 `allowed_providers: []`
  *    （后端 Some 即覆盖；「空就少发」会让用户以为清掉了、实际限制还在）；
@@ -84,19 +84,19 @@ test.describe('API 密钥 · 提供商白名单', () => {
     const providers = multiSelectByLabel(page, /可用提供商/);
     const models = multiSelectByLabel(page, /模型白名单/);
 
-    // 未勾提供商：模型候选是网关全量（桩 /api/models/available 给 glm-4）
+    // 未勾提供商：模型候选是网关全量，兼容字符串和对象两种模型记录
     await expect(models.locator('.ms-input')).toHaveAttribute('placeholder', '留空 = 不限制');
     await models.locator('.ms-box').click();
-    await expect(models.locator('.ms-item')).toHaveText(['glm-4']);
+    await expect(models.locator('.ms-item')).toHaveText(['glm-4', 'glm-4.7-flash']);
 
     // 勾 anthropic：候选必须收窄到 modelsByProvider.anthropic（claude-sonnet-4），
-    // 且**不得**再出现全量候选里的 gpt-4o（不联动的实现会两者都列）
+    // 且**不得**再出现未筛选时返回的任何 GLM 候选
     await pickOption(page, providers, 'anthropic');
     expect(await chipsOf(providers)).toEqual(['anthropic']);
     await expect(models.locator('.ms-box')).toBeVisible();
     await models.locator('.ms-box').click();
     await expect(models.locator('.ms-item')).toHaveText(['claude-sonnet-4']);
-    await expect(models.locator('.ms-item', { hasText: 'gpt-4o' })).toHaveCount(0);
+    await expect(models.locator('.ms-item', { hasText: /^glm-/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     // 填名称并提交，抓 POST body
