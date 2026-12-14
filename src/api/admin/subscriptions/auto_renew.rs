@@ -262,7 +262,7 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
     match decision {
         Decision::Suspend(status) => suspend(state, id, &consent, status),
         Decision::Purchase(receipt) => {
-            fulfill_balance_purchase(state, &op, receipt)
+            fulfill_balance_purchase(state, &op, *receipt)
                 .await
                 .map_err(|_| anyhow::anyhow!("renewal receipt needs provisioning"))?;
             Ok(true)
