@@ -68,7 +68,7 @@ try {
   }
 
   if (process.env.AIGX_E2E_REFERRAL_CASHBACK === '1') {
-    await page.goto(`${BASE}/wallet`);
+    await page.goto(`${BASE}/wallet?tab=referrals`);
     const referral = page.locator('.card').filter({ has: page.getByRole('heading', { name: '邀请计划', exact: true }) });
     await referral.getByRole('button', { name: '复制邀请链接', exact: true }).waitFor({ timeout: 10000 });
     const cashback = referral.getByRole('region', { name: '充值返现', exact: true });
