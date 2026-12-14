@@ -16,7 +16,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { ContentPolicyBlockedError } from '../api/stream';
+import { ChatRequestError, ContentPolicyBlockedError } from '../api/stream';
 
 /** ChatDebugger 是 63KB 的调试器，本测只关心它是否被挂到「调试视图」里，
  *  故整体替换成一个带标记的占位（顺带避免它自己的 api 调用与懒加载）。 */
@@ -650,7 +650,9 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
 
   it('S-05 Chat.css 不隐藏全局汉堡（移动端全站导航入口必须可达）', async () => {
     const fs = process.getBuiltinModule('fs');
-    const css = fs.readFileSync('src/pages/Chat.css', 'utf-8');
+    const shell = fs.readFileSync('src/pages/Chat.css', 'utf-8');
+    expect(shell).toMatch(/^@import ['"]\.\/ChatPlayground\.css['"];/);
+    const css = fs.readFileSync('src/pages/ChatPlayground.css', 'utf-8') + shell;
     // 反向守卫：全局 .mobile-menu-btn 是移动端全站导航的唯一入口
     // （smoke.spec「页面可渲染：/chat」要靠它打开导航抽屉）。
     // 聊天页与它重叠时用 .asst-top 的 padding-left 避让，**不得** display:none 隐藏它。
@@ -797,4 +799,17 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     // 取消编辑=退出编辑态：原对话仍在，不截断
     expect(screen.getByText('回复A')).toBeTruthy();
   });
+});
+
+
+it('retains the draft after a rejected gateway request and links only its issued support ID', async () => {
+  apiMock.testChannelChatStream.mockRejectedValueOnce(new ChatRequestError('Rate limited', 429, 'support-123'));
+  render(<MemoryRouter><Chat /></MemoryRouter>);
+  const composer = await screen.findByRole('textbox');
+  fireEvent.change(composer, { target: { value: '保留这段草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+  const link = await screen.findByRole('link', { name: '查看此请求日志' });
+  expect(link.getAttribute('href')).toBe('/logs?request=support-123');
+  expect((composer as HTMLTextAreaElement).value).toBe('保留这段草稿');
+  expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(1);
 });

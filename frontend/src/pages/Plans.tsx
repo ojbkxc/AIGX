@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Check, Pencil, Plus, Trash2, Gift } from 'lucide-react';
@@ -101,6 +102,7 @@ const PLANS_KEY = ['plans', 'list'] as const;
 const PLAN_GROUPS_KEY = ['plans', 'groups'] as const;
 
 export default function Plans({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
+  useQuotaRate();
   const addToast = useToast();
   const { t } = useTranslation();
 

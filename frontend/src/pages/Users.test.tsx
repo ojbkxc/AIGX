@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Users from './Users';
+import { setQuotaPerYuan } from '../lib/quotaRate';
 
 const api = vi.hoisted(() => ({
   listUsers: vi.fn(),
@@ -41,6 +42,7 @@ function preview(dialog: ReturnType<typeof within>, delta: string, reason: strin
 
 describe('Users quota adjustment', () => {
   beforeEach(() => {
+    setQuotaPerYuan(200);
     localStorage.clear();
     Object.values(api).forEach((fn) => fn.mockReset());
     api.listUsers.mockResolvedValue({ success: true, data: [ACCOUNT], total: 1 });

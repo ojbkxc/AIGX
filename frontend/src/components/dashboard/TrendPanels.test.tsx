@@ -3,9 +3,11 @@ import { render, fireEvent } from '@testing-library/react';
 import i18n from 'i18next';
 import { ConsumptionPanel, ModelPanels } from './TrendPanels';
 import '../../i18n';
+import { setQuotaPerYuan } from '../../lib/quotaRate';
 import type { DailyTrendRow, ReportModelRow, TopSource } from '../../hooks/useDashboard';
 
 beforeEach(async () => {
+  setQuotaPerYuan(200);
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
@@ -30,7 +32,7 @@ describe('ConsumptionPanel — 指标 × 形态切换（A2A daily-trend-panel）
       <ConsumptionPanel query={okQuery(daily)} daily={daily} rLabel="近 7 日" />,
     );
     expect(container.querySelector('.trend-reading')?.textContent).toContain('合计');
-    // fmtCost 按兑换倍率折算（默认 200），所以只断言币号与读数存在，不钉死具体金额
+    // fmtCost 按已知兑换倍率折算，所以只断言币号与读数存在，不钉死具体金额
     expect(container.querySelector('.trend-reading strong')?.textContent).toContain('¥');
     // 默认柱状：有 rect 无 polyline
     expect(container.querySelectorAll('rect').length).toBeGreaterThan(0);

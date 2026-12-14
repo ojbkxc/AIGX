@@ -513,6 +513,18 @@ async fn messages_usable_stream(
     Err(BridgeError::StreamAborted)
 }
 
+/// For non-streaming requests only an explicit credential rejection can
+/// justify resending the same request. A 403 can be a model policy denial;
+/// quota exhaustion, traffic limits and transport failures aren't auth.
+fn messages_explicit_key_rejection(error: &BridgeError) -> bool {
+    matches!(
+        error,
+        BridgeError::AuthError(_)
+            | BridgeError::InvalidUpstreamCredentials(_)
+            | BridgeError::UpstreamStatus { status: 401, .. }
+    )
+}
+
 /// POST /v1/messages - Anthropic Messages API
 ///
 /// 兼容 Anthropic Claude API 格式，将请求转换为内部 Bridge 调用，
@@ -1085,24 +1097,25 @@ pub async fn handle_messages(
             // this timer to the committed stream.
             let provider_window = crate::bridge::first_event_deadline_for(bridge.name());
             let bounded_attempt = failover_budget
-                .run_candidate(Some(provider_window), async {
-                    let (result, used_bridge) =
-                        crate::api::openai::chat_stream_with_backup_entries(
-                            &state,
-                            ch_ref.as_ref(),
-                            bridge.clone(),
-                            None, // This path does not track a per-attempt key ID.
-                            &attempt_req,
-                            &upstream,
-                            &ctx,
-                        )
-                        .await;
-                    let result = match result {
-                        Ok(stream) => messages_usable_stream(stream).await,
-                        Err(error) => Err(error),
-                    };
-                    (result, used_bridge)
-                })
+                .run_candidate(
+                    Some(provider_window),
+                    super::openai::call_with_precommit_key_recovery(
+                        &state,
+                        ch_ref.as_ref(),
+                        bridge.clone(),
+                        |credential_bridge| {
+                            let req = attempt_req.as_ref();
+                            let model = upstream.as_str();
+                            let context = &ctx;
+                            async move {
+                                let stream = credential_bridge
+                                    .chat_stream_with_model(req, model, context)
+                                    .await?;
+                                messages_usable_stream(stream).await
+                            }
+                        },
+                    ),
+                )
                 .await;
             let (attempt, bridge, request_budget_exhausted) = match bounded_attempt {
                 Ok((result, used_bridge)) => (result, used_bridge, false),
@@ -1280,7 +1293,14 @@ pub async fn handle_messages(
                 }
                 Err(e) => {
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
-                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
+                    let key_failure_only =
+                        ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
+                            && super::openai::is_key_auth_failure(&e);
+                    if let Some(c) = cid.as_ref().filter(|_| {
+                        !request_budget_exhausted
+                            && !key_failure_only
+                            && !e.is_applicability_error()
+                    }) {
                         // P1-7：记录被过滤的渠道及原因
                         filtered_channels.push(crate::log::FilteredChannel {
                             channel_id: c.clone(),
@@ -1338,7 +1358,7 @@ pub async fn handle_messages(
                         used_channel_id = cid;
                         break;
                     }
-                    if !super::openai::is_retryable_bridge_error(&e) {
+                    if !key_failure_only && !super::openai::is_retryable_bridge_error(&e) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
@@ -1346,13 +1366,18 @@ pub async fn handle_messages(
                     }
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），与 chat.rs 面同口径。
-                    let retry_after = super::openai::bridge_error_retry_after_secs(&e);
+                    let retry_after = if key_failure_only {
+                        0 // A credential-only Retry-After is already applied to that key.
+                    } else {
+                        super::openai::bridge_error_retry_after_secs(&e)
+                    };
                     // P0-2/P0-1：404 只记负缓存不冷却渠道；余额类长隔离
                     // 已由 note_deterministic_isolation 设置；候选不适用
                     // （桥不支持该端点）同样不冷却。
                     let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
                     if let Some(cid) = cid.as_deref().filter(|_| {
-                        !e.is_applicability_error()
+                        !key_failure_only
+                            && !e.is_applicability_error()
                             && !matches!(
                                 cooldown_type,
                                 crate::channel::circuit_breaker::FailureType::ModelNotFound
@@ -2224,20 +2249,26 @@ pub async fn handle_messages(
             let attempt_start = std::time::Instant::now();
             // E1：备用入口接线——主入口 DNS/连接失败时按序改试
             // `backup_base_urls`（其余错误原样交给既有 failover）。
-            let bounded_attempt = failover_budget
-                .run_candidate(
-                    Some(body_window),
-                    crate::api::openai::chat_with_backup_entries(
-                        &state,
-                        ch_ref.as_ref(),
-                        bridge.clone(),
-                        None, // This path does not track a per-attempt key ID.
-                        &attempt_req,
-                        &upstream,
-                        &ctx,
-                    ),
-                )
-                .await;
+            let bounded_attempt =
+                failover_budget
+                    .run_candidate(
+                        Some(body_window),
+                        super::openai::call_with_key_recovery_if(
+                            &state,
+                            ch_ref.as_ref(),
+                            bridge.clone(),
+                            messages_explicit_key_rejection,
+                            |credential_bridge| {
+                                let req = attempt_req.as_ref();
+                                let model = upstream.as_str();
+                                let context = &ctx;
+                                async move {
+                                    credential_bridge.chat_with_model(req, model, context).await
+                                }
+                            },
+                        ),
+                    )
+                    .await;
             let (chat_result, bridge, request_budget_exhausted) = match bounded_attempt {
                 Ok((result, used_bridge)) => (result, used_bridge, false),
                 Err(deadline) => {
@@ -2417,7 +2448,14 @@ pub async fn handle_messages(
                 }
                 Err(e) => {
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
-                    if let Some(c) = cid.as_ref().filter(|_| !request_budget_exhausted) {
+                    let key_failure_only =
+                        ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
+                            && messages_explicit_key_rejection(&e);
+                    if let Some(c) = cid.as_ref().filter(|_| {
+                        !request_budget_exhausted
+                            && !key_failure_only
+                            && !e.is_applicability_error()
+                    }) {
                         // P1-7：记录被过滤的渠道及原因
                         filtered_channels.push(crate::log::FilteredChannel {
                             channel_id: c.clone(),
@@ -2483,13 +2521,18 @@ pub async fn handle_messages(
                     }
                     // P1：冷却时长 = max(60, Retry-After 解析值)；failover
                     // 前按解析值等待（计入预算），与 chat.rs 面同口径。
-                    let retry_after = super::openai::bridge_error_retry_after_secs(&e);
+                    let retry_after = if key_failure_only {
+                        0
+                    } else {
+                        super::openai::bridge_error_retry_after_secs(&e)
+                    };
                     // P0-2/P0-1：404 只记负缓存不冷却渠道；余额类长隔离
                     // 已由 note_deterministic_isolation 设置；候选不适用
                     // （桥不支持该端点）同样不冷却。
                     let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
                     if let Some(cid) = cid.as_deref().filter(|_| {
-                        !e.is_applicability_error()
+                        !key_failure_only
+                            && !e.is_applicability_error()
                             && !matches!(
                                 cooldown_type,
                                 crate::channel::circuit_breaker::FailureType::ModelNotFound
@@ -2994,6 +3037,25 @@ mod tests {
     use crate::bridge::Role;
     use serde_json::json;
 
+    #[test]
+    fn non_stream_messages_only_rotates_on_explicit_credential_rejection() {
+        use crate::bridge::BridgeError;
+        let rejection = super::messages_explicit_key_rejection;
+        assert!(rejection(&BridgeError::upstream_status(
+            401,
+            "invalid credential"
+        )));
+        for status in [400, 402, 403, 408, 429, 500, 503] {
+            assert!(!rejection(&BridgeError::upstream_status(
+                status,
+                "insufficient quota",
+            )));
+        }
+        assert!(!rejection(&BridgeError::Transport(
+            "fixture failure".into()
+        )));
+    }
+
     fn startup_chunk(id: &str, content: Option<&str>) -> crate::bridge::ChatChunk {
         crate::bridge::ChatChunk {
             id: id.into(),
@@ -3023,6 +3085,38 @@ mod tests {
             super::messages_usable_stream(Box::pin(futures::stream::iter([Ok(metadata)]))).await,
             Err(BridgeError::StreamAborted)
         ));
+    }
+
+    #[tokio::test]
+    async fn messages_credential_rejection_only_reaches_precommit_recovery() {
+        use crate::api::openai::is_key_auth_failure;
+        use crate::bridge::BridgeError;
+        use futures::StreamExt;
+
+        let metadata = startup_chunk("metadata", None);
+        let rejected = || BridgeError::upstream_status(401, "fixture credential rejected");
+        let before_output = Box::pin(futures::stream::iter([
+            Ok(metadata.clone()),
+            Err(rejected()),
+        ]));
+        assert!(super::messages_usable_stream(before_output)
+            .await
+            .err()
+            .is_some_and(|error| is_key_auth_failure(&error)));
+
+        let after_output = Box::pin(futures::stream::iter([
+            Ok(metadata),
+            Ok(startup_chunk("committed", Some("hello"))),
+            Err(rejected()),
+        ]));
+        let mut committed = super::messages_usable_stream(after_output).await.unwrap();
+        assert!(matches!(committed.next().await, Some(Ok(chunk)) if chunk.id == "metadata"));
+        assert!(matches!(committed.next().await, Some(Ok(chunk)) if chunk.id == "committed"));
+        assert!(matches!(committed.next().await, Some(Err(_))));
+        assert!(!is_key_auth_failure(&BridgeError::upstream_status(
+            429,
+            "resource pool instance tpm exhausted",
+        )));
     }
 
     #[tokio::test(start_paused = true)]

@@ -14,6 +14,8 @@ import type {
 } from '@/types';
 import { API_BASE, buildQuery, request } from '../client';
 
+export type SubscriptionPurchaseResponse = ApiResponse<UserSubscriptionItem> & { operation_id?: string };
+
 export const endpoints = {
   // ==================== 订阅（#85 套餐订阅化，对齐 new-api subscription） ====================
   /** 上架订阅套餐列表（用户侧购买页） */
@@ -23,8 +25,8 @@ export const endpoints = {
   subscriptionSelf: (): Promise<ApiResponse<UserSubscriptionItem[]>> =>
     request<ApiResponse<UserSubscriptionItem[]>>('GET', `${API_BASE}/subscription/self`),
   /** 余额购买订阅 */
-  subscriptionBalancePay: (plan_id: string): Promise<ApiResponse<UserSubscriptionItem>> =>
-    request<ApiResponse<UserSubscriptionItem>>('POST', `${API_BASE}/subscription/balance/pay`, { plan_id }),
+  subscriptionBalancePay: (plan_id: string, operation_id: string, signal?: AbortSignal): Promise<SubscriptionPurchaseResponse> =>
+    request<SubscriptionPurchaseResponse>('POST', `${API_BASE}/subscription/balance/pay`, { plan_id, operation_id }, { signal }),
   /** 管理员给用户绑定订阅 */
   adminBindSubscription: (user_id: string, plan_id: string): Promise<ApiResponse<UserSubscriptionItem>> =>
     request<ApiResponse<UserSubscriptionItem>>('POST', `${API_BASE}/subscription/admin/bind`, { user_id, plan_id }),

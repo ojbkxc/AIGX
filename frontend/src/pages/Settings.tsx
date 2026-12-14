@@ -262,10 +262,14 @@ export default function Settings() {
     if (want === 'scheduled') return;
     const legacy: Record<string, string> = {
       billing: '/products?tab=billing',
-      network: '/settings?tab=gateway',
-      'network-layer': '/settings?tab=gateway',
     };
-    if (legacy[want]) {
+    if (want === 'network' || want === 'network-layer') {
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'gateway');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(legacy, want)) {
       navigate(legacy[want], { replace: true });
       return;
     }
@@ -278,10 +282,11 @@ export default function Settings() {
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, navigate, setSearchParams]);
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
-    const want = searchParams.get('tab');
-    return want && VALID_SETTINGS_TABS.has(want) ? (want as SettingsTab) : 'general';
-  });
+  const requestedTab = searchParams.get('tab');
+  const activeTab = requestedTab && VALID_SETTINGS_TABS.has(requestedTab) ? requestedTab as SettingsTab : 'general';
+  const requestedSection = searchParams.get('section');
+  // Only an indexed section in the currently mounted category is eligible for focus.
+  const section = SETTINGS_SECTIONS.find((entry) => entry.tab === activeTab && entry.id === requestedSection);
 
   // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
   //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
@@ -290,42 +295,31 @@ export default function Settings() {
     const cat = SETTINGS_CATEGORIES.find((category) => category.key === tab);
     return cat ? t(cat.label) : tab;
   }), [searchQuery, t]);
-  // 点击结果后待滚动到的区块 id（ref 承载，避免 effect 依赖它触发二次渲染）。
-  // jumpTick 只作为「请求一次跳转」的触发器：切换 Tab 后下一帧滚动。
-  const pendingJumpRef = useRef<string | null>(null);
   const [jumpTick, setJumpTick] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const want = searchParams.get('tab');
-    if (want && VALID_SETTINGS_TABS.has(want)) setActiveTab(want as SettingsTab);
-  }, [searchParams]);
+
   const selectSettingsTab = (key: SettingsTab): void => {
-    setActiveTab(key);
     const next = new URLSearchParams(searchParams);
     next.set('tab', key);
+    next.delete('section');
     setSearchParams(next, { replace: true });
   };
 
-  /** 点击搜索结果：切到所属 Tab → 记录待跳转区块 → 清空搜索（露出目标区块） */
   const handleSelectSearchResult = (result: SettingsSearchResult): void => {
-    pendingJumpRef.current = result.id;
-    selectSettingsTab(result.tab as SettingsTab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', result.tab);
+    next.set('section', result.id);
+    if (next.toString() !== searchParams.toString()) setSearchParams(next);
+    else setJumpTick((n) => n + 1);
     setSearchQuery('');
-    setJumpTick((n) => n + 1);
   };
 
-  // 点击结果后：等目标区块挂载（面板条件渲染）再滚动 + 短暂高亮。
-  // 不把清理写进 effect cleanup（否则 rAF 在下一轮渲染时被取消、跳转不执行）。
   useEffect(() => {
-    if (!jumpTick) return;
-    const id = pendingJumpRef.current;
-    pendingJumpRef.current = null;
-    if (!id) return;
-    const run = (): void => { jumpToSettingSection(id); };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else window.setTimeout(run, 0);
-  }, [jumpTick]);
+    if (!section || loading) return;
+    const frame = window.requestAnimationFrame(() => jumpToSettingSection(section.id));
+    return () => window.cancelAnimationFrame(frame);
+  }, [section, loading, jumpTick]);
 
   // 界面分区：主题三态（system/light/dark），与登录页/侧边栏切换共享同一份持久化
   const theme = useThemeMode();

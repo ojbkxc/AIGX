@@ -50,6 +50,7 @@ describe('fmtCompact', () => {
 });
 
 describe('fmtQuota', () => {
+  beforeEach(() => { setQuotaPerYuan(200); });
   it('空值按 0 元展示', () => {
     expect(fmtQuota(null)).toBe('0.00');
     expect(fmtQuota(undefined)).toBe('0.00');

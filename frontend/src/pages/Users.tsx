@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Users as UsersIcon } from 'lucide-react';
@@ -85,6 +86,7 @@ const USER_COL_DEFS: TableColumnDef[] = [
 ];
 
 export default function Users(): JSX.Element {
+  useQuotaRate();
   const [users, setUsers] = useState<UserItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [me, setMe] = useState<UserItem | null>(null);

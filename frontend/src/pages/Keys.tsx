@@ -1,4 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
+import { useQuotaRate } from '../lib/quotaRate';
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -305,6 +306,7 @@ export function KeysPanel({
   focusedKeyId = '',
   onClearKeyFocus,
 }: { focusedKeyId?: string; onClearKeyFocus?: () => void } = {}): JSX.Element {
+  useQuotaRate();
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */

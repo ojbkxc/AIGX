@@ -29,7 +29,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import { ContentPolicyBlockedError } from '../api/stream';
+import { ChatRequestError, ContentPolicyBlockedError } from '../api/stream';
+import { copyText } from '../lib/clipboard';
 import type { DebugMessage } from '../components/chat/types';
 import {
   AsstSidebar,
@@ -427,6 +428,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     activeId && sessionCast?.sessionId === activeId && sessionCast.required &&
     !sessionCast.binding && !sessionCast.cards.length && ordinarySessionId !== activeId,
   );
+  const [requestFailure, setRequestFailure] = useState<{
+    sessionId: string;
+    requestId: string | null;
+    status: number | null;
+    retained: boolean;
+  } | null>(null);
   const [blockedSessionId, setBlockedSessionId] = useState<string | null>(null);
   /** 会话详情读取失败（P0-1）：{ id, message }。非空时 `loadedRef` 保持 false，
    *  debounce / saveActiveNow 全部跳过（**不得**把空消息表写回服务端），
@@ -912,6 +919,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     };
     pendingAdmissionRef.current = true;
     setBlockedSessionId(null);
+    setRequestFailure(null);
     setMessages((prev) => [
       ...(base ?? prev),
       userMessage,
@@ -1075,17 +1083,23 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         return done;
       });
     } catch (err) {
-      if (err instanceof ContentPolicyBlockedError) {
+      const typed = err instanceof ChatRequestError ? err : null;
+      const blocked = err instanceof ContentPolicyBlockedError;
+      const aborted = controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
+      const explicitRejection = !started && (blocked || Boolean(typed && typed.status >= 400 && typed.status < 500));
+      if (!aborted && activeRef.current === sessionId) {
+        setRequestFailure({ sessionId, requestId: typed?.requestId ?? null, status: typed?.status ?? null, retained: explicitRejection });
+      }
+      if (explicitRejection) {
         if (activeRef.current === sessionId) {
-          // Revert only this optimistic turn and leave the live composer untouched.
+          // An explicit rejection did not accept this turn. Keep the live draft.
           if (messagesRef.current[messagesRef.current.length - 1]?.id === assistantId) messagesRef.current = originalMessages;
           setMessages((prev) => prev[prev.length - 1]?.id === assistantId ? originalMessages : prev);
-          setBlockedSessionId(sessionId);
+          if (blocked) setBlockedSessionId(sessionId);
         }
         return;
       }
       completeDraftHandoff();
-      const aborted = controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
       patchLast((last) => ({
         ...last,
         content: last.content === '…' ? '' : last.content,
@@ -1766,15 +1780,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         ? t('模型列表加载失败，重试不会清除你输入的内容。')
         : admin
           ? t('还没有可用模型。请检查供应商连接和模型启用状态。')
-          : t('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')}</p>
+          : t('你的账号暂时没有可用模型。价格信息不代表账号已获得使用权限。')}</p>
       <div className="asst-start-recovery-actions">
         <Button variant="outline" size="sm" onClick={refreshModelsClick} disabled={modelsLoading}>
           {t(modelsLoading ? '加载中…' : '重试')}
         </Button>
         {modelIssue === 'empty' && (
-          <Link to={admin ? '/model-manage' : '/pricing'}>
-            {t(admin ? '模型管理' : '模型价格')}
-          </Link>
+          admin ? <Link to="/model-manage">{t('模型管理')}</Link> : <>
+            <Link to="/tickets">{t('联系管理员')}</Link>
+            {config.model ? <Link to={`/pricing?model=${encodeURIComponent(config.model)}`}>{t('查看当前模型价格')}</Link> : null}
+          </>
         )}
       </div>
     </div>
@@ -1954,6 +1969,24 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                 {t('消息被站点内容规则拦截，未发给模型，也未扣费。如需再次尝试，请编辑后手动发送。')}
               </div>
             )}
+
+            {requestFailure?.sessionId === activeId && !loadError && (requestFailure.requestId || blockedSessionId !== activeId) ? (
+              <div className="asst-edit-bar" role="status">
+                {blockedSessionId !== activeId ? <span>{requestFailure.status === 429
+                  ? t('请求受到限流，请稍后再手动发送。')
+                  : requestFailure.retained ? t('请求未被接受，草稿已保留。')
+                    : t('未能取得完整回复，请先查看这次请求的状态。')}</span> : null}
+                {requestFailure.requestId ? <>
+                  <Link to={`/logs?request=${encodeURIComponent(requestFailure.requestId)}`}>{t('查看此请求日志')}</Link>
+                  <button type="button" className="asst-link-btn" onClick={() => {
+                    const id = requestFailure.requestId;
+                    if (id) void copyText(id).then((ok) => toastRef.current(ok ? t('已复制') : t('复制失败'), ok ? 'success' : 'error'));
+                  }}>{t('复制请求编号')}</button>
+                </> : (
+                  <span>{t('本次未收到可查询的请求编号。')}</span>
+                )}
+              </div>
+            ) : null}
 
             {editingIndex !== null && !loadError && (
               <div className="asst-edit-bar" role="status">

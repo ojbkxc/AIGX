@@ -24,9 +24,11 @@ test('a customer can start from a sample without sending or losing a draft when 
   const retained = await composer.inputValue();
   expect(chatSends).toEqual([]);
   await page.locator('.asst-start-recovery').getByRole('button', { name: '重试' }).click();
-  await expect(page.getByText('你的账号暂时没有可用模型。可以查看模型价格或联系管理员。')).toBeVisible();
+  const recovery = page.locator('.asst-start-recovery');
+  await expect(recovery).toContainText('你的账号暂时没有可用模型。价格信息不代表账号已获得使用权限。');
   await expect(composer).toHaveValue(retained);
-  await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型价格' })).toHaveAttribute('href', '/pricing');
+  await expect(recovery.getByRole('link', { name: '联系管理员' })).toHaveAttribute('href', '/tickets');
+  await expect(recovery.getByRole('link', { name: '查看当前模型价格' })).toHaveAttribute('href', '/pricing?model=glm-4');
   await expect(page.locator('.asst-start-recovery').getByRole('link', { name: '模型管理' })).toHaveCount(0);
   expect(chatSends).toEqual([]);
 });

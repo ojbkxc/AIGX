@@ -8,7 +8,7 @@ import './styles/density.css';
 import { i18nReady } from './i18n';
 import { initTheme } from './lib/theme';
 import { initZoom } from './lib/zoom';
-import { setQuotaPerYuan } from './lib/quotaRate';
+import { settleInitialQuotaRate } from './lib/quotaRate';
 
 // 初始化主题（system/light/dark 三态，system 跟随系统明暗）
 initTheme();
@@ -41,19 +41,26 @@ if (!rootElement) {
   throw new Error('Root element #root not found');
 }
 
-// 兑换倍率（1 元 = ? 额度）在首帧前就绪。失败/超时保持默认倍率。
 async function loadQuotaRate(): Promise<void> {
-  const res = await fetch('/api/public/quota-rate', {
-    signal: AbortSignal.timeout(1500),
-  });
-  if (!res.ok) return;
-  const json = (await res.json()) as { data?: { quota_per_yuan?: unknown } };
-  setQuotaPerYuan(json?.data?.quota_per_yuan);
+  try {
+    const res = await fetch('/api/public/quota-rate', {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) {
+      settleInitialQuotaRate();
+      return;
+    }
+    const json = (await res.json()) as { success?: boolean; data?: { quota_per_yuan?: unknown } };
+    settleInitialQuotaRate(json?.success === false ? undefined : json?.data?.quota_per_yuan);
+  } catch {
+    settleInitialQuotaRate();
+  }
 }
 
 async function bootstrap(): Promise<void> {
-  // 语言包与兑换倍率独立加载，避免串行等待；任一失败仍继续挂载。
-  await Promise.allSettled([i18nReady, loadQuotaRate()]);
+  void loadQuotaRate();
+  // The shell only needs translations; conversions have their own readiness.
+  await Promise.allSettled([i18nReady]);
   ReactDOM.createRoot(rootElement as HTMLElement).render(
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>

@@ -100,12 +100,27 @@ impl SubscriptionOrderStore {
     }
 
     /// 创建/覆盖一条订阅订单（order_no 由调用方生成）。
+    #[cfg(test)]
     pub fn create(&self, order: SubscriptionOrder) -> Result<SubscriptionOrder> {
         self.store
             .put(&format!("suborder:{}", order.order_no), &order)?;
         self.by_no
             .write()
             .insert(order.order_no.clone(), order.clone());
+        Ok(order)
+    }
+
+    pub(crate) fn get_or_create_purchase(
+        &self,
+        order: SubscriptionOrder,
+    ) -> Result<SubscriptionOrder> {
+        let mut orders = self.by_no.write();
+        if let Some(existing) = orders.get(&order.order_no) {
+            return Ok(existing.clone());
+        }
+        self.store
+            .put(&format!("suborder:{}", order.order_no), &order)?;
+        orders.insert(order.order_no.clone(), order.clone());
         Ok(order)
     }
 

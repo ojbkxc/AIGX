@@ -347,6 +347,15 @@ impl SubscriptionStore {
         Ok(sub)
     }
 
+    pub(crate) fn get_or_create_purchase(&self, sub: UserSubscription) -> Result<UserSubscription> {
+        let mut index = self.index.write();
+        if let Some(existing) = index.by_id.get(&sub.id) {
+            return Ok(existing.clone());
+        }
+        self.commit_snapshot(&mut index, sub.clone(), Vec::new())?;
+        Ok(sub)
+    }
+
     pub fn get(&self, id: &str) -> Option<UserSubscription> {
         self.index.read().by_id.get(id).cloned()
     }

@@ -66,8 +66,9 @@ test.describe('系统设置分类（A2A v3.5.1 十二分类 + 收敛三分类 + 
 
     // 设置 → 超时：A2A TIMEOUT_FIELDS 四项（取值范围按 AIGX 后端区间）
     await nav(page).getByRole('button', { name: '超时', exact: true }).click();
+    await expect(page).toHaveURL(/\?tab=timeout$/);
     const timeoutPane = page.locator('.settings-pane');
-    await expect(timeoutPane.locator('h2')).toHaveText('请求超时');
+    await expect(timeoutPane.getByRole('heading', { name: '请求超时', exact: true })).toBeVisible();
     for (const field of ['连接中超时', '等待响应超时', '流式响应空闲超时', '非流式响应超时']) {
       await expect(timeoutPane.getByLabel(field)).toHaveCount(1);
     }

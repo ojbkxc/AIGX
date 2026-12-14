@@ -19,6 +19,7 @@ import i18n from 'i18next';
 import { ToastProvider } from '../components/Toast';
 import ModelPricePage, {
   buildEditPreviewRow,
+  serializePriceEdit,
   isFreeModel,
   officialDealOf,
   type PriceEditDraft,
@@ -540,5 +541,28 @@ describe('组件级：未定价 ≠ 免费', () => {
     expect(r.querySelector('.mpg-unpriced-tag')).not.toBeNull();
     expect(r.querySelector('.mpg-free-badge')).toBeNull();
     expect(r.querySelector('.mpg-official-badge')).toBeNull();
+  });
+});
+
+describe('price editor payload characterization', () => {
+  it('omits blank ratio, explicitly clears blank prices, and lists a new model', () => {
+    expect(serializePriceEdit(draft({ editInput: '', editOutput: '  ', editCache: '', editCountPrice: '', editRatio: '',
+      editOfficialInput: '', editOfficialOutput: '0', editOfficialCache: '' }), true)).toEqual({ payload: {
+      input_price: 0, output_price: 0, cache_price: null, count_price: null, price_type: 'token',
+      official_input_price: null, official_output_price: 0, official_cache_price: null, listed: true,
+    } });
+  });
+
+  it('preserves raw per-call amounts; free ignores stale billing fields without clearing official registrations', () => {
+    const shared = { editInput: '3.125', editOutput: '99', editCache: '88', editCountPrice: '0.125',
+      editRatio: '0', editOfficialInput: '11', editOfficialOutput: '', editOfficialCache: '' };
+    expect(serializePriceEdit(draft({ ...shared, editType: 'count' }), false)).toEqual({ payload: {
+      input_price: 3.125, output_price: 0, cache_price: null, count_price: 0.125, price_type: 'count',
+      model_ratio: 0, official_input_price: 11, official_output_price: null, official_cache_price: null,
+    } });
+    expect(serializePriceEdit(draft({ ...shared, editType: 'free' }), false)).toEqual({ payload: {
+      input_price: 0, output_price: 0, cache_price: null, count_price: null, price_type: 'free',
+      model_ratio: 0, official_input_price: 11, official_output_price: null, official_cache_price: null,
+    } });
   });
 });

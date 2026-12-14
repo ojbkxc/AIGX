@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach } from 'vitest';
 import { fmtCost, formatCurrency, formatDateTime, formatNumber, toCsv } from './format';
 import { setQuotaPerYuan } from './quotaRate';
 
@@ -124,7 +124,7 @@ describe('toCsv 转义（RFC 4180）', () => {  it('裸 CR 进引号分支（否
   });
 });
 
-afterEach(() => {
-  // 全局倍率是模块级状态，用例之间复位，避免顺序依赖
+beforeEach(() => {
+  // 这些用例模拟接口已经返回有效倍率。
   setQuotaPerYuan(200);
 });

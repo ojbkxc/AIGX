@@ -303,6 +303,100 @@ export interface PriceEditDraft {
   editOfficialCache: string;
 }
 
+/** 非负数字校验：空串按 0，非法/负数返回 null。 */
+const parseNonNeg = (raw: string): number | null => {
+  const text = raw.trim();
+  if (text === '') return 0;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+/** 可空非负数字：空串 = null（显式清除）；非法/负数返回 undefined（调用方报错）。 */
+const parseOptionalNonNeg = (raw: string): number | null | undefined => {
+  const text = raw.trim();
+  if (text === '') return null;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+};
+
+/** Serialize original CNY values; blank official prices must explicitly clear registration. */
+export function serializePriceEdit(draft: PriceEditDraft, unpriced: boolean) {
+  const { editType, editInput, editOutput, editCache, editCountPrice, editRatio, editOfficialInput, editOfficialOutput, editOfficialCache } = draft;
+  // P1：free 分支不渲染输入框，但仍强制 input=0 —— 否则 saveEdit 解析的是上一
+  // 计价方式残留的 editInput，会把「免费」模型写回一个非 0 输入价。
+  let input = 0;
+  let output = 0;
+  let cache: number | null = null;
+  let countPrice: number | null | undefined;
+  if (editType === 'free') {
+    input = 0;
+    output = 0;
+    cache = null;
+    // free 显式清掉残留的按次价。
+    countPrice = null;
+  } else {
+    const parsedInput = parseNonNeg(editInput);
+    if (parsedInput == null) {
+      return { error: '价格必须是非负数字' } as const;
+    }
+    input = parsedInput;
+    if (editType === 'token') {
+      const out = parseNonNeg(editOutput);
+      if (out == null) {
+        return { error: '价格必须是非负数字' } as const;
+      }
+      output = out;
+      const c = editCache.trim() === '' ? null : parseNonNeg(editCache);
+      if (c === null && editCache.trim() !== '') {
+        return { error: '价格必须是非负数字' } as const;
+      }
+      cache = c;
+    }
+    // 按次价：空串 = 未配置（null）
+    const text = editCountPrice.trim();
+    if (text === '') {
+      countPrice = null;
+    } else {
+      const c = parseNonNeg(text);
+      if (c == null) {
+        return { error: '价格必须是非负数字' } as const;
+      }
+      countPrice = c;
+    }
+  }
+  let ratio: number | undefined;
+  if (editRatio.trim() !== '') {
+    const r = Number(editRatio);
+    if (!Number.isFinite(r) || r < 0) {
+      return { error: '价格必须是非负数字' } as const;
+    }
+    ratio = r;
+  }
+  // 官方价三态：有值 = 覆盖，空 = 显式 null（清除登记）。输入框仅 token 型渲染，
+  // 但状态始终预填自当前行 —— 切到 count/free 保存时原样回传，不会静默清空。
+  const officialInput = parseOptionalNonNeg(editOfficialInput);
+  const officialOutput = parseOptionalNonNeg(editOfficialOutput);
+  const officialCache = parseOptionalNonNeg(editOfficialCache);
+  if (officialInput === undefined || officialOutput === undefined || officialCache === undefined) {
+    return { error: '官方价必须是非负数字（留空表示未登记）' } as const;
+  }
+  return { payload: {
+    input_price: input,
+    output_price: output,
+    cache_price: cache,
+    price_type: editType,
+    ...(countPrice === undefined ? {} : { count_price: countPrice }),
+    ...(ratio === undefined ? {} : { model_ratio: ratio }),
+    // 官方价必须原样回传：后端 upsert 是整条替换（缺省 = 写 null），
+    // 不回传会把管理员登记的 official_* 静默清空、折扣徽标消失。
+    official_input_price: officialInput,
+    official_output_price: officialOutput,
+    official_cache_price: officialCache,
+    // 未定价行（供应商新增、尚未配价）：保存即上架，显式传 listed:true。
+    ...(unpriced ? { listed: true } : {}),
+  } } as const;
+}
+
 /** 预览价格：空串按 0（与保存语义一致）；非法 / 负数按 0 容错（仅影响预览）。 */
 function previewPrice(raw: string): number {
   const text = raw.trim();
@@ -899,16 +993,20 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // ── 管理员行内改价（仅 admin 可见/可用；非 admin 不渲染编辑入口）──
   const queryClient = useQueryClient();
   const [editingModel, setEditingModel] = useState<string | null>(null);
-  const [editType, setEditType] = useState<PriceType>('token');
-  const [editInput, setEditInput] = useState('');
-  const [editOutput, setEditOutput] = useState('');
-  const [editCache, setEditCache] = useState('');
-  const [editCountPrice, setEditCountPrice] = useState('');
-  const [editRatio, setEditRatio] = useState('');
-  // 官方基准价（CNY / 百万 token，仅展示折扣、不参与计费）：空串 = 显式 null（清除登记）。
-  const [editOfficialInput, setEditOfficialInput] = useState('');
-  const [editOfficialOutput, setEditOfficialOutput] = useState('');
-  const [editOfficialCache, setEditOfficialCache] = useState('');
+  const [editDraft, setEditDraft] = useState<PriceEditDraft>({
+    editType: 'token',
+    editInput: '',
+    editOutput: '',
+    editCache: '',
+    editCountPrice: '',
+    editRatio: '',
+    editOfficialInput: '',
+    editOfficialOutput: '',
+    editOfficialCache: '',
+  });
+  const { editType, editInput, editOutput, editCache, editCountPrice, editRatio, editOfficialInput, editOfficialOutput, editOfficialCache } = editDraft;
+  const updateDraft = <K extends keyof PriceEditDraft,>(key: K, value: PriceEditDraft[K]) =>
+    setEditDraft((previous) => ({ ...previous, [key]: value }));
   const [savingModel, setSavingModel] = useState<string | null>(null);
   // 上架/下架请求进行中的模型（按钮禁用 + 文案「处理中…」）
   const [listingModel, setListingModel] = useState<string | null>(null);
@@ -920,17 +1018,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   /** 行展示用数据：编辑中的行用表单预览行（折扣 / 免费徽标实时反映），否则原行。 */
   const displayRowOf = (row: PublicPricingModel): PublicPricingModel =>
     editingModel === row.model_name
-      ? buildEditPreviewRow(row, {
-          editType,
-          editInput,
-          editOutput,
-          editCache,
-          editCountPrice,
-          editRatio,
-          editOfficialInput,
-          editOfficialOutput,
-          editOfficialCache,
-        })
+      ? buildEditPreviewRow(row, editDraft)
       : row;
 
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
@@ -940,119 +1028,31 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     const pt = priceTypeOf(row.price_type);
     setEditingModel(row.model_name);
     // 未定价行（无 price_type / 无价）：默认按量编辑，管理员填价即可上架。
-    setEditType(isUnpriced(row) ? 'token' : pt);
-    setEditInput(row.input_price != null ? String(row.input_price) : '');
-    setEditOutput(row.output_price != null ? String(row.output_price) : '');
-    setEditCache(row.cache_price != null ? String(row.cache_price) : '');
-    setEditCountPrice(row.count_price != null ? String(row.count_price) : '');
-    // 预填当前模型倍率（后端每行下发；旧后端缺失时留空 = 不修改）。
-    setEditRatio(row.model_ratio != null ? String(row.model_ratio) : '');
-    setEditOfficialInput(row.official_input_price != null ? String(row.official_input_price) : '');
-    setEditOfficialOutput(row.official_output_price != null ? String(row.official_output_price) : '');
-    setEditOfficialCache(row.official_cache_price != null ? String(row.official_cache_price) : '');
+    setEditDraft({
+      editType: isUnpriced(row) ? 'token' : pt,
+      editInput: row.input_price != null ? String(row.input_price) : '',
+      editOutput: row.output_price != null ? String(row.output_price) : '',
+      editCache: row.cache_price != null ? String(row.cache_price) : '',
+      editCountPrice: row.count_price != null ? String(row.count_price) : '',
+      // 旧后端缺失倍率时留空 = 不修改。
+      editRatio: row.model_ratio != null ? String(row.model_ratio) : '',
+      editOfficialInput: row.official_input_price != null ? String(row.official_input_price) : '',
+      editOfficialOutput: row.official_output_price != null ? String(row.official_output_price) : '',
+      editOfficialCache: row.official_cache_price != null ? String(row.official_cache_price) : '',
+    });
   };
 
   const cancelEdit = (): void => {
     setEditingModel(null);
   };
 
-  /** 非负数字校验：空串按 0，非法/负数返回 null。 */
-  const parseNonNeg = (raw: string): number | null => {
-    const text = raw.trim();
-    if (text === '') return 0;
-    const n = Number(text);
-    return Number.isFinite(n) && n >= 0 ? n : null;
-  };
-
-  /** 可空非负数字：空串 = null（显式清除）；非法/负数返回 undefined（调用方报错）。 */
-  const parseOptionalNonNeg = (raw: string): number | null | undefined => {
-    const text = raw.trim();
-    if (text === '') return null;
-    const n = Number(text);
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
-  };
-
-  /** 保存编辑：CNY 原值直传（按次只用 input_price；免费全 0；按次价可空）。 */
   const saveEdit = async (row: PublicPricingModel): Promise<void> => {
-    // P1：free 分支不渲染输入框，但仍强制 input=0 —— 否则 saveEdit 解析的是上一
-    // 计价方式残留的 editInput，会把「免费」模型写回一个非 0 输入价。
-    let input = 0;
-    let output = 0;
-    let cache: number | null = null;
-    let countPrice: number | null | undefined;
-    if (editType === 'free') {
-      input = 0;
-      output = 0;
-      cache = null;
-      // free 不传 count_price（免费模型任何套餐下都扣 0），同时显式清掉残留的按次价。
-      countPrice = null;
-    } else {
-      const parsedInput = parseNonNeg(editInput);
-      if (parsedInput == null) {
-        addToast(t('价格必须是非负数字'), 'error');
-        return;
-      }
-      input = parsedInput;
-      if (editType === 'token') {
-        const out = parseNonNeg(editOutput);
-        if (out == null) {
-          addToast(t('价格必须是非负数字'), 'error');
-          return;
-        }
-        output = out;
-        const c = editCache.trim() === '' ? null : parseNonNeg(editCache);
-        if (c === null && editCache.trim() !== '') {
-          addToast(t('价格必须是非负数字'), 'error');
-          return;
-        }
-        cache = c;
-      }
-      // 按次价：空串 = 未配置（null）
-      const text = editCountPrice.trim();
-      if (text === '') {
-        countPrice = null;
-      } else {
-        const c = parseNonNeg(text);
-        if (c == null) {
-          addToast(t('价格必须是非负数字'), 'error');
-          return;
-        }
-        countPrice = c;
-      }
-    }
-    let ratio: number | undefined;
-    if (editRatio.trim() !== '') {
-      const r = Number(editRatio);
-      if (!Number.isFinite(r) || r < 0) {
-        addToast(t('价格必须是非负数字'), 'error');
-        return;
-      }
-      ratio = r;
-    }
-    // 官方价三态：有值 = 覆盖，空 = 显式 null（清除登记）。输入框仅 token 型渲染，
-    // 但状态始终预填自当前行 —— 切到 count/free 保存时原样回传，不会静默清空。
-    const officialInput = parseOptionalNonNeg(editOfficialInput);
-    const officialOutput = parseOptionalNonNeg(editOfficialOutput);
-    const officialCache = parseOptionalNonNeg(editOfficialCache);
-    if (officialInput === undefined || officialOutput === undefined || officialCache === undefined) {
-      addToast(t('官方价必须是非负数字（留空表示未登记）'), 'error');
+    const result = serializePriceEdit(editDraft, isUnpriced(row));
+    if ('error' in result && result.error) {
+      addToast(t(result.error), 'error');
       return;
     }
-    await persistPrice(row.model_name, {
-      input_price: input,
-      output_price: output,
-      cache_price: cache,
-      price_type: editType,
-      ...(countPrice === undefined ? {} : { count_price: countPrice }),
-      ...(ratio === undefined ? {} : { model_ratio: ratio }),
-      // 官方价必须原样回传：后端 upsert 是整条替换（缺省 = 写 null），
-      // 不回传会把管理员登记的 official_* 静默清空、折扣徽标消失。
-      official_input_price: officialInput,
-      official_output_price: officialOutput,
-      official_cache_price: officialCache,
-      // 未定价行（供应商新增、尚未配价）：保存即上架，显式传 listed:true。
-      ...(isUnpriced(row) ? { listed: true } : {}),
-    });
+    if (result.payload) await persistPrice(row.model_name, result.payload);
   };
 
   /** 一键设为免费：需二次确认（不可撤销）。确认后 input/output 归 0、显式清空缓存/按次价。 */
@@ -1462,7 +1462,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               id={`mpg-type-${row.model_name}`}
               className="form-input"
               value={editType}
-              onChange={(e) => setEditType(e.target.value as PriceType)}
+              onChange={(e) => updateDraft('editType', e.target.value as PriceType)}
             >
               <option value="token">{t('按量计价')}</option>
               <option value="count">{t('按次计价')}</option>
@@ -1483,7 +1483,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 min="0"
                 step="any"
                 value={editInput}
-                onChange={(e) => setEditInput(e.target.value)}
+                onChange={(e) => updateDraft('editInput', e.target.value)}
               />
             </div>
           )}
@@ -1500,7 +1500,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   min="0"
                   step="any"
                   value={editOutput}
-                  onChange={(e) => setEditOutput(e.target.value)}
+                  onChange={(e) => updateDraft('editOutput', e.target.value)}
                 />
               </div>
               <div className="mpg-edit-field">
@@ -1514,7 +1514,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   min="0"
                   step="any"
                   value={editCache}
-                  onChange={(e) => setEditCache(e.target.value)}
+                  onChange={(e) => updateDraft('editCache', e.target.value)}
                 />
               </div>
               {/* 官方基准价（PP-04）：参考价，仅展示折扣；留空 = 显式 null（未登记）。 */}
@@ -1530,7 +1530,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   step="any"
                   value={editOfficialInput}
                   placeholder={t('未登记')}
-                  onChange={(e) => setEditOfficialInput(e.target.value)}
+                  onChange={(e) => updateDraft('editOfficialInput', e.target.value)}
                 />
               </div>
               <div className="mpg-edit-field">
@@ -1545,7 +1545,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   step="any"
                   value={editOfficialOutput}
                   placeholder={t('未登记')}
-                  onChange={(e) => setEditOfficialOutput(e.target.value)}
+                  onChange={(e) => updateDraft('editOfficialOutput', e.target.value)}
                 />
               </div>
               <div className="mpg-edit-field">
@@ -1560,7 +1560,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   step="any"
                   value={editOfficialCache}
                   placeholder={t('未登记')}
-                  onChange={(e) => setEditOfficialCache(e.target.value)}
+                  onChange={(e) => updateDraft('editOfficialCache', e.target.value)}
                 />
               </div>
             </>
@@ -1578,7 +1578,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 step="any"
                 value={editCountPrice}
                 placeholder={t('未配置')}
-                onChange={(e) => setEditCountPrice(e.target.value)}
+                onChange={(e) => updateDraft('editCountPrice', e.target.value)}
               />
             </div>
           )}
@@ -1595,7 +1595,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 step="any"
                 value={editRatio}
                 placeholder="1.0"
-                onChange={(e) => setEditRatio(e.target.value)}
+                onChange={(e) => updateDraft('editRatio', e.target.value)}
               />
             </div>
           )}

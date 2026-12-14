@@ -13,9 +13,10 @@ use axum::{
 use futures::{stream::BoxStream, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::api::failover::FailoverBudget;
-use crate::channel::{Channel, ChannelType};
+use crate::channel::{Channel, ChannelType, WebsiteDispatchProbe};
 
 use super::super::common::{error_response, verify_user};
 use super::chat_quota::{ChatQuota, ChatQuotaError, CHAT_TEST_QUOTA_PER_REQUEST};
@@ -483,6 +484,7 @@ struct ChatTestAttemptContext {
     notice: Option<String>,
     /// 之前各轮明细 + 候选/过滤快照（成功轮落账与流式守卫要用完整链路）
     trace: ChatTestTrace,
+    dispatch_probe: Option<Arc<WebsiteDispatchProbe>>,
 }
 
 impl ChatTestAttemptContext {
@@ -579,6 +581,7 @@ async fn chat_test_failover<A>(
     mut budget: Option<(FailoverBudget, std::time::Duration)>,
     provider_of: impl Fn(&str) -> Option<String>,
     refresh: impl Fn(Channel) -> Result<Channel, &'static str>,
+    claim: impl Fn(&Channel) -> Result<Option<Arc<WebsiteDispatchProbe>>, &'static str>,
     mut attempt: A,
 ) -> ChatTestFailover
 where
@@ -606,6 +609,17 @@ where
                 continue;
             }
         };
+        let dispatch_probe = match claim(&ch) {
+            Ok(probe) => probe,
+            Err(reason) => {
+                chain.filtered_channels.push(crate::log::FilteredChannel {
+                    channel_id: ch.id.clone(),
+                    reason: reason.into(),
+                });
+                last_error.get_or_insert_with(|| "No eligible channel is available".into());
+                continue;
+            }
+        };
         let index = (chain.attempt_details.len() + 1) as u32;
         // 渠道级模型映射：每轮按该轮渠道重算（不跨模型——候选都声明了同一个模型，
         // 只有上游真名可能不同）
@@ -618,6 +632,7 @@ where
             provider: provider_of(&ch.id).unwrap_or_default(),
             notice,
             trace: chain.clone(),
+            dispatch_probe,
         };
         // 失败轮明细复用同一上下文（尝试内部只负责状态位）
         let detail_ctx = ctx.clone();
@@ -715,6 +730,17 @@ fn chat_test_aggregate_error(
         ));
     }
     out
+}
+
+/// Hold dispatch leases for the stream lifetime without letting a late drop
+/// clear an unrelated replacement lease.
+fn hold_website_probe<S: Stream>(
+    stream: S,
+    probe: Option<Arc<WebsiteDispatchProbe>>,
+) -> impl Stream<Item = S::Item> {
+    stream.inspect(move |_| {
+        let _probe = &probe;
+    })
 }
 
 /// Buffer framing metadata only while selection is in progress; replay it
@@ -977,7 +1003,11 @@ async fn chat_test_attempt_once(
                 body_stream,
                 crate::bridge::SSE_KEEPALIVE_INTERVAL,
             );
-            let mut response = Body::from_stream(keepalive_stream).into_response();
+            let mut response = Body::from_stream(hold_website_probe(
+                keepalive_stream,
+                ctx.dispatch_probe.clone(),
+            ))
+            .into_response();
             for (name, value) in [
                 ("Content-Type", "text/event-stream; charset=utf-8"),
                 ("Cache-Control", "no-cache"),
@@ -1132,7 +1162,11 @@ async fn chat_test_attempt_once(
             );
             let keepalive_stream =
                 crate::sse::KeepaliveStream::new(logged, crate::bridge::SSE_KEEPALIVE_INTERVAL);
-            let mut response = Body::from_stream(keepalive_stream).into_response();
+            let mut response = Body::from_stream(hold_website_probe(
+                keepalive_stream,
+                ctx.dispatch_probe.clone(),
+            ))
+            .into_response();
             for (name, value) in upstream_headers {
                 if let Ok(value) = axum::http::HeaderValue::from_str(value) {
                     response.headers_mut().insert(name, value);
@@ -1280,7 +1314,11 @@ async fn chat_test_attempt_once(
         );
         let keepalive_stream =
             crate::sse::KeepaliveStream::new(logged, crate::bridge::SSE_KEEPALIVE_INTERVAL);
-        let mut response = Body::from_stream(keepalive_stream).into_response();
+        let mut response = Body::from_stream(hold_website_probe(
+            keepalive_stream,
+            ctx.dispatch_probe.clone(),
+        ))
+        .into_response();
         for (name, value) in upstream_headers {
             if let Ok(v) = axum::http::HeaderValue::from_str(value) {
                 response.headers_mut().insert(name, v);
@@ -1775,6 +1813,13 @@ pub async fn handle_channel_chat_test(
                 return Err(reason);
             }
             Ok(current)
+        },
+        |channel| {
+            if explicit_channel {
+                Ok(None)
+            } else {
+                state.channel_store.claim_website_dispatch(&channel.id)
+            }
         },
         {
             let state = state.clone();
@@ -3167,6 +3212,86 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn website_does_not_claim_an_untried_backup_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::channel::ChannelStore::new(Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        )));
+        store.mark_cooldown("backup", String::new(), 0);
+        let result = chat_test_failover(
+            vec![
+                (failover_channel("primary", 2), None),
+                (failover_channel("backup", 1), None),
+            ],
+            "deepseek-chat",
+            |_, model| model.into(),
+            ChatTestTrace::default(),
+            None,
+            |_| None,
+            Ok,
+            |channel| store.claim_website_dispatch(&channel.id),
+            |channel, ctx| boxed_attempt(async move { Ok(failover_success(&ctx, &channel.id)) }),
+        )
+        .await;
+        assert!(result.success.is_some());
+        assert_eq!(result.trace.selected_channel.as_deref(), Some("primary"));
+        assert!(matches!(
+            store.claim_website_dispatch("backup"),
+            Ok(Some(_))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn website_cancel_releases_both_dispatch_probes_and_eventual_body_owns_them() {
+        use crate::channel::circuit_breaker::FailureType;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::channel::ChannelStore::new(Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        )));
+        store.mark_cooldown("recovery", String::new(), 0);
+        store.circuit_breaker().update_params(1, 0, 1);
+        store
+            .circuit_breaker()
+            .record_failure("recovery", FailureType::ServerError);
+
+        let pending = chat_test_failover(
+            vec![(failover_channel("recovery", 1), None)],
+            "deepseek-chat",
+            |_, model| model.into(),
+            ChatTestTrace::default(),
+            None,
+            |_| None,
+            Ok,
+            |channel| store.claim_website_dispatch(&channel.id),
+            |channel, ctx| {
+                let store = Arc::clone(&store);
+                boxed_attempt(async move {
+                    let _context = ctx;
+                    assert!(store.claim_website_dispatch(&channel.id).is_err());
+                    assert!(!store.circuit_breaker().allows_read_only(&channel.id));
+                    std::future::pending().await
+                })
+            },
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .is_err());
+
+        let probe = store.claim_website_dispatch("recovery").unwrap();
+        assert!(probe.is_some());
+        let body = hold_website_probe(futures::stream::pending::<u8>(), probe);
+        assert!(store.claim_website_dispatch("recovery").is_err());
+        drop(body);
+        assert!(store.circuit_breaker().allows_read_only("recovery"));
+        assert!(matches!(
+            store.claim_website_dispatch("recovery"),
+            Ok(Some(_))
+        ));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn automatic_chat_deadline_drops_slow_attempts_and_truncates_chain() {
         use std::sync::{
@@ -3200,6 +3325,7 @@ mod tests {
             )),
             |_| None,
             Ok,
+            |_| Ok(None),
             |channel, _| {
                 started.push(channel.id);
                 let guard = AttemptDrop(Arc::clone(&drops));
@@ -3244,6 +3370,7 @@ mod tests {
                     Ok(channel)
                 }
             },
+            |_| Ok(None),
             |channel, _| {
                 tried.push(channel.id);
                 boxed_attempt(async {
@@ -3307,6 +3434,7 @@ mod tests {
                 Some(reason) => Err(reason),
                 None => Ok(ch),
             },
+            |_| Ok(None),
             |ch, ctx| {
                 tried.push(ch.id.clone());
                 if ch.id == "initial" {
@@ -3366,6 +3494,7 @@ mod tests {
             None,
             |_id: &str| None::<String>,
             Ok,
+            |_| Ok(None),
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried.push(ch.id.clone());
                 boxed_attempt(async move {
@@ -3423,6 +3552,7 @@ mod tests {
             None,
             |_id: &str| None::<String>,
             Ok,
+            |_| Ok(None),
             |_ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried += 1;
                 boxed_attempt(async move {
@@ -3458,6 +3588,7 @@ mod tests {
             None,
             |_id: &str| None::<String>,
             Ok,
+            |_| Ok(None),
             |ch: Channel, _ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 boxed_attempt(async move {
                     Err(ChatTestAttemptError::from_http_status(
@@ -3508,6 +3639,7 @@ mod tests {
             None,
             |_id: &str| None::<String>,
             Ok,
+            |_| Ok(None),
             |ch: Channel, ctx: ChatTestAttemptContext| -> ChatTestAttemptFut {
                 tried.push(ch.id.clone());
                 let notice = ctx.notice.clone();

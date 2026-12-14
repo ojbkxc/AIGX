@@ -11,7 +11,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import i18n from 'i18next';
 import Settings from './Settings';
 import { SETTINGS_SEARCH_FLASH_CLASS } from '../lib/settings-search';
@@ -28,10 +28,15 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
-function renderSettings(): ReturnType<typeof render> {
+function LocationEcho() {
+  return <output data-testid="route-search">{useLocation().search}</output>;
+}
+
+function renderSettings(path = '/settings?tab=general'): ReturnType<typeof render> {
   return render(
-    <MemoryRouter initialEntries={['/settings?tab=general']}>
+    <MemoryRouter initialEntries={[path]}>
       <Settings />
+      <LocationEcho />
     </MemoryRouter>,
   );
 }
@@ -90,8 +95,29 @@ describe('Settings 页内搜索', () => {
     expect(document.querySelectorAll('.settings-search-item').length).toBe(0);
   });
 
+  it('loads the exact section directly, then clears section on category change without losing others', async () => {
+    renderSettings('/settings?tab=general&section=settings-sec-fx&from=help');
+    await waitFor(() => expect(document.activeElement?.id).toBe('settings-sec-fx'));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    const nav = document.querySelector('.settings-nav') as HTMLElement;
+    const next = [...nav.querySelectorAll('button')].find((item) => item.textContent?.includes('显示'));
+    expect(next).toBeTruthy();
+    fireEvent.click(next!);
+    const query = new URLSearchParams(screen.getByTestId('route-search').textContent ?? '');
+    expect(query.get('tab')).toBe('display');
+    expect(query.get('section')).toBeNull();
+    expect(query.get('from')).toBe('help');
+  });
+
+  it('does not focus an anchor belonging to another tab', async () => {
+    renderSettings('/settings?tab=general&section=settings-sec-cloudsync');
+    await waitFor(() => expect(document.getElementById('settings-sec-fx')).not.toBeNull());
+    expect(document.activeElement?.id).not.toBe('settings-sec-cloudsync');
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it('点击结果切 Tab 并给目标区块加高亮类', async () => {
-    renderSettings();
+    renderSettings('/settings?tab=general&from=help');
     const input = await waitFor(() => {
       const el = document.querySelector('.settings-search-box input') as HTMLInputElement | null;
       expect(el).not.toBeNull();
@@ -115,6 +141,10 @@ describe('Settings 页内搜索', () => {
       expect(anchor!.classList.contains(SETTINGS_SEARCH_FLASH_CLASS)).toBe(true);
       expect(document.activeElement).toBe(anchor);
     });
+    const url = new URLSearchParams(screen.getByTestId('route-search').textContent ?? '');
+    expect(url.get('tab')).toBe('data');
+    expect(url.get('section')).toBe('settings-sec-cloudsync');
+    expect(url.get('from')).toBe('help');
     // 搜索框已清空（露出目标区块）
     expect((document.querySelector('.settings-search-box input') as HTMLInputElement).value).toBe('');
   });

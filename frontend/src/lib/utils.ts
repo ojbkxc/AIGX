@@ -37,13 +37,14 @@ export function fmtCompact(val: number | null | undefined, lang?: string): strin
 }
 
 /**
- * 额度展示（缺省按 0）：后端配额单位是「额度」，统一除以当前兑换倍率（默认 200）折成元后固定两位小数 +
- * 千分位。与仪表盘 fmtCost、钱包/套餐/兑换码等金额出口同一「额度 → 元」口径。
+ * 把额度折为元（倍率未确认时显示占位）。已知倍率时保留历史的空值和精度口径。
  */
 export function fmtQuota(val: number | null | undefined): string {
+  const rate = getQuotaPerYuan();
+  if (rate == null) return '—';
   const n = Number(val ?? 0);
   if (!Number.isFinite(n)) return '0.00';
-  return (n / getQuotaPerYuan()).toLocaleString('zh-CN', {
+  return (n / rate).toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });

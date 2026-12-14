@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Routes, Route, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
 import StatusLine from './components/StatusLine';
+import QuotaRateNotice from './components/QuotaRateNotice';
 import VersionGuardBanner from './components/VersionGuardBanner';
 import ErrorBoundary from './components/ErrorBoundary';
 import RouteErrorPage from './components/RouteErrorPage';
@@ -14,6 +15,7 @@ import { STORAGE_KEYS } from './lib/storage-keys';
 import { useMobileColumns } from './hooks/useMobileColumns';
 
 const { AUTH } = STORAGE_KEYS;
+const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
 
 // 按入口加载页面，直接进入聊天或管理页时不下载报表和登录表单。
 //
@@ -158,6 +160,7 @@ function ProtectedLayout({ children }: ProtectedLayoutProps) {
         tabIndex={-1}
         key={location}
       >
+        {QUOTA_CONVERSION_ROUTES.has(location) && <QuotaRateNotice />}
         <div className="page-fade-enter">
           {/* 页面级边界：单个页面渲染异常/懒加载失败只影响内容区，
               Sidebar 保持可用，用户能切到别的页 —— 而不是整页白屏。 */}

@@ -431,6 +431,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/logs/gateway-verification",
             get(api::admin::logs::handle_gateway_verification),
         )
+        .route(
+            "/api/logs/requests/exact",
+            get(api::admin::logs::handle_exact_request_log),
+        )
         .route("/api/logs/audits", get(api::admin::handle_list_audit_logs))
         .route(
             "/api/logs/requests/export",

@@ -30,7 +30,7 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     const epay = hits.find((e) => e.id === 'epay');
     expect(epay, '搜「易支付」必须命中 epay 条目').toBeTruthy();
     // 易支付已收敛回系统设置（旧路径是 /products?tab=billing）
-    expect(epay!.path).toBe('/settings?tab=epay');
+    expect(epay!.path).toBe('/settings?tab=epay&section=settings-sec-epay');
   });
 
   it('用户报的三家 OAuth 都能命中同一条，且指向 OAuth 配置入口', () => {
@@ -38,7 +38,7 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
       const hits = matchConfigEntries(word, zhT, true);
       const oauth = hits.find((e) => e.id === 'oauth');
       expect(oauth, `搜「${word}」必须命中 OAuth 配置`).toBeTruthy();
-      expect(oauth!.path).toBe('/settings?tab=oauth');
+      expect(oauth!.path).toBe('/settings?tab=oauth&section=settings-sec-oauth');
     }
   });
 
