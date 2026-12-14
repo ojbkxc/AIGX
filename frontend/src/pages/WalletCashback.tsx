@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
@@ -21,7 +22,7 @@ function isCashback(data: ReferralCashback | null | undefined): data is Referral
       && isNonnegativeInt(item.paid_cents) && isNonnegativeInt(item.cashback_quota));
 }
 
-export default function WalletCashback({ formatQuota }: { formatQuota: (value: number) => string }) {
+export default function WalletCashback() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -61,7 +62,7 @@ export default function WalletCashback({ formatQuota }: { formatQuota: (value: n
         <>
           <dl className="wallet-referral-metrics">
             <div><dt>{t('返现比例')}</dt><dd>{formatNumber(data.rate_percent / 100, i18n.language, { style: 'percent', maximumFractionDigits: 2 })}</dd></div>
-            <div><dt>{t('累计返现')}</dt><dd>{formatQuota(data.total_quota)}</dd></div>
+            <div><dt>{t('累计返现')}</dt><dd><QuotaAmount value={data.total_quota} unit showExact /></dd></div>
             <div><dt>{t('返现次数')}</dt><dd>{formatNumber(data.count, i18n.language)}</dd></div>
           </dl>
           {data.items.length === 0 ? (
@@ -83,7 +84,7 @@ export default function WalletCashback({ formatQuota }: { formatQuota: (value: n
                     <td>{formatDateTime(item.created_at, i18n.language)}</td>
                     <td>{item.invitee}</td>
                     <td>{formatCurrency(item.paid_cents / 100, i18n.language, 'CNY')}</td>
-                    <td>{formatQuota(item.cashback_quota)}</td>
+                    <td><QuotaAmount value={item.cashback_quota} unit /></td>
                   </tr>
                 ))}
               </tbody>

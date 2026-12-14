@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
@@ -22,7 +23,7 @@ import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../co
 import { Tooltip } from '../components/ui';
 import { Button, Card, Input, ListPage, Select, SkeletonTable, FormDialog } from '../components/ui';
 import { asArray } from '../lib/utils';
-import { formatCurrency, formatDateTime, formatNumber } from '../lib/format';
+import { formatCurrency, formatDateTime } from '../lib/format';
 import QuotaAdjustmentDialog, { type AdjustmentUser, type PendingAdjustment } from '../components/users/QuotaAdjustmentDialog';
 import './Users.css';
 
@@ -442,7 +443,7 @@ export default function Users(): JSX.Element {
     if (typeof value !== 'number' || !Number.isSafeInteger(value)) return '—';
     return (
       <span className="us-quota-cell">
-        <span>{formatNumber(value, i18n.language)}</span>
+        <QuotaAmount value={value} />
         {quotaRate.rate != null && <small>{t('折合约 {{amount}}', {
           amount: formatCurrency(value / quotaRate.rate, i18n.language, 'CNY'),
         })}</small>}

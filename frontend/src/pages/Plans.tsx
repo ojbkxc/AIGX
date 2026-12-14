@@ -1,5 +1,5 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useState } from 'react';
-import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Check, Pencil, Plus, Trash2, Gift } from 'lucide-react';
@@ -8,7 +8,6 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, FormDialog, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
-import { fmtQuota } from '../lib/utils';
 import { isMembershipTier } from '../lib/membership-tier';
 import type { MembershipTier } from '../types';
 import './Plans.css';
@@ -107,7 +106,6 @@ const PLANS_KEY = ['plans', 'list'] as const;
 const PLAN_GROUPS_KEY = ['plans', 'groups'] as const;
 
 export default function Plans({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
-  useQuotaRate();
   const addToast = useToast();
   const { t } = useTranslation();
 
@@ -425,7 +423,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                       </div>
                       <div className="plan-meta">
                         <span className="plan-meta-label">{t('订阅配额')}</span>
-                        <span>{p.total_amount ? fmtQuota(p.total_amount) : t('不限')}</span>
+                        <span>{p.total_amount ? <QuotaAmount value={p.total_amount} unit /> : t('不限')}</span>
                       </div>
                       <div className="plan-meta">
                         <span className="plan-meta-label">{t('周期重置')}</span>
@@ -446,7 +444,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                     <>
                       <div className="plan-meta">
                         <span className="plan-meta-label">{t('额度')}</span>
-                        <span>{p.quota ? fmtQuota(p.quota) : t('不限')}</span>
+                        <span>{p.quota ? <QuotaAmount value={p.quota} unit /> : t('不限')}</span>
                       </div>
                       <div className="plan-meta">
                         <span className="plan-meta-label">{t('有效期')}</span>

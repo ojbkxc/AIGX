@@ -3242,3 +3242,10 @@ td.align-right, th.align-right { text-align: right; }
 :root[data-theme="dark"] :is(.sidebar-head, .mobile-brand) img[src="/logo.png"] {
   filter: invert(1);
 }
+
+.quota-exact-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}

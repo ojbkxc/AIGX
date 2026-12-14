@@ -8737,5 +8737,6 @@
   "钱包凭证额度": "Credits on wallet receipt",
   "路由网络": "Routing & network",
   "路由网络 ▸ 网络代理": "Routing & network ▸ Network proxies",
-  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network."
+  "在「路由网络」管理网络代理与代理池。": "Manage network proxies and proxy pools in Routing & network.",
+  "累计已用": "Total used"
 }

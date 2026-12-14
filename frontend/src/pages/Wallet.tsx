@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, type FormEvent, useRef, useCallback, useMemo} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -846,14 +847,14 @@ export default function Wallet(): JSX.Element {
             </div>
             <div>
               <div className="wallet-label">{t('可用额度')}</div>
-              <div className="wallet-value-22 wallet-accent">{typeof remaining === 'number' ? fmtQuotaUnit(remaining) : '—'}</div>
+              <div className="wallet-value-22 wallet-accent"><QuotaAmount value={remaining} unit showExact /></div>
               {typeof remaining === 'number' && epay && typeof epay.price === 'number' && epay.price > 0 ? (
                 <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remaining)) })}</div>
               ) : null}
             </div>
             <div>
               <div className="wallet-label">{t('已用额度')}</div>
-              <div className="wallet-value-16">{typeof me.used_quota === 'number' ? fmtQuotaUnit(me.used_quota) : '—'}</div>
+              <div className="wallet-value-16"><QuotaAmount value={me.used_quota} unit /></div>
             </div>
           </div>
         </Card>
@@ -988,7 +989,7 @@ export default function Wallet(): JSX.Element {
               <div className="wallet-value-15 wallet-mt4 wallet-accent">
                 {fmtYuan(yuanOf(checkin.month_total ?? 0))}
                 <span className="wallet-unit-sub">
-                  {fmtQuotaUnit(checkin.month_total ?? 0)}
+                  <QuotaAmount value={checkin.month_total ?? 0} unit />
                 </span>
               </div>
             </div>
@@ -1037,7 +1038,7 @@ export default function Wallet(): JSX.Element {
                   </div>
                   <div className="wallet-plan-meta">
                     <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
-                    <span>{p.total_amount ? fmtQuotaBoth(p.total_amount) : t('不限')}</span>
+                    <span>{p.total_amount ? <><QuotaAmount value={p.total_amount} unit />（≈{fmtYuan(yuanOf(p.total_amount))}）</> : t('不限')}</span>
                   </div>
                   <div className="wallet-plan-meta">
                     <span className="wallet-plan-meta-label">{t('周期重置')}</span>
@@ -1091,8 +1092,8 @@ export default function Wallet(): JSX.Element {
                         <td><span className={badge.cls}>{badge.text}</span></td>
                         <td>
                           {s.amount_total > 0
-                            ? `${fmtQuotaUnit(s.amount_used)} / ${fmtQuotaUnit(s.amount_total)}（≈${fmtYuan(yuanOf(s.amount_used))} / ${fmtYuan(yuanOf(s.amount_total))}）`
-                            : `${fmtQuotaUnit(s.amount_used)} / ${t('不限')}`}
+                            ? <><QuotaAmount value={s.amount_used} /> / <QuotaAmount value={s.amount_total} unit />（≈{fmtYuan(yuanOf(s.amount_used))} / {fmtYuan(yuanOf(s.amount_total))}）</>
+                            : <><QuotaAmount value={s.amount_used} unit /> / {t('不限')}</>}
                         </td>
                         <td>{s.end_time > 0 ? formatDateTime(s.end_time, i18n.language) : '—'}</td>
                         <td>{active && s.next_reset_time > 0 ? formatDateTime(s.next_reset_time, i18n.language) : '—'}</td>
@@ -1111,11 +1112,11 @@ export default function Wallet(): JSX.Element {
         <dl className="wallet-referral-metrics">
           <div>
             <dt>{t('待领取奖励')}</dt>
-            <dd>{typeof me?.aff_quota === 'number' ? fmtQuotaUnit(me.aff_quota) : '—'}</dd>
+            <dd><QuotaAmount value={me?.aff_quota} unit /></dd>
           </div>
           <div>
             <dt>{t('累计注册奖励')}</dt>
-            <dd>{typeof me?.aff_history_quota === 'number' ? fmtQuotaUnit(me.aff_history_quota) : '—'}</dd>
+            <dd><QuotaAmount value={me?.aff_history_quota} unit /></dd>
           </div>
           <div>
             <dt>{t('已邀请人数')}</dt>
@@ -1135,7 +1136,7 @@ export default function Wallet(): JSX.Element {
             {claiming ? t('领取中...') : t('领取奖励')}
           </Button>
         </div>
-        <WalletCashback formatQuota={fmtQuotaUnit} />
+        <WalletCashback />
       </Card>
 
       <Card title={t('兑换码充值')} bodyClassName="">        <form onSubmit={(e: FormEvent) => {
@@ -1254,7 +1255,7 @@ export default function Wallet(): JSX.Element {
                     {orderKeySet.has('quota') && (
                     <td>
                       {o.quota != null && o.quota > 0
-                        ? `${fmtQuotaUnit(o.quota)}（≈${fmtYuan(yuanOf(o.quota))}）`
+                        ? <><QuotaAmount value={o.quota} unit />（≈{fmtYuan(yuanOf(o.quota))}）</>
                         : '—'}
                     </td>
                     )}

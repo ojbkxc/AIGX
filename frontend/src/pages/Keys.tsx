@@ -1,5 +1,5 @@
+import QuotaAmount from '../components/QuotaAmount';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useQuotaRate } from '../lib/quotaRate';
 import { useState, useEffect, useMemo, useRef, useCallback, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
-import { fmtQuota, isAdmin } from '../lib/utils';
+import { isAdmin } from '../lib/utils';
 import { formatDateTime, formatNumber } from '../lib/format';
 import {
   applyTableColumns,
@@ -306,7 +306,6 @@ export function KeysPanel({
   focusedKeyId = '',
   onClearKeyFocus,
 }: { focusedKeyId?: string; onClearKeyFocus?: () => void } = {}): JSX.Element {
-  useQuotaRate();
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -1291,10 +1290,10 @@ export function KeysPanel({
 {visibleKeySet.has('quota') && (
                         <td className="col-quota">
                           {limit ? (
-                            <div className="tk-quota" title={`${t('已用')} ${fmtQuota(used)} / ${t('上限')} ${fmtQuota(limit)}`}>
+                            <div className="tk-quota">
                               <div className="tk-quota-nums">
-                                <span>{fmtQuota(used)}</span>
-                                <span className="tk-quota-total">/ {fmtQuota(limit)}</span>
+                                <QuotaAmount value={used} />
+                                <span className="tk-quota-total">/ <QuotaAmount value={limit} /></span>
                               </div>
                               <div className="tk-quota-bar">
                                 <div
@@ -1304,8 +1303,8 @@ export function KeysPanel({
                               </div>
                             </div>
                           ) : (
-                            <span className="tk-quota-free" title={`${t('已用')} ${fmtQuota(used)}`}>
-                              {fmtQuota(used)} / ∞
+                            <span className="tk-quota-free">
+                              <QuotaAmount value={used} /> / ∞
                             </span>
                           )}
                         </td>

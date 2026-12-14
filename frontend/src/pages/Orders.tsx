@@ -1,3 +1,4 @@
+import QuotaAmount from '../components/QuotaAmount';
 /**
  * 订单管理（管理员）：充值订单 + 订阅订单 双 Tab。
  *
@@ -367,7 +368,7 @@ function TopUpOrdersPanel(): JSX.Element {
                     <td><OrderAccount order={o} /></td>
                     <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
                     <td className="ta-right">{fmtMoney(o.money, lang)}</td>
-                    <td className="ta-right">{fmtQuota(o.quota, lang)}</td>
+                    <td className="ta-right"><QuotaAmount value={o.quota} /></td>
                     <td>{t(payMethodLabel(o.payment_method))}</td>
                     <td className="ta-center">
                       <StatusBadge status={o.status} />

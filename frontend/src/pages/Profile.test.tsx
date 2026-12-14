@@ -36,8 +36,9 @@ describe('Profile overview and security', () => {
     openProfile();
     expect(await screen.findByText('reader@example.test')).toBeTruthy();
     const summary = screen.getByRole('region', { name: '余额与签到' });
-    expect(within(summary).getByText('5,835')).toBeTruthy();
-    expect(within(summary).queryByText('5,950')).toBeNull();
+    expect(within(summary).getByText('5.83千')).toBeTruthy();
+    expect(within(summary).getByText('(5,835 额度)')).toBeTruthy();
+    expect(within(summary).queryByTitle('5,950 额度')).toBeNull();
     expect(within(summary).getByRole('link', { name: '我的订单' }).getAttribute('href')).toBe('/my-orders');
     expect(await within(summary).findByRole('button', { name: '立即签到' })).toBeTruthy();
   });

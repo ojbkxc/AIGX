@@ -1,3 +1,4 @@
+import QuotaAmount from '../QuotaAmount';
 import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -80,11 +81,11 @@ export default function CustomerDashboard(): JSX.Element {
     ? actual.input_tokens + actual.output_tokens : undefined;
   const summary = [
     { label: t('总请求数'), value: actual?.total_requests },
-    { label: t('消耗额度'), value: actual?.total_cost },
+    { label: t('消耗额度'), value: actual?.total_cost, isQuota: true },
     { label: t('总 Token'), value: tokenCount },
   ];
   // Keep loading, failed, unlimited, and true zero balances visibly distinct.
-  const balanceDisplay = balance !== undefined ? fmtInt(balance, lang)
+  const balanceDisplay = balance !== undefined ? <QuotaAmount value={balance} showExact />
     : account.isSuccess && account.data.unlimited ? t('未设限额') : '—';
 
   return (
@@ -103,7 +104,7 @@ export default function CustomerDashboard(): JSX.Element {
           </p>}
           {account.isSuccess && balance === undefined && !account.data.unlimited && <p>{t('暂未返回可用额度')}</p>}
           {account.isSuccess && finite(account.data.used) && (
-            <p>{t('累计已用 {{amount}} 额度', { amount: fmtInt(account.data.used, lang) })}</p>
+            <p>{t('累计已用')} <QuotaAmount value={account.data.used} unit /></p>
           )}
           <div className="customer-home-actions">
             <Link className="btn btn-primary btn-sm" to="/wallet">{t('钱包充值')}</Link>
@@ -135,7 +136,7 @@ export default function CustomerDashboard(): JSX.Element {
           <Button size="sm" variant="outline" onClick={() => void usage.refetch()}>{t('重试')}</Button>
         </p>}
         {actual && <dl className="customer-usage-summary">
-          {summary.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{finite(row.value) ? fmtInt(row.value, lang) : '—'}</dd></div>)}
+          {summary.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.isQuota ? <QuotaAmount value={row.value} /> : finite(row.value) ? fmtInt(row.value, lang) : '—'}</dd></div>)}
         </dl>}
         <div className="customer-home-actions">
           <Link to="/logs">{t('用量日志')}<ArrowUpRight size={13} aria-hidden="true" /></Link>
