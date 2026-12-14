@@ -191,7 +191,7 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
     let (receipt, another_pending) = state.user_store.balance_purchase(id, &op);
     if let Some(receipt) = receipt {
         if !receipt.completed {
-            fulfill_balance_purchase(state, &op, receipt)
+            let _ = fulfill_balance_purchase(state, &op, receipt)
                 .await
                 .map_err(|_| anyhow::anyhow!("renewal receipt needs provisioning"))?;
             return Ok(true);
@@ -262,7 +262,7 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
     match decision {
         Decision::Suspend(status) => suspend(state, id, &consent, status),
         Decision::Purchase(receipt) => {
-            fulfill_balance_purchase(state, &op, *receipt)
+            let _ = fulfill_balance_purchase(state, &op, *receipt)
                 .await
                 .map_err(|_| anyhow::anyhow!("renewal receipt needs provisioning"))?;
             Ok(true)
