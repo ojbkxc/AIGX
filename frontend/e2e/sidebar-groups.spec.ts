@@ -269,4 +269,10 @@ test('menu labels stay compact without shrinking click targets', async ({ page, 
   expect((await about.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
   // The narrow settings strip may scroll horizontally; the page must not.
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+
+  await page.goto('/products');
+  const planTab = page.getByRole('tab', { name: '套餐管理', exact: true });
+  await expect(planTab).toHaveCSS('font-size', isMobile ? '13px' : '12px');
+  if (isMobile) expect((await planTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+
 });

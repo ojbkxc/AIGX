@@ -392,6 +392,14 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const sessionsRef = useRef<PlaygroundSession[]>([]);
   const activeRef = useRef('');
   const messagesRef = useRef<DebugMessage[]>([]);
+  // Exact immutable snapshot from a successful read or session creation.
+  // Viewing a server-owned history must not send it back as a whole-list write.
+  const loadedMessagesRef = useRef<DebugMessage[] | null>(null);
+  const acceptLoadedMessages = useCallback((snapshot: DebugMessage[]) => {
+    loadedMessagesRef.current = snapshot;
+    messagesRef.current = snapshot;
+    setMessages(snapshot);
+  }, []);
   const loadedRef = useRef(false);
   // An optimistic turn is not part of saved conversation history before the input policy decision.
   const pendingAdmissionRef = useRef(false);
@@ -602,9 +610,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   const saveActiveNow = useCallback(async (): Promise<void> => {
     const id = activeRef.current;
-    if (!id || !loadedRef.current || pendingAdmissionRef.current) return;
+    const snapshot = messagesRef.current;
+    if (!id || !loadedRef.current || pendingAdmissionRef.current || snapshot === loadedMessagesRef.current) return;
+    // Once a mutation is sent, a rollback to the original snapshot could itself
+    // require a write. Do not assume it still matches the server.
+    loadedMessagesRef.current = null;
     try {
-      await api.replaceChatMessages(id, messagesRef.current.map(toPersistedMessage));
+      await api.replaceChatMessages(id, snapshot.map(toPersistedMessage));
     } catch {
       /* 离线/过期时静默；下次保存会覆盖 */
     }
@@ -613,8 +625,11 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /* debounce 持久化（活动会话整表替换到后端） */
   useEffect(() => {
     messagesRef.current = messages;
-    if (!loadedRef.current) return;
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (!loadedRef.current || messages === loadedMessagesRef.current) return;
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = null;
       void saveActiveNow();
@@ -663,9 +678,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         const fresh: PlaygroundSession = { id: freshId, title: '', model: configRef.current.model ?? '', updated_at: Math.floor(Date.now() / 1000) };
         persistSessions([fresh]);
         activeRef.current = freshId;
-        messagesRef.current = [];
         setActiveId(freshId);
-        setMessages([]);
+        acceptLoadedMessages([]);
         // S-01：首启建会话也落活动指针（与 newChat/openSession 同口径）
         try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
         loadedRef.current = true;
@@ -696,8 +710,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         return;
       }
       setLoadError(null);
-      messagesRef.current = detail.msgs;
-      setMessages(detail.msgs);
+      acceptLoadedMessages(detail.msgs);
       if (detail.model && !configRef.current.model) persistConfig({ ...configRef.current, model: detail.model });
       // 心动梦境交接：Dreamland 建会话后把角色提示写进 `aigx_dreamland_prompt`，
       // 这里消费一次并删除。只认 sessionId 匹配的那次交接——用户后来手动切到别的
@@ -714,7 +727,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [acceptCast, dreamlandSessionId, persistConfig, persistSessions]);
+  }, [acceptCast, acceptLoadedMessages, dreamlandSessionId, persistConfig, persistSessions]);
 
   /* ── 标题总结（AIGX 独有：A2A 由后端 title 字段负责）── */
   const summarizeTitle = useCallback(async (id: string): Promise<void> => {
@@ -1154,9 +1167,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const detail = await fetchSessionDetail(id);
     if (seq !== openSeqRef.current || guardBusy()) return;
     activeRef.current = id;
-    messagesRef.current = detail.msgs;
     setActiveId(id);
-    setMessages(detail.msgs);
+    if (detail.ok) {
+      acceptLoadedMessages(detail.msgs);
+    } else {
+      messagesRef.current = [];
+      setMessages([]);
+    }
     // 切会话清附件 + 退出编辑态：上一段对话贴的图/编辑中的截断点不该跟着进新会话
     setDraft('');
     setEditingIndex(null);
@@ -1177,7 +1194,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       loadedRef.current = false;
     }
     try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
-  }, [acceptCast, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
+  }, [acceptCast, acceptLoadedMessages, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
 
   /** 会话读取失败后的「重试」：重新拉取当前活动会话详情（P0-1 错误态入口）。 */
   const retryLoadSession = useCallback(async (): Promise<void> => {
@@ -1194,8 +1211,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }
     setLoadError(null);
     loadedRef.current = true;
-    messagesRef.current = detail.msgs;
-    setMessages(detail.msgs);
+    acceptLoadedMessages(detail.msgs);
     if (dreamlandSessionId) {
       persistSessions([{ id, title: detail.title, model: detail.model, updated_at: 0 }]);
     } else {
@@ -1207,7 +1223,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     setRoster(cast.binding?.characters ?? []);
     acceptCast(cast);
     if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
-  }, [acceptCast, dreamlandSessionId, persistConfig, persistSessions]);
+  }, [acceptCast, acceptLoadedMessages, dreamlandSessionId, persistConfig, persistSessions]);
 
   const newChat = useCallback(async (): Promise<void> => {
     setSidebarOpen(false);
@@ -1246,9 +1262,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     };
     persistSessions([fresh, ...sessionsRef.current]);
     activeRef.current = freshId;
-    messagesRef.current = [];
     setActiveId(freshId);
-    setMessages([]);
+    acceptLoadedMessages([]);
     setDraft('');
     setEditingIndex(null);
     resetAttachments();
@@ -1261,7 +1276,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // 新对话「看似丢失」）。与 openSession 的同一行对齐，三入口（新建/Ctrl+K/
     // 删空后新建）都走这里。
     try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
-  }, [guardBusy, loading, persistSessions, saveActiveNow, resetAttachments, addToast, t]);
+  }, [acceptLoadedMessages, guardBusy, loading, persistSessions, saveActiveNow, resetAttachments, addToast, t]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
   newChatRef.current = () => { void newChat(); };

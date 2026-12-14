@@ -8777,5 +8777,14 @@
   "快速上手": "Quickstart",
   "API 参考": "API reference",
   "管理密钥，查看 API 接入方式。": "Manage keys and find API connection instructions.",
-  "累计已用": "Total used"
+  "累计已用": "Total used",
+  "暂无法确认签到资格": "Check-in eligibility unavailable",
+  "成功调用 {{completed}}/{{required}} 次": "Successful calls: {{completed}}/{{required}}",
+  "查看全部流水": "View all activity",
+  "收起流水": "Show recent activity",
+  "查看全部订单": "View all orders",
+  "使用 Google 账号继续": "Continue with Google",
+  "使用 GitHub 账号继续": "Continue with GitHub",
+  "使用 LinuxDO 账号继续": "Continue with LinuxDO",
+  "第三方登录": "Third-party sign-in"
 }

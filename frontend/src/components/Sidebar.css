@@ -114,3 +114,57 @@
 .sidebar-more-btn[aria-expanded="true"] > svg:last-child {
   transform: rotate(180deg);
 }
+
+/* Avatar menu: navigation and the daily claim are separate controls. */
+.sidebar-user-menu[hidden] { display: none; }
+
+.sidebar-checkin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-checkin-details { min-width: 0; }
+.sidebar-checkin-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--text-main);
+  font-size: var(--nav-label-size);
+  text-decoration: none;
+}
+.sidebar-checkin-link:hover { background: var(--hover-bg); }
+.sidebar-checkin-link svg { flex: none; }
+.sidebar-checkin-status {
+  display: block;
+  padding: 0 4px 3px 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.sidebar-user-menu .sidebar-checkin-action {
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 7px;
+  background: var(--hover-bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: center;
+  white-space: normal;
+}
+.sidebar-user-menu .sidebar-checkin-action:disabled { cursor: default; }
+.sidebar-user-menu .sidebar-checkin-action[data-eligible='true'] {
+  background: var(--success-bg);
+  color: var(--success-text);
+  font-weight: 600;
+}
+.sidebar-user-menu .sidebar-checkin-action[data-eligible='true']:hover {
+  box-shadow: inset 0 0 0 1px var(--success-border);
+}
+.sidebar-aside-drawer .sidebar-checkin-link,
+.sidebar-aside-drawer .sidebar-checkin-action { min-height: 44px; }

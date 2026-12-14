@@ -754,12 +754,15 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     fireEvent.click(await screen.findByRole('button', { name: '重试' }));
 
     await waitFor(() => expect(screen.getByText('原回答')).toBeTruthy());
-    // 恢复后可正常持久化（loadedRef 重新置 true）：再等一个 debounce 窗口，
-    // 应出现一次带真实消息的 PUT（而不是空表）。
+    // 恢复的是服务端已有历史，不做回写；之后的真实编辑仍需持久化。
     await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS));
-    const puts = apiMock.replaceChatMessages.mock.calls.map((call) => call[1] as unknown[]);
-    expect(puts.length).toBeGreaterThan(0);
-    for (const body of puts) expect(body.length).toBeGreaterThan(0);
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole('button', { name: /^删除这条$/ })[0]);
+    const confirm = await screen.findByRole('dialog', { name: '删除消息' });
+    fireEvent.click(within(confirm).getByRole('button', { name: /^删除$/ }));
+    await waitFor(() => expect(apiMock.replaceChatMessages).toHaveBeenCalledWith(
+      'sess-1', [expect.objectContaining({ role: 'assistant', content: '原回答' })],
+    ));
   });
 
   it('已有历史的会话也能就地重试模型加载，保留输入与历史', async () => {
@@ -787,6 +790,46 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     expect(input.value).toBe('尚未发送的后续问题');
     expect(screen.getByText('已有的回答')).toBeTruthy();
     expect(apiMock.listModels).toHaveBeenCalledTimes(2);
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+  });
+
+  it('阅读历史后切换只读取目标会话，不等待整表保存；迟到的旧目标不覆盖新目标', async () => {
+    const session = (id: string, title: string, content: string) => ({
+      data: { session: { id, title, model: '' }, messages: [{ role: 'assistant', content }] },
+    });
+    const first = session('sess-1', '会话甲', '甲的正文');
+    const slow = session('sess-2', '会话乙', '乙的正文');
+    const latest = session('sess-3', '会话丙', '丙的正文');
+    apiMock.listChatSessions.mockResolvedValue({
+      data: [first, slow, latest].map(({ data }) => ({ ...data.session, updated_at: 1 })),
+    });
+    let releaseSlow!: (response: typeof slow) => void;
+    const slowRead = new Promise<typeof slow>((resolve) => { releaseSlow = resolve; });
+    apiMock.getChatSession.mockImplementation((id: string) => {
+      if (id === 'sess-2') return slowRead;
+      return Promise.resolve(id === 'sess-3' ? latest : first);
+    });
+    // A save that never returns makes any unexpected network dependency visible.
+    apiMock.replaceChatMessages.mockReturnValue(new Promise(() => {}));
+
+    render(<Chat />);
+    await screen.findByText('甲的正文');
+    const draft = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
+    fireEvent.change(draft, { target: { value: '只有甲中的草稿' } });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS)); });
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /会话乙/ }));
+    await waitFor(() => expect(apiMock.getChatSession).toHaveBeenCalledWith('sess-2'));
+    expect(draft.value).toBe('只有甲中的草稿');
+
+    fireEvent.click(screen.getByRole('button', { name: /会话丙/ }));
+    expect(await screen.findByText('丙的正文')).toBeTruthy();
+    expect(draft.value).toBe('');
+    await act(async () => { releaseSlow(slow); });
+    expect(screen.queryByText('乙的正文')).toBeNull();
+    expect(localStorage.getItem('aigx_playground_active')).toBe('sess-3');
+    expect(apiMock.listChatSessions).toHaveBeenCalledOnce();
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
     expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
   });
 

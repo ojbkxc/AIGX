@@ -128,16 +128,18 @@ export const endpoints = {
   adminArchiveTicket: (id: string): Promise<ApiResponse<{ changed: boolean }>> =>
     request('POST', `${API_BASE}/admin/tickets/archive`, { id }),
   /** 签到状态与当月记录（对齐 new-api GET /api/user/checkin） */
-  checkinStatus: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/checkin`),
+  checkinStatus: ({ eligibility = false, ...options }: { eligibility?: boolean; signal?: AbortSignal; skipAuthRedirect?: boolean } = {}) =>
+    request<ApiResponse<Record<string, unknown>> & { message?: string }>(
+      'GET', `${API_BASE}/checkin${eligibility ? '?eligibility=1' : ''}`, null, { ...options, cache: 'no-store' },
+    ),
   /** 执行签到；未达门槛时后端返回进度，不修改钱包。 */
-  doCheckin: () => request<ApiResponse<{
+  doCheckin: (options?: { skipAuthRedirect?: boolean }) => request<ApiResponse<{
     quota_awarded?: number;
     checkin_date?: string;
     code?: 'insufficient_daily_calls';
     completed_calls?: number;
     required_calls?: number;
-  }>>('POST', `${API_BASE}/checkin`),
+  }>>('POST', `${API_BASE}/checkin`, null, options),
   /** 用户侧积分流水（签到获得 + API 消耗合并时间线） */
   userRecords: (params: {
     days?: number;
@@ -169,9 +171,9 @@ export const endpoints = {
     request<ApiResponse<Record<string, unknown>>>('PUT', `${API_BASE}/epay/config`, data),
 
   // Orders & Topup
-  walletLedger: (opts: { cursor?: string; userId?: string; signal?: AbortSignal } = {}): Promise<ApiResponse<WalletLedgerPage>> => {
+  walletLedger: (opts: { cursor?: string; userId?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ApiResponse<WalletLedgerPage>> => {
     const path = opts.userId ? `/users/${encodeURIComponent(opts.userId)}/quota-ledger` : '/user/wallet/ledger';
-    const query = new URLSearchParams({ limit: '25' });
+    const query = new URLSearchParams({ limit: String(opts.limit ?? 25) });
     if (opts.cursor) query.set('cursor', opts.cursor);
     return request<ApiResponse<WalletLedgerPage>>('GET', `${API_BASE}${path}?${query}`, null, { signal: opts.signal });
   },
