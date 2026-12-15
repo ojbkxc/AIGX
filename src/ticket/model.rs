@@ -368,9 +368,11 @@ pub(super) async fn try_reply(
         .as_ref()
         .ok_or(Review::NotConfigured)?
         .config();
-    if !config.enabled || !config.ticket_auto_reply || config.model.trim().is_empty() {
+    if !config.enabled || !config.ticket_auto_reply {
         return Err(Review::NotConfigured);
     }
+    let model =
+        crate::agent::llm::effective_model(state, &config).map_err(|_| Review::NotConfigured)?;
     let _permit = OUTBOUND.try_acquire().map_err(|_| Review::Busy)?;
     if !take_budget(Instant::now()) {
         return Err(Review::Busy);
@@ -394,6 +396,7 @@ pub(super) async fn try_reply(
     let response = crate::agent::llm::ticket_guidance(
         state,
         config,
+        &model,
         &[ChatMessage::system(policy), question],
         BUDGET,
     )
@@ -410,6 +413,10 @@ pub(super) async fn try_reply(
         || !active.ticket_auto_reply
         || active.model != selected_model
         || active.channel != selected_channel
+        || crate::agent::llm::effective_model(state, &active)
+            .ok()
+            .as_deref()
+            != Some(model.as_str())
     {
         return Err(Review::NotConfigured);
     }

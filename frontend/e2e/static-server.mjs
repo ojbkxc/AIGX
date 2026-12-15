@@ -1547,6 +1547,13 @@ function handle(req, res, p, bodyText, url) {
     // 此前**没有任何 /api/agent/* 桩**：页面靠 EMPTY_LIST 兜底，`POST /agent/sessions`
     // 拿到的是数组（没有 id）→ 前端报「创建会话失败」，整条对话链在 E2E 里跑不起来。
     // 形状对齐 `src/agent/api.rs` 与 `api/endpoints/agent_chat.ts` 的 AgentConfigView。
+    if (p === '/api/agent/settings' && req.method === 'GET') {
+      return sendJson(res, { success: true, data: {
+        enabled: true, ticketAutoReply: true, model: 'glm-4.7-flash', channel: '',
+        reasoningEffort: 'medium', systemPrompt: '', maxTurns: 8, approvalTimeoutSecs: 120,
+        maxHistory: 40, disabledTools: [], tools: [],
+      } });
+    }
     if (p === '/api/agent/config') {
       return sendJson(res, {
         success: true,

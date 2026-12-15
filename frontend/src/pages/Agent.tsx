@@ -156,7 +156,24 @@ export default function Agent(): JSX.Element {
   const [opsOpen, setOpsOpen] = useState(false);
   const opsNarrow = useIsNarrowOps();
   const closeOps = useCallback(() => setOpsOpen(false), []);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const [settingsRevision, setSettingsRevision] = useState(0);
+  const [settingsCloseWarning, setSettingsCloseWarning] = useState(false);
+  const settingsState = useRef({ dirty: false, saving: false });
+  const onSettingsStateChange = useCallback((dirty: boolean, saving: boolean) => {
+    settingsState.current = { dirty, saving };
+    if (!dirty) setSettingsCloseWarning(false);
+  }, []);
+  const onSettingsSaved = useCallback(() => setSettingsRevision((value) => value + 1), []);
+  const discardSettings = useCallback(() => {
+    settingsState.current = { dirty: false, saving: false };
+    setSettingsCloseWarning(false);
+    setSettingsOpen(false);
+  }, []);
+  const closeSettings = useCallback(() => {
+    if (settingsState.current.saving) return;
+    if (settingsState.current.dirty) { setSettingsCloseWarning(true); return; }
+    discardSettings();
+  }, [discardSettings]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   /** 审批卡遮罩误触提示：点遮罩只提示，不自动拒绝（审批必须显式选择） */
@@ -194,7 +211,7 @@ export default function Agent(): JSX.Element {
     let mounted = true;
     api.getAgentConfig()
       .then((res) => {
-        if (!mounted) return;
+        if (!mounted || !res.success) return;
         const data = (res as unknown as {
           data?: {
             model?: string;
@@ -215,8 +232,10 @@ export default function Agent(): JSX.Element {
         }
         // 渠道锁定：[agent].channel 非空时拉该渠道的模型列表，ModelPicker 锁定展示
         const ch = (data?.channel ?? '').trim();
+        setAgentChannel(ch);
+        setAgentChannelName('');
+        setChannelModels([]);
         if (ch) {
-          setAgentChannel(ch);
           api.listChannels()
             .then((res2) => {
               if (!mounted) return;
@@ -237,7 +256,7 @@ export default function Agent(): JSX.Element {
       })
       .catch(() => { /* 配置读取失败静默降级：选择器空值，发送时走配置模型 */ });
     return () => { mounted = false; };
-  }, []);
+  }, [settingsRevision]);
 
   /** 拉会话列表（后端按 created_at 倒序） */
   const loadSessions = useCallback(async (): Promise<void> => {
@@ -596,11 +615,17 @@ export default function Agent(): JSX.Element {
       <MobileDrawer
         open={settingsOpen}
         onClose={closeSettings}
-        width="min(92vw, 460px)"
+        width="min(100vw, 496px)"
+        className="agent-settings-drawer"
         ariaLabel={t('助手设置')}
       >
         <div className="agent-drawer-pad">
-          <AgentSettingsPanel />
+          {settingsCloseWarning && <div className="agent-settings-close-warning" role="alert">
+            <p>{t('有未保存的修改')}</p>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => setSettingsCloseWarning(false)}>{t('继续编辑')}</button>{' '}
+            <button type="button" className="btn btn-outline btn-sm" onClick={discardSettings}>{t('放弃更改')}</button>
+          </div>}
+          <AgentSettingsPanel onClose={closeSettings} onStateChange={onSettingsStateChange} onSaved={onSettingsSaved} />
         </div>
       </MobileDrawer>
 

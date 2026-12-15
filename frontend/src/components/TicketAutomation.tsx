@@ -43,7 +43,7 @@ export function TicketQueues({ queue, onChange }: { queue: TicketQueue; onChange
       </div>
       <div className="tk-summary-line">
         <span>{data.automation === 'configured' ? t('已配置 AI 自动回复')
-          : data.automation === 'disabled' ? t('AI 自动回复已关闭') : t('请在助手设置中明确选择模型')}</span>
+          : data.automation === 'disabled' ? t('AI 自动回复已关闭') : t('暂未找到可用的 AI 运维模型')}</span>
         <span>{t('AI 已回复 {{total}} 单，用户随后关闭 {{closed}} 单', {
           total: data.ai_replied, closed: data.closed_by_customer_after_ai,
         })}</span>

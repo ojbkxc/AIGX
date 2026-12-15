@@ -1236,27 +1236,64 @@
   }
 }
 
-/* ── 设置面板内的对齐分区（`components/AgentSettingsPanel.tsx` 在用）──
- * 这两条原本住在已删除的那份 A2A 样式文件的「设置面板内的对齐分区」段。
- * 面板下架后那份 CSS 删除，但 `AgentSettingsPanel` 仍挂着这两个类名（它不在本次
- * 删除面内），所以原样迁到这里——取值逐字保留，避免抽屉里的分区框突然消失。 */
-.a2a-settings-section {
+.agent-settings-drawer .agent-drawer-pad { padding: 0; }
+.agent-settings,
+.agent-settings-head,
+.agent-settings-fields { min-width: 0; }
+.agent-settings-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  margin-bottom: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 19px 18px 13px;
+}
+.agent-settings-head h2 { margin: 0; font-size: 19px; font-weight: 650; }
+.agent-settings-head p,
+.agent-settings-group .form-hint { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.agent-settings-fields { margin: 0; padding: 0 16px; border: 0; }
+.agent-settings-group {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 12px;
+  padding: 12px;
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  background: var(--surface-bg, var(--bg-color));
 }
-
-.a2a-settings-title {
-  margin: 0 0 8px;
+.agent-settings-group h3,
+.agent-settings-group summary { margin: 0; font-size: 14px; font-weight: 650; }
+.agent-settings-group .form-group { margin: 0; }
+.agent-settings-switch {
+  display: flex;
+  align-items: flex-start;
+  min-height: 34px;
+  gap: 9px;
   font-size: 13px;
-  font-weight: 600;
-  color: var(--text-main);
+  line-height: 1.45;
 }
+.agent-settings-switch input { accent-color: var(--text-main); margin: 3px 0 0; flex: 0 0 auto; }
+.agent-settings-switch > span { min-width: 0; overflow-wrap: anywhere; }
+.agent-settings-switch > span > small { display: block; margin-top: 2px; }
+.agent-settings-switch small, .agent-settings-advanced small { color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.agent-settings-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.agent-settings-picker .model-picker { flex: 1 1 10rem; min-width: 0; }
+.agent-settings-advanced summary { cursor: pointer; min-height: 28px; }
+.agent-settings-advanced[open] summary { margin-bottom: 10px; }
+.agent-settings-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 9px; }
+.agent-settings-tools { display: grid; gap: 9px; }
+.agent-settings-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  background: var(--surface-bg, var(--bg-color));
+  border-top: 1px solid var(--border-color);
+}
+.agent-settings-actions p { margin: 0 0 7px; }
+.agent-settings-action-row { display: flex; flex-wrap: wrap; gap: 9px; justify-content: space-between; align-items: center; }
+.agent-settings-action-row > span { font-size: 12px; color: var(--text-muted); }
+.agent-settings-error, .agent-settings-close-warning { padding: 10px 16px; }
+.agent-settings-close-warning { position: sticky; top: 0; z-index: 3; background: var(--surface-bg, var(--bg-color)); border-bottom: 1px solid var(--border-color); }
+.agent-settings-close-warning p { margin: 0 0 8px; }
 
 .agent-workspace-top {
   display: flex;

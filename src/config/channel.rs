@@ -247,8 +247,8 @@ pub struct AgentConfig {
     /// 是否启用 AI 运维 Agent（默认关闭，避免未配置模型时误启）。
     #[serde(default)]
     pub enabled: bool,
-    /// Independent kill switch. Existing installations still require the
-    /// master agent switch and an explicit model before any ticket is sent.
+    /// Independent kill switch. The master switch and an effective AI Ops
+    /// model are also required before any ticket is sent.
     #[serde(default = "default_ticket_auto_reply")]
     pub ticket_auto_reply: bool,
     /// Agent 推理模型名（走 AIGX 渠道，缺省用全局映射解析）。

@@ -1311,6 +1311,7 @@ export interface SystemProxySnapshot {
 /** AI 助手工具条目（GET /api/agent/settings） */
 export interface AgentToolItem {
   name: string;
+  label?: string;
   description: string;
   risk: string;
 }
@@ -1321,10 +1322,10 @@ export interface AgentSettingsItem {
   enabled: boolean;
   model: string;
   channel: string;
-  max_turns: number;
-  approval_timeout_secs: number;
-  max_history: number;
-  reasoning_effort?: string | null;
+  maxTurns: number;
+  approvalTimeoutSecs: number;
+  maxHistory: number;
+  reasoningEffort?: string | null;
   systemPrompt: string;
   disabledTools: string[];
   tools: AgentToolItem[];

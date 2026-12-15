@@ -104,8 +104,10 @@ test.describe('AI 运维页 · 结构', () => {
 
     const drawer = page.locator('.mobile-drawer');
     await expect(drawer).toBeVisible();
-    // 抽屉里是 AgentSettingsPanel：至少要有一个可保存的控件与真实字段
-    await expect(drawer.locator('button, input, textarea, select').first()).toBeVisible();
+    // 使用真实静态桩，确认 GET 契约与界面加载一致。
+    const settings = await page.request.get('/api/agent/settings');
+    expect((await settings.json()).data.maxTurns).toBe(8);
+    await expect(drawer.getByRole('switch', { name: /启用 AI 运维助理/ })).toBeVisible();
     const controlCount = await drawer.locator('button, input, textarea, select').count();
     expect(controlCount, '助手设置抽屉里没有任何可交互控件（空壳）').toBeGreaterThan(3);
 

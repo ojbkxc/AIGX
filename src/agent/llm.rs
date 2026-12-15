@@ -348,20 +348,17 @@ pub async fn chat_once_as(
     Ok((resp, upstream, cid))
 }
 
-/// Customer support uses only the explicitly configured agent model, with no
-/// tools or cross-model fallback and a short end-to-end budget.
+/// Customer support uses the same effective model and channel settings as AI
+/// Ops, with its own prompt, no tools or fallback model, and a short budget.
 pub(crate) async fn ticket_guidance(
     state: &AppState,
     mut config: AgentConfig,
+    model: &str,
     messages: &[ChatMessage],
     budget: std::time::Duration,
 ) -> Option<ChatResponse> {
     config.transient_retry_rounds = 1;
     config.reasoning_effort = None;
-    let model = config.model.trim();
-    if model.is_empty() {
-        return None;
-    }
     tokio::time::timeout(
         budget,
         chat_once_model(
@@ -728,7 +725,12 @@ async fn try_candidates(
                 return Ok((resp, upstream, cand.channel_id.clone()));
             }
             Err(e) => {
-                let msg = e.to_string();
+                // A provider error can reflect untrusted customer ticket text.
+                let msg = if key_id == "ticket_ai" {
+                    format!("ticket model request failed (HTTP {})", e.http_status())
+                } else {
+                    e.to_string()
+                };
                 if let Some(cid) = &cand.channel_id {
                     state.channel_store.record_channel_failure(
                         cid,
@@ -764,7 +766,7 @@ async fn try_candidates(
                     state.channel_store.mark_cooldown(cid, msg.clone(), 60);
                 }
                 tracing::warn!(
-                    "agent llm failover: channel {:?} failed: {e}, trying next",
+                    "agent llm failover: channel {:?} failed: {msg}, trying next",
                     cand.channel_id
                 );
                 any_recoverable = true;

@@ -386,7 +386,13 @@ pub async fn handle_ticket_triage_summary(
     let settings = state.agent_state.as_ref().map(|agent| agent.config());
     summary["automation"] = json!(match settings {
         Some(config) if !config.enabled || !config.ticket_auto_reply => "disabled",
-        Some(config) if !config.model.trim().is_empty() => "configured",
+        Some(config) => {
+            if crate::agent::llm::effective_model(&state, &config).is_ok() {
+                "configured"
+            } else {
+                "missing_model"
+            }
+        }
         _ => "missing_model",
     });
     Ok(Json(json!({ "success": true, "data": summary })))
