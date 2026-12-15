@@ -157,7 +157,7 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       </div>
       {weakCount > 0 ? (
         <p className="purge-coverage-hint" data-testid="purge-coverage-weak-hint">
-          {t('同名命中 {{exact}} 个；{{weak}} 个只按同厂商族或通用兜底套上，效果弱于同名命中：点该行去预设库核对，或给这个模型固定一条更贴合的预设', {
+          {t('同名命中 {{exact}} 个；{{weak}} 个只按同厂商族或通用兜底套上，效果弱于同名命中：点该行会按模型名过滤预设库，便于核对换成哪条', {
             exact: exactCount,
             weak: weakCount,
           })}

@@ -636,6 +636,19 @@ const PresetsSection = memo(function PresetsSection({
     return () => window.clearTimeout(timer);
   }, [q]);
 
+  // 模型套甲总览点行后派发 `purge:coverage-pick`（detail = 模型名）：
+  // 把该模型名填进预设库搜索框并清掉厂商筛选，直接看这家的候选预设。
+  useEffect(() => {
+    const onPick = (event: Event): void => {
+      const model = (event as CustomEvent<string>).detail;
+      if (typeof model !== 'string' || !model.trim()) return;
+      setQ(model.trim());
+      setVendor('');
+    };
+    window.addEventListener('purge:coverage-pick', onPick);
+    return () => window.removeEventListener('purge:coverage-pick', onPick);
+  }, []);
+
   // `main_model` 变化（换默认模型 / 保存后刷新）→ 直接对齐，不再打请求
   useEffect(() => {
     const hint = (defaultModelHint ?? '').trim();

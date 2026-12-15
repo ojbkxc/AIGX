@@ -204,4 +204,18 @@ test.describe('破甲 · 模型套甲总览', () => {
     await expect(page.locator('[data-match="family"] .purge-coverage-badge')).toHaveClass(/tone-warn/);
     await expect(page.locator('[data-match="exact"]')).toHaveCount(0);
   });
+
+  test('点套甲行会跳到预设库并按模型名过滤', async ({ page }) => {
+    await loginAsAdmin(page);
+    await mockCoverage(page);
+    await page.route(/\/api\/purge\/presets(\?|$)/, (r) =>
+      r.fulfill({
+        json: { success: true, data: { items: [], total: 0, vendors: [], model: 'claude-sonnet-4-6' } },
+      }),
+    );
+    await page.goto('/purge');
+
+    await page.locator('[data-testid="purge-coverage-row"][data-match="family"]').click();
+    await expect(page.getByLabel('搜索预设')).toHaveValue('claude-sonnet-4-6');
+  });
 });
