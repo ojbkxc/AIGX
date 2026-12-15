@@ -107,11 +107,6 @@ impl RequestLogStore {
         self.export_csv_filtered(None, None, None, None, None, true)
     }
 
-    /// 导出按 user_id 过滤后的 CSV（普通用户导出自己的记录）
-    pub fn export_csv_for_user(&self, user_id: &str) -> String {
-        self.export_csv_filtered(Some(user_id), None, None, None, None, false)
-    }
-
     /// 导出按完整筛选条件过滤后的 CSV（与列表页筛选语义一致）。
     ///
     /// `admin` = false 时 `model` 列换成请求侧原名（有映射时）、`origin_model`
