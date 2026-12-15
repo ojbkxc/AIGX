@@ -27,8 +27,14 @@ test('edits exact size declarations without rewriting them on unrelated saves', 
   await page.goto('/channels');
   const dialog = page.getByRole('dialog', { name: '编辑供应商' });
   const open = async () => {
-    await page.locator('tbody tr').filter({ hasText: 'image-fixture' }).getByTitle('更多操作').click();
-    await page.locator('.ch-row-menu-panel').getByRole('button', { name: '编辑供应商' }).click();
+    const more = page.locator('tbody tr').filter({ hasText: 'image-fixture' }).getByTitle('更多操作');
+    const edit = page.locator('.ch-row-menu-panel').getByRole('button', { name: '编辑供应商' });
+    await more.scrollIntoViewIfNeeded();
+    await expect(async () => {
+      if (!await edit.isVisible()) await more.click();
+      await expect(edit).toBeVisible({ timeout: 800 });
+    }).toPass({ timeout: 8_000 });
+    await edit.click();
     await dialog.getByText('高级配置：模型映射 / 成本价 / 上游特判 / 余额查询').click();
     await dialog.getByText('上游特判（预置供应商会自动填好，一般不用手改）').click();
     await expect(dialog.getByLabel('图片生成尺寸声明')).toBeVisible();
