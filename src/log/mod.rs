@@ -3204,7 +3204,7 @@ mod tests {
             log.user_id = Some(user.to_owned());
             log.status_code = status;
             log.origin_model = Some("visible".to_owned());
-            log.model = "upstream".to_owned();
+            log.model = "private-image-model-ci-fixture-84e3".to_owned();
             s.requests.store.put(key, &log).unwrap();
         }
         let extra = RequestLogExtraFilters::new(Some("ok"), None, None, None);
@@ -3231,7 +3231,7 @@ mod tests {
         }
         let (rows, total) = s.requests.list_with_filter(
             Some("owner"),
-            Some("upstream"),
+            Some("private-image-model-ci-fixture-84e3"),
             None,
             Some(7),
             Some(14),
@@ -3284,7 +3284,7 @@ mod tests {
             expected
         );
         assert!(json.iter().all(|row| row["model"] == "visible"));
-        assert!(!exported.contains("upstream"));
+        assert!(!exported.contains("private-image-model-ci-fixture-84e3"));
         let csv = s.requests.export_csv_with_extra(
             Some("owner"),
             Some("visible"),
@@ -3301,7 +3301,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert!(!csv.contains("upstream"));
+        assert!(!csv.contains("private-image-model-ci-fixture-84e3"));
     }
 
     /// `purge_applied`：new() 默认 false；序列化含该字段、反序列化保留；
