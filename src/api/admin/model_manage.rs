@@ -96,8 +96,9 @@ fn ok_admin_view(state: &AppState) -> Json<Value> {
 
 fn ok_admin_snapshot(state: &AppState, view: &ManageView) -> Json<Value> {
     let mut data = view_json(view);
-    data["published_request_ids"] =
-        json!(super::super::openai::saved_published_direct_request_ids(state));
+    data["published_request_ids"] = json!(
+        super::super::openai::saved_published_direct_request_ids(state)
+    );
     Json(json!({ "success": true, "data": data }))
 }
 
@@ -152,7 +153,7 @@ pub async fn handle_manage_view(
         view.mappings.clear();
         return Ok(ok_view(&view));
     }
-    Ok(ok_admin_snapshot(&state, &view))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]

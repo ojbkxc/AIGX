@@ -1115,14 +1115,14 @@ mod tests {
         use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending, Unknown};
 
         let dir = TempDir::new().unwrap();
-        let open = || {
-            SubscriptionStore::new(Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap()))
-        };
+        let open =
+            || SubscriptionStore::new(Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap()));
         let store = open();
         let sub = active_sub(&store, 100, 3600);
         let key = format!("usersub:{}", sub.id);
-        let snapshot =
-            |store: &SubscriptionStore| store.store.get::<serde_json::Value>(&key).unwrap().unwrap();
+        let snapshot = |store: &SubscriptionStore| {
+            store.store.get::<serde_json::Value>(&key).unwrap().unwrap()
+        };
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let other_id = format!("req-{}", uuid::Uuid::new_v4());
         let first = store

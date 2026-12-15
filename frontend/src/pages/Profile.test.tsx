@@ -22,7 +22,7 @@ beforeEach(() => {
   apiMock.subscriptionSelf.mockResolvedValue({ success: true, data: [] });
   apiMock.getMe.mockResolvedValue({ success: true, data: user });
   apiMock.checkinStatus.mockResolvedValue({ success: true, data: {
-    enabled: true, checked_today: false, min_quota: 100, max_quota: 100,
+    enabled: true, checked_today: false, eligible: true, completed_calls: 3, required_calls: 3,
   } });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -40,7 +40,7 @@ describe('Profile overview and security', () => {
     expect(within(summary).getByText('(5,835 额度)')).toBeTruthy();
     expect(within(summary).queryByTitle('5,950 额度')).toBeNull();
     expect(within(summary).getByRole('link', { name: '我的订单' }).getAttribute('href')).toBe('/my-orders');
-    expect(await within(summary).findByRole('button', { name: '立即签到' })).toBeTruthy();
+    expect((await within(summary).findByRole('button', { name: '立即签到' })).hasAttribute('disabled')).toBe(false);
   });
 
   it('keeps security actions visible and password fields accessible', async () => {
@@ -113,7 +113,8 @@ describe('Profile subscription display does not change group or access', () => {
     expect(await screen.findByText('暂时无法读取套餐')).toBeTruthy();
     expect(screen.queryByText('普通用户')).toBeNull();
     apiMock.subscriptionSelf.mockResolvedValueOnce({ success: true, data: [sub('旧月卡', now + 3600)] });
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    const account = screen.getByRole('region', { name: '账户信息' });
+    fireEvent.click(within(account).getByRole('button', { name: '重试' }));
     expect(await screen.findByText('旧月卡')).toBeTruthy();
   });
 });
