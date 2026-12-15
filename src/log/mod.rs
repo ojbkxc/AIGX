@@ -1027,6 +1027,11 @@ impl RequestLogExtraFilters {
                 };
                 model.to_lowercase().contains(k)
                     || (admin
+                        && (l.id.to_lowercase().contains(k)
+                            || l.request_id
+                                .as_deref()
+                                .is_some_and(|id| id.to_lowercase().contains(k))))
+                    || (admin
                         && l.channel_name
                             .as_deref()
                             .is_some_and(|c| c.to_lowercase().contains(k)))
@@ -4273,6 +4278,8 @@ mod tests {
     fn non_admin_keyword_filter_cannot_probe_channel_or_upstream_model() {
         let s = store();
         let mut log = RequestLog::new();
+        log.id = "log-Trace-654".into();
+        log.request_id = Some("req-Trace-321".into());
         log.user_id = Some("u1".to_string());
         log.model = "glm-4-plus".to_string();
         log.origin_model = Some("gpt-4o".to_string());
@@ -4298,6 +4305,10 @@ mod tests {
         // 非管理员：渠道名 / 上游模型名子串都探不出来
         assert_eq!(probe("讯飞", false), 0, "渠道名不得成为筛选预言机");
         assert_eq!(probe("glm-4", false), 0, "上游模型名不得成为筛选预言机");
+        for keyword in ["LOG-trace-654", "req-TRACE-321"] {
+            assert_eq!(probe(keyword, true), 1);
+            assert_eq!(probe(keyword, false), 0);
+        }
         // 正向前提：可见字段照样能筛（否则上面的 0 是空转）
         assert_eq!(probe("gpt-4o", false), 1, "请求侧模型名应能筛");
         assert_eq!(probe("claude", false), 1, "客户端名应能筛");
