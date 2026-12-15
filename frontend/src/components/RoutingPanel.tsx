@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
@@ -77,6 +77,7 @@ interface FormState {
   healthWeight: string;
   costWeight: string;
   rpmWeight: string;
+  providerPrefixedModels: boolean;
 }
 
 const BASIC_FIELDS: Array<[keyof FormState, string]> = [
@@ -84,6 +85,7 @@ const BASIC_FIELDS: Array<[keyof FormState, string]> = [
   ['breakerEnabled', '断路器'], ['breakerThreshold', '熔断阈值（次）'],
   ['breakerCooldown', '冷却秒数'], ['breakerSuccessThreshold', '半开成功阈值'],
   ['healthWeight', '健康'], ['costWeight', '成本'], ['rpmWeight', 'RPM'],
+  ['providerPrefixedModels', '供应商前缀模型名'],
 ];
 
 const formFor = (d?: RoutingPolicyItem): FormState => ({
@@ -97,6 +99,7 @@ const formFor = (d?: RoutingPolicyItem): FormState => ({
   healthWeight: String(d?.scheduler_weights?.health_weight ?? 0.4),
   costWeight: String(d?.scheduler_weights?.cost_weight ?? 0.4),
   rpmWeight: String(d?.scheduler_weights?.rpm_weight ?? 0.2),
+  providerPrefixedModels: d?.provider_prefixed_models ?? false,
 });
 
 export default function RoutingPanel({ onSaved }: {
@@ -104,6 +107,7 @@ export default function RoutingPanel({ onSaved }: {
 } = {}): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
+  const prefixHintId = useId();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -115,6 +119,7 @@ export default function RoutingPanel({ onSaved }: {
   const [baseline, setBaseline] = useState<FormState>(formFor);
   const [form, setForm] = useState<FormState>(formFor);
   const changed = BASIC_FIELDS.filter(([key]) => form[key] !== baseline[key]);
+  const prefixChanged = form.providerPrefixedModels !== baseline.providerPrefixedModels;
 
   const applySaved = (d: RoutingPolicyWithProfiles): void => {
     const next = formFor(d);
@@ -193,6 +198,7 @@ export default function RoutingPanel({ onSaved }: {
         strategy: form.strategy,
         sticky: form.sticky,
         priority: form.priority,
+        ...(prefixChanged ? { provider_prefixed_models: form.providerPrefixedModels } : {}),
         breaker: {
           enabled: form.breakerEnabled,
           threshold,
@@ -334,6 +340,23 @@ export default function RoutingPanel({ onSaved }: {
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input
                 type="checkbox"
+                role="switch"
+                aria-describedby={prefixHintId}
+                disabled={!revision || conflict}
+                checked={form.providerPrefixedModels}
+                onChange={(e) => setForm({ ...form, providerPrefixedModels: e.target.checked })}
+              />
+              <span>{t('供应商前缀模型名')}</span>
+            </label>
+            <div className="form-hint" id={prefixHintId}>
+              {t('OpenAI 模型列表保留原模型名，并额外列出「供应商标识/模型名」。仅支持 Chat Completions；按渠道协议类型选路，不指定单个供应商或渠道。')}
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="checkbox"
                 checked={form.breakerEnabled}
                 onChange={(e) => setForm({ ...form, breakerEnabled: e.target.checked })}
               />
@@ -435,7 +458,18 @@ export default function RoutingPanel({ onSaved }: {
           <div className="settings-actions" style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-primary" disabled={saving || resetting || !revision || conflict || !changed.length} onClick={() => setConfirm({
               title: t('确认修改基础策略'),
-              message: t('影响尚未覆盖这些设置的路由。改动：{{fields}}。', { fields: changed.map(([, label]) => t(label)).join(' / ') }),
+              message: <>
+                {changed.some(([key]) => key !== 'providerPrefixedModels') ? (
+                  <p>{t('影响尚未覆盖这些设置的路由。改动：{{fields}}。', {
+                    fields: changed.filter(([key]) => key !== 'providerPrefixedModels').map(([, label]) => t(label)).join(' / '),
+                  })}</p>
+                ) : null}
+                {prefixChanged ? (
+                  <p>{t(form.providerPrefixedModels
+                    ? '开启供应商前缀模型名，仅用于 Chat Completions。'
+                    : '关闭供应商前缀模型名。原模型名保持可用。')}</p>
+                ) : null}
+              </>,
               confirmText: t('保存更改'),
               onConfirm: save,
             })}>

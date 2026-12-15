@@ -1587,11 +1587,14 @@ impl ChannelStore {
             .read()
             .iter()
             .filter(|c| {
-                // Keep predicates in live routing's original short-circuit order.
+                // Non-scoped routing keeps its original order. Reject an explicit
+                // scope before stateful gates can claim a recovery probe.
                 let reason = if !c.is_enabled() {
                     Some("channel_disabled")
                 } else if !c.auto_pick_supports(model) {
                     Some("model_not_declared")
+                } else if coarse.is_some_and(|gate| !gate(c)) {
+                    Some("capability_unavailable")
                 } else if let Some(reason) = dispatch_exclusion(&c.id) {
                     Some(reason)
                 } else if !self.aimd_allows(&c.id) {
@@ -1600,8 +1603,6 @@ impl ChannelStore {
                     Some("model_isolated")
                 } else if self.is_transient_model_cooling(&c.id, model) {
                     Some("model_cooldown")
-                } else if coarse.is_some_and(|gate| !gate(c)) {
-                    Some("capability_unavailable")
                 } else {
                     None
                 };

@@ -1493,6 +1493,8 @@ export interface RoutingPolicyItem {
   priority?: RoutingPriority;
   breaker: BreakerPolicyItem;
   scheduler_weights: SchedulerWeightsItem;
+  /** Legacy servers omit this default-off Chat Completions feature. */
+  provider_prefixed_models?: boolean;
   runtime?: {
     affinity_entries?: number;
     breaker_open?: number;

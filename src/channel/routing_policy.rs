@@ -696,6 +696,9 @@ pub struct RoutingPolicy {
     /// 多因子调度权重（strategy=ranked 时生效；健康/成本/RPM）
     #[serde(default)]
     pub scheduler_weights: SchedulerPolicyConfig,
+    /// Advertise scoped model aliases for the OpenAI Chat Completions API only.
+    #[serde(default)]
+    pub provider_prefixed_models: bool,
     /// 多规则档案总开关。**默认 false**：所有新代码路径短路 = 与历史逐字节
     /// 等价（老 KV 数据无该字段 → 反序列化即 false，零迁移）。
     #[serde(default)]

@@ -475,15 +475,36 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
     model: &str,
     session_id: Option<&str>,
     allowed_providers: Option<&[String]>,
-    mut capture: Option<&mut RouteCapture>,
+    capture: Option<&mut RouteCapture>,
     needs: RequestNeeds,
 ) -> Vec<BridgeCandidate> {
-    let mut result = resolve_bridges_needs(
+    resolve_scoped_bridges_with_affinity(
+        state,
+        model,
+        session_id,
+        allowed_providers,
+        capture,
+        needs,
+        None,
+    )
+}
+
+pub(super) fn resolve_scoped_bridges_with_affinity(
+    state: &AppState,
+    model: &str,
+    session_id: Option<&str>,
+    allowed_providers: Option<&[String]>,
+    mut capture: Option<&mut RouteCapture>,
+    needs: RequestNeeds,
+    provider: Option<crate::channel::ChannelType>,
+) -> Vec<BridgeCandidate> {
+    let mut result = resolve_scoped_bridges(
         state,
         model,
         allowed_providers,
         capture.as_deref_mut(),
         needs,
+        provider,
     );
     // 亲和键与选路键一致：用全局映射后的 routing_model（上游真名）查找。
     // 成功路径的写入（`record_channel_success*`）同样按上游真名建键，
@@ -1139,7 +1160,7 @@ fn member_model_enabled(
 ///   的候选级过滤也在这里做，被跳过的渠道带原因码返回（供 filtered_channels）。
 ///
 /// 返回 `(入选渠道 + 命中 target, 被候选级规则跳过 (渠道 id, 原因码))`。
-#[allow(clippy::type_complexity)] // (入选, 被跳过) —— 与调用方一次解构配套
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // (入选, 被跳过) —— 与调用方一次解构配套
 pub(crate) fn select_target_candidates(
     store: &crate::channel::ChannelStore,
     rules: &crate::model::manage::ModelRules,
@@ -1148,6 +1169,7 @@ pub(crate) fn select_target_candidates(
     profile: &crate::channel::routing_policy::ResolvedProfile,
     targets: &[String],
     allowed_providers: Option<&[String]>,
+    provider: Option<crate::channel::ChannelType>,
 ) -> (
     Vec<(Arc<crate::channel::Channel>, String)>,
     Vec<(String, &'static str)>,
@@ -1156,11 +1178,15 @@ pub(crate) fn select_target_candidates(
     let mut filtered: Vec<(String, &'static str)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for target in targets {
+        let direct = |channel: &crate::channel::Channel| {
+            provider
+                .is_none_or(|provider| super::provider_prefix::declares(channel, provider, target))
+        };
         let candidates = store.select_for_model_by_strategy_filtered_arc(
             target,
             profile.strategy,
             pricing,
-            None,
+            provider.map(|_| &direct as crate::channel::ChannelGate<'_>),
         );
         let plan = crate::channel::routing_policy::plan_route(policy, profile, &candidates);
         for idx in plan.indices() {
@@ -1201,8 +1227,19 @@ pub(crate) fn resolve_bridges_needs(
     state: &AppState,
     model: &str,
     allowed_providers: Option<&[String]>,
+    capture: Option<&mut RouteCapture>,
+    needs: RequestNeeds,
+) -> Vec<BridgeCandidate> {
+    resolve_scoped_bridges(state, model, allowed_providers, capture, needs, None)
+}
+
+fn resolve_scoped_bridges(
+    state: &AppState,
+    model: &str,
+    allowed_providers: Option<&[String]>,
     mut capture: Option<&mut RouteCapture>,
     _needs: RequestNeeds,
+    provider: Option<crate::channel::ChannelType>,
 ) -> Vec<BridgeCandidate> {
     let mut result: Vec<BridgeCandidate> = Vec::new();
 
@@ -1214,8 +1251,14 @@ pub(crate) fn resolve_bridges_needs(
     // （`resolve_upstream_model_for`）。`model`（origin）保留给入口鉴权/分组/
     // 计价与日志 origin_model —— 绝不覆写。渠道级映射仍最优先：per-channel
     // `resolve_channel_mapping(origin)` 在出站名解析里先于 target。
-    let routing_model = routing_model_for(&state.model_mapper, model);
-    let targets = selection_targets(&state.model_mapper, model);
+    let (routing_model, targets) = if provider.is_some() {
+        (model.to_string(), vec![model.to_string()])
+    } else {
+        (
+            routing_model_for(&state.model_mapper, model),
+            selection_targets(&state.model_mapper, model),
+        )
+    };
 
     // 第一级：通用渠道——按路由策略选取（对照 Agent2API「设置 → 路由」）：
     // weighted=priority 分组+组内加权随机（默认）；round_robin=组内确定性
@@ -1228,6 +1271,9 @@ pub(crate) fn resolve_bridges_needs(
     // 组 id 的第 1/2 环（请求头 / Key 绑定，契约 §6.1）随 `ApiKey` 字段在后续
     // 步骤接入，本步两处调用点均传 None（只走 global / 模型档案两层）。
     let policy = state.routing_policy.snapshot();
+    if provider.is_some() && !policy.provider_prefixed_models {
+        return result;
+    }
     // 档案解析传 origin：resolve_profile 内部按「请求名优先、全局映射名兜底」
     // 查档案键，并按两者双匹配 per-model 组（见 routing_policy.rs）。
     let profile =
@@ -1260,6 +1306,7 @@ pub(crate) fn resolve_bridges_needs(
         &profile,
         &targets,
         allowed_providers,
+        provider,
     );
     if let Some(c) = capture.as_mut() {
         for (channel_id, reason) in prefiltered {
@@ -1353,6 +1400,9 @@ pub(crate) fn resolve_bridges_needs(
         }
         // 门禁顺序唯一在 [`hub_fallback_decision`]，本处只消费决策结果：
         // 追加候选取 Append；被压下时记录原因码 + warn；不适用保持 no_bridge。
+        if provider.is_some() {
+            return result;
+        }
         match hub_fallback_decision(state, model, &routing_model, allowed_providers) {
             HubFallbackDecision::Append => {
                 if let Some(b) = state.hub.get_specialized("cloudflare") {
@@ -2995,6 +3045,50 @@ mod tests {
         .expect("测试渠道构造")
     }
 
+    #[test]
+    fn provider_scoped_candidates_require_a_declaration_and_respect_key_provider_scope() {
+        use crate::channel::ChannelType;
+        let store = crate::channel::ChannelStore::new(temp_store("prefix-select"));
+        store.add(channel_with("declared", 1, &["sample"])).unwrap();
+        store.add(channel_with("wildcard", 100, &[])).unwrap();
+        let mut other = channel_with("other-provider", 200, &["sample"]);
+        other.channel_type = ChannelType::Anthropic;
+        store.add(other).unwrap();
+        let rules = crate::model::manage::ModelRules::new(temp_store("prefix-rules"));
+        let pricing = crate::pricing::PricingStore::new(temp_store("prefix-pricing"));
+        let policy = crate::channel::routing_policy::RoutingPolicy::default();
+        let mapper = test_mapper("prefix-mapper");
+        let profile =
+            crate::channel::routing_policy::resolve_profile(&policy, "sample", &mapper, None);
+        let targets = ["sample".to_string()];
+
+        let (selected, _) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            Some(ChannelType::OpenaiCompatible),
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].0.id, "declared");
+
+        let allowed = ["anthropic".to_string()];
+        let (not_allowed, _) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            Some(&allowed),
+            Some(ChannelType::OpenaiCompatible),
+        );
+        assert!(not_allowed.is_empty());
+    }
+
     /// ★§1 多 target 选路键：别名下全部启用条目按配置顺序 + target 去重 +
     /// 链式追尾（`a→b→c` 仍选 `c`）；同一 target 被多个 alias 引用互不影响。
     #[test]
@@ -3087,7 +3181,7 @@ mod tests {
         let targets = vec!["target-1".to_string(), "target-2".to_string()];
 
         let (selected, filtered) = super::select_target_candidates(
-            &store, &rules, &pricing, &policy, &profile, &targets, None,
+            &store, &rules, &pricing, &policy, &profile, &targets, None, None,
         );
         let got: Vec<(&str, &str)> = selected
             .iter()
@@ -3112,7 +3206,7 @@ mod tests {
             .set_enabled("openai_compatible", "target-1", false)
             .unwrap();
         let (selected, filtered) = super::select_target_candidates(
-            &store, &rules, &pricing, &policy, &profile, &targets, None,
+            &store, &rules, &pricing, &policy, &profile, &targets, None, None,
         );
         let got: Vec<(&str, &str)> = selected
             .iter()

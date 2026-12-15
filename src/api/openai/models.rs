@@ -553,6 +553,30 @@ fn spawn_passive_model_refresh(state: &AppState) {
     });
 }
 
+fn provider_alias_item(state: &AppState, alias: &str, provider: &str, model: &str) -> Value {
+    let owned_by = crate::model::metadata::owned_by_for_channel_type(provider);
+    let (meta, sources) =
+        state
+            .model_metadata
+            .resolve_with_sources_for(model, owned_by, Some(provider));
+    let mut item = list_item(model, Some(provider), &meta, &sources, 0);
+    item["id"] = Value::from(alias);
+    item["aigx_base_model"] = Value::from(model);
+    item["aigx_provider"] = Value::from(provider);
+    item["aigx_supported_endpoints"] = serde_json::json!(["/v1/chat/completions"]);
+    item["supports_embedding"] = Value::Bool(false);
+    item["supports_rerank"] = Value::Bool(false);
+    if let Some(capabilities) = item["capabilities"].as_array_mut() {
+        capabilities.retain(|capability| {
+            !matches!(
+                capability.as_str(),
+                Some("embedding" | "rerank" | "image" | "audio")
+            )
+        });
+    }
+    item
+}
+
 /// GET /v1/models - 模型列表（客户端可见的对外清单）
 ///
 /// 先校验凭据、状态、过期、Key 额度和 IP，再按模型白名单和用户权益
@@ -581,7 +605,7 @@ pub(crate) async fn handle_list_models(
     // 让客户端选到必然失败的模型。
     let owners = model_owner_index(&state);
     let aggregated = collect_available_models(&state).await;
-    let data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
+    let mut data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
         .into_iter()
         .filter(|(name, _)| key.allows_model(name))
         .filter(|(name, _)| {
@@ -613,6 +637,16 @@ pub(crate) async fn handle_list_models(
             )
         })
         .collect();
+    let anthropic_shape = wants_anthropic_shape(&headers);
+    if !anthropic_shape && state.routing_policy.snapshot().provider_prefixed_models {
+        let visible = data.iter().filter_map(|item| item["id"].as_str()).collect();
+        let aliases = super::provider_prefix::advertised(&state, &key, &group, &visible);
+        data.extend(
+            aliases.into_iter().map(|(alias, provider, model)| {
+                provider_alias_item(&state, &alias, provider, &model)
+            }),
+        );
+    }
     if !has_paid_capacity && data.is_empty() {
         return Err(openai_error_response(
             "auth_error",
@@ -628,7 +662,7 @@ pub(crate) async fn handle_list_models(
             "count": data.len(),
         }
     });
-    if wants_anthropic_shape(&headers) {
+    if anthropic_shape {
         return Ok(Json(anthropic_models_view(&body)));
     }
     Ok(Json(body))
@@ -640,6 +674,27 @@ pub(crate) async fn handle_get_model(
     headers: HeaderMap,
     Path(model): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Slash-containing IDs reach this existing route with their slash encoded as %2F.
+    if !wants_anthropic_shape(&headers)
+        && super::provider_prefix::might_be_qualified(&state, &model)
+    {
+        ensure_model_len(&model)?;
+        verify_api_key_catalog(&state, &headers)?;
+        if let Some((provider, canonical)) = super::provider_prefix::classify(&state, &model) {
+            let key = verify_api_key_full(&state, &headers, canonical)?;
+            let group = resolve_billing_group(&state, &key);
+            if !super::provider_prefix::authorized(&state, &key, &group, provider, canonical) {
+                return Err(openai_error_response(
+                    "model_not_found",
+                    "Provider-qualified chat model is unavailable",
+                    StatusCode::NOT_FOUND,
+                ));
+            }
+            let mut item = provider_alias_item(&state, &model, provider.as_str(), canonical);
+            item["permission"] = Value::Array(Vec::new());
+            return Ok(Json(item));
+        }
+    }
     // 模型详情有具体 model：走完整校验（含模型白名单），与对话端点口径一致
     let key = verify_api_key_full(&state, &headers, &model)?;
 

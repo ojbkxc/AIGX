@@ -5,7 +5,8 @@ use super::*;
 use super::resolve::{
     attempt_provider, is_key_auth_failure, next_key_bridge, persist_key_failure,
     provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
-    select_chat_key_bridge, verify_api_key_for_call,
+    resolve_scoped_bridges_with_affinity, select_chat_key_bridge, verify_api_key_catalog,
+    verify_api_key_for_call,
 };
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
@@ -187,6 +188,15 @@ pub(super) async fn guard_chat_prelude(
     }
 }
 
+fn pinned_route_conflict() -> Response {
+    openai_error_response(
+        "provider_route_conflict",
+        "This request needs model rewriting; use the unqualified model ID",
+        StatusCode::BAD_REQUEST,
+    )
+    .into_response()
+}
+
 /// POST /v1/chat/completions - 聊天补全
 ///
 /// 使用 Bridge/Hub 模式分发请求，参考 aisix 的 chat_completions 处理流程：
@@ -227,6 +237,25 @@ pub(crate) async fn handle_chat_completions(
     if let Err(e) = ensure_model_len(&model) {
         return e.into_response();
     }
+
+    // Check identity before reading the catalog for a possible qualified name.
+    let qualified = if super::provider_prefix::might_be_qualified(&state, &model) {
+        if let Err(error) = verify_api_key_catalog(&state, &headers) {
+            return error.into_response();
+        }
+        super::provider_prefix::classify(&state, &model)
+    } else {
+        None
+    };
+    let (pinned_provider, model) = match qualified {
+        Some((provider, canonical)) => {
+            if let Some(input_model) = body.get_mut("model") {
+                *input_model = Value::String(canonical.to_string());
+            }
+            (Some(provider), canonical.to_string())
+        }
+        None => (None, model),
+    };
 
     // 完整鉴权：校验状态/过期/模型白名单/额度/IP（参照 new-api token.go）。
     // 真实模型调用：额外核对并预占 Key 用量限额（租约随请求持有，流式随流存活）。
@@ -273,6 +302,16 @@ pub(crate) async fn handle_chat_completions(
     if let Err(e) = ensure_model_priced(&state, &model) {
         return e.into_response();
     }
+    if pinned_provider.is_some_and(|provider| {
+        !super::provider_prefix::authorized(&state, &api_key, &billing_group, provider, &model)
+    }) {
+        return openai_error_response(
+            "model_not_found",
+            "Provider-qualified chat model is unavailable",
+            StatusCode::NOT_FOUND,
+        )
+        .into_response();
+    }
     // 破甲控制台：进入转发链路的请求计入响应总数（进程内计数）
     crate::purge::record_response();
 
@@ -300,6 +339,14 @@ pub(crate) async fn handle_chat_completions(
     // 视觉模型未定价时 build 内自动降级回原模型）。压缩在每轮尝试发送前做。
     let image_ctx =
         crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
+    if pinned_provider.is_some()
+        && !matches!(
+            image_ctx.decision(),
+            crate::image_compat::VisionDecision::Keep
+        )
+    {
+        return pinned_route_conflict();
+    }
     let mut model = image_ctx.routing_model(&model);
     // 特殊路由（compact/title）：识别 + 改写 body.model；命中后选路用新模型。
     // 位置必须在鉴权/分组/定价校验之后——校验对象是用户请求的 source 模型
@@ -307,6 +354,9 @@ pub(crate) async fn handle_chat_completions(
     // 日志留痕：模型改写优先于视觉裁决（两者同时出现时以改写为准）。
     let mut special_route = crate::route_special::vision_trace(&image_ctx);
     if let Some(rewrite) = crate::route_special::apply_chat_request(&client, &headers, &mut body) {
+        if pinned_provider.is_some() {
+            return pinned_route_conflict();
+        }
         model = rewrite.target.clone();
         special_route = Some(crate::route_special::rewrite_trace(&rewrite));
         // 目标模型同样要求已定价（与普通请求同口径），未定价则拒绝而非免费用量。
@@ -315,13 +365,14 @@ pub(crate) async fn handle_chat_completions(
         }
     }
     let provider_filter = api_key.provider_filter();
-    let candidates = resolve_bridges_with_affinity_needs(
+    let candidates = resolve_scoped_bridges_with_affinity(
         &state,
         &model,
         session_id.as_deref(),
         provider_filter.as_deref(),
         route_capture.as_mut(),
         body_needs,
+        pinned_provider,
     );
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
@@ -399,7 +450,12 @@ pub(crate) async fn handle_chat_completions(
     };
 
     // 破甲控制台：请求治理（system 归一化 / 死区词改写 / 结构化提示 / 技能注入）
-    let purge_cfg = state.purge.snapshot();
+    let mut purge_cfg = state.purge.snapshot();
+    if pinned_provider.is_some() && purge_cfg.cross_source_fallback {
+        // Keep input/output guards, but never discard a refusal in order to
+        // retry it elsewhere or silently append a different model.
+        Arc::make_mut(&mut purge_cfg).cross_source_fallback = false;
+    }
     let purge_applied = crate::purge::apply_request(&mut messages, &purge_cfg, &model);
     if purge_applied.skill_hit {
         crate::purge::record_skill_hit();
@@ -830,6 +886,9 @@ pub(crate) async fn handle_chat_completions(
                             Err(e) => Err(e),
                         };
                         let Err(e) = &res else { break res };
+                        if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
+                            break res;
+                        }
                         // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
                         if retry_transient_overload_in_place(
                             e,
@@ -930,6 +989,9 @@ pub(crate) async fn handle_chat_completions(
                                     "chat_stream fake reply detected (prefix): {plan_model} -> next candidate"
                                 );
                                 last_error = Some(crate::bridge::BridgeError::Config(reason));
+                                if pinned_provider.is_some() {
+                                    break;
+                                }
                                 continue;
                             }
                             crate::guardrail::FakeReplyPeek::Pass(s) => s,
@@ -1065,9 +1127,13 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    let key_failure_only = current_key.is_some() && is_key_auth_failure(&e);
+                    let pinned_hard_stop =
+                        pinned_provider.is_some() && super::provider_prefix::stops_recovery(&e);
+                    let key_failure_only =
+                        !pinned_hard_stop && current_key.is_some() && is_key_auth_failure(&e);
                     if let Some(c) = cid.as_ref().filter(|_| {
-                        !request_budget_exhausted
+                        !pinned_hard_stop
+                            && !request_budget_exhausted
                             && !key_failure_only
                             && !e.is_applicability_error()
                     }) {
@@ -1131,7 +1197,7 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if !key_failure_only && !is_retryable_bridge_error(&e) {
+                    if pinned_hard_stop || (!key_failure_only && !is_retryable_bridge_error(&e)) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -1789,7 +1855,7 @@ pub(crate) async fn handle_chat_completions(
         let cache_key = cache_key.expect("非流式路径必有缓存键");
         // 护栏开启时跳过响应缓存：缓存会绕过输入降级/输出拦截与假答复门控，
         // 形成「配置已开但仍放行」的假绿路径。护栏默认关闭 → 逐字节不变。
-        let cached = if guardrail.enabled() {
+        let cached = if guardrail.enabled() || pinned_provider.is_some() {
             None
         } else {
             state
@@ -2091,6 +2157,9 @@ pub(crate) async fn handle_chat_completions(
                         .await;
                         attempt_bridge = used_bridge;
                         let Err(e) = &res else { break res };
+                        if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
+                            break res;
+                        }
                         // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
                         if retry_transient_overload_in_place(
                             e,
@@ -2188,6 +2257,9 @@ pub(crate) async fn handle_chat_completions(
                                 "chat fake reply detected (HTTP 200): {plan_model} -> next candidate"
                             );
                             last_error = Some(crate::bridge::BridgeError::Config(reason));
+                            if pinned_provider.is_some() {
+                                break;
+                            }
                             continue;
                         }
                     }
@@ -2325,9 +2397,13 @@ pub(crate) async fn handle_chat_completions(
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
                     let transient_overload = super::resolve::is_transient_overload(&e);
-                    let key_failure_only = current_key.is_some() && is_key_auth_failure(&e);
+                    let pinned_hard_stop =
+                        pinned_provider.is_some() && super::provider_prefix::stops_recovery(&e);
+                    let key_failure_only =
+                        !pinned_hard_stop && current_key.is_some() && is_key_auth_failure(&e);
                     if let Some(c) = cid.as_ref().filter(|_| {
-                        !request_budget_exhausted
+                        !pinned_hard_stop
+                            && !request_budget_exhausted
                             && !key_failure_only
                             && !e.is_applicability_error()
                     }) {
@@ -2391,7 +2467,7 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if !key_failure_only && !is_retryable_bridge_error(&e) {
+                    if pinned_hard_stop || (!key_failure_only && !is_retryable_bridge_error(&e)) {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -2802,7 +2878,8 @@ pub(crate) async fn handle_chat_completions(
             // 护栏开启时同样不写缓存（与上面的跳过读取同因：已开时缓存无意义）；
             // 开了异源递进时拒答也不入缓存 —— 否则那一条拒答会被后续同 prompt
             // 的请求反复回放，命中路径既不判定也不换源，等于把一次拒答钉成常态。
-            let cacheable = !guardrail.enabled()
+            let cacheable = pinned_provider.is_none()
+                && !guardrail.enabled()
                 && !(purge_cfg.enabled
                     && purge_cfg.cross_source_fallback
                     && crate::purge::looks_like_refusal(response.message.content_str()));

@@ -742,6 +742,7 @@ export default function Routing(): JSX.Element {
       priority: saved.priority,
       breaker: saved.breaker,
       scheduler_weights: saved.scheduler_weights,
+      provider_prefixed_models: saved.provider_prefixed_models,
     } : current);
   };
 

@@ -74,6 +74,7 @@ pub async fn handle_get_routing(
         "priority": policy.priority,
         "breaker": policy.breaker,
         "scheduler_weights": policy.scheduler_weights,
+        "provider_prefixed_models": policy.provider_prefixed_models,
         // #40：只**新增**字段（既有字段语义不变，旧前端不受影响）
         "enabled": policy.enabled,
         "profiles": policy.profiles,
@@ -104,6 +105,8 @@ pub struct RoutingUpdateRequest {
     /// 调度权重（health/cost/rpm，strategy=ranked 时生效）
     #[serde(default)]
     pub scheduler_weights: Option<SchedulerWeightsUpdate>,
+    #[serde(default)]
+    pub provider_prefixed_models: Option<bool>,
     /// #40 多规则档案总开关（缺省 = 保持现值）
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -152,6 +155,7 @@ pub async fn handle_update_routing(
         "priority": policy.priority,
         "breaker": policy.breaker,
         "scheduler_weights": policy.scheduler_weights,
+        "provider_prefixed_models": policy.provider_prefixed_models,
         "enabled": policy.enabled,
         "profiles": policy.profiles,
         "revision": revision,
@@ -252,6 +256,10 @@ fn apply_base_routing_request(
         policy.enabled = v;
     }
 
+    if let Some(value) = req.provider_prefixed_models {
+        policy.provider_prefixed_models = value;
+    }
+
     Ok(())
 }
 
@@ -339,6 +347,7 @@ pub async fn handle_routing_defaults(
         "priority": d.priority,
         "breaker": BreakerPolicy::default(),
         "scheduler_weights": d.scheduler_weights,
+        "provider_prefixed_models": d.provider_prefixed_models,
         // #40 新增字段（默认关；档案空）
         "enabled": d.enabled,
         "profiles": d.profiles,

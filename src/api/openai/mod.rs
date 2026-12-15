@@ -21,6 +21,7 @@ mod messages;
 mod models;
 // #40 §1：请求体 → 能力需求的推导层（唯一标签映射链见该模块头注释）
 mod needs;
+mod provider_prefix;
 pub(crate) use needs::from_chat_body;
 mod rerank;
 // 私有：跨模块用 RouteCapture 的调用方（api::anthropic）走下面 `pub use resolve::*`
