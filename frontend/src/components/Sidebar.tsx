@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { clearSession } from '../api/auth-session';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SUPPORTED_LANGS, setLanguage } from '../i18n';
+import { getLanguageCycle, setLanguage } from '../i18n';
 import { cycleTheme, useThemeMode } from '../lib/theme';
 import { useBranding } from '../hooks/useBranding';
 import type { BrandingData } from '../types';
@@ -113,9 +113,10 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     void cycleTheme();
   };
 
-  const currentLanguage = SUPPORTED_LANGS.find(
-    ({ code }) => code === (i18n.resolvedLanguage ?? i18n.language),
-  ) ?? SUPPORTED_LANGS[0];
+  const { current: currentLanguage, next: nextLanguage } = getLanguageCycle(
+    i18n.resolvedLanguage ?? i18n.language,
+  );
+  const languageAction = `${t('切换语言')}: ${nextLanguage.label}`;
 
   const email = localStorage.getItem('email') || 'Admin';
   const username = localStorage.getItem('username') || '';
@@ -276,16 +277,16 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
               <span>{t('切换主题')}</span>
               <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
             </button>
-            <label className="sidebar-user-language">
-              <Languages size={13} aria-hidden="true" />
+            <button type="button"
+              aria-label={`${currentLanguage.label}. ${languageAction}`}
+              title={languageAction}
+              onClick={() => void setLanguage(nextLanguage.code)}>
+              <Languages size={15} aria-hidden="true" />
               <span>{t('语言')}</span>
-              <select aria-label={t('切换语言')} value={currentLanguage.code} onChange={(event) => {
-                const lang = SUPPORTED_LANGS.find(({ code }) => code === event.currentTarget.value);
-                if (lang && lang.code !== currentLanguage.code) setLanguage(lang.code);
-              }}>
-                {SUPPORTED_LANGS.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
-              </select>
-            </label>
+              <span className="sidebar-user-menu-hint" lang={currentLanguage.code === 'zh' ? 'zh-CN' : 'en'}>
+                {currentLanguage.label}
+              </span>
+            </button>
             <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); setLogoutConfirmOpen(true); }}>
               <LogOut size={13} />
               <span>{t('退出登录')}</span>

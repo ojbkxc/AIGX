@@ -1,4 +1,4 @@
-import { expect, loginAsUser, test } from './fixtures';
+import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
 
 for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
   test(`mobile account menu stays viewport-sized outside the drawer at ${width}×${height}`, async ({ page }) => {
@@ -29,8 +29,9 @@ for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
       return node.contains(document.elementFromPoint(dx, r.top + Math.min(20, r.height / 2)));
     }, drawerAfter.x + drawerAfter.width + 12);
     expect(outside).toBe(true);
-    const language = menu.getByRole('combobox', { name: '切换语言' });
-    await expect(language).toHaveValue('zh');
+    const language = menu.getByRole('button', { name: '简体中文. 切换语言: English' });
+    await expect(language).toHaveText(/简体中文/);
+    expect((await language.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await language.focus();
     await expect(language).toBeFocused();
     await page.keyboard.press('Escape');
@@ -54,4 +55,36 @@ test('desktop account menu keeps its compact anchored position', async ({ page }
   await expect(menu).toBeVisible();
   expect((await menu.boundingBox())!.width).toBeLessThan(260);
   expect((await menu.boundingBox())!.y).toBeLessThan((await trigger.boundingBox())!.y);
+});
+
+test('avatar language switches on one action, preserves context and persists on reload', async ({ page, isMobile }) => {
+  await loginAsAdmin(page, { language: null });
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('i18n_lang')) localStorage.setItem('i18n_lang', 'zh');
+  });
+  await page.goto('/profile');
+  async function openAvatar(name: string) {
+    if (isMobile) await page.locator('.mobile-menu-btn').click();
+    const trigger = page.getByRole('button', { name, exact: true });
+    await trigger.click();
+    return page.locator('.sidebar-user-menu').filter({ visible: true });
+  }
+
+  const menu = await openAvatar('账户菜单');
+  const language = menu.getByRole('button', { name: '简体中文. 切换语言: English' });
+  await expect(menu.getByRole('combobox')).toHaveCount(0);
+  if (isMobile) await language.click();
+  else await language.press('Enter');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  const englishLanguage = menu.getByRole('button', { name: /^English\. / });
+  await expect(englishLanguage).toBeVisible();
+  if (!isMobile) await expect(englishLanguage).toBeFocused();
+  await expect(page).toHaveURL(/\/profile$/);
+
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  const translatedMenu = await openAvatar('Account menu');
+  await translatedMenu.getByRole('button', { name: /^English\. / }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(translatedMenu.getByRole('button', { name: '简体中文. 切换语言: English' })).toBeVisible();
 });

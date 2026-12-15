@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Globe2, Monitor, Moon, Sun } from 'lucide-react';
-import { SUPPORTED_LANGS, setLanguage } from '../i18n';
+import { getLanguageCycle, setLanguage } from '../i18n';
 import { cycleTheme, useThemeMode } from '../lib/theme';
 import { useBranding } from '../hooks/useBranding';
 import { usePublicLegal } from '../hooks/usePublicLegal';
@@ -21,9 +21,7 @@ export default function AccessLayout({ title, children }: Props) {
   const english = (i18n.resolvedLanguage ?? i18n.language ?? '').startsWith('en');
   const mode = useThemeMode();
   const ModeIcon = { light: Sun, dark: Moon, system: Monitor }[mode];
-  const currentIndex = Math.max(0, SUPPORTED_LANGS.findIndex(({ code }) => code === (i18n.resolvedLanguage ?? i18n.language)));
-  const current = SUPPORTED_LANGS[currentIndex];
-  const next = SUPPORTED_LANGS[(currentIndex + 1) % SUPPORTED_LANGS.length];
+  const { current, next } = getLanguageCycle(i18n.resolvedLanguage ?? i18n.language);
   const switchLanguageLabel = `${t('切换语言')}: ${next.label}`;
   const wordmark = (
     <div className="access-wordmark">

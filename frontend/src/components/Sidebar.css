@@ -168,24 +168,3 @@
 }
 .sidebar-aside-drawer .sidebar-checkin-link,
 .sidebar-aside-drawer .sidebar-checkin-action { min-height: 44px; }
-
-.sidebar-user-language {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  color: var(--text-main);
-  font-size: var(--nav-label-size);
-}
-.sidebar-user-language select {
-  padding: 4px 6px;
-  min-height: 34px;
-  max-width: 100%;
-  border: 1px solid var(--border-color);
-  border-radius: 7px;
-  background: var(--card-bg);
-  color: var(--text-main);
-  font: inherit;
-}
-.sidebar-aside-drawer .sidebar-user-language select { min-height: 44px; }

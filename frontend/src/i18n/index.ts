@@ -10,6 +10,15 @@ export const SUPPORTED_LANGS: Array<{ code: AppLanguage; label: string }> = [
   { code: 'en', label: 'English' },
 ];
 
+/** Login and signed-in menus use the same current label and one-click cycle. */
+export function getLanguageCycle(language: string | undefined) {
+  const index = Math.max(0, SUPPORTED_LANGS.findIndex(({ code }) => code === language));
+  return {
+    current: SUPPORTED_LANGS[index],
+    next: SUPPORTED_LANGS[(index + 1) % SUPPORTED_LANGS.length],
+  };
+}
+
 const STORAGE_KEY = 'i18n_lang';
 const GEO_REQUEST_LIMIT_MS = 1500;
 const bundleImports: Record<AppLanguage, () => Promise<LanguageResources>> = {
