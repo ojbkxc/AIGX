@@ -92,6 +92,17 @@ impl SqliteStore {
              DROP INDEX IF EXISTS idx_kv_updated_at;",
         )?;
 
+        // Limit the covering index to log rows. SQLite rebuilds it atomically
+        // on upgrade and maintains it on imports, replacements and pruning.
+        // Key order preserves ties, including noncanonical imported keys.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_reqlog_projection ON kv (
+                key,
+                CASE WHEN json_valid(value) THEN json_extract(value, '$.user_id') END,
+                CASE WHEN json_valid(value) THEN json_extract(value, '$.created_at') END
+             ) WHERE key GLOB 'reqlog:*'",
+        )?;
+
         tracing::info!("SQLite database opened: {}", path.display());
 
         Ok(Self {
@@ -255,11 +266,10 @@ impl SqliteStore {
             let mut stmt = conn.prepare_cached(
                 "SELECT key FROM (
                     SELECT key,
-                           CASE WHEN ?3 IS NOT NULL AND json_valid(value)
-                                THEN json_extract(value, '$.user_id') END AS log_user,
-                           CASE WHEN (?4 IS NOT NULL OR ?5 IS NOT NULL) AND json_valid(value)
-                                THEN json_extract(value, '$.created_at') END AS log_ts
-                      FROM kv WHERE key >= ?1 AND key < ?2
+                           CASE WHEN json_valid(value) THEN json_extract(value, '$.user_id') END AS log_user,
+                           CASE WHEN json_valid(value) THEN json_extract(value, '$.created_at') END AS log_ts
+                      FROM kv INDEXED BY idx_reqlog_projection
+                     WHERE key GLOB 'reqlog:*' AND key >= ?1 AND key < ?2
                  )
                  WHERE (?3 IS NULL OR typeof(log_user) <> 'text' OR log_user = ?3 COLLATE BINARY)
                    AND (?4 IS NULL OR typeof(log_ts) <> 'integer' OR log_ts >= ?4)
@@ -688,6 +698,16 @@ mod tests {
                 "reqlog:999:legacy",
                 "reqlog:empty"
             ]
+        );
+        store
+            .put_raw("reqlog:8:owner", r#"{"created_at":9,"user_id":"other"}"#)
+            .unwrap();
+        store.delete("reqlog:999:legacy").unwrap();
+        assert_eq!(
+            store
+                .request_log_candidates(Some("owner"), Some(7), Some(8))
+                .unwrap(),
+            vec!["reqlog:8:unknown", "reqlog:empty"]
         );
     }
 

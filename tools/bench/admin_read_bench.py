@@ -53,6 +53,12 @@ def load_query(source: Path) -> str | None:
     return result
 
 
+def load_projection(source: Path) -> str | None:
+    text = source.read_text(encoding="utf-8")
+    ddl = re.search(r'"(CREATE INDEX IF NOT EXISTS idx_reqlog_projection ON kv [^";]+)"', text)
+    return ddl.group(1) if ddl else None
+
+
 def synthetic_logs(db: sqlite3.Connection, count: int) -> None:
     rng = random.Random(34)
     rows = []
@@ -126,10 +132,12 @@ def sample(run: Callable, rounds: int) -> tuple[object, float]:
     return result, round(statistics.median(elapsed), 3)
 
 
-def log_benchmark(query: str | None, count: int, size: int, rounds: int) -> list[dict]:
+def log_benchmark(query: str | None, count: int, size: int, rounds: int, projection: str | None = None) -> list[dict]:
     metrics = []
     with closing(sqlite3.connect(":memory:")) as db:
         synthetic_logs(db, count)
+        if projection:
+            db.execute(projection)
         for case in LOG_CASES:
             label = case[0]
             (expected_ids, exact_total, all_keys), baseline_ms = sample(
@@ -203,7 +211,7 @@ def main() -> None:
                     "os": platform.system(), "arch": platform.machine()},
         "fixture": {"logs": args.logs, "channels": args.channels, "page_size": args.page_size, "rounds": args.rounds,
                     "log_candidate_sql": "extracted from source" if query else "absent: baseline only"},
-        "sqlite_logs": log_benchmark(query, args.logs, args.page_size, args.rounds),
+        "sqlite_logs": log_benchmark(query, args.logs, args.page_size, args.rounds, load_projection(args.log_sql_source)),
         "channel_projection": channel_benchmark(args.channels, args.page_size, args.rounds),
     }, indent=2))
 
