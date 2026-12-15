@@ -1515,7 +1515,10 @@ pub(crate) fn chat_test_candidates(
                 CHAT_TEST_TIER_THROTTLED,
                 Some("断路器打开（连续失败）".to_string()),
             )
-        } else if state.channel_store.circuit_breaker().is_rate_limited(&ch.id)
+        } else if state
+            .channel_store
+            .circuit_breaker()
+            .is_rate_limited(&ch.id)
             || !state.channel_store.aimd_allows(&ch.id)
         {
             (
