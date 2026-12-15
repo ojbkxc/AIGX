@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
+import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -1121,6 +1122,7 @@ try {
     process.exitCode = r.status || 1;
   } else {
     log('浏览器 E2E 全部通过');
+    await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({
       workdir, dataDir, base, original: aigx, stop: killTree, fixture: renewalFixture,

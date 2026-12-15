@@ -1,3 +1,4 @@
+import { IMAGE_SIZES, isImageSize, type ImageSize } from './channel-image-sizes';
 import { parseRequestId } from './request-id';
 
 const MAX_IMAGE_ERROR = 8 * 1024;
@@ -79,9 +80,6 @@ export async function loadImageModels(key: string, signal: AbortSignal): Promise
   return imageModelIds(await res.json());
 }
 
-const IMAGE_SIZES = ['256x256', '512x512', '1024x1024', '1024x1536', '1536x1024', '1024x1792', '1792x1024'] as const;
-export type ImageSize = typeof IMAGE_SIZES[number];
-export const isImageSize = (value: unknown): value is ImageSize => IMAGE_SIZES.some((size) => size === value);
 type ImageQuote = { quota: string | null; sizes: ImageSize[]; selected: ImageSize | null };
 
 /** Exact own-key, one-image, non-dispatching capability and estimate read. */

@@ -46,6 +46,7 @@ import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
 import { buildApiKeysPayload, channelKeyRows, emptyKeyRow, LEGACY_KEY_ID, type ChannelKeyForm, type ChannelKeySnapshot } from '../lib/channelKeys';
 import { parseChannelPage, parseChannelSelection, type ChannelSelectionScope } from '../lib/channel-page-result';
 import { runChannelBatch, type ChannelBatchProgress } from '../lib/channel-batch-test';
+import { IMAGE_SIZES, formatChannelImageSizes, parseChannelImageSizes, type ChannelImageSizeDeclaration } from '../lib/channel-image-sizes';
 import './Channels.css';
 
 export { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
@@ -233,6 +234,7 @@ interface ChannelFormState {
   cost_pricing: Record<string, { input_price?: number; output_price?: number; price_type?: string }>;
   /** 上游特判（预置供应商卡片写入；编辑时回填） */
   quirks: ChannelQuirksForm;
+  image_sizes: string;
   /** 余额查询方案（空 = OpenAI 计费端点） */
   balance_scheme: string;
   /**
@@ -1004,6 +1006,13 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const [showModal, setShowModal] = useState(false);
   const [editChannel, setEditChannel] = useState<ChannelItem | null>(null);
   const [form, setForm] = useState<ChannelFormState>(defaultForm());
+  const savedDirectImageScope = editChannel?.channel_type === 'openai_compatible'
+    && !(editChannel.backup_base_urls?.length);
+  const savedImageSizes = formatChannelImageSizes(editChannel?.quirks?.image_generation_sizes);
+  const imageEndpointChanged = !!editChannel && (form.channel_type !== editChannel.channel_type
+    || form.base_url !== (editChannel.base_url ?? '')
+    || form.quirks.url_suffix.trim() !== (editChannel.quirks?.url_suffix ?? ''));
+  const addingImageBackup = form.backup_base_urls.split('\n').some((entry) => entry.trim());
   const [saving, setSaving] = useState(false);
   /** 模型映射存在重复源/空目标（P2-18）：保存禁用，避免后者覆盖前者 */
   const [mappingInvalid, setMappingInvalid] = useState(false);
@@ -1354,6 +1363,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       quirks: { url_suffix: '', headers: '', anthropic_tool_type: '', client_emulation: '', vertex_project: '', vertex_location: '' },
       balance_scheme: '',
       balance_query_interval_secs: '0',
+      image_sizes: '',
       balance_fields: {},
       backup_base_urls: '',
     };
@@ -1962,6 +1972,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       model_mapping: ch.model_mapping || {},
       cost_pricing: ch.cost_pricing || {},
       quirks: quirksToForm(ch.quirks),
+      image_sizes: formatChannelImageSizes(ch.quirks?.image_generation_sizes),
       balance_scheme: ch.balance_scheme || '',
       // #32 PR3 巡检间隔回填：三态（null / undefined / 0）已在 loadChannels
       // 收成 null，这里统一落 '0' = 关闭档。后端 mask_channel 恒显式序列化，
@@ -1994,7 +2005,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   // - 勾选「无密钥」→ null = 显式清除密钥
   // - 不勾且有值 → 新密钥
   // - 不勾且为空 → 缺省不提交 = 编辑保持不变（新增 = 空密钥渠道）
-  const buildPayload = () => {
+  const buildPayload = (imageSizes?: ChannelImageSizeDeclaration[]) => {
     const payload: Record<string, unknown> = {
       name: form.name,
       channel_type: form.channel_type,
@@ -2008,7 +2019,10 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       cost_pricing: form.cost_pricing,
       // 上游特判：新增时总是提交（无特判 = undefined，后端归一为默认）；
       // 编辑时也总是提交，用户清空表单即等于「清掉特判」
-      quirks: formToQuirks(form.quirks, form.balance_fields) ?? {},
+      quirks: {
+        ...formToQuirks(form.quirks, form.balance_fields),
+        ...(imageSizes === undefined ? {} : { image_generation_sizes: imageSizes }),
+      },
       balance_scheme: form.balance_scheme,
       // 备用入口：总是提交数组（后端 Option<Vec<String>> 三态，缺省 = 保持原值）。
       // 每行一个 URL，空行丢弃；清空输入框 = 提交 [] = 显式清掉备用入口。
@@ -2081,14 +2095,43 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       setFormError(t('权重必须是 ≥0 的整数（0 = 摘流）'));
       return;
     }
+    let imageSizes: ChannelImageSizeDeclaration[] | undefined;
+    if (savedDirectImageScope) {
+      const dirty = form.image_sizes !== savedImageSizes;
+      if (imageEndpointChanged && dirty && form.image_sizes.trim()) {
+        setFormError(t('请先保存新的上游入口，再重新声明图片尺寸。'));
+        return;
+      }
+      if (!imageEndpointChanged) {
+        if (addingImageBackup && form.image_sizes.trim()) {
+          setFormError(t('添加备用入口前，请先清空图片尺寸声明。'));
+          return;
+        }
+        if (dirty) {
+          const parsed = parseChannelImageSizes(form.image_sizes);
+          if (!parsed) {
+            setFormError(t('图片尺寸声明无效：检查模型名、尺寸格式或重复项，最多 16 个模型。'));
+            return;
+          }
+          imageSizes = parsed;
+        }
+      }
+    }
     setSaving(true);
     setFormError('');
     try {
-      const payload = buildPayload();
+      const payload = buildPayload(imageSizes);
       // 三态 → 数字（0 = 关闭）；NaN/空串按关闭处理，别让 undefined 变成 PATCH 里的 null 之外形状
       const nextSecs = Number(form.balance_query_interval_secs) || 0;
       if (editChannel) {
-        await api.updateChannel(editChannel.id, payload);
+        const updated = await api.updateChannel(editChannel.id, payload);
+        if (imageSizes !== undefined) {
+          const declared = updated?.data?.quirks?.image_generation_sizes;
+          if (updated?.success !== true || !Array.isArray(declared)
+            || formatChannelImageSizes(declared) !== formatChannelImageSizes(imageSizes)) {
+            throw new Error(t('未确认图片尺寸声明已保存，其他供应商设置可能已更新。'));
+          }
+        }
         addToast(t('供应商更新成功'));
         await persistIntervalIfNeeded(
           editChannel.id,
@@ -3214,11 +3257,25 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                   <details className="ch-quirks-section">
                     <summary>
                       {t('上游特判（预置供应商会自动填好，一般不用手改）')}
-                      {formToQuirks(form.quirks, form.balance_fields) && (
+                      {(form.image_sizes.trim() || formToQuirks(form.quirks, form.balance_fields)) && (
                         <span className="ch-quirks-badge">{t('已配置')}</span>
                       )}
                     </summary>
                     <div className="ch-quirks-body">
+                      {savedDirectImageScope && (
+                        <div className="form-group">
+                          <label htmlFor="channel-image-sizes">{t('图片生成尺寸声明')}</label>
+                          <textarea id="channel-image-sizes" className="form-input" rows={3} maxLength={8000}
+                            value={form.image_sizes} disabled={saving} aria-describedby="channel-image-sizes-help"
+                            onChange={(e) => setForm((current) => ({ ...current, image_sizes: e.target.value }))}
+                          />
+                          <div className="form-hint" id="channel-image-sizes-help">
+                            {t('每行填写准确的上游模型名 = 尺寸1, 尺寸2。留空可清除。请先向上游核实能力；用户端还会检查实际可用路由。')}
+                            {' '}{IMAGE_SIZES.join(' / ')}
+                          </div>
+                          {imageEndpointChanged && <div className="form-hint">{t('更改协议、主入口或 URL 后缀将清除现有声明。')}</div>}
+                        </div>
+                      )}
                       <Input
                         label={t('URL 查询串后缀')}
                         placeholder="?beta=true"

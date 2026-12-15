@@ -1,4 +1,11 @@
 {
+  "图片生成尺寸声明": "Image size declarations",
+  "请先保存新的上游入口，再重新声明图片尺寸。": "Save the new upstream endpoint before declaring image sizes.",
+  "添加备用入口前，请先清空图片尺寸声明。": "Clear the image size declarations before adding backups.",
+  "图片尺寸声明无效：检查模型名、尺寸格式或重复项，最多 16 个模型。": "Invalid image size declarations. Check model names, sizes and duplicates. Maximum 16 models.",
+  "未确认图片尺寸声明已保存，其他供应商设置可能已更新。": "Image sizes were not confirmed. Other channel settings may have been updated.",
+  "每行填写准确的上游模型名 = 尺寸1, 尺寸2。留空可清除。请先向上游核实能力；用户端还会检查实际可用路由。": "Enter exact-upstream-model = size1, size2 on each line. Blank clears the list. Confirm provider support first; the studio also checks available routes.",
+  "更改协议、主入口或 URL 后缀将清除现有声明。": "Changing the protocol, primary endpoint or URL suffix clears existing declarations.",
   "图片尺寸": "Image size",
   "默认尺寸": "Default size",
   "质量由上游使用默认设置。": "The provider uses its default image quality.",

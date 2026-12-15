@@ -20,10 +20,13 @@
  * 预置不再携带余额方案；余额查询仍在渠道表单的「余额方案」下拉里单独选。
  */
 
+import type { ChannelImageSizeDeclaration } from './channel-image-sizes';
+
 export type ChannelProtocol = 'openai_compatible' | 'anthropic' | 'zai' | 'gemini' | 'vertex';
 
 export interface ChannelQuirks {
   url_suffix?: string;
+  image_generation_sizes?: ChannelImageSizeDeclaration[];
   headers?: Record<string, string>;
   anthropic_tool_type?: string;
   client_emulation?: string;
