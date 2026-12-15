@@ -291,5 +291,5 @@ it('filters open tickets by server queue and clears that filter', async () => {
   fireEvent.click(queue);
   await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ queue: 'processing', page: 1 })));
   fireEvent.click(queue);
-  await waitFor(() => expect(mocks.list.mock.calls.at(-1)?.[1].queue).toBeUndefined());
+  await waitFor(() => expect(mocks.list.mock.calls.slice(-1)[0]?.[1].queue).toBeUndefined());
 });
