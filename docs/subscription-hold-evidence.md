@@ -19,3 +19,17 @@ Do not treat this as safe for multiple processes writing to the same subscriptio
 ## CI checks before release
 
 Exercise legacy read, positive debit/hold/receipt persistence after actual backend reopen, failure before write, duplicate terminal operation, partial multi-pool pending precedence, capped/zero debit, release, expiry/reset/cancel/direct-writer preservation, eviction, and incomplete-load handling. In an isolated gateway fixture, verify anonymous/ordinary users cannot query, malformed IDs are rejected after authorization, and the three response states do not trigger writes. Cover SQLite and JSON feature builds, plus PostgreSQL integration with a local test database. Do not query production accounts or call providers.
+
+## Requirements for request-wide recovery (not implemented)
+
+A positive subscription receipt is useful for investigation but cannot authorize a financial change. Even a complete subscription index says nothing about wallet, API Key accounting, or delivery. The current synchronous settlement sequence and its in-memory finalization guard are not a durable transaction.
+
+| Boundary | Durable proof needed before recovery can act |
+| --- | --- |
+| Admission | Persist a versioned request plan before its first financial mutation. Enumerate each intended subscription, wallet and API Key operation with an exact idempotency identifier. Do not store credentials or request content. A partially admitted plan remains incomplete. |
+| Subscription | Write a version-checked debit, explicit zero, or release receipt in the same operation as that pool's hold and counter. A positive retained receipt in this feature is not a terminal receipt for the plan. |
+| Wallet | Commit each operation receipt with the wallet delta and its journal entry. Treat lost commit acknowledgement, fallback-only journal gaps, and unattributed overflow charges as unknown until verified. |
+| API Key | Persist an idempotent terminal receipt with the key counter. A process-local guard, an absent token, or an asynchronous flush is insufficient. |
+| Delivery | Consider upstream execution, gateway accounting and client receipt separate facts. An emitted log or streamed bytes alone cannot resolve a missing component receipt. |
+
+Begin with read-only reconciliation, resolving identities from the durable plan rather than searching customer logs or scanning other wallets. Missing, pruned, unreadable, unsupported, or conflicting evidence remains unknown. Before activating any automated debit or release, agree on the product rule for interrupted delivery, verify all crash boundaries on isolated backends, protect the financial namespace from ordinary sync/import, and enforce writer-version and concurrency guarantees. Nothing in the diagnostic endpoint enables financial repair.

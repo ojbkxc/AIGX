@@ -1548,6 +1548,59 @@ mod tests {
     }
 
     #[test]
+    fn partial_cold_load_never_asserts_terminal_allocation_evidence() {
+        use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending, Unknown};
+
+        let dir = TempDir::new().unwrap();
+        let open =
+            || SubscriptionStore::new(Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap()));
+        let store = open();
+        let sub = active_sub(&store, 100, 3600);
+        let committed = format!("req-{}", uuid::Uuid::new_v4());
+        let pending = format!("req-{}", uuid::Uuid::new_v4());
+        let hold = store
+            .try_reserve_traced(&sub.id, 11, Some(&committed))
+            .unwrap()
+            .unwrap();
+        store.settle(&sub.id, &hold, 3);
+        store
+            .try_reserve_traced(&sub.id, 5, Some(&pending))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.subscription_hold_evidence(&committed),
+            RecordedCommittedAllocation
+        );
+
+        // This fixture sorts after all UUID-based subscription keys.
+        let corrupt = "usersub:zz-test-corrupt";
+        store.store.put(corrupt, &"not a subscription").unwrap();
+        drop(store);
+        let reopened = open();
+        let now = chrono::Utc::now().timestamp();
+        assert!(!reopened.pending_hold_summary(now).index_complete);
+        assert_eq!(reopened.subscription_hold_evidence(&committed), Unknown);
+        assert_eq!(
+            reopened.subscription_hold_evidence(&pending),
+            RecordedPending
+        );
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 8);
+
+        reopened.store.delete(corrupt).unwrap();
+        reopened.load().unwrap();
+        assert!(reopened.pending_hold_summary(now).index_complete);
+        assert_eq!(
+            reopened.subscription_hold_evidence(&committed),
+            RecordedCommittedAllocation
+        );
+        assert_eq!(
+            reopened.subscription_hold_evidence(&pending),
+            RecordedPending
+        );
+        assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 8);
+    }
+
+    #[test]
     fn failed_reload_preserves_the_last_complete_index() {
         let s = sub_store();
         let sub = active_sub(&s, 100, 3600);

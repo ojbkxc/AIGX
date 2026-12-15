@@ -5,7 +5,7 @@ use std::collections::HashSet;
 const MAX_DECLARED_IMAGE_MODELS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-enum ImageSize {
+pub(crate) enum ImageSize {
     #[serde(rename = "256x256")]
     Square256,
     #[serde(rename = "512x512")]
@@ -34,6 +34,13 @@ struct Declaration {
 pub(crate) struct ImageGenerationSizes(Vec<Declaration>);
 
 impl ImageGenerationSizes {
+    pub(crate) fn for_model(&self, exact_model: &str) -> &[ImageSize] {
+        self.0
+            .iter()
+            .find(|row| row.upstream_model == exact_model)
+            .map_or(&[], |row| row.sizes.as_slice())
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

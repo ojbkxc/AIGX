@@ -37,3 +37,64 @@ test('single provider test refreshes only its row and retains search, display nu
   await expect(search).toHaveValue('fixture-alpha');
   expect(lists).toEqual([null, null, 'fixture-a']);
 });
+
+for (const mode of ['exact', 'filtered', 'wrong-id'] as const) {
+  test(`editing a channel uses a safe scoped read: ${mode}`, async ({ page }) => {
+    await loginAsAdmin(page, { sessions: [] });
+    const channels = [
+      { id: 'edit-a', seq: 3, name: 'fixture-alpha', status: 'enabled', channel_type: 'openai_compatible', base_url: 'https://fixture.invalid/v1', priority: 1, weight: 1 },
+      { id: 'edit-b', seq: 4, name: 'fixture-beta', status: 'enabled', channel_type: 'openai_compatible', base_url: 'https://fixture.invalid/v1', priority: 1, weight: 1 },
+    ];
+    let saved = false;
+    const afterSave: Array<string | null> = [];
+    await page.route('**/api/channels**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/api/channels/edit-a' && request.method() === 'PUT') {
+        expect(request.postDataJSON().name).toBe('fixture-renamed');
+        saved = true;
+        channels[0].name = 'fixture-renamed';
+        return route.fulfill({ json: { success: true, data: channels[0] } });
+      }
+      if (url.pathname !== '/api/channels' || request.method() !== 'GET') return route.fallback();
+      const id = url.searchParams.get('exact_id');
+      if (saved) afterSave.push(id);
+      if (id) {
+        const found = channels.find((row) => row.id === (mode === 'wrong-id' ? 'edit-b' : id));
+        return route.fulfill({ json: { success: true, data: found ? [{ ...found, seq: 0 }] : [] } });
+      }
+      const rows = channels.filter((row) => row.name.includes(url.searchParams.get('search') ?? ''));
+      return route.fulfill({ json: { success: true, view: 'page', page: 1, page_size: 20,
+        data: rows, total: rows.length, all_total: channels.length } });
+    });
+    await page.goto('/channels');
+    await expect(page.locator('tbody tr')).toHaveCount(2);
+    if (mode === 'filtered') {
+      await page.getByRole('textbox', { name: '搜索供应商' }).fill('fixture-alpha');
+      await expect(page.locator('tbody tr')).toHaveCount(1);
+    }
+    const row = page.locator('tbody tr').filter({ hasText: 'fixture-alpha' });
+    await row.getByRole('checkbox').check();
+    const edit = page.locator('.ch-row-menu-panel').getByRole('button', { name: '编辑供应商' });
+    await expect(async () => {
+      if (await edit.count() === 0) await row.getByTitle('更多操作').click();
+      await expect(edit).toBeVisible({ timeout: 800 });
+    }).toPass({ timeout: 10_000 });
+    await edit.click();
+    const modal = page.getByRole('dialog', { name: '编辑供应商' });
+    await modal.getByPlaceholder('例如：OpenAI 官方').fill('fixture-renamed');
+    await modal.getByRole('button', { name: '更新', exact: true }).click();
+    await expect(modal).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    const renamed = page.locator('tbody tr').filter({ hasText: 'fixture-renamed' });
+    if (mode === 'filtered') {
+      await expect(renamed).toHaveCount(0);
+      expect(afterSave).toEqual([null]);
+    } else {
+      await expect(renamed).toBeVisible();
+      await expect(renamed.locator('td.col-id')).toHaveText('3');
+      await expect(renamed.getByRole('checkbox')).toBeChecked();
+      expect(afterSave).toEqual(mode === 'exact' ? ['edit-a'] : ['edit-a', null]);
+    }
+  });
+}

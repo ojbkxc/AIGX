@@ -163,3 +163,64 @@ test('does not fetch or archive a provider signed URL, even after opening local 
   expect(await page.evaluate(() => JSON.stringify(Object.values(localStorage)))).not.toContain('fixture-private');
   expect(externalRequests).toBe(0);
 });
+
+test('requires an exact size echo and never retries or silently falls back after a stale selection', async ({ page }) => {
+  await loginAsUser(page);
+  const generation: unknown[] = [];
+  const quotes: unknown[] = [];
+  let selectedEcho = '1024x1024';
+  await page.route('**/api/users/me', (route) => route.fulfill({ json: { success: true, data: { id: 'owned-user' } } }));
+  await page.route('**/api/tokens', (route) => route.fulfill({ json: { success: true, data: [
+    { id: 'fixture-key', user_id: 'owned-user', name: '测试密钥', status: 'active', is_active: true },
+  ] } }));
+  await page.route('**/api/tokens/fixture-key/key', (route) => route.fulfill({
+    json: { success: true, data: { id: 'fixture-key', plain_key: 'synthetic-key' } },
+  }));
+  await page.route('**/v1/models', (route) => route.fulfill({ json: { data: [{ id: 'fixture-image', capabilities: ['image'] }] } }));
+  await page.route('**/v1/images/quote', (route) => {
+    const body = route.request().postDataJSON();
+    quotes.push(body);
+    return route.fulfill({ json: { model: body.model, image_count: 1,
+      image_options: { sizes: ['1024x1024', '1536x1024'] }, selected_size: body.aigx_image_size ? selectedEcho : null,
+      estimate: { state: body.aigx_image_size ? 'unavailable' : 'known', amount_quota: body.aigx_image_size ? null : '42' },
+    } });
+  });
+  await page.route('**/v1/images/generations', (route) => {
+    const body = route.request().postDataJSON();
+    generation.push(body);
+    return body.aigx_image_size ? route.fulfill({ status: 409, json: { error: { code: 'image_size_unavailable' } } })
+      : route.fulfill({ json: { data: [{ b64_json: archivedPng }] } });
+  });
+  await page.goto('/chat/images');
+  await page.getByLabel('API Key').selectOption('fixture-key');
+  await page.getByRole('button', { name: '读取生图模型' }).click();
+  await page.getByRole('textbox', { name: '提示词' }).fill('尺寸回归草稿');
+  const generate = page.getByRole('button', { name: '生成图片', exact: true });
+  await expect(generate).toBeEnabled();
+  const sizes = page.getByLabel('图片尺寸');
+  await expect(sizes).toHaveCount(0);
+  await page.getByRole('button', { name: '查看单张估价' }).click();
+  await expect(page.getByText(/单张预估 42 额度/)).toBeVisible();
+  await sizes.selectOption('1536x1024');
+  await expect(page.getByText(/单张预估 42 额度/)).toHaveCount(0);
+  await expect(generate).toBeDisabled();
+  const check = page.getByRole('button', { name: '核对所选尺寸' });
+  await check.click();
+  await expect(page.getByText('暂时无法估价，不代表免费。')).toBeVisible();
+  await expect(generate).toBeDisabled();
+  expect(generation).toEqual([]);
+  selectedEcho = '1536x1024';
+  await check.click();
+  await expect(generate).toBeEnabled();
+  await generate.click();
+  await expect(page.getByRole('alert')).toContainText('所选尺寸暂不可用');
+  await expect(sizes).toHaveValue('1536x1024');
+  await expect(generate).toBeDisabled();
+  expect(quotes).toEqual([{ model:'fixture-image' }, ...Array.from({ length:3 }, () => ({ model:'fixture-image', aigx_image_size:'1536x1024' }))]);
+  expect(generation).toEqual([{ model:'fixture-image', prompt:'尺寸回归草稿', n:1, aigx_image_size:'1536x1024' }]);
+  await sizes.selectOption('');
+  await expect(generate).toBeEnabled();
+  await generate.click();
+  await expect(page.getByRole('img', { name: '生成图片', exact: true })).toBeVisible();
+  expect(generation).toEqual([{ model:'fixture-image', prompt:'尺寸回归草稿', n:1, aigx_image_size:'1536x1024' }, { model:'fixture-image', prompt:'尺寸回归草稿', n:1 }]);
+});

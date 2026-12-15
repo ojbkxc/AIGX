@@ -9,7 +9,7 @@ import ImageLocalHistory from '../components/ImageLocalHistory';
 import { archivableImagePrompt, type LocalImageEntry } from '../lib/image-local-history';
 import PageHeader from '../components/PageHeader';
 import { Button, Select, Textarea } from '../components/ui';
-import { generateOneImage, ImageStudioError, loadDefaultImageQuote, loadImageModels } from '../lib/image-studio';
+import { generateOneImage, ImageStudioError, isImageSize, loadImageModels, loadImageQuote, type ImageSize } from '../lib/image-studio';
 import { IMAGE_PROMPT_LIMIT, MAX_SAVED_IMAGE_PROMPTS, readImagePrompts, writeImagePrompts } from '../lib/image-prompt-history';
 import { ownCopyTargets } from '../components/dashboard/CustomerKeyCopy';
 import './ImageStudio.css';
@@ -29,6 +29,10 @@ export default function ImageStudio() {
   const [keyId, setKeyId] = useState('');
   const [models, setModels] = useState<string[] | null>(null);
   const [model, setModel] = useState('');
+  const [size, setSize] = useState<ImageSize | ''>('');
+  const [sizeOptions, setSizeOptions] = useState<ImageSize[]>([]);
+  const [verifiedSize, setVerifiedSize] = useState<{ keyId: string; model: string; size: ImageSize } | null>(null);
+  const sizeConfirmed = !size || (verifiedSize?.keyId === keyId && verifiedSize.model === model && verifiedSize.size === size);
   const [prompt, setPrompt] = useState('');
   const [quote, setQuote] = useState<{ state: 'loading' | 'unavailable' } | { state: 'known'; quota: string } | null>(null);
   const quoteRequest = useRef<AbortController | null>(null);
@@ -36,6 +40,11 @@ export default function ImageStudio() {
     quoteRequest.current?.abort();
     quoteRequest.current = null;
     setQuote(null);
+    setVerifiedSize(null);
+  }
+  function clearSize() {
+    setSize('');
+    setSizeOptions([]);
   }
 
   const [pending, setPending] = useState<'models' | 'generate' | null>(null);
@@ -79,6 +88,7 @@ export default function ImageStudio() {
       operation.current?.abort();
       operation.current = null;
       clearQuote();
+      clearSize();
       if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
       previewUrl.current = null;
       setOwner(null);
@@ -116,6 +126,7 @@ export default function ImageStudio() {
     quoteRequest.current?.abort();
     const controller = new AbortController();
     quoteRequest.current = controller;
+    setVerifiedSize(null);
     setQuote({ state: 'loading' });
     const isCurrent = () => !controller.signal.aborted && quoteRequest.current === controller && getToken() === token;
     try {
@@ -126,8 +137,14 @@ export default function ImageStudio() {
         setQuote({ state: 'unavailable' });
         return;
       }
-      const quota = await loadDefaultImageQuote(key, model, controller.signal);
-      if (isCurrent()) setQuote(quota === null ? { state: 'unavailable' } : { state: 'known', quota });
+      const answer = await loadImageQuote(key, model, controller.signal, size);
+      if (!isCurrent()) return;
+      if (!size) setSizeOptions(answer?.sizes ?? []);
+      if (size && answer?.selected === size) {
+        setVerifiedSize({ keyId, model, size });
+        setSizeOptions(answer.sizes);
+      }
+      setQuote(answer?.quota != null ? { state: 'known', quota: answer.quota } : { state: 'unavailable' });
     } catch {
       if (isCurrent()) setQuote({ state: 'unavailable' });
     } finally {
@@ -136,7 +153,7 @@ export default function ImageStudio() {
   }
 
   async function run(kind: 'models' | 'generate', description?: string) {
-    if (operation.current || !keyId || (kind === 'generate' && (!model || !models?.includes(model) || !description))) return;
+    if (operation.current || !keyId || (kind === 'generate' && (!model || !models?.includes(model) || !description || !sizeConfirmed))) return;
     const token = getToken();
     if (!token || token !== session.current || !keys.some((key) => key.id === keyId)) return;
     const controller = new AbortController();
@@ -158,11 +175,17 @@ export default function ImageStudio() {
       if (kind === 'models') {
         const available = await loadImageModels(key, controller.signal);
         if (!stillCurrent()) return;
+        clearSize();
         setModels(available);
         setModel(available.length === 1 ? available[0] : '');
       } else if (description) {
+        if (size) {
+          const exact = await loadImageQuote(key, model, controller.signal, size).catch(() => null);
+          if (!stillCurrent()) return;
+          if (exact?.selected !== size) throw new ImageStudioError('size');
+        }
         dispatched = true;
-        const image = await generateOneImage(key, model, description, controller.signal);
+        const image = await generateOneImage(key, model, description, controller.signal, size);
         if (!stillCurrent()) return;
         // Do not make the generated prompt savable if it contains this
         // request's API key or the current session token.
@@ -186,7 +209,10 @@ export default function ImageStudio() {
     } catch (err) {
       if (!stillCurrent()) return;
       const failure = err instanceof ImageStudioError ? err.kind : undefined;
-      if (failure === 'key' || (kind === 'generate' && !dispatched)) setError(t('无法使用这把 API Key，请检查状态和权限。'));
+      if (failure === 'size') {
+        clearQuote();
+        setError(t('所选尺寸暂不可用，请核对尺寸或手动切回默认设置。'));
+      } else if (failure === 'key' || (kind === 'generate' && !dispatched)) setError(t('无法使用这把 API Key，请检查状态和权限。'));
       else if (kind === 'models') setError(t('读取生图模型失败，请检查 API Key 后重试。'));
       else if (failure === 'rejected') setError(t('生图请求未通过，请检查模型、额度或频率限制。'));
       else {
@@ -242,6 +268,7 @@ export default function ImageStudio() {
             <div className="image-studio-key">
               <Select label={t('API Key')} value={keyId} disabled={pending !== null} onChange={(e) => {
                 clearQuote();
+                clearSize();
                 setKeyId(e.target.value);
                 setModels(null);
                 setModel('');
@@ -264,10 +291,24 @@ export default function ImageStudio() {
           {models && models.length > 0 && (
             <Select label={t('选择模型')} value={model} disabled={pending !== null} onChange={(e) => {
               clearQuote();
+              clearSize();
               setModel(e.target.value);
+              setError('');
             }}>
               <option value="">{t('选择模型')}</option>
               {models.map((id) => <option key={id} value={id}>{id}</option>)}
+            </Select>
+          )}
+          {sizeOptions.length > 0 && (
+            <Select label={t('图片尺寸')} value={size} disabled={pending !== null} onChange={(event) => {
+              const next = event.target.value;
+              if (next !== '' && !isImageSize(next)) return;
+              clearQuote();
+              setSize(next);
+              setError('');
+            }}>
+              <option value="">{t('默认尺寸')}</option>
+              {sizeOptions.map((value) => <option value={value} key={value}>{value.replace('x', ' × ')}</option>)}
             </Select>
           )}
           <Textarea label={t('提示词')} rows={6} maxLength={IMAGE_PROMPT_LIMIT} value={prompt}
@@ -289,17 +330,20 @@ export default function ImageStudio() {
           <p className="image-studio-hint">{t('每次生成一张，按所选模型的网关规则计费。图片不写入聊天记录。')}</p>
           {model && (
             <div className="image-studio-hint">
-              <p>{t('尺寸、比例和质量由上游使用默认设置。')}{' '}
+              <p>{size ? t('质量由上游使用默认设置。') : t('尺寸、比例和质量由上游使用默认设置。')}{' '}
                 <Link to={`/pricing?model=${encodeURIComponent(model)}`}>{t('查看当前模型价格')}</Link></p>
               {quote?.state === 'loading' ? (
                 <><span role="status">{t('正在估算单张费用…')}</span>{' '}
                   <Button type="button" variant="outline" size="sm" onClick={clearQuote}>{t('取消估价')}</Button></>
               ) : (
                 <Button type="button" variant="outline" size="sm" disabled={pending !== null} onClick={() => void requestQuote()}>
-                  {t('查看单张估价')}
+                  {size ? t('核对所选尺寸') : t('查看单张估价')}
                 </Button>
               )}
-              {quote?.state === 'known' && (
+              {size && !sizeConfirmed && quote?.state !== 'loading' && pending === null && (
+                <p role="status">{t('生成前请核对所选尺寸。')}</p>
+              )}
+              {quote?.state === 'known'  && (
                 <p role="status">{t('单张预估 {{amount}} 额度，仅供参考，不代表最终扣费。', {
                   amount: new Intl.NumberFormat(i18n.language).format(BigInt(quote.quota)),
                 })}</p>
@@ -307,7 +351,7 @@ export default function ImageStudio() {
               {quote?.state === 'unavailable' && <p role="status">{t('暂时无法估价，不代表免费。')}</p>}
             </div>
           )}
-          <Button type="submit" disabled={!model || !prompt.trim() || pending !== null} loading={pending === 'generate'}>
+          <Button type="submit" disabled={!model || !prompt.trim() || pending !== null || !sizeConfirmed} loading={pending === 'generate'}>
             {pending === 'generate' ? t('正在生成…') : t('生成图片')}
           </Button>
           {error && <p className="image-studio-error" role="alert">{error}</p>}

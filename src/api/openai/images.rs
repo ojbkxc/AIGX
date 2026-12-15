@@ -5,10 +5,12 @@ use axum::{
     Json,
 };
 
+use super::image_quote::{declared_image_sizes, studio_size_channel, studio_size_unavailable};
 use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::*;
 use crate::api::common::extract_client_ip;
 use crate::bridge::{BridgeContext, ImageEditFormPart};
+use crate::channel::{image_options::ImageSize, Channel};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
 
@@ -110,6 +112,49 @@ fn require_image_result(result: Value) -> Result<Value, crate::bridge::BridgeErr
     Ok(result)
 }
 
+// Only the studio marker opts in; other image API payloads stay unchanged.
+fn take_studio_image_size(body: &mut Value) -> Result<Option<ImageSize>, &'static str> {
+    let Some(fields) = body.as_object_mut() else {
+        return Ok(None);
+    };
+    let Some(size) = fields.remove("aigx_image_size") else {
+        return Ok(None);
+    };
+    if fields
+        .keys()
+        .any(|name| !matches!(name.as_str(), "model" | "prompt" | "n"))
+        || fields.get("n").and_then(Value::as_u64) != Some(1)
+        || !fields
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+    {
+        return Err("Studio image size requires exactly one image and no additional options");
+    }
+    serde_json::from_value(size)
+        .map(Some)
+        .map_err(|_| "Invalid studio image size")
+}
+
+fn same_studio_size_route(
+    captured: &Channel,
+    current: &Channel,
+    model: &str,
+    size: ImageSize,
+) -> bool {
+    captured.id == current.id
+        && captured.is_enabled()
+        && captured.base_url == current.base_url
+        && captured.channel_type == current.channel_type
+        && captured.models == current.models
+        && captured.model_mapping == current.model_mapping
+        && captured.backup_base_urls == current.backup_base_urls
+        && captured.api_key == current.api_key
+        && captured.api_keys.is_empty()
+        && captured.quirks == current.quirks
+        && declared_image_sizes(captured, model).contains(&size)
+}
+
 /// POST /v1/images/generations - 图片生成
 ///
 /// 通过 Bridge::generate_image 委托给 Bridge 处理
@@ -117,8 +162,11 @@ pub(crate) async fn handle_images_generations(
     State(state): State<AppState>,
     headers: HeaderMap,
     connect: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let studio_size = take_studio_image_size(&mut body).map_err(|message| {
+        openai_error_response("invalid_image_size", message, StatusCode::BAD_REQUEST)
+    })?;
     let request_start = std::time::Instant::now();
     let request_id = format!("req-{}", uuid::Uuid::new_v4());
     let client_ip = extract_client_ip(&headers).or_else(|| connect.map(|c| c.0.ip().to_string()));
@@ -186,6 +234,13 @@ pub(crate) async fn handle_images_generations(
     // #40 §1：generations 是文生图、请求无输入图 → 空需求（双短路放行；
     // 「images 位 = 图片输入」，置 true 只会误伤无 vision 标签的生图渠道）
     let provider_filter = api_key.provider_filter();
+    if let Some(size) = studio_size {
+        let configured = studio_size_channel(&state, &model_owned, provider_filter.is_some())
+            .ok_or_else(studio_size_unavailable)?;
+        if !declared_image_sizes(&configured, &model_owned).contains(&size) {
+            return Err(studio_size_unavailable());
+        }
+    }
     // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
     let routing_model = routing_model_for(&state.model_mapper, &model_owned);
     let candidates = resolve_bridges_needs(
@@ -195,6 +250,27 @@ pub(crate) async fn handle_images_generations(
         None,
         image_generations(),
     );
+    if let Some(size) = studio_size {
+        let current = studio_size_channel(&state, &model_owned, provider_filter.is_some())
+            .ok_or_else(studio_size_unavailable)?;
+        let [(bridge, channel_id, Some(captured), hit_target)] = candidates.as_slice() else {
+            return Err(studio_size_unavailable());
+        };
+        if bridge.name() != "openai_compatible"
+            || channel_id.as_deref() != Some(current.id.as_str())
+            || hit_target.as_deref() != Some(model_owned.as_str())
+            || !same_studio_size_route(captured, &current, &model_owned, size)
+            || resolve_upstream_model_for(
+                &model_owned,
+                Some(captured),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            ) != model_owned
+        {
+            return Err(studio_size_unavailable());
+        }
+        body["size"] = serde_json::json!(size);
+    }
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
         let log = no_bridge_log(
@@ -236,12 +312,17 @@ pub(crate) async fn handle_images_generations(
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
-        let upstream = resolve_upstream_model_for(
-            &model_owned,
-            ch_ref.as_ref(),
-            &state.model_mapper,
-            hit_target.as_deref(),
-        );
+        let upstream = if studio_size.is_some() {
+            // The exact outbound name was proven against the captured candidate.
+            model_owned.clone()
+        } else {
+            resolve_upstream_model_for(
+                &model_owned,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            )
+        };
         // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价不再
         // 跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留改名诊断。
         if upstream != model_owned {
@@ -1445,6 +1526,38 @@ mod asset_retention_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_size_marker_is_exact_and_legacy_payloads_are_unchanged() {
+        let mut legacy = serde_json::json!({"model":"x", "size":"legacy", "quality":"old"});
+        let original = legacy.clone();
+        assert_eq!(take_studio_image_size(&mut legacy), Ok(None));
+        assert_eq!(legacy, original);
+        let mut body = serde_json::json!({
+            "model":"x", "prompt":"p", "n":1, "aigx_image_size":"1024x1024"
+        });
+        assert_eq!(
+            take_studio_image_size(&mut body),
+            Ok(Some(ImageSize::Square1024))
+        );
+        assert_eq!(body, serde_json::json!({"model":"x", "prompt":"p", "n":1}));
+        for bad in [
+            serde_json::json!({"n":2}),
+            serde_json::json!({"size":"1024x1024"}),
+            serde_json::json!({"quality":"high"}),
+            serde_json::json!({"aigx_image_size":null}),
+        ] {
+            let mut payload = serde_json::json!({
+                "model":"x", "prompt":"p", "n":1, "aigx_image_size":"1024x1024"
+            });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(take_studio_image_size(&mut payload).is_err());
+        }
+    }
+
     use crate::bridge::BridgeError;
     use serde_json::json;
 

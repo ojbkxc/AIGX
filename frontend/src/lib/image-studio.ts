@@ -5,7 +5,7 @@ const MAX_IMAGE_BASE64 = 24 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE = MAX_IMAGE_BASE64 + 128 * 1024;
 
 type Asset = { kind: 'raster'; blob: Blob; extension: string } | { kind: 'external'; url: string; host: string };
-type Failure = 'key' | 'models' | 'rejected' | 'uncertain' | 'noImage';
+type Failure = 'key' | 'models' | 'size' | 'rejected' | 'uncertain' | 'noImage';
 
 export class ImageStudioError extends Error {
   constructor(readonly kind: Failure, readonly requestId: string | null = null) {
@@ -79,33 +79,50 @@ export async function loadImageModels(key: string, signal: AbortSignal): Promise
   return imageModelIds(await res.json());
 }
 
-/** Read-only, explicitly requested estimate for one image with default settings. */
-export async function loadDefaultImageQuote(key: string, model: string, signal: AbortSignal): Promise<string | null> {
+const IMAGE_SIZES = ['256x256', '512x512', '1024x1024', '1024x1536', '1536x1024', '1024x1792', '1792x1024'] as const;
+export type ImageSize = typeof IMAGE_SIZES[number];
+export const isImageSize = (value: unknown): value is ImageSize => IMAGE_SIZES.some((size) => size === value);
+type ImageQuote = { quota: string | null; sizes: ImageSize[]; selected: ImageSize | null };
+
+/** Exact own-key, one-image, non-dispatching capability and estimate read. */
+export async function loadImageQuote(key: string, model: string, signal: AbortSignal, size: ImageSize | '' = ''): Promise<ImageQuote | null> {
   const response = await fetch('/v1/images/quote', {
     method: 'POST',
     headers: { ...gatewayHeaders(key), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model }),
+    body: JSON.stringify({ model, ...(size ? { aigx_image_size: size } : {}) }),
     signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
   });
   if (!response.ok) return null;
   const payload = object(await readBoundedJson(response, MAX_IMAGE_ERROR));
+  if (payload.model !== model || payload.image_count !== 1) return null;
+  const rawSizes = object(payload.image_options).sizes;
+  const sizes = Array.isArray(rawSizes) && rawSizes.length <= IMAGE_SIZES.length && rawSizes.every(isImageSize)
+    && new Set(rawSizes).size === rawSizes.length ? rawSizes : [];
+  if (size) {
+    return payload.selected_size === size && sizes.includes(size) ? { quota: null, sizes, selected: size } : null;
+  }
+  // Legacy default estimates may omit the selected-size echo.
+  if (payload.selected_size != null) return null;
   const amount = object(payload.estimate);
   const quota = amount.amount_quota;
-  if (payload.model !== model || payload.image_count !== 1 || amount.state !== 'known'
-    || typeof quota !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(quota)
-    || BigInt(quota) >= 9223372036854775807n) return null;
-  return quota;
+  const known = amount.state === 'known' && typeof quota === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(quota)
+    && BigInt(quota) < 9223372036854775807n;
+  return { quota: known ? quota : null, sizes: payload.selected_size === null ? sizes : [], selected: null };
 }
 
-export async function generateOneImage(key: string, model: string, prompt: string, signal: AbortSignal): Promise<Asset> {
+export async function generateOneImage(key: string, model: string, prompt: string, signal: AbortSignal, size: ImageSize | '' = ''): Promise<Asset> {
   const response = await fetch('/v1/images/generations', {
     method: 'POST',
     headers: { ...gatewayHeaders(key), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, n: 1 }),
+    body: JSON.stringify({ model, prompt, n: 1, ...(size ? { aigx_image_size: size } : {}) }),
     signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
   });
   const headerId = parseRequestId(response.headers.get('X-AIGX-Request-ID'));
   if (!response.ok) {
+    if (size && response.status === 409) {
+      const payload = await readBoundedJson(response, MAX_IMAGE_ERROR).catch(() => null);
+      if (object(object(payload).error).code === 'image_size_unavailable') throw new ImageStudioError('size');
+    }
     if (response.status === 401 || response.status === 403) throw new ImageStudioError('key');
     if (response.status >= 500 || response.status === 408) {
       let requestId = headerId;

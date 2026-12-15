@@ -1061,13 +1061,24 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   // ── Key 池管理 Drawer（点行内「API Key ×N」徽章打开）──
   const [keyDrawerChannel, setKeyDrawerChannel] = useState<ChannelItem | null>(null);
   /** 单行刷新，不重置筛选、页码或跨页选中集合。 */
-  const refreshChannelRow = useCallback(async (id: string | number): Promise<void> => {
+  const refreshChannelRow = useCallback(async (
+    id: string | number,
+    scope?: { isCurrent: () => boolean; onUnavailable: () => void },
+  ): Promise<void> => {
     const request = ++channelsRead.current;
     try {
       // 旧服务端可能忽略 exact_id 并返回全量；仍须匹配完整 ID。
       const res = await api.listChannels({ exact_id: id });
-      const row = res?.data?.find((channel) => channel.id === id);
-      if (row && request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
+      if (scope && !scope.isCurrent()) return;
+      const row = res?.success && Array.isArray(res.data)
+        ? res.data.find((channel) => channel.id === id) : undefined;
+      if (!row) {
+        if (request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
+          scope?.onUnavailable();
+        }
+        return;
+      }
+      if (request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
         const fresh = mapChannelItem(row);
         const merge = (previous: ChannelItem): ChannelItem => ({
           ...fresh, seq: fresh.seq || previous.seq,
@@ -1078,7 +1089,9 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       }
       void loadBreakers();
     } catch {
-      /* 静默：下一次操作或手动列表刷新会重试。 */
+      if (scope?.isCurrent() && request > channelsApplied.current && request > (drawerApplied.current.get(id) ?? 0)) {
+        scope.onUnavailable();
+      }
     }
   }, [loadBreakers]);
 
@@ -2093,8 +2106,19 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
         }
       }
       closeModal();
-      if (editChannel && !serverPaging) void refreshChannelRow(editChannel.id);
-      else void loadChannels();
+      // The default unfiltered page is ordered by creation time and ID, which
+      // editing preserves. Other views may need a different member or position.
+      const sameView = () => requestKey === activeRequest.current;
+      const stablePage = sameView() && !linkedChannelId
+        && listQuery.search === '' && listQuery.state === 'all' && listQuery.kind === 'all'
+        && listQuery.channel_type === 'all' && listQuery.sort === 'default';
+      if (editChannel && (!serverPaging || stablePage)) {
+        void refreshChannelRow(editChannel.id, serverPaging
+          ? { isCurrent: sameView, onUnavailable: () => { void loadChannels(); } }
+          : undefined);
+      } else {
+        void loadChannels();
+      }
     } catch (err) {
       // PUT 已成功而 PATCH 失败也会走到这里：文案点明是间隔没写进去，
       // 别让人以为整个渠道都没保存（下面的 loadChannels 会把真实状态刷回来）。
