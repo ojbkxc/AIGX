@@ -1025,6 +1025,31 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 }),
             });
         }
+        {
+            let redemptions = state.redemption_store.clone();
+            scheduler.spawn(cron::TaskSpec {
+                name: "redemption-archive",
+                interval: Duration::from_secs(86400),
+                first_run_delay: Duration::from_secs(180),
+                run: Box::new(move || {
+                    let store = redemptions.clone();
+                    Box::pin(async move {
+                        match tokio::task::spawn_blocking(move || store.auto_archive()).await {
+                            Ok(Ok((count, failed))) => {
+                                if failed > 0 {
+                                    tracing::warn!(failed, "redemption archive incomplete");
+                                }
+                                count as u64
+                            }
+                            result => {
+                                tracing::warn!(?result, "redemption archive failed");
+                                0
+                            }
+                        }
+                    })
+                }),
+            });
+        }
         // 读侧（find_active/try_charge）已做动态过期判断，此处落库保证
         // 用户订阅列表与分组权益最终一致。
         {

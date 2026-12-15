@@ -34,6 +34,8 @@ pub struct Redemption {
     /// 名称（备注）
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
     /// 面额（配额单位）
     #[serde(default = "default_quota")]
     pub quota: i64,
@@ -97,6 +99,7 @@ impl Redemption {
             id: uuid::Uuid::new_v4().to_string(),
             code: code.into(),
             name: name.into(),
+            batch_id: None,
             quota,
             status: STATUS_UNUSED,
             used_by: None,
@@ -219,6 +222,7 @@ impl RedemptionStore {
         if quota <= 0 {
             anyhow::bail!("quota must be positive");
         }
+        let batch_id = uuid::Uuid::new_v4().to_string();
         let mut generated = Vec::with_capacity(count);
         let mut by_id = self.by_id.write();
         let mut by_code = self.by_code.write();
@@ -235,7 +239,8 @@ impl RedemptionStore {
                     anyhow::bail!("failed to generate unique code after 100 attempts");
                 }
             };
-            let r = Redemption::new(code, quota, name, expires_at);
+            let mut r = Redemption::new(code, quota, name, expires_at);
+            r.batch_id = Some(batch_id.clone());
             self.persist(&r)?;
             by_id.insert(r.id.clone(), r.clone());
             by_code.insert(r.code.clone(), r.id.clone());
@@ -261,6 +266,7 @@ impl RedemptionStore {
         all
     }
 
+    #[cfg(test)]
     pub fn list_paged(&self, page: usize, size: usize, archived: bool) -> (Vec<Redemption>, usize) {
         let all = self.list(archived);
         let total = all.len();
@@ -269,16 +275,44 @@ impl RedemptionStore {
         (all.into_iter().skip(start).take(size).collect(), total)
     }
 
-    /// Archive only completed or already-used legacy claims. Never remove the
-    /// code index, change the redemption status or hide a recoverable claim.
-    pub fn archive_used(&self) -> (usize, usize) {
-        fn eligible(row: &Redemption) -> bool {
-            row.status == STATUS_USED
-                && row.claim_state != Some(ClaimState::Pending)
-                && row.archived_at.is_none()
-        }
+    pub(crate) fn retention(&self) -> anyhow::Result<u32> {
+        Ok(self.store.get("redemption_policy:days")?.unwrap_or(0))
+    }
 
+    pub(crate) fn set_retention(&self, days: u32) -> anyhow::Result<()> {
+        anyhow::ensure!(matches!(days, 0 | 7 | 30 | 90), "invalid retention");
+        self.store.put("redemption_policy:days", &days)
+    }
+
+    pub(crate) fn auto_archive(&self) -> anyhow::Result<(usize, usize)> {
+        match self.retention()? {
+            days @ (7 | 30 | 90) => Ok(self.archive(true, true, days)),
+            _ => Ok((0, 0)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn archive_used(&self) -> (usize, usize) {
+        self.archive(true, false, 0)
+    }
+
+    /// Keep claims and indexes. An automatic run needs a known completion
+    /// date, so legacy claims without a date are eligible only manually.
+    pub(crate) fn archive(&self, used: bool, expired: bool, days: u32) -> (usize, usize) {
         let now = chrono::Utc::now().timestamp();
+        let cutoff = now - i64::from(days) * 86400;
+        let eligible = move |row: &Redemption| {
+            if row.archived_at.is_some() || row.claim_state == Some(ClaimState::Pending) {
+                return false;
+            }
+            (used
+                && row.status == STATUS_USED
+                && (days == 0 || row.used_at.is_some_and(|at| at > 0 && at <= cutoff)))
+                || (expired
+                    && row.status == STATUS_UNUSED
+                    && row.expires_at > 0
+                    && row.expires_at <= cutoff)
+        };
         let candidates: Vec<String> = self
             .by_id
             .read()
@@ -295,10 +329,18 @@ impl RedemptionStore {
             let Some(row) = by_id.get_mut(&id).filter(|row| eligible(row)) else {
                 continue;
             };
-            let mut next = row.clone();
-            next.archived_at = Some(now);
-            match self.store.put(&format!("redemption:{}", row.id), &next) {
-                Ok(()) => {
+            let saved = self.store.mutate::<Redemption, _>(
+                &format!("redemption:{}", row.id),
+                move |existing| {
+                    let mut current =
+                        existing.ok_or_else(|| anyhow::anyhow!("missing redemption"))?;
+                    anyhow::ensure!(eligible(&current), "redemption changed during archive");
+                    current.archived_at = Some(now);
+                    Ok(current)
+                },
+            );
+            match saved {
+                Ok(next) => {
                     *row = next;
                     archived += 1;
                 }
@@ -326,7 +368,7 @@ impl RedemptionStore {
         let r = by_id
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("redemption not found"))?;
-        if r.status == STATUS_USED {
+        if r.status == STATUS_USED || r.archived_at.is_some() {
             anyhow::bail!("cannot delete used redemption");
         }
         self.store.delete(&format!("redemption:{}", r.id))?;
@@ -362,7 +404,7 @@ impl RedemptionStore {
                 return Ok(claim);
             }
             anyhow::ensure!(
-                claim.status == STATUS_UNUSED,
+                claim.status == STATUS_UNUSED && claim.archived_at.is_none(),
                 InvalidRedemption("redemption code already used or disabled")
             );
             let now = chrono::Utc::now().timestamp();
@@ -510,6 +552,31 @@ mod tests {
         let code = s.batch_generate(1, 50, "legacy", 0).unwrap().remove(0);
         s.redeem(&code.code, "user").unwrap();
         assert!(s.claim_for_wallet(&code.code, "user").is_err());
+    }
+
+    #[test]
+    fn archive_expired_and_retention_keep_live_and_pending_claims() {
+        let dir = TempDir::new().unwrap();
+        let store = RedemptionStore::new(Arc::new(FileStore::new(dir.path().to_owned())));
+        let now = chrono::Utc::now().timestamp();
+        let old = store
+            .batch_generate(1, 20, "expired", now - 8 * 86400)
+            .unwrap()
+            .remove(0);
+        store.batch_generate(1, 20, "recent", now - 3600).unwrap();
+        let live = store.batch_generate(3, 20, "live", 0).unwrap();
+        store.claim_for_wallet(&live[0].code, "pending").unwrap();
+        store.redeem(&live[1].code, "used").unwrap();
+        assert_eq!(store.auto_archive().unwrap(), (0, 0));
+        assert!(store.set_retention(1).is_err());
+        store.set_retention(7).unwrap();
+        assert_eq!(store.auto_archive().unwrap(), (1, 0));
+        assert_eq!(store.list(true)[0].id, old.id);
+        assert!(store.delete(&old.id).is_err());
+        assert_eq!(store.archive(false, true, 0), (1, 0));
+        assert_eq!(store.archive(true, true, 0), (1, 0));
+        assert_eq!(store.list(false).len(), 2);
+        assert_eq!(store.archive(true, true, 0), (0, 0));
     }
 
     #[test]

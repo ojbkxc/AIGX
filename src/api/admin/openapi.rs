@@ -718,15 +718,22 @@ fn paths_payment() -> Value {
         },
         "/api/redemptions": {
             "get": op_params("支付", "列出兑换码（管理员）", &[
-                query_param("archived", "boolean", "查看已归档记录")
+                query_param("archived", "boolean", "查看已归档记录"),
+                query_param("status", "string", "unused / expired / pending / used / disabled"),
+                query_param("batch_id", "string", "批次编号")
             ])
         },
         "/api/redemptions/archive-used": {
-            "post": op("支付", "归档已完成的兑换码（管理员，不删除核销或额度流水）")
+            "post": op_params("支付", "归档兑换码或设置保留天数，保留核销及额度流水", &[
+                query_param("scope", "string", "used（默认）/ expired / both"),
+                query_param("retention_days", "integer", "仅设置自动归档，0 关闭或 7 / 30 / 90 天")
+            ])
         },
         "/api/redemptions/export": {
             "get": op_params("支付", "导出当前或已归档兑换码 CSV（管理员，不含兑换明码）", &[
-                query_param("archived", "boolean", "导出已归档视图")
+                query_param("archived", "boolean", "导出已归档视图"),
+                query_param("status", "string", "状态"),
+                query_param("batch_id", "string", "批次编号")
             ])
         },
         "/api/redemptions/batch": {

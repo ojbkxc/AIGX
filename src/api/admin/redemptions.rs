@@ -39,6 +39,33 @@ pub struct AuditLogQuery {
     pub page_size: Option<usize>,
     #[serde(default)]
     pub archived: bool,
+    pub status: Option<String>,
+    pub batch_id: Option<String>,
+}
+
+impl AuditLogQuery {
+    fn rows(
+        &self,
+        store: &crate::redemption::RedemptionStore,
+    ) -> Vec<crate::redemption::Redemption> {
+        let mut rows = store.list(self.archived);
+        rows.retain(|row| {
+            self.batch_id
+                .as_ref()
+                .is_none_or(|batch| row.batch_id.as_ref() == Some(batch))
+                && self
+                    .status
+                    .as_ref()
+                    .is_none_or(|status| row.status_text() == status)
+        });
+        rows
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveQuery {
+    scope: Option<String>,
+    retention_days: Option<u32>,
 }
 
 /// 兑换请求
@@ -102,9 +129,17 @@ pub async fn handle_list_redemptions(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     let size = q.page_size.unwrap_or(q.size).clamp(1, 500);
-    let (rows, total) = state.redemption_store.list_paged(q.page, size, q.archived);
+    let rows = q.rows(&state.redemption_store);
+    let total = rows.len();
+    let mut counts = std::collections::BTreeMap::new();
+    for row in &rows {
+        *counts.entry(row.status_text()).or_insert(0usize) += 1;
+    }
+    let start = q.page.saturating_sub(1).saturating_mul(size);
     let items: Vec<Value> = rows
         .iter()
+        .skip(start)
+        .take(size)
         .map(|row| {
             let mut item = serde_json::to_value(row).expect("redemption is JSON-serializable");
             item["used_by_email"] = serde_json::json!(user_email(&state, row));
@@ -121,19 +156,59 @@ pub async fn handle_list_redemptions(
         "success": true,
         "data": items,
         "total": total,
+        "counts": counts,
+        "retention_days": state.redemption_store.retention().ok(),
         "page": q.page,
         "size": size,
     })))
 }
 
-/// Archive completed codes only. Credential and wallet state are unchanged.
+/// Defaults to completed codes for clients without a scope. Credential and wallet state are unchanged.
 pub async fn handle_archive_used_redemptions(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<ArchiveQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let store = state.redemption_store.clone();
-    let (archived, failed) = tokio::task::spawn_blocking(move || store.archive_used())
+    if let Some(days) = q.retention_days {
+        if !matches!(days, 0 | 7 | 30 | 90) || q.scope.is_some() {
+            return Err(error_response(
+                "Invalid retention setting",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        store.set_retention(days).map_err(|_| {
+            error_response(
+                "Archive policy unavailable",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+        let admin_id = admin_id_from_session(&state, &headers).await;
+        let data = serde_json::json!({"retention_days": days});
+        record_audit(
+            &state,
+            &admin_id,
+            "update",
+            "redemptions:retention",
+            None,
+            Some(data.clone()),
+        );
+        return Ok(Json(serde_json::json!({"success": true, "data": data})));
+    }
+    let scope = q.scope.as_deref().unwrap_or("used");
+    let (used, expired) = match scope {
+        "used" => (true, false),
+        "expired" => (false, true),
+        "both" => (true, true),
+        _ => {
+            return Err(error_response(
+                "Invalid archive scope",
+                StatusCode::BAD_REQUEST,
+            ))
+        }
+    };
+    let (archived, failed) = tokio::task::spawn_blocking(move || store.archive(used, expired, 0))
         .await
         .map_err(|_| {
             error_response(
@@ -148,7 +223,7 @@ pub async fn handle_archive_used_redemptions(
             &state,
             &admin_id,
             "archive",
-            "redemptions:used",
+            &format!("redemptions:{scope}"),
             None,
             Some(data.clone()),
         );
@@ -196,7 +271,7 @@ pub async fn handle_export_redemptions(
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let csv = tokio::task::spawn_blocking(move || {
-        let rows = state.redemption_store.list(q.archived);
+        let rows = q.rows(&state.redemption_store);
         redemption_csv(&rows, |r| user_email(&state, r))
     })
     .await
