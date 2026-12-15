@@ -103,6 +103,11 @@ export default function LegalPage({ kind }: { kind: Kind }): JSX.Element {
         {enabled && (
           <>
             {kind === 'terms' && <p className="legal-availability">{availability}</p>}
+            {legal.status === 'ready' && legal.data.operator_location === 'singapore' && (
+              <p className="legal-intro">
+                {isEnglish ? 'The operator of this site is based in Singapore.' : '本站运营方位于新加坡。'}
+              </p>
+            )}
             {custom.trim() ? <div className="legal-custom">{custom}</div> : (
               <>
                 <p className="legal-intro">{copy.intro}</p>

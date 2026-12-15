@@ -24,6 +24,7 @@ pub(crate) struct LegalUpdate {
     privacy_enabled: bool,
     terms_text: String,
     privacy_text: String,
+    operator_location: Option<String>,
 }
 
 fn normalize_text(text: &str, label: &str) -> Result<String, String> {
@@ -44,12 +45,24 @@ fn normalize_text(text: &str, label: &str) -> Result<String, String> {
     }
 }
 
+fn operator_location(value: &str) -> Result<&str, String> {
+    match value {
+        "" | "singapore" => Ok(value),
+        _ => Err("不支持的运营方所在地".to_string()),
+    }
+}
+
 fn public_view(s: &LegalSettings) -> Value {
     json!({
         "terms_enabled": s.terms_enabled,
         "privacy_enabled": s.privacy_enabled,
         "terms_text": if s.terms_enabled { s.terms_text.as_str() } else { "" },
         "privacy_text": if s.privacy_enabled { s.privacy_text.as_str() } else { "" },
+        "operator_location": if s.terms_enabled || s.privacy_enabled {
+            operator_location(&s.operator_location).unwrap_or("")
+        } else {
+            ""
+        },
     })
 }
 
@@ -59,6 +72,7 @@ fn audit_view(s: &LegalSettings) -> Value {
         "privacy_enabled": s.privacy_enabled,
         "terms_custom": !s.terms_text.is_empty(),
         "privacy_custom": !s.privacy_text.is_empty(),
+        "operator_location": s.operator_location,
     })
 }
 
@@ -94,6 +108,10 @@ pub(crate) async fn put_admin(
             privacy_enabled: body.privacy_enabled,
             terms_text: normalize_text(&body.terms_text, "使用条款")?,
             privacy_text: normalize_text(&body.privacy_text, "隐私政策")?,
+            operator_location: match &body.operator_location {
+                Some(value) => operator_location(value)?.to_owned(),
+                None => config.legal.operator_location.clone(),
+            },
         };
         snapshots = Some((audit_view(&config.legal), audit_view(&next)));
         config.legal = next;
@@ -132,6 +150,23 @@ mod tests {
     }
 
     #[test]
+    fn operator_location_is_opt_in_and_never_exposes_an_unsupported_value() {
+        assert!(operator_location("singapore").is_ok());
+        assert!(operator_location("Company Name").is_err());
+        let mut settings = LegalSettings {
+            operator_location: "singapore".into(),
+            ..LegalSettings::default()
+        };
+        assert_eq!(public_view(&settings)["operator_location"], "singapore");
+        settings.terms_enabled = false;
+        settings.privacy_enabled = false;
+        assert_eq!(public_view(&settings)["operator_location"], "");
+        settings.terms_enabled = true;
+        settings.operator_location = "unknown".into();
+        assert_eq!(public_view(&settings)["operator_location"], "");
+    }
+
+    #[test]
     fn normalizes_line_endings_and_limits_unicode_characters() {
         assert_eq!(normalize_text(" 甲\r\n乙  ", "文档").unwrap(), " 甲\n乙  ");
         assert_eq!(normalize_text("  \n ", "文档").unwrap(), "");
@@ -147,6 +182,7 @@ mod tests {
             public_view(&config.legal),
             json!({
                 "terms_enabled": true, "privacy_enabled": true, "terms_text": "", "privacy_text": "",
+                "operator_location": "",
             })
         );
         assert!(serde_json::from_value::<LegalUpdate>(json!({"privacy_enabled": false})).is_err());

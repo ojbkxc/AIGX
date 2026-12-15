@@ -9061,5 +9061,8 @@
   "没有足够证据，无法判断是否已结算。": "There is not enough evidence to determine whether settlement occurred.",
   "暂时无法查询订阅预留，请重试。": "The subscription hold lookup is unavailable. Try again.",
   "在此浏览器记住账号": "Remember this account in this browser",
-  "上次登录的账号": "Last signed-in account"
+  "上次登录的账号": "Last signed-in account",
+  "运营方所在地": "Operator location",
+  "不显示": "Do not show",
+  "新加坡": "Singapore"
 }

@@ -5,6 +5,7 @@ interface PublicLegal {
   privacy_enabled: boolean;
   terms_text: string;
   privacy_text: string;
+  operator_location?: string;
 }
 type State = { status: 'loading' | 'error' } | { status: 'ready'; data: PublicLegal };
 
@@ -18,6 +19,7 @@ function parse(value: unknown): PublicLegal {
     terms_enabled: data.terms_enabled, privacy_enabled: data.privacy_enabled,
     terms_text: data.terms_enabled ? data.terms_text : '',
     privacy_text: data.privacy_enabled ? data.privacy_text : '',
+    operator_location: data.operator_location === 'singapore' ? 'singapore' : '',
   };
 }
 

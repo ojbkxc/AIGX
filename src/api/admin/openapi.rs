@@ -1575,7 +1575,7 @@ fn paths_branding_image_compat() -> Value {
         },
         "/api/legal-settings": {
             "get": op("使用条款与隐私政策", "查询管理员草稿和文件展示开关"),
-            "put": op_body("使用条款与隐私政策", "保存可选公开文档配置；正文是纯文本，留空使用内建文档", "{terms_enabled, privacy_enabled, terms_text, privacy_text}")
+            "put": op_body("使用条款与隐私政策", "保存可选公开文档配置；正文是纯文本，留空使用内建文档", "{terms_enabled, privacy_enabled, terms_text, privacy_text, operator_location?}")
         },
         "/api/public/legal": {
             "get": op_pub("使用条款与隐私政策", "公开读取展示开关及已启用正文；不返回隐藏的自定义正文")

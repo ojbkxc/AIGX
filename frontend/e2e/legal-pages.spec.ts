@@ -48,3 +48,20 @@ test('a fetch failure does not show defaults and retry recovers', async ({ page 
   await expect(page.getByRole('heading', { name: '充值、套餐和用量' })).toBeVisible();
   await expect(page.getByText('本服务不面向中国大陆地区提供，请勿在中国大陆地区使用。')).toBeVisible();
 });
+
+for (const english of [false, true]) {
+  test(`Singapore is a separate operator note in both ${english ? 'English' : 'Chinese'} documents`, async ({ page }) => {
+    await page.addInitScript((locale) => localStorage.setItem('i18n_lang', locale), english ? 'en' : 'zh');
+    await page.route('**/api/public/legal', (route) => route.fulfill({
+      json: { success: true, data: { terms_enabled: true, privacy_enabled: true, terms_text: '',
+        privacy_text: 'Existing custom privacy text.', operator_location: 'singapore' } },
+    }));
+    const notice = page.getByText(english ? 'The operator of this site is based in Singapore.' : '本站运营方位于新加坡。', { exact: true });
+    await page.goto('/terms');
+    await expect(notice).toBeVisible();
+    await expect(page.getByRole('heading', { name: english ? 'Operator and support' : '运营方与联系' })).toBeVisible();
+    await page.goto('/privacy');
+    await expect(notice).toBeVisible();
+    await expect(page.locator('.legal-custom')).toHaveText('Existing custom privacy text.');
+  });
+}

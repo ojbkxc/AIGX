@@ -99,6 +99,7 @@ pub struct LegalSettings {
     pub privacy_enabled: bool,
     pub terms_text: String,
     pub privacy_text: String,
+    pub operator_location: String,
 }
 
 impl Default for LegalSettings {
@@ -108,6 +109,7 @@ impl Default for LegalSettings {
             privacy_enabled: true,
             terms_text: String::new(),
             privacy_text: String::new(),
+            operator_location: String::new(),
         }
     }
 }
