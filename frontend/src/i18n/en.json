@@ -9130,5 +9130,16 @@
   "连线只展示已配置或正在编辑的成员。": "Lines show configured or draft members only.",
   "成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。": "Member participation and order are saved in this group. They do not decide forwarding or enable and disable channels.",
   "关系图展示路由组和模型成员，不代表真实请求路径。": "The diagram shows route groups and model members, not live request paths.",
-  "失败与限流规则": "Failure & rate-limit rules"
+  "失败与限流规则": "Failure & rate-limit rules",
+  "渠道消耗顺序": "Channel consumption order",
+  "余额低的优先": "Prefer lower balance",
+  "仅在多规则档案已开启且请求使用「家内轮询」时生效，不改变供应商组之间的顺序。": "Applies only when routing profiles are enabled and the request uses provider rotation. Does not reorder provider groups.",
+  "多规则档案关闭，已保存的余额规则暂不生效。": "Routing profiles are off. Saved balance rules are inactive.",
+  "{{provider}} 渠道余额排序": "{{provider}} channel balance ordering",
+  "只比较同一上游地址、同一余额方案下的单 Key 渠道。DeepSeek 和 z.ai 支持使用 24 小时内同币种（USD 或 CNY）的余额。": "Compares single-key channels on the same upstream endpoint and balance scheme. DeepSeek and z.ai support same-currency USD or CNY balances checked within the last 24 hours.",
+  "有余额未知、过期或币种不同时，继续按原策略轮询。相同余额保留原有顺序，账号或积分到期时间未接入。": "Unknown or stale balances and mixed currencies keep normal rotation. Equal balances keep their original order. Account and credit expiry dates are unavailable.",
+  "顺序优先": "Priority order",
+  "家内轮询": "Provider rotation",
+  "优先使用最高优先级渠道，同优先级按渠道原有顺序，故障后再尝试后续渠道。": "Uses the highest-priority channel first, retaining the original order for ties. Tries later channels on failure.",
+  "不同渠道协议族按其最高渠道优先级排列，各族内部轮流使用。可在全局档案设置可比较余额优先。": "Protocol families follow their highest channel priority and rotate internally. Set comparable balance preference in the global profile."
 }

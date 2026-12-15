@@ -533,6 +533,12 @@ pub struct RoutingGroup {
 /// KV 与磁盘备份），且解析是按名精确查找。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutingProfiles {
+    /// Optional within-family balance ordering for the Provider strategy.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::channel::consumption::ProviderBalanceOrders::is_empty"
+    )]
+    pub provider_balance_order: crate::channel::consumption::ProviderBalanceOrders,
     #[serde(default)]
     pub global: RoutingProfile,
     /// 模型级档案；上限 [`caps::MAX_MODELS`]
@@ -546,6 +552,14 @@ pub struct RoutingProfiles {
 impl RoutingProfiles {
     /// 上限校验（写入前调用；超限**拒绝写入**，不静默截断）。
     pub fn validate(&self) -> Result<(), String> {
+        if self
+            .provider_balance_order
+            .keys()
+            .any(|key| !crate::channel::consumption::FAMILIES.contains(&key.as_str()))
+        {
+            return Err("余额排序包含不支持的渠道协议族".to_string());
+        }
+
         if self.models.len() > caps::MAX_MODELS {
             return Err(format!(
                 "模型档案数 {} 超上限 {}",

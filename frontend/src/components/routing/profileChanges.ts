@@ -3,7 +3,7 @@ import { PROFILE_FIELDS, type RoutingGroup, type RoutingProfiles } from '../../t
 const groupFields = ['name', 'model', 'strategy', 'sticky', 'priority', 'members'] as const;
 
 type Change = {
-  scope: 'global' | 'model' | 'group';
+  scope: 'global' | 'model' | 'group' | 'balance';
   name: string;
   id: string;
   kind: 'added' | 'removed' | 'updated';
@@ -42,6 +42,8 @@ export function profileChanges(before: RoutingProfiles, after: RoutingProfiles) 
     });
   }
   add('global', '', '', before.global, after.global, PROFILE_FIELDS);
+  add('balance', '', '', { provider_balance_order: before.provider_balance_order },
+    { provider_balance_order: after.provider_balance_order }, ['provider_balance_order']);
   for (const id of new Set([...Object.keys(before.models), ...Object.keys(after.models)])) {
     const model = (models: RoutingProfiles['models']) => Object.prototype.hasOwnProperty.call(models, id) ? models[id] : undefined;
     add('model', id, id, model(before.models), model(after.models), PROFILE_FIELDS);
@@ -52,7 +54,7 @@ export function profileChanges(before: RoutingProfiles, after: RoutingProfiles) 
   for (const id of new Set([...oldGroups.keys(), ...newGroups.keys()])) {
     add('group', newGroups.get(id)?.name || oldGroups.get(id)?.name || id, id, oldGroups.get(id), newGroups.get(id), groupFields);
   }
-  const global = rows.some((row) => row.scope === 'global');
+  const global = rows.some((row) => row.scope === 'global' || row.scope === 'balance');
   const removedGroups = rows.filter((row) => row.scope === 'group' && row.kind === 'removed').length;
   const groupBinding = rows.some((row) => row.scope === 'model' && row.fields.includes('default_group')
     && Boolean(before.models[row.id]?.default_group || after.models[row.id]?.default_group));

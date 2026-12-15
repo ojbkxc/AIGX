@@ -84,7 +84,9 @@ export interface RoutingGroup {
  * （契约 §2.3：解析发生在候选渠道选择之前，此刻不存在唯一上游名）。
  * 后端查找口径 = 请求名精确命中优先 → 全局映射名兜底。
  */
+export type ProviderBalanceOrders = Partial<Record<'openai_compatible' | 'zai', 'high' | 'low'>>;
 export interface RoutingProfiles {
+  provider_balance_order?: ProviderBalanceOrders;
   global: RoutingProfile;
   models: Record<string, RoutingProfile>;
   groups: RoutingGroup[];

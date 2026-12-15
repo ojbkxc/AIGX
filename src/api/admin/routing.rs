@@ -171,7 +171,7 @@ fn apply_base_routing_request(
             Some(v) => policy.strategy = v,
             None => {
                 return Err(super::common::error_response(
-                    &format!("无效的路由策略：{s}（可选 weighted / round_robin / ranked）"),
+                    &format!("无效的路由策略：{s}（可选 weighted / round_robin / ranked / order / provider）"),
                     axum::http::StatusCode::BAD_REQUEST,
                 ))
             }
@@ -383,10 +383,11 @@ pub async fn handle_routing_queue(
     );
     // 在当前模型键上预演，不模拟真实请求的多目标、Key 权限或会话状态。
     let routing_name = state.model_mapper.resolve(scope_name);
-    let selection = state.channel_store.preview_model_candidates(
+    let selection = state.channel_store.preview_model_candidates_with_policy(
         &routing_name,
         profile.strategy,
         &state.pricing_store,
+        &policy,
     );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
@@ -990,10 +991,11 @@ pub async fn handle_routing_preview(
         &state.model_mapper,
         group_id,
     );
-    let selection = state.channel_store.preview_model_candidates(
+    let selection = state.channel_store.preview_model_candidates_with_policy(
         &state.model_mapper.resolve(model),
         profile.strategy,
         &state.pricing_store,
+        &policy,
     );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();

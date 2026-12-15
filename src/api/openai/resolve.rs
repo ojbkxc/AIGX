@@ -1182,10 +1182,11 @@ pub(crate) fn select_target_candidates(
             provider
                 .is_none_or(|provider| super::provider_prefix::declares(channel, provider, target))
         };
-        let candidates = store.select_for_model_by_strategy_filtered_arc(
+        let candidates = store.select_for_model_with_policy_filtered(
             target,
             profile.strategy,
             pricing,
+            policy,
             provider.map(|_| &direct as crate::channel::ChannelGate<'_>),
         );
         let plan = crate::channel::routing_policy::plan_route(policy, profile, &candidates);

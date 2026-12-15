@@ -78,7 +78,7 @@ pub async fn sweep(store: &ChannelStore, client: &Client) -> u64 {
             let client = client.clone();
             async move {
                 let outcome = store.query_balance(&ch, &client).await;
-                (ch.id, outcome)
+                (ch, outcome)
             }
         })
         .buffer_unordered(CONCURRENCY)
@@ -86,15 +86,15 @@ pub async fn sweep(store: &ChannelStore, client: &Client) -> u64 {
         .await;
 
     let mut done = 0u64;
-    for (id, outcome) in results {
+    for (ch, outcome) in results {
+        let id = &ch.id;
         match &outcome {
             Ok(_) => done += 1,
             // 服务端日志留原文（排障用，不外发）；落库走 sanitize_error_message
             Err(message) => tracing::warn!("channel {id} balance query failed: {message}"),
         }
-        // 写回前不再重读：查询期间渠道被删时 save_balance_refresh 静默跳过；
-        // 渠道配置若被改（间隔/凭证），本轮仍按 list 快照的口径查，下轮生效。
-        store.save_balance_refresh(&id, now, outcome);
+        // 写回时检查查询口径仍与当前渠道一致；不把旧凭证余额写给新钱包。
+        store.record_balance_observation(&ch, now, outcome);
     }
     done
 }
@@ -148,6 +148,7 @@ mod tests {
             balance_unit: String::new(),
             balance_query_interval_secs: None,
             balance_last_query_at: None,
+            balance_order_observed_at: None,
             balance_last_error: None,
             created_at: 1,
             updated_at: 1,

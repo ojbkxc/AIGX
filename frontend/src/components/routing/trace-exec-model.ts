@@ -328,6 +328,8 @@ export function execStrategyLabel(strategy: string | undefined, t: T): string {
     case 'weighted': return t('加权随机');
     case 'round_robin': return t('组内轮询');
     case 'ranked': return t('多因子调度');
+    case 'order': return t('顺序优先');
+    case 'provider': return t('家内轮询');
     default: return strategy;
   }
 }

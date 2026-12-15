@@ -47,6 +47,8 @@ const STRATEGY_LABELS: Record<RouteStrategy, string> = {
   weighted: '加权随机',
   round_robin: '组内轮询',
   ranked: '多因子调度',
+  order: '顺序优先',
+  provider: '家内轮询',
 };
 
 const STICKY_LABELS: Record<StickyMode, string> = {

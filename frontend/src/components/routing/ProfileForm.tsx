@@ -52,6 +52,8 @@ const STRATEGY_LABELS: Record<RouteStrategy, string> = {
   weighted: '加权随机',
   round_robin: '组内轮询',
   ranked: '多因子调度',
+  order: '顺序优先',
+  provider: '家内轮询',
 };
 
 /** 生效优先级 → 中文（对齐 A2A routing-priority-dialog 的档位文案） */

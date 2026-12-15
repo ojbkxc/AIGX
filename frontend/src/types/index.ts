@@ -1464,7 +1464,7 @@ export interface ModelMetadataRefreshResult {
 }
 
 /** 路由策略（GET/PUT /api/routing；对照 Agent2API「设置 → 路由」） */
-export type RouteStrategy = 'weighted' | 'round_robin' | 'ranked';
+export type RouteStrategy = 'weighted' | 'round_robin' | 'ranked' | 'order' | 'provider';
 export type StickyMode = 'auto' | 'session' | 'turn' | 'off';
 /**
  * 生效优先级（对齐 Agent2API 3.6.1 `RoutingPriority` / `sticky_beats_order`）：

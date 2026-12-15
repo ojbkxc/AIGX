@@ -924,6 +924,7 @@ mod scheduler_trait_tests {
                 balance_unit: String::new(),
                 balance_query_interval_secs: None,
                 balance_last_query_at: None,
+                balance_order_observed_at: None,
                 balance_last_error: None,
                 created_at: 0,
                 updated_at: 0,

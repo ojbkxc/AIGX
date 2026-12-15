@@ -411,30 +411,25 @@ pub async fn handle_get_channel_balance(
             StatusCode::BAD_REQUEST,
         ));
     }
-    match state
+    let started = chrono::Utc::now().timestamp();
+    let outcome = state
         .channel_store
         .query_balance(&ch, &state.http_client)
-        .await
-    {
-        Ok(reading) => {
-            // 写回历史字段：available → balance，unit 一并持久化（前端按单位渲染）
-            state.channel_store.save_balance_with_unit(
-                &id,
-                reading.available,
-                None,
-                Some(&reading.unit),
-            );
-            Ok(Json(serde_json::json!({
-                "success": true,
-                "data": {
-                    "balance": reading.available,
-                    "credit": null,
-                    "unit": reading.unit,
-                    "wallets": reading.wallets,
-                    "scheme": ch.balance_scheme,
-                }
-            })))
-        }
+        .await;
+    state
+        .channel_store
+        .record_balance_observation(&ch, started, outcome.clone());
+    match outcome {
+        Ok(reading) => Ok(Json(serde_json::json!({
+            "success": true,
+            "data": {
+                "balance": reading.available,
+                "credit": null,
+                "unit": reading.unit,
+                "wallets": reading.wallets,
+                "scheme": ch.balance_scheme,
+            }
+        }))),
         Err(message) => Err(error_response(&message, StatusCode::BAD_GATEWAY)),
     }
 }
@@ -1204,6 +1199,7 @@ mod tests {
             balance_unit: String::new(),
             balance_query_interval_secs: None,
             balance_last_query_at: None,
+            balance_order_observed_at: None,
             balance_last_error: None,
             last_error: None,
             last_used_at: None,

@@ -36,6 +36,7 @@ pub mod balance;
 pub mod balance_refresh;
 pub mod balancer;
 pub mod circuit_breaker;
+pub(crate) mod consumption;
 pub mod empty_response;
 /// OpenCode 官方客户端形态伪装（`quirks.client_emulation = "opencode"`）
 pub mod emulation;
@@ -426,6 +427,9 @@ pub struct Channel {
     /// 上次余额查询失败原因（成功后清空为 `None`，即 JSON `null`）。
     #[serde(default)]
     pub balance_last_error: Option<String>,
+    /// Verified fresh balance observation for the current direct-key wallet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) balance_order_observed_at: Option<i64>,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -1397,6 +1401,9 @@ impl ChannelStore {
         ch.id = id.to_string();
         ch.updated_at = chrono::Utc::now().timestamp();
         seal_channel_secrets(&mut ch);
+        // A channel edit invalidates prior balance observations for routing.
+        // The displayed balance itself remains available as historical data.
+        ch.balance_order_observed_at = None;
         self.persist(&ch)?;
         {
             let mut channels = self.channels.write();
@@ -1677,7 +1684,7 @@ impl ChannelStore {
         coarse: Option<ChannelGate<'_>>,
     ) -> Vec<Arc<Channel>> {
         let ordered = self.select_for_model_order_arc(model, coarse);
-        self.arrange_provider_candidates(model, ordered, true)
+        self.arrange_provider_candidates(model, ordered, true, None)
     }
 
     fn arrange_provider_candidates(
@@ -1685,6 +1692,7 @@ impl ChannelStore {
         model: &str,
         ordered: Vec<Arc<Channel>>,
         rotate: bool,
+        balance_orders: Option<&consumption::ProviderBalanceOrders>,
     ) -> Vec<Arc<Channel>> {
         // 按首次出现切段：有序线上某家第一次出现的位置 = 该家最优优先级，
         // 段序即为「各家最优候选之间」的优先级顺序（与上游 `provider_order` 一致）。
@@ -1697,11 +1705,19 @@ impl ChannelStore {
             }
         }
         let mut arranged: Vec<Arc<Channel>> = Vec::new();
-        for (key, members) in groups {
+        for (key, mut members) in groups {
             let len = members.len();
             if len <= 1 {
                 arranged.extend(members);
                 continue;
+            }
+            let balance_order = balance_orders.and_then(|orders| orders.get(&key)).copied();
+            let balance_now = balance_order.map(|_| chrono::Utc::now().timestamp());
+            if let (Some(order), Some(now)) = (balance_order, balance_now) {
+                if consumption::sort_by_balance(&mut members, order, now) {
+                    arranged.extend(members);
+                    continue;
+                }
             }
             // 家内游标：与 round_robin 共用同一把 per-group 计数器
             // （按 model + 家区分；取模只对**这一家过滤后的成员数**做）。
@@ -1711,9 +1727,11 @@ impl ChannelStore {
             } else {
                 0
             };
-            for offset in 0..len {
-                arranged.push(Arc::clone(&members[(start + offset) % len]));
+            members.rotate_left(start);
+            if let (Some(order), Some(now)) = (balance_order, balance_now) {
+                consumption::sort_wallet_slots(&mut members, order, now);
             }
+            arranged.extend(members);
         }
         arranged
     }
@@ -2161,6 +2179,7 @@ impl ChannelStore {
         if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
             ch.balance = balance;
             ch.credit = credit;
+            ch.balance_order_observed_at = None;
             if let Some(unit) = unit {
                 ch.balance_unit = unit.to_string();
             }
@@ -2179,16 +2198,59 @@ impl ChannelStore {
     /// - `Err`：只记 `balance_last_error` + `balance_last_query_at`，
     ///   **不动余额快照**（失败不清快照，防上游抖动把界面上本来有数的
     ///   余额擦成空白，照抄 `usage_query` 设计要点）。
+    #[cfg(test)]
     pub fn save_balance_refresh(
         &self,
         id: &str,
         at: i64,
         outcome: Result<crate::channel::balance::BalanceReading, String>,
     ) {
+        self.record_balance_refresh(id, None, at, outcome);
+    }
+
+    pub(crate) fn record_balance_observation(
+        &self,
+        observed: &Channel,
+        at: i64,
+        outcome: Result<crate::channel::balance::BalanceReading, String>,
+    ) {
+        self.record_balance_refresh(&observed.id, Some(observed), at, outcome);
+    }
+
+    fn record_balance_refresh(
+        &self,
+        id: &str,
+        observed: Option<&Channel>,
+        at: i64,
+        outcome: Result<crate::channel::balance::BalanceReading, String>,
+    ) {
         let mut channels = self.channels.write();
         if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
+            if ch.balance_last_query_at.is_some_and(|last| last > at)
+                || observed.is_some_and(|source| {
+                    source.created_at != ch.created_at
+                        || source.base_url != ch.base_url
+                        || source.balance_scheme != ch.balance_scheme
+                        || source.api_key != ch.api_key
+                        || !source
+                            .api_keys
+                            .iter()
+                            .map(|key| (&key.secret, &key.status))
+                            .eq(ch.api_keys.iter().map(|key| (&key.secret, &key.status)))
+                        || source.quirks.headers != ch.quirks.headers
+                })
+            {
+                // Ignore responses for stale credentials, endpoints, or query starts.
+                return;
+            }
+            ch.balance_order_observed_at = None;
             match outcome {
                 Ok(reading) => {
+                    if observed.is_some_and(|source| consumption::same_wallet_source(source, ch))
+                        && consumption::is_confirmed_reading(ch, &reading)
+                    {
+                        ch.balance_order_observed_at = Some(at);
+                    }
                     ch.balance = reading.available;
                     ch.credit = None;
                     if !reading.unit.is_empty() {
@@ -3330,15 +3392,64 @@ impl ChannelStore {
             .collect()
     }
 
-    /// Management preview for a single model selection key. Uses the same
-    /// eligibility filters as live routing, without taking probe leases or
-    /// advancing either round-robin cursor. Ties and randomized choices use
-    /// representative static order; this is not a prediction of the next call.
+    #[cfg(test)]
+    pub(crate) fn select_for_model_with_policy(
+        &self,
+        model: &str,
+        strategy: routing_policy::RouteStrategy,
+        pricing_store: &crate::pricing::PricingStore,
+        policy: &routing_policy::RoutingPolicy,
+    ) -> Vec<Arc<Channel>> {
+        self.select_for_model_with_policy_filtered(model, strategy, pricing_store, policy, None)
+    }
+
+    pub(crate) fn select_for_model_with_policy_filtered(
+        &self,
+        model: &str,
+        strategy: routing_policy::RouteStrategy,
+        pricing_store: &crate::pricing::PricingStore,
+        policy: &routing_policy::RoutingPolicy,
+        gate: Option<ChannelGate<'_>>,
+    ) -> Vec<Arc<Channel>> {
+        if policy.enabled
+            && strategy == routing_policy::RouteStrategy::Provider
+            && !policy.profiles.provider_balance_order.is_empty()
+        {
+            return self.arrange_provider_candidates(
+                model,
+                self.select_for_model_order_arc(model, gate),
+                true,
+                Some(&policy.profiles.provider_balance_order),
+            );
+        }
+        self.select_for_model_by_strategy_filtered_arc(model, strategy, pricing_store, gate)
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_model_candidates(
         &self,
         model: &str,
         strategy: routing_policy::RouteStrategy,
         pricing_store: &crate::pricing::PricingStore,
+    ) -> PreviewChannelSelection {
+        self.preview_model_candidates_with_policy(
+            model,
+            strategy,
+            pricing_store,
+            &routing_policy::RoutingPolicy::default(),
+        )
+    }
+
+    /// Management preview for a single model selection key. Uses the same
+    /// eligibility filters as live routing, without taking probe leases or
+    /// advancing either round-robin cursor. Ties and randomized choices use
+    /// representative static order; this is not a prediction of the next call.
+    pub(crate) fn preview_model_candidates_with_policy(
+        &self,
+        model: &str,
+        strategy: routing_policy::RouteStrategy,
+        pricing_store: &crate::pricing::PricingStore,
+        policy: &routing_policy::RoutingPolicy,
     ) -> PreviewChannelSelection {
         use routing_policy::RouteStrategy;
 
@@ -3376,7 +3487,14 @@ impl ChannelStore {
         let ordered = candidates.into_iter().map(Arc::new).collect();
         let candidates = match strategy {
             RouteStrategy::Ranked => self.rank_channel_candidates(model, pricing_store, ordered),
-            RouteStrategy::Provider => self.arrange_provider_candidates(model, ordered, false),
+            RouteStrategy::Provider => self.arrange_provider_candidates(
+                model,
+                ordered,
+                false,
+                policy
+                    .enabled
+                    .then_some(&policy.profiles.provider_balance_order),
+            ),
             _ => ordered,
         };
         PreviewChannelSelection {
@@ -3623,6 +3741,7 @@ mod tests {
             balance_unit: String::new(),
             balance_query_interval_secs: None,
             balance_last_query_at: None,
+            balance_order_observed_at: None,
             balance_last_error: None,
             last_error: None,
             last_used_at: None,
@@ -4510,6 +4629,57 @@ mod tests {
             !channels
                 .preview_model_candidates("missing", routing_policy::RouteStrategy::Order, &pricing)
                 .has_model_match
+        );
+    }
+
+    #[test]
+    fn verified_wallet_order_is_shared_by_live_selection_and_read_only_preview() {
+        use routing_policy::{RouteStrategy, RoutingPolicy};
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let channels = ChannelStore::new(Arc::clone(&storage));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        channels
+            .channels
+            .write()
+            .extend([("low", 1.0), ("high", 10.0)].map(|(id, amount)| {
+                let mut channel = sample(id, 10, vec!["m"]);
+                channel.base_url = "https://provider.example".into();
+                channel.api_key = "fixture".into();
+                channel.balance_scheme = balance::SCHEME_DEEPSEEK.into();
+                channel.balance_unit = "CNY".into();
+                channel.balance = Some(amount);
+                channel.balance_order_observed_at = Some(chrono::Utc::now().timestamp());
+                channel
+            }));
+        let mut policy = RoutingPolicy::default();
+        policy
+            .profiles
+            .provider_balance_order
+            .insert("openai_compatible".into(), consumption::BalanceOrder::High);
+        let preview = |policy: &RoutingPolicy| {
+            channels.preview_model_candidates_with_policy(
+                "m",
+                RouteStrategy::Provider,
+                &pricing,
+                policy,
+            )
+        };
+        assert_eq!(preview(&policy).candidates[0].id, "low");
+        policy.enabled = true;
+        assert_eq!(preview(&policy).candidates[0].id, "high");
+        assert_eq!(
+            channels.select_for_model_with_policy("m", RouteStrategy::Provider, &pricing, &policy)
+                [0]
+            .id,
+            "high"
+        );
+        policy.enabled = false;
+        assert_eq!(
+            channels.select_for_model_with_policy("m", RouteStrategy::Provider, &pricing, &policy)
+                [0]
+            .id,
+            "low"
         );
     }
 

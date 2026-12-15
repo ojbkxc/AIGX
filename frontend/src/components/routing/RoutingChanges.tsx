@@ -3,6 +3,7 @@ import { type RoutingProfiles, type RoutingProfile, type RoutingGroup, type Prof
 import { PROFILE_FIELD_LABELS, profileFieldText } from './profileSummary';
 import { profileChanges } from './profileChanges';
 import './RoutingChanges.css';
+import { balanceOrderText } from './ProviderConsumptionOrder';
 
 const GROUP_LABELS: Record<string, string> = { name: '名称', model: '模型', members: '路由成员' };
 
@@ -18,6 +19,8 @@ export default function RoutingChanges({ before, after }: { before: RoutingProfi
       if (value.strategy === 'weighted') return t('加权随机');
       if (value.strategy === 'round_robin') return t('组内轮询');
       if (value.strategy === 'ranked') return t('多因子调度');
+      if (value.strategy === 'order') return t('顺序优先');
+      if (value.strategy === 'provider') return t('家内轮询');
     }
     if (field === 'sticky' && value.sticky) {
       if (value.sticky === 'auto') return t('自动');
@@ -49,6 +52,13 @@ export default function RoutingChanges({ before, after }: { before: RoutingProfi
       {diff.rows.length > 0 ? (
         <ul className="rt-profile-changes-list" aria-label={t('路由档案变更范围')} tabIndex={0}>
           {diff.rows.map((row) => {
+            if (row.scope === 'balance') {
+              const describe = (profiles: RoutingProfiles) => summarize(
+                Object.entries(profiles.provider_balance_order ?? {}).map(([family, order]) =>
+                  `${family}: ${t(balanceOrderText[order])}`),
+              );
+              return <li key="balance"><strong>{t('渠道消耗顺序')}</strong>: {describe(before)} {' → '} {describe(after)}</li>;
+            }
             const layer = (source: RoutingProfiles) => row.scope === 'global' ? source.global
               : row.scope === 'group' ? source.groups.find((group) => group.id === row.id) : source.models[row.id];
             const left = layer(before);

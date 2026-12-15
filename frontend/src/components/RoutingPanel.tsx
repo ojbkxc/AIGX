@@ -41,6 +41,8 @@ const STRATEGIES: Array<{ value: RouteStrategy; label: string; tip: string }> = 
     label: '多因子调度',
     tip: '同优先级组内按 健康×成本×RPM 几何加权评分排序（权重见下方「调度权重」）。需要省钱或避开工健康差的供应商时选它。',
   },
+  { value: 'order', label: '顺序优先', tip: '优先使用最高优先级渠道，同优先级按渠道原有顺序，故障后再尝试后续渠道。' },
+  { value: 'provider', label: '家内轮询', tip: '不同渠道协议族按其最高渠道优先级排列，各族内部轮流使用。可在全局档案设置可比较余额优先。' },
 ];
 
 const STICKY_OPTIONS: Array<{ value: StickyMode; label: string; tip: string }> = [
