@@ -13,8 +13,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import type { RoutingGroup } from '../../types/routing-profile';
 import GroupEditor from './GroupEditor';
+import { api } from '../../api';
 
 const group = (over: Partial<RoutingGroup> = {}): RoutingGroup => ({
   id: 'g1',
@@ -32,7 +34,7 @@ const group = (over: Partial<RoutingGroup> = {}): RoutingGroup => ({
 });
 
 const renderEditor = (groups: RoutingGroup[], onChange = vi.fn()): { container: HTMLElement; onChange: typeof onChange } => {
-  const { container } = render(<GroupEditor groups={groups} onChange={onChange} />);
+  const { container } = render(<MemoryRouter><GroupEditor groups={groups} onChange={onChange} /></MemoryRouter>);
   return { container, onChange };
 };
 
@@ -102,12 +104,17 @@ describe('路由组卡片（对齐 A2A routing-group-panel）', () => {
     expect(container.textContent).toContain('没有匹配的候选');
   });
 
-  it('添加模型弹窗：目录缺失时给空态 + 数据源说明，添加按钮为 0 且禁用', () => {
+  it('添加模型弹窗：目录失败时引导模型管理，添加按钮为 0 且禁用', async () => {
+    const loadCatalog = vi.spyOn(api, 'listManageModels').mockRejectedValueOnce(new Error('offline'));
     const { container } = renderEditor([group()]);
     fireEvent.click(within(container as HTMLElement).getAllByRole('menuitem', { name: /添加模型/ })[0]);
     const dialog = screen.getByRole('dialog', { name: '添加参与模型' });
-    expect(within(dialog).getByText('没有可添加的模型')).toBeTruthy();
-    expect(within(dialog).getByText(/模型目录未接入/)).toBeTruthy();
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('读取模型目录失败');
+    loadCatalog.mockRestore();
+    const managementLink = within(dialog).getByRole('link', { name: '打开模型管理（新窗口）' });
+    expect(managementLink.getAttribute('href')).toBe('/model-manage');
+    expect(managementLink.getAttribute('target')).toBe('_blank');
+    expect(within(dialog).getByRole('button', { name: '刷新模型目录' })).toBeTruthy();
     const add = within(dialog).getByRole('button', { name: /添加 · 0/ });
     expect((add as HTMLButtonElement).disabled).toBe(true);
   });

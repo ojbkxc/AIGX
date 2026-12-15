@@ -10,14 +10,16 @@
  * 账号级「参与账号」弹窗已随账号池整体下线删除。
  */
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import type { RoutingMember } from '../../types/routing-profile';
 import { RoutingModelPicker } from './routing-model-picker';
 import type { RouteModelChoice } from './routing-model-picker';
 import {
   createRouteMembers,
   routeGroupFieldsError,
+  routeModelKey,
   RoutingGroupForm,
   ROUTING_MEMBER_LIMIT,
   type RoutingGroupFields,
@@ -93,27 +95,32 @@ export function RoutingGroupDialog({ fields, otherIds, onSave, onClose }: {
   );
 }
 
-export function RoutingMemberDialog({ choices, members, onAdd, onClose }: {
+export function RoutingMemberDialog({ choices, members, catalogStatus = 'ready', onRefreshCatalog, onAdd, onClose }: {
   choices: RouteModelChoice[];
   members: RoutingMember[];
+  catalogStatus?: 'loading' | 'ready' | 'error';
+  onRefreshCatalog?(): void | Promise<void>;
   onAdd(members: RoutingMember[]): void;
   onClose(): void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<string[]>([]);
-  const options = choices.filter(
-    (choice) => !members.some(
-      (member) => member.provider === choice.provider && member.model.toLowerCase() === choice.model.toLowerCase(),
-    ),
-  );
-  const byKey = new Map(options.map((choice) => [`${choice.provider}\u0000${choice.model.toLowerCase()}`, choice]));
+  const options = useMemo(() => {
+    const existing = new Set(members.map(routeModelKey));
+    return choices.filter(choice => !existing.has(routeModelKey(choice)));
+  }, [choices, members]);
+  const byKey = useMemo(() => new Map(options.map(choice => [routeModelKey(choice), choice])), [options]);
+  useEffect(() => {
+    if (catalogStatus !== 'ready') return;
+    setSelected(previous => previous.every(key => byKey.has(key)) ? previous : previous.filter(key => byKey.has(key)));
+  }, [byKey, catalogStatus]);
   const picked = selected.flatMap((key) => {
     const choice = byKey.get(key);
     return choice ? [choice] : [];
   });
   const limit = Math.max(0, ROUTING_MEMBER_LIMIT - members.length);
   const add = (): void => {
-    if (!picked.length || picked.length > limit) return;
+    if (catalogStatus !== 'ready' || !picked.length || picked.length > limit) return;
     onAdd(createRouteMembers(picked));
     onClose();
   };
@@ -126,7 +133,7 @@ export function RoutingMemberDialog({ choices, members, onAdd, onClose }: {
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!picked.length || picked.length > limit}
+          disabled={catalogStatus !== 'ready' || !picked.length || picked.length > limit}
           onClick={add}
         >
           {t('添加')} · {picked.length}
@@ -134,8 +141,22 @@ export function RoutingMemberDialog({ choices, members, onAdd, onClose }: {
       </>}
     >
       <p className="rt-config-note">{t('可以跨提供商、跨模型多选。同一提供商也可以加入不同模型。')}</p>
-      <RoutingModelPicker choices={options} selected={selected} onChange={setSelected} limit={limit} />
-      <p className="rt-config-note">{t('仅列出真实目录中的对话模型，不自动更改模型映射。')}</p>
+      {catalogStatus === 'loading' && <p role="status" className="rt-config-note">{t('正在读取已启用的模型…')}</p>}
+      {catalogStatus === 'error' && <p role="alert" className="rt-config-note">{t('读取模型目录失败，未使用旧数据添加。')}</p>}
+      <RoutingModelPicker choices={options} selected={selected} onChange={setSelected}
+        limit={limit} disabled={catalogStatus !== 'ready'} />
+      <p className="rt-config-note">{t('这里只列出模型管理中已启用的模型。未找到时，先去模型管理登记或启用，再回来刷新。')}</p>
+      <div className="settings-actions">
+        <Link className="btn btn-outline btn-sm" to="/model-manage" target="_blank" rel="noopener noreferrer">
+          {t('打开模型管理（新窗口）')}
+        </Link>
+        {onRefreshCatalog && (
+          <button type="button" className="btn btn-outline btn-sm" disabled={catalogStatus === 'loading'}
+            onClick={() => void onRefreshCatalog()}>
+            {t('刷新模型目录')}
+          </button>
+        )}
+      </div>
     </RoutingDialog>
   );
 }

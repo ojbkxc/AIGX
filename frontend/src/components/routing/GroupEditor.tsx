@@ -20,7 +20,7 @@
  *
  * 账号级能力（组内账号名单 / 消耗顺序 / 账号排序弹窗）已随账号池整体下线删除。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Plus } from 'lucide-react';
 import ConfirmDialog, { type ConfirmState } from '../ConfirmDialog';
@@ -92,26 +92,31 @@ export default function GroupEditor({
   const { t } = useTranslation();
   const addToast = useToast();
 
-  // ── 模型目录（B2/B3）：弹窗打开时从 /api/models/manage 拉全部已管理模型。
-  //    比入参 catalog 更权威 —— 建组/加成员应能选到任何已配置的模型。
+  // Read saved model management only; this does not discover upstream models.
   const [fetchedCatalog, setFetchedCatalog] = useState<RouteModelChoice[]>([]);
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const catalogRequest = useRef(0);
   const loadModels = useCallback(async (): Promise<void> => {
+    const request = ++catalogRequest.current;
+    setCatalogStatus('loading');
     try {
       const res = await api.listManageModels();
-      const view = res?.data;
-      if (view?.models) {
-        setFetchedCatalog(view.models
-          .filter((m: ManagedModel) => m.enabled !== false)
-          .map((m: ManagedModel) => ({
-            provider: m.provider,
-            providerLabel: m.provider_label || m.provider,
-            model: m.id,
-            name: m.id,
-          })));
-      }
-    } catch { /* 目录不可用时回落入参 catalog（空则空态） */ }
+      if (request !== catalogRequest.current) return;
+      if (res?.success !== true || !Array.isArray(res.data?.models)) throw new Error('Invalid managed model list');
+      setFetchedCatalog(res.data.models
+        .filter((m: ManagedModel) => m.enabled !== false)
+        .map((m: ManagedModel) => ({
+          provider: m.provider,
+          providerLabel: m.provider_label || m.provider,
+          model: m.id,
+          name: m.id,
+        })));
+      setCatalogStatus('ready');
+    } catch {
+      if (request === catalogRequest.current) setCatalogStatus('error');
+    }
   }, []);
-  const choices = catalog?.length ? catalog : fetchedCatalog;
+  const choices = catalog ?? fetchedCatalog;
 
   /** 用户手动展开的非聚焦组（focusId 只决定「默认展开谁」，不是只读过滤） */
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -121,10 +126,11 @@ export default function GroupEditor({
   const [dialog, setDialog] = useState<{ kind: 'group' | 'add' | 'example' | 'create'; group: string } | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
-  /** 弹窗首次打开时拉取模型目录 */
   useEffect(() => {
-    if (dialog) void loadModels();
-  }, [dialog, loadModels]);
+    if (catalog !== undefined || (dialog?.kind !== 'add' && dialog?.kind !== 'create')) return;
+    void loadModels();
+    return () => { catalogRequest.current += 1; };
+  }, [catalog, dialog, loadModels]);
 
   const keyword = search.trim().toLowerCase();
   const locked = false;
@@ -502,11 +508,9 @@ export default function GroupEditor({
       ) : null}
       {dialog?.kind === 'add' && dialogGroup ? (
         <RoutingMemberDialog
-          choices={choices.filter(
-            (choice) => !dialogGroup.members.some(
-              (member) => member.provider === choice.provider && member.model.toLowerCase() === choice.model.toLowerCase(),
-            ),
-          )}
+          choices={choices}
+          catalogStatus={catalog === undefined ? catalogStatus : 'ready'}
+          onRefreshCatalog={catalog === undefined ? loadModels : undefined}
           members={dialogGroup.members}
           onAdd={(added) => patchGroup(findGroupIndex(dialogGroup.id), { members: [...dialogGroup.members, ...added] })}
           onClose={() => setDialog(null)}

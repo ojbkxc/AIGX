@@ -8,13 +8,10 @@
  * 与建组时的成员键同源（`routeModelKey`），所以「已选 N / 总数」不会因为
  * 大小写不同的模型名算成两条。
  *
- * AIGX 侧的数据缺口（如实登记，不伪造）：模型目录（provider + model 候选）
- * 与「最近使用时间」目前没有接进路由页 —— 组件按 A2A 契约收 `choices` /
- * `lastUsed`，传空数组时渲染的正是 A2A 的空态「没有可添加的模型」。
+ * AIGX 使用传入的已管理模型目录；最近使用时间如果未提供，不伪造排序依据。
  */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Search } from 'lucide-react';
 import { RoutingProviderMark } from './routing-actions';
 import { routeModelKey, ROUTING_MEMBER_LIMIT } from './routing-group-form';
 import { sortRoutingModels } from './routing-model-order';
@@ -124,7 +121,7 @@ export function RoutingModelPicker({ choices, selected, onChange, disabled = fal
                 <span className="rt-count">{item.count}</span>
               </button>
             ))}
-            {!providers.length ? <p className="rt-picker-empty">{t('没有匹配的提供商或账号')}</p> : null}
+            {!disabled && !providers.length ? <p className="rt-picker-empty">{t('没有匹配的提供商')}</p> : null}
           </div>
         </aside>
         <section className="rt-model-choices">
@@ -162,7 +159,7 @@ export function RoutingModelPicker({ choices, selected, onChange, disabled = fal
                 </label>
               );
             })}
-            {!models.length ? (
+            {!disabled && !models.length ? (
               <p className="rt-picker-empty">{query ? t('没有匹配的模型') : t('没有可添加的模型')}</p>
             ) : null}
           </div>
@@ -181,12 +178,6 @@ export function RoutingModelPicker({ choices, selected, onChange, disabled = fal
       </div>
       {picked.size >= limit ? (
         <p className="rt-config-note">{t('一个路由组最多允许 {{n}} 个成员', { n: ROUTING_MEMBER_LIMIT })}</p>
-      ) : null}
-      {!choices.length ? (
-        <p className="rt-config-note rt-picker-note">
-          <Search size={12} aria-hidden="true" />
-          {t('模型目录未接入：当前没有可添加的候选，请先在模型管理里绑定提供商与模型。')}
-        </p>
       ) : null}
     </div>
   );
