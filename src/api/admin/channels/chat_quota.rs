@@ -338,8 +338,10 @@ mod tests {
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
         assert_eq!(users.get_by_id(&user.id).unwrap().used_quota, 0);
 
-        assert!(ChatQuota::reserve(users, subscriptions, &user.id, true, None)
-            .unwrap()
-            .is_none());
+        assert!(
+            ChatQuota::reserve(users, subscriptions, &user.id, true, None)
+                .unwrap()
+                .is_none()
+        );
     }
 }

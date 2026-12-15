@@ -415,7 +415,9 @@ impl SubscriptionStore {
         };
         for hold in index.holds.values().flatten() {
             result.pending_count = result.pending_count.saturating_add(1);
-            result.pending_quota = result.pending_quota.saturating_add(hold.amount.max(0) as u64);
+            result.pending_quota = result
+                .pending_quota
+                .saturating_add(hold.amount.max(0) as u64);
             if hold.created_at > 0 && hold.created_at <= now {
                 let age = now.saturating_sub(hold.created_at);
                 result.oldest_age_seconds = Some(result.oldest_age_seconds.unwrap_or(0).max(age));
@@ -707,7 +709,9 @@ impl SubscriptionStore {
                 request_id,
                 applied_quota,
             });
-            let excess = recent.len().saturating_sub(MAX_COMMITTED_SUBSCRIPTION_DEBITS);
+            let excess = recent
+                .len()
+                .saturating_sub(MAX_COMMITTED_SUBSCRIPTION_DEBITS);
             drop(recent.drain(..excess));
             save(&sub, &holds, &recent)?;
             index.committed_debits.insert(id.to_owned(), recent);
@@ -1280,10 +1284,7 @@ mod tests {
             reopened.index.read().committed_debits(&sub.id).len(),
             MAX_COMMITTED_SUBSCRIPTION_DEBITS
         );
-        assert_eq!(
-            reopened.subscription_hold_evidence(&traces[0]),
-            Unknown
-        );
+        assert_eq!(reopened.subscription_hold_evidence(&traces[0]), Unknown);
         let latest = traces.last().unwrap();
         assert_eq!(
             reopened.subscription_hold_evidence(latest),
@@ -1295,10 +1296,7 @@ mod tests {
             .put("usersub:invalid", &"not a subscription")
             .unwrap();
         assert!(reopened.load().is_err());
-        assert_eq!(
-            reopened.subscription_hold_evidence(latest),
-            Unknown
-        );
+        assert_eq!(reopened.subscription_hold_evidence(latest), Unknown);
     }
 
     #[test]

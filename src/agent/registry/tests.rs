@@ -302,6 +302,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "心动梦境角色卡：用户私域创作数据（同 /api/chat/sessions），不给运维 Agent 读写",
         ),
         ("/api/logs/requests/exact", "面向授权用户的单条支持回执，不额外开放给代理"),
+        (
+            "/api/diagnostics/subscription-hold-evidence",
+            "订阅扣费 hold 单条证据回执：admin-only 人工诊断，不向运维代理暴露",
+        ),
         ("/api/logs/gateway-verification", "管理员接入引导的定向验收回执，不向代理暴露用户 Key 状态"),
         ("/api/epay", "支付回调（上游签名校验），不是运维动作"),
         ("/api/stripe", "支付回调（同上）"),

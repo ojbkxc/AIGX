@@ -60,7 +60,9 @@ pub async fn handle_subscription_hold_evidence(
             StatusCode::BAD_REQUEST,
         ));
     }
-    let evidence = state.subscription_store.subscription_hold_evidence(&request_id);
+    let evidence = state
+        .subscription_store
+        .subscription_hold_evidence(&request_id);
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({ "success": true, "data": { "evidence": evidence } })),

@@ -1847,7 +1847,10 @@ mod tests {
         add("/api/diagnostics/breakers", &["get"]);
         add("/api/diagnostics/channels", &["get"]);
         add("/api/diagnostics/summary", &["get"]);
-        add("/api/diagnostics/subscription-hold-evidence/{request_id}", &["get"]);
+        add(
+            "/api/diagnostics/subscription-hold-evidence/{request_id}",
+            &["get"],
+        );
         add("/api/epay/config", &["get", "put"]);
         add("/api/epay/info", &["get"]);
         add("/api/groups", &["get", "post"]);
