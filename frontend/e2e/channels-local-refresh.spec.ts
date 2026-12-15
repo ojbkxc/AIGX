@@ -80,6 +80,12 @@ for (const mode of ['exact', 'filtered', 'wrong-id'] as const) {
       if (await edit.count() === 0) await row.getByTitle('更多操作').click();
       await expect(edit).toBeVisible({ timeout: 800 });
     }).toPass({ timeout: 10_000 });
+    if (mode === 'filtered') {
+      // Clicking the off-screen trigger can deliver its reveal-scroll event after opening.
+      // A late notification with unchanged geometry must not discard the editor entry.
+      await row.evaluate(node => node.dispatchEvent(new Event('scroll')));
+      await expect(edit).toBeVisible();
+    }
     await edit.click();
     const modal = page.getByRole('dialog', { name: '编辑供应商' });
     await modal.getByPlaceholder('例如：OpenAI 官方').fill('fixture-renamed');

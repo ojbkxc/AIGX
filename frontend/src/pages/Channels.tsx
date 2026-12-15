@@ -1249,12 +1249,28 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   // 行内 absolute 弹层（尤其最后一行向下弹出时），fixed 可逃出所有裁剪容器
   const [rowMenuId, setRowMenuId] = useState<string | number | null>(null);
   const [rowMenuPos, setRowMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const rowMenuAnchor = useRef<{ button: HTMLButtonElement; rect: DOMRect; openedAt: number } | null>(null);
   useEffect(() => {
     if (rowMenuId === null) return;
     const handler = (): void => setRowMenuId(null);
     document.addEventListener('mousedown', handler);
-    // 表格横向滚动时关闭菜单（fixed 坐标不随滚动联动）
-    const scrollHandler = (): void => setRowMenuId(null);
+    const scrollHandler = (): void => {
+      const anchor = rowMenuAnchor.current;
+      if (!anchor?.button.isConnected) {
+        setRowMenuId(null);
+        return;
+      }
+      const rect = anchor.button.getBoundingClientRect();
+      // 自动滚动使触发按钮可点后，scroll 有时晚于 click 才送达。
+      // 已就位的按钮不会因此失去菜单，随后真正移动按钮的滚动仍关闭 fixed 菜单。
+      if (Math.abs(rect.top - anchor.rect.top) < 1 && Math.abs(rect.right - anchor.rect.right) < 1) return;
+      if (performance.now() - anchor.openedAt < 150) {
+        setRowMenuPos(pos => ({ top: pos.top + rect.top - anchor.rect.top, left: rect.right }));
+        rowMenuAnchor.current = { ...anchor, rect };
+        return;
+      }
+      setRowMenuId(null);
+    };
     window.addEventListener('scroll', scrollHandler, true);
     return () => {
       document.removeEventListener('mousedown', handler);
@@ -1267,6 +1283,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
     e.stopPropagation();
     if (rowMenuId === id) { setRowMenuId(null); return; }
     const rect = e.currentTarget.getBoundingClientRect();
+    rowMenuAnchor.current = { button: e.currentTarget, rect, openedAt: performance.now() };
     const menuH = 240; // 菜单预估高度（5 项 + 分隔线）
     const below = window.innerHeight - rect.bottom;
     const top = below < menuH && rect.top > menuH
