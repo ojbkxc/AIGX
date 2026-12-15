@@ -9,8 +9,7 @@ import { getJSON, getString, setJSON, setString } from './storage';
 //   pricing.calculate_cost 产出的 i64 已按额度计）。展示时统一
 //   除以当前倍率折成元，再固定两位小数 + 千分位，与
 //   Logs 页 `¥{cost}`、钱包/套餐等金额出口同口径可对账。
-// - token 量级：中文「万/亿」1 位小数 ⇄ 英文 k/M（随界面语言联动，
-//   照 A2A units.js 的 localTokens/englishTokens 算法）。
+// - Token 用量使用独立显示单位；请求数、额度和原始用量不变。
 // - 百分比统一 1 位小数；请求数千分位（量级缩写反而看不出量级差）。
 
 /** 与 zh 语言判定共用的窄类型（避免 lib 层依赖 i18n 实例） */
@@ -96,40 +95,52 @@ function fix(value: number, digits: number): string {
   return String(Number(value.toFixed(digits)));
 }
 
-/** 中文量级：一万以内精确千分位，再往上按 万/亿 两档缩写（A2A localTokens 同款，
- *  含 9999.95 万向上进位成「1亿」的直觉修正） */
-function localTokens(num: number): string {
-  if (num < 10_000) return fmtInt(num, 'zh');
-  if (num < 100_000_000) {
-    const wan = Number((num / 10_000).toFixed(1));
-    return wan >= 10_000 ? `${fix(num / 100_000_000, 1)}亿` : `${wan}万`;
-  }
-  return `${fix(num / 100_000_000, 1)}亿`;
+const ZH_TOKEN_UNITS = [
+  [1e12, '万亿', '萬億', 2],
+  [1e8, '亿', '億', 2],
+  [1e6, '百万', '百萬', 2],
+  [1e4, '万', '萬', 1],
+] as const;
+const EN_TOKEN_UNITS = [
+  [1e12, 'T', 2],
+  [1e9, 'B', 2],
+  [1e6, 'M', 2],
+  [1e3, 'k', 1],
+] as const;
+
+// Keep the original figures available; only the summary label is abbreviated.
+export function fmtTokenExact(value: number | null | undefined, lang?: Lang): string {
+  return typeof value === 'number' && Number.isFinite(value) ? fmtInt(value, lang) : '—';
 }
 
-/** 英文量级：<10k 千分位；<1M 用 k 1 位；其余 M 2 位（A2A englishTokens） */
-function englishTokens(num: number): string {
-  if (num < 10_000) return fmtInt(num, 'en');
-  if (num < 1_000_000) return `${fix(num / 1000, 1)}k`;
-  return `${fix(num / 1_000_000, 2)}M`;
+function localTokens(num: number, lang?: Lang): string {
+  const index = ZH_TOKEN_UNITS.findIndex(([scale]) => Math.abs(num) >= scale);
+  if (index < 0) return fmtInt(num, lang);
+  const [scale, , , digits] = ZH_TOKEN_UNITS[index];
+  const rounded = Number(fix(Math.abs(num) / scale, digits));
+  const next = ZH_TOKEN_UNITS[index - 1];
+  const [unitScale, simplified, traditional, unitDigits] =
+    next && rounded * scale >= next[0] ? next : ZH_TOKEN_UNITS[index];
+  const useTraditional = /^zh[-_](hant|tw|hk|mo)(?:[-_]|$)/i.test(lang ?? '');
+  return `${fix(num / unitScale, unitDigits)}${useTraditional ? traditional : simplified}`;
 }
 
-/** Token 读数：概览卡、图表标注、tooltip 共用这一个出口 */
+function englishTokens(num: number, scaleBy: number = Math.abs(num)): string {
+  if (scaleBy < 10_000) return Number.isInteger(num) ? fmtInt(num, 'en') : fix(num, 1);
+  const [scale, suffix, digits] = EN_TOKEN_UNITS.find(([unit]) => scaleBy >= unit) ?? EN_TOKEN_UNITS[3];
+  return `${fix(num / scale, digits)}${suffix}`;
+}
+
+/** Token 读数：概览、图表和用量日志共用。只改变展示单位。 */
 export function fmtTokens(value: number | null | undefined, lang?: Lang): string {
-  if (value == null) return '—';
-  const n = Number(value) || 0;
-  return isZh(lang) ? localTokens(n) : englishTokens(n);
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return isZh(lang) ? localTokens(value, lang) : englishTokens(value);
 }
 
-/**
- * 纵轴刻度文案。`max` 只在英文档下用到（整条轴统一单位，读起来不用逐刻度
- * 换算量级）；中文档按各刻度自己的量级（与 A2A formatAxis 一致）。
- */
+/** 英文图表使用统一轴单位，中文刻度各用最易读的单位。 */
 export function fmtAxis(value: number, max: number, lang?: Lang): string {
-  if (isZh(lang)) return localTokens(value);
-  if (max >= 1_000_000) return `${fix(value / 1_000_000, 2)}M`;
-  if (max >= 10_000) return `${fix(value / 1000, 1)}k`;
-  return Number.isInteger(value) ? fmtInt(value, 'en') : value.toFixed(1);
+  if (!Number.isFinite(value)) return '—';
+  return isZh(lang) ? localTokens(value, lang) : englishTokens(value, max);
 }
 
 /** 百分比统一 1 位小数（rate 已是 0~100 数值；null → —） */

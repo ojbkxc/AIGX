@@ -23,7 +23,7 @@ export function cn(...inputs: (string | boolean | undefined | null)[]): string {
 
 /**
  * 格式化大数字，供统计卡片与额度展示使用。
- * 口径统一收敛到 `format.ts` 的 `fmtTokens`：中文「万/亿」⇄ 英文 k/M 随界面语言联动
+ * 口径统一收敛到 `format.ts` 的 `fmtTokens`：中文「万/百万/亿/万亿」⇄ 英文 k/M/B/T 随界面语言联动
  * （此前硬编码 万/亿 + zh-CN，英文界面会显示「12.8万」，见 UI-AUDIT-3 S-03）。
  * @param val - 数值
  * @param lang - 界面语言（缺省中文；调用方传 i18n.language）

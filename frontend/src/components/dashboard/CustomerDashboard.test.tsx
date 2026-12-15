@@ -53,7 +53,7 @@ it('does not disguise failed or absent metrics as zero', async () => {
   expect(mocks.keyList).not.toHaveBeenCalled();
 });
 
-it('shows an exact wallet balance beside large units without abbreviating tokens or requests', async () => {
+it('shows an exact wallet balance beside large units while exposing both the compact and exact token count', async () => {
   mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', quota: 400000000, remaining: 234567890 } });
   mocks.overview.mockResolvedValue({ success: true, data: {
     total_requests: 1000, input_tokens: 1000000, output_tokens: 4, total_cost: 1200000,
@@ -64,7 +64,7 @@ it('shows an exact wallet balance beside large units without abbreviating tokens
   expect(await within(wallet).findByText('2.34亿')).toBeTruthy();
   expect(within(wallet).getByText('(234,567,890 额度)')).toBeTruthy();
   const usage = screen.getByRole('region', { name: '我的用量' });
-  for (const value of ['1,000', '1.2百万', '1,000,004']) expect(await within(usage).findByText(value)).toBeTruthy();
+  for (const value of ['1,000', '1.2百万', '1百万', '1,000,004']) expect(await within(usage).findByText(value)).toBeTruthy();
 });
 
 it('shows owned active subscription separately from the wallet, and omits expired and foreign plans', async () => {

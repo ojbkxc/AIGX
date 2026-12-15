@@ -8,8 +8,8 @@ import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
-import { asArray, isAdmin, fmtCompact } from '../lib/utils';
-import { fmtCost, formatDateTime } from '../lib/format';
+import { asArray, isAdmin } from '../lib/utils';
+import { fmtTokens, fmtCost, formatDateTime } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
 import { readLogLinkFilters, writeLogLink } from '../lib/log-filter-link';
 import { requestLogFiltersQuery } from '../lib/request-log-query';
@@ -1523,9 +1523,9 @@ export default function Logs(): JSX.Element {
                       )}
                       {visibleKeySet.has('tokens') && (
                         <td className="lg-cell-tokens">
-                          <span>{fmtCompact(l.input_tokens ?? 0, lang)}</span>
+                          <span>{fmtTokens(l.input_tokens, lang)}</span>
                           <span className="lg-muted"> / </span>
-                          <span>{fmtCompact(l.output_tokens ?? 0, lang)}</span>
+                          <span>{fmtTokens(l.output_tokens, lang)}</span>
                         </td>
                       )}
                       {visibleKeySet.has('cost') && (

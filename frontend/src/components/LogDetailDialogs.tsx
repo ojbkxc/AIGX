@@ -8,7 +8,7 @@ import { parseRequestId } from '../lib/request-id';
 import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
-import { fmtCost, formatDateTime } from '../lib/format';
+import { fmtCost, fmtTokenExact, formatDateTime } from '../lib/format';
 
 /** 详情弹窗的视图分档：概览 / 对话 / 路由 / 原始报文 */
 type DetailTab = 'overview' | 'conversation' | 'route' | 'raw';
@@ -55,8 +55,8 @@ export function RequestLogDetail({ log, admin, onClose }: {
         return log.channel_id ? `#${log.channel_id}` : '—';
       })(),
     }] : []),
-    { label: t('输入 Tokens'), value: String(log.input_tokens ?? 0) },
-    { label: t('输出 Tokens'), value: String(log.output_tokens ?? 0) },
+    { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
+    { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
     ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
     { label: t('费用（日志记录）'), value: yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
     ...(admin ? [

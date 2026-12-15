@@ -33,7 +33,7 @@ describe('fmtCompact', () => {
   it('万/亿中文单位', () => {
     expect(fmtCompact(15_000)).toBe('1.5万');
     expect(fmtCompact(20_000)).toBe('2万');
-    expect(fmtCompact(2_500_000)).toBe('250万');
+    expect(fmtCompact(2_500_000)).toBe('2.5百万');
     expect(fmtCompact(300_000_000)).toBe('3亿');
   });
 

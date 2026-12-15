@@ -598,6 +598,15 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+.customer-token-exact {
+  display: block;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
 .customer-trend summary { min-height: 36px; padding-block: 5px; color: var(--text-main); cursor: pointer; }
 
 @media (max-width: 680px) {
