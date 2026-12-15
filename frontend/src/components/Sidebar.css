@@ -168,3 +168,12 @@
 }
 .sidebar-aside-drawer .sidebar-checkin-link,
 .sidebar-aside-drawer .sidebar-checkin-action { min-height: 44px; }
+
+
+.sidebar-remember-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+}

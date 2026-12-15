@@ -1,6 +1,7 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { clearSession } from '../api/auth-session';
+import { readLastSignIn, saveLastSignIn } from '../lib/last-sign-in';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getLanguageCycle, setLanguage } from '../i18n';
@@ -95,12 +96,15 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     };
   }, [userMenuOpen]);
 
+  const rememberOnLogout = React.useRef(false);
   const handleLogout = async (): Promise<void> => {
+    const remembered = rememberOnLogout.current ? email : null;
     try {
       await api.logout();
     } catch {
       // Ignore logout errors
     }
+    saveLastSignIn(remembered);
     clearSession();
     queryClient.clear();
     navigate('/login', { replace: true });
@@ -287,7 +291,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
                 {currentLanguage.label}
               </span>
             </button>
-            <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); setLogoutConfirmOpen(true); }}>
+            <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); rememberOnLogout.current = readLastSignIn() === email; setLogoutConfirmOpen(true); }}>
               <LogOut size={13} />
               <span>{t('退出登录')}</span>
             </button>
@@ -299,7 +303,16 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
       <ConfirmDialog
         state={logoutConfirmOpen ? {
           title: t('退出登录'),
-          message: t('确定要退出当前账号吗？'),
+          message: (
+            <>
+              <p>{t('确定要退出当前账号吗？')}</p>
+              <label className="sidebar-remember-account">
+                <input type="checkbox" defaultChecked={rememberOnLogout.current}
+                  onChange={(event) => { rememberOnLogout.current = event.currentTarget.checked; }} />
+                {t('在此浏览器记住账号')}
+              </label>
+            </>
+          ),
           confirmText: t('退出'),
           danger: true,
           onConfirm: () => handleLogout(),

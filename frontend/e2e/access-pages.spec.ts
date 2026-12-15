@@ -70,7 +70,7 @@ test('Tab moves from username to password and keeps recovery keyboard accessible
   await expect(recovery.getByLabel('邮箱', { exact: true })).toHaveValue(draft);
 });
 
-test('only verified third-party sign-ins appear, ahead of the email form', async ({ page }) => {
+test('verified third-party sign-ins are compact secondary actions below the primary form', async ({ page, isMobile }) => {
   await page.route('**/api/auth/oauth/providers', (route) => route.fulfill({
     json: { success: true, data: { google: { enabled: true }, github: { enabled: true }, linuxdo: { enabled: false } } },
   }));
@@ -79,12 +79,16 @@ test('only verified third-party sign-ins appear, ahead of the email form', async
   const providers = page.getByRole('group', { name: '第三方登录' });
   const google = providers.getByRole('button', { name: '使用 Google 账号继续', exact: true });
   await expect(google).toBeVisible();
-  await expect(google).toHaveCSS('min-height', '52px');
+  await expect(google).toHaveCSS('min-height', isMobile ? '44px' : '40px');
   await expect(providers.getByRole('button', { name: '使用 GitHub 账号继续', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /LinuxDO/ })).toHaveCount(0);
   const email = page.getByRole('textbox', { name: '邮箱 / 用户名' });
   await expect(email).toBeVisible();
-  expect((await google.boundingBox())!.y).toBeLessThan((await email.boundingBox())!.y);
+  const submit = page.getByRole('button', { name: '登录', exact: true });
+  const primary = (await submit.boundingBox())!;
+  const secondary = (await google.boundingBox())!;
+  expect(secondary.y).toBeGreaterThan(primary.y + primary.height);
+  expect(secondary.height).toBeLessThan(primary.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   await Promise.all([page.waitForURL('**/api/auth/google'), google.click()]);
 });
@@ -96,3 +100,47 @@ test('provider discovery failure leaves the password form and policy links usabl
   await expect(page.getByRole('group', { name: '第三方登录' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '使用条款' })).toBeVisible();
 });
+
+for (const remember of [false, true]) {
+  test(`logout ${remember ? 'explicitly remembers an account' : 'does not remember by default'}`, async ({ page, isMobile }) => {
+    const email = 'reader@example.test';
+    await page.addInitScript((accountEmail) => {
+      if (sessionStorage.getItem('test-session-seeded')) return;
+      sessionStorage.setItem('test-session-seeded', '1');
+      localStorage.setItem('i18n_lang', 'zh');
+      localStorage.setItem('email', accountEmail);
+      localStorage.setItem('role', 'user');
+      localStorage.setItem('token', 'mock-login-session');
+      localStorage.setItem('expires_at', String(Date.now() + 3600000));
+    }, email);
+    await page.route('**/api/auth/logout', (route) => route.fulfill({ json: { success: true } }));
+    await page.goto('/');
+    if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
+    await page.getByRole('button', { name: '账户菜单', exact: true }).click();
+    await page.getByRole('button', { name: '退出登录', exact: true }).click();
+    const logout = page.getByRole('dialog', { name: '退出登录', exact: true });
+    const toggle = logout.getByRole('checkbox', { name: '在此浏览器记住账号' });
+    await expect(toggle).not.toBeChecked();
+    if (remember) await toggle.check();
+    await logout.getByRole('button', { name: '退出', exact: true }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
+    await page.reload();
+    const last = page.getByRole('button', { name: /上次登录的账号/ });
+    const input = page.getByRole('textbox', { name: '邮箱 / 用户名' });
+    await expect(input).toHaveValue('');
+    if (!remember) {
+      await expect(last).toHaveCount(0);
+      return;
+    }
+    await expect(last).toContainText('r•••@example.test');
+    await expect(last).not.toContainText(email);
+    await last.click();
+    await expect(input).toHaveValue(email);
+    await expect(page.getByLabel('密码', { exact: true })).toBeFocused();
+    await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
+    await page.getByRole('button', { name: '移除', exact: true }).click();
+    await page.reload();
+    await expect(last).toHaveCount(0);
+  });
+}

@@ -9059,5 +9059,7 @@
   "找到已记录的待核对预留，不代表已扣费。": "A recorded pending hold was found. This does not confirm a charge.",
   "至少一笔订阅额度扣减已记录。这不代表整笔请求或钱包已结算。": "A debit was recorded for at least one subscription allocation. This does not confirm settlement of the whole request or wallet.",
   "没有足够证据，无法判断是否已结算。": "There is not enough evidence to determine whether settlement occurred.",
-  "暂时无法查询订阅预留，请重试。": "The subscription hold lookup is unavailable. Try again."
+  "暂时无法查询订阅预留，请重试。": "The subscription hold lookup is unavailable. Try again.",
+  "在此浏览器记住账号": "Remember this account in this browser",
+  "上次登录的账号": "Last signed-in account"
 }

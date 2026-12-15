@@ -25,6 +25,11 @@ export const AUTH = {
   MUST_CHANGE_PASSWORD: 'must_change_password',
 } as const;
 
+/** 用户主动保留的本机登录提示；不是鉴权会话。 */
+export const SIGN_IN_HINT = {
+  LAST_ACCOUNT: 'aigx.login.last-account',
+} as const;
+
 /** 外观（主题 / 界面缩放） */
 export const APPEARANCE = {
   THEME: 'theme',
@@ -154,6 +159,7 @@ export type SubscriptionOperationKey = `${typeof BIZ.SUBSCRIPTION_OPERATION_PREF
 /** 固定键的联合类型（各 namespace 的字面量值并集） */
 export type FixedStorageKey =
   | (typeof AUTH)[keyof typeof AUTH]
+  | (typeof SIGN_IN_HINT)[keyof typeof SIGN_IN_HINT]
   | (typeof APPEARANCE)[keyof typeof APPEARANCE]
   | (typeof I18N)[keyof typeof I18N]
   | (typeof SIDEBAR)[keyof typeof SIDEBAR]
@@ -193,6 +199,7 @@ export function dreamlandOwnerKey(legacyKey: string, owner: string): string {
 /** 全部命名空间的聚合出口（调用方统一从这里取键） */
 export const STORAGE_KEYS = {
   AUTH,
+  SIGN_IN_HINT,
   APPEARANCE,
   I18N,
   SIDEBAR,

@@ -199,7 +199,7 @@
 }
 
 .login-page--minimal .login-divider {
-  margin: 19px 0 16px;
+  margin: 16px 0 10px;
 }
 
 .login-page--minimal .login-divider-text {
@@ -208,20 +208,20 @@
 
 .login-page--minimal .login-providers {
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 6px;
 }
 
 .login-page--minimal .btn.login-oauth-btn {
-  min-height: 52px;
+  min-height: 40px;
   justify-content: center;
-  gap: 10px;
-  padding: 10px 16px;
-  font-size: 14px;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
   font-weight: 550;
   line-height: 1.35;
   white-space: normal;
   border: 1px solid var(--access-stroke);
-  border-radius: 999px;
+  border-radius: 11px;
   color: var(--access-ink);
   background: var(--access-bg);
 }
@@ -229,3 +229,47 @@
 .login-page--minimal .btn.login-oauth-btn:hover:not(:disabled) {
   background: var(--access-soft);
 }
+
+.login-page--minimal .login-oauth-icon,
+.login-page--minimal .login-oauth-icon-sm { width: 16px; height: 16px; }
+
+@media (max-width: 767px), (pointer: coarse) {
+  .login-page--minimal .btn.login-oauth-btn { min-height: 44px; }
+}
+
+.login-last-account {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 3px;
+  border: 1px solid var(--access-stroke);
+  border-radius: 12px;
+}
+
+.login-last-account button {
+  min-height: 44px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--access-ink);
+  background: transparent;
+  cursor: pointer;
+}
+
+.login-last-account button:hover { background: var(--access-soft); }
+
+.login-last-account-use {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+}
+
+.login-last-account-use svg { flex: none; }
+.login-last-account-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.login-last-account-text small { color: var(--access-muted); }
+.login-last-account-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.login-last-account-remove { min-width: 44px; flex: none; font-size: 12px; }
