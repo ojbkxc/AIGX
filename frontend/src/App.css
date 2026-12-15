@@ -1614,6 +1614,15 @@ code {
   border-top: 1px solid var(--border-color);
 }
 
+.sidebar-aside:not(.sidebar-aside-drawer) .sidebar-nav,
+.sidebar-aside:not(.sidebar-aside-drawer) .sidebar-nav-group {
+  gap: 1px;
+}
+
+.sidebar-aside:not(.sidebar-aside-drawer) .sidebar-nav-group + .sidebar-nav-group::before {
+  margin-block: 4px;
+}
+
 .sidebar-aside-drawer .nav-item { min-height: 44px; font-size: var(--nav-touch-label-size); }
 
 /* 菜单项（展开/收缩共用一套，收缩态只藏文字） */
@@ -1644,6 +1653,11 @@ code {
   color: var(--text-main);
   background: var(--accent-soft);
   font-weight: 600;
+}
+
+.sidebar-aside:not(.sidebar-aside-drawer, .sidebar-aside-collapsed) .nav-item {
+  min-height: 32px;
+  padding-block: 5px;
 }
 
 .nav-item svg {
@@ -1794,6 +1808,12 @@ code {
   cursor: pointer;
   text-align: left;
   white-space: nowrap;
+}
+
+.sidebar-aside:not(.sidebar-aside-drawer) .sidebar-user-menu button {
+  min-height: 30px;
+  padding-block: 5px;
+  line-height: 1.35;
 }
 
 /* The nav itself scrolls; the account sheet can extend beyond the drawer.

@@ -127,13 +127,13 @@
 }
 
 .sidebar-user-menu .sidebar-checkin-row[data-eligible='true'] {
-  background: var(--success-bg);
-  color: var(--success-text);
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   font-weight: 600;
 }
 
 .sidebar-user-menu .sidebar-checkin-row[data-eligible='true']:hover {
-  box-shadow: inset 0 0 0 1px var(--success-border);
+  background: var(--primary-hover);
 }
 
 .sidebar-remember-account {

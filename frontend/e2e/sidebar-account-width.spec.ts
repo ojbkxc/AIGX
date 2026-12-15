@@ -9,6 +9,8 @@ for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
     const hamburger = page.getByRole('button', { name: '打开菜单', exact: true });
     await hamburger.click();
     const drawer = page.getByRole('dialog', { name: '导航菜单' });
+    const firstLink = drawer.locator('.sidebar-main-links .nav-item').first();
+    expect((await firstLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     const trigger = drawer.getByRole('button', { name: '账户菜单' });
     const before = (await drawer.boundingBox())!;
     await trigger.click();
@@ -49,10 +51,19 @@ test('desktop account menu keeps its compact anchored position', async ({ page }
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginAsUser(page);
   await page.goto('/');
+  const links = page.locator('.sidebar-aside:not(.sidebar-aside-drawer) .sidebar-nav-group').first().getByRole('link');
+  const first = (await links.nth(0).boundingBox())!;
+  const second = (await links.nth(1).boundingBox())!;
+  expect(first.height).toBeGreaterThanOrEqual(30);
+  expect(first.height).toBeLessThanOrEqual(34);
+  expect(second.y - first.y - first.height).toBeLessThanOrEqual(2);
   const trigger = page.getByRole('button', { name: '账户菜单' });
   await trigger.click();
   const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
   await expect(menu).toBeVisible();
+  const profile = (await menu.getByRole('button', { name: '个人中心' }).boundingBox())!;
+  expect(profile.height).toBeGreaterThanOrEqual(30);
+  expect(profile.height).toBeLessThanOrEqual(32);
   expect((await menu.boundingBox())!.width).toBeLessThan(260);
   expect((await menu.boundingBox())!.y).toBeLessThan((await trigger.boundingBox())!.y);
 });
@@ -89,30 +100,37 @@ test('avatar language switches on one action, preserves context and persists on 
   await expect(translatedMenu.getByRole('button', { name: '简体中文. 切换语言: English' })).toBeVisible();
 });
 
-test('one avatar check-in row claims when highlighted and opens the details when grey', async ({ page, isMobile }) => {
-  await loginAsUser(page);
-  let claims = 0;
-  await page.route(/\/api\/checkin(?:\?|$)/, async route => {
-    if (route.request().method() === 'POST') {
-      claims++;
-      await route.fulfill({ json: { success: true, data: { quota_awarded: 100 } } });
-    } else {
-      await route.fulfill({ json: { success: true, data: { enabled: true, checked_today: claims > 0, completed_calls: 3, required_calls: 3, eligible: true } } });
-    }
+for (const theme of ['light', 'dark'] as const) {
+  test(`one avatar check-in row uses high contrast in ${theme} and opens details when grey`, async ({ page, isMobile }) => {
+    await loginAsUser(page);
+    await page.addInitScript(mode => localStorage.setItem('theme', mode), theme);
+    let claims = 0;
+    await page.route(/\/api\/checkin(?:\?|$)/, async route => {
+      if (route.request().method() === 'POST') {
+        claims++;
+        await route.fulfill({ json: { success: true, data: { quota_awarded: 100 } } });
+      } else {
+        await route.fulfill({ json: { success: true, data: { enabled: true, checked_today: claims > 0, completed_calls: 3, required_calls: 3, eligible: true } } });
+      }
+    });
+    await page.goto('/');
+    if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
+    await page.getByRole('button', { name: '账户菜单', exact: true }).click();
+    const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
+    const row = menu.getByRole('button', { name: '每日签到', exact: true });
+    await expect(row).toHaveAttribute('data-eligible', 'true');
+    await expect(row).toHaveCSS('background-color', theme === 'light' ? 'rgb(33, 33, 33)' : 'rgb(243, 243, 243)');
+    await expect(row).toHaveCSS('color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(23, 23, 23)');
+    if (isMobile) expect((await row.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await expect(menu.getByRole('button', { name: '立即签到' })).toHaveCount(0);
+    await row.focus();
+    await page.keyboard.press('Enter');
+    await expect(row).toHaveAttribute('data-eligible', 'false');
+    await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(row).toBeFocused();
+    expect(claims).toBe(1);
+    await row.click();
+    await expect(page).toHaveURL(/\/profile\?section=checkin$/);
+    expect(claims).toBe(1);
   });
-  await page.goto('/');
-  if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
-  await page.getByRole('button', { name: '账户菜单', exact: true }).click();
-  const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
-  const row = menu.getByRole('button', { name: '每日签到', exact: true });
-  await expect(row).toHaveAttribute('data-eligible', 'true');
-  await expect(menu.getByRole('button', { name: '立即签到' })).toHaveCount(0);
-  await row.focus();
-  await page.keyboard.press('Enter');
-  await expect(row).toHaveAttribute('data-eligible', 'false');
-  await expect(row).toBeFocused();
-  expect(claims).toBe(1);
-  await row.click();
-  await expect(page).toHaveURL(/\/profile\?section=checkin$/);
-  expect(claims).toBe(1);
-});
+}
