@@ -677,6 +677,43 @@ impl UserStore {
         })
     }
 
+    /// Project matching rows under one read guard. Callers must not acquire
+    /// other store locks or do I/O here. Only the requested page is mapped.
+    pub(crate) fn project_page<T>(
+        &self,
+        start: usize,
+        size: usize,
+        rank: impl Fn(&User) -> Option<u8>,
+        project: impl Fn(&User) -> T,
+    ) -> (Vec<T>, usize) {
+        let users = self.by_id.read();
+        let mut matches: Vec<_> = users
+            .values()
+            .filter_map(|user| {
+                rank(user).map(|r| {
+                    (
+                        (r, std::cmp::Reverse(user.created_at), user.id.as_str()),
+                        user,
+                    )
+                })
+            })
+            .collect();
+        let total = matches.len();
+        if start >= total {
+            return (Vec::new(), total);
+        }
+        if start > 0 {
+            matches.select_nth_unstable_by_key(start, |entry| entry.0);
+        }
+        let tail = &mut matches[start..];
+        if size < tail.len() {
+            tail.select_nth_unstable_by_key(size, |entry| entry.0);
+        }
+        let page = &mut tail[..size.min(total - start)];
+        page.sort_unstable_by_key(|entry| entry.0);
+        (page.iter().map(|entry| project(entry.1)).collect(), total)
+    }
+
     pub fn list(&self) -> Vec<User> {
         let mut users: Vec<User> = self.by_id.read().values().cloned().collect();
         users.sort_by_key(|b| std::cmp::Reverse(b.created_at));
@@ -1769,6 +1806,24 @@ mod tests {
         UserStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn projected_pages_are_stable_across_timestamp_ties_and_filter_before_paging() {
+        let users = store();
+        for (id, created_at) in [("c", 1), ("b", 2), ("a", 2), ("d", 4)] {
+            let row: User = serde_json::from_value(serde_json::json!({
+                "id": id, "username": id, "email": id, "password": "", "created_at": created_at
+            }))
+            .unwrap();
+            users.by_id.write().insert(id.to_owned(), row);
+        }
+        let page =
+            |start| users.project_page(start, 1, |u| (u.id != "d").then_some(0), |u| u.id.clone());
+        assert_eq!(page(0), (vec!["a".to_string()], 3));
+        assert_eq!(page(1), (vec!["b".to_string()], 3));
+        assert_eq!(page(2), (vec!["c".to_string()], 3));
+        assert_eq!(page(usize::MAX), (Vec::new(), 3));
     }
 
     #[test]

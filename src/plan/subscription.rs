@@ -497,6 +497,16 @@ impl SubscriptionStore {
         subs
     }
 
+    pub(crate) fn active_user_ids(&self, now: i64, ends_by: Option<i64>) -> HashSet<String> {
+        self.index
+            .read()
+            .by_id
+            .values()
+            .filter(|s| s.is_active_at(now) && ends_by.is_none_or(|end| s.end_time <= end))
+            .map(|s| s.user_id.clone())
+            .collect()
+    }
+
     pub(crate) fn has_active_count_billing(&self, user_id: &str, now: i64) -> bool {
         self.index
             .read()

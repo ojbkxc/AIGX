@@ -692,6 +692,19 @@ impl ApiKeyStore {
         Ok(())
     }
 
+    /// Last settled usage across the user's current keys. No key material
+    /// or per-key history is copied into the admin audience snapshot.
+    pub(crate) fn last_usage_by_user(&self) -> HashMap<String, i64> {
+        let mut latest = HashMap::new();
+        for key in self.keys.read().values() {
+            if let (Some(id), Some(at)) = (&key.user_id, key.last_used_at) {
+                let last = latest.entry(id.clone()).or_insert(at);
+                *last = (*last).max(at);
+            }
+        }
+        latest
+    }
+
     /// 列出所有密钥
     pub fn list(&self) -> Vec<ApiKey> {
         self.keys.read().values().map(|k| (**k).clone()).collect()

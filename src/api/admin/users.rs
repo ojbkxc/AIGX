@@ -135,6 +135,18 @@ pub struct ListUsersQuery {
     pub user_id: Option<String>,
     #[serde(default)]
     pub identity_only: bool,
+    pub group: Option<String>,
+    pub status: Option<String>,
+    pub min_remaining: Option<i64>,
+    pub max_remaining: Option<i64>,
+    pub registered_since: Option<i64>,
+    pub registered_before: Option<i64>,
+    pub active_since: Option<i64>,
+    pub inactive_before: Option<i64>,
+    pub subscribed: Option<bool>,
+    pub expires_by: Option<i64>,
+    #[serde(default)]
+    pub selection_only: bool,
 }
 
 pub async fn handle_list_users(
@@ -145,46 +157,61 @@ pub async fn handle_list_users(
     let _config = verify_admin(&state, &headers).await?;
     let keyword = q.keyword.trim().to_lowercase();
     let user_id = q.user_id.as_deref().filter(|id| !id.is_empty());
-    let mut all: Vec<User> = state
-        .user_store
-        .list()
-        .into_iter()
-        .filter(|u| {
-            user_id.map_or_else(
-                || {
-                    keyword.is_empty()
-                        || u.email.to_lowercase().contains(&keyword)
-                        || u.username.to_lowercase().contains(&keyword)
-                        || (!q.identity_only && u.remark.to_lowercase().contains(&keyword))
-                },
-                |id| u.id.as_str() == id,
-            )
-        })
-        .collect();
-    if q.identity_only && !keyword.is_empty() {
-        all.sort_by_key(|user| {
-            let email = user.email.to_lowercase();
-            let username = user.username.to_lowercase();
-            if email == keyword {
-                0
-            } else if username == keyword {
-                1
-            } else {
-                2
-            }
-        });
+    let now = chrono::Utc::now().timestamp();
+    let active = (q.subscribed.is_some() || q.expires_by.is_some())
+        .then(|| state.subscription_store.active_user_ids(now, q.expires_by));
+    let usage = (q.active_since.is_some() || q.inactive_before.is_some())
+        .then(|| state.api_key_store.last_usage_by_user());
+    let rank = |u: &User| -> Option<u8> {
+        if (q.selection_only && (u.is_admin() || is_default_admin(u)))
+            || user_id.is_some_and(|id| u.id != id)
+            || q.group.as_ref().is_some_and(|group| group != &u.group)
+            || q.status.as_ref().is_some_and(|status| status != &u.status)
+            || q.min_remaining.is_some_and(|min| u.remaining() < min)
+            || q.max_remaining.is_some_and(|max| u.remaining() > max)
+            || q.registered_since.is_some_and(|t| u.created_at < t)
+            || q.registered_before.is_some_and(|t| u.created_at >= t)
+            || active
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&u.id) != q.subscribed.unwrap_or(true))
+        {
+            return None;
+        }
+        let last = usage.as_ref().and_then(|map| map.get(&u.id)).copied();
+        if q.active_since.is_some_and(|t| last.is_none_or(|at| at < t))
+            || q.inactive_before
+                .is_some_and(|t| last.is_some_and(|at| at >= t) || u.created_at >= t)
+        {
+            return None;
+        }
+        if keyword.is_empty() || user_id.is_some() {
+            return Some(0);
+        }
+        let email = u.email.to_lowercase();
+        let username = u.username.to_lowercase();
+        if q.identity_only && email == keyword {
+            return Some(0);
+        }
+        if q.identity_only && username == keyword {
+            return Some(1);
+        }
+        (email.contains(&keyword)
+            || username.contains(&keyword)
+            || (!q.identity_only && u.remark.to_lowercase().contains(&keyword)))
+        .then_some(2)
+    };
+    if q.selection_only {
+        let (ids, total) = state
+            .user_store
+            .project_page(0, usize::MAX, rank, |u| u.id.clone());
+        return Ok(Json(json!({"success": true, "data": ids, "total": total})));
     }
-    let total = all.len();
     let page = q.page.max(1);
     let size = q.page_size.unwrap_or(q.size).clamp(1, 500);
-    // saturating_mul：page 无上限时 `(page-1)*size` 会 usize 溢出
     let start_idx = page.saturating_sub(1).saturating_mul(size);
-    let data: Vec<Value> = if start_idx >= total {
-        Vec::new()
-    } else {
-        let end_idx = (start_idx + size).min(total);
-        all[start_idx..end_idx].iter().map(mask_user).collect()
-    };
+    let (data, total) = state
+        .user_store
+        .project_page(start_idx, size, rank, mask_user);
     Ok(Json(serde_json::json!({
         "success": true,
         "data": data,
