@@ -238,7 +238,7 @@ test('an unreadable layout retains the local view and never writes back on focus
   expect(puts).toBe(0);
 });
 
-test('menu labels stay compact without shrinking click targets', async ({ page, isMobile }) => {
+test('menu labels and desktop rows stay compact without shrinking mobile touch targets', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
   await page.goto('/');
   await openSidebar(page);
@@ -255,7 +255,12 @@ test('menu labels stay compact without shrinking click targets', async ({ page, 
   await expect(search).toHaveCSS('font-size', isMobile ? '13px' : '12px');
   if (isMobile) expect((await search.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await expect(dashboard.locator('span')).toHaveCSS('white-space', 'nowrap');
-  expect((await dashboard.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(isMobile ? 44 : 38);
+  const dashboardHeight = (await dashboard.boundingBox())?.height ?? 0;
+  if (isMobile) {
+    expect(dashboardHeight).toBeGreaterThanOrEqual(44);
+  } else {
+    expect(dashboardHeight).toBeCloseTo(32, 0);
+  }
   await dashboard.click({ trial: true });
   if (isMobile) {
     const more = side.getByRole('button', { name: '更多', exact: true });
