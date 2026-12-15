@@ -19,6 +19,8 @@ use super::common::{
 /// 批量生成兑换码请求
 #[derive(Debug, Deserialize)]
 pub struct BatchRedemptionRequest {
+    pub operation_id: Option<String>,
+    pub recipient_id: Option<String>,
     pub count: usize,
     pub quota: i64,
     #[serde(default)]
@@ -81,21 +83,52 @@ pub async fn handle_batch_redemptions(
     Json(body): Json<BatchRedemptionRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    match state
-        .redemption_store
-        .batch_generate(body.count, body.quota, &body.name, body.expires_at)
+    let operation = match &body.operation_id {
+        Some(id) => uuid::Uuid::parse_str(id)
+            .map_err(|_| error_response("Invalid operation ID", StatusCode::BAD_REQUEST))?,
+        None => uuid::Uuid::new_v4(),
+    };
+    if body
+        .recipient_id
+        .as_ref()
+        .is_some_and(|id| state.user_store.get_by_id(id).is_none())
     {
-        Ok(codes) => {
-            let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(
-                &state,
-                &admin_id,
-                "create",
-                "redemptions:batch",
-                None,
-                Some(serde_json::json!({ "count": body.count, "quota": body.quota })),
-            );
-            Ok(Json(serde_json::json!({ "success": true, "data": codes })))
+        return Err(error_response("Unknown recipient", StatusCode::BAD_REQUEST));
+    }
+    let spec = crate::redemption::IssueSpec {
+        count: body.count,
+        quota: body.quota,
+        name: body.name,
+        expires_at: body.expires_at,
+        recipient_id: body.recipient_id,
+    };
+    let store = state.redemption_store.clone();
+    let result = tokio::task::spawn_blocking(move || store.issue(operation, spec))
+        .await
+        .map_err(|_| {
+            error_response(
+                "Batch result unavailable",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+    match result {
+        Ok((codes, replayed)) => {
+            if !replayed {
+                let admin_id = admin_id_from_session(&state, &headers).await;
+                record_audit(
+                    &state,
+                    &admin_id,
+                    "create",
+                    "redemptions:batch",
+                    None,
+                    Some(
+                        serde_json::json!({ "batch_id": operation.to_string(), "count": body.count, "quota": body.quota }),
+                    ),
+                );
+            }
+            Ok(Json(
+                serde_json::json!({ "success": true, "data": codes, "replayed": replayed, "batch_id": operation.to_string() }),
+            ))
         }
         Err(e) => Err(error_response(
             &format!("Failed to generate redemptions: {e}"),

@@ -36,6 +36,8 @@ pub struct Redemption {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_id: Option<String>,
     /// 面额（配额单位）
     #[serde(default = "default_quota")]
     pub quota: i64,
@@ -100,6 +102,7 @@ impl Redemption {
             code: code.into(),
             name: name.into(),
             batch_id: None,
+            recipient_id: None,
             quota,
             status: STATUS_UNUSED,
             used_by: None,
@@ -150,6 +153,24 @@ impl Redemption {
 
 // ── RedemptionStore ────────────────────────────────────────────────
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct IssueSpec {
+    pub count: usize,
+    pub quota: i64,
+    pub name: String,
+    pub expires_at: i64,
+    pub recipient_id: Option<String>,
+}
+
+// Store the exact set of IDs before issuing the first voucher. A retry after a
+// partial JSON write resumes those IDs. No second copy of a code is retained.
+#[derive(Clone, Serialize, Deserialize)]
+struct IssueReceipt {
+    spec: IssueSpec,
+    ids: Vec<String>,
+    complete: bool,
+}
+
 /// 兑换码存储。
 ///
 /// key 格式：
@@ -187,13 +208,6 @@ impl RedemptionStore {
         Ok(())
     }
 
-    fn persist(&self, r: &Redemption) -> anyhow::Result<()> {
-        self.store.put(&format!("redemption:{}", r.id), r)?;
-        self.store
-            .put(&format!("redemption_code:{}", r.code), &r.id)?;
-        Ok(())
-    }
-
     /// 生成随机兑换码（16 位大写字母数字，去除易混淆字符 0/O/1/I）
     pub fn generate_code() -> String {
         const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -206,9 +220,7 @@ impl RedemptionStore {
             .collect()
     }
 
-    /// 批量生成兑换码。
-    ///
-    /// 返回生成的 Redemption 列表。若 quota <= 0 则报错。
+    #[cfg(test)]
     pub fn batch_generate(
         &self,
         count: usize,
@@ -216,37 +228,87 @@ impl RedemptionStore {
         name: &str,
         expires_at: i64,
     ) -> anyhow::Result<Vec<Redemption>> {
-        if count == 0 {
-            anyhow::bail!("count must be positive");
-        }
-        if quota <= 0 {
-            anyhow::bail!("quota must be positive");
-        }
-        let batch_id = uuid::Uuid::new_v4().to_string();
-        let mut generated = Vec::with_capacity(count);
+        Ok(self
+            .issue(
+                uuid::Uuid::new_v4(),
+                IssueSpec {
+                    count,
+                    quota,
+                    name: name.into(),
+                    expires_at,
+                    recipient_id: None,
+                },
+            )?
+            .0)
+    }
+
+    pub(crate) fn issue(
+        &self,
+        operation: uuid::Uuid,
+        spec: IssueSpec,
+    ) -> anyhow::Result<(Vec<Redemption>, bool)> {
+        anyhow::ensure!(spec.count > 0, "count must be positive");
+        anyhow::ensure!(spec.quota > 0, "quota must be positive");
+        let batch_id = operation.to_string();
+        let receipt_key = format!("redemption_batch:{batch_id}");
         let mut by_id = self.by_id.write();
         let mut by_code = self.by_code.write();
-        for _ in 0..count {
-            // 生成唯一 code（重试避免冲突）
-            let mut attempts = 0;
-            let code = loop {
-                let c = Self::generate_code();
-                if !by_code.contains_key(&c) {
-                    break c;
+        let mut receipt = self
+            .store
+            .mutate::<IssueReceipt, _>(&receipt_key, move |previous| {
+                if let Some(previous) = previous {
+                    anyhow::ensure!(previous.spec == spec, "batch parameters changed");
+                    return Ok(previous);
                 }
-                attempts += 1;
-                if attempts > 100 {
-                    anyhow::bail!("failed to generate unique code after 100 attempts");
-                }
+                let mut ids = Vec::new();
+                ids.try_reserve_exact(spec.count)?;
+                ids.extend((0..spec.count).map(|_| uuid::Uuid::new_v4().to_string()));
+                Ok(IssueReceipt {
+                    spec,
+                    ids,
+                    complete: false,
+                })
+            })?;
+        let replayed = receipt.complete;
+        let mut generated = Vec::with_capacity(receipt.ids.len());
+        for id in &receipt.ids {
+            let key = format!("redemption:{id}");
+            let row = if let Some(existing) = self.store.get::<Redemption>(&key)? {
+                existing
+            } else {
+                anyhow::ensure!(!replayed, "a code in this batch has been deleted");
+                let code = (0..100)
+                    .map(|_| Self::generate_code())
+                    .find(|code| !by_code.contains_key(code))
+                    .ok_or_else(|| anyhow::anyhow!("failed to generate unique code"))?;
+                let spec = &receipt.spec;
+                let mut row = Redemption::new(code, spec.quota, &spec.name, spec.expires_at);
+                row.id.clone_from(id);
+                row.batch_id = Some(batch_id.clone());
+                row.recipient_id.clone_from(&spec.recipient_id);
+                anyhow::ensure!(
+                    self.store.put_if_absent(&key, &row)?,
+                    "concurrent issue in progress"
+                );
+                row
             };
-            let mut r = Redemption::new(code, quota, name, expires_at);
-            r.batch_id = Some(batch_id.clone());
-            self.persist(&r)?;
-            by_id.insert(r.id.clone(), r.clone());
-            by_code.insert(r.code.clone(), r.id.clone());
-            generated.push(r);
+            anyhow::ensure!(
+                row.batch_id.as_ref() == Some(&batch_id) && row.archived_at.is_none(),
+                "batch is no longer available"
+            );
+            if !replayed {
+                self.store
+                    .put(&format!("redemption_code:{}", row.code), id)?;
+            }
+            by_id.insert(id.clone(), row.clone());
+            by_code.insert(row.code.clone(), id.clone());
+            generated.push(row);
         }
-        Ok(generated)
+        if !replayed {
+            receipt.complete = true;
+            self.store.put(&receipt_key, &receipt)?;
+        }
+        Ok((generated, replayed))
     }
 
     /// Administrative list ordered newest first, with a stable tie breaker.
@@ -371,6 +433,14 @@ impl RedemptionStore {
         if r.status == STATUS_USED || r.archived_at.is_some() {
             anyhow::bail!("cannot delete used redemption");
         }
+        if let Some(batch) = &r.batch_id {
+            anyhow::ensure!(
+                self.store
+                    .get::<IssueReceipt>(&format!("redemption_batch:{batch}"))?
+                    .is_none_or(|receipt| receipt.complete),
+                "batch issue still in progress"
+            );
+        }
         self.store.delete(&format!("redemption:{}", r.id))?;
         self.store.delete(&format!("redemption_code:{}", r.code))?;
         self.by_code.write().remove(&r.code);
@@ -394,7 +464,7 @@ impl RedemptionStore {
         let saved = self.store.mutate::<Redemption, _>(&key, move |current| {
             let mut claim = current.ok_or(InvalidRedemption("invalid redemption code"))?;
             anyhow::ensure!(
-                claim.code == code,
+                claim.code == code && claim.recipient_id.as_ref().is_none_or(|id| id == &owner),
                 InvalidRedemption("invalid redemption code")
             );
             if claim.status == STATUS_USED
@@ -552,6 +622,42 @@ mod tests {
         let code = s.batch_generate(1, 50, "legacy", 0).unwrap().remove(0);
         s.redeem(&code.code, "user").unwrap();
         assert!(s.claim_for_wallet(&code.code, "user").is_err());
+    }
+
+    #[test]
+    fn directed_issue_is_replayable_across_restarts_and_never_replaces_deleted_codes() {
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_owned()));
+        let op = uuid::Uuid::new_v4();
+        let spec = IssueSpec {
+            count: 2,
+            quota: 10,
+            name: "bonus".into(),
+            expires_at: 0,
+            recipient_id: Some("owner".to_owned()),
+        };
+        let (issued, replay) = RedemptionStore::new(db.clone())
+            .issue(op, spec.clone())
+            .unwrap();
+        assert!(!replay);
+        let store = RedemptionStore::new(db);
+        let (same, replay) = store.issue(op, spec.clone()).unwrap();
+        assert!(replay);
+        assert_eq!(issued[0].code, same[0].code);
+        assert!(store
+            .issue(
+                op,
+                IssueSpec {
+                    quota: 11,
+                    ..spec.clone()
+                }
+            )
+            .is_err());
+        assert!(store.claim_for_wallet(&same[0].code, "other").is_err());
+        assert!(store.claim_for_wallet(&same[0].code, "owner").is_ok());
+        store.delete(&same[1].id).unwrap();
+        assert!(store.issue(op, spec).is_err());
+        assert_eq!(store.list(false).len(), 1);
     }
 
     #[test]

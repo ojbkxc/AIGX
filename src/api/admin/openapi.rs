@@ -737,7 +737,7 @@ fn paths_payment() -> Value {
             ])
         },
         "/api/redemptions/batch": {
-            "post": op_body("支付", "批量生成兑换码", "count: integer, quota: integer")
+            "post": op_body("支付", "批量生成兑换码", "count: integer, quota: integer, operation_id?: uuid, recipient_id?: string")
         },
         "/api/redemptions/{id}": {
             "delete": op_params("支付", "删除兑换码", &[path_param("id")])
