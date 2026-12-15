@@ -1337,6 +1337,18 @@ mod tests {
     }
 
     #[test]
+    fn breaker_defaults_off_without_overwriting_explicit_settings() {
+        let missing: RoutingPolicy = serde_json::from_str(r#"{"breaker":{}}"#).unwrap();
+        assert!(!missing.breaker.enabled);
+        for enabled in [true, false] {
+            let policy: RoutingPolicy =
+                serde_json::from_value(serde_json::json!({"breaker": {"enabled": enabled}}))
+                    .unwrap();
+            assert_eq!(policy.breaker.enabled, enabled);
+        }
+    }
+
+    #[test]
     fn store_update_hot_swap() {
         let store = RoutingPolicyStore::in_memory(RoutingPolicy::default());
         let mut p = store.snapshot();

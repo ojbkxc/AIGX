@@ -705,6 +705,12 @@ impl CircuitBreaker {
         Self::state_of(&entry, self.threshold(), self.cooldown())
     }
 
+    /// Whether the global switch and current state actively exclude this channel.
+    /// Keep raw state available via `get_state` for accounting and diagnostics.
+    pub(crate) fn is_open_for_routing(&self, channel_id: &str) -> bool {
+        self.is_enabled() && self.get_state(channel_id) == "open"
+    }
+
     /// 基于 entry 值计算状态（不查 map）。
     fn state_of(
         entry: &UpstreamState,
@@ -973,6 +979,7 @@ mod tests {
         // 关闭态：拦截不生效
         assert!(cb.allow_request("ch1"));
         assert!(cb.allows_read_only("ch1"));
+        assert!(!cb.is_open_for_routing("ch1"));
         // 记账保留：失败计数与状态可见（诊断面板仍能看到"若开启会熔断"）
         let snap = cb.snapshot_all().into_iter().next().unwrap();
         assert_eq!(snap.failure_count, 2);
@@ -981,6 +988,7 @@ mod tests {
         // 重新开启：拦截恢复（无需重启，下一请求即生效）
         cb.set_enabled(true);
         assert!(!cb.allow_request("ch1"));
+        assert!(cb.is_open_for_routing("ch1"));
         assert!(cb.is_enabled());
     }
 

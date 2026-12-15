@@ -1500,7 +1500,7 @@ fn automatic_chat_exclusion(
         Some("渠道类型已下线")
     } else if store.is_in_cooldown(&ch.id) {
         Some("渠道冷却中")
-    } else if store.circuit_breaker().get_state(&ch.id) == "open" {
+    } else if store.circuit_breaker().is_open_for_routing(&ch.id) {
         Some("渠道断路器打开")
     } else if store.circuit_breaker().is_rate_limited(&ch.id) || !store.aimd_allows(&ch.id) {
         Some("渠道限速中")
@@ -3288,6 +3288,7 @@ mod tests {
             Some("渠道冷却中")
         );
 
+        store.circuit_breaker().set_enabled(true);
         ch = failover_channel("gate-breaker", 0);
         store
             .circuit_breaker()
@@ -3296,6 +3297,13 @@ mod tests {
             automatic_chat_exclusion(&store, &ch, model),
             Some("渠道断路器打开")
         );
+        // Hard auth cooldown remains in force when the breaker is switched off.
+        store.circuit_breaker().set_enabled(false);
+        assert_eq!(
+            automatic_chat_exclusion(&store, &ch, model),
+            Some("渠道限速中")
+        );
+        store.circuit_breaker().set_enabled(true);
 
         ch = failover_channel("gate-aimd", 0);
         store.aimd_on_rate_limited(&ch.id, Some(60));

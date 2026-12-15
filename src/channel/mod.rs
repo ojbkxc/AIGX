@@ -1621,7 +1621,7 @@ impl ChannelStore {
     /// 与 [`Self::collect_candidates`] 的过滤条件同源，但**无副作用**：
     /// - 冷却判定用 [`Self::is_in_cooldown`]（纯查询），**不**调用
     ///   [`Self::is_dispatch_allowed`]（后者会占用半开试探名额）；
-    /// - 断路器只看 `get_state() == "open"`，不消耗 `allow_request` 的租约。
+    /// - 断路器走只读开关与 Open 状态判断，不消耗试探租约。
     ///
     /// 原因码（`&'static str`，前端/日志按码映射文案）：
     /// `channel_disabled` / `cooldown` / `circuit_open` / `model_isolated` /
@@ -1638,13 +1638,13 @@ impl ChannelStore {
                 out.push((c.id.clone(), "channel_disabled"));
             } else if self.is_in_cooldown(&c.id) {
                 out.push((c.id.clone(), "cooldown"));
-            } else if self.circuit_breaker.get_state(&c.id) == "open" {
+            } else if self.circuit_breaker.is_open_for_routing(&c.id) {
                 out.push((c.id.clone(), "circuit_open"));
             } else if self.is_model_isolated(&c.id, model) {
                 out.push((c.id.clone(), "model_isolated"));
             } else if self.is_transient_model_cooling(&c.id, model) {
                 out.push((c.id.clone(), "model_transient_cooldown"));
-            } else if !self.aimd_allows(&c.id) {
+            } else if self.circuit_breaker.is_rate_limited(&c.id) || !self.aimd_allows(&c.id) {
                 out.push((c.id.clone(), "aimd_limited"));
             }
         }
@@ -4945,6 +4945,7 @@ mod tests {
     fn explain_filtered_reports_reasons() {
         with_secret_dir("explain", || {
             let s = store();
+            s.circuit_breaker().set_enabled(true);
             s.add(sample("cool", 5, vec!["m"])).unwrap();
             s.mark_cooldown("cool", "近期失败".to_string(), 60);
             let mut off = sample("off", 1, vec!["m"]);
@@ -4982,6 +4983,14 @@ mod tests {
                 !reasons.iter().any(|(cid, _)| cid == "other"),
                 "不匹配模型的渠道不该出现在解释里：{reasons:?}"
             );
+
+            s.circuit_breaker().set_enabled(false);
+            let reasons = s.explain_filtered("m");
+            assert!(!reasons.iter().any(|(id, _)| id == "tripped"));
+            assert!(reasons
+                .iter()
+                .any(|(id, reason)| id == "cool" && *reason == "cooldown"));
+            assert_eq!(s.circuit_breaker().get_state("tripped"), "open");
         });
     }
 

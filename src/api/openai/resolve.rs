@@ -742,7 +742,11 @@ pub(crate) fn target_declared_available(state: &AppState, target: &str) -> bool 
                 .iter()
                 .any(|m| m.eq_ignore_ascii_case(target))
             && !state.channel_store.is_in_cooldown(&c.id)
-            && state.channel_store.circuit_breaker().get_state(&c.id) != "open"
+            && !state
+                .channel_store
+                .circuit_breaker()
+                .is_open_for_routing(&c.id)
+            && !state.channel_store.circuit_breaker().is_rate_limited(&c.id)
             && !state.channel_store.is_model_isolated(&c.id, target)
             && !state
                 .channel_store
@@ -1502,12 +1506,18 @@ pub(crate) fn chat_test_candidates(
                 CHAT_TEST_TIER_THROTTLED,
                 Some("冷却中（近期失败）".to_string()),
             )
-        } else if state.channel_store.circuit_breaker().get_state(&ch.id) == "open" {
+        } else if state
+            .channel_store
+            .circuit_breaker()
+            .is_open_for_routing(&ch.id)
+        {
             (
                 CHAT_TEST_TIER_THROTTLED,
                 Some("断路器打开（连续失败）".to_string()),
             )
-        } else if !state.channel_store.aimd_allows(&ch.id) {
+        } else if state.channel_store.circuit_breaker().is_rate_limited(&ch.id)
+            || !state.channel_store.aimd_allows(&ch.id)
+        {
             (
                 CHAT_TEST_TIER_THROTTLED,
                 Some("限速冷却中（自适应降速）".to_string()),
