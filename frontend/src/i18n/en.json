@@ -9072,5 +9072,7 @@
   "移除上次登录的账号": "Remove the last signed-in account",
   "登录其他账户": "Sign in to another account",
   "创建账户": "Create account",
-  "返回账户选择": "Back to account selection"
+  "返回账户选择": "Back to account selection",
+  "搜索名称、分组或脱敏密钥": "Search name, group or masked key",
+  "所属用户邮箱（精确匹配）": "Owner email (exact match)"
 }

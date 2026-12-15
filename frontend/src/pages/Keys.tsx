@@ -344,6 +344,7 @@ export function KeysPanel({
   // ── 批量选择 / 搜索 / 分页 / 行操作菜单（对齐渠道页） ──
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [search, setSearch] = useState('');
+  const [ownerEmail, setOwnerEmail] = useState('');
   /** 状态分段筛选（对齐 A2A keys 页）：全部 / 启用 / 停用 / 设有限制 */
   const [statusFilter, setStatusFilter] = useState<KeyStatusFilter>('all');
   // 管理员视角切换（需求 4）：管理员进入本页**默认**查看全系统令牌，
@@ -508,6 +509,8 @@ export function KeysPanel({
     const next = !viewAllRef.current;
     viewAllRef.current = next;
     setViewAll(next);
+    setOwnerEmail('');
+    setRowMenuId(null);
     setSelected(new Set());
     setPage(1);
     void load(next);
@@ -515,9 +518,12 @@ export function KeysPanel({
 
   // 前端过滤（后端令牌接口无 search 参数，全量拉回后本地匹配——名称/分组/密钥前缀）
   const q = search.trim().toLowerCase();
+  const showOwnerFilter = isAdmin() && viewAll;
+  const ownerQuery = showOwnerFilter ? ownerEmail.trim().toLowerCase() : '';
   useEffect(() => {
     if (!focusedKeyId) return;
     setSearch('');
+    setOwnerEmail('');
     setStatusFilter('all');
     setPage(1);
     setSelected(new Set());
@@ -549,12 +555,13 @@ export function KeysPanel({
       if (statusFilter === 'enabled' && isKeyDisabled(tk)) return false;
       if (statusFilter === 'disabled' && !isKeyDisabled(tk)) return false;
       if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
+      if (ownerQuery && tk.user_email?.trim().toLowerCase() !== ownerQuery) return false;
       if (!q) return true;
       return (tk.name || '').toLowerCase().includes(q)
         || (tk.group || '').toLowerCase().includes(q)
         || (tk.key || '').toLowerCase().includes(q);
     });
-  }, [tokens, q, statusFilter, focusedKeyId]);
+  }, [tokens, q, ownerQuery, statusFilter, focusedKeyId]);
 
   // FE-05：搜索变化时把选择收敛到仍可见的行 —— 隐藏行不再被批量删除/停用
   //（批量条也不会出现「已选 1 / 0」这种状态）。
@@ -1068,11 +1075,31 @@ export function KeysPanel({
               <Search size={14} />
               <input
                 ref={searchRef}
-                placeholder={t('搜索令牌')}
+                aria-label={t('搜索名称、分组或脱敏密钥')}
+                placeholder={t('搜索名称、分组或脱敏密钥')}
                 value={search}
                 onChange={(e) => { if (focusedKeyId) clearKeyFocus(); setSearch(e.target.value); setPage(1); }}
               />
             </div>
+            {showOwnerFilter && (
+              <div className="keys-search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  aria-label={t('所属用户邮箱（精确匹配）')}
+                  placeholder={t('所属用户邮箱（精确匹配）')}
+                  value={ownerEmail}
+                  autoComplete="off"
+                  inputMode="email"
+                  onChange={(event) => {
+                    if (focusedKeyId) clearKeyFocus();
+                    setOwnerEmail(event.target.value);
+                    setPage(1);
+                    setSelected(new Set());
+                    setRowMenuId(null);
+                  }}
+                />
+              </div>
+            )}
             {focusedKeyId && (
               <Button variant="outline" size="sm" onClick={clearKeyFocus}>{t('清除筛选')}</Button>
             )}
@@ -1465,7 +1492,7 @@ export function KeysPanel({
               onPageChange={setPage}
             />
 
-            {filtered.length === 0 && (focusedKeyId || search || statusFilter !== 'all') && (
+            {filtered.length === 0 && (focusedKeyId || search || ownerQuery || statusFilter !== 'all') && (
               <EmptyState message={t('无匹配结果')} icon="🔍" />
             )}
           </>

@@ -32,6 +32,7 @@
 /* ── 工具栏 ── */
 .keys-toolbar {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -67,7 +68,10 @@
   color: var(--text-main);
   font-size: 13px;
   flex: 1;
+  min-width: 0;
 }
+
+.keys-search:focus-within { border-color: var(--accent-color); }
 
 .keys-search svg {
   color: var(--text-muted);

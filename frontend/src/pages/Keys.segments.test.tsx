@@ -156,7 +156,7 @@ describe('KeysPanel 状态分段筛选', () => {
     renderPanel();
     await waitFor(() => expect(dataRows().length).toBe(4));
     // 关键词 prod + 启用档 → 只剩 prod-key
-    fireEvent.change(screen.getByPlaceholderText('搜索令牌'), { target: { value: 'prod' } });
+    fireEvent.change(screen.getByPlaceholderText('搜索名称、分组或脱敏密钥'), { target: { value: 'prod' } });
     fireEvent.click(segButton('启用'));
     await waitFor(() => expect(dataRows().length).toBe(1));
     expect(screen.getByText('prod-key')).toBeTruthy();
