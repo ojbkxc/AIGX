@@ -126,21 +126,43 @@ for (const remember of [false, true]) {
     await expect(page).toHaveURL(/\/login$/);
     expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
     await page.reload();
-    const last = page.getByRole('button', { name: /上次登录的账号/ });
+    const last = page.getByRole('button', { name: /^上次登录的账号 / });
     const input = page.getByRole('textbox', { name: '邮箱 / 用户名' });
-    await expect(input).toHaveValue('');
     if (!remember) {
+      await expect(input).toHaveValue('');
       await expect(last).toHaveCount(0);
       return;
     }
+    await expect(input).toHaveCount(0);
+    await expect(page.getByRole('group', { name: '第三方登录' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '创建账户', exact: true })).toHaveAttribute('href', '/register');
     await expect(last).toContainText('r•••@example.test');
     await expect(last).not.toContainText(email);
+    await page.getByRole('button', { name: '登录其他账户', exact: true }).click();
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await page.getByRole('button', { name: '返回账户选择', exact: true }).click();
+    await expect(last).toBeFocused();
     await last.click();
     await expect(input).toHaveValue(email);
     await expect(page.getByLabel('密码', { exact: true })).toBeFocused();
     await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
-    await page.getByRole('button', { name: '移除', exact: true }).click();
+    expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
+    await page.reload();
+    await page.getByRole('button', { name: '移除上次登录的账号', exact: true }).click();
+    await expect(input).toBeFocused();
     await page.reload();
     await expect(last).toHaveCount(0);
+    await expect(input).toHaveValue('');
   });
 }
+
+test('a password reset link is not intercepted by the remembered-account view', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('i18n_lang', 'zh');
+    localStorage.setItem('aigx.login.last-account', 'reader@example.test');
+  });
+  await page.goto('/login?reset_token=mock-password-reset');
+  await expect(page.getByRole('dialog', { name: '忘记密码', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '登录其他账户', exact: true })).toHaveCount(0);
+});

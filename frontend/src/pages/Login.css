@@ -241,8 +241,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-bottom: 14px;
-  padding: 3px;
+  padding: 4px;
   border: 1px solid var(--access-stroke);
   border-radius: 12px;
 }
@@ -264,12 +263,53 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   text-align: start;
 }
 
-.login-last-account-use svg { flex: none; }
+.login-last-account button.login-last-account-use { min-height: 58px; }
+.login-last-account-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--access-soft);
+  font-size: 13px;
+  font-weight: 650;
+}
 .login-last-account-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
-.login-last-account-text small { color: var(--access-muted); }
-.login-last-account-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.login-last-account-text strong { font-size: 13px; font-weight: 600; }
+.login-last-account-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--access-muted); }
 .login-last-account-remove { min-width: 44px; flex: none; font-size: 12px; }
+
+
+.login-account-picker { display: grid; gap: 8px; }
+.login-account-picker-intro { margin: 0 0 10px; text-align: center; color: var(--access-muted); font-size: 14px; }
+.login-account-picker .login-divider { margin: 8px 0 4px; }
+.login-picker-option {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 7px 12px;
+  color: var(--access-ink);
+  background: transparent;
+  border: 1px solid var(--access-stroke);
+  border-radius: 999px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.login-picker-option:hover { background: var(--access-soft); }
+.login-picker-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--access-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}

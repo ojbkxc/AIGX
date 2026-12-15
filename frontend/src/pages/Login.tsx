@@ -3,7 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AccessLayout from '../components/AccessLayout';
 import { accountErrorKey, signInErrorKey } from '../lib/accountErrors';
-import { ArrowRight, Eye, EyeOff, UserRound } from 'lucide-react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { api } from '../api';
 import { setString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
@@ -24,6 +24,10 @@ export default function Login(): JSX.Element {
   const { t } = useTranslation();
   const [email, setEmail] = useState<string>('');
   const [lastAccount, setLastAccount] = useState(readLastSignIn);
+  const [showForm, setShowForm] = useState(false);
+  const [pickedSaved, setPickedSaved] = useState(false);
+  const savedAccountButton = useRef<HTMLButtonElement>(null);
+  const focusSavedAccount = useRef(false);
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
@@ -267,6 +271,7 @@ export default function Login(): JSX.Element {
     const state = location.state as { registered?: boolean; email?: string } | null;
     if (state?.registered && !registeredHandled.current) {
       registeredHandled.current = true;
+      setShowForm(true);
       setSuccess(t('注册成功，请登录'));
       setEmail(state.email || '');
       // 清除 state 防止重复提示
@@ -297,12 +302,14 @@ export default function Login(): JSX.Element {
     // 消费后清掉 fragment，避免刷新重复请求 / 停留在敏感参数上
     const cleanUrl = window.location.pathname + window.location.search;
     if (oauthErr) {
+      setShowForm(true);
       window.history.replaceState({}, document.title, cleanUrl);
       // 码 → 三语文案集中在 oauth.ts 的纯函数里；未知码走兜底，不直接展示原始码
       setError(t(oauthErrorI18nKey(oauthErr)));
       return;
     }
     if (!ticket) return;
+    setShowForm(true);
     window.history.replaceState({}, document.title, cleanUrl);
     setLoading(true);
     void (async () => {
@@ -327,6 +334,7 @@ export default function Login(): JSX.Element {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('reset_token');
     if (token) {
+      setShowForm(true);
       setResetToken(token);
       setForgotStep('token');
       setShowForgot(true);
@@ -368,6 +376,29 @@ export default function Login(): JSX.Element {
   const githubEnabled = oauthAvailability?.github === true;
   const linuxdoEnabled = oauthAvailability?.linuxdo === true;
   const showOauthSection = googleEnabled || githubEnabled || linuxdoEnabled;
+  const routeState = location.state as { registered?: boolean } | null;
+  const specialEntry = routeState?.registered === true
+    || new URLSearchParams(location.search).has('reset_token')
+    || /(?:^#|&)(?:oauth_ticket|oauth_error)=/.test(location.hash);
+  const showingPicker = !!lastAccount && !showForm && !specialEntry && !totpPending && !showForgot;
+  useEffect(() => {
+    if (showingPicker && focusSavedAccount.current) {
+      focusSavedAccount.current = false;
+      savedAccountButton.current?.focus();
+    }
+  }, [showingPicker]);
+
+  const openForm = (account: string | null) => {
+    setEmail(account ?? '');
+    setPassword('');
+    setCode('');
+    setShowPassword(false);
+    setLoginMode('password');
+    setPickedSaved(!!account);
+    setError('');
+    setSuccess('');
+    setShowForm(true);
+  };
 
   return (
     <AccessLayout title={totpPending ? t('两步验证') : t('欢迎回来')}>
@@ -416,35 +447,54 @@ export default function Login(): JSX.Element {
             {t('返回重新登录')}
           </button>
         </form>
+      ) : showingPicker && lastAccount ? (
+        <div className="login-account-picker">
+          <p className="login-account-picker-intro">{t('请选择一个账户继续。')}</p>
+          <div className="login-last-account">
+            <button type="button" className="login-last-account-use" ref={savedAccountButton}
+              onClick={() => openForm(lastAccount)}>
+              <span className="login-last-account-avatar" aria-hidden="true">
+                {Array.from(lastAccount)[0]?.toUpperCase()}
+              </span>
+              <span className="login-last-account-text">
+                <strong>{t('上次登录的账号')}</strong>
+                <span dir="ltr">{maskedSignIn(lastAccount)}</span>
+              </span>
+            </button>
+            <button type="button" className="login-last-account-remove"
+              aria-label={t('移除上次登录的账号')} title={t('移除上次登录的账号')}
+              onClick={() => { saveLastSignIn(null); setLastAccount(null); openForm(null); }}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="login-divider" aria-hidden="true">
+            <div className="login-divider-line" />
+            <span className="login-divider-text">{t('或')}</span>
+            <div className="login-divider-line" />
+          </div>
+          <button type="button" className="login-picker-option" onClick={() => openForm(null)}>
+            {t('登录其他账户')}
+          </button>
+          <Link to="/register" className="login-picker-option">{t('创建账户')}</Link>
+        </div>
       ) : (
         <>
-          {lastAccount && (
-            <div className="login-last-account">
-              <button type="button" className="login-last-account-use" disabled={loading}
-                onClick={() => {
-                  if (email !== lastAccount) {
-                    setPassword('');
-                    setCode('');
-                    setError('');
-                    setSuccess('');
-                  }
-                  setEmail(lastAccount);
-                  document.getElementById(loginMode === 'password' ? 'password' : 'code-email')?.focus();
-                }}>
-                <UserRound size={16} aria-hidden="true" />
-                <span className="login-last-account-text">
-                  <small>{t('上次登录的账号')}</small>
-                  <span dir="ltr">{maskedSignIn(lastAccount)}</span>
-                </span>
-                <ArrowRight size={14} aria-hidden="true" />
-              </button>
-              <button type="button" className="login-last-account-remove"
-                onClick={() => { saveLastSignIn(null); setLastAccount(null); document.getElementById(loginMode === 'password' ? 'email' : 'code-email')?.focus(); }}>
-                {t('移除')}
-              </button>
-            </div>
+          {lastAccount && !specialEntry && (
+            <button type="button" className="login-picker-back" disabled={loading}
+              onClick={() => {
+                focusSavedAccount.current = true;
+                setShowForm(false);
+                setPickedSaved(false);
+                setEmail('');
+                setPassword('');
+                setCode('');
+                setShowPassword(false);
+                setError('');
+                setSuccess('');
+              }}>
+              {t('返回账户选择')}
+            </button>
           )}
-
           <AccessCaptcha challenge={altcha} />
 
           {/* 登录方式切换：密码 / 邮箱验证码 */}
@@ -473,7 +523,7 @@ export default function Login(): JSX.Element {
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    autoFocus
+                    autoFocus={!pickedSaved}
                     disabled={loading}
                   />
                 </div>
@@ -482,6 +532,7 @@ export default function Login(): JSX.Element {
                   <div className="password-input-wrap">
                     <input
                       id="password"
+                      autoFocus={pickedSaved}
                       type={showPassword ? 'text' : 'password'}
                       className="form-input password-input"
                       placeholder={t('请输入密码')}
@@ -635,7 +686,7 @@ export default function Login(): JSX.Element {
         </>
       )}
 
-      {!totpPending && (
+      {!totpPending && !showingPicker && (
         <div className="login-register-row">
           <Link to="/register" className="login-register-link">
             {t('还没有账号？立即注册')}

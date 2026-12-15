@@ -9064,5 +9064,10 @@
   "上次登录的账号": "Last signed-in account",
   "运营方所在地": "Operator location",
   "不显示": "Do not show",
-  "新加坡": "Singapore"
+  "新加坡": "Singapore",
+  "请选择一个账户继续。": "Choose an account to continue.",
+  "移除上次登录的账号": "Remove the last signed-in account",
+  "登录其他账户": "Sign in to another account",
+  "创建账户": "Create account",
+  "返回账户选择": "Back to account selection"
 }
