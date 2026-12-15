@@ -51,13 +51,30 @@ function statusHint(status: number | undefined, t: (s: string) => string): strin
     case 404:
       return t('上游不认识这个模型名：刷新模型清单，或检查供应商映射。');
     case 429:
-      return t('上游限流或额度不足：稍后再试，或检查账号余额。');
+      return t('上游返回了 429，请稍后再试；若持续出现，请查看上游网关日志。');
     case 504:
       return t('上游超时：模型可能正在冷启动，或网络链路不稳定。');
     default:
       if (status && status >= 500) return t('上游服务错误：通常是供应商侧故障，稍后重试。');
       return '';
   }
+}
+
+function ModelTestFailure({ result }: { result: ModelTestResult }): JSX.Element {
+  const { t } = useTranslation();
+  // Agent2API reports routing cooldown before forwarding to the model provider.
+  const detail = result.error?.replace(/^upstream returned HTTP 429:\s*/, '');
+  const cooldown = result.status === 429
+    && detail?.startsWith('当前路由对象处于冷却期，最早 ')
+    && detail.endsWith('；未提前重发');
+  const hint = cooldown ? '' : statusHint(result.status, t);
+  return (
+    <div className="mt-slot-err">
+      {cooldown ? t('上游网关暂未转发：') : t('测试未通过：')}
+      {cooldown ? detail : result.error}
+      {hint && <div className="mt-slot-hint">{hint}</div>}
+    </div>
+  );
 }
 
 /**
@@ -444,12 +461,7 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
                     )}
 
                     {!slot.running && slot.result && !slot.result.ok && (
-                      <div className="mt-slot-err">
-                        {t('测试未通过：')}{slot.result.error}
-                        {statusHint(slot.result.status, t) && (
-                          <div className="mt-slot-hint">{statusHint(slot.result.status, t)}</div>
-                        )}
-                      </div>
+                      <ModelTestFailure result={slot.result} />
                     )}
 
                     {!slot.running && slot.result?.ok && (

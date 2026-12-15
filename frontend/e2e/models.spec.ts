@@ -431,6 +431,38 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
+  for (const [name, error, cooling] of [
+    ['A2A 路由冷却', 'upstream returned HTTP 429: 当前路由对象处于冷却期，最早 2026/12/16 01:33:27 恢复；未提前重发', true],
+    ['普通上游 429', 'upstream returned HTTP 429: Too Many Requests', false],
+  ] as const) {
+    test(`模型测试区分${name}，不给余额建议且不重发`, async ({ page }) => {
+      const calls: string[] = [];
+      await page.route('**/api/models/test', async (route) => {
+        calls.push(route.request().method());
+        await route.fulfill({ json: { success: true, data: { ok: false, status: 429, error } } });
+      });
+      const row = dataRows(page).filter({ hasText: 'wb-coder' }).first();
+      const testBtn = row.locator('.mm-act-btn', { hasText: '测试' });
+      await testBtn.scrollIntoViewIfNeeded();
+      await testBtn.click();
+      const modal = page.locator('.mt-modal');
+      await modal.getByRole('button', { name: '开始测试' }).click();
+      const result = modal.locator('.mt-results .mt-slot-err');
+      if (cooling) {
+        await expect(result).toContainText('上游网关暂未转发：');
+        await expect(result).toContainText('2026/12/16 01:33:27 恢复；未提前重发');
+        await expect(result).not.toContainText('upstream returned HTTP');
+        await expect(result.locator('.mt-slot-hint')).toHaveCount(0);
+      } else {
+        await expect(result).toContainText('Too Many Requests');
+        await expect(result.locator('.mt-slot-hint')).toContainText('查看上游网关日志');
+        await expect(result).not.toContainText('上游网关暂未转发');
+      }
+      await expect(result).not.toContainText('检查账号余额');
+      expect(calls).toEqual(['POST']);
+    });
+  }
+
   test('勾选后出现批量条，批量操作弹窗列出动作', async ({ page, pageErrors }) => {
     await dataRows(page).first().locator('td').nth(0).locator('input[type=checkbox]').click();
     await expect(page.locator('.mm-batch-chip')).toContainText('已选');

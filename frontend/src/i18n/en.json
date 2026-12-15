@@ -796,6 +796,8 @@
   "上游超时：模型可能正在冷启动，或网络链路不稳定。": "Upstream timeout — the model may be cold-starting or the link is unstable.",
   "上游远程目录": "Upstream remote catalog",
   "上游限流或额度不足：稍后再试，或检查账号余额。": "Upstream rate-limited or out of quota — retry later or check the account balance.",
+  "上游返回了 429，请稍后再试；若持续出现，请查看上游网关日志。": "The upstream returned 429. Try again later. If it persists, check the upstream gateway logs.",
+  "上游网关暂未转发：": "The upstream gateway did not forward the request: ",
   "上移": "Move up",
   "上移一位": "Move up one",
   "上移密钥": "Move key up",
