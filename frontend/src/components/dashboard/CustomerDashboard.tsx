@@ -8,6 +8,7 @@ import { api } from '../../api';
 import { getToken } from '../../api/auth-session';
 import { fmtInt, formatCurrency, formatDateTime } from '../../lib/format';
 import { useQuotaRate } from '../../lib/quotaRate';
+import { readWalletQuota } from '../../lib/wallet-quota';
 import type { DailyTrendRow, OverviewData } from '../../hooks/useDashboard';
 import PageHeader from '../PageHeader';
 import { Button } from '../ui';
@@ -47,7 +48,7 @@ export default function CustomerDashboard(): JSX.Element {
       if (!owner) throw new Error();
       return {
         owner,
-        balance: finite(res.data.remaining) ? res.data.remaining : undefined,
+        wallet: readWalletQuota(res.data),
         unlimited: res.data.quota === null && res.data.remaining === null,
         used: finite(res.data.used_quota) ? res.data.used_quota : undefined,
       };
@@ -119,7 +120,8 @@ export default function CustomerDashboard(): JSX.Element {
     }
   }
 
-  const balance = account.isSuccess ? account.data.balance : undefined;
+  const wallet = account.isSuccess ? account.data.wallet : undefined;
+  const balance = wallet?.available;
   const actual = usage.isSuccess ? usage.data : undefined;
   const tokenCount = finite(actual?.input_tokens) && finite(actual?.output_tokens)
     ? actual.input_tokens + actual.output_tokens : undefined;
@@ -137,10 +139,16 @@ export default function CustomerDashboard(): JSX.Element {
       <PageHeader title={t('仪表盘')} subtitle={t('查看我的额度和用量，或接入 API。')} />
       <div className="customer-home-start">
         <section className="customer-home-card" aria-labelledby="customer-balance-heading">
-          <h2 id="customer-balance-heading">{t('可用额度')}</h2>
+          <h2 id="customer-balance-heading">{t('钱包可用额度')}</h2>
           <p className="customer-home-balance">{balanceDisplay}</p>
-          {balance !== undefined && rate != null && (
-            <p>{t('折合约 {{amount}}', { amount: formatCurrency(balance / rate, lang, 'CNY') })}</p>
+          {balance !== undefined && <p>{t('不含套餐额度，已扣除在途预留。')}</p>}
+          {wallet?.reserved && wallet.reserved !== '0' && (
+            <p>{t('在途预留额度')} <QuotaAmount value={wallet.reserved} unit /></p>
+          )}
+          {wallet?.estimateInput !== undefined && rate != null && (
+            <p>{t('按当前倍率估算：{{amount}}，非现金余额', {
+              amount: formatCurrency(wallet.estimateInput / rate, lang, 'CNY'),
+            })}</p>
           )}
           {account.isPending && <p role="status">{t('正在读取配额…')}</p>}
           {account.isError && <p role="alert">{t('配额信息读取失败')}{' '}

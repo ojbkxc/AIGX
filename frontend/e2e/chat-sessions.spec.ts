@@ -258,6 +258,53 @@ test.describe('聊天 · 历史会话抽屉', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
+  for (const outcome of ['acknowledged', 'rejected'] as const) {
+    test(`switching after a history save marked ${outcome} only writes when still dirty`, async ({ page }) => {
+      await loginAsAdmin(page);
+      const sourceTitle = `Chat save ${outcome}`;
+      const targetTitle = `Chat switch ${outcome}`;
+      const create = async (title: string) => {
+        const response = await page.request.post('/api/chat/sessions', { data: { title, model: 'glm-4' } });
+        return (await response.json()).data.id as string;
+      };
+      const source = await create(sourceTitle);
+      const target = await create(targetTitle);
+      await page.addInitScript((id) => localStorage.setItem('aigx_playground_active', id), source);
+      const savePath = `/api/chat/sessions/${source}/messages`;
+      let saves = 0;
+      await page.route(`**${savePath}`, async (route) => {
+        saves += 1;
+        if (outcome === 'rejected' && saves === 1) {
+          await route.fulfill({ json: { success: false } });
+        } else {
+          await route.continue();
+        }
+      });
+      try {
+        await page.goto('/chat');
+        await expect(page.locator('.asst-empty')).toBeVisible();
+        const firstSave = page.waitForResponse((response) => new URL(response.url()).pathname === savePath
+          && response.request().method() === 'PUT');
+        await page.locator('.asst-composer textarea').first().fill('请记住这条用来切换会话的消息');
+        await page.locator('.asst-send').click();
+        await expect(page.locator('.asst-msg.bot').last()).toContainText('两跳链路验证');
+        expect((await (await firstSave).json()).success).toBe(outcome === 'acknowledged');
+        await openSideList(page);
+        await page.locator(`${sideRoot(page)} .asst-side-open`).filter({ hasText: targetTitle }).click();
+        await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(targetTitle);
+        expect(saves).toBe(outcome === 'acknowledged' ? 1 : 2);
+        const stored = await page.request.get(`/api/chat/sessions/${source}`);
+        expect((await stored.json()).data.messages).toEqual(expect.arrayContaining([
+          expect.objectContaining({ role: 'user', content: '请记住这条用来切换会话的消息' }),
+          expect.objectContaining({ role: 'assistant', content: '两跳链路验证' }),
+        ]));
+      } finally {
+        await page.request.delete(`/api/chat/sessions/${source}`);
+        await page.request.delete(`/api/chat/sessions/${target}`);
+      }
+    });
+  }
+
   test('抽屉打开时全局侧边栏仍可交互（不遮挡主导航）', async ({ page, pageErrors }) => {
     // 用户回归反馈：overlay 抽屉从视口最左滑出，把全局主导航（仪表盘/渠道
     // 管理等）整个盖住。新结构下桌面端历史会话是**常驻左栏**（static，落在

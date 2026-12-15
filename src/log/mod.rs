@@ -2076,11 +2076,12 @@ impl RequestLogStore {
         admin: bool,
         extra: &RequestLogExtraFilters,
     ) -> String {
-        let all = self.list_all();
-        let filtered: Vec<Value> = all
+        let filtered: Vec<Value> = self
+            .matching_export_logs(user_id, start, end, |log| {
+                Self::matches(log, user_id, model, channel_id, start, end, admin)
+                    && extra.matches(log, admin)
+            })
             .iter()
-            .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
-            .filter(|l| extra.matches(l, admin))
             .map(|l| {
                 let mut v = serde_json::to_value(l).unwrap_or(Value::Null);
                 if !admin {
@@ -2092,6 +2093,27 @@ impl RequestLogStore {
             })
             .collect();
         serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Keep only exact matches; the storage filter is just a candidate prefilter.
+    /// Stable sorting preserves the original key order for equal timestamps.
+    fn matching_export_logs(
+        &self,
+        user_id: Option<&str>,
+        start: Option<i64>,
+        end: Option<i64>,
+        mut matches: impl FnMut(&RequestLog) -> bool,
+    ) -> Vec<RequestLog> {
+        let Ok(keys) = self.store.request_log_candidates(user_id, start, end) else {
+            return Vec::new();
+        };
+        let mut logs: Vec<RequestLog> = keys
+            .into_iter()
+            .filter_map(|key| self.store.get::<RequestLog>(&key).ok().flatten())
+            .filter(|log| matches(log))
+            .collect();
+        logs.sort_by_key(|log| std::cmp::Reverse(log.created_at));
+        logs
     }
 
     /// 单条日志是否匹配筛选条件（列表与导出共用，保证语义一致）。
@@ -2193,15 +2215,13 @@ impl RequestLogStore {
         admin: bool,
         extra: &RequestLogExtraFilters,
     ) -> String {
-        let all = self.list_all();
         let mut buf = String::from(
             "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version\n",
         );
-        for l in all
-            .iter()
-            .filter(|l| Self::matches(l, user_id, model, channel_id, start, end, admin))
-            .filter(|l| extra.matches(l, admin))
-        {
+        for l in self.matching_export_logs(user_id, start, end, |log| {
+            Self::matches(log, user_id, model, channel_id, start, end, admin)
+                && extra.matches(log, admin)
+        }) {
             // 非 admin：`model` 列 = 请求侧原名（[`RequestLog::visible_model`]，
             // 与响应遮罩 / 筛选同一判据），`origin_model` 列置空（避免请求名在
             // CSV 里出现两次）；渠道归属同属上游拓扑（结构体注释「admin 排查用，
@@ -3227,6 +3247,61 @@ mod tests {
                 .list_with_filter(None, None, None, Some(7), Some(7), 1, 10, true);
         assert_eq!(total, 1);
         assert_eq!(rows[0].id, "restored");
+
+        // Compare both exports with the old sort-all/exact-filter oracle.
+        let expected: Vec<String> = s
+            .requests
+            .list_all()
+            .into_iter()
+            .filter(|log| {
+                RequestLogStore::matches(
+                    log,
+                    Some("owner"),
+                    Some("visible"),
+                    None,
+                    Some(7),
+                    Some(14),
+                    false,
+                ) && extra.matches(log, false)
+            })
+            .map(|log| log.id)
+            .collect();
+        assert_eq!(expected, ["newer", "tie", "restored"]);
+        let exported = s.requests.export_json_with_extra(
+            Some("owner"),
+            Some("visible"),
+            None,
+            Some(7),
+            Some(14),
+            false,
+            &extra,
+        );
+        let json: Vec<Value> = serde_json::from_str(&exported).unwrap();
+        assert_eq!(
+            json.iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(json.iter().all(|row| row["model"] == "visible"));
+        assert!(!exported.contains("upstream"));
+        let csv = s.requests.export_csv_with_extra(
+            Some("owner"),
+            Some("visible"),
+            None,
+            Some(7),
+            Some(14),
+            false,
+            &extra,
+        );
+        assert_eq!(
+            csv.lines()
+                .skip(1)
+                .map(|line| line.split(',').next().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(!csv.contains("upstream"));
     }
 
     /// `purge_applied`：new() 默认 false；序列化含该字段、反序列化保留；

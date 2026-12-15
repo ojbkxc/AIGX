@@ -349,7 +349,16 @@ export default function Routing(): JSX.Element {
   const [groupSel, setGroupSel] = useState('');
 
   // 预览：候选与命中层（走既有 /api/routing/queue）
-  const [queueModel, setQueueModel] = useState<string | null>(null);
+  const [handoffModel] = useState<string | null>(() => {
+    const model: unknown = location.state?.forecastModel;
+    return mode === 'config' && typeof model === 'string' && validReplayId(model)
+      && model.trim() === model ? model : null;
+  });
+  const [queueModel, setQueueModel] = useState<string | null>(handoffModel);
+  const forecastInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (handoffModel) forecastInput.current?.focus();
+  }, [handoffModel]);
   const [queue, setQueue] = useState<(RoutingQueueItem & RoutingQueueWithLayers) | null>(null);
   const [queueLoading, setQueueLoading] = useState(false);
   const [queueError, setQueueError] = useState('');
@@ -1227,6 +1236,7 @@ export default function Routing(): JSX.Element {
           </div>
           <div className="rt-flex-row rt-mt10">
             <input
+              ref={forecastInput}
               className="form-input rt-input-320"
               placeholder={t('输入模型名（请求名），如 gpt-4o')}
               aria-label={t('输入模型名（请求名），如 gpt-4o')}

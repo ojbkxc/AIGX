@@ -35,6 +35,8 @@ export interface User {
   group?: string;
   quota?: number | null;
   remaining?: number | null;
+  /** Self response only: exact decimals, including quota currently held in-flight. */
+  wallet_balance?: { available_quota: string; reserved_quota: string };
   used_quota?: number;
   status?: string;
   totp_enabled?: boolean;
@@ -815,6 +817,8 @@ export interface ManagedProviderGroup {
 export interface ManageView {
   providers: ManagedProviderGroup[];
   models: ManagedModel[];
+  /** Admin only: direct request IDs advertised by the saved channel snapshot. */
+  published_request_ids?: string[];
   /**
    * 逐条映射（后端 `view_json` 的 `"mappings"` 键 = `ManageView.mapping_entries`，
    * **数组**，含 provider 维度 / 关闭 / 悬空）。

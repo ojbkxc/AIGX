@@ -50,59 +50,8 @@ use serde_json::Value;
 pub(crate) async fn collect_available_models(
     state: &AppState,
 ) -> Vec<(String, Option<&'static str>)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut model_list: Vec<(String, Option<&'static str>)> = Vec::new();
-
     let channels = state.channel_store.list();
-    for ch in &channels {
-        if !ch.is_enabled() {
-            continue;
-        }
-        // 与调度口径一致：冷却/断路器打开的故障渠道不参与模型列表聚合，
-        // 避免上游故障把模型从列表里吞掉导致客户端误判模型下线
-        if state.channel_store.is_in_cooldown(&ch.id)
-            || !state
-                .channel_store
-                .circuit_breaker()
-                .allows_read_only(&ch.id)
-        {
-            continue;
-        }
-        // 老的账号型渠道（仅老库兼容保留的枚举值）不再产生模型：账号功能
-        // 已随主体瘦身移除，渠道声明也不再广告（不凭空造模型）。
-        if ch.channel_type == crate::channel::ChannelType::Account {
-            continue;
-        }
-        // 插件渠道：provider 维度 = `plugin_provider`（不是字面量 "plugin"）。
-        // 模型优先渠道声明，留空回落目录（`model::catalog` 的 provider
-        // 并集）。目录未命中时不贡献模型：插件没给过的模型不出现（不猜、不编造）。
-        if ch.channel_type == crate::channel::ChannelType::Plugin {
-            for m in plugin_channel_contributions(ch, &state.model_rules) {
-                if !seen.insert(m.to_ascii_lowercase()) {
-                    continue;
-                }
-                model_list.push((m.to_ascii_lowercase(), None));
-            }
-            continue;
-        }
-        let channel_owned_by =
-            crate::model::metadata::owned_by_for_channel_type(ch.channel_type.as_str());
-        // models 非空 = 白名单（只暴露声明部分）；空 = 全部（用发现快照兜底）
-        for m in ch.effective_models() {
-            if m.is_empty() {
-                continue;
-            }
-            // 统一模型管理里按 (provider, model) 关掉的模型不对外暴露。
-            // 判断放在 seen 之前：另一家渠道若仍开着，仍能正常进列表。
-            if state.model_rules.is_disabled(ch.channel_type.as_str(), m) {
-                continue;
-            }
-            if !seen.insert(m.to_ascii_lowercase()) {
-                continue;
-            }
-            model_list.push((m.to_ascii_lowercase(), channel_owned_by));
-        }
-    }
+    let (mut model_list, mut seen) = collect_saved_channel_models(state, &channels);
 
     // 聚合为空时对"留空=全部"的启用且非冷却渠道做一次懒加载，
     // 调上游 /models 发现并写回 discovered_models。
@@ -188,6 +137,82 @@ pub(crate) async fn collect_available_models(
         model_list.push((entry.id.to_ascii_lowercase(), owned_by));
     }
     model_list
+}
+
+type AvailableModel = (String, Option<&'static str>);
+
+fn collect_saved_channel_models(
+    state: &AppState,
+    channels: &[crate::channel::Channel],
+) -> (Vec<AvailableModel>, std::collections::HashSet<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut model_list = Vec::new();
+    for ch in channels {
+        if !ch.is_enabled() {
+            continue;
+        }
+        // 与调度口径一致：冷却/断路器打开的故障渠道不参与模型列表聚合，
+        // 避免上游故障把模型从列表里吞掉导致客户端误判模型下线
+        if state.channel_store.is_in_cooldown(&ch.id)
+            || !state
+                .channel_store
+                .circuit_breaker()
+                .allows_read_only(&ch.id)
+        {
+            continue;
+        }
+        // 老的账号型渠道（仅老库兼容保留的枚举值）不再产生模型：账号功能
+        // 已随主体瘦身移除，渠道声明也不再广告（不凭空造模型）。
+        if ch.channel_type == crate::channel::ChannelType::Account {
+            continue;
+        }
+        // 插件渠道：provider 维度 = `plugin_provider`（不是字面量 "plugin"）。
+        // 模型优先渠道声明，留空回落目录（`model::catalog` 的 provider
+        // 并集）。目录未命中时不贡献模型：插件没给过的模型不出现（不猜、不编造）。
+        if ch.channel_type == crate::channel::ChannelType::Plugin {
+            for m in plugin_channel_contributions(ch, &state.model_rules) {
+                if !seen.insert(m.to_ascii_lowercase()) {
+                    continue;
+                }
+                model_list.push((m.to_ascii_lowercase(), None));
+            }
+            continue;
+        }
+        let channel_owned_by =
+            crate::model::metadata::owned_by_for_channel_type(ch.channel_type.as_str());
+        // models 非空 = 白名单（只暴露声明部分）；空 = 全部（用发现快照兜底）
+        for m in ch.effective_models() {
+            if m.is_empty() {
+                continue;
+            }
+            // 统一模型管理里按 (provider, model) 关掉的模型不对外暴露。
+            // 判断放在 seen 之前：另一家渠道若仍开着，仍能正常进列表。
+            if state.model_rules.is_disabled(ch.channel_type.as_str(), m) {
+                continue;
+            }
+            if !seen.insert(m.to_ascii_lowercase()) {
+                continue;
+            }
+            model_list.push((m.to_ascii_lowercase(), channel_owned_by));
+        }
+    }
+    (model_list, seen)
+}
+
+/// Direct request IDs advertised by the saved channel snapshot.
+/// This never discovers models and is not a Key or group permission check.
+pub(crate) fn saved_published_direct_request_ids(state: &AppState) -> Vec<String> {
+    let channels = state.channel_store.list();
+    let (models, _) = collect_saved_channel_models(state, &channels);
+    let mut ids: Vec<String> = models
+        .into_iter()
+        .filter(|(model, _)| {
+            state.pricing_store.is_available(model) && !state.model_metadata.is_hidden(model)
+        })
+        .map(|(model, _)| model)
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// 客户可见谓词（所有客户出口共用）：有定价且上架（`is_available`）、

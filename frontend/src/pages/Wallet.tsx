@@ -1,3 +1,5 @@
+import { readCheckinView, type CheckinView } from '../lib/checkin-eligibility';
+import { readWalletQuota } from '../lib/wallet-quota';
 import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, type FormEvent, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -48,6 +50,7 @@ interface WalletUser {
   used_quota?: number;
   /** 后端计算的可用余额（quota - used - reserved），优先于前端自算 */
   remaining?: number;
+  wallet_balance?: { available_quota: string; reserved_quota: string };
   aff_count?: number;
   aff_quota?: number;
   aff_history_quota?: number;
@@ -155,7 +158,10 @@ export default function Wallet(): JSX.Element {
   const [claiming, setClaiming] = useState(false);
   // 每日签到
   const [checkin, setCheckin] = useState<CheckinState | null>(null);
-  const [checkinRead, setCheckinRead] = useState<SectionRead>('loading');
+  const [checkinView, setCheckinView] = useState<CheckinView>({ kind: 'loading' });
+  const checkinBusy = useRef(false);
+  const checkinPane = useRef(false);
+  const checkinSeq = useRef(0);
   const [checkingIn, setCheckingIn] = useState(false);
 
   const [amount, setAmount] = useState('10');
@@ -306,8 +312,6 @@ export default function Wallet(): JSX.Element {
     setQuoteRevision((version) => version + 1);
     setInviteLoading(true);
     setAffCode('');
-    setCheckinRead('loading');
-    setCheckin(null);
     setSubscriptionRead('loading');
     setSubPlans([]);
     setMySubs([]);
@@ -327,17 +331,6 @@ export default function Wallet(): JSX.Element {
       setAffCode(result?.success && typeof result.data === 'string' ? result.data.trim() : '');
     }).catch(reportOptionalFailure).finally(() => {
       if (isCurrent()) setInviteLoading(false);
-    });
-
-    void api.checkinStatus().then((result) => {
-      if (!isCurrent()) return;
-      // Unconfigured check-in is explicitly a successful read of a disabled feature.
-      setCheckin(result?.success ? (result.data ?? null) as CheckinState | null : null);
-      setCheckinRead('ready');
-    }).catch(() => {
-      if (!isCurrent()) return;
-      setCheckinRead('error');
-      reportOptionalFailure();
     });
 
     // Complete both parts of the subscription workspace together, preventing an
@@ -644,31 +637,70 @@ export default function Wallet(): JSX.Element {
     });
   };
 
-  /** 每日签到：随机奖励直进可用配额（一人一天一次） */
-  const handleCheckin = async () => {
-    setCheckingIn(true);
+  const refreshCheckin = useCallback(async (confirmed = false) => {
+    const seq = ++checkinSeq.current;
+    const token = getToken();
+    const current = () => seq === checkinSeq.current && token === getToken();
+    setCheckinView({ kind: confirmed ? 'checked' : 'loading' });
     try {
-      const res = await api.doCheckin();
-      const awarded = res.data?.quota_awarded;
-      if (res.success && typeof awarded === 'number' && Number.isSafeInteger(awarded) && awarded > 0) {
+      const response = await api.checkinStatus({ eligibility: true, skipAuthRedirect: true });
+      if (!current()) return;
+      setCheckin(response?.success === true && response.data?.enabled === true ? response.data as CheckinState : null);
+      setCheckinView(confirmed ? { kind: 'checked' } : readCheckinView(response));
+    } catch {
+      if (current()) setCheckinView({ kind: confirmed ? 'checked' : 'error' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'overview') return;
+    checkinPane.current = true;
+    const onFocus = () => { if (!checkinBusy.current) void refreshCheckin(); };
+    onFocus();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      checkinPane.current = false;
+      checkinSeq.current += 1;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [section, refreshCheckin]);
+
+  const handleCheckin = async () => {
+    if (section !== 'overview' || checkinBusy.current || checkinView.kind !== 'ready') return;
+    const token = getToken();
+    const seq = ++checkinSeq.current;
+    const same = () => seq === checkinSeq.current && token === getToken();
+    let confirmed = false;
+    checkinBusy.current = true;
+    setCheckingIn(true);
+    setCheckinView({ kind: 'loading' });
+    try {
+      const result = await api.doCheckin({ skipAuthRedirect: true });
+      if (!same()) return;
+      const awarded = result.data?.quota_awarded;
+      if (result.success === true && typeof awarded === 'number' && Number.isSafeInteger(awarded) && awarded > 0) {
+        confirmed = true;
         addToast(`${t('签到成功，获得')} ${fmtQuotaBoth(awarded)}`);
       } else {
         addToast(t('未能确认签到结果，请稍后重试。'), 'error');
       }
-      // 刷新余额与签到状态
-      const [meRes, statusRes] = await Promise.all([
-        api.getMe().catch(() => null),
-        api.checkinStatus().catch(() => null),
-      ]);
-      if (meRes) setMe(meRes.data as WalletUser | null);
-      if (statusRes && (statusRes as { success?: boolean }).success) {
-        setCheckin((statusRes.data ?? null) as CheckinState | null);
-      } else {
-        setCheckin(null);
-      }
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } catch {
+      if (same()) addToast(t('未能确认签到结果，请稍后重试。'), 'error');
     } finally {
+      if (same()) {
+        const loadSeq = loadSeqRef.current;
+        await Promise.all([
+          api.getMe().then((response) => {
+            if (token === getToken() && loadSeq === loadSeqRef.current && response?.success === true && response.data) {
+              setMe(response.data as WalletUser);
+            }
+          }).catch(() => {}),
+          refreshCheckin(confirmed),
+        ]);
+      } else if (token === getToken() && checkinPane.current) {
+        await refreshCheckin();
+      }
+      checkinBusy.current = false;
       setCheckingIn(false);
     }
   };
@@ -753,7 +785,7 @@ export default function Wallet(): JSX.Element {
   );
 
   // Only the server can identify active reservations in the available balance.
-  const remaining = me?.remaining;
+  const { available: remaining, estimateInput: remainingForEstimate } = readWalletQuota(me ?? undefined);
   // 预设档位以后台 `amount_options` 为准（与 /api/epay/info 下发一致），
   // 旧实现写死 [10,50,100,500]，后台改了档位页面不联动。
   const amountPresets =
@@ -853,8 +885,8 @@ export default function Wallet(): JSX.Element {
             <div>
               <div className="wallet-label">{t('可用额度')}</div>
               <div className="wallet-value-22 wallet-accent"><QuotaAmount value={remaining} unit showExact /></div>
-              {typeof remaining === 'number' && epay && typeof epay.price === 'number' && epay.price > 0 ? (
-                <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remaining)) })}</div>
+              {remainingForEstimate !== undefined && epay && typeof epay.price === 'number' && epay.price > 0 ? (
+                <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remainingForEstimate)) })}</div>
               ) : null}
             </div>
             <div>
@@ -888,36 +920,47 @@ export default function Wallet(): JSX.Element {
 
       {section === 'overview' && <>
       {/* 每日签到卡片（对齐 new-api CheckinCard；未启用时不渲染） */}
-      {checkinRead !== 'ready' && <Card title={t('每日签到')}>
-        <p role={checkinRead === 'loading' ? 'status' : 'alert'}>
-          {t(checkinRead === 'loading' ? '加载中…' : '部分数据加载失败，请刷新重试')}
+      {(checkinView.kind === 'loading' || checkinView.kind === 'error') && <Card title={t('每日签到')}>
+        <p role={checkinView.kind === 'loading' ? 'status' : 'alert'}>
+          {t(checkinView.kind === 'loading' ? '加载中…' : '无法读取签到状态。')}
         </p>
+        {checkinView.kind === 'error' && (
+          <Button size="sm" variant="outline" onClick={() => void refreshCheckin()}>{t('重试')}</Button>
+        )}
       </Card>}
-      {checkin?.enabled && (
+      {(checkinView.kind === 'ready' || checkinView.kind === 'locked'
+        || checkinView.kind === 'unknown' || checkinView.kind === 'checked') && (
         <Card title={t('每日签到')} bodyClassName="">
           <div className="wallet-metrics-row">
             <div>
               <div className="wallet-label">{t('今日状态')}</div>
               <div className="wallet-value-15 wallet-mt4">
-                {checkin.checked_today ? t('已签到') : t('未签到')}
+                {t(checkinView.kind === 'checked' ? '已签到' : '未签到')}
               </div>
+              {checkinView.kind === 'locked' && <p role="status">{t('成功调用 {{completed}}/{{required}} 次', {
+                completed: checkinView.completed, required: checkinView.required,
+              })}</p>}
+              {checkinView.kind === 'unknown' && <p role="status">{t('暂无法确认签到资格')}</p>}
             </div>
-            <div>
+            {typeof checkin?.count === 'number' && Number.isSafeInteger(checkin.count) && checkin.count >= 0 && <div>
               <div className="wallet-label">{t('本月签到')}</div>
-              <div className="wallet-value-15 wallet-mt4">{checkin.count ?? 0} {t('天')}</div>
-            </div>
-            <div>
+              <div className="wallet-value-15 wallet-mt4">{checkin.count} {t('天')}</div>
+            </div>}
+            {typeof checkin?.month_total === 'number' && Number.isSafeInteger(checkin.month_total) && checkin.month_total >= 0 && <div>
               <div className="wallet-label">{t('本月累计奖励')}</div>
               <div className="wallet-value-15 wallet-mt4 wallet-accent">
-                {fmtYuan(yuanOf(checkin.month_total ?? 0))}
+                {fmtYuan(yuanOf(checkin.month_total))}
                 <span className="wallet-unit-sub">
-                  <QuotaAmount value={checkin.month_total ?? 0} unit />
+                  <QuotaAmount value={checkin.month_total} unit />
                 </span>
               </div>
-            </div>
-            <Button size="sm" onClick={() => void handleCheckin()} disabled={checkingIn || checkin.checked_today}>
-              {checkin.checked_today ? t('今日已签') : checkingIn ? t('签到中...') : t('立即签到')}
+            </div>}
+            <Button size="sm" onClick={() => void handleCheckin()} disabled={checkingIn || checkinView.kind !== 'ready'}>
+              {checkinView.kind === 'checked' ? t('今日已签') : checkingIn ? t('签到中...') : t('立即签到')}
             </Button>
+            {(checkinView.kind === 'locked' || checkinView.kind === 'unknown') && (
+              <Button size="sm" variant="outline" onClick={() => void refreshCheckin()}>{t('重试')}</Button>
+            )}
           </div>
         </Card>
       )}

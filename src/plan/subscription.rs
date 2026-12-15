@@ -1115,8 +1115,14 @@ mod tests {
         use SubscriptionHoldEvidence::{RecordedCommittedAllocation, RecordedPending, Unknown};
 
         let dir = TempDir::new().unwrap();
-        let store = SubscriptionStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let open = || {
+            SubscriptionStore::new(Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap()))
+        };
+        let store = open();
         let sub = active_sub(&store, 100, 3600);
+        let key = format!("usersub:{}", sub.id);
+        let snapshot =
+            |store: &SubscriptionStore| store.store.get::<serde_json::Value>(&key).unwrap().unwrap();
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let other_id = format!("req-{}", uuid::Uuid::new_v4());
         let first = store
@@ -1129,7 +1135,9 @@ mod tests {
             .unwrap();
         let legacy = store.try_reserve(&sub.id, 10).unwrap().unwrap();
 
-        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        drop(store);
+        let reopened = open();
+        let persisted = snapshot(&reopened);
         assert_eq!(
             reopened.subscription_hold_evidence(&request_id),
             RecordedPending
@@ -1144,9 +1152,12 @@ mod tests {
             Unknown
         );
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 50);
+        assert_eq!(snapshot(&reopened), persisted);
 
         reopened.settle(&sub.id, &first, 7);
-        let reopened = SubscriptionStore::new(Arc::clone(&store.store));
+        drop(reopened);
+        let reopened = open();
+        let persisted = snapshot(&reopened);
         assert_eq!(
             reopened.subscription_hold_evidence(&request_id),
             RecordedCommittedAllocation
@@ -1156,10 +1167,19 @@ mod tests {
             RecordedPending
         );
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 37);
+        assert_eq!(snapshot(&reopened), persisted);
 
         reopened.release(&sub.id, &other);
+        drop(reopened);
+        let reopened = open();
+        let persisted = snapshot(&reopened);
+        assert_eq!(
+            reopened.subscription_hold_evidence(&request_id),
+            RecordedCommittedAllocation
+        );
         assert_eq!(reopened.subscription_hold_evidence(&other_id), Unknown);
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 17);
+        assert_eq!(snapshot(&reopened), persisted);
     }
 
     #[test]

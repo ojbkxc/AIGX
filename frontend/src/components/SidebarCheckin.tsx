@@ -7,25 +7,10 @@ import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { formatNumber } from '../lib/format';
 
-type View = { kind: 'loading' | 'checked' | 'disabled' | 'unknown' | 'error' }
-  | { kind: 'ready' | 'locked'; completed: number; required: number };
+import { readCheckinView, type CheckinView as View } from '../lib/checkin-eligibility';
 
 const LOADING: View = { kind: 'loading' };
 const ERROR: View = { kind: 'error' };
-
-function readView(result: Awaited<ReturnType<typeof api.checkinStatus>>): View {
-  const data = result?.data;
-  if (data?.enabled === false || (result?.success === false && result.message === '签到功能未启用')) {
-    return { kind: 'disabled' };
-  }
-  if (result?.success !== true || data?.enabled !== true || typeof data.checked_today !== 'boolean') return ERROR;
-  if (data.checked_today) return { kind: 'checked' };
-  const { completed_calls: completed, required_calls: required, eligible } = data;
-  if (typeof completed !== 'number' || !Number.isSafeInteger(completed) || completed < 0
-    || typeof required !== 'number' || !Number.isSafeInteger(required) || required < 1
-    || eligible !== (completed >= required)) return { kind: 'unknown' };
-  return { kind: eligible ? 'ready' : 'locked', completed, required };
-}
 
 export default function SidebarCheckin({ open, onNavigate }: { open: boolean; onNavigate: () => void }) {
   const { t, i18n } = useTranslation();
@@ -56,7 +41,7 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
     try {
       const response = await api.checkinStatus({ eligibility: true, signal: controller.signal, skipAuthRedirect: true });
       if (!controller.signal.aborted && mounted.current && session === getToken()) {
-        setSnapshot({ token: session, view: readView(response) });
+        setSnapshot({ token: session, view: readCheckinView(response) });
       }
     } catch {
       if (!controller.signal.aborted && mounted.current && session === getToken()) setSnapshot({ token: session, view: ERROR });

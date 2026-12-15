@@ -35,3 +35,20 @@ test('非管理员的页面不会请求其他用户的额度流水', async ({ pa
   await expect(page.getByRole('heading', { name: '用户额度流水' })).toHaveCount(0);
   expect(requested).toBe(false);
 });
+
+test('大额钱包余额从亿升到万亿，并保留完整额度', async ({ page }) => {
+  await loginAsUser(page);
+  await page.route('**/api/users/me', async (route) => {
+    const original = await route.fetch();
+    const body = await original.json();
+    await route.fulfill({
+      response: original,
+      json: { ...body, data: { ...body.data, remaining: 999_999_916_000_000, used_quota: 25_000_000 } },
+    });
+  });
+  await page.goto('/wallet');
+  await expect(page.getByText('2.5千万 额度', { exact: true })).toBeVisible();
+  await expect(page.getByText('999.99万亿 额度', { exact: true })).toBeVisible();
+  await expect(page.getByText('(999,999,916,000,000 额度)', { exact: true })).toBeVisible();
+  await expect(page.getByText('9,999,999.16亿 额度', { exact: true })).toHaveCount(0);
+});

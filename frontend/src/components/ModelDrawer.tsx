@@ -14,7 +14,7 @@
 //
 // 数据与写入仍走既有端点（写接口回读完整视图），组件只负责收集输入与调用。
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -600,6 +600,7 @@ interface ModelDrawerProps {
   model: ManagedModel;
   shownModels: ManagedModel[];
   initialTab?: ModelDrawerTab;
+  routingAction?: ReactNode;
   onNavigate: (model: ManagedModel) => void;
   onClose: () => void;
   onChanged: (view?: ManageView) => void;
@@ -611,6 +612,7 @@ export default function ModelDrawer({
   model,
   shownModels,
   initialTab = 'mapping',
+  routingAction,
   onNavigate,
   onClose,
   onChanged,
@@ -724,6 +726,7 @@ export default function ModelDrawer({
 
         <footer className="mmd-foot">
           <span className="mmd-hint">{total > 1 ? t('支持 ↑ ↓ 切换上下模型') : ''}</span>
+          {routingAction}
           <Button variant="outline" size="sm" onClick={onClose}>{t('关闭')}</Button>
         </footer>
       </aside>

@@ -81,3 +81,22 @@ test('administrator keeps the system dashboard and no customer invitation or cop
   await expect(page.locator('.customer-home')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '邀请好友' })).toHaveCount(0);
 });
+
+test('dashboard and wallet show the same exact available balance without mixing in plan quota', async ({ page }) => {
+  await loginAsUser(page);
+  await page.route('**/api/users/me', async (route) => {
+    const original = await route.fetch();
+    const body = await original.json();
+    await route.fulfill({ response: original, json: { ...body, data: {
+      ...body.data, id: 'wallet-fixture', remaining: 9_007_199_254_740_992,
+      wallet_balance: { available_quota: '9007199254740993', reserved_quota: '500' },
+    } } });
+  });
+  await page.goto('/');
+  const card = page.getByRole('region', { name: '钱包可用额度' });
+  await expect(card.getByText('不含套餐额度，已扣除在途预留。')).toBeVisible();
+  await expect(card.getByText('500 额度', { exact: true })).toBeVisible();
+  await expect(card.getByText('(9,007,199,254,740,993 额度)', { exact: true })).toBeVisible();
+  await card.getByRole('link', { name: '钱包充值' }).click();
+  await expect(page.getByText('(9,007,199,254,740,993 额度)', { exact: true })).toBeVisible();
+});

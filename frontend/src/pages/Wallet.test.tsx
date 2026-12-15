@@ -68,7 +68,7 @@ function primeAllSuccess(): void {
   apiMock.walletLedger.mockReturnValue(ok({ entries: [], next_cursor: null, available_quota: "1000", reserved_quota: "0", book_balance_quota: "1000", coverage: "recorded_only", reconciliation: "matched" }));
   apiMock.getAffCode.mockReturnValue(ok('AFF123'));
   apiMock.referralCashback.mockReturnValue(ok({ rate_percent: 5, total_quota: 0, count: 0, items: [] }));
-  apiMock.checkinStatus.mockReturnValue(Promise.resolve({ success: false }));
+  apiMock.checkinStatus.mockResolvedValue({ success: false, message: '签到功能未启用' });
   apiMock.subscriptionPlans.mockReturnValue(ok([]));
   apiMock.subscriptionSelf.mockReturnValue(ok([]));
 }
@@ -92,7 +92,7 @@ describe('Wallet progressive read', () => {
   it('shows actual monthly check-in totals without publishing configured reward ranges', async () => {
     primeAllSuccess();
     apiMock.checkinStatus.mockReturnValue(ok({
-      enabled: true, checked_today: false, min_quota: 85, max_quota: 125, count: 2, month_total: 217,
+      enabled: true, checked_today: false, completed_calls: 3, required_calls: 3, eligible: true, min_quota: 85, max_quota: 125, count: 2, month_total: 217,
     }));
     render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
     await screen.findByRole('button', { name: '立即签到' });
@@ -115,6 +115,7 @@ describe('Wallet progressive read', () => {
     await screen.findByText('2,000 额度');
     expect((screen.getByRole('button', { name: '前往支付' }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText('每日签到')).toBeNull();
+    expect(apiMock.checkinStatus).not.toHaveBeenCalled();
     expect(screen.queryByText('订阅套餐')).toBeNull();
     expect(screen.queryByText('我的订单 (0)')).toBeNull();
     expect(screen.queryByText('暂无订单')).toBeNull();
@@ -233,18 +234,35 @@ describe('Wallet 失败态（C 组 P1）', () => {
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 
-  it('可选请求失败 → 单卡降级 + error Toast，不整页失败', async () => {
+  it('签到读取失败只在概览签到卡显示，不影响钱包', async () => {
     primeAllSuccess();
-    apiMock.checkinStatus.mockReturnValue(Promise.reject(new Error('checkin down')));
-    render(<MemoryRouter initialEntries={['/wallet?tab=topup']}><Wallet /></MemoryRouter>);
-
-    // 支付卡照常渲染（未落入错误态）
-    await waitFor(() => expect(screen.getByText('充值')).toBeTruthy());
+    apiMock.checkinStatus.mockRejectedValue(new Error('checkin down'));
+    render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    expect(await screen.findByText('无法读取签到状态。')).toBeTruthy();
     expect(screen.queryByText(/钱包数据加载失败/)).toBeNull();
-    // 可选请求失败触发 error 级 toast
-    await waitFor(() =>
-      expect(toastAdd).toHaveBeenCalledWith('部分数据加载失败，请刷新重试', 'error'),
-    );
+    expect(apiMock.doCheckin).not.toHaveBeenCalled();
+  });
+
+  it('does not send a wallet check-in at 2/3; focus refresh can enable one explicit claim', async () => {
+    primeAllSuccess();
+    const status = (completed: number, checked = false) => ok({
+      enabled: true, checked_today: checked, completed_calls: completed, required_calls: 3, eligible: completed >= 3,
+    });
+    apiMock.checkinStatus.mockImplementationOnce(() => status(2)).mockImplementationOnce(() => status(3))
+      .mockImplementation(() => status(3, true));
+    apiMock.doCheckin.mockReturnValue(ok({ quota_awarded: 117 }));
+    render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    const locked = await screen.findByRole<HTMLButtonElement>('button', { name: '立即签到' });
+    expect(locked.disabled).toBe(true);
+    expect(await screen.findByText('成功调用 2/3 次')).toBeTruthy();
+    fireEvent.click(locked);
+    expect(apiMock.doCheckin).not.toHaveBeenCalled();
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '立即签到' }).disabled).toBe(false));
+    expect(apiMock.doCheckin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '立即签到' }));
+    expect((await screen.findByRole<HTMLButtonElement>('button', { name: '今日已签' })).disabled).toBe(true);
+    expect(apiMock.doCheckin).toHaveBeenCalledTimes(1);
   });
 });
 

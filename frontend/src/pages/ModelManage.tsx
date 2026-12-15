@@ -608,6 +608,13 @@ export default function ModelManage(): JSX.Element {
   // 替代分散的「能力位弹窗 / 价格弹窗 / 映射弹窗」作为**查看这一行全貌**的入口；
   // 行内快速操作（开关、单点改价）仍保留，抽屉是聚合视图。
   const [drawerTarget, setDrawerTarget] = useState<ManagedModel | null>(null);
+  const routingRow = drawerTarget && view?.models.find((row) =>
+    row.provider === drawerTarget.provider && row.id === drawerTarget.id);
+  const publishedDirectId = routingRow?.default_enabled === true && routingRow.sources.length > 0
+    && Array.isArray(view?.published_request_ids)
+    ? view.published_request_ids.find((id) => typeof id === 'string'
+      && id === routingRow.id.replace(/[A-Z]/g, (char) => char.toLowerCase()))
+    : undefined;
   const [drawerTab, setDrawerTab] = useState<'mapping' | 'caps' | 'pricing'>('mapping');
   const openDrawer = (row: ManagedModel, tab: 'mapping' | 'caps' | 'pricing' = 'mapping') => {
     setDrawerTab(tab);
@@ -2231,7 +2238,24 @@ export default function ModelManage(): JSX.Element {
                       {t('查看该渠道的拉取选项')}
                     </Button>
                   ),
-                  price: <a className="btn btn-outline btn-sm" href="#channel-setup-models">{t('查看定价所在的模型表')}</a>,
+                  price: (
+                    <>
+                      <a className="btn btn-outline btn-sm" href="#channel-setup-models">
+                        {t('查看定价所在的模型表')}
+                      </a>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={priceFilter === 'unpriced'}
+                        onClick={() => {
+                          setPriceFilter(priceFilter === 'unpriced' ? 'all' : 'unpriced');
+                          document.getElementById('channel-setup-models')?.focus();
+                        }}
+                      >
+                        {t('未定价')}
+                      </Button>
+                    </>
+                  ),
                   routing: <Link className="btn btn-outline btn-sm" to="/routing">{t('打开路由管理')}</Link>,
                   test: <a className="btn btn-outline btn-sm" href="#channel-setup-models">{t('查看测试所在的模型表')}</a>,
                 }}
@@ -3383,6 +3407,11 @@ export default function ModelManage(): JSX.Element {
           model={drawerTarget}
           shownModels={filtered}
           initialTab={drawerTab}
+          routingAction={publishedDirectId && (
+            <Link className="btn btn-outline btn-sm" to="/routing" state={{ forecastModel: publishedDirectId }}>
+              {t('路由预演')}
+            </Link>
+          )}
           onNavigate={(next) => setDrawerTarget(next)}
           onClose={() => setDrawerTarget(null)}
           onChanged={(next) => {

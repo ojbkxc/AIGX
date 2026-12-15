@@ -156,9 +156,13 @@ pub async fn handle_me(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let u = verify_user(&state, &headers).await?;
-    Ok(Json(
-        serde_json::json!({ "success": true, "data": mask_user(&u) }),
-    ))
+    let mut data = mask_user(&u);
+    // Keep the legacy numeric fields; decimal strings preserve i64 values in clients.
+    data["wallet_balance"] = serde_json::json!({
+        "available_quota": u.remaining().to_string(),
+        "reserved_quota": u.reserved_total().to_string(),
+    });
+    Ok(Json(serde_json::json!({ "success": true, "data": data })))
 }
 
 // ============================================================

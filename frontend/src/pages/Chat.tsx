@@ -355,9 +355,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const sessionsRef = useRef<PlaygroundSession[]>([]);
   const activeRef = useRef('');
   const messagesRef = useRef<DebugMessage[]>([]);
-  // Exact immutable snapshot from a successful read or session creation.
+  // Exact immutable snapshot from a successful read, creation, or isolated save.
   // Viewing a server-owned history must not send it back as a whole-list write.
   const loadedMessagesRef = useRef<DebugMessage[] | null>(null);
+  const historySaveRef = useRef({ revision: 0, pending: 0 });
   const acceptLoadedMessages = useCallback((snapshot: DebugMessage[]) => {
     loadedMessagesRef.current = snapshot;
     messagesRef.current = snapshot;
@@ -562,10 +563,25 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // Once a mutation is sent, a rollback to the original snapshot could itself
     // require a write. Do not assume it still matches the server.
     loadedMessagesRef.current = null;
+    const token = getToken();
+    const save = historySaveRef.current;
+    const revision = ++save.revision;
+    const isolated = save.pending === 0;
+    save.pending += 1;
     try {
-      await api.replaceChatMessages(id, snapshot.map(toPersistedMessage));
+      const response = await api.replaceChatMessages(id, snapshot.map(toPersistedMessage));
+      // A confirmed, non-overlapping write is the new server snapshot. If
+      // anything changed or writes raced, keep the history dirty for retry.
+      if (response.success === true && response.data?.count === snapshot.length
+          && isolated && save.revision === revision
+          && token === getToken() && activeRef.current === id
+          && messagesRef.current === snapshot && loadedRef.current) {
+        loadedMessagesRef.current = snapshot;
+      }
     } catch {
       /* 离线/过期时静默；下次保存会覆盖 */
+    } finally {
+      save.pending -= 1;
     }
   }, []);
 

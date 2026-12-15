@@ -23,13 +23,15 @@ function mount(setup?: () => void) {
 }
 
 it('uses verified available balance instead of deriving wallet balance from counters, and shows personal usage', async () => {
-  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', quota: 500, used_quota: 200, remaining: 42 } });
+  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', quota: 500, used_quota: 200, remaining: 42, wallet_balance: { available_quota: '42', reserved_quota: '258' } } });
   mocks.overview.mockResolvedValue({ success: true, data: { total_requests: 9, input_tokens: 143, output_tokens: 57, total_cost: 12 } });
   mocks.keyList.mockResolvedValue({ success: true, data: [] });
   mount();
-  const wallet = screen.getByRole('region', { name: '可用额度' });
+  const wallet = screen.getByRole('region', { name: '钱包可用额度' });
   expect(await within(wallet).findByText('42')).toBeTruthy();
   expect(within(wallet).queryByText('300')).toBeNull();
+  expect(within(wallet).getByText('258 额度')).toBeTruthy();
+  expect(within(wallet).getByText('不含套餐额度，已扣除在途预留。')).toBeTruthy();
   expect(within(wallet).getByRole('link', { name: '钱包充值' }).getAttribute('href')).toBe('/wallet?tab=topup');
   const usage = screen.getByRole('region', { name: '我的用量' });
   for (const value of ['9', '12', '200']) expect(await within(usage).findByText(value)).toBeTruthy();
@@ -44,7 +46,7 @@ it('does not disguise failed or absent metrics as zero', async () => {
   mocks.getMe.mockResolvedValue({ success: false });
   mocks.overview.mockResolvedValue({ success: true, data: { total_requests: 0 } });
   mount();
-  expect((await within(screen.getByRole('region', { name: '可用额度' })).findByRole('alert')).textContent).toContain('配额信息读取失败');
+  expect((await within(screen.getByRole('region', { name: '钱包可用额度' })).findByRole('alert')).textContent).toContain('配额信息读取失败');
   const usage = screen.getByRole('region', { name: '我的用量' });
   expect(await within(usage).findByText('0', { exact: true })).toBeTruthy();
   expect(within(usage).getAllByText('—')).toHaveLength(2);
@@ -58,7 +60,7 @@ it('shows an exact wallet balance beside large units without abbreviating tokens
   } });
   mocks.keyList.mockResolvedValue({ success: true, data: [] });
   mount();
-  const wallet = screen.getByRole('region', { name: '可用额度' });
+  const wallet = screen.getByRole('region', { name: '钱包可用额度' });
   expect(await within(wallet).findByText('2.34亿')).toBeTruthy();
   expect(within(wallet).getByText('(234,567,890 额度)')).toBeTruthy();
   const usage = screen.getByRole('region', { name: '我的用量' });
@@ -97,4 +99,18 @@ it('does not represent a failed subscription read as an empty list', async () =>
   const plans = screen.getByRole('region', { name: '我的订阅' });
   expect((await within(plans).findByRole('alert')).textContent).toContain('订阅信息暂不可用');
   expect(within(plans).queryByText('暂无生效套餐')).toBeNull();
+});
+
+it('uses the exact wire decimal instead of a rounded legacy JSON number', async () => {
+  mocks.getMe.mockResolvedValue({ success: true, data: {
+    id: 'u1', remaining: 9_007_199_254_740_992,
+    wallet_balance: { available_quota: '9007199254740993', reserved_quota: '0' },
+  } });
+  mocks.overview.mockResolvedValue({ success: true, data: { total_requests: 0 } });
+  mocks.keyList.mockResolvedValue({ success: true, data: [] });
+  mount();
+  const wallet = screen.getByRole('region', { name: '钱包可用额度' });
+  expect(await within(wallet).findByText('(9,007,199,254,740,993 额度)')).toBeTruthy();
+  expect(within(wallet).queryByText(/9,007,199,254,740,992/)).toBeNull();
+  expect(within(wallet).queryByText('在途预留额度')).toBeNull();
 });

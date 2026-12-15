@@ -90,6 +90,17 @@ fn ok_view(view: &ManageView) -> Json<Value> {
     Json(json!({ "success": true, "data": view_json(view) }))
 }
 
+fn ok_admin_view(state: &AppState) -> Json<Value> {
+    ok_admin_snapshot(state, &current_view(state))
+}
+
+fn ok_admin_snapshot(state: &AppState, view: &ManageView) -> Json<Value> {
+    let mut data = view_json(view);
+    data["published_request_ids"] =
+        json!(super::super::openai::saved_published_direct_request_ids(state));
+    Json(json!({ "success": true, "data": data }))
+}
+
 /// GET /api/models/manage
 ///
 /// 管理员拿到完整视图（含渠道来源）；普通用户只拿「模型 + 价格 + 能力」，
@@ -141,7 +152,7 @@ pub async fn handle_manage_view(
         view.mappings.clear();
         return Ok(ok_view(&view));
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_snapshot(&state, &view))
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,7 +183,7 @@ pub async fn handle_set_state(
             StatusCode::INTERNAL_SERVER_ERROR,
         ));
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 /// GET /api/models/mappings —— 逐条映射清单（A2A `GET /api/models/mappings`）。
@@ -291,7 +302,7 @@ pub async fn handle_upsert_mapping(
             return Err(error_response(&message, status));
         }
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 /// POST /api/models/mappings/remove —— 删除一条映射（三元组精确定位）。
@@ -341,7 +352,7 @@ pub async fn handle_remove_mapping(
         ));
     }
     tracing::info!("[Models] 删除映射 {alias} → {target}");
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 /// `(provider, target)` 是否还能在管理视图里落到一行模型行。
@@ -612,7 +623,7 @@ pub async fn handle_upsert_model_price(
         existing.as_ref().and_then(|p| serde_json::to_value(p).ok()),
         Some(after),
     );
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]
@@ -662,7 +673,7 @@ pub async fn handle_remove_price(
     // 审计（PP-08）：删除是资金敏感操作，保留删除前快照。
     let admin_id = admin_id_from_session(&state, &headers).await;
     record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]
@@ -733,7 +744,7 @@ pub async fn handle_set_alias(
             ));
         }
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]
@@ -758,7 +769,7 @@ pub async fn handle_set_alias_state(
         return Err(error_response("别名不能为空", StatusCode::BAD_REQUEST));
     }
     match state.model_mapper.set_enabled(alias, body.enabled) {
-        Ok(true) => Ok(ok_view(&current_view(&state))),
+        Ok(true) => Ok(ok_admin_view(&state)),
         Ok(false) => Err(error_response(
             &format!("别名不存在：{alias}"),
             StatusCode::NOT_FOUND,
@@ -792,7 +803,7 @@ pub async fn handle_remove_alias(
             StatusCode::INTERNAL_SERVER_ERROR,
         ));
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]
@@ -954,7 +965,7 @@ pub async fn handle_add_alias_prefix(
     if !planned.is_empty() {
         tracing::info!("[Models] 批量添加前缀别名 {} 条", planned.len());
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 /// POST /api/models/capabilities —— 覆盖某条模型对下游声明的能力位。
@@ -1209,7 +1220,7 @@ pub async fn handle_add_custom_model(
             StatusCode::INTERNAL_SERVER_ERROR,
         ));
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1245,7 +1256,7 @@ pub async fn handle_remove_custom_model(
             tracing::warn!("[Models] 清理自定义模型能力覆盖失败 [{provider}] {id}: {e}");
         }
     }
-    Ok(ok_view(&current_view(&state)))
+    Ok(ok_admin_view(&state))
 }
 
 #[cfg(test)]

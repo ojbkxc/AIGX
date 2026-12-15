@@ -1,4 +1,7 @@
 {
+  "钱包可用额度": "Available wallet quota",
+  "不含套餐额度，已扣除在途预留。": "Excludes plan quota and accounts for pending holds.",
+  "在途预留额度": "Pending holds",
   "API 接入文档": "API setup guide",
   "查看我的额度和用量，或接入 API。": "Review your balance and usage, or connect to the API.",
   "暂未返回可用额度": "Available credits not returned",
@@ -139,6 +142,7 @@
   "保存会提交所有档案草稿，不限于当前范围。": "Saving applies every profile draft, not just this one.",
   "路由关系图": "Routing map",
   "已保存配置的候选预演": "Saved configuration forecast",
+  "路由预演": "Routing forecast",
   "只读取服务端已保存的配置与当前状态。不包含草稿、不发送上游请求，也不保证下次实际结果。": "Uses saved server settings and current state only. It ignores drafts, sends no upstream requests, and does not guarantee the next result.",
   "高级预演": "Advanced forecast",
   "高级规则": "Advanced rules",

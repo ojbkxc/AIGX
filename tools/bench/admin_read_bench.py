@@ -79,7 +79,7 @@ def scan_logs(
     db: sqlite3.Connection,
     query: str | None,
     case: tuple,
-    size: int,
+    size: int | None,
 ) -> tuple[list[str], int, int]:
     _label, user, start, end, model, status, page = case
     if query is None:
@@ -108,6 +108,8 @@ def scan_logs(
             continue
         matches.append((ts, row["id"]))
     matches.sort(key=lambda item: -item[0])  # stable, preserving sorted key order on ties
+    if size is None:
+        return [identifier for _, identifier in matches], len(matches), len(candidate_keys)
     begin = (page - 1) * size
     return [identifier for _, identifier in matches[begin:begin + size]], len(matches), len(candidate_keys)
 
@@ -144,6 +146,14 @@ def log_benchmark(query: str | None, count: int, size: int, rounds: int) -> list
                 if actual_ids != expected_ids or actual_total != exact_total or candidates > all_keys:
                     raise RuntimeError(f"{label}: optimized query differs from exact ordered page or total")
                 row.update(query_candidates=candidates, query_median_ms=query_ms)
+                export_ids, export_total, export_baseline = scan_logs(db, None, case, None)
+                candidate_ids, candidate_total, export_candidates = scan_logs(db, query, case, None)
+                if (candidate_ids, candidate_total) != (export_ids, export_total) or export_candidates > export_baseline:
+                    raise RuntimeError(f"{label}: optimized query differs from exact full export order")
+                if label == "narrow_import_boundary" and export_ids != ["restored-b", "restored-a"]:
+                    raise RuntimeError("export legacy timestamp/tie ordering regression")
+                row.update(export_rows=export_total, export_baseline_materialized=export_baseline,
+                           export_candidate_materialized=export_candidates)
             metrics.append(row)
     return metrics
 
