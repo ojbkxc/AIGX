@@ -279,15 +279,13 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
             <button type="button" onClick={() => { setUserMenuOpen(false); toggleTheme(); }}>
               <ThemeIcon size={15} />
               <span>{t('切换主题')}</span>
-              <span className="sidebar-user-menu-hint">{mode === 'system' ? t('跟随系统') : mode === 'dark' ? t('深色模式') : t('浅色模式')}</span>
             </button>
             <button type="button"
               aria-label={`${currentLanguage.label}. ${languageAction}`}
               title={languageAction}
               onClick={() => void setLanguage(nextLanguage.code)}>
               <Languages size={15} aria-hidden="true" />
-              <span>{t('语言')}</span>
-              <span className="sidebar-user-menu-hint" lang={currentLanguage.code === 'zh' ? 'zh-CN' : 'en'}>
+              <span lang={currentLanguage.code === 'zh' ? 'zh-CN' : 'en'}>
                 {currentLanguage.label}
               </span>
             </button>

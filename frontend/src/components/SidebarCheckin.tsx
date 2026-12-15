@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarCheck } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
@@ -16,6 +16,7 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const statusId = useId();
+  const navigate = useNavigate();
   const token = getToken();
   const [snapshot, setSnapshot] = useState<{ token: string; view: View }>();
   const [action, setAction] = useState<{ token: string; kind: 'busy' | 'failed' }>();
@@ -87,11 +88,11 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
     }
   };
 
-  const disabled = busy || view.kind !== 'ready';
+  const eligible = !busy && view.kind === 'ready';
   const progress = (view.kind === 'ready' || view.kind === 'locked') ? t('成功调用 {{completed}}/{{required}} 次', {
     completed: formatNumber(view.completed, i18n.language), required: formatNumber(view.required, i18n.language),
   }) : null;
-  const message = view.kind === 'checked' ? t('今日已签')
+  const message = busy ? t('签到中...') : view.kind === 'checked' ? t('今日已签')
     : failed ? t('未能确认签到结果，请稍后重试。')
       : view.kind === 'error' ? t('无法读取签到状态。')
         : view.kind === 'disabled' ? t('签到功能未启用')
@@ -99,24 +100,24 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
             : view.kind === 'loading' ? t('加载中…') : progress;
 
   return (
-    <div className="sidebar-checkin">
-      <div className="sidebar-checkin-details">
-        <Link className="sidebar-checkin-link" to="/profile?section=checkin" onClick={onNavigate}>
-          <CalendarCheck size={15} aria-hidden="true" />
-          <span>{t('每日签到')}</span>
-        </Link>
-        <span className="sidebar-checkin-status" id={statusId} role="status">{message}</span>
-      </div>
-      <button
-        type="button"
-        className="sidebar-checkin-action"
-        data-eligible={!disabled}
-        disabled={disabled}
-        aria-describedby={statusId}
-        onClick={() => void claim()}
-      >
-        {busy ? t('签到中...') : view.kind === 'checked' ? t('今日已签') : t('立即签到')}
+    <>
+      <button type="button" className="sidebar-checkin-row" data-eligible={eligible}
+        aria-disabled={busy || undefined} aria-describedby={statusId}
+        onClick={() => {
+          if (busy || (token && inFlight.current === token)) return;
+          if (eligible) {
+            void claim();
+            return;
+          }
+          onNavigate();
+          navigate('/profile?section=checkin');
+        }}>
+        <CalendarCheck size={15} aria-hidden="true" />
+        <span>{t('每日签到')}</span>
       </button>
-    </div>
+      <span className="sr-only" id={statusId} role="status">
+        {eligible && !failed ? `${t('立即签到')}。 ${message ?? ''}` : message}
+      </span>
+    </>
   );
 }

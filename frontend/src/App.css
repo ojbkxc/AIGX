@@ -1828,15 +1828,6 @@ code {
   background: var(--danger-soft);
 }
 
-.sidebar-user-menu-hint {
-  margin-left: auto;
-  text-align: right;
-  white-space: normal;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-
 /* Epay 说明卡（避免依赖 Notify.css） */
 .notify-note {
   padding: 12px 14px;

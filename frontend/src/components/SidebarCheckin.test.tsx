@@ -33,31 +33,27 @@ beforeEach(async () => {
 });
 
 describe('Avatar daily check-in shortcut', () => {
-  it('queries only on menu open, uses separate controls, and switches to disabled after one confirmed claim', async () => {
+  it('queries only on open, claims once, keeps focus, then routes from the same row', async () => {
     let finish!: (value: unknown) => void;
     mocks.doCheckin.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const ui = renderShortcut(false);
     expect(mocks.checkinStatus).not.toHaveBeenCalled();
     ui.setOpen(true);
-    const link = screen.getByRole('link', { name: '每日签到' });
-    expect(link.getAttribute('href')).toBe('/profile?section=checkin');
-    const claim = screen.getByRole<HTMLButtonElement>('button', { name: '立即签到' });
-    expect(link.contains(claim)).toBe(false);
-    expect(claim.disabled).toBe(true);
-    expect(claim.getAttribute('data-eligible')).toBe('false');
-    await screen.findByText('成功调用 3/3 次');
+    const row = screen.getByRole<HTMLButtonElement>('button', { name: '每日签到' });
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(row.getAttribute('data-eligible')).toBe('false');
+    await waitFor(() => expect(row.getAttribute('data-eligible')).toBe('true'));
     expect(mocks.checkinStatus).toHaveBeenCalledWith(expect.objectContaining({ eligibility: true }));
-    expect(claim.disabled).toBe(false);
-    expect(claim.getAttribute('data-eligible')).toBe('true');
-    fireEvent.click(claim);
-    fireEvent.click(claim);
+    row.focus();
+    fireEvent.click(row);
+    fireEvent.click(row);
     expect(mocks.doCheckin).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '签到中...' }).disabled).toBe(true);
+    expect(row.getAttribute('aria-disabled')).toBe('true');
     await act(async () => finish({ success: true, data: { quota_awarded: 100 } }));
-    const complete = screen.getByRole<HTMLButtonElement>('button', { name: '今日已签' });
-    expect(complete.disabled).toBe(true);
-    expect(complete.getAttribute('data-eligible')).toBe('false');
-    fireEvent.click(link);
+    expect(row.getAttribute('data-eligible')).toBe('false');
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+    expect(document.activeElement).toBe(row);
+    fireEvent.click(row);
     expect(ui.onNavigate).toHaveBeenCalledTimes(1);
     expect(mocks.doCheckin).toHaveBeenCalledTimes(1);
   });
@@ -69,12 +65,12 @@ describe('Avatar daily check-in shortcut', () => {
     ['failed', { success: false }, '无法读取签到状态。'],
   ])('%s status is not treated as eligible', async (_, response, description) => {
     mocks.checkinStatus.mockResolvedValue(response);
-    renderShortcut();
+    const ui = renderShortcut();
     expect(await screen.findByText(description)).toBeTruthy();
-    const claim = screen.getByRole<HTMLButtonElement>('button', { name: '立即签到' });
-    expect(claim.disabled).toBe(true);
-    expect(claim.getAttribute('data-eligible')).toBe('false');
-    fireEvent.click(claim);
+    const row = screen.getByRole('button', { name: '每日签到' });
+    expect(row.getAttribute('data-eligible')).toBe('false');
+    fireEvent.click(row);
+    expect(ui.onNavigate).toHaveBeenCalledTimes(1);
     expect(mocks.doCheckin).not.toHaveBeenCalled();
   });
 
@@ -82,10 +78,11 @@ describe('Avatar daily check-in shortcut', () => {
     mocks.checkinStatus.mockResolvedValueOnce(eligible).mockResolvedValueOnce(checked);
     mocks.doCheckin.mockRejectedValue(new Error('connection interrupted'));
     renderShortcut();
-    await screen.findByText('成功调用 3/3 次');
-    fireEvent.click(screen.getByRole('button', { name: '立即签到' }));
-    const complete = await screen.findByRole<HTMLButtonElement>('button', { name: '今日已签' });
-    expect(complete.disabled).toBe(true);
+    const row = screen.getByRole('button', { name: '每日签到' });
+    await waitFor(() => expect(row.getAttribute('data-eligible')).toBe('true'));
+    fireEvent.click(row);
+    await screen.findByText('今日已签');
+    expect(row.getAttribute('data-eligible')).toBe('false');
     expect(mocks.doCheckin).toHaveBeenCalledTimes(1);
     expect(mocks.checkinStatus).toHaveBeenCalledTimes(2);
   });
@@ -99,7 +96,7 @@ describe('Avatar daily check-in shortcut', () => {
     ui.setOpen(true);
     await screen.findByText('成功调用 2/3 次');
     await act(async () => finish(eligible));
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '立即签到' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: '每日签到' }).getAttribute('data-eligible')).toBe('false');
     expect(screen.queryByText('成功调用 3/3 次')).toBeNull();
   });
 });

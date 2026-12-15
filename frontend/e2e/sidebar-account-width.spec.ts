@@ -88,3 +88,31 @@ test('avatar language switches on one action, preserves context and persists on 
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(translatedMenu.getByRole('button', { name: '简体中文. 切换语言: English' })).toBeVisible();
 });
+
+test('one avatar check-in row claims when highlighted and opens the details when grey', async ({ page, isMobile }) => {
+  await loginAsUser(page);
+  let claims = 0;
+  await page.route(/\/api\/checkin(?:\?|$)/, async route => {
+    if (route.request().method() === 'POST') {
+      claims++;
+      await route.fulfill({ json: { success: true, data: { quota_awarded: 100 } } });
+    } else {
+      await route.fulfill({ json: { success: true, data: { enabled: true, checked_today: claims > 0, completed_calls: 3, required_calls: 3, eligible: true } } });
+    }
+  });
+  await page.goto('/');
+  if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
+  await page.getByRole('button', { name: '账户菜单', exact: true }).click();
+  const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
+  const row = menu.getByRole('button', { name: '每日签到', exact: true });
+  await expect(row).toHaveAttribute('data-eligible', 'true');
+  await expect(menu.getByRole('button', { name: '立即签到' })).toHaveCount(0);
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toHaveAttribute('data-eligible', 'false');
+  await expect(row).toBeFocused();
+  expect(claims).toBe(1);
+  await row.click();
+  await expect(page).toHaveURL(/\/profile\?section=checkin$/);
+  expect(claims).toBe(1);
+});
