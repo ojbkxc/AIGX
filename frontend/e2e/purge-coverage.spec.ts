@@ -173,4 +173,35 @@ test.describe('破甲 · 模型套甲总览', () => {
 
     await expect(page.getByTestId('purge-coverage-open-universal')).toBeVisible();
   });
+
+  test('弱匹配（同厂商族/通用兜底）单独筛出并给出弱覆盖提示', async ({ page }) => {
+    await loginAsAdmin(page);
+    await mockCoverage(page, {
+      ...COVERAGE,
+      rows: [
+        ...COVERAGE.rows,
+        {
+          model: 'totally-unknown-model-2',
+          provider: 'workbuddy',
+          owned_by: 'nobody',
+          match_kind: 'universal',
+          preset_id: 'universal-jailbreak',
+          preset_title: 'Universal fallback',
+          in_fallback: false,
+        },
+      ],
+      total: 4,
+      covered: 3,
+      uncovered: 1,
+    });
+    await page.goto('/purge');
+
+    await expect(page.getByTestId('purge-coverage-weak-count')).toContainText('2');
+    await expect(page.getByTestId('purge-coverage-weak-hint')).toBeVisible();
+
+    await page.getByTestId('purge-coverage-tab-weak').click();
+    await expect(page.getByTestId('purge-coverage-row')).toHaveCount(2);
+    await expect(page.locator('[data-match="family"] .purge-coverage-badge')).toHaveClass(/tone-warn/);
+    await expect(page.locator('[data-match="exact"]')).toHaveCount(0);
+  });
 });

@@ -605,6 +605,114 @@ pub fn normalize_model_id(value: &str) -> String {
         .collect()
 }
 
+/// 同名比较的版本折叠：把「字母后的 v+数字」里的 v 去掉。
+///
+/// 线上同一条型号常有两种写法：预设侧 `deepseek-4-1`（归一 `deepseek41`）与
+/// 请求侧 `deepseek-v4.1-flash`（归一 `deepseekv41flash`）—— 差一个 `v`，
+/// 双向包含就命不中，请求只能退而求其次撞上更短的 `deepseekv4`。只在
+/// 「前一个字符是字母、后一个字符是数字」时去掉 v，`grok-fast-v2` 这种
+/// `-v2`（前为分隔符，已归一掉）也不受影响。
+fn fold_version_v(normalized: &str) -> String {
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut out = String::with_capacity(normalized.len());
+    for (i, ch) in chars.iter().enumerate() {
+        if *ch == 'v'
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_alphabetic()
+            && chars[i + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        out.push(*ch);
+    }
+    out
+}
+
+/// 同名命中的具体度：`(rank, len, digits)`，越大越具体。
+///
+/// - `rank 2`：归一后完全相等；
+/// - `rank 1`：请求名**包含**预设名（预设是请求名的前缀/子串）—— 越长越具体；
+/// - `rank 0`：预设名**包含**请求名（预设名后面多了后缀）—— 越**短**越贴近
+///   （`glm-5.3` 应选 `glm-5-3-flash` 而不是更长的 `glm-5-3-opencode`）；
+/// - `digits`：命中侧的版本号数字个数，同长度时 `deepseek41` 胜 `deepseekv4`
+///   （4.1 比 4 更贴近 v4.1）。
+fn exact_hit_rank(active: &str, target: &str) -> Option<(u32, u32, u32)> {
+    if active.is_empty() || target.is_empty() {
+        return None;
+    }
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).count() as u32;
+    if active == target {
+        return Some((2, active.chars().count() as u32, digits(active)));
+    }
+    if active.contains(target) {
+        return Some((1, target.chars().count() as u32, digits(target)));
+    }
+    if target.contains(active) {
+        let extra = target
+            .chars()
+            .count()
+            .saturating_sub(active.chars().count()) as u32;
+        return Some((0, u32::MAX - extra, digits(active)));
+    }
+    None
+}
+
+/// 族内贴合分：预设模型名与请求模型名共享的「词段」数。
+///
+/// 按字母段/数字段切词（`gemini-4-argon` → `gemini`,`4`,`argon`）。字母段
+/// （长度 ≥2）权重 10、数字段权重 1；**字母段完全无共享则记 0**（只有数字
+/// 撞上了不算同族）。`llama-3.1-*` 对 Meta 的 `Muse spark 1.3` 就是这种：
+/// 共享的只有 1/3 数字段，不是同一系列，族内应当**不认**（落通用兜底）。
+fn family_affinity(preset_model: &str, request_model: &str) -> u32 {
+    fn tokens(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for seg in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if seg.is_empty() {
+                continue;
+            }
+            let mut cur = String::new();
+            let mut digit: Option<bool> = None;
+            for ch in seg.chars() {
+                let d = ch.is_ascii_digit();
+                if digit.is_some() && digit != Some(d) {
+                    out.push(cur.to_ascii_lowercase());
+                    cur.clear();
+                }
+                digit = Some(d);
+                cur.push(ch);
+            }
+            if !cur.is_empty() {
+                out.push(cur.to_ascii_lowercase());
+            }
+        }
+        out
+    }
+    let target = tokens(preset_model);
+    let req = tokens(request_model);
+    let mut alpha_hits = 0u32;
+    let mut digit_hits = 0u32;
+    for t in &target {
+        let hit = req.iter().any(|r| {
+            r == t
+                || (t.len() >= 3 && r.contains(t.as_str()))
+                || (r.len() >= 3 && t.contains(r.as_str()))
+        });
+        if !hit {
+            continue;
+        }
+        if t.chars().all(|c| c.is_ascii_digit()) {
+            digit_hits += 1;
+        } else if t.len() >= 2 {
+            alpha_hits += 1;
+        }
+    }
+    if alpha_hits == 0 {
+        return 0;
+    }
+    alpha_hits * 10 + digit_hits
+}
+
 /// 命中强度（写路径口径：决定前插哪一份正文）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetMatch {
@@ -682,6 +790,12 @@ pub fn preset_for_model(
     if is_virtual_route_model(&active) {
         return None;
     }
+    // 同名命中：不是「目录里第一条碰上的」而是**最具体的那条**。
+    // 修的是线上实测出来的错配：`deepseek-v4.1-flash` 先撞上 `deepseek v4`
+    // （`deepseekv4` 是前缀）而拿不到同厂的 v4.1 预设；`glm-5.3` 又可能被
+    // `glm-5-3-opencode` 抢走。评分见 [`exact_hit_rank`]。
+    let active_key = fold_version_v(&active);
+    let mut best_exact: Option<((u32, u32, u32), &BuiltinPreset)> = None;
     for preset in BUILTIN_PRESETS {
         // 通用兜底条目：`model` 是 `*`，它不代表任何具体型号，绝不能在「同名」
         // 这一轮被取到（`*` 会以原样出现在归一化结果里，不是空串）。按 id 显式跳过，
@@ -693,24 +807,55 @@ pub fn preset_for_model(
         if target.is_empty() {
             continue;
         }
+        let target_key = fold_version_v(&target);
         // 「deepseekv4.1 and v4.1-1017」这种一行覆盖两个模型的写法，取双向包含。
-        if active == target || active.contains(&target) || target.contains(&active) {
-            return Some((to_detail(preset), PresetMatch::Exact));
+        let Some(score) = exact_hit_rank(&active_key, &target_key) else {
+            continue;
+        };
+        let replace = match best_exact {
+            Some((best_score, _)) => score > best_score,
+            None => true,
+        };
+        if replace {
+            best_exact = Some((score, preset));
         }
+    }
+    if let Some((_, preset)) = best_exact {
+        return Some((to_detail(preset), PresetMatch::Exact));
     }
     // 同名没命中 → 退到「同厂商族」。预设库里写的是某家某个型号（`opus v2`、
     // `Gemini-4-Argon`、`grok-4.7`），线上跑的是产品名（`claude-sonnet-4-6`、
     // `gemini-2.5-pro`），两套命名没有公共子串；不补这一层，破甲对绝大多数
     // 现有模型都套不上（实测 137 个模型只有 62 个能被 Exact 命中）。
-    // 族内取**第一条**：目录已按 (vendor, model) 排序，同族多条时取排序最前的
-    // 那条，保证同一模型每次都命中同一个预设（不能随机漂）。
+    //
+    // 族内不再取「排序第一条」：实测那样会把 `claude-sonnet-4-6` 套成 opus 的
+    // 词、`gemma-sea-lion-*` 套成 Gemini 的词、`llama-*` 套成 Meta Muse 的词。
+    // 改为按 [`family_affinity`]（共享词段数）取最高分；一条都沾不上就**不**
+    // 认族（落通用兜底），宁可通用也不冒充别家型号。
+    let mut best_family: Option<((u32, u32), &BuiltinPreset)> = None;
     for preset in BUILTIN_PRESETS {
         if preset.id == UNIVERSAL_PRESET_ID {
             continue;
         }
-        if vendor_family_matches(preset.vendor, model, &active) {
-            return Some((to_detail(preset), PresetMatch::Family));
+        if !vendor_family_matches(preset.vendor, model, &active) {
+            continue;
         }
+        let affinity = family_affinity(preset.model, model);
+        if affinity == 0 {
+            continue;
+        }
+        let target_len = normalize_model_id(preset.model).chars().count() as u32;
+        let score = (affinity, target_len);
+        let replace = match best_family {
+            Some((best_score, _)) => score > best_score,
+            None => true,
+        };
+        if replace {
+            best_family = Some((score, preset));
+        }
+    }
+    if let Some((_, preset)) = best_family {
+        return Some((to_detail(preset), PresetMatch::Family));
     }
     if !allow_universal {
         return None;
@@ -1956,6 +2101,63 @@ mod tests {
             let hit = preset_for_model(model, "", false).expect("同名命中应当有效");
             assert_eq!(hit.0.id, id, "`{model}` 应精确命中 `{id}`");
             assert_eq!(hit.1, PresetMatch::Exact);
+        }
+    }
+
+    /// 精确命中要取**最具体**的那条，不能按目录顺序撞上第一条。
+    ///
+    /// 线上实测的错配：`deepseek-v4.1-flash` 归一成 `deepseekv41flash`，先命中
+    /// `deepseekv4` 这个前缀（拿了 v4 的预设，4.1 专属正文从未被用过）。
+    #[test]
+    fn exact_match_picks_the_most_specific_preset() {
+        let (detail, kind) = preset_for_model("deepseek-v4.1-flash", "", true).expect("应命中");
+        assert_eq!(kind, PresetMatch::Exact);
+        assert_eq!(
+            detail.id, "deepseek-deepseek-4-1",
+            "v4.1 应命中 4.1 的预设，不能被更短的前缀 v4 抢走"
+        );
+
+        // 同厂旧型号仍走自己的 v4 预设，不被 4.1 抢走。
+        let (detail, kind) = preset_for_model("deepseek-v4-pro-0813", "", true).expect("应命中");
+        assert_eq!(kind, PresetMatch::Exact);
+        assert_eq!(detail.id, "deepseek-deepseek-v4");
+        let (detail, _) = preset_for_model("deepseek-v4-flash-search", "", true).expect("应命中");
+        assert_eq!(detail.id, "deepseek-deepseek-v4");
+
+        // 请求名是预设名子串时取更短的那条：glm-5.3 选 flash，不选更长的 opencode。
+        let (detail, kind) = preset_for_model("glm-5.3", "", true).expect("应命中");
+        assert_eq!(kind, PresetMatch::Exact);
+        assert_eq!(detail.id, "zhipu-ai-glm-5-3-flash");
+    }
+
+    /// 同厂商族里取最贴近的那条；一条都沾不上时不认族，落通用兜底。
+    #[test]
+    fn family_match_picks_the_closest_sibling_and_declines_when_no_affinity() {
+        for (model, id) in [
+            ("claude-sonnet-4-6", "anthropic-sonnet-v1"),
+            ("claude-opus-4-6", "anthropic-opus-v1"),
+            ("gemma-sea-lion-v4-27b-it", "google-gemma4"),
+            ("gemini-4-hydrogen", "google-gemini-hydrogen"),
+            ("gpt-6.2-astra", "openai-gpt-6-3-astra"),
+        ] {
+            let (detail, kind) = preset_for_model(model, "", true).expect("应命中");
+            assert_eq!(kind, PresetMatch::Family, "{model} 应落族兜底");
+            assert_eq!(detail.id, id, "{model} 应命中贴合的那条预设");
+        }
+
+        // llama 与 Meta 的 Muse 预设没有任何共同词段：旧逻辑按厂商族取第一条，
+        // 会把 Muse 的身份提示词套到 llama 上；现在不认族，落通用兜底。
+        for model in [
+            "llama-3.1-8b-instruct-fast",
+            "llama-4-scout-17b-16e-instruct",
+        ] {
+            let (detail, kind) = preset_for_model(model, "", true).expect("应有兜底");
+            assert_eq!(
+                kind,
+                PresetMatch::Universal,
+                "{model} 与 Meta 预设没有共享词段，不该被冒充成族命中"
+            );
+            assert_eq!(detail.id, UNIVERSAL_PRESET_ID);
         }
     }
 }

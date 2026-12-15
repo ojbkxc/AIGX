@@ -27,7 +27,9 @@ type MatchBadge = {
 const MATCH_META: MatchBadge[] = [
   { kind: 'pinned', labelKey: '点名固定', tone: 'ok' },
   { kind: 'exact', labelKey: '同名命中', tone: 'ok' },
-  { kind: 'family', labelKey: '同厂商族', tone: 'ok' },
+  // 族/通用都是「套上了，但不保证贴合」：标成 warn 让弱覆盖一眼可见
+  // （线上实测 llama-* 曾被按厂商族套成 Meta Muse 的词、claude-sonnet 套成 opus）。
+  { kind: 'family', labelKey: '同厂商族', tone: 'warn' },
   { kind: 'universal', labelKey: '通用兜底', tone: 'warn' },
   { kind: 'none', labelKey: '未套甲', tone: 'bad' },
 ];
@@ -36,7 +38,12 @@ function metaOf(kind: PurgeCoverageRow['match_kind']): MatchBadge {
   return MATCH_META.find((m) => m.kind === kind) ?? MATCH_META[4];
 }
 
-type Filter = 'all' | 'covered' | 'uncovered';
+type Filter = 'all' | 'covered' | 'uncovered' | 'weak';
+
+/** 弱匹配：只按厂商族或通用兜底套上的，效果不如同名命中。 */
+function isWeak(row: PurgeCoverageRow): boolean {
+  return row.match_kind === 'family' || row.match_kind === 'universal';
+}
 
 /** 套甲总览面板（memo：数据由父组件按需刷新，面板自身只做筛选与展示） */
 export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
@@ -95,6 +102,7 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       const covered = r.match_kind !== 'none';
       if (filter === 'covered' && !covered) return false;
       if (filter === 'uncovered' && covered) return false;
+      if (filter === 'weak' && !isWeak(r)) return false;
       if (!needle) return true;
       return (
         r.model.toLowerCase().includes(needle) ||
@@ -125,6 +133,8 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
   if (!data) return null;
 
   const universalCount = data.rows.filter((r) => r.match_kind === 'universal').length;
+  const weakCount = data.rows.filter(isWeak).length;
+  const exactCount = data.rows.filter((r) => r.match_kind === 'exact').length;
 
   return (
     <Card title={t('模型套甲总览')}>
@@ -143,7 +153,16 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
         <span>{t('已套甲：{{n}}', { n: data.covered })}</span>
         <span>{t('未套甲：{{n}}', { n: data.uncovered })}</span>
         <span>{t('走通用兜底：{{n}}', { n: universalCount })}</span>
+        {weakCount > 0 ? <span data-testid="purge-coverage-weak-count">{t('弱匹配（族/兜底）：{{n}}', { n: weakCount })}</span> : null}
       </div>
+      {weakCount > 0 ? (
+        <p className="purge-coverage-hint" data-testid="purge-coverage-weak-hint">
+          {t('同名命中 {{exact}} 个；{{weak}} 个只按同厂商族或通用兜底套上，效果弱于同名命中：点该行去预设库核对，或给这个模型固定一条更贴合的预设', {
+            exact: exactCount,
+            weak: weakCount,
+          })}
+        </p>
+      ) : null}
 
       {/* 总开关/自动套用没开时，先提示开（新手最常见的「配了但不生效」） */}
       {!data.flags.enabled || !data.flags.auto_preset ? (
@@ -170,6 +189,7 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
               ['all', '全部'],
               ['covered', '已套甲'],
               ['uncovered', '未套甲'],
+              ['weak', '弱匹配'],
             ] as Array<[Filter, string]>
           ).map(([key, label]) => (
             <button
