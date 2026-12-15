@@ -68,10 +68,10 @@ describe('档案字段面（对齐 A2A routing-config-panel）', () => {
     expect(next.scope?.providers).toEqual(['anthropic']);
   });
 
-  it('模型筛选 / 保护摘要：筛选常开（无目录时给空态说明），保护摘要 labels 空即「关闭」', () => {
+  it('模型筛选 / 保护摘要：仅在接入真实目录时显示筛选，保护摘要 labels 空即「关闭」', () => {
     const { container, unmount } = renderForm(profile());
-    // A3：模型筛选不再依赖页面传 props —— 缺账号目录时渲染空态说明而不是消失
-    expect(container.querySelector('.rt-model-filter')).toBeTruthy();
+    // Without a catalog and handler, do not show a dead control.
+    expect(container.querySelector('.rt-model-filter')).toBeNull();
     // A1：protection 未传时自读 /api/routing，读取期间不渲染摘要（不编造开关态）
     expect(container.querySelector('.rt-protection-summary')).toBeNull();
     unmount();
@@ -92,7 +92,7 @@ describe('档案字段面（对齐 A2A routing-config-panel）', () => {
     const box = full.container;
     expect(box.querySelector('.rt-model-filter')).toBeTruthy();
     const summary = box.querySelector('.rt-protection-summary');
-    expect(summary?.textContent).toContain('全局保护设置');
+    expect(summary?.textContent).toContain('熔断保护');
     expect(summary?.textContent).toContain('关闭');
     // 筛选下拉第一项是「全部」（空值 = 不过滤）
     const filter = box.querySelector('.rt-model-filter select') as HTMLSelectElement;

@@ -256,12 +256,6 @@ export default function ProfileForm({
 }: ProfileFormProps): JSX.Element {
   const { t } = useTranslation();
 
-  /* A3 模型筛选：页面没传 models 时为空态（账号目录已随账号池下线） */
-  const [localModelFilter, setLocalModelFilter] = useState('');
-  const filterModels = models ?? [];
-  const filterValue = onModelChange ? modelFilter ?? '' : localModelFilter;
-  const handleModelChange = onModelChange ?? setLocalModelFilter;
-
   /* A1 全局保护设置摘要：页面没传 protection 时自读 /api/routing 的 breaker 配置。
    * AIGX 后端目前只有「熔断保护」这一项（失败退避 / 限流垫底需后端字段，见交付清单）。 */
   const [autoProtection, setAutoProtection] = useState<string[] | null>(null);
@@ -357,7 +351,7 @@ export default function ProfileForm({
         {/* 2b. 生效优先级（A2A 3.6.1：会话粘滞 vs 消耗顺序；枚举两态） */}
         <TriStateField
           label={t('生效优先级')}
-          hint={t('在可用健康账号之间，决定先听「会话粘滞」还是「消耗顺序」。')}
+          hint={t('在可用渠道之间，决定先按会话粘滞还是按候选顺序。')}
           state={fieldState(value, 'priority')}
           onStateChange={(s) => setField('priority', s)}
           allowClear={false}
@@ -511,23 +505,20 @@ export default function ProfileForm({
         </div>
       </TriStateField>
 
-      {/* A2A 配置面板：模型筛选（只影响展示；页面未传 models 时为空态） */}
-      <div className="rt-config-filter">
-        <RoutingModelFilter
-          value={filterValue}
-          models={filterModels}
-          lastUsed={modelLastUsed}
-          onChange={handleModelChange}
-        />
-      </div>
+      {Boolean(models?.length) && onModelChange && models ? (
+        <div className="rt-config-filter">
+          <RoutingModelFilter value={modelFilter ?? ''} models={models}
+            lastUsed={modelLastUsed} onChange={onModelChange} />
+        </div>
+      ) : null}
 
       {/* A2A 配置面板：全局保护设置摘要（页面未传 protection 时自读 breaker 配置） */}
       {protectionLabels ? (
         <div className="rt-protection-summary">
           <Shield size={14} aria-hidden="true" />
-          <span>{t('全局保护设置')}</span>
+          <span>{t('熔断保护')}</span>
           <span className="rt-protection-badge">
-            {protectionLabels.length ? protectionLabels.map((label) => t(label)).join(' · ') : t('关闭')}
+            {protectionLabels.length ? t('开启') : t('关闭')}
           </span>
           {protectionOnOpen ? (
             <button type="button" className="rt-link-btn" onClick={protectionOnOpen}>

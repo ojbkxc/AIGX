@@ -9101,5 +9101,16 @@
   "自动选路": "Automatic routing",
   "请输入 {{min}} 至 {{max}} 的整数": "Enter a whole number from {{min}} to {{max}}.",
   "运维与工单": "AI Ops and tickets",
-  "锁定供应渠道": "Lock provider channel"
+  "锁定供应渠道": "Lock provider channel",
+  "只筛选关系图中的模型成员，不改变路由配置。": "Only filters model members in the diagram; does not change routing settings.",
+  "没有匹配的模型成员。": "No matching model members.",
+  "显示 {{visible}} 个 · {{included}} 个参与": "{{visible}} shown · {{included}} included",
+  "在可用渠道之间，决定先按会话粘滞还是按候选顺序。": "Among available channels, prioritize session affinity or candidate order.",
+  "成员的参与状态只影响此路由组，不会启停供应渠道。": "Including members changes only this route group, not whether supplier channels are enabled.",
+  "关系图只展示路由组和模型成员；策略和参与名单保存后才生效。": "The diagram shows route groups and model members. Policy and participation changes take effect only after saving.",
+  "特殊请求路由 · 只改写模型，不改变渠道选择规则": "Special request routing · Rewrites models without changing channel selection rules",
+  "还没有路由组。没有组时请求只走 global 与模型级档案 —— 需要「某模型专走某批供应商」时才建组。": "No route groups yet. Requests use global and model profiles unless a group is configured for a set of suppliers.",
+  "查看路由预演": "Open routing forecast",
+  "成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。": "Member participation and order are saved in this group. They do not decide forwarding or enable and disable channels.",
+  "关系图展示路由组和模型成员，不代表真实请求路径。": "The diagram shows route groups and model members, not live request paths."
 }

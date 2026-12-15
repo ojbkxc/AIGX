@@ -8,6 +8,7 @@ test.describe('路由工作台', () => {
     const rail = page.getByRole('navigation', { name: '路由分区' });
     const editor = page.getByRole('region', { name: '分层档案' });
     await expect(editor.getByRole('heading', { name: '全局默认', exact: true })).toBeVisible();
+    await expect(editor.getByText('关系图展示路由组和模型成员，不代表真实请求路径。')).toBeVisible();
     const railBox = await rail.boundingBox();
     const editorBox = await editor.boundingBox();
     expect(railBox).not.toBeNull();
@@ -74,4 +75,60 @@ test.describe('路由工作台', () => {
     await expect(config).toBeFocused();
     await expect(editor).toBeVisible();
   });
+});
+
+test('关系图模型筛选保留真实成员槽位，键盘可操作且不写路由', async ({ page }, info) => {
+  const width = info.project.name === 'mobile' ? 390 : 1440;
+  await page.setViewportSize({ width, height: 844 });
+  await loginAsAdmin(page);
+  const writes: string[] = [];
+  const forecasts: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/routing/queue') forecasts.push(request.url());
+    if (/\/api\/routing(\/|$)/.test(new URL(request.url()).pathname)
+      && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
+  });
+  await page.route('**/api/routing', route => route.fulfill({ json: {
+    revision: 'r1', strategy: 'weighted', sticky: 'auto', enabled: true,
+    profiles: {
+      global: { default_group: 'first' }, models: {}, groups: [
+        { id: 'first', name: '第一个组', model: '', members: [
+          { provider: 'upstream-a', model: 'model-alpha', included: true },
+          { provider: 'upstream-b', model: 'model-beta', included: true },
+          { provider: 'upstream-c', model: 'model-beta', included: false },
+        ] },
+        { id: 'second', name: '第二个组', model: '', members: [
+          { provider: 'upstream-c', model: 'model-alpha', included: true },
+        ] },
+      ],
+    },
+  } }));
+  await page.goto('/routing');
+  const select = page.getByRole('combobox', { name: '筛选模型', exact: true });
+  await expect(select).toHaveCount(0);
+  await page.getByRole('button', { name: '路由关系图' }).click();
+  await expect(select).toBeVisible();
+  const graph = page.locator('.routing-groups-column');
+  await expect(graph.locator('[data-route-node]')).toHaveCount(2);
+  await select.focus();
+  await select.press('End');
+  await expect(select).toHaveValue('model-beta');
+  await expect(select).toBeFocused();
+  await expect(graph.locator('[data-route-node]')).toHaveCount(1);
+  await expect(graph.getByText('显示 2 个 · 1 个参与')).toBeVisible();
+  await expect(graph.locator('[data-route-account="first:0"]')).toHaveCount(0);
+  await expect(graph.locator('[data-route-account="first:1"]')).toHaveCount(1);
+  await expect(graph.locator('[data-route-account="first:2"]')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '保存档案' })).toBeDisabled();
+  await graph.getByRole('button', { name: '查看路由预演' }).click();
+  const forecast = page.getByRole('region', { name: '已保存配置的候选预演' });
+  const model = forecast.getByRole('textbox', { name: /输入模型名/ });
+  await expect(model).toHaveValue('model-beta');
+  await expect(model).toBeFocused();
+  expect(forecasts).toEqual([]);
+  await select.press('Home');
+  await expect(select).toHaveValue('');
+  await expect(graph.locator('[data-route-node]')).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  expect(writes).toEqual([]);
 });

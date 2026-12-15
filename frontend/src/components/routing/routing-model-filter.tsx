@@ -41,7 +41,7 @@ export function RoutingModelFilter({ value, models, lastUsed, disabled = false, 
         options={options}
         onChange={onChange}
       />
-      <p className="rt-config-note">{t('仅筛选右侧账号列表，不改变路由配置。')}</p>
+      <p className="rt-config-note">{t('只筛选关系图中的模型成员，不改变路由配置。')}</p>
       {!models.length ? (
         <p className="rt-config-note">{t('尚未读取到模型列表，暂时无法筛选。')}</p>
       ) : null}

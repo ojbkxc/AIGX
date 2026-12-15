@@ -12,9 +12,10 @@
  * 一栏还是两栏、连不连线，都交给 CSS（`RoutingCanvas.css`）与
  * `RoutingCanvasEdges`（实测位置），这里只落结构。
  */
-import { useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Info, Pencil } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { RoutingModelFilter } from './routing-model-filter';
 import RoutingCanvasEdges from './RoutingCanvasEdges';
 import type { RoutingGroup } from '../../types/routing-profile';
 import './RoutingCanvas.css';
@@ -109,32 +110,63 @@ export function RoutingCanvasGroups({
   runningIds,
   activeGroupId,
   onOpen,
+  onPreview,
 }: {
   groups: RoutingGroup[];
   connectedIds: ReadonlySet<string>;
   runningIds: ReadonlySet<string>;
   activeGroupId: string | null;
   onOpen: (id: string) => void;
+  onPreview?: (model: string) => void;
 }): JSX.Element {
   const { t } = useTranslation();
+  const [modelFilter, setModelFilter] = useState('');
+  const modelIds = useMemo(() => {
+    const unique = new Map<string, string>();
+    for (const group of groups) {
+      for (const member of group.members) {
+        const model = member.model.trim();
+        if (model && !unique.has(model.toLowerCase())) unique.set(model.toLowerCase(), model);
+      }
+    }
+    if (modelFilter) unique.set(modelFilter.toLowerCase(), modelFilter);
+    return Array.from(unique.values());
+  }, [groups, modelFilter]);
+  const selectedModel = modelFilter.trim().toLowerCase();
+  const matches = (model: string) => !selectedModel || model.trim().toLowerCase() === selectedModel;
+  const visibleGroups = selectedModel ? groups.filter(group => group.members.some(member => matches(member.model))) : groups;
   return (
     <section className="routing-groups-column" data-route-scroll aria-label={t('路由组')}>
       <div className="routing-column-head">
         <b>{t('路由组')}</b>
-        <span className="rt-count">{groups.length}</span>
+        <span className="rt-count">{visibleGroups.length}</span>
       </div>
+      {modelIds.length > 0 ? (
+        <RoutingModelFilter value={modelFilter} models={modelIds} onChange={setModelFilter} />
+      ) : null}
+      {selectedModel && visibleGroups.length > 0 && onPreview ? (
+        <button type="button" className="btn btn-outline btn-sm rt-mt10" onClick={() => onPreview(modelFilter)}>
+          {t('查看路由预演')}
+        </button>
+      ) : null}
       <div className="routing-groups-list">
-        {groups.length === 0 ? (
+        {selectedModel && visibleGroups.length === 0 ? (
+          <p className="routing-canvas-empty" role="status">{t('没有匹配的模型成员。')}</p>
+        ) : null}
+        {!selectedModel && groups.length === 0 ? (
           <p className="routing-canvas-empty">
-            {t('还没有路由组。没有组时请求只走 global 与模型级档案 —— 需要「某模型专走某批供应商/账号」时才建组。')}
+            {t('还没有路由组。没有组时请求只走 global 与模型级档案 —— 需要「某模型专走某批供应商」时才建组。')}
           </p>
         ) : null}
-        {groups.map((group) => {
+        {visibleGroups.map((group) => {
           const connected = connectedIds.has(group.id);
-          const running = runningIds.has(group.id);
+          // An in-flight request can belong to a filtered-out member.
+          const running = !selectedModel && runningIds.has(group.id);
+          const visibleMembers = group.members.filter(member => matches(member.model));
+          const includedCount = visibleMembers.filter(member => member.included).length;
           // 聚焦某个组时只展开它；未聚焦（全局/模型级）时全展开，
           // 让「这一层到底连到哪些槽位」一眼可数
-          const expanded = activeGroupId ? group.id === activeGroupId : true;
+          const expanded = Boolean(selectedModel) || !activeGroupId || group.id === activeGroupId;
           return (
             <article
               key={group.id}
@@ -147,7 +179,7 @@ export function RoutingCanvasGroups({
             >
               <header>
                 <b title={group.id}>{group.name || group.id || t('（未命名 id）')}</b>
-                <span>{t('{{n}} 个成员槽位', { n: group.members.length })}</span>
+                <span>{t('显示 {{visible}} 个 · {{included}} 个参与', { visible: visibleMembers.length, included: includedCount })}</span>
                 {group.model ? <span>{`· ${group.model}`}</span> : null}
                 <span className="right">
                   <button
@@ -162,6 +194,7 @@ export function RoutingCanvasGroups({
               </header>
               {expanded
                 ? group.members.map((member, index) => {
+                    if (!matches(member.model)) return null;
                     const slotConnected = connected && member.included;
                     return (
                       <div

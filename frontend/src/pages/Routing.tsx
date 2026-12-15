@@ -779,7 +779,7 @@ export default function Routing(): JSX.Element {
     if (mode === 'replay') return t('历史只读，不影响当前配置');
     if (panel === 'errors') return t('全局错误规则 · 所有路由共用');
     if (panel === 'compact' || panel === 'vision' || panel === 'title') {
-      return t('特殊请求路由 · 只改写模型，不改选账号规则');
+      return t('特殊请求路由 · 只改写模型，不改变渠道选择规则');
     }
     return `${t('已保存基础策略')} · ${strategyText(policy?.strategy)} · ${t('粘滞')} ${stickyText(policy?.sticky)}`;
   })();
@@ -1142,9 +1142,9 @@ export default function Routing(): JSX.Element {
               showGraph={showGraph}
               note={
                 layerSel === 'groups'
-                  ? t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。新增账号需要手动加入。')
+                  ? t('成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。')
                   : layerSel === 'global'
-                    ? t('账号启停与账号页同步，立即影响所有路由；策略与排序需保存。')
+                    ? t('关系图展示路由组和模型成员，不代表真实请求路径。')
                     : t('仅影响此路由的后续请求')
               }
               groups={
@@ -1153,6 +1153,12 @@ export default function Routing(): JSX.Element {
                   connectedIds={connectedGroupIds}
                   runningIds={runningGroupIds}
                   activeGroupId={activeGroupId}
+                  onPreview={(model) => {
+                    setQueueModel(model);
+                    setQueue(null);
+                    setQueueError('');
+                    forecastInput.current?.focus();
+                  }}
                   onOpen={(id) => {
                     setPanel('group');
                     setLayerSel('groups');
