@@ -1,0 +1,57 @@
+import { expect, loginAsUser, test } from './fixtures';
+
+for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
+  test(`mobile account menu stays viewport-sized outside the drawer at ${width}×${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await loginAsUser(page);
+    await page.goto('/');
+    const hamburger = page.getByRole('button', { name: '打开菜单', exact: true });
+    await hamburger.click();
+    const drawer = page.getByRole('dialog', { name: '导航菜单' });
+    const trigger = drawer.getByRole('button', { name: '账户菜单' });
+    const before = (await drawer.boundingBox())!;
+    await trigger.click();
+    const menu = drawer.locator('.sidebar-user-menu');
+    await expect(menu).toBeVisible();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(trigger).toHaveAttribute('aria-controls', (await menu.getAttribute('id'))!);
+    const bounds = (await menu.boundingBox())!;
+    const drawerAfter = (await drawer.boundingBox())!;
+    expect(drawerAfter.width).toBeCloseTo(before.width);
+    expect(bounds.width).toBeGreaterThan(drawerAfter.width + 25);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 8);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(height);
+    const outside = await menu.evaluate((node, dx) => {
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(dx, r.top + Math.min(20, r.height / 2)));
+    }, drawerAfter.x + drawerAfter.width + 12);
+    expect(outside).toBe(true);
+    const language = menu.getByRole('combobox', { name: '切换语言' });
+    await expect(language).toHaveValue('zh');
+    await language.focus();
+    await expect(language).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(drawer).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(hamburger).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+test('desktop account menu keeps its compact anchored position', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAsUser(page);
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: '账户菜单' });
+  await trigger.click();
+  const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
+  await expect(menu).toBeVisible();
+  expect((await menu.boundingBox())!.width).toBeLessThan(260);
+  expect((await menu.boundingBox())!.y).toBeLessThan((await trigger.boundingBox())!.y);
+});

@@ -64,6 +64,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
   const [userMenuOpen, setUserMenuOpen] = React.useState<boolean>(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const moreId = React.useId();
+  const accountMenuId = React.useId();
 
   const accountRef = React.useRef<HTMLButtonElement>(null);
   const navRef = React.useRef<HTMLElement>(null);
@@ -243,6 +244,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
             type="button"
             ref={accountRef}
             aria-expanded={userMenuOpen}
+            aria-controls={accountMenuId}
             aria-label={t('账户菜单')}
             className="sidebar-user-btn"
             title={t('账户菜单')}
@@ -259,7 +261,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
               </>
             )}
           </button>
-          <div className="sidebar-user-menu" hidden={!userMenuOpen} onClick={(e) => e.stopPropagation()}>
+          <div className="sidebar-user-menu" id={accountMenuId} hidden={!userMenuOpen} onClick={(e) => e.stopPropagation()}>
             <SidebarCheckin open={userMenuOpen} onNavigate={() => { setUserMenuOpen(false); onNavigate?.(); }} />
             <button type="button" onClick={() => {
               setUserMenuOpen(false);
@@ -388,7 +390,7 @@ export default function Sidebar(): JSX.Element {
           layout={layout} onApply={apply} onOpenSearch={() => setSearchOpen(true)} />
       </div>
       {/* 移动端抽屉（恒为展开形态） */}
-      <MobileDrawer open={mobileOpen} onClose={closeMobile} ariaLabel={t('导航菜单')}>
+      <MobileDrawer open={mobileOpen} onClose={closeMobile} ariaLabel={t('导航菜单')} className="sidebar-drawer">
         <SidebarContent brand={brand} collapsed={false} onToggleCollapsed={toggleCollapsed} isDrawer
           layout={layout} onApply={apply} onNavigate={closeMobile} onOpenSearch={() => { closeMobile(); setSearchOpen(true); }} />
       </MobileDrawer>

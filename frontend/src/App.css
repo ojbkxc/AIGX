@@ -1796,6 +1796,22 @@ code {
   white-space: nowrap;
 }
 
+/* The nav itself scrolls; the account sheet can extend beyond the drawer.
+   Keep it inside the same dialog's focus boundary, without widening the nav. */
+.sidebar-drawer.mobile-drawer,
+.sidebar-drawer .sidebar-aside-drawer {
+  overflow: visible;
+}
+
+.sidebar-drawer .sidebar-user-menu {
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: max(120px, calc(100vh - 80px));
+  max-height: max(120px, calc(100dvh - 80px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .sidebar-aside-drawer .sidebar-user-menu button {
   min-height: 44px;
 }
