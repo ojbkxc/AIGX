@@ -575,6 +575,8 @@ export interface TicketItem {
   /** 详情接口附带的消息列表 */
   message?: TicketMessageItem[];
   human_requested_at?: number | null;
+  ai_pending?: boolean;
+  ai_review?: { turns: number; attempts: number; topics: string[]; reason?: string | null };
   support_outcome?: 'awaiting_user_confirmation' | 'human_required';
   /** 管理员详情才会带规则建议；此字段不属于对话。 */
   support_triage?: { state: 'draft_ready' | 'human_required'; reason: string; draft?: string };
@@ -1315,6 +1317,7 @@ export interface AgentToolItem {
 
 /** AI 助手设置（模型 / 提示词 / 工具开关 / 轮数） */
 export interface AgentSettingsItem {
+  ticketAutoReply?: boolean;
   enabled: boolean;
   model: string;
   channel: string;

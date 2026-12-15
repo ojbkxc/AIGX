@@ -25,7 +25,7 @@ export function ticketSpeaker(message: TicketMessageItem, admin: boolean): { own
 }
 
 export function needsHuman(ticket: TicketItem): boolean {
-  return ticket.support_outcome === 'human_required' || ticketDate(ticket.human_requested_at) !== null;
+  return (!ticket.ai_pending && ticket.support_outcome === 'human_required') || ticketDate(ticket.human_requested_at) !== null;
 }
 
 export default function TicketThread({ messages, admin }: {

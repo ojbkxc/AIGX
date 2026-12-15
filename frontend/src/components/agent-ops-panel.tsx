@@ -49,7 +49,7 @@ interface RuntimeTraffic {
 }
 
 const TRIAGE_FIELDS = ['total', 'needs_human', 'human_requested', 'awaiting_user_confirmation'] as const;
-type TriageSummary = Record<(typeof TRIAGE_FIELDS)[number], number>;
+type TriageSummary = Record<(typeof TRIAGE_FIELDS)[number], number> & { manual?: number; pending?: number; waiting?: number };
 
 function readTriage(result: PromiseSettledResult<unknown>): TriageSummary | null {
   if (result.status !== 'fulfilled' || !result.value || typeof result.value !== 'object') return null;
@@ -65,6 +65,13 @@ function readTriage(result: PromiseSettledResult<unknown>): TriageSummary | null
     summary[key] = count;
   }
   if (summary.human_requested > summary.needs_human || summary.awaiting_user_confirmation > total - summary.needs_human) return null;
+  if (typeof data.manual === 'number' && typeof data.ai_pending === 'number'
+    && [data.manual, data.ai_pending].every(n => Number.isSafeInteger(n) && n >= 0)
+    && data.manual + data.ai_pending === summary.needs_human) {
+    summary.manual = data.manual;
+    summary.pending = data.ai_pending;
+    summary.waiting = total - summary.needs_human - summary.awaiting_user_confirmation;
+  }
   return summary;
 }
 
@@ -315,7 +322,7 @@ export default function AgentOpsPanel({
 
         <section className="agent-ops-sec" aria-label={t('客服分流')}>
           {head(t('客服分流'))}
-          <p className="agent-ops-window">{t('仅按规则分流，不调用 AI。模板答复后等待用户确认；高风险、无法判断或要求人工的工单由人工处理。')}</p>
+          <p className="agent-ops-window">{t('启用后，AI 运维会核对可用记录并回答常见问题。用户可随时转人工。')}</p>
           {triage.failed ? (
             <div className="agent-ops-source-status" role="status">
               {triage.data === null ? t('未能读取分流数据') : t('分流刷新失败，显示上次数据')}
@@ -330,12 +337,14 @@ export default function AgentOpsPanel({
           {triage.data && (
             <dl className="agent-ops-kv">
               <div><dt>{t('未关闭工单总数')}</dt><dd>{triage.data.total}</dd></div>
-              <div><dt>{t('需人工处理')}</dt><dd>{triage.data.needs_human}</dd></div>
+              <div><dt>{t('需人工处理')}</dt><dd>{triage.data.manual ?? triage.data.needs_human}</dd></div>
+              {triage.data.pending !== undefined && <div><dt>{t('AI 处理中')}</dt><dd>{triage.data.pending}</dd></div>}
+              {triage.data.waiting !== undefined && <div><dt>{t('待用户回复')}</dt><dd>{triage.data.waiting}</dd></div>}
               <div><dt>{t('其中：用户要求人工')}</dt><dd>{triage.data.human_requested}</dd></div>
               <div><dt>{t('等待用户确认')}</dt><dd>{triage.data.awaiting_user_confirmation}</dd></div>
             </dl>
           )}
-          {triage.data && triage.data.needs_human + triage.data.awaiting_user_confirmation < triage.data.total && (
+          {triage.data && triage.data.waiting === undefined && triage.data.needs_human + triage.data.awaiting_user_confirmation < triage.data.total && (
             <p className="agent-ops-window">{t('总数包含尚未形成分流结果的工单。')}</p>
           )}
           <div className="agent-ops-action-links">

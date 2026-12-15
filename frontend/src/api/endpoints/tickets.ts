@@ -116,6 +116,10 @@ export const endpoints = {
     request('POST', `${API_BASE}/tickets/request-human`, { id }),
   closeTicket: (id: string): Promise<ApiResponse<TicketItem>> =>
     request<ApiResponse<TicketItem>>('POST', `${API_BASE}/tickets/close`, { id }),
+  ticketSummary: (): Promise<ApiResponse<{
+    manual: number; ai_pending: number; human_requested: number; awaiting_user_confirmation: number;
+    ai_replied: number; closed_by_customer_after_ai: number; automation: 'configured' | 'disabled' | 'missing_model';
+  }>> => request('GET', `${API_BASE}/admin/tickets/triage-summary`, null, { cache: 'no-store' }),
   /** 管理员工单列表/详情 */
   adminListTickets: (params: Record<string, string | number> = {}): Promise<ApiResponse<TicketItem[] | TicketItem>> =>
     request<ApiResponse<TicketItem[] | TicketItem>>('GET', `${API_BASE}/admin/tickets${Object.keys(params).length ? `?${buildQuery(params)}` : ''}`),

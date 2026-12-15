@@ -24,6 +24,7 @@ import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
 import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
 import PageHeader from '../components/PageHeader';
+import { TicketQueues, TicketReview, type TicketQueue } from '../components/TicketAutomation';
 import TicketThread, { needsHuman, ticketDate } from '../components/TicketThread';
 
 const LS_PSZ = tablePageSizeKey('tickets');
@@ -82,8 +83,8 @@ const triageReasonLabels: Record<string, string> = {
   api_docs: '匹配到 API 接入指南。',
   model_setup: '匹配到模型选择与配置说明。',
   wallet_location: '匹配到钱包和用量入口说明。',
-  payment_review: '涉及支付，核对后决定是否补加平台额度。',
-  billing_review: '涉及支付，核对后决定是否补加平台额度。',
+  payment_review: 'AIGX 不支持退款。请核对原始订单和入账凭据，勿按留言直接调整额度。',
+  billing_review: 'AIGX 不支持退款。请核对原始订单和入账凭据，勿按留言直接调整额度。',
 };
 
 function triageReason(reason: string): string {
@@ -124,6 +125,7 @@ export default function Tickets(): JSX.Element {
   const [creating, setCreating] = useState(false);
 
   // 管理员列表筛选
+  const [queue, setQueue] = useState<TicketQueue>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [replyFilter, setReplyFilter] = useState<string>('');
   const [query, setQuery] = useState('');
@@ -139,7 +141,7 @@ export default function Tickets(): JSX.Element {
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [statusFilter, replyFilter, search],
+    resetDeps: [statusFilter, replyFilter, search, queue],
   });
   // 列设置已迁公共层（tableColumns v2；admin 形态进 defs）
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, ticketsColDefs(admin)));
@@ -183,13 +185,15 @@ export default function Tickets(): JSX.Element {
 
   // 管理员关键词与其他筛选均由服务端在分页前应用。
   const listQuery = useQuery({
-    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter, search],
+    queryKey: ['tickets', 'list', admin, page, size, statusFilter, replyFilter, search, queue],
+    refetchInterval: (q) => q.state.data?.tickets.some((row) => row.ai_pending) ? 3500 : (admin ? 30_000 : false),
     queryFn: async (): Promise<{ tickets: TicketItem[]; total: number }> => {
       if (admin) {
         const params: Record<string, string | number> = { page, page_size: size };
         if (statusFilter !== '') params.status = Number(statusFilter);
         if (replyFilter !== '') params.reply_status = Number(replyFilter);
         if (search) params.search = search;
+        if (queue) params.queue = queue;
         const res = await api.adminListTickets(params);
         if (res?.success !== true || !Array.isArray(res.data)) throw new Error('Invalid ticket list');
         const list = res.data;
@@ -233,19 +237,20 @@ export default function Tickets(): JSX.Element {
 
   const detailId = detail?.id;
   const detailStatus = detail?.status;
+  const processing = Boolean(detail?.ai_pending && !detail.human_requested_at);
   useEffect(() => {
     if (!detailId || detailStatus !== 0) return;
     const generation = detailGeneration.current;
     const poll = () => {
       if (document.visibilityState === 'visible') void loadDetail(detailId, generation, true);
     };
-    const timer = window.setInterval(poll, DETAIL_POLL_MS);
+    const timer = window.setInterval(poll, processing ? 2500 : DETAIL_POLL_MS);
     document.addEventListener('visibilitychange', poll);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [detailId, detailStatus, loadDetail]);
+  }, [detailId, detailStatus, loadDetail, processing]);
 
   const openDetail = (id: string) => {
     setDetailError('');
@@ -294,6 +299,9 @@ export default function Tickets(): JSX.Element {
       addToast(t('工单已提交'));
       setShowCreate(false);
       setCreateForm({ subject: '', level: 1, message: '' });
+      if (result.data?.id && (result.data.ai_pending || result.data.support_outcome)) {
+        await openDetail(result.data.id);
+      }
       await listQuery.refetch();
     } catch {
       setCreateUnconfirmed(true);
@@ -327,7 +335,7 @@ export default function Tickets(): JSX.Element {
           throw new Error('Unconfirmed human support request');
         }
         if (detailGeneration.current === generation) {
-          setDetail((current) => current?.id === id ? { ...current, human_requested_at: at, support_outcome: 'human_required' } : current);
+          setDetail((current) => current?.id === id ? { ...current, human_requested_at: at, ai_pending: false, reply_status: 0, support_outcome: 'human_required' } : current);
         }
       } else {
         const res = kind === 'reply' && message
@@ -348,7 +356,7 @@ export default function Tickets(): JSX.Element {
         }
         addToast(t(kind === 'reply' ? '回复成功' : '工单已关闭'));
       }
-      void queryClient.invalidateQueries({ queryKey: ['tickets', 'list'] });
+      void queryClient.invalidateQueries({ queryKey: ['tickets'] });
       if (detailGeneration.current === generation) await loadDetail(id, generation);
     } catch {
       if (detailGeneration.current === generation) {
@@ -427,7 +435,7 @@ export default function Tickets(): JSX.Element {
           title={(
             <span className="tk-meta">
               {statusBadge(t, detail.status)}
-              {replyBadge(t, detail.reply_status)}
+              {!closed && (processing ? <Badge tone="info">{t('AI 处理中')}</Badge> : replyBadge(t, detail.reply_status))}
               <Badge tone={levelTone(detail.level)}>{levelText(t, detail.level)}</Badge>
               {admin && !closed && requiresHuman && <Badge tone="warning">{t('需人工')}</Badge>}
             </span>
@@ -441,6 +449,10 @@ export default function Tickets(): JSX.Element {
         >
           <TicketThread key={detail.id} messages={Array.isArray(detail.message) ? detail.message : []} admin={admin} />
 
+          {admin && detail.ai_review && <TicketReview review={detail.ai_review} />}
+          {processing && !closed && <p role="status" className="tk-outcome">
+            {admin ? t('AI 正在核对，人工回复后自动处理会停止。') : t('AI 运维正在核对，你可以离开此页或直接申请人工。')}
+          </p>}
           {closed ? (
             <div className="tk-reply-actions">
               <Button variant="outline" onClick={confirmArchive} disabled={disabled}>
@@ -476,7 +488,7 @@ export default function Tickets(): JSX.Element {
                   <p className="form-hint">{t('工单留言不能作为加额授权。请核对订单或到账记录，再在用户管理中确认。')}</p>
                 </div>
               )}
-              {!admin && !waitingForHuman && detail.support_outcome === 'human_required' && (
+              {!admin && !processing && !waitingForHuman && detail.support_outcome === 'human_required' && (
                 <p className="tk-outcome" role="status">{t('需人工客服核实，工单仍开放。')}</p>
               )}
               {awaitingOwnerConfirm && (
@@ -515,7 +527,7 @@ export default function Tickets(): JSX.Element {
                     <X size={15} aria-hidden="true" />
                     {t('关闭工单')}
                   </Button>
-                  <Button type="submit" disabled={disabled || !replyText.trim()}>
+                  <Button type="submit" disabled={disabled || !replyText.trim() || (!admin && processing)}>
                     <Send size={15} aria-hidden="true" />
                     {activeAction === 'reply' ? t('发送中...') : t('发送回复')}
                   </Button>
@@ -539,6 +551,9 @@ export default function Tickets(): JSX.Element {
 
       {detailError && <div className="error-message" role="alert">{detailError}</div>}
 
+      {admin && <TicketQueues queue={queue} onChange={value => {
+        setQueue(value); setStatusFilter(''); setReplyFilter(''); setPage(1);
+      }} />}
       {!admin && (
         <Card bodyClassName="">
           <Button onClick={() => setShowCreate((v) => !v)}>
@@ -550,6 +565,7 @@ export default function Tickets(): JSX.Element {
 
       {!admin && showCreate && (
         <Card title={t('提交工单')}>
+          <p className="form-hint">{t('AIGX 不支持退款。账目异常请说明时间和现象，切勿提交密钥、密码、验证码或完整兑换码。')}</p>
           {createUnconfirmed && (
             <div className="tk-request-error">
               <div className="error-message" role="alert">{t('未能确认提交。草稿已保留，请刷新工单列表确认后再提交。')}</div>
@@ -632,7 +648,7 @@ export default function Tickets(): JSX.Element {
             >
               <Select
                 value={statusFilter}
-                onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+                onChange={(e) => { setQueue(''); setStatusFilter(e.target.value); setPage(1); }}
                 style={{ width: 120 }}
               >
                 <option value="">{t('全部状态')}</option>
@@ -641,7 +657,7 @@ export default function Tickets(): JSX.Element {
               </Select>
               <Select
                 value={replyFilter}
-                onChange={(e) => { setReplyFilter(e.target.value); setPage(1); }}
+                onChange={(e) => { setQueue(''); setReplyFilter(e.target.value); setPage(1); }}
                 style={{ width: 130 }}
               >
                 <option value="">{t('全部回复状态')}</option>
@@ -708,7 +724,7 @@ export default function Tickets(): JSX.Element {
                     <td><Badge tone={levelTone(tk.level)}>{levelText(t, tk.level)}</Badge></td>
                     )}
                     {visibleKeySet.has('status') && (<td>{statusBadge(t, tk.status)}</td>)}
-                    {visibleKeySet.has('reply') && (<td>{replyBadge(t, tk.reply_status)}</td>)}
+                    {visibleKeySet.has('reply') && (<td>{tk.status !== 0 ? '—' : tk.ai_pending ? <Badge tone="info">{t('AI 处理中')}</Badge> : tk.support_outcome === 'awaiting_user_confirmation' ? <Badge tone="warning">{t('等待用户确认')}</Badge> : replyBadge(t, tk.reply_status)}</td>)}
                     {visibleKeySet.has('created') && (<td>{fmtTime(tk.created_at)}</td>)}
                     {visibleKeySet.has('updated') && (<td>{fmtTime(tk.updated_at)}</td>)}
                     {visibleKeySet.has('act') && (

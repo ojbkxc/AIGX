@@ -27,6 +27,7 @@ export default function AgentSettingsPanel(): JSX.Element {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [enabled, setEnabled] = useState(false);
+  const [autoReply, setAutoReply] = useState(true);
   const [model, setModel] = useState('');
   const [channel, setChannel] = useState('');
   const [channels, setChannels] = useState<Array<{ id: string; name: string; status?: string }>>([]);
@@ -49,6 +50,7 @@ export default function AgentSettingsPanel(): JSX.Element {
         const d = res?.data;
         if (!d) return;
         setEnabled(Boolean(d.enabled));
+        setAutoReply(d.ticketAutoReply !== false);
         setModel(d.model || '');
         setChannel(d.channel || '');
         setSystemPrompt(d.systemPrompt || '');
@@ -83,6 +85,7 @@ export default function AgentSettingsPanel(): JSX.Element {
     try {
       const res = await api.saveAgentSettings({
         enabled,
+        ticket_auto_reply: autoReply,
         model: model.trim(),
         channel: channel.trim(),
         max_turns: Math.max(1, Number(maxTurns) || 12),
@@ -95,6 +98,7 @@ export default function AgentSettingsPanel(): JSX.Element {
       const d = res?.data;
       if (d) {
         setEnabled(Boolean(d.enabled));
+        setAutoReply(d.ticketAutoReply !== false);
         setModel(d.model || '');
         setChannel(d.channel || '');
         setSystemPrompt(d.systemPrompt || '');
@@ -162,6 +166,16 @@ export default function AgentSettingsPanel(): JSX.Element {
               <div className="form-hint">{t('关闭后 AI 运维页不可用；工具与审批规则不受影响。')}</div>
             </div>
 
+            <div className="form-group">
+              <label className="tk-meta">
+                <input type="checkbox" checked={autoReply} onChange={e => setAutoReply(e.target.checked)} />
+                <span>{t('工单自动处理')}</span>
+              </label>
+              <p className="form-hint">{t('使用上方指定模型回答常见问题，最多三轮。账务争议、紧急工单和人工请求由客服处理。AI 不会改动账户或资金。')}</p>
+              {autoReply && (!enabled || !model.trim()) && <p role="status" className="form-hint">
+                {t('请启用 AI 运维助理并明确选择对话模型，工单不会使用自动选模。')}
+              </p>}
+            </div>
             <div className="form-group">
               <label>{t('供应商锁定')}</label>
               <select

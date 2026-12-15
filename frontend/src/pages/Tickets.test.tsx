@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({
   api: {
+    ticketSummary: async () => ({ success: true, data: {
+      manual: 2, human_requested: 1, ai_pending: 3, awaiting_user_confirmation: 4,
+      ai_replied: 8, closed_by_customer_after_ai: 6, automation: 'configured',
+    } }),
     adminListTickets: (params: { id?: string; search?: string; page?: number }) => mocks.list(params.id, params),
     listTickets: (id?: string) => mocks.list(id),
     adminReplyTicket: mocks.reply,
@@ -277,4 +281,15 @@ describe('关闭工单的删除', () => {
     expect(action).toHaveBeenCalledWith(closed.id);
     expect(other).not.toHaveBeenCalled();
   });
+});
+
+
+it('filters open tickets by server queue and clears that filter', async () => {
+  renderTickets();
+  const queue = await screen.findByRole('button', { name: /AI 处理中/ });
+  expect(screen.getByText('已配置 AI 自动回复')).toBeTruthy();
+  fireEvent.click(queue);
+  await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ queue: 'processing', page: 1 })));
+  fireEvent.click(queue);
+  await waitFor(() => expect(mocks.list.mock.calls.at(-1)?.[1].queue).toBeUndefined());
 });

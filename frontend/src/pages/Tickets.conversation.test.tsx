@@ -215,3 +215,16 @@ it('never renders the quota link in the customer view, even if the record has a 
   await open();
   expect(screen.queryByRole('link', { name: '核对并补加额度' })).toBeNull();
 });
+
+
+it('shows pending work, keeps human handoff available and hides internal reasons from the customer', async () => {
+  ticket.ai_pending = true;
+  ticket.support_outcome = 'human_required';
+  ticket.ai_review = { turns: 0, attempts: 1, topics: [], reason: 'unavailable' };
+  show();
+  await open();
+  expect(screen.getByText('AI 运维正在核对，你可以离开此页或直接申请人工。')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '申请人工' })).toBeTruthy();
+  expect(screen.queryByText('模型暂时不可用')).toBeNull();
+  expect(screen.queryByText('需人工客服核实，工单仍开放。')).toBeNull();
+});

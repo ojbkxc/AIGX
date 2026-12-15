@@ -151,7 +151,7 @@ export default function Agent(): JSX.Element {
   /** 会话抽屉（cc-haha 会话列表 Web 化：桌面侧栏、移动端覆盖层） */
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** 「助手设置」抽屉（迁自「系统设置 → 运维 → AI 助手」的 AgentSettingsPanel） */
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).get('settings') === '1');
   /** 右栏「运行信息」：桌面常驻，窄屏由工作台导航打开覆盖层抽屉 */
   const [opsOpen, setOpsOpen] = useState(false);
   const opsNarrow = useIsNarrowOps();
