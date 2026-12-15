@@ -38,6 +38,8 @@ pub struct Redemption {
     pub batch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
     /// 面额（配额单位）
     #[serde(default = "default_quota")]
     pub quota: i64,
@@ -103,6 +105,7 @@ impl Redemption {
             name: name.into(),
             batch_id: None,
             recipient_id: None,
+            plan_id: None,
             quota,
             status: STATUS_UNUSED,
             used_by: None,
@@ -160,12 +163,16 @@ pub(crate) struct IssueSpec {
     pub name: String,
     pub expires_at: i64,
     pub recipient_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
 }
 
 // Store the exact set of IDs before issuing the first voucher. A retry after a
 // partial JSON write resumes those IDs. No second copy of a code is retained.
 #[derive(Clone, Serialize, Deserialize)]
 struct IssueReceipt {
+    #[serde(default)]
+    plan: Option<crate::plan::Plan>,
     spec: IssueSpec,
     ids: Vec<String>,
     complete: bool,
@@ -237,18 +244,51 @@ impl RedemptionStore {
                     name: name.into(),
                     expires_at,
                     recipient_id: None,
+                    plan_id: None,
                 },
             )?
             .0)
     }
 
-    pub(crate) fn issue(
+    pub(crate) fn plan_for_claim(&self, claim: &Redemption) -> anyhow::Result<crate::plan::Plan> {
+        let batch = claim
+            .batch_id
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing batch"))?;
+        let saved = self
+            .store
+            .get::<IssueReceipt>(&format!("redemption_batch:{batch}"))?
+            .ok_or_else(|| anyhow::anyhow!("missing receipt"))?;
+        saved
+            .plan
+            .filter(|p| Some(&p.id) == claim.plan_id.as_ref() && saved.ids.contains(&claim.id))
+            .ok_or_else(|| anyhow::anyhow!("subscription receipt mismatch"))
+    }
+
+    #[cfg(test)]
+    fn issue(
         &self,
         operation: uuid::Uuid,
         spec: IssueSpec,
     ) -> anyhow::Result<(Vec<Redemption>, bool)> {
+        self.issue_batch(operation, spec, None)
+    }
+
+    pub(crate) fn issue_batch(
+        &self,
+        operation: uuid::Uuid,
+        spec: IssueSpec,
+        plan: Option<crate::plan::Plan>,
+    ) -> anyhow::Result<(Vec<Redemption>, bool)> {
         anyhow::ensure!(spec.count > 0, "count must be positive");
-        anyhow::ensure!(spec.quota > 0, "quota must be positive");
+        anyhow::ensure!(
+            if spec.plan_id.is_some() {
+                spec.quota == 0
+            } else {
+                spec.quota > 0
+            },
+            "choose quota or subscription"
+        );
         let batch_id = operation.to_string();
         let receipt_key = format!("redemption_batch:{batch_id}");
         let mut by_id = self.by_id.write();
@@ -260,10 +300,21 @@ impl RedemptionStore {
                     anyhow::ensure!(previous.spec == spec, "batch parameters changed");
                     return Ok(previous);
                 }
+                if let Some(id) = &spec.plan_id {
+                    let snapshot = plan
+                        .as_ref()
+                        .filter(|p| p.enabled && p.is_subscription() && p.id == *id)
+                        .ok_or_else(|| anyhow::anyhow!("subscription unavailable"))?;
+                    crate::plan::subscription::calc_plan_end(
+                        chrono::Utc::now().timestamp(),
+                        snapshot,
+                    )?;
+                }
                 let mut ids = Vec::new();
                 ids.try_reserve_exact(spec.count)?;
                 ids.extend((0..spec.count).map(|_| uuid::Uuid::new_v4().to_string()));
                 Ok(IssueReceipt {
+                    plan,
                     spec,
                     ids,
                     complete: false,
@@ -286,6 +337,7 @@ impl RedemptionStore {
                 row.id.clone_from(id);
                 row.batch_id = Some(batch_id.clone());
                 row.recipient_id.clone_from(&spec.recipient_id);
+                row.plan_id.clone_from(&spec.plan_id);
                 anyhow::ensure!(
                     self.store.put_if_absent(&key, &row)?,
                     "concurrent issue in progress"
@@ -483,7 +535,7 @@ impl RedemptionStore {
                 InvalidRedemption("redemption code expired")
             );
             anyhow::ensure!(
-                claim.quota > 0,
+                claim.quota > 0 || (claim.quota == 0 && claim.plan_id.is_some()),
                 InvalidRedemption("invalid redemption amount")
             );
             claim.status = STATUS_USED;
@@ -625,6 +677,30 @@ mod tests {
     }
 
     #[test]
+    fn subscription_voucher_pins_the_issued_plan_without_wallet_value() {
+        let dir = TempDir::new().unwrap();
+        let store = RedemptionStore::new(Arc::new(FileStore::new(dir.path().to_owned())));
+        let plan: crate::plan::Plan = serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "Plus", "plan_type": "subscription", "enabled": true,
+            "duration_unit": "day", "duration_value": 10, "total_amount": 123, "created_at": 1, "updated_at": 1
+        })).unwrap();
+        let spec = IssueSpec {
+            count: 1,
+            quota: 0,
+            name: "reward".into(),
+            expires_at: 0,
+            recipient_id: None,
+            plan_id: Some(plan.id.clone()),
+        };
+        let op = uuid::Uuid::new_v4();
+        let (codes, _) = store.issue_batch(op, spec.clone(), Some(plan)).unwrap();
+        let claim = store.claim_for_wallet(&codes[0].code, "owner").unwrap();
+        assert_eq!(claim.quota, 0);
+        assert_eq!(store.plan_for_claim(&claim).unwrap().total_amount, 123);
+        assert!(store.issue_batch(op, spec, None).unwrap().1);
+    }
+
+    #[test]
     fn directed_issue_is_replayable_across_restarts_and_never_replaces_deleted_codes() {
         let dir = TempDir::new().unwrap();
         let db = Arc::new(FileStore::new(dir.path().to_owned()));
@@ -635,6 +711,7 @@ mod tests {
             name: "bonus".into(),
             expires_at: 0,
             recipient_id: Some("owner".to_owned()),
+            plan_id: None,
         };
         let (issued, replay) = RedemptionStore::new(db.clone())
             .issue(op, spec.clone())

@@ -737,7 +737,7 @@ fn paths_payment() -> Value {
             ])
         },
         "/api/redemptions/batch": {
-            "post": op_body("支付", "批量生成兑换码", "count: integer, quota: integer, operation_id?: uuid, recipient_id?: string")
+            "post": op_body("支付", "批量生成兑换码", "count: integer, quota: integer, operation_id?: uuid, recipient_id?: string, plan_id?: string (quota=0)")
         },
         "/api/redemptions/{id}": {
             "delete": op_params("支付", "删除兑换码", &[path_param("id")])
@@ -769,7 +769,7 @@ fn paths_payment() -> Value {
             "post": op_body("订阅", "余额购买订阅（使用相同操作编号恢复）", "plan_id / operation_id")
         },
         "/api/subscription/admin/bind": {
-            "post": op_body("订阅", "管理端为用户绑定订阅（写操作）", "user_id/plan_id: string")
+            "post": op_body("订阅", "管理端为用户绑定订阅（写操作）", "user_id/plan_id: string, operation_id?: uuid")
         },
         "/api/subscription/admin/users/{id}/subscriptions": {
             "get": op_params("订阅", "管理端查询用户订阅列表", &[path_param("id")])

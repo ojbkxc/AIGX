@@ -54,6 +54,7 @@ pub struct BalancePayRequest {
 /// 管理端绑定请求
 #[derive(Debug, Deserialize)]
 pub struct AdminBindRequest {
+    pub operation_id: Option<String>,
     pub user_id: String,
     pub plan_id: String,
 }
@@ -221,17 +222,16 @@ pub async fn handle_subscription_balance_pay(
     }
 }
 
-fn build_wallet_purchase(
-    plan: Plan,
+fn subscription_snapshot(
+    plan: &Plan,
     user_id: &str,
     now: i64,
-    order_type: &str,
-) -> anyhow::Result<crate::user::BalancePurchase> {
-    let end_time = calc_plan_end(now, &plan)?;
-    let next_reset = calc_next_reset(now, &plan, end_time);
+    source: &str,
+) -> anyhow::Result<UserSubscription> {
+    let end_time = calc_plan_end(now, plan)?;
+    let next_reset = calc_next_reset(now, plan, end_time);
     let upgrade_group = plan.upgrade_group.trim().to_string();
-    let order_no = crate::user::new_trade_no("SUB", user_id);
-    let sub = UserSubscription {
+    Ok(UserSubscription {
         id: uuid::Uuid::new_v4().to_string(),
         user_id: user_id.to_owned(),
         plan_id: plan.id.clone(),
@@ -241,7 +241,7 @@ fn build_wallet_purchase(
         start_time: now,
         end_time,
         status: "active".into(),
-        source: "balance".into(),
+        source: source.into(),
         last_reset_time: if next_reset > 0 { now } else { 0 },
         next_reset_time: next_reset,
         upgrade_group,
@@ -251,8 +251,70 @@ fn build_wallet_purchase(
         billing_mode: plan.billing_mode.clone(),
         created_at: now,
         updated_at: now,
-    };
+    })
+}
 
+/// A gift never creates a payment or debits the wallet. The subscription ID
+/// itself is the receipt. Caller holds the same per-user lock as purchases.
+fn grant_locked(
+    state: &AppState,
+    user_id: &str,
+    plan: &Plan,
+    id: String,
+    source: &str,
+) -> anyhow::Result<UserSubscription> {
+    let now = chrono::Utc::now().timestamp();
+    let user = state
+        .user_store
+        .get_by_id(user_id)
+        .ok_or_else(|| anyhow::anyhow!("user not found"))?;
+    let saved = if let Some(saved) = state.subscription_store.get(&id) {
+        saved
+    } else {
+        let mut sub = subscription_snapshot(plan, user_id, now, source)?;
+        sub.id = id;
+        if !sub.upgrade_group.is_empty() && user.group != sub.upgrade_group {
+            sub.prev_user_group = user.group.clone();
+        }
+        state.subscription_store.get_or_create_purchase(sub)?
+    };
+    anyhow::ensure!(
+        saved.user_id == user_id && saved.plan_id == plan.id && saved.source == source,
+        "grant operation mismatch"
+    );
+    if saved.is_active_at(now)
+        && !saved.upgrade_group.is_empty()
+        && user.group == saved.prev_user_group
+    {
+        state.user_store.update(user_id, |u| {
+            if u.group == saved.prev_user_group {
+                u.group.clone_from(&saved.upgrade_group);
+            }
+        })?;
+    }
+    Ok(saved)
+}
+
+/// Called exclusively from the redemption blocking worker.
+pub(super) fn grant_voucher(
+    state: &AppState,
+    user_id: &str,
+    plan: &Plan,
+    id: &str,
+) -> anyhow::Result<()> {
+    let _guard = purchase_lock(user_id).blocking_lock();
+    grant_locked(state, user_id, plan, format!("voucher-{id}"), "redemption")?;
+    Ok(())
+}
+
+fn build_wallet_purchase(
+    plan: Plan,
+    user_id: &str,
+    now: i64,
+    order_type: &str,
+) -> anyhow::Result<crate::user::BalancePurchase> {
+    let sub = subscription_snapshot(&plan, user_id, now, "balance")?;
+    let order_no = crate::user::new_trade_no("SUB", user_id);
     let order = SubscriptionOrder {
         order_no,
         user_id: user_id.to_owned(),
@@ -342,6 +404,28 @@ pub async fn handle_subscription_admin_bind(
         .ok_or_else(|| error_response("用户不存在", StatusCode::NOT_FOUND))?;
 
     let _purchase = purchase_lock(&user.id).lock().await;
+    if let Some(operation) = body.operation_id {
+        let uuid = uuid::Uuid::parse_str(&operation)
+            .map_err(|_| error_response("Invalid operation ID", StatusCode::BAD_REQUEST))?;
+        let id = format!("gift-{uuid}");
+        let replayed = state.subscription_store.get(&id).is_some();
+        let sub = grant_locked(&state, &user.id, &plan, id, "admin")
+            .map_err(|_| error_response("Subscription grant unavailable", StatusCode::CONFLICT))?;
+        if !replayed {
+            let admin = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin,
+                "subscription.bind",
+                &format!("usersub:{}", sub.id),
+                None,
+                Some(json!({ "user_id": user.id, "plan_id": plan.id })),
+            );
+        }
+        return Ok(Json(
+            json!({ "success": true, "data": sub_json(&sub, Some(&plan)), "replayed": replayed }),
+        ));
+    }
     let now = chrono::Utc::now().timestamp();
     let end_time = calc_plan_end(now, &plan)
         .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;

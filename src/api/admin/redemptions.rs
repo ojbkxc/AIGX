@@ -21,6 +21,7 @@ use super::common::{
 pub struct BatchRedemptionRequest {
     pub operation_id: Option<String>,
     pub recipient_id: Option<String>,
+    pub plan_id: Option<String>,
     pub count: usize,
     pub quota: i64,
     #[serde(default)]
@@ -95,7 +96,12 @@ pub async fn handle_batch_redemptions(
     {
         return Err(error_response("Unknown recipient", StatusCode::BAD_REQUEST));
     }
+    let plan = body
+        .plan_id
+        .as_deref()
+        .and_then(|id| state.plan_store.get(id));
     let spec = crate::redemption::IssueSpec {
+        plan_id: body.plan_id.clone(),
         count: body.count,
         quota: body.quota,
         name: body.name,
@@ -103,7 +109,7 @@ pub async fn handle_batch_redemptions(
         recipient_id: body.recipient_id,
     };
     let store = state.redemption_store.clone();
-    let result = tokio::task::spawn_blocking(move || store.issue(operation, spec))
+    let result = tokio::task::spawn_blocking(move || store.issue_batch(operation, spec, plan))
         .await
         .map_err(|_| {
             error_response(
@@ -122,7 +128,7 @@ pub async fn handle_batch_redemptions(
                     "redemptions:batch",
                     None,
                     Some(
-                        serde_json::json!({ "batch_id": operation.to_string(), "count": body.count, "quota": body.quota }),
+                        serde_json::json!({ "batch_id": operation.to_string(), "count": body.count, "quota": body.quota, "plan_id": body.plan_id }),
                     ),
                 );
             }
@@ -366,14 +372,23 @@ pub async fn handle_redeem(
         Err(e) => return e.into_response(),
     };
     let redemption = state.redemption_store.clone();
-    let users = state.user_store.clone();
+    let grant_state = state.clone();
     let user_id = user.id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let claim = redemption.claim_for_wallet(&body.code, &user_id)?;
         let already_posted = crate::redemption::RedemptionStore::wallet_claim_posted(&claim);
         let replayed = if !already_posted {
-            let credited = users.credit_redemption_once(&user_id, &claim.id, claim.quota)?;
-            anyhow::ensure!(credited == claim.quota, "redemption receipt amount changed");
+            if claim.plan_id.is_some() {
+                let plan = redemption.plan_for_claim(&claim)?;
+                super::subscriptions::grant_voucher(&grant_state, &user_id, &plan, &claim.id)?;
+            } else {
+                let credited = grant_state.user_store.credit_redemption_once(
+                    &user_id,
+                    &claim.id,
+                    claim.quota,
+                )?;
+                anyhow::ensure!(credited == claim.quota, "redemption receipt amount changed");
+            }
             !redemption.complete_wallet_claim(&claim.id, &user_id)?
         } else {
             true
@@ -390,13 +405,15 @@ pub async fn handle_redeem(
                     "redeem",
                     &format!("redemption:{}", claim.id),
                     None,
-                    Some(serde_json::json!({ "user_id": user.id, "quota": claim.quota })),
+                    Some(
+                        serde_json::json!({ "user_id": user.id, "quota": claim.quota, "plan_id": claim.plan_id }),
+                    ),
                 );
             }
             Json(serde_json::json!({
                 "success": true,
-                "data": { "quota": claim.quota, "replayed": replayed },
-                "message": format!("兑换成功，获得 {} 配额", claim.quota),
+                "data": { "quota": claim.quota, "plan_id": claim.plan_id, "replayed": replayed },
+                "message": if claim.plan_id.is_some() { "订阅兑换成功".to_owned() } else { format!("兑换成功，获得 {} 配额", claim.quota) },
             }))
             .into_response()
         }
