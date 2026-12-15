@@ -64,9 +64,10 @@ function ModelTestFailure({ result }: { result: ModelTestResult }): JSX.Element 
   const { t } = useTranslation();
   // Agent2API reports routing cooldown before forwarding to the model provider.
   const detail = result.error?.replace(/^upstream returned HTTP 429:\s*/, '');
-  const cooldown = result.status === 429
-    && detail?.startsWith('当前路由对象处于冷却期，最早 ')
+  const legacyCooldown = detail?.startsWith('当前路由对象处于冷却期，最早 ')
     && detail.endsWith('；未提前重发');
+  const cooldown = result.status === 429
+    && (result.error_code === 'routing_cooldown' || legacyCooldown);
   const hint = cooldown ? '' : statusHint(result.status, t);
   return (
     <div className="mt-slot-err">

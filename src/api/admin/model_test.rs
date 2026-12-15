@@ -328,7 +328,7 @@ pub async fn handle_model_test(
                 &UsageStats::default(),
                 duration_ms,
             );
-            json!({
+            let mut result = json!({
                 "ok": false,
                 "error": message,
                 "status": status,
@@ -336,7 +336,11 @@ pub async fn handle_model_test(
                 "stream": body.stream,
                 "protocol": protocol.as_str(),
                 "source": source_json,
-            })
+            });
+            if let Some(code) = model_test_error_code(&e) {
+                result["error_code"] = json!(code);
+            }
+            result
         }
         Err(_) => {
             let message = format!("测试超时（{}s 未返回）", TEST_TIMEOUT.as_secs());
@@ -363,6 +367,18 @@ pub async fn handle_model_test(
     };
 
     Ok(Json(json!({ "success": true, "data": data })))
+}
+
+fn model_test_error_code(error: &BridgeError) -> Option<&'static str> {
+    let BridgeError::UpstreamStatus {
+        status: 429,
+        parsed: Some(parsed),
+        ..
+    } = error
+    else {
+        return None;
+    };
+    (parsed.code.as_deref() == Some("routing_cooldown")).then_some("routing_cooldown")
 }
 
 /// 一次测试的结构化产出。
@@ -740,6 +756,38 @@ fn write_test_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_upstream_429_cooldown_has_a_model_test_code() {
+        let upstream = |status, code: &str| BridgeError::UpstreamStatus {
+            status,
+            message: "An upstream message in any language".into(),
+            parsed: Some(Box::new(crate::bridge::UpstreamErrorView {
+                kind: None,
+                message: None,
+                code: Some(code.into()),
+                param: None,
+            })),
+            wire: crate::bridge::UpstreamWire::OpenAI,
+            retry_after: None,
+        };
+        assert_eq!(
+            model_test_error_code(&upstream(429, "routing_cooldown")),
+            Some("routing_cooldown")
+        );
+        assert_eq!(
+            model_test_error_code(&upstream(429, "insufficient_quota")),
+            None
+        );
+        assert_eq!(
+            model_test_error_code(&upstream(503, "routing_cooldown")),
+            None
+        );
+        assert_eq!(
+            model_test_error_code(&BridgeError::upstream_status(429, "routing_cooldown")),
+            None
+        );
+    }
 
     #[test]
     fn protocol_parse_defaults_to_chat_completions() {

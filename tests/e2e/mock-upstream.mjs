@@ -12,10 +12,15 @@ const CONTENT = '你好，我是 AIGX 测试回复。';
 const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 
 let supportCalls = 0;
+let modelTest429Calls = 0;
 const server = http.createServer((req, res) => {
   if (req.url === '/test/ai-support-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: supportCalls }));
+  }
+  if (req.url === '/test/model-test-429-count') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ count: modelTest429Calls }));
   }
   if (!req.url || !req.url.startsWith('/v1/')) {
     res.writeHead(404, { 'content-type': 'application/json' });
@@ -50,6 +55,15 @@ const server = http.createServer((req, res) => {
       }
     } catch {
       // 保持默认
+    }
+    if (model === 'e2e-routing-cooldown' || model === 'e2e-rate-limit') {
+      modelTest429Calls++;
+      const cooldown = model === 'e2e-routing-cooldown';
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60' });
+      return res.end(JSON.stringify({ error: {
+        message: cooldown ? 'Routing is cooling down.' : 'Too Many Requests',
+        code: cooldown ? 'routing_cooldown' : 'rate_limit_exceeded',
+      } }));
     }
     if (stream) {
       res.writeHead(200, {

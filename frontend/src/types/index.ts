@@ -902,6 +902,8 @@ export interface ModelTestResult {
   error?: string;
   /** 上游 HTTP 状态（失败时给出，用于下一步建议） */
   status?: number;
+  /** 管理模型测试已识别的上游错误码；普通错误不附带。 */
+  error_code?: 'routing_cooldown';
   reply?: string;
   reasoning?: string;
   upstream_model?: string;

@@ -623,6 +623,36 @@ try {
   log('PASS — 管理员指定的账号不存在时，Key、日志和导出不会退回全量');
 
 
+  // Real model-test handler must classify the loopback upstream 429 exactly,
+  // without treating an ordinary limit as routing cooldown or retrying either.
+  const modelTest429 = ['e2e-routing-cooldown', 'e2e-rate-limit'];
+  const modelTestChannel = await api(base, 'POST', '/api/channels', {
+    name: 'model-test-429-fixture',
+    channel_type: 'openai_compatible',
+    base_url: `http://127.0.0.1:${mockInfo.port}/v1`,
+    api_key: 'sk-model-test-429-fixture',
+    status: 'enabled',
+    models: modelTest429,
+  }, adminToken);
+  const modelTestChannelId = modelTestChannel.body?.data?.id;
+  if (!modelTestChannel.ok || !modelTestChannelId) die('模型测试 429 夹具创建失败');
+  for (const [model, expectedCode] of [
+    [modelTest429[0], 'routing_cooldown'], [modelTest429[1], undefined],
+  ]) {
+    const result = await api(base, 'POST', '/api/models/test', {
+      provider: 'openai_compatible', model, channel_id: modelTestChannelId, stream: false,
+    }, adminToken);
+    const test = result.body?.data;
+    if (!result.ok || test?.ok !== false || test?.status !== 429 || test.error_code !== expectedCode) {
+      die(`模型测试 429 分类出错: ${model}, HTTP ${result.status}, upstream ${test?.status ?? 'missing'}`);
+    }
+  }
+  const modelTestCount = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
+  if (!modelTestCount.ok || (await modelTestCount.json()).count !== 2) die('模型测试 429 不应重发');
+  const modelTestCleanup = await api(base, 'DELETE', `/api/channels/${modelTestChannelId}`, { password: E2E_PASS }, adminToken);
+  if (!modelTestCleanup.ok) die('模型测试 429 夹具清理失败');
+  log('PASS — 模型测试区分上游路由冷却与普通 429，不重试');
+
   // The shared chat handler must not let a website request use diagnostic
   // fallback, even with an admin session and a client-supplied debug surface.
   const diagnosticOnlyModel = 'e2e-disabled-chat-route';

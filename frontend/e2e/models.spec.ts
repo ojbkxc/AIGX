@@ -431,15 +431,18 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  for (const [name, error, cooling] of [
-    ['A2A 路由冷却', 'upstream returned HTTP 429: 当前路由对象处于冷却期，最早 2026/12/16 01:33:27 恢复；未提前重发', true],
-    ['普通上游 429', 'upstream returned HTTP 429: Too Many Requests', false],
+  for (const [name, detail, errorCode, cooling] of [
+    ['旧版路由冷却', '当前路由对象处于冷却期，最早 2026/12/16 01:33:27 恢复；未提前重发', undefined, true],
+    ['结构化路由冷却', 'Routing is cooling down; try again later.', 'routing_cooldown', true],
+    ['普通上游 429', 'Too Many Requests', undefined, false],
   ] as const) {
     test(`模型测试区分${name}，不给余额建议且不重发`, async ({ page }) => {
       const calls: string[] = [];
       await page.route('**/api/models/test', async (route) => {
         calls.push(route.request().method());
-        await route.fulfill({ json: { success: true, data: { ok: false, status: 429, error } } });
+        await route.fulfill({ json: { success: true, data: {
+          ok: false, status: 429, error: `upstream returned HTTP 429: ${detail}`, error_code: errorCode,
+        } } });
       });
       const row = dataRows(page).filter({ hasText: 'wb-coder' }).first();
       const testBtn = row.locator('.mm-act-btn', { hasText: '测试' });
@@ -450,7 +453,7 @@ test.describe('模型管理', () => {
       const result = modal.locator('.mt-results .mt-slot-err');
       if (cooling) {
         await expect(result).toContainText('上游网关暂未转发：');
-        await expect(result).toContainText('2026/12/16 01:33:27 恢复；未提前重发');
+        await expect(result).toContainText(detail);
         await expect(result).not.toContainText('upstream returned HTTP');
         await expect(result.locator('.mt-slot-hint')).toHaveCount(0);
       } else {
