@@ -1,0 +1,28 @@
+.dreamland-card-motion {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dreamland-card-motion {
+    animation: dreamland-card-glimmer 850ms ease-out 1 both;
+  }
+}
+
+.dreamland-card-motion[data-effect="rooftop-wind"] { --motion-x: 11px; --motion-y: -1px; }
+.dreamland-card-motion[data-effect="rain"] { --motion-x: -4px; --motion-y: 9px; }
+.dreamland-card-motion[data-effect="signal"] { --motion-x: 7px; --motion-y: 0px; }
+.dreamland-card-motion[data-effect="blade"] { --motion-x: 7px; --motion-y: -11px; }
+.dreamland-card-motion[data-effect="blueprint"] { --motion-x: 3px; --motion-y: -3px; }
+.dreamland-card-motion[data-effect="desk-lamp"] { --motion-y: 1px; }
+
+@keyframes dreamland-card-glimmer {
+  0% { opacity: 0; transform: translate3d(0, 3px, 0); }
+  34% { opacity: .76; }
+  100% { opacity: 0; transform: translate3d(var(--motion-x, 0px), var(--motion-y, -7px), 0); }
+}

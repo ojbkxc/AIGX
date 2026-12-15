@@ -12,7 +12,7 @@
  *   建会话 → 写开场白 → 写会话级角色绑定 → 在梦境内打开角色对话。
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Expand, Sparkles, Pencil, Trash2, Download, Upload, MessageCircle, Tag as TagIcon, Check, Users, RotateCcw, UserRound, FileImage, Star, Copy, Pin, MoreHorizontal, History } from 'lucide-react';
@@ -97,10 +97,26 @@ const firstCharOf = (name: string): string => {
   return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
 };
 
-function DreamlandArtwork({ character, preview = false, eager = false }: {
+// Keep the artwork effects off the gallery's critical path. A missing cached chunk
+// must never stop the character preview, especially just after an app update.
+const DreamlandCardMotion = lazy(() => import('./dreamland-card-motion')
+  .catch(() => ({ default: () => null })));
+
+function allowArtworkMotion(): boolean {
+  const device = navigator as Navigator & {
+    deviceMemory?: number;
+    connection?: { saveData?: boolean };
+  };
+  return !document.hidden && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: no-preference)').matches
+    && !device.connection?.saveData && (device.deviceMemory === undefined || device.deviceMemory > 2);
+}
+
+function DreamlandArtwork({ character, preview = false, eager = false, motion = false }: {
   character: DreamCharacter;
   preview?: boolean;
   eager?: boolean;
+  motion?: boolean;
 }) {
   const avatar = character.avatar.trim();
   const avatarSrc = isAvatarUrl(avatar) ? avatar : undefined;
@@ -115,15 +131,17 @@ function DreamlandArtwork({ character, preview = false, eager = false }: {
       placeholder={avatar && !avatarSrc ? avatar : firstCharOf(character.name)}
       hue={dreamlandAvatarHue(character.name)}
       eager={eager || preview}
+      motionId={motion && cover ? character.id : undefined}
     />
   );
 }
 
-function DreamlandArtworkMedia({ sources, placeholder, hue, eager }: {
+function DreamlandArtworkMedia({ sources, placeholder, hue, eager, motionId }: {
   sources: string[];
   placeholder: string;
   hue: number;
   eager: boolean;
+  motionId?: string;
 }) {
   const [broken, setBroken] = useState<string[]>([]);
   const candidate = sources.find((url) => !broken.includes(url));
@@ -140,6 +158,11 @@ function DreamlandArtworkMedia({ sources, placeholder, hue, eager }: {
           onError={() => setBroken((urls) => [...urls, candidate])}
         />
       ) : <span className="dreamland-artwork-placeholder">{placeholder}</span>}
+      {motionId && candidate && (
+        <Suspense fallback={null}>
+          <DreamlandCardMotion key={motionId} characterId={motionId} />
+        </Suspense>
+      )}
     </span>
   );
 }
@@ -309,6 +332,44 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
   // State is for rendering; the ref closes the gap between two rapid clicks.
   const startingRef = useRef(false);
   const [previewId, setPreviewId] = useState('');
+  const [previewMotion, setPreviewMotion] = useState(false);
+  const [hoverMotion, setHoverMotion] = useState('');
+  const hoverIntent = useRef<number>();
+  const stopHoverMotion = useCallback(() => {
+    window.clearTimeout(hoverIntent.current);
+    hoverIntent.current = undefined;
+    setHoverMotion('');
+  }, []);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const stop = () => {
+      if (!document.hidden && !media?.matches) return;
+      stopHoverMotion();
+      setPreviewMotion(false);
+    };
+    media?.addEventListener?.('change', stop);
+    document.addEventListener('visibilitychange', stop);
+    return () => {
+      window.clearTimeout(hoverIntent.current);
+      media?.removeEventListener?.('change', stop);
+      document.removeEventListener('visibilitychange', stop);
+    };
+  }, [stopHoverMotion]);
+
+  function previewArtwork(id: string) {
+    stopHoverMotion();
+    setPreviewMotion(allowArtworkMotion());
+    setPreviewId(id);
+  }
+
+  function queueHoverMotion(id: string, pointerType: string) {
+    if (pointerType !== 'mouse' || previewId || !allowArtworkMotion()) return;
+    stopHoverMotion();
+    // A deliberate hover, not a pointer passing over the card on its way elsewhere.
+    hoverIntent.current = window.setTimeout(() => {
+      if (allowArtworkMotion()) setHoverMotion(id);
+    }, 180);
+  }
   const previewCharacter = characters.find((character) => character.id === previewId);
   /** 多开场白选择弹窗：非 null 时显示，选完再 startChat(c, index)。 */
   const [greetingPick, setGreetingPick] = useState<DreamCharacter | null>(null);
@@ -1075,6 +1136,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
         <div className="dreamland-grid" style={gridStyle}>
           {gallery.map((c, index) => {
             const picked = pickedIds.includes(c.id);
+            const stockArtwork = Boolean(getSampleCharacterArtwork(c));
             return (
               <article
                 key={c.id}
@@ -1096,11 +1158,15 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
                   <button
                     type="button"
                     className="dreamland-card-open"
-                    onClick={() => setPreviewId(c.id)}
+                    onClick={() => previewArtwork(c.id)}
+                    data-stock-artwork={stockArtwork || undefined}
+                    onPointerEnter={(event) => { if (stockArtwork) queueHoverMotion(c.id, event.pointerType); }}
+                    onPointerLeave={stopHoverMotion}
                     aria-haspopup="dialog"
                     aria-label={t('预览角色：{{name}}', { name: c.name })}
                   >
-                    <DreamlandArtwork character={c} eager={index === 0} />
+                    <DreamlandArtwork character={c} eager={index === 0}
+                      motion={!previewId && hoverMotion === c.id} />
                     <span className="dreamland-preview-badge" aria-hidden="true">
                       <Expand size={14} /> {t('角色预览')}
                     </span>
@@ -1237,7 +1303,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
         {previewCharacter && (
           <div className="dreamland-character-preview">
             <div className="dreamland-character-stage">
-              <DreamlandArtwork character={previewCharacter} preview />
+              <DreamlandArtwork character={previewCharacter} preview motion={previewMotion} />
             </div>
             <div className="dreamland-character-story">
               {previewCharacter.tagline && <p className="dreamland-preview-tagline">{previewCharacter.tagline}</p>}
