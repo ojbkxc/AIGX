@@ -532,6 +532,9 @@ export interface UserSubscriptionItem {
 }
 
 export interface RedemptionItem {
+  batch_id?: string;
+  plan_id?: string;
+  recipient_id?: string;
   id: string;
   code?: string;
   code_suffix?: string;

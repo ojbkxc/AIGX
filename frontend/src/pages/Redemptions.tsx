@@ -2,6 +2,7 @@ import QuotaAmount from '../components/QuotaAmount';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { createRequestUuid } from '../lib/request-uuid';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -51,13 +52,18 @@ interface GenForm {
 export default function Redemptions({ embedded = false }: { embedded?: boolean } = {}): JSX.Element {
   const queryClient = useQueryClient();
   const [archived, setArchived] = useState(false);
+  const [status, setStatus] = useState('');
+  const [batch, setBatch] = useState('');
+  const [plan, setPlan] = useState('');
+  const [recipient, setRecipient] = useState('');
+  const filters: Record<string, string> = { ...(status && { status }), ...(batch && { batch_id: batch }) };
   const [exporting, setExporting] = useState(false);
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [archived],
+    resetDeps: [archived, status, batch],
   });
   const [colState, setColState] = useState<TableColumnState>(() => readTableColumns(LS_TCOLS, RED_COL_DEFS));
   const [colPanelOpen, setColPanelOpen] = useState(false);
@@ -102,19 +108,26 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
   const [genForm, setGenForm] = useState<GenForm>({ count: 10, quota: 100, name: '', expires_at: 0, expires_at_local: '' });
   const [generating, setGenerating] = useState(false);
 
+  const plans = useQuery({
+    queryKey: ['redemptions', 'plans'], enabled: showGen,
+    queryFn: async () => (await api.subscriptionPlans()).data ?? [],
+  });
+  const issuing = useRef(false);
   const openGen = () => {
+    setPlan('');
+    setRecipient('');
     setGenForm({ count: 10, quota: 100, name: '', expires_at: 0, expires_at_local: '' });
     setShowGen(true);
   };
 
   // 兑换码列表（useQuery；page/size 进 queryKey，翻页/改档自动重取）
   const listQuery = useQuery({
-    queryKey: ['redemptions', 'list', archived, page, size],
-    queryFn: async (): Promise<{ items: RedemptionItem[]; total: number }> => {
-      const res = await api.listRedemptions({ page: String(page), size: String(size), archived: String(archived) });
+    queryKey: ['redemptions', 'list', archived, page, size, status, batch],
+    queryFn: async () => {
+      const res = await api.listRedemptions({ page: String(page), size: String(size), archived: String(archived), ...filters });
       return {
         items: asArray<RedemptionItem>(res?.data, '兑换码列表'),
-        total: res?.total || 0,
+        total: res?.total || 0, counts: res?.counts, retention: res?.retention_days,
       };
     },
   });
@@ -134,41 +147,58 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
   }, [listQuery.isError, listQuery.error]);
 
   const handleGenerate = async () => {
-    if (!Number.isInteger(genForm.count) || genForm.count < 1) {
+    if (issuing.current) return;
+    if (!Number.isSafeInteger(genForm.count) || genForm.count < 1) {
       addToast(t('数量至少为 1'), 'error');
       return;
     }
-    if (!Number.isInteger(genForm.quota) || genForm.quota < 1) {
+    if (!plan && (!Number.isSafeInteger(genForm.quota) || genForm.quota < 1 || !Number.isSafeInteger(genForm.count * genForm.quota))) {
       addToast(t('面额至少为 1'), 'error');
       return;
     }
+    issuing.current = true;
     setGenerating(true);
     setError('');
     try {
-      const res = await api.batchRedemptions(genForm as unknown as Record<string, unknown>);
+      const payload = { count: genForm.count, name: genForm.name, expires_at: genForm.expires_at,
+        quota: plan ? 0 : genForm.quota, ...(plan && { plan_id: plan }),
+        ...(recipient.trim() && { recipient_id: recipient.trim() }) };
+      const key = 'aigx.pending-redemption-batch';
+      const previous = JSON.parse(sessionStorage.getItem(key) || 'null') as { fingerprint: string; operation: string } | null;
+      const fingerprint = JSON.stringify(payload);
+      const operation = previous?.fingerprint === fingerprint ? previous.operation : createRequestUuid();
+      sessionStorage.setItem(key, JSON.stringify({ fingerprint, operation }));
+      const res = await api.batchRedemptions({ ...payload, operation_id: operation });
       // 兼容两种后端返回形状：{ data: { data: [...] } } 与 { data: [...] }
       const raw = res?.data;
       const generated = (raw && typeof raw === 'object' && !Array.isArray(raw)
         ? (raw as { data?: unknown }).data
         : raw);
       const generatedCount = Array.isArray(generated) ? generated.length : 0;
+      if (!res?.success || generatedCount !== genForm.count) throw new Error(t('生成结果待确认，请用原参数重试'));
+      sessionStorage.removeItem(key);
+      setArchived(false);
+      setStatus('');
+      setBatch((generated as RedemptionItem[])[0]?.batch_id ?? '');
+      setPage(1);
       addToast(`${t('成功生成')} ${generatedCount} ${t('个兑换码')}`);
       setShowGen(false);
       void listQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      issuing.current = false;
       setGenerating(false);
     }
   };
 
-  const handleArchive = () => {
+  const handleArchive = (scope: 'used' | 'expired' | 'both') => {
     setConfirmState({
-      title: t('归档已使用的兑换码'),
-      message: t('归档会从当前列表隐藏所有已完成核销的兑换码，不影响额度，可在已归档列表中查看和导出。'),
+      title: scope === 'used' ? t('归档已使用的兑换码') : scope === 'expired' ? t('归档已过期的兑换码') : t('归档已用和过期码'),
+      message: scope !== 'used' ? t('将归档所有批次中符合条件的记录，保留核销流水和待入账记录。') : t('归档会从当前列表隐藏所有已完成核销的兑换码，不影响额度，可在已归档列表中查看和导出。'),
       confirmText: t('确认归档'),
       onConfirm: async () => {
-        const result = await api.archiveUsedRedemptions();
+        const result = await api.archiveUsedRedemptions(scope);
         if (!result.success || !result.data) throw new Error(t('兑换码归档失败，请重试。'));
         const { archived: count, failed } = result.data;
         void queryClient.invalidateQueries({ queryKey: ['redemptions', 'list'] });
@@ -184,7 +214,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
   const handleExport = async () => {
     setExporting(true);
     try {
-      const response = await api.exportRedemptions(archived);
+      const response = await (status || batch ? api.exportRedemptions(archived, filters) : api.exportRedemptions(archived));
       if (!response.ok || !response.headers.get('content-type')?.includes('text/csv')) {
         throw new Error(t('兑换码导出失败，请重试。'));
       }
@@ -287,11 +317,33 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
           <Button onClick={() => (showGen ? setShowGen(false) : openGen())}>
             {showGen ? t('取消') : t('批量生成兑换码')}
           </Button>
-          <Button variant="outline" onClick={handleArchive} disabled={archived}>{t('归档已使用的兑换码')}</Button>
+          <Button variant="outline" onClick={() => handleArchive('used')} disabled={archived}>{t('归档已使用的兑换码')}</Button>
+          <Button variant="outline" onClick={() => handleArchive('expired')} disabled={archived}>{t('归档已过期的兑换码')}</Button>
+          <Button variant="outline" onClick={() => handleArchive('both')} disabled={archived}>{t('归档已用和过期码')}</Button>
           <Button variant="outline" onClick={() => void handleExport()} disabled={exporting || loading || !!error}>
             {exporting ? t('导出中…') : t('导出 CSV')}
           </Button>
         </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+          {t('已用和过期码自动归档')}
+          <select className="form-input" style={{ width: 'auto' }} disabled={listQuery.data?.retention == null}
+            value={listQuery.data?.retention ?? 0} onChange={e => {
+              const days = Number(e.target.value);
+              setConfirmState({
+                title: t('已用和过期码自动归档'),
+                message: days ? t('从使用或过期时算起，保留 {{days}} 天后归档。', { days }) : t('关闭自动归档'),
+                confirmText: t('保存'),
+                onConfirm: async () => {
+                  const saved = await api.setRedemptionRetention(days);
+                  if (!saved.success || saved.data?.retention_days !== days) throw new Error(t('保存失败'));
+                  void queryClient.invalidateQueries({ queryKey: ['redemptions', 'list'] });
+                },
+              });
+            }}>
+            <option value={0}>{t('关闭自动归档')}</option>
+            {[7, 30, 90].map(days => <option key={days} value={days}>{t('保留 {{days}} 天', { days })}</option>)}
+          </select>
+        </label>
         <p className="form-hint">{t('CSV 导出当前视图的全部记录，仅包含兑换码尾号，不含可使用的兑换明码。')}</p>
       </Card>
 
@@ -303,12 +355,22 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
               <input className="form-input" type="number" min="1" value={genForm.count}
                 onChange={(e) => setGenForm({ ...genForm, count: Number(e.target.value) })} />
             </div>
-            <div className="form-group">
+            <label className="form-group">{t('兑换权益')}
+              <select className="form-input" value={plan} onChange={e => setPlan(e.target.value)}>
+                <option value="">{t('余额额度')}</option>
+                {plans.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+              {plans.isError && <span role="alert">{t('套餐加载失败')}</span>}
+            </label>
+            <label className="form-group">{t('限定领取用户 ID')}
+              <input className="form-input" value={recipient} onChange={e => setRecipient(e.target.value)} placeholder={t('可选')} />
+            </label>
+            {!plan && <div className="form-group">
               <label>{t('面额（配额）')}</label>
               <input className="form-input" type="number" min="1" value={genForm.quota}
                 onChange={(e) => setGenForm({ ...genForm, quota: Number(e.target.value) })} />
               <span className="form-hint">{t('单位：额度')}</span>
-            </div>
+            </div>}
             <div className="form-group">
               <label>{t('名称（备注）')}</label>
               <input className="form-input" value={genForm.name}
@@ -326,6 +388,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
             </div>
           </div>
           <div style={{ marginTop: 16 }}>
+            {!plan && <p>{t('发放总额度')} <QuotaAmount value={genForm.quota * genForm.count} /></p>}
             <Button onClick={handleGenerate} disabled={generating}>
               {generating ? t('生成中...') : `${t('生成')} ${genForm.count} ${t('个兑换码')}`}
             </Button>
@@ -368,6 +431,12 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
           <Button size="sm" variant={archived ? 'primary' : 'outline'} aria-pressed={archived} onClick={() => setArchived(true)}>
             {t('已归档')}
           </Button>
+          <select className="form-input" style={{ width: 'auto' }} aria-label={t('兑换码状态')} value={status} onChange={e => setStatus(e.target.value)}>
+            <option value="">{t('全部状态')}</option>
+            {Object.entries({ unused: t('未使用'), used: t('已使用'), expired: t('已过期'), pending: t('核销处理中'), disabled: t('已禁用') }).map(([k, label]) =>
+              <option key={k} value={k}>{label}{!status && listQuery.data?.counts ? ` (${listQuery.data.counts[k] ?? 0})` : ''}</option>)}
+          </select>
+          {batch && <Button size="sm" variant="outline" onClick={() => setBatch('')}>{t('全部批次')} · {batch.slice(0, 8)} ×</Button>}
         </div>
         {loading ? (
           <SkeletonTable columns={8} rows={6} />
@@ -417,10 +486,10 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     </td>
                     )}
                     {visibleKeySet.has('name') && (
-                    <td>{r.name || '—'}</td>
+                    <td>{r.name || '—'}{r.batch_id && <div><button type="button" className="btn btn-sm btn-outline" title={r.batch_id} onClick={() => setBatch(r.batch_id ?? '')}>{t('批次')} {r.batch_id.slice(0, 8)}</button></div>}</td>
                     )}
                     {visibleKeySet.has('quota') && (
-                    <td><QuotaAmount value={r.quota} /></td>
+                    <td>{r.plan_id ? t('订阅套餐') : <QuotaAmount value={r.quota} />}</td>
                     )}
                     {visibleKeySet.has('status') && (
                     <td>{statusBadge(r)}</td>
@@ -436,7 +505,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     )}
                     {visibleKeySet.has('act') && (
                     <td>
-                      {r.status === 1 && (
+                      {!archived && r.status === 1 && (
                         <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger-color)' }} onClick={() => handleDelete(r.id)}>{t('删除')}</button>
                       )}
                     </td>

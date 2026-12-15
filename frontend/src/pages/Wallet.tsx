@@ -748,12 +748,16 @@ export default function Wallet(): JSX.Element {
     setRedeemError('');
     try {
       const res = await api.redeem(redeemCode.trim());
-      const data = res?.data as { quota?: unknown; replayed?: unknown } | undefined;
+      const data = res?.data as { quota?: unknown; replayed?: unknown; plan_id?: string } | undefined;
       if (res?.success !== true) {
         setRedeemError(t('暂时无法确认兑换结果。请先核对余额，再用同一账号核对原兑换码。'));
         return;
       }
-      if (data?.replayed === true) {
+      if (data?.plan_id) {
+        addToast(data.replayed ? t('该订阅已领取，请查看我的订阅。') : t('订阅兑换成功'));
+        const subs = await api.subscriptionSelf().catch(() => null);
+        if (subs?.success && Array.isArray(subs.data)) setMySubs(subs.data as unknown as MySubscription[]);
+      } else if (data?.replayed === true) {
         addToast(t('此兑换码已兑换，请查看余额和额度流水。'));
       } else if (typeof data?.quota === 'number' && Number.isSafeInteger(data.quota) && data.quota > 0) {
         addToast(t('兑换成功，已到账 {{amount}}。', { amount: fmtQuotaUnit(data.quota) }));

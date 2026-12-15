@@ -153,12 +153,14 @@ export const endpoints = {
     request<ApiResponse<DashboardItem>>('POST', '/v1/chat/completions', payload),
   listPrices: (): Promise<ApiList<PriceEntry>> =>
     request<ApiList<PriceEntry>>('GET', `${API_BASE}/prices`),
-  listRedemptions: (params: Record<string, string | number> = {}): Promise<ApiList<RedemptionItem>> =>
+  listRedemptions: (params: Record<string, string | number> = {}): Promise<ApiList<RedemptionItem> & { counts?: Record<string, number>; retention_days?: number }> =>
     request<ApiList<RedemptionItem>>('GET', `${API_BASE}/redemptions?${buildQuery(params)}`),
-  archiveUsedRedemptions: (): Promise<ApiResponse<{ archived: number; failed: number }>> =>
-    request<ApiResponse<{ archived: number; failed: number }>>('POST', `${API_BASE}/redemptions/archive-used`, {}),
-  exportRedemptions: (archived: boolean): Promise<Response> =>
-    fetch(`${API_BASE}/redemptions/export?archived=${archived}`, { headers: authHeaders() }),
+  archiveUsedRedemptions: (scope: 'used' | 'expired' | 'both' = 'used'): Promise<ApiResponse<{ archived: number; failed: number }>> =>
+    request<ApiResponse<{ archived: number; failed: number }>>('POST', `${API_BASE}/redemptions/archive-used?scope=${scope}`, {}),
+  setRedemptionRetention: (days: number): Promise<ApiResponse<{ retention_days: number }>> =>
+    request('POST', `${API_BASE}/redemptions/archive-used?retention_days=${days}`, {}),
+  exportRedemptions: (archived: boolean, filters: Record<string, string> = {}): Promise<Response> =>
+    fetch(`${API_BASE}/redemptions/export?${buildQuery({ archived: String(archived), ...filters })}`, { headers: authHeaders() }),
   // 套餐管理（按量套餐：模板 CRUD + 按套餐发放 API Key）
   listPlans: (): Promise<ApiList<PlanItem>> =>
     request<ApiList<PlanItem>>('GET', `${API_BASE}/plans`),
