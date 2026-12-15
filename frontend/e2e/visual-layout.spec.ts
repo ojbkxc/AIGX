@@ -162,6 +162,7 @@ test('报表的自定义日期控件与统计卡片适配当前宽度', async ({
 });
 
 test('从链接直达外观设置时，选中项可见，切换主题后导航菜单同步', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
   await loginAsAdmin(page);
   await page.addInitScript(() => {
     localStorage.setItem('i18n_lang', 'en');
@@ -178,7 +179,11 @@ test('从链接直达外观设置时，选中项可见，切换主题后导航�
     await page.locator('.mobile-menu-btn').click();
   }
   await page.locator('.sidebar-user-btn:visible').click();
-  await expect(page.locator('.sidebar-user-menu-hint').first()).toHaveText('Dark mode');
+  const menu = page.locator('.sidebar-user-menu').filter({ visible: true });
+  await expect(menu.locator('.sidebar-user-menu-hint')).toHaveCount(0);
+  await menu.getByRole('button', { name: 'Toggle theme', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.getByRole('radio', { name: /Follow system/ })).toBeChecked();
 });
 
 for (const theme of ['light', 'dark'] as const) {
