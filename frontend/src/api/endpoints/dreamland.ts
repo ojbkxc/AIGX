@@ -56,8 +56,8 @@ export interface DreamlandCardEnvelope {
 }
 
 export const endpoints = {
-  listDreamlandCharacters: (): Promise<DreamlandListEnvelope> =>
-    request<DreamlandListEnvelope>('GET', `${API_BASE}/dreamland/characters`),
+  listDreamlandCharacters: (signal?: AbortSignal): Promise<DreamlandListEnvelope> =>
+    request<DreamlandListEnvelope>('GET', `${API_BASE}/dreamland/characters`, null, { signal }),
 
   upsertDreamlandCharacter: (card: DreamlandCardWire): Promise<DreamlandCardEnvelope> =>
     request<DreamlandCardEnvelope>('POST', `${API_BASE}/dreamland/characters`, card),

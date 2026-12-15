@@ -903,8 +903,9 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     });
     let releaseSlow!: (response: typeof slow) => void;
     const slowRead = new Promise<typeof slow>((resolve) => { releaseSlow = resolve; });
-    apiMock.getChatSession.mockImplementation((id: string) => {
-      if (id === 'sess-2') return slowRead;
+    let obsoleteSignal: AbortSignal | undefined;
+    apiMock.getChatSession.mockImplementation((id: string, signal?: AbortSignal) => {
+      if (id === 'sess-2') { obsoleteSignal = signal; return slowRead; }
       return Promise.resolve(id === 'sess-3' ? latest : first);
     });
     // A save that never returns makes any unexpected network dependency visible.
@@ -917,11 +918,12 @@ describe('/chat 会话读取失败不得清空服务端历史（UI-AUDIT-2 P0-1�
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, EMPTY_PUT_WINDOW_MS)); });
     expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /会话乙/ }));
-    await waitFor(() => expect(apiMock.getChatSession).toHaveBeenCalledWith('sess-2'));
+    await waitFor(() => expect(obsoleteSignal?.aborted).toBe(false));
     expect(draft.value).toBe('只有甲中的草稿');
 
     fireEvent.click(screen.getByRole('button', { name: /会话丙/ }));
     expect(await screen.findByText('丙的正文')).toBeTruthy();
+    expect(obsoleteSignal?.aborted).toBe(true);
     expect(draft.value).toBe('');
     await act(async () => { releaseSlow(slow); });
     expect(screen.queryByText('乙的正文')).toBeNull();

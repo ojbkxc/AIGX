@@ -303,7 +303,23 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /** 打开会话的请求代次（P2-25）：慢网络下连续切换会话，只认最后一次的响应。 */
   const openSeqRef = useRef(0);
   const creatingSessionRef = useRef(false);
-  useEffect(() => () => { openSeqRef.current += 1; }, []);
+  const switchRef = useRef<{ id: string; controller: AbortController } | null>(null);
+  const [switchingSessionId, setSwitchingSessionId] = useState('');
+  const switchingSaveRef = useRef<{ id: string; token: string | null; snapshot: DebugMessage[]; promise: Promise<void> } | null>(null);
+  const cancelSessionSwitch = useCallback(() => {
+    const pending = switchRef.current;
+    if (!pending) return;
+    switchRef.current = null;
+    pending.controller.abort();
+    openSeqRef.current += 1;
+    setSwitchingSessionId('');
+  }, []);
+  useEffect(() => () => {
+    switchRef.current?.controller.abort();
+    switchRef.current = null;
+    openSeqRef.current += 1;
+  }, []);
+  useEffect(() => { cancelSessionSwitch(); }, [accountToken, dreamlandSessionId, cancelSessionSwitch]);
   const saveTimer = useRef<number | null>(null);
   const titledRef = useRef<Set<string>>(new Set(loadTitledIds()));
   const titleTurnRef = useRef<{ sessionId: string; assistantId: string } | null>(null);
@@ -727,6 +743,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   ): Promise<void> => {
     // P0-1 / P2-24：会话未就绪（首启加载中 / 详情读取失败）时禁止发送 ——
     // 失败态下发送会把「新消息 + 空历史」整表 PUT，同样覆盖服务端历史。
+    if (switchRef.current) return;
     if (!loadedRef.current) {
       addToast(t('会话尚未加载完成，请稍后重试'), 'error');
       return;
@@ -1037,51 +1054,75 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
   const openSession = useCallback(async (id: string): Promise<void> => {
     setSidebarOpen(false);
-    if (id === activeRef.current || guardBusy()) return;
+    if (guardBusy() || switchRef.current?.id === id) return;
+    cancelSessionSwitch();
+    if (id === activeRef.current) return;
     if (saveTimer.current !== null) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    // 在等待保存之前记录切换意图，避免慢请求反过来覆盖后一次操作。
+
+    const intent = { id, controller: new AbortController() };
     const seq = ++openSeqRef.current;
-    await saveActiveNow();
-    if (seq !== openSeqRef.current || guardBusy()) return;
-    const detail = await fetchSessionDetail(id);
-    if (seq !== openSeqRef.current || guardBusy()) return;
-    activeRef.current = id;
-    setActiveId(id);
-    if (detail.ok) {
-      acceptLoadedMessages(detail.msgs);
-    } else {
-      messagesRef.current = [];
-      setMessages([]);
+    const token = getToken();
+    switchRef.current = intent;
+    setSwitchingSessionId(id);
+    try {
+      // The target is a read of a different session. Start it while saving the
+      // previous history, but never adopt the result before that write settles.
+      const fromId = activeRef.current;
+      const snapshot = messagesRef.current;
+      let saving = switchingSaveRef.current;
+      if (!saving || saving.id !== fromId || saving.token !== token || saving.snapshot !== snapshot) {
+        const key = { id: fromId, token, snapshot, promise: saveActiveNow() };
+        switchingSaveRef.current = key;
+        void key.promise.then(() => {
+          if (switchingSaveRef.current === key) switchingSaveRef.current = null;
+        });
+        saving = key;
+      }
+      const [, detail] = await Promise.all([saving.promise, fetchSessionDetail(id, false, intent.controller.signal)]);
+      if (seq !== openSeqRef.current || token !== getToken() || guardBusy()) return;
+      activeRef.current = id;
+      setActiveId(id);
+      if (detail.ok) {
+        acceptLoadedMessages(detail.msgs);
+      } else {
+        messagesRef.current = [];
+        setMessages([]);
+      }
+      // 切会话清附件 + 退出编辑态：上一段对话贴的图/编辑中的截断点不该跟着进新会话
+      setDraft('');
+      setEditingIndex(null);
+      // R4：切会话时清空思考用时 Map（旧 id 不复用；防止长时间使用后累积）
+      reasoningStartRef.current.clear();
+      reasoningMsRef.current.clear();
+      resetAttachments();
+      // 名册随会话切换（binding 是会话级）
+      setRoster(detail.cast.binding?.characters ?? []);
+      acceptCast(detail.cast);
+      if (detail.ok) {
+        setLoadError(null);
+        loadedRef.current = true;
+        if (detail.model) persistConfig({ ...configRef.current, model: detail.model, titleModel: configRef.current.titleModel });
+      } else {
+        // P0-1：读取失败 → 该会话不可持久化（loadedRef=false），显示错误态 + 重试
+        setLoadError({ id });
+        loadedRef.current = false;
+      }
+      try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
+    } finally {
+      if (switchRef.current === intent) {
+        switchRef.current = null;
+        setSwitchingSessionId('');
+      }
     }
-    // 切会话清附件 + 退出编辑态：上一段对话贴的图/编辑中的截断点不该跟着进新会话
-    setDraft('');
-    setEditingIndex(null);
-    // R4：切会话时清空思考用时 Map（旧 id 不复用；防止长时间使用后累积）
-    reasoningStartRef.current.clear();
-    reasoningMsRef.current.clear();
-    resetAttachments();
-    // 名册随会话切换（binding 是会话级）
-    setRoster(detail.cast.binding?.characters ?? []);
-    acceptCast(detail.cast);
-    if (detail.ok) {
-      setLoadError(null);
-      loadedRef.current = true;
-      if (detail.model) persistConfig({ ...configRef.current, model: detail.model, titleModel: configRef.current.titleModel });
-    } else {
-      // P0-1：读取失败 → 该会话不可持久化（loadedRef=false），显示错误态 + 重试
-      setLoadError({ id });
-      loadedRef.current = false;
-    }
-    try { localStorage.setItem(ACTIVE_SESSION_KEY, id); } catch { /* noop */ }
-  }, [acceptCast, acceptLoadedMessages, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
+  }, [acceptCast, acceptLoadedMessages, cancelSessionSwitch, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
 
   /** 会话读取失败后的「重试」：重新拉取当前活动会话详情（P0-1 错误态入口）。 */
   const retryLoadSession = useCallback(async (): Promise<void> => {
     const id = activeRef.current;
-    if (!id) return;
+    if (!id || switchRef.current) return;
     setLoading(true);
     const seq = ++openSeqRef.current;
     const detail = await fetchSessionDetail(id, Boolean(dreamlandSessionId));
@@ -1105,6 +1146,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     setSidebarOpen(false);
     // P2-24：首启加载期间不允许新建（否则首启结果返回会整体覆盖用户操作）
     if (loading || creatingSessionRef.current || guardBusy()) return;
+    cancelSessionSwitch();
     creatingSessionRef.current = true;
     const seq = ++openSeqRef.current;
     const previousId = activeRef.current;
@@ -1152,7 +1194,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // 新对话「看似丢失」）。与 openSession 的同一行对齐，三入口（新建/Ctrl+K/
     // 删空后新建）都走这里。
     try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
-  }, [acceptLoadedMessages, guardBusy, loading, persistSessions, saveActiveNow, resetAttachments, addToast, t]);
+  }, [acceptLoadedMessages, cancelSessionSwitch, guardBusy, loading, persistSessions, saveActiveNow, resetAttachments, addToast, t]);
 
   /* 把 newChat 暴露给快捷键 hook（hook 用 ref 承接，避免每次渲染重装监听） */
   newChatRef.current = () => { void newChat(); };
@@ -1761,7 +1803,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               </div>
             )}
             <div className="asst-scroll-wrap">
-              <div className="asst-scroll" ref={scrollRef}>
+              {switchingSessionId && (
+                <div className="asst-history-switch">
+                  <span role="status">{t('正在切换会话…')}</span>
+                  <button type="button" onClick={cancelSessionSwitch}>{t('取消')}</button>
+                </div>
+              )}
+              <div className="asst-scroll" ref={scrollRef} aria-busy={Boolean(switchingSessionId)}>
                 {loading ? (
                   <div className="asst-loading" role="status" aria-busy="true" aria-label={t('加载中…')}>
                     <SkeletonList rows={4} />
@@ -1905,7 +1953,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               onModeChange={changeMode}
               busy={busy}
               awaiting={false}
-              canSend={!dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
+              canSend={!switchingSessionId && !dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
               onSend={sendDraft}
               onStop={stop}
               modelAvailable={availability.available}

@@ -272,11 +272,19 @@ test.describe('聊天 · 历史会话抽屉', () => {
       await page.addInitScript((id) => localStorage.setItem('aigx_playground_active', id), source);
       const savePath = `/api/chat/sessions/${source}/messages`;
       let saves = 0;
+      let readTarget = false;
+      let releaseSave: () => void = () => undefined;
+      const waitForSave = new Promise<void>((resolve) => { releaseSave = resolve; });
+      await page.route(`**/api/chat/sessions/${target}`, async (route) => {
+        readTarget = true;
+        await route.continue();
+      });
       await page.route(`**${savePath}`, async (route) => {
         saves += 1;
         if (outcome === 'rejected' && saves === 1) {
           await route.fulfill({ json: { success: false } });
         } else {
+          if (outcome === 'rejected' && saves === 2) await waitForSave;
           await route.continue();
         }
       });
@@ -291,6 +299,12 @@ test.describe('聊天 · 历史会话抽屉', () => {
         expect((await (await firstSave).json()).success).toBe(outcome === 'acknowledged');
         await openSideList(page);
         await page.locator(`${sideRoot(page)} .asst-side-open`).filter({ hasText: targetTitle }).click();
+        if (outcome === 'rejected') {
+          await expect(page.locator('.asst-history-switch')).toContainText('正在切换会话');
+          await expect.poll(() => ({ readTarget, saves })).toEqual({ readTarget: true, saves: 2 });
+          await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(sourceTitle);
+          releaseSave();
+        }
         await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(targetTitle);
         expect(saves).toBe(outcome === 'acknowledged' ? 1 : 2);
         const stored = await page.request.get(`/api/chat/sessions/${source}`);
@@ -299,6 +313,7 @@ test.describe('聊天 · 历史会话抽屉', () => {
           expect.objectContaining({ role: 'assistant', content: '两跳链路验证' }),
         ]));
       } finally {
+        releaseSave();
         await page.request.delete(`/api/chat/sessions/${source}`);
         await page.request.delete(`/api/chat/sessions/${target}`);
       }
@@ -479,4 +494,57 @@ test.describe('聊天 · 历史会话抽屉', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+test('switch feedback is immediate and a slower obsolete conversation never paints', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.addInitScript(() => localStorage.setItem('aigx_playground_active', 'switch-a'));
+  const sessions = [
+    { id: 'switch-a', title: '读取测试 A' }, { id: 'switch-b', title: '读取测试 B' },
+    { id: 'switch-c', title: '读取测试 C' },
+  ].map((item) => ({ ...item, user_id: 'admin-user', model: 'glm-4', updated_at: 1 }));
+  let releaseB: () => void = () => undefined;
+  const holdB = new Promise<void>((resolve) => { releaseB = resolve; });
+  let startedB = false;
+  let askedC = false;
+  let writes = 0;
+  await page.route('**/api/chat/sessions', (route) => route.fulfill({ json: { success: true, data: sessions } }));
+  await page.route('**/api/chat/sessions/switch-*/messages', (route) => {
+    writes += 1;
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.route('**/api/chat/sessions/switch-*', async (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').slice(-1)[0];
+    const session = sessions.find((s) => s.id === id);
+    if (id === 'switch-b') {
+      startedB = true;
+      await holdB;
+    }
+    if (id === 'switch-c') askedC = true;
+    await route.fulfill({ json: { success: true, data: { session, messages: [
+      { role: 'assistant', content: `历史：${session?.title}` },
+    ] } } }).catch(() => undefined); // Fetch for B may already be aborted.
+  });
+  const pick = async (name: string) => {
+    await openSideList(page);
+    await page.locator(`${sideRoot(page)} .asst-side-open`).filter({ hasText: name }).click();
+  };
+  try {
+    await page.goto('/chat');
+    await expect(page.locator('.asst-flow')).toContainText('历史：读取测试 A');
+    await pick('读取测试 B');
+    await expect(page.locator('.asst-history-switch')).toContainText('正在切换会话');
+    await expect.poll(() => startedB).toBe(true);
+    await expect(page.locator('.asst-flow')).toContainText('历史：读取测试 A');
+
+    await pick('读取测试 C');
+    await expect.poll(() => askedC).toBe(true);
+    await expect(page.locator('.asst-flow')).toContainText('历史：读取测试 C');
+    await expect(page.locator('.asst-history-switch')).toHaveCount(0);
+    releaseB();
+    await expect(page.locator('.asst-flow')).not.toContainText('历史：读取测试 B');
+    expect(writes).toBe(0);
+  } finally {
+    releaseB();
+  }
 });

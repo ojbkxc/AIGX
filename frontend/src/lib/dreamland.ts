@@ -543,7 +543,7 @@ export function saveCharacters(items: DreamCharacter[], owner?: string): void {
  *  卡参数用 `DreamCharacter`（真实 api 的入参 `DreamlandCardWire` 与它结构兼容），
  *  避免 `unknown` 在逆变位置拒绝具体类型。 */
 export interface DreamlandApiLike {
-  listDreamlandCharacters?: () => Promise<{ success?: boolean; data?: unknown[]; default_id?: string | null }>;
+  listDreamlandCharacters?: (signal?: AbortSignal) => Promise<{ success?: boolean; data?: unknown[]; default_id?: string | null }>;
   upsertDreamlandCharacter?: (card: DreamCharacter) => Promise<unknown>;
   deleteDreamlandCharacter?: (id: string) => Promise<unknown>;
   setDefaultDreamlandCharacter?: (id: string) => Promise<unknown>;
@@ -556,13 +556,13 @@ export interface DreamlandApiLike {
  */
 export async function loadCharactersFromServer(
   apiLike: DreamlandApiLike,
-  options: { cache?: boolean } = {},
+  options: { cache?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ available: boolean; items: DreamCharacter[]; defaultId: string }> {
   const fn = apiLike.listDreamlandCharacters;
   if (typeof fn !== 'function') return { available: false, items: [], defaultId: '' };
   try {
-    const res = await fn();
-    if (res?.success === false) return { available: false, items: [], defaultId: '' };
+    const res = await fn(options.signal);
+    if (options.signal?.aborted || res?.success === false) return { available: false, items: [], defaultId: '' };
     const raw = Array.isArray(res?.data) ? res.data : [];
     const items = raw.filter(isCharacter).map((c) => normalizeCharacter(c as DreamCharacter));
     if (options.cache !== false) saveCharacters(items);

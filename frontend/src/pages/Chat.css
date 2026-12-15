@@ -1458,3 +1458,32 @@
   border-radius: 8px;
   padding: 10px;
 }
+
+/* Keep the existing history readable while the requested session is loading. */
+.asst-history-switch {
+  position: absolute;
+  z-index: 2;
+  inset: 8px 12px auto auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 4px 7px 4px 11px;
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.asst-history-switch > button {
+  min-height: 28px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+.asst-history-switch > button:focus-visible {
+  outline: 2px solid var(--accent-color);
+}

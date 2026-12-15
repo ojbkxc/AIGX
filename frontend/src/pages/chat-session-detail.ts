@@ -36,14 +36,14 @@ type SessionDetail = {
   cast: ActiveCast;
 };
 
-export async function fetchSessionDetail(id: string, dreamlandRoute = false): Promise<SessionDetail> {
+export async function fetchSessionDetail(id: string, dreamlandRoute = false, signal?: AbortSignal): Promise<SessionDetail> {
   const ownerToken = getToken();
   const empty: ActiveCast = { sessionId: id, required: dreamlandRoute, binding: null, cards: [] };
   try {
-    const detail = await api.getChatSession(id);
+    const detail = await api.getChatSession(id, signal);
     const session = detail.data?.session;
     if (detail.success === false || (session?.id && session.id !== id)) throw new Error('Session not available');
-    if (getToken() !== ownerToken) throw new Error('Session changed');
+    if (signal?.aborted || getToken() !== ownerToken) throw new Error('Session changed');
     const ownerId = ownerToken && typeof session?.user_id === 'string' && session.user_id.trim()
       ? session.user_id : undefined;
     const serverIds = session?.dreamland_character_ids ?? [];
@@ -53,8 +53,8 @@ export async function fetchSessionDetail(id: string, dreamlandRoute = false): Pr
     let binding = sameCast && local?.systemPrompt.trim() ? local : null;
     let cards: DreamCharacter[] = [];
     if (serverIds.length) {
-      const server = await loadCharactersFromServer(api, { cache: false });
-      if (getToken() !== ownerToken) throw new Error('Session changed');
+      const server = await loadCharactersFromServer(api, { cache: false, signal });
+      if (signal?.aborted || getToken() !== ownerToken) throw new Error('Session changed');
       const matched = serverIds.map((characterId) => server.items.find((item) => item.id === characterId))
         .filter((item): item is DreamCharacter => Boolean(item));
       // A successful authoritative read with a missing role invalidates even a

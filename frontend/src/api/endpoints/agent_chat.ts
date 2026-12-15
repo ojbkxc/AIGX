@@ -73,8 +73,8 @@ export const endpoints = {
     request<ApiResponse<Array<ChatSessionSummary>>>('GET', `${API_BASE}/chat/sessions`),
   createChatSession: (data: { title?: string; model?: string; updated_at?: number; dreamland_character_ids?: string[] } = {}): Promise<ApiResponse<ChatSessionSummary>> =>
     request<ApiResponse<ChatSessionSummary>>('POST', `${API_BASE}/chat/sessions`, data),
-  getChatSession: (id: string): Promise<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>> =>
-    request<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>>('GET', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
+  getChatSession: (id: string, signal?: AbortSignal): Promise<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>> =>
+    request<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>>('GET', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`, null, { signal }),
   deleteChatSession: (id: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/chat/sessions/${encodeURIComponent(id)}`),
   /** 改标题。`source`（S-03）：客户端自动标题传 'auto'，避免后端错标成「手工 user」；
