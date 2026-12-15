@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::storage::FileStore;
 
+pub(crate) mod automation;
 pub(crate) mod model;
 pub mod triage;
 
@@ -54,6 +55,8 @@ pub struct Ticket {
     pub human_requested_at: Option<i64>,
     #[serde(default)]
     pub support_outcome: Option<SupportOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) automation: Option<automation::Automation>,
     /// Initial messages are committed with new tickets as a single KV record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) initial_messages: Vec<TicketMessage>,
@@ -185,6 +188,7 @@ impl TicketStore {
             hidden_by_admin: false,
             human_requested_at: None,
             support_outcome: None,
+            automation: None,
             initial_messages: Vec::new(),
         };
         let msg = TicketMessage {
@@ -195,9 +199,11 @@ impl TicketStore {
             origin: Some(TicketMessageOrigin::Customer),
             created_at: now,
         };
+        ticket.automation = Some(automation::Automation::queued(&msg, 0));
         ticket.initial_messages.push(msg);
         ticket.support_outcome = Some(SupportOutcome::HumanRequired);
         if let Some(policy) = triage::refund_policy(subject, message) {
+            ticket.automation = None;
             ticket.initial_messages.push(TicketMessage {
                 id: uuid::Uuid::new_v4().to_string(),
                 ticket_id: ticket.id.clone(),
@@ -212,48 +218,6 @@ impl TicketStore {
         self.persist_ticket(&ticket)?;
         self.insert_created(&ticket);
         Ok(ticket)
-    }
-
-    /// A delayed model response may only answer the original, untouched open
-    /// request. Publish the message and status in one KV write.
-    pub(crate) fn publish_ai_reply(&self, id: &str, reply: model::GroundedReply) -> Result<bool> {
-        let mut tickets = self.by_id.write();
-        let Some(current) = tickets.get_mut(id) else {
-            return Ok(false);
-        };
-        if current.status != STATUS_OPEN
-            || current.reply_status != REPLY_WAIT_ADMIN
-            || current.human_requested_at.is_some()
-            || current.support_outcome != Some(SupportOutcome::HumanRequired)
-            || current.initial_messages.len() != 1
-        {
-            return Ok(false);
-        }
-        let mut messages = self.messages.write();
-        let Some(thread) = messages.get_mut(id) else {
-            return Ok(false);
-        };
-        if thread.len() != 1 || thread[0].id != current.initial_messages[0].id {
-            return Ok(false);
-        }
-        let at = chrono::Utc::now().timestamp();
-        let message = TicketMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            ticket_id: id.to_string(),
-            user_id: "system:support".to_string(),
-            message: reply.into_text(),
-            origin: Some(TicketMessageOrigin::AiSupport),
-            created_at: at,
-        };
-        let mut next = current.clone();
-        next.initial_messages.push(message.clone());
-        next.reply_status = REPLY_WAIT_USER;
-        next.support_outcome = Some(SupportOutcome::AwaitingUserConfirmation);
-        next.updated_at = at;
-        self.persist_ticket(&next)?;
-        *current = next;
-        thread.push(message);
-        Ok(true)
     }
 
     fn insert_created(&self, ticket: &Ticket) {
@@ -347,6 +311,9 @@ impl TicketStore {
         let now = chrono::Utc::now().timestamp();
         let mut next = ticket.clone();
         next.human_requested_at = Some(now);
+        if let Some(job) = &mut next.automation {
+            job.stop(Some(automation::Review::HumanRequested));
+        }
         next.reply_status = REPLY_WAIT_ADMIN;
         next.support_outcome = Some(SupportOutcome::HumanRequired);
         next.updated_at = now;
@@ -458,16 +425,32 @@ impl TicketStore {
             ticket.hidden_by_owner = false;
             ticket.hidden_by_admin = false;
         }
-        if origin == TicketMessageOrigin::HumanSupport {
+        // Only an uninterrupted AI conversation may schedule a follow-up.
+        // The customer turn and its queue marker share a single durable write.
+        let follow_up = !is_admin
+            && ticket.human_requested_at.is_none()
+            && ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation)
+            && ticket
+                .initial_messages
+                .last()
+                .is_some_and(|last| last.origin == Some(TicketMessageOrigin::AiSupport))
+            && ticket.automation.is_some();
+        if follow_up {
+            let turns = ticket.automation.as_ref().map_or(0, |job| job.turns);
+            ticket.automation = Some(automation::Automation::queued(&msg, turns));
+            ticket.initial_messages.push(msg.clone());
+        }
+        if is_admin {
+            ticket.automation = None;
             ticket.human_requested_at = None;
             ticket.support_outcome = None;
-        } else if origin == TicketMessageOrigin::Customer
-            && ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation)
-        {
+        } else if ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation) {
             ticket.support_outcome = Some(SupportOutcome::HumanRequired);
         }
         ticket.updated_at = now;
-        self.persist_message(&msg)?;
+        if !follow_up {
+            self.persist_message(&msg)?;
+        }
         self.persist_ticket(&ticket)?;
         *stored = ticket.clone();
         self.messages
@@ -500,6 +483,9 @@ impl TicketStore {
             anyhow::bail!("AI 已回复，等待用户确认是否解决");
         }
         let mut ticket = stored.clone();
+        if let Some(job) = &mut ticket.automation {
+            job.stop(None);
+        }
         ticket.status = STATUS_CLOSED;
         ticket.updated_at = chrono::Utc::now().timestamp();
         self.persist_ticket(&ticket)?;

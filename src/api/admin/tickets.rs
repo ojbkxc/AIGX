@@ -52,6 +52,7 @@ fn ticket_json(t: &Ticket) -> Value {
         "updated_at": t.updated_at,
         "human_requested_at": t.human_requested_at,
         "support_outcome": t.support_outcome,
+        "ai_pending": t.ai_pending(),
     })
 }
 
@@ -147,25 +148,7 @@ pub async fn handle_user_save_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
-    if ticket.reply_status == crate::ticket::REPLY_WAIT_USER {
-        return Ok(Json(
-            json!({ "success": true, "data": ticket_json(&ticket) }),
-        ));
-    }
-    // Save before inference. A missing model, timeout, invalid answer, or
-    // concurrent handoff never loses the ticket or sends a stock reply.
-    if let Some(reply) =
-        crate::ticket::model::try_reply(&state, &ticket.subject, body.message.trim()).await
-    {
-        if state
-            .ticket_store
-            .publish_ai_reply(&ticket.id, reply)
-            .is_err()
-        {
-            tracing::warn!("ticket model reply was not persisted");
-        }
-    }
-    let current = state.ticket_store.get(&ticket.id).unwrap_or(ticket);
+    let current = crate::ticket::automation::kick(&state, ticket).await;
     Ok(Json(
         json!({ "success": true, "data": ticket_json(&current) }),
     ))
@@ -194,11 +177,14 @@ pub async fn handle_user_reply_ticket(
     if ticket.user_id != me.id {
         return Err(error_response("工单不存在", StatusCode::NOT_FOUND));
     }
-    state
+    let saved = state
         .ticket_store
         .reply(&body.id, &me.id, body.message.trim())
-        .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
-        .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
+        .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))?;
+    let current = crate::ticket::automation::kick(&state, saved).await;
+    Ok(Json(
+        json!({ "success": true, "data": ticket_json(&current) }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -538,6 +524,7 @@ mod tests {
             hidden_by_admin: false,
             human_requested_at: None,
             support_outcome: None,
+            automation: None,
             initial_messages: Vec::new(),
         }
     }

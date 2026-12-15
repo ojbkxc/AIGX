@@ -1,6 +1,7 @@
 //! Tool-free AI support. The model reads an untrusted question and selects
 //! grounded guidance; it cannot author instructions, invoke tools or change accounts.
 
+use super::automation::Review;
 use crate::{
     api::openai::AppState,
     bridge::{ChatMessage, FinishReason, Role},
@@ -177,21 +178,69 @@ fn safe_question(text: &str) -> bool {
         .any(|part| part.len() >= 24 || part.chars().filter(|c| c.is_ascii_digit()).count() >= 7)
 }
 
-pub(crate) async fn try_reply(
+pub(super) fn screen(subject: &str, message: &str, level: i32) -> Option<Review> {
+    let text = format!("{subject} {message}").to_lowercase();
+    if [
+        "转人工",
+        "人工客服",
+        "找人工",
+        "要人工",
+        "真人客服",
+        "human agent",
+        "human support",
+        "real person",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+    {
+        return Some(Review::HumanRequested);
+    }
+    if level >= 2 {
+        return Some(Review::HighPriority);
+    }
+    if !safe_question(subject) || !safe_question(message) {
+        return Some(Review::Private);
+    }
+    if [
+        "没解决",
+        "未解决",
+        "没有解决",
+        "不管用",
+        "还是不行",
+        "没用",
+        "没帮助",
+        "没效果",
+        "not resolved",
+        "didn't work",
+        "still broken",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+    {
+        return Some(Review::Unresolved);
+    }
+    None
+}
+
+pub(super) async fn try_reply(
     state: &AppState,
     subject: &str,
     customer_message: &str,
-) -> Option<GroundedReply> {
+) -> Result<GroundedReply, Review> {
     if !safe_question(subject) || !safe_question(customer_message) {
-        return None;
+        return Err(Review::Private);
     }
-    let config = state.agent_state.as_ref()?.config();
+    let config = state
+        .agent_state
+        .as_ref()
+        .ok_or(Review::NotConfigured)?
+        .config();
     if !config.enabled || config.model.trim().is_empty() {
-        return None;
+        return Err(Review::NotConfigured);
     }
-    let _permit = OUTBOUND.try_acquire().ok()?;
+    let _permit = OUTBOUND.try_acquire().map_err(|_| Review::Busy)?;
     if !take_budget(Instant::now()) {
-        return None;
+        return Err(Review::Busy);
     }
     let mut question = ChatMessage::assistant(
         serde_json::json!({
@@ -207,7 +256,8 @@ pub(crate) async fn try_reply(
         &[ChatMessage::system(POLICY), question],
         BUDGET,
     )
-    .await?;
+    .await
+    .ok_or(Review::Unavailable)?;
     if response.finish_reason != FinishReason::Stop
         || response.message.role != Role::Assistant
         || response
@@ -216,9 +266,9 @@ pub(crate) async fn try_reply(
             .as_ref()
             .is_some_and(|calls| !calls.is_empty())
     {
-        return None;
+        return Err(Review::Unsupported);
     }
-    resolve(response.message.content_str())
+    resolve(response.message.content_str()).ok_or(Review::Unsupported)
 }
 
 #[cfg(test)]

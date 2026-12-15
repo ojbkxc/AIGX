@@ -719,6 +719,18 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         let session_registry = state.session_registry.clone();
         let config_manager = state.config_manager.clone();
         let scheduler = cron::Scheduler::new();
+        {
+            let tickets = state.clone();
+            scheduler.spawn(cron::TaskSpec {
+                name: "ticket-ai-recovery",
+                interval: Duration::from_secs(10),
+                first_run_delay: Duration::from_secs(5),
+                run: Box::new(move || {
+                    let state = tickets.clone();
+                    Box::pin(async move { crate::ticket::automation::recover(&state).await })
+                }),
+            });
+        }
         scheduler.spawn(cron::TaskSpec {
             name: "session-registry-sweep",
             interval: Duration::from_secs(3600),

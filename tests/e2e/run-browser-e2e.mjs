@@ -972,6 +972,23 @@ try {
     if (!human.ok || manualDetail?.human_requested_at !== null || manualDetail?.message?.length !== 3 ||
         manualDetail.message[2]?.origin !== 'human_support' ||
         await inReplyQueue(0, f) || !await inReplyQueue(1, f)) die('人工回复必须落盘、清除待人工请求并回到待用户回复');
+    const followupCalls = await modelCalls();
+    const followup = await api(base, 'POST', tickets + '/reply', {
+      id: setupId, message: '还有，额度页到哪里找？',
+    }, customerToken);
+    const followupThread = (await ownerDetail(setupId)).body?.data;
+    if (!followup.ok || followupThread?.message?.length !== 4 ||
+        followupThread.message[3].origin !== 'ai_support' || await modelCalls() !== followupCalls + 1) {
+      die('用户的新问题应由 AI 继续回答一次');
+    }
+    const unresolved = await api(base, 'POST', tickets + '/reply', {
+      id: setupId, message: '还是不行，转人工',
+    }, customerToken);
+    const handedOff = (await ownerDetail(setupId)).body?.data;
+    if (!unresolved.ok || handedOff?.message?.length !== 5 || !handedOff.human_requested_at ||
+        handedOff.reply_status !== 0 || await modelCalls() !== followupCalls + 1) {
+      die('用户要求人工后不得继续调用模型或补发答复');
+    }
     const policyCalls = await modelCalls();
     const policy = await api(base, 'POST', tickets, {
       subject: '退款', level: 1, message: '可以退款吗？',
