@@ -1780,7 +1780,8 @@ mod tests {
         }))
         .unwrap();
         assert!(validate_image_generation_sizes(&ch).is_ok());
-        ch.backup_base_urls.push("https://backup.example.test".into());
+        ch.backup_base_urls
+            .push("https://backup.example.test".into());
         assert!(validate_image_generation_sizes(&ch).is_err());
         ch.backup_base_urls.clear();
         ch.channel_type = ChannelType::Cloudflare;
