@@ -77,7 +77,10 @@ pub(super) fn studio_size_channel(
     }
     let channels = state.channel_store.snapshot();
     let channel = unique_size_channel(&channels, model)?;
-    if state.model_rules.is_disabled(channel.channel_type.as_str(), model) {
+    if state
+        .model_rules
+        .is_disabled(channel.channel_type.as_str(), model)
+    {
         return None;
     }
     Some(channel.clone())
@@ -129,10 +132,13 @@ pub(crate) async fn handle_image_quote(
         .enabled
         .then(|| studio_size_channel(&state, &body.model, key.provider_filter().is_some()))
         .flatten();
-    let sizes = channel
-        .as_ref()
-        .map_or(&[][..], |channel| declared_image_sizes(channel, &body.model));
-    if body.aigx_image_size.is_some_and(|size| !sizes.contains(&size)) {
+    let sizes = channel.as_ref().map_or(&[][..], |channel| {
+        declared_image_sizes(channel, &body.model)
+    });
+    if body
+        .aigx_image_size
+        .is_some_and(|size| !sizes.contains(&size))
+    {
         return Err(studio_size_unavailable());
     }
     let amount = if body.aigx_image_size.is_none()
