@@ -36,6 +36,62 @@ fn normalize(text: &str) -> Option<String> {
     )
 }
 
+/// A policy question is resolved locally. Requiring both fields to be
+/// unambiguous keeps payment discrepancies and mixed requests with staff.
+pub(super) fn refund_policy(subject: &str, question: &str) -> Option<&'static str> {
+    fn simple(line: &str) -> bool {
+        let text = line
+            .trim_start_matches("请问")
+            .trim_start_matches(['，', ' ']);
+        matches!(
+            text,
+            "退款"
+                | "退费"
+                | "退款政策"
+                | "申请退款"
+                | "我想退款"
+                | "我要退款"
+                | "能退款吗"
+                | "能不能退款"
+                | "可以退款吗"
+                | "支持退款吗"
+                | "是否支持退款"
+                | "怎么退款"
+                | "如何退款"
+                | "如何申请退款"
+                | "如何退费"
+                | "可以退费吗"
+                | "退款怎么操作"
+                | "充值可以退款吗"
+                | "余额可以退款吗"
+                | "订阅可以退款吗"
+                | "refund"
+                | "refund policy"
+                | "refund request"
+                | "can i get a refund"
+                | "do you offer refunds"
+                | "how do i get a refund"
+                | "i want a refund"
+        )
+    }
+    let title = normalize(subject)?;
+    let message = normalize(question)?;
+    if !simple(&message)
+        || !(simple(&title)
+            || matches!(
+                title.as_str(),
+                "咨询" | "使用咨询" | "问题" | "帮助" | "售后" | "help" | "question"
+            ))
+    {
+        return None;
+    }
+    Some(if message.is_ascii() {
+        "AIGX does not support refunds. If you see a duplicate charge or a missing credit, request human support to check the transaction. Never send passwords or API keys."
+    } else {
+        "AIGX 不支持退款。如果你遇到重复扣费、充值未到账或金额异常，请点击「申请人工」核对账目。请勿发送密码、验证码或密钥。"
+    })
+}
+
 /// Categorize manual review without placing the original text in any draft.
 pub fn human_reason(ticket: &Ticket, messages: &[TicketMessage]) -> &'static str {
     if ticket.human_requested_at.is_some() {
@@ -49,6 +105,11 @@ pub fn human_reason(ticket: &Ticket, messages: &[TicketMessage]) -> &'static str
                 "款项",
                 "充值",
                 "退款",
+                "退费",
+                "退钱",
+                "重复扣",
+                "多扣",
+                "少到账",
                 "到账",
                 "扣费",
                 "补加",

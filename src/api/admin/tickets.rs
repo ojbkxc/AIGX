@@ -147,6 +147,11 @@ pub async fn handle_user_save_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
+    if ticket.reply_status == crate::ticket::REPLY_WAIT_USER {
+        return Ok(Json(
+            json!({ "success": true, "data": ticket_json(&ticket) }),
+        ));
+    }
     // Save before inference. A missing model, timeout, invalid answer, or
     // concurrent handoff never loses the ticket or sends a stock reply.
     if let Some(reply) =

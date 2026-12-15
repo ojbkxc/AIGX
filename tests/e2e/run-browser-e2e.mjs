@@ -972,6 +972,18 @@ try {
     if (!human.ok || manualDetail?.human_requested_at !== null || manualDetail?.message?.length !== 3 ||
         manualDetail.message[2]?.origin !== 'human_support' ||
         await inReplyQueue(0, f) || !await inReplyQueue(1, f)) die('人工回复必须落盘、清除待人工请求并回到待用户回复');
+    const policyCalls = await modelCalls();
+    const policy = await api(base, 'POST', tickets, {
+      subject: '退款', level: 1, message: '可以退款吗？',
+    }, customerToken);
+    const policyId = policy.body?.data?.id;
+    const policyDetail = policyId && (await ownerDetail(policyId)).body?.data;
+    if (!policyDetail || policyDetail.status !== 0 || policyDetail.reply_status !== 1 ||
+        policyDetail.message?.length !== 2 || policyDetail.message[1].origin !== 'automated_support' ||
+        !policyDetail.message[1].message.startsWith('AIGX 不支持退款') || await modelCalls() !== policyCalls) {
+      die('退款政策使用本地说明，不能调用模型或静默关闭');
+    }
+    await api(base, 'POST', tickets + '/close', { id: policyId }, customerToken);
     const close = await api(base, 'POST', tickets + '/close', { id: f }, customerToken);
     await api(base, 'POST', tickets + '/close', { id: m }, customerToken);
     await api(base, 'POST', tickets + '/close', { id: setupId }, customerToken);

@@ -197,6 +197,18 @@ impl TicketStore {
         };
         ticket.initial_messages.push(msg);
         ticket.support_outcome = Some(SupportOutcome::HumanRequired);
+        if let Some(policy) = triage::refund_policy(subject, message) {
+            ticket.initial_messages.push(TicketMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                ticket_id: ticket.id.clone(),
+                user_id: "system:support".into(),
+                message: policy.into(),
+                origin: Some(TicketMessageOrigin::AutomatedSupport),
+                created_at: now,
+            });
+            ticket.reply_status = REPLY_WAIT_USER;
+            ticket.support_outcome = Some(SupportOutcome::AwaitingUserConfirmation);
+        }
         self.persist_ticket(&ticket)?;
         self.insert_created(&ticket);
         Ok(ticket)
@@ -570,6 +582,38 @@ mod tests {
         assert_eq!(s.messages(&ticket.id).len(), 3);
         s.close(&ticket.id).unwrap();
         assert_eq!(s.triage_summary().total, 0);
+    }
+
+    #[test]
+    fn refund_policy_is_local_and_cannot_resolve_a_disputed_charge() {
+        let s = store();
+        let ticket = s.create("owner", "退款", 1, "请问，可以退款吗？").unwrap();
+        s.load().unwrap();
+        let messages = s.messages(&ticket.id);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[1].origin,
+            Some(TicketMessageOrigin::AutomatedSupport)
+        );
+        assert!(messages[1].message.starts_with("AIGX 不支持退款"));
+        assert_eq!(ticket.status, STATUS_OPEN);
+        assert_eq!(ticket.reply_status, REPLY_WAIT_USER);
+        assert!(!s
+            .publish_ai_reply(&ticket.id, model::GroundedReply::test_wallet())
+            .unwrap());
+        s.request_human(&ticket.id, "owner").unwrap();
+        assert_eq!(s.get(&ticket.id).unwrap().reply_status, REPLY_WAIT_ADMIN);
+        for (subject, question) in [
+            ("重复扣费", "可以退款吗"),
+            ("退款", "付款后没有到账，可以退款吗？"),
+            ("退款", "请转人工"),
+            ("退款", "充值未到账"),
+            ("退款", "退款 a@example.test"),
+        ] {
+            let mixed = s.create("owner", subject, 1, question).unwrap();
+            assert_eq!(mixed.reply_status, REPLY_WAIT_ADMIN);
+            assert_eq!(s.messages(&mixed.id).len(), 1);
+        }
     }
 
     #[test]
