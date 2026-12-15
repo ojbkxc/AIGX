@@ -64,12 +64,7 @@ import {
   RoutingCanvasLayout,
   RoutingConfigShell,
 } from '../components/routing/RoutingCanvas';
-import {
-  isGlobalRunning,
-  isGroupRunning,
-  isModelRunning,
-  useRoutingCanvasActivity,
-} from '../components/routing/RoutingCanvasActivity';
+import { useRoutingCanvasActivity } from '../components/routing/RoutingCanvasActivity';
 import { LayerChip } from '../components/routing/TriStateField';
 import {
   PROFILE_FIELD_LABELS,
@@ -807,8 +802,7 @@ export default function Routing(): JSX.Element {
    *
    * 画布上的「连通」不是装饰：判据是本层**真的**引用了哪个组
    * （全局/模型级的 `default_group`，或正在编辑的那个组）。
-   * 「流动」只认在途请求能归因到的那一层；归不到的（成员槽位行 —— 日志没有
-   * 账号标识）一律静态，不假装有请求在跑（见 RoutingCanvasActivity.ts 的口径）。 */
+   * 在途接口无法归因到实际组或槽位，因此仅显示正式流量总数。 */
   const canvasActive = mode === 'config' && (panel === 'global' || panel === 'group');
   const activity = useRoutingCanvasActivity(canvasActive && showGraph);
   const groupList = profiles?.groups ?? EMPTY_GROUPS;
@@ -828,25 +822,6 @@ export default function Routing(): JSX.Element {
     if (referenced) ids.add(referenced);
     return ids;
   }, [activeGroupId, activeGroup, currentProfile]);
-
-  /** 有在途请求落到的组（连线的 `data-route-running` 判据） */
-  const runningGroupIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (!canvasActive) return ids;
-    for (const group of groupList) {
-      if (isGroupRunning(activity, group, profiles)) ids.add(group.id);
-    }
-    return ids;
-  }, [canvasActive, activity, groupList, profiles]);
-
-  /** 源卡是否有在途：组面板看该组；模型级看本模型；全局层只认没独立档案的模型 */
-  const sourceRunning =
-    canvasActive &&
-    (activeGroup
-      ? isGroupRunning(activity, activeGroup, profiles)
-      : modelKey != null
-        ? isModelRunning(activity, modelKey)
-        : isGlobalRunning(activity, modelNames));
 
   const patchGroupList = (next: RoutingGroup[]): void => {
     if (!profiles) return;
@@ -1140,6 +1115,7 @@ export default function Routing(): JSX.Element {
           <div className="rt-mt12">
             <RoutingCanvasLayout
               showGraph={showGraph}
+              inflightCount={activity}
               note={
                 layerSel === 'groups'
                   ? t('成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。')
@@ -1151,8 +1127,9 @@ export default function Routing(): JSX.Element {
                 <RoutingCanvasGroups
                   groups={groupList}
                   connectedIds={connectedGroupIds}
-                  runningIds={runningGroupIds}
                   activeGroupId={activeGroupId}
+                  onGroupsChange={profiles ? patchGroupList : undefined}
+                  editingDisabled={loading || savingProfiles || enabledBusy || profileConflict || noProfiles || !policyRevision}
                   onPreview={(model) => {
                     setQueueModel(model);
                     setQueue(null);
@@ -1170,7 +1147,6 @@ export default function Routing(): JSX.Element {
               <div
                 className="routing-canvas-source"
                 data-route-source
-                data-route-running={sourceRunning ? '' : undefined}
               >
               {layerSel === 'groups' ? (
                 profiles ? (
@@ -1191,7 +1167,11 @@ export default function Routing(): JSX.Element {
                       inherited={inheritedProfile}
                       inheritSource={layerSel === 'global' ? t('内置默认') : t('全局')}
                       groupIds={groupIds}
-                      protection={{ labels: policy?.breaker?.enabled ? ['熔断保护'] : [], onOpen: openBaseStrategy }}
+                      protection={{
+                        labels: policy?.breaker?.enabled ? ['熔断保护'] : [],
+                        onOpen: openBaseStrategy,
+                        onOpenErrors: () => choosePanel('errors'),
+                      }}
                     />
                   </div>
 

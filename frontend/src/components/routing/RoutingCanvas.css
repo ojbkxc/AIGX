@@ -29,6 +29,7 @@
 .routing-config-shell {
   position: relative;
   isolation: isolate;
+  --route-wire: color-mix(in srgb, var(--primary-color) 62%, var(--border-color));
   min-width: 0;
   min-height: 0;
   padding: 10px;
@@ -60,35 +61,41 @@
 
 .routing-canvas-edges path {
   fill: none;
-  stroke: var(--primary-bd, color-mix(in srgb, var(--primary-color) 40%, transparent));
-  stroke-width: 1.5;
+  stroke: var(--route-wire);
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
 }
 
 .routing-canvas-edges circle {
-  fill: var(--surface, var(--card-bg));
-  stroke: var(--primary-bd, color-mix(in srgb, var(--primary-color) 40%, transparent));
+  fill: var(--card-bg);
+  stroke: var(--route-wire);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Scope is context, not an enabled member path. */
+.routing-canvas-edges [data-edge-kind="scope"] {
+  opacity: 0.52;
+}
+
+.routing-canvas-edges .routing-canvas-origin {
+  fill: var(--primary-color);
+  stroke: var(--surface-2);
   stroke-width: 1.5;
 }
 
-/* 起点实心（A2A .routing-canvas-origin） */
-.routing-canvas-edges .routing-canvas-origin {
-  fill: var(--primary, var(--primary-color));
-  stroke: var(--primary, var(--primary-color));
-}
-
-/* 在途连线：实心换主色 + 虚线流动（图例里的示例线复用同一组取值，形态必须一致） */
-.routing-canvas-edges .is-running path,
-.routing-canvas-legend path {
-  fill: none;
-  stroke: var(--primary, var(--primary-color));
+/* Only endpoints with actual routing evidence may opt into the in-flight style. */
+.routing-canvas-edges .is-running path {
+  stroke: var(--primary-color);
   stroke-width: 1.7;
   stroke-dasharray: 5 4;
   animation: routing-config-flow 1.3s linear infinite;
 }
 
 .routing-canvas-edges .is-running circle {
-  fill: var(--primary, var(--primary-color));
-  stroke: var(--primary, var(--primary-color));
+  fill: var(--primary-color);
+  stroke: var(--primary-color);
 }
 
 @keyframes routing-config-flow {
@@ -98,8 +105,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .routing-canvas-edges .is-running path,
-  .routing-canvas-legend path {
+  .routing-canvas-edges .is-running path {
     animation: none;
   }
 }
@@ -186,8 +192,9 @@
 .routing-canvas-legend i {
   display: inline-block;
   width: 22px;
-  height: 1px;
-  background: var(--primary-bd, color-mix(in srgb, var(--primary-color) 40%, transparent));
+  height: 2px;
+  border-radius: 1px;
+  background: var(--route-wire);
 }
 
 /* ── 4. 画布列内容（本仓新增的承载件，非 A2A 原样式）─────────────
@@ -330,8 +337,7 @@
     gap: 18px;
   }
   /* 窄了就不画连线：硬塞会连线压字（A2A 同款处理） */
-  .routing-canvas-edges,
-  .routing-canvas-legend {
+  .routing-canvas-edges {
     display: none;
   }
   .routing-config-column,
@@ -356,8 +362,40 @@
   .routing-groups-column {
     min-height: auto;
   }
-  .routing-canvas-edges,
-  .routing-canvas-legend {
+  .routing-canvas-edges {
     display: none;
   }
 }
+
+.routing-canvas-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+}
+
+.routing-canvas-expand[aria-expanded='false'] svg { transform: rotate(-90deg); }
+.routing-canvas-members:not([hidden]) { display: grid; gap: 5px; }
+.routing-canvas-account > .routing-canvas-grip { min-width: 28px; padding: 4px; touch-action: none; }
+.routing-canvas-rank { font-variant-numeric: tabular-nums; }
+.routing-canvas-member-toggle {
+  min-height: 28px;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+@media (pointer: coarse) {
+  .routing-canvas-expand,
+  .routing-canvas-account > .routing-canvas-grip,
+  .routing-canvas-member-toggle { min-height: 44px; }
+}
+@container routing (max-width: 900px) {
+  .routing-canvas-legend > span:first-child { display: none; }
+}
+
+.routing-canvas-traffic { font-variant-numeric: tabular-nums; }

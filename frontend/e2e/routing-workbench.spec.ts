@@ -132,3 +132,70 @@ test('关系图模型筛选保留真实成员槽位，键盘可操作且不写�
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   expect(writes).toEqual([]);
 });
+
+test('关系图成员卡支持折叠、草稿参与和排序，不会自动保存', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (/\/api\/routing(\/|$)/.test(new URL(request.url()).pathname)
+      && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
+  });
+  await page.route('**/api/routing', route => route.fulfill({ json: {
+    revision: 'r1', strategy: 'weighted', sticky: 'auto', enabled: true,
+    profiles: { global: { default_group: 'g' }, models: {}, groups: [
+      { id: 'g', name: '测试模型组', model: '', strategy: 'order', members: [
+        { provider: 'one', model: 'alpha', included: true },
+        { provider: 'two', model: 'excluded', included: false },
+        { provider: 'three', model: 'beta', included: true },
+      ] },
+    ] },
+  } }));
+  await page.goto('/routing');
+  await page.getByRole('button', { name: '路由关系图' }).click();
+  const graph = page.locator('.routing-groups-column');
+  const expand = graph.getByRole('button', { name: '测试模型组', exact: true });
+  await expand.click();
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await expect(graph.locator('[data-route-account]')).toHaveCount(0);
+  await expand.click();
+  await expect(graph.locator('[data-route-account="g:0"]')).toContainText('alpha');
+  const beta = graph.getByRole('button', { name: '调整 three · beta 的草稿顺序' });
+  await beta.press('Alt+ArrowUp');
+  await expect(graph.locator('[data-route-account="g:0"]')).toContainText('beta');
+  await expect(graph.locator('[data-route-account="g:1"]')).toContainText('excluded');
+  await expect(beta).toBeFocused();
+  if (!isMobile) {
+    await beta.scrollIntoViewIfNeeded();
+    const box = (await beta.boundingBox())!;
+    const target = (await graph.locator('[data-route-account="g:2"]').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x + 4, target.y + target.height - 2, { steps: 12 });
+    await expect(page.getByText('放到第 2 位')).toBeVisible();
+    await page.mouse.up();
+    await expect(graph.locator('[data-route-account="g:0"]')).toContainText('alpha');
+  }
+  await graph.getByRole('checkbox', { name: 'two · excluded 参与本组草稿' }).check();
+  await expect(graph.getByText('显示 3 个 · 3 个参与')).toBeVisible();
+  await expect(page.getByRole('button', { name: /检查后保存|保存档案/ })).toBeEnabled();
+  await graph.getByRole('combobox', { name: '筛选模型' }).selectOption('beta');
+  await expect(beta).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
+test('全局保护入口打开现有的失败保护，不写路由设置', async ({ page }) => {
+  await loginAsAdmin(page);
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (/\/api\/(routing|limits)(\/|$)/.test(new URL(request.url()).pathname) && request.method() !== 'GET') {
+      writes.push(request.method());
+    }
+  });
+  await page.goto('/routing');
+  await page.getByRole('button', { name: '失败与限流规则', exact: true }).click();
+  const protections = page.getByRole('tab', { name: '失败保护', exact: true });
+  await expect(protections).toBeVisible();
+  await protections.click();
+  await expect(page.getByText('失败退避', { exact: true }).first()).toBeVisible();
+  expect(writes).toEqual([]);
+});

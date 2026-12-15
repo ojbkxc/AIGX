@@ -6351,6 +6351,7 @@
   "连登": "Streak",
   "连登 {{days}} 天": "{{days}}-day streak",
   "连登 {{n}} 天": "{{n}}-day streak",
+  "实线：配置中参与，不代表实时命中": "Solid line: configured, not live traffic",
   "连线表示参与本路由": "A connecting line means it participates in this route",
   "连续失败保护": "Consecutive failure protection",
   "连续失败多少次后熔断该供应商（1-20）": "Consecutive failures before this provider is breaker-tripped (1-20)",
@@ -9111,10 +9112,17 @@
   "特殊请求路由 · 只改写模型，不改变渠道选择规则": "Special request routing · Rewrites models without changing channel selection rules",
   "还没有路由组。没有组时请求只走 global 与模型级档案 —— 需要「某模型专走某批供应商」时才建组。": "No route groups yet. Requests use global and model profiles unless a group is configured for a set of suppliers.",
   "查看路由预演": "Open routing forecast",
-  "成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。": "Member participation and order are saved in this group. They do not decide forwarding or enable and disable channels.",
-  "关系图展示路由组和模型成员，不代表真实请求路径。": "The diagram shows route groups and model members, not live request paths.",
   "正在读取已启用的模型…": "Loading enabled models…",
   "读取模型目录失败，未使用旧数据添加。": "Could not load the model catalog. Outdated entries cannot be added.",
   "这里只列出模型管理中已启用的模型。未找到时，先去模型管理登记或启用，再回来刷新。": "Only models enabled in Model management appear here. Register or enable a missing model there, then refresh this list.",
-  "打开模型管理（新窗口）": "Open Model management (new window)"
+  "打开模型管理（新窗口）": "Open Model management (new window)",
+  "模型成员": "Model members",
+  "调整 {{member}} 的草稿顺序": "Reorder {{member}} in the draft",
+  "{{member}} 参与本组草稿": "Include {{member}} in the group draft",
+  "对话请求在途：暂无数据": "Chat requests in flight: unavailable",
+  "对话请求在途：{{count}}（当前实例）": "Chat requests in flight: {{count}} (this instance)",
+  "连线只展示已配置或正在编辑的成员。": "Lines show configured or draft members only.",
+  "成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。": "Member participation and order are saved in this group. They do not decide forwarding or enable and disable channels.",
+  "关系图展示路由组和模型成员，不代表真实请求路径。": "The diagram shows route groups and model members, not live request paths.",
+  "失败与限流规则": "Failure & rate-limit rules"
 }

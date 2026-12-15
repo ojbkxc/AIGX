@@ -238,7 +238,7 @@ export interface ProfileFormProps {
   modelFilter?: string;
   onModelChange?(model: string): void;
   /** 全局保护设置摘要（A2A routing-protection-summary）；缺省 = 不渲染 */
-  protection?: { labels: string[]; onOpen?(): void };
+  protection?: { labels: string[]; onOpen?(): void; onOpenErrors?(): void };
 }
 
 export default function ProfileForm({
@@ -523,6 +523,11 @@ export default function ProfileForm({
           {protectionOnOpen ? (
             <button type="button" className="rt-link-btn" onClick={protectionOnOpen}>
               {t('设置')}
+            </button>
+          ) : null}
+          {protection?.onOpenErrors ? (
+            <button type="button" className="rt-link-btn" onClick={protection.onOpenErrors}>
+              {t('失败与限流规则')}
             </button>
           ) : null}
         </div>

@@ -12,9 +12,11 @@
  * 一栏还是两栏、连不连线，都交给 CSS（`RoutingCanvas.css`）与
  * `RoutingCanvasEdges`（实测位置），这里只落结构。
  */
-import { useMemo, useRef, useState } from 'react';
-import { Info, Pencil } from 'lucide-react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { ChevronDown, GripVertical, Info, Pencil } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { reorderRoute, RoutingDragOverlay, useRoutingDrag, type RoutingDrop } from './routing-drag';
+import { routeModelKey } from './routing-group-form';
 import { RoutingModelFilter } from './routing-model-filter';
 import RoutingCanvasEdges from './RoutingCanvasEdges';
 import type { RoutingGroup } from '../../types/routing-profile';
@@ -42,23 +44,19 @@ export function RoutingConfigShell({
   );
 }
 
-/**
- * 画布布局：左列配置、右列节点、整行图例。
- *
- * 图例三句照 A2A `routing-canvas-layout.tsx:31-33`：
- *   `<i/>` + 连线表示参与本路由 ｜ `<svg width=22 height=8><path d='M 0 4 H 22'/></svg>` +
- *   流动：有请求在途 ｜ 保存后才会影响真实请求
- */
+/** 画布布局：策略、组节点和只读的流量信息。 */
 export function RoutingCanvasLayout({
   note,
   children,
   groups,
   showGraph = true,
+  inflightCount = null,
 }: {
   note: string;
   children: React.ReactNode;
   groups: React.ReactNode;
   showGraph?: boolean;
+  inflightCount?: number | null;
 }): JSX.Element {
   const { t } = useTranslation();
   return (
@@ -73,16 +71,15 @@ export function RoutingCanvasLayout({
       {showGraph ? groups : null}
       {showGraph ? <div className="routing-canvas-legend">
         <span>
-          <i />
-          {t('连线表示参与本路由')}
+          <i aria-hidden="true" />
+          {t('实线：配置中参与，不代表实时命中')}
         </span>
-        <span>
-          <svg width={22} height={8} aria-hidden="true">
-            <path d="M 0 4 H 22" />
-          </svg>
-          {t('流动：有请求在途')}
+        <span className="routing-canvas-traffic" data-inflight-count={inflightCount ?? undefined}>
+          {inflightCount === null
+            ? t('对话请求在途：暂无数据')
+            : t('对话请求在途：{{count}}（当前实例）', { count: inflightCount })}
         </span>
-        <span>{t('保存后才会影响真实请求')}</span>
+        <span>{t('连线只展示已配置或正在编辑的成员。')}</span>
       </div> : null}
     </div>
   );
@@ -111,15 +108,21 @@ export function RoutingCanvasGroups({
   activeGroupId,
   onOpen,
   onPreview,
+  onGroupsChange,
+  editingDisabled = false,
 }: {
   groups: RoutingGroup[];
   connectedIds: ReadonlySet<string>;
-  runningIds: ReadonlySet<string>;
+  runningIds?: ReadonlySet<string>;
   activeGroupId: string | null;
   onOpen: (id: string) => void;
   onPreview?: (model: string) => void;
+  onGroupsChange?: (groups: RoutingGroup[]) => void;
+  editingDisabled?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
+  const idBase = useId();
+  const [expandedOverrides, setExpandedOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [modelFilter, setModelFilter] = useState('');
   const modelIds = useMemo(() => {
     const unique = new Map<string, string>();
@@ -135,6 +138,24 @@ export function RoutingCanvasGroups({
   const selectedModel = modelFilter.trim().toLowerCase();
   const matches = (model: string) => !selectedModel || model.trim().toLowerCase() === selectedModel;
   const visibleGroups = selectedModel ? groups.filter(group => group.members.some(member => matches(member.model))) : groups;
+  const locked = editingDisabled || !onGroupsChange;
+  const applyDrop = (drop: RoutingDrop) => {
+    if (locked || selectedModel) return;
+    const group = groups.find(item => item.id === drop.provider);
+    if (!group || groups.filter(item => item.id === group.id).length !== 1) return;
+    const peers = group.members.filter(member => member.included);
+    const ids = peers.map(routeModelKey);
+    if (new Set(group.members.map(routeModelKey)).size !== group.members.length
+      || !ids.includes(drop.id) || !ids.includes(drop.target) || drop.id === drop.target) return;
+    reorderRoute(ids, drop.id, drop.target, drop.after);
+    let index = 0;
+    const byKey = new Map(peers.map(member => [routeModelKey(member), member]));
+    // Only reorder participating positions. Hidden/excluded slots keep their indices.
+    const members = group.members.map(member => member.included ? byKey.get(ids[index++])! : member);
+    if (members.every((member, i) => member === group.members[i])) return;
+    onGroupsChange?.(groups.map(item => item === group ? { ...group, members } : item));
+  };
+  const drag = useRoutingDrag(!locked && !selectedModel, activeGroupId ?? '', applyDrop);
   return (
     <section className="routing-groups-column" data-route-scroll aria-label={t('路由组')}>
       <div className="routing-column-head">
@@ -158,15 +179,20 @@ export function RoutingCanvasGroups({
             {t('还没有路由组。没有组时请求只走 global 与模型级档案 —— 需要「某模型专走某批供应商」时才建组。')}
           </p>
         ) : null}
-        {visibleGroups.map((group) => {
+        {visibleGroups.map((group, groupIndex) => {
           const connected = connectedIds.has(group.id);
           // An in-flight request can belong to a filtered-out member.
-          const running = !selectedModel && runningIds.has(group.id);
+          const running = !selectedModel && runningIds?.has(group.id);
           const visibleMembers = group.members.filter(member => matches(member.model));
           const includedCount = visibleMembers.filter(member => member.included).length;
           // 聚焦某个组时只展开它；未聚焦（全局/模型级）时全展开，
           // 让「这一层到底连到哪些槽位」一眼可数
-          const expanded = Boolean(selectedModel) || !activeGroupId || group.id === activeGroupId;
+          const expanded = expandedOverrides.get(group.id)
+            ?? (Boolean(selectedModel) || !activeGroupId || group.id === activeGroupId);
+          const memberListId = `${idBase}-group-${groupIndex}`;
+          const unique = groups.filter(item => item.id === group.id).length === 1
+            && new Set(group.members.map(routeModelKey)).size === group.members.length;
+          const peers = group.members.filter(member => member.included).map(routeModelKey);
           return (
             <article
               key={group.id}
@@ -178,7 +204,12 @@ export function RoutingCanvasGroups({
               aria-current={activeGroupId === group.id ? 'true' : undefined}
             >
               <header>
-                <b title={group.id}>{group.name || group.id || t('（未命名 id）')}</b>
+                <button type="button" className="routing-canvas-expand"
+                  aria-expanded={expanded} aria-controls={memberListId}
+                  onClick={() => setExpandedOverrides(previous => new Map(previous).set(group.id, !expanded))}>
+                  <ChevronDown size={13} aria-hidden="true" />
+                  <b title={group.id}>{group.name || group.id || t('（未命名 id）')}</b>
+                </button>
                 <span>{t('显示 {{visible}} 个 · {{included}} 个参与', { visible: visibleMembers.length, included: includedCount })}</span>
                 {group.model ? <span>{`· ${group.model}`}</span> : null}
                 <span className="right">
@@ -192,24 +223,61 @@ export function RoutingCanvasGroups({
                   </button>
                 </span>
               </header>
+              <div id={memberListId} className="routing-canvas-members" role="group" aria-label={t('模型成员')} data-route-list hidden={!expanded}>
               {expanded
                 ? group.members.map((member, index) => {
                     if (!matches(member.model)) return null;
                     const slotConnected = connected && member.included;
+                    const key = routeModelKey(member);
+                    const rank = peers.indexOf(key);
+                    const label = `${member.provider} · ${member.model}`;
+                    const canOrder = !locked && unique && !selectedModel && rank >= 0 && peers.length > 1;
                     return (
                       <div
-                        key={memberKey(group.id, index)}
+                        key={unique ? key : memberKey(group.id, index)}
+                        data-route-sort={canOrder ? key : undefined}
+                        data-route-label={label}
                         className="routing-canvas-account"
                         data-route-account={memberKey(group.id, index)}
                         data-route-connected={slotConnected ? '' : undefined}
                       >
+                        {onGroupsChange ? (
+                          <button type="button" className="btn btn-outline btn-sm routing-canvas-grip"
+                            disabled={!canOrder}
+                            aria-label={t('调整 {{member}} 的草稿顺序', { member: label })}
+                            title={t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}
+                            onPointerDown={event => drag.start(event, 'member', group.id, key)}
+                            onKeyDown={event => {
+                              if (!canOrder || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                              event.preventDefault();
+                              const down = event.key === 'ArrowDown';
+                              const target = peers[rank + (down ? 1 : -1)];
+                              if (target) applyDrop({ kind: 'member', provider: group.id, id: key, target, after: down });
+                            }}>
+                            <GripVertical size={13} aria-hidden="true" />
+                          </button>
+                        ) : null}
+                        <small className="routing-canvas-rank">{rank >= 0 ? rank + 1 : '—'}</small>
                         <b title={member.provider || undefined}>{member.provider || '—'}</b>
                         <small>{member.model || '—'}</small>
-                        <small>{member.included ? t('参与') : t('未参与')}</small>
+                        {onGroupsChange ? (
+                          <label className="routing-canvas-member-toggle">
+                            <input type="checkbox" checked={member.included} disabled={locked || !unique}
+                              aria-label={t('{{member}} 参与本组草稿', { member: label })}
+                              onChange={event => {
+                                const included = event.target.checked;
+                                onGroupsChange(groups.map(item => item === group ? {
+                                  ...group, members: group.members.map((entry, i) => i === index ? { ...entry, included } : entry),
+                                } : item));
+                              }} />
+                            {member.included ? t('参与') : t('未参与')}
+                          </label>
+                        ) : <small>{member.included ? t('参与') : t('未参与')}</small>}
                       </div>
                     );
                   })
                 : null}
+              </div>
               {expanded && group.members.length === 0 ? (
                 <p className="routing-canvas-empty">{t('还没有参与模型')}</p>
               ) : null}
@@ -217,6 +285,7 @@ export function RoutingCanvasGroups({
           );
         })}
       </div>
+      <RoutingDragOverlay state={drag.state} />
     </section>
   );
 }

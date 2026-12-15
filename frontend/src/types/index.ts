@@ -645,6 +645,7 @@ export interface InflightRequestItem {
   model: string;
   channel_id?: string | null;
   channel_name?: string | null;
+  source?: string;
   /** 开始时刻（unix 秒） */
   started_at: number;
   /** 已运行毫秒 */

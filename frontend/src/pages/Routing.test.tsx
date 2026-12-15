@@ -924,15 +924,13 @@ describe('Routing 页冒烟', () => {
     // 点阵只挂在 shell 上（A2A 点径 .8px / 间距 20px 在 CSS 里，这里钉结构归属）
     expect(shell?.querySelector('.routing-canvas-edges')).toBeTruthy();
 
-    // ② 三句图例：连线表示参与本路由 / 流动：有请求在途 / 保存后才会影响真实请求
+    // ② 三句图例：连线表示参与本路由 / 流动：有请求在途 / 连线只展示已配置或正在编辑的成员。
     const legend = container.querySelector('.routing-canvas-legend');
     expect(legend).toBeTruthy();
-    expect(legend?.textContent).toContain('连线表示参与本路由');
-    expect(legend?.textContent).toContain('流动：有请求在途');
-    expect(legend?.textContent).toContain('保存后才会影响真实请求');
-    // 图例三种形态：<i/> 静态线段、<svg><path d='M 0 4 H 22'/> 流动示例
+    expect(legend?.textContent).toContain('实线：配置中参与，不代表实时命中');
+    expect(legend?.textContent).toContain('对话请求在途：暂无数据');
+    expect(legend?.textContent).toContain('连线只展示已配置或正在编辑的成员。');
     expect(legend?.querySelector('i')).toBeTruthy();
-    expect(legend?.querySelector('svg path')?.getAttribute('d')).toBe('M 0 4 H 22');
 
     // ③ 源卡 = 左列配置（连线的起点），组节点列 = 右列
     expect(container.querySelector('[data-route-source]')).toBeTruthy();
@@ -976,31 +974,23 @@ describe('Routing 页冒烟', () => {
     expect(container.querySelector('.routing-canvas-edges .is-running')).toBeNull();
   });
 
-  it('画布流动态：有在途请求落到该组时才 is-running（数据缺失就保持静态）', async () => {
-    // 在途模型 = gpt-4o，且模型级档案的 default_group = g1 → 组与源卡都在途
+  it('画布只统计实际登记的正式请求，不用同名模型推断组或成员命中', async () => {
     apiMock.listInflightRequests.mockResolvedValue({
       success: true,
-      total: 1,
-      data: [{ id: 'inflight-1', model: 'gpt-4o', started_at: 1, elapsed_ms: 1000, stream: true }],
+      total: 2,
+      data: [
+        { id: 'inflight-1', model: 'gpt-4o', source: 'data_plane', started_at: 1, elapsed_ms: 1000, stream: true },
+        { id: 'inflight-2', model: 'gpt-4o', source: 'admin_chat_test', started_at: 1, elapsed_ms: 500, stream: true },
+      ],
     });
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
-
     fireEvent.click(railButton(container, 'gpt-4o'));
     fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
-    await waitFor(() =>
-      expect(container.querySelector('[data-route-node="g1"]')?.hasAttribute('data-route-running')).toBe(
-        true,
-      ),
-    );
-    // 源卡同样在途（A2A 的 data-route-running → is-running 连线）
-    expect(container.querySelector('[data-route-source]')?.hasAttribute('data-route-running')).toBe(
-      true,
-    );
-    // 成员槽位行不置 running：日志里没有账号↔成员的归因依据（宁可静态）
-    expect(
-      container.querySelector('[data-route-account="g1:0"]')?.hasAttribute('data-route-running'),
-    ).toBe(false);
+    await waitFor(() => expect(container.querySelector('.routing-canvas-traffic')?.getAttribute('data-inflight-count')).toBe('1'));
+    expect(container.querySelector('[data-route-node="g1"]')?.hasAttribute('data-route-connected')).toBe(true);
+    expect(container.querySelector('[data-route-running]')).toBeNull();
+    expect(container.querySelector('.routing-canvas-edges .is-running')).toBeNull();
   });
 
   it('特殊请求路由走 plain：去点阵、不挂连线层、不显示图例', async () => {
