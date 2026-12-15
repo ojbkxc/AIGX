@@ -433,6 +433,19 @@ fn validate_channel_endpoints(
 /// - `api_key` 必须是可解析的服务账号 JSON（含 client_email/private_key）；
 /// - 项目 ID：`quirks.vertex_project` 优先，空则取服务账号 JSON 的 project_id；
 /// - Location 为空 = global；非空只允许小写字母/数字/连字符。
+fn validate_image_generation_sizes(ch: &Channel) -> Result<(), &'static str> {
+    if ch
+        .quirks
+        .image_generation_sizes
+        .as_ref()
+        .is_some_and(|sizes| !sizes.is_empty())
+        && (ch.channel_type != ChannelType::OpenaiCompatible || !ch.backup_base_urls.is_empty())
+    {
+        return Err("image size declarations require an OpenAI-compatible channel without backups");
+    }
+    Ok(())
+}
+
 fn validate_vertex_channel(ch: &Channel) -> Result<(), String> {
     if ch.channel_type != ChannelType::Vertex {
         return Ok(());
@@ -842,6 +855,8 @@ pub async fn handle_add_channel(
         }
     }
     validate_vertex_channel(&ch).map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
+    validate_image_generation_sizes(&ch)
+        .map_err(|msg| error_response(msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.add(ch) {
         Ok(c) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
@@ -928,6 +943,9 @@ pub async fn handle_update_channel(
         if body.quirks.is_none() {
             ch.quirks = prev.quirks.clone();
         } else {
+            if ch.quirks.image_generation_sizes.is_none() {
+                ch.quirks.image_generation_sizes = prev.quirks.image_generation_sizes.clone();
+            }
             // 敏感头被脱敏成 `****` 后前端原样提交回来：此时保留原值
             // （否则一次「只改名称」的保存会把所有凭证覆盖成字面量 ****）。
             for (name, value) in ch.quirks.headers.iter_mut() {
@@ -963,8 +981,16 @@ pub async fn handle_update_channel(
         if body.backup_base_urls.is_none() {
             ch.backup_base_urls = prev.backup_base_urls.clone();
         }
+        if ch.base_url != prev.base_url
+            || ch.channel_type != prev.channel_type
+            || ch.quirks.url_suffix != prev.quirks.url_suffix
+        {
+            ch.quirks.image_generation_sizes = None;
+        }
     }
     validate_vertex_channel(&ch).map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
+    validate_image_generation_sizes(&ch)
+        .map_err(|msg| error_response(msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.update(&id, ch) {
         Ok(c) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
@@ -1741,6 +1767,27 @@ mod tests {
             assert_eq!(ChannelType::from_str_lossy(raw), ChannelType::Vertex);
         }
         assert_eq!(ChannelType::Vertex.as_str(), "vertex");
+    }
+
+    #[test]
+    fn declared_image_sizes_are_restricted_to_direct_compatible_channels() {
+        let mut ch = channel_for_mask();
+        ch.channel_type = ChannelType::OpenaiCompatible;
+        ch.quirks = serde_json::from_value(serde_json::json!({
+            "image_generation_sizes": [
+                {"upstream_model":"image-v1","sizes":["1024x1024"]}
+            ]
+        }))
+        .unwrap();
+        assert!(validate_image_generation_sizes(&ch).is_ok());
+        ch.backup_base_urls.push("https://backup.example.test".into());
+        assert!(validate_image_generation_sizes(&ch).is_err());
+        ch.backup_base_urls.clear();
+        ch.channel_type = ChannelType::Cloudflare;
+        assert!(validate_image_generation_sizes(&ch).is_err());
+        ch.quirks =
+            serde_json::from_value(serde_json::json!({"image_generation_sizes":[]})).unwrap();
+        assert!(validate_image_generation_sizes(&ch).is_ok());
     }
 
     #[test]

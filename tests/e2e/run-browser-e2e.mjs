@@ -1079,6 +1079,9 @@ try {
             buyerMembership.body?.membership_tier !== 'plus') {
           die('重新手动购买应得到新档位，而非沿用旧自动续订周期的档位');
         }
+        const subscription = buyerPurchase.body.data;
+        if (!subscription.id || !subscription.user_id) die('订阅诊断缺少隔离测试记录');
+        return { subscriptionId: subscription.id, userId: subscription.user_id, adminToken, buyerToken };
       },
     };
   }
@@ -1118,10 +1121,10 @@ try {
     process.exitCode = r.status || 1;
   } else {
     log('浏览器 E2E 全部通过');
-    await renewalFixture.enable();
+    const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({
       workdir, dataDir, base, original: aigx, stop: killTree, fixture: renewalFixture,
-      topUpRecovery: topUpRecoveryFixture, log,
+      topUpRecovery: topUpRecoveryFixture, evidenceFixture, log,
       restart: () => {
         const rebooted = spawn(AIGX_BIN, [], {
           cwd: REPO,

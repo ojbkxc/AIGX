@@ -41,6 +41,7 @@ pub mod empty_response;
 pub mod emulation;
 pub mod health_archive;
 pub mod health_manager;
+pub(crate) mod image_options;
 pub mod prober;
 /// 路由策略配置（对照 Agent2API「设置 → 路由」：策略/粘性/断路器/调度权重可配）
 pub mod routing_policy;
@@ -156,6 +157,9 @@ pub struct ChannelQuirks {
     /// Vertex AI 区域（`channel_type=vertex`；空 = global）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vertex_location: String,
+    /// Admin-only declared generation sizes; never applied to a request here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image_generation_sizes: Option<image_options::ImageGenerationSizes>,
 }
 
 /// `client_emulation` 的合法取值：OpenCode 官方客户端形态
@@ -231,6 +235,7 @@ impl ChannelQuirks {
             && self.client_emulation.is_empty()
             && self.vertex_project.is_empty()
             && self.vertex_location.is_empty()
+            && self.image_generation_sizes.is_none()
     }
 
     /// 是否有自定义请求体字段

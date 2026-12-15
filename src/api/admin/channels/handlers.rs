@@ -123,6 +123,11 @@ pub async fn handle_patch_channel(
         .channel_store
         .get(&id)
         .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    let previous_image_endpoint = (
+        ch.base_url.clone(),
+        ch.channel_type,
+        ch.quirks.url_suffix.clone(),
+    );
     // Separate intent: do not combine an append with unrelated channel edits.
     if let Some(model) = body.get("add_discovered_model") {
         let model = model
@@ -240,7 +245,15 @@ pub async fn handle_patch_channel(
                     }
                 }
             }
+            if parsed.image_generation_sizes.is_none() {
+                parsed.image_generation_sizes = ch.quirks.image_generation_sizes.clone();
+            }
             ch.quirks = parsed;
+        } else if quirks.get("image_generation_sizes").is_some() {
+            return Err(error_response(
+                "invalid image generation size declarations",
+                StatusCode::BAD_REQUEST,
+            ));
         }
     }
     // 余额方案：只认合法值，未知值按空（= 回落 OpenAI 计费端点）
@@ -260,6 +273,14 @@ pub async fn handle_patch_channel(
         body.get("balance_query_interval_secs"),
     );
 
+    if ch.base_url != previous_image_endpoint.0
+        || ch.channel_type != previous_image_endpoint.1
+        || ch.quirks.url_suffix != previous_image_endpoint.2
+    {
+        ch.quirks.image_generation_sizes = None;
+    }
+    super::validate_image_generation_sizes(&ch)
+        .map_err(|msg| error_response(msg, StatusCode::BAD_REQUEST))?;
     match state.channel_store.update(&id, ch) {
         Ok(c) => Ok(Json(
             serde_json::json!({ "success": true, "data": mask_channel(&c, None) }),
