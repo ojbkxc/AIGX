@@ -436,8 +436,11 @@ impl TicketStore {
                 .is_some_and(|last| last.origin == Some(TicketMessageOrigin::AiSupport))
             && ticket.automation.is_some();
         if follow_up {
-            let turns = ticket.automation.as_ref().map_or(0, |job| job.turns);
-            ticket.automation = Some(automation::Automation::queued(&msg, turns));
+            if let Some(previous) = ticket.automation.take() {
+                let mut job = automation::Automation::queued(&msg, previous.turns);
+                job.topics = previous.topics;
+                ticket.automation = Some(job);
+            }
             ticket.initial_messages.push(msg.clone());
         }
         if is_admin {

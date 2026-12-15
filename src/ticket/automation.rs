@@ -25,11 +25,14 @@ pub(crate) enum Review {
     Unresolved,
     Repeated,
     TurnLimit,
+    NoEvidence,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Automation {
     message_id: String,
+    #[serde(default)]
+    pub(super) topics: Vec<model::Article>,
     pub turns: u8,
     pub attempts: u8,
     pub due_at: Option<i64>,
@@ -41,6 +44,7 @@ impl Automation {
     pub(super) fn queued(message: &TicketMessage, turns: u8) -> Self {
         Self {
             message_id: message.id.clone(),
+            topics: Vec::new(),
             turns,
             attempts: 0,
             due_at: Some(message.created_at),
@@ -72,6 +76,9 @@ struct Work {
     ticket_id: String,
     message_id: String,
     subject: String,
+    owner: String,
+    covered: Vec<model::Article>,
+    at: i64,
     question: String,
     attempt: u8,
 }
@@ -121,6 +128,9 @@ impl TicketStore {
                 ticket_id: id.to_owned(),
                 message_id: job.message_id.clone(),
                 subject: next.subject.clone(),
+                owner: next.user_id.clone(),
+                covered: job.topics.clone(),
+                at: last.created_at,
                 question: last.message.clone(),
                 attempt: job.attempts,
             })
@@ -155,7 +165,17 @@ impl TicketStore {
             return Ok(false);
         }
         let answer = result
-            .map(model::GroundedReply::into_text)
+            .and_then(|reply| {
+                if reply
+                    .topics()
+                    .iter()
+                    .all(|article| job.topics.contains(article))
+                {
+                    return Err(Review::Repeated);
+                }
+                job.topics.extend_from_slice(reply.topics());
+                Ok(reply.into_text())
+            })
             .and_then(|text| {
                 if thread.iter().any(|msg| {
                     msg.origin == Some(TicketMessageOrigin::AiSupport) && msg.message == text
@@ -233,7 +253,9 @@ async fn process(state: &AppState, id: &str) -> Result<bool> {
     let Some(work) = store.claim_ai(id, chrono::Utc::now().timestamp())? else {
         return Ok(false);
     };
-    let result = model::try_reply(state, &work.subject, &work.question).await;
+    let result = model::try_reply(state, &work.subject, &work.question, &work.covered)
+        .await
+        .and_then(|reply| reply.verify(state, &work.owner, work.at, &work.question));
     store.finish_ai(&work, result, chrono::Utc::now().timestamp())
 }
 

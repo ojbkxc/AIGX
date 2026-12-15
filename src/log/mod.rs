@@ -1400,6 +1400,31 @@ impl RequestLogStore {
         Ok(matched)
     }
 
+    /// Evidence for support, bounded even during an index rebuild. Check
+    /// ownership on the primary row as well and return no request content.
+    pub(crate) fn support_failure(&self, owner: &str, at: i64) -> Option<u16> {
+        let uid = Self::escape_index_component(owner);
+        let prefix = format!("reqlogu:{uid}:");
+        let start = at.saturating_sub(1800);
+        let from = format!("{prefix}{start:010}");
+        let to = format!("{prefix}{:010}", at.saturating_add(1));
+        self.store
+            .list_range_desc(&from, &to, 20)
+            .ok()?
+            .iter()
+            .find_map(|key| {
+                let suffix = key.strip_prefix(&prefix)?;
+                let row = self
+                    .store
+                    .get::<RequestLog>(&format!("reqlog:{suffix}"))
+                    .ok()??;
+                (row.user_id.as_deref() == Some(owner)
+                    && (start..=at).contains(&row.created_at)
+                    && row.status_code >= 400)
+                    .then_some(row.status_code)
+            })
+    }
+
     /// 某用户的全部请求日志（按时间倒序），可限定时间窗。
     ///
     /// 给用户侧积分流水用：与签到奖励合并成时间线后分页，不能走
@@ -3505,6 +3530,31 @@ mod tests {
     ///
     /// 断言语义：marker 未落前一律全扫（与改造前等价）；回填后走区间
     /// 读且结果与全扫一致；窗口两端含；删除后索引同步清。
+    #[test]
+    fn ticket_evidence_is_scoped_to_owner_and_time_even_with_stale_indexes() {
+        let s = store();
+        let now = 1_700_000_000;
+        for (uid, when, code) in [
+            ("me", now - 2000, 400),
+            ("me", now, 429),
+            ("other", now + 1, 503),
+            ("me", now + 5, 504),
+        ] {
+            let mut row = RequestLog::new();
+            row.user_id = Some(uid.into());
+            row.created_at = when;
+            row.status_code = code;
+            let wrong = RequestLogStore::user_index_key("me", when, &row.id);
+            s.requests.add(row).unwrap();
+            if uid == "other" {
+                s.requests.store.put(&wrong, &true).unwrap();
+            }
+        }
+        assert_eq!(s.requests.support_failure("me", now + 2), Some(429));
+        assert_eq!(s.requests.support_failure("me", now - 1), None);
+        assert_eq!(s.requests.support_failure("unknown", now + 2), None);
+    }
+
     #[test]
     fn list_by_user_uses_user_index_and_falls_back() {
         let s = store();
