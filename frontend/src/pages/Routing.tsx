@@ -29,6 +29,7 @@ import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { copyText } from '../lib/clipboard';
+import { ROUTING_BASE_STRATEGY_ANCHOR } from '../lib/config-index';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
@@ -715,7 +716,7 @@ export default function Routing(): JSX.Element {
     });
   };
 
-  const openBaseStrategy = (): void => {
+  const openBaseStrategy = useCallback((): void => {
     setPanel('global');
     setLayerSel('global');
     setBaseStrategyOpened(true);
@@ -725,7 +726,12 @@ export default function Routing(): JSX.Element {
       baseStrategyRef.current.querySelector('summary')?.focus({ preventScroll: true });
       baseStrategyRef.current.scrollIntoView?.({ block: 'start' });
     });
-  };
+  }, []);
+
+  useEffect(() => {
+    // The routing workspace is not mounted while its initial policy is loading.
+    if (!loading && mode === 'config' && location.hash === `#${ROUTING_BASE_STRATEGY_ANCHOR}`) openBaseStrategy();
+  }, [loading, location.key, location.hash, mode, openBaseStrategy]);
 
   const onBaseStrategySaved = (saved: RoutingPolicyWithProfiles): void => {
     const sameBaseline = Boolean(saved.revision) && !mutation.current && !loading
@@ -1896,6 +1902,7 @@ export default function Routing(): JSX.Element {
           {canvasActive ? configView : null}
           <details
             className="rt-workspace-more rt-workspace-base"
+            id={ROUTING_BASE_STRATEGY_ANCHOR}
             ref={baseStrategyRef}
             hidden={!canvasActive || layerSel !== 'global'}
             onToggle={(event) => { if (event.currentTarget.open) setBaseStrategyOpened(true); }}

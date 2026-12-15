@@ -1,3 +1,4 @@
+import { CONFIG_INDEX, ROUTING_BASE_STRATEGY_PATH } from './config-index';
 import { MAINTENANCE_SECTION } from './settings-navigation';
 
 /**
@@ -38,6 +39,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   // 账户 / 通知
   { id: 'settings-sec-account', tab: 'general', titleKey: '个人中心', descKey: '账户资料、密码与登录态在「个人中心」管理。', path: '/profile' },
   { id: 'settings-sec-providers', tab: 'gateway', titleKey: '供应渠道', descKey: '渠道、密钥和模型映射都在「供应渠道」管理。', aliases: ['供应商', '提供商', '供应商渠道', 'Provider', 'Upstream'], path: '/channels' },
+  { id: 'settings-link-routing-breaker', tab: 'gateway', titleKey: '断路器', descKey: '基础策略', path: ROUTING_BASE_STRATEGY_PATH },
   { id: 'settings-sec-proxy-pool', tab: 'gateway', titleKey: '网络代理', descKey: '在「路由网络」管理网络代理与代理池。', path: '/routing?tab=proxy' },
 
   // 通用
@@ -97,6 +99,34 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: MAINTENANCE_SECTION, tab: 'about', titleKey: '自动维护', descKey: '定时任务与执行记录' },
 ];
 
+/** Public control names and everyday phrases, never user-entered setting values. */
+const FIELD_TERMS: Record<string, readonly string[]> = {
+  'settings-sec-account': ['改密码', '账户资料', '密码', 'password', 'profile'],
+  'settings-sec-proxy-pool': ['代理池', '代理地址', 'proxy pool', 'SOCKS5', 'HTTP proxy'],
+  'settings-sec-branding': ['站点名称', '站点图标', 'Logo', 'Favicon', '品牌名称', 'site name'],
+  'settings-sec-legal': ['使用条款', '隐私政策', '运营方所在地', '新加坡', 'terms of use', 'privacy policy', 'operator location', 'Singapore'],
+  'settings-sec-checkin': ['签到次数', '签到奖励', '成功调用', '每日签到条件', 'daily check-in', 'check-in rewards'],
+  'settings-sec-notify': ['SMTP', '邮件通知', 'Webhook', '邮箱通知', 'email notifications'],
+  'settings-sec-theme': ['深色模式', '浅色模式', '跟随系统', 'dark mode', 'light mode'],
+  'settings-sec-language': ['简体中文', 'English', '语言切换', 'locale'],
+  'settings-sec-network': ['连接池', 'DNS', '出站代理', 'HTTP 2', 'connection pool'],
+  'settings-sec-limit': ['RPM', 'TPM', '每分钟请求', '并发数', '速率限制', 'rate limit'],
+  'settings-sec-timeout': ['响应头超时', '首包超时', 'TTFT', 'stream timeout', '首字等待'],
+  'settings-sec-security-policy': ['验证码', '人机校验', 'ALTCHA', '登录尝试', 'CAPTCHA', '两步验证'],
+  'settings-sec-oauth': ['Client ID', 'Client Secret', 'OAuth 回调地址', 'redirect uri', 'redirect URL'],
+  'settings-sec-logretention': ['日志清理', '日志天数', '保留天数', 'retention days'],
+  'settings-sec-cloudsync': ['备份同步', '同步配置', '远程备份', 'WebDAV', 'cloud sync'],
+  'settings-sec-update': ['自动更新', '下载更新', '升级', 'auto update', 'check for updates'],
+};
+
+const configTerms = new Map<string, string[]>();
+for (const entry of CONFIG_INDEX) {
+  const fields = configTerms.get(entry.path) ?? [];
+  configTerms.set(entry.path, [...fields, entry.label, ...entry.aliases]);
+}
+
+const normalizeQuery = (value: string) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+
 /** 一条可展示的搜索结果（已翻译文案 + 分类标签） */
 export interface SettingsSearchResult {
   id: string;
@@ -123,19 +153,29 @@ export function searchSettings(
   t: (key: string) => string,
   categoryLabel: (tab: string) => string,
 ): SettingsSearchResult[] {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!tokens.length) return [];
-  const results: SettingsSearchResult[] = [];
+  const needle = normalizeQuery(query);
+  if (!needle) return [];
+  const tokens = needle.split(' ');
+  const results: { result: SettingsSearchResult; rank: number }[] = [];
   for (const sec of sections) {
     const title = t(sec.titleKey);
     const description = sec.descKey ? t(sec.descKey) : '';
     const category = categoryLabel(sec.tab);
-    const hay = `${title} ${sec.titleKey} ${description} ${sec.descKey ?? ''} ${category} ${sec.aliases?.join(' ') ?? ''}`.toLowerCase();
-    if (tokens.every((tok) => hay.includes(tok))) {
-      results.push({ id: sec.id, tab: sec.tab, title, description, category, ...(sec.path && { path: sec.path }) });
-    }
+    const path = sec.path ?? `/settings?tab=${sec.tab}&section=${sec.id}`;
+    const titles = [title, sec.titleKey].map(normalizeQuery);
+    const aliases = [...(sec.aliases ?? []), ...(configTerms.get(path) ?? []), ...(FIELD_TERMS[sec.id] ?? [])]
+      .map(normalizeQuery);
+    const hay = [...titles, description, sec.descKey ?? '', category, ...aliases].map(normalizeQuery).join(' ');
+    if (!tokens.every((tok) => hay.includes(tok))) continue;
+
+    // A field alias should beat a broad category, but never an exact visible title.
+    const rank = titles.includes(needle) ? 0
+      : titles.some((item) => item.includes(needle)) ? 1
+        : aliases.includes(needle) ? 2
+          : aliases.some((item) => item.includes(needle)) ? 3 : 4;
+    results.push({ rank, result: { id: sec.id, tab: sec.tab, title, description, category, ...(sec.path && { path: sec.path }) } });
   }
-  return results;
+  return results.sort((a, b) => a.rank - b.rank).map(({ result }) => result);
 }
 
 /** 高亮态 class（Settings.css 定义；jumpToSettingSection 挂 1.6s 后移除） */

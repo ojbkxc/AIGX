@@ -1,5 +1,8 @@
 import { MAINTENANCE_SETTINGS_PATH } from './settings-navigation';
 
+export const ROUTING_BASE_STRATEGY_ANCHOR = 'routing-base-strategy';
+export const ROUTING_BASE_STRATEGY_PATH = `/routing#${ROUTING_BASE_STRATEGY_ANCHOR}`;
+
 /**
  * 配置项索引 —— 「管理员想配某个东西时，它在哪」的单一真相。
  *
@@ -183,6 +186,15 @@ export const CONFIG_INDEX: ConfigEntry[] = [
     path: '/channels',
     category: 'gateway',
     hint: '上游渠道',
+    adminOnly: true,
+  },
+  {
+    id: 'routing-breaker',
+    label: '断路器',
+    aliases: ['熔断', '熔断开关', '熔断保护', '基础策略', 'circuit breaker', 'breaker'],
+    path: ROUTING_BASE_STRATEGY_PATH,
+    category: 'gateway',
+    hint: '基础策略',
     adminOnly: true,
   },
   {

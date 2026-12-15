@@ -40,3 +40,16 @@ it('indexes real destinations and does not offer Cline or ZCode placeholders', (
   expect(search('定时任务')[0]?.id).toBe('settings-sec-maintenance');
   for (const entry of SETTINGS_SECTIONS.filter((e) => !e.path)) expect(SETTINGS_TABS).toContain(entry.tab);
 });
+
+it('searches individual control names, product aliases and the moved breaker in both languages', () => {
+  const search = (q: string) => searchSettings(SETTINGS_SECTIONS, q, (key) => key, (key) => key);
+  for (const q of ['Ｇｏｏｇｌｅ', 'client   secret', '第三方登录', 'OAuth 回调地址']) {
+    expect(search(q)[0]?.id).toBe('settings-sec-oauth');
+  }
+  for (const q of ['支付宝', '微信支付', 'epay 商户']) expect(search(q)[0]?.id).toBe('settings-sec-epay');
+  for (const q of ['运营方所在地', 'Singapore', '隐私政策']) expect(search(q)[0]?.id).toBe('settings-sec-legal');
+  expect(search('签到次数')[0]?.id).toBe('settings-sec-checkin');
+  for (const q of ['熔断', '断路器', 'circuit breaker']) expect(search(q)[0]?.path).toBe('/routing#routing-base-strategy');
+  expect(search('客户端识别')[0]?.id).toBe('settings-sec-clientid');
+  expect(search('private-credential-that-is-not-a-field')).toEqual([]);
+});
