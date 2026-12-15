@@ -400,6 +400,7 @@ pub async fn handle_update_limits(
 /// Agent 设置请求体（缺省字段保持原值）。
 #[derive(Debug, Deserialize)]
 pub struct AgentSettingsRequest {
+    pub ticket_auto_reply: Option<bool>,
     pub enabled: Option<bool>,
     pub model: Option<String>,
     pub channel: Option<String>,
@@ -429,6 +430,7 @@ pub(crate) fn agent_settings_json(config: &crate::config::AgentConfig) -> Value 
         .collect();
     json!({
         "enabled": config.enabled,
+        "ticketAutoReply": config.ticket_auto_reply,
         "model": config.model,
         "channel": config.channel,
         "maxTurns": config.max_turns,
@@ -463,6 +465,9 @@ pub async fn handle_update_agent_settings(
     let config = update_admin_config(&state, &headers, move |config| {
         if let Some(v) = body.enabled {
             config.agent.enabled = v;
+        }
+        if let Some(v) = body.ticket_auto_reply {
+            config.agent.ticket_auto_reply = v;
         }
         if let Some(v) = body.model.as_deref() {
             config.agent.model = v.trim().to_string();

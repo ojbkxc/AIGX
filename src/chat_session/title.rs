@@ -49,6 +49,7 @@ fn clean_title(raw: &str) -> Option<String> {
 fn title_agent_config(model: String, channel: String) -> AgentConfig {
     AgentConfig {
         enabled: true,
+        ticket_auto_reply: false,
         model,
         channel,
         max_turns: 1,

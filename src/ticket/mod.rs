@@ -57,6 +57,8 @@ pub struct Ticket {
     pub support_outcome: Option<SupportOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) automation: Option<automation::Automation>,
+    #[serde(default)]
+    pub(crate) closed_by_customer_after_ai: bool,
     /// Initial messages are committed with new tickets as a single KV record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) initial_messages: Vec<TicketMessage>,
@@ -189,6 +191,7 @@ impl TicketStore {
             human_requested_at: None,
             support_outcome: None,
             automation: None,
+            closed_by_customer_after_ai: false,
             initial_messages: Vec::new(),
         };
         let msg = TicketMessage {
@@ -326,14 +329,32 @@ impl TicketStore {
     pub fn triage_summary(&self) -> triage::TriageSummary {
         let tickets = self.by_id.read();
         let mut summary = triage::TriageSummary::default();
-        for ticket in tickets.values().filter(|t| t.status == STATUS_OPEN) {
+        for ticket in tickets.values() {
+            if ticket
+                .initial_messages
+                .iter()
+                .any(|m| m.origin == Some(TicketMessageOrigin::AiSupport))
+            {
+                summary.ai_replied += 1;
+                summary.closed_by_customer_after_ai +=
+                    usize::from(ticket.closed_by_customer_after_ai);
+            }
+            if ticket.status != STATUS_OPEN {
+                continue;
+            }
+            summary.ai_pending += usize::from(ticket.ai_pending());
+            summary.manual += usize::from(triage::Queue::Manual.matches(ticket));
             summary.total += 1;
             summary.human_requested += usize::from(ticket.human_requested_at.is_some());
             if ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation) {
                 summary.awaiting_user_confirmation += 1;
                 continue;
             }
-            summary.needs_human += 1;
+            if ticket.reply_status == REPLY_WAIT_ADMIN {
+                summary.needs_human += 1;
+            } else {
+                summary.waiting_for_customer += 1;
+            }
         }
         summary
     }
@@ -422,6 +443,7 @@ impl TicketStore {
         };
         if is_admin {
             ticket.status = STATUS_OPEN;
+            ticket.closed_by_customer_after_ai = false;
             ticket.hidden_by_owner = false;
             ticket.hidden_by_admin = false;
         }
@@ -466,14 +488,23 @@ impl TicketStore {
 
     /// 关闭工单
     pub fn close(&self, ticket_id: &str) -> Result<Ticket> {
-        self.close_with_source(ticket_id, false)
+        self.close_with_source(ticket_id, false, false)
     }
 
     pub fn close_by_operator_tool(&self, ticket_id: &str) -> Result<Ticket> {
-        self.close_with_source(ticket_id, true)
+        self.close_with_source(ticket_id, true, false)
     }
 
-    fn close_with_source(&self, ticket_id: &str, operator_tool: bool) -> Result<Ticket> {
+    pub fn close_by_customer(&self, ticket_id: &str) -> Result<Ticket> {
+        self.close_with_source(ticket_id, false, true)
+    }
+
+    fn close_with_source(
+        &self,
+        ticket_id: &str,
+        operator_tool: bool,
+        customer: bool,
+    ) -> Result<Ticket> {
         let mut tickets = self.by_id.write();
         let stored = tickets
             .get_mut(ticket_id)
@@ -488,6 +519,14 @@ impl TicketStore {
         let mut ticket = stored.clone();
         if let Some(job) = &mut ticket.automation {
             job.stop(None);
+        }
+        if ticket.status == STATUS_OPEN {
+            ticket.closed_by_customer_after_ai = customer
+                && ticket.support_outcome == Some(SupportOutcome::AwaitingUserConfirmation)
+                && ticket
+                    .initial_messages
+                    .last()
+                    .is_some_and(|m| m.origin == Some(TicketMessageOrigin::AiSupport));
         }
         ticket.status = STATUS_CLOSED;
         ticket.updated_at = chrono::Utc::now().timestamp();
@@ -571,6 +610,26 @@ mod tests {
         assert_eq!(s.messages(&ticket.id).len(), 3);
         s.close(&ticket.id).unwrap();
         assert_eq!(s.triage_summary().total, 0);
+    }
+
+    #[test]
+    fn queue_counters_distinguish_model_work_staff_replies_and_customer_closure() {
+        let s = store();
+        let id = s.create("owner", "咨询", 1, "钱包在哪").unwrap().id;
+        assert_eq!(s.triage_summary().ai_pending, 1);
+        assert_eq!(s.triage_summary().manual, 0);
+        s.publish_ai_reply(&id, model::GroundedReply::test_wallet())
+            .unwrap();
+        assert!(triage::Queue::Confirmation.matches(&s.get(&id).unwrap()));
+        s.close_by_customer(&id).unwrap();
+        s.load().unwrap();
+        assert_eq!(s.triage_summary().closed_by_customer_after_ai, 1);
+        s.reply_by_admin(&id, "staff", "再核实").unwrap();
+        let summary = s.triage_summary();
+        assert_eq!(summary.closed_by_customer_after_ai, 0);
+        assert_eq!(summary.waiting_for_customer, 1);
+        assert_eq!(summary.needs_human, 0);
+        assert_eq!(summary.ai_replied, 1);
     }
 
     #[test]

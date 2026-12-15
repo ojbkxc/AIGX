@@ -15,10 +15,38 @@ pub enum SupportTriage {
 #[derive(Debug, Default, Serialize)]
 pub struct TriageSummary {
     pub total: usize,
+    pub ai_pending: usize,
+    pub manual: usize,
+    pub waiting_for_customer: usize,
+    pub ai_replied: usize,
+    pub closed_by_customer_after_ai: usize,
     pub needs_human: usize,
     pub human_requested: usize,
     pub draft_ready: usize,
     pub awaiting_user_confirmation: usize,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Queue {
+    Manual,
+    Requested,
+    Processing,
+    Confirmation,
+}
+
+impl Queue {
+    pub fn matches(self, row: &Ticket) -> bool {
+        row.status == super::STATUS_OPEN
+            && match self {
+                Self::Manual => row.reply_status == super::REPLY_WAIT_ADMIN && !row.ai_pending(),
+                Self::Requested => row.human_requested_at.is_some(),
+                Self::Processing => row.ai_pending(),
+                Self::Confirmation => {
+                    row.support_outcome == Some(super::SupportOutcome::AwaitingUserConfirmation)
+                }
+            }
+    }
 }
 
 fn normalize(text: &str) -> Option<String> {

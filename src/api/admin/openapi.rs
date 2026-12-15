@@ -950,7 +950,7 @@ fn paths_settings_ops() -> Value {
         },
         "/api/agent/settings": {
             "get": op("AI 助手", "查询 AI 助手设置（模型/提示词/工具开关/轮数）"),
-            "put": op_body("AI 助手", "更新 AI 助手设置（写操作）", "model/systemPrompt/disabledTools/maxTurns/approvalTimeout")
+            "put": op_body("AI 助手", "更新 AI 助手设置（写操作）", "model/systemPrompt/disabledTools/maxTurns/approvalTimeout/ticket_auto_reply")
         },
         "/api/chat/settings": {
             "get": op("设置", "查询聊天设置（LLM 自动标题开关/模型/渠道/提示字符数），响应 camelCase"),
@@ -1385,10 +1385,10 @@ fn paths_accounts_network() -> Value {
             "post": op("代理池", "从 Clash 端点同步代理池")
         },
         "/api/admin/tickets": {
-            "get": op("工单", "管理面工单列表")
+            "get": op_params("工单", "管理面工单列表", &[query_param("queue", "string", "manual / requested / processing / confirmation")])
         },
         "/api/admin/tickets/triage-summary": {
-            "get": op("工单", "管理员查看开放工单处理数量，不返回工单内容或用户信息")
+            "get": op("工单", "管理员查看工单队列、自动回复配置及跟进统计，不返回正文或用户信息")
         },
         "/api/admin/tickets/archive": {
             "post": op_body("工单", "从当前角色列表移除已关闭工单，保留消息与记录", "{id}")

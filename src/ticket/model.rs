@@ -52,7 +52,7 @@ struct Selection {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Article {
+pub(crate) enum Article {
     ApiDocs,
     ModelSetup,
     WalletLocation,
@@ -368,7 +368,7 @@ pub(super) async fn try_reply(
         .as_ref()
         .ok_or(Review::NotConfigured)?
         .config();
-    if !config.enabled || config.model.trim().is_empty() {
+    if !config.enabled || !config.ticket_auto_reply || config.model.trim().is_empty() {
         return Err(Review::NotConfigured);
     }
     let _permit = OUTBOUND.try_acquire().map_err(|_| Review::Busy)?;
@@ -389,6 +389,8 @@ pub(super) async fn try_reply(
     } else {
         format!("{POLICY}\nAlready answered topics: {}. Choose only new guidance. If none applies, return an empty articles array.", serde_json::json!(covered))
     };
+    let selected_model = config.model.clone();
+    let selected_channel = config.channel.clone();
     let response = crate::agent::llm::ticket_guidance(
         state,
         config,
@@ -397,6 +399,20 @@ pub(super) async fn try_reply(
     )
     .await
     .ok_or(Review::Unavailable)?;
+    // An administrator may have stopped automation or changed the provider
+    // while this request was in flight. Never publish an obsolete decision.
+    let active = state
+        .agent_state
+        .as_ref()
+        .ok_or(Review::NotConfigured)?
+        .config();
+    if !active.enabled
+        || !active.ticket_auto_reply
+        || active.model != selected_model
+        || active.channel != selected_channel
+    {
+        return Err(Review::NotConfigured);
+    }
     if response.finish_reason != FinishReason::Stop
         || response.message.role != Role::Assistant
         || response

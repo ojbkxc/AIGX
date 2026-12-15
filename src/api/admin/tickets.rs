@@ -208,7 +208,7 @@ pub async fn handle_user_close_ticket(
     }
     state
         .ticket_store
-        .close(&body.id)
+        .close_by_customer(&body.id)
         .map(|t| Json(json!({ "success": true, "data": ticket_json(&t) })))
         .map_err(|e| error_response(&e.to_string(), StatusCode::BAD_REQUEST))
 }
@@ -264,6 +264,7 @@ pub struct AdminTicketQuery {
     /// 主题或提交人，忽略大小写；在分页之前过滤。
     #[serde(default)]
     pub search: Option<String>,
+    pub queue: Option<triage::Queue>,
 }
 
 fn admin_ticket_page(
@@ -310,8 +311,9 @@ pub async fn handle_admin_list_tickets(
             .get(&q.id)
             .ok_or_else(|| error_response("工单不存在", StatusCode::NOT_FOUND))?;
         let thread = state.ticket_store.messages(&ticket.id);
-        let support_triage = (ticket.support_outcome == Some(SupportOutcome::HumanRequired)
-            || ticket.human_requested_at.is_some())
+        let support_triage = (!ticket.ai_pending()
+            && (ticket.support_outcome == Some(SupportOutcome::HumanRequired)
+                || ticket.human_requested_at.is_some()))
         .then(|| triage::SupportTriage::HumanRequired {
             reason: triage::human_reason(&ticket, &thread),
         });
@@ -319,6 +321,18 @@ pub async fn handle_admin_list_tickets(
         let mut data = ticket_json(&ticket);
         if let Some(obj) = data.as_object_mut() {
             obj.insert("message".into(), Value::Array(messages));
+            if let Some(job) = &ticket.automation {
+                obj.insert(
+                    "ai_review".into(),
+                    json!({
+                        "turns": job.turns,
+                        "attempts": job.attempts,
+                        "reason": job.reason,
+                        "answered_at": job.answered_at,
+                        "topics": job.topics,
+                    }),
+                );
+            }
             if let Some(support_triage) = support_triage {
                 obj.insert("support_triage".into(), json!(support_triage));
             }
@@ -326,6 +340,9 @@ pub async fn handle_admin_list_tickets(
         return Ok(Json(json!({ "success": true, "data": data })));
     }
     let mut all: Vec<Ticket> = state.ticket_store.list_all();
+    if let Some(queue) = q.queue {
+        all.retain(|ticket| queue.matches(ticket));
+    }
     if let Some(s) = q.status {
         all.retain(|t| t.status == s);
     }
@@ -365,9 +382,14 @@ pub async fn handle_ticket_triage_summary(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    Ok(Json(
-        json!({ "success": true, "data": state.ticket_store.triage_summary() }),
-    ))
+    let mut summary = json!(state.ticket_store.triage_summary());
+    let settings = state.agent_state.as_ref().map(|agent| agent.config());
+    summary["automation"] = json!(match settings {
+        Some(config) if !config.enabled || !config.ticket_auto_reply => "disabled",
+        Some(config) if !config.model.trim().is_empty() => "configured",
+        _ => "missing_model",
+    });
+    Ok(Json(json!({ "success": true, "data": summary })))
 }
 
 /// POST /api/admin/tickets/reply - 管理员回复（可重开已关闭工单）
@@ -525,6 +547,7 @@ mod tests {
             human_requested_at: None,
             support_outcome: None,
             automation: None,
+            closed_by_customer_after_ai: false,
             initial_messages: Vec::new(),
         }
     }

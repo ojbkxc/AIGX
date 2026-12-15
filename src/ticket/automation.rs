@@ -32,7 +32,7 @@ pub(crate) enum Review {
 pub(crate) struct Automation {
     message_id: String,
     #[serde(default)]
-    pub(super) topics: Vec<model::Article>,
+    pub(crate) topics: Vec<model::Article>,
     pub turns: u8,
     pub attempts: u8,
     pub due_at: Option<i64>,
