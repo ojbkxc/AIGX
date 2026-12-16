@@ -123,6 +123,21 @@ pub(crate) async fn handle_completions(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        let route_exclusion = || {
+            ch_ref.as_ref().and_then(|ch| {
+                super::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    &model_owned,
+                    hit_target.as_deref(),
+                    false,
+                )
+            })
+        };
+        if let Some(reason) = route_exclusion() {
+            tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+            continue;
+        }
         // 标记渠道已使用（问题 4）
         if cid
             .as_deref()
@@ -162,13 +177,18 @@ pub(crate) async fn handle_completions(
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样
         // 交给既有 failover）。
-        let (attempt_result, used_bridge) =
-            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
+        let (attempt_result, used_bridge) = super::resolve::call_with_backup_entries_guarded(
+            &state,
+            ch_ref.as_ref(),
+            bridge,
+            Some(&route_exclusion),
+            |b| {
                 let attempt_body = &attempt_body;
                 let ctx = &ctx;
                 async move { b.complete(attempt_body, ctx).await }
-            })
-            .await;
+            },
+        )
+        .await;
         match attempt_result {
             Ok(result) => {
                 result_opt = Some(result);

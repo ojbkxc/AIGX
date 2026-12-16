@@ -683,11 +683,12 @@ try {
   {
     const primary = 'e2e-rate-limit';
     const backup = 'e2e-alias-pricing-raw';
+    const revokeTarget = 'e2e-alias-revoked-target';
     const sale = 'e2e-alias-pricing-sale';
     const premium = 'e2e-alias-pricing-premium';
     const baseUrl = `http://127.0.0.1:${mockInfo.port}/v1`;
     const channelIds = [];
-    for (const [model, priority] of [[primary, 200], [backup, 100]]) {
+    for (const [model, priority] of [[primary, 200], [backup, 100], [revokeTarget, 150]]) {
       const channel = await api(base, 'POST', '/api/channels', {
         name: `alias-pricing-fixture-${model}`, channel_type: 'openai_compatible',
         base_url: baseUrl, api_key: 'sk-alias-pricing-fixture', status: 'enabled',
@@ -698,14 +699,14 @@ try {
       channelIds.push(id);
     }
     for (const [model_name, input_price, output_price] of [
-      [primary, 1000, 1000], [backup, 1000, 1000], [sale, 5000, 10000], [premium, 15000, 20000],
+      [primary, 1000, 1000], [backup, 1000, 1000], [revokeTarget, 1000, 1000], [sale, 5000, 10000], [premium, 15000, 20000],
     ]) {
       const priced = await api(base, 'POST', '/api/pricing', {
         model_name, input_price, output_price, price_type: 'token',
       }, adminToken);
       if (!priced.ok) die(`别名计费测试售价设置失败: HTTP ${priced.status}`);
     }
-    const mappings = [[sale, primary], [sale, backup], [premium, backup]];
+    const mappings = [[sale, primary], [sale, revokeTarget], [sale, backup], [premium, revokeTarget]];
     const provider = 'openai_compatible';
     for (const [alias, target] of mappings) {
       const mapped = await api(base, 'POST', '/api/models/mappings', {
@@ -739,6 +740,12 @@ try {
       if (!result.ok) die('销售别名的首选渠道计数不可读');
       return (await result.json()).count;
     };
+    const revokedTargetAttempts = async () => {
+      const response = await fetch(`http://127.0.0.1:${mockInfo.port}/test/alias-revoked-target-count`);
+      const count = response.ok ? (await response.json()).count : null;
+      if (!Number.isInteger(count)) die('待停用目标的回环计数不可读');
+      return count;
+    };
     const assertReply = (response, model) => {
       if (!response.ok || !response.body?.choices?.[0]?.message?.content) {
         die(`销售别名调用失败 model=${model}: HTTP ${response.status}`);
@@ -753,7 +760,9 @@ try {
     };
 
     const attemptsBefore = await upstreamAttempts();
-    if (attemptsBefore !== 2) die('销售别名调用前，首选渠道不应收到额外请求');
+    if (attemptsBefore !== 2 || await revokedTargetAttempts() !== 0) {
+      die('夹具调用前首选与待停用渠道不应收到额外请求');
+    }
     // The existing ordinary 429 fixture returns Retry-After: 60; formal chat
     // waits its 10s cap before the next candidate. Observe dispatch, then
     // require the update to finish within 5s of starting, not 5s after polling.
@@ -772,6 +781,14 @@ try {
     if (observed !== attemptsBefore + 1 || performance.now() >= updateDeadline) {
       die('未能在有界窗口内观察到首选渠道唯一一次 429；无法证明请求中改价');
     }
+    const disabled = await api(base, 'POST', '/api/models/mappings', {
+      alias: sale, target: revokeTarget, provider, enabled: false, create: false,
+    }, adminToken);
+    const savedMappings = disabled.body?.data?.mappings ?? [];
+    if (!disabled.ok || !savedMappings.some(row => row.alias === sale && row.target === revokeTarget &&
+        row.provider === provider && row.enabled === false) || performance.now() >= updateDeadline) {
+      die('未能在首笔请求切换前确认停用指定三元组；本次不能验证取消转发');
+    }
     const repriced = await api(base, 'POST', '/api/pricing', {
       model_name: sale, input_price: 10000, output_price: 25000, price_type: 'token',
     }, adminToken);
@@ -787,8 +804,10 @@ try {
     await assertKeyUsage(50, '首笔冻结旧价');
     assertReply(await invoke(sale, 'updated tariff'), sale);
     await assertKeyUsage(170, '后一笔使用新价');
+    if (await revokedTargetAttempts() !== 0) die('销售别名不能再向已停用的目标转发，包括等待中的请求');
     assertReply(await invoke(premium, 'independent tariff'), premium);
     await assertKeyUsage(280, '另一别名独立计费');
+    if (await revokedTargetAttempts() !== 1) die('另一个仍启用的销售别名必须可以使用同一目标');
     if ((await upstreamAttempts()) !== attemptsBefore + 1) {
       die('首次销售别名只转发首选渠道一次；后续请求不应重发到冷却中的渠道');
     }
@@ -804,11 +823,19 @@ try {
     }
     // Fixture usage is 10 input + 20 output, at the fixture's default 200
     // quota/CNY. The backup model's own tariff would charge 6, not either sale price.
-    if (billed.length !== 3 || ![[sale, 50], [sale, 120], [premium, 110]].every(([alias, quota]) =>
-      billed.some((row) => row.origin_model === alias && row.model === backup &&
-        row.channel_id === channelIds[1] && row.input_tokens === 10 &&
+    if (billed.length !== 3 || ![[sale, 50, backup, 1], [sale, 120, backup, 1], [premium, 110, revokeTarget, 2]]
+      .every(([alias, quota, target, index]) => billed.some((row) => row.origin_model === alias &&
+        row.model === target && row.channel_id === channelIds[index] && row.input_tokens === 10 &&
         row.output_tokens === 20 && row.cost === quota))) {
       die('处理中改价只能影响新请求；切换上游不能继承目标单价或改变另一个销售别名的计费');
+    }
+    const waitedRow = billed.find(row => row.origin_model === sale && row.cost === 50);
+    const original = waitedRow?.candidate_channels ?? [];
+    const firstIndex = original.indexOf(channelIds[0]);
+    const revokedIndex = original.indexOf(channelIds[2]);
+    const backupIndex = original.indexOf(channelIds[1]);
+    if (firstIndex < 0 || revokedIndex <= firstIndex || backupIndex <= revokedIndex) {
+      die('首笔快照必须在首选和备用间包含后来停用的目标，避免跳过测试');
     }
     for (const [alias, target] of mappings) {
       const removed = await api(base, 'POST', '/api/models/mappings/remove', {

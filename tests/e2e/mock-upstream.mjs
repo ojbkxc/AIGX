@@ -13,6 +13,7 @@ const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 
 let supportCalls = 0;
 let modelTest429Calls = 0;
+let aliasRevokedTargetCalls = 0;
 const requestOnlyCalls = new Map();
 const rejectedFixtures = new Map();
 const server = http.createServer((req, res) => {
@@ -23,6 +24,10 @@ const server = http.createServer((req, res) => {
   if (req.url === '/test/model-test-429-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: modelTest429Calls }));
+  }
+  if (req.url === '/test/alias-revoked-target-count') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ count: aliasRevokedTargetCalls }));
   }
   if (req.url === '/test/request-only-counts') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -62,6 +67,7 @@ const server = http.createServer((req, res) => {
     } catch {
       // 保持默认
     }
+    if (model === 'e2e-alias-revoked-target' && req.url === '/v1/chat/completions') aliasRevokedTargetCalls++;
     if (model === 'e2e-request-only-array') {
       const name = `${model}:${stream}`;
       const calls = (requestOnlyCalls.get(name) || 0) + 1;

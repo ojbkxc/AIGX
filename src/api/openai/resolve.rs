@@ -2215,6 +2215,49 @@ fn current_chat_key_channel<'a>(
         .filter(|current| same_chat_key_route(planned, current))
 }
 
+/// Revalidate the selected route against current configuration before sending,
+/// including alternatives planned before an earlier network attempt completed.
+pub(crate) fn formal_route_exclusion(
+    state: &AppState,
+    planned: &crate::channel::Channel,
+    requested: &str,
+    hit_target: Option<&str>,
+    provider_pinned: bool,
+) -> Option<&'static str> {
+    let snapshot = state.channel_store.snapshot();
+    let Some(current) = current_chat_key_channel(&snapshot, planned) else {
+        return Some("channel_route_changed");
+    };
+    formal_chat_binding_exclusion(
+        &state.model_mapper,
+        &state.model_rules,
+        current.channel_type.as_str(),
+        requested,
+        hit_target.unwrap_or(requested),
+        provider_pinned,
+    )
+}
+
+fn formal_chat_binding_exclusion(
+    mapper: &crate::model::ModelMapper,
+    rules: &crate::model::manage::ModelRules,
+    provider: &str,
+    requested: &str,
+    target: &str,
+    provider_pinned: bool,
+) -> Option<&'static str> {
+    // Provider-qualified requests are direct-only in the original planner.
+    let bindings = if provider_pinned {
+        Vec::new()
+    } else {
+        explicit_routing_bindings(mapper, requested)
+    };
+    if bindings.is_empty() && !requested.eq_ignore_ascii_case(target) {
+        return Some("alias_binding_removed");
+    }
+    model_binding_exclusion(rules, requested, target, provider, &bindings)
+}
+
 fn chat_key_is_current(
     channel: &crate::channel::Channel,
     attempted: &crate::channel::ChannelKey,
@@ -2434,10 +2477,33 @@ fn next_backup_bridge(
     tried: usize,
     attempted: Option<&crate::channel::ChannelKey>,
 ) -> Option<(String, Arc<dyn Bridge>)> {
-    let entry = ch.trusted_backup_base_urls().into_iter().nth(tried)?;
-    let key = channel_entry_key(ch, attempted)?;
-    let bridge = build_channel_bridge_at_with_key(state, ch, &entry, &key)?;
+    let snapshot = state.channel_store.snapshot();
+    let current = current_chat_key_channel(&snapshot, ch)?;
+    if attempted.is_some_and(|key| !chat_key_is_current(current, key)) {
+        return None;
+    }
+    let entry = current.trusted_backup_base_urls().into_iter().nth(tried)?;
+    let key = channel_entry_key(current, attempted)?;
+    let bridge = build_channel_bridge_at_with_key(state, current, &entry, &key)?;
     Some((entry, bridge))
+}
+
+/// Optional, synchronous check of the exact previously planned route.
+pub(crate) type DispatchRouteGuard<'a> = Option<&'a (dyn Fn() -> Option<&'static str> + Sync)>;
+
+fn dispatch_denial<T, B: Clone>(
+    guard: DispatchRouteGuard<'_>,
+    previous: &mut Option<(crate::bridge::BridgeError, B)>,
+    next: &B,
+) -> Option<(Result<T, crate::bridge::BridgeError>, B)> {
+    let reason = guard.and_then(|check| check())?;
+    let (error, actual) = previous.take().unwrap_or_else(|| {
+        (
+            crate::bridge::BridgeError::Unsupported(format!("Route no longer eligible ({reason})")),
+            next.clone(),
+        )
+    });
+    Some((Err(error), actual))
 }
 
 /// 通用「连接失败切备用入口」重试器（E1 扩展：非 chat 端点共用一份逻辑）。
@@ -2448,43 +2514,47 @@ fn next_backup_bridge(
 ///
 /// 返回 `(结果, 最终使用的 bridge)`：调用方若有后续调用（auto-continue 等）
 /// 必须用最终 bridge，而不是选路那一刻的那一个。
-pub(crate) async fn call_with_backup_entries<T, F, Fut>(
+pub(crate) async fn call_with_backup_entries_guarded<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
+    guard: DispatchRouteGuard<'_>,
     call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
     F: FnMut(Arc<dyn Bridge>) -> Fut,
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
-    call_with_backup_entries_using_key(state, ch, bridge, None, call).await
+    call_with_backup_entries_using_key(state, ch, bridge, None, guard, None, call).await
 }
 
 /// Runs a protocol attempt that returns a stream only after its prelude
 /// commits. Never observes or replays a stream after a successful attempt.
-pub(crate) async fn call_with_precommit_key_recovery<T, F, Fut>(
+pub(crate) async fn call_with_precommit_key_recovery_guarded<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
     budget: &crate::api::failover::FailoverBudget,
+    guard: DispatchRouteGuard<'_>,
     call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
     F: FnMut(Arc<dyn Bridge>) -> Fut,
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
-    call_with_key_recovery_if(state, ch, bridge, is_key_auth_failure, budget, call).await
+    call_with_key_recovery_if_guarded(state, ch, bridge, is_key_auth_failure, budget, guard, call)
+        .await
 }
 
 /// Share credential identity, availability and retry caps with an endpoint
 /// that supplies a narrower protocol-specific rejection predicate.
-pub(crate) async fn call_with_key_recovery_if<T, F, Fut>(
+pub(crate) async fn call_with_key_recovery_if_guarded<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
     should_recover: fn(&crate::bridge::BridgeError) -> bool,
     budget: &crate::api::failover::FailoverBudget,
+    guard: DispatchRouteGuard<'_>,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2494,18 +2564,25 @@ where
     let request_only = ch.is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
     let Some(ch) = ch.filter(|ch| !ch.api_keys.is_empty()) else {
         if !request_only {
-            return call_with_backup_entries(state, ch, bridge, call).await;
+            return call_with_backup_entries_guarded(state, ch, bridge, guard, call).await;
+        }
+        if let Some(denied) = dispatch_denial(guard, &mut None, &bridge) {
+            return denied;
         }
         let result = call(Arc::clone(&bridge)).await;
-        if result
-            .as_ref()
-            .is_err_and(|e| super::request_only_retry(e, budget))
+        if !guard.is_some_and(|check| check().is_some())
+            && result
+                .as_ref()
+                .is_err_and(|e| super::request_only_retry(e, budget))
         {
             crate::purge::record_retry();
             return (call(Arc::clone(&bridge)).await, bridge);
         }
         return (result, bridge);
     };
+    if let Some(denied) = dispatch_denial(guard, &mut None, &bridge) {
+        return denied;
+    }
     let Some((mut key, initial)) = select_chat_key_bridge(state, ch) else {
         return (
             Err(crate::bridge::BridgeError::Unsupported(
@@ -2516,30 +2593,43 @@ where
     };
     bridge = initial;
     let mut tried = vec![key.id.clone()];
+    let mut previous = None;
     loop {
-        let (result, used_bridge) =
-            call_with_backup_entries_using_key(state, Some(ch), bridge, Some(&key), &mut call)
-                .await;
-        let Err(error) = &result else {
-            return (result, used_bridge);
+        let (result, used_bridge) = call_with_backup_entries_using_key(
+            state,
+            Some(ch),
+            bridge,
+            Some(&key),
+            guard,
+            previous,
+            &mut call,
+        )
+        .await;
+        let error = match result {
+            Ok(value) => return (Ok(value), used_bridge),
+            Err(error) => error,
         };
-        if request_only && super::request_only_retry(error, budget) {
+        if guard.is_some_and(|check| check().is_some()) {
+            return (Err(error), used_bridge);
+        }
+        if request_only && super::request_only_retry(&error, budget) {
             crate::purge::record_retry();
+            previous = guard.map(|_| (error, Arc::clone(&used_bridge)));
             bridge = used_bridge;
             continue;
         }
         let key_failure = if request_only {
-            super::request_only_key_failure(error)
+            super::request_only_key_failure(&error)
         } else {
-            should_recover(error)
+            should_recover(&error)
         };
         if !key_failure {
-            return (result, used_bridge);
+            return (Err(error), used_bridge);
         }
         let Some((next_key, next_bridge)) =
-            recover_rejected_key(state, ch, &key, error, &tried, budget)
+            recover_rejected_key(state, ch, &key, &error, &tried, budget)
         else {
-            return (result, used_bridge);
+            return (Err(error), used_bridge);
         };
         tracing::warn!(
             channel_id = %ch.id,
@@ -2547,6 +2637,7 @@ where
             next_key_id = %next_key.id,
             "precommit channel credential rejected; switching key"
         );
+        previous = guard.map(|_| (error, used_bridge));
         tried.push(next_key.id.clone());
         key = next_key;
         bridge = next_bridge;
@@ -2558,6 +2649,8 @@ async fn call_with_backup_entries_using_key<T, F, Fut>(
     ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
     attempted: Option<&crate::channel::ChannelKey>,
+    guard: DispatchRouteGuard<'_>,
+    mut previous: Option<(crate::bridge::BridgeError, Arc<dyn Bridge>)>,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2566,6 +2659,9 @@ where
 {
     let mut tried = 0usize;
     loop {
+        if let Some(denied) = dispatch_denial(guard, &mut previous, &bridge) {
+            return denied;
+        }
         if let Some(key) = attempted {
             // Recheck between attempts too: a credential can be replaced,
             // disabled, or cooled while waiting for a 503 retry or DNS.
@@ -2594,7 +2690,8 @@ where
                             "channel {:?} 主/上一个入口连接失败（{error}），改试备用入口 #{tried} {entry}",
                             ch.map(|c| c.id.as_str()).unwrap_or_default()
                         );
-                        bridge = next;
+                        let actual = std::mem::replace(&mut bridge, next);
+                        previous = guard.map(|_| (error, actual));
                     }
                     None => return (Err(error), bridge),
                 }
@@ -2613,7 +2710,8 @@ where
 ///
 /// 返回 `(结果, 最终使用的 bridge)`：自动续写复用成功轮的 bridge（可能是备用
 /// 入口那一个）。每次换入口记一条 warn（排障可见「为什么这次走了备用」）。
-pub(crate) async fn chat_with_backup_entries(
+#[allow(clippy::too_many_arguments)] // Same protocol attempt plus its optional dispatch guard.
+pub(crate) async fn chat_with_backup_entries_guarded(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
@@ -2621,11 +2719,12 @@ pub(crate) async fn chat_with_backup_entries(
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
+    guard: DispatchRouteGuard<'_>,
 ) -> (
     Result<crate::bridge::ChatResponse, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries_using_key(state, ch, bridge, attempted, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, attempted, guard, None, |b| async move {
         b.chat_with_model(req, model, ctx).await
     })
     .await
@@ -2635,7 +2734,8 @@ pub(crate) async fn chat_with_backup_entries(
 ///
 /// 只重试 `chat_stream` **建流阶段**的连接失败；建流成功后的流内错误由既有
 /// 首事件守卫/failover 处理，不在这里换入口（避免重复计费）。
-pub(crate) async fn chat_stream_with_backup_entries(
+#[allow(clippy::too_many_arguments)] // Same protocol attempt plus its optional dispatch guard.
+pub(crate) async fn chat_stream_with_backup_entries_guarded(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
@@ -2643,11 +2743,12 @@ pub(crate) async fn chat_stream_with_backup_entries(
     req: &crate::bridge::ChatFormat,
     model: &str,
     ctx: &crate::bridge::BridgeContext,
+    guard: DispatchRouteGuard<'_>,
 ) -> (
     Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError>,
     Arc<dyn Bridge>,
 ) {
-    call_with_backup_entries_using_key(state, ch, bridge, attempted, |b| async move {
+    call_with_backup_entries_using_key(state, ch, bridge, attempted, guard, None, |b| async move {
         b.chat_stream_with_model(req, model, ctx).await
     })
     .await
@@ -2673,6 +2774,32 @@ mod resolve_alias_binding_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_guard_returns_actual_previous_failure_and_endpoint() {
+        use crate::bridge::BridgeError;
+        let blocked = || Some("alias_binding_removed");
+        let allowed = || None;
+        let mut previous = Some((
+            BridgeError::ConnectBeforeSend("previous-connect".into()),
+            "primary",
+        ));
+        assert!(
+            super::dispatch_denial::<(), _>(Some(&allowed), &mut previous, &"backup").is_none()
+        );
+        assert!(previous.is_some());
+        let (result, bridge) =
+            super::dispatch_denial::<(), _>(Some(&blocked), &mut previous, &"backup").unwrap();
+        assert!(
+            matches!(result, Err(BridgeError::ConnectBeforeSend(text)) if text == "previous-connect")
+        );
+        assert_eq!(bridge, "primary");
+        assert!(previous.is_none());
+        let (result, _) =
+            super::dispatch_denial::<(), _>(Some(&blocked), &mut previous, &"backup").unwrap();
+        assert!(matches!(result, Err(BridgeError::Unsupported(_))));
+        assert!(super::dispatch_denial::<(), _>(None, &mut previous, &"backup").is_none());
+    }
+
     use super::channel_matches_allowed_providers;
     use crate::channel::ChannelType;
 
@@ -3271,6 +3398,55 @@ mod tests {
             &[],
         );
         assert!(not_allowed.is_empty());
+    }
+
+    #[test]
+    fn formal_chat_recheck_keeps_enabled_alias_independent_and_rejects_removed_binding() {
+        let mapper = test_mapper("formal-chat-binding-recheck");
+        let rules = crate::model::manage::ModelRules::new(temp_store("formal-chat-rules-recheck"));
+        let check = |requested, target, provider, pinned| {
+            super::formal_chat_binding_exclusion(
+                &mapper, &rules, provider, requested, target, pinned,
+            )
+        };
+        rules
+            .set_enabled("openai_compatible", "raw", false)
+            .unwrap();
+        mapper
+            .upsert_mapping("sale", "raw", Some("openai_compatible"), None, None, None)
+            .unwrap();
+        assert_eq!(check("sale", "raw", "openai_compatible", false), None);
+        assert_eq!(
+            check("fallback", "fallback", "openai_compatible", false),
+            None
+        );
+        assert_eq!(check("direct", "DIRECT", "openai_compatible", false), None);
+        let mut channel = channel_with("local-rename", 1, &["raw"]);
+        channel
+            .model_mapping
+            .insert("sale".into(), "vendor-id".into());
+        assert_eq!(
+            super::resolve_upstream_model_for("sale", Some(&channel), &mapper, Some("raw")),
+            "vendor-id",
+        );
+        assert!(check("sale", "raw", "anthropic", false).is_some());
+        assert!(check("raw", "raw", "openai_compatible", true).is_some());
+        assert!(check("raw", "raw", "openai_compatible", false).is_some());
+
+        mapper
+            .upsert_mapping(
+                "sale",
+                "raw",
+                Some("openai_compatible"),
+                None,
+                Some(false),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            check("sale", "raw", "openai_compatible", false),
+            Some("alias_binding_removed"),
+        );
     }
 
     #[test]
