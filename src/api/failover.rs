@@ -141,7 +141,7 @@ impl FailoverBudget {
     /// start a fresh timeout for a new credential or a pre-send retry.
     pub(crate) fn reserve_recovery(&self) -> bool {
         self.recoveries
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (self.attempts + n < self.max_attempts
                     && self.started.elapsed() < self.total_budget)
                     .then_some(n + 1)

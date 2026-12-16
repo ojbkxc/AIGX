@@ -3555,6 +3555,27 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn key_quota_code_does_not_authorize_replaying_a_429() {
+        use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
+        for (status, switch) in [(403, true), (429, false), (503, false)] {
+            let e = BridgeError::UpstreamStatus {
+                status,
+                message: "fixture".into(),
+                parsed: Some(Box::new(UpstreamErrorView {
+                    kind: None,
+                    message: None,
+                    code: Some("key_quota_exceeded".into()),
+                    param: None,
+                })),
+                wire: UpstreamWire::OpenAI,
+                retry_after: Some(std::time::Duration::ZERO),
+            };
+            assert_eq!(super::request_only_key_failure(&e), switch);
+            assert_eq!(super::upstream_retry_after(&e), Some(0));
+        }
+    }
+
     #[tokio::test]
     async fn only_refused_connections_can_be_retried_once() {
         use crate::api::failover::FailoverBudget;

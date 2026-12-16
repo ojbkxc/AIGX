@@ -2255,7 +2255,7 @@ pub(crate) fn build_channel_bridge_at_with_key(
             crate::bridge::openai::OpenaiCompatibleBridge::with_client(
                 base_url,
                 key,
-                client.clone(),
+                client.as_ref().clone(),
             )
             .with_quirks(ch.quirks.clone())
             .with_request_only(ch.request_only_failures()),
