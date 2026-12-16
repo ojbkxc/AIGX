@@ -1198,7 +1198,8 @@ pub async fn handle_create_group(
     Json(body): Json<GroupRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    group_write_response(state.user_group_store.create(body.to_user_group()))
+    let enabled = body.purge_enabled;
+    group_write_response(state.user_group_store.create(body.to_user_group(), enabled))
 }
 
 pub async fn handle_update_group(
@@ -1208,11 +1209,12 @@ pub async fn handle_update_group(
     Json(body): Json<GroupRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let result =
+    let enabled = body.purge_enabled;
+    group_write_response(
         state
             .user_group_store
-            .update_with_purge(&name, body.to_user_group(), body.purge_enabled);
-    group_write_response(result)
+            .update(&name, body.to_user_group(), enabled),
+    )
 }
 
 fn group_write_response(

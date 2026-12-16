@@ -67,11 +67,11 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
 
 /** 取最近一次写请求的请求体（POST /api/groups 的 payload） */
 function lastGroupWriteBody(method = 'POST'): Record<string, unknown> {
-  const post = [...fetchMock.mock.calls].reverse().find(
+  const write = [...fetchMock.mock.calls].reverse().find(
     (c) => (c[1] as RequestInit | undefined)?.method === method,
   );
-  expect(post).toBeTruthy();
-  return JSON.parse((post![1] as RequestInit).body as string);
+  expect(write).toBeTruthy();
+  return JSON.parse((write![1] as RequestInit).body as string);
 }
 
 beforeEach(async () => {

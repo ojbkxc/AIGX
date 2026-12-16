@@ -19,6 +19,7 @@ import io
 import json
 import os
 import sys
+from urllib.parse import quote
 
 import paramiko
 import requests
@@ -104,7 +105,12 @@ def main() -> int:
     # 分组倍率
     for gname, gratio in ratios.get("GroupRatio", {}).items():
         if isinstance(gratio, (int, float)):
-            s.put(f"{AIGX}/api/groups/{gname}", json={"name": gname, "ratio": float(gratio)}, timeout=15)
+            group = {"name": gname, "ratio": float(gratio)}
+            url = f"{AIGX}/api/groups/{quote(gname, safe='')}"
+            result = s.put(url, json=group, timeout=15)
+            if result.status_code == 404:
+                result = s.post(f"{AIGX}/api/groups", json=group, timeout=15)
+            result.raise_for_status()
 
     # 定价：ModelPrice（按次）+ ModelRatio（token，$0.002/1K 基准）
     for m, p in ratios.get("ModelPrice", {}).items():
