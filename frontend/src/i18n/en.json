@@ -9245,5 +9245,9 @@
   "顺序优先": "Priority order",
   "家内轮询": "Provider rotation",
   "优先使用最高优先级渠道，同优先级按渠道原有顺序，故障后再尝试后续渠道。": "Uses the highest-priority channel first, retaining the original order for ties. Tries later channels on failure.",
-  "不同渠道协议族按其最高渠道优先级排列，各族内部轮流使用。可在全局档案设置可比较余额优先。": "Protocol families follow their highest channel priority and rotate internally. Set comparable balance preference in the global profile."
+  "不同渠道协议族按其最高渠道优先级排列，各族内部轮流使用。可在全局档案设置可比较余额优先。": "Protocol families follow their highest channel priority and rotate internally. Set comparable balance preference in the global profile.",
+  "缓存响应，未记录本次最终渠道": "Cached response; no final channel recorded for this request",
+  "最后一次失败尝试": "Last failed attempt",
+  "最终渠道未确认": "Final channel not confirmed",
+  "渠道记录状态": "Channel attribution"
 }

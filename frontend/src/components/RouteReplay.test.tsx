@@ -96,6 +96,8 @@ describe('历史请求摘要', () => {
     const summary = within(await screen.findByRole('region', { name: '历史请求摘要' }));
     expect(summary.getByText('第 3 次：通道一 失败')).toBeTruthy();
     expect(summary.getByText('请求结果：失败')).toBeTruthy();
+    expect(summary.getByText('最终渠道：未记录')).toBeTruthy();
+    expect(summary.queryByText('最终渠道：通道一')).toBeNull();
     expect(summary.getByText(/部分或全部尝试明细未记录/)).toBeTruthy();
     expect(summary.queryByText(/HTTP/)).toBeNull();
   });

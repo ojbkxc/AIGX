@@ -8,7 +8,7 @@
  * 本组件在渲染前做归一化：
  *   candidate_channels → 候选序条目（{id}；有渠道名映射则显示名）
  *   filtered_channels  → 被跳过条目（{id, reason}）
- *   selected_channel   → 最终承载（与候选/过滤比对，命中则高亮）
+ *   selected_channel   → 已记录的选中字段，只有成功结果与已保存尝试相互印证才视为最终承载
  *   route_config       → 策略/粘性卡
  *   account_skips      → 逐账号跳过分组（折叠 + 截断计数）
  * 空态守卫 = 「有没有任何回放字段」（旧日志/开关关闭 → 全部缺省 → 降级提示）。
@@ -23,6 +23,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { formatDateTime } from '../lib/format';
+import { loggedChannelAttribution } from '../lib/request-log-channel';
 import { EmptyState, Loading } from './ui';
 import type {
   AccountSkipGroup,
@@ -51,6 +52,7 @@ export interface RouteReplaySnapshotExt extends RouteReplaySnapshot {
   special_route?: SpecialRouteTrace | null;
   first_response_ms?: number | null;
   output_tokens?: number | null;
+  cache_hit?: boolean;
 }
 
 /** 秒/毫秒自适应（对齐账号页 expiryMillis 口径：<1e11 视为秒） */
@@ -271,7 +273,7 @@ export function RouteReplayView({
       ? snap.filtered_channels : [])
       .filter((f) => f && f.channel_id != null)
       .map((f) => ({ channel_id: String(f.channel_id), reason: f.reason || '' }));
-    const selected = snap.selected_channel != null ? String(snap.selected_channel) : '';
+    const recordedSelection = typeof snap.selected_channel === 'string' ? snap.selected_channel : undefined;
     const skipsGroups = Array.isArray(snap.account_skips) ? snap.account_skips : [];
     // 逐次尝试明细（#32）：缺省无此字段 = 整节不渲染；index 连续 1..=n
     const details = Array.isArray(snap.attempt_details)
@@ -279,7 +281,18 @@ export function RouteReplayView({
         .filter((a) => a && Number.isInteger(a.index) && a.index > 0)
         .sort((a, b) => a.index - b.index)
       : [];
-    return { candidates, filtered, selected, skipsGroups, details };
+    const attribution = loggedChannelAttribution({
+      selected_channel: recordedSelection,
+      cache_hit: snap.cache_hit,
+      status_code: snap.status_code,
+      attempt_details_truncated: snap.attempt_details_truncated,
+      attempt_details: details.map(attempt => ({
+        channelId: attempt.channel_id, channelName: attempt.channel_name,
+        provider: attempt.provider, status: attempt.status, error: attempt.error,
+      })),
+    });
+    const selected = attribution.kind === 'final' ? attribution.channel?.id || '' : '';
+    return { candidates, filtered, selected, recordedSelection, skipsGroups, details };
   }, [snap]);
 
   if (loading) {
@@ -326,7 +339,7 @@ export function RouteReplayView({
   // 字段」，不再是 route 对象/attempts 数组——后端 attempts 是计数）
   if (!view || (
     !view.candidates.length && !view.filtered.length
-    && !view.selected && !view.skipsGroups.length && !view.details.length && !snap?.route_config
+    && !view.recordedSelection && !view.skipsGroups.length && !view.details.length && !snap?.route_config
   )) {
     return (
       <div className="rr-degraded">
@@ -352,18 +365,6 @@ export function RouteReplayView({
   const incompleteAttempts = attemptsTruncated > 0 || (snap?.attempts ?? 0) > details.length;
   const outcomeLabel = outcome === 'ok' ? t('成功')
     : outcome === 'failed' ? t('失败') : t('未判定');
-
-  /**
-   * 承载段的「原因」：只在同一渠道既出现在候选又被记录过错误时才有话说。
-   * 没有就留空 —— 不猜（与「provenance 不许猜」同一条纪律）。
-   */
-  const carrierReason = ((): string | null => {
-    if (!selected || outcome !== 'failed') return null;
-    const hit = filtered.find((f) => f.channel_id === selected);
-    if (hit?.reason) return hit.reason;
-    const step = details.find((a) => (a.channel_id || '') === selected && a.error);
-    return step?.error ?? null;
-  })();
 
   /** 回放投影不带总耗时；这里只显示最后一条已记录尝试自己的耗时。 */
   const lastAttemptMs = ((): number | undefined => {
@@ -519,10 +520,9 @@ export function RouteReplayView({
           ) : null}
 
           {/* ③ 承载（A2A routing-exec-carrier）：最终承载 + 原因 */}
-          <section className="rr-section rr-exec-carrier" data-failed={carrierReason ? '' : undefined}>
+          <section className="rr-section rr-exec-carrier">
             <p className="rr-exec-label">{t('最终承载')}</p>
             <p className="rr-exec-carrier-name">{selected || t('未记录')}</p>
-            {carrierReason ? <p className="rr-exec-carrier-reason">{carrierReason}</p> : null}
           </section>
 
           {/* ④ 执行耗时（A2A routing-exec-duration）：总耗时 / 首帧 / 输出 + 逐次 segment 色条。
