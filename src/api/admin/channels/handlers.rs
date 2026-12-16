@@ -312,9 +312,12 @@ pub async fn handle_test_channel(
         ));
     }
     // 单渠道测试端点允许写副作用（记认证失败的 Key 冷却）。
+    let started_at = chrono::Utc::now().timestamp();
     let result = state.channel_store.test_recording(&ch).await;
-    // 持久化测试结果（无论成败都记录延迟与时间，前端表格展示用）
-    state.channel_store.save_test_result(&id, result.latency_ms);
+    // 排序按开始时间，不让先开始、后完成的探测覆盖新结果。
+    state
+        .channel_store
+        .save_test_result(&ch, started_at, result.latency_ms);
     if result.success {
         state.channel_store.mark_healthy(&id);
     } else {
