@@ -245,27 +245,18 @@ impl RatioConfig {
 
     /// 模型倍率（双名感知）：先按对外请求名查，未配置再按映射后上游名查，缺省 1.0。
     ///
-    /// 倍率的配置入口（模型管理定价弹窗 / 倍率页）以对外模型名为键；计费发生时
-    /// 名字可能已被渠道级映射改写为上游名。双名 fallback 让「一次配置」对两种
-    /// 计费路径都生效，避免映射场景倍率静默失效。两个名字都精确未命中时再做
-    /// 大小写不敏感兜底（理由同 [`PricingStore::get_price`]）。
+    /// 对外名大小写变体也优先于上游精确匹配。
     pub fn model_ratio_aliased(&self, requested: &str, upstream: &str) -> f64 {
-        if let Some(v) = self.model_ratio.get(requested) {
-            return *v;
-        }
-        if let Some(v) = self.model_ratio.get(upstream) {
-            return *v;
-        }
         self.model_ratio
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(requested))
+            .get(requested)
             .or_else(|| {
                 self.model_ratio
                     .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(upstream))
+                    .find(|(k, _)| k.eq_ignore_ascii_case(requested))
+                    .map(|(_, v)| v)
             })
-            .map(|(_, v)| *v)
-            .unwrap_or(1.0)
+            .copied()
+            .unwrap_or_else(|| self.model_ratio(upstream))
     }
 
     pub fn group_ratio(&self, group: &str) -> f64 {
@@ -635,25 +626,11 @@ impl PricingStore {
     /// 定价整体失效、请求被调用方按 0 计费（免费放行）。返回 `None` 表示两个
     /// 名字都未定价。
     ///
-    /// 两个名字都精确未命中时各做一次大小写不敏感兜底（理由同 [`Self::get_price`]），
-    /// 返回**实际存储键**，保证调用方随后 `get_price(返回名)` 精确命中。
+    /// 先完成对外名的精确及忽略大小写查找，再考虑兼容上游键。
     pub fn resolve_priced_name(&self, requested: &str, upstream: &str) -> Option<String> {
-        let prices = self.prices.read();
-        if prices.contains_key(requested) {
-            return Some(requested.to_string());
-        }
-        if prices.contains_key(upstream) {
-            return Some(upstream.to_string());
-        }
-        prices
-            .values()
-            .find(|p| p.model_name.eq_ignore_ascii_case(requested))
-            .or_else(|| {
-                prices
-                    .values()
-                    .find(|p| p.model_name.eq_ignore_ascii_case(upstream))
-            })
-            .map(|p| p.model_name.clone())
+        self.get_price(requested)
+            .or_else(|| self.get_price(upstream))
+            .map(|p| p.model_name)
     }
 
     /// 新增/更新定价（upsert，以 model_name 为键）
@@ -1547,6 +1524,23 @@ mod tests {
             .unwrap();
         // 1000 × 10/1e6 = 0.01
         assert!((cost - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn public_case_variant_beats_exact_route_price_and_ratio() {
+        let s = store();
+        s.upsert_price(ModelPrice::new("Public", 10.0, 20.0))
+            .unwrap();
+        s.upsert_price(ModelPrice::new("route", 30.0, 60.0))
+            .unwrap();
+        assert_eq!(
+            s.resolve_priced_name("public", "route").as_deref(),
+            Some("Public")
+        );
+        let mut ratios = s.get_ratios();
+        ratios.model_ratio.insert("Public".into(), 2.0);
+        ratios.model_ratio.insert("route".into(), 3.0);
+        assert_eq!(ratios.model_ratio_aliased("public", "route"), 2.0);
     }
 
     #[test]
