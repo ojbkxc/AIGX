@@ -105,6 +105,11 @@ describe('RequestLogDetail 请求观测', () => {
     expect(screen.getByText(/处理链未运行|Processing chain did not run/)).toBeTruthy();
   });
 
+  it('后端已剥离内部字段时，缓存的管理员标记也不会显示内部字段名', () => {
+    renderDetail(baseLog({ key_id: 'chat_test' }));
+    expect(screen.queryByText(/^(破甲控制台|Purge Console)$/)).toBeNull();
+  });
+
   it('普通用户的详情不显示观测内部字段（即使客户端拿到了这些字段）', () => {
     render(<RequestLogDetail admin={false} log={baseLog({
       key_id: 'chat_test', chat_surface: 'dreamland', purge_applied: true, purge_evaluated: true,

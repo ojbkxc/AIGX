@@ -1,4 +1,4 @@
-import { REQUEST_FLAG_NOTE, chatSurfaceLabel, purgeObservationLabel } from '../lib/request-log-status';
+import { REQUEST_FLAG_NOTE, chatSurfaceLabel, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
 import { parseRequestId } from '../lib/request-id';
 import { useQuotaRate } from '../lib/quotaRate';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
@@ -253,7 +253,7 @@ const LS_TCOLS_AUDIT = tableColcfgKey('logs.audit');
 const LS_PSZ = tablePageSizeKey('logs');
 
 /** 请求日志列声明（check/user 渠道为管理员专属，非管理员 defs 不含即不可见不可拖） */
-function logsReqColDefs(admin: boolean): TableColumnDef[] {
+function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
   return [
     ...(admin ? [{ key: 'check', label: '选择', align: 'center' as const, width: 36, locked: true }] : []),
     ...(admin ? [{ key: 'user', label: '用户', width: 190 }] : []),
@@ -272,7 +272,7 @@ function logsReqColDefs(admin: boolean): TableColumnDef[] {
     // 让「一次就通」与「试了三家才通」在同一列上可比。
     { key: 'retry', label: '重试', align: 'center' as const, width: 70 },
     { key: 'status', label: '状态', align: 'center' as const, width: 90 },
-    ...(admin ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
+    ...(admin && showPurge ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
   ];
 }
 
@@ -525,18 +525,24 @@ export default function Logs(): JSX.Element {
   const activeColState = tab === 'requests' ? reqCols : auditCols;
   const activeSetColState = tab === 'requests' ? setReqCols : setAuditCols;
   const activeLSKey = tab === 'requests' ? LS_TCOLS_REQ : LS_TCOLS_AUDIT;
-  const activeDefs = tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin);
+  // A local role can be stale after server-side demotion. Even a column
+  // preference must not expose the internal field if the server removed it.
+  const showPurge = admin && tab === 'requests' && logs.some((log) => hasPurgeObservation(log as RequestLogItem));
+  const activeDefs = tab === 'requests' ? logsReqColDefs(admin, showPurge) : logsAuditColDefs(admin);
   /** 列设置变更（面板回调；persist=true 才落盘） */
   const commitCols = useCallback((next: TableColumnItem[], persist: boolean) => {
     activeSetColState((prev) => {
-      const nextState: TableColumnState = { ...prev, items: next };
+      const items = tab === 'requests' && admin && !showPurge && !next.some((item) => item.key === 'purge')
+        ? [...next, ...prev.items.filter((item) => item.key === 'purge')]
+        : next;
+      const nextState: TableColumnState = { ...prev, items };
       if (persist) writeTableColumns(activeLSKey, nextState);
       return nextState;
     });
-  }, [activeSetColState, activeLSKey]);
+  }, [activeSetColState, activeLSKey, tab, admin, showPurge]);
   const resetCols = useCallback(() => {
-    activeSetColState(resetTableColumns(activeLSKey, activeDefs));
-  }, [activeSetColState, activeLSKey, activeDefs]);
+    activeSetColState(resetTableColumns(activeLSKey, tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin)));
+  }, [activeSetColState, activeLSKey, tab, admin]);
   /** 当前 Tab 的可见列（顺序 + 显隐；列宽/对齐由公共层管理） */
   const appliedCols = useMemo(() => applyTableColumns(activeColState, activeDefs), [activeColState, activeDefs]);
   const visibleKeySet = useMemo(() => new Set(appliedCols.map((c) => c.key)), [appliedCols]);
@@ -1067,7 +1073,7 @@ export default function Logs(): JSX.Element {
                   open
                   onClose={() => setColPanelOpen(false)}
                   defs={activeDefs}
-                  items={activeColState.items}
+                  items={activeColState.items.filter((item) => activeDefs.some((def) => def.key === item.key))}
                   onChange={commitCols}
                   onReset={resetCols}
                   anchorRef={colPanelRef}
@@ -1368,7 +1374,7 @@ export default function Logs(): JSX.Element {
                         locked: false,
                         defaultWidth: c.width,
                       });
-                      const label = logsReqColDefs(admin).find((d) => d.key === c.key)?.label ?? c.key;
+                      const label = activeDefs.find((d) => d.key === c.key)?.label ?? c.key;
                       return (
                         <th
                           key={c.key}
@@ -1568,14 +1574,16 @@ export default function Logs(): JSX.Element {
                         )}
                       </td>
                       )}
-                      {admin && visibleKeySet.has('purge') && (
+                      {visibleKeySet.has('purge') && (
                       <td>
-                        <span
-                          className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
-                          title={t(REQUEST_FLAG_NOTE)}
-                        >
-                          {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
-                        </span>
+                        {hasPurgeObservation(l) ? (
+                          <span
+                            className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
+                            title={t(REQUEST_FLAG_NOTE)}
+                          >
+                            {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
+                          </span>
+                        ) : '—'}
                       </td>
                       )}
                     </tr>

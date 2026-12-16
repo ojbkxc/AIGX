@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin } from './fixtures';
+import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
 /**
  * 请求日志 · 对话浏览 —— 功能级回归。
@@ -6,6 +6,43 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * 核心需求：管理员点开一条请求日志就能看到这轮对话说了什么，
  * **不需要**先去系统设置打开调试模式（log_body）。
  */
+
+for (const mode of ['user', 'stale-admin', 'admin'] as const) {
+  test(`internal log field is shown only with the admin payload: ${mode}`, async ({ page, isMobile }) => {
+    if (mode === 'user') await loginAsUser(page);
+    else await loginAsAdmin(page, { sessions: [] });
+    await page.route('**/api/logs/requests?*', (route) => route.fulfill({
+      json: {
+        success: true, total: 1, data: [{
+          id: 'privacy-fixture', model: 'fixture-model', created_at: 1_800_000_000, status_code: 200,
+          input_tokens: 4, output_tokens: 8, latency_ms: 20, cost: 1,
+          ...(mode === 'stale-admin' ? {} : { purge_applied: false, purge_evaluated: false }),
+        }],
+      },
+    }));
+    await page.goto('/logs');
+    const table = page.getByRole('table');
+    await expect(table.getByText('fixture-model', { exact: true })).toBeVisible();
+    const header = table.getByRole('columnheader', { name: /^破甲/ });
+    await expect(header).toHaveCount(mode === 'admin' && !isMobile ? 1 : 0);
+    // Mobile hides the table header; the privileged marker remains in the row
+    // and detail. Assert it there too, so hiding a header alone cannot pass.
+    if (mode === 'admin') await expect(table).toContainText('处理链未运行');
+    else await expect(table).not.toContainText('处理链未运行');
+    if (mode !== 'user') {
+      await page.getByRole('button', { name: '列设置', exact: true }).click();
+      const panel = page.getByRole('group', { name: '列设置', exact: true });
+      await expect(panel).toBeVisible();
+      await expect(panel.getByText('破甲', { exact: true })).toHaveCount(mode === 'admin' ? 1 : 0);
+      await page.getByRole('button', { name: '列设置', exact: true }).click();
+    }
+    await table.locator('tbody tr').first().click();
+    const drawer = page.locator('.ui-drawer-panel');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText('破甲控制台', { exact: true })).toHaveCount(mode === 'admin' ? 1 : 0);
+    if (mode === 'admin') await expect(drawer).toContainText('处理链未运行');
+  });
+}
 
 test.describe('请求日志对话浏览', () => {
   test('管理员点开日志能看到对话气泡', async ({ page, pageErrors }) => {

@@ -874,6 +874,40 @@ try {
     die('只能按需获取本人 Key；明文响应必须禁止缓存');
   }
   log('PASS — 本人 Key 按需读取，跨账号拒绝，明文不缓存');
+  // Compare the same already-recorded owned request across privileged and
+  // redacted surfaces; no extra inference is needed for this privacy test.
+  const ownedLogsPath = `/api/logs/requests?model=${encodeURIComponent(freeName)}&size=10`;
+  let ownUsageLog;
+  for (let i = 0; i < 20; i++) {
+    const listed = await api(base, 'GET', ownedLogsPath, undefined, customerToken);
+    if (!listed.ok) die(`普通用户日志查询失败: HTTP ${listed.status}`);
+    ownUsageLog = listed.body?.data?.find((row) => row.model === freeName && row.status_code === 200);
+    if (ownUsageLog?.request_id) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (!ownUsageLog?.request_id) die('缺少已记录的本人请求，无法验证内部字段权限');
+  const internalKeys = ['purge_applied', 'purge_evaluated', 'chat_surface'];
+  const hasInternal = (row) => internalKeys.some((key) => Object.hasOwn(row, key));
+  const exactLogPath = `/api/logs/requests/exact?request=${encodeURIComponent(ownUsageLog.request_id)}`;
+  const ownExact = await api(base, 'GET', exactLogPath, undefined, customerToken);
+  const opsListed = await api(base, 'GET', ownedLogsPath, undefined, adminToken);
+  const opsExact = await api(base, 'GET', exactLogPath, undefined, adminToken);
+  const ownerExport = `/api/logs/requests/export?model=${encodeURIComponent(freeName)}&format=`;
+  const ownJson = await api(base, 'GET', ownerExport + 'json', undefined, customerToken);
+  const ownCsv = await api(base, 'GET', ownerExport + 'csv', undefined, customerToken);
+  const exported = Array.isArray(ownJson.body)
+    ? ownJson.body.find((row) => row.request_id === ownUsageLog.request_id)
+    : undefined;
+  if (hasInternal(ownUsageLog) || !ownExact.ok || !ownExact.body?.data || hasInternal(ownExact.body.data) ||
+      !ownJson.ok || !exported || hasInternal(exported) || !ownCsv.ok ||
+      internalKeys.some((key) => ownCsv.text.split('\n', 1)[0].includes(key)) ||
+      !opsListed.ok || !opsListed.body?.data?.some((row) => row.request_id === ownUsageLog.request_id &&
+        typeof row.purge_applied === 'boolean') ||
+      !opsExact.ok || typeof opsExact.body?.data?.purge_applied !== 'boolean' ||
+      opsExact.body?.data?.purge_evaluated !== true) {
+    die('内部处理标记仅管理员可见，本人列表、详情和导出须剥离');
+  }
+  log('PASS — 普通用户的列表、详情、导出无内部处理字段，管理员保有诊断记录');
   const checkinPost = () => api(base, 'POST', '/api/checkin', undefined, customerToken);
   const checkinGet = () => api(base, 'GET', '/api/checkin', undefined, customerToken);
   const shortcutStatus = () => api(base, 'GET', '/api/checkin?eligibility=1', undefined, customerToken);
