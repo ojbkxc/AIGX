@@ -324,18 +324,11 @@ pub(crate) fn user_balance_allows_call(
         return true;
     }
     if let Some(model) = model {
-        // 价格可能配在对外名（origin）或映射后的上游名（target）任一侧：
-        // 与 `resolve_priced_name` 的双名口径一致，任一侧为 free 都算免费。
-        let mapped = state.model_mapper.resolve_chain(model);
+        // 上游免费不代表对外销售模型免费。
         let free = state
             .pricing_store
             .get_price(model)
-            .is_some_and(|price| price.is_free())
-            || (mapped != model
-                && state
-                    .pricing_store
-                    .get_price(&mapped)
-                    .is_some_and(|price| price.is_free()));
+            .is_some_and(|price| price.listed && price.is_free());
         if free {
             return true;
         }
@@ -1888,6 +1881,13 @@ pub(crate) fn ensure_model_priced(
     state: &AppState,
     model: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    listed_sales_price(state, model).map(|_| ())
+}
+
+pub(crate) fn listed_sales_price(
+    state: &AppState,
+    model: &str,
+) -> Result<crate::pricing::ModelPrice, (StatusCode, Json<Value>)> {
     match state.pricing_store.get_price(model) {
         None => Err(openai_error_response(
             "model_not_priced",
@@ -1899,7 +1899,7 @@ pub(crate) fn ensure_model_priced(
             &format!("Model '{model}' is currently delisted, contact admin"),
             StatusCode::FORBIDDEN,
         )),
-        _ => Ok(()),
+        Some(price) => Ok(price),
     }
 }
 

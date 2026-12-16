@@ -76,21 +76,14 @@ pub(crate) fn is_count_billing(state: &AppState, api_key: &crate::api::auth::Api
 /// 与 token 路径同构）；未配置 → 回退全局 `billing_flat_quota()`（改造前行为）。
 ///
 /// - free 模型优先返回 0（与 token 路径一致，任何套餐下免费）。
-/// - 计价键双名感知（对外名优先、上游名兜底），与 token 路径查价口径一致。
+/// - 只读取对外销售价格，渠道改名不影响按次收费。
 pub(crate) fn resolve_count_billing_quota(
     state: &AppState,
     requested_model: &str,
-    model: &str,
+    _model: &str,
     group: &str,
 ) -> i64 {
-    let Some(name) = state
-        .pricing_store
-        .resolve_priced_name(requested_model, model)
-    else {
-        // 未定价：保持改造前行为（固定额度）。
-        return crate::config::billing_flat_quota();
-    };
-    let Some(price) = state.pricing_store.get_price(&name) else {
+    let Some(price) = state.pricing_store.get_price(requested_model) else {
         return crate::config::billing_flat_quota();
     };
     // free 优先：免费模型任何套餐下都是 0。
@@ -102,7 +95,7 @@ pub(crate) fn resolve_count_billing_quota(
         return crate::config::billing_flat_quota();
     };
     let ratios = state.pricing_store.get_ratios();
-    let model_ratio = ratios.model_ratio(&name);
+    let model_ratio = ratios.model_ratio(&price.model_name);
     let group_ratio = ratios.group_ratio(group);
     crate::pricing::cny_cost_to_quota(count_price * model_ratio * group_ratio).max(0)
 }
@@ -133,16 +126,14 @@ pub(crate) fn resolve_billing_quota(
         return resolve_count_billing_quota(state, requested_model, model, group);
     }
 
-    // 计价键双名感知：定价目录按对外名配置，model 为映射后上游名——
-    // 对外名优先、上游名兜底，修复映射场景定价失效导致的按 0 免费放行。
-    //
+    // 实时结算和预扣都只使用对外模型。
     // 走**上游缓存**口径（`calculate_cost_quoted_upstream_cache`）：
     // 这里的缓存量来自上游 usage（prompt caching），上游确实处理了这些
     // token、我方要照付，所以 cache_price 未配置时必须回退正价而不是免费。
     // 网关内部响应缓存命中是另一条路径（另一个函数），那里的免费语义不变。
     match state.pricing_store.calculate_cost_quoted_upstream_cache(
         requested_model,
-        model,
+        requested_model,
         prompt_tokens,
         completion_tokens,
         cached_tokens,
@@ -150,11 +141,11 @@ pub(crate) fn resolve_billing_quota(
     ) {
         Ok(mut c) => {
             if let Some(tools) = tool_calls {
-                c = c.saturating_add(
-                    state
-                        .pricing_store
-                        .calculate_tool_surcharge(tools, model, group),
-                );
+                c = c.saturating_add(state.pricing_store.calculate_tool_surcharge(
+                    tools,
+                    requested_model,
+                    group,
+                ));
             }
             c
         }
@@ -360,45 +351,29 @@ impl PriceSnapshot {
 /// 捕获当次请求的价格快照（P1-8）。
 ///
 /// 按次订阅冻结全局固定扣额（原子快照）；token 计费冻结
-/// ModelPrice + model_ratio + group_ratio。计价键经
-/// `resolve_priced_name` 解析（对外名优先、上游名兜底），与
-/// `resolve_billing_quota` 的查价口径一致。
+/// ModelPrice + model_ratio + group_ratio。传入已校验的同一条销售记录，避免二次查价。
 fn capture_price_snapshot(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
-    requested_model: &str,
-    model: &str,
+    row: &crate::pricing::ModelPrice,
     group: &str,
 ) -> PriceSnapshot {
     if is_count_billing(state, api_key) {
-        // 双计价：模型配了 count_price 则冻结按次价（含倍率/兑换率），
-        // 否则冻结全局固定额度（改造前行为）。
-        let priced_name = state
-            .pricing_store
-            .resolve_priced_name(requested_model, model);
-        let price = priced_name
-            .as_ref()
-            .and_then(|n| state.pricing_store.get_price(n));
         // free 优先：免费模型任何套餐下都是 0（冻结为 0 的固定额）。
-        if let Some(p) = &price {
-            if p.is_free() {
-                return PriceSnapshot {
-                    count_flat: Some(0),
-                    count_price: None,
-                    price: None,
-                    model_ratio: 1.0,
-                    group_ratio: 1.0,
-                    quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
-                    tool_prices: None,
-                };
-            }
+        if row.is_free() {
+            return PriceSnapshot {
+                count_flat: Some(0),
+                count_price: None,
+                price: None,
+                model_ratio: 1.0,
+                group_ratio: 1.0,
+                quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+                tool_prices: None,
+            };
         }
-        if let Some(cp) = price.as_ref().and_then(|p| p.count_price) {
+        if let Some(cp) = row.count_price {
             let ratios = state.pricing_store.get_ratios();
-            let model_ratio = priced_name
-                .as_ref()
-                .map(|n| ratios.model_ratio(n))
-                .unwrap_or(1.0);
+            let model_ratio = ratios.model_ratio(&row.model_name);
             let group_ratio = ratios.group_ratio(group);
             return PriceSnapshot {
                 count_flat: None,
@@ -420,17 +395,9 @@ fn capture_price_snapshot(
             tool_prices: None,
         };
     }
-    let priced_name = state
-        .pricing_store
-        .resolve_priced_name(requested_model, model);
-    let price = priced_name
-        .as_ref()
-        .and_then(|n| state.pricing_store.get_price(n));
+    let price = Some(row.clone());
     let ratios = state.pricing_store.get_ratios();
-    let model_ratio = priced_name
-        .as_ref()
-        .map(|n| ratios.model_ratio(n))
-        .unwrap_or(1.0);
+    let model_ratio = ratios.model_ratio(&row.model_name);
     let group_ratio = ratios.group_ratio(group);
     PriceSnapshot {
         count_flat: None,
@@ -452,12 +419,11 @@ pub(crate) fn quote_default_image_quota(
     group: &str,
 ) -> Option<i64> {
     let row = state.pricing_store.get_price(exact_model)?;
-    // Exact public-name price wins over any upstream alias. Case-folded rows
-    // cannot prove that no upstream exact row would take precedence.
+    // 试算只接受目录中完全匹配的销售名称。
     if !row.listed || row.model_name != exact_model {
         return None;
     }
-    let snapshot = capture_price_snapshot(state, api_key, exact_model, exact_model, group);
+    let snapshot = capture_price_snapshot(state, api_key, &row, group);
     let confirmed = state.pricing_store.get_price(exact_model)?;
     if !confirmed.listed
         || confirmed.model_name != exact_model
@@ -608,7 +574,15 @@ fn compute_cost_from_snapshot(
         .as_ref()
         .zip(tool_calls)
         .map_or(0, |(prices, tools)| {
-            prices.surcharge(tools, model, snapshot.group_ratio, snapshot.quota_rate)
+            prices.surcharge(
+                tools,
+                snapshot
+                    .price
+                    .as_ref()
+                    .map_or(model, |p| p.model_name.as_str()),
+                snapshot.group_ratio,
+                snapshot.quota_rate,
+            )
         });
     cost.saturating_add(surcharge)
 }
@@ -767,7 +741,8 @@ pub(crate) fn reserve_usage(
 ) -> Result<Reservation, (StatusCode, Json<Value>)> {
     // P1-8：冻结计价参数（单价/倍率/按次扣额）供结算复用，防改价漂移。
     // 快照与 live 查价在 reserve 时刻等价，但 settle 时用快照而非重查。
-    let price_snapshot = capture_price_snapshot(state, api_key, requested_model, model, group);
+    let row = super::resolve::listed_sales_price(state, requested_model)?;
+    let price_snapshot = capture_price_snapshot(state, api_key, &row, group);
     let estimated_cost = compute_cost_from_snapshot(
         &price_snapshot,
         model,
@@ -1065,7 +1040,7 @@ pub(crate) fn settle_usage(
     } else {
         compute_cost_from_snapshot(
             &reservation.price_snapshot,
-            model,
+            requested_model,
             actual_prompt_tokens,
             actual_completion_tokens,
             cached_tokens,
@@ -2194,6 +2169,7 @@ mod price_snapshot_tests {
             )
             .unwrap();
         let mut admitted = token_snapshot(1.0, 1.0, None, 1.0, 2.0);
+        admitted.price.as_mut().unwrap().model_name = "gpt-4.2".into();
         admitted.tool_prices = Some(pricing.tool_price_snapshot());
         let reservation = Reservation::without_precharge(admitted, true);
 
@@ -2211,10 +2187,11 @@ mod price_snapshot_tests {
             .unwrap();
         pricing.load().unwrap();
         let mut next = token_snapshot(1.0, 1.0, None, 1.0, 2.0);
+        next.price.as_mut().unwrap().model_name = "gpt-4.2".into();
         next.tool_prices = Some(pricing.tool_price_snapshot());
         let tools = [("custom_lookup".into(), 10), ("new_tool".into(), 10)].into();
         let charge = |snapshot: &PriceSnapshot| {
-            compute_cost_from_snapshot(snapshot, "gpt-4.2", 0, 0, 0, Some(&tools))
+            compute_cost_from_snapshot(snapshot, "other-provider", 0, 0, 0, Some(&tools))
         };
         // Old longest-prefix rate (50); tool added after admission is not backdated.
         assert_eq!(charge(&reservation.price_snapshot), 200);
