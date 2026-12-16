@@ -1,7 +1,26 @@
 import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
+import type { Locator } from '@playwright/test';
+
+async function assertCompactMenu(menu: Locator) {
+  const layout = await menu.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    const labels = [...node.querySelectorAll('button > span')].map((label) => label.getBoundingClientRect());
+    return {
+      width: bounds.width,
+      trailingSpace: bounds.right - Math.max(...labels.map((label) => label.right)),
+      labelsFit: labels.length > 0 && labels.every((label) => label.left >= bounds.left && label.right < bounds.right),
+      horizontalOverflow: node.scrollWidth > node.clientWidth,
+    };
+  });
+  expect(layout.width).toBeLessThanOrEqual(184);
+  expect(layout.trailingSpace).toBeGreaterThanOrEqual(8);
+  expect(layout.trailingSpace).toBeLessThanOrEqual(38);
+  expect(layout.labelsFit).toBe(true);
+  expect(layout.horizontalOverflow).toBe(false);
+}
 
 for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
-  test(`mobile account menu stays viewport-sized outside the drawer at ${width}×${height}`, async ({ page }) => {
+  test(`mobile account menu fits its labels inside the viewport at ${width}×${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await loginAsUser(page);
@@ -21,16 +40,12 @@ for (const [width, height] of [[320, 700], [390, 844], [667, 360]] as const) {
     const bounds = (await menu.boundingBox())!;
     const drawerAfter = (await drawer.boundingBox())!;
     expect(drawerAfter.width).toBeCloseTo(before.width);
-    expect(bounds.width).toBeGreaterThan(drawerAfter.width + 25);
+    await assertCompactMenu(menu);
+    expect(bounds.width).toBeLessThan(drawerAfter.width);
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 8);
     expect(bounds.y).toBeGreaterThanOrEqual(0);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(height);
-    const outside = await menu.evaluate((node, dx) => {
-      const r = node.getBoundingClientRect();
-      return node.contains(document.elementFromPoint(dx, r.top + Math.min(20, r.height / 2)));
-    }, drawerAfter.x + drawerAfter.width + 12);
-    expect(outside).toBe(true);
     const language = menu.getByRole('button', { name: '简体中文. 切换语言: English' });
     await expect(language).toHaveText(/简体中文/);
     expect((await language.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -64,8 +79,23 @@ test('desktop account menu keeps its compact anchored position', async ({ page }
   const profile = (await menu.getByRole('button', { name: '个人中心' }).boundingBox())!;
   expect(profile.height).toBeGreaterThanOrEqual(30);
   expect(profile.height).toBeLessThanOrEqual(32);
-  expect((await menu.boundingBox())!.width).toBeLessThan(260);
+  await assertCompactMenu(menu);
   expect((await menu.boundingBox())!.y).toBeLessThan((await trigger.boundingBox())!.y);
+});
+
+test('collapsed desktop avatar uses the same compact menu and remains clickable', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAsUser(page);
+  await page.goto('/');
+  await page.locator('.sidebar-collapse-btn').click();
+  const trigger = page.getByRole('button', { name: '账户菜单', exact: true });
+  await trigger.click();
+  const menu = page.locator('.sidebar-aside-collapsed .sidebar-user-menu');
+  await expect(menu).toBeVisible();
+  await assertCompactMenu(menu);
+  expect((await menu.boundingBox())!.x).toBeGreaterThan((await trigger.boundingBox())!.x);
+  await menu.getByRole('button', { name: '个人中心' }).click();
+  await expect(page).toHaveURL(/\/profile$/);
 });
 
 test('avatar language switches on one action, preserves context and persists on reload', async ({ page, isMobile }) => {
@@ -89,6 +119,7 @@ test('avatar language switches on one action, preserves context and persists on 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   const englishLanguage = menu.getByRole('button', { name: /^English\. / });
   await expect(englishLanguage).toBeVisible();
+  await assertCompactMenu(menu);
   if (!isMobile) await expect(englishLanguage).toBeFocused();
   await expect(page).toHaveURL(/\/profile$/);
 
