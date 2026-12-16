@@ -594,8 +594,42 @@ pub async fn handle_do_checkin(
 ///
 /// 查询参数：
 /// - `days`：只看最近 N 天（默认 30，上限 365）
-/// - `offset` / `limit`：分页（默认 0 / 20，limit 上限 100）
+/// - `offset` / `limit`：分页（默认 0 / 20，limit 上限 100）；`page` / `size` 为兼容别名
 /// - `type`：`all`（默认）/ `earned` / `consumed` 只看某一类
+fn parse_user_records_query(params: &HashMap<String, String>) -> (i64, usize, usize, &'static str) {
+    let days = params
+        .get("days")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(30)
+        .clamp(1, 365);
+    let limit = params
+        .get("limit")
+        .or_else(|| params.get("size"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(20)
+        .clamp(1, 100);
+    let offset = params
+        .get("offset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .or_else(|| {
+            params
+                .get("page")
+                .and_then(|s| s.parse::<usize>().ok())
+                .map(|page| page.saturating_sub(1).saturating_mul(limit))
+        })
+        .unwrap_or(0);
+    let flow_type = match params
+        .get("type")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("earned") => "earned",
+        Some("consumed") => "consumed",
+        _ => "all",
+    };
+    (days, offset, limit, flow_type)
+}
+
 pub async fn handle_user_records(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -603,24 +637,9 @@ pub async fn handle_user_records(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let u = verify_user(&state, &headers).await?;
 
-    let days: i64 = params
-        .get("days")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(30)
-        .clamp(1, 365);
+    let (days, offset, limit, flow_type) = parse_user_records_query(&params);
     let now = chrono::Utc::now().timestamp();
     let start_ts = now - days * 86400;
-
-    let offset: usize = params
-        .get("offset")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let limit: usize = params
-        .get("limit")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(20)
-        .clamp(1, 100);
-    let flow_type = params.get("type").map(|s| s.as_str()).unwrap_or("all");
 
     // ── earned：签到奖励 ──
     let mut earned = state.checkin_store.list_all(&u.id).unwrap_or_default();
@@ -2606,5 +2625,48 @@ mod tests {
                 "legacy 写入口缺少审计动作：`{action}`"
             );
         }
+    }
+
+    #[test]
+    fn user_records_query_accepts_offset_limit_and_page_size_aliases() {
+        use std::collections::HashMap;
+
+        let params = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect::<HashMap<String, String>>()
+        };
+        assert_eq!(
+            super::parse_user_records_query(&params(&[])),
+            (30, 0, 20, "all")
+        );
+        assert_eq!(
+            super::parse_user_records_query(&params(&[
+                ("offset", "40"),
+                ("limit", "500"),
+                ("type", " EARNED "),
+                ("days", "0"),
+            ])),
+            (1, 40, 100, "earned")
+        );
+        assert_eq!(
+            super::parse_user_records_query(&params(&[
+                ("page", "3"),
+                ("size", "15"),
+                ("type", "consumed"),
+            ])),
+            (30, 30, 15, "consumed")
+        );
+        assert_eq!(
+            super::parse_user_records_query(&params(&[
+                ("offset", "7"),
+                ("page", "3"),
+                ("limit", "5"),
+                ("size", "50"),
+                ("type", "unknown"),
+            ])),
+            (30, 7, 5, "all")
+        );
     }
 }

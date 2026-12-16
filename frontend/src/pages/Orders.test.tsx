@@ -429,3 +429,34 @@ describe('订单管理：订单号在列表简写，操作保留完整编号', (
     expect(within(await screen.findByRole('dialog')).getByText(orderNo)).toBeTruthy();
   });
 });
+
+describe('订单管理：筛选参数契约', () => {
+  it('充值订单状态与账号筛选会发送到后端，并可重置高级筛选', async () => {
+    renderOrders();
+    await screen.findByRole('button', { name: pendingOrder.trade_no });
+    fireEvent.change(screen.getByLabelText('按邮箱或用户名筛选'), { target: { value: '  test@example.test ' } });
+    fireEvent.change(screen.getByLabelText('充值订单状态筛选'), { target: { value: 'archived' } });
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, account: 'test@example.test', status: 'archived',
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '重置高级筛选' }));
+    await waitFor(() => expect(apiMock.listOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, account: 'test@example.test', status: '',
+    })));
+  });
+
+  it('订阅订单类型、状态与账号筛选会发送到后端', async () => {
+    renderOrders();
+    fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
+    await screen.findByText('SUB-1');
+    const activePanel = screen.getAllByRole('tabpanel').find((panel) => !panel.hidden)!;
+    fireEvent.click(within(activePanel).getByRole('button', { name: '续订' }));
+    fireEvent.click(within(activePanel).getByRole('button', { name: '已取消' }));
+    fireEvent.change(within(activePanel).getByLabelText('按邮箱或用户名筛选'), {
+      target: { value: ' sub@example.test ' },
+    });
+    await waitFor(() => expect(apiMock.adminListSubscriptionOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, keyword: '', account: 'sub@example.test', order_type: 'renew', status: 'cancelled',
+    })));
+  });
+});

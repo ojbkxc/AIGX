@@ -78,4 +78,34 @@ describe('Redemption history', () => {
     ));
     expect(api.exportRedemptions).toHaveBeenCalledWith(true);
   });
+
+  it('passes selected status and batch filters to list and export requests', async () => {
+    const batchRow = {
+      ...used, id: 'batch-row', batch_id: 'batch-1', status: 1, used_by: undefined,
+    };
+    api.listRedemptions.mockResolvedValue({ success: true, data: [batchRow], total: 1, counts: { unused: 1 } });
+    api.exportRedemptions.mockResolvedValue(new Response('code_suffix\r\n', {
+      headers: { 'content-type': 'text/csv; charset=utf-8' },
+    }));
+    openPage();
+    await screen.findByText('customer@example.test');
+    fireEvent.change(screen.getByLabelText('兑换码状态'), { target: { value: 'pending' } });
+    await waitFor(() => expect(api.listRedemptions).toHaveBeenLastCalledWith({
+      archived: 'false', page: '1', size: '20', status: 'pending',
+    }));
+
+    fireEvent.click(await screen.findByRole('button', { name: /^批次 batch-1/ }));
+    await waitFor(() => expect(api.listRedemptions).toHaveBeenLastCalledWith({
+      archived: 'false', page: '1', size: '20', status: 'pending', batch_id: 'batch-1',
+    }));
+    expect(api.listRedemptions.mock.calls.every(([params]) => params.page === '1')).toBe(true);
+    await waitFor(() => expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: '导出 CSV' }).disabled,
+    ).toBe(false));
+
+    fireEvent.click(screen.getByRole('button', { name: '导出 CSV' }));
+    await waitFor(() => expect(api.exportRedemptions).toHaveBeenCalledWith(false, {
+      status: 'pending', batch_id: 'batch-1',
+    }));
+  });
 });
