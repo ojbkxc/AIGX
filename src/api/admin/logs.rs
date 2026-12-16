@@ -87,15 +87,19 @@ pub struct RequestLogQuery {
     pub page: usize,
     #[serde(default = "default_size")]
     pub size: usize,
-    /// `page_size` 别名（前端两种写法都认；`size` 优先）
+    /// `page_size` 别名（前端两种写法都认；缺省时用 `size`）
     #[serde(default)]
     pub page_size: Option<usize>,
 }
 
 impl RequestLogQuery {
-    /// 生效的每页条数（`size` 优先，其次 `page_size`，最后默认值）
+    /// 生效的每页条数：`page_size` 别名优先，缺省用 `size`（默认 20）；
+    /// 上限与存储层 `RequestLogStore::PAGE_SIZE_MAX` 一致，响应 `size`
+    /// 必须等于实际返回的页大小（不能报 500 却只回 100 行）。
     pub fn effective_size(&self) -> usize {
-        self.page_size.unwrap_or(self.size).clamp(1, 500)
+        self.page_size
+            .unwrap_or(self.size)
+            .clamp(1, crate::log::RequestLogStore::PAGE_SIZE_MAX)
     }
 }
 
@@ -106,14 +110,16 @@ pub struct AuditLogQuery {
     pub page: usize,
     #[serde(default = "default_size")]
     pub size: usize,
-    /// `page_size` 别名（前端两种写法都认；`size` 优先）
+    /// `page_size` 别名（前端两种写法都认；缺省时用 `size`）
     #[serde(default)]
     pub page_size: Option<usize>,
 }
 
 impl AuditLogQuery {
     pub fn effective_size(&self) -> usize {
-        self.page_size.unwrap_or(self.size).clamp(1, 500)
+        self.page_size
+            .unwrap_or(self.size)
+            .clamp(1, crate::log::RequestLogStore::PAGE_SIZE_MAX)
     }
 }
 
@@ -1955,5 +1961,44 @@ mod tests {
             store.contains("与当前生效口径"),
             "log::LogStore::tz_migrate 的 ensure! 被删了——纵深防御丢失"
         );
+    }
+
+    /// 列表响应声明的 `size` 必须与实际返回页大小（存储层 100 行硬上限）一致，
+    /// 否则前端按更大档位切片分页会跳过行。
+    #[test]
+    fn query_effective_size_matches_store_page_cap() {
+        let cap = crate::log::RequestLogStore::PAGE_SIZE_MAX;
+        let mut query = RequestLogQuery {
+            user: None,
+            model: None,
+            channel: None,
+            status: None,
+            keyword: None,
+            client: None,
+            key_suffix: None,
+            start: None,
+            end: None,
+            page: 1,
+            size: 20,
+            page_size: None,
+        };
+        assert_eq!(query.effective_size(), 20);
+        query.size = 200;
+        assert_eq!(query.effective_size(), cap);
+        query.page_size = Some(50);
+        assert_eq!(query.effective_size(), 50);
+
+        let audit = AuditLogQuery {
+            page: 1,
+            size: 500,
+            page_size: None,
+        };
+        assert_eq!(audit.effective_size(), cap);
+        let audit_alias = AuditLogQuery {
+            page: 1,
+            size: 20,
+            page_size: Some(100),
+        };
+        assert_eq!(audit_alias.effective_size(), 100);
     }
 }

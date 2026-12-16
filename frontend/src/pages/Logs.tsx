@@ -259,6 +259,9 @@ const LS_TCOLS_REQ = tableColcfgKey('logs.requests');
 const LS_TCOLS_AUDIT = tableColcfgKey('logs.audit');
 /** 公共每页条数键（服务端真分页；Logs 原为固定 20 无记忆键，无搬迁） */
 const LS_PSZ = tablePageSizeKey('logs');
+/** 请求/审计日志后端存储层的单页硬上限是 100（`RequestLogStore::PAGE_SIZE_MAX`）。
+ * 档位不得超过它——否则响应只回 100 行而分页仍按更大档位切页，会跳过中间行。 */
+export const LOG_PAGE_SIZES = SERVER_PAGE_SIZES.filter((n) => n <= 100);
 
 /** 请求日志列声明（check/user 渠道为管理员专属，非管理员 defs 不含即不可见不可拖） */
 function logsReqColDefs(admin: boolean): TableColumnDef[] {
@@ -350,7 +353,7 @@ function rangeBounds(range: string, now = new Date()): { start: string; end: str
   }
 }
 
-function resolveLogFilters(params: URLSearchParams, admin: boolean, saved: Filters): Filters {
+export function resolveLogFilters(params: URLSearchParams, admin: boolean, saved: Filters): Filters {
   const link = readLogLinkFilters(params);
   // A share or drill-down must not silently inherit stale text filters from local memory.
   const hasLinkFilters = link.range || link.status || params.has('client') ||
@@ -370,6 +373,16 @@ function resolveLogFilters(params: URLSearchParams, admin: boolean, saved: Filte
   };
   if (link.range) {
     const bounds = link.range === 'custom' ? link : rangeBounds(link.range);
+    next.start = bounds.start;
+    next.end = bounds.end;
+  } else if (next.range === 'all') {
+    // "All time" must not inherit stale saved bounds (corrupt/legacy memory).
+    next.start = '';
+    next.end = '';
+  } else if (next.range !== 'custom') {
+    // Restored preset ranges (local memory / old URL without start/end) are relative
+    // to the current day; reusing saved start/end would query a stale calendar window.
+    const bounds = rangeBounds(next.range);
     next.start = bounds.start;
     next.end = bounds.end;
   }
@@ -452,7 +465,7 @@ export default function Logs(): JSX.Element {
     return Number.isSafeInteger(p) && p > 1 ? p : 1;
   });
   // 每页条数走公共 usePageSize（SERVER 档位：服务端真分页无「全部」档，绝不退化全量取数）
-  const [pageSize, setPageSize] = usePageSize(LS_PSZ, SERVER_PAGE_SIZES, 20);
+  const [pageSize, setPageSize] = usePageSize(LS_PSZ, LOG_PAGE_SIZES, 20);
   const size = typeof pageSize === 'number' ? pageSize : 20;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -1652,7 +1665,7 @@ export default function Logs(): JSX.Element {
           page={page}
           totalPages={totalPages}
           size={pageSize}
-          sizes={SERVER_PAGE_SIZES}
+          sizes={LOG_PAGE_SIZES}
           onSizeChange={(n) => { setPageSize(n); setPage(1); }}
           onPageChange={setPage}
         />

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { genSpeed, fmtSpeed, speedTone } from './Logs';
+import { genSpeed, fmtSpeed, speedTone, LOG_PAGE_SIZES, resolveLogFilters } from './Logs';
+import { requestLogFiltersQuery } from '../lib/request-log-query';
 
 describe('生成速度（genSpeed，与上游 A2A requests 页同口径）', () => {
   it('无输出 token 或无总用时 → null（无从算速率）', () => {
@@ -67,5 +68,60 @@ describe('速度语义色档（speedTone）', () => {
     expect(speedTone(20)).toBe('warn');
     expect(speedTone(15)).toBe('warn');
     expect(speedTone(5)).toBe('bad');
+  });
+});
+
+describe('请求日志筛选契约', () => {
+  it('页面条数档位不超过后端单页硬上限 100', () => {
+    expect(LOG_PAGE_SIZES).toEqual([20, 50, 100]);
+    expect(Math.max(...LOG_PAGE_SIZES)).toBeLessThanOrEqual(100);
+  });
+
+  it('恢复预设时间档时按今天重算起止，不复用落盘的旧日期', () => {
+    const saved = {
+      user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '',
+      start: '2020-01-01T00:00', end: '2020-01-02T23:59', range: '7',
+    };
+    const restored = resolveLogFilters(new URLSearchParams(), true, saved);
+    expect(restored.range).toBe('7');
+    expect(restored.start).not.toBe(saved.start);
+    expect(restored.end).not.toBe(saved.end);
+    expect(restored.start).toMatch(/^\d{4}-\d{2}-\d{2}T00:00$/);
+    expect(restored.end).toMatch(/^\d{4}-\d{2}-\d{2}T23:59$/);
+  });
+
+  it('自定义时间档与链接起止原样保留', () => {
+    const saved = {
+      user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '',
+      start: '2026-12-01T09:00', end: '2026-12-02T10:30', range: 'custom',
+    };
+    expect(resolveLogFilters(new URLSearchParams(), true, saved)).toMatchObject({
+      range: 'custom', start: '2026-12-01T09:00', end: '2026-12-02T10:30',
+    });
+    const linked = resolveLogFilters(new URLSearchParams('start=2026-12-12&end=2026-12-13'), true, saved);
+    expect(linked).toMatchObject({
+      range: 'custom', start: '2026-12-12T00:00', end: '2026-12-13T23:59',
+    });
+    const cleared = resolveLogFilters(new URLSearchParams(), true, {
+      ...saved, range: 'all', start: '2020-01-01T00:00', end: '2020-01-02T23:59',
+    });
+    expect(cleared).toMatchObject({ range: 'all', start: '', end: '' });
+  });
+
+  it('真实填入的筛选值全部以 RequestLogQuery 约定的参数名发出', () => {
+    const filters = {
+      user: 'person@example.com', model: 'gpt-4o', channel: 'ch-1', status: 'error',
+      keyword: ' timeout ', client: ' cursor ', key: 'TaIl',
+      start: '2026-12-01T09:00', end: '2026-12-02T10:30',
+    };
+    expect(requestLogFiltersQuery(filters, true)).toEqual({
+      user: 'person@example.com', model: 'gpt-4o', channel: 'ch-1', status: 'error',
+      keyword: 'timeout', client: 'cursor', key_suffix: 'TaIl',
+      start: Math.floor(new Date('2026-12-01T09:00').getTime() / 1000),
+      end: Math.floor(new Date('2026-12-02T10:30').getTime() / 1000),
+    });
+    expect(requestLogFiltersQuery({
+      ...filters, user: '', model: '', channel: '', status: '', keyword: ' ', client: '', key: '', start: '', end: '',
+    }, true)).toEqual({});
   });
 });
