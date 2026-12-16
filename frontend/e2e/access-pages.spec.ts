@@ -121,6 +121,13 @@ test('login fits a short desktop viewport without clipping actions or legal link
   }
 
   await expect(providers).toBeInViewport({ ratio: 1 });
+  const providerButtons = await providers.getByRole('button').all();
+  const [first, second, third] = await Promise.all(providerButtons.map(button => button.boundingBox()));
+  if (!first || !second || !third) throw new Error('Expected three visible sign-in providers');
+  expect(second.y).toBeCloseTo(first.y, 0);
+  expect(third.y).toBeCloseTo(second.y, 0);
+  expect(second.x).toBeGreaterThan(first.x + first.width);
+  expect(third.x).toBeGreaterThan(second.x + second.width);
   await expect(register).toBeInViewport({ ratio: 1 });
   await expect(privacy).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(601);

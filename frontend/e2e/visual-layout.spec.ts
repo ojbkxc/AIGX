@@ -43,7 +43,9 @@ test('登录方式支持键盘切换，重置密码弹窗能返回原表单', as
   await expect(page.locator('#password')).toBeVisible();
 });
 
-test('登录页在桌面和手机都居中，第三方入口单列，支持明暗主题', async ({ page }) => {
+test('登录页在普通桌面和手机居中，第三方入口单列，支持明暗主题', async ({ page, isMobile }) => {
+  // The default desktop device is 720px tall and exercises the compact layout.
+  if (!isMobile) await page.setViewportSize({ width: 1366, height: 900 });
   await page.addInitScript(() => localStorage.setItem('theme', 'light'));
   await page.route('**/api/auth/oauth/providers', (route) =>
     route.fulfill({ json: {
