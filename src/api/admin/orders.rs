@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
 };
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use super::super::openai::AppState;
 use super::common::{error_response, verify_admin, verify_user};
 
 // 这里需要引用主 crate 的订单相关类型
-use crate::payment::order_store::TopUpSettlement;
+use crate::payment::order_store::{TopUpBookCheck, TopUpSettlement};
 use crate::payment::subscription_order::SubscriptionOrder;
 use crate::payment::{EpayConfig, ManualTopUpEvidence, TopUpOrder};
 use crate::user::new_trade_no;
@@ -344,6 +344,55 @@ pub async fn handle_get_order(
     let mut data = admin_order_json(&state, &order);
     data["wallet_check"] = json!(check);
     Ok(Json(json!({ "success": true, "data": data })))
+}
+
+fn ticket_order_evidence(check: TopUpBookCheck) -> Value {
+    let wallet_check = match check {
+        TopUpBookCheck::Matched(_) => "matched",
+        TopUpBookCheck::CreditedPending(_) => "credited_pending",
+        TopUpBookCheck::Mismatch(_) => "mismatch",
+        TopUpBookCheck::NotRecorded => "not_recorded",
+        TopUpBookCheck::Unavailable => "unavailable",
+    };
+    json!({ "wallet_check": wallet_check })
+}
+
+/// Administrator-only reconciliation of an exact top-up order and a ticket's persisted owner.
+pub async fn handle_ticket_order_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((ticket_id, trade_no)): Path<(String, String)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let not_found = || error_response("Order not found for ticket", StatusCode::NOT_FOUND);
+    let owner = state
+        .ticket_store
+        .get(&ticket_id)
+        .filter(|ticket| !ticket.user_id.is_empty())
+        .ok_or_else(not_found)?
+        .user_id;
+    let orders = state.order_store.clone();
+    let users = state.user_store.clone();
+    let inspection = tokio::task::spawn_blocking(move || {
+        orders.inspect_topup_for_owner(&trade_no, &users, Some(&owner))
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "Ticket order inspection worker failed");
+        error_response("Failed to inspect order", StatusCode::INTERNAL_SERVER_ERROR)
+    })?;
+    let (order, check) = inspection.ok_or_else(not_found)?;
+    // Fail closed if the ticket was removed or its owner changed during lookup.
+    if !state
+        .ticket_store
+        .get(&ticket_id)
+        .is_some_and(|ticket| ticket.user_id == order.user_id)
+    {
+        return Err(not_found());
+    }
+    let data = ticket_order_evidence(check);
+    let body = Json(json!({ "success": true, "data": data }));
+    Ok(([(header::CACHE_CONTROL, "no-store")], body).into_response())
 }
 
 /// Legacy DELETE route now archives without deleting the order or payment identity.
@@ -861,6 +910,22 @@ mod tests {
 #[cfg(test)]
 mod manual_order_tests {
     use super::*;
+
+    #[test]
+    fn ticket_order_evidence_only_returns_wallet_comparison_status() {
+        for (check, label) in [
+            (TopUpBookCheck::Matched(105), "matched"),
+            (TopUpBookCheck::CreditedPending(105), "credited_pending"),
+            (TopUpBookCheck::Mismatch(107), "mismatch"),
+            (TopUpBookCheck::NotRecorded, "not_recorded"),
+            (TopUpBookCheck::Unavailable, "unavailable"),
+        ] {
+            assert_eq!(
+                ticket_order_evidence(check),
+                json!({ "wallet_check": label })
+            );
+        }
+    }
 
     #[test]
     fn manual_order_is_pending_and_requires_positive_whole_yuan() {

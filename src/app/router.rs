@@ -442,6 +442,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 对齐 new-api：订单详情 / 手动补单 / 充值试算
         .route("/api/orders/:id", get(api::admin::handle_get_order))
         .route(
+            "/api/admin/tickets/:ticket_id/order-evidence/:trade_no",
+            get(api::admin::handle_ticket_order_evidence),
+        )
+        .route(
             "/api/orders/:id/complete",
             post(api::admin::handle_complete_order),
         )

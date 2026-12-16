@@ -26,6 +26,7 @@ import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../co
 import PageHeader from '../components/PageHeader';
 import { TicketQueues, TicketReview, type TicketQueue } from '../components/TicketAutomation';
 import TicketThread, { needsHuman, ticketDate } from '../components/TicketThread';
+import TicketOrderEvidence from '../components/TicketOrderEvidence';
 
 const LS_PSZ = tablePageSizeKey('tickets');
 const LS_TCOLS = tableColcfgKey('tickets');
@@ -478,6 +479,7 @@ export default function Tickets(): JSX.Element {
                   <p className="form-hint">{t('规则建议仅管理员可见，核对后手动发送。')}</p>
                 </details>
               )}
+              {admin && <TicketOrderEvidence key={detail.id} ticketId={String(detail.id)} />}
               {quotaUserId && (
                 <div className="tk-quota-review">
                   <Link className="btn btn-outline btn-sm"

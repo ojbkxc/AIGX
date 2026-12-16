@@ -994,6 +994,27 @@ try {
     }, customerToken);
     const id = submitted.body?.data?.id;
     if (!submitted.ok || !id) die('工单删除测试未能创建临时工单');
+    const evidencePath = (tradeNo) => adminTickets + '/' + encodeURIComponent(id) +
+      '/order-evidence/' + encodeURIComponent(tradeNo);
+    const beforeEvidence = await account();
+    const [verified, deniedEvidence, foreignEvidence, missingEvidence] = await Promise.all([
+      api(base, 'GET', evidencePath(pending.trade_no), undefined, adminToken),
+      api(base, 'GET', evidencePath(pending.trade_no), undefined, customerToken),
+      api(base, 'GET', evidencePath(cashbackOrder.trade_no), undefined, adminToken),
+      api(base, 'GET', evidencePath('missing-fixture-order'), undefined, adminToken),
+    ]);
+    const afterEvidence = await account();
+    if (!verified.ok || verified.body?.data?.wallet_check !== 'matched' ||
+        Object.keys(verified.body.data).join(',') !== 'wallet_check' ||
+        ![401, 403].includes(deniedEvidence.status) ||
+        foreignEvidence.status !== 404 || missingEvidence.status !== 404 ||
+        JSON.stringify(foreignEvidence.body) !== JSON.stringify(missingEvidence.body) ||
+        !beforeEvidence.ok || !afterEvidence.ok ||
+        beforeEvidence.body?.data?.remaining !== afterEvidence.body?.data?.remaining) {
+      die('工单入账仅管理员按属主核对，只回状态；不读其他账号或改变额度');
+    }
+    log('PASS — 工单充值核对只接受本人订单，只返回入账结论，不修改钱包');
+
     const ownerHide = () => api(base, 'POST', tickets + '/archive', { id }, customerToken);
     const adminHide = () => api(base, 'POST', adminTickets + '/archive', { id }, adminToken);
     const includesTicket = (result) => result.ok && Array.isArray(result.body?.data)

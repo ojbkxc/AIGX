@@ -1387,6 +1387,9 @@ fn paths_accounts_network() -> Value {
         "/api/admin/tickets": {
             "get": op_params("工单", "管理面工单列表", &[query_param("queue", "string", "manual / requested / processing / confirmation")])
         },
+        "/api/admin/tickets/{ticket_id}/order-evidence/{trade_no}": {
+            "get": op_params("工单", "仅管理员核对工单所属用户的站内充值入账，不修改订单或额度", &[path_param("ticket_id"), path_param("trade_no")])
+        },
         "/api/admin/tickets/triage-summary": {
             "get": op("工单", "管理员查看工单队列、自动回复配置及跟进统计，不返回正文或用户信息")
         },
@@ -1739,6 +1742,10 @@ mod tests {
         add("/api/maintenance/records/{id}/retry", &["post"]);
         add("/api/admin/tickets", &["get"]);
         add("/api/admin/tickets/triage-summary", &["get"]);
+        add(
+            "/api/admin/tickets/{ticket_id}/order-evidence/{trade_no}",
+            &["get"],
+        );
         add("/api/tickets/request-human", &["post"]);
         add("/api/admin/tickets/archive", &["post"]);
         add("/api/admin/tickets/close", &["post"]);

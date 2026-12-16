@@ -89,10 +89,23 @@ impl OrderStore {
         trade_no: &str,
         users: &UserStore,
     ) -> Option<(TopUpOrder, TopUpBookCheck)> {
-        let mut order = self.get(trade_no)?;
+        self.inspect_topup_for_owner(trade_no, users, None)
+    }
+
+    pub(crate) fn inspect_topup_for_owner(
+        &self,
+        trade_no: &str,
+        users: &UserStore,
+        owner: Option<&str>,
+    ) -> Option<(TopUpOrder, TopUpBookCheck)> {
+        let get = || {
+            self.get(trade_no)
+                .filter(|order| owner.is_none_or(|id| order.user_id == id))
+        };
+        let mut order = get()?;
         for _ in 0..2 {
             let receipt = users.persisted_topup_receipt(&order.user_id, trade_no);
-            let after = self.get(trade_no)?;
+            let after = get()?;
             if after.status != order.status
                 || after.user_id != order.user_id
                 || after.credited_quota != order.credited_quota
@@ -810,8 +823,14 @@ mod tests {
         old.credited_quota = Some(100);
         orders.insert(&old).unwrap();
         users.credit_topup_once(&other.id, "old", 100).unwrap();
+        assert!(orders
+            .inspect_topup_for_owner("old", &users, Some(&other.id))
+            .is_none());
         assert_eq!(
-            orders.inspect_topup("old", &users).unwrap().1,
+            orders
+                .inspect_topup_for_owner("old", &users, Some(&owner.id))
+                .unwrap()
+                .1,
             TopUpBookCheck::NotRecorded
         );
         users.credit_topup_once(&owner.id, "old", 99).unwrap();
@@ -826,7 +845,12 @@ mod tests {
             orders.inspect_topup("missing-owner", &users).unwrap().1,
             TopUpBookCheck::Unavailable
         );
-        assert!(orders.inspect_topup("missing-order", &users).is_none());
+        assert!(orders
+            .inspect_topup_for_owner("missing-order", &users, Some(&owner.id))
+            .is_none());
+        assert_eq!(orders.get("old").unwrap().status, "paid");
+        assert_eq!(users.get_by_id(&owner.id).unwrap().quota, 149);
+        assert_eq!(users.get_by_id(&other.id).unwrap().quota, 175);
     }
 
     #[test]

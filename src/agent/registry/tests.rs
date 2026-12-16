@@ -318,6 +318,7 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ("/api/user/stripe", "用户侧支付发起（同上）"),
         ("/api/tickets", "工单是用户↔人工的通道；Agent 侧另有 /api/admin/tickets"),
         ("/api/admin/tickets/triage-summary", "仅提供管理员界面的工单分流计数，不作为 AI 工具"),
+        ("/api/admin/tickets/{ticket_id}/order-evidence/{trade_no}", "仅管理员从工单界面手动核对本人充值入账，不开放给 AI 工具"),
         ("/api/admin/tickets/archive", "仅供人工管理员确认后移除关闭工单，不向运维 Agent 开放"),
         ("/api/prompts", "提示词库：未纳入运维工具面规划"),
         (

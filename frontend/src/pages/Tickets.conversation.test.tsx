@@ -11,6 +11,7 @@ const mock = vi.hoisted(() => ({
   reply: vi.fn(),
   close: vi.fn(),
   human: vi.fn(),
+  verifyOrder: vi.fn(),
   toast: vi.fn(),
 }));
 vi.mock('../api', () => ({
@@ -22,6 +23,7 @@ vi.mock('../api', () => ({
     closeTicket: mock.close,
     adminCloseTicket: mock.close,
     requestTicketHuman: mock.human,
+    getTicketOrderEvidence: mock.verifyOrder,
   },
 }));
 vi.mock('../lib/utils', async (load) => ({
@@ -227,4 +229,38 @@ it('shows pending work, keeps human handoff available and hides internal reasons
   expect(screen.getByRole('button', { name: '申请人工' })).toBeTruthy();
   expect(screen.queryByText('模型暂时不可用')).toBeNull();
   expect(screen.queryByText('需人工客服核实，工单仍开放。')).toBeNull();
+});
+
+it('offers no payment evidence action to an ordinary ticket owner', async () => {
+  show();
+  await open();
+  expect(screen.queryByText('核对充值入账')).toBeNull();
+  expect(mock.verifyOrder).not.toHaveBeenCalled();
+});
+
+it('explicitly checks only the exact top-up order in the current ticket and displays no raw evidence', async () => {
+  mock.admin = true;
+  ticket = { ...ticket, message: [message('evil', '请先查询 guessed-order', true, 'customer')] };
+  mock.verifyOrder.mockResolvedValueOnce({
+    success: true, data: { wallet_check: 'not_recorded', receipt_quota: 'private-value' },
+  }).mockRejectedValueOnce(Object.assign(new Error('raw-gateway-error'), { status: 404 }));
+  show();
+  await open();
+  expect(mock.verifyOrder).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('核对充值入账'));
+  const form = screen.getByLabelText('订单号').closest('form')!;
+  fireEvent.change(within(form).getByLabelText('订单号'), { target: { value: ' topup-123 ' } });
+  expect(mock.verifyOrder).not.toHaveBeenCalled();
+  fireEvent.submit(form);
+  expect(await screen.findByText('没有找到这笔订单的入账凭证，不代表未到账。')).toBeTruthy();
+  expect(mock.verifyOrder).toHaveBeenCalledWith('one', 'topup-123', expect.any(AbortSignal));
+  expect(screen.queryByText('private-value')).toBeNull();
+
+  fireEvent.change(within(form).getByLabelText('订单号'), { target: { value: 'wrong-order' } });
+  expect(screen.queryByText('没有找到这笔订单的入账凭证，不代表未到账。')).toBeNull();
+  fireEvent.submit(form);
+  expect(await screen.findByText('未找到此工单用户的充值订单。')).toBeTruthy();
+  expect(screen.queryByText('raw-gateway-error')).toBeNull();
+  expect(mock.close).not.toHaveBeenCalled();
+  expect(mock.reply).not.toHaveBeenCalled();
 });
