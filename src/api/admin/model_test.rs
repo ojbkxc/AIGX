@@ -721,7 +721,7 @@ fn write_test_log(
         cache_hit: false,
         conversation: None,
         filtered_channels: Vec::new(),
-        selected_channel: None,
+        selected_channel: ok.then(|| picked.channel_id.clone()),
         debug: None,
         first_response_ms: None,
         attempts: 1,

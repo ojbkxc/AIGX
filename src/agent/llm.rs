@@ -656,14 +656,14 @@ async fn try_candidates(
     tools: &Option<Vec<serde_json::Value>>,
     key_id: &str,
 ) -> Result<(ChatResponse, String, Option<String>), TryFailure> {
-    let request_id = format!("{key_id}-{}", uuid::Uuid::new_v4());
-    let ctx = BridgeContext::new(request_id.clone(), model.to_string());
-
     let mut last_error: Option<String> = None;
     // 只要有一个候选的失败是「暂时性」的，整轮就值得重试；
     // 全是确定性失败（模型不存在等）才不重试。
     let mut any_recoverable = false;
     for cand in candidates {
+        // 每次发送独立编号，避免同秒切换渠道覆盖 reqlog 主键及索引。
+        let request_id = format!("{key_id}-{}", uuid::Uuid::new_v4());
+        let ctx = BridgeContext::new(request_id.clone(), model.to_string());
         if let Some(cid) = &cand.channel_id {
             state.channel_store.mark_used(cid);
         }
@@ -780,11 +780,17 @@ async fn try_candidates(
     })
 }
 
+fn reported_tokens(usage: Option<crate::bridge::UsageStats>) -> Option<(u64, u64)> {
+    let usage = usage?;
+    let (input, _) = usage.billing_tokens();
+    (input > 0 || usage.completion_tokens > 0).then_some((input, usage.completion_tokens))
+}
+
 /// Agent 推理落请求日志（成功/失败都记，不扣费——运维自环不产生销售成本）。
 ///
 /// - key_id：来源标签（"agent"=运维主循环；"chat_title"=聊天自动标题）
 /// - user_id = None（系统身份）
-/// - input token 按消息文本估算（自环响应 usage 缺失时输出按 0）
+/// - 有上游分项用量时优先使用，缺失时沿用文本估算。
 #[allow(clippy::too_many_arguments)]
 fn record_agent_request_log(
     state: &AppState,
@@ -802,19 +808,20 @@ fn record_agent_request_log(
     status_code: u16,
     error: Option<&str>,
 ) {
-    let input_text: String = req
-        .messages
-        .iter()
-        .filter_map(|m| m.content.clone())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let input_tokens = crate::token_estimate::count_text(model, &input_text) as u64;
-    let output_tokens = resp
-        .map(|r| {
-            let text = r.message.content.clone().unwrap_or_default();
-            crate::token_estimate::count_text(model, &text) as u64
-        })
-        .unwrap_or(0);
+    let (input_tokens, output_tokens) = reported_tokens(resp.map(|r| r.usage)).unwrap_or_else(|| {
+        let input_text = req
+            .messages
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let input = crate::token_estimate::count_text(model, &input_text) as u64;
+        let output = resp.map_or(0, |r| {
+            let text = r.message.content.as_deref().unwrap_or_default();
+            crate::token_estimate::count_text(model, text) as u64
+        });
+        (input, output)
+    });
     let log = crate::log::RequestLog {
         id: request_id.to_string(),
         user_id: None,
@@ -853,7 +860,7 @@ fn record_agent_request_log(
         cache_hit: false,
         conversation: None,
         filtered_channels: Vec::new(),
-        selected_channel: None,
+        selected_channel: resp.and(channel_id).map(str::to_owned),
         debug: None,
         first_response_ms: None,
         attempts: 1,
@@ -917,6 +924,19 @@ pub fn system_message(content: String) -> ChatMessage {
 mod tests {
     use super::{effort_level, keep_global_candidate, routing_model_key, AgentLlmError};
     use crate::config::AgentConfig;
+
+    #[test]
+    fn reported_usage_preserves_zero_output_and_includes_cache() {
+        use crate::bridge::UsageStats;
+        let usage = UsageStats {
+            prompt_tokens: 7,
+            cache_read_tokens: 11,
+            ..UsageStats::default()
+        };
+        assert_eq!(super::reported_tokens(Some(usage)), Some((18, 0)));
+        assert_eq!(super::reported_tokens(Some(UsageStats::default())), None);
+        assert_eq!(super::reported_tokens(None), None);
+    }
 
     #[test]
     fn effort_level_only_accepts_known_levels() {
