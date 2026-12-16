@@ -22,6 +22,7 @@ use crate::storage::FileStore;
 pub mod daily_agg;
 mod export;
 pub mod inflight;
+mod route_attribution;
 pub mod writer;
 
 // ── 客户端名口径：「没读到就是空」 ──────────────────────────────────
@@ -2241,6 +2242,7 @@ pub(crate) fn redact_model_for_non_admin(obj: &mut serde_json::Map<String, Value
 /// `attempt_details`（遮罩后）/ `attempt_details_truncated` / 状态码 / 耗时 /
 /// 错误文案 / token 与费用。
 pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
+    obj.remove("route_attribution");
     for key in [
         "debug",
         "conversation",
@@ -4775,6 +4777,45 @@ mod tests {
     }
 
     #[test]
+    fn admin_csv_adds_route_evidence_without_changing_member_shape() {
+        let s = store();
+        let mut log = RequestLog::new();
+        log.user_id = Some("u1".into());
+        log.status_code = 404;
+        log.channel_id = Some("candidate".into());
+        log.selected_channel = log.channel_id.clone();
+        log.provider = Some("protocol".into());
+        s.requests.add(log).unwrap();
+        for admin in [false, true] {
+            let csv = s
+                .requests
+                .export_csv_filtered(Some("u1"), None, None, None, None, admin);
+            let mut rows = csv.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let header = rows.next().unwrap();
+            let row = rows.next().unwrap();
+            assert_eq!(header.len(), row.len());
+            assert_eq!(row[4], if admin { "candidate" } else { "" });
+            if admin {
+                assert_eq!(
+                    &header[20..],
+                    &[
+                        "route_status",
+                        "final_channel_id",
+                        "final_channel_name",
+                        "final_provider",
+                        "logged_provider"
+                    ]
+                );
+                assert_eq!(&row[20..], &["unknown", "", "", "", "protocol"]);
+            } else {
+                assert_eq!(header.len(), 20);
+                assert!(!csv.contains("candidate"));
+                assert!(!csv.contains("protocol"));
+            }
+        }
+    }
+
+    #[test]
     fn procurement_csv_distinguishes_known_zero_from_legacy_unknown() {
         let s = store();
         let old: RequestLog = serde_json::from_value(serde_json::json!({
@@ -4840,7 +4881,7 @@ mod tests {
             assert_eq!(header[11], "channel_cost");
             assert_eq!(header[17], "client_version");
             assert_eq!(header[18], "station_charge_unconfirmed");
-            assert_eq!(header.last(), Some(&"channel_cost_known"));
+            assert_eq!(header[19], "channel_cost_known");
             let pending = rows.next().unwrap();
             assert_eq!(pending.len(), header.len());
             assert_eq!(pending[0], "pending");
