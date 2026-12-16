@@ -3747,6 +3747,9 @@ impl ChannelStore {
 }
 
 #[cfg(test)]
+mod procurement_tariff;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
