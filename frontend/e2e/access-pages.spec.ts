@@ -103,6 +103,42 @@ test('verified third-party sign-ins are compact secondary actions below the prim
   await Promise.all([page.waitForURL('**/api/auth/google'), google.click()]);
 });
 
+test('login fits a short desktop viewport without clipping actions or legal links', async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({ width: 1024, height: 600 });
+  await page.goto('/login');
+  const password = page.getByLabel('密码', { exact: true });
+  const submit = page.getByRole('button', { name: '登录', exact: true });
+  const providers = page.getByRole('group', { name: '第三方登录' });
+  const register = page.getByRole('link', { name: '还没有账号？立即注册', exact: true });
+  const privacy = page.getByRole('link', { name: '隐私政策', exact: true });
+  await expect(providers.getByRole('button')).toHaveCount(3);
+  await expect(password).toBeInViewport({ ratio: 1 });
+  await expect(submit).toBeInViewport({ ratio: 1 });
+
+  if (isMobile) {
+    await expect(password).toHaveCSS('min-height', '52px');
+    return;
+  }
+
+  await expect(providers).toBeInViewport({ ratio: 1 });
+  await expect(register).toBeInViewport({ ratio: 1 });
+  await expect(privacy).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(601);
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await expect(privacy).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(769);
+
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await expect(password).toHaveCSS('min-height', '52px');
+
+  await page.setViewportSize({ width: 1024, height: 430 });
+  await privacy.scrollIntoViewIfNeeded();
+  await expect(privacy).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1024);
+});
+
 test('provider discovery failure leaves the password form and policy links usable', async ({ page }) => {
   await page.route('**/api/auth/oauth/providers', (route) => route.fulfill({ status: 503 }));
   await page.goto('/login');

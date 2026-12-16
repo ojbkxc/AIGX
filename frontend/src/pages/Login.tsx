@@ -401,7 +401,7 @@ export default function Login(): JSX.Element {
   };
 
   return (
-    <AccessLayout title={totpPending ? t('两步验证') : t('欢迎回来')}>
+    <AccessLayout title={totpPending ? t('两步验证') : t('欢迎回来')} compactOnShortDesktop>
       {error && (
         <div className="error-message" role="alert" aria-live="assertive">{error}</div>
       )}
