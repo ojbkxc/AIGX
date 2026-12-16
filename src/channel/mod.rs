@@ -3545,6 +3545,30 @@ impl ChannelStore {
     }
 
     /// Read availability without taking, refreshing, or clearing a lease.
+    /// Non-consuming evidence that a saved, real channel declares this exact target.
+    /// Unlike ordinary preview, unknown/weak model matches are not evidence for publishing
+    /// a provider-scoped alias.
+    pub(crate) fn has_saved_declared_dispatch_candidate(
+        &self,
+        model: &str,
+        gate: impl Fn(&Channel) -> bool,
+    ) -> bool {
+        self.snapshot().iter().any(|ch| {
+            ch.is_enabled()
+                && !matches!(ch.channel_type, ChannelType::Account | ChannelType::Plugin)
+                && ch
+                    .effective_models()
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(model))
+                && gate(ch)
+                && self.preview_dispatch_exclusion(&ch.id).is_none()
+                && self.circuit_breaker.allows_read_only(&ch.id)
+                && self.aimd_allows(&ch.id)
+                && !self.is_model_isolated(&ch.id, model)
+                && !self.is_transient_model_cooling(&ch.id, model)
+        })
+    }
+
     fn preview_dispatch_exclusion(&self, id: &str) -> Option<&'static str> {
         if self.request_only_failures(id) {
             return None;

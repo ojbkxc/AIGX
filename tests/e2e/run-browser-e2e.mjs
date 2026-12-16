@@ -653,6 +653,99 @@ try {
   if (!modelTestCleanup.ok) die('模型测试 429 夹具清理失败');
   log('PASS — 模型测试区分上游路由冷却与普通 429，不重试');
 
+
+  // Pricing identity must survive a real dispatch failover. Reuse the
+  // existing isolated upstream's 429 and 10/20-token response fixtures.
+  {
+    const primary = 'e2e-rate-limit';
+    const backup = 'e2e-alias-pricing-raw';
+    const sale = 'e2e-alias-pricing-sale';
+    const premium = 'e2e-alias-pricing-premium';
+    const baseUrl = `http://127.0.0.1:${mockInfo.port}/v1`;
+    const channelIds = [];
+    for (const [model, priority] of [[primary, 200], [backup, 100]]) {
+      const channel = await api(base, 'POST', '/api/channels', {
+        name: `alias-pricing-fixture-${model}`, channel_type: 'openai_compatible',
+        base_url: baseUrl, api_key: 'sk-alias-pricing-fixture', status: 'enabled',
+        models: [model], priority,
+      }, adminToken);
+      const id = channel.body?.data?.id;
+      if (!channel.ok || !id) die(`别名计费测试渠道创建失败: HTTP ${channel.status}`);
+      channelIds.push(id);
+    }
+    for (const [model_name, input_price, output_price] of [
+      [primary, 1000, 1000], [backup, 1000, 1000], [sale, 5000, 10000], [premium, 15000, 20000],
+    ]) {
+      const priced = await api(base, 'POST', '/api/pricing', {
+        model_name, input_price, output_price, price_type: 'token',
+      }, adminToken);
+      if (!priced.ok) die(`别名计费测试售价设置失败: HTTP ${priced.status}`);
+    }
+    const mappings = [[sale, primary], [sale, backup], [premium, backup]];
+    const provider = 'openai_compatible';
+    for (const [alias, target] of mappings) {
+      const mapped = await api(base, 'POST', '/api/models/mappings', {
+        alias, target, enabled: true, create: true,
+      }, adminToken);
+      if (!mapped.ok) die(`别名计费测试映射创建失败: HTTP ${mapped.status}`);
+    }
+    const rawDisabled = await api(base, 'POST', '/api/models/state', {
+      provider, id: backup, enabled: false,
+    }, adminToken);
+    if (!rawDisabled.ok) die(`别名计费测试关闭默认自绑定失败: HTTP ${rawDisabled.status}`);
+
+    const aliasKey = await newKey('browser-e2e-alias-billing', [sale, premium, backup]);
+    const catalog = await api(base, 'GET', '/v1/models', undefined, aliasKey.key);
+    if (!catalog.ok || !ids(catalog).includes(sale) || !ids(catalog).includes(premium) ||
+        ids(catalog).includes(backup)) die('关闭自绑定后，仅保留可用的销售别名');
+    const invoke = (model) => api(base, 'POST', '/v1/chat/completions', {
+      model, max_tokens: 32, messages: [{ role: 'user', content: `alias-catalog replay: ${model}` }],
+    }, aliasKey.key);
+    if ((await invoke(backup)).status !== 503) die('原名已定价且在 Key 白名单中，也不能绕过自绑定关闭');
+    for (const model of [sale, premium]) {
+      const response = await invoke(model);
+      if (!response.ok || !response.body?.choices?.[0]?.message?.content) {
+        die(`销售别名调用失败 model=${model}: HTTP ${response.status}`);
+      }
+    }
+    const upstreamCount = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
+    if (!upstreamCount.ok || (await upstreamCount.json()).count !== 3) {
+      die('销售别名的首选上游应实际收到且仅收到一次转发，429 后切换渠道');
+    }
+
+    let billed = [];
+    for (let i = 0; i < 30; i++) {
+      const queried = await api(base, 'GET', '/api/logs/requests?size=25', undefined, adminToken);
+      if (!queried.ok) die(`别名计费日志读取失败: HTTP ${queried.status}`);
+      billed = (queried.body?.data ?? []).filter((row) => row.key_id === aliasKey.id && row.status_code === 200);
+      if (billed.length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    // Fixture usage is 10 input + 20 output, at the fixture's default 200
+    // quota/CNY. The backup model's own tariff would charge 6, not either sale price.
+    if (billed.length !== 2 || ![[sale, 50], [premium, 110]].every(([alias, quota]) =>
+      billed.some((row) => row.origin_model === alias && row.model === backup &&
+        row.channel_id === channelIds[1] && row.input_tokens === 10 &&
+        row.output_tokens === 20 && row.cost === quota))) {
+      die('同一上游的两个别名必须各按自己的销售单价实扣，切换上游不能继承目标单价');
+    }
+    const usage = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+    if (!usage.ok || usage.body?.data?.find((row) => row.id === aliasKey.id)?.used_quota !== 160) {
+      die('别名实扣总额必须等于两条成功记录之和；禁用原名与限流尝试不得重复扣费');
+    }
+    for (const [alias, target] of mappings) {
+      const removed = await api(base, 'POST', '/api/models/mappings/remove', {
+        alias, target,
+      }, adminToken);
+      if (!removed.ok) die('别名计费测试映射清理失败');
+    }
+    for (const id of channelIds) {
+      const removed = await api(base, 'DELETE', `/api/channels/${id}`, { password: E2E_PASS }, adminToken);
+      if (!removed.ok) die('别名计费测试渠道清理失败');
+    }
+    log('PASS — 已禁用的上游自绑定不暴露；两个销售别名在真实故障切换后仍按各自单价扣费');
+  }
+
   // An explicit single-key policy and an inherited multi-key policy must
   // behave identically after a shared 429. No auto retry or cooldown may
   // consume or exclude the second independent request.

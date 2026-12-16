@@ -41,7 +41,7 @@ use serde_json::Value;
 /// 1. 启用且未冷却/未熔断的渠道：`models` 非空 = 白名单，空 = 用发现快照；
 ///    账号型渠道按账号的 `models`（空则回落到渠道声明）；
 /// 2. 聚合为空时对「留空=全部」的渠道做一次懒发现（写回 `discovered_models`）；
-/// 3. 全局别名映射的**对外名**（关掉的别名不算 —— 列出来会让客户端看得到调不通）；
+/// 3. 全局别名的对外名，以及有同供应商已声明候选的启用别名；
 /// 4. 管理员登记的自定义模型。
 ///
 /// 返回 `(模型名, owned_by)`；去重已在内部完成（**大小写不敏感**：`GLM-5.3-Flash`
@@ -111,7 +111,10 @@ pub(crate) async fn collect_available_models(
                             ch.channel_type.as_str(),
                         );
                         for m in &discovered {
-                            if m.is_empty() || !seen.insert(m.to_ascii_lowercase()) {
+                            if m.is_empty()
+                                || state.model_rules.is_disabled(ch.channel_type.as_str(), m)
+                                || !seen.insert(m.to_ascii_lowercase())
+                            {
                                 continue;
                             }
                             model_list.push((m.to_ascii_lowercase(), channel_owned_by));
@@ -124,9 +127,39 @@ pub(crate) async fn collect_available_models(
     }
     // 别名映射的对外名也暴露（供客户端按别名调用；别名无渠道归属，纯名字推断）。
     // 用 active_mappings：关掉的别名不参与改名，列出来会让客户端「看得到调不通」。
-    for name in state.model_mapper.active_mappings().keys() {
-        if seen.insert(name.to_ascii_lowercase()) {
-            model_list.push((name.to_ascii_lowercase(), None));
+    let global_aliases: std::collections::HashSet<_> = state
+        .model_mapper
+        .active_mappings()
+        .keys()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    for name in &global_aliases {
+        if seen.insert(name.clone()) {
+            model_list.push((name.clone(), None));
+        }
+    }
+    let mut scoped: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for entry in state.model_mapper.all_mapping_entries() {
+        if !entry.enabled || entry.target.is_empty() || entry.provider.is_none() {
+            continue;
+        }
+        let name = entry.alias.to_ascii_lowercase();
+        if global_aliases.contains(&name) {
+            continue;
+        }
+        let available = scoped.entry(name.clone()).or_default();
+        if !*available
+            && scoped_alias_has_saved_candidate(
+                &state.channel_store,
+                &state.model_rules,
+                &state.model_mapper,
+                &entry,
+            )
+        {
+            *available = true;
+            if seen.insert(name.clone()) {
+                model_list.push((name, None));
+            }
         }
     }
     for entry in state.model_mapper.custom_models() {
@@ -136,10 +169,40 @@ pub(crate) async fn collect_available_models(
         let owned_by = crate::model::metadata::owned_by_for_channel_type(&entry.provider);
         model_list.push((entry.id.to_ascii_lowercase(), owned_by));
     }
+    // Enabled aliases win over an unrelated raw/custom model with the same ID.
+    // A raw declaration is not evidence for the configured provider binding.
+    model_list.retain(|(name, _)| scoped.get(name).is_none_or(|available| *available));
     model_list
 }
 
 type AvailableModel = (String, Option<&'static str>);
+
+fn scoped_alias_has_saved_candidate(
+    store: &crate::channel::ChannelStore,
+    rules: &crate::model::manage::ModelRules,
+    mapper: &crate::model::ModelMapper,
+    entry: &crate::model::Mapping,
+) -> bool {
+    if entry.provider.is_none()
+        || !entry.enabled
+        || entry.alias.is_empty()
+        || entry.target.is_empty()
+    {
+        return false;
+    }
+    let target = mapper.resolve_chain(&entry.target);
+    let bindings = [(target.clone(), entry.provider.clone())];
+    store.has_saved_declared_dispatch_candidate(&target, |channel| {
+        super::resolve::model_binding_exclusion(
+            rules,
+            &entry.alias,
+            &target,
+            channel.channel_type.as_str(),
+            &bindings,
+        )
+        .is_none()
+    })
+}
 
 fn collect_saved_channel_models(
     state: &AppState,
@@ -698,19 +761,22 @@ pub(crate) async fn handle_get_model(
     // 模型详情有具体 model：走完整校验（含模型白名单），与对话端点口径一致
     let key = verify_api_key_full(&state, &headers, &model)?;
 
-    // 通用语义：渠道声明或映射可解析即认为存在
-    // （models 非空 = 白名单；空 = 全部时以发现快照为准）
-    let in_channels = state.channel_store.list().iter().any(|ch| {
-        ch.is_enabled()
-            && ch
-                .effective_models()
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&model))
-    });
-    // 关掉的别名不算「存在」：与 resolve/list 口径一致，否则详情说存在、
-    // 调用时却按未配别名透传。
-    let mapped = state.model_mapper.is_active(&model);
-    if in_channels || mapped {
+    let channels = state.channel_store.snapshot();
+    let (_, direct) = collect_saved_channel_models(&state, &channels);
+    let in_channels = direct.contains(&model.to_ascii_lowercase());
+    // Keep the global compatibility path separate: provider-scoped entries
+    // need saved route evidence and must not activate the Hub fallback.
+    let bindings = state.model_mapper.enabled_routing_bindings(&model);
+    let mapped = state.model_mapper.is_active(&model)
+        || bindings.iter().any(|entry| {
+            scoped_alias_has_saved_candidate(
+                &state.channel_store,
+                &state.model_rules,
+                &state.model_mapper,
+                entry,
+            )
+        });
+    if mapped || (in_channels && bindings.is_empty()) {
         // 客户出口统一判据（与 /v1/models、/api/models/available 同源）：
         // 未定价 / 已下架 / hidden / 分组受限的模型不提供详情，按「不存在」
         // 处理 —— 否则详情 200 会比清单多泄漏一层存在性与元信息。
@@ -789,6 +855,72 @@ mod shared_catalog_tests {
     const ALIAS_CALL: &str = concat!(".active_mapping", "s()");
     /// 自定义模型登记调用点（前导 `.`，同上）。
     const CUSTOM_CALL: &str = concat!(".custom_model", "s()");
+
+    #[test]
+    fn scoped_alias_requires_a_current_saved_candidate_without_enabling_direct_or_hub() {
+        use crate::channel::{Channel, ChannelStore};
+        use crate::model::{manage::ModelRules, ModelMapper};
+        use crate::storage::FileStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let channels = ChannelStore::new(Arc::new(FileStore::new(dir.path().join("channels"))));
+        let rules = ModelRules::new(Arc::new(FileStore::new(dir.path().join("rules"))));
+        let mapper = ModelMapper::new(Arc::new(FileStore::new(dir.path().join("mapping"))));
+        let channel = |id: &str, provider: &str, status: &str, models: &[&str]| -> Channel {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": id,
+                "channel_type": provider,
+                "base_url": "https://upstream.example.com",
+                "api_key": "sk-test",
+                "status": status,
+                "models": models,
+            }))
+            .unwrap()
+        };
+        channels
+            .add(channel("wrong", "anthropic", "enabled", &["Raw"]))
+            .unwrap();
+        channels
+            .add(channel("empty", "openai_compatible", "enabled", &[]))
+            .unwrap();
+        channels
+            .add(channel(
+                "disabled",
+                "openai_compatible",
+                "disabled",
+                &["Raw"],
+            ))
+            .unwrap();
+        rules
+            .set_enabled("openai_compatible", "raw", false)
+            .unwrap();
+        mapper
+            .upsert_mapping("sale", "raw", Some("openai_compatible"), None, None, None)
+            .unwrap();
+        let mut entry = mapper.enabled_routing_bindings("sale").pop().unwrap();
+        let available =
+            |entry| super::scoped_alias_has_saved_candidate(&channels, &rules, &mapper, entry);
+
+        assert!(!available(&entry));
+        let mut saved = channel("saved", "openai_compatible", "enabled", &[]);
+        saved.discovered_models = vec!["RaW".into()];
+        channels.add(saved).unwrap();
+        assert!(available(&entry));
+        assert!(rules.is_disabled("openai_compatible", "raw"));
+        assert!(!mapper.is_active("sale"));
+
+        channels.mark_cooldown("saved", "test".into(), 60);
+        assert!(!available(&entry));
+        channels.clear_cooldown("saved");
+        assert!(available(&entry));
+        entry.enabled = false;
+        assert!(!available(&entry));
+        entry.enabled = true;
+        entry.alias = "RAW".into();
+        assert!(!available(&entry));
+    }
 
     /// `/v1/models` 走共享聚合函数（而不是自己内联一份）。
     #[test]

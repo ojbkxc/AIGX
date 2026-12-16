@@ -397,10 +397,8 @@ impl ModelMapper {
 
     /// 获取**当前生效**的映射（排除已关闭的别名；只含全局条目）。
     ///
-    /// 对外出口（`/v1/models` 列出别名、CF fallback 判「管理员显式暴露」、
-    /// `/v1/models/{id}` 判存在）必须用这份：关掉的别名不参与改名
-    /// （见 [`resolve`](Self::resolve)），若仍把它列给客户端，就会出现
-    /// 「列表里有、调用时当没配」的欺骗性状态。
+    /// 对外目录保留全局别名的兼容语义；供应商级别名另外校验已保存的路由候选，
+    /// 不进入 CF fallback 判「管理员显式暴露」的全局集合。
     ///
     /// 管理面（模型管理页渲染开关状态）用 [`all_mappings`](Self::all_mappings)
     /// + [`disabled_aliases`](Self::disabled_aliases)，需要看到全部条目。
