@@ -504,7 +504,7 @@ fn push_input_item(messages: &mut Vec<ChatMessage>, item: &Value) {
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
             messages.push(text_message(Role::User, text));
         }
-        "input_image" | "image_url" => {
+        "input_image" | "image_url" | "input_video" | "video_url" => {
             let (text, blocks) = content_to_chat(Some(&Value::Array(vec![item.clone()])));
             messages.push(ChatMessage {
                 role: Role::User,
@@ -568,6 +568,17 @@ fn content_to_chat(content: Option<&Value>) -> (Option<String>, Option<Vec<Value
                             "image_url": { "url": image_url_of(part) },
                         }));
                     }
+                    "input_video" | "video_url" => {
+                        // 视频输入透传：Gemini 桥会转成 inlineData/fileData，
+                        // OpenAI 兼容桥原样转发给支持 video_url 的上游。
+                        let url = media_url_of(part, "video_url");
+                        if !url.is_empty() {
+                            blocks.push(json!({
+                                "type": "video_url",
+                                "video_url": { "url": url },
+                            }));
+                        }
+                    }
                     other => {
                         tracing::debug!(
                             "responses_convert: dropping unsupported content block type '{other}'"
@@ -593,10 +604,15 @@ fn content_to_chat(content: Option<&Value>) -> (Option<String>, Option<Vec<Value
 
 /// 图片块的 url（`image_url` 可为 URL 字符串、`{url}` 对象，或块自带 `url`）。
 fn image_url_of(part: &Value) -> String {
-    match part.get("image_url") {
+    media_url_of(part, "image_url")
+}
+
+/// 媒体块（image_url / video_url）的 url：字符串、`{url}` 对象或块自带 `url`。
+fn media_url_of(part: &Value, key: &str) -> String {
+    match part.get(key) {
         Some(Value::String(url)) => url.clone(),
         Some(Value::Object(_)) => part
-            .pointer("/image_url/url")
+            .pointer(&format!("/{key}/url"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
@@ -1151,6 +1167,40 @@ mod tests {
         assert_eq!(tool.role, Role::Tool);
         assert_eq!(tool.tool_call_id.as_deref(), Some("call_1"));
         assert_eq!(tool.content.as_deref(), Some("sunny"));
+    }
+
+    #[test]
+    fn request_maps_input_array_video_block() {
+        let body = json!({
+            "model": "m1",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        { "type": "input_text", "text": "watch" },
+                        { "type": "input_video", "video_url": "data:video/mp4;base64,AAAA" },
+                        { "type": "video_url", "video_url": { "url": "https://example.test/clip.mp4" } },
+                    ],
+                },
+            ],
+        });
+        let out = request_to_chat(&body).expect("应当转换成功");
+        let user = &out.chat.messages[0];
+        assert_eq!(user.content.as_deref(), Some("watch"));
+        let blocks = user
+            .content_blocks
+            .as_ref()
+            .expect("视频应触发 content_blocks");
+        assert_eq!(blocks[0], json!({ "type": "text", "text": "watch" }));
+        assert_eq!(
+            blocks[1],
+            json!({ "type": "video_url", "video_url": { "url": "data:video/mp4;base64,AAAA" } })
+        );
+        assert_eq!(
+            blocks[2],
+            json!({ "type": "video_url", "video_url": { "url": "https://example.test/clip.mp4" } })
+        );
     }
 
     #[test]

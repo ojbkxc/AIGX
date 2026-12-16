@@ -28,6 +28,17 @@ export function ChatImageIcon({ size = 15, className }: ChatIconProps) {
   )
 }
 
+export function ChatVideoIcon({ size = 15, className }: ChatIconProps) {
+  return (
+    <svg viewBox='0 0 24 24' width={size} height={size} className={className} aria-hidden='true'>
+      <g fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' strokeLinejoin='round'>
+        <rect x='3.5' y='5.5' width='13' height='13' rx='2.4' />
+        <path d='M16.5 10.2l4.2-2.4v8.4l-4.2-2.4z' />
+      </g>
+    </svg>
+  )
+}
+
 export function ChatFileIcon({ size = 15, className }: ChatIconProps) {
   return (
     <svg viewBox='0 0 24 24' width={size} height={size} className={className} aria-hidden='true'>

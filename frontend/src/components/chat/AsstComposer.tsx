@@ -33,14 +33,15 @@ import {
   ChatShieldIcon,
   ChatSlidersIcon,
   ChatStopIcon,
+  ChatVideoIcon,
 } from '../../pages/chat-icons';
 import { AsstFileChips } from './AsstMessages';
-import { MAX_IMAGE_BYTES, MAX_IMAGES } from './asst-attach';
+import { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_VIDEOS, MAX_VIDEO_BYTES } from './asst-attach';
 
 /** 附件上限从 `asst-attach` 再导出：判据只有一份（那边同时有文本附件上限）。
  *  此前 composer 自带一份 `6 / 10MB`，与 `planAttachmentAdd` 的两个常量并存 ——
  *  改一处忘一处就是「界面说 6 张、实际收了 3 张」这类对不上的 bug。 */
-export { MAX_IMAGE_BYTES, MAX_IMAGES };
+export { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_VIDEOS, MAX_VIDEO_BYTES };
 
 /** 字节数 → 人性化尺寸（composer 底部的附件合计用；纯展示，自带实现） */
 function formatSize(bytes: number): string {
@@ -63,10 +64,13 @@ export interface AsstComposerProps {
   onDraftChange: (value: string) => void;
   onInsertPrompt?: (value: string) => void;
   images: string[];
+  videos?: string[];
   files: AsstTextFile[];
   onAddImages: (files: FileList | File[]) => void;
+  onAddVideos?: (files: FileList | File[]) => void;
   onAddFiles: (files: FileList | File[]) => void;
   onRemoveImage: (index: number) => void;
+  onRemoveVideo?: (index: number) => void;
   onRemoveFile: (index: number) => void;
   modelMemoryOwner?: string;
   canRememberModels?: () => boolean;
@@ -119,7 +123,8 @@ function levelLabel(level: string | null, follow: string): string {
 function AsstComposer(props: AsstComposerProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    draft, onDraftChange, onInsertPrompt, images, files, onAddImages, onAddFiles, onRemoveImage, onRemoveFile,
+    draft, onDraftChange, onInsertPrompt, images, videos = [], files,
+    onAddImages, onAddVideos, onAddFiles, onRemoveImage, onRemoveVideo, onRemoveFile,
     models, model, modelsLoading, onRefreshModels, onPickModel,
     reasoning, onPickReasoning, mode, modeDisabled, onModeChange,
     busy, awaiting, canSend, onSend, onStop,
@@ -134,6 +139,7 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
     if (textareaRef) textareaRef.current = node;
   }, [textareaRef]);
   const imgRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -207,10 +213,12 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
   const routeFiles = useCallback((picked: FileList | File[]): void => {
     const list = Array.from(picked);
     const pictureFiles = list.filter((file) => file.type.startsWith('image/'));
-    const textFiles = list.filter((file) => !file.type.startsWith('image/'));
+    const videoFiles = list.filter((file) => file.type.startsWith('video/'));
+    const textFiles = list.filter((file) => !file.type.startsWith('image/') && !file.type.startsWith('video/'));
     if (pictureFiles.length) onAddImages(pictureFiles);
+    if (videoFiles.length && onAddVideos) onAddVideos(videoFiles);
     if (textFiles.length) onAddFiles(textFiles);
-  }, [onAddFiles, onAddImages]);
+  }, [onAddFiles, onAddImages, onAddVideos]);
 
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
     const items = event.clipboardData?.items;
@@ -267,6 +275,26 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
                   title={t('移除')}
                   aria-label={t('移除')}
                   onClick={() => onRemoveImage(index)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {videos.length > 0 && (
+          <div className="asst-atts">
+            {videos.map((url, index) => (
+              <div className="asst-att" key={index}>
+                <video className="asst-att-img" src={url} muted controls preload="metadata"
+                  aria-label={t('视频 {{n}}', { n: index + 1 })} />
+                <button
+                  type="button"
+                  className="asst-att-x"
+                  title={t('移除')}
+                  aria-label={t('移除')}
+                  onClick={() => onRemoveVideo?.(index)}
                 >
                   ✕
                 </button>
@@ -353,6 +381,17 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
             }}
           />
           <input
+            ref={videoRef}
+            type="file"
+            accept="video/*"
+            multiple
+            hidden
+            onChange={(event) => {
+              if (event.currentTarget.files?.length) routeFiles(event.currentTarget.files);
+              event.currentTarget.value = '';
+            }}
+          />
+          <input
             ref={fileRef}
             type="file"
             accept=".json,.txt,.md,.info,application/json,text/plain"
@@ -378,6 +417,12 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
                   onClick={() => { setInsertOpen(false); imgRef.current?.click(); }}>
                   <ChatImageIcon size={14} /> {t('添加图片')}
                 </button>
+                {onAddVideos && (
+                  <button type="button" className="asst-pick-row"
+                    onClick={() => { setInsertOpen(false); videoRef.current?.click(); }}>
+                    <ChatVideoIcon size={14} /> {t('添加视频')}
+                  </button>
+                )}
                 <button type="button" className="asst-pick-row"
                   onClick={() => { setInsertOpen(false); fileRef.current?.click(); }}>
                   <ChatFileIcon size={14} /> {t('添加文本文件')}
@@ -416,6 +461,17 @@ function AsstComposer(props: AsstComposerProps): JSX.Element {
           >
             <ChatFileIcon size={15} />
           </button>
+          {onAddVideos && (
+            <button
+              type="button"
+              className="asst-round"
+              title={t('添加视频（单个 ≤ 4MB）')}
+              aria-label={t('添加视频')}
+              onClick={() => videoRef.current?.click()}
+            >
+              <ChatVideoIcon size={15} />
+            </button>
+          )}
 
             </>
           )}

@@ -55,9 +55,11 @@ import type { ChatStreamUsage, ToolCallDelta } from '../types';
 import {
   MAX_IMAGES,
   MAX_TEXT_FILES,
+  MAX_VIDEOS,
   clearAttachments,
   planAttachmentAdd,
   prepareImage,
+  readAsDataUrl,
   textFileOutcome,
   userContentWithFiles,
   type AttachmentSkipReason,
@@ -339,6 +341,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const [draft, setDraft] = useState('');
   const composerRevision = useRef(0);
   const [images, setImages] = useState<string[]>([]);
+  const [videos, setVideos] = useState<string[]>([]);
   const [files, setFiles] = useState<AsstTextFile[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -708,10 +711,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   /** 已添加张数/个数的 ref 镜像：连续拖两次时 state 还没刷新，闭包里读到的是旧值 */
   const imagesRef = useRef<string[]>([]);
   imagesRef.current = images;
+  const videosRef = useRef<string[]>([]);
+  videosRef.current = videos;
   const filesRef = useRef<AsstTextFile[]>([]);
   filesRef.current = files;
   /** 读取中的张数（异步读取也要占额度，否则快速连拖能突破上限） */
   const pendingImagesRef = useRef(0);
+  const pendingVideosRef = useRef(0);
   const pendingFilesRef = useRef(0);
   const [attachmentsReading, setAttachmentsReading] = useState(false);
   /** 附件代次：发送/切会话清空后，迟到的读取结果不再落回输入区 */
@@ -723,10 +729,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const resetAttachments = useCallback((): void => {
     attachGenRef.current += 1;
     pendingImagesRef.current = 0;
+    pendingVideosRef.current = 0;
     pendingFilesRef.current = 0;
     setAttachmentsReading(false);
     const empty = clearAttachments();
     setImages(empty.images);
+    setVideos(empty.videos);
     setFiles(empty.files);
   }, []);
 
@@ -737,6 +745,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const send = useCallback(async (
     text: string,
     extraImages: string[],
+    extraVideos: string[],
     extraFiles: AsstTextFile[],
     base?: DebugMessage[],
     reusePostedContent = false,
@@ -761,13 +770,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }
     // 正则预设·send：发送前改写用户输入（真正发出去/落库的内容）。
     const content = reusePostedContent ? text : applyRegexPresets(text.trim(), 'send');
-    if ((!content && !extraImages.length && !extraFiles.length) || busyRef.current) return;
+    if ((!content && !extraImages.length && !extraVideos.length && !extraFiles.length) || busyRef.current) return;
     const model = configRef.current.model;
     if (!model) {
       addToast(t('请先选择模型'), 'error');
       return;
     }
-    const attachments = extraImages.map((url) => ({ kind: 'image' as const, url }));
+    const attachments = [
+      ...extraImages.map((url) => ({ kind: 'image' as const, url })),
+      ...extraVideos.map((url) => ({ kind: 'video' as const, url })),
+    ];
     const originalMessages = messagesRef.current;
     const priorMessages = base ?? originalMessages;
     const submittedRevision = composerRevision.current;
@@ -1365,8 +1377,9 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     composerRevision.current += 1;
     setDraft(target.content);
     setEditingIndex(index);
-    // P2-1：把原消息的图片/文本附件一并回填，避免「编辑带图消息 → 图静默丢失」
+    // P2-1：把原消息的图片/视频/文本附件一并回填，避免「编辑带图消息 → 图静默丢失」
     setImages(target.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? []);
+    setVideos(target.attachments?.filter((a) => a.kind === 'video').map((a) => a.url) ?? []);
     setFiles(target.files ?? []);
   }, []);
 
@@ -1408,6 +1421,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     void send(
       previousUser.content,
       previousUser.attachments?.filter((a) => a.kind === 'image').map((a) => a.url) ?? [],
+      previousUser.attachments?.filter((a) => a.kind === 'video').map((a) => a.url) ?? [],
       previousUser.files ?? [],
       base,
       true,
@@ -1451,7 +1465,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   }, [addToast, dreamlandSessionId, guardBusy, openDreamlandSession, persistSessions, saveActiveNow, t]);
 
   const syncReading = useCallback((): void => {
-    setAttachmentsReading(pendingImagesRef.current > 0 || pendingFilesRef.current > 0);
+    setAttachmentsReading(pendingImagesRef.current > 0 || pendingVideosRef.current > 0 || pendingFilesRef.current > 0);
   }, []);
 
   const skipText = useCallback((reason: AttachmentSkipReason, name: string): string => {
@@ -1460,12 +1474,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         return `${t('图片过大（上限 10MB）')}：${name}`;
       case 'too-many-images':
         return t('最多 6 张图片');
+      case 'video-too-large':
+        return `${t('视频过大（上限 4MB）')}：${name}`;
+      case 'too-many-videos':
+        return t('一次最多 1 个视频');
       case 'file-too-large':
         return `${t('文本附件过大（上限 512KB）')}：${name}`;
       case 'too-many-files':
         return t('一次最多 3 个文本附件');
       default:
-        return t('只支持图片和 JSON / .info 文本文件，已跳过：{{name}}', { name });
+        return t('只支持图片、视频和 JSON / .info 文本文件，已跳过：{{name}}', { name });
     }
   }, [t]);
 
@@ -1476,6 +1494,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       fileCount: filesRef.current.length,
       pendingImages: pendingImagesRef.current,
       pendingFiles: pendingFilesRef.current,
+      videoCount: videosRef.current.length,
+      pendingVideos: pendingVideosRef.current,
     }, incoming);
     for (const skipped of plan.skipped) {
       addToast(skipText(skipped.reason, skipped.name), skipped.reason === 'too-many-images' ? 'warning' : 'error');
@@ -1504,6 +1524,43 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     }
   }, [addToast, skipText, syncReading, t]);
 
+  const addVideos = useCallback((picked: FileList | File[]): void => {
+    const incoming = Array.from(picked) as unknown as FileLike[];
+    const plan = planAttachmentAdd({
+      imageCount: imagesRef.current.length,
+      fileCount: filesRef.current.length,
+      pendingImages: pendingImagesRef.current,
+      pendingFiles: pendingFilesRef.current,
+      videoCount: videosRef.current.length,
+      pendingVideos: pendingVideosRef.current,
+    }, incoming);
+    for (const skipped of plan.skipped) {
+      addToast(skipText(skipped.reason, skipped.name), skipped.reason === 'too-many-videos' ? 'warning' : 'error');
+    }
+    if (!plan.videos.length) return;
+    composerRevision.current += 1;
+    const accepted = new Set<FileLike>(plan.videos);
+    const generation = attachGenRef.current;
+    pendingVideosRef.current += plan.videos.length;
+    syncReading();
+    for (const file of Array.from(picked)) {
+      if (!accepted.has(file as unknown as FileLike)) continue;
+      void readAsDataUrl(file)
+        .then((url) => {
+          if (generation !== attachGenRef.current) return;
+          if (!url) return;
+          setVideos((prev) => (prev.length >= MAX_VIDEOS ? prev : [...prev, url]));
+        })
+        .catch(() => {
+          addToast(t('读取视频失败'), 'error');
+        })
+        .finally(() => {
+          pendingVideosRef.current = Math.max(0, pendingVideosRef.current - 1);
+          syncReading();
+        });
+    }
+  }, [addToast, skipText, syncReading, t]);
+
   const addFiles = useCallback((picked: FileList | File[]): void => {
     const incoming = Array.from(picked) as unknown as FileLike[];
     const plan = planAttachmentAdd({
@@ -1511,12 +1568,17 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       fileCount: filesRef.current.length,
       pendingImages: pendingImagesRef.current,
       pendingFiles: pendingFilesRef.current,
+      videoCount: videosRef.current.length,
+      pendingVideos: pendingVideosRef.current,
     }, incoming);
-    // 分流：图片走图片链路（拖进来一张 png 到「文本文件」入口时不该被当 JSON 拒掉）
+    // 分流：图片/视频走各自链路（拖进来一张 png 到「文本文件」入口时不该被当 JSON 拒掉）
     const imagePicked = Array.from(picked).filter((file) => file.type.startsWith('image/'));
     if (imagePicked.length) addImages(imagePicked);
+    const videoPicked = Array.from(picked).filter((file) => file.type.startsWith('video/'));
+    if (videoPicked.length) addVideos(videoPicked);
     for (const skipped of plan.skipped) {
-      if (skipped.reason === 'too-many-images' || skipped.reason === 'image-too-large') continue;
+      if (skipped.reason === 'too-many-images' || skipped.reason === 'image-too-large'
+        || skipped.reason === 'too-many-videos' || skipped.reason === 'video-too-large') continue;
       addToast(skipText(skipped.reason, skipped.name), 'error');
     }
     if (!plan.textFiles.length) return;
@@ -1549,7 +1611,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
           syncReading();
         });
     }
-  }, [addImages, addToast, skipText, syncReading, t]);
+  }, [addImages, addToast, addVideos, skipText, syncReading, t]);
 
   /* ── 派生 ── */
   const sessionItems: AsstSessionItem[] = useMemo(
@@ -1610,6 +1672,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     composerRevision.current += 1;
     setImages((prev) => prev.filter((_, i) => i !== index));
   }, []);
+  const removeVideo = useCallback((index: number) => {
+    composerRevision.current += 1;
+    setVideos((prev) => prev.filter((_, i) => i !== index));
+  }, []);
   const removeFile = useCallback((index: number) => {
     composerRevision.current += 1;
     setFiles((prev) => prev.filter((_, i) => i !== index));
@@ -1629,8 +1695,8 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   // P1-2：编辑态下按 editingIndex 截断后再发（真正的截断点），非编辑态走普通发送。
   const sendDraft = useCallback(() => {
     const base = editingIndex !== null ? messagesRef.current.slice(0, editingIndex) : undefined;
-    void send(draft, images, files, base);
-  }, [send, draft, images, files, editingIndex]);
+    void send(draft, images, videos, files, base);
+  }, [send, draft, images, videos, files, editingIndex]);
   const previewSuggestion = useCallback((text: string) => {
     composerRevision.current += 1;
     setDraft((previous) => insertSuggestion(previous, text));
@@ -1934,10 +2000,13 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               onInsertPrompt={previewSuggestion}
               textareaRef={composerRef}
               images={images}
+              videos={videos}
               files={files}
               onAddImages={addImages}
+              onAddVideos={addVideos}
               onAddFiles={addFiles}
               onRemoveImage={removeImage}
+              onRemoveVideo={removeVideo}
               onRemoveFile={removeFile}
               models={models}
               modelMemoryOwner={modelMemoryOwner}
@@ -1953,7 +2022,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
               onModeChange={changeMode}
               busy={busy}
               awaiting={false}
-              canSend={!switchingSessionId && !dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || files.length)}
+              canSend={!switchingSessionId && !dreamlandCastMissing && !busy && !loading && !loadError && !attachmentsReading && Boolean(config.model) && Boolean(draft.trim() || images.length || videos.length || files.length)}
               onSend={sendDraft}
               onStop={stop}
               modelAvailable={availability.available}

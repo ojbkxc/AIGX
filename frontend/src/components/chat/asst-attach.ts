@@ -21,6 +21,10 @@
 export const MAX_IMAGES = 6;
 /** 单张图片字节上限 */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** 一次最多几个视频（data URL 随历史重放，单个上限已按请求体预算收紧） */
+export const MAX_VIDEOS = 1;
+/** 单个视频字节上限：默认请求体上限 25 MB，base64 膨胀约 4/3，留出历史消息余量 */
+export const MAX_VIDEO_BYTES = 4 * 1024 * 1024;
 /** 一次最多几个文本附件 */
 export const MAX_TEXT_FILES = 3;
 /** 单个文本附件字节上限（凭证 JSON 通常只有几 KB） */
@@ -91,12 +95,16 @@ export type AttachmentSkipReason =
   | 'unsupported-type'
   | 'image-too-large'
   | 'too-many-images'
+  | 'video-too-large'
+  | 'too-many-videos'
   | 'file-too-large'
   | 'too-many-files';
 
 export interface AttachmentPlan {
   /** 收下的图片 */
   images: FileLike[];
+  /** 收下的视频 */
+  videos: FileLike[];
   /** 收下的文本附件 */
   textFiles: FileLike[];
   /** 被跳过的（带原因与文件名，界面据此逐条提示） */
@@ -111,6 +119,9 @@ export interface AttachmentState {
   /** 正在读取的张数（读取中也要占额度，否则快速连点能突破上限） */
   pendingImages?: number;
   pendingFiles?: number;
+  /** 已添加的视频个数 */
+  videoCount?: number;
+  pendingVideos?: number;
 }
 
 /**
@@ -124,12 +135,27 @@ export function planAttachmentAdd(
   incoming: readonly FileLike[],
 ): AttachmentPlan {
   const images: FileLike[] = [];
+  const videos: FileLike[] = [];
   const textFiles: FileLike[] = [];
   const skipped: AttachmentPlan['skipped'] = [];
   let imageRoom = MAX_IMAGES - state.imageCount - (state.pendingImages ?? 0);
+  let videoRoom = MAX_VIDEOS - (state.videoCount ?? 0) - (state.pendingVideos ?? 0);
   let fileRoom = MAX_TEXT_FILES - state.fileCount - (state.pendingFiles ?? 0);
 
   for (const file of incoming) {
+    if (file.type.startsWith('video/')) {
+      if (file.size > MAX_VIDEO_BYTES) {
+        skipped.push({ name: file.name, reason: 'video-too-large' });
+        continue;
+      }
+      if (videoRoom <= 0) {
+        skipped.push({ name: file.name, reason: 'too-many-videos' });
+        continue;
+      }
+      videoRoom -= 1;
+      videos.push(file);
+      continue;
+    }
     const isImage = file.type.startsWith('image/');
     if (isImage) {
       if (file.size > MAX_IMAGE_BYTES) {
@@ -159,7 +185,7 @@ export function planAttachmentAdd(
     fileRoom -= 1;
     textFiles.push(file);
   }
-  return { images, textFiles, skipped };
+  return { images, videos, textFiles, skipped };
 }
 
 /** 文本读出来的结果（空文件 / 二进制 / 正常，界面按三种形态分别提示） */
@@ -309,6 +335,6 @@ export function imageIncompatibility(images: readonly string[], supportsImages: 
 }
 
 /** 上下文用完/切换会话时清附件（A2A 在发送成功、切会话、新建对话三处清） */
-export function clearAttachments(): { images: string[]; files: AssistantTextFile[] } {
-  return { images: [], files: [] };
+export function clearAttachments(): { images: string[]; videos: string[]; files: AssistantTextFile[] } {
+  return { images: [], videos: [], files: [] };
 }

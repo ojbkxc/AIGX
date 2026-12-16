@@ -393,6 +393,7 @@ impl GeminiBridge {
 }
 
 /// 将 `content_blocks`（OpenAI / Responses 多模态数组）转为 Gemini `parts`。
+/// 支持文本、图像与视频：data URI 走 `inlineData`，`gs://` / `https://` 走 `fileData`。
 pub(crate) fn append_gemini_content_parts(parts: &mut Vec<Value>, blocks: &[Value]) {
     for b in blocks {
         match b.get("type").and_then(Value::as_str) {
@@ -406,25 +407,39 @@ pub(crate) fn append_gemini_content_parts(parts: &mut Vec<Value>, blocks: &[Valu
                 }
             }
             Some("image_url") | Some("input_image") => {
-                let url = b.get("image_url").and_then(|u| {
-                    u.as_str()
-                        .map(String::from)
-                        .or_else(|| u.get("url").and_then(Value::as_str).map(String::from))
-                });
-                if let Some(url) = url {
-                    if let Some((mime, data)) = parse_gemini_data_uri(&url) {
-                        parts.push(serde_json::json!({
-                            "inlineData": { "mimeType": mime, "data": data }
-                        }));
-                    } else if url.starts_with("gs://") || url.starts_with("https://") {
-                        parts.push(serde_json::json!({
-                            "fileData": { "fileUri": url }
-                        }));
-                    }
+                if let Some(url) = media_url(b, "image_url") {
+                    push_gemini_media_part(parts, &url);
+                }
+            }
+            Some("video_url") | Some("input_video") | Some("video") => {
+                if let Some(url) = media_url(b, "video_url").or_else(|| media_url(b, "video")) {
+                    push_gemini_media_part(parts, &url);
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// 取媒体块的 URL：`{url}` 对象、裸字符串或块自带的 `url` 字段。
+fn media_url(part: &Value, key: &str) -> Option<String> {
+    let raw = part.get(key)?;
+    raw.as_str()
+        .map(String::from)
+        .or_else(|| raw.get("url").and_then(Value::as_str).map(String::from))
+        .or_else(|| part.get("url").and_then(Value::as_str).map(String::from))
+}
+
+/// data URI → `inlineData`；远程 `gs://` / `https://` → `fileData`。
+fn push_gemini_media_part(parts: &mut Vec<Value>, url: &str) {
+    if let Some((mime, data)) = parse_gemini_data_uri(url) {
+        parts.push(serde_json::json!({
+            "inlineData": { "mimeType": mime, "data": data }
+        }));
+    } else if url.starts_with("gs://") || url.starts_with("https://") {
+        parts.push(serde_json::json!({
+            "fileData": { "fileUri": url }
+        }));
     }
 }
 
@@ -2083,6 +2098,49 @@ mod tests {
         assert_eq!(
             body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             1024
+        );
+    }
+
+    /// content_blocks 的视频块必须进 Gemini parts（此前 `_ => {}` 静默丢弃，
+    /// 上游只看到文本，模型会回答“无法观看视频”）。
+    #[test]
+    fn append_gemini_content_parts_keeps_video_blocks() {
+        let mut parts = Vec::new();
+        append_gemini_content_parts(
+            &mut parts,
+            &[
+                json!({"type": "text", "text": "describe"}),
+                json!({"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}),
+                json!({"type": "input_video", "video_url": "https://example.test/clip.mp4"}),
+                json!({"type": "video", "video": {"url": "gs://bucket/clip.mp4"}}),
+            ],
+        );
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "video/mp4");
+        assert_eq!(parts[1]["inlineData"]["data"], "AAAA");
+        assert_eq!(
+            parts[2]["fileData"]["fileUri"],
+            "https://example.test/clip.mp4"
+        );
+        assert_eq!(parts[3]["fileData"]["fileUri"], "gs://bucket/clip.mp4");
+    }
+
+    /// 图像块回归：url 对象/裸字符串与 https 链接仍按原口径转换。
+    #[test]
+    fn append_gemini_content_parts_keeps_image_blocks() {
+        let mut parts = Vec::new();
+        append_gemini_content_parts(
+            &mut parts,
+            &[
+                json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}),
+                json!({"type": "input_image", "image_url": "https://example.test/a.png"}),
+            ],
+        );
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(
+            parts[1]["fileData"]["fileUri"],
+            "https://example.test/a.png"
         );
     }
 

@@ -9,6 +9,8 @@ import {
   MAX_IMAGES,
   MAX_TEXT_FILES,
   MAX_TEXT_FILE_BYTES,
+  MAX_VIDEOS,
+  MAX_VIDEO_BYTES,
   planAttachmentAdd,
   textFileOutcome,
   userContentWithFiles,
@@ -48,6 +50,30 @@ describe('asst-attach — 上限分拣', () => {
     ]);
     expect(big.images).toHaveLength(0);
     expect(big.skipped).toEqual([{ name: 'big.png', reason: 'image-too-large' }]);
+  });
+
+  it('视频 1 个、单个 4 MB；超限给出逐条原因', () => {
+    const plan = planAttachmentAdd({ imageCount: 0, fileCount: 0 }, [
+      file('clip.mp4', 'video/mp4'),
+      file('second.mp4', 'video/mp4'),
+      file('huge.mp4', 'video/mp4', MAX_VIDEO_BYTES + 1),
+    ]);
+    expect(plan.videos.map((v) => v.name)).toEqual(['clip.mp4']);
+    expect(plan.skipped).toEqual([
+      { name: 'second.mp4', reason: 'too-many-videos' },
+      { name: 'huge.mp4', reason: 'video-too-large' },
+    ]);
+    expect(plan.images).toHaveLength(0);
+    expect(MAX_VIDEOS).toBe(1);
+  });
+
+  it('读取中的视频也占额度', () => {
+    const plan = planAttachmentAdd(
+      { imageCount: 0, fileCount: 0, videoCount: 0, pendingVideos: 1 },
+      [file('clip.mp4', 'video/mp4')],
+    );
+    expect(plan.videos).toHaveLength(0);
+    expect(plan.skipped[0].reason).toBe('too-many-videos');
   });
 
   it('读取中的张数也占额度（异步读取期间连拖不能突破上限）', () => {

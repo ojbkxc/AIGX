@@ -481,6 +481,7 @@ fn chat_message_text(m: &crate::bridge::ChatMessage) -> String {
                     }
                 }
                 "image_url" | "image" | "input_image" => out.push_str("[image]"),
+                "video_url" | "video" | "input_video" => out.push_str("[video]"),
                 "audio" | "input_audio" => out.push_str("[audio]"),
                 _ => {}
             }
@@ -531,6 +532,7 @@ fn text_of(m: &serde_json::Value) -> String {
                     }
                     // 多模态图片/音频只留占位，不存 base64（会撑爆存储）
                     "image_url" | "image" | "input_image" => out.push_str("[image]"),
+                    "video_url" | "video" | "input_video" => out.push_str("[video]"),
                     "audio" | "input_audio" => out.push_str("[audio]"),
                     _ => {}
                 }
@@ -4767,7 +4769,7 @@ mod tests {
         assert_eq!(conv.messages[0].text, "你好");
     }
 
-    /// 多模态内容块：文本拼接，图片/音频只留占位（不存 base64）。
+    /// 多模态内容块：文本拼接，图片/视频/音频只留占位（不存 base64）。
     #[test]
     fn conversation_flattens_multimodal_blocks() {
         let msgs = vec![serde_json::json!({
@@ -4775,11 +4777,12 @@ mod tests {
             "content": [
                 {"type": "text", "text": "描述这张图"},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,BBBB"}},
                 {"type": "audio", "input_audio": {"data": "BBBB"}}
             ]
         })];
         let conv = LogConversation::from_messages(&msgs);
-        assert_eq!(conv.messages[0].text, "描述这张图[image][audio]");
+        assert_eq!(conv.messages[0].text, "描述这张图[image][video][audio]");
         assert!(!conv.messages[0].text.contains("base64"));
     }
 

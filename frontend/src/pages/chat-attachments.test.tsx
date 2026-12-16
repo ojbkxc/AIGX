@@ -48,13 +48,14 @@ const apiMock = vi.hoisted(() => ({
   forkChatSession: vi.fn(),
   replaceChatMessages: vi.fn(),
   testChannelChat: vi.fn(),
+  testChannelChatStream: vi.fn(),
   getAgentConfig: vi.fn(),
   getChatSettings: vi.fn(),
   listChannels: vi.fn(),
   saveChatSettings: vi.fn(),
 }));
 
-vi.mock('../api', () => ({ api: apiMock }));
+vi.mock('../api', () => ({ api: apiMock, testChannelChatStream: apiMock.testChannelChatStream }));
 
 import Chat from './Chat';
 
@@ -126,5 +127,40 @@ describe('/chat 附件接线', () => {
     await waitFor(() => expect(screen.getByText('x.json')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '移除' }));
     await waitFor(() => expect(screen.queryByText('x.json')).toBeNull());
+  });
+
+  it('粘贴视频会进附件行，发送时携带 video_url 块', async () => {
+    localStorage.setItem('token', 'fixture-token');
+    apiMock.testChannelChatStream.mockResolvedValueOnce(undefined);
+    render(<Chat />);
+    await screen.findByText('开始一个新对话');
+
+    const clip = new File(['AAAA'], 'clip.mp4', { type: 'video/mp4' });
+    paste([clip]);
+    const preview = await waitFor(() => {
+      const video = document.querySelector('video.asst-att-img');
+      if (!video) throw new Error('video preview not ready');
+      return video;
+    });
+    expect(preview.getAttribute('src')).toMatch(/^data:video\/mp4;base64,/);
+
+    fireEvent.change(screen.getByRole('textbox', { name: '聊天输入框' }), {
+      target: { value: '看看这个视频' },
+    });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: '发送' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalled());
+    const payload = apiMock.testChannelChatStream.mock.calls[0][0] as {
+      message: string | Array<Record<string, unknown>>;
+    };
+    expect(Array.isArray(payload.message)).toBe(true);
+    const blocks = payload.message as Array<Record<string, unknown>>;
+    expect(blocks.some((b) => b.type === 'video_url')).toBe(true);
+    const videoBlock = blocks.find((b) => b.type === 'video_url') as {
+      video_url: { url: string };
+    };
+    expect(videoBlock.video_url.url).toMatch(/^data:video\/mp4;base64,/);
   });
 });

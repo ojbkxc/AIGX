@@ -229,7 +229,7 @@ test.describe('聊天 · 附件（粘贴 / 拖入 / 上限 / 移除）', () => {
     await expect(fileChips(page)).toHaveCount(2);
     await expect(fileChips(page).last()).toContainText('notes.txt');
     await expect(
-      page.locator('.toast', { hasText: '只支持图片和 JSON / .info 文本文件' }),
+      page.locator('.toast', { hasText: '只支持图片、视频和 JSON / .info 文本文件' }),
     ).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
@@ -265,7 +265,7 @@ test.describe('聊天 · 附件（粘贴 / 拖入 / 上限 / 移除）', () => {
     // 反向对照：非 JSON/txt 的文件才该以「不支持」被跳过（上限不是唯一判据）
     await dropFiles(page, [{ name: 'archive.zip', type: 'application/zip', text: 'PK' }]);
     await expect(fileChips(page)).toHaveCount(3);
-    await expect(page.locator('.toast', { hasText: '只支持图片和 JSON / .info 文本文件' })).toBeVisible();
+    await expect(page.locator('.toast', { hasText: '只支持图片、视频和 JSON / .info 文本文件' })).toBeVisible();
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
