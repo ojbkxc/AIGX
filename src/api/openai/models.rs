@@ -900,8 +900,9 @@ mod shared_catalog_tests {
             .upsert_mapping("sale", "raw", Some("openai_compatible"), None, None, None)
             .unwrap();
         let mut entry = mapper.enabled_routing_bindings("sale").pop().unwrap();
-        let available =
-            |entry| super::scoped_alias_has_saved_candidate(&channels, &rules, &mapper, entry);
+        let available = |entry: &crate::model::Mapping| {
+            super::scoped_alias_has_saved_candidate(&channels, &rules, &mapper, entry)
+        };
 
         assert!(!available(&entry));
         let mut saved = channel("saved", "openai_compatible", "enabled", &[]);
