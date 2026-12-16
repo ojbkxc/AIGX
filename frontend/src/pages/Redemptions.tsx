@@ -183,7 +183,6 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       setPage(1);
       addToast(`${t('成功生成')} ${generatedCount} ${t('个兑换码')}`);
       setShowGen(false);
-      void listQuery.refetch();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -283,7 +282,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
   };
 
   const statusBadge = (r: RedemptionItem): JSX.Element => {
-    if (r.claim_state === 'pending') return <span className="badge badge-warning">{t('核销处理中')}</span>;
+    if (r.status === 2 && r.claim_state === 'pending') return <span className="badge badge-warning">{t('核销处理中')}</span>;
     const expired = r.status === 1
       && !!r.expires_at && r.expires_at > 0
       && r.expires_at < Date.now() / 1000;

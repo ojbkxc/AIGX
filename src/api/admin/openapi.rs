@@ -282,8 +282,12 @@ fn paths_users() -> Value {
         },
         "/api/user/records": {
             "get": op_params("用户", "本人积分流水（签到获得 + API 消耗合并时间线）", &[
-                query_param("page", "integer", "页码（默认 1）"),
-                query_param("size", "integer", "每页条数（默认 20）")
+                query_param("days", "integer", "最近天数（默认 30，上限 365）"),
+                query_param("type", "string", "all（默认）/ earned / consumed"),
+                query_param("offset", "integer", "偏移量（默认 0）"),
+                query_param("limit", "integer", "每页条数（默认 20，上限 100）"),
+                query_param("page", "integer", "页码别名（offset 缺省时生效）"),
+                query_param("size", "integer", "每页条数别名（limit 缺省时生效）")
             ])
         },
         "/api/checkin": {
@@ -700,7 +704,7 @@ fn paths_payment() -> Value {
             "get": op_params("支付", "列出订单（管理员）", &[
                 query_param("keyword", "string", "订单号、备注、支付方式、邮箱或用户名"),
                 query_param("account", "string", "单独按邮箱或用户名筛选"),
-                query_param("status", "string", "订单状态"),
+                query_param("status", "string", "订单状态（pending / paid / expired；archived 为已归档视图）"),
                 query_param("page", "integer", "页码"),
                 query_param("page_size", "integer", "每页条数")
             ]),
@@ -720,7 +724,9 @@ fn paths_payment() -> Value {
             "get": op_params("支付", "列出兑换码（管理员）", &[
                 query_param("archived", "boolean", "查看已归档记录"),
                 query_param("status", "string", "unused / expired / pending / used / disabled"),
-                query_param("batch_id", "string", "批次编号")
+                query_param("batch_id", "string", "批次编号"),
+                query_param("page", "integer", "页码"),
+                query_param("size", "integer", "每页条数（page_size 别名）")
             ])
         },
         "/api/redemptions/archive-used": {
@@ -781,8 +787,10 @@ fn paths_payment() -> Value {
             "get": op_params("支付", "列出订阅订单（管理员，分页+筛选）", &[
                 query_param("keyword", "string", "订单号、计划、邮箱或用户名"),
                 query_param("account", "string", "单独按邮箱或用户名筛选"),
-                query_param("order_type", "string", "订单类型"),
-                query_param("status", "string", "订单状态")
+                query_param("order_type", "string", "订单类型（new / renew）"),
+                query_param("status", "string", "订单状态"),
+                query_param("page", "integer", "页码"),
+                query_param("page_size", "integer", "每页条数")
             ])
         },
         "/api/admin/subscription-orders/{order_no}": {

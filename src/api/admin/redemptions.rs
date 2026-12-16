@@ -52,17 +52,23 @@ impl AuditLogQuery {
         store: &crate::redemption::RedemptionStore,
     ) -> Vec<crate::redemption::Redemption> {
         let mut rows = store.list(self.archived);
-        rows.retain(|row| {
-            self.batch_id
-                .as_ref()
-                .is_none_or(|batch| row.batch_id.as_ref() == Some(batch))
-                && self
-                    .status
-                    .as_ref()
-                    .is_none_or(|status| row.status_text() == status)
-        });
+        rows.retain(|row| row_matches(row, self.batch_id.as_deref(), self.status.as_deref()));
         rows
     }
+}
+
+fn row_matches(
+    row: &crate::redemption::Redemption,
+    batch: Option<&str>,
+    status: Option<&str>,
+) -> bool {
+    let batch = batch.map(str::trim).filter(|v| !v.is_empty());
+    let status = status
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_ascii_lowercase);
+    batch.is_none_or(|batch| row.batch_id.as_deref() == Some(batch))
+        && status.is_none_or(|status| row.status_text() == status)
 }
 
 #[derive(Deserialize)]
@@ -450,5 +456,39 @@ mod tests {
         assert!(!exported.contains("internal-user-id"));
         assert!(!exported.contains(&id));
         assert!(code_tail("tiny").is_empty());
+    }
+
+    #[test]
+    fn status_and_batch_filters_trim_and_normalize_case() {
+        let mut row = crate::redemption::Redemption::new("CODE-ABCD", 5, "label", 0);
+        row.batch_id = Some("batch-1".into());
+        assert!(row_matches(&row, None, None));
+        assert!(row_matches(&row, Some("batch-1"), Some("UNUSED")));
+        assert!(!row_matches(&row, Some("batch-2"), None));
+        row.status = crate::redemption::STATUS_USED;
+        assert!(row_matches(&row, None, Some(" used ")));
+        row.expires_at = 1;
+        row.status = crate::redemption::STATUS_UNUSED;
+        assert!(row_matches(&row, None, Some("expired")));
+        let query = AuditLogQuery {
+            page: 1,
+            size: 20,
+            page_size: None,
+            archived: false,
+            status: Some("  ".into()),
+            batch_id: Some(" batch-1 ".into()),
+        };
+        let batch = query
+            .batch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let status = query
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_ascii_lowercase);
+        assert!(row_matches(&row, batch, status.as_deref()));
     }
 }
