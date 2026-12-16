@@ -3,11 +3,12 @@
 //! 提供模型定价的查询、删除功能，以及价格同步和汇率更新。
 
 use axum::{
-    extract::{Path, State},
+    body::{Body, Bytes},
+    extract::{FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode},
-    response::Json,
+    response::{IntoResponse, Json, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use super::super::openai::AppState;
@@ -20,6 +21,7 @@ use super::common::{
 use crate::api::openai::customer_visible_from_flags;
 use crate::model::metadata::ModelMetadataRegistry;
 use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
+use crate::pricing::listing_batch::{ListingChange, ListingStatus, MAX_LISTING_CHANGES};
 use crate::pricing::{ModelPrice, PriceIdentityConflict, PricingStore};
 use crate::token_estimate;
 use crate::user_group::allow_list_allows;
@@ -513,10 +515,18 @@ pub async fn handle_add_pricing(
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let (before, price) = apply_price_request(&state.pricing_store, &body)?;
-    let admin_id = admin_id_from_session(&state, &headers).await;
+    save_single_price(&state, &headers, &body).await
+}
+
+async fn save_single_price(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &PriceRequest,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (before, price) = apply_price_request(&state.pricing_store, body)?;
+    let admin_id = admin_id_from_session(state, headers).await;
     record_audit(
-        &state,
+        state,
         &admin_id,
         "price.upsert",
         &price.model_name,
@@ -524,6 +534,174 @@ pub async fn handle_add_pricing(
         serde_json::to_value(&price).ok(),
     );
     Ok(Json(json!({ "success": true, "data": price })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListingBatchWire {
+    listing_changes: Vec<ListingChangeWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListingChangeWire {
+    model: String,
+    #[serde(deserialize_with = "unique_expected_price")]
+    expected: Value,
+    listed: bool,
+}
+
+/// Reject duplicate JSON fields within the expected row before Value can
+/// discard evidence and select the last value.
+fn unique_expected_price<'de, D: Deserializer<'de>>(reader: D) -> Result<Value, D::Error> {
+    struct PriceRowVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for PriceRowVisitor {
+        type Value = Value;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a price row without duplicate fields")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut entries: A,
+        ) -> Result<Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = entries.next_entry::<String, Value>()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate expected price field"));
+                }
+            }
+            Ok(Value::Object(fields))
+        }
+    }
+
+    reader.deserialize_map(PriceRowVisitor)
+}
+
+impl ListingBatchWire {
+    fn into_changes(self) -> Result<Vec<ListingChange>, &'static str> {
+        if self.listing_changes.is_empty() || self.listing_changes.len() > MAX_LISTING_CHANGES {
+            return Err("每次必须提交 1 至 50 条上下架操作");
+        }
+        self.listing_changes
+            .into_iter()
+            .map(|wire| {
+                let expected = serde_json::from_value::<ModelPrice>(wire.expected.clone())
+                    .map_err(|_| "必须提供完整的待核对定价记录")?;
+                // ModelPrice has defaults for historical storage. In a CAS
+                // expectation every field must be present, even nullable ones.
+                let full = serde_json::to_value(&expected).map_err(|_| "无法核对定价记录")?;
+                let fields_complete = wire.expected.as_object().zip(full.as_object()).is_some_and(
+                    |(provided, full)| {
+                        provided.len() == full.len()
+                            && full.keys().all(|key| provided.contains_key(key))
+                    },
+                );
+                if !fields_complete {
+                    return Err("必须提供完整的待核对定价记录");
+                }
+                Ok(ListingChange {
+                    model: wire.model,
+                    expected,
+                    listed: wire.listed,
+                })
+            })
+            .collect()
+    }
+}
+
+fn has_listing_batch_tag(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|value| {
+        value
+            .as_object()
+            .is_some_and(|fields| fields.contains_key("listing_changes"))
+    })
+}
+
+/// Opt-in admin HTTP command on the existing pricing route. The Agent tool
+/// continues calling the typed single-row handler above.
+pub async fn handle_pricing_command(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Result<Response, Response> {
+    verify_admin(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let bytes = Bytes::from_request(request, &state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // Reuse the original typed Json extraction, content type and syntax checks
+    // on either branch instead of deserializing an untyped Value into PriceRequest.
+    // A present tag selects the batch schema even when its value is invalid.
+    let is_batch = has_listing_batch_tag(&bytes);
+    // Preserve the original content type for the typed JSON extraction.
+    let mut request = Request::new(Body::from(bytes));
+    *request.headers_mut() = headers.clone();
+    if !is_batch {
+        let Json(body) = Json::<PriceRequest>::from_request(request, &state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        return save_single_price(&state, &headers, &body)
+            .await
+            .map(IntoResponse::into_response)
+            .map_err(IntoResponse::into_response);
+    }
+    let Json(body) = Json::<ListingBatchWire>::from_request(request, &state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let changes = body
+        .into_changes()
+        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST).into_response())?;
+    crate::pricing::listing_batch::validate_listing_changes(&changes)
+        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST).into_response())?;
+    let results = state
+        .pricing_store
+        .apply_listing_changes(&changes)
+        .map_err(|message| {
+            error_response(message, StatusCode::SERVICE_UNAVAILABLE).into_response()
+        })?;
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    for row in &results {
+        if let Some((before, after)) = &row.applied {
+            record_audit(
+                &state,
+                &admin_id,
+                "price.listed",
+                &after.model_name,
+                serde_json::to_value(before).ok(),
+                serde_json::to_value(after).ok(),
+            );
+        }
+    }
+    let applied = results
+        .iter()
+        .filter(|row| row.status == ListingStatus::Applied)
+        .count();
+    let unchanged = results
+        .iter()
+        .filter(|row| row.status == ListingStatus::Unchanged)
+        .count();
+    let complete = applied + unchanged == results.len();
+    let status = if complete {
+        "complete"
+    } else if results
+        .iter()
+        .any(|row| row.status == ListingStatus::StorageUnknown)
+    {
+        "storage_unknown"
+    } else if applied > 0 {
+        "partial"
+    } else {
+        "not_applied"
+    };
+    Ok(Json(json!({
+        "success": complete,
+        "data": { "status": status, "applied": applied, "unchanged": unchanged, "rows": results }
+    }))
+    .into_response())
 }
 
 /// 删除模型定价
@@ -972,6 +1150,35 @@ mod tests {
     }
 
     /// 写入口校验：空模型名 / 负价 / NaN / 超上限都要拒（此前只查 count_price）。
+    #[test]
+    fn tagged_listing_bodies_do_not_fall_back_to_default_price_writes() {
+        for invalid in [
+            r#"{"model_name":"m","listed":false,"listing_changes":null}"#,
+            r#"{"listing_changes":[],"model_name":"m"}"#,
+            r#"{"listing_changes":42}"#,
+            r#"{"listing_changes":[],"listing_changes":[]}"#,
+            r#"{"listing_changes":[{"model":"m","expected":{"model_name":"other","model_name":"m"},"listed":false}]}"#,
+        ] {
+            assert!(has_listing_batch_tag(invalid.as_bytes()));
+            assert!(serde_json::from_str::<ListingBatchWire>(invalid).is_err());
+        }
+        let incomplete: ListingBatchWire = serde_json::from_str(
+            r#"{"listing_changes":[{"model":"m","expected":{"model_name":"m"},"listed":false}]}"#,
+        )
+        .unwrap();
+        assert!(incomplete.into_changes().is_err());
+        assert!(!has_listing_batch_tag(
+            br#"{"model_name":"m","listed":false}"#
+        ));
+
+        let expected = ModelPrice::new("m", 1.0, 2.0);
+        let complete: ListingBatchWire = serde_json::from_value(json!({
+            "listing_changes": [{"model": "m", "expected": &expected, "listed": false}]
+        }))
+        .unwrap();
+        assert_eq!(complete.into_changes().unwrap()[0].expected, expected);
+    }
+
     #[test]
     fn price_request_validation() {
         assert!(price_req("", 1.0, 2.0).validate().is_err(), "空模型名");

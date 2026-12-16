@@ -329,7 +329,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         // 定价管理
         .route("/api/pricing", get(api::admin::handle_list_pricing))
-        .route("/api/pricing", post(api::admin::handle_add_pricing))
+        .route("/api/pricing", post(api::admin::handle_pricing_command))
         .route(
             "/api/pricing/:id",
             delete(api::admin::handle_delete_pricing),

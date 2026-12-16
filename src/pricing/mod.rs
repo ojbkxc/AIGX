@@ -27,6 +27,7 @@ use tracing::error;
 // 参照 burncloud `crates/router/src/` 对应文件，在 AIGX 单 crate 内以子模块形式实现。
 // 各模块自包含、可独立测试，由调用方按需集成。
 pub mod exchange_rate;
+pub(crate) mod listing_batch;
 pub mod peak;
 pub mod price_sync;
 
@@ -86,7 +87,7 @@ pub const TOOL_IMAGE_GENERATION: &str = "image_generation";
 ///
 /// 历史：2026-12 前是「USD / 1K token」。重标定由启动迁移 `×1000` 完成
 /// （见 [`MIGRATION_FLAG_KEY`]），绝对扣费不变。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelPrice {
     /// 模型名（唯一键）
     pub model_name: String,

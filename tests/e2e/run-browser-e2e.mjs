@@ -862,6 +862,43 @@ try {
   const customerLogin = await login(zeroPassword, 'zero-catalog@example.test');
   const customerToken = customerLogin.body?.data?.token ?? customerLogin.body?.token;
   if (!customerToken) die('签到测试账号无法登录');
+  {
+    const command = (payload, token = adminToken) => api(base, 'POST', '/api/pricing', payload, token);
+    const first = await command({ model_name: 'bulk-listing-fixture', input_price: 4, output_price: 5 });
+    const second = await command({ model_name: 'bulk-listing-stale', input_price: 7, output_price: 8 });
+    if (!first.ok || !second.ok || !first.body?.data?.listed || !second.body?.data?.listed) {
+      die('批量上下架回归未能创建临时定价');
+    }
+    const firstExpected = first.body.data;
+    const secondExpected = second.body.data;
+    const denied = await command({
+      listing_changes: [{ model: 'bulk-listing-fixture', expected: firstExpected, listed: false }],
+    }, customerToken);
+    const malformed = await command({
+      listing_changes: null, model_name: 'bulk-listing-fixture', input_price: 0, listed: false,
+    });
+    const changed = await command({
+      model_name: 'bulk-listing-stale', input_price: 9, output_price: 8,
+    });
+    const mixed = await command({
+      listing_changes: [
+        { model: ' BULK-LISTING-FIXTURE ', expected: firstExpected, listed: false },
+        { model: 'bulk-listing-stale', expected: secondExpected, listed: false },
+      ],
+    });
+    const catalog = await api(base, 'GET', '/api/prices', undefined, adminToken);
+    const matching = (model) => catalog.body?.data?.find((row) => row.model_name === model);
+    if (![401, 403].includes(denied.status) || malformed.ok || !changed.ok ||
+        !mixed.ok || mixed.body?.success !== false || mixed.body?.data?.status !== 'partial' ||
+        mixed.body?.data?.rows?.map((row) => row.status).join(',') !== 'applied,stale' ||
+        matching('bulk-listing-fixture')?.listed !== false ||
+        matching('bulk-listing-fixture')?.input_price !== 4 ||
+        matching('bulk-listing-stale')?.listed !== true ||
+        matching('bulk-listing-stale')?.input_price !== 9) {
+      die('批量上下架越权、CAS 或逐项结果不符');
+    }
+    log('PASS — 批量上下架仅管理员可用，不改价格，并区分已保存与版本冲突');
+  }
   // The dashboard shortcut must share the exact self-scoped key endpoint.
   const ownKeyResponse = await fetch(base + '/api/tokens/' + encodeURIComponent(freeCatalogKey.id) + '/key', {
     headers: { authorization: `Bearer ${customerToken}` },
