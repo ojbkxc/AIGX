@@ -99,6 +99,104 @@ pub(crate) fn selection_targets(mapper: &crate::model::ModelMapper, model: &str)
     out
 }
 
+/// Terminal routing target and the provider scope of the enabled binding.
+pub(crate) type RoutingBinding = (String, Option<String>);
+
+pub(crate) fn explicit_routing_bindings(
+    mapper: &crate::model::ModelMapper,
+    requested: &str,
+) -> Vec<RoutingBinding> {
+    mapper
+        .enabled_routing_bindings(requested)
+        .into_iter()
+        .map(|entry| (mapper.resolve_chain(&entry.target), entry.provider))
+        .collect()
+}
+
+/// A disabled default binding blocks only the public self-name. A different
+/// enabled alias independently authorizes its bound target and provider.
+/// This does not bypass any channel, credential, Key, group or pricing gate.
+pub(crate) fn model_binding_exclusion(
+    rules: &crate::model::manage::ModelRules,
+    requested: &str,
+    target: &str,
+    provider: &str,
+    bindings: &[RoutingBinding],
+) -> Option<&'static str> {
+    if !bindings.is_empty() {
+        let matches = bindings.iter().any(|(bound_target, scope)| {
+            bound_target.eq_ignore_ascii_case(target)
+                && scope
+                    .as_deref()
+                    .is_none_or(|p| p.eq_ignore_ascii_case(provider))
+        });
+        if !matches {
+            return Some("alias_provider_not_mapped");
+        }
+        if !requested.eq_ignore_ascii_case(target) {
+            return None;
+        }
+    }
+    rules
+        .is_disabled(provider, target)
+        .then_some(REASON_MODEL_RULES_DISABLED)
+}
+
+/// Saved routing preview with the same alias authorization, without consuming
+/// a probe lease, rotation cursor or provider request.
+pub(crate) fn preview_request_candidates(
+    state: &AppState,
+    requested: &str,
+    direct_target: &str,
+    strategy: crate::channel::routing_policy::RouteStrategy,
+    policy: &crate::channel::routing_policy::RoutingPolicy,
+) -> crate::channel::PreviewChannelSelection {
+    let bindings = explicit_routing_bindings(&state.model_mapper, requested);
+    let targets = if bindings.is_empty() {
+        vec![direct_target.to_string()]
+    } else {
+        selection_targets(&state.model_mapper, requested)
+    };
+    let mut result = crate::channel::PreviewChannelSelection {
+        candidates: Vec::new(),
+        excluded: Vec::new(),
+        has_model_match: false,
+    };
+    let mut seen = std::collections::HashSet::new();
+    for target in targets {
+        let part = state.channel_store.preview_model_candidates_with_policy(
+            &target,
+            strategy,
+            &state.pricing_store,
+            policy,
+        );
+        result.has_model_match |= part.has_model_match;
+        result.excluded.extend(part.excluded);
+        for ch in part.candidates {
+            if !requested.is_empty() {
+                if let Some(reason) = model_binding_exclusion(
+                    &state.model_rules,
+                    requested,
+                    &target,
+                    ch.channel_type.as_str(),
+                    &bindings,
+                ) {
+                    result.excluded.push(((*ch).clone(), reason));
+                    continue;
+                }
+            }
+            if seen.insert(ch.id.clone()) {
+                result.candidates.push(ch);
+            }
+        }
+    }
+    let mut excluded_ids = std::collections::HashSet::new();
+    result
+        .excluded
+        .retain(|(ch, _)| !seen.contains(&ch.id) && excluded_ids.insert(ch.id.clone()));
+    result
+}
+
 /// 全局调度下的候选保留规则（纯函数，与 `agent/llm.rs` 共用）。
 ///
 /// 模型由渠道声明时，只保留真实渠道候选（`has_channel=true`），剔除 Hub
@@ -690,7 +788,7 @@ pub(crate) fn hub_fallback_decision(
     let any_target_available = alias_has_entries
         && selection_targets(&state.model_mapper, model)
             .iter()
-            .any(|target| target_declared_available(state, target));
+            .any(|target| target_declared_available(state, model, target));
     let model_declared = !alias_has_entries && model_declared_by_channel(state, model);
     let declared = declared_for_hub(alias_has_entries, any_target_available, model_declared);
     refine_hub_attribution(
@@ -739,19 +837,25 @@ pub(crate) fn refine_hub_attribution(
 /// 「可用」口径与候选构造 `ChannelStore::collect_candidates` 的过滤条件
 /// 同源，但全部走**只读**查询（不能调 `is_dispatch_allowed`：它会占用半开
 /// 试探名额）：
-/// enabled → 模型规则放行（渠道类型 × target）→ 清单声明 target →
+/// enabled → 对外绑定允许该渠道与 target → 清单声明 target →
 /// 非渠道冷却 → 断路器非 open → 非渠道×模型负缓存 → 非模型级瞬态冷却 →
 /// AIMD 放行。
-pub(crate) fn target_declared_available(state: &AppState, target: &str) -> bool {
+fn target_declared_available(state: &AppState, requested: &str, target: &str) -> bool {
+    let bindings = explicit_routing_bindings(&state.model_mapper, requested);
     state.channel_store.snapshot().iter().any(|c| {
         c.is_enabled()
             && !matches!(
                 c.channel_type,
                 crate::channel::ChannelType::Account | crate::channel::ChannelType::Plugin
             )
-            && !state
-                .model_rules
-                .is_disabled(c.channel_type.as_str(), target)
+            && model_binding_exclusion(
+                &state.model_rules,
+                requested,
+                target,
+                c.channel_type.as_str(),
+                &bindings,
+            )
+            .is_none()
             && c.effective_models()
                 .iter()
                 .any(|m| m.eq_ignore_ascii_case(target))
@@ -775,7 +879,7 @@ pub(crate) fn alias_declared_but_unavailable(state: &AppState, model: &str) -> b
     !state.model_mapper.resolve_targets(model).is_empty()
         && !selection_targets(&state.model_mapper, model)
             .iter()
-            .any(|target| target_declared_available(state, target))
+            .any(|target| target_declared_available(state, model, target))
 }
 
 /// 失败终态的可解释过滤摘要（D2：不依赖 route_replay 开关）。
@@ -820,6 +924,7 @@ pub(crate) fn explain_failure_filters(
         }
     }
     // 模型规则 / Key provider / Vertex 凭据（按每个 target 分别归因）
+    let bindings = explicit_routing_bindings(&state.model_mapper, model);
     for ch in state.channel_store.snapshot().iter() {
         // 老的账号型 / 插件型渠道（仅老库兼容保留的枚举值）不产生候选，
         // 不参与可解释性归因。
@@ -833,8 +938,14 @@ pub(crate) fn explain_failure_filters(
             if !ch.is_enabled() || !ch.auto_pick_supports(key) {
                 continue;
             }
-            if state.model_rules.is_disabled(ch.channel_type.as_str(), key) {
-                push(&ch.id, REASON_MODEL_RULES_DISABLED);
+            if let Some(reason) = model_binding_exclusion(
+                &state.model_rules,
+                model,
+                key,
+                ch.channel_type.as_str(),
+                &bindings,
+            ) {
+                push(&ch.id, reason);
                 continue;
             }
             if let Some(allowed) = allowed_providers {
@@ -1149,7 +1260,7 @@ fn member_model_enabled(
 ///   `plan_route` 裁剪 —— **同一 target 内保持路由策略给出的顺序**；
 /// - 按 `targets` 顺序（= 映射条目顺序）拼接，按渠道 id 去重（先到先得：
 ///   一个渠道同时承载多个 target 时归属**最早**的映射条目）；
-/// - `model_rules`（按 `(渠道类型, 命中的 target)`）与 Key 级 provider 白名单
+/// - 显式别名作用域 / 默认自绑定与 Key 级 provider 白名单
 ///   的候选级过滤也在这里做，被跳过的渠道带原因码返回（供 filtered_channels）。
 ///
 /// 返回 `(入选渠道 + 命中 target, 被候选级规则跳过 (渠道 id, 原因码))`。
@@ -1163,6 +1274,8 @@ pub(crate) fn select_target_candidates(
     targets: &[String],
     allowed_providers: Option<&[String]>,
     provider: Option<crate::channel::ChannelType>,
+    requested: &str,
+    bindings: &[RoutingBinding],
 ) -> (
     Vec<(Arc<crate::channel::Channel>, String)>,
     Vec<(String, &'static str)>,
@@ -1190,10 +1303,14 @@ pub(crate) fn select_target_candidates(
                 // 该渠道已按更早的 target 入选：映射条目顺序优先，不再重复。
                 continue;
             }
-            // 统一模型管理里按 (provider, model) 关掉的模型不再进候选。
-            // 账号型渠道（存量类型，已不产生候选）没有渠道级 provider，跳过即可。
-            if rules.is_disabled(ch.channel_type.as_str(), target) {
-                filtered.push((ch.id.clone(), REASON_MODEL_RULES_DISABLED));
+            if let Some(reason) = model_binding_exclusion(
+                rules,
+                requested,
+                target,
+                ch.channel_type.as_str(),
+                bindings,
+            ) {
+                filtered.push((ch.id.clone(), reason));
                 continue;
             }
             // Key 级 provider 白名单（07 D 章 allowedProviders）：渠道型按真实
@@ -1292,6 +1409,12 @@ fn resolve_scoped_bridges(
     }
     // #40 §1 + §1 多 target：候选构造（渠道级可用性 + 模型规则 / Key
     // provider 白名单按**命中的 target** 过滤，见 select_target_candidates）。
+    // Provider-prefixed requests are direct-only; never grant alias permissions.
+    let bindings = if provider.is_none() {
+        explicit_routing_bindings(&state.model_mapper, model)
+    } else {
+        Vec::new()
+    };
     let (selected, prefiltered) = select_target_candidates(
         &state.channel_store,
         &state.model_rules,
@@ -1301,6 +1424,8 @@ fn resolve_scoped_bridges(
         &targets,
         allowed_providers,
         provider,
+        model,
+        &bindings,
     );
     if let Some(c) = capture.as_mut() {
         for (channel_id, reason) in prefiltered {
@@ -2529,6 +2654,10 @@ pub(crate) type BridgeCandidate = (
 );
 
 #[cfg(test)]
+#[path = "resolve_alias_binding_tests.rs"]
+mod resolve_alias_binding_tests;
+
+#[cfg(test)]
 mod tests {
     use super::channel_matches_allowed_providers;
     use crate::channel::ChannelType;
@@ -3108,6 +3237,8 @@ mod tests {
             &targets,
             None,
             Some(ChannelType::OpenaiCompatible),
+            "sample",
+            &[],
         );
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].0.id, "declared");
@@ -3122,8 +3253,52 @@ mod tests {
             &targets,
             Some(&allowed),
             Some(ChannelType::OpenaiCompatible),
+            "sample",
+            &[],
         );
         assert!(not_allowed.is_empty());
+    }
+
+    #[test]
+    fn enabled_alias_routes_without_opening_its_disabled_direct_model() {
+        use crate::channel::ChannelType;
+        let store = crate::channel::ChannelStore::new(temp_store("alias-scope-store"));
+        store.add(channel_with("allowed", 1, &["raw"])).unwrap();
+        let mut disabled = channel_with("disabled", 10, &["raw"]);
+        disabled.status = "disabled".into();
+        store.add(disabled).unwrap();
+        let mut other = channel_with("other-provider", 20, &["raw"]);
+        other.channel_type = ChannelType::Anthropic;
+        store.add(other).unwrap();
+        let rules = crate::model::manage::ModelRules::new(temp_store("alias-scope-rules"));
+        rules
+            .set_enabled("openai_compatible", "raw", false)
+            .unwrap();
+        rules.set_enabled("anthropic", "raw", false).unwrap();
+        let pricing = crate::pricing::PricingStore::new(temp_store("alias-scope-pricing"));
+        let policy = crate::channel::routing_policy::RoutingPolicy::default();
+        let mapper = test_mapper("alias-scope-mapper");
+        mapper
+            .upsert_mapping("sale", "raw", Some("openai_compatible"), None, None, None)
+            .unwrap();
+        let targets = super::selection_targets(&mapper, "sale");
+        let bindings = super::explicit_routing_bindings(&mapper, "sale");
+        let profile =
+            crate::channel::routing_policy::resolve_profile(&policy, "sale", &mapper, None);
+        let pick =
+            |name: &str, providers: Option<&[String]>, bindings: &[super::RoutingBinding]| {
+                super::select_target_candidates(
+                    &store, &rules, &pricing, &policy, &profile, &targets, providers, None, name,
+                    bindings,
+                )
+                .0
+            };
+        let sales = pick("sale", None, &bindings);
+        assert_eq!(sales.len(), 1);
+        assert_eq!(sales[0].0.id, "allowed");
+        assert!(pick("raw", None, &[]).is_empty());
+        let forbidden = ["anthropic".to_string()];
+        assert!(pick("sale", Some(&forbidden), &bindings).is_empty());
     }
 
     /// ★§1 多 target 选路键：别名下全部启用条目按配置顺序 + target 去重 +
@@ -3218,7 +3393,16 @@ mod tests {
         let targets = vec!["target-1".to_string(), "target-2".to_string()];
 
         let (selected, filtered) = super::select_target_candidates(
-            &store, &rules, &pricing, &policy, &profile, &targets, None, None,
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "alias-a",
+            &[],
         );
         let got: Vec<(&str, &str)> = selected
             .iter()
@@ -3243,7 +3427,16 @@ mod tests {
             .set_enabled("openai_compatible", "target-1", false)
             .unwrap();
         let (selected, filtered) = super::select_target_candidates(
-            &store, &rules, &pricing, &policy, &profile, &targets, None, None,
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "alias-a",
+            &[],
         );
         let got: Vec<(&str, &str)> = selected
             .iter()

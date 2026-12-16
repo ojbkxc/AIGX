@@ -383,10 +383,11 @@ pub async fn handle_routing_queue(
     );
     // 在当前模型键上预演，不模拟真实请求的多目标、Key 权限或会话状态。
     let routing_name = state.model_mapper.resolve(scope_name);
-    let selection = state.channel_store.preview_model_candidates_with_policy(
+    let selection = crate::api::openai::preview_request_candidates(
+        &state,
+        scope_name,
         &routing_name,
         profile.strategy,
-        &state.pricing_store,
         &policy,
     );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
@@ -991,10 +992,11 @@ pub async fn handle_routing_preview(
         &state.model_mapper,
         group_id,
     );
-    let selection = state.channel_store.preview_model_candidates_with_policy(
+    let selection = crate::api::openai::preview_request_candidates(
+        &state,
+        model,
         &state.model_mapper.resolve(model),
         profile.strategy,
-        &state.pricing_store,
         &policy,
     );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);

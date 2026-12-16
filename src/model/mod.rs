@@ -336,6 +336,17 @@ impl ModelMapper {
             .collect()
     }
 
+    /// Enabled request bindings before target deduplication. Provider scope
+    /// is part of a binding even if another provider declares the same target.
+    pub(crate) fn enabled_routing_bindings(&self, alias: &str) -> Vec<Mapping> {
+        self.mappings
+            .read()
+            .iter()
+            .filter(|m| m.enabled && m.alias.eq_ignore_ascii_case(alias) && !m.target.is_empty())
+            .cloned()
+            .collect()
+    }
+
     /// 借用版 [`resolve_for`](Self::resolve_for)：命中映射时把**映射名**交给
     /// 闭包，未命中交给**原名**，语义逐条对齐（含「被关掉的别名不改名」）。
     ///

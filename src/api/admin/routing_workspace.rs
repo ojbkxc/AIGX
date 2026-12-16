@@ -417,10 +417,11 @@ fn queue_snapshot(state: &AppState, model: &str) -> Value {
     let profile = resolve_profile(&policy, model, &state.model_mapper, None);
     // P2：渠道选择键 = 别名解析后的上游真名（display 的 "model" 仍是请求名）。
     let scope_model = queue_scope_model(&state.model_mapper, model);
-    let selection = state.channel_store.preview_model_candidates_with_policy(
+    let selection = crate::api::openai::preview_request_candidates(
+        state,
+        model,
         &scope_model,
         profile.strategy,
-        &state.pricing_store,
         &policy,
     );
     let plan = plan_route(&policy, &profile, &selection.candidates);
