@@ -1001,6 +1001,21 @@ pub async fn handle_messages(
             &purge_cfg,
         );
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            // An earlier attempt may have awaited while the operator changed this route.
+            // The API key's provider allowlist is not a provider-qualified model request.
+            let route_exclusion = ch_ref.as_ref().and_then(|ch| {
+                super::openai::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    plan_model,
+                    hit_target.as_deref(),
+                    false,
+                )
+            });
+            if let Some(reason) = route_exclusion {
+                tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+                continue;
+            }
             let request_only = ch_ref
                 .as_ref()
                 .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
@@ -2185,6 +2200,21 @@ pub async fn handle_messages(
             &purge_cfg,
         );
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            // An earlier attempt may have awaited while the operator changed this route.
+            // The API key's provider allowlist is not a provider-qualified model request.
+            let route_exclusion = ch_ref.as_ref().and_then(|ch| {
+                super::openai::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    plan_model,
+                    hit_target.as_deref(),
+                    false,
+                )
+            });
+            if let Some(reason) = route_exclusion {
+                tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+                continue;
+            }
             let request_only = ch_ref
                 .as_ref()
                 .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));

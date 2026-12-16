@@ -2215,6 +2215,49 @@ fn current_chat_key_channel<'a>(
         .filter(|current| same_chat_key_route(planned, current))
 }
 
+/// Revalidate the selected route against current configuration before sending,
+/// including alternatives planned before an earlier network attempt completed.
+pub(crate) fn formal_route_exclusion(
+    state: &AppState,
+    planned: &crate::channel::Channel,
+    requested: &str,
+    hit_target: Option<&str>,
+    provider_pinned: bool,
+) -> Option<&'static str> {
+    let snapshot = state.channel_store.snapshot();
+    let Some(current) = current_chat_key_channel(&snapshot, planned) else {
+        return Some("channel_route_changed");
+    };
+    formal_chat_binding_exclusion(
+        &state.model_mapper,
+        &state.model_rules,
+        current.channel_type.as_str(),
+        requested,
+        hit_target.unwrap_or(requested),
+        provider_pinned,
+    )
+}
+
+fn formal_chat_binding_exclusion(
+    mapper: &crate::model::ModelMapper,
+    rules: &crate::model::manage::ModelRules,
+    provider: &str,
+    requested: &str,
+    target: &str,
+    provider_pinned: bool,
+) -> Option<&'static str> {
+    // Provider-qualified requests are direct-only in the original planner.
+    let bindings = if provider_pinned {
+        Vec::new()
+    } else {
+        explicit_routing_bindings(mapper, requested)
+    };
+    if bindings.is_empty() && !requested.eq_ignore_ascii_case(target) {
+        return Some("alias_binding_removed");
+    }
+    model_binding_exclusion(rules, requested, target, provider, &bindings)
+}
+
 fn chat_key_is_current(
     channel: &crate::channel::Channel,
     attempted: &crate::channel::ChannelKey,
@@ -3271,6 +3314,55 @@ mod tests {
             &[],
         );
         assert!(not_allowed.is_empty());
+    }
+
+    #[test]
+    fn formal_chat_recheck_keeps_enabled_alias_independent_and_rejects_removed_binding() {
+        let mapper = test_mapper("formal-chat-binding-recheck");
+        let rules = crate::model::manage::ModelRules::new(temp_store("formal-chat-rules-recheck"));
+        let check = |requested, target, provider, pinned| {
+            super::formal_chat_binding_exclusion(
+                &mapper, &rules, provider, requested, target, pinned,
+            )
+        };
+        rules
+            .set_enabled("openai_compatible", "raw", false)
+            .unwrap();
+        mapper
+            .upsert_mapping("sale", "raw", Some("openai_compatible"), None, None, None)
+            .unwrap();
+        assert_eq!(check("sale", "raw", "openai_compatible", false), None);
+        assert_eq!(
+            check("fallback", "fallback", "openai_compatible", false),
+            None
+        );
+        assert_eq!(check("direct", "DIRECT", "openai_compatible", false), None);
+        let mut channel = channel_with("local-rename", 1, &["raw"]);
+        channel
+            .model_mapping
+            .insert("sale".into(), "vendor-id".into());
+        assert_eq!(
+            super::resolve_upstream_model_for("sale", Some(&channel), &mapper, Some("raw")),
+            "vendor-id",
+        );
+        assert!(check("sale", "raw", "anthropic", false).is_some());
+        assert!(check("raw", "raw", "openai_compatible", true).is_some());
+        assert!(check("raw", "raw", "openai_compatible", false).is_some());
+
+        mapper
+            .upsert_mapping(
+                "sale",
+                "raw",
+                Some("openai_compatible"),
+                None,
+                Some(false),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            check("sale", "raw", "openai_compatible", false),
+            Some("alias_binding_removed"),
+        );
     }
 
     #[test]

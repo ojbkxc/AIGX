@@ -162,6 +162,18 @@ pub(crate) async fn handle_embeddings(
             tracing::warn!("embeddings {}", failover_budget.exhausted_reason());
             break;
         }
+        if let Some(reason) = ch_ref.as_ref().and_then(|ch| {
+            super::resolve::formal_route_exclusion(
+                &state,
+                ch,
+                &model_owned,
+                hit_target.as_deref(),
+                false,
+            )
+        }) {
+            tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+            continue;
+        }
         if cid
             .as_deref()
             .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))

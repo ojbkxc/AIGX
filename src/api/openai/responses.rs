@@ -517,6 +517,15 @@ pub(crate) async fn handle_responses(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        // An earlier attempt may have awaited while the operator changed this route.
+        // The API key's provider allowlist is not a provider-qualified model request.
+        let route_exclusion = ch_ref.as_ref().and_then(|ch| {
+            super::resolve::formal_route_exclusion(&state, ch, &model, hit_target.as_deref(), false)
+        });
+        if let Some(reason) = route_exclusion {
+            tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+            continue;
+        }
         let request_only = ch_ref
             .as_ref()
             .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));

@@ -81,6 +81,15 @@ pub(crate) fn build_attempt_plan<'a>(
     plan
 }
 
+/// Bound the combined dispatch and planning reasons, rather than only each
+/// source independently, and keep the existing omitted-count semantics.
+fn cap_chat_filtered_channels(filtered: &mut Vec<crate::log::FilteredChannel>) -> usize {
+    let cap = crate::log::ROUTE_REPLAY_MAX_FILTERED;
+    let omitted = filtered.len().saturating_sub(cap);
+    filtered.truncate(cap);
+    omitted
+}
+
 /// failover 前 Retry-After 等待上限（秒）：上游告知的等待时间超过此值时
 /// 不再等待——failover 总预算只有 90s，且给请求凭空增加几十秒延迟不如
 /// 立即切换下一个候选（失败渠道已被冷却 max(60, retry_after) 秒，不会
@@ -790,7 +799,32 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
+        let mut route_recheck_skipped = 0usize;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let route_exclusion = || {
+                ch_ref.as_ref().and_then(|ch| {
+                    super::resolve::formal_route_exclusion(
+                        &state,
+                        ch,
+                        plan_model,
+                        hit_target.as_deref(),
+                        pinned_provider.is_some(),
+                    )
+                })
+            };
+            if let Some(reason) = route_exclusion() {
+                if let Some(channel_id) = &cid {
+                    if filtered_channels.len() < crate::log::ROUTE_REPLAY_MAX_FILTERED {
+                        filtered_channels.push(crate::log::FilteredChannel {
+                            channel_id: channel_id.clone(),
+                            reason: reason.into(),
+                        });
+                    } else {
+                        route_recheck_skipped += 1;
+                    }
+                }
+                continue;
+            }
             let request_only = ch_ref
                 .as_ref()
                 .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
@@ -954,6 +988,9 @@ pub(crate) async fn handle_chat_completions(
                             Err(e) => Err(e),
                         };
                         let Err(e) = &res else { break res };
+                        if route_exclusion().is_some() {
+                            break res;
+                        }
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
@@ -971,6 +1008,9 @@ pub(crate) async fn handle_chat_completions(
                         )
                         .await
                         {
+                            if route_exclusion().is_some() {
+                                break res;
+                            }
                             continue;
                         }
                         let Some(ch) = ch_ref.as_ref() else { break res };
@@ -1428,7 +1468,9 @@ pub(crate) async fn handle_chat_completions(
                     log.filtered_channels.extend(explained);
                     log.route_truncated += explained_truncated;
                 }
-                log.attempts = attempt_counter.max(1);
+                log.route_truncated +=
+                    route_recheck_skipped + cap_chat_filtered_channels(&mut log.filtered_channels);
+                log.attempts = attempt_counter;
                 // log_body：失败路径快照——上游原始错误信息进 response_body
                 if debug_request_body.is_some() {
                     log.debug = crate::log::LogDebugSnapshot::new(
@@ -1707,10 +1749,9 @@ pub(crate) async fn handle_chat_completions(
                 filtered_channels.extend(capture.filtered.iter().cloned());
             }
             let route_config = route_capture.as_ref().and_then(|c| c.config.clone());
-            let route_truncated = route_capture
-                .as_ref()
-                .map(|c| c.filtered_truncated)
-                .unwrap_or(0);
+            let route_truncated = route_capture.as_ref().map_or(0, |c| c.filtered_truncated)
+                + route_recheck_skipped
+                + cap_chat_filtered_channels(&mut filtered_channels);
             // #32：流式路径把 failover 循环里捕获的逐次尝试明细移交给计费守卫
             // （成功轮的终态在守卫里写，故此处按值取出而非借用）。
             let (attempt_details, attempt_details_truncated) = route_capture
@@ -2097,7 +2138,32 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
+        let mut route_recheck_skipped = 0usize;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let route_exclusion = || {
+                ch_ref.as_ref().and_then(|ch| {
+                    super::resolve::formal_route_exclusion(
+                        &state,
+                        ch,
+                        plan_model,
+                        hit_target.as_deref(),
+                        pinned_provider.is_some(),
+                    )
+                })
+            };
+            if let Some(reason) = route_exclusion() {
+                if let Some(channel_id) = &cid {
+                    if filtered_channels.len() < crate::log::ROUTE_REPLAY_MAX_FILTERED {
+                        filtered_channels.push(crate::log::FilteredChannel {
+                            channel_id: channel_id.clone(),
+                            reason: reason.into(),
+                        });
+                    } else {
+                        route_recheck_skipped += 1;
+                    }
+                }
+                continue;
+            }
             let request_only = ch_ref
                 .as_ref()
                 .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
@@ -2233,6 +2299,9 @@ pub(crate) async fn handle_chat_completions(
                         .await;
                         attempt_bridge = used_bridge;
                         let Err(e) = &res else { break res };
+                        if route_exclusion().is_some() {
+                            break res;
+                        }
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
@@ -2251,6 +2320,9 @@ pub(crate) async fn handle_chat_completions(
                             )
                             .await
                         {
+                            if route_exclusion().is_some() {
+                                break res;
+                            }
                             continue;
                         }
                         let Some(ch) = ch_ref.as_ref() else { break res };
@@ -2717,7 +2789,9 @@ pub(crate) async fn handle_chat_completions(
                     log.filtered_channels.extend(explained);
                     log.route_truncated += explained_truncated;
                 }
-                log.attempts = attempt_counter.max(1);
+                log.route_truncated +=
+                    route_recheck_skipped + cap_chat_filtered_channels(&mut log.filtered_channels);
+                log.attempts = attempt_counter;
                 // log_body：失败路径快照——上游原始错误信息进 response_body
                 if debug_request_body.is_some() {
                     log.debug = crate::log::LogDebugSnapshot::new(
@@ -2892,6 +2966,8 @@ pub(crate) async fn handle_chat_completions(
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
             }
+            log.route_truncated +=
+                route_recheck_skipped + cap_chat_filtered_channels(&mut log.filtered_channels);
             // log_body：快照 = 请求体 + 响应正文（content 优先，tool_calls 计数）
             if debug_request_body.is_some() {
                 let resp_snapshot = serde_json::json!({
@@ -3184,6 +3260,21 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn combined_filter_reasons_keep_first_entries_and_report_overflow() {
+        let cap = crate::log::ROUTE_REPLAY_MAX_FILTERED;
+        let mut filtered: Vec<_> = (0..cap + 3)
+            .map(|index| crate::log::FilteredChannel {
+                channel_id: index.to_string(),
+                reason: "channel_route_changed".into(),
+            })
+            .collect();
+        assert_eq!(super::cap_chat_filtered_channels(&mut filtered), 3);
+        assert_eq!(filtered.len(), cap);
+        assert_eq!(filtered[0].channel_id, "0");
+        assert_eq!(super::cap_chat_filtered_channels(&mut filtered), 0);
+    }
+
     use super::*;
 
     #[test]
