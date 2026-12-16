@@ -1101,6 +1101,7 @@ fn preset_match_label(kind: presets::PresetMatch) -> &'static str {
 /// - 总开关或 `auto_preset` 关闭、正文为空、找不到对应预设 → 什么都不做。
 /// - 消息里已有这段正文（同一请求的 failover 重放）→ 不重复拼接。
 /// - 没有 system 消息时插入一条；有则拼在它前面，宿主提示词一字不改。
+#[allow(dead_code)] // 兼容既有调用方与测试；数据面走带明细的 with_match 实现
 pub fn apply_auto_preset(
     messages: &mut Vec<ChatMessage>,
     cfg: &PurgeSettings,

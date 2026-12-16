@@ -264,7 +264,7 @@ const LS_PSZ = tablePageSizeKey('logs');
 export const LOG_PAGE_SIZES = SERVER_PAGE_SIZES.filter((n) => n <= 100);
 
 /** 请求日志列声明（check/user 渠道为管理员专属，非管理员 defs 不含即不可见不可拖） */
-function logsReqColDefs(admin: boolean): TableColumnDef[] {
+function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
   return [
     ...(admin ? [{ key: 'check', label: '选择', align: 'center' as const, width: 36, locked: true }] : []),
     ...(admin ? [{ key: 'user', label: '用户', width: 190 }] : []),
@@ -283,7 +283,7 @@ function logsReqColDefs(admin: boolean): TableColumnDef[] {
     // 让「一次就通」与「试了三家才通」在同一列上可比。
     { key: 'retry', label: '重试', align: 'center' as const, width: 70 },
     { key: 'status', label: '状态', align: 'center' as const, width: 90 },
-    ...(admin ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
+    ...(admin && showPurge ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
   ];
 }
 
@@ -546,17 +546,21 @@ export default function Logs(): JSX.Element {
   const activeColState = tab === 'requests' ? reqCols : auditCols;
   const activeSetColState = tab === 'requests' ? setReqCols : setAuditCols;
   const activeLSKey = tab === 'requests' ? LS_TCOLS_REQ : LS_TCOLS_AUDIT;
-  // 管理员始终可见破甲列（旧日志无观测字段时显示 —），不再依赖当前页是否恰好带字段。
-  const activeDefs = tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin);
+  // A local role can be stale after server-side demotion. Even a column
+  // preference must not expose the internal field if the server removed it.
+  const showPurge = admin && tab === 'requests' && logs.some((log) => hasPurgeObservation(log as RequestLogItem));
+  const activeDefs = tab === 'requests' ? logsReqColDefs(admin, showPurge) : logsAuditColDefs(admin);
   /** 列设置变更（面板回调；persist=true 才落盘） */
   const commitCols = useCallback((next: TableColumnItem[], persist: boolean) => {
     activeSetColState((prev) => {
-      const items = next;
+      const items = tab === 'requests' && admin && !showPurge && !next.some((item) => item.key === 'purge')
+        ? [...next, ...prev.items.filter((item) => item.key === 'purge')]
+        : next;
       const nextState: TableColumnState = { ...prev, items };
       if (persist) writeTableColumns(activeLSKey, nextState);
       return nextState;
     });
-  }, [activeSetColState, activeLSKey]);
+  }, [activeSetColState, activeLSKey, tab, admin, showPurge]);
   const resetCols = useCallback(() => {
     activeSetColState(resetTableColumns(activeLSKey, tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin)));
   }, [activeSetColState, activeLSKey, tab, admin]);

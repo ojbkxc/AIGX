@@ -43,7 +43,7 @@ test('登录方式支持键盘切换，重置密码弹窗能返回原表单', as
   await expect(page.locator('#password')).toBeVisible();
 });
 
-test('登录页在桌面和手机都居中，第三方入口单列，支持明暗主题', async ({ page }) => {
+test('登录页在桌面和手机都居中，第三方入口在大屏单列、矮屏并排，支持明暗主题', async ({ page, isMobile }) => {
   await page.addInitScript(() => localStorage.setItem('theme', 'light'));
   await page.route('**/api/auth/oauth/providers', (route) =>
     route.fulfill({ json: {
@@ -51,6 +51,9 @@ test('登录页在桌面和手机都居中，第三方入口单列，支持明�
       data: { google: { enabled: true }, github: { enabled: true }, linuxdo: { enabled: true } },
     } }),
   );
+  // desktop project 的 devices['Desktop Chrome'] 会覆盖全局 viewport（实际 1280×720，
+  // 命中矮屏紧凑布局）；先显式设大屏验证单列，再验证矮屏并排。mobile 保持原生视口。
+  if (!isMobile) await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/login');
 
   const screen = page.locator('.login-page--minimal');
@@ -71,6 +74,28 @@ test('登录页在桌面和手机都居中，第三方入口单列，支持明�
   expect(first.x).toBeCloseTo(last.x, 0);
   expect(last.y).toBeGreaterThan(first.y + first.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+
+  // 矮屏桌面（高 ≤ 860）：第三方入口并排以压缩纵向占用（46e440cca 的紧凑布局），
+  // 卡片仍居中、不溢出版面；大屏/手机保持上面的单列口径。
+  if (!isMobile) {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/login');
+    const compactProviders = page.locator('.login-providers button');
+    await expect(compactProviders).toHaveCount(3);
+    await expect(compactProviders.last()).toBeEnabled();
+    const compactBoxes = await compactProviders.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      }),
+    );
+    expect(compactBoxes).toHaveLength(3);
+    expect(compactBoxes[0].y).toBeCloseTo(compactBoxes[2].y, 0);
+    expect(compactBoxes[2].x).toBeGreaterThan(compactBoxes[0].x);
+    expect(compactBoxes.every((b) => b.x >= 0 && b.x + b.w <= 1366)).toBe(true);
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.goto('/login');
+  }
   await expect(screen).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 
   await screen.getByRole('button', { name: '切换主题' }).click();
