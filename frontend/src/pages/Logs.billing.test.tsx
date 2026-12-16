@@ -54,3 +54,38 @@ describe('request log station billing confirmation', () => {
     }
   });
 });
+
+describe('administrator channel attribution', () => {
+  it('separates a recorded failed attempt, missing final evidence and a confirmed route', async () => {
+    localStorage.setItem(AUTH.ROLE, 'admin');
+    vi.spyOn(api, 'getScheduledTasks').mockResolvedValue({ success: true, data: { tasks: [] } });
+    vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 3, data: [
+      { id: 'failed', model: 'failed-model', status_code: 404, channel_id: 'old', channel_name: 'failed-channel',
+        provider: 'openai_compatible', selected_channel: 'old',
+        attempt_details: [{ channelId: 'old', channelName: 'failed-channel', status: 404 }] },
+      { id: 'hint', model: 'hint-model', status_code: 200, channel_id: 'hint', channel_name: 'hint-channel' },
+      { id: 'ok', model: 'true-model', status_code: 200, channel_id: 'winner', selected_channel: 'winner',
+        channel_name: 'true-channel' },
+    ] });
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
+    </QueryClientProvider>);
+    const failed = (await screen.findByText('failed-model')).closest('tr')!;
+    expect(within(failed).getByText('最后记录的失败尝试')).toBeTruthy();
+    expect(within(failed).getByText('failed-channel')).toBeTruthy();
+    expect(within(screen.getByText('hint-model').closest('tr')!).getByText('最终渠道未确认')).toBeTruthy();
+    const ok = screen.getByText('true-model').closest('tr')!;
+    expect(within(ok).getByText('true-channel')).toBeTruthy();
+    expect(within(ok).queryByText('最终渠道未确认')).toBeNull();
+
+    vi.spyOn(api, 'getRouteReplay').mockResolvedValue({
+      success: true, data: { status_code: 404, candidate_channels: ['old'], selected_channel: 'old' },
+    });
+    fireEvent.click(failed);
+    const detail = within(screen.getByRole('dialog'));
+    expect(detail.getByText('渠道记录状态').nextElementSibling?.textContent).toBe('最后记录的失败尝试');
+    fireEvent.click(detail.getByRole('tab', { name: '路由回放' }));
+    expect(detail.queryByText(/^选中$/)).toBeNull();
+    expect(within(await detail.findByRole('region', { name: '历史请求摘要' })).getByText('最终渠道：未记录')).toBeTruthy();
+  });
+});

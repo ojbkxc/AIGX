@@ -1,5 +1,6 @@
 import { REQUEST_FLAG_NOTE, chatSurfaceLabel, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
 import { parseRequestId } from '../lib/request-id';
+import { loggedChannelAttribution, type LoggedChannelEvidence } from '../lib/request-log-channel';
 import { useQuotaRate } from '../lib/quotaRate';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
@@ -40,7 +41,7 @@ import './Logs.css';
 export type LogTab = 'requests' | 'audits';
 type LogView = 'table' | 'timeline';
 
-export interface RequestLogItem {
+export interface RequestLogItem extends LoggedChannelEvidence {
   id: string | number;
   /** AIGX correlation ID, distinct from the internal row ID. */
   request_id?: string;
@@ -1506,29 +1507,25 @@ export default function Logs(): JSX.Element {
                           )}
                         </td>
                       )}
-                      {admin && visibleKeySet.has('channel') && (
-                        <td
-                          className="lg-cell-channel"
-                          title={[l.provider, l.channel_name, l.channel_id ? `#${l.channel_id}` : '']
-                            .filter(Boolean)
-                            .join(' · ')}
-                        >
-                          {/* 「供应商」列 = 后端 `provider`（渠道型=协议族 / 账号池型=账号的家）。
-                              `channel_name` 是另一个维度（渠道/池的名字），作弱化副行保留；
-                              两者都没有时再退到 `channel_id`，最后才是「—」（真的没记录）。
-                              老日志没有 `provider` 键 → 逐字回退到改造前的 `channel_name` 显示。 */}
-                          {masked ? (
-                            mask(l.provider || l.channel_name || l.channel_id)
-                          ) : (
-                            <>
-                              {l.provider || l.channel_name || (l.channel_id ? `#${l.channel_id}` : '—')}
-                              {l.provider && l.channel_name && (
-                                <div className="lg-subtext">{l.channel_name}</div>
-                              )}
-                            </>
-                          )}
-                        </td>
-                      )}
+                      {admin && visibleKeySet.has('channel') && (() => {
+                        const { kind, channel } = loggedChannelAttribution(l);
+                        const label = kind === 'cache' ? t('缓存响应，未记录本次最终渠道')
+                          : kind === 'failed_attempt' ? t('最后记录的失败尝试')
+                            : kind === 'attempted' ? t('已记录尝试，最终渠道未确认')
+                              : kind === 'unconfirmed' ? t('最终渠道未确认') : null;
+                        const primary = channel && (channel.provider || channel.name || (channel.id ? `#${channel.id}` : ''));
+                        const hint = channel?.provider && channel.name ? channel.name : null;
+                        const title = !masked && channel
+                          ? [label, channel.provider, channel.name, channel.id ? `#${channel.id}` : ''].filter(Boolean).join(' · ')
+                          : label ?? undefined;
+                        return (
+                          <td className="lg-cell-channel" title={title}>
+                            {label && <div className="lg-subtext">{label}</div>}
+                            {primary ? (masked ? mask(primary) : primary) : !label && '—'}
+                            {!masked && hint && <div className="lg-subtext">{hint}</div>}
+                          </td>
+                        );
+                      })()}
                       {visibleKeySet.has('tokens') && (
                         <td className="lg-cell-tokens">
                           <span>{fmtTokens(l.input_tokens, lang)}</span>

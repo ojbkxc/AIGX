@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
 import { fmtSpeed, genSpeed, requestSourceLabel } from '../pages/Logs';
 import { parseRequestId } from '../lib/request-id';
+import { loggedChannelAttribution } from '../lib/request-log-channel';
 import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
 import { RouteReplayView } from './RouteReplay';
@@ -41,6 +42,11 @@ export function RequestLogDetail({ log, admin, onClose }: {
     const amount = money === '—' ? t('{{n}} 额度', { n: quota.toLocaleString(lang) }) : money;
     return `${amount} · ${t('估算')}`;
   };
+  const { kind: channelKind, channel } = loggedChannelAttribution(log);
+  const channelState = channelKind === 'cache' ? t('缓存响应，未记录本次最终渠道')
+    : channelKind === 'failed_attempt' ? t('最后记录的失败尝试')
+      : channelKind === 'attempted' ? t('已记录尝试，最终渠道未确认')
+        : channelKind === 'unconfirmed' ? t('最终渠道未确认') : null;
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true },
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
@@ -51,19 +57,14 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: admin ? t('模型（映射后）') : t('模型'), value: (admin ? log.model : log.origin_model || log.model) || '—', mono: true },
     ...(admin ? [{ label: t('原始模型名'), value: log.origin_model || '—', mono: true }] : []),
     { label: t('客户端'), value: log.client_name ? `${log.client_name}${log.client_version ? ` ${log.client_version}` : ''}` : '—' },
-    // 「供应商」= 后端 `provider`（渠道型=上游协议族 / 账号池型=账号的家）。
-    // `channel_name` 是渠道/账号池的名字（另一个维度），作括号内的归属信息保留；
-    // 老日志没有 `provider` 键 → 逐字回退到改造前的 `channel_name` 显示。
     ...(admin ? [{
       label: t('供应商'),
       value: (() => {
-        const where = `${log.channel_name ?? ''}${log.channel_id ? ` #${log.channel_id}` : ''}`.trim();
-        const provider = log.provider?.trim();
-        if (provider) return where ? `${provider} (${where})` : provider;
-        if (log.channel_name) return `${log.channel_name}${log.channel_id ? ` (#${log.channel_id})` : ''}`;
-        return log.channel_id ? `#${log.channel_id}` : '—';
+        const where = [channel?.name, channel?.id ? `#${channel.id}` : ''].filter(Boolean).join(' ');
+        return channel?.provider ? (where ? `${channel.provider} (${where})` : channel.provider) : where || '—';
       })(),
     }] : []),
+    ...(admin && channelState ? [{ label: t('渠道记录状态'), value: channelState }] : []),
     { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
     { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
     ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
@@ -92,7 +93,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const hasConv = admin && !!log.conversation && (log.conversation?.messages.length ?? 0) > 0;
   const hasRoute =
     admin &&
-    !!(log.candidate_channels?.length || log.filtered_channels?.length || log.selected_channel);
+    !!(log.candidate_channels?.length || log.filtered_channels?.length || log.selected_channel || log.attempt_details?.length);
   const hasRaw = admin && !!log.debug;
 
   const tabs: Array<{ key: DetailTab; label: string }> = [
@@ -174,16 +175,16 @@ export function RequestLogDetail({ log, admin, onClose }: {
               <span className="log-detail-route-key">{t('候选（{{n}}）', { n: log.candidate_channels.length })}</span>
               <span className="log-detail-route-chips">
                 {log.candidate_channels.map((c) => (
-                  <span key={c} className={`log-detail-chip ${c === log.selected_channel ? 'log-detail-chip-on' : ''}`}>{c}</span>
+                  <span key={c} className={`log-detail-chip ${channelKind === 'final' && c === channel?.id ? 'log-detail-chip-on' : ''}`}>{c}</span>
                 ))}
               </span>
             </div>
           )}
-          {log.selected_channel && (
+          {channelKind === 'final' && channel?.id && (
             <div className="log-detail-route-row">
               <span className="log-detail-route-key">{t('选中')}</span>
               <span className="log-detail-route-chips">
-                <span className="log-detail-chip log-detail-chip-on">{log.selected_channel}</span>
+                <span className="log-detail-chip log-detail-chip-on">{channel.id}</span>
               </span>
             </div>
           )}
