@@ -1,7 +1,7 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
 /**
- * 请求日志 · 「重试」列（`260aaaeb`）。
+ * 请求日志 · 「尝试次数」列（`260aaaeb`）。
  *
  * 根因回顾：后端 `RequestLog.attempts` 一直在日志行里（缺省 1），但本页列声明
  * 从 `latency` 直接跳到 `status` —— 「一次就通」还是「试了三家才通」只能点开详情
@@ -13,29 +13,29 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * 现在桩给 3 / 2 / 1 三档，两条臂都能断言。
  */
 
-/** 取某一行里「重试」单元格（按表头名定位，不靠列下标 —— 列可被用户拖动/隐藏） */
+/** 取某一行里「尝试次数」单元格（按表头名定位，不靠列下标 —— 列可被用户拖动/隐藏） */
 async function retryCellOfRow(page: import('@playwright/test').Page, rowText: string) {
   const headerCells = await page.locator('.main-content thead th').allInnerTexts();
-  const idx = headerCells.map((h) => h.trim()).indexOf('重试');
-  expect(idx, `表头里没有「重试」列：${headerCells.join('|')}`).toBeGreaterThanOrEqual(0);
+  const idx = headerCells.map((h) => h.trim()).indexOf('尝试次数');
+  expect(idx, `表头里没有「尝试次数」列：${headerCells.join('|')}`).toBeGreaterThanOrEqual(0);
   const row = page.locator('tbody tr', { hasText: rowText }).first();
   return row.locator('td').nth(idx);
 }
 
-test.describe('请求日志 · 重试列', () => {
-  test('表头有「重试」列；>1 上 warning 徽标、1 次只给数字（同列可比）', async ({ page, pageErrors }) => {
+test.describe('请求日志 · 尝试次数列', () => {
+  test('表头有「尝试次数」列；>1 上 warning 徽标、1 次只给数字（同列可比）', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/logs');
     await expect(page.locator('.main-content')).toContainText('请求日志');
 
-    // 列顺序：延迟 → 速度 → 重试 → 状态（速度列对齐上游「用时→速度」，
-    // 插在延迟与重试之间；重试列声明顺序供列设置面板的插回位用）
+    // 列顺序：延迟 → 速度 → 尝试次数 → 状态（速度列对齐上游「用时→速度」，
+    // 插在延迟与尝试次数之间；尝试次数列声明顺序供列设置面板的插回位用）
     const headers = (await page.locator('.main-content thead th').allInnerTexts()).map((h) => h.trim());
     const iLatency = headers.indexOf('延迟');
     const iSpeed = headers.indexOf('速度');
-    const iRetry = headers.indexOf('重试');
+    const iRetry = headers.indexOf('尝试次数');
     const iStatus = headers.indexOf('状态');
-    expect(iRetry, `表头没有「重试」列：${headers.join('|')}`).toBeGreaterThanOrEqual(0);
+    expect(iRetry, `表头没有「尝试次数」列：${headers.join('|')}`).toBeGreaterThanOrEqual(0);
     expect(iLatency).toBeGreaterThanOrEqual(0);
     expect(iSpeed).toBe(iLatency + 1);
     expect(iRetry).toBe(iSpeed + 1);

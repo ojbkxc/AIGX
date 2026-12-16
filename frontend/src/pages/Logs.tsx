@@ -77,7 +77,7 @@ export interface RequestLogItem extends LoggedChannelEvidence {
    *  生成速度列算「流式段用时 = 总用时 − 首响」的原料；未捕获为 undefined。 */
   first_response_ms?: number;
   /** 本次请求的上游尝试次数（含重试；后端 `RequestLog.attempts`，缺省 1）。
-   *  A2A requests 列表有「重试」列，本页原先只能点开详情/路由回放才知道重试了几次。 */
+   *  与详情使用同一口径，首次尝试也计入。 */
   attempts?: number;
   status_code?: number;
   error_msg?: string;
@@ -279,9 +279,8 @@ function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
     // （总用时 − 首响），流式段不足总用时一半时按总用时计。纯前端现算，
     // 后端不落库、不聚合（见 `genSpeed`）。
     { key: 'speed', label: '速度', align: 'right' as const, width: 90 },
-    // 重试次数（A2A requests 的「重试」列）：>1 才上色，1 次照常显示，
-    // 让「一次就通」与「试了三家才通」在同一列上可比。
-    { key: 'retry', label: '重试', align: 'center' as const, width: 70 },
+    // 保留旧列键，兼容用户保存的列顺序和可见性。
+    { key: 'retry', label: '尝试次数', align: 'center' as const, width: 100 },
     { key: 'status', label: '状态', align: 'center' as const, width: 90 },
     ...(admin && showPurge ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
   ];

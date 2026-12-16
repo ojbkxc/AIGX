@@ -77,7 +77,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('总耗时'), value: log.latency_ms != null ? `${log.latency_ms} ms` : '—' },
     { label: t('首字节延迟'), value: log.first_response_ms != null ? `${log.first_response_ms} ms` : '—' },
     ...(speed ? [{ label: t('估算生成速度'), value: `${speed} tok/s` }] : []),
-    // 尝试次数（后端 RequestLog.attempts，缺省 1）：与列表的「重试」列同源。
+    // 尝试次数（后端 RequestLog.attempts，缺省 1）：与列表的「尝试次数」列同源。
     // 逐次明细（attempt_details）含上游渠道名与真实模型名，对普通用户未脱敏，
     // 这里只给计数，明细留在管理员的「路由回放」Tab 里看。
     { label: t('尝试次数'), value: t('{{n}} 次', { n: log.attempts ?? 1 }) },

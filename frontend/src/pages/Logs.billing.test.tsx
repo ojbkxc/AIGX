@@ -64,7 +64,7 @@ describe('administrator channel attribution', () => {
         provider: 'openai_compatible', selected_channel: 'old',
         attempt_details: [{ channelId: 'old', channelName: 'failed-channel', status: 404 }] },
       { id: 'hint', model: 'hint-model', status_code: 200, channel_id: 'hint', channel_name: 'hint-channel' },
-      { id: 'ok', model: 'true-model', status_code: 200, channel_id: 'winner', selected_channel: 'winner',
+      { id: 'ok', model: 'true-model', status_code: 200, attempts: 3, channel_id: 'winner', selected_channel: 'winner',
         channel_name: 'true-channel' },
     ] });
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -75,6 +75,11 @@ describe('administrator channel attribution', () => {
     expect(within(failed).getByText('failed-channel')).toBeTruthy();
     expect(within(screen.getByText('hint-model').closest('tr')!).getByText('最终渠道未确认')).toBeTruthy();
     const ok = screen.getByText('true-model').closest('tr')!;
+    const headers = screen.getAllByRole('columnheader');
+    const index = headers.findIndex((h) => h.textContent?.includes('尝试次数'));
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(ok.cells[index].textContent).toBe('3');
+    expect(failed.cells[index].textContent).toBe('1');
     expect(within(ok).getByText('true-channel')).toBeTruthy();
     expect(within(ok).queryByText('最终渠道未确认')).toBeNull();
 
