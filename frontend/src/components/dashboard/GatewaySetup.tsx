@@ -26,7 +26,7 @@ interface SetupEvidence {
 
 function usableModels(token: TokenItem, models: string[], now: number): string[] {
   if (
-    token.status === 'disabled' || token.is_active === false ||
+    token.status === 'disabled' || token.status === 'expired' || token.is_active === false ||
     (typeof token.expires_at === 'number' && token.expires_at > 0 && token.expires_at <= now) ||
     (typeof token.quota_limit === 'number' && token.quota_limit > 0 &&
       (token.used_quota ?? 0) >= token.quota_limit) || token.usage?.exceeded

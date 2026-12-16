@@ -214,6 +214,19 @@ fn parse_usage_limit(
         .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))
 }
 
+/// 管理员列表范围判定：显式 all=1/true，或带非空 user 筛选，均作用于全系统令牌。
+/// 普通用户永不做全系统查询（`user` 筛选也只对管理员生效）。
+fn token_list_view_all(is_admin: bool, all: Option<&str>, user: Option<&str>) -> bool {
+    if !is_admin {
+        return false;
+    }
+    let all_flag = all
+        .map(str::trim)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let has_user_filter = user.map(str::trim).is_some_and(|v| !v.is_empty());
+    all_flag || has_user_filter
+}
+
 /// 列表查询参数（管理员可用 `all=1` 查看全系统令牌，对齐 new-api 筛选语义）
 #[derive(Debug, Deserialize)]
 pub struct ListTokensQuery {
@@ -241,12 +254,8 @@ pub async fn handle_list_tokens(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
     let is_admin = user.is_admin();
-    // 管理员显式请求查看全部（all=1），否则与普通用户一致只看自己的
-    let view_all = is_admin
-        && q.all
-            .as_deref()
-            .map(|v| v == "1" || v == "true")
-            .unwrap_or(false);
+    // 管理员显式请求查看全部（all=1）或按 user 筛选；否则与普通用户一致只看自己的
+    let view_all = token_list_view_all(is_admin, q.all.as_deref(), q.user.as_deref());
     // 管理员的 user 筛选：邮箱自动解析为 user_id，UUID 原样
     let admin_user_filter = if view_all {
         super::common::resolve_admin_user_filter(q.user.as_deref(), |email| {
@@ -842,5 +851,28 @@ mod tests {
             "fixture-group"
         );
         assert_eq!(resolve_token_create_group(true, None).unwrap(), "default");
+    }
+
+    #[test]
+    fn admin_user_filter_lists_system_tokens_without_requiring_all_flag() {
+        use super::token_list_view_all;
+
+        assert!(!token_list_view_all(
+            false,
+            Some("1"),
+            Some("owner@example.test")
+        ));
+        assert!(!token_list_view_all(
+            false,
+            None,
+            Some("owner@example.test")
+        ));
+        assert!(token_list_view_all(true, Some("1"), None));
+        assert!(token_list_view_all(true, Some(" true "), None));
+        assert!(!token_list_view_all(true, Some("0"), None));
+        assert!(!token_list_view_all(true, None, Some("   ")));
+        // 管理员仅带 user 筛选时也必须进入全系统解析，否则筛选被静默忽略。
+        assert!(token_list_view_all(true, None, Some("owner@example.test")));
+        assert!(token_list_view_all(true, Some("1"), Some("owner-id")));
     }
 }

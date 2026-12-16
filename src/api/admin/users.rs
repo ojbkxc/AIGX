@@ -14,6 +14,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 use super::super::openai::AppState;
 use super::common::{
@@ -137,6 +138,8 @@ pub struct ListUsersQuery {
     pub identity_only: bool,
     pub group: Option<String>,
     pub status: Option<String>,
+    /// 角色筛选（admin / user；空串与 all 视为不筛选）
+    pub role: Option<String>,
     pub min_remaining: Option<i64>,
     pub max_remaining: Option<i64>,
     pub registered_since: Option<i64>,
@@ -147,6 +150,75 @@ pub struct ListUsersQuery {
     pub expires_by: Option<i64>,
     #[serde(default)]
     pub selection_only: bool,
+}
+
+/// 查询串里的筛选字面值归一：去空白；空串与（可选的）`all` 哨兵视作未筛选。
+fn filter_value(value: Option<&str>, ignore_all: bool) -> Option<&str> {
+    let value = value?.trim();
+    if value.is_empty() || (ignore_all && value.eq_ignore_ascii_case("all")) {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn role_key(role: Role) -> &'static str {
+    match role {
+        Role::Admin => "admin",
+        Role::User => "user",
+    }
+}
+
+/// 单个用户对所有筛选条件的匹配与排序档位（None = 不匹配）。
+///
+/// 排序元组为 `(rank, Reverse(created_at), id)`：精确身份命中优先，其次按
+/// 注册时间倒序与 ID 稳定排序。筛选只读取调用方预取的集合/映射，不拿锁。
+fn rank_user(
+    q: &ListUsersQuery,
+    keyword: &str,
+    user_id: Option<&str>,
+    active: Option<&HashSet<String>>,
+    usage: Option<&HashMap<String, i64>>,
+    u: &User,
+) -> Option<u8> {
+    let group = filter_value(q.group.as_deref(), false);
+    let status = filter_value(q.status.as_deref(), true);
+    let role = filter_value(q.role.as_deref(), true);
+    if (q.selection_only && (u.is_admin() || is_default_admin(u)))
+        || user_id.is_some_and(|id| u.id != id)
+        || group.is_some_and(|group| group != u.group)
+        || status.is_some_and(|status| status != u.status)
+        || role.is_some_and(|role| !role.eq_ignore_ascii_case(role_key(u.role)))
+        || q.min_remaining.is_some_and(|min| u.remaining() < min)
+        || q.max_remaining.is_some_and(|max| u.remaining() > max)
+        || q.registered_since.is_some_and(|t| u.created_at < t)
+        || q.registered_before.is_some_and(|t| u.created_at >= t)
+        || active.is_some_and(|ids| ids.contains(&u.id) != q.subscribed.unwrap_or(true))
+    {
+        return None;
+    }
+    let last = usage.and_then(|map| map.get(&u.id)).copied();
+    if q.active_since.is_some_and(|t| last.is_none_or(|at| at < t))
+        || q.inactive_before
+            .is_some_and(|t| last.is_some_and(|at| at >= t) || u.created_at >= t)
+    {
+        return None;
+    }
+    if keyword.is_empty() || user_id.is_some() {
+        return Some(0);
+    }
+    let email = u.email.to_lowercase();
+    let username = u.username.to_lowercase();
+    if q.identity_only && email == keyword {
+        return Some(0);
+    }
+    if q.identity_only && username == keyword {
+        return Some(1);
+    }
+    (email.contains(keyword)
+        || username.contains(keyword)
+        || (!q.identity_only && u.remark.to_lowercase().contains(keyword)))
+    .then_some(2)
 }
 
 pub async fn handle_list_users(
@@ -163,42 +235,7 @@ pub async fn handle_list_users(
     let usage = (q.active_since.is_some() || q.inactive_before.is_some())
         .then(|| state.api_key_store.last_usage_by_user());
     let rank = |u: &User| -> Option<u8> {
-        if (q.selection_only && (u.is_admin() || is_default_admin(u)))
-            || user_id.is_some_and(|id| u.id != id)
-            || q.group.as_ref().is_some_and(|group| group != &u.group)
-            || q.status.as_ref().is_some_and(|status| status != &u.status)
-            || q.min_remaining.is_some_and(|min| u.remaining() < min)
-            || q.max_remaining.is_some_and(|max| u.remaining() > max)
-            || q.registered_since.is_some_and(|t| u.created_at < t)
-            || q.registered_before.is_some_and(|t| u.created_at >= t)
-            || active
-                .as_ref()
-                .is_some_and(|ids| ids.contains(&u.id) != q.subscribed.unwrap_or(true))
-        {
-            return None;
-        }
-        let last = usage.as_ref().and_then(|map| map.get(&u.id)).copied();
-        if q.active_since.is_some_and(|t| last.is_none_or(|at| at < t))
-            || q.inactive_before
-                .is_some_and(|t| last.is_some_and(|at| at >= t) || u.created_at >= t)
-        {
-            return None;
-        }
-        if keyword.is_empty() || user_id.is_some() {
-            return Some(0);
-        }
-        let email = u.email.to_lowercase();
-        let username = u.username.to_lowercase();
-        if q.identity_only && email == keyword {
-            return Some(0);
-        }
-        if q.identity_only && username == keyword {
-            return Some(1);
-        }
-        (email.contains(&keyword)
-            || username.contains(&keyword)
-            || (!q.identity_only && u.remark.to_lowercase().contains(&keyword)))
-        .then_some(2)
+        rank_user(&q, &keyword, user_id, active.as_ref(), usage.as_ref(), u)
     };
     if q.selection_only {
         let (ids, total) = state
@@ -723,4 +760,130 @@ pub async fn handle_admin_disable_2fa(
         None,
     );
     Ok(Json(serde_json::json!({ "success": true, "data": null })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rank_user, ListUsersQuery};
+    use crate::user::User;
+    use serde_json::json;
+    use std::collections::{HashMap, HashSet};
+
+    fn user(
+        id: &str,
+        role: &str,
+        status: &str,
+        group: &str,
+        quota: i64,
+        used: i64,
+        created_at: i64,
+    ) -> User {
+        serde_json::from_value(json!({
+            "id": id,
+            "email": format!("{id}@example.test"),
+            "username": id,
+            "password": "x",
+            "role": role,
+            "quota": quota,
+            "used_quota": used,
+            "status": status,
+            "group": group,
+            "created_at": created_at
+        }))
+        .unwrap()
+    }
+
+    fn query(value: serde_json::Value) -> ListUsersQuery {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn list_users_query_filters_role_status_group_balance_and_registration() {
+        let target = user("u1", "admin", "active", "vip", 1000, 250, 100);
+        let all = query(json!({
+            "role": "admin",
+            "status": "active",
+            "group": "vip",
+            "min_remaining": 700,
+            "max_remaining": 800,
+            "registered_since": 100,
+            "registered_before": 101
+        }));
+        assert_eq!(rank_user(&all, "", None, None, None, &target), Some(0));
+        for rejected in [
+            json!({"role": "user"}),
+            json!({"status": "disabled"}),
+            json!({"group": "default"}),
+            json!({"min_remaining": 751}),
+            json!({"max_remaining": 749}),
+            json!({"registered_since": 101}),
+            json!({"registered_before": 100}),
+        ] {
+            let q = query(rejected);
+            assert_eq!(rank_user(&q, "", None, None, None, &target), None);
+        }
+        // 空串与 all 哨兵不参与过滤。
+        let sentinel = query(json!({"role": "all", "status": "all", "group": "vip"}));
+        assert_eq!(rank_user(&sentinel, "", None, None, None, &target), Some(0));
+    }
+
+    #[test]
+    fn list_users_query_filters_usage_and_subscription() {
+        let target = user("u1", "user", "active", "default", 100, 0, 100);
+        let active_since = query(json!({"active_since": 50}));
+        let recent = HashMap::from([("u1".to_string(), 75i64)]);
+        assert_eq!(
+            rank_user(&active_since, "", None, None, Some(&recent), &target),
+            Some(0)
+        );
+        let old = HashMap::from([("u1".to_string(), 25i64)]);
+        assert_eq!(
+            rank_user(&active_since, "", None, None, Some(&old), &target),
+            None
+        );
+
+        let inactive_before = query(json!({"inactive_before": 150}));
+        assert_eq!(
+            rank_user(&inactive_before, "", None, None, Some(&old), &target),
+            Some(0)
+        );
+        // 无密钥使用记录且注册早于阈值：视为未活跃。
+        assert_eq!(
+            rank_user(&inactive_before, "", None, None, None, &target),
+            Some(0)
+        );
+        assert_eq!(
+            rank_user(&inactive_before, "", None, None, Some(&recent), &target),
+            None
+        );
+        let created_late = query(json!({"inactive_before": 50}));
+        assert_eq!(
+            rank_user(&created_late, "", None, None, None, &target),
+            None
+        );
+
+        let subscribed = HashSet::from(["u1".to_string()]);
+        assert_eq!(
+            rank_user(
+                &query(json!({"subscribed": true})),
+                "",
+                None,
+                Some(&subscribed),
+                None,
+                &target
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            rank_user(
+                &query(json!({"subscribed": false})),
+                "",
+                None,
+                Some(&subscribed),
+                None,
+                &target
+            ),
+            None
+        );
+    }
 }

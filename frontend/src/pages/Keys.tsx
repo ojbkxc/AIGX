@@ -122,9 +122,29 @@ function isKeyLimited(tk: TokenItem): boolean {
   return quotaLimited || usageLimited || concurrencyLimited;
 }
 
-/** 令牌是否处于停用态（status=disabled 或 is_active=false，与行内徽标同口径） */
+/** 令牌是否已过期（status=expired 或 expires_at 已到；与后端 ApiKey::is_expired 同口径） */
+function isKeyExpired(tk: TokenItem, now = Math.floor(Date.now() / 1000)): boolean {
+  if (tk.status === 'expired') return true;
+  return typeof tk.expires_at === 'number' && tk.expires_at > 0 && tk.expires_at <= now;
+}
+
+/** 令牌是否处于停用态（is_active=false 或 status 非 active；与后端 is_enabled() 同口径） */
 function isKeyDisabled(tk: TokenItem): boolean {
-  return tk.status === 'disabled' || tk.is_active === false;
+  return tk.is_active === false || (typeof tk.status === 'string' && tk.status !== '' && tk.status !== 'active');
+}
+
+/** 令牌当前是否真正可用（启用且未过期） */
+function isKeyActive(tk: TokenItem, now = Math.floor(Date.now() / 1000)): boolean {
+  return !isKeyDisabled(tk) && !isKeyExpired(tk, now);
+}
+
+/** 编辑表单的状态口径：只有 active 且未禁用才算启用 */
+function editStatusOf(tk: TokenItem): 'active' | 'disabled' {
+  if (tk.is_active === false) return 'disabled';
+  if (typeof tk.status === 'string' && tk.status !== '') {
+    return tk.status === 'active' ? 'active' : 'disabled';
+  }
+  return 'active';
 }
 
 interface GroupItem {
@@ -513,6 +533,8 @@ export function KeysPanel({
     setRowMenuId(null);
     setSelected(new Set());
     setPage(1);
+    // 离开精确令牌深链筛选时同步清掉 URL key_id，否则视角切换后被旧 ID 过滤成空表。
+    if (focusedKeyId) onClearKeyFocus?.();
     void load(next);
   };
 
@@ -540,9 +562,10 @@ export function KeysPanel({
     let enabled = 0;
     let disabled = 0;
     let limited = 0;
+    const now = Math.floor(Date.now() / 1000);
     for (const tk of tokens) {
-      if (isKeyDisabled(tk)) disabled += 1;
-      else enabled += 1;
+      if (isKeyActive(tk, now)) enabled += 1;
+      else disabled += 1;
       if (isKeyLimited(tk)) limited += 1;
     }
     return { all: tokens.length, enabled, disabled, limited };
@@ -550,10 +573,11 @@ export function KeysPanel({
 
   // 状态分段 + 关键词叠加过滤（AND）
   const filtered = useMemo(() => {
+    const now = Math.floor(Date.now() / 1000);
     return tokens.filter((tk) => {
       if (focusedKeyId && String(tk.id).toLowerCase() !== focusedKeyId) return false;
-      if (statusFilter === 'enabled' && isKeyDisabled(tk)) return false;
-      if (statusFilter === 'disabled' && !isKeyDisabled(tk)) return false;
+      if (statusFilter === 'enabled' && !isKeyActive(tk, now)) return false;
+      if (statusFilter === 'disabled' && isKeyActive(tk, now)) return false;
       if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
       if (ownerQuery && tk.user_email?.trim().toLowerCase() !== ownerQuery) return false;
       if (!q) return true;
@@ -638,7 +662,7 @@ export function KeysPanel({
       // 编辑时预填现有 IP 白名单（None=不限展示为空），避免保存时把
       // 未展示的字段清空——后端只要 Some 就覆盖。
       ip_limit: Array.isArray(tk.ip_limit) ? tk.ip_limit.join(', ') : '',
-      status: tk.status || (tk.is_active === false ? 'disabled' : 'active'),
+      status: editStatusOf(tk),
       // 编辑态无自定义密钥值（密钥值只在创建时可选）
       custom_key: '',
       // 用量限额：按现有配置回填（null = 不限制 → 空表单）
@@ -685,7 +709,7 @@ export function KeysPanel({
       if (isAdmin() && (!editing || group !== (editing.group || 'default'))) {
         payload.group = group;
       }
-      const originalStatus = editing?.status || (editing?.is_active === false ? 'disabled' : 'active');
+      const originalStatus = editing ? editStatusOf(editing) : 'active';
       if (!editing || form.status !== originalStatus) payload.status = form.status;
       // 模型白名单/IP 白名单：创建必发；编辑仅在用户改动时发——
       // 后端契约 Some 即覆盖，恒发空数组会把已有白名单清掉。
@@ -883,7 +907,7 @@ export function KeysPanel({
   };
 
   const handleToggleStatus = (tk: TokenItem) => {
-    const disabling = tk.status !== 'disabled';
+    const disabling = !isKeyDisabled(tk);
     const newStatus = disabling ? 'disabled' : 'active';
     // 禁用令牌立即影响生产调用，需要确认；启用方向可直接执行
     if (disabling) {
@@ -1021,10 +1045,7 @@ export function KeysPanel({
     });
   };
 
-  const isExpired = (tk: TokenItem): boolean => {
-    if (!tk.expires_at) return false;
-    return Number(tk.expires_at) < Math.floor(Date.now() / 1000);
-  };
+  const isExpired = (tk: TokenItem): boolean => isKeyExpired(tk);
 
   // 相对时间（new-api ApiKeyTimestampCell：相对时间 + hover 绝对时间）
   const formatRelativeTime = (ts: number): string => {
@@ -1236,7 +1257,7 @@ export function KeysPanel({
                 <tbody>
                   {pageItems.map((tk, i) => {
                     const expired = isExpired(tk);
-                    const disabled = tk.status === 'disabled' || tk.is_active === false;
+                    const disabled = isKeyDisabled(tk);
                     const models = modelsOf(tk);
                     const used = Number(tk.used_quota || 0);
                     const limit = tk.quota_limit;

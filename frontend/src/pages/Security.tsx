@@ -23,6 +23,9 @@ import { Columns3 } from 'lucide-react';
 
 const LS_PSZ = tablePageSizeKey('security');
 const LS_TCOLS = tableColcfgKey('security');
+/** 安全事件后端单页硬上限 100（security.rs clamp / RequestLogStore::PAGE_SIZE_MAX）；
+ *  档位不得包含 200，否则服务端只回 100 行导致翻页跳行。 */
+export const SECURITY_PAGE_SIZES = SERVER_PAGE_SIZES.filter((n) => n <= 100);
 /** 安全事件列声明（时间/详情锁定） */
 const SEC_COL_DEFS: TableColumnDef[] = [
   { key: 'time', label: '时间', width: 170, locked: true },
@@ -129,7 +132,7 @@ export default function Security(): JSX.Element {
   // 筛选变化回第 1 页（timeRange / eventType 变化即回第 1 页，不再依赖「查询」按钮）。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
-    sizes: SERVER_PAGE_SIZES,
+    sizes: SECURITY_PAGE_SIZES,
     fallback: 20,
     resetDeps: [timeRange, eventType],
   });
@@ -391,7 +394,7 @@ export default function Security(): JSX.Element {
           page={page}
           totalPages={totalPages}
           size={pageSize}
-          sizes={SERVER_PAGE_SIZES}
+          sizes={SECURITY_PAGE_SIZES}
           onSizeChange={setSize}
           onPageChange={setPage}
         />

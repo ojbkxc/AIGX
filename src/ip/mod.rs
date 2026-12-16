@@ -7,13 +7,14 @@
 //! - **白名单**：若非空，则仅允许列表内 IP 访问（CIDR/精确匹配）
 //! - **黑名单**：拒绝列表内 IP 访问
 //! - 同时存在时：先白名单（允许），再黑名单（拒绝）
-//! - 支持 IPv4 CIDR（如 `192.168.0.0/24`），IPv6 仅精确匹配
+//! - 支持 IPv4 / IPv6 精确匹配与 CIDR（IPv4 /24、IPv6 /64 等）
 //!
-//! 不依赖 `ipnet` crate（避免新增依赖），IPv4 CIDR 用位运算自实现。
+//! 不依赖 `ipnet` crate（避免新增依赖），匹配与校验使用标准库 `std::net`。
 //! 持久化复用 `FileStore`（与 `ApiKeyStore` 同模式）。
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use crate::storage::FileStore;
@@ -25,7 +26,7 @@ use crate::storage::FileStore;
 /// - 精确 IPv4：`192.168.1.1`
 /// - IPv4 CIDR：`192.168.0.0/24`
 /// - 精确 IPv6：`::1`、`2001:db8::1`
-/// - IPv6 CIDR：暂不支持（精确匹配兜底）
+/// - IPv6 CIDR：`2001:db8::/32`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IpRule {
     /// 规则内容（IP 或 CIDR 字符串）
@@ -110,17 +111,78 @@ impl IpFilter {
     }
 }
 
-/// 检查 IP 是否匹配规则（精确或 CIDR）。
+/// 校验管理 API 写入的 IP/CIDR 规则（IPv4 前缀 ≤32；IPv6 前缀 ≤128）。
 ///
-/// 参照 burncloud `is_ip_allowed` 的精确匹配，扩展为 CIDR 支持：
-/// - 含 `/` → CIDR 匹配（仅 IPv4）
-/// - 不含 `/` → 精确匹配
-fn matches_ip(ip: &str, pattern: &str) -> bool {
-    if pattern.contains('/') {
-        matches_cidr(ip, pattern)
-    } else {
-        ip == pattern
+/// 不允许把无法解析的字符串写入白/黑名单：否则白名单非空但恒不匹配，
+/// 会静默锁死全部请求。
+pub fn validate_pattern(pattern: &str) -> Result<(), &'static str> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Err("pattern is required");
     }
+    if let Some((addr, prefix)) = pattern.split_once('/') {
+        if prefix.contains('/') {
+            return Err("invalid CIDR prefix");
+        }
+        let addr: IpAddr = addr.trim().parse().map_err(|_| "invalid IP address")?;
+        let prefix: u8 = prefix.trim().parse().map_err(|_| "invalid CIDR prefix")?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        if prefix > max {
+            return Err("CIDR prefix out of range");
+        }
+        Ok(())
+    } else {
+        pattern
+            .parse::<IpAddr>()
+            .map(|_| ())
+            .map_err(|_| "invalid IP address")
+    }
+}
+
+/// 检查 IP 是否匹配规则（精确或 CIDR，支持 IPv4 / IPv6）。
+///
+/// 精确 IPv6 按解析后的地址比较（`2001:0db8::1` 与 `2001:db8::1` 等价）；
+/// 无法解析的历史规则退回旧 IPv4-only 匹配/字符串相等，保持兼容。
+fn matches_ip(ip: &str, pattern: &str) -> bool {
+    if let Some((net, prefix)) = pattern.split_once('/') {
+        let parsed = (
+            ip.trim().parse::<IpAddr>(),
+            net.trim().parse::<IpAddr>(),
+            prefix.trim().parse::<u8>(),
+        );
+        return match parsed {
+            (Ok(IpAddr::V4(ip)), Ok(IpAddr::V4(net)), Ok(prefix)) if prefix <= 32 => {
+                prefix_match_v4(ip, net, prefix)
+            }
+            (Ok(IpAddr::V6(ip)), Ok(IpAddr::V6(net)), Ok(prefix)) if prefix <= 128 => {
+                prefix_match_v6(ip, net, prefix)
+            }
+            _ => matches_cidr(ip, pattern),
+        };
+    }
+    match (
+        ip.trim().parse::<IpAddr>(),
+        pattern.trim().parse::<IpAddr>(),
+    ) {
+        (Ok(ip_addr), Ok(pattern_addr)) => ip_addr == pattern_addr,
+        _ => ip.trim() == pattern.trim(),
+    }
+}
+
+fn prefix_match_v4(ip: Ipv4Addr, net: Ipv4Addr, prefix: u8) -> bool {
+    if prefix == 0 {
+        return true;
+    }
+    let mask = u32::MAX << (32 - u32::from(prefix));
+    (u32::from(ip) & mask) == (u32::from(net) & mask)
+}
+
+fn prefix_match_v6(ip: Ipv6Addr, net: Ipv6Addr, prefix: u8) -> bool {
+    if prefix == 0 {
+        return true;
+    }
+    let mask = u128::MAX << (128 - u32::from(prefix));
+    (u128::from(ip) & mask) == (u128::from(net) & mask)
 }
 
 /// IPv4 CIDR 匹配（自实现，不依赖 ipnet crate）。
@@ -519,5 +581,55 @@ mod tests {
         let json = serde_json::to_string(&filter).unwrap();
         let decoded: IpFilter = serde_json::from_str(&json).unwrap();
         assert_eq!(filter, decoded);
+    }
+
+    #[test]
+    fn matches_ipv6_exact_and_cidr() {
+        assert!(matches_ip("2001:db8::1", "2001:0db8::1"));
+        assert!(!matches_ip("2001:db8::2", "2001:db8::1"));
+        assert!(matches_ip("2001:db8:abcd::1", "2001:db8::/32"));
+        assert!(!matches_ip("2001:db9::1", "2001:db8::/32"));
+        assert!(matches_ip("2001:db8::1", "2001:db8::1/128"));
+        assert!(matches_ip("2001:db8::1", "::/0"));
+        assert!(!matches_ip("192.168.1.1", "2001:db8::/32"));
+        assert!(!matches_ip("2001:db8::1", "192.168.0.0/16"));
+    }
+
+    #[test]
+    fn validate_pattern_accepts_ipv4_and_ipv6_cidr() {
+        for valid in [
+            "192.168.1.1",
+            "192.168.0.0/24",
+            "0.0.0.0/0",
+            "::1",
+            "2001:0db8::1",
+            "2001:db8::/32",
+            "::/0",
+            "fe80::/10",
+        ] {
+            assert!(
+                validate_pattern(valid).is_ok(),
+                "expected valid pattern: {valid}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_pattern_rejects_invalid() {
+        for invalid in [
+            "",
+            "not-an-ip",
+            "256.0.0.1",
+            "192.168.0.0/33",
+            "2001:db8::/129",
+            "2001:db8::/abc",
+            "1.2.3.4/24/8",
+            "foo:bar",
+        ] {
+            assert!(
+                validate_pattern(invalid).is_err(),
+                "expected invalid pattern: {invalid}"
+            );
+        }
     }
 }
