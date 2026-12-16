@@ -10,9 +10,10 @@ import './AccessLayout.css';
 interface Props {
   title: string;
   children: ReactNode;
+  compactOnShortDesktop?: boolean;
 }
 
-export default function AccessLayout({ title, children }: Props) {
+export default function AccessLayout({ title, children, compactOnShortDesktop }: Props) {
   const { t, i18n } = useTranslation();
   const { panel_name: name, logo_url: logo } = useBranding();
   const { state: legal, retry: retryLegal } = usePublicLegal();
@@ -30,7 +31,7 @@ export default function AccessLayout({ title, children }: Props) {
     </div>
   );
   return (
-    <main className="login-page login-page--minimal">
+    <main className={`login-page login-page--minimal${compactOnShortDesktop ? ' login-page--compact' : ''}`}>
       <header className="access-identity">{wordmark}</header>
       <div className="login-tools">
         <button type="button" className="login-tool-btn" onClick={() => void setLanguage(next.code)}
