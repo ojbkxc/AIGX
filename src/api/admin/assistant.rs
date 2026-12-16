@@ -633,11 +633,11 @@ fn pick_channel(
             .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
         let upstream = crate::api::openai::pinned_upstream_model(&state.model_mapper, &ch, model)
             .ok_or_else(|| {
-                error_response(
-                    "No model binding matches the selected channel",
-                    StatusCode::BAD_REQUEST,
-                )
-            })?;
+            error_response(
+                "No model binding matches the selected channel",
+                StatusCode::BAD_REQUEST,
+            )
+        })?;
         return Ok((ch, upstream));
     }
     let (ch, target) = crate::api::openai::pick_direct_target(

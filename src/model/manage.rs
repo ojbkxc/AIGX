@@ -627,8 +627,8 @@ fn compose_mapping_views(
     let mut mapping_views: Vec<MappingView> = Vec::new();
     for row in models {
         let default = entries.iter().enumerate().find(|(_, m)| {
-            m.alias == row.id
-                && m.target == row.id
+            m.alias.eq_ignore_ascii_case(&row.id)
+                && m.target.eq_ignore_ascii_case(&row.id)
                 && match &m.provider {
                     None => true,
                     Some(owner) => owner.eq_ignore_ascii_case(&row.provider),
@@ -675,7 +675,7 @@ fn compose_mapping_views(
                 }
             }
             attached.insert(index);
-            if mapping.alias == row.id {
+            if mapping.alias.eq_ignore_ascii_case(&row.id) {
                 continue; // 自映射已经渲染为默认绑定
             }
             mapping_views.push(MappingView {
@@ -702,7 +702,8 @@ fn compose_mapping_views(
         let (dangling, carried) = match &mapping.provider {
             Some(owner) => {
                 let carried = models.iter().any(|row| {
-                    row.provider.eq_ignore_ascii_case(owner) && row.id == mapping.target
+                    row.provider.eq_ignore_ascii_case(owner)
+                        && row.id.eq_ignore_ascii_case(&mapping.target)
                 });
                 // 家不在视图里 → 没有行可挂（悬空）；家还在但 target 已下线 → 也悬空
                 (
@@ -712,7 +713,9 @@ fn compose_mapping_views(
             }
             // 全局条目：target 不在任何模型行里 = 悬空
             None => {
-                let carried = models.iter().any(|row| row.id == mapping.target);
+                let carried = models
+                    .iter()
+                    .any(|row| row.id.eq_ignore_ascii_case(&mapping.target));
                 (!carried, carried)
             }
         };
@@ -722,7 +725,7 @@ fn compose_mapping_views(
             provider: mapping.provider.clone(),
             enabled: mapping.enabled,
             reasoning: mapping.reasoning.clone(),
-            is_default: mapping.alias == mapping.target,
+            is_default: mapping.alias.eq_ignore_ascii_case(&mapping.target),
             dangling,
             carried,
         });
@@ -994,6 +997,17 @@ mod tests {
             reasoning: None,
             enabled,
         }
+    }
+
+    #[test]
+    fn mixed_case_default_keeps_disabled_state() {
+        let models = vec![row("workbuddy", "Real", true)];
+        let entries = vec![mapping("real", "REAL", Some("workbuddy"), false)];
+        let (all, dangling) = compose_mapping_views(&models, &entries);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].is_default);
+        assert!(!all[0].enabled);
+        assert!(dangling.is_empty());
     }
 
     /// 正常映射挂到行上，不进 dangling。

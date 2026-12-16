@@ -618,15 +618,7 @@ impl ModelMapper {
         let mut changed = false;
         {
             let mut mappings = self.mappings.write();
-            let position = mappings.iter().position(|m| {
-                m.alias == alias
-                    && m.target == target
-                    && match (&m.provider, &provider_key) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                        _ => false,
-                    }
-            });
+            let position = binding_index(&mappings, alias, target, provider_key.as_deref());
             match (create, position) {
                 // `create=true` 只新增：三元组已存在 = 绑定已在这里（A2A 409）
                 (Some(true), Some(_)) => {
@@ -701,23 +693,15 @@ impl ModelMapper {
     ) -> Result<bool> {
         let alias = alias.trim();
         let target = target.trim();
-        let provider_key = provider
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_string);
+        let provider = provider.map(str::trim).filter(|p| !p.is_empty());
         let removed = {
             let mut mappings = self.mappings.write();
-            let before = mappings.len();
-            mappings.retain(|m| {
-                !(m.alias == alias
-                    && m.target == target
-                    && match (&m.provider, &provider_key) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                        _ => false,
-                    })
-            });
-            before != mappings.len()
+            if let Some(index) = binding_index(&mappings, alias, target, provider) {
+                mappings.remove(index);
+                true
+            } else {
+                false
+            }
         };
         if removed {
             self.save()?;
@@ -841,6 +825,29 @@ impl ModelMapper {
         self.custom_models.write().clear();
         self.save()
     }
+}
+
+// 与选路一致，忽略大小写。历史数据如有重复，优先操作原拼写对应的那条。
+fn binding_index(
+    mappings: &[Mapping],
+    alias: &str,
+    target: &str,
+    provider: Option<&str>,
+) -> Option<usize> {
+    mappings
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            m.alias.eq_ignore_ascii_case(alias)
+                && m.target.eq_ignore_ascii_case(target)
+                && match (&m.provider, provider) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => false,
+                }
+        })
+        .min_by_key(|(_, m)| (m.alias != alias, m.target != target))
+        .map(|(index, _)| index)
 }
 
 /// 条目排序：全局条目在前（旧口径的渲染顺序），provider 维度条目按
@@ -1641,6 +1648,22 @@ mod tests {
             removed.is_empty(),
             "大小写变体不应被判为悬空映射，实际移除：{removed:?}"
         );
+    }
+
+    #[test]
+    fn binding_edits_ignore_case_but_keep_provider_scope() {
+        let m = mapper();
+        m.upsert_mapping("Sale", "Real", Some("p"), None, None, None)
+            .unwrap();
+        assert!(m
+            .upsert_mapping("sale", "REAL", Some("P"), None, None, Some(true))
+            .is_err());
+        m.upsert_mapping("sale", "REAL", Some("P"), None, Some(false), Some(false))
+            .unwrap();
+        assert!(!m.all_mapping_entries()[0].enabled);
+        assert!(!m.remove_mapping("sale", "real", None).unwrap());
+        assert!(m.remove_mapping("sale", "real", Some("P")).unwrap());
+        assert!(m.all_mapping_entries().is_empty());
     }
 
     /// 下游请求大小写不敏感：`Deepseek-v4.1-Flash` / `deepseek-v4.1-flash`

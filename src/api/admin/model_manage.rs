@@ -331,7 +331,8 @@ pub async fn handle_remove_mapping(
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
-    if alias == target && host_row_exists(&current_view(&state), provider, target) {
+    if alias.eq_ignore_ascii_case(target) && host_row_exists(&current_view(&state), provider, target)
+    {
         return Err(error_response(
             "原始 ID 的默认绑定不能删除，请关闭它的开关",
             StatusCode::BAD_REQUEST,
@@ -362,7 +363,8 @@ pub async fn handle_remove_mapping(
 /// 有行 = 这家仍承载这个模型（含自定义登记）。
 fn host_row_exists(view: &ManageView, provider: Option<&str>, target: &str) -> bool {
     view.models.iter().any(|row| {
-        row.id == target && provider.is_none_or(|owner| row.provider.eq_ignore_ascii_case(owner))
+        row.id.eq_ignore_ascii_case(target)
+            && provider.is_none_or(|owner| row.provider.eq_ignore_ascii_case(owner))
     })
 }
 
