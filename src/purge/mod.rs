@@ -877,7 +877,18 @@ pub fn record_synonym_hit() {
     bump_with(&STAT_SYNONYM_HITS, EventKind::SynonymHits);
 }
 
+#[cfg(test)]
+fn auto_preset_stat_lock() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, OnceLock};
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn record_auto_preset_hit() {
+    #[cfg(test)]
+    let _guard = auto_preset_stat_lock();
     bump_with(&STAT_AUTO_PRESET_HITS, EventKind::AutoPresetHits);
 }
 
@@ -3751,6 +3762,7 @@ mod tests {
     #[test]
     fn preview_request_applies_auto_preset_without_stats() {
         let _guard = purge_stats_lock();
+        let _auto_guard = auto_preset_stat_lock();
         let model = first_preset_model();
         let mut cfg = enabled();
         cfg.auto_preset = true;
@@ -4046,6 +4058,7 @@ mod tests {
     #[test]
     fn apply_request_without_stats_does_not_bump_preset_counter() {
         let _guard = purge_stats_lock();
+        let _auto_guard = auto_preset_stat_lock();
         let model = first_preset_model();
         let cfg = PurgeSettings::default();
         let before = snapshot().auto_preset_hits;
