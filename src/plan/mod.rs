@@ -24,6 +24,15 @@ use std::sync::Arc;
 
 use crate::storage::FileStore;
 
+/// A direct charge may preserve its legacy in-memory behavior without
+/// proving a durable debit. Callers must not retry an unconfirmed charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectChargeOutcome {
+    Rejected,
+    Confirmed,
+    Unconfirmed,
+}
+
 /// Customer membership, not a billing multiplier, model group or routing selector.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

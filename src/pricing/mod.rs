@@ -26,6 +26,7 @@ use tracing::error;
 //
 // 参照 burncloud `crates/router/src/` 对应文件，在 AIGX 单 crate 内以子模块形式实现。
 // 各模块自包含、可独立测试，由调用方按需集成。
+pub(crate) mod bulk_read;
 pub mod exchange_rate;
 pub(crate) mod listing_batch;
 pub mod peak;
@@ -326,6 +327,8 @@ pub struct PricingStore {
     prices: RwLock<HashMap<String, ModelPrice>>,
     price_catalog_loaded: AtomicBool,
     ratios: RwLock<RatioConfig>,
+    ratio_catalog_loaded: AtomicBool,
+    ratio_storage_uncertain: AtomicBool,
     /// 工具价格表（tool_name 或 `tool_name:model_prefix*` -> $/1K calls）。
     /// 读路径按需解析，不做预计算索引（与 new-api 的原子索引对应，
     /// 但 AIGX 规模下线性查找足够）。
@@ -458,6 +461,8 @@ impl PricingStore {
             prices: RwLock::new(HashMap::new()),
             price_catalog_loaded: AtomicBool::new(false),
             ratios: RwLock::new(RatioConfig::default()),
+            ratio_catalog_loaded: AtomicBool::new(false),
+            ratio_storage_uncertain: AtomicBool::new(false),
             tool_prices: RwLock::new(ToolPriceSnapshot::default()),
             store,
         };
@@ -588,7 +593,10 @@ impl PricingStore {
         // Keep the physical suffix so different records cannot overwrite one another
         // silently when legacy payload names disagree or are duplicated.
         let mut current = self.prices.write();
+        // Reload and verified ratio CAS must share the ratio write lock.
+        let mut current_ratios = self.ratios.write();
         self.price_catalog_loaded.store(false, Ordering::Relaxed);
+        self.ratio_catalog_loaded.store(false, Ordering::Relaxed);
         let keys = self.store.list("price:")?;
         let mut prices = HashMap::with_capacity(keys.len());
         for key in &keys {
@@ -599,10 +607,6 @@ impl PricingStore {
                 prices.insert(physical_name.to_owned(), price);
             }
         }
-        // CloudSync reloads are not restricted to startup. Read the persisted
-        // ratio configuration under the same guard as its writers, otherwise
-        // a successful concurrent CAS can be overwritten by a stale read.
-        let mut current_ratios = self.ratios.write();
         let ratios = self.store.get::<RatioConfig>(RATIO_KEY)?;
         let mut tool_prices = Self::hardcoded_tool_prices();
         if let Some(op) = self.store.get::<HashMap<String, f64>>(TOOL_PRICES_KEY)? {
@@ -612,9 +616,11 @@ impl PricingStore {
                 }
             }
         }
-        if let Some(ratios) = ratios {
-            *current_ratios = ratios;
-        }
+        // An empty snapshot means the persisted key was verified absent, not
+        // that an earlier read or parse error left the constructor defaults.
+        *current_ratios = ratios.unwrap_or_default();
+        self.ratio_storage_uncertain.store(false, Ordering::Relaxed);
+        self.ratio_catalog_loaded.store(true, Ordering::Relaxed);
         *self.tool_prices.write() = ToolPriceSnapshot(Arc::new(tool_prices));
         *current = prices;
         self.price_catalog_loaded.store(true, Ordering::Relaxed);
@@ -756,6 +762,18 @@ impl PricingStore {
         self.ratios.read().clone()
     }
 
+    /// V2 CAS and capability must not infer an absent override from defaults
+    /// or a cached snapshot left behind after a failed reload.
+    pub(crate) fn ratio_catalog_ready(&self) -> bool {
+        self.loaded_ratio_config_is_valid(&self.ratios.read())
+    }
+
+    fn loaded_ratio_config_is_valid(&self, current: &RatioConfig) -> bool {
+        self.ratio_catalog_loaded.load(Ordering::Relaxed)
+            && !self.ratio_storage_uncertain.load(Ordering::Relaxed)
+            && current.validate().is_ok()
+    }
+
     /// 更新倍率配置
     ///
     /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
@@ -808,13 +826,22 @@ impl PricingStore {
     /// A combined price/ratio update must refuse an existing ambiguous ratio
     /// before saving the associated price. The write checks again under lock.
     pub(crate) fn check_model_ratio_identity(&self, model: &str) -> anyhow::Result<()> {
-        unique_model_ratio_key(&self.ratios.read().model_ratio, model)?;
+        let ratios = self.ratios.read();
+        anyhow::ensure!(
+            !self.ratio_storage_uncertain.load(Ordering::Relaxed),
+            "倍率写入结果待核实，请先重载目录"
+        );
+        unique_model_ratio_key(&ratios.model_ratio, model)?;
         Ok(())
     }
 
     pub(crate) fn set_model_ratio(&self, model: &str, value: Option<f64>) -> anyhow::Result<()> {
         anyhow::ensure!(!model.trim().is_empty(), "模型倍率名称不能为空");
         let mut current = self.ratios.write();
+        anyhow::ensure!(
+            !self.ratio_storage_uncertain.load(Ordering::Relaxed),
+            "倍率写入结果待核实，请先重载目录"
+        );
         let existing = unique_model_ratio_key(&current.model_ratio, model)?;
         if existing
             .and_then(|key| current.model_ratio.get(key))
@@ -885,7 +912,14 @@ impl PricingStore {
         next: RatioConfig,
     ) -> anyhow::Result<RatioConfig> {
         next.validate().map_err(anyhow::Error::msg)?;
-        self.store.put(RATIO_KEY, &next)?;
+        anyhow::ensure!(
+            !self.ratio_storage_uncertain.load(Ordering::Relaxed),
+            "倍率写入结果待核实，请先重载目录"
+        );
+        if let Err(error) = self.store.put(RATIO_KEY, &next) {
+            self.ratio_storage_uncertain.store(true, Ordering::Relaxed);
+            return Err(error);
+        }
         *current = next.clone();
         Ok(next)
     }

@@ -685,7 +685,7 @@ try {
     const provider = 'openai_compatible';
     for (const [alias, target] of mappings) {
       const mapped = await api(base, 'POST', '/api/models/mappings', {
-        alias, target, enabled: true, create: true,
+        alias, target, provider, enabled: true, create: true,
       }, adminToken);
       if (!mapped.ok) die(`别名计费测试映射创建失败: HTTP ${mapped.status}`);
     }
@@ -698,44 +698,97 @@ try {
     const catalog = await api(base, 'GET', '/v1/models', undefined, aliasKey.key);
     if (!catalog.ok || !ids(catalog).includes(sale) || !ids(catalog).includes(premium) ||
         ids(catalog).includes(backup)) die('关闭自绑定后，仅保留可用的销售别名');
-    const invoke = (model) => api(base, 'POST', '/v1/chat/completions', {
-      model, max_tokens: 32, messages: [{ role: 'user', content: `alias-catalog replay: ${model}` }],
+    for (const alias of [sale, premium]) {
+      const detail = await api(base, 'GET', `/v1/models/${encodeURIComponent(alias)}`, undefined, aliasKey.key);
+      if (!detail.ok || detail.body?.id !== alias) die(`供应商级别名详情与列表不一致: HTTP ${detail.status}`);
+    }
+    const invoke = (model, sample) => api(base, 'POST', '/v1/chat/completions', {
+      model, max_tokens: 32,
+      messages: [{ role: 'user', content: `alias-catalog replay: ${model} / ${sample}` }],
     }, aliasKey.key);
-    if ((await invoke(backup)).status !== 503) die('原名已定价且在 Key 白名单中，也不能绕过自绑定关闭');
-    for (const model of [sale, premium]) {
-      const response = await invoke(model);
+    if ((await invoke(backup, 'disabled')).status !== 503) {
+      die('原名已定价且在 Key 白名单中，也不能绕过自绑定关闭');
+    }
+
+    const upstreamAttempts = async () => {
+      const result = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
+      if (!result.ok) die('销售别名的首选渠道计数不可读');
+      return (await result.json()).count;
+    };
+    const assertReply = (response, model) => {
       if (!response.ok || !response.body?.choices?.[0]?.message?.content) {
         die(`销售别名调用失败 model=${model}: HTTP ${response.status}`);
       }
+    };
+    const assertKeyUsage = async (expected, sample) => {
+      const response = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+      const used = response.body?.data?.find((row) => row.id === aliasKey.id)?.used_quota;
+      if (!response.ok || used !== expected) {
+        die(`销售别名逐笔实扣异常 (${sample}): 预期累计 ${expected}，实际 ${used ?? '未知'}`);
+      }
+    };
+
+    const attemptsBefore = await upstreamAttempts();
+    if (attemptsBefore !== 2) die('销售别名调用前，首选渠道不应收到额外请求');
+    // The existing ordinary 429 fixture returns Retry-After: 60; formal chat
+    // waits its 10s cap before the next candidate. Observe dispatch, then
+    // require the update to finish within 5s of starting, not 5s after polling.
+    // This proves it lands before the backup even if CI schedules polling late.
+    const start = performance.now();
+    const updateDeadline = start + 5_000;
+    const pendingSale = invoke(sale, 'original tariff');
+    // Attach a handler immediately so a network failure while polling is not
+    // an unhandled rejection. Await below still propagates the original error.
+    void pendingSale.catch(() => {});
+    let observed = attemptsBefore;
+    while (performance.now() < updateDeadline && observed === attemptsBefore) {
+      observed = await upstreamAttempts();
+      if (observed === attemptsBefore) await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    const upstreamCount = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
-    if (!upstreamCount.ok || (await upstreamCount.json()).count !== 3) {
-      die('销售别名的首选上游应实际收到且仅收到一次转发，429 后切换渠道');
+    if (observed !== attemptsBefore + 1 || performance.now() >= updateDeadline) {
+      die('未能在有界窗口内观察到首选渠道唯一一次 429；无法证明请求中改价');
+    }
+    const repriced = await api(base, 'POST', '/api/pricing', {
+      model_name: sale, input_price: 10000, output_price: 25000, price_type: 'token',
+    }, adminToken);
+    if (!repriced.ok || repriced.body?.data?.input_price !== 10000 ||
+        repriced.body?.data?.output_price !== 25000 || performance.now() >= updateDeadline) {
+      die('未能在首笔请求切换渠道前确认更新售价；本次不能验证价格快照');
+    }
+    assertReply(await pendingSale, sale);
+    if (performance.now() - start < 10_000) die('首笔请求未经过现有的 429 等待窗口');
+
+    // Snapshot order matters. Matching two sale rows by their unordered costs
+    // below cannot catch first/new tariffs being swapped between these requests.
+    await assertKeyUsage(50, '首笔冻结旧价');
+    assertReply(await invoke(sale, 'updated tariff'), sale);
+    await assertKeyUsage(170, '后一笔使用新价');
+    assertReply(await invoke(premium, 'independent tariff'), premium);
+    await assertKeyUsage(280, '另一别名独立计费');
+    if ((await upstreamAttempts()) !== attemptsBefore + 1) {
+      die('首次销售别名只转发首选渠道一次；后续请求不应重发到冷却中的渠道');
     }
 
     let billed = [];
+    const logPath = `/api/logs/requests?key_suffix=${encodeURIComponent(aliasKey.id)}&size=10`;
     for (let i = 0; i < 30; i++) {
-      const queried = await api(base, 'GET', '/api/logs/requests?size=25', undefined, adminToken);
+      const queried = await api(base, 'GET', logPath, undefined, adminToken);
       if (!queried.ok) die(`别名计费日志读取失败: HTTP ${queried.status}`);
       billed = (queried.body?.data ?? []).filter((row) => row.key_id === aliasKey.id && row.status_code === 200);
-      if (billed.length >= 2) break;
+      if (billed.length >= 3) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     // Fixture usage is 10 input + 20 output, at the fixture's default 200
     // quota/CNY. The backup model's own tariff would charge 6, not either sale price.
-    if (billed.length !== 2 || ![[sale, 50], [premium, 110]].every(([alias, quota]) =>
+    if (billed.length !== 3 || ![[sale, 50], [sale, 120], [premium, 110]].every(([alias, quota]) =>
       billed.some((row) => row.origin_model === alias && row.model === backup &&
         row.channel_id === channelIds[1] && row.input_tokens === 10 &&
         row.output_tokens === 20 && row.cost === quota))) {
-      die('同一上游的两个别名必须各按自己的销售单价实扣，切换上游不能继承目标单价');
-    }
-    const usage = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
-    if (!usage.ok || usage.body?.data?.find((row) => row.id === aliasKey.id)?.used_quota !== 160) {
-      die('别名实扣总额必须等于两条成功记录之和；禁用原名与限流尝试不得重复扣费');
+      die('处理中改价只能影响新请求；切换上游不能继承目标单价或改变另一个销售别名的计费');
     }
     for (const [alias, target] of mappings) {
       const removed = await api(base, 'POST', '/api/models/mappings/remove', {
-        alias, target,
+        alias, target, provider,
       }, adminToken);
       if (!removed.ok) die('别名计费测试映射清理失败');
     }
@@ -743,7 +796,7 @@ try {
       const removed = await api(base, 'DELETE', `/api/channels/${id}`, { password: E2E_PASS }, adminToken);
       if (!removed.ok) die('别名计费测试渠道清理失败');
     }
-    log('PASS — 已禁用的上游自绑定不暴露；两个销售别名在真实故障切换后仍按各自单价扣费');
+    log('PASS — 销售别名在故障切换及处理中改价时冻结本次售价，下一笔请求才使用新价');
   }
 
   // An explicit single-key policy and an inherited multi-key policy must
@@ -989,6 +1042,55 @@ try {
         matching('bulk-listing-stale')?.listed !== true ||
         matching('bulk-listing-stale')?.input_price !== 9) {
       die('批量上下架越权、CAS 或逐项结果不符');
+    }
+    const baseModel = 'bulk-listing-fixture';
+    const baseExpectation = matching(baseModel);
+    const basePatch = {
+      capability_version: 2,
+      base_price_changes: [{ model: baseModel, expected: baseExpectation, patch: { input_price: 6 } }],
+    };
+    const ratioPatch = {
+      capability_version: 2,
+      model_ratio_changes: [{ model: baseModel, expected: null, value: 1.5 }],
+    };
+    const mixedCommand = await command({ ...basePatch, ...ratioPatch });
+    const deniedBase = await command(basePatch, customerToken);
+    const paid = await command(basePatch);
+    const ratio = await command(ratioPatch);
+    const staleRatio = await command(ratioPatch);
+    const missingSale = 'bulk-ratio-without-sales-fixture';
+    const orphan = await command({
+      capability_version: 2,
+      model_ratio_changes: [{ model: missingSale, expected: null, value: 2 }],
+    });
+    const versions = await api(base, 'GET', '/api/prices', undefined, adminToken);
+    const persisted = versions.body?.data?.find((row) => row.model_name === baseModel);
+    const ratios = await api(base, 'GET', ratioPath, undefined, adminToken);
+    if (mixedCommand.ok || ![401, 403].includes(deniedBase.status) ||
+        paid.body?.data?.capability_version !== 2 || paid.body?.data?.rows?.[0]?.status !== 'applied' ||
+        ratio.body?.data?.rows?.[0]?.status !== 'applied' ||
+        staleRatio.body?.data?.rows?.[0]?.status !== 'stale' ||
+        orphan.body?.success !== false || orphan.body?.data?.rows?.[0]?.status !== 'missing' ||
+        ratios.body?.data?.model_ratio?.[missingSale] !== undefined ||
+        persisted?.input_price !== 6 || persisted.output_price !== 5 || persisted.listed !== false ||
+        ratios.body?.data?.model_ratio?.[baseModel] !== 1.5) {
+      die('V2 批量基础价或倍率的权限、独立作用域、CAS 或数据保留不符');
+    }
+    const plainCatalog = await api(base, 'GET', '/api/pricing', undefined, adminToken);
+    const optedCatalog = await api(base, 'GET', '/api/pricing?include_relationships=true', undefined, adminToken);
+    const unauthorizedRead = await api(base, 'GET', '/api/pricing?include_relationships=true', undefined, customerToken);
+    const publicCatalog = await api(base, 'GET', '/api/pricing/public?include_relationships=true', undefined, customerToken);
+    const batchFeature = (read) => read.body?.pricing_batch_capability;
+    const rawRatio = (model) => optedCatalog.body?.model_ratio_expectations?.find((row) => row.model_name === model);
+    if (!plainCatalog.ok || batchFeature(plainCatalog) || plainCatalog.body?.model_ratio_expectations ||
+        ![401, 403].includes(unauthorizedRead.status) || batchFeature(unauthorizedRead) || unauthorizedRead.body?.model_ratio_expectations ||
+        !publicCatalog.ok || batchFeature(publicCatalog) || publicCatalog.body?.model_ratio_expectations ||
+        !optedCatalog.ok || optedCatalog.body?.listing_cas_version !== 1 || !Array.isArray(optedCatalog.body?.sales_catalog) ||
+        batchFeature(optedCatalog)?.version !== 2 ||
+        batchFeature(optedCatalog)?.base_prices !== 'ready' || batchFeature(optedCatalog)?.model_ratios !== 'ready' ||
+        rawRatio(baseModel)?.state !== 'configured' || rawRatio(baseModel)?.value !== 1.5 ||
+        rawRatio('bulk-listing-stale')?.state !== 'absent' || 'value' in rawRatio('bulk-listing-stale')) {
+      die('V2 只读目录未区分管理员选择、显式倍率和确认缺省');
     }
     log('PASS — 批量上下架仅管理员可用，不改价格，并区分已保存与版本冲突');
   }

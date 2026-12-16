@@ -1,7 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { SalesPricingModel } from '../api/endpoints/pricing';
+import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import ChannelSetupGuide from '../components/channels/ChannelSetupGuide';
@@ -306,54 +306,6 @@ const MmRow = memo(function MmRow({ row, visibleCols, isSelected, callbacks }: M
     </tr>
   );
 });
-
-const MAPPING_PRICE_STATUS = {
-  priced: '已定价',
-  pending: '未定价',
-  free: '免费',
-  unlisted: '已下架',
-  conflict: '待核对',
-} as const;
-
-type AliasImpactBinding = { alias: string; target: string };
-
-function AliasPricingImpact({ before, after, provider }: {
-  before: AliasImpactBinding | null;
-  after: AliasImpactBinding;
-  provider: string;
-}): JSX.Element {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  // Read the pricing page's already-loaded admin snapshot; opening the editor never fetches.
-  const snapshot = queryClient.getQueryState<{ sales_catalog?: SalesPricingModel[] }>(['pricing', 'catalog']);
-  const sales = snapshot?.status === 'success' && !snapshot.isInvalidated
-    && Array.isArray(snapshot.data?.sales_catalog) ? snapshot.data.sales_catalog : [];
-  const bindings = before ? [before, after] : [after];
-  return (
-    <section className="mm-alias-impact" aria-label={t('映射保存前核对')}>
-      <p className="mm-dialog-note">{t('以下是已加载的售价状态，不代表保存后的路由。保存映射不会修改或复制售价；输入新对外名不会删除旧映射。')}</p>
-      {bindings.map(({ alias, target }, index) => {
-        const matches = sales.filter((entry) => entry.sales_model === alias
-          && entry.coverage === 'saved_declared_channels_only');
-        const record = matches.length === 1 ? matches[0] : undefined;
-        const statusKey = record && Object.prototype.hasOwnProperty.call(MAPPING_PRICE_STATUS, record.price_status)
-          ? MAPPING_PRICE_STATUS[record.price_status] : '售价状态未知';
-        const exactCandidate = Array.isArray(record?.relationships) && record.relationships.some((link) =>
-          link.state === 'candidate' && link.provider === provider && link.upstream_model === target);
-        return (
-          <div key={index} className="mm-alias-preview">
-            <span>{before && index === 0 ? t('保存前') : t('拟保存')}</span>
-            <code>{alias}</code><span aria-hidden="true">→</span><code>{target}</code>
-            <Link to={`/pricing?model=${encodeURIComponent(alias)}`}>
-              {t(statusKey)}
-            </Link>
-            {exactCandidate && <span>{t('快照已有同目标的候选渠道')}</span>}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
 
 export default function ModelManage(): JSX.Element {
   const { t, i18n } = useTranslation();
@@ -741,7 +693,7 @@ export default function ModelManage(): JSX.Element {
         effort || undefined
       );
       acceptView(res?.data);
-      void queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'], refetchType: 'none' });
+      void queryClient.invalidateQueries({ queryKey: aliasPricingCatalogKey, refetchType: 'none' });
       addToast(t('映射已保存') + `：${alias} → ${target}`);
       setAliasTarget(null);
     } catch (err) {
@@ -2959,7 +2911,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               {isAdmin() && aliasTarget && aliasForm.alias.trim() && aliasForm.target.trim() && (
                 <AliasPricingImpact before={aliasBefore}
                   after={{ alias: aliasForm.alias.trim(), target: aliasForm.target.trim() }}
-                  provider={aliasTarget.provider} />
+                  savedProvider={aliasTarget.provider} />
               )}
               <p className="mm-dialog-note">
                 {t('映射是全局的：客户端请求对外名时，网关按映射改名为目标模型再转发。同一对外名可被多条映射使用（主备切换）。')}
