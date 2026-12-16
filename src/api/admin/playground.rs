@@ -69,36 +69,33 @@ fn collect_wallet_remainder(
     (if outcome == Confirmed { remaining } else { 0 }, outcome)
 }
 
-/// Playground 统一记账：扣费（普通用户）+ 落请求日志（所有用户都落，
-/// 管理员 cost=0）+ usage 统计。
-///
-/// key_id 用 `playground:<kind>` 标注来源（用量日志页展示为来源标签）：
-/// chat / images / tts / transcriptions。
+/// 助手使用同一条日志保存实际结算与最终状态，不再另写一条成功记录。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn record_playground_usage(
+pub(super) fn record_assistant_usage(
     state: &AppState,
     user_id: &str,
     is_admin: bool,
-    kind: &str,
     model: &str,
-    channel_id: Option<&str>,
-    channel_name: Option<&str>,
+    channel_id: &str,
+    channel_name: &str,
     prompt_tokens: u64,
     completion_tokens: u64,
     latency_ms: u64,
+    log: crate::log::RequestLog,
 ) {
     record_playground_usage_with_quote(
         state,
         user_id,
         is_admin,
-        kind,
+        "assistant",
         model,
-        channel_id,
-        channel_name,
+        Some(channel_id),
+        Some(channel_name),
         prompt_tokens,
         completion_tokens,
         latency_ms,
         None,
+        Some(log),
     );
 }
 
@@ -115,8 +112,27 @@ fn record_playground_usage_with_quote(
     completion_tokens: u64,
     latency_ms: u64,
     audio_quote: Option<AudioSaleQuote>,
+    assistant_log: Option<crate::log::RequestLog>,
 ) {
+    let mut log = assistant_log.unwrap_or_else(|| {
+        let mut log = crate::log::RequestLog::direct_upstream();
+        log.model = model.to_string();
+        log.client_name = crate::api::client_id::SELF_CLIENT.to_string();
+        log
+    });
+    log.user_id = Some(user_id.to_string());
+    log.key_id = Some(format!("playground:{kind}"));
+    log.channel_id = channel_id.map(str::to_owned);
+    log.channel_name = channel_name.map(str::to_owned);
+    log.provider = channel_id
+        .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(state, cid));
+    log.origin_model = Some(model.to_string());
+    log.input_tokens = prompt_tokens;
+    log.output_tokens = completion_tokens;
+    log.latency_ms = latency_ms;
     let Some(u) = state.user_store.get_by_id(user_id) else {
+        finalize_usage_log(&mut log, 0, !is_admin);
+        state.log_store.record_request(log);
         return;
     };
     let cost = audio_quote.map_or_else(
@@ -190,65 +206,25 @@ fn record_playground_usage_with_quote(
             ));
         }
     }
-    // 落请求日志（管理员可在日志页看到 Playground 消耗，来源渠道标注；
-    // 管理员豁免计费 → cost=0）
-    let log = crate::log::RequestLog {
-        user_id: Some(user_id.to_string()),
-        key_id: Some(format!("playground:{kind}")),
-        channel_id: channel_id.map(|s| s.to_string()),
-        channel_name: channel_name.map(|s| s.to_string()),
-        // 供应商（与数据面同口径）：按 channel_id 反查；未知渠道 → None。
-        provider: channel_id
-            .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(state, cid)),
-        model: model.to_string(),
-        origin_model: Some(model.to_string()),
-        input_tokens: prompt_tokens,
-        output_tokens: completion_tokens,
-        cost: if audio_quote.is_some() {
-            if unconfirmed {
-                0
-            } else {
-                collected
-            }
-        } else if is_admin {
-            0
-        } else {
-            cost
-        },
-        station_charge_unconfirmed: audio_quote.is_some() && unconfirmed,
-        channel_cost: if audio_quote.is_some() { 0 } else { cost },
-        channel_cost_known: false,
-        latency_ms,
-        status_code: 200,
-        error_msg: None,
-        ip: None,
-        client_name: crate::api::client_id::SELF_CLIENT.to_string(),
-        client_version: String::new(),
-        request_id: None,
-        candidate_channels: Vec::new(),
-        cache_hit: false,
-        conversation: None,
-        filtered_channels: Vec::new(),
-        selected_channel: None,
-        debug: None,
-        first_response_ms: None,
-        attempts: 1,
-        sensitive_hits: Vec::new(),
-        phase: String::new(),
-        route_config: None,
-        route_truncated: 0,
-        attempt_details: Vec::new(),
-        attempt_details_truncated: 0,
-        account_skips: Vec::new(),
-        ..crate::log::RequestLog::direct_upstream()
-    };
-    if let Err(e) = state.log_store.requests.add(log) {
+    // 只展示确实入账的金额，拒扣不能显示为已扣，未知采购价不能套用售价。
+    finalize_usage_log(&mut log, collected, unconfirmed);
+    if audio_quote.is_none() {
+        state.log_store.record_request(log);
+    } else if let Err(e) = state.log_store.requests.add(log) {
         tracing::warn!("playground request log write failed: {e}");
     }
     // 全局 usage 统计同步累加
     state
         .usage_tracker
         .accumulate(prompt_tokens, completion_tokens, 0, 0, 0, 0.0);
+}
+
+fn finalize_usage_log(log: &mut crate::log::RequestLog, collected: i64, unconfirmed: bool) {
+    log.cost = if unconfirmed { 0 } else { collected };
+    log.station_charge_unconfirmed = unconfirmed;
+    if log.status_code == 200 && log.error_msg.is_none() {
+        log.selected_channel = log.channel_id.clone();
+    }
 }
 
 /// 从响应 JSON 中提取 usage 的 prompt/completion tokens（无 usage 时按 0）
@@ -546,6 +522,7 @@ pub async fn handle_playground_tts(
                         0,
                         request_start.elapsed().as_millis() as u64,
                         Some(quote),
+                        None,
                     );
                     Json(json!({
                         "success": true,
@@ -762,6 +739,7 @@ pub async fn handle_playground_transcriptions(
                         0,
                         request_start.elapsed().as_millis() as u64,
                         Some(quote),
+                        None,
                     );
                     Json(json!({ "success": true, "data": j })).into_response()
                 }
@@ -781,6 +759,26 @@ pub async fn handle_playground_transcriptions(
 #[cfg(test)]
 mod tests {
     use super::{collect_wallet_remainder, DirectChargeOutcome::*};
+
+    #[test]
+    fn usage_log_keeps_charge_and_channel_evidence_separate() {
+        for (status, paid, pending, expected) in [
+            (200, 10, false, 10),
+            (200, 0, false, 0),
+            (200, 10, true, 0),
+            (502, 5, false, 5),
+            (499, 0, false, 0),
+        ] {
+            let mut log = crate::log::RequestLog::direct_upstream();
+            log.channel_id = Some("direct".into());
+            log.status_code = status;
+            super::finalize_usage_log(&mut log, paid, pending);
+            assert_eq!(log.cost, expected);
+            assert_eq!(log.station_charge_unconfirmed, pending);
+            assert_eq!(log.selected_channel.is_some(), status == 200);
+            assert!(!log.channel_cost_known);
+        }
+    }
 
     #[test]
     fn playground_wallet_is_only_called_when_both_policies_allow_it() {

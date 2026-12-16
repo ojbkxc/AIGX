@@ -199,6 +199,7 @@ struct AssistantBilling {
     user_id: String,
     is_admin: bool,
     model: String,
+    upstream_model: String,
     channel_id: String,
     channel_name: String,
     prompt: u64,
@@ -209,50 +210,62 @@ struct AssistantBilling {
     handled: bool,
 }
 
+// 正常结束后仍会触发 Drop。先取得唯一的落账权，再做任何有副作用的操作。
+fn assistant_terminal_log(
+    handled: &mut bool,
+    completed: bool,
+    error: Option<String>,
+    rounds: u32,
+) -> Option<crate::log::RequestLog> {
+    if std::mem::replace(handled, true) {
+        return None;
+    }
+    let mut log = crate::log::RequestLog::direct_upstream();
+    log.attempts = rounds;
+    if let Some(error) = error {
+        log.status_code = 502;
+        log.error_msg = Some(error.chars().take(500).collect());
+    } else if !completed {
+        log.status_code = 499;
+        log.error_msg = Some("assistant request interrupted".into());
+    }
+    Some(log)
+}
+
 impl AssistantBilling {
-    fn write(&mut self) {
-        super::playground::record_playground_usage(
+    fn write(&mut self, completed: bool) {
+        let Some(mut log) = assistant_terminal_log(
+            &mut self.handled,
+            completed,
+            self.error.take(),
+            self.rounds,
+        ) else {
+            return;
+        };
+        log.model = self.upstream_model.clone();
+        crate::api::client_id::attach(&mut log, &crate::api::client_id::self_identity());
+        super::playground::record_assistant_usage(
             &self.state,
             &self.user_id,
             self.is_admin,
-            "assistant",
             &self.model,
-            Some(&self.channel_id),
-            Some(&self.channel_name),
+            &self.channel_id,
+            &self.channel_name,
             self.prompt,
             self.completion,
             self.started.elapsed().as_millis() as u64,
+            log,
         );
-        let mut log = crate::log::RequestLog::direct_upstream();
-        log.user_id = Some(self.user_id.clone());
-        log.channel_id = Some(self.channel_id.clone());
-        log.channel_name = Some(self.channel_name.clone());
-        // 供应商（与数据面同口径）：按 channel_id 反查；渠道已删 → None。
-        log.provider =
-            crate::api::openai::resolve::provider_of_channel_id(&self.state, &self.channel_id);
-        log.model = self.model.clone();
-        log.input_tokens = self.prompt;
-        log.output_tokens = self.completion;
-        log.latency_ms = self.started.elapsed().as_millis() as u64;
-        log.status_code = if self.error.is_some() { 502 } else { 200 };
-        log.error_msg = self.error.clone();
-        log.attempts = self.rounds;
-        // AIGX 自身运维助手请求统一标注（避免日志里落 unknown）。
-        crate::api::client_id::attach(&mut log, &crate::api::client_id::self_identity());
-        self.state.log_store.record_request(log);
-        self.handled = true;
     }
 
     fn settle(mut self) {
-        self.write();
+        self.write(true);
     }
 }
 
 impl Drop for AssistantBilling {
     fn drop(&mut self) {
-        if !self.handled {
-            self.write();
-        }
+        self.write(false);
     }
 }
 
@@ -334,6 +347,7 @@ pub async fn handle_assistant_chat(
         user_id: user.id.clone(),
         is_admin: user.is_admin(),
         model: body.model.clone(),
+        upstream_model: upstream_model.clone(),
         channel_id: ch.id.clone(),
         channel_name: ch.name.clone(),
         prompt: 0,
@@ -707,6 +721,22 @@ fn make_channel_bridge(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn terminal_log_is_unique_and_never_reports_interruption_as_success() {
+        for (completed, error, expected) in [
+            (true, None, 200),
+            (false, Some("upstream failed".to_string()), 502),
+            (false, None, 499),
+        ] {
+            let mut handled = false;
+            let log = assistant_terminal_log(&mut handled, completed, error, 3).unwrap();
+            assert_eq!(log.status_code, expected);
+            assert_eq!(log.attempts, 3);
+            assert_eq!(log.error_msg.is_some(), expected != 200);
+            assert!(assistant_terminal_log(&mut handled, false, None, 3).is_none());
+        }
+    }
 
     /// 规范值域——唯一来源 [`RiskLevel::as_str`]（`agent/tools.rs`）。
     const CANONICAL: [&str; 3] = ["readonly", "low", "high"];
