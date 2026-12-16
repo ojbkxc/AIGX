@@ -972,7 +972,7 @@ pub(crate) async fn handle_chat_completions(
                         }
                         // E1：备用入口接线——主入口 DNS/连接失败时按序改试
                         // `backup_base_urls`（其余错误原样交给既有 failover/换 Key）。
-                        let (res, used_bridge) = chat_stream_with_backup_entries(
+                        let (res, used_bridge) = chat_stream_with_backup_entries_guarded(
                             &state,
                             ch_ref.as_ref(),
                             Arc::clone(&attempt_bridge),
@@ -980,6 +980,7 @@ pub(crate) async fn handle_chat_completions(
                             &attempt_req,
                             &upstream,
                             &ctx,
+                            Some(&route_exclusion),
                         )
                         .await;
                         attempt_bridge = used_bridge;
@@ -2287,7 +2288,7 @@ pub(crate) async fn handle_chat_completions(
                             ));
                         }
                         // E1：备用入口接线（同流式侧；换 Key 循环内每次实际调用都生效）。
-                        let (res, used_bridge) = chat_with_backup_entries(
+                        let (res, used_bridge) = chat_with_backup_entries_guarded(
                             &state,
                             ch_ref.as_ref(),
                             Arc::clone(&attempt_bridge),
@@ -2295,6 +2296,7 @@ pub(crate) async fn handle_chat_completions(
                             &attempt_req,
                             &upstream,
                             &ctx,
+                            Some(&route_exclusion),
                         )
                         .await;
                         attempt_bridge = used_bridge;

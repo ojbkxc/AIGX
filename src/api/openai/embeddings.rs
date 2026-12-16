@@ -162,15 +162,18 @@ pub(crate) async fn handle_embeddings(
             tracing::warn!("embeddings {}", failover_budget.exhausted_reason());
             break;
         }
-        if let Some(reason) = ch_ref.as_ref().and_then(|ch| {
-            super::resolve::formal_route_exclusion(
-                &state,
-                ch,
-                &model_owned,
-                hit_target.as_deref(),
-                false,
-            )
-        }) {
+        let route_exclusion = || {
+            ch_ref.as_ref().and_then(|ch| {
+                super::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    &model_owned,
+                    hit_target.as_deref(),
+                    false,
+                )
+            })
+        };
+        if let Some(reason) = route_exclusion() {
             tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
             continue;
         }
@@ -212,11 +215,17 @@ pub(crate) async fn handle_embeddings(
         let bounded_attempt = failover_budget
             .run_candidate(
                 Some(attempt_window),
-                call_with_backup_entries(&state, ch_ref.as_ref(), bridge.clone(), |b| {
-                    let attempt_req = &attempt_req;
-                    let ctx = &ctx;
-                    async move { b.embed(attempt_req, ctx).await }
-                }),
+                super::resolve::call_with_backup_entries_guarded(
+                    &state,
+                    ch_ref.as_ref(),
+                    bridge.clone(),
+                    Some(&route_exclusion),
+                    |b| {
+                        let attempt_req = &attempt_req;
+                        let ctx = &ctx;
+                        async move { b.embed(attempt_req, ctx).await }
+                    },
+                ),
             )
             .await;
         let (attempt_result, used_bridge) = match bounded_attempt {

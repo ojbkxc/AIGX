@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::resolve::{
-    attempt_provider, call_with_precommit_key_recovery, is_key_auth_failure,
-    provider_of_channel_id, resolve_log_provider,
+    attempt_provider, call_with_precommit_key_recovery_guarded, is_key_auth_failure,
+    provider_of_channel_id, resolve_log_provider, DispatchRouteGuard,
 };
 use super::responses_convert;
 use super::*;
@@ -143,6 +143,7 @@ async fn responses_attempt_with_bridge(
     is_stream: bool,
     upstream: &str,
     ctx: &BridgeContext,
+    guard: DispatchRouteGuard<'_>,
 ) -> Result<
     (
         ResponsesAttempt,
@@ -170,6 +171,13 @@ async fn responses_attempt_with_bridge(
                 None,
             )),
         },
+        // The native attempt may have awaited while the route was removed. Preserve
+        // its error rather than send a second request on a stale route.
+        Err(error @ (BridgeError::Config(_) | BridgeError::Unsupported(_)))
+            if guard.is_some_and(|check| check().is_some()) =>
+        {
+            Err(error)
+        }
         // 渠道不支持 Responses 透传（session 型桥的默认实现）：降级为
         // 「Responses → Chat 转换 + chat/chat_stream」。P2-10 起 trait 默认
         // 实现返回 `Unsupported`（可重试/跳过候选），本端点把它与 Config
@@ -519,10 +527,18 @@ pub(crate) async fn handle_responses(
     for (bridge, cid, ch_ref, hit_target) in candidates {
         // An earlier attempt may have awaited while the operator changed this route.
         // The API key's provider allowlist is not a provider-qualified model request.
-        let route_exclusion = ch_ref.as_ref().and_then(|ch| {
-            super::resolve::formal_route_exclusion(&state, ch, &model, hit_target.as_deref(), false)
-        });
-        if let Some(reason) = route_exclusion {
+        let route_exclusion = || {
+            ch_ref.as_ref().and_then(|ch| {
+                super::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    &model,
+                    hit_target.as_deref(),
+                    false,
+                )
+            })
+        };
+        if let Some(reason) = route_exclusion() {
             tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
             continue;
         }
@@ -586,21 +602,30 @@ pub(crate) async fn handle_responses(
         // against the same window. Do not attach this timeout to the returned stream.
         let provider_window =
             body_window.unwrap_or_else(|| crate::bridge::first_event_deadline_for(bridge.name()));
+        let dispatch_guard: DispatchRouteGuard<'_> = Some(&route_exclusion);
         let budget_result = failover_budget
             .run_candidate(
                 Some(provider_window),
-                call_with_precommit_key_recovery(
+                call_with_precommit_key_recovery_guarded(
                     &state,
                     ch_ref.as_ref(),
                     Arc::clone(&bridge),
                     &failover_budget,
+                    dispatch_guard,
                     |b| {
                         let attempt_body = &attempt_body;
                         let upstream = upstream.as_str();
                         let ctx = &ctx;
                         async move {
-                            responses_attempt_with_bridge(b, attempt_body, is_stream, upstream, ctx)
-                                .await
+                            responses_attempt_with_bridge(
+                                b,
+                                attempt_body,
+                                is_stream,
+                                upstream,
+                                ctx,
+                                dispatch_guard,
+                            )
+                            .await
                         }
                     },
                 ),

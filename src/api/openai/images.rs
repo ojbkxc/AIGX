@@ -307,15 +307,18 @@ pub(crate) async fn handle_images_generations(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
-        if let Some(reason) = ch_ref.as_ref().and_then(|ch| {
-            super::resolve::formal_route_exclusion(
-                &state,
-                ch,
-                &model_owned,
-                hit_target.as_deref(),
-                false,
-            )
-        }) {
+        let route_exclusion = || {
+            ch_ref.as_ref().and_then(|ch| {
+                super::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    &model_owned,
+                    hit_target.as_deref(),
+                    false,
+                )
+            })
+        };
+        if let Some(reason) = route_exclusion() {
             tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
             continue;
         }
@@ -356,13 +359,18 @@ pub(crate) async fn handle_images_generations(
         let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
-        let (attempt_result, used_bridge) =
-            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
+        let (attempt_result, used_bridge) = super::resolve::call_with_backup_entries_guarded(
+            &state,
+            ch_ref.as_ref(),
+            bridge,
+            Some(&route_exclusion),
+            |b| {
                 let attempt_body = &attempt_body;
                 let ctx = &ctx;
                 async move { b.generate_image(attempt_body, ctx).await }
-            })
-            .await;
+            },
+        )
+        .await;
         match attempt_result.and_then(require_image_result) {
             Ok(result) => {
                 result_opt = Some(result);
@@ -807,15 +815,18 @@ pub(crate) async fn handle_images_edits(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
-        if let Some(reason) = ch_ref.as_ref().and_then(|ch| {
-            super::resolve::formal_route_exclusion(
-                &state,
-                ch,
-                &model_owned,
-                hit_target.as_deref(),
-                false,
-            )
-        }) {
+        let route_exclusion = || {
+            ch_ref.as_ref().and_then(|ch| {
+                super::resolve::formal_route_exclusion(
+                    &state,
+                    ch,
+                    &model_owned,
+                    hit_target.as_deref(),
+                    false,
+                )
+            })
+        };
+        if let Some(reason) = route_exclusion() {
             tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
             continue;
         }
@@ -856,13 +867,18 @@ pub(crate) async fn handle_images_edits(
         let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
-        let (attempt_result, used_bridge) =
-            call_with_backup_entries(&state, ch_ref.as_ref(), bridge, |b| {
+        let (attempt_result, used_bridge) = super::resolve::call_with_backup_entries_guarded(
+            &state,
+            ch_ref.as_ref(),
+            bridge,
+            Some(&route_exclusion),
+            |b| {
                 let attempt_parts = &attempt_parts;
                 let ctx = &ctx;
                 async move { b.edit_image(attempt_parts, ctx).await }
-            })
-            .await;
+            },
+        )
+        .await;
         match attempt_result.and_then(require_image_result) {
             Ok(result) => {
                 result_opt = Some(result);
