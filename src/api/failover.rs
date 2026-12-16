@@ -8,7 +8,11 @@
 //! Anthropic（`api/anthropic.rs`）与 OpenAI（`api/openai/chat.rs`、
 //! `api/openai/responses.rs`）两侧 failover 循环共用，口径一致。
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
+};
 use tokio::time::Instant;
 
 /// 单次请求的 failover 最多尝试几个候选渠道（含第一个）。
@@ -78,10 +82,13 @@ impl CandidateDeadline {
 }
 
 /// failover 预算状态：记录循环起点与已尝试次数。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FailoverBudget {
     started: Instant,
     attempts: usize,
+    // run_candidate borrows the deadline while its future reserves retries.
+    recoveries: AtomicUsize,
+    retried_connection: AtomicBool,
     max_attempts: usize,
     total_budget: Duration,
 }
@@ -109,6 +116,8 @@ impl FailoverBudget {
         Self {
             started: Instant::now(),
             attempts: 0,
+            recoveries: AtomicUsize::new(0),
+            retried_connection: AtomicBool::new(false),
             max_attempts: max_attempts.max(1),
             total_budget,
         }
@@ -119,7 +128,7 @@ impl FailoverBudget {
     /// 调用方在进入每次候选尝试前判断；返回 false 时应停止 failover，
     /// 把 `last_error` 按既有失败路径返回。
     pub fn can_attempt(&self) -> bool {
-        self.attempts < self.max_attempts && self.started.elapsed() < self.total_budget
+        self.attempts() < self.max_attempts && self.started.elapsed() < self.total_budget
     }
 
     /// 记录一次候选尝试，返回记录后是否还能继续（false = 已达上限）。
@@ -128,10 +137,24 @@ impl FailoverBudget {
         self.can_attempt()
     }
 
-    /// 已尝试的候选数。
-    #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
+    /// Protected channels share the outer attempt cap and deadline. Never
+    /// start a fresh timeout for a new credential or a pre-send retry.
+    pub(crate) fn reserve_recovery(&self) -> bool {
+        self.recoveries
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (self.attempts + n < self.max_attempts
+                    && self.started.elapsed() < self.total_budget)
+                    .then_some(n + 1)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn reserve_connect_retry(&self) -> bool {
+        !self.retried_connection.swap(true, Ordering::Relaxed) && self.reserve_recovery()
+    }
+
     pub fn attempts(&self) -> usize {
-        self.attempts
+        self.attempts + self.recoveries.load(Ordering::Relaxed)
     }
 
     /// 预算剩余时间（耗尽后为 0）。
@@ -175,7 +198,7 @@ impl FailoverBudget {
     pub fn exhausted_reason(&self) -> String {
         format!(
             "failover budget exhausted after {} attempt(s) (max {} / {}ms)",
-            self.attempts,
+            self.attempts(),
             self.max_attempts,
             self.total_budget.as_millis()
         )
@@ -191,6 +214,22 @@ impl Default for FailoverBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_shares_attempts_and_deadline() {
+        let mut budget = FailoverBudget::with_limits(4, Duration::from_secs(60));
+        budget.record_attempt();
+        budget.record_attempt();
+        assert!(budget.reserve_connect_retry());
+        assert!(!budget.reserve_connect_retry());
+        assert!(budget.reserve_recovery());
+        assert!(!budget.reserve_recovery());
+        assert!(!budget.can_attempt());
+        assert_eq!(budget.attempts(), 4);
+        let expired = FailoverBudget::with_limits(5, Duration::ZERO);
+        assert!(!expired.reserve_recovery());
+        assert!(!expired.reserve_connect_retry());
+    }
 
     #[test]
     fn defaults_allow_expected_attempts() {

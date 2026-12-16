@@ -3,10 +3,9 @@ use super::*;
 // （请求日志 provider 列的反查）都定义在 resolve，chat 的 failover 16 处调用
 // 点里有 8 处在这——不带这条 mod 级 use 就是 E0425。
 use super::resolve::{
-    attempt_provider, is_key_auth_failure, next_key_bridge, persist_key_failure,
-    provider_of_channel_id, resolve_failure_channel_id, resolve_log_provider,
-    resolve_scoped_bridges_with_affinity, select_chat_key_bridge, verify_api_key_catalog,
-    verify_api_key_for_call,
+    attempt_provider, is_key_auth_failure, provider_of_channel_id, recover_rejected_key,
+    resolve_failure_channel_id, resolve_log_provider, resolve_scoped_bridges_with_affinity,
+    select_chat_key_bridge, verify_api_key_catalog, verify_api_key_for_call,
 };
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
@@ -92,21 +91,25 @@ pub(crate) const RETRY_AFTER_WAIT_CAP_SECS: u64 = 10;
 /// 头（`capture_upstream_error_http` 已解析进 BridgeError::UpstreamStatus
 /// .retry_after，见 bridge/mod.rs 的 parse_retry_after）。无该字段返回 0。
 pub(crate) fn bridge_error_retry_after_secs(e: &crate::bridge::BridgeError) -> u64 {
+    upstream_retry_after(e).unwrap_or(0)
+}
+
+pub(crate) fn upstream_retry_after(e: &crate::bridge::BridgeError) -> Option<u64> {
     match e {
         crate::bridge::BridgeError::UpstreamStatus { retry_after, .. } => {
-            retry_after.map(|d| d.as_secs()).unwrap_or(0)
+            retry_after.map(|d| d.as_secs())
         }
-        _ => 0,
+        _ => None,
     }
 }
 
 /// One same-channel retry across the request, only on typed pre-send failures.
-pub(crate) fn request_only_retry(error: &crate::bridge::BridgeError, used: &mut bool) -> bool {
-    if *used || !matches!(error, crate::bridge::BridgeError::ConnectBeforeSend(_)) {
-        return false;
-    }
-    *used = true;
-    true
+pub(crate) fn request_only_retry(
+    error: &crate::bridge::BridgeError,
+    budget: &crate::api::failover::FailoverBudget,
+) -> bool {
+    matches!(error, crate::bridge::BridgeError::ConnectBeforeSend(_))
+        && budget.reserve_connect_retry()
 }
 
 /// Avoid replaying work whose acceptance is unknown. Skip to a different
@@ -137,8 +140,8 @@ pub(crate) fn request_only_key_failure(error: &crate::bridge::BridgeError) -> bo
     }
 }
 
-pub(crate) fn with_retry_after(mut response: Response, secs: u64) -> Response {
-    if secs > 0 {
+pub(crate) fn with_retry_after(mut response: Response, secs: Option<u64>) -> Response {
+    if let Some(secs) = secs {
         if let Ok(value) = axum::http::HeaderValue::from_str(&secs.to_string()) {
             response
                 .headers_mut()
@@ -786,7 +789,6 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             let request_only = ch_ref
                 .as_ref()
@@ -954,7 +956,7 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
-                        if request_only && request_only_retry(e, &mut used_safe_retry) {
+                        if request_only && request_only_retry(e, &failover_budget) {
                             crate::purge::record_retry();
                             continue;
                         }
@@ -982,8 +984,7 @@ pub(crate) async fn handle_chat_completions(
                         // Record the exact attempted credential before selecting
                         // an alternate. Refresh eligibility after the write.
                         let Some(failed) = current_key.as_ref() else { break res };
-                        persist_key_failure(&state, &ch.id, failed, e);
-                        let Some((next_key, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                        let Some((next_key, next)) = recover_rejected_key(&state, ch, failed, e, &key_tried, &failover_budget) else {
                             break res;
                         };
                         tracing::warn!(
@@ -1466,7 +1467,7 @@ pub(crate) async fn handle_chat_completions(
                 let retry_after = used_channel_id
                     .as_deref()
                     .filter(|id| state.channel_store.request_only_failures(id))
-                    .map_or(0, |_| bridge_error_retry_after_secs(&e));
+                    .and_then(|_| upstream_retry_after(&e));
                 return with_retry_after(bridge_error_response(e).into_response(), retry_after);
             }
         };
@@ -2119,7 +2120,6 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             let request_only = ch_ref
                 .as_ref()
@@ -2259,7 +2259,7 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
-                        if request_only && request_only_retry(e, &mut used_safe_retry) {
+                        if request_only && request_only_retry(e, &failover_budget) {
                             crate::purge::record_retry();
                             continue;
                         }
@@ -2288,8 +2288,14 @@ pub(crate) async fn handle_chat_completions(
                         let Some(failed) = current_key.as_ref() else {
                             break res;
                         };
-                        persist_key_failure(&state, &ch.id, failed, e);
-                        let Some((next_key, next)) = next_key_bridge(&state, ch, &key_tried) else {
+                        let Some((next_key, next)) = recover_rejected_key(
+                            &state,
+                            ch,
+                            failed,
+                            e,
+                            &key_tried,
+                            &failover_budget,
+                        ) else {
                             break res;
                         };
                         tracing::warn!(
@@ -2782,7 +2788,7 @@ pub(crate) async fn handle_chat_completions(
                 let retry_after = used_channel_id
                     .as_deref()
                     .filter(|id| state.channel_store.request_only_failures(id))
-                    .map_or(0, |_| bridge_error_retry_after_secs(&e));
+                    .and_then(|_| upstream_retry_after(&e));
                 return with_retry_after(bridge_error_response(e).into_response(), retry_after);
             }
         };
@@ -3520,7 +3526,7 @@ mod tests {
     fn protected_retry_requires_a_typed_pre_send_failure_and_only_runs_once() {
         use crate::bridge::BridgeError;
 
-        let mut spent = false;
+        let spent = crate::api::failover::FailoverBudget::new();
         for uncertain in [
             BridgeError::Transport("connection reset".into()),
             BridgeError::Timeout {
@@ -3531,13 +3537,13 @@ mod tests {
             BridgeError::upstream_status(429, "shared rate limit"),
             BridgeError::upstream_status(503, "overloaded"),
         ] {
-            assert!(!super::request_only_retry(&uncertain, &mut spent));
+            assert!(!super::request_only_retry(&uncertain, &spent));
             assert!(super::request_only_stops_failover(&uncertain));
             assert!(!super::request_only_key_failure(&uncertain));
         }
         let pre_send = BridgeError::ConnectBeforeSend("fixture".into());
-        assert!(super::request_only_retry(&pre_send, &mut spent));
-        assert!(!super::request_only_retry(&pre_send, &mut spent));
+        assert!(super::request_only_retry(&pre_send, &spent));
+        assert!(!super::request_only_retry(&pre_send, &spent));
         assert!(super::request_only_key_failure(
             &BridgeError::upstream_status(401, "fixture")
         ));
@@ -3547,6 +3553,36 @@ mod tests {
         assert!(!super::request_only_key_failure(
             &BridgeError::upstream_status(402, "shared wallet")
         ));
+    }
+
+    #[tokio::test]
+    async fn only_refused_connections_can_be_retried_once() {
+        use crate::api::failover::FailoverBudget;
+        use crate::bridge::{send_stream_request_with, BridgeError};
+        use std::time::Duration;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let mut budget = FailoverBudget::new();
+        budget.record_attempt();
+        // A listening socket with no reply leaves acceptance unknown.
+        let error = send_stream_request_with(client.post(&url), Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, BridgeError::Timeout { .. }));
+        assert!(!super::request_only_retry(&error, &budget));
+        drop(listener);
+        for retry in [true, false] {
+            let error = send_stream_request_with(client.post(&url), Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, BridgeError::ConnectBeforeSend(_)));
+            assert_eq!(super::request_only_retry(&error, &budget), retry);
+        }
+        assert_eq!(budget.attempts(), 2);
     }
 
     /// P1：Retry-After 提取与等待上限（retry-after 等待项自检）。

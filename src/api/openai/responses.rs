@@ -515,7 +515,6 @@ pub(crate) async fn handle_responses(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
-    let mut used_safe_retry = false;
     for (bridge, cid, ch_ref, hit_target) in candidates {
         let request_only = ch_ref
             .as_ref()
@@ -584,7 +583,7 @@ pub(crate) async fn handle_responses(
                     &state,
                     ch_ref.as_ref(),
                     Arc::clone(&bridge),
-                    &mut used_safe_retry,
+                    &failover_budget,
                     |b| {
                         let attempt_body = &attempt_body;
                         let upstream = upstream.as_str();
@@ -790,7 +789,7 @@ pub(crate) async fn handle_responses(
             let retry_after = used_channel_id
                 .as_deref()
                 .filter(|id| state.channel_store.request_only_failures(id))
-                .map_or(0, |_| super::bridge_error_retry_after_secs(&e));
+                .and_then(|_| super::upstream_retry_after(&e));
             return super::with_retry_after(bridge_error_response(e).into_response(), retry_after);
         }
     };

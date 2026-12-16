@@ -2147,7 +2147,27 @@ fn retryable_chat_keys<'a>(
         .filter(move |key| !tried.iter().any(|id| id == &key.id))
 }
 
-pub(crate) fn next_key_bridge(
+/// Only called for a confirmed credential rejection, before committing output.
+/// The legacy single-key policy retains its existing credential writeback.
+pub(crate) fn recover_rejected_key(
+    state: &AppState,
+    planned: &crate::channel::Channel,
+    failed: &crate::channel::ChannelKey,
+    error: &crate::bridge::BridgeError,
+    tried: &[String],
+    budget: &crate::api::failover::FailoverBudget,
+) -> Option<(crate::channel::ChannelKey, Arc<dyn Bridge>)> {
+    let protected =
+        planned.request_only_failures() || state.channel_store.request_only_failures(&planned.id);
+    if protected && (planned.api_keys.len() < 2 || !super::request_only_key_failure(error)) {
+        return None;
+    }
+    persist_key_failure(state, &planned.id, failed, error);
+    let next = next_key_bridge(state, planned, tried)?;
+    (!protected || budget.reserve_recovery()).then_some(next)
+}
+
+fn next_key_bridge(
     state: &AppState,
     planned: &crate::channel::Channel,
     tried: &[String],
@@ -2179,7 +2199,7 @@ fn key_auth_cooldown_secs(error: &crate::bridge::BridgeError) -> u64 {
     )
 }
 
-pub(crate) fn persist_key_failure(
+fn persist_key_failure(
     state: &AppState,
     channel_id: &str,
     attempted: &crate::channel::ChannelKey,
@@ -2231,14 +2251,15 @@ pub(crate) fn build_channel_bridge_at_with_key(
 ) -> Option<Arc<dyn Bridge>> {
     let client = &state.http_client;
     match ch.channel_type {
-        crate::channel::ChannelType::OpenaiCompatible => {
-            Some(crate::bridge::openai::make_bridge_with_quirks(
+        crate::channel::ChannelType::OpenaiCompatible => Some(Arc::new(
+            crate::bridge::openai::OpenaiCompatibleBridge::with_client(
                 base_url,
                 key,
-                client,
-                ch.quirks.clone(),
-            ))
-        }
+                client.clone(),
+            )
+            .with_quirks(ch.quirks.clone())
+            .with_request_only(ch.request_only_failures()),
+        )),
         crate::channel::ChannelType::Anthropic => {
             Some(crate::bridge::anthropic::make_bridge_with_quirks(
                 base_url,
@@ -2321,22 +2342,14 @@ pub(crate) async fn call_with_precommit_key_recovery<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
-    used_safe_retry: &mut bool,
+    budget: &crate::api::failover::FailoverBudget,
     call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
     F: FnMut(Arc<dyn Bridge>) -> Fut,
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
-    call_with_key_recovery_if(
-        state,
-        ch,
-        bridge,
-        is_key_auth_failure,
-        used_safe_retry,
-        call,
-    )
-    .await
+    call_with_key_recovery_if(state, ch, bridge, is_key_auth_failure, budget, call).await
 }
 
 /// Share credential identity, availability and retry caps with an endpoint
@@ -2346,7 +2359,7 @@ pub(crate) async fn call_with_key_recovery_if<T, F, Fut>(
     ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
     should_recover: fn(&crate::bridge::BridgeError) -> bool,
-    used_safe_retry: &mut bool,
+    budget: &crate::api::failover::FailoverBudget,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
@@ -2361,7 +2374,7 @@ where
         let result = call(Arc::clone(&bridge)).await;
         if result
             .as_ref()
-            .is_err_and(|e| super::request_only_retry(e, used_safe_retry))
+            .is_err_and(|e| super::request_only_retry(e, budget))
         {
             crate::purge::record_retry();
             return (call(Arc::clone(&bridge)).await, bridge);
@@ -2385,7 +2398,7 @@ where
         let Err(error) = &result else {
             return (result, used_bridge);
         };
-        if request_only && super::request_only_retry(error, used_safe_retry) {
+        if request_only && super::request_only_retry(error, budget) {
             crate::purge::record_retry();
             bridge = used_bridge;
             continue;
@@ -2398,8 +2411,9 @@ where
         if !key_failure {
             return (result, used_bridge);
         }
-        persist_key_failure(state, &ch.id, &key, error);
-        let Some((next_key, next_bridge)) = next_key_bridge(state, ch, &tried) else {
+        let Some((next_key, next_bridge)) =
+            recover_rejected_key(state, ch, &key, error, &tried, budget)
+        else {
             return (result, used_bridge);
         };
         tracing::warn!(

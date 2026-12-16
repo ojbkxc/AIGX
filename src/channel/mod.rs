@@ -2870,7 +2870,7 @@ impl ChannelStore {
         }
     }
 
-    /// 计入渠道请求失败 — 同步更新断路器与健康管理器，并**解除会话粘性绑定**。
+    /// 仅处理本次失败的渠道只记请求指标。其余渠道更新断路器与健康管理器，并解除会话粘性绑定。
     ///
     /// 粘性解绑对齐上游 Agent2API v3.5.1 `error_policy_finish::forget_sticky`：
     /// 判据是「这个渠道这一轮确实失败了」，**不是**失败类型 —— 上游在
@@ -2902,6 +2902,10 @@ impl ChannelStore {
         // P1 指标：渠道级成功率计数（客户端错误同样计失败——渠道确实
         // 交付了错误响应；失败样本不计延迟分桶，见 record_channel_result）
         crate::metrics::global().record_channel_result(channel_id, false, 0);
+        // Keep request metrics, but do not evict affinity or penalize Ranked.
+        if self.request_only_failures(channel_id) {
+            return;
+        }
         // 粘性解绑先于下面所有早退分支：失败就是这个渠道这一轮的结论，
         // 与失败类型无关（理由见方法注释）。条件删除 + 空参数防御在
         // `evict_if` 里，不会误伤别的会话/别的渠道的绑定。
@@ -4625,13 +4629,30 @@ mod tests {
             let reloaded = s.get(&ch.id).unwrap();
             assert!(reloaded.request_only_failures());
 
+            s.record_channel_success(&ch.id, Some("m"), 100, Some("sticky"));
+            let before = s
+                .health_tracker
+                .get_health(&ch.id)
+                .unwrap()
+                .overall_error_rate;
             for failure in [
                 limited,
                 FailureType::AuthFailed,
                 FailureType::PaymentRequired,
             ] {
-                s.record_channel_failure(&ch.id, Some("m"), failure, "fixture", None);
+                s.record_channel_failure(&ch.id, Some("m"), failure, "fixture", Some("sticky"));
             }
+            assert_eq!(
+                s.affinity_cache.lookup("sticky", "m").as_deref(),
+                Some(ch.id.as_str())
+            );
+            assert_eq!(
+                s.health_tracker
+                    .get_health(&ch.id)
+                    .unwrap()
+                    .overall_error_rate,
+                before
+            );
             s.mark_cooldown(&ch.id, "fixture".into(), 60);
             s.mark_balance_isolation(&ch.id, "fixture".into(), 3600);
             s.mark_unhealthy(&ch.id, "fixture".into());

@@ -999,7 +999,6 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             let request_only = ch_ref
                 .as_ref()
@@ -1117,7 +1116,7 @@ pub async fn handle_messages(
                         &state,
                         ch_ref.as_ref(),
                         bridge.clone(),
-                        &mut used_safe_retry,
+                        &failover_budget,
                         |credential_bridge| {
                             let req = attempt_req.as_ref();
                             let model = upstream.as_str();
@@ -1552,7 +1551,7 @@ pub async fn handle_messages(
                 let retry_after = used_channel_id
                     .as_deref()
                     .filter(|id| state.channel_store.request_only_failures(id))
-                    .map_or(0, |_| super::openai::bridge_error_retry_after_secs(&e));
+                    .and_then(|_| super::openai::upstream_retry_after(&e));
                 return super::openai::with_retry_after(
                     anthropic_terminal_error(
                         &e,
@@ -2184,7 +2183,6 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             let request_only = ch_ref
                 .as_ref()
@@ -2298,7 +2296,7 @@ pub async fn handle_messages(
                             ch_ref.as_ref(),
                             bridge.clone(),
                             messages_explicit_key_rejection,
-                            &mut used_safe_retry,
+                            &failover_budget,
                             |credential_bridge| {
                                 let req = attempt_req.as_ref();
                                 let model = upstream.as_str();
@@ -2756,7 +2754,7 @@ pub async fn handle_messages(
                 let retry_after = used_channel_id
                     .as_deref()
                     .filter(|id| state.channel_store.request_only_failures(id))
-                    .map_or(0, |_| super::openai::bridge_error_retry_after_secs(&e));
+                    .and_then(|_| super::openai::upstream_retry_after(&e));
                 return super::openai::with_retry_after(
                     anthropic_terminal_error(
                         &e,
