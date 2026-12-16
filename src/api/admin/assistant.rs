@@ -326,19 +326,13 @@ pub async fn handle_assistant_chat(
     let disabled = disabled_tools(&state).await;
     let max_rounds = body.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, MAX_ROUNDS);
 
-    let (ch, target) = pick_channel(
+    let (ch, upstream_model) = pick_channel(
         &state,
         &body.model,
         body.channel_id.as_deref(),
         user.is_admin(),
     )?;
     let bridge = make_channel_bridge(&state, &ch)?;
-    let upstream_model = crate::api::openai::resolve_upstream_model_for(
-        &body.model,
-        Some(&ch),
-        &state.model_mapper,
-        target.as_deref(),
-    );
 
     let mut billing = AssistantBilling {
         state: state.clone(),
@@ -617,7 +611,7 @@ pub async fn handle_assistant_chat(
     })))
 }
 
-type AssistantRoute = (crate::channel::Channel, Option<String>);
+type AssistantRoute = (crate::channel::Channel, String);
 
 /// 渠道选择（与 playground 同口径：管理员可指定，普通用户按模型路由）。
 fn pick_channel(
@@ -637,15 +631,14 @@ fn pick_channel(
             .channel_store
             .get(cid.trim())
             .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
-        // 保留管理员手选渠道的诊断能力，存在匹配的绑定时使用其目标。
-        let target = crate::api::openai::pick_direct_target(
-            &state.model_mapper,
-            &state.model_rules,
-            std::slice::from_ref(&ch),
-            model,
-        )
-        .map(|(_, target)| target);
-        return Ok((ch, target));
+        let upstream = crate::api::openai::pinned_upstream_model(&state.model_mapper, &ch, model)
+            .ok_or_else(|| {
+                error_response(
+                    "No model binding matches the selected channel",
+                    StatusCode::BAD_REQUEST,
+                )
+            })?;
+        return Ok((ch, upstream));
     }
     let (ch, target) = crate::api::openai::pick_direct_target(
         &state.model_mapper,
@@ -659,7 +652,13 @@ fn pick_channel(
             StatusCode::BAD_REQUEST,
         )
     })?;
-    Ok((ch, Some(target)))
+    let upstream = crate::api::openai::resolve_upstream_model_for(
+        model,
+        Some(&ch),
+        &state.model_mapper,
+        Some(&target),
+    );
+    Ok((ch, upstream))
 }
 
 /// 按渠道类型构造协议桥（账号型/CF 不支持——助手走渠道凭证直连）。

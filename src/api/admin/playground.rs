@@ -26,10 +26,7 @@ struct AudioSaleQuote {
 type AudioRoute = (crate::channel::Channel, String, String);
 
 /// 销售名保留给用户组检查及报价，只有出站请求使用上游名。
-fn audio_route(
-    state: &AppState,
-    requested: &str,
-) -> Result<AudioRoute, (StatusCode, Json<Value>)> {
+fn audio_route(state: &AppState, requested: &str) -> Result<AudioRoute, (StatusCode, Json<Value>)> {
     let channels = state.channel_store.list();
     let model = if requested.is_empty() {
         channels

@@ -1699,20 +1699,16 @@ pub async fn handle_channel_chat_test(
     // 以发现快照兜底），防止把别的渠道的模型名透传给本渠道上游。
     if explicit_channel && !requested_model.is_empty() {
         let ch = &candidates[0];
-        // F7：声明校验与发送绑定同一解析结果——发送侧走
-        // `resolve_upstream_model`（渠道级映射 → 全局映射），校验也必须按
-        // 同一个上游名判定；旧实现按 origin 校验（target-only 渠道被误拒，
-        // origin-only 渠道校验通过却把 target 发给只认 origin 的上游）。
-        let upstream = crate::api::openai::resolve_upstream_model(
-            &requested_model,
-            Some(ch),
-            &state.model_mapper,
-        );
-        let declared = ch.supports_model(&upstream)
-            || ch
-                .effective_models()
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&upstream));
+        let mapper = &state.model_mapper;
+        let upstream = crate::api::openai::pinned_upstream_model(mapper, ch, &requested_model);
+        let Some(upstream) = upstream else {
+            return error_response(
+                "No model binding matches the selected channel",
+                StatusCode::BAD_REQUEST,
+            )
+            .into_response();
+        };
+        let declared = ch.auto_pick_supports(&upstream);
         if !declared {
             return error_response(
                 &format!(
@@ -1725,6 +1721,7 @@ pub async fn handle_channel_chat_test(
             )
             .into_response();
         }
+        target_by_channel.insert(ch.id.clone(), upstream);
     }
 
     // 确定目标模型：渠道未配置模型时使用第一个启用渠道声明的模型，
@@ -1901,6 +1898,9 @@ pub async fn handle_channel_chat_test(
         candidates,
         &model,
         |ch, m| {
+            if let Some(target) = planned_target(ch).filter(|_| explicit_channel) {
+                return target.to_owned();
+            }
             crate::api::openai::resolve::resolve_upstream_model_for(
                 m,
                 Some(ch),

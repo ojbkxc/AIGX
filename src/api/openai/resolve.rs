@@ -1763,72 +1763,63 @@ pub(crate) fn order_chat_test_candidates(
     picks
 }
 
-/// 把原始模型名解析为上游真实模型名（= 价格表里的名）。
-///
-/// 优先级：渠道级映射（链式）\> 全局映射（**链式**，F3）\> 渠道清单实际写法
-/// \> 原名透传。仿 new-api ModelMappedHelper：两条映射都支持链式重定向 +
-/// 循环检测（全局侧与选路键 `routing_model_for` 同深度）。
-///
-/// 「渠道清单实际写法」这层对齐 A2A `entry_id_in_manifest`：下游请求大小写
-/// 一律接受，但发给上游的名字必须与上游清单一一对应——上游清单是
-/// `Deepseek-v4.1-Flash` 就发那个写法，不是请求里的大小写。
-pub(crate) fn resolve_upstream_model(
-    origin: &str,
-    channel: Option<&crate::channel::Channel>,
-    global_mapper: &crate::model::ModelMapper,
-) -> String {
-    resolve_upstream_model_for(origin, channel, global_mapper, None)
+/// 手选渠道没有自动选路提供的命中目标。按相同的供应商范围和绑定顺序
+/// 找到该渠道实际承载的上游名，供校验和发送共用。管理员仍可诊断停用渠道。
+pub(crate) fn pinned_upstream_model(
+    mapper: &crate::model::ModelMapper,
+    ch: &crate::channel::Channel,
+    requested: &str,
+) -> Option<String> {
+    if let Some(local) = ch.resolve_channel_mapping(requested) {
+        return Some(local);
+    }
+    let bindings = explicit_routing_bindings(mapper, requested);
+    if bindings.is_empty() {
+        return Some(manifest_name(ch, requested));
+    }
+    let provider = ch.channel_type.as_str();
+    bindings.into_iter().find_map(|(target, scope)| {
+        let wrong_provider = scope.is_some_and(|p| !p.eq_ignore_ascii_case(provider));
+        if wrong_provider || !ch.auto_pick_supports(&target) {
+            return None;
+        }
+        Some(manifest_name(ch, &target))
+    })
 }
 
-/// [`resolve_upstream_model`] 的「命中映射 target」版本（§1/§3 多 target 选路）。
-///
-/// `hit_target = Some(t)` 时（选路层按映射条目命中的 target，已追到链尾）以
-/// `t` 作为出站名基准；优先级与改造前一致：
-/// 1. **渠道级映射最优先**（按请求原名查，管理员按「这家怎么改名」配的）；
-/// 2. 命中 target：渠道清单收录了大小写不同的实际写法时按清单写法发送
-///    （与原名路径同口径），否则原样发 target；
-/// 3. 未命中 target（`None`）：全局链式映射（`a→b→c` 发 c）→ 渠道清单实际
-///    写法 → 原名透传 —— 与历史逐字节等价。
+fn manifest_name(ch: &crate::channel::Channel, target: &str) -> String {
+    ch.effective_models()
+        .iter()
+        .find(|m| m.eq_ignore_ascii_case(target))
+        .cloned()
+        .unwrap_or_else(|| target.to_owned())
+}
+
+/// 渠道级改名优先，其次使用选路命中目标，最后回退全局链尾。
+/// 两条目标路径统一使用渠道清单中的实际大小写，不改变销售名。
 pub(crate) fn resolve_upstream_model_for(
     origin: &str,
     channel: Option<&crate::channel::Channel>,
     global_mapper: &crate::model::ModelMapper,
     hit_target: Option<&str>,
 ) -> String {
-    if let Some(ch) = channel {
-        if let Some(m) = ch.resolve_channel_mapping(origin) {
-            return m;
-        }
-    }
-    if let Some(target) = hit_target.filter(|t| !t.is_empty()) {
-        if let Some(ch) = channel {
-            if let Some(actual) = ch
-                .effective_models()
-                .iter()
-                .find(|m| m.eq_ignore_ascii_case(target))
-            {
-                return actual.clone();
-            }
-        }
-        return target.to_string();
-    }
-    let mapped = global_mapper.resolve_chain(origin);
-    if mapped.as_str() != origin {
-        // 映射命中：target 即上游真名（配置口径），原样使用
+    if let Some(mapped) = channel.and_then(|ch| ch.resolve_channel_mapping(origin)) {
         return mapped;
     }
-    // 未命中映射：按渠道清单里的实际写法一一对应上游（大小写不敏感命中）
-    if let Some(ch) = channel {
-        if let Some(actual) = ch
-            .effective_models()
-            .iter()
-            .find(|m| m.eq_ignore_ascii_case(origin))
-        {
-            return actual.clone();
+    let mapped;
+    let target = match hit_target.filter(|t| !t.is_empty()) {
+        Some(target) => target,
+        None => {
+            mapped = global_mapper.resolve_chain(origin);
+            &mapped
         }
+    };
+    match channel {
+        Some(ch) => manifest_name(ch, target),
+        None => target.to_owned(),
     }
-    mapped
 }
+
 /// 同渠道「瞬态过载 503」的最大额外重试次数（首次失败后最多再试 2 次）。
 pub(crate) const TRANSIENT_OVERLOAD_MAX_RETRIES: u32 = 2;
 
@@ -3548,9 +3539,14 @@ mod tests {
         let (ch, target) = pick("SALE").unwrap();
         assert_eq!(ch.id, "matched");
         assert_eq!(target, "real");
-        let outbound =
-            super::resolve_upstream_model_for("SALE", Some(&ch), &mapper, Some(&target));
+        let outbound = super::resolve_upstream_model_for("SALE", Some(&ch), &mapper, Some(&target));
         assert_eq!(outbound, "Real");
+        let pinned = |ch| super::pinned_upstream_model(&mapper, ch, "sale");
+        assert_eq!(pinned(&channels[0]), None);
+        assert_eq!(pinned(&channels[1]).as_deref(), Some("Real"));
+        assert_eq!(pinned(&channels[2]), None);
+        let chained = super::resolve_upstream_model_for("hop", Some(&ch), &mapper, None);
+        assert_eq!(chained, "Real");
         assert!(pick("unsupported").is_none());
         rules
             .set_enabled("openai_compatible", "real", false)
