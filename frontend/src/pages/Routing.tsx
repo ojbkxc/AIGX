@@ -465,6 +465,10 @@ export default function Routing(): JSX.Element {
           }
           needsVisibleRead = false;
           const inflight = (res?.data ?? []) as unknown as Array<Record<string, unknown>>;
+          const cutoff = replayMinutes > 0
+            ? Math.floor(Date.now() / 1000) - replayMinutes * 60
+            : null;
+          const query = replaySearch.trim().toLowerCase();
           const all: ReplayLogRow[] = inflight
             .map((row) => ({
               id: String(row.id ?? ''),
@@ -480,10 +484,11 @@ export default function Routing(): JSX.Element {
               running: true,
             }))
             .filter((x) => x.id)
+            .filter((x) => cutoff == null || (x.created_at != null && x.created_at >= cutoff))
             .filter((x) => !replayModel || x.model === replayModel)
-            .filter((x) => !replaySearch.trim() || `${x.model ?? ''} ${x.id} ${x.request_id ?? ''} ${x.provider ?? ''}`.includes(replaySearch.trim()));
+            .filter((x) => !query || `${x.model ?? ''} ${x.id} ${x.request_id ?? ''} ${x.provider ?? ''}`.toLowerCase().includes(query));
           setReplayError('');
-          setReplayRows(all);
+          setReplayRows(all.slice(replayPage * REPLAY_PAGE_SIZE, (replayPage + 1) * REPLAY_PAGE_SIZE));
           setReplayMatched(all.length);
           return;
         }
@@ -649,8 +654,10 @@ export default function Routing(): JSX.Element {
   const replayModels = useMemo(() => {
     const seen = new Set<string>();
     replayRows.forEach((r) => { if (r.model) seen.add(r.model); });
+    // Keep the active selection visible even when the filtered page has no row for it.
+    if (replayModel) seen.add(replayModel);
     return [...seen].sort((a, b) => a.localeCompare(b));
-  }, [replayRows]);
+  }, [replayRows, replayModel]);
 
   /** 翻页：A2A 是 30 条一页 + 上一页/下一页 + 「n / m」 */
   const replayPages = Math.max(1, Math.ceil(replayMatched / REPLAY_PAGE_SIZE));

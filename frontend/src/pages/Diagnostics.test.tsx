@@ -233,4 +233,21 @@ describe('渠道健康', () => {
     expect(await screen.findByText('熔断状态暂不可用。')).toBeTruthy();
     expect(screen.queryByText('暂无熔断记录。')).toBeNull();
   });
+
+  it('renders the backend top-error last_message and redacts credential-shaped text', async () => {
+    summary.mockResolvedValueOnce({ success: true, data: {
+      ...validSummary,
+      errors_24h: {
+        total_failures: 2,
+        top: [
+          { status_code: 429, count: 1, last_message: 'rate limited again' },
+          { status_code: 500, count: 1, last_message: 'Bearer fixture-private-token' },
+        ],
+      },
+    } });
+    mount();
+    expect(await screen.findByText('rate limited again')).toBeTruthy();
+    expect(screen.getByText('429')).toBeTruthy();
+    expect(screen.queryByText(/fixture-private-token/)).toBeNull();
+  });
 });

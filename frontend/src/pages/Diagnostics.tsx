@@ -323,7 +323,7 @@ export default function Diagnostics({ embedded = false }: { embedded?: boolean }
                         <Badge tone="danger">{e.status_code}</Badge>
                       </td>
                       <td className="dx-num">{e.count}</td>
-                      <td className="dx-message">{adminApiMessage(e.error_msg, '—', t)}</td>
+                      <td className="dx-message">{adminApiMessage(e.last_message ?? e.error_msg, '—', t)}</td>
                     </tr>
                   ))}
                 </tbody>

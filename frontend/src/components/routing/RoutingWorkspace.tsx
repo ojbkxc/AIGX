@@ -108,6 +108,7 @@ export default function RoutingWorkspace({ active }: { active: boolean }): JSX.E
         <input
           className="form-input"
           list="rt-ws-models"
+          maxLength={256}
           placeholder={t('模型名（请求名），如 gpt-4o')}
           value={model}
           onChange={(e) => setModel(e.target.value)}

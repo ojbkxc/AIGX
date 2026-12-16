@@ -139,6 +139,7 @@ describe('Routing 页冒烟', () => {
     apiMock.getRoutingPolicy.mockResolvedValue(POLICY);
     apiMock.getRoutingProfilesHistory.mockResolvedValue({ success: true, data: { revision: 'r1', previous: null } });
     apiMock.getRoutingDefaults.mockResolvedValue(POLICY);
+    apiMock.getRouteReplay.mockResolvedValue({ success: true, data: null });
     apiMock.getRouteSticky.mockResolvedValue({
       success: true,
       data: { entries: [], total: 0, truncated: false, now: 0, sticky: 'auto' },
@@ -1006,5 +1007,96 @@ describe('Routing 页冒烟', () => {
     expect(container.querySelector('.routing-canvas-edges')).toBeNull();
     expect(container.querySelector('.routing-canvas-legend')).toBeNull();
     expect(container.querySelector('.routing-canvas')).toBeNull();
+  });
+
+  it('回放筛选把真实值映射为日志查询参数，并在服务端过滤后保留已选模型', async () => {
+    apiMock.listRequestLogs.mockResolvedValue({
+      success: true,
+      total: 1,
+      data: [
+        { id: 'req-1', model: 'gpt-4o', status_code: 500, created_at: 1_700_000_000 },
+        { id: 'req-2', model: 'claude-3', status_code: 200, created_at: 1_700_000_001 },
+      ],
+    });
+    const { container } = renderRouting();
+    fireEvent.click(modeButton(container, '请求回放'));
+    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    await waitFor(() => expect(
+      Array.from((screen.getByLabelText('请求模型') as HTMLSelectElement).options)
+        .map((option) => option.value),
+    ).toEqual(expect.arrayContaining(['gpt-4o', 'claude-3'])));
+    apiMock.listRequestLogs.mockClear();
+
+    fireEvent.change(screen.getByLabelText('请求模型'), { target: { value: 'gpt-4o' } });
+    fireEvent.change(screen.getByLabelText('已完成请求时间范围'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '仅失败' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), {
+      target: { value: '  gpt  ' },
+    });
+
+    await waitFor(() => {
+      expect(apiMock.listRequestLogs.mock.calls.some(([params]) =>
+        params.keyword === 'gpt' && params.model === 'gpt-4o' && params.status === 'error'
+          && typeof params.start === 'number' && params.page === 1 && params.size === 30,
+      )).toBe(true);
+    }, { timeout: 1500 });
+    const calls = apiMock.listRequestLogs.mock.calls;
+    const params = calls[calls.length - 1][0] as Record<string, number | string>;
+    const expectedStart = Math.floor((Date.now() - 5 * 60_000) / 1000);
+    expect(Math.abs(Number(params.start) - expectedStart)).toBeLessThanOrEqual(5);
+    // The active selection stays available even though filtered rows only contain it.
+    expect(Array.from(screen.getByLabelText('请求模型').querySelectorAll('option')).map((o) => o.getAttribute('value')))
+      .toContain('gpt-4o');
+  });
+
+  it('仅在途筛选按时间窗、大小写不敏感搜索和页大小本地分页', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    apiMock.listInflightRequests.mockResolvedValue({
+      success: true,
+      total: 3,
+      data: [
+        { id: 'inflight-new', model: 'GPT-4o', channel_name: 'FastChannel', started_at: now - 30, elapsed_ms: 120, stream: true },
+        { id: 'inflight-old', model: 'GPT-4o', channel_name: 'SlowChannel', started_at: now - 3600, elapsed_ms: 900, stream: true },
+        { id: 'inflight-other', model: 'claude-3', channel_name: 'OtherChannel', started_at: now - 20, elapsed_ms: 80, stream: true },
+      ],
+    });
+    const { container } = renderRouting();
+    fireEvent.click(modeButton(container, '请求回放'));
+    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('checkbox', { name: '仅在途' }));
+    await waitFor(() => expect(apiMock.listInflightRequests).toHaveBeenCalled());
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(3));
+
+    // Case-insensitive search must match uppercase model text in local in-flight filtering.
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), {
+      target: { value: 'gpt' },
+    });
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(2), { timeout: 1500 });
+
+    // Time window also applies to the local in-flight table.
+    fireEvent.change(screen.getByLabelText('已完成请求时间范围'), { target: { value: '5' } });
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(1));
+    expect(container.querySelector('.rt-replay-item')?.textContent).toContain('FastChannel');
+  });
+
+  it('仅在途列表按 30 条分页切片而不是一次渲染全部', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const rows = Array.from({ length: 31 }, (_, index) => ({
+      id: `inflight-${index}`,
+      model: 'gpt-4o',
+      started_at: now - index,
+      elapsed_ms: index,
+      stream: false,
+    }));
+    apiMock.listInflightRequests.mockResolvedValue({ success: true, total: rows.length, data: rows });
+    const { container } = renderRouting();
+    fireEvent.click(modeButton(container, '请求回放'));
+    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('checkbox', { name: '仅在途' }));
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(30));
+    expect(container.querySelector('.rt-replay-foot')?.textContent).toContain('1 / 2');
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(1));
+    expect(container.querySelector('.rt-replay-item')?.textContent).toContain('inflight-30');
   });
 });

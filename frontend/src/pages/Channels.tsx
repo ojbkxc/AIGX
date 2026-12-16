@@ -46,6 +46,15 @@ import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
 import { buildApiKeysPayload, channelKeyRows, emptyKeyRow, LEGACY_KEY_ID, type ChannelKeyForm, type ChannelKeySnapshot } from '../lib/channelKeys';
 import { parseChannelPage, parseChannelSelection, type ChannelSelectionScope } from '../lib/channel-page-result';
 import { runChannelBatch, type ChannelBatchProgress } from '../lib/channel-batch-test';
+import {
+  CHANNEL_SEARCH_MAX_CHARS,
+  buildChannelListQuery,
+  normalizeChannelFilters,
+  type ChannelKindFilter as ChKindFilter,
+  type ChannelSortMode as ChSortMode,
+  type ChannelStateFilter as ChStateFilter,
+  type ChannelTypeFilter as ChTypeFilter,
+} from '../lib/channel-filters';
 import { IMAGE_SIZES, formatChannelImageSizes, parseChannelImageSizes, type ChannelImageSizeDeclaration } from '../lib/channel-image-sizes';
 import './Channels.css';
 
@@ -341,12 +350,6 @@ const LS_PSZ = tablePageSizeKey('channels');
 
 const PAGE_SIZES = [20, 50, 100];
 
-type ChStateFilter = 'all' | 'on' | 'off';
-type ChTypeFilter = 'all' | 'cloudflare' | 'openai_compatible' | 'anthropic' | 'gemini' | 'vertex' | 'zai' | 'plugin';
-/** 形态筛选（供应商列表新增维度：API Key 型 / 账号池型） */
-type ChKindFilter = 'all' | 'key' | 'account';
-/** 排序档位（方向即档位语义，同 ModelManage 倍率升/降分开的做法取常用向） */
-type ChSortMode = 'default' | 'priority' | 'response' | 'balance' | 'name';
 /** 批量操作动作（对齐 ModelManage BatchAction） */
 type BatchAction = 'enable' | 'disable' | 'delete';
 
@@ -1304,14 +1307,13 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const [pageSize, setPageSize] = usePageSize(LS_PSZ, PAGE_SIZES, 20, [LS_PAGE_SIZE]);
 
   // ── 筛选 / 排序 / 列显隐（对齐 ModelManage 的交互面，全部落 localStorage）──
-  const chFilters = getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', kind: 'all', type: 'all', sort: 'default', search: '' });
+  // Stale localStorage values must never reach the backend filter parser (HTTP 400).
+  const chFilters = normalizeChannelFilters(getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', kind: 'all', type: 'all', sort: 'default', search: '' }));
   const [search, setSearch] = useState<string>(chFilters.search || '');
-  const [stateFilter, setStateFilter] = useState<ChStateFilter>(chFilters.state as ChStateFilter);
-  const [kindFilter, setKindFilter] = useState<ChKindFilter>(
-    chFilters.kind === 'key' || chFilters.kind === 'account' ? (chFilters.kind as ChKindFilter) : 'all',
-  );
-  const [typeFilter, setTypeFilter] = useState<ChTypeFilter>(chFilters.type as ChTypeFilter);
-  const [sortMode, setSortMode] = useState<ChSortMode>(chFilters.sort as ChSortMode);
+  const [stateFilter, setStateFilter] = useState<ChStateFilter>(chFilters.state);
+  const [kindFilter, setKindFilter] = useState<ChKindFilter>(chFilters.kind);
+  const [typeFilter, setTypeFilter] = useState<ChTypeFilter>(chFilters.type);
+  const [sortMode, setSortMode] = useState<ChSortMode>(chFilters.sort);
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：ch-colcfg（数组：顺序+对齐）与 ch-cols（显隐表）合成 v1 形态
   // 喂公共层；ch-colw 列宽覆盖并进 v2；搬完删旧键。存储读写走 storage 封装。
@@ -1459,8 +1461,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   }
 
   const serverPageSize = pageSize === 'all' ? 20 : pageSize;
-  const listQuery = useMemo(() => ({
-    search: search.trim(), state: stateFilter, kind: kindFilter, channel_type: typeFilter, sort: sortMode,
+  const listQuery = useMemo(() => buildChannelListQuery({
+    search, state: stateFilter, kind: kindFilter, type: typeFilter, sort: sortMode,
   }), [search, stateFilter, kindFilter, typeFilter, sortMode]);
   const filterSignature = JSON.stringify([
     listQuery.search, listQuery.state, listQuery.kind, listQuery.channel_type, linkedChannelId,
@@ -2449,6 +2451,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 ref={searchRef}
                 placeholder={t('搜索供应商')}
                 aria-label={t('搜索供应商')}
+                maxLength={CHANNEL_SEARCH_MAX_CHARS}
                 value={linkedChannelId
                   ? channels.find((ch) => String(ch.id) === linkedChannelId)?.name ?? linkedChannelId
                   : search}
