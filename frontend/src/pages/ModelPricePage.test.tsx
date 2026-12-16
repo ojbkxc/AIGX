@@ -47,7 +47,7 @@ import ModelPricePage, {
 import { i18nReady } from '../i18n';
 
 /** 每个用例独立 QueryClient（retry=false 让失败即时可见） */
-function renderPage(props: { embedded?: boolean } = {}): ReturnType<typeof render> {
+function renderPage(props: { embedded?: boolean; modelPreset?: string } = {}): ReturnType<typeof render> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -1502,7 +1502,7 @@ describe('ModelPricePage — USD 汇率提示（PP-10）', () => {
 });
 
 describe('ModelPricePage — 悬空定价管理（PP-11）', () => {
-  it('管理视图合并无渠道承载行：标记 + 删除（DELETE /api/pricing/:model）', async () => {
+  it('管理视图合并仅定价目录行：标记 + 删除（DELETE /api/pricing/:model）', async () => {
     setAdmin();
     stubPricingApi(PRICING_DATA, [
       {
@@ -1519,7 +1519,7 @@ describe('ModelPricePage — 悬空定价管理（PP-11）', () => {
 
     await waitFor(() => expect(screen.getByText('orphan-model')).toBeTruthy());
     const row = rowOf('orphan-model');
-    expect(within(row).getByText('无渠道承载')).toBeTruthy();
+    expect(within(row).getByText('仅定价目录')).toBeTruthy();
     // 悬空行只能改价 / 删除，不提供上下架（无渠道可上下架）
     expect(within(row).queryByRole('button', { name: '下架' })).toBeNull();
     fireEvent.click(within(row).getByRole('button', { name: '删除定价' }));
@@ -1537,6 +1537,219 @@ describe('ModelPricePage — 悬空定价管理（PP-11）', () => {
       ).toBe(true),
     );
     await waitFor(() => expect(screen.getByText('定价已删除')).toBeTruthy());
+  });
+});
+
+describe('ModelPricePage — admin evidence boundaries', () => {
+  it('keeps an exact linked name when opening the complete catalog and never claims its channel is absent', async () => {
+    setAdmin();
+    const entry = { model_name: 'alpha / exact', input_price: 1, output_price: 2, price_type: 'token' };
+    stubPricingApi(PRICING_DATA, [entry, { ...entry, model_name: 'alpha / exact-extended' }]);
+    renderPage({ modelPreset: entry.model_name });
+    await screen.findByText('当前视图找不到该模型名，可打开定价目录继续核对。');
+    fireEvent.click(screen.getByRole('button', { name: '按原名称查定价目录' }));
+    await screen.findByText(entry.model_name);
+    expect(modelOrder()).toEqual([entry.model_name]);
+    expect(within(rowOf(entry.model_name)).getByText('仅定价目录')).toBeTruthy();
+    expect(screen.queryByText('无渠道承载')).toBeNull();
+  });
+
+  it('shows one conflict without either amount or write actions when snapshots disagree', async () => {
+    setAdmin();
+    const disputed = { model_name: 'case-model', input_price: 11, output_price: 22, price_type: 'token', listed: true, priced: true };
+    stubPricingApi({ ...PRICING_DATA, models: [disputed] }, [{ ...disputed, model_name: 'CASE-MODEL', input_price: 91 }]);
+    renderPage();
+    await screen.findByText(disputed.model_name);
+    await enableShowAll();
+    await screen.findByText('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。');
+    const row = within(rowOf(disputed.model_name));
+    expect(row.queryByRole('button', { name: /编辑价格|删除定价|下架/ })).toBeNull();
+    expect(row.queryByText(/\$|¥/)).toBeNull();
+    fireEvent.click(within(screen.getByRole('group', { name: '价格状态' })).getByRole('button', { name: /待核对.*1/ }));
+    expect(modelOrder()).toEqual([disputed.model_name]);
+    expect(fetchMock.mock.calls.every(([, init]) => (init as RequestInit | undefined)?.method !== 'POST')).toBe(true);
+  });
+
+  it('displays saved relationships only in management mode, separates recorded zero from unknown', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    const sales = [{
+      sales_model: 'gpt-4o-mini', price_status: 'priced',
+      provider_count: 2, channel_count: 2, eligible_channel_count: 1, upstream_model_count: 2,
+      coverage: 'saved_declared_channels_only',
+      relationships: [
+        { channel_id: 'channel-a', channel_name: 'source-known', provider: 'fixture',
+          routing_model: 'gpt-4o-mini', upstream_model: 'upstream-a', state: 'candidate',
+          cost: { price_type: 'token', unit_status: 'unverified', input_price: 0, output_price: 5 } },
+        { channel_id: 'channel-b', channel_name: 'source-unknown', provider: 'fixture',
+          routing_model: 'gpt-4o-mini', upstream_model: 'upstream-b', state: 'blocked' },
+      ],
+    }];
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => String(url).includes('/api/pricing?include_relationships=true')
+      ? Promise.resolve(jsonResponse({ success: true, data: [], sales_catalog: sales }))
+      : good(url, init));
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    fireEvent.click(within(rowOf('gpt-4o-mini')).getByRole('button', { name: 'gpt-4o-mini' }));
+    expect(screen.queryByRole('region', { name: '上游关联与成本' })).toBeNull();
+    expect(fetchMock.mock.calls.some(([path]) => String(path).includes('include_relationships=true'))).toBe(false);
+
+    await enableShowAll();
+    await screen.findByText('source-known');
+    const saved = within(screen.getByRole('region', { name: '上游关联与成本' }));
+    expect(saved.getByText(/输入 0.*输出 5.*缓存 —/)).toBeTruthy();
+    expect(saved.getByText('上游成本单位未核实，不能计算毛利风险。')).toBeTruthy();
+    const unknown = saved.getByText('source-unknown').closest('li')!;
+    expect(within(unknown).getByText('未知上游成本')).toBeTruthy();
+    expect(unknown.textContent).not.toContain('¥0');
+    expect(within(unknown).getByText('配置中不可用')).toBeTruthy();
+  });
+
+  it('includes only authoritative pending and conflict identities missing from public pricing', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    const sales = [
+      ['  PENDING-NAME  ', 'pending'], ['conflict-name', 'conflict'],
+      ['priced-without-record', 'priced'], ['gpt-4o-mini ', 'priced'],
+      [' duplicate-name ', 'pending'], ['DUPLICATE-NAME', 'conflict'],
+    ].map(([sales_model, price_status]) => ({
+      sales_model, price_status, coverage: 'saved_declared_channels_only', relationships: [],
+      eligible_channel_count: 0,
+    }));
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => String(url).includes('include_relationships=true')
+      ? Promise.resolve(jsonResponse({ success: true, data: [], sales_catalog: sales }))
+      : good(url, init));
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    expect(screen.queryByText('PENDING-NAME')).toBeNull();
+    await enableShowAll();
+    const pending = await screen.findByRole('button', { name: 'PENDING-NAME' });
+    expect(within(pending.closest('tr')!).getByRole('button', { name: '去配价' })).toBeTruthy();
+    expect(pending.closest('tr')?.textContent).not.toMatch(/免费|\$0|¥0/);
+    const conflict = (await screen.findByText('conflict-name')).closest('tr')!;
+    expect(within(conflict).getByText(/同名价格记录不一致/)).toBeTruthy();
+    expect(within(conflict).queryByRole('button')).toBeNull();
+    expect(screen.getAllByText('duplicate-name')).toHaveLength(1);
+    expect(screen.getAllByText('gpt-4o-mini')).toHaveLength(1);
+    expect(screen.queryByText('priced-without-record')).toBeNull();
+  });
+
+  it('filters zero saved candidates separately from unknown or unverified procurement cost', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    const source = { channel_id: 'fixture', channel_name: 'fixture', provider: 'fixture',
+      routing_model: 'route', upstream_model: 'model', state: 'candidate' };
+    const sales = [
+      ['zero-candidates', []],
+      ['no-cost', [source]],
+      ['unknown-unit', [{ ...source, cost: { unit_status: 'unverified', input_price: 0 } }]],
+      ['explicit-free-cost', [{ ...source, cost: { unit_status: 'unit_independent_free' } }]],
+    ].map(([sales_model, relationships]) => ({
+      sales_model, price_status: 'pending', coverage: 'saved_declared_channels_only', relationships,
+      eligible_channel_count: relationships.length,
+    }));
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => String(url).includes('include_relationships=true')
+      ? Promise.resolve(jsonResponse({ success: true, data: [], sales_catalog: sales }))
+      : good(url, init));
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    expect(screen.queryByLabelText('已保存渠道')).toBeNull();
+    await enableShowAll();
+    await screen.findByText('explicit-free-cost');
+    const filter = screen.getByLabelText('已保存渠道');
+    fireEvent.change(filter, { target: { value: 'no-candidate' } });
+    expect(modelOrder()).toEqual(['zero-candidates']);
+    fireEvent.change(filter, { target: { value: 'unknown-cost' } });
+    expect(modelOrder()).toEqual(expect.arrayContaining(['zero-candidates', 'no-cost', 'unknown-unit', 'gpt-4o-mini']));
+    expect(modelOrder()).not.toContain('explicit-free-cost');
+    fireEvent.change(filter, { target: { value: 'all' } });
+    expect(modelOrder()).toContain('explicit-free-cost');
+  });
+
+  it('gates exact CAS by capability, reviews eligible rows, and surfaces partial outcomes', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    const record = (model_name: string) => ({
+      model_name, input_price: 4, output_price: 7, cache_price: null, count_price: null,
+      official_input_price: null, official_output_price: null, official_cache_price: null,
+      price_type: 'token', listed: true, created_at: 1700, updated_at: 1800,
+    });
+    const a = record('bulk-fixture-a');
+    const b = record('bulk-fixture-b');
+    const conflict = record('bulk-conflict');
+    const incomplete = { ...record('bulk-incomplete'), cache_price: undefined };
+    const sales = [a, b, conflict, incomplete].map(row => ({
+      sales_model: row.model_name, price_status: row === conflict ? 'conflict' : 'priced',
+      coverage: 'saved_declared_channels_only', relationships: [], eligible_channel_count: 0,
+    }));
+    const writes: unknown[] = [];
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.includes('include_relationships=true')) return Promise.resolve(jsonResponse({
+        success: true, data: [a, b, conflict, incomplete], sales_catalog: sales, listing_cas_version: 1,
+      }));
+      if (path.endsWith('/api/pricing') && init?.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)));
+        return Promise.resolve(jsonResponse({
+          success: false, data: { status: 'partial', rows: [
+            { model: a.model_name, status: 'applied' }, { model: b.model_name, status: 'stale' },
+          ] },
+        }));
+      }
+      return good(url, init);
+    });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    expect(screen.queryByRole('button', { name: '批量上下架' })).toBeNull();
+    await enableShowAll();
+    fireEvent.click(await screen.findByRole('button', { name: '批量上下架' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('目标状态'), { target: { value: 'off' } });
+    fireEvent.click(dialog.getByRole('checkbox', { name: a.model_name }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: b.model_name }));
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(2);
+    fireEvent.click(dialog.getByRole('button', { name: '核对所选模型' }));
+    expect(dialog.getByText(/bulk-fixture-a.*已上架.*下架/)).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    fireEvent.click(dialog.getByRole('button', { name: '确认批量上下架' }));
+    expect(await dialog.findByText('部分项目已保存，不会自动回滚')).toBeTruthy();
+    expect(dialog.getByText('bulk-fixture-a · 已保存')).toBeTruthy();
+    expect(dialog.getByText('bulk-fixture-b · 记录已变更')).toBeTruthy();
+    expect(writes).toEqual([{ listing_changes: [
+      { model: a.model_name, listed: false, expected: a },
+      { model: b.model_name, listed: false, expected: b },
+    ] }]);
+  });
+
+  it('hides bulk listing before the server advertises the CAS capability', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA, [{ model_name: 'old-server-record', listed: true, input_price: 1, output_price: 2 }]);
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    await screen.findByText('old-server-record');
+    expect(screen.queryByRole('button', { name: '批量上下架' })).toBeNull();
+  });
+
+  it('does not call a failed catalog lookup zero results or expose edit for a partial snapshot', async () => {
+    setAdmin();
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => String(url).includes('/api/pricing?include_relationships=true')
+      ? Promise.resolve(jsonResponse({ success: false }))
+      : good(url, init));
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    await screen.findByText('定价目录加载失败，部分模型可能未显示。');
+    expect(screen.getByText(/目录未核全 · 已显示/)).toBeTruthy();
+    expect(within(rowOf('gpt-4o-mini')).getByRole('button', { name: '编辑价格' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(within(screen.getByRole('group', { name: '价格状态' })).getByRole('button', { name: /仅定价目录.*—/ }));
+    expect(screen.getByText('定价目录未核全，暂不能确认没有匹配记录。')).toBeTruthy();
   });
 });
 

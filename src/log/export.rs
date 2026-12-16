@@ -183,7 +183,11 @@ impl RequestLogStore {
                 l.input_tokens,
                 l.output_tokens,
                 l.cost,
-                l.channel_cost,
+                if admin {
+                    l.channel_cost.to_string()
+                } else {
+                    String::new()
+                },
                 l.latency_ms,
                 l.status_code,
                 csv_escape(l.error_msg.as_deref().unwrap_or("")),

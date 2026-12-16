@@ -194,7 +194,7 @@ test.describe('模型管理', () => {
     await cell.locator('.mm-alias-add').click();
     const modal = page.locator('.modal-overlay .modal, .ui-modal-overlay .ui-modal-panel').first();
     await expect(modal).toBeVisible();
-    const preview = modal.locator('.mm-alias-preview');
+    const preview = modal.locator('.mm-alias-preview:not(.mm-alias-impact .mm-alias-preview)');
     await expect(preview).toBeVisible();
     // 弹窗默认把本行模型填进「转发到上游模型」（Combobox 的输入框）
     await expect(modal.locator('.cb-input').first()).toHaveValue('unpriced-model');
@@ -202,6 +202,10 @@ test.describe('模型管理', () => {
     await modal.locator('input.form-input').first().fill('alias-new');
     await expect(preview).toContainText('alias-new');
     await expect(preview).toContainText('unpriced-model');
+    const impact = modal.getByRole('region', { name: '映射保存前核对' });
+    await expect(impact).toContainText('拟保存');
+    await expect(impact).toContainText('alias-new');
+    await expect(impact).toContainText('售价状态未知');
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -475,8 +479,9 @@ test.describe('模型管理', () => {
     await expect(modal).toBeVisible();
     await expect(modal).toContainText('批量操作');
     await expect(modal.locator('.mm-batch-models code')).toHaveCount(1);
-    // 5 个动作：启用 / 禁用 / 设思考等级 / 删除定价 / 删除自定义模型（#51 P1#5 新增第 5 项）
-    await expect(modal.locator('.mm-batch-action')).toHaveCount(5);
+    // 批量目录操作只修改上游配置；客户售价在模型价格页维护。
+    await expect(modal.locator('.mm-batch-action')).toHaveCount(4);
+    await expect(modal.getByText('删除定价', { exact: true })).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

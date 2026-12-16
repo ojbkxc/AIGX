@@ -2066,7 +2066,6 @@ body.mm-colset-dragging {
 .mmd-vis-tag.visible { color: var(--success-text); border: 1px solid var(--success-border); }
 .mmd-vis-tag.hidden { color: var(--danger-text); border: 1px solid color-mix(in srgb, var(--danger-color) 40%, transparent); }
 .mmd-vis-tag.undeclared { color: var(--text-muted); border: 1px solid var(--border-color); }
-.mmd-price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .mmd-peak-chip {
   font-size: var(--font-size-xs);
   padding: 1px 7px;
@@ -2113,4 +2112,48 @@ body.mm-colset-dragging {
 .mm-peak-chip.in-peak {
   color: var(--warning-text);
   border-color: color-mix(in srgb, var(--warning-color) 50%, transparent);
+}
+
+.mmd-sales-links {
+  display: grid;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mmd-sales-links li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.mmd-sales-link,
+.mmd-sales-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mmd-sales-actions {
+  margin-top: 12px;
+}
+
+@media (max-width: 767px) {
+  .mmd-sales-link,
+  .mmd-sales-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+/* Long external names remain readable without overflowing a narrow mapping modal. */
+.mm-alias-impact .mm-alias-preview code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }

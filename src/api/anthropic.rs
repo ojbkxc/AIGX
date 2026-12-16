@@ -2852,14 +2852,14 @@ pub async fn handle_messages(
             } else {
                 Some(model.clone())
             };
-            log.channel_cost = super::openai::compute_channel_cost(
-                &state,
-                used_channel_id.as_deref(),
-                &model,
-                billing_model,
-                &billing_group,
-                response.usage.prompt_tokens,
-                response.usage.completion_tokens,
+            log.record_channel_cost(
+                super::openai::compute_channel_cost(
+                    &state,
+                    used_channel_id.as_deref(),
+                    billing_model,
+                    response.usage.prompt_tokens,
+                    response.usage.completion_tokens,
+                ),
                 cost,
             );
             log.input_tokens = response.usage.prompt_tokens;

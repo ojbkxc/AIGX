@@ -32,6 +32,7 @@ pub mod orders;
 pub mod plans;
 pub mod playground;
 pub mod pricing;
+mod pricing_catalog;
 pub mod prompts;
 pub mod proxy_pool_api;
 pub mod purge;

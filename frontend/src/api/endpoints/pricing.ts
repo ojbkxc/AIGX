@@ -109,6 +109,51 @@ export interface PricingCatalogEntry {
   updated_at?: number;
 }
 
+export interface SalesPricingRelationship {
+  channel_id: string;
+  channel_name: string;
+  provider: string;
+  routing_model: string;
+  upstream_model: string;
+  state: 'candidate' | 'blocked';
+  reason?: string;
+  pricing_risk?: 'not_comparable';
+  cost?: {
+    price_type: string;
+    unit_status?: 'unverified' | 'unit_independent_free';
+    input_price?: number | null;
+    output_price?: number | null;
+    cache_price?: number | null;
+    count_price?: number | null;
+  } | null;
+}
+
+export interface SalesPricingModel {
+  sales_model: string;
+  price_status: 'priced' | 'pending' | 'free' | 'unlisted' | 'conflict';
+  provider_count: number;
+  channel_count: number;
+  upstream_model_count: number;
+  eligible_channel_count: number;
+  coverage: 'saved_declared_channels_only';
+  relationships: SalesPricingRelationship[];
+}
+
+export type ListingChange = { model: string; listed: boolean; expected: PricingCatalogEntry };
+export type ListingOutcome =
+  | 'applied' | 'unchanged' | 'stale' | 'missing' | 'ambiguous'
+  | 'invalid_existing_price' | 'storage_unknown' | 'not_attempted';
+export interface ListingBatchResult {
+  status: 'complete' | 'partial' | 'not_applied' | 'storage_unknown';
+  rows: Array<{ model: string; status: ListingOutcome }>;
+}
+
+type PricingCatalogResponse = ApiResponse<PricingCatalogEntry[]> & {
+  /** Present only for authorized opt-in calls on a supporting server. */
+  sales_catalog?: SalesPricingModel[];
+  listing_cas_version?: number;
+};
+
 export const endpoints = {
   /** 公开定价快照：登录可见（request 自动带鉴权头；401 走全局登出单点） */
   getPublicPricing: (): Promise<ApiResponse<PublicPricingData>> =>
@@ -117,8 +162,10 @@ export const endpoints = {
    * 管理员定价目录（全量，含无渠道承载的悬空条目）。
    * 仅在价格页管理视图（admin + 显示未定价/已下架）启用。
    */
-  listPricingCatalog: (): Promise<ApiResponse<PricingCatalogEntry[]>> =>
-    request<ApiResponse<PricingCatalogEntry[]>>('GET', `${API_BASE}/pricing`),
+  listPricingCatalog: (includeRelationships = false): Promise<PricingCatalogResponse> =>
+    request<PricingCatalogResponse>('GET', `${API_BASE}/pricing${includeRelationships ? '?include_relationships=true' : ''}`),
+  applyPriceListingChanges: (listing_changes: ListingChange[]): Promise<ApiResponse<ListingBatchResult>> =>
+    request<ApiResponse<ListingBatchResult>>('POST', `${API_BASE}/pricing`, { listing_changes }),
   /**
    * 删除定价（admin-only）：删除后模型变为「未定价」，客户调用会被拒绝（403）。
    * 大小写不敏感定位（后端先 normalize 再精确删除）。

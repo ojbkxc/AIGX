@@ -113,6 +113,8 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
                 "cost": 0i64,
                 "channel_cost": 0i64,
                 "profit": 0i64,
+                "channel_cost_known_requests": 0u64,
+                "channel_cost_unknown_requests": 0u64,
             })
         });
         e["requests"] = json!(e["requests"].as_u64().unwrap_or(0) + 1);
@@ -120,7 +122,18 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
         e["output_tokens"] = json!(e["output_tokens"].as_u64().unwrap_or(0) + log.output_tokens);
         e["cost"] = json!(e["cost"].as_i64().unwrap_or(0) + log.cost);
         e["channel_cost"] = json!(e["channel_cost"].as_i64().unwrap_or(0) + log.channel_cost);
-        e["profit"] = json!(e["profit"].as_i64().unwrap_or(0) + (log.cost - log.channel_cost));
+        if log.channel_cost_known {
+            e["channel_cost_known_requests"] =
+                json!(e["channel_cost_known_requests"].as_u64().unwrap_or(0) + 1);
+            if let Some(profit) = e["profit"].as_i64() {
+                e["profit"] =
+                    json!(profit.saturating_add(log.cost.saturating_sub(log.channel_cost)));
+            }
+        } else {
+            e["channel_cost_unknown_requests"] =
+                json!(e["channel_cost_unknown_requests"].as_u64().unwrap_or(0) + 1);
+            e["profit"] = serde_json::Value::Null;
+        }
     }
     let mut rows: Vec<serde_json::Value> = agg.into_values().collect();
     rows.sort_by(|a, b| {

@@ -377,14 +377,14 @@ pub(crate) async fn handle_completions(
         } else {
             Some(model_owned.clone())
         };
-        log.channel_cost = compute_channel_cost(
-            &state,
-            used_channel_id.as_deref(),
-            &model_owned,
-            billing_model,
-            &billing_group,
-            prompt_tokens,
-            completion_tokens,
+        log.record_channel_cost(
+            compute_channel_cost(
+                &state,
+                used_channel_id.as_deref(),
+                billing_model,
+                prompt_tokens,
+                completion_tokens,
+            ),
             cost,
         );
         log.input_tokens = prompt_tokens;

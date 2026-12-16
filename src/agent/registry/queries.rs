@@ -157,7 +157,11 @@ pub(super) fn tools() -> Vec<ToolDef> {
             &["/api/pricing"],
             no_args,
             |s, h, _a| {
-                Box::pin(async move { out(admin::handle_list_pricing(State(s.clone()), h.clone()).await) })
+                Box::pin(async move {
+                    out(admin::handle_list_pricing(
+                        State(s.clone()), h.clone(), Query(admin::pricing::PricingCatalogQuery::default()),
+                    ).await)
+                })
             },
         ),
         td(

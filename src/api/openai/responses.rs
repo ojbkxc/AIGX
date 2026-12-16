@@ -877,14 +877,14 @@ pub(crate) async fn handle_responses(
             } else {
                 Some(model.clone())
             };
-            log.channel_cost = compute_channel_cost(
-                &state,
-                used_channel_id.as_deref(),
-                &model,
-                billing_model,
-                &billing_group,
-                prompt_tokens,
-                completion_tokens,
+            log.record_channel_cost(
+                compute_channel_cost(
+                    &state,
+                    used_channel_id.as_deref(),
+                    billing_model,
+                    prompt_tokens,
+                    completion_tokens,
+                ),
                 cost,
             );
             log.input_tokens = prompt_tokens;
@@ -1090,14 +1090,14 @@ pub(crate) async fn handle_responses(
             } else {
                 Some(model.clone())
             };
-            log.channel_cost = compute_channel_cost(
-                &state,
-                used_channel_id.as_deref(),
-                &model,
-                billing_model,
-                &billing_group,
-                response.usage.prompt_tokens,
-                response.usage.completion_tokens,
+            log.record_channel_cost(
+                compute_channel_cost(
+                    &state,
+                    used_channel_id.as_deref(),
+                    billing_model,
+                    response.usage.prompt_tokens,
+                    response.usage.completion_tokens,
+                ),
                 cost,
             );
             log.input_tokens = response.usage.prompt_tokens;

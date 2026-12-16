@@ -3273,7 +3273,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                   <div className="form-group">
                     <label>{t('成本价（可选）')}</label>
                     <div className="form-hint" style={{ marginBottom: 8 }}>
-                      {t('按映射后的上游模型名填成本价（每 1k token）。可留空——填了管理员可在日志看利润，不填利润显示「—」。')}
+                      {t('按映射后的上游模型名填成本价（人民币 / 百万 Token）。可留空，未填时日志利润显示「—」。')}
                     </div>
                     <CostPricingEditor
                       value={form.cost_pricing}

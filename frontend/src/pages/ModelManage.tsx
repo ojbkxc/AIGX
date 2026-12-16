@@ -1,5 +1,7 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { SalesPricingModel } from '../api/endpoints/pricing';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import ChannelSetupGuide from '../components/channels/ChannelSetupGuide';
@@ -34,7 +36,7 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
-import { fmtCompact } from '../lib/utils';
+import { fmtCompact, isAdmin } from '../lib/utils';
 import { modelManagementPriceCell } from '../lib/model-management-pricing';
 import { COL_DEFAULT_W, COL_DEFAULT_ALIGN, MM_COL_DEFS, type AnyCol, type Align } from '../lib/model-management-columns';
 import { createModelSearchMatcher } from '../lib/model-search';
@@ -257,7 +259,7 @@ function capsToForm(caps: string[]): Pick<MetaForm, 'capsMode' | 'capTool' | 'ca
   };
 }
 
-type BatchAction = 'enable' | 'disable' | 'remove-price' | 'set-reasoning' | 'remove-custom';
+type BatchAction = 'enable' | 'disable' | 'set-reasoning' | 'remove-custom';
 
 /* ── 思考等级候选（对齐 Agent2API models-reasoning：三级回落） ── */
 
@@ -305,9 +307,58 @@ const MmRow = memo(function MmRow({ row, visibleCols, isSelected, callbacks }: M
   );
 });
 
+const MAPPING_PRICE_STATUS = {
+  priced: '已定价',
+  pending: '未定价',
+  free: '免费',
+  unlisted: '已下架',
+  conflict: '待核对',
+} as const;
+
+type AliasImpactBinding = { alias: string; target: string };
+
+function AliasPricingImpact({ before, after, provider }: {
+  before: AliasImpactBinding | null;
+  after: AliasImpactBinding;
+  provider: string;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  // Read the pricing page's already-loaded admin snapshot; opening the editor never fetches.
+  const snapshot = queryClient.getQueryState<{ sales_catalog?: SalesPricingModel[] }>(['pricing', 'catalog']);
+  const sales = snapshot?.status === 'success' && !snapshot.isInvalidated
+    && Array.isArray(snapshot.data?.sales_catalog) ? snapshot.data.sales_catalog : [];
+  const bindings = before ? [before, after] : [after];
+  return (
+    <section className="mm-alias-impact" aria-label={t('映射保存前核对')}>
+      <p className="mm-dialog-note">{t('以下是已加载的售价状态，不代表保存后的路由。保存映射不会修改或复制售价；输入新对外名不会删除旧映射。')}</p>
+      {bindings.map(({ alias, target }, index) => {
+        const matches = sales.filter((entry) => entry.sales_model === alias
+          && entry.coverage === 'saved_declared_channels_only');
+        const record = matches.length === 1 ? matches[0] : undefined;
+        const statusKey = record && Object.prototype.hasOwnProperty.call(MAPPING_PRICE_STATUS, record.price_status)
+          ? MAPPING_PRICE_STATUS[record.price_status] : '售价状态未知';
+        const exactCandidate = Array.isArray(record?.relationships) && record.relationships.some((link) =>
+          link.state === 'candidate' && link.provider === provider && link.upstream_model === target);
+        return (
+          <div key={index} className="mm-alias-preview">
+            <span>{before && index === 0 ? t('保存前') : t('拟保存')}</span>
+            <code>{alias}</code><span aria-hidden="true">→</span><code>{target}</code>
+            <Link to={`/pricing?model=${encodeURIComponent(alias)}`}>
+              {t(statusKey)}
+            </Link>
+            {exactCandidate && <span>{t('快照已有同目标的候选渠道')}</span>}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export default function ModelManage(): JSX.Element {
   const { t, i18n } = useTranslation();
   const addToast = useToast();
+  const queryClient = useQueryClient();
 
   const [view, setView] = useState<ManageView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -483,6 +534,7 @@ export default function ModelManage(): JSX.Element {
 
   // 弹窗
   const [aliasTarget, setAliasTarget] = useState<ManagedModel | null>(null);
+  const [aliasBefore, setAliasBefore] = useState<AliasImpactBinding | null>(null);
   const [aliasForm, setAliasForm] = useState<AliasForm>({ alias: '', target: '', reasoning_effort: '' });
   const [aliasError, setAliasError] = useState('');
   const [savingAlias, setSavingAlias] = useState(false);
@@ -513,7 +565,7 @@ export default function ModelManage(): JSX.Element {
   // ── 统一模型详情抽屉（对齐 A2A 3.6.1 models-drawer）──────────────
   // 行级（provider × model）详情面：映射与等级 / 能力与规格 / 计价与来源。
   // 替代分散的「能力位弹窗 / 价格弹窗 / 映射弹窗」作为**查看这一行全貌**的入口；
-  // 行内快速操作（开关、单点改价）仍保留，抽屉是聚合视图。
+  // 行内保留启停和映射操作；客户售价统一在模型价格页维护。
   const [drawerTarget, setDrawerTarget] = useState<ManagedModel | null>(null);
   const routingRow = drawerTarget && view?.models.find((row) =>
     row.provider === drawerTarget.provider && row.id === drawerTarget.id);
@@ -598,7 +650,7 @@ export default function ModelManage(): JSX.Element {
   }, []);
 
   // 抽屉里写入后视图会刷新：把抽屉显示的这一行同步到最新视图（provider+id 定位），
-  // 避免「抽屉里改了能力/定价，列表刷新了但抽屉仍显示旧值」。
+  // 避免「抽屉里改了能力/映射，列表刷新了但抽屉仍显示旧值」。
   useEffect(() => {
     if (!drawerTarget) return;
     const latest = (view?.models ?? []).find(
@@ -637,20 +689,6 @@ export default function ModelManage(): JSX.Element {
     });
   };
 
-  const removePrice = (row: ManagedModel) => {
-    setConfirmState({
-      title: t('删除定价'),
-      message: t('删除后该模型将按 0 计费（如仍有供应商声明则会放行）。确认删除？') + ` ${row.id}`,
-      confirmText: t('删除'),
-      danger: true,
-      onConfirm: async () => {
-        const res = await api.removeModelPrice(row.id);
-        acceptView(res?.data);
-        addToast(t('已删除定价'));
-      },
-    });
-  };
-
   // ── 别名弹窗 ──
   const openAlias = (row: ManagedModel, presetAlias?: string) => {
     setAliasTarget(row);
@@ -659,6 +697,7 @@ export default function ModelManage(): JSX.Element {
     const existing = presetAlias
       ? row.alias_entries?.find((e) => e.alias === presetAlias)
       : undefined;
+    setAliasBefore(presetAlias ? { alias: presetAlias, target: existing?.target ?? row.id } : null);
     setAliasForm({
       alias: presetAlias ?? '',
       target: row.id,
@@ -702,6 +741,7 @@ export default function ModelManage(): JSX.Element {
         effort || undefined
       );
       acceptView(res?.data);
+      void queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'], refetchType: 'none' });
       addToast(t('映射已保存') + `：${alias} → ${target}`);
       setAliasTarget(null);
     } catch (err) {
@@ -923,9 +963,6 @@ export default function ModelManage(): JSX.Element {
             // 复用行内 deleteCustom 的 removeCustomModel(provider, id) 端点。
             if (isCustomRow(row)) await api.removeCustomModel(row.provider, row.id);
             else skip += 1;
-          } else if (batchAction === 'remove-price') {
-            if (row.price) await api.removeModelPrice(row.id);
-            else skip += 1;
           } else if (batchAction === 'set-reasoning') {
             // 收集该模型所有别名，调用批量设等级端点
             const aliases = (row.alias_entries?.map((e) => e.alias) ?? row.aliases).filter(Boolean);
@@ -950,8 +987,6 @@ export default function ModelManage(): JSX.Element {
         addToast(
           batchAction === 'remove-custom'
             ? t('已批量删除自定义模型') + (skip > 0 ? `（${skip} ${t('个非自定义跳过')}）` : '')
-            : batchAction === 'remove-price'
-            ? t('已批量删除定价') + (skip > 0 ? `（${skip} ${t('个未定价跳过')}）` : '')
             : batchAction === 'set-reasoning'
               ? t('已批量设置思考等级') + (skip > 0 ? `（${skip} ${t('个无别名跳过')}）` : '')
               : batchAction === 'enable'
@@ -1563,25 +1598,16 @@ export default function ModelManage(): JSX.Element {
           <td
             key={col}
             className={`mm-c-price ta-${colAlign.price}`}
-            role="button"
-            tabIndex={0}
             title={
               cell.kind === 'token'
-                ? `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}\n`
-                  + `${t('换算成每百万')}：${cell.perMillion} ${t('元 / 百万 Token')}`
-                : `${t('点击编辑定价')} · ${t('列内为 CNY / 百万 Token 的输入/输出价；编辑弹窗同口径直接填写、无换算。')}`
+                ? `${t('仅显示同名价格记录，不代表该渠道成本或客户实付。')}
+${cell.perMillion} ${t('元 / 百万 Token')}`
+                : t('仅显示同名价格记录，不代表该渠道成本或客户实付。')
             }
-            onClick={() => openDrawer(row, 'pricing')}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                openDrawer(row, 'pricing');
-              }
-            }}
           >
             {cell.kind !== 'unpriced' ? (
               cell.kind === 'free' ? (
-                <span className="mm-price-free" title={t('价格已配置为 0，调用不计费')}>
+                <span className="mm-price-free" title={t('仅显示同名价格记录，不代表该渠道成本或客户实付。')}>
                   {t('免费')}
                 </span>
               ) : (
@@ -1851,20 +1877,10 @@ export default function ModelManage(): JSX.Element {
                 type="button"
                 className="mm-act-btn"
                 onClick={() => openDrawer(row, 'pricing')}
-                title={t('编辑定价')}
+                title={t('查看关联的对外模型名')}
               >
-                <Tag size={11} /> {t('定价')}
+                <Tag size={11} /> {t('查看定价关联')}
               </button>
-              {row.price && (
-                <button
-                  type="button"
-                  className="mm-act-btn danger icon-only"
-                  onClick={() => removePrice(row)}
-                  title={t('删除定价')}
-                >
-                  <Trash2 size={11} />
-                </button>
-              )}
               {/* 自定义模型：行内删除（对齐 Agent2API removeCustomModel） */}
               {isCustomRow(row) && (
                 <button
@@ -1895,8 +1911,7 @@ export default function ModelManage(): JSX.Element {
     rate: { label: t('倍率'), tip: t('按提供商分组排序，已启用模型优先；未知倍率排在末尾') },
     price: {
       label: t('计价'),
-      // A2A 的 th title 逐字（单位信息在单元格自己的 title 里，见 renderCell 的 price 分支）
-      tip: t('点击任意单元格可覆盖单价或设置参考模型'),
+      tip: t('仅显示同名价格记录，不代表该渠道成本或客户实付。'),
     },
     // A2A 的 th title（逐字）：这一列在本仓尚无后端数据源，单元格落 `—` 并另挂一句说明
     visibility: {
@@ -2012,7 +2027,7 @@ export default function ModelManage(): JSX.Element {
     <div>
       <PageHeader
         title={t('模型管理')}
-        subtitle={t('供应商的模型统一在此管理：测试、启停、定价、映射。')}
+        subtitle={t('在这里测试、启停和映射上游模型。客户售价在模型价格页维护。')}
         actions={(
           <div style={{ display: 'flex', gap: 8 }}>
             <Tooltip label={t('从上游目录 / models.dev 重新拉取模型清单（不影响已保存的映射与定价）')}>
@@ -2941,6 +2956,11 @@ export default function ModelManage(): JSX.Element {
                   </span>
                 )}
               </div>
+              {isAdmin() && aliasTarget && aliasForm.alias.trim() && aliasForm.target.trim() && (
+                <AliasPricingImpact before={aliasBefore}
+                  after={{ alias: aliasForm.alias.trim(), target: aliasForm.target.trim() }}
+                  provider={aliasTarget.provider} />
+              )}
               <p className="mm-dialog-note">
                 {t('映射是全局的：客户端请求对外名时，网关按映射改名为目标模型再转发。同一对外名可被多条映射使用（主备切换）。')}
               </p>
@@ -3178,7 +3198,7 @@ export default function ModelManage(): JSX.Element {
         )}
       >
               <p className="mm-dialog-note">
-                {t('手动登记上游未发现（或暂未接入供应商）的模型，使其出现在模型清单里，可定价 / 测试 / 启停。不编造能力位元数据。')}
+                {t('手动登记上游未发现的模型，可在此测试、启停和映射。不编造能力数据。')}
               </p>
               {addModelError && <div className="error-message">{addModelError}</div>}
               <div className="form-group">
@@ -3203,7 +3223,7 @@ export default function ModelManage(): JSX.Element {
                   disabled={addingModel}
                 />
                 <span className="form-hint">
-                  {t('provider 标识（默认 custom）；自定义模型登记后可在目录中启停、定价与映射。')}
+                  {t('provider 标识（默认 custom）；登记后可在目录中启停与映射。')}
                 </span>
               </div>
               <div className="form-group">
@@ -3231,11 +3251,11 @@ export default function ModelManage(): JSX.Element {
               {t('取消')}
             </Button>
             <Button
-              variant={batchAction === 'remove-price' || batchAction === 'remove-custom' ? 'danger' : 'primary'}
+              variant={batchAction === 'remove-custom' ? 'danger' : 'primary'}
               onClick={() => void runBatch()}
               disabled={batchRunning || selectedRows.length === 0}
             >
-              {batchRunning ? t('执行中…') : `${t('执行')}${t(batchAction === 'enable' ? '启用' : batchAction === 'disable' ? '禁用' : batchAction === 'set-reasoning' ? '设思考等级' : batchAction === 'remove-custom' ? '删除自定义模型' : '删除定价')}`}
+              {batchRunning ? t('执行中…') : `${t('执行')}${t(batchAction === 'enable' ? '启用' : batchAction === 'disable' ? '禁用' : batchAction === 'set-reasoning' ? '设思考等级' : '删除自定义模型')}`}
             </Button>
           </>
         )}
@@ -3251,7 +3271,6 @@ export default function ModelManage(): JSX.Element {
                     ['enable', '启用'],
                     ['disable', '禁用'],
                     ['set-reasoning', '设思考等级'],
-                    ['remove-price', '删除定价'],
                     ['remove-custom', '删除自定义模型'],
                   ] as Array<[BatchAction, string]>
                 ).map(([v, label]) => (
@@ -3267,11 +3286,6 @@ export default function ModelManage(): JSX.Element {
                   </label>
                 ))}
               </div>
-              {batchAction === 'remove-price' && (
-                <p className="mm-dialog-note">
-                  {t('未定价的模型会被跳过；删除后模型变为未定价，客户调用会被拒绝（403）。如需免费请改用「设为免费」。')}
-                </p>
-              )}
               {batchAction === 'remove-custom' && (
                 <p className="mm-dialog-note">{t('仅删除自定义 / 手动登记的行，内置与远程目录模型会被跳过；此操作不可撤销。')}</p>
               )}
@@ -3324,6 +3338,7 @@ export default function ModelManage(): JSX.Element {
           model={drawerTarget}
           shownModels={filtered}
           initialTab={drawerTab}
+          publishedRequestIds={view?.published_request_ids}
           routingAction={publishedDirectId && (
             <Link className="btn btn-outline btn-sm" to="/routing" state={{ forecastModel: publishedDirectId }}>
               {t('路由预演')}

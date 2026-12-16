@@ -231,15 +231,21 @@ pub(crate) fn price_payload_equal(a: &ModelPrice, b: &ModelPrice) -> bool {
         && a.official_cache_price == b.official_cache_price
 }
 
-/// 列出所有模型定价
+#[derive(Default, Deserialize)]
+pub struct PricingCatalogQuery {
+    #[serde(default)]
+    include_relationships: bool,
+}
+
+/// 列出所有模型定价，按需附带管理员关联快照。
 pub async fn handle_list_pricing(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<PricingCatalogQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _config = verify_admin(&state, &headers).await?;
-    let prices: Vec<Value> = state
-        .pricing_store
-        .list_prices()
+    verify_admin(&state, &headers).await?;
+    let all_prices = state.pricing_store.list_prices();
+    let prices: Vec<Value> = all_prices
         .iter()
         .map(|p| {
             json!({
@@ -258,7 +264,14 @@ pub async fn handle_list_pricing(
             })
         })
         .collect();
-    Ok(Json(json!({ "success": true, "data": prices })))
+    let mut response = json!({ "success": true, "data": prices });
+    if query.include_relationships {
+        response["sales_catalog"] =
+            json!(super::pricing_catalog::sales_catalog(&state, &all_prices));
+        // Only an opt-in admin catalog response advertises the new write protocol.
+        response["listing_cas_version"] = json!(1);
+    }
+    Ok(Json(response))
 }
 
 /// GET /api/pricing/public - 客户视角公开定价目录（登录可见）

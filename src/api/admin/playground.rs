@@ -199,6 +199,7 @@ fn record_playground_usage_with_quote(
             cost
         },
         channel_cost: if audio_quote.is_some() { 0 } else { cost },
+        channel_cost_known: false,
         latency_ms,
         status_code: 200,
         error_msg: None,
@@ -282,6 +283,7 @@ pub(crate) fn record_playground_failure(
         output_tokens: 0,
         cost: 0,
         channel_cost: 0,
+        channel_cost_known: false,
         latency_ms,
         status_code,
         error_msg: Some(upstream_error.chars().take(500).collect()),

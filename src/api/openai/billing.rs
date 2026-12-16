@@ -155,57 +155,53 @@ pub(crate) fn resolve_billing_quota(
         }
     }
 }
-/// 计算渠道成本（配额单位：额度）。
-///
-/// 该渠道配了该模型成本价 → 按成本价单价 * 全局倍率表算；
-/// 未配成本价 → 直接回退为销售价 `cost`（日志利润列显示 "—"）。
-/// 无渠道/渠道不存在 → 回退 `cost`。
-#[allow(clippy::too_many_arguments)]
+/// Stored supplier tariffs predate explicit unit provenance. Only an
+/// unambiguous zero is independent of currency and scale; a positive entry
+/// is raw configuration, not proof of spending or a customer billing input.
 pub(crate) fn compute_channel_cost(
     state: &AppState,
     channel_id: Option<&str>,
-    requested_model: &str,
-    billing_model: &str,
-    group: &str,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    cost: i64,
-) -> i64 {
-    let Some(cid) = channel_id else {
-        return cost;
-    };
-    let Some(ch) = state.channel_store.get(cid) else {
-        return cost;
-    };
-    // 成本价 key = 映射后的上游模型名
-    let Some(cp) = ch.cost_price_for(billing_model) else {
-        return cost;
-    };
-    // 成本价与销售价共用同一倍率表（model_ratio/group_ratio），只换单价来源；
-    // 模型倍率双名查找（对外名优先、上游名兜底），与销售侧计费口径一致。
-    // 单价单位 CNY / 百万 token：token 计费 /1e6，count 计费直接取每次价。
-    // 双计价：成本条目若配了 `count_price` 则优先按次价，否则维持原逻辑
-    // （count 型取 input_price，token 型按量）。
-    let ratios = state.pricing_store.get_ratios();
-    let base = if let Some(count_price) = cp.count_price {
-        count_price
-    } else if cp.price_type == "count" {
-        cp.input_price
-    } else {
-        (prompt_tokens as f64 * cp.input_price + completion_tokens as f64 * cp.output_price)
-            / 1_000_000.0
-    };
-    // 配额单位是「额度」：人民币成本 × 兑换倍率后向上取整（无 USD→CNY 汇率因子）。
-    let channel_cost = (base
-        * ratios.model_ratio_aliased(requested_model, billing_model)
-        * ratios.group_ratio(group)
-        * crate::pricing::quota_per_yuan()
-        + 0.999999) as i64;
-    // 有成本价但该模型成本算出来为 0（配置异常等）：回退到销售价，避免误显示利润
-    if channel_cost == 0 {
-        cost
-    } else {
-        channel_cost
+    upstream_model: &str,
+    _prompt_tokens: u64,
+    _completion_tokens: u64,
+) -> Option<i64> {
+    let channel = state.channel_store.get(channel_id?)?;
+    channel_cost_quote(channel.cost_price_for(upstream_model)?)
+}
+
+fn channel_cost_quote(price: &crate::pricing::ModelPrice) -> Option<i64> {
+    let [input, output] = [price.input_price, price.output_price];
+    if ![
+        Some(input),
+        Some(output),
+        price.cache_price,
+        price.count_price,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|n| n.is_finite() && n >= 0.0)
+    {
+        return None;
+    }
+    let zero_optional = |v: Option<f64>| v.is_none_or(|n| n == 0.0);
+    match price.price_type.as_str() {
+        "free"
+            if input == 0.0
+                && output == 0.0
+                && zero_optional(price.cache_price)
+                && zero_optional(price.count_price) =>
+        {
+            Some(0)
+        }
+        "count" | "token"
+            if input == 0.0
+                && output == 0.0
+                && price.cache_price.is_none()
+                && price.count_price == Some(0.0) =>
+        {
+            Some(0)
+        }
+        _ => None,
     }
 }
 /// 计费扣减（带工具按次调用附加费）。
@@ -1334,7 +1330,10 @@ impl StreamBillingState {
             .or_else(|| self.provider.clone());
         log.model = self.model.clone();
         log.origin_model = self.origin_model.clone();
-        log.channel_cost = self.compute_channel_cost(prompt_tokens, completion_tokens, cost);
+        log.record_channel_cost(
+            self.compute_channel_cost(prompt_tokens, completion_tokens),
+            cost,
+        );
         log.input_tokens = prompt_tokens;
         log.output_tokens = completion_tokens;
         log.cost = cost;
@@ -1395,18 +1394,13 @@ impl StreamBillingState {
         (prompt_tokens, completion_tokens)
     }
 
-    /// 计算渠道成本（配额单位：额度）。配了成本价则按成本价算；未配则 = 销售价 cost
-    /// （日志利润列显示 "—"）。
-    fn compute_channel_cost(&self, prompt_tokens: u64, completion_tokens: u64, cost: i64) -> i64 {
+    fn compute_channel_cost(&self, prompt_tokens: u64, completion_tokens: u64) -> Option<i64> {
         compute_channel_cost(
             &self.state,
             self.channel_id.as_deref(),
-            self.origin_model.as_deref().unwrap_or(&self.model),
             &self.model,
-            &self.group,
             prompt_tokens,
             completion_tokens,
-            cost,
         )
     }
 }
@@ -1609,14 +1603,14 @@ impl ResponsesBillingState {
             .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(&self.state, cid));
         log.model = self.model.clone();
         log.origin_model = self.origin_model.clone();
-        log.channel_cost = compute_channel_cost(
-            &self.state,
-            self.channel_id.as_deref(),
-            self.origin_model.as_deref().unwrap_or(&self.model),
-            &self.model,
-            &self.group,
-            prompt_tokens,
-            completion_tokens,
+        log.record_channel_cost(
+            compute_channel_cost(
+                &self.state,
+                self.channel_id.as_deref(),
+                &self.model,
+                prompt_tokens,
+                completion_tokens,
+            ),
             cost,
         );
         log.input_tokens = prompt_tokens;
@@ -2990,5 +2984,32 @@ mod price_snapshot_tests {
             std::pin::Pin::new(&mut guarded).poll_next(&mut cx),
             Poll::Ready(None)
         ));
+    }
+
+    #[test]
+    fn supplier_quote_distinguishes_free_missing_and_unverified_units() {
+        let price: crate::pricing::ModelPrice =
+            serde_json::from_value(serde_json::json!({ "model_name": "upstream" })).unwrap();
+        assert_eq!(channel_cost_quote(&price), None);
+        let mut token = price.clone();
+        token.input_price = 2.0;
+        token.output_price = 4.0;
+        assert_eq!(channel_cost_quote(&token), None);
+        token.cache_price = Some(0.2);
+        assert_eq!(channel_cost_quote(&token), None);
+        token.cache_price = None;
+        token.count_price = Some(0.0);
+        assert_eq!(channel_cost_quote(&token), None);
+        let mut free = price.clone();
+        free.price_type = "free".into();
+        assert_eq!(channel_cost_quote(&free), Some(0));
+        free.output_price = 4.0;
+        assert_eq!(channel_cost_quote(&free), None);
+        let mut count = price;
+        count.price_type = "count".into();
+        count.count_price = Some(0.0);
+        assert_eq!(channel_cost_quote(&count), Some(0));
+        count.count_price = Some(0.03);
+        assert_eq!(channel_cost_quote(&count), None);
     }
 }

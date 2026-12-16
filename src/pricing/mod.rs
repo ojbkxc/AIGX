@@ -267,6 +267,7 @@ impl RatioConfig {
 
     /// 对外名优先；只有完全没有配置时才考虑上游兼容名。
     /// 历史歧义的非精确拼法不任意选择倍率，也不借用其它模型的倍率。
+    #[cfg(test)]
     pub fn model_ratio_aliased(&self, requested: &str, upstream: &str) -> f64 {
         match self.lookup_model_ratio(requested) {
             Ok(Some(value)) => value,

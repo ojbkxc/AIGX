@@ -541,14 +541,8 @@ pub(crate) async fn handle_images_generations(
         } else {
             Some(model_owned.clone())
         };
-        log.channel_cost = compute_channel_cost(
-            &state,
-            used_channel_id.as_deref(),
-            &model_owned,
-            billing_model,
-            &billing_group,
-            0,
-            0,
+        log.record_channel_cost(
+            compute_channel_cost(&state, used_channel_id.as_deref(), billing_model, 0, 0),
             cost,
         );
         log.input_tokens = 0;
@@ -1034,14 +1028,8 @@ pub(crate) async fn handle_images_edits(
         } else {
             Some(model_owned.clone())
         };
-        log.channel_cost = compute_channel_cost(
-            &state,
-            used_channel_id.as_deref(),
-            &model_owned,
-            billing_model,
-            &billing_group,
-            0,
-            0,
+        log.record_channel_cost(
+            compute_channel_cost(&state, used_channel_id.as_deref(), billing_model, 0, 0),
             cost,
         );
         log.input_tokens = 0;

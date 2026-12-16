@@ -161,3 +161,21 @@ describe('RequestLogDetail exact trace and usage', () => {
     expect(screen.queryByText('cache_hit')).toBeNull();
   });
 });
+
+describe('RequestLogDetail procurement costs', () => {
+  function costValue(label: RegExp): string | null | undefined {
+    return screen.getByText(label).parentElement?.querySelector('.log-detail-value')?.textContent;
+  }
+
+  it('withholds legacy or unverified procurement cost and margin', () => {
+    renderDetail(baseLog({ cost: 200, channel_cost: 123 }));
+    expect(costValue(/^(供应商成本|Provider cost)$/)).toBe('—');
+    expect(costValue(/^(利润|Profit)$/)).toBe('—');
+  });
+
+  it('distinguishes a configured zero estimate from unknown cost', () => {
+    renderDetail(baseLog({ cost: 200, channel_cost: 0, channel_cost_known: true }));
+    expect(costValue(/^(供应商成本|Provider cost)$/)).toMatch(/0/);
+    expect(costValue(/^(利润|Profit)$/)).not.toBe('—');
+  });
+});

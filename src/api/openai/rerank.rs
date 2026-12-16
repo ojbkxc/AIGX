@@ -443,14 +443,14 @@ pub(crate) async fn handle_rerank(
         } else {
             Some(model_owned.clone())
         };
-        log.channel_cost = compute_channel_cost(
-            &state,
-            used_channel_id.as_deref(),
-            &model_owned,
-            billing_model,
-            &billing_group,
-            prompt_tokens,
-            0,
+        log.record_channel_cost(
+            compute_channel_cost(
+                &state,
+                used_channel_id.as_deref(),
+                billing_model,
+                prompt_tokens,
+                0,
+            ),
             cost,
         );
         log.input_tokens = prompt_tokens;

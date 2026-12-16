@@ -5,7 +5,7 @@
 //   · 映射与等级（MappingTab）：对外绑定清单 + 思考等级 + 新增别名；
 //   · 能力与规格（CapabilitiesTab）：请求协议（自定义家）/ 上下文与输出 / 能力声明 /
 //     思考档位（只读）/ 可见性；
-//   · 计价与来源（PricingTab）：单价与计价方式 / 模型元信息 / 移除自定义登记。
+//   · 计价与来源（PricingTab）：关联对外名称（只读）/ 模型元信息 / 移除自定义登记。
 //
 // 与旧弹窗（ModelCapabilityDialog / 价格弹窗 / 元信息覆盖弹窗）的关系：
 // 抽屉是**行级**（provider × model）的详情面，整合了「这一行」的全部可编辑项；
@@ -16,6 +16,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronUp,
@@ -28,7 +29,6 @@ import {
 import { api } from '../api';
 import { useToast } from './Toast';
 import { Button, Switch, Tabs } from './ui';
-import { makeModelPricingDraft, serializeModelPricingDraft, type ModelPricingDraft } from '../lib/model-management-pricing';
 import { useDialogBehavior, useFocusTrap } from '../lib/useDialogBehavior';
 import { copyText } from '../lib/clipboard';
 import type { AliasEntry, ManagedModel, ManageView } from '../types';
@@ -403,63 +403,52 @@ function CapabilitiesTab({
 
 /* ─── 计价与来源 ───────────────────────────────────────────── */
 
+type PricingLinkState = 'published' | 'mapped' | 'disabled' | 'unconfirmed';
+
+function linkedPricingNames(model: ManagedModel, publishedIds: readonly string[]) {
+  const names = new Map<string, { name: string; status: PricingLinkState; pricingName?: string }>();
+  const canonical = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const published = new Map(publishedIds.map((name) => [canonical(name), name]));
+  const add = (name: string, enabled?: boolean, direct = false) => {
+    const key = canonical(name);
+    if (!key.trim() || names.has(key)) return;
+    const directName = direct && enabled === true ? published.get(key) : undefined;
+    const mapped = !direct && enabled === true;
+    names.set(key, {
+      name,
+      status: directName ? 'published' : mapped ? 'mapped' : enabled === false ? 'disabled' : 'unconfirmed',
+      pricingName: directName ?? (mapped ? name : undefined),
+    });
+  };
+  if (model.default_enabled === true && model.sources.length > 0) add(model.id, true, true);
+  if (model.alias_entries != null) {
+    for (const entry of model.alias_entries) {
+      // Explicit alias entries identify their target. Cross-row bindings may
+      // share a spelling, but they do not prove a price belongs to this row.
+      if (canonical(entry.target) === canonical(model.id)) {
+        add(entry.alias, entry.enabled);
+      }
+    }
+  } else {
+    // Older backends supply names but not binding state. Never infer a
+    // published alias or an editable catalog row from that flat list.
+    for (const name of model.aliases) add(name);
+  }
+  return [...names.values()];
+}
+
 function PricingTab({
   model,
-  onChanged,
+  publishedRequestIds = [],
   onRemoved,
 }: {
   model: ManagedModel;
-  onChanged: (view?: ManageView) => void;
+  publishedRequestIds?: readonly string[];
   onRemoved: () => void;
 }): JSX.Element {
   const { t } = useTranslation();
-  const addToast = useToast();
-  const [draft, setDraft] = useState(() => makeModelPricingDraft(model));
-  const { input, output, cache, countPrice, priceType, ratio, officialInput, officialOutput, officialCache } = draft;
-  const updateDraft = (field: keyof ModelPricingDraft, value: string): void => {
-    setDraft((previous) => ({ ...previous, [field]: value }));
-  };
-  const [saving, setSaving] = useState(false);
-  /** P2-20：删除定价/移除自定义登记需二次确认 */
-  const [confirmDeletePrice, setConfirmDeletePrice] = useState(false);
   const [confirmRemoveCustom, setConfirmRemoveCustom] = useState(false);
-
-  useEffect(() => {
-    setDraft(makeModelPricingDraft(model));
-  }, [model]);
-
-  async function save(): Promise<void> {
-    const request = serializeModelPricingDraft(model, draft);
-    if (!request.ok) {
-      const message = request.error === 'ratio'
-        ? t('模型倍率必须是非负数字')
-        : request.error === 'official'
-          ? t('官方价必须是非负数字（留空表示未登记）')
-          : t('价格必须是非负数字');
-      addToast(message, 'error');
-      return;
-    }
-    setSaving(true);
-    try {
-      const res = await api.upsertModelPrice(request.body);
-      onChanged(res?.data);
-      addToast(t('价格已保存'));
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function removePrice(): Promise<void> {
-    try {
-      const res = await api.removeModelPrice(model.id);
-      onChanged(res?.data);
-      addToast(t('已删除定价'));
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  }
+  const linkedNames = linkedPricingNames(model, publishedRequestIds);
 
   const sourceText = model.source === 'manual'
     ? t('手动登记')
@@ -477,7 +466,7 @@ function PricingTab({
     <div className="mmd-tab">
       <section className="mmd-section">
         <h4 className="mmd-section-title">
-          {t('单价与计价方式')}
+          {t('关联的对外模型名')}
           {peak ? (
             <span className={`mmd-peak-chip${peak.inPeak ? ' in-peak' : ''}`}>
               {peak.kind === 'deepseek' ? t('DeepSeek 峰谷') : t('Ollama 峰谷')}
@@ -485,65 +474,29 @@ function PricingTab({
             </span>
           ) : null}
         </h4>
-        <div className="mmd-form">
-          <label className="mmd-label">{t('计价方式')}</label>
-          <select className="form-input" value={priceType} disabled={saving} onChange={(e) => updateDraft('priceType', e.target.value)}>
-            <option value="token">{t('按量计价')}</option>
-            <option value="count">{t('按次计价')}</option>
-            <option value="free">{t('免费')}</option>
-          </select>
-          {priceType !== 'free' ? (
-            <div className="mmd-price-grid">
-              <div>
-                <label className="mmd-label">{priceType === 'count' ? t('每次价格（元）') : t('输入价格（元 / 百万 Token）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={input} disabled={saving} onChange={(e) => updateDraft('input', e.target.value)} />
-              </div>
-              {priceType !== 'count' ? (
-                <>
-                  <div>
-                    <label className="mmd-label">{t('输出价格（元 / 百万 Token）')}</label>
-                    <input className="form-input" type="number" min={0} step="any" value={output} disabled={saving} onChange={(e) => updateDraft('output', e.target.value)} />
-                  </div>
-                  <div>
-                    <label className="mmd-label">{t('缓存价格（元 / 百万 Token）')}</label>
-                    <input className="form-input" type="number" min={0} step="any" value={cache} disabled={saving} onChange={(e) => updateDraft('cache', e.target.value)} />
-                  </div>
-                  {/* 官方基准价（PP-04）：仅 token 型（单位元/百万）；留空 = 未登记（null）。 */}
-                  <div>
-                    <label className="mmd-label" htmlFor="mmd-official-input">{t('官方输入价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-input" className="form-input" type="number" min={0} step="any" value={officialInput} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialInput', e.target.value)} />
-                  </div>
-                  <div>
-                    <label className="mmd-label" htmlFor="mmd-official-output">{t('官方输出价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-output" className="form-input" type="number" min={0} step="any" value={officialOutput} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialOutput', e.target.value)} />
-                  </div>
-                  <div>
-                    <label className="mmd-label" htmlFor="mmd-official-cache">{t('官方缓存价（元 / 百万 Token，可空）')}</label>
-                    <input id="mmd-official-cache" className="form-input" type="number" min={0} step="any" value={officialCache} placeholder={t('未登记')} disabled={saving} onChange={(e) => updateDraft('officialCache', e.target.value)} />
-                  </div>
-                </>
-              ) : null}
-              <div>
-                <label className="mmd-label">{t('按次价（元 / 次，可空）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={countPrice} disabled={saving} placeholder={t('未配置按次价')} onChange={(e) => updateDraft('countPrice', e.target.value)} />
-              </div>
-              <div>
-                <label className="mmd-label">{t('模型倍率（缺省 1.0）')}</label>
-                <input className="form-input" type="number" min={0} step="any" value={ratio} disabled={saving} onChange={(e) => updateDraft('ratio', e.target.value)} />
-              </div>
-            </div>
-          ) : null}
-          <div className="mmd-form-foot">
-            {model.price ? (
-              <Button variant="outline" size="sm" disabled={saving} onClick={() => setConfirmDeletePrice(true)}>
-                {t('删除定价')}
-              </Button>
-            ) : <span />}
-            <Button variant="primary" size="sm" disabled={saving} onClick={() => void save()}>
-              {saving ? <Loader2 size={12} className="mmd-spin" /> : null}
-              {t('保存计价设置')}
-            </Button>
-          </div>
+        <p className="mmd-hint">{t('客户售价按对外模型名在「模型价格」维护；这里的渠道模型只显示关联信息。')}</p>
+        {linkedNames.length > 0 ? (
+          <ul className="mmd-sales-links">
+            {linkedNames.map(({ name, status, pricingName }) => (
+              <li key={name}>
+                {pricingName ? (
+                  <Link
+                    className="mmd-sales-link"
+                    to={`/pricing?${new URLSearchParams({ model: pricingName })}`}
+                    aria-label={t('查看「{{model}}」的模型价格', { model: name })}
+                  >{name}</Link>
+                ) : <span className="mmd-sales-name">{name}</span>}
+                <span className="mmd-hint">
+                  {status === 'published' ? t('已出现在对外模型清单')
+                    : status === 'mapped' ? t('映射已启用，未核实上架')
+                      : status === 'disabled' ? t('已停用') : t('未确认出现在对外清单')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mmd-hint">{t('没有可确认的对外名称关联。')}</p>}
+        <div className="mmd-sales-actions">
+          <Link className="btn btn-outline btn-sm" to="/pricing">{t('打开模型价格')}</Link>
         </div>
       </section>
 
@@ -552,7 +505,6 @@ function PricingTab({
         <dl className="mmd-meta-dl">
           <div><dt>{t('归属方')}</dt><dd>{model.owned_by || '—'}</dd></div>
           <div><dt>{t('清单来源')}</dt><dd>{sourceText}</dd></div>
-          <div><dt>{t('计价倍率')}</dt><dd className="mmd-mono">×{model.model_ratio}</dd></div>
           <div><dt>{t('承载方')}</dt><dd>{model.sources.map((s) => s.name).filter(Boolean).join('、') || t('无承载方')}</dd></div>
         </dl>
       </section>
@@ -569,17 +521,6 @@ function PricingTab({
         </section>
       ) : null}
 
-      {/* P2-20：删除定价 / 移除自定义登记二次确认 */}
-      <ConfirmDialog
-        state={confirmDeletePrice ? {
-          title: t('删除定价'),
-          message: `${t('确定删除')}「${model.id}」${t('的自定义定价？删除后按默认计价。')}`,
-          confirmText: t('删除'),
-          danger: true,
-          onConfirm: () => { setConfirmDeletePrice(false); void removePrice(); },
-        } : null}
-        onClose={() => setConfirmDeletePrice(false)}
-      />
       <ConfirmDialog
         state={confirmRemoveCustom ? {
           title: t('移除此模型登记'),
@@ -601,6 +542,7 @@ interface ModelDrawerProps {
   shownModels: ManagedModel[];
   initialTab?: ModelDrawerTab;
   routingAction?: ReactNode;
+  publishedRequestIds?: readonly string[];
   onNavigate: (model: ManagedModel) => void;
   onClose: () => void;
   onChanged: (view?: ManageView) => void;
@@ -613,6 +555,7 @@ export default function ModelDrawer({
   shownModels,
   initialTab = 'mapping',
   routingAction,
+  publishedRequestIds,
   onNavigate,
   onClose,
   onChanged,
@@ -712,7 +655,7 @@ export default function ModelDrawer({
 
         <div className="mmd-body">
           {/* P2-20：三个 Tab 保持挂载（仅隐藏）—— 切 Tab 不再丢弃未保存的
-              计价/别名草稿；各 Tab 均无挂载时请求，多挂两个不产生额外流量。 */}
+              别名草稿；各 Tab 均无挂载时请求，多挂两个不产生额外流量。 */}
           <div style={{ display: tab === 'mapping' ? undefined : 'none' }}>
             <MappingTab model={model} onChanged={onChanged} />
           </div>
@@ -720,7 +663,7 @@ export default function ModelDrawer({
             <CapabilitiesTab model={model} onChanged={onChanged} />
           </div>
           <div style={{ display: tab === 'pricing' ? undefined : 'none' }}>
-            <PricingTab model={model} onChanged={onChanged} onRemoved={() => onRemoveCustom(model)} />
+            <PricingTab model={model} publishedRequestIds={publishedRequestIds} onRemoved={() => onRemoveCustom(model)} />
           </div>
         </div>
 

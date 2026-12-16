@@ -102,9 +102,11 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Coins, RefreshCw, Search, X } from 'lucide-react';
 import { api } from '../api';
-import type { PublicPricingModel } from '../api/endpoints/pricing';
+import type { PricingCatalogEntry, PublicPricingModel, SalesPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
+import SalesPricingRelationships from '../components/SalesPricingRelationships';
 import { useToast } from '../components/Toast';
 import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
@@ -126,10 +128,9 @@ export type BillingMode = 'token' | 'count';
 
 /**
  * 价格页行数据 = 公开定价模型 + 前端合成字段：
- * `no_channel` = 该定价来自 `/api/pricing` 全量目录、但没有渠道承载（悬空定价），
- * 客户清单不会出现、调用不可达；仅管理视图合并展示，支持改价 / 删除。
+ * `catalog_only` 表示价格目录有记录、当前公开快照无对应行；不是渠道状态。
  */
-export type PriceRow = PublicPricingModel & { no_channel?: boolean };
+export type PriceRow = PublicPricingModel & { catalog_only?: boolean; price_conflict?: boolean };
 
 /** 归一计价类型：未知/缺省按 token。 */
 export function priceTypeOf(raw: string | undefined | null): PriceType {
@@ -421,7 +422,7 @@ function previewOptionalPrice(raw: string): number | null {
  * - 官方价三字段：空串 = null（未登记）；`≤0` 由 `discountRatio` 过滤，不出徽标；
  * - 模型倍率：空 / 非法回落 `row.model_ratio`（与保存「空 = 不改」同义）。
  *
- * 预览行保留原行的 `listed` / `priced` / `no_channel` 等展示标记（仅覆盖价格字段），
+ * 预览行保留原行的 `listed` / `priced` / `catalog_only` 等展示标记（仅覆盖价格字段），
  * 官方价与售价同为 CNY / 百万 token 原值直接比较，不做货币 / 单位换算。
  */
 export function buildEditPreviewRow(
@@ -531,7 +532,7 @@ function renderModelCell(
   // 免费不是折扣：免费时不渲染折扣徽标（即便预览行价格碰巧命中）。
   const deal = free ? null : officialDealOf(displayRow, groupRatio, language);
   const delisted = isDelisted(row);
-  const noChannel = (row as PriceRow).no_channel === true;
+  const catalogOnly = (row as PriceRow).catalog_only === true;
   return (
     <div className="mpg-model-cell">
       {compare}
@@ -557,7 +558,7 @@ function renderModelCell(
           {t('官方价 {{discount}}', { discount: deal.label })}
         </span>
       )}
-      {noChannel && <span className="mpg-nochannel-tag">{t('无渠道承载')}</span>}
+      {catalogOnly && <span className="mpg-nochannel-tag">{t('仅定价目录')}</span>}
       {unpriced && <span className="mpg-unpriced-tag">{t('未定价')}</span>}
       {!unpriced && delisted && <span className="mpg-delisted-tag">{t('已下架')}</span>}
     </div>
@@ -632,12 +633,63 @@ const PRICE_TYPE_OPTIONS: Array<['all' | PriceType, string]> = [
 
 const PRICE_STATES = [
   ['all', '全部状态'], ['listed', '已上架'], ['unpriced', '未定价'],
-  ['delisted', '已下架'], ['catalog', '仅定价目录'],
+  ['delisted', '已下架'], ['catalog', '仅定价目录'], ['conflict', '待核对'],
 ] as const;
 type PriceState = typeof PRICE_STATES[number][0];
 
+const SAVED_SOURCE_FILTERS = [
+  ['all', '全部渠道状态'],
+  ['no-candidate', '已保存候选为零'],
+  ['unknown-cost', '采购成本未知或未核实'],
+] as const;
+type SavedSourceFilter = typeof SAVED_SOURCE_FILTERS[number][0];
+
+function savedSourceStatus(model?: SalesPricingModel): { noCandidate: boolean; unknownCost: boolean } {
+  const count = model?.eligible_channel_count;
+  const candidates = model?.relationships.filter(link => link.state === 'candidate') ?? [];
+  const candidateCount = new Set(candidates.map(link => link.channel_id)).size;
+  return {
+    noCandidate: count === 0 && candidates.length === 0,
+    unknownCost: !Number.isSafeInteger(count) || candidateCount !== count || candidates.length === 0
+      || candidates.some(link => link.cost?.unit_status !== 'unit_independent_free'),
+  };
+}
+
+function pricingNameKey(name: string): string {
+  return name.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+function pricingSnapshotConflicts(models: PublicPricingModel[], catalog: PricingCatalogEntry[]): Set<string> {
+  // Only compare protocol fields known on both snapshots. Missing older-client
+  // fields may be unknown; they are not the same as a configured zero.
+  const fields = [
+    'input_price', 'output_price', 'cache_price', 'count_price',
+    'official_input_price', 'official_output_price', 'official_cache_price',
+    'price_type', 'listed',
+  ] as const;
+  const conflicts = new Set<string>();
+  const index = <T extends { model_name: string }>(rows: T[]) => {
+    const byName = new Map<string, T>();
+    for (const row of rows) {
+      const name = pricingNameKey(row.model_name);
+      if (byName.has(name)) conflicts.add(name);
+      else byName.set(name, row);
+    }
+    return byName;
+  };
+  const byCatalog = index(catalog);
+  for (const [name, model] of index(models)) {
+    const current = byCatalog.get(name);
+    if (current && (model.priced === false
+      || fields.some((field) => model[field] !== undefined && current[field] !== undefined
+        && model[field] !== current[field]))) conflicts.add(name);
+  }
+  return conflicts;
+}
+
 function priceStateOf(row: PriceRow): Exclude<PriceState, 'all'> {
-  if (row.no_channel) return 'catalog';
+  if (row.price_conflict) return 'conflict';
+  if (row.catalog_only) return 'catalog';
   if (isUnpriced(row)) return 'unpriced';
   return isDelisted(row) ? 'delisted' : 'listed';
 }
@@ -999,6 +1051,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 「有缓存价」筛选：只显示 cache_price > 0 的模型（用户核心诉求：缓存价要好找）
   const [cacheFilter, setCacheFilter] = useState<'all' | 'has' | 'missing'>('all');
   const [priceState, setPriceState] = useState<PriceState>('all');
+  const [savedSourceFilter, setSavedSourceFilter] = useState<SavedSourceFilter>('all');
   // 默认按输入价升序：最便宜在前（P1-3）；混合计价视图下失效（见 priceSortDisabled）
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'input', dir: 'asc' });
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -1009,6 +1062,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setPriceType('all');
     setCacheFilter('all');
     setPriceState('all');
+    setSavedSourceFilter('all');
     setExpanded(null);
   }, [modelPreset]);
 
@@ -1047,7 +1101,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   /** 打开某行的行内编辑区：以原始 CNY 值（每百万 / 按次）预填，不做任何换算。 */
   const startEdit = (row: PublicPricingModel): void => {
     // 保存中禁止切行：否则新行编辑器打开、旧行保存完成后 setEditingModel(null) 会把它关掉并丢改动。
-    if (savingModel !== null) return;
+    if (savingModel !== null || priceWriteBlocked(row.model_name)) return;
     const pt = priceTypeOf(row.price_type);
     setEditingModel(row.model_name);
     editingRatioBaseline.current = row.model_ratio ?? undefined;
@@ -1086,7 +1140,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   /** 一键设为免费：需二次确认（不可撤销）。确认后 input/output 归 0、显式清空缓存/按次价。 */
   const requestSetFree = (row: PublicPricingModel): void => {
-    if (savingModel !== null) return;
+    if (savingModel !== null || priceWriteBlocked(row.model_name)) return;
     setConfirmFreeRow(row);
   };
 
@@ -1122,6 +1176,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       official_cache_price?: number | null;
     },
   ): Promise<void> => {
+    if (priceWriteBlocked(model)) return;
     setSavingModel(model);
     try {
       // `count_price` 为 2026-12 双计价新增字段（端点签名已声明该可选字段）；
@@ -1148,7 +1203,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
    * 字段，避免把价格写空）。成功后 invalidate 公开定价重新拉取（管理端视角会重新带出该行）。
    */
   const toggleListing = async (row: PublicPricingModel): Promise<void> => {
-    if (listingModel !== null || savingModel !== null) return;
+    if (listingModel !== null || savingModel !== null || priceWriteBlocked(row.model_name)
+      || !hasListingPrices(row)) return;
     const nextListed = isDelisted(row);
     setListingModel(row.model_name);
     try {
@@ -1164,6 +1220,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       });
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
       await queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] });
+      await queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] });
       addToast(nextListed ? t('已上架') : t('已下架'), 'success');
     } catch (err) {
       addToast(err instanceof Error ? err.message : t('操作失败'), 'error');
@@ -1178,7 +1235,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
    */
   const confirmDeletePricing = async (): Promise<void> => {
     const row = confirmDeleteRow;
-    if (!row) return;
+    if (!row || priceWriteBlocked(row.model_name)) return;
     setConfirmDeleteRow(null);
     setSavingModel(row.model_name);
     try {
@@ -1204,7 +1261,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 不应影响价格页主数据。
   const catalogQuery = useQuery({
     queryKey: ['pricing', 'catalog'],
-    queryFn: () => api.listPricingCatalog(),
+    queryFn: async () => {
+      const response = await api.listPricingCatalog(true);
+      if (!response.success || !Array.isArray(response.data)) throw new Error('Invalid pricing catalog');
+      return response;
+    },
     enabled: admin && showAll,
     retry: false,
   });
@@ -1215,30 +1276,60 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const currencies = useMemo(() => data?.data?.currencies ?? {}, [data]);
   // 各币种汇率是否已持久化（后端本波新增；旧后端缺失 → undefined，按值启发式判断）。
   const currenciesConfigured = data?.data?.currencies_configured;
-  // 悬空定价行：定价目录里存在、但当前没有任何渠道承载（聚合清单里没有）。
-  // 客户清单永远不会出现它们（调用不可达）；管理视图合并展示并支持改价 / 删除。
-  const orphanRows = useMemo<PriceRow[]>(() => {
-    if (!admin || !showAll) return [];
-    const catalog = catalogQuery.data?.data;
-    if (!Array.isArray(catalog)) return [];
-    const known = new Set(models.map((m) => m.model_name.toLowerCase()));
-    return catalog
-      .filter((p) => !known.has(String(p.model_name).toLowerCase()))
-      .map((p) => ({
-        model_name: p.model_name,
-        input_price: p.input_price,
-        output_price: p.output_price,
-        cache_price: p.cache_price ?? null,
-        count_price: p.count_price ?? null,
-        price_type: p.price_type,
-        official_input_price: p.official_input_price ?? null,
-        official_output_price: p.official_output_price ?? null,
-        official_cache_price: p.official_cache_price ?? null,
-        listed: p.listed,
-        priced: true,
-        no_channel: true,
-      }));
-  }, [admin, showAll, catalogQuery.data, models]);
+  const catalogRecords = useMemo(
+    () => Array.isArray(catalogQuery.data?.data) ? catalogQuery.data.data : [],
+    [catalogQuery.data],
+  );
+  const { salesByName, repeatedSales, adminIdentities } = useMemo(() => {
+    const known = new Map<string, SalesPricingModel>();
+    const repeated = new Set<string>();
+    const identities = new Map<string, string>();
+    const entries = catalogQuery.data?.sales_catalog;
+    if (admin && showAll && !catalogQuery.isError && Array.isArray(entries)) {
+      for (const entry of entries) {
+        if (!entry || entry.coverage !== 'saved_declared_channels_only'
+          || typeof entry.sales_model !== 'string' || !Array.isArray(entry.relationships)) continue;
+        const name = pricingNameKey(entry.sales_model);
+        if (!name) continue;
+        if (entry.price_status === 'pending' || entry.price_status === 'conflict') {
+          if (!identities.has(name)) identities.set(name, entry.sales_model.trim());
+        }
+        if (known.has(name)) repeated.add(name);
+        else known.set(name, entry);
+      }
+    }
+    for (const name of repeated) known.delete(name);
+    return { salesByName: known, repeatedSales: repeated, adminIdentities: identities };
+  }, [admin, showAll, catalogQuery.data, catalogQuery.isError]);
+  const conflictingNames = useMemo(() => {
+    const conflicts = admin ? pricingSnapshotConflicts(models, catalogRecords) : new Set<string>();
+    for (const name of repeatedSales) conflicts.add(name);
+    for (const [name, row] of salesByName) if (row.price_status === 'conflict') conflicts.add(name);
+    for (const row of [...models.filter(row => !isUnpriced(row)), ...catalogRecords]) {
+      const name = pricingNameKey(row.model_name);
+      if (salesByName.get(name)?.price_status === 'pending') conflicts.add(name);
+    }
+    return conflicts;
+  }, [admin, models, catalogRecords, salesByName, repeatedSales]);
+  const priceWriteBlocked = (name: string): boolean =>
+    !admin || isError || conflictingNames.has(pricingNameKey(name))
+      || (showAll && catalogQuery.isError);
+  const hasListingPrices = (row: PublicPricingModel): boolean => {
+    const type = priceTypeOf(row.price_type);
+    const known = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    return type === 'free' || (known(row.input_price) && (type === 'count' || known(row.output_price)));
+  };
+  // Not seeing a name in the public snapshot is not a routing assertion.
+  const catalogOnlyRows = useMemo<PriceRow[]>(() => {
+    if (!admin || !showAll || !Array.isArray(data?.data?.models)) return [];
+    const known = new Set(models.map((m) => pricingNameKey(m.model_name)));
+    return catalogRecords.flatMap((price) => {
+      const name = pricingNameKey(price.model_name);
+      if (known.has(name)) return [];
+      known.add(name);
+      return [{ ...price, priced: true, catalog_only: true }];
+    });
+  }, [admin, showAll, data, catalogRecords, models]);
   // 当前用户组倍率（顶层 user_group_ratio，取不到按 1.0）+ 组名（用于文案）。
   // 后端已删除整表 `group_ratio`（admin-only，全表下发会泄露分组信息），实付价只用
   // 单个 `user_group_ratio`。字段由 t1 后端新增，前端类型尚未同步 —— 这里局部断言，
@@ -1284,10 +1375,24 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   // 客户可见行（前端防御层）：非管理员恒过滤；管理员开关关（默认）也是客户视图。
   // 开关打开后才使用全集（未定价 / 已下架行 + 悬空定价 + 行内操作）。
-  const baseRows = useMemo(
-    () => (admin && showAll ? [...models, ...orphanRows] : models.filter(isCustomerVisible)),
-    [models, admin, showAll, orphanRows],
-  );
+  const baseRows = useMemo<PriceRow[]>(() => {
+    const rows: PriceRow[] = admin && showAll ? [...models, ...catalogOnlyRows] : models.filter(isCustomerVisible);
+    if (admin && showAll) {
+      const existing = new Set(rows.map(row => pricingNameKey(row.model_name)));
+      for (const [name, label] of adminIdentities) {
+        if (!existing.has(name)) rows.push({ model_name: label, priced: false });
+      }
+    }
+    if (!admin) return rows;
+    const seen = new Set<string>();
+    return rows.flatMap<PriceRow>((row) => {
+      const key = pricingNameKey(row.model_name);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      if (!conflictingNames.has(key)) return [row];
+      return [{ model_name: row.model_name.trim(), priced: false, price_conflict: true }];
+    });
+  }, [models, admin, showAll, catalogOnlyRows, conflictingNames, adminIdentities]);
 
   // 对比在当前可见目录内跨搜索保留选择，不能借此显示下架或无权查看的模型。
   const picked = useMemo(() => baseRows.filter(row => selected.has(row.model_name)), [baseRows, selected]);
@@ -1317,7 +1422,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     const terms = q.split(/\s+/);
     return baseRows.filter((m) => {
       const name = m.model_name.toLowerCase();
-      if (q && (exactModel ? name !== q : !terms.every(term => name.includes(term)))) return false;
+      if (q && (exactModel ? pricingNameKey(m.model_name) !== pricingNameKey(query) : !terms.every(term => name.includes(term)))) return false;
+      if (admin && showAll && savedSourceFilter !== 'all') {
+        const saved = savedSourceStatus(salesByName.get(pricingNameKey(m.model_name)));
+        if (savedSourceFilter === 'no-candidate' ? !saved.noCandidate : !saved.unknownCost) return false;
+      }
       if (isUnpriced(m)) return priceType === 'all' && cacheFilter === 'all';
       if (priceType === 'free') {
         if (!isFreeForBillingMode(m, billingMode)) return false;
@@ -1328,10 +1437,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       if (cacheFilter === 'missing' && (hasCachePrice(m) || priceTypeOf(m.price_type) !== 'token')) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName]);
 
   const stateCounts = useMemo(() => {
-    const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0 };
+    const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0, conflict: 0 };
     if (admin && showAll) for (const row of matches) counts[priceStateOf(row)]++;
     return counts;
   }, [admin, showAll, matches]);
@@ -1340,6 +1449,21 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     if (!admin || !showAll || priceState === 'all') return matches;
     return matches.filter(row => priceStateOf(row) === priceState);
   }, [admin, showAll, priceState, matches, comparing, picked]);
+
+  const batchListingReady = admin && showAll && !comparing && !isError && !isFetching
+    && catalogQuery.isSuccess && !catalogQuery.isFetching && catalogQuery.data?.truncated !== true
+    && catalogQuery.data?.listing_cas_version === 1;
+  const batchRecords = useMemo(() => {
+    if (!batchListingReady) return [];
+    const visible = new Set(visibleRows.map(row => pricingNameKey(row.model_name)));
+    return catalogRecords.filter(row => {
+      const key = pricingNameKey(row.model_name);
+      const status = salesByName.get(key)?.price_status;
+      return visible.has(key) && !conflictingNames.has(key)
+        && (row.listed === false ? status === 'unlisted' : status === 'priced' || status === 'free')
+        && isCompleteListingRecord(row);
+    });
+  }, [batchListingReady, visibleRows, catalogRecords, salesByName, conflictingNames]);
 
   /**
    * 输入/输出价排序只适用于同口径的按量视图。
@@ -1393,16 +1517,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setPriceType('all');
     setCacheFilter('all');
     setPriceState('all');
+    setSavedSourceFilter('all');
     searchRef.current?.focus();
   };
 
   // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
   // 「可见 X / 共 Y 个模型」（X = 当前结果里客户可见的行数；悬空定价不计入）。
+  const partialCatalog = admin && showAll && (catalogQuery.isError || !catalogQuery.data);
   const visibleInFiltered = filtered.filter(
-    (r) => isCustomerVisible(r) && !(r as PriceRow).no_channel,
+    (r) => isCustomerVisible(r) && !(r as PriceRow).catalog_only,
   ).length;
   const countText =
-    admin && showAll
+    partialCatalog && !comparing ? t('目录未核全 · 已显示 {{n}} 个模型', { n: filtered.length })
+      : admin && showAll
       ? t('可见 {{visible}} / 共 {{total}} 个模型', {
           visible: visibleInFiltered,
           total: filtered.length,
@@ -1412,12 +1539,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 空态归因：筛选前就没有行（数据为空 / 客户可见性过滤后为空）→「暂无可展示的模型」；
   // 有行但搜索/筛选无命中 →「无匹配结果」（可一键清除筛选）。
   const baseRowsEmpty = baseRows.length === 0;
-  const emptyMessage = !baseRowsEmpty
+  const exactNeedsCatalog = admin && !showAll && Boolean(exactModel) && filtered.length === 0;
+  const emptyMessage = partialCatalog
+    ? t('定价目录未核全，暂不能确认没有匹配记录。')
+    : exactNeedsCatalog
+    ? t('当前视图找不到该模型名，可打开定价目录继续核对。')
+    : !baseRowsEmpty
     ? t('无匹配结果')
     : admin && !showAll && models.length > 0
       ? t('暂无客户可见的模型')
       : t('暂无可展示的模型');
-  const emptyAction = !baseRowsEmpty ? (
+  const emptyAction = partialCatalog ? undefined : exactNeedsCatalog ? (
+    <Button variant="outline" size="sm" onClick={() => setShowAll(true)}>{t('按原名称查定价目录')}</Button>
+  ) : !baseRowsEmpty ? (
     <Button variant="outline" size="sm" onClick={resetFilters}>
       {t('清除搜索与筛选')}
     </Button>
@@ -1442,6 +1576,25 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const toggleDetail = (model: string): void => {
     setExpanded((prev) => (prev === model ? null : model));
   };
+
+  const renderSavedSourceStatus = (row: PriceRow) => {
+    const status = savedSourceStatus(salesByName.get(pricingNameKey(row.model_name)));
+    if (!status.noCandidate && !status.unknownCost) return null;
+    return <small className="mpg-saved-source-status">{status.noCandidate
+      ? t('已保存候选为零') : t('采购成本未知或未核实')}</small>;
+  };
+
+  const renderConflictRow = (row: PriceRow, colSpan: number) => (
+    <tr key={row.model_name}>
+      <td colSpan={colSpan} data-col={t('待核对')}>
+        <div className="mpg-conflict">
+          <strong className="mpg-model">{row.model_name}</strong>
+          {showAll && renderSavedSourceStatus(row)}
+          <span>{t('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。')}</span>
+        </div>
+      </td>
+    </tr>
+  );
 
   /** 展开详情行：上下文 / 能力（本地化）/ 计价类型 / 官方价对照 / 悬空定价说明。 */
   const renderDetailRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
@@ -1472,20 +1625,23 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               <span className="mpg-muted">—</span>
             )}
           </span>
-          <span className="mpg-detail-item">
+          {!isUnpriced(row) && <span className="mpg-detail-item">
             <span className="mpg-detail-label">{t('计价类型')}</span>：
             {priceTypeOf(row.price_type) === 'token'
               ? t('按量')
               : priceTypeOf(row.price_type) === 'count'
                 ? t('按次')
                 : t('免费')}
-          </span>
+          </span>}
           {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
-          {(row as PriceRow).no_channel && (
+          {(row as PriceRow).catalog_only && (
             <span className="mpg-detail-item">
-              <span className="mpg-detail-label">{t('无渠道承载')}</span>：
-              {t('该定价不在客户清单中（可能无渠道承载、已隐藏或被分组限制），客户无法调用；重新接入同名渠道后会自动生效。')}
+              <span className="mpg-detail-label">{t('仅定价目录')}</span>：
+              {t('当前公开快照没有此名称，无法从这里确认渠道绑定或客户可用性。')}
             </span>
+          )}
+          {admin && showAll && (
+            <SalesPricingRelationships model={salesByName.get(pricingNameKey(row.model_name))} />
           )}
         </div>
       </td>
@@ -1646,7 +1802,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               size="sm"
               variant="primary"
               onClick={() => void saveEdit(row)}
-              disabled={savingModel === row.model_name}
+              disabled={savingModel === row.model_name || priceWriteBlocked(row.model_name)}
             >
               {savingModel === row.model_name ? t('保存中...') : t('保存')}
             </Button>
@@ -1654,7 +1810,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               size="sm"
               variant="outline"
               onClick={() => requestSetFree(row)}
-              disabled={savingModel === row.model_name}
+              disabled={savingModel === row.model_name || priceWriteBlocked(row.model_name)}
             >
               {t('设为免费')}
             </Button>
@@ -1690,7 +1846,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   const hasCustomSort = sortValue !== (priceSortDisabled ? 'model' : 'input-asc');
   const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort);
-  const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || advancedCount > 0);
+  const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || savedSourceFilter !== 'all' || advancedCount > 0);
   const updateSearch = (value: string) => {
     setExactModel('');
     setQuery(value);
@@ -1927,7 +2083,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               <span className="mpg-view-toggle">
                 <Switch
                   checked={showAll}
-                  onChange={(next) => { setPriceState('all'); setShowAll(next); }}
+                  onChange={(next) => { setPriceState('all'); setSavedSourceFilter('all'); setShowAll(next); }}
                   ariaLabel={t('显示未定价 / 已下架')}
                   title={t('显示未定价 / 已下架')}
                 />
@@ -1944,8 +2100,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 <button type="button" key={value} aria-pressed={priceState === value}
                   onClick={() => setPriceState(value)}>
                   {t(label)}
-                  <span>{(value === 'catalog' || value === 'all') && !catalogQuery.data &&
-                    (catalogQuery.isPending || catalogQuery.isError) ? '—' : stateCounts[value]}</span>
+                  <span>{(value === 'catalog' || value === 'all' || value === 'conflict') && partialCatalog
+                    ? '—' : stateCounts[value]}</span>
                 </button>
               ))}
             </div>
@@ -1956,10 +2112,31 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   onClick={() => void catalogQuery.refetch()}>{t('重试')}</Button>
               </div>
             )}
+            <label className="mpg-source-select">
+              <span>{t('已保存渠道')}</span>
+              <select className="form-input mpg-mini-select" value={savedSourceFilter}
+                onChange={(event) => {
+                  const next = SAVED_SOURCE_FILTERS.find(([key]) => key === event.currentTarget.value);
+                  if (next) setSavedSourceFilter(next[0]);
+                }}>
+                {SAVED_SOURCE_FILTERS.map(([value, label]) => <option value={value} key={value}>{t(label)}</option>)}
+              </select>
+            </label>
           </div>
         )}
 
-        {isLoading && !data || (admin && showAll && priceState === 'catalog' && !comparing && catalogQuery.isPending) ? (
+        {admin && <div className="mpg-listing-toolbar">
+          <PricingListingBatch records={batchRecords}
+            visible={showAll && !comparing && catalogQuery.data?.listing_cas_version === 1}
+            disabled={!batchListingReady || savingModel !== null || listingModel !== null || editingModel !== null}
+            onCompleted={() => Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] }),
+              queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] }),
+              queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] }),
+            ])} />
+        </div>}
+
+        {isLoading && !data || (admin && showAll && (priceState === 'catalog' || savedSourceFilter !== 'all' || Boolean(exactModel) || baseRowsEmpty) && !comparing && catalogQuery.isPending) ? (
           <div className="mpg-skeleton">
             <SkeletonTable columns={admin ? (showAll ? 5 : 4) : 3} rows={6} />
           </div>
@@ -1992,6 +2169,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               </thead>
               <tbody>
                 {filtered.map((row) => {
+                  if (row.price_conflict) return renderConflictRow(row, 5);
                   const isOpen = expanded === row.model_name;
                   const unpriced = isUnpriced(row);
                   const pt = priceTypeOf(row.price_type);
@@ -2031,6 +2209,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          {renderSavedSourceStatus(row)}
                         </td>
                         <td data-col={t('计价类型')}>
                           <Badge tone={typeTone}>{typeLabel}</Badge>
@@ -2056,16 +2235,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                               size="sm"
                               variant={unpriced ? 'primary' : 'outline'}
                               onClick={() => startEdit(row)}
-                              disabled={savingModel !== null || listingModel !== null}
+                              disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name)}
                             >
                               {unpriced ? t('去配价') : t('编辑价格')}
                             </Button>
-                            {(row as PriceRow).no_channel ? (
+                            {(row as PriceRow).catalog_only ? (
                               <Button
                                 size="sm"
                                 variant="danger"
                                 onClick={() => setConfirmDeleteRow(row)}
-                                disabled={savingModel !== null || listingModel !== null}
+                                disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name)}
                                 title={t('删除后模型变为未定价，客户调用会被拒绝（403）')}
                               >
                                 {t('删除定价')}
@@ -2076,7 +2255,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                                   size="sm"
                                   variant={isDelisted(row) ? 'primary' : 'outline'}
                                   onClick={() => void toggleListing(row)}
-                                  disabled={savingModel !== null || listingModel !== null}
+                                  disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name) || !hasListingPrices(row)}
                                   title={
                                     isDelisted(row)
                                       ? t('上架后模型重新出现在客户清单、可被调用')
@@ -2128,6 +2307,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {filtered.map((row) => {
                   const isOpen = expanded === row.model_name;
                   const cols = admin ? 4 : 3;
+                  if (row.price_conflict) return renderConflictRow(row, cols);
                   return (
                     <Fragment key={row.model_name}>
                       <tr
@@ -2173,7 +2353,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                                 size="sm"
                                 variant="outline"
                                 onClick={() => startEdit(row)}
-                                disabled={savingModel !== null || listingModel !== null}
+                                disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name)}
                               >
                                 {t('编辑价格')}
                               </Button>
@@ -2207,7 +2387,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               variant="primary"
               size="sm"
               onClick={() => void confirmSetFree()}
-              disabled={savingModel !== null}
+              disabled={savingModel !== null || (confirmFreeRow != null && priceWriteBlocked(confirmFreeRow.model_name))}
             >
               {t('确认设为免费')}
             </Button>
@@ -2236,7 +2416,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               variant="danger"
               size="sm"
               onClick={() => void confirmDeletePricing()}
-              disabled={savingModel !== null}
+              disabled={savingModel !== null || (confirmDeleteRow != null && priceWriteBlocked(confirmDeleteRow.model_name))}
             >
               {t('确认删除')}
             </Button>

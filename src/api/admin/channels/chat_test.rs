@@ -1504,10 +1504,7 @@ fn automatic_chat_exclusion(
         Some("渠道断路器打开")
     } else if store.circuit_breaker().is_rate_limited(&ch.id) || !store.aimd_allows(&ch.id) {
         Some("渠道限速中")
-    } else if !routing_model.is_empty()
-        && !ch.models.is_empty()
-        && !ch.auto_pick_supports(routing_model)
-    {
+    } else if !routing_model.is_empty() && !ch.auto_pick_supports(routing_model) {
         Some("渠道不再声明该模型")
     } else if !routing_model.is_empty()
         && (store.is_model_isolated(&ch.id, routing_model)
@@ -1519,6 +1516,23 @@ fn automatic_chat_exclusion(
     } else {
         None
     }
+}
+
+/// Recheck the exact winning target, never substitute a newly edited binding
+/// into a candidate chosen before a network await.
+fn website_binding_exclusion(
+    rules: &crate::model::manage::ModelRules,
+    requested: &str,
+    target: &str,
+    provider: &str,
+    bindings: &[crate::api::openai::resolve::RoutingBinding],
+) -> Option<&'static str> {
+    if !requested.eq_ignore_ascii_case(target) && bindings.is_empty() {
+        return Some("alias_binding_removed");
+    }
+    crate::api::openai::resolve::model_binding_exclusion(
+        rules, requested, target, provider, bindings,
+    )
 }
 
 fn chat_attempt_key(ch: &Channel, explicit_admin_channel: bool) -> Option<String> {
@@ -1604,7 +1618,7 @@ pub async fn handle_channel_chat_test(
         )
             .into_response();
     }
-    let routing_model = debug_routing_model(&state.model_mapper, &requested_model);
+    let mut target_by_channel = std::collections::HashMap::<String, String>::new();
     let (mut candidates, filtered) = if explicit_channel {
         match state.channel_store.get(&body.channel_id) {
             Some(c) if matches!(c.channel_type, ChannelType::Account | ChannelType::Plugin) => {
@@ -1620,25 +1634,54 @@ pub async fn handle_channel_chat_test(
             }
         }
     } else {
-        // Preserve candidate/model ordering, but never let diagnostic-only
-        // fallback channels receive an automatic website request.
-        let (picks, mut excluded) =
-            crate::api::openai::resolve::chat_test_candidates(&state, &routing_model);
-        let mut chain = Vec::with_capacity(picks.len());
-        for pick in picks {
-            if let Some(reason) =
-                automatic_chat_exclusion(&state.channel_store, &pick.channel, &routing_model)
+        use crate::api::openai::resolve::{chat_test_candidates, explicit_routing_bindings};
+        let bindings = explicit_routing_bindings(&state.model_mapper, &requested_model);
+        let targets = if bindings.is_empty() {
+            vec![debug_routing_model(&state.model_mapper, &requested_model)]
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            bindings
+                .iter()
+                .map(|(target, _)| target)
+                .filter(|target| seen.insert(target.to_ascii_lowercase()))
+                .cloned()
+                .collect()
+        };
+        let mut chain = Vec::new();
+        let mut excluded = Vec::new();
+        for target in targets {
+            let (picks, filtered) = chat_test_candidates(&state, &target);
+            excluded.extend(filtered);
+            for pick in picks {
+                if target_by_channel.contains_key(&pick.channel.id) {
+                    continue;
+                }
+                let reason = automatic_chat_exclusion(&state.channel_store, &pick.channel, &target)
+                    .or_else(|| {
+                        website_binding_exclusion(
+                            &state.model_rules,
+                            &requested_model,
+                            &target,
+                            pick.channel.channel_type.as_str(),
+                            &bindings,
+                        )
+                    })
                     .map(str::to_owned)
-                    .or(pick.notice)
-            {
-                excluded.push(crate::log::FilteredChannel {
-                    channel_id: pick.channel.id,
-                    reason,
-                });
-            } else {
-                chain.push(pick.channel);
+                    .or(pick.notice);
+                if let Some(reason) = reason {
+                    excluded.push(crate::log::FilteredChannel {
+                        channel_id: pick.channel.id,
+                        reason,
+                    });
+                } else {
+                    target_by_channel.insert(pick.channel.id.clone(), target.clone());
+                    chain.push(pick.channel);
+                }
             }
         }
+        // A channel accepted by a later binding was not excluded from the
+        // request merely because it could not serve an earlier binding.
+        excluded.retain(|entry| !target_by_channel.contains_key(&entry.channel_id));
         (chain, excluded)
     };
 
@@ -1846,11 +1889,23 @@ pub async fn handle_channel_chat_test(
     // 避免与下面 `move` 进尝试闭包的 `state` 冲突。
     let provider_state = state.clone();
     let candidates = candidates.into_iter().map(|ch| (ch, None)).collect();
-    let routing_model = debug_routing_model(&state.model_mapper, &model);
+    let planned_target = |ch: &Channel| {
+        target_by_channel
+            .get(&ch.id)
+            .map(String::as_str)
+            .filter(|target| !target.is_empty())
+    };
     let failover = chat_test_failover(
         candidates,
         &model,
-        |ch, m| crate::api::openai::resolve_upstream_model(m, Some(ch), &state.model_mapper),
+        |ch, m| {
+            crate::api::openai::resolve::resolve_upstream_model_for(
+                m,
+                Some(ch),
+                &state.model_mapper,
+                planned_target(ch).or((!explicit_channel).then_some(m)),
+            )
+        },
         trace,
         budget,
         |cid: &str| crate::api::openai::resolve::provider_of_channel_id(&provider_state, cid),
@@ -1861,8 +1916,19 @@ pub async fn handle_channel_chat_test(
             // A previous network attempt may have outlived this candidate's
             // eligibility. Never dispatch it through the old snapshot.
             let current = state.channel_store.get(&planned.id).ok_or("渠道已移除")?;
-            if let Some(reason) =
-                automatic_chat_exclusion(&state.channel_store, &current, &routing_model)
+            let target = planned_target(&current).unwrap_or(&model);
+            let bindings =
+                crate::api::openai::resolve::explicit_routing_bindings(&state.model_mapper, &model);
+            if let Some(reason) = automatic_chat_exclusion(&state.channel_store, &current, target)
+                .or_else(|| {
+                    website_binding_exclusion(
+                        &state.model_rules,
+                        &model,
+                        target,
+                        current.channel_type.as_str(),
+                        &bindings,
+                    )
+                })
             {
                 return Err(reason);
             }
@@ -2468,6 +2534,7 @@ fn record_chat_test_usage(
         output_tokens: c,
         cost: if user.is_admin() { 0 } else { cost },
         channel_cost: cost,
+        channel_cost_known: false,
         latency_ms,
         status_code,
         error_msg: error_msg.map(str::to_string),
@@ -2535,6 +2602,7 @@ fn record_chat_test_failure(
         output_tokens: 0,
         cost: 0,
         channel_cost: 0,
+        channel_cost_known: false,
         latency_ms,
         status_code,
         error_msg: Some(upstream_error.chars().take(500).collect()),
@@ -3054,6 +3122,35 @@ mod tests {
         assert_eq!(with_system_message(&history, None).len(), 3);
         assert_eq!(with_system_message(&history, Some("   ")).len(), 3);
         assert_eq!(with_system_message(&history, Some("")).len(), 3);
+    }
+
+    #[test]
+    fn website_alias_never_revives_raw_or_stale_provider_binding() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = crate::model::manage::ModelRules::new(Arc::new(
+            crate::storage::FileStore::new(temp.path().to_path_buf()),
+        ));
+        rules
+            .set_enabled("openai_compatible", "Supplier-ID", false)
+            .unwrap();
+        let bound = [("supplier-id".into(), Some("openai_compatible".into()))];
+        let exclusion =
+            |requested, provider, bindings: &[crate::api::openai::resolve::RoutingBinding]| {
+                website_binding_exclusion(&rules, requested, "Supplier-ID", provider, bindings)
+            };
+        assert_eq!(exclusion("sales-alias", "openai_compatible", &bound), None);
+        assert_eq!(
+            exclusion("supplier-id", "openai_compatible", &[]),
+            Some("model_rules_disabled")
+        );
+        assert_eq!(
+            exclusion("sales-alias", "anthropic", &bound),
+            Some("alias_provider_not_mapped")
+        );
+        assert_eq!(
+            exclusion("sales-alias", "openai_compatible", &[]),
+            Some("alias_binding_removed")
+        );
     }
 
     /// F3 同源：调试入口选路键与数据面同深度——多跳别名 A→B→C 追到链尾；

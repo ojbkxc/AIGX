@@ -8,8 +8,10 @@
  * 表格结构与关键列（模型 / 映射 / 操作）必须仍在。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { StrictMode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AUTH } from '../lib/storage-keys';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import ModelManage from './ModelManage';
@@ -58,14 +60,17 @@ beforeEach(async () => {
 
 afterEach(() => cleanup());
 
-function renderPage(): ReturnType<typeof render> {
-  return render(
-    <MemoryRouter>
-      <ToastProvider>
-        <ModelManage />
-      </ToastProvider>
-    </MemoryRouter>,
+function renderPage(client = new QueryClient(), strict = false): ReturnType<typeof render> {
+  const app = (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ToastProvider>
+          <ModelManage />
+        </ToastProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
+  return render(strict ? <StrictMode>{app}</StrictMode> : app);
 }
 
 describe('ModelManage — 长模型名布局', () => {
@@ -111,12 +116,14 @@ describe('ModelManage — 长模型名布局', () => {
     expect(priceCell('token-fixture')?.textContent).toBe('¥0.001/¥1000.00');
     expect(priceCell('token-fixture')?.getAttribute('title')).toContain('0.001 / 1000');
     expect(priceCell('call-fixture')?.getAttribute('title')).not.toContain('0.25 / 1000');
+    expect(priceCell('token-fixture')?.getAttribute('role')).toBeNull();
+    expect(screen.queryByRole('button', { name: /编辑定价|删除定价/ })).toBeNull();
   });
 
   it('较晚完成的旧目录响应不会覆盖当前目录', async () => {
     let finishOld!: (value: Awaited<ReturnType<typeof api.listManageModels>>) => void;
     vi.mocked(api.listManageModels).mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
-    const { container } = render(<StrictMode><MemoryRouter><ToastProvider><ModelManage /></ToastProvider></MemoryRouter></StrictMode>);
+    const { container } = renderPage(new QueryClient(), true);
     const catalogId = () => container.querySelector('.mm-table .mm-c-model .mm-mid')?.textContent;
     await waitFor(() => expect(catalogId()).toBe(LONG_ID));
     await act(async () => finishOld({
@@ -138,5 +145,62 @@ describe('ModelManage — 长模型名布局', () => {
     });
     expect(span.getAttribute('title')).toBe(LONG_ID);
     expect(span.textContent).toBe(LONG_ID);
+  });
+});
+
+describe('ModelManage — mapping pricing impact', () => {
+  const old = 'old+model';
+  const next = 'proposed/alias';
+  const key = ['pricing', 'catalog'];
+  const cachedEntry = (sales_model: string, price_status: string, relationships: object[] = []) => ({
+    sales_model, price_status, coverage: 'saved_declared_channels_only', relationships,
+  });
+  async function editAlias(client: QueryClient) {
+    localStorage.setItem(AUTH.ROLE, 'admin');
+    const data = {
+      ...VIEW,
+      models: [{ ...MODEL, aliases: [old], alias_entries: [
+        { alias: old, target: LONG_ID, enabled: false },
+      ] }],
+    };
+    vi.mocked(api.listManageModels).mockResolvedValue({ success: true, data });
+    renderPage(client);
+    fireEvent.doubleClick(await screen.findByTitle('点击复制对外名；双击编辑映射'));
+    return within(await screen.findByRole('dialog'));
+  }
+
+  it('shows exact old and proposed statuses without reads or price writes, preserving mapping flow', async () => {
+    const client = new QueryClient();
+    client.setQueryData(key, { success: true, data: [], sales_catalog: [
+      cachedEntry(old, 'priced', [{ state: 'candidate', provider: 'openai', upstream_model: LONG_ID }]),
+      cachedEntry(next.toUpperCase(), 'free'),
+      cachedEntry(next, 'pending'),
+    ] });
+    const list = vi.spyOn(api, 'listPricingCatalog');
+    const save = vi.spyOn(api, 'setModelAlias').mockResolvedValue({ success: true, data: VIEW });
+    const modal = await editAlias(client);
+    fireEvent.change(modal.getByPlaceholderText('gpt-4o'), { target: { value: next } });
+    const impact = within(modal.getByRole('region', { name: '映射保存前核对' }));
+    expect(impact.getByRole('link', { name: '已定价' }).getAttribute('href')).toBe('/pricing?model=old%2Bmodel');
+    expect(impact.getByRole('link', { name: '未定价' }).getAttribute('href')).toBe('/pricing?model=proposed%2Falias');
+    expect(impact.getByText('快照已有同目标的候选渠道')).toBeTruthy();
+    expect(impact.queryByText('免费')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(modal.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(next, LONG_ID, undefined, undefined);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('treats an invalidated catalog as unknown, not pending, free or a route prediction', async () => {
+    const client = new QueryClient();
+    client.setQueryData(key, { sales_catalog: [cachedEntry(old, 'free')] });
+    await client.invalidateQueries({ queryKey: key });
+    const modal = await editAlias(client);
+    const impact = within(modal.getByRole('region', { name: '映射保存前核对' }));
+    expect(impact.getAllByRole('link', { name: '售价状态未知' })).toHaveLength(2);
+    expect(impact.queryByText('免费')).toBeNull();
+    expect(impact.queryByText('快照已有同目标的候选渠道')).toBeNull();
   });
 });

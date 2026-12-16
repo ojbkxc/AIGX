@@ -714,6 +714,7 @@ fn write_test_log(
         output_tokens: usage.completion_tokens,
         cost: 0,
         channel_cost: 0,
+        channel_cost_known: false,
         latency_ms,
         status_code,
         error_msg: error.map(|e| e.chars().take(500).collect()),

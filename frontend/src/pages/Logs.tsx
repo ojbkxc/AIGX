@@ -68,6 +68,7 @@ export interface RequestLogItem {
   output_tokens?: number;
   cost?: number;
   channel_cost?: number;
+  channel_cost_known?: boolean;
   latency_ms?: number;
   /** 首字节延迟（TTFB，毫秒，后端 `RequestLog.first_response_ms`）：
    *  生成速度列算「流式段用时 = 总用时 − 首响」的原料；未捕获为 undefined。 */

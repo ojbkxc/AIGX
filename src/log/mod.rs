@@ -158,10 +158,12 @@ pub struct RequestLog {
     /// 本次请求费用（配额单位：额度，向用户收的销售价）
     #[serde(default)]
     pub cost: i64,
-    /// 渠道成本（配额单位：额度）。未配成本价时 = cost，利润显示 "—"；
-    /// 配了成本价时 = 按 cost_pricing 算出的成本，利润 = cost - channel_cost。
+    /// 渠道成本报价（配额单位：额度）。数字字段保留旧退回值以兼容已有消费者。
+    /// 仅 channel_cost_known 为真时可把它作为本次已配置的供应商成本报价。
     #[serde(default)]
     pub channel_cost: i64,
+    #[serde(default)]
+    pub channel_cost_known: bool,
     /// 延迟（毫秒）
     #[serde(default)]
     pub latency_ms: u64,
@@ -824,6 +826,16 @@ impl RequestLog {
         self.origin_model.as_deref().unwrap_or(self.model.as_str())
     }
 
+    /// Record a procurement estimate without reinterpreting legacy fallback as known evidence.
+    pub(crate) fn record_channel_cost(
+        &mut self,
+        configured_cost: Option<i64>,
+        legacy_fallback: i64,
+    ) {
+        self.channel_cost_known = configured_cost.is_some();
+        self.channel_cost = configured_cost.unwrap_or(legacy_fallback);
+    }
+
     /// 只由已经执行请求治理判断的写入方调用。保留旧的布尔字段给现存消费者。
     pub(crate) fn record_purge_evaluation(&mut self, applied: bool) {
         self.purge_evaluated = Some(true);
@@ -844,6 +856,7 @@ impl RequestLog {
             output_tokens: 0,
             cost: 0,
             channel_cost: 0,
+            channel_cost_known: false,
             latency_ms: 0,
             status_code: 200,
             error_msg: None,
@@ -2235,6 +2248,8 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
         "special_route",
         "purge_applied",
         "purge_evaluated",
+        "channel_cost",
+        "channel_cost_known",
         "chat_surface",
     ] {
         obj.remove(key);
@@ -4705,6 +4720,53 @@ mod tests {
             admin.contains("\"purge_applied\": true") || admin.contains("\"purge_applied\":true"),
             "管理员导出应保留破甲使用标记: {admin}"
         );
+    }
+
+    #[test]
+    fn channel_cost_is_private_but_sale_and_admin_fields_survive_exports() {
+        let s = store();
+        let mut log = RequestLog::new();
+        log.user_id = Some("u1".into());
+        log.cost = 17;
+        log.record_channel_cost(Some(0), log.cost);
+        assert_eq!(log.channel_cost, 0);
+        assert!(log.channel_cost_known);
+        s.requests.add(log).unwrap();
+
+        let json = |admin| -> serde_json::Value {
+            serde_json::from_str(&s.requests.export_json_filtered(
+                Some("u1"),
+                None,
+                None,
+                None,
+                None,
+                admin,
+            ))
+            .unwrap()
+        };
+        let member = json(false);
+        assert_eq!(member[0]["cost"], 17);
+        assert!(member[0].get("channel_cost").is_none());
+        assert!(member[0].get("channel_cost_known").is_none());
+        let admin = json(true);
+        assert_eq!(admin[0]["channel_cost"], 0);
+        assert_eq!(admin[0]["channel_cost_known"], true);
+
+        let csv = |admin| {
+            let export = s
+                .requests
+                .export_csv_filtered(Some("u1"), None, None, None, None, admin);
+            let row = export.lines().nth(1).unwrap();
+            let fields: Vec<_> = row.split(',').collect();
+            (fields[10].to_string(), fields[11].to_string())
+        };
+        assert_eq!(csv(false), ("17".into(), "".into()));
+        assert_eq!(csv(true), ("17".into(), "0".into()));
+
+        let mut old = RequestLog::new();
+        old.record_channel_cost(None, 17);
+        assert_eq!(old.channel_cost, 17);
+        assert!(!old.channel_cost_known);
     }
 
     /// 需求6：非 admin 导出必须把 `model`（上游实际模型名）重写为请求侧原名，

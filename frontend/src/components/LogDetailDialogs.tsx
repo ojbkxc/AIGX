@@ -32,6 +32,14 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const recordedCost = Number.isFinite(log.cost) ? log.cost : undefined;
   const quotaCost = recordedCost === undefined ? '—' : t('{{n}} 额度', { n: recordedCost.toLocaleString(lang) });
   const yuanCost = fmtCost(recordedCost, lang);
+  const procurementCost = log.channel_cost_known === true && typeof log.channel_cost === 'number'
+    && Number.isFinite(log.channel_cost) ? log.channel_cost : undefined;
+  const procurementEstimate = (quota: number | undefined): string => {
+    if (quota === undefined) return '—';
+    const money = fmtCost(quota, lang);
+    const amount = money === '—' ? t('{{n}} 额度', { n: quota.toLocaleString(lang) }) : money;
+    return `${amount} · ${t('估算')}`;
+  };
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true },
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
@@ -60,8 +68,8 @@ export function RequestLogDetail({ log, admin, onClose }: {
     ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
     { label: t('费用（日志记录）'), value: yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
     ...(admin ? [
-      { label: t('供应商成本'), value: fmtCost(log.channel_cost, lang) },
-      { label: t('利润'), value: log.channel_cost != null && recordedCost != null ? fmtCost(recordedCost - log.channel_cost, lang) : '—' },
+      { label: t('供应商成本'), value: procurementEstimate(procurementCost) },
+      { label: t('利润'), value: procurementEstimate(procurementCost !== undefined && recordedCost !== undefined ? recordedCost - procurementCost : undefined) },
     ] : []),
     { label: t('总耗时'), value: log.latency_ms != null ? `${log.latency_ms} ms` : '—' },
     { label: t('首字节延迟'), value: log.first_response_ms != null ? `${log.first_response_ms} ms` : '—' },
