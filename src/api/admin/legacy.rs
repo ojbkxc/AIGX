@@ -28,7 +28,7 @@ use super::common::{
     verify_user,
 };
 use super::dashboard::{resolve_window, DashboardQuery};
-use super::pricing::{apply_price_request, PriceRequest};
+use super::pricing::{apply_price_request, price_write_status, PriceRequest};
 use super::users::mask_user;
 
 // 兼容既有 `admin::legacy::{FetchModelsRequest, ChannelChatTestRequest}` 引用
@@ -1015,31 +1015,17 @@ async fn legacy_upsert_price(
     headers: HeaderMap,
     body: PriceRequest,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    // 改动前快照（审计 PP-08）。
-    let before = state
-        .pricing_store
-        .get_price(&body.model_name)
-        .and_then(|p| serde_json::to_value(p).ok());
-    let price = apply_price_request(&state.pricing_store, &body)
-        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
-    match state.pricing_store.upsert_price(price) {
-        Ok(p) => {
-            let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(
-                &state,
-                &admin_id,
-                "price.upsert",
-                &p.model_name,
-                before,
-                serde_json::to_value(&p).ok(),
-            );
-            Ok(Json(serde_json::json!({ "success": true, "data": p })))
-        }
-        Err(e) => Err(error_response(
-            &format!("Failed to save price: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )),
-    }
+    let (before, price) = apply_price_request(&state.pricing_store, &body)?;
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    record_audit(
+        &state,
+        &admin_id,
+        "price.upsert",
+        &price.model_name,
+        before.and_then(|p| serde_json::to_value(p).ok()),
+        serde_json::to_value(&price).ok(),
+    );
+    Ok(Json(serde_json::json!({ "success": true, "data": price })))
 }
 
 pub async fn handle_upsert_price(
@@ -1068,26 +1054,17 @@ pub async fn handle_delete_price(
     Path(model): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    // 与主入口同口径：大小写不敏感定位实际存储键后再精确删除
-    // （`get_price` 不区分大小写、`delete_price` 精确删除）。
-    let canonical = state
-        .pricing_store
-        .get_price(&model)
-        .map(|p| p.model_name)
-        .unwrap_or(model);
-    let before = state
-        .pricing_store
-        .get_price(&canonical)
-        .and_then(|p| serde_json::to_value(p).ok());
-    match state.pricing_store.delete_price(&canonical) {
-        Ok(_) => {
+    match state.pricing_store.delete_price(&model) {
+        Ok(removed) => {
+            let canonical = removed.as_ref().map_or(model.trim(), |p| &p.model_name);
+            let before = removed.as_ref().and_then(|p| serde_json::to_value(p).ok());
             let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
+            record_audit(&state, &admin_id, "price.remove", canonical, before, None);
             Ok(Json(serde_json::json!({ "success": true, "data": null })))
         }
         Err(e) => Err(error_response(
             &format!("Failed to delete price: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            price_write_status(&e),
         )),
     }
 }
@@ -1116,23 +1093,22 @@ pub async fn handle_update_ratios(
         ));
     }
     // 审计（PP-08）：倍率变更直接影响实付价，留 before/after 快照。
-    let before = serde_json::to_value(state.pricing_store.get_ratios()).ok();
     match state.pricing_store.update_ratios(body) {
-        Ok(r) => {
+        Ok((before, r)) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
             record_audit(
                 &state,
                 &admin_id,
                 "ratio.update",
                 "ratio_config",
-                before,
+                serde_json::to_value(before).ok(),
                 serde_json::to_value(&r).ok(),
             );
             Ok(Json(serde_json::json!({ "success": true, "data": r })))
         }
         Err(e) => Err(error_response(
             &format!("Failed to update ratios: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            price_write_status(&e),
         )),
     }
 }
@@ -1166,7 +1142,7 @@ pub async fn handle_patch_ratios(
         )),
         Err(e) => Err(error_response(
             &format!("Failed to patch ratios: {e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            price_write_status(&e),
         )),
     }
 }

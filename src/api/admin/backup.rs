@@ -5,8 +5,8 @@
 //!
 //! - `GET /api/storage`：存储概览（数据目录、KV 总键数、按前缀分组的键数、
 //!   SQLite 库文件大小）——只读，供面板展示「都存了些什么」
-//! - `GET /api/backup/export`：全量导出（`include_logs=false` 时跳过
-//!   `reqlog:` / `auditlog:` 大体积日志键，对照 A2A 的 includeLogs）
+//! - `POST /api/backup/export-encrypted`：显式全量加密导出（可选排除日志），
+//!   保留销售定价等线上受保护数据；明文导出已移除。
 //! - `POST /api/backup/import`：导入恢复（先自动导出一份全量备份到
 //!   `{data_dir}/backups/` 再写回，对照 A2A「恢复前自动备份」）
 //!
@@ -200,7 +200,7 @@ pub async fn handle_backup_import(
 
     Ok(Json(json!({
         "success": skipped == 0,
-        "message": (skipped > 0).then(|| format!("备份导入未全部完成：已写入 {written} 项，跳过 {skipped} 项（其中 {protected} 项是线上禁止恢复的账务相关数据）。")),
+        "message": (skipped > 0).then(|| format!("备份导入未全部完成：已写入 {written} 项，跳过 {skipped} 项（其中 {protected} 项是线上禁止直接恢复的账务或销售定价数据）。")),
         "data": {
             "written": written,
             "skipped": skipped,
@@ -217,6 +217,10 @@ pub(crate) fn import_backup_entry(
     value: &Value,
     routing_revision: &str,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !crate::sync::snapshot::requires_offline_restore(key),
+        "该数据须通过离线恢复流程或对应管理入口更新"
+    );
     if key == crate::channel::routing_policy::ROUTING_POLICY_KEY {
         return super::routing::replace_imported_routing_policy(
             state,

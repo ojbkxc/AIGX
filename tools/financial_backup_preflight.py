@@ -8,7 +8,7 @@ import stat
 import sys
 
 MAX_BYTES = 32 * 1024 * 1024
-# Keep in parity with requires_offline_restore in src/sync/snapshot.rs.
+# Keep in parity with requires_offline_restore and is_sales_pricing_storage_key.
 FAMILIES = {
     "user:": "users",
     "order:": "topup_orders",
@@ -18,6 +18,13 @@ FAMILIES = {
     "redemption:": "redemption_records",
     "redemption_code:": "redemption_indexes",
     "checkin:": "checkins",
+    "price:": "sales_model_prices",
+}
+EXACT_FAMILIES = {
+    "ratio_config": "sales_ratios",
+    "tool_price_setting.prices": "sales_tool_prices",
+    "pricing_seeded": "sales_catalog_markers",
+    "pricing_unit_cny_migrated": "sales_catalog_markers",
 }
 
 
@@ -120,8 +127,12 @@ def inspect(path):
             )
         ):
             return response("invalid_document", format_name=name)
-        counts = {name: 0 for name in FAMILIES.values()}
+        counts = dict.fromkeys((*FAMILIES.values(), *EXACT_FAMILIES.values()), 0)
         for key in records:
+            exact_family = EXACT_FAMILIES.get(key)
+            if exact_family is not None:
+                counts[exact_family] += 1
+                continue
             for prefix, family in FAMILIES.items():
                 if key.startswith(prefix):
                     counts[family] += 1

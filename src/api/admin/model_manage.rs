@@ -49,7 +49,7 @@ use super::common::{
     verify_user,
 };
 // 定价写入口的共享合并逻辑（canonical / created_at / listed / official 三态）
-use super::pricing::{merge_price_entry, price_payload_equal};
+use super::pricing::{merge_price_entry, price_payload_equal, price_write_status};
 use crate::model::capability_overrides;
 use crate::model::manage::{build_view, view_json, ManageView};
 use crate::pricing::ModelPrice;
@@ -556,51 +556,53 @@ pub async fn handle_upsert_model_price(
         body.cache_price,
     );
     let now = chrono::Utc::now().timestamp();
-    // 写入口归一（审计 must-fix #3）：大小写不敏感命中已有条目 → 沿用首次
-    // 写入的存储键。否则「配置 GLM-5.3-Flash、在 /pricing 用 lowercase 下架」
-    // 会新建一条小写副本：下架只下架副本、原条目仍 listed=true 可调用，
-    // 同一模型出现双价。
-    let canonical = state.pricing_store.canonical_name(model);
-    let existing = state.pricing_store.get_price(&canonical);
-    // created_at 保留 / listed 三态 / official_* 三态：与 `/api/pricing`、
-    // legacy `/api/prices` 共用同一合并逻辑（审计 PP-03），不再本地重写一遍。
-    let price = merge_price_entry(
-        ModelPrice {
-            model_name: canonical.clone(),
-            input_price,
-            output_price,
-            cache_price,
-            count_price: body.count_price,
-            price_type: body.price_type.clone(),
-            official_input_price: body.official_input_price.flatten(),
-            official_output_price: body.official_output_price.flatten(),
-            official_cache_price: body.official_cache_price.flatten(),
-            listed: body.listed.unwrap_or(true),
-            created_at: now,
-            updated_at: now,
-        },
-        existing.as_ref(),
-        body.official_input_price,
-        body.official_output_price,
-        body.official_cache_price,
-        body.listed,
-    );
-    if let Err(e) = state.pricing_store.upsert_price(price.clone()) {
-        return Err(error_response(
-            &format!("保存价格失败：{e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ));
+    if body.model_ratio.is_some() {
+        state
+            .pricing_store
+            .check_model_ratio_identity(model)
+            .map_err(|e| {
+                error_response(&format!("无法更新模型倍率：{e}"), price_write_status(&e))
+            })?;
     }
+    // The store resolves the canonical row and supplies its current flags atomically.
+    let (existing, price) = state
+        .pricing_store
+        .edit_price(model, |existing| {
+            merge_price_entry(
+                ModelPrice {
+                    model_name: model.to_owned(),
+                    input_price,
+                    output_price,
+                    cache_price,
+                    count_price: body.count_price,
+                    price_type: body.price_type.clone(),
+                    official_input_price: body.official_input_price.flatten(),
+                    official_output_price: body.official_output_price.flatten(),
+                    official_cache_price: body.official_cache_price.flatten(),
+                    listed: body.listed.unwrap_or(true),
+                    created_at: now,
+                    updated_at: now,
+                },
+                existing,
+                body.official_input_price,
+                body.official_output_price,
+                body.official_cache_price,
+                body.listed,
+            )
+        })
+        .map_err(|error| {
+            error_response(
+                &format!("保存价格失败：{error}"),
+                price_write_status(&error),
+            )
+        })?;
     if let Some(ratio) = body.model_ratio {
-        // Apply only the canonical model key under the ratio write lock.
-        if let Err(e) = state.pricing_store.edit_ratios(|ratios| {
-            ratios.model_ratio.insert(canonical.clone(), ratio) != Some(ratio)
-        }) {
-            return Err(error_response(
-                &format!("保存模型倍率失败：{e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ));
-        }
+        state
+            .pricing_store
+            .set_model_ratio(&price.model_name, Some(ratio))
+            .map_err(|e| {
+                error_response(&format!("保存模型倍率失败：{e}"), price_write_status(&e))
+            })?;
     }
     // 审计（PP-08）：改价是资金敏感配置，记录 before/after。纯上下架
     // （价格内容不变、只有 listed 变化）记为 `price.listed`，其余 `price.upsert`；
@@ -643,37 +645,26 @@ pub async fn handle_remove_price(
     if model.is_empty() {
         return Err(error_response("模型名不能为空", StatusCode::BAD_REQUEST));
     }
-    // 大小写不敏感定位实际存储键：get_price 不区分大小写、delete_price 精确删除，
-    // 不归一「配置 GLM-5.3、删除 glm-5.3」就删不掉。倍率键同理沿用同一规范化名。
-    let canonical = state
+    state
         .pricing_store
-        .get_price(model)
-        .map(|p| p.model_name)
-        .unwrap_or_else(|| model.to_string());
-    let before = state
-        .pricing_store
-        .get_price(&canonical)
-        .and_then(|p| serde_json::to_value(p).ok());
-    if let Err(e) = state.pricing_store.delete_price(&canonical) {
-        return Err(error_response(
-            &format!("删除价格失败：{e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ));
-    }
+        .check_model_ratio_identity(model)
+        .map_err(|e| error_response(&format!("无法清理模型倍率：{e}"), price_write_status(&e)))?;
+    let removed = state.pricing_store.delete_price(model).map_err(|error| {
+        error_response(
+            &format!("删除价格失败：{error}"),
+            price_write_status(&error),
+        )
+    })?;
+    let canonical = removed.as_ref().map_or(model, |p| p.model_name.as_str());
+    let before = removed.as_ref().and_then(|p| serde_json::to_value(p).ok());
     // 倍率也一并清掉，否则删完价格还留一条孤儿倍率
-    if let Err(e) = state.pricing_store.edit_ratios(|ratios| {
-        let canonical_removed = ratios.model_ratio.remove(&canonical).is_some();
-        let requested_removed = ratios.model_ratio.remove(model).is_some();
-        canonical_removed || requested_removed
-    }) {
-        return Err(error_response(
-            &format!("清理模型倍率失败：{e}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ));
-    }
+    state
+        .pricing_store
+        .set_model_ratio(canonical, None)
+        .map_err(|e| error_response(&format!("清理模型倍率失败：{e}"), price_write_status(&e)))?;
     // 审计（PP-08）：删除是资金敏感操作，保留删除前快照。
     let admin_id = admin_id_from_session(&state, &headers).await;
-    record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
+    record_audit(&state, &admin_id, "price.remove", canonical, before, None);
     Ok(ok_admin_view(&state))
 }
 

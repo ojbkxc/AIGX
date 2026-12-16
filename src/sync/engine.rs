@@ -191,7 +191,9 @@ pub async fn upload(state: &AppState, manual: bool, force: bool) -> Result<Value
 
     // 3) 远端已是这份内容（例如刚拉取完）：只更新状态，不重传
     if let Some((_, remote_manifest)) = transport.get_manifest().await? {
-        if !remote_manifest.excludes_financial_state {
+        // Old writers used this manifest flag for balances only. Before replacing
+        // a different snapshot, inspect its keys even when that legacy flag is set.
+        if !remote_manifest.excludes_financial_state || remote_manifest.content_hash != local_hash {
             let existing = transport.get_snapshot(&remote_manifest).await?;
             if existing
                 .entries
@@ -199,7 +201,7 @@ pub async fn upload(state: &AppState, manual: bool, force: bool) -> Result<Value
                 .any(|key| snapshot::requires_offline_restore(key))
             {
                 return Err(SyncError::remote(
-                    "旧远端快照包含用户或账本，已保留原文件。请使用新的同步目录，或先离线归档旧快照。",
+                    "旧远端快照包含用户、账本或销售定价，已保留原文件。请使用新的同步目录，或先离线归档旧快照。",
                 ));
             }
         }
@@ -437,9 +439,10 @@ pub async fn pull(state: &AppState, mode: MergeMode) -> Result<Value, SyncError>
     Ok(json!({
         "status": "pulled",
         "protected_remote_keys": outcome.stats.protected_remote_keys,
-        "notice": (outcome.stats.protected_remote_keys > 0).then_some(
-            "远端用户、订单和账本等数据未同步；在线拉取只导入允许的配置。"
-        ),
+        "notice": (outcome.stats.protected_remote_keys > 0).then(|| format!(
+            "已跳过 {} 项受保护数据（例如用户、订单、账本或销售定价）；在线拉取只导入允许的配置。",
+            outcome.stats.protected_remote_keys
+        )),
         "mode": mode.as_str(),
         "remote_path": transport.display_path(),
         "device": manifest.device,

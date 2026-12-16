@@ -27,17 +27,29 @@ class FinancialBackupPreflightTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "src/sync/snapshot.rs").read_text(encoding="utf-8")
         matcher = source.split("fn requires_offline_restore", 1)[1].split(".iter()", 1)[0]
-        self.assertEqual(set(re.findall(r'"([^"]+)"', matcher)), set(preflight.FAMILIES))
+        pricing = (root / "src/pricing/mod.rs").read_text(encoding="utf-8")
+        selector = pricing.split("fn is_sales_pricing_storage_key", 1)[1].split("}", 1)[0]
+        sales_prefixes = set(re.findall(r'starts_with\("([^"]+)"\)', selector))
+        exact_constants = re.findall(r"\b[A-Z_]+_KEY\b", selector)
+        exact_keys = {re.search(rf'const {constant}: &str = "([^"]+)";', pricing)[1]
+                      for constant in exact_constants}
+        self.assertEqual(set(re.findall(r'"([^"]+)"', matcher)) | sales_prefixes, set(preflight.FAMILIES))
+        self.assertEqual(exact_keys, set(preflight.EXACT_FAMILIES))
 
     def test_plain_inventory_counts_each_family_but_never_discloses_records(self):
         data = {prefix + "private-alice": {"raw": "credential-secret"} for prefix in preflight.FAMILIES}
         data["channel:private"] = "example"
+        data.update({key: "credential-secret" for key in preflight.EXACT_FAMILIES})
+        data["ratio_config.not_a_protected_key"] = None
         result = self.inspect({"version": 1, "exported_at": 1, "include_logs": False, "kv": data})
         self.assertEqual(result["status"], "inventory_complete")
-        self.assertEqual(result["records"], 9)
-        self.assertEqual(result["protected_from_online_restore"], 8)
-        self.assertEqual(result["unclassified_for_restore"], 1)
-        self.assertEqual(set(result["protected_families"].values()), {1})
+        self.assertEqual(result["records"], 15)
+        self.assertEqual(result["protected_from_online_restore"], 13)
+        self.assertEqual(result["unclassified_for_restore"], 2)
+        self.assertEqual(result["protected_families"]["sales_model_prices"], 1)
+        self.assertEqual(result["protected_families"]["sales_ratios"], 1)
+        self.assertEqual(result["protected_families"]["sales_tool_prices"], 1)
+        self.assertEqual(result["protected_families"]["sales_catalog_markers"], 2)
         stdout = subprocess.run(
             [sys.executable, str(Path(preflight.__file__).resolve()), str(self.fixture)],
             capture_output=True, text=True, check=True,

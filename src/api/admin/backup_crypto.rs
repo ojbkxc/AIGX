@@ -513,7 +513,7 @@ pub async fn handle_backup_import_encrypted(
     tracing::info!("加密备份导入完成: 写入 {written} / 跳过 {skipped}");
     Ok(Json(json!({
         "success": skipped == 0,
-        "message": (skipped > 0).then(|| format!("备份导入未全部完成：已写入 {written} 项，跳过 {skipped} 项（其中 {protected} 项是线上禁止恢复的账务相关数据）。")),
+        "message": (skipped > 0).then(|| format!("备份导入未全部完成：已写入 {written} 项，跳过 {skipped} 项（其中 {protected} 项是线上禁止直接恢复的账务或销售定价数据）。")),
         "data": {
             "written": written,
             "skipped": skipped,
@@ -587,6 +587,39 @@ mod tests {
         assert_eq!(opened.len(), 2);
         assert_eq!(opened[0].0, "channel:abc");
         assert_eq!(opened[0].1, records[0].1);
+    }
+
+    #[test]
+    fn explicit_encrypted_export_retains_protected_sales_records() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = FileStore::new(dir.path().to_owned());
+        let fixtures = [
+            ("price:fixture", json!({"model_name": "fixture"})),
+            ("ratio_config", json!({"model_ratio": {"fixture": 2.0}})),
+            ("tool_price_setting.prices", json!({"test-tool": 2.5})),
+            ("pricing_seeded", json!(true)),
+            ("pricing_unit_cny_migrated", json!(true)),
+        ];
+        for (key, value) in &fixtures {
+            assert!(crate::sync::snapshot::requires_offline_restore(key));
+            store.put(key, value).unwrap();
+        }
+        store.put("reqlog:fixture", &json!(1)).unwrap();
+        let archive = dir.path().join("synthetic.aigxbak");
+        let (written, _) = write_encrypted_backup(
+            &store,
+            "fixture-password",
+            false,
+            super::super::backup::LOG_PREFIXES,
+            &archive,
+        )
+        .unwrap();
+        assert_eq!(written, fixtures.len());
+        let package = std::fs::read_to_string(archive).unwrap();
+        let reopened = read_encrypted_backup(&package, "fixture-password").unwrap();
+        for (key, value) in fixtures {
+            assert!(reopened.iter().any(|(k, v)| k == key && *v == value));
+        }
     }
 
     /// 口令错 = 解密失败（GCM tag 校验），不给明文。

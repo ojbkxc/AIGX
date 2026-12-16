@@ -15,8 +15,8 @@
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::storage::FileStore;
@@ -230,33 +230,48 @@ impl RatioPatch {
     }
 }
 
+fn model_ratio_identity(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+fn unique_model_ratio_key<'a>(
+    ratios: &'a HashMap<String, f64>,
+    model: &str,
+) -> Result<Option<&'a String>, PriceIdentityConflict> {
+    let model = model.trim();
+    let mut matches = ratios
+        .keys()
+        .filter(|name| name.trim().eq_ignore_ascii_case(model));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(PriceIdentityConflict);
+    }
+    Ok(first)
+}
+
 impl RatioConfig {
-    pub fn model_ratio(&self, model: &str) -> f64 {
-        if let Some(v) = self.model_ratio.get(model) {
-            return *v;
+    fn lookup_model_ratio(&self, model: &str) -> Result<Option<f64>, PriceIdentityConflict> {
+        if model.trim().is_empty() {
+            return Ok(None);
         }
-        // 与定价查找同口径：清单输出 lowercase，配置键可能混合大小写。
-        self.model_ratio
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(model))
-            .map(|(_, v)| *v)
-            .unwrap_or(1.0)
+        if let Some(value) = self.model_ratio.get(model) {
+            return Ok(Some(*value));
+        }
+        Ok(unique_model_ratio_key(&self.model_ratio, model)?.map(|key| self.model_ratio[key]))
     }
 
-    /// 模型倍率（双名感知）：先按对外请求名查，未配置再按映射后上游名查，缺省 1.0。
-    ///
-    /// 对外名大小写变体也优先于上游精确匹配。
+    pub fn model_ratio(&self, model: &str) -> f64 {
+        self.lookup_model_ratio(model).ok().flatten().unwrap_or(1.0)
+    }
+
+    /// 对外名优先；只有完全没有配置时才考虑上游兼容名。
+    /// 历史歧义的非精确拼法不任意选择倍率，也不借用其它模型的倍率。
     pub fn model_ratio_aliased(&self, requested: &str, upstream: &str) -> f64 {
-        self.model_ratio
-            .get(requested)
-            .or_else(|| {
-                self.model_ratio
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(requested))
-                    .map(|(_, v)| v)
-            })
-            .copied()
-            .unwrap_or_else(|| self.model_ratio(upstream))
+        match self.lookup_model_ratio(requested) {
+            Ok(Some(value)) => value,
+            Ok(None) => self.model_ratio(upstream),
+            Err(_) => 1.0,
+        }
     }
 
     pub fn group_ratio(&self, group: &str) -> f64 {
@@ -307,6 +322,7 @@ pub struct PricingError(pub String);
 /// RatioConfig 以单 key `ratio_config` 存储。
 pub struct PricingStore {
     prices: RwLock<HashMap<String, ModelPrice>>,
+    price_catalog_loaded: AtomicBool,
     ratios: RwLock<RatioConfig>,
     /// 工具价格表（tool_name 或 `tool_name:model_prefix*` -> $/1K calls）。
     /// 读路径按需解析，不做预计算索引（与 new-api 的原子索引对应，
@@ -314,6 +330,17 @@ pub struct PricingStore {
     tool_prices: RwLock<ToolPriceSnapshot>,
     store: Arc<FileStore>,
 }
+
+#[derive(Debug)]
+pub(crate) struct PriceIdentityConflict;
+
+impl std::fmt::Display for PriceIdentityConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("定价目录存在冲突，请先核对存量记录")
+    }
+}
+
+impl std::error::Error for PriceIdentityConflict {}
 
 const RATIO_KEY: &str = "ratio_config";
 /// 首次启动种子定价的标志位（见 `ensure_default_prices`）。
@@ -329,6 +356,16 @@ pub const MIGRATION_FLAG_KEY: &str = "pricing_unit_cny_migrated";
 const PRICE_UNIT_SCALE: f64 = 1000.0;
 /// 工具价格存储键（JSON map: tool_name -> $/1K calls）。
 const TOOL_PRICES_KEY: &str = "tool_price_setting.prices";
+
+/// Raw restore must not bypass the catalog/ratio writers or reset their
+/// initialization markers on a running installation.
+pub(crate) fn is_sales_pricing_storage_key(key: &str) -> bool {
+    key.starts_with("price:")
+        || matches!(
+            key,
+            RATIO_KEY | TOOL_PRICES_KEY | PRICING_SEEDED_KEY | MIGRATION_FLAG_KEY
+        )
+}
 
 /// 内置默认定价目录（单位：**CNY / 百万 token**）。
 ///
@@ -417,11 +454,16 @@ impl PricingStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
             prices: RwLock::new(HashMap::new()),
+            price_catalog_loaded: AtomicBool::new(false),
             ratios: RwLock::new(RatioConfig::default()),
             tool_prices: RwLock::new(ToolPriceSnapshot::default()),
             store,
         };
-        let _ = s.load();
+        if let Err(error) = s.load() {
+            // A corrupt or unreadable catalog is not an empty catalog; never seed over it.
+            tracing::error!(%error, "Unable to load pricing catalog");
+            return s;
+        }
         // 顺序敏感：先做单位重标定迁移（×1000），再种子默认价。
         // 新部署（空 store）：迁移无条目、置 flag → 种子写 CNY/百万口径；
         // 老部署（有旧条目、无 flag）：迁移 ×1000、置 flag → pricing_seeded 已置位，种子跳过。
@@ -502,8 +544,9 @@ impl PricingStore {
         }
         let mut migrated = 0usize;
         // 以内存中已加载的条目为源（`load` 已跑过），逐条重标定并落盘。
-        let snapshot: Vec<ModelPrice> = self.prices.read().values().cloned().collect();
-        for mut price in snapshot {
+        let mut prices = self.prices.write();
+        for (key, price) in prices.iter_mut() {
+            let mut next = price.clone();
             // 只有 token 型（每 1K → 每百万）需要 ×1000；count/free 保持原值。
             let scale = if price.price_type == "token" {
                 PRICE_UNIT_SCALE
@@ -513,22 +556,19 @@ impl PricingStore {
             if scale == 1.0 {
                 continue; // count/free 无需改写
             }
-            price.input_price *= scale;
-            price.output_price *= scale;
-            price.cache_price = price.cache_price.map(|p| p * scale);
+            next.input_price *= scale;
+            next.output_price *= scale;
+            next.cache_price = next.cache_price.map(|p| p * scale);
             // 直接落盘 + 更新内存，不走 `upsert_price`（避免刷新 updated_at 语义、
             // 也避免再次校验 price_type——存量数据本就合法）。
-            if let Err(e) = self
-                .store
-                .put(&format!("price:{}", price.model_name), &price)
-            {
+            if let Err(e) = self.store.put(&format!("price:{key}"), &next) {
                 error!(
                     "failed to persist migrated price for {}: {e}",
                     price.model_name
                 );
                 continue;
             }
-            self.prices.write().insert(price.model_name.clone(), price);
+            *price = next;
             migrated += 1;
         }
         if self.store.put(MIGRATION_FLAG_KEY, &true).is_err() {
@@ -543,19 +583,25 @@ impl PricingStore {
 
     /// 从存储加载定价与倍率
     pub fn load(&self) -> anyhow::Result<()> {
+        // Keep the physical suffix so different records cannot overwrite one another
+        // silently when legacy payload names disagree or are duplicated.
+        let mut current = self.prices.write();
+        self.price_catalog_loaded.store(false, Ordering::Relaxed);
         let keys = self.store.list("price:")?;
         let mut prices = HashMap::with_capacity(keys.len());
         for key in &keys {
-            if let Some(p) = self.store.get::<ModelPrice>(key)? {
-                prices.insert(p.model_name.clone(), p);
+            if let Some((physical_name, price)) = key
+                .strip_prefix("price:")
+                .zip(self.store.get::<ModelPrice>(key)?)
+            {
+                prices.insert(physical_name.to_owned(), price);
             }
         }
-        *self.prices.write() = prices;
-
-        if let Some(r) = self.store.get::<RatioConfig>(RATIO_KEY)? {
-            *self.ratios.write() = r;
-        }
-
+        // CloudSync reloads are not restricted to startup. Read the persisted
+        // ratio configuration under the same guard as its writers, otherwise
+        // a successful concurrent CAS can be overwritten by a stale read.
+        let mut current_ratios = self.ratios.write();
+        let ratios = self.store.get::<RatioConfig>(RATIO_KEY)?;
         let mut tool_prices = Self::hardcoded_tool_prices();
         if let Some(op) = self.store.get::<HashMap<String, f64>>(TOOL_PRICES_KEY)? {
             for (k, v) in op {
@@ -564,7 +610,12 @@ impl PricingStore {
                 }
             }
         }
+        if let Some(ratios) = ratios {
+            *current_ratios = ratios;
+        }
         *self.tool_prices.write() = ToolPriceSnapshot(Arc::new(tool_prices));
+        *current = prices;
+        self.price_catalog_loaded.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -577,35 +628,40 @@ impl PricingStore {
         all
     }
 
-    /// 获取单模型定价
-    ///
-    /// 精确键优先，未命中时做一次大小写不敏感兜底：对外模型清单
-    /// （`collect_available_models`）统一输出 lowercase，而定价条目按模型
-    /// 管理页里的原始声明（可能混合大小写，如 `GLM-5.3-Flash`）保存。
-    /// 只做精确匹配会把同一个模型判成两套 —— 客户端清单把它当未定价剔除、
-    /// 数据面报 `model_not_priced`，而管理页明明配过价。
+    /// Read the legacy exact entry if it is sound. For non-exact names only
+    /// one matching physical row may supply a price; never pick a winner by
+    /// HashMap order. No reads rewrite historical charges or physical keys.
     pub fn get_price(&self, model: &str) -> Option<ModelPrice> {
-        let prices = self.prices.read();
-        if let Some(p) = prices.get(model) {
-            return Some(p.clone());
+        if model.trim().is_empty() {
+            return None;
         }
-        prices
-            .values()
-            .find(|p| p.model_name.eq_ignore_ascii_case(model))
-            .cloned()
+        let prices = self.prices.read();
+        if let Some(price) = prices.get(model).filter(|p| p.model_name == model) {
+            return Some(price.clone());
+        }
+        Self::find_unique_price(&prices, model)
+            .ok()
+            .flatten()
+            .map(|(_, price)| price.clone())
     }
 
-    /// 写入口规范化：返回该模型在定价目录里的**实际存储键**（精确优先，
-    /// 大小写不敏感兜底），未命中返回输入原名。
-    ///
-    /// 读侧 `get_price` / `is_available` 是大小写不敏感的，但存储键保留首次
-    /// 写入的原始大小写。写入口（新增 / 更新 / 下架 / 删除）若直接用请求里的
-    /// 名字，会给已有条目造出一个小写副本：下架只下架副本、原条目仍可调用
-    /// 仍按旧价扣费，同一模型还会出现双价。所有写入口先过本函数。
-    pub fn canonical_name(&self, model: &str) -> String {
-        self.get_price(model)
-            .map(|p| p.model_name)
-            .unwrap_or_else(|| model.to_string())
+    fn find_unique_price<'a>(
+        prices: &'a HashMap<String, ModelPrice>,
+        model: &str,
+    ) -> anyhow::Result<Option<(&'a str, &'a ModelPrice)>> {
+        let model = model.trim();
+        anyhow::ensure!(!model.is_empty(), "模型名不能为空");
+        let mut matches = prices.iter().filter(|(key, price)| {
+            key.trim().eq_ignore_ascii_case(model)
+                || price.model_name.trim().eq_ignore_ascii_case(model)
+        });
+        let Some((key, price)) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() || !key.trim().eq_ignore_ascii_case(price.model_name.trim()) {
+            return Err(PriceIdentityConflict.into());
+        }
+        Ok(Some((key, price)))
     }
 
     /// 客户可用判定：**有定价条目且 `listed=true`**（未定价 / 已下架都 false）。
@@ -633,35 +689,62 @@ impl PricingStore {
             .map(|p| p.model_name)
     }
 
-    /// 新增/更新定价（upsert，以 model_name 为键）
-    pub fn upsert_price(&self, mut price: ModelPrice) -> anyhow::Result<ModelPrice> {
-        // 计价方式三态：token（按量）/ count（按次）/ free（免费）。
-        // 拼错（如 "Free"）会静默落进 token 分支：按 0 单价看似免费，但界面
-        // 仍显示按量计价，语义糊掉。挡在写入口，调用方拿到明确错误。
-        if !matches!(price.price_type.as_str(), "token" | "count" | "free") {
-            anyhow::bail!(
-                "计价方式必须是 token、count 或 free（收到 {:?}）",
-                price.price_type
-            );
-        }
+    /// 新增/更新定价；模型身份、持久化与内存发布共用一把目录写锁。
+    pub fn upsert_price(&self, price: ModelPrice) -> anyhow::Result<ModelPrice> {
+        let model = price.model_name.clone();
+        self.edit_price(&model, |_| price).map(|(_, next)| next)
+    }
+
+    /// Merge optional fields from the latest row without a read-then-write race.
+    pub(crate) fn edit_price(
+        &self,
+        model: &str,
+        edit: impl FnOnce(Option<&ModelPrice>) -> ModelPrice,
+    ) -> anyhow::Result<(Option<ModelPrice>, ModelPrice)> {
+        let mut prices = self.prices.write();
+        anyhow::ensure!(
+            self.price_catalog_loaded.load(Ordering::Relaxed),
+            "定价目录未成功加载"
+        );
+        let existing = Self::find_unique_price(&prices, model)?;
+        let key = existing.map_or_else(|| model.trim().to_owned(), |(key, _)| key.to_owned());
+        let before = existing.map(|(_, price)| price.clone());
+        let mut price = edit(before.as_ref());
+        price.model_name = before
+            .as_ref()
+            .map_or_else(|| key.clone(), |previous| previous.model_name.clone());
+        // Unknown price types must never silently fall through to token pricing.
+        anyhow::ensure!(
+            matches!(price.price_type.as_str(), "token" | "count" | "free"),
+            "计价方式必须是 token、count 或 free（收到 {:?}）",
+            price.price_type
+        );
         let now = chrono::Utc::now().timestamp();
-        if price.created_at == 0 {
+        if let Some(previous) = before.as_ref().filter(|p| p.created_at > 0) {
+            price.created_at = previous.created_at;
+        } else if price.created_at == 0 {
             price.created_at = now;
         }
         price.updated_at = now;
-        self.store
-            .put(&format!("price:{}", price.model_name), &price)?;
-        self.prices
-            .write()
-            .insert(price.model_name.clone(), price.clone());
-        Ok(price)
+        self.store.put(&format!("price:{key}"), &price)?;
+        prices.insert(key, price.clone());
+        Ok((before, price))
     }
 
-    /// 删除定价
-    pub fn delete_price(&self, model: &str) -> anyhow::Result<()> {
-        self.store.delete(&format!("price:{model}"))?;
-        self.prices.write().remove(model);
-        Ok(())
+    /// Refuse to delete an ambiguous legacy group; removing only one row
+    /// could expose another price or implicitly relist a model.
+    pub fn delete_price(&self, model: &str) -> anyhow::Result<Option<ModelPrice>> {
+        let mut prices = self.prices.write();
+        anyhow::ensure!(
+            self.price_catalog_loaded.load(Ordering::Relaxed),
+            "定价目录未成功加载"
+        );
+        if let Some((key, _)) = Self::find_unique_price(&prices, model)? {
+            let key = key.to_owned();
+            self.store.delete(&format!("price:{key}"))?;
+            return Ok(prices.remove(&key));
+        }
+        Ok(None)
     }
 
     // ── 倍率配置 ──────────────────────────────────────────────────
@@ -675,18 +758,77 @@ impl PricingStore {
     ///
     /// P2-13：在任何写入/发布之前校验全部值（有限非负）——负数会把模型变
     /// 免费、Inf 会让扣费恒失败；坏值不落盘、不进内存。
-    pub fn update_ratios(&self, ratios: RatioConfig) -> anyhow::Result<RatioConfig> {
+    pub fn update_ratios(
+        &self,
+        mut ratios: RatioConfig,
+    ) -> anyhow::Result<(RatioConfig, RatioConfig)> {
         let mut current = self.ratios.write();
-        self.persist_ratios(&mut current, ratios)
+        // Legacy PUT remains a replacement, but cannot destructively resolve
+        // already-ambiguous identities or introduce a new duplicate.
+        let mut prior: HashMap<String, Vec<&String>> = HashMap::new();
+        for key in current.model_ratio.keys() {
+            prior
+                .entry(model_ratio_identity(key))
+                .or_default()
+                .push(key);
+        }
+        let mut seen = HashSet::with_capacity(ratios.model_ratio.len());
+        let mut normalized = HashMap::with_capacity(ratios.model_ratio.len());
+        for (key, value) in &ratios.model_ratio {
+            let identity = model_ratio_identity(key);
+            anyhow::ensure!(!identity.is_empty(), "模型倍率名称不能为空");
+            if let Some(previous) = prior.get(&identity).filter(|keys| keys.len() > 1) {
+                if !previous.contains(&key) || current.model_ratio.get(key) != Some(value) {
+                    return Err(PriceIdentityConflict.into());
+                }
+                normalized.insert(key.clone(), *value);
+                continue;
+            }
+            if !seen.insert(identity.clone()) {
+                return Err(PriceIdentityConflict.into());
+            }
+            let physical_key = prior
+                .get(&identity)
+                .map_or_else(|| key.trim().to_owned(), |keys| keys[0].clone());
+            normalized.insert(physical_key, *value);
+        }
+        for keys in prior.values().filter(|keys| keys.len() > 1) {
+            if keys.iter().any(|key| !normalized.contains_key(*key)) {
+                return Err(PriceIdentityConflict.into());
+            }
+        }
+        ratios.model_ratio = normalized;
+        let before = current.clone();
+        let after = self.persist_ratios(&mut current, ratios)?;
+        Ok((before, after))
     }
 
-    /// Re-read and mutate under the same lock used by full replacements.
-    pub fn edit_ratios(&self, edit: impl FnOnce(&mut RatioConfig) -> bool) -> anyhow::Result<()> {
+    /// A combined price/ratio update must refuse an existing ambiguous ratio
+    /// before saving the associated price. The write checks again under lock.
+    pub(crate) fn check_model_ratio_identity(&self, model: &str) -> anyhow::Result<()> {
+        unique_model_ratio_key(&self.ratios.read().model_ratio, model)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_model_ratio(&self, model: &str, value: Option<f64>) -> anyhow::Result<()> {
+        anyhow::ensure!(!model.trim().is_empty(), "模型倍率名称不能为空");
         let mut current = self.ratios.write();
-        let mut next = current.clone();
-        if edit(&mut next) {
-            self.persist_ratios(&mut current, next)?;
+        let existing = unique_model_ratio_key(&current.model_ratio, model)?;
+        if existing
+            .and_then(|key| current.model_ratio.get(key))
+            .copied()
+            == value
+        {
+            return Ok(());
         }
+        let key = existing.map_or_else(|| model.trim().to_owned(), |key| key.to_owned());
+        let mut next = current.clone();
+        if let Some(value) = value {
+            next.model_ratio.insert(key, value);
+        } else {
+            next.model_ratio.remove(&key);
+        }
+        self.persist_ratios(&mut current, next)?;
         Ok(())
     }
 
@@ -698,19 +840,37 @@ impl PricingStore {
         let mut current = self.ratios.write();
         let before = current.clone();
         let mut next = before.clone();
-        for (target, changes) in [
-            (&mut next.model_ratio, &patch.model_ratio),
-            (&mut next.group_ratio, &patch.group_ratio),
-        ] {
-            for (key, change) in changes {
-                if target.get(key).copied() != change.expected {
-                    return Ok(None);
-                }
-                if let Some(value) = change.value {
-                    target.insert(key.clone(), value);
-                } else {
-                    target.remove(key);
-                }
+        let mut model_changes = HashSet::with_capacity(patch.model_ratio.len());
+        for key in patch.model_ratio.keys() {
+            if !model_changes.insert(model_ratio_identity(key)) {
+                return Err(PriceIdentityConflict.into());
+            }
+            unique_model_ratio_key(&before.model_ratio, key)?;
+        }
+        for (key, change) in &patch.model_ratio {
+            let existing = unique_model_ratio_key(&before.model_ratio, key)?;
+            if existing
+                .and_then(|key| before.model_ratio.get(key))
+                .copied()
+                != change.expected
+            {
+                return Ok(None);
+            }
+            if let Some(value) = change.value {
+                let key = existing.map_or_else(|| key.trim().to_owned(), |key| key.to_owned());
+                next.model_ratio.insert(key, value);
+            } else if let Some(key) = existing {
+                next.model_ratio.remove(key);
+            }
+        }
+        for (key, change) in &patch.group_ratio {
+            if before.group_ratio.get(key).copied() != change.expected {
+                return Ok(None);
+            }
+            if let Some(value) = change.value {
+                next.group_ratio.insert(key.clone(), value);
+            } else {
+                next.group_ratio.remove(key);
             }
         }
         let after = self.persist_ratios(&mut current, next)?;
@@ -1102,11 +1262,7 @@ mod tests {
         }))
         .unwrap();
         s.update_ratios(baseline).unwrap();
-        s.edit_ratios(|next| {
-            next.model_ratio.insert("unrelated".to_owned(), 3.0);
-            true
-        })
-        .unwrap();
+        s.set_model_ratio("unrelated", Some(3.0)).unwrap();
         let patch = serde_json::from_value(serde_json::json!({
             "model_ratio": {"x": {"expected": 2.0, "value": 0.0}},
             "group_ratio": {"vip": {"expected": 0.8, "value": null}}
@@ -1126,6 +1282,109 @@ mod tests {
         // Existing clients may still explicitly replace the full snapshot.
         s.update_ratios(RatioConfig::default()).unwrap();
         assert_eq!(s.get_ratios().model_ratio("unrelated"), 1.0);
+    }
+
+    #[test]
+    fn model_ratio_writes_normalize_identity_but_keep_group_keys_exact() {
+        let s = store();
+        let baseline = RatioConfig {
+            model_ratio: HashMap::from([("Case-Model".to_owned(), 2.0)]),
+            group_ratio: HashMap::from([("Group".to_owned(), 3.0)]),
+        };
+        s.update_ratios(baseline).unwrap();
+
+        let patch = |expected| RatioPatch {
+            model_ratio: HashMap::from([(
+                " CASE-model ".to_owned(),
+                RatioChange {
+                    expected,
+                    value: Some(4.0),
+                },
+            )]),
+            group_ratio: HashMap::from([(
+                "group".to_owned(),
+                RatioChange {
+                    expected: None,
+                    value: Some(5.0),
+                },
+            )]),
+        };
+        assert!(s.patch_ratios(&patch(None)).unwrap().is_none());
+        assert_eq!(s.get_ratios().group_ratio("group"), 1.0);
+        let (_, after) = s.patch_ratios(&patch(Some(2.0))).unwrap().unwrap();
+        assert_eq!(
+            after.model_ratio,
+            HashMap::from([("Case-Model".to_owned(), 4.0)])
+        );
+        assert_eq!(after.model_ratio(" Case-Model "), 4.0);
+        assert_eq!(after.group_ratio("Group"), 3.0);
+        assert_eq!(after.group_ratio("group"), 5.0);
+        assert_eq!(after.group_ratio(" Group "), 1.0);
+
+        let (_, replaced) = s
+            .update_ratios(RatioConfig {
+                model_ratio: HashMap::from([(" case-model ".to_owned(), 6.0)]),
+                group_ratio: after.group_ratio,
+            })
+            .unwrap();
+        assert_eq!(
+            replaced.model_ratio,
+            HashMap::from([("Case-Model".to_owned(), 6.0)])
+        );
+        s.set_model_ratio("  case-MODEL  ", None).unwrap();
+        assert!(s.get_ratios().model_ratio.is_empty());
+        assert_eq!(s.get_ratios().group_ratio("Group"), 3.0);
+    }
+
+    #[test]
+    fn ambiguous_legacy_model_ratios_preserve_exact_reads_and_reject_mutations() {
+        let s = store();
+        let old = RatioConfig {
+            model_ratio: HashMap::from([
+                ("Legacy".to_owned(), 2.0),
+                ("legacy".to_owned(), 3.0),
+                ("upstream".to_owned(), 7.0),
+            ]),
+            group_ratio: HashMap::new(),
+        };
+        s.store.put(RATIO_KEY, &old).unwrap();
+        s.load().unwrap();
+        let current = s.get_ratios();
+        assert_eq!(current.model_ratio("Legacy"), 2.0);
+        assert_eq!(current.model_ratio("legacy"), 3.0);
+        assert_eq!(current.model_ratio("LEGACY"), 1.0);
+        assert_eq!(current.model_ratio_aliased("LEGACY", "upstream"), 1.0);
+        assert_eq!(current.model_ratio_aliased("unset", "upstream"), 7.0);
+
+        assert!(s.check_model_ratio_identity("legacy").is_err());
+        assert!(s.set_model_ratio(" Legacy ", None).is_err());
+        let edit: RatioPatch = serde_json::from_str(
+            r#"{"model_ratio":{"Legacy":{"expected":2,"value":4}},"group_ratio":{"New":{"expected":null,"value":2}}}"#,
+        )
+        .unwrap();
+        assert!(s.patch_ratios(&edit).is_err());
+        let duplicate_patch: RatioPatch = serde_json::from_str(
+            r#"{"model_ratio":{"New":{"expected":null,"value":2}," new ":{"expected":null,"value":3}}}"#,
+        )
+        .unwrap();
+        assert!(s.patch_ratios(&duplicate_patch).is_err());
+
+        let mut destructive = old.clone();
+        destructive.model_ratio.remove("legacy");
+        assert!(s.update_ratios(destructive).is_err());
+        let mut duplicate = old.clone();
+        duplicate.model_ratio.insert("New".into(), 2.0);
+        duplicate.model_ratio.insert(" new ".into(), 3.0);
+        assert!(s.update_ratios(duplicate).is_err());
+        assert_eq!(s.get_ratios().model_ratio, old.model_ratio);
+        assert!(s.get_ratios().group_ratio.is_empty());
+
+        let mut unrelated = old.clone();
+        unrelated.group_ratio.insert("Group".into(), 3.0);
+        s.update_ratios(unrelated).unwrap();
+        let persisted = s.store.get::<RatioConfig>(RATIO_KEY).unwrap().unwrap();
+        assert_eq!(persisted.model_ratio, old.model_ratio);
+        assert_eq!(persisted.group_ratio("Group"), 3.0);
     }
 
     #[test]
@@ -1389,16 +1648,18 @@ mod tests {
         let s = store();
         s.upsert_price(ModelPrice::new("GLM-5.3-Flash", 1.0, 2.0))
             .unwrap();
-        assert_eq!(s.canonical_name("glm-5.3-flash"), "GLM-5.3-Flash");
-        assert_eq!(s.canonical_name("GLM-5.3-Flash"), "GLM-5.3-Flash");
         assert_eq!(
-            s.canonical_name("never-seen"),
-            "never-seen",
-            "未命中保留请求原名（新建条目不改变大小写）"
+            s.get_price("glm-5.3-flash").unwrap().model_name,
+            "GLM-5.3-Flash"
         );
-        // 模拟写入口（下架）先过 canonical：只更新原条目，不制造副本。
+        assert_eq!(
+            s.get_price("GLM-5.3-Flash").unwrap().model_name,
+            "GLM-5.3-Flash"
+        );
+        assert!(s.get_price("never-seen").is_none());
+        // 下架请求可传小写，由 store 更新原条目，不制造副本。
         let mut delisted = s.get_price("glm-5.3-flash").unwrap();
-        delisted.model_name = s.canonical_name("glm-5.3-flash");
+        delisted.model_name = "glm-5.3-flash".to_owned();
         delisted.listed = false;
         s.upsert_price(delisted).unwrap();
         // 存储里该模型只能有一条（store 可能在空库时种子默认价，故按名过滤
@@ -1501,16 +1762,85 @@ mod tests {
             Some("GLM-5.3-Flash"),
             "应返回实际存储键，供后续精确 get_price 命中"
         );
-        // 精确键优先：两个大小写变体并存时，精确匹配胜出
-        s.upsert_price(ModelPrice::new("glm-5.3-flash", 9.0, 9.0))
+        // New writes update the unique original row and retain its display name.
+        let saved = s
+            .upsert_price(ModelPrice::new(" glm-5.3-flash ", 9.0, 9.0))
             .unwrap();
-        assert_eq!(s.get_price("glm-5.3-flash").unwrap().input_price, 9.0);
+        assert_eq!(saved.model_name, "GLM-5.3-Flash");
+        assert_eq!(s.get_price(" glm-5.3-flash ").unwrap().input_price, 9.0);
+        assert_eq!(
+            s.store.list("price:GLM-5.3-Flash").unwrap(),
+            vec!["price:GLM-5.3-Flash"]
+        );
+        assert!(s.store.list("price:glm-5.3-flash").unwrap().is_empty());
+        assert!(s.delete_price(" glm-5.3-flash ").unwrap().is_some());
+        assert!(s.get_price("GLM-5.3-Flash").is_none());
         // 倍率查找同口径（否则清单 lowercase 会让按原大小写配置的倍率静默失效）
         let mut ratios = RatioConfig::default();
         ratios.model_ratio.insert("GLM-5.3-Flash".to_string(), 2.5);
         assert_eq!(ratios.model_ratio("glm-5.3-flash"), 2.5);
         assert_eq!(ratios.model_ratio_aliased("glm-5.3-flash", "upstream"), 2.5);
     }
+    #[test]
+    fn legacy_price_collisions_keep_exact_reads_but_refuse_guesses_edits_and_deletes() {
+        let s = store();
+        s.store
+            .put("price:Legacy-X", &ModelPrice::new("Legacy-X", 1.0, 2.0))
+            .unwrap();
+        let mut hidden = ModelPrice::new("legacy-x", 9.0, 9.0);
+        hidden.listed = false;
+        s.store.put("price:legacy-x", &hidden).unwrap();
+        s.store
+            .put(
+                "price:payload-alias",
+                &ModelPrice::new("other-alias", 4.0, 4.0),
+            )
+            .unwrap();
+        s.load().unwrap();
+
+        assert_eq!(s.get_price("Legacy-X").unwrap().input_price, 1.0);
+        assert!(!s.get_price("legacy-x").unwrap().listed);
+        assert!(!s.is_available("LEGACY-X"));
+        for name in [" Legacy-X ", "other-alias", "payload-alias"] {
+            assert!(s.get_price(name).is_none());
+            assert!(s.upsert_price(ModelPrice::new(name, 0.0, 0.0)).is_err());
+            assert!(s.delete_price(name).is_err());
+        }
+        assert_eq!(s.store.list("price:Legacy-X").unwrap().len(), 1);
+        assert_eq!(s.store.list("price:legacy-x").unwrap().len(), 1);
+        assert_eq!(s.store.list("price:payload-alias").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn concurrent_case_and_trim_edits_share_one_row() {
+        let s = store();
+        std::thread::scope(|scope| {
+            for name in ["MiXeD-new", " mixed-new ", "MIXED-NEW"] {
+                let s = &s;
+                scope.spawn(move || {
+                    s.edit_price(name, |current| {
+                        let mut price = current
+                            .cloned()
+                            .unwrap_or_else(|| ModelPrice::new(name, 0.0, 0.0));
+                        price.input_price += 1.0;
+                        price
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(s.get_price("mixed-new").unwrap().input_price, 3.0);
+        assert_eq!(
+            s.store
+                .list("price:")
+                .unwrap()
+                .iter()
+                .filter(|key| { key.eq_ignore_ascii_case("price:mixed-new") })
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn aliased_pricing_prefers_requested_name() {
         // 对外名与上游名都定价时，按对外名计（「一个模型设一次价」语义）

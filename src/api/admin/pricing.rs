@@ -20,7 +20,7 @@ use super::common::{
 use crate::api::openai::customer_visible_from_flags;
 use crate::model::metadata::ModelMetadataRegistry;
 use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
-use crate::pricing::{ModelPrice, PricingStore};
+use crate::pricing::{ModelPrice, PriceIdentityConflict, PricingStore};
 use crate::token_estimate;
 use crate::user_group::allow_list_allows;
 
@@ -143,6 +143,14 @@ impl PriceRequest {
     }
 }
 
+pub(super) fn price_write_status(error: &anyhow::Error) -> StatusCode {
+    if error.is::<PriceIdentityConflict>() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
 /// 定价写入口的**单一合并逻辑**（审计 PP-03）：所有 `PriceRequest` 写入口
 /// （`POST /api/pricing` 与 legacy `/api/prices` 的两个 PUT/POST）共用。
 ///
@@ -151,25 +159,30 @@ impl PriceRequest {
 /// `created_at` 保留 —— 缺键 `listed` 会把已下架模型静默重新上架、缺键
 /// `official_*` 会清空官方基准价、大小写变体造双价。
 ///
-/// 返回 `Err(message)` 由调用方转 400（与旧 handler 的校验错误同形）。
+/// Validate, merge and persist under the same pricing catalog lock.
 pub(crate) fn apply_price_request(
     store: &PricingStore,
     body: &PriceRequest,
-) -> Result<ModelPrice, String> {
-    body.validate()?;
-    // 写入口归一：大小写不敏感命中已有条目 → 沿用首次写入的存储键。
-    let canonical = store.canonical_name(&body.model_name);
-    let existing = store.get_price(&canonical);
-    let mut price = body.to_model_price();
-    price.model_name = canonical;
-    Ok(merge_price_entry(
-        price,
-        existing.as_ref(),
-        body.official_input_price,
-        body.official_output_price,
-        body.official_cache_price,
-        body.listed,
-    ))
+) -> Result<(Option<ModelPrice>, ModelPrice), (StatusCode, Json<Value>)> {
+    body.validate()
+        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    store
+        .edit_price(&body.model_name, |existing| {
+            merge_price_entry(
+                body.to_model_price(),
+                existing,
+                body.official_input_price,
+                body.official_output_price,
+                body.official_cache_price,
+                body.listed,
+            )
+        })
+        .map_err(|error| {
+            error_response(
+                &format!("保存价格失败：{error}"),
+                price_write_status(&error),
+            )
+        })
 }
 
 /// 合并已有条目的「非本次请求」字段（纯函数，供三个写入口共用）：
@@ -500,49 +513,17 @@ pub async fn handle_add_pricing(
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    // 改动前快照（审计 PP-08）：写价是资金敏感配置，必须留 before/after。
-    let before = state
-        .pricing_store
-        .get_price(&body.model_name)
-        .and_then(|p| serde_json::to_value(p).ok());
-    // 校验 + canonical 归一 + official 三态 + listed/created_at 保留，
-    // 与 legacy `/api/prices`、`/api/models/price` 共用同一合并逻辑。
-    let mp = apply_price_request(&state.pricing_store, &body)
-        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
-    match state.pricing_store.upsert_price(mp.clone()) {
-        Ok(_) => {
-            let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(
-                &state,
-                &admin_id,
-                "price.upsert",
-                &mp.model_name,
-                before,
-                serde_json::to_value(&mp).ok(),
-            );
-            Ok(Json(json!({
-                "success": true,
-                "data": json!({
-                    "model_name": mp.model_name,
-                    "input_price": mp.input_price,
-                    "output_price": mp.output_price,
-                    "cache_price": mp.cache_price,
-                    "count_price": mp.count_price,
-                    "price_type": mp.price_type,
-                    "official_input_price": mp.official_input_price,
-                    "official_output_price": mp.official_output_price,
-                    "official_cache_price": mp.official_cache_price,
-                    "listed": mp.listed,
-                    "created_at": mp.created_at,
-                    "updated_at": mp.updated_at,
-                })
-            })))
-        }
-        Err(e) => Err(error_response(
-            &format!("Failed to add pricing: {e}"),
-            StatusCode::BAD_REQUEST,
-        )),
-    }
+    let (before, price) = apply_price_request(&state.pricing_store, &body)?;
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    record_audit(
+        &state,
+        &admin_id,
+        "price.upsert",
+        &price.model_name,
+        before.and_then(|p| serde_json::to_value(p).ok()),
+        serde_json::to_value(&price).ok(),
+    );
+    Ok(Json(json!({ "success": true, "data": price })))
 }
 
 /// 删除模型定价
@@ -552,27 +533,19 @@ pub async fn handle_delete_pricing(
     Path(model_name): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    // 大小写不敏感定位实际存储键：`get_price` 是大小写不敏感查找，而
-    // `delete_price` 是精确删除 —— 不先归一，「配置 GLM-5.3、删除 glm-5.3」
-    // 会删不掉（内存与落盘键都对不上）。
-    let canonical = state
-        .pricing_store
-        .get_price(&model_name)
-        .map(|p| p.model_name)
-        .unwrap_or(model_name);
-    let before = state
-        .pricing_store
-        .get_price(&canonical)
-        .and_then(|p| serde_json::to_value(p).ok());
-    match state.pricing_store.delete_price(&canonical) {
-        Ok(_) => {
+    match state.pricing_store.delete_price(&model_name) {
+        Ok(removed) => {
+            let canonical = removed
+                .as_ref()
+                .map_or(model_name.trim(), |p| &p.model_name);
+            let before = removed.as_ref().and_then(|p| serde_json::to_value(p).ok());
             let admin_id = admin_id_from_session(&state, &headers).await;
-            record_audit(&state, &admin_id, "price.remove", &canonical, before, None);
+            record_audit(&state, &admin_id, "price.remove", canonical, before, None);
             Ok(Json(json!({ "success": true, "data": null })))
         }
         Err(e) => Err(error_response(
             &format!("Failed to delete pricing: {e}"),
-            StatusCode::BAD_REQUEST,
+            price_write_status(&e),
         )),
     }
 }
@@ -1880,7 +1853,7 @@ mod tests {
         const SRC: &str = include_str!("pricing.rs");
         const MANAGE_SRC: &str = include_str!("model_manage.rs");
         const LEGACY_SRC: &str = include_str!("legacy.rs");
-        let needle = concat!("canonical_na", "me(");
+        let needle = concat!("edit_pr", "ice(");
         assert!(
             SRC.contains(needle),
             "POST /api/pricing 写入口必须归一存储键（大小写不敏感命中）"
@@ -2105,7 +2078,7 @@ mod tests {
             "output_price": 3.0,
         }))
         .unwrap();
-        let merged = apply_price_request(&pricing, &body).unwrap();
+        let (_, merged) = apply_price_request(&pricing, &body).unwrap();
         assert_eq!(merged.model_name, "GLM-5.3", "大小写变体沿用首次存储键");
         assert!(!merged.listed, "缺键 listed 不得把已下架模型重新上架");
         assert_eq!(
@@ -2126,7 +2099,7 @@ mod tests {
             "listed": true,
         }))
         .unwrap();
-        let merged = apply_price_request(&pricing, &cleared).unwrap();
+        let (_, merged) = apply_price_request(&pricing, &cleared).unwrap();
         assert_eq!(merged.official_input_price, None, "显式 null = 清空");
         assert!(merged.listed, "显式 listed=true = 重新上架");
 

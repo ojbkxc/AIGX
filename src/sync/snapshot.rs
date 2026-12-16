@@ -8,7 +8,8 @@
 //! ```
 //!
 //! ── 数据范围（唯一判定入口 [`is_synced_key`]）───────────────
-//! 同步的是 FileStore KV 里**除日志与云同步自身状态之外**的全部键：
+//! 同步的是允许在线写入的 FileStore KV：
+//!   · 排除用户、账本及销售定价（含倍率、工具价和初始化标记）；完整显式备份仍保留；
 //!   · 排除请求日志 / 审计日志（`reqlog:` / `auditlog:`，体积大且是本机痕迹）；
 //!   · 排除 `sync:config` / `sync:status` / `sync:key_versions`——配置里有远端
 //!     凭据密文，传上云等于把钥匙放进云盘；
@@ -159,21 +160,22 @@ pub fn hash_entries(entries: &BTreeMap<String, SyncEntry>) -> String {
     }
 }
 
-/// A balance and its related records must not be restored as independent keys
-/// while the server is accepting writes. Keep this list shared with backups.
+/// A balance or the sales catalog must not be restored as independent keys
+/// while the server is accepting writes. Keep this policy shared with backups.
 pub(crate) fn requires_offline_restore(key: &str) -> bool {
-    [
-        "user:", // Includes durable wallet renewal consent and charge receipts.
-        "order:",
-        "suborder:",
-        "usersub:",
-        "wallet_event:",
-        "redemption:",
-        "redemption_code:",
-        "checkin:",
-    ]
-    .iter()
-    .any(|prefix| key.starts_with(prefix))
+    crate::pricing::is_sales_pricing_storage_key(key)
+        || [
+            "user:", // Includes durable wallet renewal consent and charge receipts.
+            "order:",
+            "suborder:",
+            "usersub:",
+            "wallet_event:",
+            "redemption:",
+            "redemption_code:",
+            "checkin:",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
 }
 
 /// 这个 KV 键要不要进云同步。**唯一判定入口**。
@@ -694,6 +696,55 @@ mod tests {
         })
         .unwrap();
         assert_eq!(written, 1);
+    }
+
+    #[test]
+    fn sales_catalog_is_not_exported_or_applied_by_regular_cloud_sync() {
+        let keys = [
+            "price:Model-X",
+            "price: model-x ",
+            "ratio_config",
+            "tool_price_setting.prices",
+            "pricing_seeded",
+            "pricing_unit_cny_migrated",
+        ];
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = FileStore::new(dir.path().to_owned());
+        for key in keys {
+            store.put(key, &json!({"local": true})).unwrap();
+        }
+        store.put("channel:new", &json!(1)).unwrap();
+        let (local, versions) = build(&store, &BTreeMap::new(), 1).unwrap();
+        assert_eq!(local.entries.len(), 1);
+        assert_eq!(versions.len(), 1);
+        assert!(local.entries.contains_key("channel:new"));
+        assert!(!requires_offline_restore("ratio_config.unrelated"));
+        assert!(!requires_offline_restore("tool_price_setting.prices.note"));
+        assert!(!requires_offline_restore("substring:price:model"));
+
+        let mut old_entries = keys
+            .into_iter()
+            .map(|key| (key, entry(2, json!({"remote": true}))))
+            .collect::<Vec<_>>();
+        old_entries.push(("channel:new", entry(2, json!(2))));
+        let legacy = snapshot(&old_entries);
+        for mode in [MergeMode::Merge, MergeMode::Remote] {
+            let outcome = merge(&local, &legacy, mode);
+            assert_eq!(outcome.stats.protected_remote_keys, keys.len());
+            assert_eq!(outcome.stats.ignored_remote_keys, keys.len());
+            assert_eq!(outcome.writes.len(), 1);
+            assert_eq!(outcome.merged.len(), 1);
+        }
+        // Even direct apply without a preceding merge cannot write the old sales entries.
+        let writes = legacy.entries.into_iter().collect::<Vec<_>>();
+        assert_eq!(apply(&store, &writes).unwrap(), 1);
+        assert_eq!(store.get::<Value>("channel:new").unwrap(), Some(json!(2)));
+        for key in keys {
+            assert_eq!(
+                store.get::<Value>(key).unwrap(),
+                Some(json!({"local": true}))
+            );
+        }
     }
 
     #[test]

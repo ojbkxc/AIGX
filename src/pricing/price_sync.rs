@@ -10,6 +10,7 @@
 //! 逐条 upsert 到 `PricingStore`（不引入 burncloud 的多币种/分层定价复杂度）。
 
 #![allow(dead_code)] // 价格周期同步（预留，未启动）
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -288,16 +289,24 @@ impl PriceSyncService {
             ..Default::default()
         };
 
+        let mut identities = HashMap::new();
         for remote in &config.models {
-            if remote.model_name.is_empty() {
+            *identities
+                .entry(remote.model_name.trim().to_ascii_lowercase())
+                .or_insert(0usize) += 1;
+        }
+        for remote in &config.models {
+            let name = remote.model_name.trim();
+            if name.is_empty() || identities[&name.to_ascii_lowercase()] > 1 {
                 result.errors += 1;
                 continue;
             }
-            // P0 字段级合并：先读本地已有条目，远端缺失的字段（None）保留本地值，
-            // 避免手动/周期同步把管理员配的按次价、缓存价、free/count 类型抹掉。
-            let local = self.store.get_price(&remote.model_name);
-            let price = remote.merge_with_local(local.as_ref());
-            match self.store.upsert_price(price) {
+            // Merge under the catalog lock so missing remote fields preserve the
+            // latest local values rather than a stale admin edit snapshot.
+            match self
+                .store
+                .edit_price(&remote.model_name, |local| remote.merge_with_local(local))
+            {
                 Ok(_) => result.models_synced += 1,
                 Err(e) => {
                     tracing::error!("upsert 定价失败 (model={}): {}", remote.model_name, e);
@@ -602,6 +611,37 @@ mod tests {
         let result = svc.apply_remote_config(&config, "test").await.unwrap();
         assert_eq!(result.models_synced, 0);
         assert_eq!(result.errors, 1);
+    }
+
+    #[tokio::test]
+    async fn remote_collisions_do_not_replace_or_relist_a_local_row() {
+        crate::install_rustls_provider_for_tests();
+        let store = pricing_store();
+        let mut existing = ModelPrice::new("Local-Price", 1.0, 2.0);
+        existing.listed = false;
+        existing.official_input_price = Some(5.0);
+        store.upsert_price(existing).unwrap();
+        let svc = PriceSyncService::new(store.clone());
+        let ambiguous: RemotePricingConfig = serde_json::from_str(
+            r#"{"models":[{"model_name":" local-price ","input_price":9.0},{"model_name":"LOCAL-PRICE","input_price":10.0}]}"#,
+        )
+        .unwrap();
+        let result = svc.apply_remote_config(&ambiguous, "test").await.unwrap();
+        assert_eq!(result.models_synced, 0);
+        assert_eq!(result.errors, 2);
+        assert_eq!(store.get_price("local-price").unwrap().input_price, 1.0);
+
+        let single: RemotePricingConfig = serde_json::from_str(
+            r#"{"models":[{"model_name":" local-price ","input_price":3.0}]}"#,
+        )
+        .unwrap();
+        let result = svc.apply_remote_config(&single, "test").await.unwrap();
+        assert_eq!(result.models_synced, 1);
+        let updated = store.get_price("local-price").unwrap();
+        assert_eq!(updated.model_name, "Local-Price");
+        assert_eq!(updated.input_price, 3.0);
+        assert_eq!(updated.official_input_price, Some(5.0));
+        assert!(!updated.listed);
     }
 
     #[tokio::test]
