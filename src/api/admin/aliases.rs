@@ -128,8 +128,10 @@ const STATS_DEFAULT_RANGE: &str = "7";
 /// 天**并在响应里带 `rangeClamped: true`，让调用方看得出这个差 —— 静默给一小段
 /// 数据比给一个明确的夹紧标记更容易被误读成「就这么多」。
 const STATS_ALL_MAX_DAYS: u32 = 365;
-/// `/api/stats/requests` 的每页硬上限（与 AIGX 日志列表 `PAGE_SIZE_MAX` 同量级）。
-const STATS_REQUESTS_MAX_LIMIT: usize = 500;
+/// `/api/stats/requests` 的每页硬上限：必须与日志存储实际执行的 `size` 夹紧值
+/// 一致（`RequestLogStore::PAGE_SIZE_MAX`），否则 offset → page 换算与响应
+/// `limit` 会承诺超过实际返回的行数，翻页会跳过/重复记录。
+const STATS_REQUESTS_MAX_LIMIT: usize = crate::log::RequestLogStore::PAGE_SIZE_MAX;
 /// `/api/stats/requests` 的每页缺省条数（与 A2A `DEFAULT_LIMIT` 一致）。
 const STATS_REQUESTS_DEFAULT_LIMIT: usize = 50;
 /// 筛选候选 / 原始正文的窗口回溯上限（秒）：一年。
@@ -783,14 +785,19 @@ fn stats_overview_json(source: &Value) -> Value {
 /// AIGX 的 `RequestLog` 没有状态字符串：`status_code == 0` 是在途占位行（转发
 /// 一开始就写），有 `error_msg` 或 4xx/5xx 是失败，其余成功 —— 与 AIGX 日志列表
 /// 的 `status=ok/error` 过滤口径同源（`RequestLogStore::list_with_filter_ext`）。
-fn request_status(status_code: u64, error: Option<&str>) -> &'static str {
+fn request_status(status_code: u64, error: Option<&str>, cache_hit: bool) -> &'static str {
     if status_code == 0 {
         return "running";
     }
-    if error.is_some_and(|text| !text.trim().is_empty()) || status_code >= 400 {
-        return "failed";
+    // Keep this predicate identical to `RequestLogExtraFilters`: 2xx only,
+    // non-blank error text, cache hits remain ok, and non-2xx is failed.
+    let failed = !(200..300).contains(&status_code)
+        || (error.is_some_and(|text| !text.trim().is_empty()) && !cache_hit);
+    if failed {
+        "failed"
+    } else {
+        "ok"
     }
-    "ok"
 }
 
 /// 一条 AIGX 请求日志 → A2A 请求行（映射表见文件头）。
@@ -805,6 +812,10 @@ fn stats_row_json(row: &Value) -> Value {
         .get("error_msg")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let cache_hit = row
+        .get("cache_hit")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let id = row
         .get("request_id")
         .and_then(Value::as_str)
@@ -832,7 +843,7 @@ fn stats_row_json(row: &Value) -> Value {
         "upstreamModel": model,
         "clientModel": client_model,
         "provider": row.get("provider").and_then(Value::as_str).unwrap_or_default(),
-        "status": request_status(status_code, error.as_deref()),
+        "status": request_status(status_code, error.as_deref(), cache_hit),
         "durationMs": row.get("latency_ms").and_then(Value::as_u64).unwrap_or(0),
         "firstResponseMs": row.get("first_response_ms").and_then(Value::as_u64),
         "attempts": row.get("attempts").and_then(Value::as_u64).unwrap_or(0),
@@ -844,7 +855,7 @@ fn stats_row_json(row: &Value) -> Value {
         "client": row.get("client_name").and_then(Value::as_str).unwrap_or_default(),
         "apiKeyId": row.get("key_id").and_then(Value::as_str),
         // AIGX 独有的一维（A2A 没有）：缓存命中标记，报表按它算命中率
-        "cacheHit": row.get("cache_hit").and_then(Value::as_bool).unwrap_or(false),
+        "cacheHit": cache_hit,
         "costUsd": quota_to_usd(row.get("cost").and_then(Value::as_i64).unwrap_or(0)),
     })
 }
@@ -913,11 +924,33 @@ pub async fn stats_summary(
     })))
 }
 
+/// Normalize the `status` query value to the canonical log-store value.
+///
+/// A2A rows report `ok` / `failed` / `running` while AIGX logs historically
+/// used `ok` / `error`; `failed` is the same filter outcome as `error`.
+/// Unknown values are reported back in `ignoredFilters` instead of silently
+/// changing the meaning of the request.
+fn normalize_status_request(params: &Params) -> (Option<&'static str>, bool) {
+    let Some(raw) = text_of(params, "status") else {
+        return (None, false);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "ok" => (Some("ok"), false),
+        "error" | "failed" => (Some("error"), false),
+        "running" => (Some("running"), false),
+        _ => (None, true),
+    }
+}
+
 /// GET /api/stats/requests?offset=&limit=&model=&provider=&status=&start=&end=
 ///
-/// `provider` / `apiKey` 两个维度 AIGX 的日志存储没有对应过滤列（`RequestLogStore
-/// ::list_with_filter_ext` 只认 user/model/channel/status/keyword/client/时间窗），
-/// 这里**不假装筛过**：把被忽略的参数名放进 `ignoredFilters` 如实回给调用方。
+/// `status` accepts the A2A vocabulary (`ok` / `failed` / `running`) as well as
+/// the AIGX spelling `error`; `failed` maps to `error`.
+///
+/// `provider` / `apiKey` two dimensions have no corresponding filter column in
+/// AIGX's log store (`RequestLogStore::list_with_filter_ext` only accepts
+/// user/model/channel/status/keyword/client/time window). We **don't pretend**
+/// they were filtered: ignored parameter names are returned in `ignoredFilters`.
 pub async fn stats_requests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -934,20 +967,15 @@ pub async fn stats_requests(
     if text_of(&params, "apiKey").is_some() {
         ignored.push("apiKey");
     }
-    let requested_status = text_of(&params, "status");
-    let status = requested_status
-        .as_deref()
-        .filter(|value| matches!(*value, "ok" | "error"))
-        .map(str::to_string);
-    if requested_status.is_some() && status.is_none() {
-        // `running` 在 AIGX 不是日志过滤值（在途行要读 `inflight` 表）
+    let (status, status_ignored) = normalize_status_request(&params);
+    if status_ignored {
         ignored.push("status");
     }
     let query = super::logs::RequestLogQuery {
         user: None,
         model: text_of(&params, "model"),
         channel: text_of(&params, "channel"),
-        status,
+        status: status.map(str::to_string),
         keyword: text_of(&params, "keyword"),
         client: text_of(&params, "client"),
         key_suffix: None,
@@ -1639,12 +1667,45 @@ mod alias_extension_tests {
 
     #[test]
     fn request_status_is_three_state() {
-        assert_eq!(request_status(0, None), "running");
-        assert_eq!(request_status(200, None), "ok");
-        assert_eq!(request_status(500, None), "failed");
-        assert_eq!(request_status(200, Some("上游超时")), "failed");
+        assert_eq!(request_status(0, None, false), "running");
+        assert_eq!(request_status(200, None, false), "ok");
+        assert_eq!(request_status(500, None, false), "failed");
+        assert_eq!(request_status(200, Some("上游超时"), false), "failed");
         // 全空白的错误文案不算错误（与 `list_with_filter_ext` 的判据一致）
-        assert_eq!(request_status(200, Some("   ")), "ok");
+        assert_eq!(request_status(200, Some("   "), false), "ok");
+        // 缓存命中用 error_msg="cache_hit" 标记，状态仍是成功
+        assert_eq!(request_status(200, Some("cache_hit"), true), "ok");
+        assert_eq!(request_status(500, Some("cache_hit"), true), "failed");
+        // 与状态筛选同一 2xx 口径：非 2xx 记录为 failed
+        assert_eq!(request_status(302, None, false), "failed");
+    }
+
+    #[test]
+    fn stats_status_param_accepts_a2a_aliases_and_reports_unknown() {
+        assert_eq!(
+            normalize_status_request(&params(&[])),
+            (None, false)
+        );
+        assert_eq!(
+            normalize_status_request(&params(&[("status", " OK ")])),
+            (Some("ok"), false)
+        );
+        assert_eq!(
+            normalize_status_request(&params(&[("status", "error")])),
+            (Some("error"), false)
+        );
+        assert_eq!(
+            normalize_status_request(&params(&[("status", "failed")])),
+            (Some("error"), false)
+        );
+        assert_eq!(
+            normalize_status_request(&params(&[("status", "running")])),
+            (Some("running"), false)
+        );
+        assert_eq!(
+            normalize_status_request(&params(&[("status", "paused")])),
+            (None, true)
+        );
     }
 
     /// 分页换算：offset/limit → page/size，并对「无法整页表达」如实标记。
@@ -1668,7 +1729,13 @@ mod alias_extension_tests {
         assert_eq!(page.offset, 0);
         assert_eq!(page.limit, STATS_REQUESTS_DEFAULT_LIMIT);
         let page = StatsPage::from_params(&params(&[("limit", "9999")]));
-        assert_eq!(page.limit, STATS_REQUESTS_MAX_LIMIT);
+        assert_eq!(
+            page.limit,
+            STATS_REQUESTS_MAX_LIMIT,
+            "limit must not exceed the store clamp or pagination skips rows"
+        );
+        assert_eq!(page.limit, crate::log::RequestLogStore::PAGE_SIZE_MAX);
+        assert_eq!(page.limit, 100);
         let page = StatsPage::from_params(&params(&[("limit", "0")]));
         assert_eq!(page.limit, STATS_REQUESTS_DEFAULT_LIMIT);
     }

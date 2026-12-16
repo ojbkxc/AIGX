@@ -87,6 +87,19 @@ type SourceFilter = 'all' | 'channel';
 /** 排序档位（对齐 Agent2API 3.6.1 `SORT_FILTER_OPTIONS`：默认 / 倍率升降 / 单价升降） */
 type SortMode = 'default' | 'ratio-asc' | 'ratio-desc' | 'price-asc' | 'price-desc';
 
+const STATE_FILTER_VALUES: readonly StateFilter[] = ['all', 'on', 'off', 'mapped'];
+const PRICE_FILTER_VALUES: readonly PriceFilter[] = ['all', 'priced', 'unpriced'];
+const SORT_MODES: readonly SortMode[] = ['default', 'ratio-asc', 'ratio-desc', 'price-asc', 'price-desc'];
+
+/** 精确模型链接（?model=）：忽略大小写，命中模型 ID 或任一对外别名，但不做部分匹配。 */
+function matchesLinkedModel(model: ManagedModel, linked: string): boolean {
+  const wanted = linked.trim().toLowerCase();
+  if (!wanted) return false;
+  if (model.id.toLowerCase() === wanted) return true;
+  if ((model.aliases ?? []).some((alias) => alias.trim().toLowerCase() === wanted)) return true;
+  return (model.alias_entries ?? []).some((entry) => entry.alias.trim().toLowerCase() === wanted);
+}
+
 /**
  * 能力圆点定义（对齐 Agent2API caps 列圆点：工具/图像/音频/视频/思考）。
  * match 命中 = 「可用」；capabilities 存在但该圆点未命中 = 「不可用」（灰实底）；
@@ -365,7 +378,9 @@ export default function ModelManage(): JSX.Element {
   // ── 筛选（落盘记忆，对齐 Agent2API models-filters） ──
   const mmFilters = getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', visibility: 'visible', price: 'all', source: 'all', sort: 'default', navKey: 'all', query: '' });
   const [navKey, setNavKey] = useState<string>(mmFilters.navKey || 'all');
-  const [stateFilter, setStateFilter] = useState<StateFilter>(mmFilters.state as StateFilter);
+  const [stateFilter, setStateFilter] = useState<StateFilter>(
+    STATE_FILTER_VALUES.includes(mmFilters.state as StateFilter) ? (mmFilters.state as StateFilter) : 'all',
+  );
   /**
    * 可见性筛选（默认 `visible`，与 Agent2API `DEFAULT_FILTERS.visibility` 同值）。
    *
@@ -377,11 +392,15 @@ export default function ModelManage(): JSX.Element {
       ? (mmFilters.visibility as VisibilityFilter)
       : 'visible',
   );
-  const [priceFilter, setPriceFilter] = useState<PriceFilter>(mmFilters.price as PriceFilter);
+  const [priceFilter, setPriceFilter] = useState<PriceFilter>(
+    PRICE_FILTER_VALUES.includes(mmFilters.price as PriceFilter) ? (mmFilters.price as PriceFilter) : 'all',
+  );
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
     mmFilters.source === 'channel' ? 'channel' : 'all',
   );
-  const [sortMode, setSortMode] = useState<SortMode>(mmFilters.sort as SortMode);
+  const [sortMode, setSortMode] = useState<SortMode>(
+    SORT_MODES.includes(mmFilters.sort as SortMode) ? (mmFilters.sort as SortMode) : 'default',
+  );
   const [channelFilter, setChannelFilter] = useState(() => navKey.startsWith('ch:') ? navKey.slice(3) : 'all');
   const [query, setQuery] = useState<string>(mmFilters.query || '');
   const matchesModelSearch = useMemo(createModelSearchMatcher, []);
@@ -1184,7 +1203,9 @@ export default function ModelManage(): JSX.Element {
     const navProvider = navIsProvider ? navKey.slice(3) : '';
     const out = list.filter((m) => {
       // An exact search result is intentional, even if saved filters hide it.
-      if (linkedModelId) return m.id === linkedModelId;
+      // `/api/models/available` links here with lowercased IDs or aliases while
+      // the manage view keeps the channel's original spelling.
+      if (linkedModelId) return matchesLinkedModel(m, linkedModelId);
       if (navIsChannel && !m.sources.some((s) => s.channel_id === navChannelId)) return false;
       if (navIsProvider && m.provider !== navProvider) return false;
       if (stateFilter === 'on' && !m.enabled) return false;
@@ -1217,7 +1238,8 @@ export default function ModelManage(): JSX.Element {
           if (bp == null) return -1;
           return (ap - bp) * dir || a.id.localeCompare(b.id);
         }
-        return (a.model_ratio - b.model_ratio) * dir || a.id.localeCompare(b.id);
+        const ratio = (m: ManagedModel): number => (Number.isFinite(m.model_ratio) ? m.model_ratio : 1);
+        return (ratio(a) - ratio(b)) * dir || a.id.localeCompare(b.id);
       });
     }
     return out;
@@ -2326,8 +2348,12 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   const cid = e.target.value;
                   leaveLinkedModel(true);
                   setChannelFilter(cid);
-                  // Keep sidebar and table scope aligned when leaving its channel view.
-                  if (navKey.startsWith('ch:')) setNavKey(cid === 'all' ? 'all' : `ch:${cid}`);
+                  // Sidebar, title and table all filter by channel: keep them aligned.
+                  if (cid === 'all') {
+                    if (navKey.startsWith('ch:')) setNavKey('all');
+                  } else {
+                    setNavKey(`ch:${cid}`);
+                  }
                 }}
                 aria-label={t('供应商筛选')}
               >

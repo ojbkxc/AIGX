@@ -1024,10 +1024,16 @@ impl RequestLogExtraFilters {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty())
         }
+        let status = normalized(status).and_then(|raw| match raw.as_str() {
+            "ok" => Some("ok"),
+            // A2A row status uses `failed`; AIGX uses `error`. They are the
+            // same filter outcome, so accept both instead of ignoring `failed`.
+            "error" | "failed" => Some("error"),
+            "running" => Some("running"),
+            _ => None,
+        });
         Self {
-            status: status
-                .filter(|s| matches!(*s, "ok" | "error"))
-                .map(str::to_owned),
+            status: status.map(str::to_owned),
             keyword: normalized(keyword),
             client: normalized(client),
             key_suffix: normalized(key_suffix),
@@ -1052,13 +1058,23 @@ impl RequestLogExtraFilters {
             return false;
         }
 
+        let error_text = l
+            .error_msg
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
         let status_match = match self.status.as_deref() {
-            Some("ok") => (200..300).contains(&l.status_code),
+            // Keep these predicates aligned with the derived row status
+            // (running/ok/failed): whitespace-only errors are not failures,
+            // cache hits stay successful, and a running placeholder (code 0)
+            // is neither ok nor error.
+            Some("ok") => (200..300).contains(&l.status_code) && !(error_text && !l.cache_hit),
             // P2-11：缓存命中用 `error_msg="cache_hit"` 做标记（成功 200），
             // 「仅失败」筛选必须排除它，否则缓存命中会混进失败列表。
             Some("error") => {
-                !(200..300).contains(&l.status_code) || (l.error_msg.is_some() && !l.cache_hit)
+                l.status_code != 0
+                    && (!(200..300).contains(&l.status_code) || (error_text && !l.cache_hit))
             }
+            Some("running") => l.status_code == 0,
             _ => true,
         };
         status_match
@@ -4321,6 +4337,76 @@ mod tests {
             true,
         );
         assert_eq!(ok_total, 1, "缓存命中仍属成功请求");
+    }
+
+    #[test]
+    fn status_filter_aliases_and_predicates_stay_consistent() {
+        let s = store();
+        let mut running = RequestLog::new();
+        running.status_code = 0;
+        let mut ok = RequestLog::new();
+        ok.status_code = 200;
+        let mut whitespace_error = RequestLog::new();
+        whitespace_error.status_code = 200;
+        whitespace_error.error_msg = Some("   ".to_string());
+        let mut cached = RequestLog::new();
+        cached.status_code = 200;
+        cached.error_msg = Some("cache_hit".to_string());
+        cached.cache_hit = true;
+        let mut failed_with_error = RequestLog::new();
+        failed_with_error.status_code = 200;
+        failed_with_error.error_msg = Some("boom".to_string());
+        let mut failed_status = RequestLog::new();
+        failed_status.status_code = 500;
+        let mut redirect = RequestLog::new();
+        redirect.status_code = 302;
+        for row in [
+            running,
+            ok,
+            whitespace_error,
+            cached,
+            failed_with_error,
+            failed_status,
+            redirect,
+        ] {
+            s.requests.add(row).unwrap();
+        }
+
+        let rows_for = |status: &str| {
+            s.requests
+                .list_with_filter_ext(
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &RequestLogExtraFilters::new(Some(status), None, None, None),
+                    1,
+                    50,
+                    true,
+                )
+                .0
+        };
+
+        let ok_rows = rows_for("OK");
+        assert_eq!(ok_rows.len(), 3, "ok = 2xx without a real error (cache hit stays ok)");
+        assert!(ok_rows.iter().all(|row| row.status_code == 200));
+        assert!(ok_rows.iter().any(|row| row.cache_hit));
+        assert!(ok_rows.iter().any(|row| row.error_msg.as_deref() == Some("   ")));
+
+        for status in ["error", "failed"] {
+            let rows = rows_for(status);
+            assert_eq!(rows.len(), 3, "failed alias == error (running and cache hits excluded)");
+            assert!(rows.iter().all(|row| row.status_code != 0));
+            assert!(rows.iter().all(|row| !row.cache_hit));
+        }
+
+        let running_rows = rows_for("running");
+        assert_eq!(running_rows.len(), 1);
+        assert_eq!(running_rows[0].status_code, 0);
+
+        // Unknown values stay ignored (no filtering) instead of producing an empty page.
+        assert_eq!(rows_for("bogus").len(), 7);
     }
 
     #[test]
