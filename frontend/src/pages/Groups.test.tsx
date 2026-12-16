@@ -36,7 +36,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const GROUPS = [
   { name: 'default', ratio: 1, allowed_models: [], description: '' },
-  { name: 'vip', ratio: 2, allowed_models: ['gpt-4'], purge_enabled: false, description: 'VIP 分组' },
+  { name: 'ViP+Team', ratio: 2, allowed_models: ['gpt-4'], purge_enabled: false, description: 'VIP 分组' },
 ];
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -49,11 +49,14 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
       return jsonResponse({ success: true, data: GROUPS });
     }
     if (url.endsWith('/api/ratios') && method === 'GET') {
-      return jsonResponse({ success: true, data: { group_ratio: { vip: 2 } } });
+      return jsonResponse({ success: true, data: { group_ratio: { 'ViP+Team': 2 } } });
     }
     if (url.endsWith('/api/groups') && method === 'POST') {
       if (upsert === 'fail') return jsonResponse({ error: '分组名已存在' }, 500);
       return jsonResponse({ success: true, data: { name: 'ok' } });
+    }
+    if (url.endsWith('/api/groups/ViP%2BTeam') && method === 'PUT') {
+      return jsonResponse({ success: true, data: GROUPS[1] });
     }
     if (url.endsWith('/api/ratios') && method === 'PATCH') {
       return jsonResponse({ success: true, data: {} });
@@ -63,9 +66,9 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
 }
 
 /** 取最近一次写请求的请求体（POST /api/groups 的 payload） */
-function lastUpsertBody(): Record<string, unknown> {
+function lastGroupWriteBody(method = 'POST'): Record<string, unknown> {
   const post = [...fetchMock.mock.calls].reverse().find(
-    (c) => (c[1] as RequestInit | undefined)?.method === 'POST',
+    (c) => (c[1] as RequestInit | undefined)?.method === method,
   );
   expect(post).toBeTruthy();
   return JSON.parse((post![1] as RequestInit).body as string);
@@ -89,7 +92,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
   it('加载分组列表与计费倍率，渲染表格', async () => {
     stubGroupsApi();
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     expect(screen.getByText('default')).toBeTruthy();
     // 计费倍率徽章取自 RatioConfig（分组条目上的 ratio 不生效）
     expect(screen.getByText('×2')).toBeTruthy();
@@ -98,7 +101,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
   it('新建：空名称校验不提交，错误显示在弹窗内', async () => {
     stubGroupsApi();
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     expect(screen.getByRole('heading', { name: '新建分组' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -110,7 +113,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
   it('新建：填写后提交成功，payload 对齐后端，关闭弹窗并重载', async () => {
     stubGroupsApi();
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'vip2' } });
     fireEvent.change(screen.getByPlaceholderText('(逗号分隔，留空则允许全部)'), {
@@ -118,7 +121,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(true));
-    expect(lastUpsertBody()).toMatchObject({
+    expect(lastGroupWriteBody()).toMatchObject({
       name: 'vip2',
       purge_enabled: true,
       ratio: 1,
@@ -140,19 +143,19 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'new' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: '新建分组' })).toBeNull());
-    expect(lastUpsertBody().purge_enabled).toBe(false);
+    expect(lastGroupWriteBody('POST').purge_enabled).toBe(false);
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
     expect(toggle().getAttribute('aria-checked')).toBe('false');
     fireEvent.click(toggle());
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
-    expect(lastUpsertBody().purge_enabled).toBe(true);
+    expect(lastGroupWriteBody('PUT').purge_enabled).toBe(true);
   });
 
   it('新建：提交失败时错误显示在弹窗内且弹窗不关', async () => {
     stubGroupsApi('fail');
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'dup' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -163,20 +166,22 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     expect(screen.getByRole('heading', { name: '新建分组' })).toBeTruthy();
   });
 
-  it('编辑：按 RatioConfig 回填初值，提交走同一条通道', async () => {
+  it('编辑：保留原大小写标识，只 PUT 更新，不创建新分组', async () => {
     stubGroupsApi();
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     // 两行各一个「编辑」按钮，取 vip 行（default 在前）
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
     expect(screen.getByRole('heading', { name: '编辑分组' })).toBeTruthy();
     // 名称与计费倍率都回填（倍率取计费实际生效的 RatioConfig，不是条目上的旧值）
-    expect((screen.getByPlaceholderText('例如：vip') as HTMLInputElement).value).toBe('vip');
+    expect((screen.getByPlaceholderText('例如：vip') as HTMLInputElement).value).toBe('ViP+Team');
+    expect((screen.getByPlaceholderText('例如：vip') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByPlaceholderText('1.0') as HTMLInputElement).value).toBe('2');
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'vip-pro' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(true));
-    expect(lastUpsertBody().name).toBe('vip-pro');
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/groups/ViP%2BTeam' && c[1]?.method === 'PUT')).toBe(true));
+    expect(lastGroupWriteBody('PUT').name).toBe('ViP+Team');
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'POST')).toBe(false);
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
   });
 
@@ -188,8 +193,8 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     fireEvent.change(screen.getByPlaceholderText('分组描述'), { target: { value: 'Updated description' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
-    expect(lastUpsertBody().description).toBe('Updated description');
-    expect(fetchMock.mock.calls.some((call) => ['PATCH', 'PUT'].includes(call[1]?.method))).toBe(false);
+    expect(lastGroupWriteBody('PUT').description).toBe('Updated description');
+    expect(fetchMock.mock.calls.some((call) => ['PATCH', 'POST'].includes(call[1]?.method))).toBe(false);
   });
 
   it('only patches the changed group, never the current model ratio map', async () => {
@@ -202,8 +207,8 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
     const write = fetchMock.mock.calls.find((call) => call[1]?.method === 'PATCH');
     expect(write?.[0]).toBe('/api/ratios');
-    expect(JSON.parse(write![1].body)).toEqual({ group_ratio: { vip: { expected: 2, value: 0 } } });
-    expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(false);
+    expect(JSON.parse(write![1].body)).toEqual({ group_ratio: { 'ViP+Team': { expected: 2, value: 0 } } });
+    expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'POST')).toBe(false);
   });
 
   it('P1-8 倍率读取失败：编辑保存被拒绝，不写分组也不删倍率', async () => {
@@ -221,7 +226,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     });
 
     renderGroups();
-    await waitFor(() => expect(screen.getByText('vip')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     // 失败必须可见 + 可重试（不是静默空表）
     await waitFor(() => expect(screen.getByText(/分组倍率读取失败/)).toBeTruthy());
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
