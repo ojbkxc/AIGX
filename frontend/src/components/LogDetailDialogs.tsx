@@ -29,7 +29,8 @@ export function RequestLogDetail({ log, admin, onClose }: {
     ? '/routing?' + new URLSearchParams({ request: requestId }).toString()
     : null;
   const speed = fmtSpeed(genSpeed(log.latency_ms, log.first_response_ms, log.output_tokens));
-  const recordedCost = Number.isFinite(log.cost) ? log.cost : undefined;
+  const chargeUnconfirmed = log.station_charge_unconfirmed === true;
+  const recordedCost = !chargeUnconfirmed && Number.isFinite(log.cost) ? log.cost : undefined;
   const quotaCost = recordedCost === undefined ? '—' : t('{{n}} 额度', { n: recordedCost.toLocaleString(lang) });
   const yuanCost = fmtCost(recordedCost, lang);
   const procurementCost = log.channel_cost_known === true && typeof log.channel_cost === 'number'
@@ -66,7 +67,8 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
     { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
     ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
-    { label: t('费用（日志记录）'), value: yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
+    { label: t('费用（日志记录）'), value: chargeUnconfirmed
+      ? t('扣费待确认') : yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
     ...(admin ? [
       { label: t('供应商成本'), value: procurementEstimate(procurementCost) },
       { label: t('利润'), value: procurementEstimate(procurementCost !== undefined && recordedCost !== undefined ? recordedCost - procurementCost : undefined) },

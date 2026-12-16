@@ -158,6 +158,10 @@ pub struct RequestLog {
     /// 本次请求费用（配额单位：额度，向用户收的销售价）
     #[serde(default)]
     pub cost: i64,
+    /// This station charge has no complete durable receipt. The numeric
+    /// legacy cost is a placeholder, not evidence of a free request.
+    #[serde(default)]
+    pub station_charge_unconfirmed: bool,
     /// 渠道成本报价（配额单位：额度）。数字字段保留旧退回值以兼容已有消费者。
     /// 仅 channel_cost_known 为真时可把它作为本次已配置的供应商成本报价。
     #[serde(default)]
@@ -855,6 +859,7 @@ impl RequestLog {
             input_tokens: 0,
             output_tokens: 0,
             cost: 0,
+            station_charge_unconfirmed: false,
             channel_cost: 0,
             channel_cost_known: false,
             latency_ms: 0,
@@ -4767,6 +4772,66 @@ mod tests {
         old.record_channel_cost(None, 17);
         assert_eq!(old.channel_cost, 17);
         assert!(!old.channel_cost_known);
+    }
+
+    #[test]
+    fn station_charge_export_preserves_legacy_cost_and_blanks_only_unconfirmed_cost() {
+        let s = store();
+        let historical: RequestLog = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "user_id": "u1", "created_at": 1,
+            "cost": 17, "channel_cost": 9, "channel_cost_known": true
+        }))
+        .unwrap();
+        let mut pending = RequestLog::new();
+        pending.id = "pending".into();
+        pending.user_id = Some("u1".into());
+        pending.created_at = 2;
+        pending.station_charge_unconfirmed = true;
+        pending.record_channel_cost(Some(4), 0);
+        s.requests.add(historical).unwrap();
+        s.requests.add(pending).unwrap();
+
+        for admin in [false, true] {
+            let csv = s
+                .requests
+                .export_csv_filtered(Some("u1"), None, None, None, None, admin);
+            let mut rows = csv.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let header = rows.next().unwrap();
+            assert_eq!(header[10], "cost");
+            assert_eq!(header[11], "channel_cost");
+            assert_eq!(header[17], "client_version");
+            assert_eq!(header.last(), Some(&"station_charge_unconfirmed"));
+            let pending = rows.next().unwrap();
+            assert_eq!(pending.len(), header.len());
+            assert_eq!(pending[0], "pending");
+            assert_eq!(
+                (pending[10], pending[11], pending[18]),
+                ("", if admin { "4" } else { "" }, "true")
+            );
+            let old = rows.next().unwrap();
+            assert_eq!(old.len(), header.len());
+            assert_eq!(old[0], "legacy");
+            assert_eq!(
+                (old[10], old[11], old[18]),
+                ("17", if admin { "9" } else { "" }, "false")
+            );
+            assert!(rows.next().is_none());
+
+            let json: Value = serde_json::from_str(&s.requests.export_json_filtered(
+                Some("u1"),
+                None,
+                None,
+                None,
+                None,
+                admin,
+            ))
+            .unwrap();
+            assert_eq!(json[0]["station_charge_unconfirmed"], true);
+            assert_eq!(json[0]["cost"], 0);
+            assert_eq!(json[1]["station_charge_unconfirmed"], false);
+            assert_eq!(json[1]["cost"], 17);
+            assert_eq!(json[0].get("channel_cost").is_some(), admin);
+        }
     }
 
     /// 需求6：非 admin 导出必须把 `model`（上游实际模型名）重写为请求侧原名，

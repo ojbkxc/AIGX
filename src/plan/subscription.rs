@@ -543,7 +543,19 @@ impl SubscriptionStore {
 
     /// Debit completed usage directly (legacy non-reservation path).
     pub fn try_charge(&self, id: &str, amount: i64) -> bool {
-        amount <= 0 || self.charge_or_hold(id, amount, None).unwrap_or(false)
+        self.try_charge_with_receipt(id, amount) != super::DirectChargeOutcome::Rejected
+    }
+
+    pub(crate) fn try_charge_with_receipt(
+        &self,
+        id: &str,
+        amount: i64,
+    ) -> super::DirectChargeOutcome {
+        if amount <= 0 {
+            return super::DirectChargeOutcome::Confirmed;
+        }
+        self.charge_or_hold(id, amount, None)
+            .unwrap_or(super::DirectChargeOutcome::Rejected)
     }
 
     /// The returned ID identifies this request's hold, not another equal-sized hold.
@@ -564,9 +576,11 @@ impl SubscriptionStore {
         }
         let hold_id = uuid::Uuid::new_v4().to_string();
         let trace = request_id.filter(|trace| valid_hold_request_id(trace));
-        Ok(self
-            .charge_or_hold(id, amount, Some((hold_id.clone(), trace)))?
-            .then_some(hold_id))
+        Ok(
+            (self.charge_or_hold(id, amount, Some((hold_id.clone(), trace)))?
+                != super::DirectChargeOutcome::Rejected)
+                .then_some(hold_id),
+        )
     }
 
     pub(crate) fn subscription_hold_evidence(&self, request_id: &str) -> SubscriptionHoldEvidence {
@@ -601,20 +615,21 @@ impl SubscriptionStore {
         id: &str,
         amount: i64,
         hold_id: Option<(String, Option<&str>)>,
-    ) -> Result<bool> {
+    ) -> Result<super::DirectChargeOutcome> {
+        use super::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
         let now = chrono::Utc::now().timestamp();
         let mut index = self.index.write();
         let Some(mut sub) = index.by_id.get(id).cloned() else {
-            return Ok(false);
+            return Ok(Rejected);
         };
         if !sub.is_active_at(now) {
-            return Ok(false);
+            return Ok(Rejected);
         }
         let Some(used) = sub.amount_used.max(0).checked_add(amount) else {
-            return Ok(false);
+            return Ok(Rejected);
         };
         if sub.amount_total > 0 && used > sub.amount_total {
-            return Ok(false);
+            return Ok(Rejected);
         }
         let mut holds = index.holds.get(id).cloned().unwrap_or_default();
         let is_hold = hold_id.is_some();
@@ -633,40 +648,53 @@ impl SubscriptionStore {
             // A persistence failure is not insufficient quota. Never fall
             // back to wallet based on a storage error during reservation.
             self.commit_snapshot(&mut index, sub, holds)?;
+            Ok(Confirmed)
         } else {
             // Preserve the legacy direct-charge outcome; this older path has
             // already served the request and cannot signal an admission error.
-            if let Err(error) = self.persist(&sub, &holds, index.committed_debits(id)) {
-                tracing::error!(subscription_id = id, %error, "Subscription direct debit was not persisted");
-            }
+            let outcome = match self.persist(&sub, &holds, index.committed_debits(id)) {
+                Ok(()) => Confirmed,
+                Err(error) => {
+                    tracing::error!(subscription_id = id, %error, "Subscription direct debit was not persisted");
+                    Unconfirmed
+                }
+            };
             index.insert(sub);
+            Ok(outcome)
         }
-        Ok(true)
     }
 
     /// Settle only the matching hold, at most once, without altering wallet policy.
     pub fn settle(&self, id: &str, hold_id: &str, actual: i64) {
-        self.finish_hold(id, hold_id, actual.max(0));
+        let _ = self.settle_with_receipt(id, hold_id, actual);
+    }
+
+    /// The applied quota from this exact durable terminal write. No result
+    /// means that this call has no evidence of a committed allocation.
+    pub(crate) fn settle_with_receipt(&self, id: &str, hold_id: &str, actual: i64) -> Option<i64> {
+        self.finish_hold(id, hold_id, actual.max(0))
     }
 
     /// Cancel only this request's hold. A duplicate or stale ID is a no-op.
     pub fn release(&self, id: &str, hold_id: &str) {
-        self.finish_hold(id, hold_id, 0);
+        let _ = self.finish_hold(id, hold_id, 0);
     }
 
-    fn finish_hold(&self, id: &str, hold_id: &str, actual: i64) {
-        let result = self.finish_hold_with(id, hold_id, actual, |sub, holds, receipts| {
+    fn finish_hold(&self, id: &str, hold_id: &str, actual: i64) -> Option<i64> {
+        match self.finish_hold_with(id, hold_id, actual, |sub, holds, receipts| {
             self.persist(sub, holds, receipts)
-        });
-        if let Err(error) = result {
-            // The operation remains visibly pending in this process. Do not
-            // silently make it disappear or invent a refund.
-            tracing::error!(
-                subscription_id = id,
-                reservation_id = hold_id,
-                %error,
-                "Subscription hold remains pending after terminal write failed"
-            );
+        }) {
+            Ok(applied) => applied,
+            Err(error) => {
+                // The operation remains visibly pending in this process.
+                tracing::error!(
+                    subscription_id = id,
+                    reservation_id = hold_id,
+                    %error,
+                    "Subscription hold remains pending after terminal write failed"
+                );
+                None
+            }
         }
     }
 
@@ -680,14 +708,14 @@ impl SubscriptionStore {
             &[SubscriptionHold],
             &[CommittedSubscriptionDebit],
         ) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         let mut index = self.index.write();
         let Some(mut sub) = index.by_id.get(id).cloned() else {
-            return Ok(());
+            return Ok(None);
         };
         let mut holds = index.holds.get(id).cloned().unwrap_or_default();
         let Some(position) = holds.iter().position(|hold| hold.id == hold_id) else {
-            return Ok(());
+            return Ok(None);
         };
         let hold = holds.remove(position);
         let release = if hold.cycle == sub.last_reset_time {
@@ -729,7 +757,7 @@ impl SubscriptionStore {
             save(&sub, &holds, index.committed_debits(id))?;
         }
         index.publish_snapshot(sub, holds);
-        Ok(())
+        Ok(Some(applied_quota))
     }
 
     /// Persist expiry before publishing it; an old expiry snapshot must not overwrite a debit.
@@ -1228,8 +1256,8 @@ mod tests {
             RecordedPending
         );
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 20);
-        reopened.settle(&sub.id, &hold, 7);
-        reopened.settle(&sub.id, &hold, 7);
+        assert_eq!(reopened.settle_with_receipt(&sub.id, &hold, 7), Some(7));
+        assert_eq!(reopened.settle_with_receipt(&sub.id, &hold, 7), None);
         drop(reopened);
         let reopened = open();
         assert_eq!(reopened.get(&sub.id).unwrap().amount_used, 7);
@@ -1466,7 +1494,10 @@ mod tests {
     fn unlimited_pool_allows_any_amount() {
         let s = sub_store();
         let sub = active_sub(&s, 0, 3600); // total=0 不限
-        assert!(s.try_charge(&sub.id, 1_000_000));
+        assert_eq!(
+            s.try_charge_with_receipt(&sub.id, 1_000_000),
+            crate::plan::DirectChargeOutcome::Confirmed
+        );
         // 过期后拒绝扣减
         let mut expired = s.get(&sub.id).unwrap();
         expired.end_time = chrono::Utc::now().timestamp() - 1;
