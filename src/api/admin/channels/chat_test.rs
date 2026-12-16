@@ -2515,6 +2515,9 @@ fn record_chat_test_usage(
     let log = crate::log::RequestLog {
         purge_applied: false,
         purge_evaluated: Some(false),
+        purge_preset_id: None,
+        purge_match_kind: None,
+        purge_structured_appended: None,
         chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
@@ -2584,6 +2587,9 @@ fn record_chat_test_failure(
     let log = crate::log::RequestLog {
         purge_applied: false,
         purge_evaluated: Some(false),
+        purge_preset_id: None,
+        purge_match_kind: None,
+        purge_structured_appended: None,
         chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
