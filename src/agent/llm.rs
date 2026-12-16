@@ -816,14 +816,6 @@ fn record_agent_request_log(
         })
         .unwrap_or(0);
     let log = crate::log::RequestLog {
-        purge_applied: false,
-        purge_evaluated: None,
-        purge_preset_id: None,
-        purge_match_kind: None,
-        purge_structured_appended: None,
-        chat_surface: None,
-        special_route: None,
-        upstream_request_id: None,
         id: request_id.to_string(),
         user_id: None,
         key_id: Some(key_id.to_string()),
@@ -857,7 +849,6 @@ fn record_agent_request_log(
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
         request_id: None,
-        created_at: chrono::Utc::now().timestamp(),
         candidate_channels: Vec::new(),
         cache_hit: false,
         conversation: None,
@@ -873,6 +864,7 @@ fn record_agent_request_log(
         attempt_details: Vec::new(),
         attempt_details_truncated: 0,
         account_skips: Vec::new(),
+        ..crate::log::RequestLog::direct_upstream()
     };
     state.log_store.record_request(log);
 }

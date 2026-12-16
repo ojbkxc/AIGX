@@ -223,7 +223,7 @@ impl AssistantBilling {
             self.completion,
             self.started.elapsed().as_millis() as u64,
         );
-        let mut log = crate::log::RequestLog::new();
+        let mut log = crate::log::RequestLog::direct_upstream();
         log.user_id = Some(self.user_id.clone());
         log.channel_id = Some(self.channel_id.clone());
         log.channel_name = Some(self.channel_name.clone());

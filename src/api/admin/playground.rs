@@ -193,15 +193,6 @@ fn record_playground_usage_with_quote(
     // 落请求日志（管理员可在日志页看到 Playground 消耗，来源渠道标注；
     // 管理员豁免计费 → cost=0）
     let log = crate::log::RequestLog {
-        purge_applied: false,
-        purge_evaluated: None,
-        purge_preset_id: None,
-        purge_match_kind: None,
-        purge_structured_appended: None,
-        chat_surface: None,
-        special_route: None,
-        upstream_request_id: None,
-        id: uuid::Uuid::new_v4().to_string(),
         user_id: Some(user_id.to_string()),
         key_id: Some(format!("playground:{kind}")),
         channel_id: channel_id.map(|s| s.to_string()),
@@ -234,7 +225,6 @@ fn record_playground_usage_with_quote(
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
         request_id: None,
-        created_at: chrono::Utc::now().timestamp(),
         candidate_channels: Vec::new(),
         cache_hit: false,
         conversation: None,
@@ -250,6 +240,7 @@ fn record_playground_usage_with_quote(
         attempt_details: Vec::new(),
         attempt_details_truncated: 0,
         account_skips: Vec::new(),
+        ..crate::log::RequestLog::direct_upstream()
     };
     if let Err(e) = state.log_store.requests.add(log) {
         tracing::warn!("playground request log write failed: {e}");
@@ -291,15 +282,6 @@ pub(crate) fn record_playground_failure(
     latency_ms: u64,
 ) {
     let log = crate::log::RequestLog {
-        purge_applied: false,
-        purge_evaluated: None,
-        purge_preset_id: None,
-        purge_match_kind: None,
-        purge_structured_appended: None,
-        chat_surface: None,
-        special_route: None,
-        upstream_request_id: None,
-        id: uuid::Uuid::new_v4().to_string(),
         user_id: Some(user_id.to_string()),
         key_id: Some(format!("playground:{kind}")),
         channel_id: channel_id.map(|s| s.to_string()),
@@ -322,7 +304,6 @@ pub(crate) fn record_playground_failure(
         client_name: crate::api::client_id::SELF_CLIENT.to_string(),
         client_version: String::new(),
         request_id: None,
-        created_at: chrono::Utc::now().timestamp(),
         candidate_channels: Vec::new(),
         cache_hit: false,
         conversation: None,
@@ -338,6 +319,7 @@ pub(crate) fn record_playground_failure(
         attempt_details: Vec::new(),
         attempt_details_truncated: 0,
         account_skips: Vec::new(),
+        ..crate::log::RequestLog::direct_upstream()
     };
     if let Err(e) = state.log_store.requests.add(log) {
         tracing::warn!("playground failure log write failed: {e}");

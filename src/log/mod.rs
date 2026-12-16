@@ -873,6 +873,15 @@ impl RequestLog {
         }
     }
 
+    /// 仅用于确认直接调用上游、未经过网关请求治理的入口。
+    /// 普通构造和历史记录仍保留未知状态，不能从未命中推断未运行。
+    pub(crate) fn direct_upstream() -> Self {
+        Self {
+            purge_evaluated: Some(false),
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -3249,6 +3258,23 @@ mod tests {
         let parsed: RequestLog =
             serde_json::from_str(r#"{"id":"x","created_at":1}"#).expect("老日志应能解析");
         assert!(!parsed.purge_applied, "缺字段应默认 false");
+    }
+
+    #[test]
+    fn direct_upstream_records_skipped_chain_without_claiming_application() {
+        for status_code in [200, 502] {
+            let log = RequestLog {
+                status_code,
+                ..RequestLog::direct_upstream()
+            };
+            let raw = serde_json::to_value(&log).unwrap();
+            assert_eq!(raw["purge_evaluated"], false);
+            assert_eq!(raw["purge_applied"], false);
+            assert!(raw.get("purge_preset_id").is_none());
+            let decoded: RequestLog = serde_json::from_value(raw).unwrap();
+            assert_eq!(decoded.purge_evaluated, Some(false));
+        }
+        assert_eq!(RequestLog::new().purge_evaluated, None);
     }
 
     #[test]
