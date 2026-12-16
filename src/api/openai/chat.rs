@@ -3579,6 +3579,7 @@ mod tests {
         use crate::api::failover::FailoverBudget;
         use crate::bridge::{send_stream_request_with, BridgeError};
         use std::time::Duration;
+        crate::install_rustls_provider_for_tests();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
