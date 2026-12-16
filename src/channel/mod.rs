@@ -1291,6 +1291,73 @@ pub fn should_persist_prune_snapshot(deleted: &[PrunedMapping]) -> bool {
     !deleted.is_empty()
 }
 
+/// A queued last-use observation must not write a channel configuration snapshot.
+struct ChannelLastUseWrite {
+    id: String,
+    created_at: i64,
+    base_url: String,
+    at: i64,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("stale channel last-use observation")]
+struct StaleChannelLastUse;
+
+impl ChannelLastUseWrite {
+    fn from_channel(channel: &Channel, at: i64) -> Self {
+        Self {
+            id: channel.id.clone(),
+            created_at: channel.created_at,
+            base_url: channel.base_url.clone(),
+            at,
+        }
+    }
+
+    fn persist(self, store: &FileStore) -> anyhow::Result<bool> {
+        let key = format!("channel:{}", self.id);
+        let patch = move |current: Option<serde_json::Value>| -> anyhow::Result<serde_json::Value> {
+            let mut current = current.ok_or(StaleChannelLastUse)?;
+            let row = current
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("invalid stored channel row"))?;
+            if row.get("id").and_then(serde_json::Value::as_str) != Some(self.id.as_str())
+                || row
+                    .get("created_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or_default()
+                    != self.created_at
+                || row
+                    .get("base_url")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    != self.base_url
+                || row
+                    .get("last_used_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .is_some_and(|previous| previous >= self.at)
+            {
+                // Abort before writing, including the storage row's updated_at.
+                return Err(StaleChannelLastUse.into());
+            }
+            row.insert("last_used_at".into(), serde_json::Value::from(self.at));
+            Ok(current)
+        };
+        // SQL uses an actual transaction. For JSON, use the existing per-store
+        // writer lock shared with deletion, not an unlocked get/put sequence.
+        #[cfg(feature = "sqlite-kv")]
+        let result =
+            store.mutate_with_writes(&key, move |current| Ok((patch(current)?, Vec::new())));
+        #[cfg(not(feature = "sqlite-kv"))]
+        let result = store.mutate(&key, patch);
+
+        match result {
+            Ok(_) => Ok(true),
+            Err(error) if error.is::<StaleChannelLastUse>() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
 impl ChannelStore {
     pub fn new(store: Arc<FileStore>) -> Self {
@@ -2036,10 +2103,8 @@ impl ChannelStore {
         if throttled {
             return;
         }
-        // 慢路径：确实需要刷新 `last_used_at`。写锁内更新 + 落盘 + 重建快照；
-        // 节流缓存**出锁后**再回填——全仓口径是 `channels` 锁与 dashmap 不嵌套
-        // （见 mark_cooldown），避免锁顺序反转。
-        let throttle_ts: i64 = {
+        // 锁内只改内存并发布快照；节流回填和字段落盘都在锁外。
+        let (throttle_ts, write) = {
             let mut channels = self.channels.write();
             let Some(pos) = channels.iter().position(|c| c.id == id) else {
                 return;
@@ -2047,17 +2112,30 @@ impl ChannelStore {
             match channels[pos].last_used_at {
                 // 并发下已被别的线程刷新过（上次落盘仍在 60s 内）：不重复落盘，
                 // 仅把权威值回填到节流缓存。
-                Some(last) if now.saturating_sub(last) < 60 => last,
+                Some(last) if now.saturating_sub(last) < 60 => (last, None),
                 _ => {
                     channels[pos].last_used_at = Some(now);
-                    self.persist_async(&channels[pos]);
+                    let write = ChannelLastUseWrite::from_channel(&channels[pos], now);
                     // 仅在确有变更时重建快照（节流命中时不应付出重建成本）。
                     self.publish_snapshot(&channels);
-                    now
+                    (now, Some(write))
                 }
             }
         };
         self.last_used_throttle.insert(id.to_string(), throttle_ts);
+        if let Some(write) = write {
+            let store = self.store.clone();
+            let flush = move || {
+                if let Err(error) = write.persist(&store) {
+                    tracing::warn!(%error, "Channel last-use observation was not persisted");
+                }
+            };
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                drop(runtime.spawn_blocking(flush));
+            } else {
+                flush();
+            }
+        }
     }
 
     /// 保存渠道的上游模型发现快照（模型自动发现）。
@@ -3666,6 +3744,51 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::crypto::secret::set_data_dir(&dir);
         f()
+    }
+
+    #[test]
+    fn queued_last_use_only_patches_current_row_and_never_recreates_it() {
+        let dir = TempDir::new().unwrap();
+        let store = FileStore::new(dir.path().to_path_buf());
+        let initial = serde_json::json!({
+            "id": "same-id", "name": "original", "created_at": 1,
+            "base_url": "https://upstream.example", "last_used_at": 3,
+        });
+        let key = "channel:same-id";
+        let channel: Channel = serde_json::from_value(initial.clone()).unwrap();
+        let queued = |at| ChannelLastUseWrite::from_channel(&channel, at);
+        store.put(key, &initial).unwrap();
+
+        let in_flight = queued(10);
+        let mut edited = initial;
+        edited["name"] = serde_json::json!("operator edit");
+        edited["future_metadata"] = serde_json::json!({"keep": true});
+        edited["cost_pricing"] = serde_json::json!({"fixture": {"input_price": 42}});
+        edited["api_key"] = serde_json::json!("opaque-fixture");
+        store.put(key, &edited).unwrap();
+        assert!(in_flight.persist(&store).unwrap());
+        assert!(!queued(9).persist(&store).unwrap());
+        assert!(!queued(10).persist(&store).unwrap());
+        edited["last_used_at"] = serde_json::json!(10);
+        assert_eq!(
+            store.get::<serde_json::Value>(key).unwrap(),
+            Some(edited.clone())
+        );
+
+        store.delete(key).unwrap();
+        assert!(!queued(11).persist(&store).unwrap());
+        assert!(store.get::<serde_json::Value>(key).unwrap().is_none());
+
+        let mut replaced = edited.clone();
+        replaced["created_at"] = serde_json::json!(2);
+        store.put(key, &replaced).unwrap();
+        assert!(!queued(12).persist(&store).unwrap());
+        assert_eq!(store.get::<serde_json::Value>(key).unwrap(), Some(replaced));
+
+        edited["base_url"] = serde_json::json!("https://replacement.example");
+        store.put(key, &edited).unwrap();
+        assert!(!queued(13).persist(&store).unwrap());
+        assert_eq!(store.get::<serde_json::Value>(key).unwrap(), Some(edited));
     }
 
     /// key_candidates：active 优先、停用/冷却回落、legacy 回落、全空仍有一条。
