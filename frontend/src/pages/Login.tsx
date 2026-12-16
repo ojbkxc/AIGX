@@ -527,7 +527,7 @@ export default function Login(): JSX.Element {
                     disabled={loading}
                   />
                 </div>
-                <div className="form-group">
+                <div className="form-group login-password-group">
                   <label htmlFor="password">{t('密码')}</label>
                   <div className="password-input-wrap">
                     <input
@@ -552,9 +552,8 @@ export default function Login(): JSX.Element {
                       {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
                   </div>
-                  <div className="login-password-recovery">
-                    <button type="button" onClick={openForgot} className="login-forgot-btn">{t('忘记密码？')}</button>
-                  </div>
+                  {/* Keep Tab from username to password before the recovery shortcut. */}
+                  <button type="button" onClick={openForgot} className="login-forgot-btn">{t('忘记密码？')}</button>
                 </div>
                 <button
                   type="submit"

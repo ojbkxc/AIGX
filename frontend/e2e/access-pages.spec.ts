@@ -40,6 +40,16 @@ test('Tab moves from username to password and keeps recovery keyboard accessible
   await page.goto('/login');
   const username = page.getByLabel('邮箱 / 用户名', { exact: true });
   const password = page.getByLabel('密码', { exact: true });
+  const forgot = page.getByRole('button', { name: '忘记密码？', exact: true });
+  await expect(forgot).toBeVisible();
+  const labelBox = (await page.locator('label[for="password"]').boundingBox())!;
+  const forgotBox = (await forgot.boundingBox())!;
+  const inputBox = (await password.boundingBox())!;
+  expect(forgotBox.x).toBeGreaterThan(labelBox.x + labelBox.width);
+  expect(labelBox.y + labelBox.height / 2).toBeCloseTo(forgotBox.y + forgotBox.height / 2, 0);
+  expect(forgotBox.y + forgotBox.height).toBeLessThanOrEqual(inputBox.y + 1);
+  expect(forgotBox.x + forgotBox.width).toBeCloseTo(inputBox.x + inputBox.width, 0);
+
   const draft = 'visitor@example.test';
   await username.fill(draft);
 
@@ -60,7 +70,7 @@ test('Tab moves from username to password and keeps recovery keyboard accessible
   await expect(password).toHaveAttribute('type', 'password');
 
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: '忘记密码？', exact: true })).toBeFocused();
+  await expect(forgot).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: '登录', exact: true })).toBeFocused();
   await page.keyboard.press('Shift+Tab');
