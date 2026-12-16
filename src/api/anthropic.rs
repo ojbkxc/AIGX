@@ -997,7 +997,11 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
+        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let request_only = ch_ref
+                .as_ref()
+                .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
                 // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
@@ -1104,6 +1108,7 @@ pub async fn handle_messages(
                         &state,
                         ch_ref.as_ref(),
                         bridge.clone(),
+                        &mut used_safe_retry,
                         |credential_bridge| {
                             let req = attempt_req.as_ref();
                             let model = upstream.as_str();
@@ -1296,7 +1301,11 @@ pub async fn handle_messages(
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
                     let key_failure_only =
                         ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
-                            && super::openai::is_key_auth_failure(&e);
+                            && if request_only {
+                                super::openai::request_only_key_failure(&e)
+                            } else {
+                                super::openai::is_key_auth_failure(&e)
+                            };
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !request_budget_exhausted
                             && !key_failure_only
@@ -1359,7 +1368,9 @@ pub async fn handle_messages(
                         used_channel_id = cid;
                         break;
                     }
-                    if !key_failure_only && !super::openai::is_retryable_bridge_error(&e) {
+                    if (request_only && super::openai::request_only_stops_failover(&e))
+                        || (!key_failure_only && !super::openai::is_retryable_bridge_error(&e))
+                    {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
@@ -1528,11 +1539,18 @@ pub async fn handle_messages(
                 // 日志/熔断侧保留原始消息（见 error_translate::sanitize_error_message）
                 // 原文（未脱敏）落服务端日志供排障；客户端只收脱敏版。
                 tracing::warn!("messages error (raw, ops): {e}");
-                return anthropic_terminal_error(
-                    &e,
-                    &crate::error_translate::sanitize_error_message(&e.to_string()),
-                )
-                .into_response();
+                let retry_after = used_channel_id
+                    .as_deref()
+                    .filter(|id| state.channel_store.request_only_failures(id))
+                    .map_or(0, |_| super::openai::bridge_error_retry_after_secs(&e));
+                return super::openai::with_retry_after(
+                    anthropic_terminal_error(
+                        &e,
+                        &crate::error_translate::sanitize_error_message(&e.to_string()),
+                    )
+                    .into_response(),
+                    retry_after,
+                );
             }
         };
         // auto-continue（流式）：与 chat 流式完全同一条判据与预算闸；在
@@ -2156,7 +2174,11 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
+        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let request_only = ch_ref
+                .as_ref()
+                .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
             // 连接稳定性：候选上限/总时长耗尽即停止 failover，按既有失败路径返回
             if !failover_budget.can_attempt() {
                 // 预算耗尽：保留上一次真实上游错误，不让 Config(exhausted)
@@ -2259,6 +2281,7 @@ pub async fn handle_messages(
                             ch_ref.as_ref(),
                             bridge.clone(),
                             messages_explicit_key_rejection,
+                            &mut used_safe_retry,
                             |credential_bridge| {
                                 let req = attempt_req.as_ref();
                                 let model = upstream.as_str();
@@ -2451,7 +2474,11 @@ pub async fn handle_messages(
                     // 阶段2：失败分类记入断路器/健康追踪/亲和清除
                     let key_failure_only =
                         ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
-                            && messages_explicit_key_rejection(&e);
+                            && if request_only {
+                                super::openai::request_only_key_failure(&e)
+                            } else {
+                                messages_explicit_key_rejection(&e)
+                            };
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !request_budget_exhausted
                             && !key_failure_only
@@ -2514,7 +2541,9 @@ pub async fn handle_messages(
                         used_channel_id = cid;
                         break;
                     }
-                    if !super::openai::is_retryable_bridge_error(&e) {
+                    if (request_only && super::openai::request_only_stops_failover(&e))
+                        || !super::openai::is_retryable_bridge_error(&e)
+                    {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         super::openai::prefer_non_hub_error(&mut last_error, cid.is_none(), e);
                         used_channel_id = cid;
@@ -2706,11 +2735,18 @@ pub async fn handle_messages(
                     )
                     .into_response();
                 }
-                return anthropic_terminal_error(
-                    &e,
-                    &crate::error_translate::sanitize_error_message(&e.to_string()),
-                )
-                .into_response();
+                let retry_after = used_channel_id
+                    .as_deref()
+                    .filter(|id| state.channel_store.request_only_failures(id))
+                    .map_or(0, |_| super::openai::bridge_error_retry_after_secs(&e));
+                return super::openai::with_retry_after(
+                    anthropic_terminal_error(
+                        &e,
+                        &crate::error_translate::sanitize_error_message(&e.to_string()),
+                    )
+                    .into_response(),
+                    retry_after,
+                );
             }
         };
         // auto-continue（非流式）：与 chat 非流式完全同一条判据与预算闸

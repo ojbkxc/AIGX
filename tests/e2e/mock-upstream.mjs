@@ -13,6 +13,7 @@ const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 
 let supportCalls = 0;
 let modelTest429Calls = 0;
+const requestOnlyCalls = new Map();
 const server = http.createServer((req, res) => {
   if (req.url === '/test/ai-support-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -21,6 +22,10 @@ const server = http.createServer((req, res) => {
   if (req.url === '/test/model-test-429-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: modelTest429Calls }));
+  }
+  if (req.url === '/test/request-only-counts') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify(Object.fromEntries(requestOnlyCalls)));
   }
   if (!req.url || !req.url.startsWith('/v1/')) {
     res.writeHead(404, { 'content-type': 'application/json' });
@@ -55,6 +60,18 @@ const server = http.createServer((req, res) => {
       }
     } catch {
       // 保持默认
+    }
+    if (model === 'e2e-request-only-single' || model === 'e2e-request-only-multi') {
+      const name = `${model}:${stream}`;
+      const calls = (requestOnlyCalls.get(name) || 0) + 1;
+      requestOnlyCalls.set(name, calls);
+      if (calls === 1) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60' });
+        return res.end(JSON.stringify({ error: {
+          message: 'Shared upstream throttle for this attempt.',
+          code: 'routing_cooldown',
+        } }));
+      }
     }
     if (model === 'e2e-routing-cooldown' || model === 'e2e-rate-limit') {
       modelTest429Calls++;

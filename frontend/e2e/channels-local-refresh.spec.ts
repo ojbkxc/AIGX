@@ -104,3 +104,63 @@ for (const mode of ['exact', 'filtered', 'wrong-id'] as const) {
     }
   });
 }
+
+for (const multi of [false, true]) {
+  test(`channel failure handling ${multi ? 'locks a multi-key channel' : 'saves a single-key choice'}`, async ({ page }) => {
+    await loginAsAdmin(page, { sessions: [] });
+    const item = {
+      id: 'failure-fixture', seq: 1, name: 'failure-fixture',
+      status: 'enabled', channel_type: 'openai_compatible',
+      base_url: 'https://fixture.invalid/v1', priority: 1, weight: 1,
+      api_keys: Array.from({ length: multi ? 2 : 1 }, (_, i) => ({
+        id: `fixture-${i}`, key_hint: '••••', status: i === 0 ? 'enabled' : 'disabled',
+      })),
+      failure_policy: 'inherit',
+    };
+    let writes = 0;
+    await page.route('**/api/channels**', async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path === '/api/channels/failure-fixture' && request.method() === 'PUT') {
+        writes++;
+        const body = request.postDataJSON();
+        expect(body.failure_policy).toBe('request_only');
+        expect(body.api_keys).toBeUndefined();
+        item.failure_policy = body.failure_policy;
+        return route.fulfill({ json: { success: true, data: item } });
+      }
+      if (path !== '/api/channels' || request.method() !== 'GET') return route.fallback();
+      return route.fulfill({
+        json: { success: true, view: 'page', page: 1, page_size: 20, data: [item], total: 1, all_total: 1 },
+      });
+    });
+
+    await page.goto('/channels');
+    const row = page.locator('tbody tr').filter({ hasText: item.name });
+    const edit = page.locator('.ch-row-menu-panel').getByRole('button', { name: '编辑供应商' });
+    const openPolicy = async () => {
+      await expect(async () => {
+        if (await edit.count() === 0) await row.getByTitle('更多操作').click();
+        await expect(edit).toBeVisible({ timeout: 800 });
+      }).toPass({ timeout: 10_000 });
+      await edit.click();
+      const modal = page.getByRole('dialog', { name: '编辑供应商' });
+      await modal.getByText('高级配置：模型映射 / 成本价 / 上游特判 / 余额查询', { exact: true }).click();
+      return modal;
+    };
+    const modal = await openPolicy();
+    const policy = modal.getByLabel('失败处理');
+    if (multi) {
+      await expect(policy).toBeDisabled();
+      await expect(policy).toHaveValue('request_only');
+      expect(writes).toBe(0);
+    } else {
+      await expect(policy).toHaveValue('inherit');
+      await policy.selectOption('request_only');
+      await modal.getByRole('button', { name: '更新', exact: true }).click();
+      await expect(modal).toHaveCount(0);
+      expect(writes).toBe(1);
+      await expect((await openPolicy()).getByLabel('失败处理')).toHaveValue('request_only');
+    }
+  });
+}

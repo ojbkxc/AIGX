@@ -198,7 +198,7 @@ impl ZaiBridge {
         let resp = crate::debug_traffic::traced(self.post(&self.messages_url(), &body), ctx)
             .send()
             .await
-            .map_err(|e| BridgeError::Transport(e.to_string()))?;
+            .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {

@@ -1751,6 +1751,7 @@ pub(crate) fn is_retryable_bridge_error(e: &crate::bridge::BridgeError) -> bool 
     match e {
         BridgeError::Timeout { .. }
         | BridgeError::Transport(_)
+            | BridgeError::ConnectBeforeSend(_)
         | BridgeError::StreamAborted
         | BridgeError::RateLimited
         | BridgeError::AllAccountsFailed(_)
@@ -2320,13 +2321,22 @@ pub(crate) async fn call_with_precommit_key_recovery<T, F, Fut>(
     state: &AppState,
     ch: Option<&crate::channel::Channel>,
     bridge: Arc<dyn Bridge>,
+    used_safe_retry: &mut bool,
     call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
     F: FnMut(Arc<dyn Bridge>) -> Fut,
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
-    call_with_key_recovery_if(state, ch, bridge, is_key_auth_failure, call).await
+    call_with_key_recovery_if(
+        state,
+        ch,
+        bridge,
+        is_key_auth_failure,
+        used_safe_retry,
+        call,
+    )
+    .await
 }
 
 /// Share credential identity, availability and retry caps with an endpoint
@@ -2336,14 +2346,27 @@ pub(crate) async fn call_with_key_recovery_if<T, F, Fut>(
     ch: Option<&crate::channel::Channel>,
     mut bridge: Arc<dyn Bridge>,
     should_recover: fn(&crate::bridge::BridgeError) -> bool,
+    used_safe_retry: &mut bool,
     mut call: F,
 ) -> (Result<T, crate::bridge::BridgeError>, Arc<dyn Bridge>)
 where
     F: FnMut(Arc<dyn Bridge>) -> Fut,
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
+    let request_only = ch.is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
     let Some(ch) = ch.filter(|ch| !ch.api_keys.is_empty()) else {
-        return call_with_backup_entries(state, ch, bridge, call).await;
+        if !request_only {
+            return call_with_backup_entries(state, ch, bridge, call).await;
+        }
+        let result = call(Arc::clone(&bridge)).await;
+        if result
+            .as_ref()
+            .is_err_and(|e| super::request_only_retry(e, used_safe_retry))
+        {
+            crate::purge::record_retry();
+            return (call(Arc::clone(&bridge)).await, bridge);
+        }
+        return (result, bridge);
     };
     let Some((mut key, initial)) = select_chat_key_bridge(state, ch) else {
         return (
@@ -2362,7 +2385,17 @@ where
         let Err(error) = &result else {
             return (result, used_bridge);
         };
-        if !should_recover(error) {
+        if request_only && super::request_only_retry(error, used_safe_retry) {
+            crate::purge::record_retry();
+            bridge = used_bridge;
+            continue;
+        }
+        let key_failure = if request_only {
+            super::request_only_key_failure(error)
+        } else {
+            should_recover(error)
+        };
+        if !key_failure {
             return (result, used_bridge);
         }
         persist_key_failure(state, &ch.id, &key, error);
@@ -2411,7 +2444,10 @@ where
             }
         }
         match call(Arc::clone(&bridge)).await {
-            Err(error) if crate::bridge::reachability::is_connect_failure(&error) => {
+            Err(error)
+                if !ch.is_some_and(crate::channel::Channel::request_only_failures)
+                    && crate::bridge::reachability::is_connect_failure(&error) =>
+            {
                 match ch.and_then(|ch| next_backup_bridge(state, ch, tried, attempted)) {
                     Some((entry, next)) => {
                         tried += 1;

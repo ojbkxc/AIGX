@@ -513,7 +513,7 @@ impl OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -901,7 +901,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -993,7 +993,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -1058,7 +1058,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -1092,7 +1092,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -1157,7 +1157,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {
@@ -1205,7 +1205,7 @@ impl Bridge for OpenaiCompatibleBridge {
         )
         .send()
         .await
-        .map_err(|e| BridgeError::Transport(e.to_string()))?;
+        .map_err(|e| super::transport_error(&e))?;
         crate::debug_traffic::traced_response(&resp, ctx);
 
         if !resp.status().is_success() {

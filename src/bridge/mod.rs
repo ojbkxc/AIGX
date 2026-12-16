@@ -677,6 +677,10 @@ pub enum BridgeError {
     #[error("transport error: {0}")]
     Transport(String),
 
+    /// The HTTP client could not establish a connection; no request was sent.
+    #[error("transport error: {0}")]
+    ConnectBeforeSend(String),
+
     #[error("upstream cancelled the response mid-stream")]
     StreamAborted,
 
@@ -766,7 +770,7 @@ impl BridgeError {
             BridgeError::Config(_) => 500,
             BridgeError::InvalidUpstreamConfig(_) => 400,
             BridgeError::InvalidUpstreamCredentials(_) => 401,
-            BridgeError::Transport(_) => 502,
+            BridgeError::Transport(_) | BridgeError::ConnectBeforeSend(_) => 502,
             BridgeError::StreamAborted => 502,
             BridgeError::AuthError(_) => 401,
             BridgeError::RateLimited => 429,
@@ -789,7 +793,7 @@ impl BridgeError {
             BridgeError::Config(_) => "config_error",
             BridgeError::InvalidUpstreamConfig(_) => "invalid_request_error",
             BridgeError::InvalidUpstreamCredentials(_) => "authentication_error",
-            BridgeError::Transport(_) => "transport_error",
+            BridgeError::Transport(_) | BridgeError::ConnectBeforeSend(_) => "transport_error",
             BridgeError::StreamAborted => "stream_aborted",
             BridgeError::AuthError(_) => "authentication_error",
             BridgeError::RateLimited => "rate_limit_error",
@@ -1205,7 +1209,11 @@ pub fn transport_error(e: &reqwest::Error) -> BridgeError {
         }
         source = s.source();
     }
-    BridgeError::Transport(msg)
+    if e.is_connect() {
+        BridgeError::ConnectBeforeSend(msg)
+    } else {
+        BridgeError::Transport(msg)
+    }
 }
 
 /// 给流式响应体加「逐 chunk 空闲超时」：每次等下一个元素超过

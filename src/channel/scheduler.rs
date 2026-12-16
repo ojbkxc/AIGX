@@ -904,6 +904,7 @@ mod scheduler_trait_tests {
                 backup_base_urls: Vec::new(),
                 api_key: String::new(),
                 api_keys: Vec::new(),
+                failure_policy: Default::default(),
                 priority: 0,
                 weight,
                 status: "enabled".to_string(),

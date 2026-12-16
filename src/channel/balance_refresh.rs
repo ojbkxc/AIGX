@@ -128,6 +128,7 @@ mod tests {
             backup_base_urls: Vec::new(),
             api_key: Channel::encode_api_key("sk-test"),
             api_keys: Vec::new(),
+            failure_policy: Default::default(),
             priority: 10,
             weight: 1,
             status: "enabled".to_string(),

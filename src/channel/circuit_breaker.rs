@@ -222,6 +222,7 @@ pub struct BreakerSnapshot {
 pub struct CircuitBreaker {
     /// channel_id → 状态
     states: DashMap<String, UpstreamState>,
+    request_only: arc_swap::ArcSwap<std::collections::HashSet<String>>,
     /// 总开关（路由设置 breaker.enabled；false = 记账但不拦截，
     /// 冷却/AIMD 等其余保护继续生效）
     enabled: AtomicU32,
@@ -241,6 +242,7 @@ impl CircuitBreaker {
     pub fn new(failure_threshold: u32, cooldown_seconds: u64) -> Self {
         Self {
             states: DashMap::new(),
+            request_only: arc_swap::ArcSwap::from_pointee(Default::default()),
             // 默认开启：构造即生效的既有行为（5 次/30s）不变
             enabled: AtomicU32::new(1),
             failure_threshold: AtomicU32::new(failure_threshold),
@@ -252,6 +254,24 @@ impl CircuitBreaker {
     /// 默认配置：阈值 5，冷却 30s（与 burncloud 对齐）。
     pub fn with_defaults() -> Self {
         Self::new(5, 30)
+    }
+
+    /// Authoritative channel policy, published with the channel configuration.
+    pub(super) fn sync_request_only(&self, ids: std::collections::HashSet<String>) -> Vec<String> {
+        let previous = self.request_only.load_full();
+        if *previous == ids {
+            return Vec::new();
+        }
+        let newly_protected: Vec<String> = ids.difference(&previous).cloned().collect();
+        self.request_only.store(std::sync::Arc::new(ids));
+        for id in &newly_protected {
+            self.states.remove(id);
+        }
+        newly_protected
+    }
+
+    pub(super) fn request_only(&self, channel_id: &str) -> bool {
+        self.request_only.load().contains(channel_id)
     }
 
     /// 热更新断路器参数（下一请求生效，已累计的失败计数保留）。
@@ -294,10 +314,12 @@ impl CircuitBreaker {
     /// 供 `ChannelStore::clear_cooldown` 判定「这次成功能否解除硬熔断」：
     /// 限流窗口内的一次成功多来自窗口开始前已在飞的请求，不代表窗口结束。
     pub fn is_rate_limited(&self, channel_id: &str) -> bool {
-        self.states
-            .get(channel_id)
-            .and_then(|entry| entry.rate_limit_until)
-            .is_some_and(|until| until > Instant::now())
+        !self.request_only(channel_id)
+            && self
+                .states
+                .get(channel_id)
+                .and_then(|entry| entry.rate_limit_until)
+                .is_some_and(|until| until > Instant::now())
     }
 
     fn threshold(&self) -> u32 {
@@ -318,7 +340,7 @@ impl CircuitBreaker {
     ///   仅第一个抢到租约的请求放行，其余拒绝；租约 60s 过期后可重新夺取）
     pub fn allow_request(&self, channel_id: &str) -> bool {
         // 总开关关闭：恒放行（记账继续，只是不再拦截调度）
-        if !self.is_enabled() {
+        if self.request_only(channel_id) || !self.is_enabled() {
             return true;
         }
         let entry = match self.states.get(channel_id) {
@@ -350,7 +372,7 @@ impl CircuitBreaker {
 
     /// Exact exclusion from the same read as the non-consuming availability check.
     pub(crate) fn read_only_exclusion(&self, channel_id: &str) -> Option<&'static str> {
-        if !self.is_enabled() {
+        if self.request_only(channel_id) || !self.is_enabled() {
             return None;
         }
         let entry = self.states.get(channel_id)?;
@@ -417,7 +439,7 @@ impl CircuitBreaker {
         channel_id: &str,
         owner: u64,
     ) -> Result<bool, &'static str> {
-        if !self.is_enabled() {
+        if self.request_only(channel_id) || !self.is_enabled() {
             return Ok(false);
         }
         let Some(entry) = self.states.get(channel_id) else {
@@ -520,7 +542,15 @@ impl CircuitBreaker {
     /// - `RateLimited`：设置限流到期时间 + 失败计数 +1
     /// - 其他：失败计数 +1
     pub fn record_failure(&self, channel_id: &str, failure_type: FailureType) {
+        if self.request_only(channel_id) {
+            return;
+        }
         let mut entry = self.states.entry(channel_id.to_string()).or_default();
+        // Recheck under the entry guard so a concurrent policy change cannot
+        // re-create an active breaker after sync_request_only cleans it up.
+        if self.request_only(channel_id) {
+            return;
+        }
 
         // 客户端请求错误（400/413/422…）与**模型级 404**：只更新最近失败类型
         //（排障可见），**不动失败计数、不开断路器、不设冷却、不清试探租约**。
@@ -604,6 +634,9 @@ impl CircuitBreaker {
     pub fn trip_all(&self) -> Vec<String> {
         let mut tripped = Vec::new();
         for mut entry in self.states.iter_mut() {
+            if self.request_only(entry.key()) {
+                continue;
+            }
             entry
                 .failure_count
                 .store(self.threshold(), Ordering::Relaxed);
@@ -629,6 +662,9 @@ impl CircuitBreaker {
     pub fn get_status_map(&self) -> std::collections::HashMap<String, String> {
         let mut map = std::collections::HashMap::new();
         for r in self.states.iter() {
+            if self.request_only(r.key()) {
+                continue;
+            }
             // 直接基于 entry 值计算，不嵌套 get（避免 DashMap 迭代中同 key 二次加锁死锁）
             map.insert(
                 r.key().clone(),
@@ -649,6 +685,7 @@ impl CircuitBreaker {
         let mut out: Vec<BreakerSnapshot> = self
             .states
             .iter()
+            .filter(|r| !self.request_only(r.key()))
             .map(|r| {
                 let entry = r.value();
                 let state = Self::state_of(entry, self.threshold(), self.cooldown());
@@ -698,6 +735,9 @@ impl CircuitBreaker {
     /// 返回 `"open"` / `"halfopen"` / `"closed"`。
     /// 无状态（从未失败）的渠道视为 `"closed"`。
     pub fn get_state(&self, channel_id: &str) -> &'static str {
+        if self.request_only(channel_id) {
+            return "closed";
+        }
         let entry = match self.states.get(channel_id) {
             Some(e) => e,
             None => return "closed",

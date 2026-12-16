@@ -100,6 +100,54 @@ pub(crate) fn bridge_error_retry_after_secs(e: &crate::bridge::BridgeError) -> u
     }
 }
 
+/// One same-channel retry across the request, only on typed pre-send failures.
+pub(crate) fn request_only_retry(error: &crate::bridge::BridgeError, used: &mut bool) -> bool {
+    if *used || !matches!(error, crate::bridge::BridgeError::ConnectBeforeSend(_)) {
+        return false;
+    }
+    *used = true;
+    true
+}
+
+/// Avoid replaying work whose acceptance is unknown. Skip to a different
+/// provider only if the bridge never applied to this request.
+pub(crate) fn request_only_stops_failover(error: &crate::bridge::BridgeError) -> bool {
+    !matches!(error, crate::bridge::BridgeError::Unsupported(_))
+}
+
+pub(crate) fn request_only_key_failure(error: &crate::bridge::BridgeError) -> bool {
+    use crate::bridge::BridgeError;
+    match error {
+        BridgeError::AuthError(_) | BridgeError::InvalidUpstreamCredentials(_) => true,
+        BridgeError::UpstreamStatus { status: 401, .. } => true,
+        BridgeError::UpstreamStatus {
+            status: 400 | 402 | 403,
+            parsed: Some(parsed),
+            ..
+        } => matches!(
+            parsed.code.as_deref(),
+            Some(
+                "invalid_api_key"
+                    | "api_key_revoked"
+                    | "api_key_quota_exceeded"
+                    | "key_quota_exceeded"
+            )
+        ),
+        _ => false,
+    }
+}
+
+pub(crate) fn with_retry_after(mut response: Response, secs: u64) -> Response {
+    if secs > 0 {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+    }
+    response
+}
+
 /// The channel attempt count is unchanged; this counts only credential
 /// switches within that attempt, without including any credential identifiers.
 fn same_channel_key_notice(key_attempts: usize) -> Option<String> {
@@ -732,7 +780,11 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
+        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let request_only = ch_ref
+                .as_ref()
+                .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
             if !failover_budget.can_attempt() {
                 // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
                 // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
@@ -889,8 +941,12 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
+                        if request_only && request_only_retry(e, &mut used_safe_retry) {
+                            crate::purge::record_retry();
+                            continue;
+                        }
                         // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
-                        if retry_transient_overload_in_place(
+                        if !request_only && retry_transient_overload_in_place(
                             e,
                             &mut overload_retries,
                             &failover_budget,
@@ -902,7 +958,12 @@ pub(crate) async fn handle_chat_completions(
                             continue;
                         }
                         let Some(ch) = ch_ref.as_ref() else { break res };
-                        if !is_key_auth_failure(e) {
+                        let key_failure = if request_only {
+                            request_only_key_failure(e)
+                        } else {
+                            is_key_auth_failure(e)
+                        };
+                        if !key_failure {
                             break res;
                         }
                         // Record the exact attempted credential before selecting
@@ -1126,11 +1187,17 @@ pub(crate) async fn handle_chat_completions(
                     let failure_model = hit_target
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
-                    let transient_overload = super::resolve::is_transient_overload(&e);
+                    let transient_overload =
+                        !request_only && super::resolve::is_transient_overload(&e);
                     let pinned_hard_stop =
                         pinned_provider.is_some() && super::provider_prefix::stops_recovery(&e);
-                    let key_failure_only =
-                        !pinned_hard_stop && current_key.is_some() && is_key_auth_failure(&e);
+                    let key_failure_only = !pinned_hard_stop
+                        && current_key.is_some()
+                        && if request_only {
+                            request_only_key_failure(&e)
+                        } else {
+                            is_key_auth_failure(&e)
+                        };
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !pinned_hard_stop
                             && !request_budget_exhausted
@@ -1197,7 +1264,10 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if pinned_hard_stop || (!key_failure_only && !is_retryable_bridge_error(&e)) {
+                    if pinned_hard_stop
+                        || (request_only && request_only_stops_failover(&e))
+                        || (!key_failure_only && !is_retryable_bridge_error(&e))
+                    {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -1379,7 +1449,11 @@ pub(crate) async fn handle_chat_completions(
                 // G5：失败路径释放预留——渠道全败/客户端错误时解冻，
                 // 防止预留永久冻结（2026-09-08 二轮审查）
                 release_reservation(&state, &api_key, &reservation);
-                return bridge_error_response(e).into_response();
+                let retry_after = used_channel_id
+                    .as_deref()
+                    .filter(|id| state.channel_store.request_only_failures(id))
+                    .map_or(0, |_| bridge_error_retry_after_secs(&e));
+                return with_retry_after(bridge_error_response(e).into_response(), retry_after);
             }
         };
         // auto-continue（流式）：开关打开才包装，在 ChatChunk 层透传全部轮次；
@@ -2031,7 +2105,11 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
+        let mut used_safe_retry = false;
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+            let request_only = ch_ref
+                .as_ref()
+                .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
             if !failover_budget.can_attempt() {
                 // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
                 // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
@@ -2160,20 +2238,30 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
+                        if request_only && request_only_retry(e, &mut used_safe_retry) {
+                            crate::purge::record_retry();
+                            continue;
+                        }
                         // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
-                        if retry_transient_overload_in_place(
-                            e,
-                            &mut overload_retries,
-                            &failover_budget,
-                            cid.as_deref(),
-                            "chat",
-                        )
-                        .await
+                        if !request_only
+                            && retry_transient_overload_in_place(
+                                e,
+                                &mut overload_retries,
+                                &failover_budget,
+                                cid.as_deref(),
+                                "chat",
+                            )
+                            .await
                         {
                             continue;
                         }
                         let Some(ch) = ch_ref.as_ref() else { break res };
-                        if !is_key_auth_failure(e) {
+                        let key_failure = if request_only {
+                            request_only_key_failure(e)
+                        } else {
+                            is_key_auth_failure(e)
+                        };
+                        if !key_failure {
                             break res;
                         }
                         let Some(failed) = current_key.as_ref() else {
@@ -2396,11 +2484,17 @@ pub(crate) async fn handle_chat_completions(
                     let failure_model = hit_target
                         .clone()
                         .unwrap_or_else(|| routing_model_for(&state.model_mapper, plan_model));
-                    let transient_overload = super::resolve::is_transient_overload(&e);
+                    let transient_overload =
+                        !request_only && super::resolve::is_transient_overload(&e);
                     let pinned_hard_stop =
                         pinned_provider.is_some() && super::provider_prefix::stops_recovery(&e);
-                    let key_failure_only =
-                        !pinned_hard_stop && current_key.is_some() && is_key_auth_failure(&e);
+                    let key_failure_only = !pinned_hard_stop
+                        && current_key.is_some()
+                        && if request_only {
+                            request_only_key_failure(&e)
+                        } else {
+                            is_key_auth_failure(&e)
+                        };
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !pinned_hard_stop
                             && !request_budget_exhausted
@@ -2467,7 +2561,10 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    if pinned_hard_stop || (!key_failure_only && !is_retryable_bridge_error(&e)) {
+                    if pinned_hard_stop
+                        || (request_only && request_only_stops_failover(&e))
+                        || (!key_failure_only && !is_retryable_bridge_error(&e))
+                    {
                         // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                         // #47：终态失败由下方既有失败日志+预留释放路径记账 → 接管
                         attempt_guard.handoff();
@@ -2660,7 +2757,11 @@ pub(crate) async fn handle_chat_completions(
                     )
                     .into_response();
                 }
-                return bridge_error_response(e).into_response();
+                let retry_after = used_channel_id
+                    .as_deref()
+                    .filter(|id| state.channel_store.request_only_failures(id))
+                    .map_or(0, |_| bridge_error_retry_after_secs(&e));
+                return with_retry_after(bridge_error_response(e).into_response(), retry_after);
             }
         };
         // auto-continue（非流式）：逐轮续写拼接正文、usage 求和；没续轮或
@@ -3391,6 +3492,39 @@ mod tests {
         let budget = crate::api::failover::FailoverBudget::new();
         assert!(budget.can_attempt());
         assert_eq!(budget.attempts(), 0);
+    }
+
+    #[test]
+    fn protected_retry_requires_a_typed_pre_send_failure_and_only_runs_once() {
+        use crate::bridge::BridgeError;
+
+        let mut spent = false;
+        for uncertain in [
+            BridgeError::Transport("connection reset".into()),
+            BridgeError::Timeout {
+                elapsed_ms: 7,
+                cause: "fixture".into(),
+            },
+            BridgeError::StreamAborted,
+            BridgeError::upstream_status(429, "shared rate limit"),
+            BridgeError::upstream_status(503, "overloaded"),
+        ] {
+            assert!(!super::request_only_retry(&uncertain, &mut spent));
+            assert!(super::request_only_stops_failover(&uncertain));
+            assert!(!super::request_only_key_failure(&uncertain));
+        }
+        let pre_send = BridgeError::ConnectBeforeSend("fixture".into());
+        assert!(super::request_only_retry(&pre_send, &mut spent));
+        assert!(!super::request_only_retry(&pre_send, &mut spent));
+        assert!(super::request_only_key_failure(
+            &BridgeError::upstream_status(401, "fixture")
+        ));
+        assert!(!super::request_only_key_failure(
+            &BridgeError::upstream_status(403, "policy")
+        ));
+        assert!(!super::request_only_key_failure(
+            &BridgeError::upstream_status(402, "shared wallet")
+        ));
     }
 
     /// P1：Retry-After 提取与等待上限（retry-after 等待项自检）。

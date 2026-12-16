@@ -1,4 +1,9 @@
 {
+  "失败处理": "Failure handling",
+  "沿用现有策略": "Use existing policy",
+  "只处理本次失败": "Handle only this request",
+  "多 Key 渠道固定不整条熔断或冷却。": "Multi-key channels never enter whole-channel circuit breaking or cooldown.",
+  "只处理本次失败时，渠道不会因失败被自动熔断或冷却。": "In this mode, failures never automatically trip or cool down the whole channel.",
   "正在切换会话…": "Switching conversations…",
   "工单自动处理": "Ticket automation",
   "人工待办": "Waiting for staff",

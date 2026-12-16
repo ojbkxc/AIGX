@@ -513,7 +513,11 @@ pub(crate) async fn handle_responses(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
+    let mut used_safe_retry = false;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        let request_only = ch_ref
+            .as_ref()
+            .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
         if !failover_budget.can_attempt() {
             // 预算耗尽：保留上一次真实上游错误（不覆盖为 Config，审计 E3）。
             let reason = failover_budget.exhausted_reason();
@@ -571,6 +575,7 @@ pub(crate) async fn handle_responses(
                     &state,
                     ch_ref.as_ref(),
                     Arc::clone(&bridge),
+                    &mut used_safe_retry,
                     |b| {
                         let attempt_body = &attempt_body;
                         let upstream = upstream.as_str();
@@ -640,7 +645,11 @@ pub(crate) async fn handle_responses(
                 }
                 // 阶段2：失败分类记入断路器/健康追踪/亲和清除
                 let key_failure_only = ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())
-                    && is_key_auth_failure(&e);
+                    && if request_only {
+                        super::request_only_key_failure(&e)
+                    } else {
+                        is_key_auth_failure(&e)
+                    };
                 if let Some(c) = cid
                     .as_ref()
                     .filter(|_| !key_failure_only && !e.is_applicability_error())
@@ -668,7 +677,9 @@ pub(crate) async fn handle_responses(
                         super::resolve::notify_isolation_event(&state, c, &event);
                     }
                 }
-                if !key_failure_only && !is_retryable_bridge_error(&e) {
+                if (request_only && super::request_only_stops_failover(&e))
+                    || (!key_failure_only && !is_retryable_bridge_error(&e))
+                {
                     // 4xx 客户端错误与请求本身相关，换渠道大概率同样失败，直接返回
                     // E4：Hub 兜底的次生错误不覆盖真实渠道错误
                     prefer_non_hub_error(&mut last_error, cid.is_none(), e);
@@ -766,7 +777,11 @@ pub(crate) async fn handle_responses(
                         error: e.to_string(),
                     });
             }
-            return bridge_error_response(e).into_response();
+            let retry_after = used_channel_id
+                .as_deref()
+                .filter(|id| state.channel_store.request_only_failures(id))
+                .map_or(0, |_| super::bridge_error_retry_after_secs(&e));
+            return super::with_retry_after(bridge_error_response(e).into_response(), retry_after);
         }
     };
 

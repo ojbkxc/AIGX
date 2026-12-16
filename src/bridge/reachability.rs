@@ -25,6 +25,9 @@ use super::BridgeError;
 /// 仅识别 `BridgeError::Transport`；`Timeout` / `UpstreamStatus` / `StreamAborted`
 /// 等一律 false（它们要么发生在请求受理之后，要么语义上不是连接失败）。
 pub fn is_connect_failure(error: &BridgeError) -> bool {
+    if matches!(error, BridgeError::ConnectBeforeSend(_)) {
+        return true;
+    }
     let BridgeError::Transport(message) = error else {
         return false;
     };

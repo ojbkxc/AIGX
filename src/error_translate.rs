@@ -109,7 +109,7 @@ pub fn render_openai_error(error: &BridgeError) -> (u16, ErrorBody) {
             param: None,
             code: Some("upstream_auth_error".into()),
         },
-        BridgeError::Transport(msg) => ErrorBody {
+        BridgeError::Transport(msg) | BridgeError::ConnectBeforeSend(msg) => ErrorBody {
             message: msg.clone(),
             kind: "transport_error".into(),
             param: None,

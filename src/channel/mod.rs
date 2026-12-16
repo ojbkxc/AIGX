@@ -316,6 +316,15 @@ impl ChannelQuirks {
 ///
 /// 参照 new-api Channel：id/name/type/base_url/api_key/priority/weight/status/models。
 /// api_key 以 base64 编码存储（前缀 `enc:` 标识），避免明文落盘。
+/// Whether an upstream failure may exclude the entire channel from future routing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelFailurePolicy {
+    #[default]
+    Inherit,
+    RequestOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -350,6 +359,9 @@ pub struct Channel {
     /// [`ChannelKey::key_hint`] 是**明文脱敏提示**，只用于列表/编辑界面展示。
     #[serde(default)]
     pub api_keys: Vec<ChannelKey>,
+    /// Multi-key channels always have an effective RequestOnly policy.
+    #[serde(default)]
+    pub failure_policy: ChannelFailurePolicy,
     /// 优先级（数值越大越优先）
     #[serde(default)]
     pub priority: i64,
@@ -563,6 +575,10 @@ pub fn normalize_backup_base_urls(
 }
 
 impl Channel {
+    pub fn request_only_failures(&self) -> bool {
+        self.api_keys.len() > 1 || self.failure_policy == ChannelFailurePolicy::RequestOnly
+    }
+
     /// 是否启用
     pub fn is_enabled(&self) -> bool {
         self.status == "enabled"
@@ -1333,6 +1349,21 @@ impl ChannelStore {
     /// 同一把写锁，保证并发写不会把旧版本快照覆盖回新版本（发布顺序 =
     /// 修改顺序）。`ArcSwap::store` 自身不加锁，不会与写锁互相重入。
     fn publish_snapshot(&self, channels: &[Channel]) {
+        let request_only = channels
+            .iter()
+            .filter(|ch| ch.request_only_failures())
+            .map(|ch| ch.id.clone())
+            .collect();
+        let newly_protected = self.circuit_breaker.sync_request_only(request_only);
+        for id in &newly_protected {
+            self.cooldowns.remove(id);
+            self.cooldown_failures.remove(id);
+            self.half_open_inflight.remove(id);
+            self.aimd.remove(id);
+        }
+        if !newly_protected.is_empty() {
+            self.refresh_cooldown_gauge();
+        }
         self.snapshot_cache.store(Arc::new(channels.to_vec()));
     }
 
@@ -1747,6 +1778,9 @@ impl ChannelStore {
     /// `/v1/models` 过滤等查询型调用点使用，写副作用会误占半开名额，使真实流量
     /// 被拦、半开探测失效。真正的放行由生产选择器或网站的实际派发执行。
     pub fn is_in_cooldown(&self, id: &str) -> bool {
+        if self.request_only_failures(id) {
+            return false;
+        }
         match self.cooldowns.get(id) {
             Some(entry) => *entry > Instant::now() || self.half_open_occupied(id),
             None => false,
@@ -1779,6 +1813,9 @@ impl ChannelStore {
     }
 
     fn acquire_owned_cooldown_probe(&self, id: &str, owner: u64) -> Result<bool, &'static str> {
+        if self.request_only_failures(id) {
+            return Ok(false);
+        }
         let Some(expiry) = self.cooldowns.get(id) else {
             return Ok(false);
         };
@@ -1847,6 +1884,9 @@ impl ChannelStore {
     /// `duration_secs × 2^(连续失败次数-1)`，上限 600s。与 AIMD 的 Cooldown
     /// （限速类自适应恢复，见 aimd.rs）互补：AIMD 管限速适应，本管硬熔断。
     pub fn mark_cooldown(&self, id: &str, error: String, duration_secs: u64) {
+        if self.request_only_failures(id) {
+            return;
+        }
         if !error.is_empty() {
             let mut channels = self.channels.write();
             if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
@@ -1891,6 +1931,9 @@ impl ChannelStore {
     /// 到期后与普通冷却同走半开（[`Self::is_dispatch_allowed`] 只放行
     /// 首个试探）；成功探测由 `clear_cooldown` 清除，管理员 reset 同样清除。
     pub fn mark_balance_isolation(&self, id: &str, error: String, duration_secs: u64) {
+        if self.request_only_failures(id) {
+            return;
+        }
         if !error.is_empty() {
             let mut channels = self.channels.write();
             if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
@@ -1949,7 +1992,9 @@ impl ChannelStore {
     pub fn mark_unhealthy(&self, id: &str, error: String) {
         let mut channels = self.channels.write();
         if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
-            ch.status = "disabled".to_string();
+            if !ch.request_only_failures() {
+                ch.status = "disabled".to_string();
+            }
             // 落库前脱敏（#42）：上游错误正文可能回显凭证（401/403 常回显
             // 密钥/账号标识），该字段经 mask_channel 出界面；写入侧一道覆盖
             // 所有调用点（同 balance_last_error 口径），排障原文在调用方日志。
@@ -1966,7 +2011,9 @@ impl ChannelStore {
     pub fn mark_healthy(&self, id: &str) {
         let mut channels = self.channels.write();
         if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
-            ch.status = "enabled".to_string();
+            if !ch.request_only_failures() {
+                ch.status = "enabled".to_string();
+            }
             ch.last_error = None;
             ch.updated_at = chrono::Utc::now().timestamp();
             if let Err(e) = self.persist(ch) {
@@ -2945,9 +2992,11 @@ impl ChannelStore {
     /// TTL（上限 6h）。与断路器**正交**：不计数、不打开、不影响该渠道其它
     /// 模型（保持 v1.0.157「404 不计断路器」决策）。
     pub fn is_model_isolated(&self, channel_id: &str, model: &str) -> bool {
-        self.model_isolations
-            .get(&Self::isolation_key(channel_id, model))
-            .is_some_and(|e| e.until > Instant::now())
+        !self.request_only_failures(channel_id)
+            && self
+                .model_isolations
+                .get(&Self::isolation_key(channel_id, model))
+                .is_some_and(|e| e.until > Instant::now())
     }
 
     fn isolation_key(channel_id: &str, model: &str) -> String {
@@ -2960,9 +3009,11 @@ impl ChannelStore {
     /// overloaded / UNAVAILABLE」这类**服务级瞬态**，TTL 短（30s 起、上限
     /// 300s），到期自动放行（真实请求即半开探针）；不碰断路器、不冷却渠道。
     pub fn is_transient_model_cooling(&self, channel_id: &str, model: &str) -> bool {
-        self.transient_model_cooldowns
-            .get(&Self::isolation_key(channel_id, model))
-            .is_some_and(|e| e.until > Instant::now())
+        !self.request_only_failures(channel_id)
+            && self
+                .transient_model_cooldowns
+                .get(&Self::isolation_key(channel_id, model))
+                .is_some_and(|e| e.until > Instant::now())
     }
 
     /// 记一次瞬态过载失败并返回本次模型级冷却时长（秒）。
@@ -2971,6 +3022,9 @@ impl ChannelStore {
     /// 距上轮冷却到期已超一个最大 TTL 时按首犯处理（不继承历史连击）。
     /// **不写渠道冷却表、不记断路器**——503 high demand 不是渠道不健康。
     pub fn note_transient_model_failure(&self, channel_id: &str, model: &str) -> u64 {
+        if self.request_only_failures(channel_id) {
+            return 0;
+        }
         let now = Instant::now();
         let mut entry = self
             .transient_model_cooldowns
@@ -3049,6 +3103,11 @@ impl ChannelStore {
         routing_model: &str,
         error: &crate::bridge::BridgeError,
     ) -> Option<IsolationEvent> {
+        if self.request_only_failures(channel_id) {
+            // These errors remain visible in health metrics and request logs.
+            // Never write an isolation record or emit a misleading isolation alert.
+            return None;
+        }
         match Self::classify_bridge_error(error) {
             circuit_breaker::FailureType::ModelNotFound => {
                 let (strikes, ttl_secs) =
@@ -3253,9 +3312,9 @@ impl ChannelStore {
                 _ => circuit_breaker::FailureType::ServerError,
             },
             BridgeError::Timeout { .. } => circuit_breaker::FailureType::Timeout,
-            BridgeError::Transport(_) | BridgeError::StreamAborted => {
-                circuit_breaker::FailureType::ConnectionError
-            }
+            BridgeError::Transport(_)
+            | BridgeError::ConnectBeforeSend(_)
+            | BridgeError::StreamAborted => circuit_breaker::FailureType::ConnectionError,
             BridgeError::ModelNotFound(_) => circuit_breaker::FailureType::ModelNotFound,
             // 本地配置错误（provider 未知 / 必需 base_url 缺失 / 凭证未配置）
             // **不是上游不健康**：重试只会得到同样的本地错误，计入断路器会
@@ -3278,6 +3337,10 @@ impl ChannelStore {
     }
 
     // ── 阶段2：访问器（供管理面/监控面读取子模块状态）──────────────────
+
+    pub fn request_only_failures(&self, channel_id: &str) -> bool {
+        self.circuit_breaker.request_only(channel_id)
+    }
 
     /// 断路器引用（管理面重置/监控用）。
     pub fn circuit_breaker(&self) -> &circuit_breaker::CircuitBreaker {
@@ -3313,6 +3376,9 @@ impl ChannelStore {
 
     /// 记入渠道请求成功到 AIMD（学习/上调限额）。
     pub fn aimd_on_success(&self, channel_id: &str, upstream_limit: Option<u32>) {
+        if self.request_only_failures(channel_id) {
+            return;
+        }
         let c = self
             .aimd
             .entry(channel_id.to_string())
@@ -3322,6 +3388,9 @@ impl ChannelStore {
 
     /// 记入 429 到 AIMD（降限额/进冷却）。
     pub fn aimd_on_rate_limited(&self, channel_id: &str, retry_after: Option<u64>) {
+        if self.request_only_failures(channel_id) {
+            return;
+        }
         let c = self
             .aimd
             .entry(channel_id.to_string())
@@ -3331,6 +3400,9 @@ impl ChannelStore {
 
     /// AIMD 是否放行该渠道（调度过滤用）。
     pub fn aimd_allows(&self, channel_id: &str) -> bool {
+        if self.request_only_failures(channel_id) {
+            return true;
+        }
         self.aimd
             .get(channel_id)
             .map(|c| c.lock().check_available())
@@ -3339,6 +3411,9 @@ impl ChannelStore {
 
     /// AIMD 只读快照（监控用）。
     pub fn aimd_snapshot(&self, channel_id: &str) -> Option<aimd::AimdSnapshot> {
+        if self.request_only_failures(channel_id) {
+            return None;
+        }
         self.aimd.get(channel_id).map(|c| c.lock().snapshot())
     }
 
@@ -3506,6 +3581,9 @@ impl ChannelStore {
 
     /// Read availability without taking, refreshing, or clearing a lease.
     fn preview_dispatch_exclusion(&self, id: &str) -> Option<&'static str> {
+        if self.request_only_failures(id) {
+            return None;
+        }
         let expiry = self.cooldowns.get(id)?;
         let now = Instant::now();
         if *expiry > now {
@@ -3724,6 +3802,7 @@ mod tests {
             backup_base_urls: Vec::new(),
             api_key: "sk-test".to_string(),
             api_keys: Vec::new(),
+            failure_policy: Default::default(),
             priority: prio,
             weight: 1,
             status: "enabled".to_string(),
@@ -4536,6 +4615,92 @@ mod tests {
             // clear 后无冷却
             s.clear_cooldown("a");
             assert!(!s.is_in_cooldown("a"));
+        });
+    }
+
+    #[test]
+    fn request_only_clears_old_channel_exclusion_and_survives_new_failures() {
+        with_secret_dir("request-only", || {
+            use circuit_breaker::{FailureType, RateLimitScope};
+
+            let s = store();
+            let ch = s.add(sample("protected", 1, vec!["m"])).unwrap();
+            let limited = FailureType::RateLimited {
+                scope: RateLimitScope::Unknown,
+                retry_after: Some(120),
+            };
+            s.circuit_breaker.set_enabled(true);
+            s.mark_cooldown(&ch.id, "fixture".into(), 60);
+            s.record_channel_failure(&ch.id, Some("m"), limited.clone(), "fixture", None);
+            assert!(s.is_in_cooldown(&ch.id));
+            assert!(s.circuit_breaker.is_rate_limited(&ch.id));
+            assert!(!s.aimd_allows(&ch.id));
+
+            let mut replacement = ch.clone();
+            replacement.failure_policy = ChannelFailurePolicy::RequestOnly;
+            s.update(&ch.id, replacement).unwrap();
+            let reloaded = s.get(&ch.id).unwrap();
+            assert!(reloaded.request_only_failures());
+
+            for failure in [
+                limited,
+                FailureType::AuthFailed,
+                FailureType::PaymentRequired,
+            ] {
+                s.record_channel_failure(&ch.id, Some("m"), failure, "fixture", None);
+            }
+            s.mark_cooldown(&ch.id, "fixture".into(), 60);
+            s.mark_balance_isolation(&ch.id, "fixture".into(), 3600);
+            s.mark_unhealthy(&ch.id, "fixture".into());
+            assert!(s.get(&ch.id).unwrap().is_enabled());
+            assert!(!s.is_in_cooldown(&ch.id));
+            assert_eq!(s.preview_dispatch_exclusion(&ch.id), None);
+            assert!(s.is_dispatch_allowed(&ch.id));
+            assert!(s.aimd_allows(&ch.id));
+            assert!(s.aimd_snapshot(&ch.id).is_none());
+            assert!(!s.circuit_breaker.is_rate_limited(&ch.id));
+            assert!(s.circuit_breaker.allows_read_only(&ch.id));
+            assert!(s.explain_filtered("m").is_empty());
+            assert_eq!(s.note_transient_model_failure(&ch.id, "m"), 0);
+            assert!(!s.is_transient_model_cooling(&ch.id, "m"));
+
+            let mut reloaded = s.get(&ch.id).unwrap();
+            reloaded.status = "disabled".into();
+            s.update(&ch.id, reloaded).unwrap();
+            s.mark_healthy(&ch.id);
+            assert!(!s.get(&ch.id).unwrap().is_enabled());
+            assert_eq!(s.explain_filtered("m"), vec![(ch.id, "channel_disabled")]);
+        });
+    }
+
+    #[test]
+    fn multi_key_protection_counts_configured_keys_not_available_keys() {
+        with_secret_dir("request-only-keys", || {
+            let s = store();
+            let mut ch = sample("pool", 1, vec!["m"]);
+            for (id, status) in [("k1", "enabled"), ("k2", "disabled")] {
+                ch.api_keys.push(ChannelKey {
+                    id: id.into(),
+                    secret: format!("fixture-{id}"),
+                    key_hint: String::new(),
+                    note: String::new(),
+                    status: status.into(),
+                    cooldown_until: None,
+                    last_error: None,
+                    last_used_at: None,
+                    added_at: None,
+                });
+            }
+            let ch = s.add(ch).unwrap();
+            assert_eq!(ch.failure_policy, ChannelFailurePolicy::Inherit);
+            assert!(s.request_only_failures(&ch.id));
+            let failed = &ch.api_keys[0];
+            s.record_key_failure(&ch.id, failed, "rejected", Some(i64::MAX));
+            let current = s.get(&ch.id).unwrap();
+            assert_eq!(current.api_keys[0].cooldown_until, Some(i64::MAX));
+            assert_eq!(current.api_keys[1].cooldown_until, None);
+            assert!(s.request_only_failures(&ch.id));
+            assert!(!s.is_in_cooldown(&ch.id));
         });
     }
 

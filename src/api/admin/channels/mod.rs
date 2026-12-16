@@ -160,6 +160,8 @@ pub struct ChannelRequest {
     #[serde(default)]
     pub api_keys: Option<Vec<ChannelKeyInput>>,
     #[serde(default)]
+    pub failure_policy: Option<crate::channel::ChannelFailurePolicy>,
+    #[serde(default)]
     pub priority: i64,
     #[serde(default = "default_weight")]
     pub weight: u32,
@@ -222,6 +224,7 @@ impl ChannelRequest {
             api_key: self.api_key.clone().unwrap_or_default(),
             // 多 Key 由 handler 应用（新增/更新语义不同），构造器只给空列表。
             api_keys: Vec::new(),
+            failure_policy: self.failure_policy.unwrap_or_default(),
             priority: self.priority,
             weight: self.weight,
             status: self.status.clone(),
@@ -561,6 +564,7 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
             })
             .collect::<Vec<_>>(),
         "key_count": ch.api_keys.len(),
+        "failure_policy": ch.failure_policy,
         "priority": ch.priority,
         "weight": ch.weight,
         "status": ch.status,
@@ -940,6 +944,9 @@ pub async fn handle_update_channel(
     if let Some(prev) = state.channel_store.get(&id) {
         // 表单不携带的运行态/巡检字段：一律按已存渠道回填（见函数文档）
         preserve_non_form_fields(&mut ch, &prev);
+        if body.failure_policy.is_none() {
+            ch.failure_policy = prev.failure_policy;
+        }
         // quirks / 余额方案：缺省（前端未提交）→ 保持原值；提交了 → 覆盖
         if body.quirks.is_none() {
             ch.quirks = prev.quirks.clone();

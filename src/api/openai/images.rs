@@ -55,6 +55,7 @@ pub(crate) fn image_failure_disposition(
         }
         BridgeError::Timeout { .. }
         | BridgeError::Transport(_)
+        | BridgeError::ConnectBeforeSend(_)
         | BridgeError::StreamAborted
         | BridgeError::UpstreamDecode(_)
         | BridgeError::AllAccountsFailed(_) => Uncertain,

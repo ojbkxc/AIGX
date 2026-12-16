@@ -64,6 +64,7 @@ interface ChannelItem extends ChannelKeySnapshot {
   backup_base_urls?: string[];
   /** 多 Key 数量（= api_keys 长度；legacy 单 Key 渠道为 0） */
   key_count?: number;
+  failure_policy?: ApiChannelItem['failure_policy'];
   priority: number;
   weight: number;
   status: string;
@@ -122,6 +123,7 @@ export function mapChannelItem(ch: ApiChannelItem): ChannelItem {
     api_key: ch.api_key,
     api_keys: ch.api_keys,
     key_count: ch.key_count,
+    failure_policy: ch.failure_policy,
     priority: ch.priority ?? 0,
     weight: ch.weight ?? 1,
     status: ch.status || 'disabled',
@@ -223,6 +225,7 @@ interface ChannelFormState {
   api_key: string;
   /** 多 API Key 编辑行（仅 API Key 型供应商、且未勾选无密钥时渲染/提交） */
   api_keys: ChannelKeyForm[];
+  failure_policy: NonNullable<ChannelItem['failure_policy']>;
   /** 无密钥模式（参照 cf-ai-gw「永久」复选框思路）：勾选后 API Key 输入框置灰，提交 api_key=null */
   no_key: boolean;
   priority: number | string;
@@ -1219,6 +1222,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
 
   /** 当前渠道类型是否走多 Key 编辑器（与提交口径一致；还要叠加 !no_key 才渲染） */
   const multiKeyType = !NO_MULTI_KEY_TYPES.has(form.channel_type);
+  const configuredMultiKey = multiKeyType && !form.no_key
+    && form.api_keys.filter((row) => !row.deleted && (row.id || row.key.trim())).length > 1;
 
   // ── 确认弹窗状态 ──
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
@@ -1369,6 +1374,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       base_url: '',
       api_key: '',
       api_keys: [],
+      failure_policy: 'inherit',
       no_key: false,
       priority: 0,
       weight: 1,
@@ -1978,6 +1984,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       base_url: ch.base_url || '',
       api_key: '',
       api_keys: keyRows,
+      failure_policy: ch.failure_policy || 'inherit',
       // 渠道当前既无 legacy 单密钥也无多 Key → 默认勾选「无密钥」；否则留空=保持。
       // 只看 ch.api_key 会把多 Key 渠道误判成无密钥（多 Key 提交后 legacy 字段被清空）。
       no_key: isNoKeyChannel(ch),
@@ -2030,6 +2037,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       priority: parseInt(String(form.priority), 10),
       weight: parseInt(String(form.weight), 10),
       status: form.status,
+      failure_policy: form.failure_policy,
       models: form.models.split(',').map((s) => s.trim()).filter(Boolean),
       account_id: form.account_id,
       model_mapping: form.model_mapping,
@@ -3219,6 +3227,27 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
               <details className="ch-advanced">
                 <summary>{t('高级配置：模型映射 / 成本价 / 上游特判 / 余额查询')}</summary>
                 <div className="ch-advanced-body">
+                  <div className="form-group">
+                    <label htmlFor="channel-failure-policy">{t('失败处理')}</label>
+                    <select
+                      id="channel-failure-policy"
+                      className="form-input"
+                      value={configuredMultiKey ? 'request_only' : form.failure_policy}
+                      disabled={saving || configuredMultiKey}
+                      onChange={(event) => setForm((previous) => ({
+                        ...previous,
+                        failure_policy: event.target.value === 'request_only' ? 'request_only' : 'inherit',
+                      }))}
+                    >
+                      <option value="inherit">{t('沿用现有策略')}</option>
+                      <option value="request_only">{t('只处理本次失败')}</option>
+                    </select>
+                    <div className="form-hint">
+                      {configuredMultiKey
+                        ? t('多 Key 渠道固定不整条熔断或冷却。')
+                        : t('只处理本次失败时，渠道不会因失败被自动熔断或冷却。')}
+                    </div>
+                  </div>
               <div className="form-group">
                     <label>{t('模型映射')}</label>
                     <div className="form-hint" style={{ marginBottom: 8 }}>
