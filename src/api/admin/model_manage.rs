@@ -331,7 +331,8 @@ pub async fn handle_remove_mapping(
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
-    if alias.eq_ignore_ascii_case(target) && host_row_exists(&current_view(&state), provider, target)
+    if alias.eq_ignore_ascii_case(target)
+        && host_row_exists(&current_view(&state), provider, target)
     {
         return Err(error_response(
             "原始 ID 的默认绑定不能删除，请关闭它的开关",
