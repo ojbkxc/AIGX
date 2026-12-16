@@ -4775,6 +4775,45 @@ mod tests {
     }
 
     #[test]
+    fn procurement_csv_distinguishes_known_zero_from_legacy_unknown() {
+        let s = store();
+        let old: RequestLog = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "user_id": "u1", "created_at": 1,
+            "cost": 17, "channel_cost": 999
+        }))
+        .unwrap();
+        let mut zero = RequestLog::new();
+        zero.id = "known".into();
+        zero.user_id = Some("u1".into());
+        zero.created_at = 2;
+        zero.cost = 17;
+        zero.record_channel_cost(Some(0), 17);
+        s.requests.add(old).unwrap();
+        s.requests.add(zero).unwrap();
+
+        for admin in [false, true] {
+            let csv = s
+                .requests
+                .export_csv_filtered(Some("u1"), None, None, None, None, admin);
+            let mut rows = csv.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let header = rows.next().unwrap();
+            assert_eq!(header[10], "cost");
+            assert_eq!(header[11], "channel_cost");
+            assert_eq!(header[18], "station_charge_unconfirmed");
+            assert_eq!(header[19], "channel_cost_known");
+            for (id, cost, known) in [("known", "0", "true"), ("legacy", "", "false")] {
+                let row = rows.next().unwrap();
+                assert_eq!(row.len(), header.len());
+                assert_eq!(row[0], id);
+                assert_eq!(row[10], "17");
+                assert_eq!(row[11], if admin { cost } else { "" });
+                assert_eq!(row[19], if admin { known } else { "" });
+            }
+            assert!(rows.next().is_none());
+        }
+    }
+
+    #[test]
     fn station_charge_export_preserves_legacy_cost_and_blanks_only_unconfirmed_cost() {
         let s = store();
         let historical: RequestLog = serde_json::from_value(serde_json::json!({
@@ -4800,7 +4839,8 @@ mod tests {
             assert_eq!(header[10], "cost");
             assert_eq!(header[11], "channel_cost");
             assert_eq!(header[17], "client_version");
-            assert_eq!(header.last(), Some(&"station_charge_unconfirmed"));
+            assert_eq!(header[18], "station_charge_unconfirmed");
+            assert_eq!(header.last(), Some(&"channel_cost_known"));
             let pending = rows.next().unwrap();
             assert_eq!(pending.len(), header.len());
             assert_eq!(pending[0], "pending");
