@@ -493,7 +493,6 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
             "批 2·写侧资源族（单对象增删改；可逆且作用域受限的才逐条论证降 LowRisk）",
             &[
                 "/api/channels/{id}/patch",
-                "/api/groups/{name}",
                 "/api/orders/{id}/complete",
                 "/api/users/self",
                 "/api/alerts/resolve",

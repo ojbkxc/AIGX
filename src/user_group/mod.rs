@@ -91,6 +91,15 @@ pub struct UserGroupStore {
     store: Arc<FileStore>,
 }
 
+#[derive(Debug)]
+pub enum GroupWriteError {
+    InvalidName,
+    NameMismatch,
+    AlreadyExists,
+    NotFound,
+    Storage(anyhow::Error),
+}
+
 impl UserGroupStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
@@ -143,11 +152,57 @@ impl UserGroupStore {
         self.groups.read().get(name).cloned()
     }
 
-    /// 新增/更新分组（upsert，以 name 为键）
-    #[cfg(test)]
-    pub fn upsert(&self, group: UserGroup) -> anyhow::Result<UserGroup> {
-        let enabled = group.purge_enabled;
-        self.upsert_with_purge(group, Some(enabled))
+    /// Create only. Exact keys remain case-sensitive for all existing bindings;
+    /// reject new case variants to avoid visually duplicate group IDs.
+    pub fn create(
+        &self,
+        mut group: UserGroup,
+        enabled: Option<bool>,
+    ) -> Result<UserGroup, GroupWriteError> {
+        if group.name.trim().is_empty() {
+            return Err(GroupWriteError::InvalidName);
+        }
+        let mut groups = self.groups.write();
+        if groups
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(&group.name))
+        {
+            return Err(GroupWriteError::AlreadyExists);
+        }
+        group.purge_enabled = enabled.unwrap_or(true);
+        if group.created_at == 0 {
+            group.created_at = chrono::Utc::now().timestamp();
+        }
+        self.save(&mut groups, group)
+    }
+
+    /// Update only, using the existing exact billing and binding key.
+    pub fn update(
+        &self,
+        name: &str,
+        mut group: UserGroup,
+        enabled: Option<bool>,
+    ) -> Result<UserGroup, GroupWriteError> {
+        if name != group.name {
+            return Err(GroupWriteError::NameMismatch);
+        }
+        let mut groups = self.groups.write();
+        let existing = groups.get(name).ok_or(GroupWriteError::NotFound)?;
+        group.created_at = existing.created_at;
+        group.purge_enabled = enabled.unwrap_or(existing.purge_enabled);
+        self.save(&mut groups, group)
+    }
+
+    fn save(
+        &self,
+        groups: &mut HashMap<String, UserGroup>,
+        mut group: UserGroup,
+    ) -> Result<UserGroup, GroupWriteError> {
+        group.updated_at = chrono::Utc::now().timestamp();
+        group.allowed_models = normalize_model_list(group.allowed_models.take());
+        self.persist(&group).map_err(GroupWriteError::Storage)?;
+        groups.insert(group.name.clone(), group.clone());
+        Ok(group)
     }
 
     pub fn purge_enabled(&self, name: &str) -> bool {
@@ -155,38 +210,14 @@ impl UserGroupStore {
         self.groups.read().get(key).is_none_or(|g| g.purge_enabled)
     }
 
-    pub fn upsert_with_purge(
-        &self,
-        mut group: UserGroup,
-        enabled: Option<bool>,
-    ) -> anyhow::Result<UserGroup> {
-        if group.name.is_empty() {
-            anyhow::bail!("group name cannot be empty");
-        }
-        let now = chrono::Utc::now().timestamp();
-        let mut groups = self.groups.write();
-        let existing = groups.get(&group.name);
-        group.purge_enabled = enabled.unwrap_or_else(|| existing.is_none_or(|g| g.purge_enabled));
-        if let Some(old) = existing {
-            group.created_at = old.created_at;
-        }
-        if group.created_at == 0 {
-            group.created_at = now;
-        }
-        group.updated_at = now;
-        group.allowed_models = normalize_model_list(group.allowed_models.take());
-        self.persist(&group)?;
-        groups.insert(group.name.clone(), group.clone());
-        Ok(group)
-    }
-
     /// 删除分组（default 不可删）
     pub fn remove(&self, name: &str) -> anyhow::Result<()> {
         if name == "default" {
             anyhow::bail!("cannot delete default group");
         }
+        let mut groups = self.groups.write();
         self.store.delete(&format!("user_group:{name}"))?;
-        self.groups.write().remove(name);
+        groups.remove(name);
         Ok(())
     }
 
@@ -222,19 +253,28 @@ mod tests {
         assert!(legacy.purge_enabled);
         let dir = TempDir::new().unwrap();
         let store = UserGroupStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
-        let save = |flag| {
-            store
-                .upsert_with_purge(legacy.clone(), flag)
+        assert!(store.create(legacy.clone(), None).unwrap().purge_enabled);
+        assert!(
+            !store
+                .update("legacy", legacy.clone(), Some(false))
                 .unwrap()
                 .purge_enabled
-        };
-        assert!(save(None));
-        assert!(!save(Some(false)));
-        assert!(!save(None));
+        );
+        assert!(
+            !store
+                .update("legacy", legacy.clone(), None)
+                .unwrap()
+                .purge_enabled
+        );
         store.load().unwrap();
         assert!(!store.purge_enabled("legacy"));
         assert!(store.purge_enabled("default"));
-        assert!(save(Some(true)));
+        assert!(
+            store
+                .update("legacy", legacy.clone(), Some(true))
+                .unwrap()
+                .purge_enabled
+        );
     }
 
     #[test]
@@ -245,10 +285,40 @@ mod tests {
     }
 
     #[test]
-    fn upsert_and_ratio() {
+    fn create_and_ratio() {
         let s = store();
-        s.upsert(UserGroup::new("vip", 0.5)).unwrap();
+        s.create(UserGroup::new("vip", 0.5), None).unwrap();
         assert_eq!(s.ratio("vip"), 0.5);
+    }
+
+    #[test]
+    fn edit_preserves_exact_key_creation_time_and_group_count() {
+        let dir = TempDir::new().unwrap();
+        let files = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let store = UserGroupStore::new(Arc::clone(&files));
+        let mut existing = UserGroup::new("ViP+Team", 0.5);
+        existing.created_at = 123;
+        store.create(existing, None).unwrap();
+        let updated = store
+            .update("ViP+Team", UserGroup::new("ViP+Team", 0.8), None)
+            .unwrap();
+        assert_eq!(updated.created_at, 123);
+        assert_eq!(updated.name, "ViP+Team");
+        assert!(matches!(
+            store.update("ViP+Team", UserGroup::new("New", 2.0), None),
+            Err(GroupWriteError::NameMismatch)
+        ));
+        assert!(matches!(
+            store.update("vip+team", UserGroup::new("vip+team", 2.0), None),
+            Err(GroupWriteError::NotFound)
+        ));
+        assert!(matches!(
+            store.create(UserGroup::new("VIP+TEAM", 2.0), None),
+            Err(GroupWriteError::AlreadyExists)
+        ));
+        let reopened = UserGroupStore::new(files);
+        assert_eq!(reopened.ratio("ViP+Team"), 0.8);
+        assert_eq!(reopened.list().len(), 2); // default + exactly one custom group
     }
 
     #[test]
@@ -262,7 +332,7 @@ mod tests {
         let s = store();
         let mut g = UserGroup::new("restricted", 1.0);
         g.allowed_models = Some(vec!["gpt-4".to_string()]);
-        s.upsert(g).unwrap();
+        s.create(g, None).unwrap();
         assert!(s.allows_model("restricted", "gpt-4"));
         assert!(!s.allows_model("restricted", "gpt-3.5"));
     }
@@ -272,17 +342,17 @@ mod tests {
         let s = store();
         let mut g = UserGroup::new("open", 1.0);
         g.allowed_models = Some(vec![]);
-        s.upsert(g).unwrap();
+        s.create(g, None).unwrap();
         assert!(s.allows_model("open", "gpt-4"));
         assert!(s.allows_model("open", "gpt-3.5"));
     }
 
     #[test]
-    fn upsert_normalizes_empty_allowed_models() {
+    fn create_normalizes_empty_allowed_models() {
         let s = store();
         let mut g = UserGroup::new("normalized", 1.0);
         g.allowed_models = Some(vec![]);
-        let saved = s.upsert(g).unwrap();
+        let saved = s.create(g, None).unwrap();
         assert!(saved.allowed_models.is_none());
         assert!(s.allows_model("normalized", "gpt-4"));
     }
