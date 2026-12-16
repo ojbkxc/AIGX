@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Loading, EmptyState, FormDialog } from '../components/ui';
+import { Button, Card, Loading, EmptyState, FormDialog, Switch } from '../components/ui';
 import {
   applyTableColumns,
   readTableColumns,
@@ -22,6 +22,7 @@ import { Columns3 } from 'lucide-react';
 import './Groups.css';
 
 interface GroupItem {
+  purge_enabled?: boolean;
   name: string;
   ratio?: number;
   allowed_models?: string[] | string;
@@ -29,6 +30,7 @@ interface GroupItem {
 }
 
 interface GroupForm {
+  purge_enabled: boolean;
   name: string;
   ratio: string;
   allowed_models: string;
@@ -127,7 +129,7 @@ export default function Groups(): JSX.Element {
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<GroupItem | null>(null);
-  const [form, setForm] = useState<GroupForm>({ name: '', ratio: '1', allowed_models: '', description: '' });
+  const [form, setForm] = useState<GroupForm>({ name: '', ratio: '1', purge_enabled: true, allowed_models: '', description: '' });
   const [saving, setSaving] = useState(false);
   // 弹窗内错误：渲染在表单顶部，避免页面顶部错误被遮罩挡住看不见
   const [modalError, setModalError] = useState<ModalError>('');
@@ -138,7 +140,7 @@ export default function Groups(): JSX.Element {
 
   const openAdd = () => {
     setEditing(null);
-    setForm({ name: '', ratio: '1', allowed_models: '', description: '' });
+    setForm({ name: '', ratio: '1', purge_enabled: true, allowed_models: '', description: '' });
     setModalError('');
     setRatioLocked(false);
     setRatioBaseline(groupRatios);
@@ -160,6 +162,7 @@ export default function Groups(): JSX.Element {
       allowed_models: Array.isArray(g.allowed_models)
         ? g.allowed_models.join(', ')
         : (g.allowed_models || ''),
+      purge_enabled: g.purge_enabled ?? true,
       description: g.description || '',
     });
     setShowModal(true);
@@ -211,6 +214,7 @@ export default function Groups(): JSX.Element {
         name: form.name.trim(),
         ratio,
         allowed_models: allowedModels,
+        purge_enabled: form.purge_enabled,
         description: form.description || '',
       };
       const stored = ratioBaseline[payload.name] ?? null;
@@ -475,6 +479,18 @@ export default function Groups(): JSX.Element {
             value={form.allowed_models}
             onChange={(e) => setForm({ ...form, allowed_models: e.target.value })}
           />
+        </div>
+        <div className="form-group">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <label htmlFor="group-purge">{t('破甲控制台')}</label>
+            <Switch
+              id="group-purge"
+              ariaLabel={t('破甲控制台')}
+              checked={form.purge_enabled}
+              onChange={(purge_enabled) => setForm((prev) => ({ ...prev, purge_enabled }))}
+            />
+          </div>
+          <span className="form-hint">{t('开启后，本组请求将应用全局破甲规则。全局关闭时不生效。')}</span>
         </div>
         <div className="form-group">
           <label>{t('分组描述')}</label>

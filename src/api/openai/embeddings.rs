@@ -162,6 +162,13 @@ pub(crate) async fn handle_embeddings(
             tracing::warn!("embeddings {}", failover_budget.exhausted_reason());
             break;
         }
+        if cid
+            .as_deref()
+            .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+        {
+            last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+            continue;
+        }
         failover_budget.record_attempt();
         // 标记渠道已使用（问题 4）
         if let Some(c) = &cid {
@@ -187,6 +194,7 @@ pub(crate) async fn handle_embeddings(
             model: upstream.clone(),
             input: embed_req.input.clone(),
         };
+        let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
         let bounded_attempt = failover_budget
@@ -209,6 +217,14 @@ pub(crate) async fn handle_embeddings(
         match attempt_result {
             Ok(resp) => {
                 response_opt = Some(resp);
+                if let Some(id) = &cid {
+                    state.channel_store.record_channel_success(
+                        id,
+                        Some(&upstream),
+                        health_start.elapsed().as_millis() as u64,
+                        None,
+                    );
+                }
                 used_channel_id = cid;
                 used_upstream = Some(upstream);
                 break;

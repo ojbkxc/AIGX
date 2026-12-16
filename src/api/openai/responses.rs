@@ -320,6 +320,9 @@ pub(crate) async fn handle_responses(
     }
     // 破甲控制台：进入转发链路的请求计入响应总数（与 chat / anthropic 同口径；
     // 每请求一次，位于定价门禁之后、候选解析之前）
+    let purge_cfg = state
+        .purge
+        .snapshot_for_group(state.user_group_store.purge_enabled(&billing_group));
     crate::purge::record_response();
 
     // 阶段2：亲和性 session 标识（Responses 透传：user_id 兜底）
@@ -415,7 +418,6 @@ pub(crate) async fn handle_responses(
     // 与 chat 面同一套 `purge::apply_request`、同一命中键（请求侧模型名）；
     // 在 failover 循环之前只应用一次，各 attempt 从治理后的 body 克隆，
     // 不会重复叠加。解析失败（input 缺失/非法）时零改动放行。
-    let purge_cfg = state.purge.snapshot();
     let purge_applied = responses_convert::apply_purge_to_body(&mut body, &purge_cfg, &model);
     if purge_applied.skill_hit {
         crate::purge::record_skill_hit();
@@ -530,6 +532,13 @@ pub(crate) async fn handle_responses(
         // 记账必须在循环顶部：下方「未定价映射」一类 continue 发生在候选已
         // 进入之后。旧实现放在循环末尾，continue 跳过记账会让 attempts 永远
         // 数不满，5 次候选上限失效（与 anthropic/chat 循环顶部同口径）。
+        if cid
+            .as_deref()
+            .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+        {
+            last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+            continue;
+        }
         failover_budget.record_attempt();
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
@@ -612,6 +621,7 @@ pub(crate) async fn handle_responses(
                 if let Some(c) = &cid {
                     state.channel_store.record_channel_success_with_sticky(
                         c,
+                        Some(&upstream),
                         Some(&affinity_model),
                         attempt_start.elapsed().as_millis() as u64,
                         session_id.as_deref(),

@@ -690,3 +690,32 @@
   }
   .mpg-table-wrap .mpg-table .mpg-actions-cell .mpg-actions { width: 100%; }
 }
+
+.mpg-status-area { padding: 2px 16px 12px; }
+.mpg-status { display: flex; flex-wrap: wrap; gap: 6px; }
+.mpg-status button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  min-height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.mpg-status button:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent-color);
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 8%, var(--card-bg));
+}
+.mpg-status button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.mpg-status button span { font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .mpg-status-area { padding-inline: 0; }
+  .mpg-status button { min-height: 44px; }
+  .mpg-filters .mpg-seg { flex-wrap: wrap; max-width: 100%; }
+}

@@ -10,7 +10,7 @@
 //! 调度器可用健康分做加权排序，运维可通过 `get_health` 查看渠道健康汇总。
 
 #![allow(dead_code)] // 健康追踪（预留）
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -72,6 +72,9 @@ pub struct ModelState {
     pub success_count: u64,
     /// 失败请求计数
     pub failure_count: u64,
+    pub consecutive_failures: u64,
+    // One bucket per active second. Expires even if traffic stops.
+    recent: VecDeque<(Instant, u64, u64)>,
     /// 延迟 EMA（毫秒）
     pub avg_latency_ms: f64,
 }
@@ -87,11 +90,49 @@ impl ModelState {
             last_error_time: None,
             success_count: 0,
             failure_count: 0,
+            consecutive_failures: 0,
+            recent: VecDeque::new(),
             avg_latency_ms: 0.0,
         }
     }
 
-    /// 错误率（[0, 1]）。无请求时返回 0。
+    /// 记录一次请求，同时更新累计、连续和五分钟窗口计数。
+    fn observe(&mut self, now: Instant, failed: bool) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|b| now.saturating_duration_since(b.0).as_secs() >= 300)
+        {
+            self.recent.pop_front();
+        }
+        if self
+            .recent
+            .back()
+            .is_none_or(|b| now.saturating_duration_since(b.0).as_secs() >= 1)
+        {
+            self.recent.push_back((now, 0, 0));
+        }
+        let bucket = self.recent.back_mut().unwrap();
+        bucket.1 += 1;
+        if failed {
+            bucket.2 += 1;
+            self.failure_count += 1;
+            self.consecutive_failures += 1;
+        } else {
+            self.success_count += 1;
+            self.consecutive_failures = 0;
+        }
+    }
+
+    fn recent_error_rate(&self, now: Instant) -> f64 {
+        let (total, failures) = self
+            .recent
+            .iter()
+            .filter(|b| now.saturating_duration_since(b.0).as_secs() < 300)
+            .fold((0, 0), |(n, f), b| (n + b.1, f + b.2));
+        failures as f64 / total.max(1) as f64
+    }
+
     pub fn error_rate(&self) -> f64 {
         let total = self.success_count + self.failure_count;
         if total == 0 {
@@ -103,13 +144,14 @@ impl ModelState {
 
     /// 记录一次成功，更新延迟 EMA 与成功计数。
     fn record_success(&mut self, latency_ms: u64) {
-        self.success_count += 1;
-        // 成功后清除临时错误计数（恢复健康状态）
-        self.failure_count = 0;
+        self.observe(Instant::now(), false);
         // EMA: new = alpha * sample + (1 - alpha) * old
         let sample = latency_ms as f64;
-        self.avg_latency_ms =
-            LATENCY_EMA_ALPHA * sample + (1.0 - LATENCY_EMA_ALPHA) * self.avg_latency_ms;
+        self.avg_latency_ms = if self.success_count == 1 {
+            sample
+        } else {
+            LATENCY_EMA_ALPHA * sample + (1.0 - LATENCY_EMA_ALPHA) * self.avg_latency_ms
+        };
         // 成功后清除临时错误状态
         if matches!(
             self.status,
@@ -271,6 +313,14 @@ impl ChannelStateTracker {
             .or_insert_with(|| ChannelState::new(channel_id.to_string()));
         let now = Instant::now();
 
+        // A channel-wide fault affects eligibility everywhere but is still just one request.
+        if !matches!(failure_type, FailureType::ClientError) {
+            if let Some(mn) = model {
+                channel_state
+                    .get_or_create_model(mn, channel_id)
+                    .observe(now, true);
+            }
+        }
         match failure_type {
             FailureType::AuthFailed => {
                 channel_state.auth_ok = false;
@@ -279,7 +329,6 @@ impl ChannelStateTracker {
                     m.status = ModelStatus::TemporarilyDown;
                     m.last_error = Some(error_message.to_string());
                     m.last_error_time = Some(now);
-                    m.failure_count += 1;
                 }
             }
             FailureType::PaymentRequired => {
@@ -296,9 +345,6 @@ impl ChannelStateTracker {
                     .unwrap_or_else(|| Duration::from_secs(DEFAULT_RATE_LIMIT_RETRY_SECS));
                 let retry_until = now + dur;
                 match scope {
-                    RateLimitScope::Account => {
-                        channel_state.account_rate_limit_until = Some(retry_until);
-                    }
                     RateLimitScope::Model => {
                         if let Some(mn) = model {
                             let ms = channel_state.get_or_create_model(mn, channel_id);
@@ -306,16 +352,11 @@ impl ChannelStateTracker {
                             ms.rate_limit_until = Some(retry_until);
                             ms.last_error = Some(error_message.to_string());
                             ms.last_error_time = Some(now);
-                            ms.failure_count += 1;
                         }
                     }
-                    RateLimitScope::Unknown => {
+                    RateLimitScope::Account | RateLimitScope::Unknown => {
                         // 未知作用域按账号级保守处理
                         channel_state.account_rate_limit_until = Some(retry_until);
-                        if let Some(mn) = model {
-                            let ms = channel_state.get_or_create_model(mn, channel_id);
-                            ms.failure_count += 1;
-                        }
                     }
                 }
             }
@@ -325,7 +366,6 @@ impl ChannelStateTracker {
                     ms.status = ModelStatus::ModelNotFound;
                     ms.last_error = Some(error_message.to_string());
                     ms.last_error_time = Some(now);
-                    ms.failure_count += 1;
                 }
             }
             FailureType::EmptyResponse => {
@@ -335,7 +375,6 @@ impl ChannelStateTracker {
                     ms.status = ModelStatus::TemporarilyDown;
                     ms.last_error = Some(error_message.to_string());
                     ms.last_error_time = Some(now);
-                    ms.failure_count += 1;
                 }
             }
             FailureType::ServerError | FailureType::Timeout | FailureType::ConnectionError => {
@@ -344,7 +383,6 @@ impl ChannelStateTracker {
                     let ms = channel_state.get_or_create_model(mn, channel_id);
                     ms.last_error = Some(error_message.to_string());
                     ms.last_error_time = Some(now);
-                    ms.failure_count += 1;
                 }
             }
             FailureType::ClientError => {
@@ -373,7 +411,25 @@ impl ChannelStateTracker {
         }
     }
 
-    /// 获取渠道健康汇总（监控/管理面用）。
+    /// 仅当前上游模型参与评分，账号级故障仍影响整个渠道。
+    pub(super) fn routing_health(&self, id: &str, model: &str) -> (f64, Option<f64>) {
+        let Some(state) = self.channel_states.get(id) else {
+            return (1.0, None);
+        };
+        let m = state.models.get(model);
+        let mut score = 1.0 - m.map_or(0.0, |s| s.recent_error_rate(Instant::now()));
+        if !state.auth_ok {
+            score *= 0.1;
+        }
+        if state.balance_status == BalanceStatus::Exhausted {
+            score *= 0.1;
+        }
+        (
+            score,
+            m.filter(|s| s.success_count > 0).map(|s| s.avg_latency_ms),
+        )
+    }
+
     pub fn get_health(&self, channel_id: &str) -> Option<ChannelHealthSummary> {
         let state = self.channel_states.get(channel_id)?;
         let mut total_success = 0u64;
@@ -386,7 +442,7 @@ impl ChannelStateTracker {
         for (mn, ms) in &state.models {
             total_success += ms.success_count;
             total_failure += ms.failure_count;
-            total_latency += ms.avg_latency_ms;
+            total_latency += ms.avg_latency_ms * ms.success_count as f64;
             model_error_rates.insert(mn.clone(), ms.error_rate());
             if ms.last_error_time > last_error_time {
                 last_error_time = ms.last_error_time;
@@ -400,10 +456,10 @@ impl ChannelStateTracker {
         } else {
             total_failure as f64 / total as f64
         };
-        let overall_avg_latency_ms = if state.models.is_empty() {
+        let overall_avg_latency_ms = if total_success == 0 {
             0.0
         } else {
-            total_latency / state.models.len() as f64
+            total_latency / total_success as f64
         };
 
         Some(ChannelHealthSummary {
@@ -477,8 +533,29 @@ mod tests {
         t.record_success("c1", Some("m"), 100);
         let h = t.get_health("c1").unwrap();
         assert!(h.auth_ok);
-        // record_success 清零 failure_count → 错误率 0
-        assert_eq!(h.overall_error_rate, 0.0);
+        assert_eq!(h.overall_error_rate, 0.5);
+        assert_eq!(h.overall_avg_latency_ms, 100.0);
+        assert_eq!(t.routing_health("c1", "m"), (0.5, Some(100.0)));
+        assert_eq!(t.routing_health("c1", "other"), (1.0, None));
+        let state = t.channel_states.get("c1").unwrap();
+        let m = &state.models["m"];
+        assert_eq!(m.consecutive_failures, 0);
+        assert_eq!(
+            m.recent_error_rate(Instant::now() + Duration::from_secs(301)),
+            0.0
+        );
+    }
+
+    #[test]
+    fn one_failed_attempt_is_not_multiplied_by_the_model_count() {
+        let tracker = ChannelStateTracker::new();
+        tracker.record_success("ch", Some("a"), 100);
+        tracker.record_success("ch", Some("b"), 200);
+        tracker.record_error("ch", Some("a"), &FailureType::AuthFailed, "auth");
+        tracker.record_error("ch", Some("a"), &FailureType::ClientError, "client");
+        let h = tracker.get_health("ch").unwrap();
+        assert_eq!(h.overall_error_rate, 1.0 / 3.0);
+        assert_eq!(h.model_error_rates["b"], 0.0);
     }
 
     #[test]

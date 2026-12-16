@@ -36,7 +36,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const GROUPS = [
   { name: 'default', ratio: 1, allowed_models: [], description: '' },
-  { name: 'vip', ratio: 2, allowed_models: ['gpt-4'], description: 'VIP 分组' },
+  { name: 'vip', ratio: 2, allowed_models: ['gpt-4'], purge_enabled: false, description: 'VIP 分组' },
 ];
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -64,7 +64,7 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
 
 /** 取最近一次写请求的请求体（POST /api/groups 的 payload） */
 function lastUpsertBody(): Record<string, unknown> {
-  const post = fetchMock.mock.calls.find(
+  const post = [...fetchMock.mock.calls].reverse().find(
     (c) => (c[1] as RequestInit | undefined)?.method === 'POST',
   );
   expect(post).toBeTruthy();
@@ -120,12 +120,33 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(true));
     expect(lastUpsertBody()).toMatchObject({
       name: 'vip2',
+      purge_enabled: true,
       ratio: 1,
       allowed_models: ['a', 'b'],
       description: '',
     });
     // 提交成功 → 弹窗关闭（FormDialog 生命周期由页面在成功后 onClose）
     await waitFor(() => expect(screen.queryByRole('heading', { name: '新建分组' })).toBeNull());
+  });
+
+  it('新建可关闭破甲，编辑已关闭的组可再开启', async () => {
+    stubGroupsApi();
+    renderGroups();
+    await screen.findByText('×2');
+    const toggle = () => screen.getByRole('switch', { name: '破甲控制台' });
+    fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle());
+    fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'new' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '新建分组' })).toBeNull());
+    expect(lastUpsertBody().purge_enabled).toBe(false);
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle());
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    expect(lastUpsertBody().purge_enabled).toBe(true);
   });
 
   it('新建：提交失败时错误显示在弹窗内且弹窗不关', async () => {

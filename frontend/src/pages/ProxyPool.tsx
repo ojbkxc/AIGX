@@ -376,7 +376,12 @@ export default function ProxyPool(): JSX.Element {
       </div>
 
       {!loading && items.length > 0 ? (
-        <FilterDisclosure panelClassName="proxy-filters" activeCount={[stateFilter !== 'all', protocolFilter !== 'all'].filter(Boolean).length}
+        <FilterDisclosure
+          onResetAdvanced={() => {
+            setStateFilter('all');
+            setProtocolFilter('all');
+          }}
+          panelClassName="proxy-filters" activeCount={[stateFilter !== 'all', protocolFilter !== 'all'].filter(Boolean).length}
           primary={<>
               <div className="proxy-search">
                 <Search size={13} className="proxy-search-icon" />

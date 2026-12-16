@@ -517,6 +517,20 @@ impl PurgeStore {
         }
     }
 
+    pub fn snapshot_for_group(&self, allowed: bool) -> Arc<PurgeSettings> {
+        if allowed {
+            return self.snapshot();
+        }
+        static OFF: OnceLock<Arc<PurgeSettings>> = OnceLock::new();
+        OFF.get_or_init(|| {
+            Arc::new(PurgeSettings {
+                enabled: false,
+                ..Default::default()
+            })
+        })
+        .clone()
+    }
+
     pub fn snapshot(&self) -> Arc<PurgeSettings> {
         self.current.read().clone()
     }
@@ -2540,6 +2554,20 @@ mod tests {
             structured_prompt: false,
             ..PurgeSettings::default()
         }
+    }
+
+    #[test]
+    fn group_switch_cannot_enable_global_off_or_mutate_other_groups() {
+        let store = PurgeStore::in_memory(PurgeSettings::default());
+        assert!(!store.snapshot_for_group(false).enabled);
+        assert!(store.snapshot_for_group(true).enabled);
+        store
+            .update(PurgeSettings {
+                enabled: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!store.snapshot_for_group(true).enabled);
     }
 
     #[test]

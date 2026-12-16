@@ -426,7 +426,9 @@ export const PresetsSection = memo(function PresetsSection({
           { count: list?.total ?? 0 },
         )}
       </p>
-      <FilterDisclosure activeCount={Number(Boolean(vendor))}
+      <FilterDisclosure
+        onResetAdvanced={() => setVendor('')}
+        activeCount={Number(Boolean(vendor))}
         primary={
         <div className="purge-preset-toolbar">
           <Input

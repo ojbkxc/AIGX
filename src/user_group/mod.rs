@@ -26,6 +26,9 @@ pub struct UserGroup {
     /// 组内模型权限白名单（None=不限）
     #[serde(default)]
     pub allowed_models: Option<Vec<String>>,
+    /// 是否应用全局破甲控制台规则，兼容旧分组。
+    #[serde(default = "default_purge_enabled")]
+    pub purge_enabled: bool,
     /// 描述
     #[serde(default)]
     pub description: String,
@@ -33,6 +36,10 @@ pub struct UserGroup {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+}
+
+fn default_purge_enabled() -> bool {
+    true
 }
 
 fn default_ratio() -> f64 {
@@ -45,6 +52,7 @@ impl UserGroup {
         Self {
             name: name.into(),
             ratio,
+            purge_enabled: true,
             allowed_models: None,
             description: String::new(),
             created_at: now,
@@ -136,20 +144,39 @@ impl UserGroupStore {
     }
 
     /// 新增/更新分组（upsert，以 name 为键）
-    pub fn upsert(&self, mut group: UserGroup) -> anyhow::Result<UserGroup> {
+    #[cfg(test)]
+    pub fn upsert(&self, group: UserGroup) -> anyhow::Result<UserGroup> {
+        let enabled = group.purge_enabled;
+        self.upsert_with_purge(group, Some(enabled))
+    }
+
+    pub fn purge_enabled(&self, name: &str) -> bool {
+        let key = if name.is_empty() { "default" } else { name };
+        self.groups.read().get(key).is_none_or(|g| g.purge_enabled)
+    }
+
+    pub fn upsert_with_purge(
+        &self,
+        mut group: UserGroup,
+        enabled: Option<bool>,
+    ) -> anyhow::Result<UserGroup> {
         if group.name.is_empty() {
             anyhow::bail!("group name cannot be empty");
         }
         let now = chrono::Utc::now().timestamp();
+        let mut groups = self.groups.write();
+        let existing = groups.get(&group.name);
+        group.purge_enabled = enabled.unwrap_or_else(|| existing.is_none_or(|g| g.purge_enabled));
+        if let Some(old) = existing {
+            group.created_at = old.created_at;
+        }
         if group.created_at == 0 {
             group.created_at = now;
         }
         group.updated_at = now;
         group.allowed_models = normalize_model_list(group.allowed_models.take());
         self.persist(&group)?;
-        self.groups
-            .write()
-            .insert(group.name.clone(), group.clone());
+        groups.insert(group.name.clone(), group.clone());
         Ok(group)
     }
 
@@ -187,6 +214,27 @@ mod tests {
         UserGroupStore::new(Arc::new(FileStore::new(
             TempDir::new().unwrap().path().to_path_buf(),
         )))
+    }
+
+    #[test]
+    fn purge_group_compatibility_and_updates() {
+        let legacy: UserGroup = serde_json::from_str(r#"{"name":"legacy"}"#).unwrap();
+        assert!(legacy.purge_enabled);
+        let dir = TempDir::new().unwrap();
+        let store = UserGroupStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let save = |flag| {
+            store
+                .upsert_with_purge(legacy.clone(), flag)
+                .unwrap()
+                .purge_enabled
+        };
+        assert!(save(None));
+        assert!(!save(Some(false)));
+        assert!(!save(None));
+        store.load().unwrap();
+        assert!(!store.purge_enabled("legacy"));
+        assert!(store.purge_enabled("default"));
+        assert!(save(Some(true)));
     }
 
     #[test]

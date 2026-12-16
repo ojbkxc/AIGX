@@ -13,7 +13,6 @@
 
 use base64::{engine::general_purpose, Engine as _};
 use parking_lot::RwLock;
-use rand::seq::SliceRandom;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1531,64 +1530,22 @@ impl ChannelStore {
     /// 每请求都会调用；返回的 `Arc<Channel>` 让下游（`plan_route` 裁剪、
     /// `BridgeCandidate`、failover 循环）只做指针 clone，不再重复深拷贝
     /// `Channel`（含 4 个 Vec + 2 个 HashMap）。从存储快照克隆**一次**进
-    /// `Arc`，之后一路共享；算法（priority 分组 + 组内加权随机）与 owned
-    /// 版本逐字节等价（同一 RNG 抽样序列）。
+    /// `Arc`，之后一路共享。指数时钟实现按权重无放回抽样。
     pub fn select_for_model_filtered_arc(
         &self,
         model: &str,
         coarse: Option<ChannelGate<'_>>,
     ) -> Vec<Arc<Channel>> {
         let mut candidates = self.collect_candidates(model, coarse);
-
-        // 按 priority 降序分组，组内按 weight 加权随机
-        candidates.sort_by_key(|b| std::cmp::Reverse(b.priority));
-        // 用 Option 池把 Channel **移动**进 Arc，避免 `candidates[pick].clone()`
-        // 那一次额外深拷贝（这正是本项改造要消掉的成本）。
-        let mut pool: Vec<Option<Channel>> = candidates.into_iter().map(Some).collect();
-        let mut result: Vec<Arc<Channel>> = Vec::with_capacity(pool.len());
-        let mut i = 0;
         let mut rng = rand::thread_rng();
-        while i < pool.len() {
-            // i 始终落在「尚未取走」的候选区间，as_ref 必为 Some。
-            let prio = pool[i].as_ref().expect("候选槽位在分组前不会取走").priority;
-            let mut group = Vec::new();
-            let mut total_weight = 0u32;
-            while i < pool.len()
-                && pool[i].as_ref().expect("候选槽位在分组前不会取走").priority == prio
-            {
-                let ch = pool[i].as_ref().unwrap();
-                total_weight += ch.weight.max(1);
-                group.push(i);
-                i += 1;
-            }
-            // 加权随机抽取
-            while !group.is_empty() {
-                let pick = if total_weight == 0 {
-                    // L2 安全性说明：此处 group 非空（外层 while 条件保证），
-                    // 故 slice::choose 必返回 Some，unwrap 不会 panic。
-                    // 实际上 total_weight 由各 weight.max(1) 累加，每项 ≥1，
-                    // group 非空时 total_weight ≥1，此分支理论上不可达，属防御性回退。
-                    group.choose(&mut rng).copied().unwrap()
-                } else {
-                    let mut r = rng.gen_range(0..total_weight);
-                    let mut chosen = group[0];
-                    for &idx in &group {
-                        let w = pool[idx].as_ref().unwrap().weight.max(1);
-                        if r < w {
-                            chosen = idx;
-                            break;
-                        }
-                        r -= w;
-                    }
-                    chosen
-                };
-                let ch = pool[pick].take().expect("候选槽位不会重复取走");
-                total_weight = total_weight.saturating_sub(ch.weight.max(1));
-                result.push(Arc::new(ch));
-                group.retain(|&x| x != pick);
-            }
-        }
-        result
+        // Independent exponential clocks: P(first=i) = weight_i / sum(weights).
+        // Cache each draw once, keeping priority strictly ahead of the random key.
+        candidates.sort_by_cached_key(|ch| {
+            let u: f64 = rng.sample(rand::distributions::Open01);
+            let time = -u.ln() / f64::from(ch.weight.max(1));
+            (std::cmp::Reverse(ch.priority), time.to_bits())
+        });
+        candidates.into_iter().map(Arc::new).collect()
     }
 
     /// 候选构造阶段（过滤 + 从存储克隆一次，保持存储顺序）。
@@ -2876,7 +2833,9 @@ impl ChannelStore {
         latency_ms: u64,
         session_id: Option<&str>,
     ) {
-        self.record_channel_success_with_sticky(channel_id, model, latency_ms, session_id, true);
+        self.record_channel_success_with_sticky(
+            channel_id, model, model, latency_ms, session_id, true,
+        );
     }
 
     /// [`Self::record_channel_success`] 的显式粘性开关版本。
@@ -2888,6 +2847,7 @@ impl ChannelStore {
         &self,
         channel_id: &str,
         model: Option<&str>,
+        affinity_model: Option<&str>,
         latency_ms: u64,
         session_id: Option<&str>,
         sticky: bool,
@@ -2903,7 +2863,7 @@ impl ChannelStore {
         self.clear_cooldown(channel_id);
         // AIMD 学习：成功请求上调限额（当前未提供上游限额头，传 None）
         self.aimd_on_success(channel_id, None);
-        if let (Some(sid), Some(m)) = (session_id, model) {
+        if let (Some(sid), Some(m)) = (session_id, affinity_model) {
             if sticky {
                 self.affinity_cache.insert(sid, m, channel_id);
             }
@@ -3398,6 +3358,11 @@ impl ChannelStore {
         c.lock().on_rate_limited(retry_after);
     }
 
+    /// Reserve once per channel attempt, never while building a candidate list.
+    pub fn try_dispatch_aimd(&self, id: &str) -> bool {
+        self.request_only_failures(id) || self.aimd.get(id).is_none_or(|c| c.lock().try_dispatch())
+    }
+
     /// AIMD 是否放行该渠道（调度过滤用）。
     pub fn aimd_allows(&self, channel_id: &str) -> bool {
         if self.request_only_failures(channel_id) {
@@ -3828,6 +3793,24 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn weighted_selection_keeps_each_channel_once_even_for_large_weights() {
+        with_secret_dir("weighted-selection", || {
+            let s = store();
+            for id in ["a", "b", "c"] {
+                let mut ch = sample(id, 10, vec!["m"]);
+                ch.weight = u32::MAX;
+                s.add(ch).unwrap();
+            }
+            s.add(sample("last", 1, vec!["m"])).unwrap();
+            let picked = s.select_for_model("m");
+            assert_eq!(picked.last().unwrap().id, "last");
+            let mut ids: Vec<_> = picked.iter().map(|c| c.id.as_str()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, ["a", "b", "c", "last"]);
+        });
     }
 
     #[test]

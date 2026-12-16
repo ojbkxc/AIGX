@@ -124,6 +124,13 @@ pub(crate) async fn handle_completions(
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
         // 标记渠道已使用（问题 4）
+        if cid
+            .as_deref()
+            .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+        {
+            last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+            continue;
+        }
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
@@ -151,6 +158,7 @@ pub(crate) async fn handle_completions(
             crate::sanitize::strip_for_provider(&provider, &mut attempt_body);
         }
         attempt_body["model"] = Value::String(upstream.clone());
+        let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样
         // 交给既有 failover）。
@@ -164,6 +172,14 @@ pub(crate) async fn handle_completions(
         match attempt_result {
             Ok(result) => {
                 result_opt = Some(result);
+                if let Some(id) = &cid {
+                    state.channel_store.record_channel_success(
+                        id,
+                        Some(&upstream),
+                        health_start.elapsed().as_millis() as u64,
+                        None,
+                    );
+                }
                 used_channel_id = cid;
                 used_upstream = Some(upstream);
                 break;

@@ -2589,7 +2589,15 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
             }}
           />
           {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
-          <FilterDisclosure panelClassName="ch-filters" activeCount={linkedChannelId ? 0 : [stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
+          <FilterDisclosure
+            onResetAdvanced={() => {
+              setStateFilter('all');
+              setKindFilter('all');
+              setTypeFilter('all');
+              setSortMode('default');
+              setPage(1);
+            }}
+            panelClassName="ch-filters" activeCount={linkedChannelId ? 0 : [stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
             <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
               {CH_STATE_OPTIONS.map(([v, label]) => (
                 <button

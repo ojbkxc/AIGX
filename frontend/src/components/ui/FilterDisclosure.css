@@ -56,3 +56,24 @@
     flex-wrap: wrap;
   }
 }
+
+.filter-disclosure .filter-disclosure-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-color);
+  min-height: 36px;
+  background: transparent;
+}
+.filter-disclosure .filter-disclosure-reset:is(:hover, :focus-visible),
+.filter-disclosure-toggle[aria-describedby] {
+  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
+}
+.filter-disclosure-reset:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .filter-disclosure .filter-disclosure-reset { min-height: 44px; }
+  .filter-disclosure-bar > * { min-width: 0; }
+}

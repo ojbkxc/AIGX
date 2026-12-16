@@ -630,6 +630,18 @@ const PRICE_TYPE_OPTIONS: Array<['all' | PriceType, string]> = [
   ['free', '免费'],
 ];
 
+const PRICE_STATES = [
+  ['all', '全部状态'], ['listed', '已上架'], ['unpriced', '未定价'],
+  ['delisted', '已下架'], ['catalog', '仅定价目录'],
+] as const;
+type PriceState = typeof PRICE_STATES[number][0];
+
+function priceStateOf(row: PriceRow): Exclude<PriceState, 'all'> {
+  if (row.no_channel) return 'catalog';
+  if (isUnpriced(row)) return 'unpriced';
+  return isDelisted(row) ? 'delisted' : 'listed';
+}
+
 const DISPLAY_CURRENCIES = ['USD', 'CNY'] as const;
 type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
 
@@ -985,7 +997,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [exactModel, setExactModel] = useState(modelPreset);
   const [priceType, setPriceType] = useState<'all' | PriceType>('all');
   // 「有缓存价」筛选：只显示 cache_price > 0 的模型（用户核心诉求：缓存价要好找）
-  const [cacheFilter, setCacheFilter] = useState<'all' | 'has'>('all');
+  const [cacheFilter, setCacheFilter] = useState<'all' | 'has' | 'missing'>('all');
+  const [priceState, setPriceState] = useState<PriceState>('all');
   // 默认按输入价升序：最便宜在前（P1-3）；混合计价视图下失效（见 priceSortDisabled）
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'input', dir: 'asc' });
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -995,6 +1008,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setExactModel(modelPreset);
     setPriceType('all');
     setCacheFilter('all');
+    setPriceState('all');
     setExpanded(null);
   }, [modelPreset]);
 
@@ -1186,7 +1200,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   });
 
   // 管理员定价目录全量（含无渠道承载的悬空条目）：只在「显示未定价 / 已下架」
-  // 管理视图启用（客户视图不需要，非管理员 403）。失败静默 —— 悬空行是附加信息，
+  // 管理视图启用（客户视图不需要，非管理员 403）。单独提示目录加载失败，
   // 不应影响价格页主数据。
   const catalogQuery = useQuery({
     queryKey: ['pricing', 'catalog'],
@@ -1298,21 +1312,34 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   );
 
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
-  const visibleRows = useMemo(() => {
-    if (comparing) return picked;
+  const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const terms = q.split(/\s+/);
     return baseRows.filter((m) => {
       const name = m.model_name.toLowerCase();
-      if (q && (exactModel ? name !== q : !name.includes(q))) return false;
+      if (q && (exactModel ? name !== q : !terms.every(term => name.includes(term)))) return false;
+      if (isUnpriced(m)) return priceType === 'all' && cacheFilter === 'all';
       if (priceType === 'free') {
         if (!isFreeForBillingMode(m, billingMode)) return false;
       } else if (priceType !== 'all' && priceTypeOf(m.price_type) !== priceType) {
         return false;
       }
       if (cacheFilter === 'has' && !hasCachePrice(m)) return false;
+      if (cacheFilter === 'missing' && (hasCachePrice(m) || priceTypeOf(m.price_type) !== 'token')) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, comparing, picked, billingMode]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode]);
+
+  const stateCounts = useMemo(() => {
+    const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0 };
+    if (admin && showAll) for (const row of matches) counts[priceStateOf(row)]++;
+    return counts;
+  }, [admin, showAll, matches]);
+  const visibleRows = useMemo(() => {
+    if (comparing) return picked;
+    if (!admin || !showAll || priceState === 'all') return matches;
+    return matches.filter(row => priceStateOf(row) === priceState);
+  }, [admin, showAll, priceState, matches, comparing, picked]);
 
   /**
    * 输入/输出价排序只适用于同口径的按量视图。
@@ -1365,6 +1392,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setExactModel('');
     setPriceType('all');
     setCacheFilter('all');
+    setPriceState('all');
     searchRef.current?.focus();
   };
 
@@ -1662,7 +1690,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   const hasCustomSort = sortValue !== (priceSortDisabled ? 'model' : 'input-asc');
   const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort);
-  const canReset = Boolean(query.trim() || priceType !== 'all' || advancedCount > 0);
+  const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || advancedCount > 0);
   const updateSearch = (value: string) => {
     setExactModel('');
     setQuery(value);
@@ -1677,11 +1705,15 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       {DISPLAY_CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
     </select>
   );
+  const refreshing = isFetching || (admin && showAll && catalogQuery.isFetching);
   const refreshButton = (
     <Button className="mpg-refresh" variant="outline" size="sm"
-      onClick={() => void refetch()} disabled={isFetching}>
+      onClick={() => {
+        void refetch();
+        if (admin && showAll) void catalogQuery.refetch();
+      }} disabled={refreshing}>
       <RefreshCw size={14} aria-hidden="true" />
-      {isFetching ? t('加载中...') : t('刷新')}
+      {refreshing ? t('加载中...') : t('刷新')}
     </Button>
   );
 
@@ -1792,6 +1824,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         <div hidden={comparing}>
           <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
             activeCount={advancedCount}
+            onResetAdvanced={() => { setCacheFilter('all'); setSort({ key: 'input', dir: 'asc' }); }}
             primary={<>
               <div className="mpg-search">
                 <Search size={17} className="models-search-icon" aria-hidden="true" />
@@ -1835,6 +1868,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 onClick={() => setCacheFilter('has')}
               >
                 {t('有缓存价')}
+              </button>
+              <button type="button" aria-pressed={cacheFilter === 'missing'}
+                className={`mpg-seg-btn${cacheFilter === 'missing' ? ' active' : ''}`}
+                onClick={() => setCacheFilter('missing')}>
+                {t('未配置缓存价')}
               </button>
             </div>
             <select
@@ -1889,7 +1927,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               <span className="mpg-view-toggle">
                 <Switch
                   checked={showAll}
-                  onChange={setShowAll}
+                  onChange={(next) => { setPriceState('all'); setShowAll(next); }}
                   ariaLabel={t('显示未定价 / 已下架')}
                   title={t('显示未定价 / 已下架')}
                 />
@@ -1899,7 +1937,29 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </div>
         )}
 
-        {isLoading && !data ? (
+        {admin && showAll && !comparing && (
+          <div className="mpg-status-area">
+            <div className="mpg-status" role="group" aria-label={t('价格状态')}>
+              {PRICE_STATES.map(([value, label]) => (
+                <button type="button" key={value} aria-pressed={priceState === value}
+                  onClick={() => setPriceState(value)}>
+                  {t(label)}
+                  <span>{(value === 'catalog' || value === 'all') && !catalogQuery.data &&
+                    (catalogQuery.isPending || catalogQuery.isError) ? '—' : stateCounts[value]}</span>
+                </button>
+              ))}
+            </div>
+            {catalogQuery.isError && (
+              <div role="alert" className="mpg-error">
+                {t('定价目录加载失败，部分模型可能未显示。')}
+                <Button size="sm" variant="outline" disabled={catalogQuery.isFetching}
+                  onClick={() => void catalogQuery.refetch()}>{t('重试')}</Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {isLoading && !data || (admin && showAll && priceState === 'catalog' && !comparing && catalogQuery.isPending) ? (
           <div className="mpg-skeleton">
             <SkeletonTable columns={admin ? (showAll ? 5 : 4) : 3} rows={6} />
           </div>

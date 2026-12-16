@@ -1445,7 +1445,15 @@ export default function Routing(): JSX.Element {
           A2A 的「仅在途」在本仓没有在途标记，改落为「仅失败」（服务端 status=error 过滤）；
           该项与 A2A 语义不同，已记入交付清单。
         */}
-        <FilterDisclosure panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes > 0, replayStatus, replayRunningOnly].filter(Boolean).length}
+        <FilterDisclosure
+          onResetAdvanced={() => {
+            setReplayModel('');
+            setReplayMinutes(0);
+            setReplayStatus('');
+            setReplayRunningOnly(false);
+            setReplayPage(0);
+          }}
+          panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes > 0, replayStatus, replayRunningOnly].filter(Boolean).length}
           primary={<>
               <input
                 className="form-input"

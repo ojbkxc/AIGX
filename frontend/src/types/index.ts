@@ -420,6 +420,7 @@ export interface PriceEntry {
 }
 
 export interface GroupItem {
+  purge_enabled?: boolean;
   name: string;
   ratio?: number;
   allowed_models?: string[] | string;

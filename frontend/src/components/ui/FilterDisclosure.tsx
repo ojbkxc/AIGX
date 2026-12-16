@@ -1,5 +1,5 @@
-import { useId, useState, type ReactNode } from 'react';
-import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './FilterDisclosure.css';
 
@@ -11,13 +11,15 @@ interface FilterDisclosureProps {
   panelClassName?: string;
   defaultOpen?: boolean;
   activeCount?: number;
+  onResetAdvanced?: () => void;
 }
 
 export default function FilterDisclosure({
-  children, primary, panelClassName, defaultOpen = true, activeCount = 0,
+  children, primary, panelClassName, defaultOpen = true, activeCount = 0, onResetAdvanced,
 }: FilterDisclosureProps) {
   const { t } = useTranslation();
   const id = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(defaultOpen);
 
   return (
@@ -26,6 +28,7 @@ export default function FilterDisclosure({
         {primary}
         <button
           type="button"
+          ref={toggle}
           className="filter-disclosure-toggle btn btn-outline btn-sm"
           aria-label={t('筛选')}
           aria-expanded={open}
@@ -35,9 +38,18 @@ export default function FilterDisclosure({
         >
           <SlidersHorizontal size={15} aria-hidden="true" />
           {t('筛选')}
-          {activeCount > 0 && <span id={`${id}-count`} className="filter-disclosure-count">{activeCount}</span>}
+          {activeCount > 0 && <span id={`${id}-count`} className="filter-disclosure-count" aria-live="polite">{activeCount}</span>}
           <ChevronDown size={14} className="filter-disclosure-chevron" aria-hidden="true" />
         </button>
+        {activeCount > 0 && onResetAdvanced && (
+          <button
+            type="button" className="filter-disclosure-reset btn btn-sm"
+            onClick={() => { onResetAdvanced(); toggle.current?.focus(); }}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            {t('重置高级筛选')}
+          </button>
+        )}
       </div>
       {/* Keep controls mounted to preserve draft values and avoid reloading data. */}
       <div id={id} className={['filter-disclosure-panel', panelClassName].filter(Boolean).join(' ')} hidden={!open}>

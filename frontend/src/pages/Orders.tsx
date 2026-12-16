@@ -298,7 +298,9 @@ function TopUpOrdersPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        <FilterDisclosure panelClassName="ord-filters" activeCount={Number(Boolean(statusFilter))}
+        <FilterDisclosure
+          onResetAdvanced={() => setStatusFilter('')}
+          panelClassName="ord-filters" activeCount={Number(Boolean(statusFilter))}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />
@@ -653,7 +655,12 @@ function SubscriptionOrdersPanel(): JSX.Element {
         }
         bodyClassName="ord-body"
       >
-        <FilterDisclosure panelClassName="ord-filters" activeCount={[statusFilter, typeFilter].filter(Boolean).length}
+        <FilterDisclosure
+          onResetAdvanced={() => {
+            setStatusFilter('');
+            setTypeFilter('');
+          }}
+          panelClassName="ord-filters" activeCount={[statusFilter, typeFilter].filter(Boolean).length}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />

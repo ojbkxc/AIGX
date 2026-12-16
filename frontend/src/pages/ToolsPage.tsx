@@ -183,6 +183,7 @@ export default function ToolsPage(): JSX.Element {
         <>
           <Card title={t('工具服务')}>
             <FilterDisclosure
+              onResetAdvanced={() => setTab('all')}
               panelClassName="tp-toolbar"
               activeCount={Number(tab !== 'all')}
               primary={

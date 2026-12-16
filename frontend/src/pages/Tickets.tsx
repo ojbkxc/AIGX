@@ -638,7 +638,13 @@ export default function Tickets(): JSX.Element {
                 />
               )}
             </div>
-            <FilterDisclosure panelClassName="tk-filters" activeCount={[statusFilter, replyFilter].filter(Boolean).length}
+            <FilterDisclosure
+              onResetAdvanced={() => {
+                setStatusFilter('');
+                setReplyFilter('');
+                setPage(1);
+              }}
+              panelClassName="tk-filters" activeCount={[statusFilter, replyFilter].filter(Boolean).length}
               primary={<>
                   <Input
                     placeholder={t('搜索工单主题 / 提交人…')}

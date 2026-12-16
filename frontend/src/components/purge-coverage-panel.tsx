@@ -172,7 +172,9 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       ) : null}
 
       {/* 筛选条：全部 / 已套 / 未套 + 搜索框（模型多了才需要；少时也放着不碍事） */}
-      <FilterDisclosure panelClassName="purge-coverage-toolbar" activeCount={Number(filter !== 'all')}
+      <FilterDisclosure
+        onResetAdvanced={() => setFilter('all')}
+        panelClassName="purge-coverage-toolbar" activeCount={Number(filter !== 'all')}
         primary={
         <Input
           placeholder={t('搜模型 / 厂商')}

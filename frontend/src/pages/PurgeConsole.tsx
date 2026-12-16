@@ -944,7 +944,9 @@ const PresetsSection = memo(function PresetsSection({
           { count: list?.total ?? 0 },
         )}
       </p>
-      <FilterDisclosure activeCount={Number(Boolean(vendor))}
+      <FilterDisclosure
+        onResetAdvanced={() => setVendor('')}
+        activeCount={Number(Boolean(vendor))}
         primary={
         <div className="purge-preset-toolbar">
           <Input
@@ -3227,7 +3229,7 @@ export default function PurgeConsole(): JSX.Element {
           />
         </div>
         <p className="purge-scope-note" data-testid="purge-scope-note">
-          {t('全局配置，适用于所有账号和上游请求。没有按用户或密钥隔离，保存后立即影响线上流量。')}
+          {t('保存全局规则后，立即影响线上已开启破甲控制台的用户组。可在用户分组中单独关闭。')}
         </p>
         {!draft.enabled && (
           <p className="purge-off-notice" role="status" data-testid="purge-off-notice">

@@ -544,11 +544,11 @@ pub fn rank_passthrough(mut candidates: Vec<(Channel, u32)>) -> Vec<(Channel, u3
 
 /// 从 `ChannelStateTracker` + `PricingStore` 构建调度上下文。
 ///
-/// - health：从 `health_tracker.get_health(channel_id)` 推算（1 - error_rate），
+/// - health：从 `最近五分钟的渠道 × 模型错误率` 推算（1 - error_rate），
 ///   认证/余额故障进一步惩罚
-/// - cost：从 `pricing_store.get_price(model)` 反算（1/price，免费或无定价=1.0 最佳）
+/// - cost：优先使用映射后的渠道采购价，未配置时回退模型价
 /// - rpm：由 `rpm_overrides` 传入（来自 AIMD 控制器快照）；缺省 `RPM_FACTOR_LEARNING`
-/// - latency：健康摘要的 `overall_avg_latency_ms`（成功请求延迟 EMA，毫秒）；
+/// - latency：当前模型的延迟（成功请求延迟 EMA，毫秒）；
 ///   无健康记录时回落渠道最近一次连通性测试的 `response_time`；都没有 → 0.0
 ///   （未知，打分时取候选集最大延迟）。仅在 `latency_weight > 0` 时影响排序。
 pub fn build_context(
@@ -559,35 +559,35 @@ pub fn build_context(
     rpm_overrides: Option<&HashMap<String, f64>>,
 ) -> SchedulingContext {
     let mut factors = HashMap::with_capacity(candidates.len());
-    let price_usd = pricing_store
+    // 比较统一的参考请求（各 1000 个输入、输出 token），按次价与按量价
+    // 换算为同一单位；仅供排序，实际账单仍按真实用量计算。
+    let reference_cost = |p: &crate::pricing::ModelPrice| {
+        let amount = p.count_price.unwrap_or_else(|| {
+            if p.price_type == "count" {
+                p.input_price
+            } else {
+                (p.input_price + p.output_price) / 1000.0
+            }
+        });
+        (amount.is_finite() && amount > 0.0).then_some(amount)
+    };
+    let fallback = pricing_store
         .get_price(model)
-        .map(|p| p.input_price + p.output_price);
-
+        .as_ref()
+        .and_then(reference_cost);
     for (ch, _) in candidates {
-        let (health, latency_ms) = if let Some(summary) = health_tracker.get_health(&ch.id) {
-            let h = 1.0 - summary.overall_error_rate;
-            let h = if !summary.auth_ok { h * 0.1 } else { h };
-            let h = if summary.balance_status == super::health_manager::BalanceStatus::Exhausted {
-                h * 0.1
-            } else {
-                h
-            };
-            // 健康摘要里的延迟是成功请求的 EMA；没有观测时回落连通性测试值。
-            let latency = if summary.overall_avg_latency_ms > 0.0 {
-                summary.overall_avg_latency_ms
-            } else {
-                ch.response_time.map(|ms| ms as f64).unwrap_or(0.0)
-            };
-            (h.clamp(0.0, 1.0), latency)
-        } else {
-            // 无健康记录：health 视为最好；延迟用连通性测试快照（可能也没有）。
-            (1.0, ch.response_time.map(|ms| ms as f64).unwrap_or(0.0))
-        };
-
-        let cost = match price_usd {
-            Some(p) if p > 0.0 => 1.0 / p,
-            _ => 1.0,
-        };
+        let mapped = ch.resolve_channel_mapping(model);
+        let upstream = mapped.as_deref().unwrap_or(model);
+        let (health, latency) = health_tracker.routing_health(&ch.id, upstream);
+        let latency_ms = latency
+            .or_else(|| ch.response_time.map(|ms| ms as f64))
+            .unwrap_or(0.0);
+        let cost = ch
+            .cost_price_for(upstream)
+            .or_else(|| ch.cost_price_for(model))
+            .and_then(reference_cost)
+            .or(fallback)
+            .map_or(1.0, |p| 1.0 / p.max(f64::EPSILON));
 
         let rpm = rpm_overrides
             .and_then(|m| m.get(&ch.id).copied())
@@ -1185,6 +1185,28 @@ mod scheduler_trait_tests {
         assert_eq!(h2, 1.0, "未知渠道 health 应 = 1");
         assert!((ctx.factors["1"].cost - ctx.factors["2"].cost).abs() < 1e-9);
         assert_eq!(ctx.factors["1"].rpm, RPM_FACTOR_LEARNING);
+        let mut channels = candidates;
+        channels[0]
+            .0
+            .model_mapping
+            .insert("gpt-4".into(), "up".into());
+        channels[0].0.cost_pricing.insert(
+            "up".into(),
+            crate::pricing::ModelPrice::new("up", 0.01, 0.01),
+        );
+        health.record_success("1", Some("up"), 315);
+        let priced = build_context("gpt-4", &channels, &health, &pricing, None);
+        assert_eq!(priced.factors["1"].latency_ms, 315.0);
+        assert_eq!(priced.factors["1"].health, 1.0);
+        assert!(priced.factors["1"].cost > priced.factors["2"].cost);
+        channels[0]
+            .0
+            .cost_pricing
+            .get_mut("up")
+            .unwrap()
+            .count_price = Some(0.1);
+        let per_call = build_context("gpt-4", &channels, &health, &pricing, None);
+        assert!(per_call.factors["1"].cost < per_call.factors["2"].cost);
     }
 
     #[test]

@@ -1025,6 +1025,11 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
       )}
 
       <FilterDisclosure
+        onResetAdvanced={() => {
+          setActiveTag('');
+          setRoleGender('all');
+          setOnlyFavorites(false);
+        }}
         defaultOpen={false}
         activeCount={activeFilters}
         panelClassName="dreamland-filter-panel"

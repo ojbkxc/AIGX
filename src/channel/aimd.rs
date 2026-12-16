@@ -97,6 +97,9 @@ pub struct AimdController {
     pub last_adjusted_at: Option<Instant>,
     config: AimdConfig,
     request_count: u32,
+    // Only enforce a learned cap after upstream feedback. The initial 10 RPM
+    // estimate is not a hard cap for a previously healthy channel.
+    bucket: Option<(Instant, f64)>,
 }
 
 impl AimdController {
@@ -112,6 +115,7 @@ impl AimdController {
             last_adjusted_at: None,
             config,
             request_count: 0,
+            bucket: None,
         }
     }
 
@@ -121,7 +125,7 @@ impl AimdController {
 
     /// 请求成功时调用。
     ///
-    /// - 学习上游限额（若响应头提供且更高则采用）
+    /// - 首次采用上游限额，之后按上游上限收紧，保留 429 后的降速
     /// - Learning → Stable 转换
     /// - 连续成功达阈值后上调限额
     pub fn on_success(&mut self, upstream_limit: Option<u32>) {
@@ -130,8 +134,9 @@ impl AimdController {
         if let Some(limit) = upstream_limit {
             if limit > 0 && limit <= self.config.max_limit {
                 self.learned_limit = Some(limit);
-                if limit > self.current_limit {
-                    self.current_limit = limit.min(self.config.max_limit);
+                if self.bucket.is_none() || limit < self.current_limit {
+                    self.bucket.get_or_insert((now, f64::from(limit)));
+                    self.current_limit = limit;
                     self.last_adjusted_at = Some(now);
                 }
             }
@@ -192,6 +197,8 @@ impl AimdController {
 
         let new_limit = (self.current_limit as f64 * RATE_LIMIT_REDUCTION_RATIO).ceil() as u32;
         self.current_limit = new_limit.max(1);
+        // Permit one probe after Retry-After, then refill at the reduced RPM.
+        self.bucket = Some((self.rate_limit_until.unwrap_or(now).max(now), 1.0));
         self.last_adjusted_at = Some(now);
 
         tracing::warn!("AIMD: 429 后限额降至 {}", self.current_limit);
@@ -202,6 +209,29 @@ impl AimdController {
     }
 
     /// 当前是否放行请求。
+    pub fn try_dispatch(&mut self) -> bool {
+        if !self.check_available() {
+            return false;
+        }
+        self.take_token(Instant::now())
+    }
+
+    fn take_token(&mut self, now: Instant) -> bool {
+        let Some((last, tokens)) = self.bucket.as_mut() else {
+            return true;
+        };
+        let rpm = f64::from(self.current_limit.max(1));
+        let elapsed = now.saturating_duration_since(*last).as_secs_f64();
+        *tokens = (*tokens + elapsed * rpm / 60.0).min(rpm);
+        *last = now;
+        if *tokens < 1.0 {
+            return false;
+        }
+        *tokens -= 1.0;
+        true
+    }
+
+    /// 候选阶段不消耗令牌，发出请求前才原子扣减。
     pub fn check_available(&self) -> bool {
         let now = Instant::now();
 
@@ -372,6 +402,30 @@ mod tests {
             c.on_success(None);
         }
         assert_eq!(c.current_limit, initial + 5);
+    }
+
+    #[test]
+    fn token_refill_tracks_reduced_rpm_without_charging_preview() {
+        let mut c = AimdController::with_defaults();
+        c.on_rate_limited(Some(0));
+        let now = Instant::now();
+        assert_eq!(c.current_limit, 8);
+        assert!(c.check_available());
+        assert!(c.take_token(now));
+        assert!(!c.take_token(now));
+        assert!(!c.take_token(now + Duration::from_secs(7)));
+        assert!(c.take_token(now + Duration::from_secs(8)));
+    }
+
+    #[test]
+    fn header_does_not_undo_a_recent_backoff() {
+        let mut c = AimdController::with_defaults();
+        c.on_success(Some(100));
+        c.on_rate_limited(Some(0));
+        c.on_success(Some(100));
+        assert_eq!(c.current_limit, 80);
+        c.on_success(Some(30));
+        assert_eq!(c.current_limit, 30);
     }
 
     #[test]

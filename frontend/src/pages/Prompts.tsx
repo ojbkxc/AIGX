@@ -550,6 +550,7 @@ export default function Prompts(): JSX.Element {
 
       <Card bodyClassName="">
         <FilterDisclosure
+          onResetAdvanced={() => setTagFilter('')}
           panelClassName="prompts-toolbar"
           activeCount={Number(Boolean(tagFilter))}
           primary={<>

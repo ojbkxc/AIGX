@@ -250,7 +250,12 @@ export default function Security(): JSX.Element {
 
       {/* 筛选区 */}
       <Card bodyClassName="">
-        <FilterDisclosure panelClassName="security-filter-row" activeCount={[timeRange !== '24h', eventType].filter(Boolean).length}>
+        <FilterDisclosure
+          onResetAdvanced={() => {
+            setTimeRange('24h');
+            setEventType('');
+          }}
+          panelClassName="security-filter-row" activeCount={[timeRange !== '24h', eventType].filter(Boolean).length}>
           <Select
             label={t('时间范围')}
             value={timeRange}

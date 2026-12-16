@@ -1146,7 +1146,12 @@ export function KeysPanel({
           <>
             {/* 状态分段筛选（对齐 A2A keys 页）：左侧分段按钮，右侧各档计数。
                 与搜索框叠加过滤（AND）；计数对全量统计、不随筛选收缩。 */}
-            <FilterDisclosure panelClassName="keys-filterbar" activeCount={Number(statusFilter !== 'all')}>
+            <FilterDisclosure
+              onResetAdvanced={() => {
+                setStatusFilter('all');
+                setPage(1);
+              }}
+              panelClassName="keys-filterbar" activeCount={Number(statusFilter !== 'all')}>
               <div className="keys-segmented" role="group" aria-label={t('按状态筛选')}>
                 {([
                   { key: 'all', label: t('全部') },

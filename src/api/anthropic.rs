@@ -610,6 +610,9 @@ pub async fn handle_messages(
         return e.into_response();
     }
     // 破甲控制台：进入转发链路的请求计入响应总数（进程内计数）
+    let purge_cfg = state
+        .purge
+        .snapshot_for_group(state.user_group_store.purge_enabled(&billing_group));
     crate::purge::record_response();
 
     // 阶段2：亲和性 session 标识——优先 body.metadata.user_id（Anthropic SDK 标准透传），
@@ -769,7 +772,6 @@ pub async fn handle_messages(
 
     // 破甲控制台：请求治理（归一化/改写/结构化/技能注入）；异源 fallback 在
     // 下方与 chat 端点共用同一 `build_attempt_plan`（两协议同口径）。
-    let purge_cfg = state.purge.snapshot();
     let purge_applied = crate::purge::apply_request(&mut all_messages, &purge_cfg, &model);
     if purge_applied.skill_hit {
         crate::purge::record_skill_hit();
@@ -1013,6 +1015,13 @@ pub async fn handle_messages(
                 }
                 break;
             }
+            if cid
+                .as_deref()
+                .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+            {
+                last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+                continue;
+            }
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
@@ -1252,6 +1261,7 @@ pub async fn handle_messages(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
+                            Some(&upstream),
                             Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
@@ -2190,6 +2200,13 @@ pub async fn handle_messages(
                 }
                 break;
             }
+            if cid
+                .as_deref()
+                .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+            {
+                last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+                continue;
+            }
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
@@ -2425,6 +2442,7 @@ pub async fn handle_messages(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
+                            Some(&upstream),
                             Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),

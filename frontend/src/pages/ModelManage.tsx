@@ -2238,7 +2238,17 @@ export default function ModelManage(): JSX.Element {
             </div>
 
             {/* 第二行：筛选 */}
-            <FilterDisclosure panelClassName="mm-filters" activeCount={linkedModelId ? 0 : [stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
+            <FilterDisclosure
+              onResetAdvanced={() => {
+                setStateFilter('all');
+                setVisibilityFilter('visible');
+                setSortMode('default');
+                setPriceFilter('all');
+                setSourceFilter('all');
+                if (channelFilter !== 'all') selectNav('all');
+                setPage(1);
+              }}
+              panelClassName="mm-filters" activeCount={linkedModelId ? 0 : [stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
               primary={<>
                   <div className="models-search mm-search">
                     <Search size={13} className="models-search-icon" />

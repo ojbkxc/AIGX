@@ -1121,15 +1121,16 @@ test('34 · 保存成功后词表撤销入口失效（不能撤销已落库的�
   await expect(page.getByTestId('purge-table-undo')).toHaveCount(0);
 });
 
-test('33 · 页面明写「配置是全局的」（没有按用户隔离）', async ({ page }) => {
+test('33 · 页面说明全局配置生效范围及用户组开关', async ({ page }) => {
   await mockPurge(page);
   await gotoPurge(page);
 
   const note = page.getByTestId('purge-scope-note');
   await expect(note).toBeVisible();
-  // 三个要点都得说到：全局 / 无按用户隔离 / 保存即影响线上
+  // 三个要点都得说到：全局 / 分组可关闭 / 保存即影响线上
   await expect(note).toContainText(/全局/);
-  await expect(note).toContainText(/没有按用户/);
+  await expect(note).toContainText(/已开启破甲控制台的用户组/);
+  await expect(note).toContainText(/用户分组中单独关闭/);
   await expect(note).toContainText(/立即影响线上/);
   // 总开关关闭时这句仍然在（作用域与开关状态无关）
   await page.getByRole('switch').first().click();

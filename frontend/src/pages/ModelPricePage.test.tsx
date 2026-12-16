@@ -1566,6 +1566,35 @@ describe('ModelPricePage — 客户可见性（priced/listed 过滤）', () => {
     user_billing_mode: 'token',
   };
 
+  it('管理目录按状态分开统计，收起高级筛选后仍能重置并保留搜索', async () => {
+    setAdmin();
+    stubPricingApi(MIXED, [{ model_name: 'extra-entry', input_price: 1, output_price: 1 }]);
+    renderPage();
+    await screen.findByText('visible-token');
+    await enableShowAll();
+    await screen.findByText('extra-entry');
+    const statuses = within(screen.getByRole('group', { name: '价格状态' }));
+    fireEvent.click(statuses.getByRole('button', { name: /仅定价目录.*1/ }));
+    expect(modelOrder()).toEqual(['extra-entry']);
+    fireEvent.click(statuses.getByRole('button', { name: /未定价.*1/ }));
+    expect(modelOrder()).toEqual(['hidden-unpriced']);
+    fireEvent.click(statuses.getByRole('button', { name: /已下架.*1/ }));
+    expect(modelOrder()).toEqual(['hidden-delisted']);
+    fireEvent.click(statuses.getByRole('button', { name: /全部状态.*4/ }));
+    const search = screen.getByRole('textbox', { name: '搜索模型' });
+    fireEvent.change(search, { target: { value: 'hidden  d' } });
+    fireEvent.click(within(cacheGroup()).getByRole('button', { name: '未配置缓存价' }));
+    expect(modelOrder()).toEqual(['hidden-delisted']);
+    const toggle = screen.getByRole('button', { name: '筛选' });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: '重置高级筛选' }));
+    expect(document.activeElement).toBe(toggle);
+    expect(modelOrder().sort()).toEqual(['hidden-delisted', 'hidden-unpriced']);
+    fireEvent.click(showAllSwitch());
+    expect(screen.queryByRole('group', { name: '价格状态' })).toBeNull();
+    expect(screen.queryByText('hidden-delisted')).toBeNull();
+  });
+
   it('非管理员：priced=false / listed=false 行即使后端误下发也不渲染', async () => {
     stubPricingApi(MIXED);
     renderPage();

@@ -1177,6 +1177,8 @@ pub async fn handle_patch_ratios(
 
 #[derive(Debug, Deserialize)]
 pub struct GroupRequest {
+    #[serde(default)]
+    pub purge_enabled: Option<bool>,
     pub name: String,
     #[serde(default = "default_group_ratio")]
     pub ratio: f64,
@@ -1196,6 +1198,7 @@ impl GroupRequest {
         UserGroup {
             name: self.name.clone(),
             ratio: self.ratio,
+            purge_enabled: self.purge_enabled.unwrap_or(true),
             allowed_models: self.allowed_models.clone(),
             description: self.description.clone(),
             created_at: now,
@@ -1220,7 +1223,10 @@ pub async fn handle_upsert_group(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     let group = body.to_user_group();
-    match state.user_group_store.upsert(group) {
+    match state
+        .user_group_store
+        .upsert_with_purge(group, body.purge_enabled)
+    {
         Ok(g) => Ok(Json(serde_json::json!({ "success": true, "data": g }))),
         Err(e) => Err(error_response(
             &format!("Failed to save group: {e}"),
@@ -1238,7 +1244,10 @@ pub async fn handle_upsert_group_by_name(
     let _config = verify_admin(&state, &headers).await?;
     body.name = name;
     let group = body.to_user_group();
-    match state.user_group_store.upsert(group) {
+    match state
+        .user_group_store
+        .upsert_with_purge(group, body.purge_enabled)
+    {
         Ok(g) => Ok(Json(serde_json::json!({ "success": true, "data": g }))),
         Err(e) => Err(error_response(
             &format!("Failed to save group: {e}"),

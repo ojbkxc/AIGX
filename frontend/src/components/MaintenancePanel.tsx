@@ -638,7 +638,9 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
       {/* 筛选条（对齐 A2A maintenance-records.tsx 的四件套）：维护类型 / 执行结果 /
           触发方式 / 关键词。A2A 的「自动」档把 passive 一并纳入（两者都是非人工），
           AIGX 另给「被动」单列一档（后端 run_matches 支持，否则记录只能被含糊掉）。 */}
-      <FilterDisclosure panelClassName="mtp-filters" activeCount={[query.taskId, query.status, query.source].filter(Boolean).length}
+      <FilterDisclosure
+        onResetAdvanced={() => changeQuery({ taskId: '', status: '', source: '' })}
+        panelClassName="mtp-filters" activeCount={[query.taskId, query.status, query.source].filter(Boolean).length}
         primary={<>
             <Input
               placeholder={t('搜索账号、提供商或插件')}
@@ -917,7 +919,13 @@ function MaintenanceDetailDialog({
               <EmptyState icon="🗂️" message={emptyText} />
             ) : (
               <>
-                <FilterDisclosure panelClassName="mtp-detail-filters" activeCount={[filter !== 'all', provider].filter(Boolean).length}>
+                <FilterDisclosure
+                  onResetAdvanced={() => {
+                    setFilter('all');
+                    setProvider('');
+                    setPage(1);
+                  }}
+                  panelClassName="mtp-detail-filters" activeCount={[filter !== 'all', provider].filter(Boolean).length}>
                   <div className="mtp-seg" role="group" aria-label={t('明细状态筛选')}>
                     {(
                       [

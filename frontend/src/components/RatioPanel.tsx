@@ -605,7 +605,9 @@ export default function RatioPanel(): JSX.Element {
             extraCols={modelExtraCols}
             toolbar={
               <>
-                <FilterDisclosure activeCount={Number(modelFilter === 'nonOne')}>
+                <FilterDisclosure
+                  onResetAdvanced={() => setModelFilter('configured')}
+                  activeCount={Number(modelFilter === 'nonOne')}>
                   <div className="ratio-seg" role="tablist" aria-label={t('倍率筛选')}>
                     {(
                       [

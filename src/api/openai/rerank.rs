@@ -206,6 +206,13 @@ pub(crate) async fn handle_rerank(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        if cid
+            .as_deref()
+            .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+        {
+            last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+            continue;
+        }
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
@@ -227,6 +234,7 @@ pub(crate) async fn handle_rerank(
         // 按上游模型名构建本次尝试的请求（bridges 从 req.model 构造上游 body）
         let mut attempt_req = rerank_req.clone();
         attempt_req.model = upstream.clone();
+        let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
         let (attempt_result, used_bridge) =
@@ -239,6 +247,14 @@ pub(crate) async fn handle_rerank(
         match attempt_result {
             Ok(resp) => {
                 response_opt = Some(resp);
+                if let Some(id) = &cid {
+                    state.channel_store.record_channel_success(
+                        id,
+                        Some(&upstream),
+                        health_start.elapsed().as_millis() as u64,
+                        None,
+                    );
+                }
                 used_channel_id = cid;
                 used_upstream = Some(upstream);
                 break;

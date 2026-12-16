@@ -198,7 +198,7 @@ function ErrorProviderExceptions({ settings, providers, providerRules, onChange,
   }).filter(group => group.entries.length > 0);
   return <div className="rt-group-card">
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-      {groupIds.length ? <FilterDisclosure activeCount={Number(effectiveFilter !== '__all__')}><Select aria-label={t('按提供商筛选')} value={effectiveFilter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 240 }}>{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</Select></FilterDisclosure> : null}
+      {groupIds.length ? <FilterDisclosure onResetAdvanced={() => setFilter('__all__')} activeCount={Number(effectiveFilter !== '__all__')}><Select aria-label={t('按提供商筛选')} value={effectiveFilter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 240 }}>{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</Select></FilterDisclosure> : null}
       <Button variant="outline" size="sm" style={{ marginLeft: 'auto' }} onClick={() => onAdd(effectiveFilter === '__all__' ? (providers[0]?.id || '*') : effectiveFilter)}><Plus size={13} />{t('添加规则')}</Button>
     </div>
     {groups.length ? groups.map(group => {

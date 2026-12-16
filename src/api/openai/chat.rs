@@ -361,6 +361,9 @@ pub(crate) async fn handle_chat_completions(
         .into_response();
     }
     // 破甲控制台：进入转发链路的请求计入响应总数（进程内计数）
+    let mut purge_cfg = state
+        .purge
+        .snapshot_for_group(state.user_group_store.purge_enabled(&billing_group));
     crate::purge::record_response();
 
     // 阶段2：亲和性 session 标识——优先 body.user 字段（OpenAI SDK 常见透传），
@@ -455,7 +458,11 @@ pub(crate) async fn handle_chat_completions(
     let cache_key = if is_stream {
         None
     } else {
-        Some(response_cache_key(&api_key.id, &model, &body))
+        Some(format!(
+            "{}:{}",
+            purge_cfg.enabled,
+            response_cache_key(&api_key.id, &model, &body)
+        ))
     };
 
     // 解析消息列表
@@ -498,7 +505,6 @@ pub(crate) async fn handle_chat_completions(
     };
 
     // 破甲控制台：请求治理（system 归一化 / 死区词改写 / 结构化提示 / 技能注入）
-    let mut purge_cfg = state.purge.snapshot();
     if pinned_provider.is_some() && purge_cfg.cross_source_fallback {
         // Keep input/output guards, but never discard a refusal in order to
         // retry it elsewhere or silently append a different model.
@@ -801,6 +807,13 @@ pub(crate) async fn handle_chat_completions(
             // 放在循环末尾，continue 会把它们跳过——候选表里连续多个被护栏
             // 拦下的渠道时 attempts 永远数不满，can_attempt() 的 5 次上限形同
             // 虚设，failover 失去收敛。口径与 anthropic.rs 的循环顶部记账一致。
+            if cid
+                .as_deref()
+                .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+            {
+                last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+                continue;
+            }
             failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
@@ -1148,6 +1161,7 @@ pub(crate) async fn handle_chat_completions(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
+                            Some(&upstream),
                             Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
@@ -2126,6 +2140,13 @@ pub(crate) async fn handle_chat_completions(
             // 放在循环末尾，continue 会把它们跳过——候选表里连续多个被护栏
             // 拦下的渠道时 attempts 永远数不满，can_attempt() 的 5 次上限形同
             // 虚设，failover 失去收敛。口径与 anthropic.rs 的循环顶部记账一致。
+            if cid
+                .as_deref()
+                .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+            {
+                last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+                continue;
+            }
             failover_budget.record_attempt();
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
@@ -2425,6 +2446,7 @@ pub(crate) async fn handle_chat_completions(
                     if let Some(c) = &cid {
                         state.channel_store.record_channel_success_with_sticky(
                             c,
+                            Some(&upstream),
                             Some(&affinity_model),
                             attempt_start.elapsed().as_millis() as u64,
                             session_id.as_deref(),
