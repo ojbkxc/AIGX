@@ -621,7 +621,7 @@ fn has_listing_batch_tag(bytes: &[u8]) -> bool {
 }
 
 /// Preserve the original Axum rejection response without making the error large.
-pub(crate) struct PricingCommandRejection(Box<Response>);
+pub struct PricingCommandRejection(Box<Response>);
 
 impl PricingCommandRejection {
     fn new(response: impl IntoResponse) -> Self {
@@ -637,7 +637,7 @@ impl IntoResponse for PricingCommandRejection {
 
 /// Opt-in admin HTTP command on the existing pricing route. The Agent tool
 /// continues calling the typed single-row handler above.
-pub(crate) async fn handle_pricing_command(
+pub async fn handle_pricing_command(
     State(state): State<AppState>,
     headers: HeaderMap,
     request: Request,
