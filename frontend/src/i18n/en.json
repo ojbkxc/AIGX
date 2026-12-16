@@ -9250,5 +9250,7 @@
   "最后记录的失败尝试": "Last recorded failed attempt",
   "已记录尝试，最终渠道未确认": "Attempt recorded; final channel not confirmed",
   "最终渠道未确认": "Final channel not confirmed",
-  "渠道记录状态": "Channel attribution"
+  "渠道记录状态": "Channel attribution",
+  "此供应商的默认绑定已关闭；其他已启用的映射不受影响": "This provider’s default binding is off; other enabled mappings are unaffected.",
+  "此映射已停用，不会通过此映射转发": "This mapping is disabled and will not forward requests."
 }

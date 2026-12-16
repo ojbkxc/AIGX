@@ -204,3 +204,20 @@ describe('ModelManage — mapping pricing impact', () => {
     expect(impact.queryByText('快照已有同目标的候选渠道')).toBeNull();
   });
 });
+
+it('does not describe explicitly disabled bindings as pass-through', async () => {
+  vi.mocked(api.listManageModels).mockResolvedValue({
+    success: true,
+    data: { ...VIEW, models: [{ ...MODEL, default_enabled: false, enabled: false,
+      aliases: ['disabled-sale'], alias_entries: [{ alias: 'disabled-sale', target: LONG_ID, enabled: false }],
+    }] },
+  } as never);
+  const { container } = renderPage();
+  await waitFor(() => expect(container.querySelector('.mm-binding-default.is-off')).toBeTruthy());
+  expect(container.querySelector('.mm-binding-default.is-off')?.getAttribute('title'))
+    .toContain('此供应商的默认绑定已关闭；其他已启用的映射不受影响');
+  const offAlias = [...container.querySelectorAll('.mm-alias.is-off')]
+    .find(node => !node.classList.contains('mm-binding-default'));
+  expect(offAlias?.getAttribute('title')).toContain('此映射已停用，不会通过此映射转发');
+  expect(offAlias?.getAttribute('title')).not.toContain('透传');
+});
