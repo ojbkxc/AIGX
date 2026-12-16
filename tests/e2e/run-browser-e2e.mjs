@@ -749,8 +749,9 @@ try {
   // An explicit single-key policy and an inherited multi-key policy must
   // behave identically after a shared 429. No auto retry or cooldown may
   // consume or exclude the second independent request.
-  for (const multi of [false, true]) {
-    const model = multi ? 'e2e-request-only-multi' : 'e2e-request-only-single';
+  for (const kind of ['single', 'multi', 'array']) {
+    const model = `e2e-request-only-${kind}`;
+    const singleArray = kind === 'array';
     const price = await api(base, 'POST', '/api/pricing', {
       model_name: model, input_price: 50, output_price: 100, price_type: 'token',
     }, adminToken);
@@ -761,7 +762,9 @@ try {
       base_url: `http://127.0.0.1:${mockInfo.port}/v1`,
       status: 'enabled',
       models: [model],
-      ...(multi
+      ...(singleArray
+        ? { api_keys: [{ key: 'sk-fixture-only', enabled: true }], failure_policy: 'request_only' }
+        : kind === 'multi'
         ? { api_keys: [{ key: 'sk-fixture-a', enabled: true }, { key: 'sk-fixture-b', enabled: false }] }
         : { api_key: 'sk-fixture-single', failure_policy: 'request_only' }),
     };
@@ -783,9 +786,9 @@ try {
       const first = await request();
       await first.text();
       const tag = `${model}:${stream}`;
-      if (first.status !== 429 || first.headers.get('retry-after') !== '60' ||
+      if ((singleArray ? first.ok : first.status !== 429 || first.headers.get('retry-after') !== '60') ||
           (await counts())[tag] !== 1) {
-        die(`上游 429 应原样返回等待时间且不重发: ${tag}, HTTP ${first.status}`);
+        die(`上游拒绝后不应重发: ${tag}, HTTP ${first.status}`);
       }
       const second = await request();
       const content = await second.text();
@@ -799,7 +802,7 @@ try {
       const logs = await api(base, 'GET', `/api/logs/requests?model=${model}&size=10`, undefined, adminToken);
       const rows = logs.body?.data?.filter((row) => row.key_id === modelKey.id) ?? [];
       successful = rows.filter((row) => row.status_code === 200);
-      rejected = rows.filter((row) => row.status_code === 429);
+      rejected = rows.filter((row) => singleArray ? row.status_code >= 400 : row.status_code === 429);
       if (successful.length === 2 && rejected.length === 2) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -815,6 +818,61 @@ try {
     if (!cleanup.ok) die('单次失败回归渠道清理失败');
   }
   log('PASS — 单 Key 显式选择与多 Key 默认保护：429 不重发，后一笔独立请求仍能路由');
+
+  for (const endpoint of ['chat/completions', 'responses', 'messages']) {
+    for (const stream of [false, true]) {
+      const model = `e2e-recovery-${endpoint.split('/')[0]}-${stream ? 'stream' : 'json'}`;
+      const price = await api(base, 'POST', '/api/pricing', {
+        model_name: model, input_price: 50, output_price: 100, price_type: 'token',
+      }, adminToken);
+      if (!price.ok) die(`定价失败 ${model}`);
+      const channel = await api(base, 'POST', '/api/channels', {
+        name: model, channel_type: 'openai_compatible', status: 'enabled',
+        base_url: `http://127.0.0.1:${mockInfo.port}/v1`, models: [model],
+        api_keys: [{ key: 'sk-fixture-a', enabled: true }, { key: 'sk-fixture-b', enabled: true }],
+      }, adminToken);
+      const id = channel.body?.data?.id;
+      if (!channel.ok || !id) die(`渠道创建失败 ${model}`);
+      const token = await newKey(model, [model]);
+      const calls = async () => {
+        const counts = await fetch(`http://127.0.0.1:${mockInfo.port}/test/request-only-counts`);
+        return (await counts.json())[model];
+      };
+      const request = (content) => fetch(`${base}/v1/${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token.key}`,
+          ...(endpoint === 'messages' ? { 'x-api-key': token.key, 'anthropic-version': '2023-06-01' } : {}) },
+        body: JSON.stringify({ model, stream, ...(endpoint === 'responses'
+          ? { input: content } : { max_tokens: 64, messages: [{ role: 'user', content }] }) }),
+      });
+      const shared = await request('shared');
+      await shared.text();
+      if (shared.status !== 429 || shared.headers.get('retry-after') !== '37' || await calls() !== 1) {
+        die(`共享限流不应重放 ${model} HTTP ${shared.status}, calls=${await calls()}`);
+      }
+      const recovered = await request('recover');
+      const body = await recovered.text();
+      if (!recovered.ok || !body.includes('AIGX') || await calls() !== 3) {
+        die(`坏 Key 应切换一次 ${model} HTTP ${recovered.status}, calls=${await calls()}`);
+      }
+      let rows;
+      for (let i = 0; i < 30; i++) {
+        const logs = await api(base, 'GET', `/api/logs/requests?model=${model}&size=10`, undefined, adminToken);
+        rows = logs.body?.data?.filter((row) => row.key_id === token.id) ?? [];
+        if (rows.length >= 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      const tokens = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+      const used = tokens.body?.data?.find((row) => row.id === token.id)?.used_quota;
+      if (rows.length !== 2 || !rows.some((r) => r.status_code === 429 && r.cost === 0) ||
+          !rows.some((r) => r.status_code === 200 && r.cost > 0 && r.cost === used)) {
+        die(`换 Key 后应只结算一次 ${model}, used=${used}, logs=${JSON.stringify(rows.map((r) => [r.status_code, r.cost]))}`);
+      }
+      const cleanup = await api(base, 'DELETE', `/api/channels/${id}`, { password: E2E_PASS }, adminToken);
+      if (!cleanup.ok) die(`清理失败 ${model}`);
+    }
+  }
+  log('PASS — Chat / Responses / Messages 流式和非流式共享限流不重放，坏 Key 切换后只结算一次');
 
   // The shared chat handler must not let a website request use diagnostic
   // fallback, even with an admin session and a client-supplied debug surface.
