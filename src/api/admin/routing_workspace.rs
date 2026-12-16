@@ -149,8 +149,23 @@ pub(crate) fn matches_model(log: &RequestLog, model: &str) -> bool {
             .is_some_and(|origin| origin.eq_ignore_ascii_case(model))
 }
 
+/// Matches `RequestLogExtraFilters`: cache hits are stored as 200 + an
+/// `error_msg="cache_hit"` marker and remain successful; whitespace-only error
+/// text is not a failure.
+fn log_has_error_text(log: &RequestLog) -> bool {
+    log.error_msg
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+}
+
 fn log_is_success(log: &RequestLog) -> bool {
-    (200..300).contains(&log.status_code) && log.error_msg.is_none()
+    (200..300).contains(&log.status_code) && !(log_has_error_text(log) && !log.cache_hit)
+}
+
+/// A `status_code == 0` row is an unfinished placeholder: neither ok nor failed.
+fn log_is_failure(log: &RequestLog) -> bool {
+    log.status_code != 0
+        && (!(200..300).contains(&log.status_code) || (log_has_error_text(log) && !log.cache_hit))
 }
 
 fn has_route_replay(log: &RequestLog) -> bool {
@@ -1398,7 +1413,7 @@ pub(crate) fn filter_trace_logs<'a>(
             match status {
                 TraceStatus::All => true,
                 TraceStatus::Ok => log_is_success(log),
-                TraceStatus::Error => !log_is_success(log),
+                TraceStatus::Error => log_is_failure(log),
                 TraceStatus::Switched => log.attempts > 1,
                 // 终态日志无 stickyHit 位：仅 route_replay 捕获的逐次尝试可见
                 TraceStatus::Sticky => log.attempt_details.iter().any(|attempt| attempt.sticky_hit),
@@ -1693,7 +1708,7 @@ pub async fn handle_get_routing_replays(
             }
             match status {
                 "" => true,
-                "error" => !log_is_success(log),
+                "error" => log_is_failure(log),
                 "sticky" => log.attempt_details.iter().any(|attempt| attempt.sticky_hit),
                 _ => true,
             }
@@ -2097,6 +2112,37 @@ mod tests {
             filter_trace_logs(&logs, None, Some("id-err"), TraceStatus::All).len(),
             1
         );
+    }
+
+    #[test]
+    fn trace_status_shares_log_store_success_and_failure_predicates() {
+        let cached = {
+            let mut log = log_with("id-cache", "gpt-4o", None, "ch1", 200, 5, 10);
+            log.error_msg = Some("cache_hit".to_string());
+            log.cache_hit = true;
+            log
+        };
+        let blank_error = {
+            let mut log = log_with("id-blank", "gpt-4o", None, "ch1", 200, 5, 11);
+            log.error_msg = Some("   ".to_string());
+            log
+        };
+        let failed = {
+            let mut log = log_with("id-fail", "gpt-4o", None, "ch1", 502, 5, 12);
+            log.error_msg = Some("upstream failed".to_string());
+            log
+        };
+        let running = log_with("id-run", "gpt-4o", None, "ch1", 0, 5, 13);
+        let logs = [cached, blank_error, failed, running];
+
+        assert_eq!(
+            filter_trace_logs(&logs, None, None, TraceStatus::Ok).len(),
+            2,
+            "cache hits and blank-only errors are successful 2xx rows"
+        );
+        let errors = filter_trace_logs(&logs, None, None, TraceStatus::Error);
+        assert_eq!(errors.len(), 1, "only real failures match status=error");
+        assert_eq!(errors[0].id, "id-fail");
     }
 
     // ── 时间窗扫描 ──

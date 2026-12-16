@@ -535,7 +535,7 @@ pub async fn handle_get_route_sticky(
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let policy = state.routing_policy.snapshot();
-    let (entries, total) = state
+    let (entries, snapshot_total) = state
         .channel_store
         .affinity_cache()
         .snapshot(ROUTE_STICKY_MAX_SNAPSHOT);
@@ -581,16 +581,29 @@ pub async fn handle_get_route_sticky(
             })
         })
         .collect();
+    let has_query = !q.is_empty();
+    let reported_total = sticky_reported_total(snapshot_total, has_query, items.len());
     Ok(Json(json!({
         "success": true,
         "data": {
             "entries": items,
-            "total": total,
-            "truncated": total > ROUTE_STICKY_MAX_SNAPSHOT,
+            "total": reported_total,
+            "truncated": snapshot_total > ROUTE_STICKY_MAX_SNAPSHOT,
             "now": now_unix,
             "sticky": policy.sticky,
         }
     })))
+}
+
+/// `total` documents the filtered count. When `query` narrows the snapshot,
+/// report the matched rows; without a query keep the full unexpired snapshot
+/// count so `truncated` can still signal entries beyond the 500-row bound.
+fn sticky_reported_total(snapshot_total: usize, has_query: bool, matched: usize) -> usize {
+    if has_query {
+        matched
+    } else {
+        snapshot_total
+    }
 }
 
 /// POST /api/routing/sticky/clear 请求体：三种粒度（对齐 A2A
@@ -1332,6 +1345,13 @@ mod tests {
             previous.profiles, profiles,
             "restoring preserves an undo of the restore"
         );
+    }
+
+    #[test]
+    fn sticky_total_reports_filtered_matches_only_when_a_query_is_present() {
+        assert_eq!(sticky_reported_total(12, false, 12), 12);
+        assert_eq!(sticky_reported_total(12, true, 3), 3);
+        assert_eq!(sticky_reported_total(0, true, 0), 0);
     }
 
     #[test]
