@@ -296,10 +296,11 @@ fn to_role(s: &str) -> Option<Role> {
 pub async fn handle_assistant_chat(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<AssistantChatRequest>,
+    Json(mut body): Json<AssistantChatRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user: User = verify_user(&state, &headers).await?;
-    if body.model.trim().is_empty() {
+    body.model = body.model.trim().to_owned();
+    if body.model.is_empty() {
         return Err(error_response("model is required", StatusCode::BAD_REQUEST));
     }
     if body.messages.is_empty() {
@@ -325,19 +326,19 @@ pub async fn handle_assistant_chat(
     let disabled = disabled_tools(&state).await;
     let max_rounds = body.max_rounds.unwrap_or(MAX_ROUNDS).clamp(1, MAX_ROUNDS);
 
-    // F2：控制台旁路与数据面同口径——渠道选择键用全局映射后的 target
-    //（旧实现用 origin 选渠道，target-only 部署下控制台报「无渠道」而
-    // /v1 正常）；真正发给上游的名字走「渠道级映射 → 全局映射」。
-    let routing_model = state.model_mapper.resolve(&body.model);
-    let ch = pick_channel(
+    let (ch, target) = pick_channel(
         &state,
-        &routing_model,
+        &body.model,
         body.channel_id.as_deref(),
         user.is_admin(),
     )?;
     let bridge = make_channel_bridge(&state, &ch)?;
-    let upstream_model =
-        crate::api::openai::resolve_upstream_model(&body.model, Some(&ch), &state.model_mapper);
+    let upstream_model = crate::api::openai::resolve_upstream_model_for(
+        &body.model,
+        Some(&ch),
+        &state.model_mapper,
+        target.as_deref(),
+    );
 
     let mut billing = AssistantBilling {
         state: state.clone(),
@@ -616,13 +617,15 @@ pub async fn handle_assistant_chat(
     })))
 }
 
+type AssistantRoute = (crate::channel::Channel, Option<String>);
+
 /// 渠道选择（与 playground 同口径：管理员可指定，普通用户按模型路由）。
 fn pick_channel(
     state: &AppState,
     model: &str,
     channel_id: Option<&str>,
     is_admin: bool,
-) -> Result<crate::channel::Channel, (StatusCode, Json<Value>)> {
+) -> Result<AssistantRoute, (StatusCode, Json<Value>)> {
     if let Some(cid) = channel_id.filter(|s| !s.trim().is_empty()) {
         if !is_admin {
             return Err(error_response(
@@ -630,35 +633,33 @@ fn pick_channel(
                 StatusCode::FORBIDDEN,
             ));
         }
-        return state
+        let ch = state
             .channel_store
             .get(cid.trim())
-            .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND));
+            .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+        // 保留管理员手选渠道的诊断能力，存在匹配的绑定时使用其目标。
+        let target = crate::api::openai::pick_direct_target(
+            &state.model_mapper,
+            &state.model_rules,
+            std::slice::from_ref(&ch),
+            model,
+        )
+        .map(|(_, target)| target);
+        return Ok((ch, target));
     }
-    let enabled: Vec<crate::channel::Channel> = state
-        .channel_store
-        .list()
-        .into_iter()
-        .filter(|c| c.is_enabled())
-        .collect();
-    let picked = enabled
-        .iter()
-        .filter(|c| c.auto_pick_supports(model))
-        .max_by_key(|c| c.priority)
-        .cloned()
-        .or_else(|| {
-            enabled
-                .iter()
-                .filter(|c| c.models.is_empty())
-                .max_by_key(|c| c.priority)
-                .cloned()
-        });
-    picked.ok_or_else(|| {
+    let (ch, target) = crate::api::openai::pick_direct_target(
+        &state.model_mapper,
+        &state.model_rules,
+        &state.channel_store.list(),
+        model,
+    )
+    .ok_or_else(|| {
         error_response(
             &format!("No enabled channel provides model '{model}'"),
             StatusCode::BAD_REQUEST,
         )
-    })
+    })?;
+    Ok((ch, Some(target)))
 }
 
 /// 按渠道类型构造协议桥（账号型/CF 不支持——助手走渠道凭证直连）。

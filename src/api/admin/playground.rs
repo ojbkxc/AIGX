@@ -23,6 +23,48 @@ struct AudioSaleQuote {
     wallet_overflow_allowed: bool,
 }
 
+type AudioRoute = (crate::channel::Channel, String, String);
+
+/// 销售名保留给用户组检查及报价，只有出站请求使用上游名。
+fn audio_route(
+    state: &AppState,
+    requested: &str,
+) -> Result<AudioRoute, (StatusCode, Json<Value>)> {
+    let channels = state.channel_store.list();
+    let model = if requested.is_empty() {
+        channels
+            .iter()
+            .filter(|ch| ch.is_enabled())
+            .find_map(|ch| ch.effective_models().first())
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        requested.to_owned()
+    };
+    if model.is_empty() {
+        return Err(error_response("model is required", StatusCode::BAD_REQUEST));
+    }
+    let (ch, target) = crate::api::openai::pick_direct_target(
+        &state.model_mapper,
+        &state.model_rules,
+        &channels,
+        &model,
+    )
+    .ok_or_else(|| {
+        error_response(
+            &format!("No enabled channel provides model '{model}'"),
+            StatusCode::BAD_REQUEST,
+        )
+    })?;
+    let upstream = crate::api::openai::resolve_upstream_model_for(
+        &model,
+        Some(&ch),
+        &state.model_mapper,
+        Some(&target),
+    );
+    Ok((ch, model, upstream))
+}
+
 fn quote_playground_audio(
     state: &AppState,
     user: &crate::user::User,
@@ -386,69 +428,22 @@ pub async fn handle_playground_tts(
     }
 
     // 余额预检 + 分组模型白名单（改造前 tts 无这两项校验）
-    if let Some(resp) = playground_guard(&state, &user, &body.model) {
+    if let Some(resp) = playground_guard(&state, &user, body.model.trim()) {
         return resp;
     }
 
     // 按 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = body.model.trim().to_string();
-    // F2：渠道选择键用全局映射后的上游真名（旧实现用 origin 选渠道，
-    // target-only 部署下控制台报「无渠道」而 /v1 正常）。
-    let routing_model = state.model_mapper.resolve(&requested_model);
-    // models 留空（=全部）的渠道按发现快照收窄（auto_pick_supports），
-    // 防止高优先级“全声明”渠道抢走上游实际不提供的模型
-    let enabled: Vec<crate::channel::Channel> = state
-        .channel_store
-        .list()
-        .into_iter()
-        .filter(|c| c.is_enabled())
-        .collect();
-    let picked = if requested_model.is_empty() {
-        enabled.first().cloned()
-    } else {
-        enabled
-            .iter()
-            .filter(|c| c.auto_pick_supports(&routing_model))
-            .max_by_key(|c| c.priority)
-            .cloned()
-            .or_else(|| {
-                enabled
-                    .iter()
-                    .filter(|c| c.models.is_empty())
-                    .max_by_key(|c| c.priority)
-                    .cloned()
-            })
+    let (ch, model, upstream) = match audio_route(&state, &requested_model) {
+        Ok(route) => route,
+        Err(response) => return response.into_response(),
     };
-    let ch = match picked {
-        Some(c) => c,
-        None => {
-            return error_response(
-                &format!(
-                    "No enabled channel provides model '{requested_model}' \
-                     (available channels do not declare it)"
-                ),
-                StatusCode::BAD_REQUEST,
-            )
-            .into_response()
-        }
-    };
-
-    let model = if body.model.trim().is_empty() {
-        ch.models.first().cloned().unwrap_or_default()
-    } else {
-        body.model.trim().to_string()
-    };
-    // 上游名解析：渠道级映射优先，其次全局别名映射（与数据面同口径）。
-    // 旧实现只做渠道级映射，全局别名（origin → target）下的 tts 会把
-    // 对外名原样发给上游（F2）。
     // Preserve the existing station estimate; do not reinterpret it as metered audio.
     let est_tokens = (body.input.chars().count() as u64) / 4;
     let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
         Ok(quote) => quote,
         Err(response) => return response.into_response(),
     };
-    let upstream =
-        crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/speech");
@@ -603,66 +598,21 @@ pub async fn handle_playground_transcriptions(
 
     // 按上传的 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = model.trim().to_string();
-    // F2：渠道选择键用全局映射后的上游真名
-    let routing_model = state.model_mapper.resolve(&requested_model);
-
     // 余额预检 + 分组模型白名单（改造前 transcriptions 无这两项校验）
     if let Some(resp) = playground_guard(&state, &user, &requested_model) {
         return resp;
     }
 
-    // models 留空（=全部）的渠道按发现快照收窄（auto_pick_supports），
-    // 防止高优先级“全声明”渠道抢走上游实际不提供的模型
-    let enabled: Vec<crate::channel::Channel> = state
-        .channel_store
-        .list()
-        .into_iter()
-        .filter(|c| c.is_enabled())
-        .collect();
-    let picked = if requested_model.is_empty() {
-        enabled.first().cloned()
-    } else {
-        enabled
-            .iter()
-            .filter(|c| c.auto_pick_supports(&routing_model))
-            .max_by_key(|c| c.priority)
-            .cloned()
-            .or_else(|| {
-                enabled
-                    .iter()
-                    .filter(|c| c.models.is_empty())
-                    .max_by_key(|c| c.priority)
-                    .cloned()
-            })
+    let (ch, model, upstream) = match audio_route(&state, &requested_model) {
+        Ok(route) => route,
+        Err(response) => return response.into_response(),
     };
-    let ch = match picked {
-        Some(c) => c,
-        None => {
-            return error_response(
-                &format!(
-                    "No enabled channel provides model '{requested_model}' \
-                     (available channels do not declare it)"
-                ),
-                StatusCode::BAD_REQUEST,
-            )
-            .into_response()
-        }
-    };
-
-    let model = if model.trim().is_empty() {
-        ch.models.first().cloned().unwrap_or_default()
-    } else {
-        model
-    };
-    // F2：上游名解析 = 渠道级映射 → 全局映射（旧实现把 origin 原样发出）
     // Preserve the existing station estimate; do not reinterpret it as metered audio.
     let est_tokens = (audio_data.len() as u64) / 1024;
     let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
         Ok(quote) => quote,
         Err(response) => return response.into_response(),
     };
-    let upstream =
-        crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
     let base = crate::bridge::openai::normalize_base_url(ch.base_url.trim().to_string());
     let url = format!("{base}/audio/transcriptions");

@@ -142,6 +142,41 @@ pub(crate) fn model_binding_exclusion(
         .then_some(REASON_MODEL_RULES_DISABLED)
 }
 
+/// 控制台直连自动选路。先按绑定顺序选目标，再按渠道优先级选择。
+/// 返回命中目标，避免发送时重新解析到第一条或其他供应商的映射。
+pub(crate) fn pick_direct_target(
+    mapper: &crate::model::ModelMapper,
+    rules: &crate::model::manage::ModelRules,
+    channels: &[crate::channel::Channel],
+    requested: &str,
+) -> Option<(crate::channel::Channel, String)> {
+    let mut bindings = explicit_routing_bindings(mapper, requested);
+    if bindings.is_empty() {
+        bindings.push((requested.to_owned(), None));
+    }
+    for binding in &bindings {
+        let target = &binding.0;
+        let selected = channels
+            .iter()
+            .filter(|ch| ch.is_enabled() && ch.auto_pick_supports(target))
+            .filter(|ch| {
+                model_binding_exclusion(
+                    rules,
+                    requested,
+                    target,
+                    ch.channel_type.as_str(),
+                    std::slice::from_ref(binding),
+                )
+                .is_none()
+            })
+            .max_by_key(|ch| ch.priority);
+        if let Some(ch) = selected {
+            return Some((ch.clone(), target.clone()));
+        }
+    }
+    None
+}
+
 /// Saved routing preview with the same alias authorization, without consuming
 /// a probe lease, rotation cursor or provider request.
 pub(crate) fn preview_request_candidates(
@@ -3492,6 +3527,39 @@ mod tests {
     }
 
     #[test]
+    fn direct_routes_keep_scope_and_the_actual_chain_target() {
+        let mapper = test_mapper("direct-target");
+        let rules = crate::model::manage::ModelRules::new(temp_store("direct-target-rules"));
+        mapper
+            .upsert_mapping("sale", "first", Some("anthropic"), None, None, None)
+            .unwrap();
+        mapper
+            .upsert_mapping("sale", "hop", Some("openai_compatible"), None, None, None)
+            .unwrap();
+        mapper.set_custom("hop".into(), "real".into()).unwrap();
+        let mut other = channel_with("other", 100, &[]);
+        other.discovered_models = vec!["unrelated".into()];
+        let channels = [
+            channel_with("wrong-scope", 50, &["first"]),
+            channel_with("matched", 10, &["Real"]),
+            other,
+        ];
+        let pick = |name| super::pick_direct_target(&mapper, &rules, &channels, name);
+        let (ch, target) = pick("SALE").unwrap();
+        assert_eq!(ch.id, "matched");
+        assert_eq!(target, "real");
+        let outbound =
+            super::resolve_upstream_model_for("SALE", Some(&ch), &mapper, Some(&target));
+        assert_eq!(outbound, "Real");
+        assert!(pick("unsupported").is_none());
+        rules
+            .set_enabled("openai_compatible", "real", false)
+            .unwrap();
+        assert!(pick("real").is_none());
+        assert!(pick("sale").is_some());
+    }
+
+    #[test]
     fn binding_cycles_stop_before_returning_to_the_public_name() {
         let mapper = test_mapper("binding-cycle");
         mapper.set_custom("sale".into(), "hop".into()).unwrap();
@@ -4182,7 +4250,10 @@ mod tests {
         let cache = crate::channel::affinity::AffinityCache::default();
         let key = super::routing_model_for(&mapper, "PUBLIC");
         cache.insert("session", &key, "channel-a");
-        assert_eq!(cache.lookup("session", "real").as_deref(), Some("channel-a"));
+        assert_eq!(
+            cache.lookup("session", "real").as_deref(),
+            Some("channel-a")
+        );
         assert!(cache.lookup("session", "middle").is_none());
         assert!(cache.lookup("other", "real").is_none());
     }
