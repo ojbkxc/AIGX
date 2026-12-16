@@ -55,6 +55,7 @@ pub struct OpenaiCompatibleBridge {
     /// 上游**只接受流式**对话请求（会话供应商如 workbuddy）：非流式入口
     /// `chat()` 改发流式再本地聚合成一个响应，见 [`Self::chat_via_stream_aggregation`]。
     force_stream_aggregate: bool,
+    request_only: bool,
     /// 渠道级上游特判（预置供应商写入；缺省 = 无特判）
     quirks: crate::channel::ChannelQuirks,
 }
@@ -77,8 +78,15 @@ impl OpenaiCompatibleBridge {
             session_headers: Vec::new(),
             chat_path: None,
             force_stream_aggregate: false,
+            request_only: false,
             quirks: crate::channel::ChannelQuirks::default(),
         }
+    }
+
+    /// Protected channels leave all retries to the request budget.
+    pub(crate) fn with_request_only(mut self, enabled: bool) -> Self {
+        self.request_only = enabled;
+        self
     }
 
     /// 挂上渠道级特判（urlSuffix / 静态头 / OpenCode 客户端伪装）。
@@ -136,6 +144,7 @@ impl OpenaiCompatibleBridge {
             session_headers: params,
             chat_path,
             force_stream_aggregate: false,
+            request_only: false,
             quirks: crate::channel::ChannelQuirks::default(),
         }
     }
@@ -668,7 +677,8 @@ impl OpenaiCompatibleBridge {
         // 与 chat_test 直连路径（legacy.rs 的同款兜底）对齐：只在「请求确实带了
         // stream_options 且上游返回 400」时去掉该字段**单次**重试；重试仍失败
         // 则保留原 400 响应走统一错误分支（不无限重试）。
-        let resp = if resp.status() == reqwest::StatusCode::BAD_REQUEST
+        let resp = if !self.request_only
+            && resp.status() == reqwest::StatusCode::BAD_REQUEST
             && body.get("stream_options").is_some()
         {
             let mut stripped = body.clone();

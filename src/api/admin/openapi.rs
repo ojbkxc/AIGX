@@ -429,7 +429,7 @@ fn paths_pricing() -> Value {
         },
         "/api/groups": {
             "get": op("定价", "列出用户分组"),
-            "post": op_body("定价", "写入分组", "name: string, ratio 等分组属性")
+            "post": op_body("定价", "新建分组", "name: string（唯一分组标识）, ratio 等属性；重复返回 409")
         },
         "/api/groups/{name}": {
             "put": op_params("定价", "按名更新分组", &[path_param("name")]),

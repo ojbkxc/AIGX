@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Read-only sales-price migration preview for AIGX v1 JSON backups."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -82,6 +83,51 @@ def price_terms(row):
         if not valid:
             return None
     return terms
+
+
+def legacy_unit_risk(records):
+    """Simulate the old token multiplier's shape, never its applicability."""
+    marker = "pricing_unit_cny_migrated"
+    raw_marker = records.get(marker)
+    if marker not in records:
+        marker_status = "absent_from_input"
+    elif raw_marker is True:
+        marker_status = "present_true"
+    elif raw_marker is False:
+        marker_status = "present_false"
+    else:
+        marker_status = "invalid"
+
+    rows = Counter()
+    for key, row in records.items():
+        if not key.startswith("price:"):
+            continue
+        name = identity(key.removeprefix("price:"))
+        if not isinstance(row, dict) or not name or identity(row.get("model_name")) != name:
+            rows["invalid_record"] += 1
+            continue
+        terms = price_terms(row)
+        if terms is None:
+            rows["invalid_record"] += 1
+            continue
+        if terms[4] != "token":
+            rows["non_token_out_of_transform"] += 1
+            continue
+        inputs = (v for v in terms[:3] if v is not None)
+        if not all(math.isfinite(float(v) * 1000.0) for v in inputs):
+            rows["token_transform_overflow"] += 1
+        elif any(terms[:3]):
+            rows["token_value_changes_if_scaled"] += 1
+        else:
+            rows["token_values_unchanged_if_scaled"] += 1
+        if "input_price" not in row or "output_price" not in row:
+            rows["token_base_field_defaulted"] += 1
+    return {
+        "legacy_unit_marker": marker_status,
+        "row_counts": dict(sorted(rows.items())),
+        "unit_provenance": "not_proven",
+        "automatic_transform_allowed": False,
+    }
 
 
 def preview(records, source):
@@ -173,6 +219,7 @@ def preview(records, source):
     return {
         "status": "preview_complete",
         "format": source,
+        "legacy_unit_risk": legacy_unit_risk(records),
         "scope": "stored_sales_catalog_and_direct_mapping_hints_only",
         "price_fields_fingerprint": hashlib.sha256(stable(fingerprint_data).encode()).hexdigest(),
         "findings": {category: sorted(names) for category, names in sorted(findings.items()) if names},

@@ -105,6 +105,7 @@ import { api } from '../api';
 import type { PricingCatalogEntry, PublicPricingModel, SalesPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
 import SalesPricingRelationships from '../components/SalesPricingRelationships';
 import { useToast } from '../components/Toast';
@@ -1450,11 +1451,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     return matches.filter(row => priceStateOf(row) === priceState);
   }, [admin, showAll, priceState, matches, comparing, picked]);
 
-  const batchListingReady = admin && showAll && !comparing && !isError && !isFetching
-    && catalogQuery.isSuccess && !catalogQuery.isFetching && catalogQuery.data?.truncated !== true
-    && catalogQuery.data?.listing_cas_version === 1;
+  const batchCatalogReady = admin && showAll && !comparing && !isError && !isFetching
+    && catalogQuery.isSuccess && !catalogQuery.isFetching && catalogQuery.data?.truncated !== true;
+  const batchListingReady = batchCatalogReady && catalogQuery.data?.listing_cas_version === 1;
+  const batchV2 = catalogQuery.data?.pricing_batch_capability;
+  const baseBatchVisible = showAll && !comparing && batchV2?.version === 2 && batchV2.base_prices === 'ready';
+  const ratioBatchVisible = showAll && !comparing && batchV2?.version === 2 && batchV2.model_ratios === 'ready';
+  const rawRatioEntries = catalogQuery.data?.model_ratio_expectations;
+  const rawRatios = useMemo(() => indexRawModelRatios(rawRatioEntries), [rawRatioEntries]);
   const batchRecords = useMemo(() => {
-    if (!batchListingReady) return [];
+    if (!batchCatalogReady) return [];
     const visible = new Set(visibleRows.map(row => pricingNameKey(row.model_name)));
     return catalogRecords.filter(row => {
       const key = pricingNameKey(row.model_name);
@@ -1463,7 +1469,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         && (row.listed === false ? status === 'unlisted' : status === 'priced' || status === 'free')
         && isCompleteListingRecord(row);
     });
-  }, [batchListingReady, visibleRows, catalogRecords, salesByName, conflictingNames]);
+  }, [batchCatalogReady, visibleRows, catalogRecords, salesByName, conflictingNames]);
+  const refreshBatchPrices = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] }),
+    queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] }),
+    queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] }),
+  ]);
+  const batchBlockedByEdit = savingModel !== null || listingModel !== null || editingModel !== null;
 
   /**
    * 输入/输出价排序只适用于同口径的按量视图。
@@ -2128,12 +2140,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         {admin && <div className="mpg-listing-toolbar">
           <PricingListingBatch records={batchRecords}
             visible={showAll && !comparing && catalogQuery.data?.listing_cas_version === 1}
-            disabled={!batchListingReady || savingModel !== null || listingModel !== null || editingModel !== null}
-            onCompleted={() => Promise.all([
-              queryClient.invalidateQueries({ queryKey: ['pricing', 'catalog'] }),
-              queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] }),
-              queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] }),
-            ])} />
+            disabled={!batchListingReady || batchBlockedByEdit}
+            onCompleted={refreshBatchPrices} />
+          <PricingValueBatch records={batchRecords} ratios={rawRatios}
+            baseVisible={baseBatchVisible} ratioVisible={ratioBatchVisible}
+            disabled={!batchCatalogReady || batchBlockedByEdit}
+            onCompleted={refreshBatchPrices} />
         </div>}
 
         {isLoading && !data || (admin && showAll && (priceState === 'catalog' || savedSourceFilter !== 'all' || Boolean(exactModel) || baseRowsEmpty) && !comparing && catalogQuery.isPending) ? (

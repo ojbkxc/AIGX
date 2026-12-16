@@ -148,10 +148,32 @@ export interface ListingBatchResult {
   rows: Array<{ model: string; status: ListingOutcome }>;
 }
 
+export interface BasePricePatch {
+  input_price?: number;
+  output_price?: number;
+  cache_price?: number | null;
+}
+export type BasePriceChange = { model: string; expected: PricingCatalogEntry; patch: BasePricePatch };
+export type ModelRatioChange = { model: string; expected: number | null; value: number | null };
+export type PricingBatchV2Command =
+  | { capability_version: 2; base_price_changes: BasePriceChange[] }
+  | { capability_version: 2; model_ratio_changes: ModelRatioChange[] };
+export type PricingBatchV2Result = Omit<ListingBatchResult, 'rows'> & {
+  capability_version: 2;
+  rows: Array<{ model: string; status: ListingOutcome | 'unsafe_zero_price' }>;
+};
+export interface RawModelRatio {
+  model_name: string;
+  state: 'configured' | 'absent' | 'conflict';
+  value?: number;
+}
+
 type PricingCatalogResponse = ApiResponse<PricingCatalogEntry[]> & {
   /** Present only for authorized opt-in calls on a supporting server. */
   sales_catalog?: SalesPricingModel[];
   listing_cas_version?: number;
+  pricing_batch_capability?: { version: number; base_prices: string; model_ratios: string };
+  model_ratio_expectations?: RawModelRatio[];
 };
 
 export const endpoints = {
@@ -166,6 +188,8 @@ export const endpoints = {
     request<PricingCatalogResponse>('GET', `${API_BASE}/pricing${includeRelationships ? '?include_relationships=true' : ''}`),
   applyPriceListingChanges: (listing_changes: ListingChange[]): Promise<ApiResponse<ListingBatchResult>> =>
     request<ApiResponse<ListingBatchResult>>('POST', `${API_BASE}/pricing`, { listing_changes }),
+  applyPricingBatchV2: (command: PricingBatchV2Command): Promise<ApiResponse<PricingBatchV2Result>> =>
+    request<ApiResponse<PricingBatchV2Result>>('POST', `${API_BASE}/pricing`, command),
   /**
    * 删除定价（admin-only）：删除后模型变为「未定价」，客户调用会被拒绝（403）。
    * 大小写不敏感定位（后端先 normalize 再精确删除）。

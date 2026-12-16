@@ -1151,7 +1151,7 @@ pub async fn handle_patch_ratios(
 // 用户分组管理（功能 2 - 核心数据层）
 // ============================================================
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GroupRequest {
     #[serde(default)]
     pub purge_enabled: Option<bool>,
@@ -1192,43 +1192,60 @@ pub async fn handle_list_groups(
     Ok(Json(serde_json::json!({ "success": true, "data": groups })))
 }
 
-pub async fn handle_upsert_group(
+pub async fn handle_create_group(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<GroupRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let group = body.to_user_group();
-    match state
-        .user_group_store
-        .upsert_with_purge(group, body.purge_enabled)
-    {
-        Ok(g) => Ok(Json(serde_json::json!({ "success": true, "data": g }))),
-        Err(e) => Err(error_response(
-            &format!("Failed to save group: {e}"),
-            StatusCode::BAD_REQUEST,
-        )),
-    }
+    let enabled = body.purge_enabled;
+    group_write_response(state.user_group_store.create(body.to_user_group(), enabled))
 }
 
-pub async fn handle_upsert_group_by_name(
+pub async fn handle_update_group(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
-    Json(mut body): Json<GroupRequest>,
+    Json(body): Json<GroupRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    body.name = name;
-    let group = body.to_user_group();
-    match state
-        .user_group_store
-        .upsert_with_purge(group, body.purge_enabled)
-    {
-        Ok(g) => Ok(Json(serde_json::json!({ "success": true, "data": g }))),
-        Err(e) => Err(error_response(
-            &format!("Failed to save group: {e}"),
+    let enabled = body.purge_enabled;
+    group_write_response(
+        state
+            .user_group_store
+            .update(&name, body.to_user_group(), enabled),
+    )
+}
+
+fn group_write_response(
+    result: Result<UserGroup, crate::user_group::GroupWriteError>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::user_group::GroupWriteError::*;
+    match result {
+        Ok(group) => Ok(Json(serde_json::json!({ "success": true, "data": group }))),
+        Err(InvalidName) => Err(error_response(
+            "Group ID cannot be empty",
             StatusCode::BAD_REQUEST,
         )),
+        Err(NameMismatch) => Err(error_response(
+            "Group ID cannot be changed",
+            StatusCode::BAD_REQUEST,
+        )),
+        Err(AlreadyExists) => Err(error_response(
+            "Group ID already exists",
+            StatusCode::CONFLICT,
+        )),
+        Err(NotFound) => Err(error_response(
+            "Group no longer exists",
+            StatusCode::NOT_FOUND,
+        )),
+        Err(Storage(error)) => {
+            tracing::error!(%error, "Failed to persist user group");
+            Err(error_response(
+                "Failed to save group",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ))
+        }
     }
 }
 

@@ -67,6 +67,8 @@ export interface RequestLogItem {
   input_tokens?: number;
   output_tokens?: number;
   cost?: number;
+  /** This recorded cost is a placeholder, not proof of a zero charge. */
+  station_charge_unconfirmed?: boolean;
   channel_cost?: number;
   channel_cost_known?: boolean;
   latency_ms?: number;
@@ -921,18 +923,17 @@ export default function Logs(): JSX.Element {
     );
   };
 
-  // ── 时间线聚合：当前页日志按小时分桶（成功/失败计数 + 总费用） ──
+  // ── 时间线聚合：当前页日志按小时分桶（成功/失败计数） ──
   const timelineBuckets = (() => {
-    const map = new Map<number, { ok: number; fail: number; cost: number; models: Set<string> }>();
+    const map = new Map<number, { ok: number; fail: number; models: Set<string> }>();
     for (const l of logs) {
       if (!isRequest(l) || !l.created_at) continue;
       const hour = Math.floor(l.created_at / 3600) * 3600;
-      const b = map.get(hour) || { ok: 0, fail: 0, cost: 0, models: new Set<string>() };
+      const b = map.get(hour) || { ok: 0, fail: 0, models: new Set<string>() };
       // 无状态码（0/缺省）不计入成功也不计入失败，避免把「未记录」误报成成功
       const kind = statusKind(l.status_code);
       if (kind === 'ok') b.ok += 1;
       else if (kind === 'error') b.fail += 1;
-      b.cost += l.cost ?? 0;
       if (l.model) b.models.add(l.model);
       map.set(hour, b);
     }
@@ -1536,7 +1537,7 @@ export default function Logs(): JSX.Element {
                         </td>
                       )}
                       {visibleKeySet.has('cost') && (
-                        <td className="lg-nowrap">{fmtCost(l.cost, lang)}</td>
+                        <td className="lg-nowrap">{l.station_charge_unconfirmed === true ? t('扣费待确认') : fmtCost(l.cost, lang)}</td>
                       )}
                       {visibleKeySet.has('latency') && (
                         <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>

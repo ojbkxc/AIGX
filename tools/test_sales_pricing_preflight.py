@@ -61,6 +61,57 @@ class SalesPricingPreflightTest(unittest.TestCase):
         self.assertEqual(json.dumps(records), before)
         self.assertEqual(result, preview(dict(reversed(list(records.items()))), "cloudsync_snapshot"))
 
+    def test_legacy_marker_never_proves_units(self):
+        marker = "pricing_unit_cny_migrated"
+        for records, expected in (
+            ({}, "absent_from_input"), ({marker: True}, "present_true"),
+            ({marker: False}, "present_false"), ({marker: 1}, "invalid"),
+            ({marker: None}, "invalid"),
+        ):
+            risk = preview(records, "cloudsync_snapshot")["legacy_unit_risk"]
+            self.assertEqual(risk, {
+                "legacy_unit_marker": expected,
+                "row_counts": {},
+                "unit_provenance": "not_proven",
+                "automatic_transform_allowed": False,
+            })
+
+    def test_legacy_units_report_physical_shapes_only(self):
+        records = {
+            "pricing_unit_cny_migrated": True,
+            "price:token": price("token", input_price=0.00001, output_price=0,
+                                 official_input_price=19, count_price=1),
+            "price:zero": price("zero", input_price=0, output_price=0, cache_price=0),
+            "price:overflow": price("overflow", input_price=0, output_price=2e307),
+            "price:count": price("count", price_type="count"),
+            "price:free": price("free", price_type="free"),
+            "price:invalid": price("wrong"),
+            "price:bool": price("bool", cache_price=True),
+            "price:missing": price("missing"),
+            "channel:private": {"api_key": "never_leak"},
+        }
+        before = json.dumps(records)
+        result = preview(records, "plain_backup")
+        risk = result["legacy_unit_risk"]
+        self.assertEqual(risk, {
+            "legacy_unit_marker": "present_true",
+            "row_counts": {
+                "invalid_record": 2,
+                "non_token_out_of_transform": 2,
+                "token_base_field_defaulted": 1,
+                "token_transform_overflow": 1,
+                "token_value_changes_if_scaled": 1,
+                "token_values_unchanged_if_scaled": 2,
+            },
+            "unit_provenance": "not_proven",
+            "automatic_transform_allowed": False,
+        })
+        for private in ("never_leak", "wrong", "0.00001", "private"):
+            self.assertNotIn(private, json.dumps(risk))
+        self.assertEqual(result, preview(dict(reversed(list(records.items()))), "plain_backup"))
+        self.assertEqual(json.dumps(records), before)
+        self.assertEqual(result["writes"], 0)
+
     def test_input_formats_are_readonly_and_invalid_documents_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sample.json"

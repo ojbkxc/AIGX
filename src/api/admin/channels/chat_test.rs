@@ -486,9 +486,11 @@ struct ChatTestTrace {
 }
 
 impl ChatTestTrace {
-    fn finish_quota(&self, billable: bool) {
-        if let Some(quota) = &self.quota {
-            quota.finish(billable);
+    fn finish_quota(&self, billable: bool) -> Option<i64> {
+        match &self.quota {
+            Some(quota) => quota.finish(billable),
+            None if !billable => Some(0),
+            None => None,
         }
     }
 
@@ -2499,7 +2501,7 @@ fn record_chat_test_usage(
         c
     };
 
-    trace.finish_quota(charge);
+    let confirmed_cost = trace.finish_quota(charge && !user.is_admin());
     // 两侧都落日志（可追溯）；log_body 开启时挂正文快照（流式 = 累积文本）
     let debug = crate::log::LogDebugSnapshot::new(
         Some(request_body.to_string()),
@@ -2510,11 +2512,6 @@ fn record_chat_test_usage(
         }),
         Some(upstream_url.to_string()),
     );
-    let group = user.group.clone();
-    let cost = state
-        .pricing_store
-        .calculate_cost_quoted(model, p, c, &group)
-        .unwrap_or(0);
     let log = crate::log::RequestLog {
         purge_applied: false,
         purge_evaluated: Some(false),
@@ -2532,8 +2529,9 @@ fn record_chat_test_usage(
         origin_model: Some(model.to_string()),
         input_tokens: p,
         output_tokens: c,
-        cost: if user.is_admin() { 0 } else { cost },
-        channel_cost: cost,
+        cost: confirmed_cost.unwrap_or(0),
+        station_charge_unconfirmed: confirmed_cost.is_none(),
+        channel_cost: 0,
         channel_cost_known: false,
         latency_ms,
         status_code,
@@ -2601,6 +2599,7 @@ fn record_chat_test_failure(
         input_tokens: 0,
         output_tokens: 0,
         cost: 0,
+        station_charge_unconfirmed: false,
         channel_cost: 0,
         channel_cost_known: false,
         latency_ms,

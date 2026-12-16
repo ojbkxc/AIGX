@@ -42,14 +42,23 @@ struct Holds {
 }
 
 impl Holds {
-    fn settle(mut self) {
+    fn settle(mut self) -> Option<i64> {
+        let mut confirmed = Some(0_i64);
         for hold in self.subscriptions_held.drain(..) {
-            self.subscriptions
-                .settle(&hold.subscription_id, &hold.hold_id, hold.quota);
+            let receipt = self.subscriptions.settle_with_receipt(
+                &hold.subscription_id,
+                &hold.hold_id,
+                hold.quota,
+            );
+            confirmed = confirmed.zip(receipt).map(|(a, b)| a.saturating_add(b));
         }
         if let Some((token, quota)) = self.wallet.take() {
-            self.users.settle_quota(&self.user_id, token, quota);
+            let receipt = self
+                .users
+                .settle_quota_with_receipt(&self.user_id, token, quota);
+            confirmed = confirmed.zip(receipt).map(|(a, b)| a.saturating_add(b));
         }
+        confirmed
     }
 }
 
@@ -156,13 +165,17 @@ impl ChatQuota {
         })))
     }
 
-    pub(super) fn finish(&self, billable: bool) {
-        // Release the mutex before touching either store; the selected terminal
-        // action is now unique even if several owners were dropped together.
+    /// An exact confirmed charge only if every ledger side reports a receipt.
+    /// An absent/duplicate billable terminal result never supplies a charge.
+    pub(super) fn finish(&self, billable: bool) -> Option<i64> {
+        // Release the mutex before touching either store. Only one caller
+        // takes the allocation; a non-billable outcome releases it on drop.
         let holds = self.holds.lock().take();
-        // Non-billable: the filtered-out Holds is dropped and releases both pools.
-        if let Some(holds) = holds.filter(|_| billable) {
-            holds.settle();
+        if billable {
+            holds?.settle()
+        } else {
+            drop(holds);
+            Some(0)
         }
     }
 }
@@ -234,8 +247,8 @@ mod tests {
                             // The candidate/stream can clone ownership without obtaining
                             // another hold or settling this one for a second time.
                             let other = quota.clone();
-                            quota.finish(true);
-                            other.finish(true);
+                            assert_eq!(quota.finish(true), Some(CHAT_TEST_QUOTA_PER_REQUEST));
+                            assert_eq!(other.finish(true), None);
                             drop(quota);
                             drop(other);
                         }
@@ -255,6 +268,30 @@ mod tests {
         if use_plan {
             assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 1);
         }
+    }
+
+    #[test]
+    fn partial_ledger_evidence_does_not_claim_the_fixed_face_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (users, subscriptions) = stores(&tmp);
+        let user = users
+            .create("mixed-receipt@example.com", "password", Role::User, 1)
+            .unwrap();
+        subscription(&subscriptions, &user.id, 1);
+        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false, None)
+            .unwrap()
+            .unwrap();
+        {
+            let holds = quota.holds.lock();
+            let sub = &holds.as_ref().unwrap().subscriptions_held[0];
+            // Simulate no durable receipt available for this allocation.
+            subscriptions.release(&sub.subscription_id, &sub.hold_id);
+        }
+        assert_eq!(quota.finish(true), None);
+        assert_eq!(users.get_by_id(&user.id).unwrap().used_quota, 1);
+        assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
+        assert_eq!(quota.finish(true), None);
+        assert_eq!(users.get_by_id(&user.id).unwrap().used_quota, 1);
     }
 
     #[test]
@@ -333,8 +370,8 @@ mod tests {
             .unwrap();
         assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 2);
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 2);
-        quota.finish(false);
-        quota.finish(true);
+        assert_eq!(quota.finish(false), Some(0));
+        assert_eq!(quota.finish(true), None);
         assert_eq!(subscriptions.get("test-plan").unwrap().amount_used, 0);
         assert_eq!(users.get_by_id(&user.id).unwrap().used_quota, 0);
 

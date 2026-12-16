@@ -14,6 +14,7 @@ const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 let supportCalls = 0;
 let modelTest429Calls = 0;
 const requestOnlyCalls = new Map();
+const rejectedFixtures = new Map();
 const server = http.createServer((req, res) => {
   if (req.url === '/test/ai-support-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -61,6 +62,15 @@ const server = http.createServer((req, res) => {
     } catch {
       // 保持默认
     }
+    if (model === 'e2e-request-only-array') {
+      const name = `${model}:${stream}`;
+      const calls = (requestOnlyCalls.get(name) || 0) + 1;
+      requestOnlyCalls.set(name, calls);
+      if (calls === 1) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'fixture' } }));
+      }
+    }
     if (model === 'e2e-request-only-single' || model === 'e2e-request-only-multi') {
       const name = `${model}:${stream}`;
       const calls = (requestOnlyCalls.get(name) || 0) + 1;
@@ -71,6 +81,38 @@ const server = http.createServer((req, res) => {
           message: 'Shared upstream throttle for this attempt.',
           code: 'routing_cooldown',
         } }));
+      }
+    }
+    if (model.startsWith('e2e-recovery-')) {
+      const calls = (requestOnlyCalls.get(model) || 0) + 1;
+      requestOnlyCalls.set(model, calls);
+      const auth = req.headers.authorization;
+      const fail = (status, code) => {
+        res.writeHead(status, { 'content-type': 'application/json', 'retry-after': '37' });
+        return res.end(JSON.stringify({ error: { code, message: 'fixture rejection' } }));
+      };
+      if (calls === 1) return fail(429, 'rate_limit_exceeded');
+      if (calls === 2) {
+        rejectedFixtures.set(model, auth);
+        return fail(stream ? 400 : 401, 'invalid_api_key');
+      }
+      if (!auth || auth === rejectedFixtures.get(model)) return fail(403, 'reused_credential');
+      if (req.url.endsWith('/responses')) {
+        const response = {
+          id: 'resp_mock', object: 'response', model, status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: CONTENT }] }],
+          usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+        };
+        if (!stream) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify(response));
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        for (const event of [{ type: 'response.output_text.delta', delta: CONTENT },
+          { type: 'response.completed', response }]) {
+          res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        return res.end();
       }
     }
     if (model === 'e2e-routing-cooldown' || model === 'e2e-rate-limit') {

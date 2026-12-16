@@ -808,9 +808,12 @@ impl UserStore {
         })
     }
 
-    fn finish_wallet_usage(&self, current: &mut User, mut next: User) {
+    fn finish_wallet_usage(&self, current: &mut User, mut next: User) -> bool {
         match self.commit_wallet_change(current, next.clone(), WalletEventKind::WalletUsage, None) {
-            Ok(saved) => *current = saved,
+            Ok(saved) => {
+                *current = saved;
+                true
+            }
             Err(error) => {
                 // Keep the preexisting charge semantics on storage failure: accrue it
                 // in memory rather than giving away quota. Mark the loss of exact
@@ -819,6 +822,7 @@ impl UserStore {
                 next.wallet_journal.gap = true;
                 self.persist_async(&next);
                 *current = next;
+                false
             }
         }
     }
@@ -1385,22 +1389,34 @@ impl UserStore {
 
     /// 扣除已用配额，返回是否成功（余额不足则不扣）
     pub fn try_charge(&self, id: &str, amount: i64) -> bool {
+        self.try_charge_with_receipt(id, amount) != crate::plan::DirectChargeOutcome::Rejected
+    }
+
+    pub(crate) fn try_charge_with_receipt(
+        &self,
+        id: &str,
+        amount: i64,
+    ) -> crate::plan::DirectChargeOutcome {
+        use crate::plan::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
         if amount <= 0 {
-            return true;
+            return Confirmed;
         }
         let mut by_id = self.by_id.write();
         let user = match by_id.get_mut(id) {
             Some(u) => u,
-            None => return false,
+            None => return Rejected,
         };
         if user.remaining() < amount {
-            return false;
+            return Rejected;
         }
         let mut next = user.clone();
         next.used_quota = next.used_quota.saturating_add(amount);
         next.bump_version();
-        self.finish_wallet_usage(user, next);
-        true
+        if self.finish_wallet_usage(user, next) {
+            Confirmed
+        } else {
+            Unconfirmed
+        }
     }
 
     /// 扣费或记欠账（P0-1：单发计费路径的原子入口）。
@@ -1482,20 +1498,26 @@ impl UserStore {
     /// `used_quota` 超过 `quota`，本次新增的超出部分累计进 `overdraft_quota`
     /// —— 债务照记不白送，同时 `remaining()` 以 0 为下限不会为负。
     pub fn settle_quota(&self, id: &str, token: u64, actual: i64) {
+        let _ = self.settle_quota_with_receipt(id, token, actual);
+    }
+
+    /// Applied wallet usage with a durably committed journal entry. A missing
+    /// hold or an in-memory/storage-fallback charge is not durable evidence.
+    pub(crate) fn settle_quota_with_receipt(
+        &self,
+        id: &str,
+        token: u64,
+        actual: i64,
+    ) -> Option<i64> {
         if token == 0 {
-            return;
+            return None;
         }
         let actual = actual.max(0);
         let mut by_id = self.by_id.write();
-        let user = match by_id.get_mut(id) {
-            Some(u) => u,
-            None => return,
-        };
+        let user = by_id.get_mut(id)?;
         // A removed reservation is no longer chargeable (including a retry of
         // a completed settlement). Do not emit a second wallet debit.
-        let Some(pos) = user.reservations.iter().position(|r| r.token == token) else {
-            return;
-        };
+        let pos = user.reservations.iter().position(|r| r.token == token)?;
         let mut next = user.clone();
         next.reservations.remove(pos);
         let over = accrue_usage(
@@ -1515,10 +1537,12 @@ impl UserStore {
         }
         next.bump_version();
         if actual > 0 {
-            self.finish_wallet_usage(user, next);
+            let applied = next.used_quota.saturating_sub(user.used_quota);
+            self.finish_wallet_usage(user, next).then_some(applied)
         } else {
             *user = next;
             self.persist_async(user);
+            Some(0)
         }
     }
 
@@ -2134,11 +2158,44 @@ mod tests {
         let u = s.create("rs1@test.com", "pw", Role::User, 1000).unwrap();
         let tok = s.reserve_quota(&u.id, 300).unwrap();
         assert_eq!(s.get_by_id(&u.id).unwrap().reserved_total(), 300);
-        s.settle_quota(&u.id, tok, 180);
+        assert_eq!(s.settle_quota_with_receipt(&u.id, tok, 180), Some(180));
+        assert_eq!(s.settle_quota_with_receipt(&u.id, tok, 180), None);
         let after = s.get_by_id(&u.id).unwrap();
         assert_eq!(after.reserved_total(), 0);
         assert_eq!(after.used_quota, 180);
         assert_eq!(after.remaining(), 820);
+    }
+
+    #[test]
+    fn wallet_settlement_without_a_durable_journal_has_no_receipt() {
+        let s = store();
+        let user = s
+            .create("missing-wallet@test.com", "pw", Role::User, 10)
+            .unwrap();
+        let token = s.reserve_quota(&user.id, 2).unwrap();
+        // Inject loss of the persisted snapshot, not a second debit attempt.
+        s.store.delete(&format!("user:{}", user.id)).unwrap();
+        assert_eq!(s.settle_quota_with_receipt(&user.id, token, 2), None);
+        let current = s.get_by_id(&user.id).unwrap();
+        assert_eq!(current.used_quota, 2);
+        assert!(current.wallet_journal.gap);
+        assert_eq!(s.settle_quota_with_receipt(&user.id, token, 2), None);
+    }
+
+    #[test]
+    fn direct_wallet_charge_distinguishes_no_debit_from_unconfirmed_debit() {
+        use crate::plan::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
+        let s = store();
+        let user = s
+            .create("direct-wallet@test.com", "pw", Role::User, 10)
+            .unwrap();
+        assert_eq!(s.try_charge_with_receipt(&user.id, 1), Confirmed);
+        assert_eq!(s.try_charge_with_receipt(&user.id, 10), Rejected);
+        s.store.delete(&format!("user:{}", user.id)).unwrap();
+        assert_eq!(s.try_charge_with_receipt(&user.id, 2), Unconfirmed);
+        let current = s.get_by_id(&user.id).unwrap();
+        assert_eq!(current.used_quota, 3);
+        assert!(current.wallet_journal.gap);
     }
 
     /// 缓存命中：预留 1000、命中成本 300 → 预留归零、used == 300（P0-1 止损）。
